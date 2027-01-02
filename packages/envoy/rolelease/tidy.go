@@ -65,7 +65,6 @@ func (l Lease) MayBeGone(now, lostAt time.Time) bool {
 	return !since.After(lostAt.Add(tidyClocks)) || !ends.IsZero() && now.Sub(ends) >= age-tidyClocks
 }
 
-// Latest is the later one of two times.
 func Latest(a, b time.Time) time.Time {
 	if b.After(a) {
 		return b

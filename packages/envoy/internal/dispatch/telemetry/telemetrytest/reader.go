@@ -68,10 +68,6 @@ var binaryReaders struct {
 	kept []*Store
 }
 
-// storesStarted counts the stores Start has begun in this test binary, each before Start changes
-// the servers. A test that goes on from a store an earlier test left (Continue) reads it to tell
-// that no store has been started since: a new store resets the same servers, so the store the
-// earlier test left is no longer there.
 var storesStarted atomic.Uint64
 
 // StoresStarted answers how many stores Start has begun in this test binary.
@@ -122,8 +118,6 @@ func (s *Store) KeepReader(t testing.TB) {
 	binaryReaders.Lock()
 	defer binaryReaders.Unlock()
 	binaryReaders.kept = append(binaryReaders.kept, s)
-	// Only a reader StopKeptReaders will end gives up the test's cleanup: a step above that fails
-	// leaves the reader to that cleanup.
 	s.keepsReader = true
 }
 
@@ -150,7 +144,7 @@ func StopKeptReaders() error {
 // stopKeptReaders stops the reader of each store that kept one and removes that store's files, and
 // answers what went wrong and how many readers it stopped. Start calls it as well as
 // StopKeptReaders: a new store takes the same NATS durables and the same ClickHouse as the store a
-// kept reader belongs to, and a part that failed leaves its reader to the part that starts the
+// kept reader belongs to, and a part that stopped leaves its reader to the part that starts the
 // case again.
 func stopKeptReaders() ([]error, int) {
 	binaryReaders.Lock()
@@ -176,7 +170,16 @@ func stopKeptReaders() ([]error, int) {
 	return problems, stopped
 }
 
+// StartReader starts the shipped reader with a batch period shorter than ackWait, so a test that
+// waits for its messages does not wait for the shipped period too, and a short acknowledgement wait
+// does not pass while a batch fills.
 func (s *Store) StartReader(t testing.TB) {
+	t.Helper()
+	s.StartReaderOn(t, shortPeriodConfig(t, countedConfig(t, telemetry.ReaderConfig)))
+}
+
+// StartShippedReader starts the reader with every setting it ships with.
+func (s *Store) StartShippedReader(t testing.TB) {
 	t.Helper()
 	s.StartReaderOn(t, countedConfig(t, telemetry.ReaderConfig))
 }
@@ -192,6 +195,18 @@ func countedConfig(t testing.TB, shipped []byte) []byte {
 	}
 	labelled := dropsMessages.ReplaceAll(shipped, []byte("${1}- label: "+filterLabel+"\n${1}  ${2}"))
 	return append([]byte("metrics:\n  json_api: {}\n"), labelled...)
+}
+
+const shortBatchPeriod = ackWait * 2 / 5
+
+var batchPeriod = regexp.MustCompile(`(?m)^( *period: ).*$`)
+
+func shortPeriodConfig(t testing.TB, config []byte) []byte {
+	t.Helper()
+	if n := len(batchPeriod.FindAllIndex(config, -1)); n != 1 {
+		t.Fatalf("the reader's configuration has %d batch periods, want the one that the harness shortens", n)
+	}
+	return batchPeriod.ReplaceAll(config, []byte("${1}"+shortBatchPeriod.String()))
 }
 
 func (s *Store) StartReaderOn(t testing.TB, config []byte) {
@@ -356,9 +371,6 @@ func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log 
 	address, reservation := reserveReaderAddress(t)
 	defer func() { _ = syscall.Close(reservation) }()
 	command := exec.Command(s.reader.binary, "run", config)
-	// A kept reader outlives the test that started it, so the kernel, not a cleanup, is what
-	// ends it when the test binary dies without running TestMain's StopKeptReaders: a panic, a
-	// signal, or a kill (procgroup.EndWithParent: SIGKILL, Linux only).
 	procgroup.EndWithParent(command)
 	command.Env = os.Environ()
 	for name, value := range s.readerEnv(t, address, clickHouse) {

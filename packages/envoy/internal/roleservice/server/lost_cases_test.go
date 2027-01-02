@@ -60,9 +60,8 @@ const (
 	lostProjectLimit = 10 * time.Minute
 	clockAllowance   = 20 * time.Second
 
-	tokenLife    = 12 * time.Second
-	tokenRenewal = time.Second
-	hubRounding  = 2 * time.Second
+	tokenLife   = 12 * time.Second
+	hubRounding = 2 * time.Second
 
 	serviceLogin = 20 * time.Second
 )
@@ -173,6 +172,7 @@ type losing struct {
 	project               string
 	silent                bool
 
+	broker         string
 	key            *ecdsa.PrivateKey
 	lost, kept     string
 	lostAt, keptAt uint64
@@ -181,7 +181,7 @@ type losing struct {
 func (s *signIns) signIn(t *testing.T, l *losing, projects ...string) (*session, error) {
 	t.Helper()
 	broker, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New(s.broker), Key: l.key, Session: l.session, Projects: projects, HTTP: s.http,
+		BrokerURL: cipheraddr.New(l.broker), Key: l.key, Session: l.session, Projects: projects, HTTP: s.http,
 		Subject: s.identity(t, l.person, signInAudience, oauthwire.SubjectTokenTypePerson),
 		Actor:   s.identity(t, boxAccount, boxAudience, oauthwire.ActorTokenTypeMachine),
 	})
@@ -293,8 +293,10 @@ func TestALostProjectEndsWithItsLastToken(t *testing.T) {
 	dispatch := startDispatchAnswers(t, seen)
 	s := &signIns{programs: startHub(t, roles.GroupService), google: oidctest.New(t)}
 	s.googleKey = s.google.PublishKey(t, "google-key")
-	s.startAuthService(t, testpg.URL(t), s.settings(t, dispatch)...)
+	database, settings := testpg.URL(t), s.settings(t, dispatch)
+	s.startAuthService(t, database, settings...)
 	for _, l := range cases {
+		l.broker = s.broker
 		var err error
 		l.key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		require.NoError(t, err)
@@ -305,6 +307,7 @@ func TestALostProjectEndsWithItsLastToken(t *testing.T) {
 	s.listPrivateProjects(t, private...)
 	s.dispatch = s.newDispatch(t)
 	s.startRoleService(t, s.tokenFile(t, roleServiceAccount, hubAudience, ""))
+	s.startAuthService(t, database, settings...)
 	for _, l := range cases {
 		t.Run(l.name, func(t *testing.T) {
 			t.Parallel()
@@ -330,26 +333,16 @@ func (s *signIns) losesAProject(t *testing.T, dispatch *dispatchAnswers, l *losi
 	}
 	dispatch.SetRow(l.project, privateTo())
 	refused := time.Now()
-	for {
-		begun := time.Now()
-		next, err := s.signIn(t, l, l.project, privateProject)
-		if err != nil {
-			t.Logf("%s after Dispatch refused %s, the auth service gives no token: %v", time.Since(refused), l.project, err)
-			if l.silent {
-				requireNoAnswerOfDispatch(t, err)
-			} else {
-				requireRefusedFor(t, err, l.project)
-			}
-			break
-		}
-		require.Less(t, begun.Sub(refused), projectaccess.CacheTTL, "Dispatch refused %s, and the auth service still gives a token that names it", l.project)
-		on.conn.Close()
-		on = next
-		testwait.Pause(tokenRenewal)
+	l.broker = s.broker
+	_, err = s.signIn(t, l, l.project, privateProject)
+	if l.silent {
+		requireNoAnswerOfDispatch(t, err)
+	} else {
+		requireRefusedFor(t, err, l.project)
 	}
 	on.requireWaiting(t, l.kept, l.keptAt, keptMail)
 
-	limit := refused.Add(projectaccess.CacheTTL + tokenLife + hubRounding)
+	limit := refused.Add(tokenLife + hubRounding)
 	testwait.Holds(time.Until(limit), 50*time.Millisecond, on.conn.IsClosed)
 	page, err := on.tryRead(t, l.lost, l.lostAt)
 	require.ErrorIs(t, err, nats.ErrConnectionClosed, "a read of %s, %s after Dispatch refused its project, heard %q", l.lost, time.Since(refused), page.Result)

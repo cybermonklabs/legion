@@ -473,29 +473,17 @@ func followsEachChangeTiling(parts map[string]struct{ first, end int }, steps in
 	return ""
 }
 
-// casePart is a part of a case that runs in parts, one test each: the test's name, and what the
-// part runs on the case's state.
 type casePart[S any] struct {
 	name string
 	run  func(S)
 }
 
-// partsLeft is what the last part of a case to run to its end left in this test binary: its state,
-// the index of the part after it, and how many stores the binary had started then.
 type partsLeft[S any] struct {
 	state  S
-	held   bool
 	next   int
 	stores uint64
 }
 
-// runCasePart runs the part of parts that t names, in a case that runs its parts in their order on
-// one store. The part goes on from the state the part before it left (resume), where that part ran
-// to its end in this test binary and no test has started a store since: a new store resets the same
-// servers and takes the left state away. A part that fails with t.Error still runs to its end and
-// leaves its state, so the parts after it go on as one case did; a part that stops (t.Fatal) leaves
-// none. Otherwise, as when a part runs alone or another case took the servers, the part starts a new
-// state (start) and first runs every part before it, with their checks.
 func runCasePart[S any](t *testing.T, left *partsLeft[S], parts []casePart[S], start func(*testing.T) S, resume func(*testing.T, S)) {
 	t.Helper()
 	at := slices.IndexFunc(parts, func(part casePart[S]) bool { return part.name == t.Name() })
@@ -505,7 +493,7 @@ func runCasePart[S any](t *testing.T, left *partsLeft[S], parts []casePart[S], s
 	was := *left
 	*left = partsLeft[S]{}
 	var state S
-	if was.held && was.next == at && was.stores == telemetrytest.StoresStarted() {
+	if at > 0 && was.next == at && was.stores == telemetrytest.StoresStarted() {
 		state = was.state
 		resume(t, state)
 	} else {
@@ -518,12 +506,11 @@ func runCasePart[S any](t *testing.T, left *partsLeft[S], parts []casePart[S], s
 		}
 	}
 	parts[at].run(state)
-	*left = partsLeft[S]{state: state, held: true, next: at + 1, stores: telemetrytest.StoresStarted()}
+	*left = partsLeft[S]{state: state, next: at + 1, stores: telemetrytest.StoresStarted()}
 }
 
 var followsEachChangeLeft partsLeft[*followsEachChange]
 
-// runFollowsEachChange runs the part of followsEachChangeParts the test names (runCasePart).
 func runFollowsEachChange(t *testing.T) {
 	t.Helper()
 	runCasePart(t, &followsEachChangeLeft, followsEachChangeInOrder, startFollowsEachChange, func(t *testing.T, c *followsEachChange) {
@@ -535,17 +522,18 @@ func runFollowsEachChange(t *testing.T) {
 	})
 }
 
-// followsEachChangeInOrder is followsEachChangeParts in the order of their steps, each part
-// running its steps of followsEachChangeSteps, built once for the binary.
 var followsEachChangeInOrder = func() []casePart[*followsEachChange] {
 	names := slices.SortedFunc(maps.Keys(followsEachChangeParts), func(a, b string) int {
 		return followsEachChangeParts[a].first - followsEachChangeParts[b].first
 	})
 	parts := make([]casePart[*followsEachChange], 0, len(names))
 	for _, name := range names {
-		steps := followsEachChangeSteps[followsEachChangeParts[name].first:followsEachChangeParts[name].end]
+		part := followsEachChangeParts[name]
 		parts = append(parts, casePart[*followsEachChange]{name: name, run: func(c *followsEachChange) {
-			for _, step := range steps {
+			if part.first < 0 || part.first > part.end || part.end > len(followsEachChangeSteps) {
+				c.t.Fatalf("%s runs steps %d to %d, outside the %d steps of followsEachChangeSteps", name, part.first, part.end, len(followsEachChangeSteps))
+			}
+			for _, step := range followsEachChangeSteps[part.first:part.end] {
 				step(c)
 			}
 		}})
@@ -553,8 +541,6 @@ var followsEachChangeInOrder = func() []casePart[*followsEachChange] {
 	return parts
 }()
 
-// startFollowsEachChange starts the case's store from the fixture store, which the parts after it
-// go on from.
 func startFollowsEachChange(t *testing.T) *followsEachChange {
 	t.Helper()
 	began := time.Now()
@@ -840,6 +826,8 @@ func (c *followsEachChange) theReconcile() {
 func (c *followsEachChange) theSchedule() {
 	t, f, store := c.t, c.f, c.store
 	c.ran("the scheduled refresh")
+	store.StopReader(t)
+	store.StartShippedReader(t)
 	f.publish = nil
 	f.comment("TL-5", day("12", "21:30"), farm, "Stage started: reviewer tl-5-reviewer\nSession: ses_r5\nModel: model-c")
 	written := time.Now()

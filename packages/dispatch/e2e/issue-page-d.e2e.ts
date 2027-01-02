@@ -1,7 +1,6 @@
 /** @stack real each row signs in for real and turns the new page on through that login's stored
  *  preference, and the view row's counts are the server's coverage, results and block reads of the
  *  seeded issue */
-import { ISSUE_TAB_LABELS } from "../web/src/features/issue/issue-tab-list";
 import { HEADER_SCROLLS_QUERY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PRESET_NAMES, PRESET_ORDER, type Preset } from "../web/src/features/issue-page/page-words";
@@ -340,7 +339,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
         await outlineControl(page).click();
         await assertNoSidewaysScroll(outlineSheet(page), `the Outline sheet at ${width} px`);
         await assertNoSidewaysScroll(
-          outlineSheet(page).locator(":scope > div").last(),
+          outlineSheet(page).locator(":scope > div > div.overflow-y-auto"),
           `the Outline sheet's scrolling box at ${width} px`
         );
         await page.keyboard.press("Escape");
@@ -444,11 +443,13 @@ test("Back from the loading Inbox refocuses the addressed comment @phone", async
                 .getByRole("button", { exact: true, name: "Open navigation" })
                 .click();
             }
-            const navigation =
+            const toInbox =
               width === 390
-                ? page.getByRole("dialog", { exact: true, name: "Navigation" })
-                : iconRail(page);
-            await navigation.getByRole("link", { exact: true, name: "Dispatch" }).click();
+                ? page
+                    .getByRole("dialog", { exact: true, name: "Navigation" })
+                    .getByRole("link", { name: /^Inbox/ })
+                : iconRail(page).getByRole("link", { exact: true, name: "Dispatch" });
+            await toInbox.click();
             await expect(page).toHaveURL((url) => url.pathname === "/");
             await inbox.expectFallback();
             await expect.poll(() => focusedNodeId(page)).not.toBe(commentId);
@@ -861,6 +862,10 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
   await phase(browser, seedFrame, async (page, { key }) => {
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${key}/conversation`);
+    await expect(
+      page.locator('[data-node-row][data-node-id="spec#b-r1"]'),
+      "the rows are not in their last order: the first one has no focus"
+    ).toBeFocused();
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect
       .poll(() => page.evaluate(() => window.scrollY), {
@@ -1087,15 +1092,12 @@ test("a reader with the preference off keeps today's shell on the issue page", a
       await route.continue();
     });
     const arrival = page.goto(`/issues/${key}`).catch(() => undefined);
-    const tabs = page.locator('[aria-busy="true"] [role="tablist"]');
-    await expect(tabs).toBeVisible();
+    const frame = page.getByTestId("main-content").locator('[aria-busy="true"]');
+    await expect(frame).toBeVisible();
     expect(
-      (await tabs.innerText())
-        .split("\n")
-        .map((word) => word.trim())
-        .filter((word) => word !== ""),
-      "today's skeleton does not name its nine tabs"
-    ).toEqual([...ISSUE_TAB_LABELS]);
+      await frame.ariaSnapshot(),
+      "the loading frame tells a screen reader of a control or a word that no page has yet"
+    ).toBe("");
     held.resolve();
     await arrival;
   } finally {
@@ -1186,7 +1188,10 @@ test("the issue page's skeleton fits a phone and names no tab @phone", async ({ 
         (await skeleton.innerText()).trim(),
         `the frame's skeleton names a tab at ${width} px`
       ).toBe("");
-      await expect(skeleton.locator('[role="toolbar"] > *')).toHaveCount(5);
+      expect(
+        await skeleton.ariaSnapshot(),
+        `the frame's skeleton names a control at ${width} px`
+      ).toBe("");
       const layout = await page.evaluate(() => ({
         client: document.documentElement.clientWidth,
         scroll: document.documentElement.scrollWidth,
@@ -1199,6 +1204,145 @@ test("the issue page's skeleton fits a phone and names no tab @phone", async ({ 
       await arrival;
       await page.unroute("**/assets/IssuePage-*.js", hold);
     }
+  });
+});
+
+async function seedLoadingFrame(): Promise<{ key: string }> {
+  await createProject({ key: "LDF", name: "Loading frame" });
+  const issue = await createIssue({
+    project: "LDF",
+    spec: SPEC,
+    title: "The page keeps its places while it loads",
+  });
+  return { key: issue.key };
+}
+
+// SLOW(>=2s): seven loads of the page, each with its script and then its issue held back.
+// If this test fails because it is brittle, delete it.
+test("the loading frame stands where the issue page comes, through both of its waits @phone", async ({
+  browser,
+  hasTouch,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedLoadingFrame, async (page, { key }) => {
+    const main = page.getByTestId("main-content");
+    const frame = main.locator('[aria-busy="true"]');
+    const parts = frame.locator("> div > div");
+    const places = (all: Locator) =>
+      all.evaluateAll((boxes) =>
+        boxes.map((one) => {
+          const { bottom, left, right } = one.getBoundingClientRect();
+          const { paddingLeft, paddingRight } = getComputedStyle(one);
+          return {
+            bottom,
+            left: left + Number.parseFloat(paddingLeft),
+            right: right - Number.parseFloat(paddingRight),
+          };
+        })
+      );
+    for (const width of hasTouch ? [820, 764, 390] : [1440, 1280, 1024, 820, 768, 764, 390]) {
+      await page.setViewportSize(viewportAt(width));
+      const script = Promise.withResolvers<void>();
+      const read = Promise.withResolvers<void>();
+      const holdScript = async (route: Route) => {
+        await script.promise;
+        await route.continue();
+      };
+      const holdRead = async (route: Route) => {
+        await read.promise;
+        await route.fallback();
+      };
+      const issueAddress = (url: URL) => url.pathname === `/api/v1/issues/${key}`;
+      await page.route("**/assets/IssuePage-*.js", holdScript);
+      await page.route(issueAddress, holdRead);
+      const arrival = page.goto(`/issues/${key}/conversation`).catch(() => undefined);
+
+      const words = main.getByRole("status").filter({ hasText: /^Loading issue…$/ });
+      await expect(words, `a screen reader hears no loading at ${width} px`).toHaveCount(1);
+      await words.evaluate((node) => node.setAttribute("data-first-wait", ""));
+      const first = await places(parts);
+      expect(first, `the frame draws other parts at ${width} px`).toHaveLength(5);
+
+      script.resolve();
+      await expect(issuePage(page), "the page's script did not run").toBeAttached();
+      await expect(words, `the wait for the issue says nothing at ${width} px`).toHaveCount(1);
+      await expect(
+        words,
+        `a second status says at ${width} px what the first one has said`
+      ).toHaveAttribute("data-first-wait", "");
+      expect(await places(parts), `the frame moved between its waits at ${width} px`).toEqual(
+        first
+      );
+
+      read.resolve();
+      await arrival;
+      await expect(presetRow(page)).toBeVisible();
+      await expect(frame).toHaveCount(0);
+      await expect(words, `the page still says at ${width} px that it loads`).toHaveCount(0);
+      const block = main.locator("[data-identity-block]");
+      const header = main.locator("[data-issue-header]");
+      const real = [
+        ...(await places(block)),
+        ...(await places(header.locator("> :nth-child(2)"))),
+        ...(await places(header.locator("> :nth-child(3)"))),
+        ...(await places(header.locator("+ *"))),
+      ];
+      for (const [part, place] of real.entries()) {
+        for (const side of ["bottom", "left", "right"] as const) {
+          expect(
+            Math.abs(place[side] - (first[part]?.[side] ?? Number.NaN)),
+            `part ${part} of the frame at ${width} px: ${JSON.stringify(first[part])}, the page's: ${JSON.stringify(place)}`
+          ).toBeLessThanOrEqual(2);
+        }
+      }
+      await page.unroute("**/assets/IssuePage-*.js", holdScript);
+      await page.unroute(issueAddress, holdRead);
+    }
+  });
+});
+
+// SLOW(>=2s): one load of the page, with its script and then its issue held back.
+// If this test fails because it is brittle, delete it.
+test("an old address of the steps keeps the loading frame through its move to Plan", async ({
+  browser,
+}) => {
+  await phase(browser, seedLoadingFrame, async (page, { key }) => {
+    const script = Promise.withResolvers<void>();
+    const read = Promise.withResolvers<void>();
+    await page.route("**/assets/IssuePage-*.js", async (route) => {
+      await script.promise;
+      await route.continue();
+    });
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${key}`,
+      async (route) => {
+        await read.promise;
+        await route.fallback();
+      }
+    );
+    const arrival = page.goto(`/issues/${key}/steps`).catch(() => undefined);
+    const main = page.getByTestId("main-content");
+    const bars = main.locator('[aria-busy="true"] > div');
+    await expect(bars).toBeVisible();
+    await main.evaluate((root) => {
+      new MutationObserver(() => {
+        if (root.querySelector('[aria-busy="true"] > div') === null) {
+          root.setAttribute("data-frame-lost", "");
+        }
+      }).observe(root, { childList: true, subtree: true });
+    });
+
+    script.resolve();
+    await expect(page).toHaveURL((url) => url.pathname === `/issues/${key}/plan`);
+    await expect(bars).toBeVisible();
+    expect(
+      await main.getAttribute("data-frame-lost"),
+      "the frame went away at the move to Plan"
+    ).toBeNull();
+
+    read.resolve();
+    await arrival;
+    await expect(presetRow(page)).toBeVisible();
   });
 });
 
@@ -1291,7 +1435,7 @@ test("Back restores Open navigation when it was the only control focused @phone"
             } else {
               await opener.click();
             }
-            await drawer.getByRole("link", { exact: true, name: "Dispatch" }).click();
+            await drawer.getByRole("link", { name: /^Inbox/ }).click();
             await expect(page).toHaveURL((url) => url.pathname === "/");
             await inbox.expectFallback();
             await page.goBack();

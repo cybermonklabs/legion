@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    `dispatch proxy` also sends a GET of `/assets/<name>.js.map`, the source map of a script of the
+    Dispatch web page. It still refuses every other path under `/assets/`, and a write to that one.
+time: 2027-01-01T09:30:00Z
+custom:
+    Issue: INFRA-10462

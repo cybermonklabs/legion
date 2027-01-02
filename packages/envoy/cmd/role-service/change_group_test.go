@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -31,6 +32,7 @@ func TestTheCommandSaysThatAStoreCanBeMadeOnlyAfterTheWait(t *testing.T) {
 		name     string
 		args     []string
 		refused  string
+		leftOut  []string
 		stop     time.Duration
 		code     int
 		took     time.Duration
@@ -39,10 +41,12 @@ func TestTheCommandSaysThatAStoreCanBeMadeOnlyAfterTheWait(t *testing.T) {
 		{name: "a loss", args: []string{"--store-lost"}, stop: never, took: 30 * time.Second,
 			out: []string{"group.small: written: ", "group.rest: written: ", mayBeMade}},
 		{name: "a stop during the wait", args: []string{"--leases-lost"}, stop: 29 * time.Second, code: 1, took: 29 * time.Second,
-			out: []string{"group.small: written: ", "group.rest: written: "}, err: []string{"The loss is noted. Do not make the store before 2000-01-01T00:00:30Z."}},
+			out: []string{"group.small: written: ", "group.rest: written: "}, err: []string{"The loss is noted. Do not make the store before 2000-01-01T00:00:31Z."}},
 		{name: "a group that is refused", args: []string{"--leases-lost"}, refused: bus.RoleGroupSmall, stop: never, code: 1,
 			out: []string{"group.rest: written: "}, err: []string{"group.small: ", "a spoiled record", "Do not make the store yet"}},
 		{name: "a side", args: []string{"--group", "rest", "--side", "service"}, stop: never, out: []string{"group.rest: written: "}},
+		{name: "a side, and void copies without room", args: []string{"--group", "rest", "--side", "listener"}, leftOut: []string{"id-1", "id-2"}, stop: never,
+			out: []string{"group.rest: written: ", "no room for 2 void copies", ": id-1 id-2\n"}},
 		{name: "a side that is refused", args: []string{"--group", "rest", "--side", "service"}, refused: bus.RoleGroupRest, stop: never, code: 1, err: []string{"group.rest: "}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -50,6 +54,7 @@ func TestTheCommandSaysThatAStoreCanBeMadeOnlyAfterTheWait(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				asked, err := readGroupChange(row.args, nil)
 				require.NoError(t, err)
+				time.Sleep(time.Millisecond)
 				ctx, cancel := context.WithTimeout(t.Context(), row.stop)
 				defer cancel()
 				began := time.Now()
@@ -58,7 +63,7 @@ func TestTheCommandSaysThatAStoreCanBeMadeOnlyAfterTheWait(t *testing.T) {
 					if key == row.refused {
 						return rolestore.GroupWrite{}, errors.New("a spoiled record")
 					}
-					return rolestore.GroupWrite{Record: roles.Group{Side: roles.GroupListener, LeasesLostAt: asked.change.LeasesLostAt, Number: 7}}, nil
+					return rolestore.GroupWrite{Record: roles.Group{Side: roles.GroupListener, LeasesLostAt: asked.change.LeasesLostAt, Number: 7}, LeftOut: row.leftOut}, nil
 				}, &out, &errs)
 				require.Equal(t, row.code, code, errs.String())
 				require.Equal(t, row.took, time.Since(began))
@@ -80,12 +85,14 @@ func TestTheCommandRefusesAChangeThatItCannotRead(t *testing.T) {
 		{"", "say what changes"},
 		{"--group small", "say what changes"},
 		{"--group all --store-lost", "small, rest or both"},
-		{"--side service", "--side needs --group"},
+		{"--side service", "--side and --number need --group"},
 		{"--group both --side moving", "listener or service"},
 		{"--group both --roles ACME.reviewer", "--roles needs --group small"},
 		{"--roles ACME.reviewer", "--roles needs --group small"},
 		{"--store-lost now", `unexpected argument "now"`},
-		{"--number 7", "number"},
+		{"--number 7", "--side and --number need --group"},
+		{"--group rest --number 0", "--number is above 0"},
+		{"--group rest --side service --number 0", "--number is above 0"},
 		{"--store-lost", "NATS_URLS is required"},
 	} {
 		var out, errs bytes.Buffer
@@ -147,6 +154,12 @@ func TestTheCommandChangesTheRecordsOnThreeServers(t *testing.T) {
 	errs.Reset()
 	require.Equal(t, 1, run(testwait.Context(t), []string{changeGroup, "--group", "small", "--side", "service"}, environ, out, errs))
 	require.Contains(t, errs.String(), "only the program that moves a group")
+	require.Equal(t, changed, storedGroup(t, conn, bus.RoleGroupSmall))
+
+	errs.Reset()
+	higher := changed.Number + 1_000_000
+	require.Zero(t, run(testwait.Context(t), []string{changeGroup, "--group", "small", "--number", strconv.FormatUint(higher, 10)}, environ, out, errs), errs.String())
+	changed.Number = higher
 	require.Equal(t, changed, storedGroup(t, conn, bus.RoleGroupSmall))
 
 	js, err := conn.JetStream(testnats.MaxWait(t))

@@ -2,6 +2,7 @@ import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { createIssue, createIssueArtifact, createProject, putStep } from "./api";
 import { gotoIssue } from "./issue-page";
+import { planChart } from "./issue-page-k";
 import { withIssuePage } from "./issue-page-option";
 import { type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -383,6 +384,22 @@ interface HeadAxis {
   readonly width: number;
 }
 
+export function coveredTicks(page: Page): Promise<string[]> {
+  return planChart(page)
+    .locator("[data-plan-head] [data-plan-tick]")
+    .evaluateAll((drawn) => {
+      const ticks = drawn
+        .map((one) => ({ box: one.getBoundingClientRect(), words: one.textContent }))
+        .sort((one, other) => one.box.right - other.box.right);
+      if (ticks.length < 2) return [`nothing read: the head row draws ${ticks.length} ticks`];
+      return ticks.slice(1).flatMap(({ box, words }, index) => {
+        const before = ticks[index];
+        const over = before === undefined ? 0 : before.box.right - box.left;
+        return over > 0.5 ? [`${words} covers ${over.toFixed(1)} px of ${before?.words}`] : [];
+      });
+    });
+}
+
 export function headAxis(page: Page): Promise<HeadAxis> {
   return page.evaluate(() => {
     const column = document.querySelector(
@@ -488,17 +505,18 @@ export async function screenshot(page: Page, name: string): Promise<void> {
 
 /**
  * Alice's page with the new issue page on, in a context that runs in `ZONE` and writes dates in
- * American English, at `viewport`, with the page's clock fixed at `now`: `Date` reads that one
- * instant for the whole row while the page's timers run, so the chart's now line and each open
- * row's end stand there.
+ * `locale`, at `viewport`, with the page's clock fixed at `now`: `Date` reads that one instant for
+ * the whole row while the page's timers run, so the chart's now line and each open row's end stand
+ * there.
  */
 export async function inTheReadersZone(
   browser: Browser,
   now: number,
   viewport: { readonly height: number; readonly width: number },
-  body: (page: Page) => Promise<void>
+  body: (page: Page) => Promise<void>,
+  locale = "en-US"
 ): Promise<void> {
-  const context = await asUser(browser, "alice", { locale: "en-US", timezoneId: ZONE });
+  const context = await asUser(browser, "alice", { locale, timezoneId: ZONE });
   try {
     await withIssuePage(context, "alice");
     const page = await context.newPage();

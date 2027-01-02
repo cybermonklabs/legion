@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
 --- a/tests/models/role-move/role_move.qnt
 +++ b/tests/models/role-move/role_move.qnt
-@@ -613,9 +613,6 @@
+@@ -617,9 +617,6 @@
      val there = now.holder.get(other(p.leaves))
      val n = p.number + 1
      if (p.carries != NONE) writeHolder(p, p.leaves)
@@ -10,4 +10,4 @@ diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_
 -      all { isApart, carry(p, { ...here, who: NOBODY, heard: false }) }
      else all {
        isApart,
-       become(opened(now, { number: n, side: p.leaves, leaves: NOBODY, started: true }), acts,
+       val w = { ...now, holder: now.holder.setBy(p.leaves, h => { ...h, heard: h.heard and h.who != NOBODY }) }

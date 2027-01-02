@@ -1,9 +1,11 @@
+import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 
 import { isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
+import { api, isReadRefusal } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
@@ -16,11 +18,14 @@ import { watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
 import { documentSourceOf } from "../refs/text-references";
 import { useKeymap } from "../shell/keymap";
+import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { AskBlockCard } from "./AskBlockCard";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { colorForLogin } from "./connection";
 import { defineKey, useDocumentDefine } from "./document-define";
+import { classifyIssueQueryParagraph, DocumentParagraphs } from "./document-paragraphs";
+import { type DocumentQuoteReply, documentQuoteKey } from "./document-quote";
 import { DocumentReferences } from "./document-references";
 import { createDoc, type EditorHandle } from "./editor";
 import type { Highlight } from "./highlight";
@@ -36,9 +41,12 @@ export interface VersionViewProps {
   changeBaseline?: ChangeBaseline;
   createdAt: string | undefined;
   definePlace: DefinitionPlace | undefined;
+  factsInHeader?: boolean;
   highlight: Highlight | undefined;
   issueKey: string | null;
+  keepsDrawnOnRefusal?: boolean;
   keyScope: "document" | "inbox";
+  onQuoteReply?: DocumentQuoteReply;
   owner: DocumentOwner | undefined;
   servedAsk?: (blockId: string) => ServedAsk | undefined;
   version: number;
@@ -50,9 +58,12 @@ export function VersionView({
   changeBaseline,
   createdAt,
   definePlace,
+  factsInHeader = false,
   highlight,
   issueKey,
+  keepsDrawnOnRefusal = false,
   keyScope,
+  onQuoteReply,
   owner,
   servedAsk,
   version,
@@ -74,7 +85,10 @@ export function VersionView({
     asks,
     "d"
   );
-  useKeymap(keyScope, definable ? [defineKey(root, () => editorHandle)] : []);
+  useKeymap(keyScope, [
+    ...(definable ? [defineKey(root, () => editorHandle)] : []),
+    ...(onQuoteReply === undefined ? [] : [documentQuoteKey(() => editorHandle, onQuoteReply)]),
+  ]);
   const login = useQuery(whoAmIQuery()).data?.login;
   const queryClient = useQueryClient();
   const tree = (isText(versionQuery.data) ? versionQuery.data.markdown_tree : undefined) as
@@ -129,6 +143,7 @@ export function VersionView({
         onAskBlockHosts: setAskBlockHosts,
         openLink,
         onDefine: definable ? define : undefined,
+        onQuoteReply,
         user: { color: colorForLogin(login), name: login },
         watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
         ydoc: doc,
@@ -189,31 +204,52 @@ export function VersionView({
     highlighted,
     login,
     markdown,
+    onQuoteReply,
     openLink,
     queryClient,
     tree,
   ]);
 
+  const { hash } = useLocation();
+  const blockId =
+    keyScope === "document" && hash.startsWith("#b-") ? decodeBlockId(hash.slice(3)) : undefined;
+  useEffect(() => {
+    if (editorHandle === undefined || blockId === undefined || theReaderCameBack()) return;
+    let found = editorHandle.focusBlock(blockId);
+    return refocusWhenSettled(() => {
+      if (editorHandle.focusBlock(blockId, { reveal: !found })) found = true;
+    }, editorHandle.view.dom);
+  }, [blockId, editorHandle]);
+
   usePageReadsPending(versionQuery.isPending);
 
   if (versionQuery.isPending) {
-    return <p>Loading version…</p>;
+    return <p aria-busy="true">Loading version…</p>;
   }
-  if (markdown === undefined) {
+  if (
+    markdown === undefined ||
+    (!keepsDrawnOnRefusal && versionQuery.isError && isReadRefusal(versionQuery.error))
+  ) {
     return <p>Could not load this document version.</p>;
   }
 
   return (
-    <section aria-label={`Document version ${version}`} className="space-y-3">
-      <h2>
-        Version {version}
-        {createdAt === undefined ? null : (
-          <span>
-            {" · "}
-            <Timestamp at={createdAt} />
-          </span>
-        )}
-      </h2>
+    <section
+      aria-busy={(editorHandle === undefined && renderError === undefined) || undefined}
+      aria-label={`Document version ${version}`}
+      className="space-y-3"
+    >
+      {factsInHeader ? null : (
+        <h2>
+          Version {version}
+          {createdAt === undefined ? null : (
+            <span>
+              {" · "}
+              <Timestamp at={createdAt} />
+            </span>
+          )}
+        </h2>
+      )}
       {highlightMissing ? <p role="status">{CHANGED_TEXT_SENTENCE}</p> : null}
       {renderError === undefined ? null : (
         <p role="alert">This version could not be rendered: {renderError}</p>
@@ -224,6 +260,12 @@ export function VersionView({
         {}
         <ReadTogether waiting={renderError === undefined}>
           <DocumentReferences editor={editorHandle} source={textSource} />
+          <DocumentParagraphs
+            classifier={classifyIssueQueryParagraph}
+            editor={editorHandle}
+            highlight={highlighted}
+            replacesSource={baseline === undefined}
+          />
           {askBlockHosts.map((host) => {
             const blockId = String(host.node.attrs.blockId);
             return (

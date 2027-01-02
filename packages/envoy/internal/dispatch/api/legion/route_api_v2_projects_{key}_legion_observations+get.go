@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/legion/observations", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/projects/{key}/legion/observations", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "Recorded Legion field changes, without calling a daemon or writing state. Stored history stays readable without a configured daemon. " +
 			"Required RFC3339 from and to select [from,to): from is inclusive, to exclusive, equal bounds select nothing, and reversed bounds are refused. " +
@@ -24,10 +25,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"For completeness, restart the same bounded window and deduplicate by (issue,field,observed_at). This returns recorded changes only, with no automatic opening snapshot or invented state. " +
 			"400 INVALID_QUERY for missing, empty, malformed or reversed windows, an incomplete comparison pair, malformed query encoding or repeated window/filter keys; " +
 			"400 INVALID_LIMIT or INVALID_OFFSET for invalid or repeated paging; 400 INVALID_PROJECT for a malformed project key, and 404 PROJECT_NOT_FOUND for an unknown project.",
-		Handler:    (&Server{Server: s}).listLegionObservations,
-		Query:      legionObservationsQuery{},
-		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[legionObservationItem]{}},
-		OfINFRA979: true,
+		Handler:   (&Server{Server: s}).listLegionObservations,
+		Query:     legionObservationsQuery{},
+		Shape:     core.RouteShape{Status: http.StatusOK, Response: core.Page[legionObservationItem]{}},
+		Undecoded: true,
 		Refusals: []apicode.Refusal{
 			pathProjectMalformedRefusal, core.ProjectMissingRefusal, core.LimitRefusal, core.OffsetRefusal,
 			{Condition: apicode.LegionObservationWindowInvalid, Code: apicode.InvalidQuery},

@@ -502,7 +502,7 @@ module role_move {
   /// A revision that neither stands nor is known to a mover.
   def freshValue(p: Mover, side: str, number: int): Value =
     val known = now.roleCut.get(side).indices().map(i => now.roleCut.get(side)[i]).union(movers.map(q => q.over))
-    { number: number, by: p.number, nth: least(1.to(9).filter(k => not(known.contains({ number: number, by: p.number, nth: k })))) }
+    { number: number, by: signs(p), nth: least(1.to(9).filter(k => not(known.contains({ number: number, by: signs(p), nth: k })))) }
   pure def withValue(values: List[Value], side: str, v: Value): List[Value] =
     val all_ = values.append(v)
     if (all_.length() > keeps(side)) all_.slice(1, all_.length()) else all_
@@ -511,12 +511,14 @@ module role_move {
   /// So it first writes an empty value of its own, also over an empty one that it finds. Then it reads the note, and ends
   /// if that has gone on. Only then it writes its number, over just that value. Each write goes over the value that the
   /// mover has seen last. A mover whose write is refused reads again. It goes on once each value that the store keeps is
-  /// its own. Before a loss the note that it reads can be old.
+  /// its own. Before a loss the note that it reads can be old. While a mover holds back both sides, its note has not gone
+  /// on as long as the two records differ.
   action cutOffRolesWithCare(p: Mover, side: str, n: int, at: str): bool =
     val values = now.roleCut.get(side)
     val found = newest(values)
     if (p.phase == "reads") all { found.number <= n, turnsTo(p, if (found.number == 0) "empties" else "writes", found, now) }
-    else if (p.phase == "asks") all { not(now.lost) or now.note.number == n, turnsTo(p, "writes", p.over, now) }
+    else if (p.phase == "asks")
+      all { not(now.lost) or (if (signs(p) < 0) isApart else now.note.number == n), turnsTo(p, "writes", p.over, now) }
     else if (found != p.over) turnsTo(p, "reads", NO_VALUE, now)
     else if (p.phase == "empties")
       val v = freshValue(p, side, 0)
@@ -607,7 +609,9 @@ module role_move {
   // Two different records under one number.
 
   /// Who holds the role is settled on the side that the group leaves, before a record counts again: the one with the
-  /// higher epoch, and nobody where the two sides say different things under one. Then the mover writes step 1.
+  /// higher epoch, and nobody where the two sides say different things under one. Then the mover writes step 1. Where nobody
+  /// holds the role, a session may have heard "held" on the other side under the same epoch. It learns at its next call that
+  /// this counts no more.
   action settle(p: Mover): bool =
     val here = now.holder.get(p.leaves)
     val there = now.holder.get(other(p.leaves))
@@ -618,7 +622,8 @@ module role_move {
       all { isApart, carry(p, { ...here, who: NOBODY, heard: false }) }
     else all {
       isApart,
-      become(opened(now, { number: n, side: p.leaves, leaves: NOBODY, started: true }), acts,
+      val w = { ...now, holder: now.holder.setBy(p.leaves, h => { ...h, heard: h.heard and h.who != NOBODY }) }
+      become(opened(w, { number: n, side: p.leaves, leaves: NOBODY, started: true }), acts,
         movers.exclude(Set(p)).union(Set({ ...p, number: n, at: "cut off the mail there" }))),
     }
 
@@ -632,8 +637,8 @@ module role_move {
     else if (p.at == "done") become(now, acts, movers.exclude(Set(p)))
     else if (p.at == "hold back the mail there") cutOffMail(p, there, p.number, "hold back the mail here")
     else if (p.at == "hold back the mail here") cutOffMail(p, p.leaves, p.number, "hold back the roles there")
-    else if (p.at == "hold back the roles there") cutOffRoles(p, there, p.number, "hold back the roles here")
-    else if (p.at == "hold back the roles here") cutOffRoles(p, p.leaves, p.number, "settle")
+    else if (p.at == "hold back the roles there") cutOffHolders(p, there, p.number, "hold back the roles here")
+    else if (p.at == "hold back the roles here") cutOffHolders(p, p.leaves, p.number, "settle")
     else if (p.at == "settle") settle(p)
     else if (p.carries != NONE) writeHolder(p, there)
     else if (p.at == "copy ahead") any { copyMail(p), all { now.holder.get(p.leaves).who != NOBODY, readHolder(p) }, stop(p) }
@@ -694,7 +699,8 @@ module role_move {
 
   /// Each message that was accepted, that nobody has read and whose sender has heard of no end stands on the side that
   /// serves, or in a stop on the one that the group leaves. A mark there counts, since its notice still goes out. After
-  /// two records under one number it may stand on either side, until a move has opened one.
+  /// two records under one number it may stand on either side, until a move has opened one. A move that is given up before
+  /// that leaves it where it is: the status of the group names it, and it waits for a later move that opens the other side.
   def stands(side: str, m: str): bool =
     places(now.box.get(side), e => own(e) and e.of == m).exists(i => side == SERVICE or not(isStuck(i)))
   val noMessageIsLost = now.accepted.exclude(now.read).exclude(now.ended).forall(m =>

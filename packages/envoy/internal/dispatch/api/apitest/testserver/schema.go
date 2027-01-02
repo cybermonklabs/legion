@@ -3,27 +3,45 @@
 package testserver
 
 import (
-	"encoding/json"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 )
 
-func ReadBlockSchemaRoute(t *testing.T, handler http.Handler) (documents.BlockSchemaReadForTest, []byte) {
+func ReadSchemaRoute(t *testing.T, handler http.Handler) []byte {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/schema", nil, "alice")
+	apitest.WantStatus(t, "GET /api/v2/schema", response, http.StatusOK)
+	return response.Body.Bytes()
+}
+
+func ReadBlockSchemaRoute(t *testing.T, handler http.Handler) []byte {
 	t.Helper()
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/schema/blocks", nil))
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/block-schema", nil))
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/schema/blocks status = %d, body=%s", response.Code, response.Body.String())
+		t.Fatalf("GET /api/v2/block-schema status = %d, body=%s", response.Code, response.Body.String())
 	}
 	if got := response.Header().Get("Content-Type"); got != "application/json" {
 		t.Fatalf("schema content type = %q, want application/json", got)
 	}
-	var read documents.BlockSchemaReadForTest
-	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
-		t.Fatalf("decode the schema route's answer: %v", err)
+	return response.Body.Bytes()
+}
+
+func ReadLensKindsRoute(t *testing.T, handler http.Handler) []graphkit.LensKindReadForTest {
+	t.Helper()
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/lens-kinds", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v2/lens-kinds status = %d, body=%s", response.Code, response.Body.String())
 	}
-	return read, response.Body.Bytes()
+	read := apitest.DecodeBody[graph.LensKindsReadForTest](t, response)
+	if read.Total != len(read.Items) {
+		t.Fatalf("GET /api/v2/lens-kinds answered %d of %d kinds, want the catalogue whole", len(read.Items), read.Total)
+	}
+	return read.Items
 }

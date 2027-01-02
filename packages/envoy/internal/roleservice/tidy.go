@@ -10,12 +10,12 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-func (e *Engine) heldLeases(ctx context.Context) ([]rolelease.Lease, error) {
+func (e *Engine) heldLeases(ctx context.Context) (leases []rolelease.Lease, unreadable []rolelease.Role, err error) {
 	records, err := twice(func() (map[string][]byte, error) { return e.stores.Held.All(ctx) })
 	if err != nil {
-		return nil, fmt.Errorf("the copy of the leases: %w", err)
+		return nil, nil, fmt.Errorf("the copy of the leases: %w", err)
 	}
-	leases := make([]rolelease.Lease, 0, len(records))
+	leases = make([]rolelease.Lease, 0, len(records))
 	var undecodable []error
 	for _, key := range slices.Sorted(maps.Keys(records)) {
 		role, err := rolelease.ParseRole(key)
@@ -24,12 +24,12 @@ func (e *Engine) heldLeases(ctx context.Context) ([]rolelease.Lease, error) {
 		}
 		lease, err := rolelease.DecodeLease(role, records[key])
 		if err != nil {
-			undecodable = append(undecodable, e.decoded(err))
+			unreadable, undecodable = append(unreadable, role), append(undecodable, e.decoded(err))
 			continue
 		}
 		leases = append(leases, lease)
 	}
-	return leases, errors.Join(undecodable...)
+	return leases, unreadable, errors.Join(undecodable...)
 }
 
 func (e *Engine) tidy(ctx context.Context, held []rolelease.Lease) error {

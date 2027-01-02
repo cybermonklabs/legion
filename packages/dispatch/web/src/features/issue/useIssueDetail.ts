@@ -1,13 +1,19 @@
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 
 import { ApiError, api, isArtifactDeleted } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
-import { issueQuery, userStateQuery } from "../../api/queries";
+import { artifactQueryOptions, issueQuery, userStateQuery } from "../../api/queries";
 import { type IssueRoute, isPrimaryDocumentArtifactRoute } from "../refs/page-routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { issueDocuments } from "./issue-documents";
+
+const artifactAtSlugQuery = (key: string, slug = "") =>
+  queryOptions({
+    queryFn: () => api.getIssueArtifact(key, slug),
+    queryKey: ["artifacts", key, slug],
+  });
 
 export function useIssueDetail(route: IssueRoute) {
   const { search } = useLocation();
@@ -28,13 +34,8 @@ export function useIssueDetail(route: IssueRoute) {
     issue.data?.artifact_count !== undefined &&
     !isPrimaryDocumentArtifactRoute(artifactRoute, listed);
   const artifact = useQuery({
+    ...(byId === undefined ? artifactAtSlugQuery(route.key, slug) : artifactQueryOptions(byId)),
     enabled: readArtifact,
-    queryKey: byId === undefined ? ["artifacts", route.key, slug] : ["artifact", byId],
-    queryFn: () => {
-      if (slug === undefined) throw new Error("An artifact read needs its slug.");
-      if (byId !== undefined) return api.getArtifact(byId);
-      return api.getIssueArtifact(route.key, slug);
-    },
   });
   const artifactRead = readArtifact && artifact.data === undefined ? artifact : undefined;
   const artifactMissing =

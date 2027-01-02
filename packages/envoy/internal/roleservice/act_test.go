@@ -22,7 +22,6 @@ func workScene(t *testing.T) *scene {
 	s.holds(agent(sessionA))
 	s.send(sender, "m-1", nil)
 	s.read(agent(sessionA))
-	s.copies = s.copies[1:]
 	return s
 }
 
@@ -78,16 +77,17 @@ func TestOnlyTheSideThatServesDecides(t *testing.T) {
 	}
 }
 
-// Reads and receipts rest on no time, so they go on.
+// Receipts rest on no time, so they go on. A page hands out no copy that the pass may end by another
+// clock, so it stops with the acts that use time.
 func TestAWrongClockStopsTheReplica(t *testing.T) {
-	const readsAlone = "unavailable lease unavailable page done unavailable; 1 copies left, 0 senders told, 0 pushes, 0 sends charged"
+	const receiptsAlone = "unavailable lease unavailable unavailable done unavailable; 1 copies left, 0 senders told, 0 pushes, 0 sends charged"
 	for behind, right := range map[time.Duration]bool{9 * time.Second: true, -9 * time.Second: true, 11 * time.Second: false, -11 * time.Second: false} {
 		t.Run(fmt.Sprintf("the store is %v behind", behind), func(t *testing.T) {
 			s := workScene(t)
 			over := rolelease.Link{Session: sessionB, Replaced: sessionA, Principal: "person-1", At: s.world.Now().Add(-30 * day)}
 			linkAt(t, s.world, over)
 			s.world.StoreBehind(behind)
-			want := readsAlone
+			want := receiptsAlone
 			if right {
 				want = allDone
 			}
@@ -96,6 +96,19 @@ func TestAWrongClockStopsTheReplica(t *testing.T) {
 				t.Errorf("the acts = %s (%v), and a link of 30 days stands: %t; want %s", got, err, stands, want)
 			}
 		})
+	}
+}
+
+func TestAWrongClockStopsNothingThatAListenerServes(t *testing.T) {
+	const listeners = "unavailable listener listener unavailable unavailable unavailable; 2 copies left, 0 senders told, 0 pushes, 0 sends charged"
+	listener := roleservice.Group{Side: roleservice.SideListener}
+	for _, behind := range []time.Duration{11 * time.Second, -11 * time.Second} {
+		s := workScene(t)
+		s.world.Serve(roleservice.Groups{Small: listener, Rest: listener})
+		s.world.StoreBehind(behind)
+		if got, err := s.everyAct(); got != listeners || err == nil {
+			t.Errorf("with the store %v behind, the acts = %s (%v), want %s and a pass that fails", behind, got, err, listeners)
+		}
 	}
 }
 

@@ -5,100 +5,106 @@ import (
 	"sync"
 )
 
-// ErrOlderGroup is the error of an answer that GroupMemory does not let anybody follow. For the roles of the
-// group it is as if the store had no record.
+// ErrOlderGroup is the error of an answer with a lower number than one that this process had read before it asked, or
+// with no record then. For the roles of the group it is as if the store had none.
 var ErrOlderGroup = errors.New("the leader names an older record of a group than this process has read, or none")
 
-// GroupMemory is the newest good record of each group that one process has read at the leader of one store, over
-// all its connections. A server that searches wrongly can name an older record of a key, or none, and says
-// nothing of it. Whoever follows that one gives the group back to the side that it has left. The zero value has
-// read nothing.
+// GroupMemory is, for each group, the record with the highest number that one process has read, from either store and
+// over all its connections, and whether it has read another one under that number. A server that searches wrongly can
+// name an older record of a key, or none, and says nothing of it, and both stores can lose the newest one. Whoever
+// follows an older one gives the group back to the side that it has left. The zero value has read nothing.
 type GroupMemory struct {
 	mu   sync.Mutex
-	read map[string]readGroup
+	read map[string]newestGroup
 }
 
-type readGroup struct {
-	revision uint64
-	group    Group
+type newestGroup struct {
+	Group
+	goodAnswers int
+	disputed    bool
 }
 
-// Ask is called before each request to the leader for key: another call can read a newer record meanwhile,
-// and that makes no answer wrong that was asked for before. What it returns judges the answer, by the newest
-// good text under the key and its revision, 0 for none. The answer is ErrOlderGroup if it is older than what
-// was read before, unless it notes a later loss or a later restore: a person who makes the store again or
-// sets it back notes that, and its revisions start anew. A record with a number is older if its number is lower,
-// and any other if its revision is. A text that DecodeGroup refuses is not remembered.
-func (m *GroupMemory) Ask(key string) func(revision uint64, text []byte) error {
+func (m *GroupMemory) newest(key string) newestGroup {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	before := m.read[key]
-	return func(revision uint64, text []byte) error {
-		group, err := DecodeGroup(key, text)
-		read := readGroup{revision, group}
-		if !read.follows(before) {
-			return ErrOlderGroup
-		}
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if err == nil && read.follows(m.read[key]) {
-			if m.read == nil {
-				m.read = map[string]readGroup{}
-			}
-			m.read[key] = read
-		}
-		return nil
-	}
+	return m.read[key]
 }
 
-func (r readGroup) follows(before readGroup) bool {
+func (m *GroupMemory) hears(key string, answer GroupAnswer) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	newest := m.read[key]
+	for _, read := range [2]Group{answer.Read, answer.Group} {
+		if read.Number > newest.Number {
+			newest = newestGroup{Group: read}
+		}
+		newest.disputed = newest.disputed || read.Number == newest.Number && !newest.Equal(read)
+	}
+	if newest.Number == 0 {
+		return
+	}
+	if answer.Said == GroupGood && answer.Group.Number == newest.Number {
+		newest.goodAnswers++
+	}
+	if m.read == nil {
+		m.read = map[string]newestGroup{}
+	}
+	m.read[key] = newest
+}
+
+// GroupAsk is one read of a group in both stores.
+type GroupAsk struct {
+	memory *GroupMemory
+	key    string
+	before uint64
+	said   [2]GroupAnswer
+}
+
+// Ask is called before the stores are asked. Another call can read a newer record until they answer. That makes no
+// answer older, and the newer record stands in for it.
+func (m *GroupMemory) Ask(key string) *GroupAsk {
+	return &GroupAsk{memory: m, key: key, before: m.newest(key).Number}
+}
+
+// Hears takes what a store said, 0 for the first and 1 for the second, as soon as its read ends. From then on no read
+// of this process follows a lower number, also if the store failed after it gave the record, or if nobody can follow
+// that one.
+func (a *GroupAsk) Hears(store int, answer GroupAnswer) {
+	a.said[store] = answer
+	a.memory.hears(a.key, answer)
+}
+
+// Join says what counts once both stores were heard. That is what JoinGroup says, but no record with a lower number
+// than this process has read, nor one of two that it has read under one number.
+func (a *GroupAsk) Join() JoinedGroup {
+	newest, said := a.memory.newest(a.key), a.said
+	byOthers := newest.goodAnswers
+	for _, answer := range said {
+		if answer.Said == GroupGood && answer.Group.Number == newest.Number {
+			byOthers--
+		}
+	}
+	late, highest := newest.Number > a.before && byOthers > 0, uint64(0)
+	for i, answer := range said {
+		switch {
+		case answer.Said != GroupGood && answer.Said != GroupAbsent:
+			continue
+		case answer.Group.Number < a.before:
+			said[i].Said = GroupOlder
+			continue
+		case late && answer.Group.Number < newest.Number:
+			said[i] = GroupAnswer{Said: GroupGood, Group: newest.Group}
+		}
+		highest = max(highest, said[i].Group.Number)
+	}
+	joined := JoinGroup(said[0], said[1])
 	switch {
-	case r.group.notesMoreThan(before.group):
-		return true
-	case r.group.Number > 0:
-		return r.group.Number >= before.group.Number
+	case joined.Stop == StopNewer || joined.Stop == StopUnread || joined.Stop == StopOlder:
+	case highest < newest.Number:
+		joined = JoinedGroup{Stop: StopUnread}
+	case newest.disputed:
+		joined = JoinedGroup{Stop: StopContradicted}
 	}
-	return r.revision >= before.revision
-}
-
-func (g Group) notesMoreThan(before Group) bool {
-	return g.LeasesLostAt.After(before.LeasesLostAt) || g.RestoredAt.After(before.RestoredAt)
-}
-
-// JoinedMemory is the highest number of each group that one process has read in either store, over all its
-// connections. Both stores can lose the newest record, and each then names an older one that GroupMemory cannot
-// know from what it has read there. The zero value has read nothing.
-type JoinedMemory struct {
-	mu   sync.Mutex
-	read map[string]Group
-}
-
-// Ask is called before both stores are asked for key, for the reason of GroupMemory.Ask. What it returns joins
-// their answers as JoinGroup does. Nobody serves the group by a record with a lower number than one that was
-// read before, unless it notes a later loss or a later restore.
-func (m *JoinedMemory) Ask(key string) func(first, second GroupAnswer) JoinedGroup {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	before := m.read[key]
-	return func(first, second GroupAnswer) JoinedGroup {
-		joined := JoinGroup(first, second)
-		follows := func(before Group) bool {
-			return joined.Group.Number >= before.Number || joined.Group.notesMoreThan(before)
-		}
-		if joined.Group.Side != "" && !follows(before) {
-			return JoinedGroup{}
-		}
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		now := m.read[key]
-		if joined.Group.Side != "" && follows(now) {
-			now = joined.Group
-		}
-		now.Number = max(now.Number, first.Group.Number, second.Group.Number)
-		if m.read == nil {
-			m.read = map[string]Group{}
-		}
-		m.read[key] = now
-		return joined
-	}
+	joined.Said, joined.Remembered = said, newest.Number
+	return joined
 }

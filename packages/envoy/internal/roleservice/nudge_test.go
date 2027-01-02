@@ -47,6 +47,43 @@ func TestThePushNamesTheRoleAndTheEpoch(t *testing.T) {
 	}
 }
 
+// The pages hide an undelivered message of a private project from a holder without that project, so nothing
+// tells that holder of it.
+func TestAnUndeliveredMessageNudgesNoHolderThatMayNotReadIt(t *testing.T) {
+	const undelivered = `{"event_id":7,"event_projects":["SECRET"],"role":"reviewer"}`
+	for _, row := range []struct {
+		what  string
+		sees  []string
+		told  int
+		woken int
+	}{
+		{"with the project", []string{"ACME", "SECRET"}, 2, 1},
+		{"without it", []string{"ACME"}, 0, 0},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s, by := plainScene(t), agent(sessionA)
+			by.Projects = row.sees
+			s.holds(by)
+			s.world.Private("SECRET", rolelease.No)
+			s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-1", "role.undelivered", undelivered))
+			if err := s.engine.Pass(t.Context()); err != nil {
+				t.Errorf("Pass = %v", err)
+			}
+			if told := len(s.world.Pushes()); told != row.told {
+				t.Errorf("the holder that runs is told %d times, want %d", told, row.told)
+			}
+			s.world.Pass(5 * time.Minute)
+			s.world.Gone(by.Session, "p")
+			if err := s.engine.Pass(t.Context()); err != nil {
+				t.Errorf("Pass = %v", err)
+			}
+			if woken := len(s.world.Notices()); woken != row.woken {
+				t.Errorf("%d wakes of the role are stored, want %d", woken, row.woken)
+			}
+		})
+	}
+}
+
 func TestAPassTellsEachHolderOfARestore(t *testing.T) {
 	s := newPassScene(t)
 	s.claims("reviewer", sessionA, native.RoleClaimModeSoft)

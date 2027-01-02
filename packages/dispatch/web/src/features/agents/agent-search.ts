@@ -4,6 +4,7 @@ import {
   type AddressSpec,
   type AddressValues,
   cappedTextParam,
+  choiceParam,
   commaListParam,
   fieldsAddress,
   useAddressFields,
@@ -11,7 +12,17 @@ import {
 import { sessionMachine } from "../refs/session-machine";
 import { AGENT_GROUPS, type AgentGroup } from "./agent-groups";
 
+export const AGENT_GROUPINGS = ["state", "machine"] as const;
+
+type AgentGrouping = (typeof AGENT_GROUPINGS)[number];
+
+export const AGENT_GROUPING_LABELS: Record<AgentGrouping, string> = {
+  machine: "Machine",
+  state: "State",
+};
+
 export interface AgentFilters {
+  readonly grouping: AgentGrouping;
   readonly groups: readonly AgentGroup[];
   readonly machines: readonly string[];
   readonly roles: readonly string[];
@@ -19,6 +30,7 @@ export interface AgentFilters {
 }
 
 const AGENT_FILTER_SPEC = {
+  by: choiceParam(AGENT_GROUPINGS, "state"),
   group: commaListParam(),
   machine: commaListParam(),
   q: cappedTextParam(),
@@ -29,6 +41,7 @@ function addressFields(
   changed: Partial<AgentFilters>
 ): Partial<AddressValues<typeof AGENT_FILTER_SPEC>> {
   const written: Partial<AddressValues<typeof AGENT_FILTER_SPEC>> = {};
+  if (changed.grouping !== undefined) written.by = changed.grouping;
   if (changed.groups !== undefined) written.group = changed.groups;
   if (changed.machines !== undefined) written.machine = changed.machines;
   if (changed.roles !== undefined) written.role = changed.roles;
@@ -49,6 +62,7 @@ export function useAgentFilters(): readonly [
   const [values, set] = useAddressFields(AGENT_FILTER_SPEC);
   const filters = useMemo<AgentFilters>(
     () => ({
+      grouping: values.by,
       groups: AGENT_GROUPS.filter((group) => values.group.includes(group)),
       machines: values.machine.length === 0 ? NONE : values.machine,
       roles: values.role.length === 0 ? NONE : values.role,
@@ -68,6 +82,15 @@ function searchHaystack(agent: Agent, issueKeys: readonly string[]): string {
   return [agent.title, agent.dir, agent.host, agent.machine_label, agent.session_id, ...issueKeys]
     .join(" ")
     .toLowerCase();
+}
+
+export function isNarrowed(filters: AgentFilters): boolean {
+  return (
+    searchWords(filters.search).length > 0 ||
+    filters.groups.length > 0 ||
+    filters.machines.length > 0 ||
+    filters.roles.length > 0
+  );
 }
 
 export function matchesFilters(
@@ -92,16 +115,12 @@ export function matchesFilters(
   return words.every((word) => haystack.includes(word));
 }
 
-export function filterOptions(
-  agents: readonly Agent[],
-  machines: readonly string[],
-  roles: readonly string[]
-): {
+export function filterOptions(agents: readonly Agent[]): {
   machines: string[];
   roles: string[];
 } {
-  const named = new Set<string>(machines.filter((machine) => machine !== ""));
-  const held = new Set<string>(roles.filter((role) => role !== ""));
+  const named = new Set<string>();
+  const held = new Set<string>();
   for (const agent of agents) {
     const machine = sessionMachine(agent);
     if (machine !== "") named.add(machine);

@@ -205,9 +205,9 @@ func routeSourceRefusal(client *bus.Client, source, sourceSession, subject strin
 	case senderUnjudged(subject) || !sourceForged(source, sourceSession, subject):
 		return "", ""
 	case sourceSessionNamesPublisher(sourceSession):
-		return fmt.Sprintf("source_session %q is a publisher's name; name a session's id, or leave source_session out", sourceSession), "source_session"
+		return fmt.Sprintf("source_session %.100q is a publisher's name; name a session's id, or leave source_session out", sourceSession), "source_session"
 	default:
-		return fmt.Sprintf("source %q is refused on %q; name source agent, or none", source, subject), "source"
+		return fmt.Sprintf("source %.100q is refused on %q; name source agent, or none", source, subject), "source"
 	}
 }
 

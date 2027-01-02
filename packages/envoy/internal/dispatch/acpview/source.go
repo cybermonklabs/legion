@@ -18,6 +18,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/clock"
@@ -27,6 +28,8 @@ import (
 )
 
 const (
+	dialTimeout    = 5 * time.Second
+	dialsMost      = 4
 	joinTimeout    = 10 * time.Second
 	readTimeout    = time.Minute
 	pictureCharsIn = (contracts.AgentStreamHistoryBytes - 1024) / 4 * 4
@@ -37,7 +40,10 @@ const (
 type Dial func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error)
 
 // Source is the live stream of a session's plugin, and that of the agent that Dial reaches when no plugin
-// answers. It dials no session whose plugin does, so a fault on the way to an agent costs a terminal nothing.
+// answers. It dials a session only when the plugins' stream gave no answer for it, so a fault on
+// the way to an agent costs a terminal whose plugin answers nothing. While a set of servers is down, the plugins'
+// stream cannot say that nobody serves a terminal, and each request of one costs a dial that finds it answers no
+// ACP.
 type Source struct {
 	dial   Dial
 	others agentstream.Source
@@ -118,14 +124,16 @@ func (s *Source) view(sessionID string) *view {
 // subagents from live frames alone, so those two follow the answer as such, as the plugins send them.
 func (s *Source) Replay(ctx context.Context, sessionID string) (agentstream.Frame, error) {
 	v := s.view(sessionID)
+	var plugins error
 	if v == nil || v.joined() == nil {
 		answer, err := s.others.Replay(ctx, sessionID)
-		if v == nil || !errors.Is(err, agentstream.ErrNoResponder) {
+		if v == nil || !mayDial(err) {
 			return answer, err
 		}
+		plugins = err
 	}
 	if err := v.join(ctx); err != nil {
-		return nil, err
+		return nil, nobodyEither(plugins, err)
 	}
 	answer, lists := v.replay()
 	for _, frame := range lists {
@@ -147,8 +155,10 @@ func (s *Source) Interrupt(send, reply context.Context, sessionID, turnID string
 // Watch keeps the plugin of the session publishing. An agent behind a launcher needs no such call.
 func (s *Source) Watch(sessionID string) error { return s.others.Watch(sessionID) }
 
-// Disconnected closes when the connection that the plugins' stream uses is lost.
-func (s *Source) Disconnected() <-chan struct{} { return s.others.Disconnected() }
+// Disconnected closes when the connection that the plugins' stream of the session uses is lost.
+func (s *Source) Disconnected(sessionID string) <-chan struct{} {
+	return s.others.Disconnected(sessionID)
+}
 
 // History answers the page before a place, a piece of a picture, or whether there are pages at all.
 func (s *Source) History(ctx context.Context, sessionID, before string) (agentstream.Frame, error) {
@@ -158,24 +168,37 @@ func (s *Source) History(ctx context.Context, sessionID, before string) (agentst
 	if v := s.view(sessionID); v != nil {
 		c = v.joined()
 	}
+	var plugins error
 	if known := ours || probe; c == nil || !known {
 		answer, err := s.others.History(ctx, sessionID, before)
-		if !known || !errors.Is(err, agentstream.ErrNoResponder) {
+		if !known || !mayDial(err) {
 			return answer, err
 		}
+		plugins = err
 	}
 	if !ours || at.picture != noPicture {
-		return s.history(ctx, c, sessionID, at, ours)
+		answer, err := s.history(ctx, c, sessionID, at, ours)
+		return answer, nobodyEither(plugins, err)
 	}
-	return s.oneRead(s.ctx, sessionID, at, func() (agentstream.Frame, error) { return s.history(s.ctx, c, sessionID, at, ours) })
+	answer, err := s.oneRead(s.ctx, sessionID, at, func() (agentstream.Frame, error) { return s.history(s.ctx, c, sessionID, at, ours) })
+	return answer, nobodyEither(plugins, err)
+}
+
+func mayDial(err error) bool {
+	return err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+}
+
+func nobodyEither(plugins, dialed error) error {
+	if plugins != nil && !errors.Is(plugins, agentstream.ErrNoResponder) && errors.Is(dialed, agentstream.ErrNoResponder) {
+		return plugins
+	}
+	return dialed
 }
 
 func (s *Source) history(ctx context.Context, c *client, sessionID string, at place, ours bool) (agentstream.Frame, error) {
 	if c == nil {
-		joining, cancel := s.clock.WithTimeout(ctx, joinTimeout)
-		defer cancel()
 		var err error
-		if c, err = s.join(joining, sessionID, func(line) {}); err != nil {
+		if c, err = s.join(ctx, sessionID, func(line) {}); err != nil {
 			return nil, err
 		}
 		defer func() { _ = c.conn.Close() }()
@@ -240,11 +263,24 @@ type client struct {
 	seen int64
 }
 
+func (s *Source) open(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
+	for dials := 1; ; dials++ {
+		dialing, cancel := s.clock.WithTimeout(ctx, dialTimeout)
+		rw, err := s.dial(dialing, sessionID)
+		cancel()
+		if ctx.Err() != nil || dials == dialsMost || !errors.Is(err, context.DeadlineExceeded) {
+			return rw, err
+		}
+	}
+}
+
 func (s *Source) join(ctx context.Context, sessionID string, take func(line)) (*client, error) {
-	rw, err := s.dial(ctx, sessionID)
+	rw, err := s.open(ctx, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("open a connection to the agent: %w", err)
 	}
+	ctx, cancel := s.clock.WithTimeout(ctx, joinTimeout)
+	defer cancel()
 	c := &client{clock: s.clock, take: take}
 	c.conn, err = acpclient.Connect(ctx, rw, acpclient.Options{
 		Client: acp.Implementation{Name: "dispatch", Version: "1"}, Handler: c, Log: slog.Default(),
@@ -344,7 +380,7 @@ type view struct {
 	mu      sync.Mutex
 	pages   map[int]func(agentstream.Frame)
 	next    int
-	joining *joining
+	joining singleflight.Group
 	client  *client
 	fold    *fold
 	sent    int64
@@ -352,11 +388,6 @@ type view struct {
 	timer   clock.Timer
 	leave   context.CancelFunc
 	closed  bool
-}
-
-type joining struct {
-	done chan struct{}
-	err  error
 }
 
 func (v *view) addPage(deliver func(agentstream.Frame)) int {
@@ -384,27 +415,24 @@ func (v *view) joined() *client {
 }
 
 func (v *view) join(ctx context.Context) error {
-	v.mu.Lock()
-	if v.fold != nil {
-		v.mu.Unlock()
+	if v.joined() != nil {
 		return nil
 	}
-	j := v.joining
-	if j == nil {
-		j = &joining{done: make(chan struct{})}
-		v.joining = j
-		go v.connect(j)
-	}
-	v.mu.Unlock()
+	connected := v.joining.DoChan("", func() (any, error) { return nil, v.connect() })
 	select {
-	case <-j.done:
-		return j.err
+	case answer := <-connected:
+		return answer.Err
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-func (v *view) connect(j *joining) {
+// connect looks for a connection again: a page that found none may start its flight just after the
+// one that made it.
+func (v *view) connect() error {
+	if v.joined() != nil {
+		return nil
+	}
 	ctx, cancel := context.WithCancel(v.source.ctx)
 	defer cancel()
 	v.mu.Lock()
@@ -413,19 +441,13 @@ func (v *view) connect(j *joining) {
 		cancel()
 	}
 	v.mu.Unlock()
-	err := v.start(ctx)
-	v.mu.Lock()
-	v.joining, j.err = nil, err
-	v.mu.Unlock()
-	close(j.done)
+	return v.start(ctx)
 }
 
 func (v *view) start(ctx context.Context) error {
 	var early []line
 	size, missed, joined := 0, false, false
-	joining, cancel := v.source.clock.WithTimeout(ctx, joinTimeout)
-	defer cancel()
-	c, err := v.source.join(joining, v.sessionID, func(l line) {
+	c, err := v.source.join(ctx, v.sessionID, func(l line) {
 		v.mu.Lock()
 		defer v.mu.Unlock()
 		if !joined {

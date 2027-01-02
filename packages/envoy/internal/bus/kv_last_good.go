@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,16 @@ import (
 // ErrNoGoodValue says that every value which a bucket still has of a key is spoiled, and that a good one
 // can have stood there before them.
 var ErrNoGoodValue = errors.New("no value that the bucket still has of the key is good")
+
+// ErrStreamAnswered is wrapped by an error of LastGood that came after the stream had answered its first question.
+// The error keeps its own cause and text.
+var ErrStreamAnswered = errors.New("the stream has answered")
+
+type afterFirstAnswer struct{ error }
+
+func (e afterFirstAnswer) Unwrap() error { return e.error }
+
+func (e afterFirstAnswer) Is(target error) bool { return target == ErrStreamAnswered }
 
 // LastGood reads the newest good value of key at the leader of its stream. It is for a bucket that keeps
 // several values of a key because one can be spoiled: whoever may ask the server something can have the
@@ -30,14 +41,27 @@ var ErrNoGoodValue = errors.New("no value that the bucket still has of the key i
 // if key had no value before the spoiled ones. The error is ErrNoGoodValue if nobody can know that, and newest
 // is given with it, for a caller that has the record from elsewhere. It is ErrUnreadableSubject if the leader
 // lists a value that it does not return.
-func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []byte) bool) (last LeaderEntry, newest uint64, err error) {
-	isGood := func(e LeaderEntry) bool { return e.Kind == LeaderPut && good(e.Value) }
+func (kv KeyValue) LastGood(ctx context.Context, key string, good func(LeaderEntry) bool) (last LeaderEntry, newest uint64, err error) {
+	answered := false
+	defer func() {
+		if err != nil && answered {
+			err = afterFirstAnswer{err}
+		}
+	}()
+	isGood := func(e LeaderEntry) bool {
+		answered = true
+		return e.Kind == LeaderPut && good(e)
+	}
 	for range 2 {
 		now, err := kv.valueFromLeader(ctx, key, 0)
 		if err != nil && !LeaderReturnedNoMessage(err) || isGood(now) {
 			return now, now.Revision, err
 		}
+		failed := LeaderFailedToRead(err)
 		listed, most, err := kv.valuesListed(ctx, key)
+		if err == nil && listed == 0 && failed {
+			listed, most, err = kv.valuesListed(ctx, key)
+		}
 		if err != nil {
 			return LeaderEntry{}, 0, err
 		}
@@ -70,7 +94,7 @@ func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []b
 func (kv KeyValue) valuesListed(ctx context.Context, key string) (listed, most int, err error) {
 	ctx, cancel := kv.boundedRead(ctx)
 	defer cancel()
-	page, err := kv.subjectsPageAt(ctx, key, 0)
+	page, err := kv.subjectsPageAt(ctx, key, 0, anyPage)
 	if err == nil {
 		err = answeredByLeader(page.Cluster, page.Config.Replicas)
 	}
@@ -107,10 +131,10 @@ func (kv KeyValue) valueFromLeader(ctx context.Context, key string, from uint64)
 		if err := kv.askLeader(ctx, "STREAM.MSG.GET", key, ask, &answer); err != nil {
 			return stored{}, err
 		}
-		if err := RefuseCrossed(subject, answer.Message.Subject); err != nil {
-			return stored{}, err
+		if err := cmp.Or(RefuseOutside(subject, answer.Message.Subject), refuseBefore(from, answer.Message.Sequence)); err != nil {
+			return stored{}, kv.leaderReadError(key, 0, err)
 		}
-		return answer.Message, refuseOlder(from, answer.Message.Sequence)
+		return answer.Message, nil
 	})
 	if err != nil {
 		return LeaderEntry{}, err

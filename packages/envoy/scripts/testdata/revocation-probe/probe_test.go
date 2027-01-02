@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestRevocationPhaseRejectsLateSend(t *testing.T) {
@@ -744,10 +745,6 @@ func TestEdgeRowsFailEachControl(t *testing.T) {
 	}
 }
 
-type probeRoundTripper func(*http.Request) (*http.Response, error)
-
-func (f probeRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 type observedRequestBody struct {
 	io.ReadCloser
 	reads int
@@ -774,7 +771,7 @@ func TestBatchObservationsMatchTheRequestWithoutReadingItAgain(t *testing.T) {
 	held := transport.hold(func(got []string) bool { return slices.Equal(got, tokens) })
 	close(held.release)
 	var body *observedRequestBody
-	transport.base = probeRoundTripper(func(r *http.Request) (*http.Response, error) {
+	transport.base = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if body.reads != 0 {
 			t.Errorf("the harness read its own batch request %d times before the underlying transport", body.reads)
 		}
@@ -791,7 +788,7 @@ func TestBatchObservationsMatchTheRequestWithoutReadingItAgain(t *testing.T) {
 			Body: io.NopCloser(strings.NewReader(`{"results":[{"answer":{"active":true,"valid_for":6}},{"answer":{"active":true,"valid_for":6}},{"answer":{"active":true,"valid_for":6}}]}`))}, nil
 	})
 	renewer := newRenewer("http://broker.example", "account", transport, tokens, newLedger())
-	renewer.client.Transport = probeRoundTripper(func(r *http.Request) (*http.Response, error) {
+	renewer.client.Transport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		body = &observedRequestBody{ReadCloser: r.Body}
 		r.Body = body
 		return transport.RoundTrip(r)
@@ -827,7 +824,7 @@ func TestBatchRenewalReportsTimeOutsideTheTransport(t *testing.T) {
 			return noFault
 		}
 		transport.setDelay(40 * time.Millisecond)
-		transport.base = probeRoundTripper(func(r *http.Request) (*http.Response, error) {
+		transport.base = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			time.Sleep(50 * time.Millisecond)
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
 				Body: io.NopCloser(strings.NewReader(`{"results":[{"answer":{"active":true,"valid_for":6}}]}`))}, nil
@@ -853,7 +850,7 @@ func TestBatchRenewalReportsTimeOutsideTheTransport(t *testing.T) {
 func TestBatchTransportRefusesMissingObservationTokens(t *testing.T) {
 	t.Parallel()
 	transport := newHolderTransport()
-	transport.base = probeRoundTripper(func(*http.Request) (*http.Response, error) {
+	transport.base = roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		t.Fatal("a batch without observation metadata reached the broker")
 		return nil, nil
 	})
@@ -932,18 +929,81 @@ func TestTheReportFailsAWarmUpWithARefusalAndRenewalsWithoutADelay(t *testing.T)
 }
 
 func TestEachIntervalSchedulesTheValidationsThatTheReportAsksFor(t *testing.T) {
-	for cycle, inAPhase := range checkScheduled {
-		if warm := scheduledBefore(cycle, cycle); warm != checkPopulation {
+	for cycle, inAPhase := range map[time.Duration]int{8 * time.Second: 173600, 6 * time.Second: 231467} {
+		if warm := scheduledBefore(cycle, cycle, checkPopulation); warm != checkPopulation {
 			t.Errorf("a warm-up of %s schedules %d validations, want each of the %d tokens once", cycle, warm, checkPopulation)
 		}
 		for phase := range tenfoldPhases {
 			begins := cycle + time.Duration(phase)*checkSteady
-			if got := scheduledBefore(begins+checkSteady, cycle) - scheduledBefore(begins, cycle); got != inAPhase {
+			if got := scheduledBefore(begins+checkSteady, cycle, checkPopulation) - scheduledBefore(begins, cycle, checkPopulation); got != inAPhase {
 				t.Errorf("at one validation every %s the %s phase schedules %d, want %d", cycle, tenfoldPhases[phase], got, inAPhase)
 			}
 		}
 	}
-	if checkRate(defaultScalarCycle) != 2712.5 {
-		t.Errorf("a run that names no interval offers %g validations a second, want 2712.5", checkRate(defaultScalarCycle))
+	for tokens, want := range map[int]float64{checkPopulation: 2712.5, 43400: 5425, 200: 25} {
+		if rate := checkRate(defaultScalarCycle, tokens); rate != want {
+			t.Errorf("a run of %d tokens that names no interval offers %g validations a second, want %g", tokens, rate, want)
+		}
+	}
+}
+
+func TestTheReportTakesAPhaseThatPlacesItsWholeScheduleAlone(t *testing.T) {
+	const shortSteady = 56 * time.Second
+	for _, cycle := range checkCycles {
+		for _, tokens := range []int{checkPopulation, 43400, 200} {
+			for phase := range tenfoldPhases {
+				begins := cycle + time.Duration(phase)*checkSteady
+				whole := scheduledBefore(begins+checkSteady, cycle, tokens) - scheduledBefore(begins, cycle, tokens)
+				short := scheduledBefore(begins+shortSteady, cycle, tokens) - scheduledBefore(begins, cycle, tokens)
+				for scheduled, want := range map[int]bool{whole: true, whole - 2: false, whole + 2: false, short: false} {
+					if got := placesTheCheck(scheduled, cycle, tokens); got != want {
+						t.Errorf("%d tokens, each every %s: %d validations in the %s phase pass: %t, want %t (the check asks for %g)",
+							tokens, cycle, scheduled, tenfoldPhases[phase], got, want, checkValidations(cycle, tokens))
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestALossRowPassesOnlyWhenTheTokenEndsInTime(t *testing.T) {
+	t.Parallel()
+	at := time.Now()
+	answers := func(from, until, passesUntil time.Duration, refusal string) []decision {
+		var seen []decision
+		for sent := from; sent <= until; sent += 100 * time.Millisecond {
+			d := decision{started: at.Add(sent), decided: at.Add(sent + time.Millisecond), admitted: sent <= passesUntil}
+			if !d.admitted {
+				d.why = refusal
+			}
+			seen = append(seen, d)
+		}
+		return seen
+	}
+	const before, watched = -time.Second, lossWatched
+	for name, row := range map[string]struct {
+		seen []decision
+		at   time.Time
+		last time.Duration
+		says string
+	}{
+		"in time":                {answers(before, watched, 9*time.Second, "401"), at, 9*time.Second + time.Millisecond, ""},
+		"a request passes late":  {answers(before, watched, 10*time.Second, "401"), at, 10*time.Second + time.Millisecond, "later than"},
+		"the token never ends":   {answers(before, watched, watched, "401"), at, watched + time.Millisecond, "later than"},
+		"another refusal":        {answers(before, watched, 9*time.Second, "503"), at, 9*time.Second + time.Millisecond, "neither 200 nor 401"},
+		"nothing passed before":  {answers(before, watched, before-time.Second, "401"), at, 0, "passed before the loss"},
+		"the requests end early": {answers(before, 9*time.Second, 5*time.Second, "401"), at, 5*time.Second + time.Millisecond, "no request was sent"},
+		"no loss":                {answers(before, watched, watched, "401"), time.Time{}, 0, "never committed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			last, wrong := lossJudged(row.seen, row.at)
+			if last != row.last {
+				t.Errorf("the last request passed %s after the loss, want %s", last, row.last)
+			}
+			if said := strings.Join(wrong, "; "); (row.says == "") != (said == "") || !strings.Contains(said, row.says) {
+				t.Errorf("the row fails with %q, want words with %q", said, row.says)
+			}
+		})
 	}
 }

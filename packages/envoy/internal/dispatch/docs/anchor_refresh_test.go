@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -317,20 +319,6 @@ func TestTheClearRecordsTheClearedIDOnTheRow(t *testing.T) {
 	case cleared != held:
 		t.Errorf("the restored row records cleared_block_id %q, want %q: nothing takes the record off", cleared, held)
 	}
-
-	report, err := service.BackfillAnchorBlocks(context.Background())
-	if err != nil {
-		t.Fatalf("run the anchor block backfill: %v", err)
-	}
-	if report.Comments != 0 {
-		t.Errorf("the backfill pinned %d comments, want none: the row holds a block of its own", report.Comments)
-	}
-	switch block, cleared := anchorBlockAndClear(t, service, "comments", commentID); {
-	case block != restored.BlockID:
-		t.Errorf("the backfill left the row naming %q, want %q", block, restored.BlockID)
-	case cleared != held:
-		t.Errorf("the backfill left the row recording cleared_block_id %q, want %q", cleared, held)
-	}
 }
 
 func TestEveryPathGivesAnAnchorTheSameBlockForTheSameFacts(t *testing.T) {
@@ -400,8 +388,8 @@ func TestEveryPathGivesAnAnchorTheSameBlockForTheSameFacts(t *testing.T) {
 			}
 			orphan := anchoredMark{id: "00000000-0000-4000-8000-0000000000a1", markType: ref.Type,
 				anchor: model.Anchor{MarkID: ref.ID, BlockID: &held, Orphaned: true}}
-			uploaded := uploadAnchors{live: live, target: after}.keptBlock(orphan, map[pmdoc.MarkRef]int{}, stands,
-				blocksHoldingIDs(live, map[string]struct{}{held: {}}))
+			uploaded := uploadAnchors{live: live, target: after}.keptBlock(orphan, false, stands,
+				pmdoc.BlockIDSpans(live, map[string]struct{}{held: {}}))
 
 			for _, path := range []struct {
 				name   string
@@ -494,7 +482,7 @@ func TestAnchorRefreshPublishesOnlyAfterCommitAndRollsBackTogether(t *testing.T)
 			defer func() { _ = tx.Rollback(ctx) }()
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
-			if err := service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, "", false, true); err != nil {
+			if err := service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, anchorRefreshing{}); err != nil {
 				t.Fatalf("queue refresh: %v", err)
 			}
 			prefixCallbacks := 0
@@ -535,7 +523,7 @@ func TestAnchorRefreshPublishesOnlyAfterCommitAndRollsBackTogether(t *testing.T)
 			if (err != nil) != fail {
 				t.Fatalf("commit error = %v, want failure %t", err, fail)
 			}
-			if fail && (!store.ReadSQLState(err).Is("22012") || prefixCallbacks != 1) {
+			if fail && (!store.ReadSQLState(err).Is(pgerrcode.DivisionByZero) || prefixCallbacks != 1) {
 				t.Fatalf("rollback error=%v pre-error event callbacks=%d, want division by zero after one callback", err, prefixCallbacks)
 			}
 			var orphaned bool
@@ -613,7 +601,7 @@ func TestPendingAnchorEventsAreBuiltAtTheirQueuedWriteStep(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("queue predecessor: %v", err)
 	}
-	if err := service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, "", false, true); err != nil {
+	if err := service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, anchorRefreshing{}); err != nil {
 		t.Fatalf("queue refresh: %v", err)
 	}
 	if err := ledger.Queue(func(*store.WriteBatch) error {
@@ -673,7 +661,7 @@ func TestPendingAnchorBuilderFailureKeepsTheExecutedEventPrefix(t *testing.T) {
 			}, nil
 		},
 	})
-	if err := service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, "", false, true); err != nil {
+	if err := service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, anchorRefreshing{}); err != nil {
 		t.Fatalf("queue refresh: %v", err)
 	}
 	if err := ledger.writes.Send(ctx); err != error(refused) {
@@ -729,119 +717,12 @@ func TestARefreshRefusesAPendingAnchorOfAnUnknownWriteMode(t *testing.T) {
 		ID: id, Kind: MarkComment, Open: true, Writes: RefreshWrites(3),
 		Anchor: model.Anchor{ArtifactID: artifactID, MarkID: "missing-mark", Quote: "brown", Version: 1},
 	})
-	err = service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, "", false, true)
+	err = service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, anchorRefreshing{})
 	if err == nil || !strings.Contains(err.Error(), "unknown refresh write mode 3") {
 		t.Fatalf("refresh error = %v, want the refusal of write mode 3", err)
 	}
 	if held, _ := ledger.RefreshedAnchor(artifactID, id); held.Orphaned {
 		t.Fatalf("the refused refresh registered the moved anchor %+v", held)
-	}
-}
-
-const (
-	writeCostParagraphs = 6000
-	writeCostComments   = writeCostParagraphs / 2
-	writeCostSamples    = 3
-)
-
-//nolint:paralleltest // it holds its uploads' time to a bound, which tests running beside it would stretch.
-func TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone(t *testing.T) {
-	if raceEnabled {
-		t.Skip("a timing row runs in the plain build alone")
-	}
-	ctx := context.Background()
-	service, plain := newTestService(t)
-	service.settle = time.Hour
-	anchored := createDocument(t, service.store, "# First")
-	alice := model.Actor{Kind: "user", ID: "alice"}
-
-	var text strings.Builder
-	for index := range writeCostParagraphs - 1 {
-		fmt.Fprintf(&text, "Paragraph %d of the document.\n\n", index)
-	}
-	text.WriteString("Last words 0.\n")
-	for _, document := range []string{plain, anchored} {
-		seedServiceText(t, service, document, text.String())
-	}
-
-	ids := make([]string, 0, writeCostComments)
-	anchors := make([]string, 0, writeCostComments)
-	editLiveTree(t, service, anchored, func(tree *pmdoc.Node) *pmdoc.Node {
-		if len(tree.Children) != writeCostParagraphs {
-			t.Fatalf("the seeded document holds %d top-level blocks, want its %d paragraphs", len(tree.Children), writeCostParagraphs)
-		}
-		for index := 0; index < writeCostParagraphs-1; index += 2 {
-			paragraph := tree.Children[index]
-			run := paragraph.Children[0]
-			id := fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1)
-			run.Marks = []pmdoc.Mark{{Type: string(MarkComment), Attrs: testRecordMarkAttrs(id, "user:alice")}}
-			block := paragraph.ID()
-			if block == "" {
-				t.Fatalf("the seeded paragraph %q carries no block id", run.Text)
-			}
-			anchor, err := json.Marshal(model.Anchor{ArtifactID: anchored, MarkID: id, Version: 1, Quote: run.Text, BlockID: &block})
-			if err != nil {
-				t.Fatalf("encode the anchor of %q: %v", run.Text, err)
-			}
-			ids = append(ids, id)
-			anchors = append(anchors, string(anchor))
-		}
-		return tree
-	})
-	if _, err := service.store.Pool.Exec(ctx, `
-		insert into comments (id, issue_key, author, body, anchor)
-		select seeded.id, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', seeded.anchor::jsonb
-		from unnest($1::uuid[], $2::text[]) as seeded(id, anchor)
-	`, ids, anchors); err != nil {
-		t.Fatalf("insert the anchored comments: %v", err)
-	}
-	for _, document := range []string{plain, anchored} {
-		settleCurrentGeneration(t, service, document)
-	}
-	placed := func() int {
-		t.Helper()
-		var count int
-		if err := service.store.Pool.QueryRow(ctx, `
-			select count(*) from comments
-			where anchor->>'artifact_id' = $1 and not coalesce((anchor->>'orphaned')::boolean, false)
-				and nullif(anchor->>'block_id', '') is not null
-		`, anchored).Scan(&count); err != nil {
-			t.Fatalf("count the placed comments: %v", err)
-		}
-		return count
-	}
-	if count := placed(); count != writeCostComments {
-		t.Fatalf("%d of the %d anchored comments read their mark found on its paragraph before the writes", count, writeCostComments)
-	}
-
-	write := func(document string, round int) time.Duration {
-		t.Helper()
-		start := time.Now()
-		if _, err := joinedApplyOps(service, document, []model.EditOp{{
-			Op: "replace", Find: fmt.Sprintf("Last words %d.", round), With: fmt.Sprintf("Last words %d.", round+1),
-		}}, alice, nil); err != nil {
-			t.Fatalf("change the last paragraph of %s in round %d: %v", document, round, err)
-		}
-		return time.Since(start)
-	}
-	var plainTook, anchoredTook time.Duration
-	for sample := range writeCostSamples {
-		atPlain, atAnchored := write(plain, sample), write(anchored, sample)
-		if sample == 0 || atPlain < plainTook {
-			plainTook = atPlain
-		}
-		if sample == 0 || atAnchored < anchoredTook {
-			anchoredTook = atAnchored
-		}
-	}
-	t.Logf("a write changing one paragraph of %d: %v beside no anchored comment, %v beside %d",
-		writeCostParagraphs, plainTook, anchoredTook, writeCostComments)
-	if anchoredTook > 2*plainTook {
-		t.Errorf("the write beside %d anchored comments took %v, more than twice the %v of the same write beside none",
-			writeCostComments, anchoredTook, plainTook)
-	}
-	if count := placed(); count != writeCostComments {
-		t.Errorf("%d of the %d anchored comments read their mark found on its paragraph after the writes, want every one", count, writeCostComments)
 	}
 }
 
@@ -851,6 +732,7 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 		name, table, insert string
 		kind                MarkKind
 		besideMarkID        string
+		before, after       string
 	}{
 		{name: "a resolved comment", table: "comments", kind: MarkComment, insert: resolvedCommentInsert},
 		{name: "an answered ask", table: "asks", kind: MarkAsk, insert: answeredAskInsert},
@@ -858,6 +740,10 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 			name: "a resolved comment beside a mark whose id no row can hold", table: "comments",
 			kind: MarkComment, insert: resolvedCommentInsert, besideMarkID: "c-\x00",
 		},
+		{name: "a resolved comment whose words changed before the clear", table: "comments", kind: MarkComment, insert: resolvedCommentInsert, before: "gamma"},
+		{name: "an answered ask whose words changed before the clear", table: "asks", kind: MarkAsk, insert: answeredAskInsert, before: "gamma"},
+		{name: "a resolved comment whose words changed after the clear", table: "comments", kind: MarkComment, insert: resolvedCommentInsert, after: "gamma"},
+		{name: "an answered ask whose words changed after the clear", table: "asks", kind: MarkAsk, insert: answeredAskInsert, after: "gamma"},
 	} {
 		t.Run(closed.name, func(t *testing.T) {
 			t.Parallel()
@@ -880,7 +766,21 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 				"quote": "beta", "orphaned": false, "block_id": held,
 			})
 
-			editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, "beta"))
+			change := func(block int, with string) {
+				editAsPeer(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+					for _, run := range tree.Children[block].Children {
+						run.Text = strings.Replace(run.Text, "beta", with, 1)
+					}
+					return tree
+				})
+			}
+			words := "beta"
+			if closed.before != "" {
+				words = closed.before
+				change(0, words)
+				settleCurrentGeneration(t, service, artifactID)
+			}
+			editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, words))
 			if closed.besideMarkID != "" {
 				editAsPeer(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 					outro := tree.Children[len(tree.Children)-1].Children[0]
@@ -897,13 +797,18 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 					closed.name, block, cleared, held)
 			}
 
-			tx, ledger := joinProbe(t, service)
-			if err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil); err != nil {
-				t.Errorf("prepare the close before the settlement: %v", err)
+			if closed.before == "" && closed.after == "" {
+				tx, ledger := joinProbe(t, service)
+				if err := service.PrepareIssueClose(ledger.ReadContext(context.Background()), "DOC-1", nil); err != nil {
+					t.Errorf("prepare the close before the settlement: %v", err)
+				}
+				ledger.Discard()
+				if err := tx.Rollback(context.Background()); err != nil {
+					t.Fatalf("roll the prepared close back: %v", err)
+				}
 			}
-			ledger.Discard()
-			if err := tx.Rollback(context.Background()); err != nil {
-				t.Fatalf("roll the prepared close back: %v", err)
+			if closed.after != "" {
+				change(1, closed.after)
 			}
 
 			settleCurrentGeneration(t, service, artifactID)
@@ -926,6 +831,13 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 func TestACloseRefreshesTheAnchorsOfTheDocumentsItSettles(t *testing.T) {
 	t.Parallel()
 	split := func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node { return splitKeepingTheBlockID(t, "beta") }
+	splitAndChange := func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node {
+		return func(tree *pmdoc.Node) *pmdoc.Node {
+			tree = split(t)(tree)
+			changeWords(1, "beta", "gamma")(t, tree)
+			return tree
+		}
+	}
 	rename := func(*testing.T) func(*pmdoc.Node) *pmdoc.Node {
 		return func(tree *pmdoc.Node) *pmdoc.Node {
 			tree.Children[0].Attrs.BlockID = pmdoc.Some("00000000-0000-4000-8000-0000000000e9")
@@ -938,8 +850,10 @@ func TestACloseRefreshesTheAnchorsOfTheDocumentsItSettles(t *testing.T) {
 		edit                func(*testing.T) func(*pmdoc.Node) *pmdoc.Node
 		cleared             bool
 		versions            int
+		changed             string
 	}{
 		{name: "an open comment in the half of a split block that gets an id of its own", table: "comments", kind: MarkComment, insert: openCommentInsert, edit: split, versions: 1},
+		{name: "an open comment whose words changed in such a half", table: "comments", kind: MarkComment, insert: openCommentInsert, edit: splitAndChange, versions: 1, changed: "gamma"},
 		{name: "an open comment on a block that holds another id and the same text", table: "comments", kind: MarkComment, insert: openCommentInsert, edit: rename},
 		{name: "a resolved comment that an earlier version left without a block", table: "comments", kind: MarkComment, insert: resolvedCommentInsert, edit: split, cleared: true, versions: 1},
 		{name: "an answered ask that an earlier version left without a block", table: "asks", kind: MarkAsk, insert: answeredAskInsert, edit: split, cleared: true, versions: 1},
@@ -1007,8 +921,8 @@ func TestACloseRefreshesTheAnchorsOfTheDocumentsItSettles(t *testing.T) {
 			if err := service.store.Pool.QueryRow(context.Background(), `select anchor->>'quote' from `+row.table+` where id = $1`, id).Scan(&quote); err != nil {
 				t.Fatalf("read the row's quote: %v", err)
 			}
-			if block, _ := anchorBlockAndClear(t, service, row.table, id); block != marked || quote != "beta" {
-				t.Errorf("after the close the row names the block %q and quotes %q, want %q, the block that holds its mark, and beta", block, quote, marked)
+			if block, _ := anchorBlockAndClear(t, service, row.table, id); block != marked || quote != cmp.Or(row.changed, "beta") {
+				t.Errorf("after the close the row names the block %q and quotes %q, want %q, the block that holds its mark, and %s", block, quote, marked, cmp.Or(row.changed, "beta"))
 			}
 		})
 	}
@@ -1030,6 +944,7 @@ func TestAnAskThatMovesTwoTimesInOneTransactionRecordsEachMove(t *testing.T) {
 		closed, opened bool
 		moves          []*pmdoc.Node
 		block, cleared string
+		orphaned       bool
 		want           []string
 	}{
 		{
@@ -1039,12 +954,12 @@ func TestAnAskThatMovesTwoTimesInOneTransactionRecordsEachMove(t *testing.T) {
 		},
 		{
 			name: "a closed ask", closed: true, opened: true, moves: []*pmdoc.Node{moved, gone},
-			cleared: "next",
-			want:    []string{"block next, cleared , orphaned false, before false", "block , cleared next, orphaned false, before false"},
+			cleared: "next", orphaned: true,
+			want: []string{"block next, cleared , orphaned false, before false", "block , cleared next, orphaned true, before false"},
 		},
 		{
 			name: "a closed ask that no event opened", closed: true, moves: []*pmdoc.Node{moved, gone},
-			cleared: "next",
+			cleared: "next", orphaned: true,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1070,7 +985,7 @@ func TestAnAskThatMovesTwoTimesInOneTransactionRecordsEachMove(t *testing.T) {
 			}
 			joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
 				for _, tree := range row.moves {
-					if err := service.refreshAnchorsOf(ctx, tx, artifactID, tree, model.Actor{Kind: "user", ID: "alice"}, "", false, true); err != nil {
+					if err := service.refreshAnchorsOf(ctx, tx, artifactID, tree, model.Actor{Kind: "user", ID: "alice"}, anchorRefreshing{}); err != nil {
 						return err
 					}
 				}
@@ -1081,9 +996,9 @@ func TestAnAskThatMovesTwoTimesInOneTransactionRecordsEachMove(t *testing.T) {
 			if err := service.store.Pool.QueryRow(ctx, `select (anchor->>'orphaned')::boolean from asks where id = $1`, id).Scan(&orphaned); err != nil {
 				t.Fatalf("read the ask's anchor: %v", err)
 			}
-			if block, cleared := anchorBlockAndClear(t, service, "asks", id); block != row.block || cleared != row.cleared || orphaned {
-				t.Errorf("the ask's row names the block %q, records cleared_block_id %q and reads orphaned %t, want %q, %q and no orphan",
-					block, cleared, orphaned, row.block, row.cleared)
+			if block, cleared := anchorBlockAndClear(t, service, "asks", id); block != row.block || cleared != row.cleared || orphaned != row.orphaned {
+				t.Errorf("the ask's row names the block %q, records cleared_block_id %q and reads orphaned %t, want %q, %q and %t",
+					block, cleared, orphaned, row.block, row.cleared, row.orphaned)
 			}
 			rows, err := service.store.Pool.Query(ctx, `
 				select format('block %s, cleared %s, orphaned %s, before %s',

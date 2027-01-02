@@ -17,6 +17,7 @@ import {
   rejectSuggestion,
   resolveComment,
 } from "./api";
+import { setDefaultFont } from "./default-font";
 import {
   actionBar,
   barAction,
@@ -141,6 +142,7 @@ test("the selection bar comments, suggests, and asks on marks that both users se
       "Suggest",
       "Ask",
       "Define",
+      "Quote reply q",
     ]);
     await barAction(alicePage, "Comment");
     const cancelledComposer = alicePage.getByRole("form", { name: "Comment composer" });
@@ -723,6 +725,57 @@ test("margin ask composer sends option choices that the inbox records as a selec
   }
 });
 
+// SLOW(>=2s): Opens the form of an ask by touch and by mouse, and reads it in two windows.
+test("Remove stands beside the boxes of an ask's option, and below them where a narrow window and a large font leave no room", async ({
+  browser,
+}) => {
+  await createProject({ key: "ASK", name: "Ask options" });
+  const issue = await createIssue({
+    project: "ASK",
+    spec: initialMarkdown,
+    title: "Choose a direction",
+  });
+  for (const hasTouch of [true, false]) {
+    const alice = await asUser(browser, "alice", {
+      hasTouch,
+      viewport: { height: 800, width: 1024 },
+    });
+    try {
+      const page = await alice.newPage();
+      await page.goto(`/issues/${issue.key}/spec`);
+      await selectEditorText(page, "brown");
+      await barAction(page, "Ask");
+      const form = composer(page);
+      const place = async (width: number) => {
+        const question = await form.getByLabel("Question").boundingBox();
+        const label = await form.getByLabel("Option 1 label").boundingBox();
+        const description = await form.getByLabel("Option 1 description").boundingBox();
+        const remove = await form.getByRole("button", { name: "Remove option 1" }).boundingBox();
+        if (question === null || label === null || description === null || remove === null) {
+          return "not drawn";
+        }
+        return {
+          below: remove.y >= description.y + description.height,
+          beside: remove.x >= label.x + label.width,
+          fits: label.width <= question.width && remove.x + remove.width <= width,
+        };
+      };
+      for (const { below, font, width } of [
+        { below: false, font: 16, width: 390 },
+        { below: true, font: 32, width: 280 },
+      ]) {
+        await setDefaultFont(page, font);
+        await page.setViewportSize({ height: 800, width });
+        await expect
+          .poll(() => place(width), { message: `${font} px font, ${hasTouch ? "touch" : "mouse"}` })
+          .toEqual({ below, beside: !below, fits: true });
+      }
+    } finally {
+      await alice.close();
+    }
+  }
+});
+
 test("a viewer who opens the issue after an anchored ask is answered sees it in the margin", async ({
   browser,
 }, testInfo) => {
@@ -1039,7 +1092,7 @@ test.describe("margin ask reads", () => {
     const whole = issueAskReads(issue.key).whole;
     let refusedReads = 0;
     await page.route(whole, async (route) => {
-      await route.fulfill({ status: 422, json: { code: "UNPROCESSABLE", message: "Refused" } });
+      await route.fulfill({ status: 503, json: { code: "UNAVAILABLE", error: "no" } });
       refusedReads += 1;
     });
     const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);

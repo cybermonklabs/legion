@@ -17,7 +17,7 @@ func holdRoomsResident(t *testing.T, service *Service) {
 	t.Helper()
 	if rooms := service.srv.Rooms(); len(rooms) > 0 {
 		t.Fatalf("hold the rooms resident before any room loads: the service already holds %d room(s), %v, "+
-			"and ygo's idle sweeper reads the timeout from the first one", len(rooms), rooms)
+			"and the first one arms the idle pass with the timeout", len(rooms), rooms)
 	}
 	service.srv.RoomIdleTimeout = heldRoomIdleTimeout
 }
@@ -44,8 +44,8 @@ type roomPeer struct {
 func newRoomPeer(t *testing.T, service *Service, artifactID string, conn uint64, actor model.Actor, sent map[string]bool) *roomPeer {
 	t.Helper()
 	if timeout := service.srv.RoomIdleTimeout; timeout < heldRoomIdleTimeout {
-		t.Fatalf("a peer of %s on a service whose rooms idle out after %v: ygo's idle sweep retires the room "+
-			"under the peer once a run outlasts that; call holdRoomsResident(t, service) before its first room loads",
+		t.Fatalf("a peer of %s on a service whose rooms idle out after %v: the idle pass can close the room "+
+			"before the peer is on it; call holdRoomsResident(t, service) before its first room loads",
 			actor.ID, timeout)
 	}
 	if err := service.warmLiveDocument(t.Context(), artifactID); err != nil {
@@ -113,6 +113,16 @@ func (p *roomPeer) send(edit func(txn *crdt.Transaction)) {
 
 func (p *roomPeer) editTree(edit func(*pmdoc.Node) *pmdoc.Node) {
 	p.t.Helper()
+	p.editTreeStamped(edit, func(tree *pmdoc.Node) { pmdoc.EnsureBlockIDs(tree) })
+}
+
+func (p *roomPeer) editTreeAsAnOldPage(edit func(*pmdoc.Node) *pmdoc.Node) {
+	p.t.Helper()
+	p.editTreeStamped(edit, func(tree *pmdoc.Node) { pmdoc.StampMissingBlockIDs(tree, tree) })
+}
+
+func (p *roomPeer) editTreeStamped(edit func(*pmdoc.Node) *pmdoc.Node, stamp func(*pmdoc.Node)) {
+	p.t.Helper()
 	tree, err := treeOf(p.doc)
 	if err != nil {
 		p.t.Fatalf("read the peer's document: %v", err)
@@ -121,7 +131,7 @@ func (p *roomPeer) editTree(edit func(*pmdoc.Node) *pmdoc.Node) {
 	if want == nil {
 		return
 	}
-	pmdoc.EnsureBlockIDs(want)
+	stamp(want)
 	var updateErr error
 	p.send(func(txn *crdt.Transaction) { updateErr = pmdoc.Update(txn, p.fragment, want) })
 	if updateErr != nil {

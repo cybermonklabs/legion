@@ -7,12 +7,20 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
 // RequestRole owns no relation and cannot bypass row security.
 const RequestRole = "dispatch_app"
+
+// OpenRole has the rights of RequestRole, and no policy hides a row from it. A request works as it only while row security
+// is off and nobody is limited (public.dispatch_role_for_build), and only for a build of step 2 or later: it has no right
+// on a table that is closed to requests, and a handler of a build of step 1 may still read one.
+const OpenRole = "dispatch_open"
+
+var requestRoles = []string{RequestRole, OpenRole}
 
 // LimitedReaderRole identifies the read login without granting it additional privileges.
 const LimitedReaderRole = "dispatch_row_limited"
@@ -72,6 +80,21 @@ type ViewerSource func(context.Context) (*PreparedViewer, error)
 // Its returned context carries transaction-local caller state; failure rolls back before BeginTx returns.
 type TransactionViewerSource func(context.Context, pgx.Tx, pgx.TxOptions) (context.Context, *PreparedViewer, error)
 
+// TransactionViewerRestartError requests a new snapshot after bounded work outside the transaction.
+// The first Deadline bounds every restart of one Begin call. Expired is its deadline's cause.
+// AfterRollback runs only after the failed attempt releases its connection.
+type TransactionViewerRestartError struct {
+	Deadline      time.Time
+	Expired       error
+	AfterRollback func(context.Context) error
+}
+
+func (*TransactionViewerRestartError) Error() string {
+	return "store: the transaction viewer requires a new snapshot"
+}
+
+type transactionViewerAttemptKey struct{}
+
 type scopeKey struct{}
 type transactionViewerSourceKey struct{}
 
@@ -79,16 +102,6 @@ type scope struct {
 	system bool
 	fixed  bool
 	viewer ViewerSource
-}
-
-// WithViewerSource installs an ordinary viewer source, replacing any system-work mark.
-func WithViewerSource(ctx context.Context, source ViewerSource) context.Context {
-	return context.WithValue(ctx, scopeKey{}, &scope{viewer: source})
-}
-
-// WithTransactionViewerSource installs the resolver called at every explicit request transaction boundary.
-func WithTransactionViewerSource(ctx context.Context, source TransactionViewerSource) context.Context {
-	return context.WithValue(ctx, transactionViewerSourceKey{}, source)
 }
 
 // WithViewer installs a fixed viewer, including for standalone callers with no authoritative grant source.
@@ -100,15 +113,6 @@ func WithViewer(ctx context.Context, viewer Viewer) context.Context {
 // WithSystemWork routes SQL given to a request pool through its owner-authorized system pool.
 func WithSystemWork(ctx context.Context) context.Context {
 	return context.WithValue(ctx, scopeKey{}, &scope{system: true})
-}
-
-// SetViewer replaces all five transaction-local settings without changing the transaction's role.
-func SetViewer(ctx context.Context, tx pgx.Tx, viewer Viewer) error {
-	prepared, err := Prepare(viewer)
-	if err != nil {
-		return err
-	}
-	return installViewer(ctx, tx, &viewerSettings{PreparedViewer: prepared, form: keepingRole})
 }
 
 func installViewer(ctx context.Context, tx pgx.Tx, settings *viewerSettings) error {
@@ -131,7 +135,16 @@ const viewerSettingsSQL = `set_config('dispatch.viewer_sees', $1, true), set_con
 
 const buildStep = "1"
 
-const requestRoleSQL = `set_config('role', coalesce(public.dispatch_role_for_build(` + buildStep + `), '` + RequestRole + `'), true)`
+const requestRoleSQL = `set_config('role', set_config('dispatch.request_role', ` +
+	`coalesce(public.dispatch_role_for_build(` + buildStep + `), '` + RequestRole + `'), true), true)`
+
+// MayHideSQL says whether the row policies may hide something from somebody: row security is on, or a person is limited. It
+// is for the server's own work, which has no viewer and no step of a build to ask for a role with. In doubt it says yes. It
+// says nothing of a private project, which the server's own checks hide while row security is off.
+const MayHideSQL = `public.dispatch_may_hide()`
+
+const keptRoleSQL = `set_config('role', case current_setting('dispatch.request_role', true) ` +
+	`when '` + OpenRole + `' then '` + OpenRole + `' when 'none' then 'none' else '` + RequestRole + `' end, true)`
 
 type settingsForm int
 
@@ -156,27 +169,10 @@ func (s *viewerSettings) statement() *pgx.QueuedQuery {
 	return &pgx.QueuedQuery{SQL: settingsSQL[s.form], Arguments: s.args}
 }
 
-func (s *viewerSettings) beginQuery(options pgx.TxOptions) string {
+func (s *viewerSettings) literalStatement() string {
 	literals := make([]string, 0, 2*settingCount)
 	for index, value := range s.settings {
 		literals = append(literals, "$"+strconv.Itoa(index+1), QuoteLiteral(value))
 	}
-	return beginSQL(options) + "; " + strings.NewReplacer(literals...).Replace(settingsSQL[s.form])
-}
-
-func beginSQL(options pgx.TxOptions) string {
-	if options.BeginQuery != "" {
-		return options.BeginQuery
-	}
-	begin := "begin"
-	if options.IsoLevel != "" {
-		begin += " isolation level " + string(options.IsoLevel)
-	}
-	if options.AccessMode != "" {
-		begin += " " + string(options.AccessMode)
-	}
-	if options.DeferrableMode != "" {
-		begin += " " + string(options.DeferrableMode)
-	}
-	return begin
+	return strings.NewReplacer(literals...).Replace(settingsSQL[s.form])
 }

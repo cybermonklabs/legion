@@ -1,0 +1,15 @@
+# nats-calls-copy-with-its-own-index-reading: each get of a copy reads the identity and the index of the mailboxes once more.
+# package: ./internal/catchup/calls/
+# must fail: TestAPageAsksForEachValueAndEachCopyOnce
+--- a/packages/envoy/internal/catchup/stores/mailbox_page.go
++++ b/packages/envoy/internal/catchup/stores/mailbox_page.go
+@@ -30,6 +30,9 @@
+ // Read asks the leader once for the entry at seq. What it returns counts only once Close has agreed. MissingNumber
+ // tells the error of a number that is not there, which proves no loss.
+ func (p *MailboxPage) Read(ctx context.Context, seq uint64) (bus.StreamValue, error) {
++	if _, err := p.store.ReadMailboxIdentity(ctx); err != nil {
++		return bus.StreamValue{}, err
++	}
+ 	got, err := bus.ReadExactValue(ctx, p.store.api, native.MailboxStream, seq)
+ 	if err != nil {
+ 		return bus.StreamValue{}, err

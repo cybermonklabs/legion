@@ -1,16 +1,16 @@
 diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
 --- a/tests/models/role-move/role_move.qnt
 +++ b/tests/models/role-move/role_move.qnt
-@@ -516,7 +516,7 @@
-     val values = now.roleCut.get(side)
+@@ -518,7 +518,7 @@
      val found = newest(values)
      if (p.phase == "reads") all { found.number <= n, turnsTo(p, if (found.number == 0) "empties" else "writes", found, now) }
--    else if (p.phase == "asks") all { not(now.lost) or now.note.number == n, turnsTo(p, "writes", p.over, now) }
-+    else if (p.phase == "asks") all { true, turnsTo(p, "writes", p.over, now) }
+     else if (p.phase == "asks")
+-      all { not(now.lost) or (if (signs(p) < 0) isApart else now.note.number == n), turnsTo(p, "writes", p.over, now) }
++      all { true, turnsTo(p, "writes", p.over, now) }
      else if (found != p.over) turnsTo(p, "reads", NO_VALUE, now)
      else if (p.phase == "empties")
        val v = freshValue(p, side, 0)
-@@ -626,7 +626,7 @@
+@@ -630,7 +630,7 @@
      val there = other(p.leaves)
      if (p.at == "cut off the mail there") cutOffMail(p, there, p.number, "cut off the roles there")
      else if (p.at == "cut off the roles there") cutOffHolders(p, there, p.number, "look")

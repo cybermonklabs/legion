@@ -41,6 +41,39 @@ test("inherited identities distinguish predecessor mailboxes and retain repeat i
   expect(deadLetterIdentity(first)).toBe(deadLetterIdentity(repeat));
 });
 
+test("a refusal without a sender is a record in each of the three forms", () => {
+  const rows = vectors.records.filter((row) => !("sender_routing" in row.record));
+  expect(new Set(rows.map((row) => row.record.form))).toEqual(
+    new Set(["session", "role", "inherited"])
+  );
+  for (const row of rows) {
+    const got = decodeDeadLetter(row.json);
+    expect("sender_routing" in got).toBe(false);
+    expect(encodeDeadLetter(got)).toBe(row.json);
+  }
+});
+
+for (const form of ["session", "role", "inherited"]) {
+  const base = vectors.records.find((row) => row.record.form === form)?.record;
+  for (const row of vectors.reasons as {
+    name: string;
+    reason: DeadLetter["reason"];
+    refused?: string;
+  }[]) {
+    test(`the ${form} form ${row.refused === undefined ? "keeps" : "refuses"} ${row.name}`, () => {
+      const letter = { ...base, reason: row.reason } as DeadLetter;
+      const body = JSON.stringify(letter);
+      if (row.refused === undefined) {
+        expect(decodeDeadLetter(body).reason).toEqual(row.reason);
+        expect(decodeDeadLetter(encodeDeadLetter(letter)).reason).toEqual(row.reason);
+        return;
+      }
+      expect(refusalOf(() => decodeDeadLetter(body))).toEndWith(row.refused);
+      expect(refusalOf(() => encodeDeadLetter(letter))).toEndWith(row.refused);
+    });
+  }
+}
+
 const HOLDER_KEYS = ["holder", "holder_epoch"];
 
 function vectorNamed(name: string): { record: Record<string, unknown>; identity: string } {

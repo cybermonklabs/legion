@@ -26,14 +26,15 @@ var full = []string{"maximum bytes exceeded", "maximum messages exceeded", "maxi
 var missing = []error{
 	ErrLimit, nats.ErrNoResponders, jetstream.ErrNoStreamResponse, nats.ErrTimeout, nats.ErrDisconnected, nats.ErrReconnectBufExceeded,
 	bus.ErrNotFromLeader, bus.ErrOtherAnswer,
-	jetstream.ErrInvalidJSAck, jetstream.ErrInvalidJetStreamResponse, jetstream.ErrConsumerCreationResponseEmpty,
+	jetstream.ErrInvalidJSAck, jetstream.ErrInvalidJetStreamResponse, jetstream.ErrConsumerCreationResponseEmpty, jetstream.ErrConsumerResetResponseEmpty,
 }
 
 // Is reports whether err is a missing answer, an answer that only the stream's leader could have given and
 // another server gave, the answer to another request, or an answer that the server could not take the
 // request for now (kvpublish.Unavailable). A full stream and a message too large for it come under one of
-// those codes too, and are answers: asking again changes nothing. The end of the sender's own context is no
-// missing answer.
+// those codes too, and are answers: asking again changes nothing. That the leader holds no such message, or
+// that its store cannot read it (bus.LeaderReturnedNoMessage), is an answer as well. The end of the sender's
+// own context is no missing answer.
 func Is(err error) bool {
 	for _, answerless := range missing {
 		if errors.Is(err, answerless) {
@@ -64,14 +65,22 @@ func Ask[T any](ctx context.Context, limit time.Duration, request func(context.C
 	return answer, err
 }
 
-// Acked returns nil where ack can answer a write to stream whose sender knew of number known there, and an
-// error that wraps bus.ErrOtherAnswer where it cannot. The answer to another write to the same stream passes
-// where its number is higher: nothing in it shows whose it is.
-func Acked(ack *jetstream.PubAck, stream string, known uint64) error {
-	if ack.Stream != stream || ack.Sequence <= known {
-		return fmt.Errorf("%w: a write to %s above %d was answered with %d of %s", bus.ErrOtherAnswer, stream, known, ack.Sequence, ack.Stream)
+// Publisher sends a message to a stream and gives the stream's answer; jetstream.JetStream is one.
+type Publisher interface {
+	PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error)
+}
+
+// Write sends msg to stream once, as Ask does, for a sender that knows of number known there. An answer that
+// names another stream, or no higher number, wraps bus.ErrOtherAnswer. The answer to another write to the same
+// stream passes where its number is higher: nothing in it shows whose it is.
+func Write(ctx context.Context, js Publisher, msg *nats.Msg, stream string, known uint64, limit time.Duration) (*jetstream.PubAck, error) {
+	ack, err := Ask(ctx, limit, func(ctx context.Context) (*jetstream.PubAck, error) {
+		return js.PublishMsg(ctx, msg, jetstream.WithRetryAttempts(0))
+	})
+	if err == nil {
+		err = bus.RefuseCrossedAck(ack, stream, known)
 	}
-	return nil
+	return ack, err
 }
 
 // Kind is what a Note is about.

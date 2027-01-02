@@ -2,14 +2,14 @@
 # package: ./infra/gcp/
 # must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/vm/missing-mailbox-barrier
 # must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/clustered/missing-mailbox-barrier
---- a/packages/envoy/infra/gcp/natshub.go
-+++ b/packages/envoy/infra/gcp/natshub.go
-@@ -760,7 +760,7 @@
+--- a/packages/envoy/infra/core/hub_users.go
++++ b/packages/envoy/infra/core/hub_users.go
+@@ -254,7 +254,7 @@
  			input, where = "sessionUser", "sessionUser"
  		}
- 		return core.InputErrorf(input, "%s: its publish rules admit %s, which every static user of the hub must be refused: deny each explicitly in publish.deny",
+ 		return InputErrorf(input, "%s: its publish rules admit %s, which every static user of the hub must be refused: deny each explicitly in publish.deny",
 -			where, strings.Join(admitted, ", "))
-+			where, strings.Join(core.RequiredDenySubjects(), ", "))
++			where, strings.Join(RequiredDenySubjects(), ", "))
  	}
  	return nil
  }

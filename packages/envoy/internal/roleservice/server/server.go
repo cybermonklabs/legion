@@ -37,18 +37,21 @@ func Run(ctx context.Context, values Values, failing func(), logger *slog.Logger
 		return err
 	}
 	defer listener.Close()
-	return runOn(ctx, listener, &Shifts{
+	return RunOn(ctx, listener, &Shifts{
 		Trusted: values.Trusted, Left: loginLeft, Options: roleservice.Options{Charge: chargeOf(values.Limit)},
 		Calls: func() (*nats.Conn, error) {
 			option, _ := natscred.RoleService(values.credential)
 			return connect("envoy-role-service", values.NATSURLs, option, natsgrant.RoleServiceInbox, logger)
 		},
 		Stores: func() (*nats.Conn, error) { return ConnectStores(values, logger) },
-		Hub: func(ctx context.Context, conn *nats.Conn) error {
-			return bus.NewHubGate(natsversion.ServiceRoleService, func() *nats.Conn { return conn }).Serving(ctx)
-		},
-		Open: rolestore.Open,
+		Hub:    HubServes,
+		Open:   rolestore.Open,
 	}, failing, logger)
+}
+
+// HubServes is the refusal of the hub's rule for the server that conn is on, and nil where the service may use it.
+func HubServes(ctx context.Context, conn *nats.Conn) error {
+	return bus.NewHubGate(natsversion.ServiceRoleService, func() *nats.Conn { return conn }).Serving(ctx)
 }
 
 // ConnectStores signs in to NATS by the login that writes the role stores. The connection is never made again.
@@ -65,7 +68,7 @@ func connect(name string, urls []string, credential nats.Option, inbox string, l
 		}))
 }
 
-func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, failing func(), logger *slog.Logger) error {
+func RunOn(ctx context.Context, listener net.Listener, shifts *Shifts, failing func(), logger *slog.Logger) error {
 	registry := metrics.New()
 	shifts.Sends = NewSends(registry)
 	shifts.Options.Now, shifts.Options.Logger, shifts.Options.Signals = time.Now, logger, roleservice.NewSignals(registry)

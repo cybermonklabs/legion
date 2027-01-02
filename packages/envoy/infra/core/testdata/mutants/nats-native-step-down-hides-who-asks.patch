@@ -1,0 +1,14 @@
+# nats-native-step-down-hides-who-asks: the report of a moved leader names the account and not the login.
+# package: ./infra/core/
+# must fail: TestAReportNamesWhoMadeTheChange
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -162,7 +162,7 @@
+ 	for a := range n.accounts {
+ 		for i := range n.accounts[a].ServiceImports {
+ 			imported := &n.accounts[a].ServiceImports[i]
+-			imported.Share = strings.HasPrefix(imported.Subject, jsAPI)
++			imported.Share = strings.HasPrefix(imported.Subject, jsAPI) && n.accounts[a].Name != StepDownAccount
+ 		}
+ 	}
+ 	if n.err != nil {

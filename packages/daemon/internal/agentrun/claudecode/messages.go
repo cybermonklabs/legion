@@ -21,6 +21,7 @@ const (
 	noSession      = -32002
 	claudeIsGone   = "Please start a new session."
 	internalPrefix = "Internal error: "
+	longestTimeout = float64(24 * time.Hour / time.Millisecond)
 )
 
 type turn struct {
@@ -35,12 +36,20 @@ type result struct {
 	Failed  bool     `json:"is_error"`
 	Status  int      `json:"api_error_status"`
 	Subtype string   `json:"subtype"`
+	Stop    string   `json:"stop_reason"`
+	End     string   `json:"terminal_reason"`
 	Text    string   `json:"result"`
 	Errors  []string `json:"errors"`
 	ID      string   `json:"uuid"`
 	Origin  origin   `json:"origin"`
 	Prompts []string `json:"user_message_uuids"`
 }
+
+func (r result) said() string {
+	return cmp.Or(r.Text, strings.Join(r.Errors, " "), r.Subtype)
+}
+
+var full = []string{"prompt_too_long", "blocking_limit", "rapid_refill_breaker"}
 
 var ownWork = []string{"task-notification", "peer", "coordinator", "observer", "observer-activity"}
 
@@ -55,31 +64,45 @@ func (r result) prompt() string {
 	}
 }
 
-// Update reads the model of the turn, and whether Claude Code works.
+// Update reads the model of the turn and which subagents it has. Text, thoughts and tool calls say nothing of the turn:
+// only a request to the model is work, and Extension reads those. What a subagent says on its own session says nothing
+// either.
 func (c *Claude) Update(update acpclient.Update) agentrun.Signal {
+	if c.Nested(update) {
+		return agentrun.Signal{}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch update.Kind {
-	case "usage_update":
+	case "subagent_update", "compaction_update", "usage_update":
 		var params struct {
 			Update struct {
-				Meta struct {
+				Session acp.SessionId `json:"sessionId"`
+				Meta    struct {
 					Model string `json:"_claude/model"`
 				} `json:"_meta"`
 			} `json:"update"`
 		}
-		if json.Unmarshal(update.Raw, &params) == nil && params.Update.Meta.Model != "" {
-			c.turn.model = params.Update.Meta.Model
+		if json.Unmarshal(update.Raw, &params) != nil {
+			return agentrun.Signal{}
 		}
-	case "agent_message_chunk", "agent_thought_chunk", "tool_call":
-		return agentrun.Signal{Working: true}
+		if child := params.Update.Session; child != "" {
+			c.children[child] = true
+		}
+		c.turn.model = cmp.Or(params.Update.Meta.Model, c.turn.model)
 	}
 	return agentrun.Signal{}
 }
 
-// Nested says whether the adapter marks the update as one of a subagent, with the tool call that
-// started it.
+// Nested says whether the update is one of a subagent's own session, or has the adapter's mark for one,
+// the tool call that started the subagent.
 func (c *Claude) Nested(update acpclient.Update) bool {
+	c.mu.Lock()
+	child := c.children[update.SessionID]
+	c.mu.Unlock()
+	if child {
+		return true
+	}
 	var params struct {
 		Update struct {
 			Meta struct {
@@ -92,9 +115,39 @@ func (c *Claude) Nested(update acpclient.Update) bool {
 	return json.Unmarshal(update.Raw, &params) == nil && params.Update.Meta.Claude.Parent != ""
 }
 
+var waiting = []string{"Agent", "Task", "TaskOutput", "Workflow"}
+
+// Call gives the tool of a call as the adapter names it, and the time limit in its input, in milliseconds. A
+// call starts with an empty input, and an update brings the whole one.
+func (c *Claude) Call(update acpclient.Update) agentrun.ToolCall {
+	var params struct {
+		Update struct {
+			Input struct {
+				Timeout float64 `json:"timeout"`
+			} `json:"rawInput"`
+			Meta struct {
+				Claude struct {
+					Tool string `json:"toolName"`
+				} `json:"claudeCode"`
+			} `json:"_meta"`
+		} `json:"update"`
+	}
+	_ = json.Unmarshal(update.Raw, &params)
+	tool := params.Update.Meta.Claude.Tool
+	read := agentrun.ToolCall{Name: tool, Waits: slices.Contains(waiting, tool)}
+	if tool == "Bash" || tool == "TaskOutput" {
+		read.Deadline = time.Duration(max(0, min(params.Update.Input.Timeout, longestTimeout))) * time.Millisecond
+	}
+	return read
+}
+
 // Extension reads Claude Code's own messages, which the adapter passes on. A result that names a
 // prompt answers it, and so does one whose work Claude Code did not start itself: the adapter tells
-// them apart in the same way.
+// them apart in the same way. Claude Code asks the model when it says that it requests, retries a request or compacts.
+// A list of the background tasks names all that run, so it takes the place of the one before. Each task in it
+// counts for Busy and for Background unless it says that it is ambient; a list with no array of tasks changes nothing
+// there, so that a broken one can only hold the actor, never free it. The end of a task that is not ambient, and that
+// Claude Code tells with no reason, is owed a turn until Claude Code's next idle (see Busy).
 func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if method != rawMessage {
 		return agentrun.Signal{}
@@ -102,12 +155,21 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 	var raw struct {
 		Message json.RawMessage `json:"message"`
 	}
+	type listed struct {
+		ID          string `json:"task_id"`
+		Description string `json:"description"`
+		Parent      string `json:"parent_task_id"`
+		Ambient     any    `json:"ambient"`
+		Type        string `json:"task_type"`
+	}
 	var message struct {
 		Type    string `json:"type"`
 		Subtype string `json:"subtype"`
 		State   string `json:"state"`
 		Command string `json:"command_uuid"`
 		Status  int    `json:"error_status"`
+		Phase   string `json:"status"`
+		Prompts []any  `json:"user_message_uuids"`
 	}
 	if json.Unmarshal(params, &raw) != nil || json.Unmarshal(raw.Message, &message) != nil {
 		return agentrun.Signal{}
@@ -119,11 +181,80 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		if message.State == "running" {
 			c.turn = turn{}
 		}
-		return agentrun.Signal{Running: message.State == "running", Idle: message.State == "idle"}
+		idle := message.State == "idle" && !(c.owed && c.worked)
+		c.owed = false
+		if message.State == "idle" {
+			c.taskEnded = false
+		}
+		if idle {
+			c.unread, c.missed = c.unread[c.missed:], 0
+		}
+		return agentrun.Signal{Running: message.State == "running", Idle: idle}
+	case message.Subtype == "status" && message.Phase == "requesting":
+		c.unread, c.missed, c.worked = nil, 0, true
+		return agentrun.Signal{Running: len(message.Prompts) == 0, Asked: true}
+	case message.Subtype == "status" && message.Phase == "compacting":
+		c.worked = true
+		return agentrun.Signal{Running: true, Asked: true}
 	case message.Type == "command_lifecycle" && message.State == "started":
 		return agentrun.Signal{Took: message.Command}
 	case message.Subtype == "api_retry":
 		c.turn.status = message.Status
+		return agentrun.Signal{Asked: true}
+	case message.Type == "system" && message.Subtype == "background_tasks_changed":
+		var list struct {
+			Tasks *[]json.RawMessage `json:"tasks"`
+		}
+		if json.Unmarshal(raw.Message, &list) != nil || list.Tasks == nil {
+			return agentrun.Signal{}
+		}
+		c.tasks = 0
+		for _, entry := range *list.Tasks {
+			var task struct {
+				Ambient any `json:"ambient"`
+			}
+			if json.Unmarshal(entry, &task) != nil || task.Ambient != true {
+				c.tasks++
+			}
+		}
+		var named struct {
+			Tasks []listed `json:"tasks"`
+		}
+		if json.Unmarshal(raw.Message, &named) != nil {
+			return agentrun.Signal{}
+		}
+		before := c.jobs
+		c.jobs, c.subagents = nil, false
+		for _, task := range named.Tasks {
+			c.subagents = c.subagents || task.Type == "local_agent"
+			if task.Ambient == true || slices.ContainsFunc(named.Tasks, func(other listed) bool { return other.ID == task.Parent }) {
+				continue
+			}
+			run := "job:" + task.ID + "#"
+			job := agentrun.Job{ID: run + strconv.FormatInt(time.Now().UnixMilli(), 10), Name: task.Description + " (" + task.ID + ")"}
+			if task.Parent != "" {
+				job.Name += " of the subagent " + task.Parent
+			}
+			if at := slices.IndexFunc(before, func(known agentrun.Job) bool { return strings.HasPrefix(known.ID, run) }); at >= 0 {
+				job.ID = before[at].ID
+			}
+			c.jobs = append(c.jobs, job)
+		}
+		for _, job := range before {
+			if !slices.ContainsFunc(named.Tasks, func(runs listed) bool { return strings.HasPrefix(job.ID, "job:"+runs.ID+"#") }) {
+				c.unread = append(c.unread, job)
+			}
+		}
+	case message.Type == "system" && message.Subtype == "task_notification":
+		var ended struct {
+			Reason  any `json:"reason"`
+			Ambient any `json:"ambient"`
+		}
+		err := json.Unmarshal(raw.Message, &ended)
+		reason, _ := ended.Reason.(string)
+		if err != nil || ended.Ambient != true && reason == "" {
+			c.taskEnded = true
+		}
 	case message.Type == "result":
 		var ended result
 		if json.Unmarshal(raw.Message, &ended) != nil {
@@ -133,6 +264,7 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		c.spent = max(c.spent, ended.Cost)
 		c.over = append(c.over, c.turn)
 		c.turn = turn{}
+		c.owed, c.worked, c.missed = !c.subagents, false, len(c.unread)
 		return agentrun.Signal{Took: ended.prompt(), Result: true}
 	}
 	return agentrun.Signal{}
@@ -159,11 +291,16 @@ func (c *Claude) Ending(response acp.PromptResponse, failure error) journal.Endi
 		ending.Error = ended.failure(failure)
 	case response.StopReason == acp.StopReasonCancelled:
 		ending.Reason = launcherwire.EndReasonStopped
+	case ended.result != nil && ended.result.Stop == string(acp.StopReasonRefusal):
+		ending.Reason = launcherwire.EndReasonFailed
+		ending.Error = journal.TurnError{Code: journal.CodeModelRefused, Message: ended.result.said(), Retryable: new(false)}
 	case ended.result == nil && response.StopReason != "":
 		ending.Reason = launcherwire.EndReasonInterrupted
+	case ended.result != nil && strings.HasPrefix(ended.result.End, "aborted_"):
+		ending.Reason = launcherwire.EndReasonStopped
 	case ended.result != nil && ended.result.Failed:
 		ending.Reason = launcherwire.EndReasonFailed
-		ending.Error = ended.failure(errors.New(cmp.Or(ended.result.Text, strings.Join(ended.result.Errors, " "), ended.result.Subtype)))
+		ending.Error = ended.failure(errors.New(ended.result.said()))
 	default:
 		ending.Reason = launcherwire.EndReasonCompleted
 	}
@@ -212,6 +349,9 @@ func (t turn) failure(failure error) journal.TurnError {
 	if status != 0 {
 		read.Code = strconv.Itoa(status)
 		read.Retryable = journal.Retryable(status)
+	}
+	if t.result != nil && slices.Contains(full, t.result.End) {
+		read.Code, read.Retryable = journal.CodeContextOverflow, new(false)
 	}
 	return read
 }

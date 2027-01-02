@@ -31,8 +31,10 @@ const usageText = `usage: envoy-infra barrier-read --namespace <ns> --statefulse
     envoy-infra release that rendered --expected-render, names --render-floor or a later commit, and
     --expected-render, the auth.conf the apply writes, sets that level or a higher one and holds
     only users that refuse the same subjects.
-  --deny and --rule name a further deny or sign-in rule that the caller rests on, as a login level's
-  record names it. --hold-id is the id of the caller's own writer hold, which must stand.
+  The level is at least the first that leaves the mailbox barrier to the held operator alone: each
+  level below it leaves that barrier to each writer of a mailbox. --deny and --rule name a further
+  deny or sign-in rule that the caller rests on, as a login level's record names it, which can need
+  a higher one. --hold-id is the id of the caller's own writer hold, which must stand.
   Each command finds the hub's auth.conf by --statefulset, in the ConfigMap that its pod template
   mounts, also in the middle of a roll.
   Each command starts one census, which creates and deletes the Job nats-census-read, and reads the

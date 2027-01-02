@@ -6,13 +6,13 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-func (e *Engine) lease(ctx context.Context, role rolelease.Role) (rolelease.Lease, uint64, error) {
+func (e *Engine) lease(ctx context.Context, role rolelease.Role) (rolelease.Lease, Record, error) {
 	record, err := e.stores.Leases.Read(ctx, role.Key())
 	if err != nil || !record.Found {
-		return rolelease.Lease{Role: role}, record.Revision, err
+		return rolelease.Lease{Role: role}, record, err
 	}
 	lease, err := rolelease.DecodeLease(role, record.Value)
-	return lease, record.Revision, e.decoded(err)
+	return lease, record, e.decoded(err)
 }
 
 func (e *Engine) decoded(err error) error {

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -164,23 +165,22 @@ func requireEmbedded(t *testing.T, e *heldSearchEmbedder, what, words string) {
 
 func requireKeywordBusyRecord(t *testing.T, srv *api.ServerForTest, database *store.Store, what, id, wantStatus string) {
 	t.Helper()
-	api.ServerDetachedForTest(srv).Wait()
-	record := oneSearchRecord(t, database, "id = $1::uuid", id)
-	if record.Shape != core.SearchShapeKeywordBusyForTest || record.Status != wantStatus || record.FallbackReason != nil ||
+	record := awaitSearchRecord(t, database, what, id)
+	if record.Shape != searchkit.SearchShapeKeywordBusyForTest || record.Status != wantStatus || record.FallbackReason != nil ||
 		record.Embedder != nil || record.EmbedUS != nil {
 		t.Errorf("%s: record shape=%q status=%q fallback=%q embedder=%v embed_us=%v, want shape %q, status %q, no fallback reason and no embedding",
-			what, record.Shape, record.Status, core.DerefForTest(record.FallbackReason), record.Embedder, record.EmbedUS, core.SearchShapeKeywordBusyForTest, wantStatus)
+			what, record.Shape, record.Status, core.DerefForTest(record.FallbackReason), record.Embedder, record.EmbedUS, searchkit.SearchShapeKeywordBusyForTest, wantStatus)
 	}
-	var waited *core.SearchStepForTest
+	var waited *searchkit.SearchStep
 	for i := range record.Steps {
-		if record.Steps[i].Name == core.SearchStepMeaningSlotForTest {
+		if record.Steps[i].Name == searchkit.SearchStepMeaningSlotForTest {
 			waited = &record.Steps[i]
 		}
-		if record.Steps[i].Name == core.SearchStepEmbedForTest {
+		if record.Steps[i].Name == searchkit.SearchStepEmbedForTest {
 			t.Errorf("%s: the record lists an embedding step %+v for a search that had no slot", what, record.Steps[i])
 		}
 	}
-	if wait := api.ServerMeaningSlotWaitBoundForTest(srv); waited == nil || waited.Outcome != core.SearchOutcomeTimedOutForTest || time.Duration(waited.US)*time.Microsecond < wait {
+	if wait := api.ServerMeaningSlotWaitBoundForTest(srv); waited == nil || waited.Outcome != core.SearchOutcomeTimedOut || time.Duration(waited.US)*time.Microsecond < wait {
 		t.Errorf("%s: the meaning_slot step is %+v, want one that timed out after at least %s (steps %v)",
 			what, waited, wait, searchStepNames(record.Steps))
 	}
@@ -220,7 +220,7 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 			t.Errorf("%s answered in %s, want it to wait %s in line for a slot first", path, took, busySlotWait)
 		}
 		requireNoEmbedding(t, e, path, "sextant")
-		requireKeywordBusyRecord(t, srv, database, path, id, core.SearchOutcomeOKForTest)
+		requireKeywordBusyRecord(t, srv, database, path, id, core.SearchOutcomeOK)
 	}
 
 	keywordsOnly := apitest.SearchRequest(t, handler, "q=sextant&keywords_only=true")
@@ -229,17 +229,17 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 		t.Errorf("a keyword-only search answered degraded %q, want none: it asked for the words alone", answer.Degraded)
 	}
 	api.ServerDetachedForTest(srv).Wait()
-	if record := oneSearchRecord(t, database, "id = $1::uuid", keywordsOnlyID); record.Shape != core.SearchShapeKeywordForTest ||
-		slices.Contains(searchStepNames(record.Steps), core.SearchStepMeaningSlotForTest) {
+	if record := oneSearchRecord(t, database, "id = $1::uuid", keywordsOnlyID); record.Shape != searchkit.SearchShapeKeywordForTest ||
+		slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepMeaningSlotForTest) {
 		t.Errorf("the keyword-only search's record has shape %q and steps %v, want shape %q and no %s step: it takes no meaning slot",
-			record.Shape, searchStepNames(record.Steps), core.SearchShapeKeywordForTest, core.SearchStepMeaningSlotForTest)
+			record.Shape, searchStepNames(record.Steps), searchkit.SearchShapeKeywordForTest, searchkit.SearchStepMeaningSlotForTest)
 	}
 
 	stageDeadline, endStage := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endStage()
 	local := api.ServerRelatedMeaningStageForTest(srv, stageDeadline, nil, "", "astrolabe", nil, apitest.EveryProjectViewer, nil, nil, false)
-	if core.RelatedStageReasonForTest(&local) != core.RelatedReasonMeaningTimeoutForTest {
-		t.Errorf("related stage returned %q with all four slots held until its deadline, want %q", core.RelatedStageReasonForTest(&local), core.RelatedReasonMeaningTimeoutForTest)
+	if searchkit.RelatedStageReasonForTest(&local) != searchkit.RelatedReasonMeaningTimeout {
+		t.Errorf("related stage returned %q with all four slots held until its deadline, want %q", searchkit.RelatedStageReasonForTest(&local), searchkit.RelatedReasonMeaningTimeout)
 	}
 	legDeadline, endLeg := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endLeg()
@@ -279,7 +279,7 @@ func TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty(t *testing.T) {
 		requireNoEmbedding(t, e, path, "astrolabe")
 		api.ServerDetachedForTest(srv).Wait()
 		record := oneSearchRecord(t, database, "words = 'astrolabe' and source = $1", path)
-		requireKeywordBusyRecord(t, srv, database, path, record.ID, core.SearchOutcomeFailedForTest)
+		requireKeywordBusyRecord(t, srv, database, path, record.ID, core.SearchOutcomeFailed)
 	}
 
 	unembedded, _, _, plain := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -334,10 +334,10 @@ func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 	api.ServerDetachedForTest(srv).Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", id)
 	names := searchStepNames(record.Steps)
-	slot, embed := slices.Index(names, core.SearchStepMeaningSlotForTest), slices.Index(names, core.SearchStepEmbedForTest)
-	if slot < 0 || embed < slot || record.Steps[slot].Outcome != core.SearchOutcomeOKForTest || record.Shape != core.SearchShapeMeaningEveryForTest {
+	slot, embed := slices.Index(names, searchkit.SearchStepMeaningSlotForTest), slices.Index(names, searchkit.SearchStepEmbedForTest)
+	if slot < 0 || embed < slot || record.Steps[slot].Outcome != core.SearchOutcomeOK || record.Shape != searchkit.SearchShapeMeaningEveryForTest {
 		t.Errorf("the record's steps are %+v and its shape %q, want a meaning_slot step ended ok before the embedding, and the shape %q",
-			record.Steps, record.Shape, core.SearchShapeMeaningEveryForTest)
+			record.Steps, record.Shape, searchkit.SearchShapeMeaningEveryForTest)
 	}
 	slots.Release(core.DefaultMeaningSlots - 1)
 	requireMeaningSlotsFree(t, srv, "the search that took the freed slot had answered and the test gave back its three")
@@ -356,18 +356,18 @@ func TestTheConfiguredMeaningSlotsAreSharedAndOneIsLeftToSearches(t *testing.T) 
 			testserver.AwaitBackgroundWrites(t, srv)
 			release := sync.OnceFunc(func() { close(hold) })
 			testcleanup.Add(t, release)
-			take := func(within time.Duration) (core.RelatedMeaningSlotForTest, error) {
+			take := func(within time.Duration) (searchkit.RelatedMeaningSlotForTest, error) {
 				ctx, cancel := context.WithTimeout(t.Context(), within)
 				defer cancel()
-				check := *core.NewRelatedMeaningSlotForTest(core.RelatedMeaningSlotFieldsForTest{Slots: api.ServerMeaningSearchSlotsForTest(srv)})
-				return check, core.RelatedMeaningSlotTakeForTest(&check, ctx)
+				check := *searchkit.NewRelatedMeaningSlotForTest(core.RelatedMeaningSlotFieldsForTest{Slots: api.ServerMeaningSearchSlotsForTest(srv)})
+				return check, searchkit.RelatedMeaningSlotTakeForTest(&check, ctx)
 			}
 			for n := range slots - 1 {
 				if _, err := take(5 * time.Second); err != nil {
 					t.Fatalf("with %d slots, related check %d took none: %v", slots, n+1, err)
 				}
 			}
-			if _, err := take(busySlotWait); !errors.Is(err, core.ErrMeaningSlotWaitForTest) {
+			if _, err := take(busySlotWait); !errors.Is(err, searchkit.ErrMeaningSlotWaitForTest) {
 				t.Fatalf("with %d slots, related check %d answered %v, want it to wait: the last slot is the searches'", slots, slots, err)
 			}
 			held := make(chan *httptest.ResponseRecorder, 1)
@@ -449,8 +449,8 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	})
 	apitest.CreateSuggestionProject(t, handler, "SLOT")
 	slots := core.MeaningSlotsSharedOfForTest(api.ServerMeaningSearchSlotsForTest(srv))
-	pick := core.NewRelatedPickForTest(core.RelatedPickFieldsForTest{Ready: make(chan struct{}), Matched: make(chan struct{})})
-	answered := make(chan core.RelatedStageForTest, 1)
+	pick := searchkit.NewRelatedPickForTest(searchkit.RelatedPickFieldsForTest{Ready: make(chan struct{}), Matched: make(chan struct{})})
+	answered := make(chan searchkit.RelatedStage, 1)
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
@@ -468,9 +468,9 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	held := make(chan *httptest.ResponseRecorder, 4)
 	startHeldSearches(t, handler, e, held)
 
-	(*core.RelatedPickTermsForTest(pick)) = core.RelatedTermsForTest{Terms: []core.RelatedTermForTest{{Lexeme: "astrolabe", IDF: 1}}, TSQuery: "'astrolabe'"}
-	close(core.RelatedPickReadyForTest(pick))
-	core.RelatedPickFoundForTest(pick, core.RelatedMatchesForTest{}, nil)
+	(*searchkit.RelatedPickTermsForTest(pick)) = searchkit.RelatedTerms{Terms: []searchkit.RelatedTermForTest{{Lexeme: "astrolabe", IDF: 1}}, TSQuery: "'astrolabe'"}
+	close(searchkit.RelatedPickReadyForTest(pick))
+	searchkit.RelatedPickFoundForTest(pick, searchkit.RelatedMatches{}, nil)
 	apitest.WaitUntil(t, "the stage to take its internal place, or to answer", func() bool {
 		if len(answered) > 0 {
 			return true
@@ -479,7 +479,7 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	})
 	select {
 	case stage := <-answered:
-		t.Fatalf("with all four slots held, the stage answered reason %q instead of waiting for a slot", core.RelatedStageReasonForTest(&stage))
+		t.Fatalf("with all four slots held, the stage answered reason %q instead of waiting for a slot", searchkit.RelatedStageReasonForTest(&stage))
 	default:
 	}
 	select {
@@ -487,8 +487,8 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	case <-testwait.Context(t).Done():
 		t.Fatal("no held search took the release of one embedding before the test binary's deadline")
 	}
-	if stage := testwait.Receive(t, "the stage to answer once a slot came free", answered); core.RelatedStageReasonForTest(&stage) != "" {
-		t.Errorf("once a slot came free, the stage answered reason %q, want its meaning statement's answer", core.RelatedStageReasonForTest(&stage))
+	if stage := testwait.Receive(t, "the stage to answer once a slot came free", answered); searchkit.RelatedStageReasonForTest(&stage) != "" {
+		t.Errorf("once a slot came free, the stage answered reason %q, want its meaning statement's answer", searchkit.RelatedStageReasonForTest(&stage))
 	}
 	releaseAll()
 	for range 4 {
@@ -575,7 +575,7 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	}
 	checks := testwait.Receive(t, "the edit's checks to answer", checked)
 	for _, check := range checks {
-		if check.Suggestions == nil || check.Suggestions.Search != core.RelatedMeaningAndKeywordsForTest {
+		if check.Suggestions == nil || check.Suggestions.Search != searchkit.RelatedMeaningAndKeywords {
 			t.Errorf("block %s answered %+v, want a search by meaning and keywords: its stage should wait for a place within its allowance",
 				check.BlockID, check.Suggestions)
 		}
@@ -584,14 +584,14 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 
 const relatedLegQuestion = "astrolabe"
 
-func pickedRelatedTerms() *core.RelatedPickForTest {
-	pick := core.NewRelatedPickForTest(core.RelatedPickFieldsForTest{
+func pickedRelatedTerms() *searchkit.RelatedPick {
+	pick := searchkit.NewRelatedPickForTest(searchkit.RelatedPickFieldsForTest{
 		Ready:   make(chan struct{}),
 		Matched: make(chan struct{}),
-		Terms:   core.RelatedTermsForTest{Terms: []core.RelatedTermForTest{{Lexeme: relatedLegQuestion, IDF: 1}}, TSQuery: "'" + relatedLegQuestion + "'"},
+		Terms:   searchkit.RelatedTerms{Terms: []searchkit.RelatedTermForTest{{Lexeme: relatedLegQuestion, IDF: 1}}, TSQuery: "'" + relatedLegQuestion + "'"},
 	})
-	close(core.RelatedPickReadyForTest(pick))
-	core.RelatedPickFoundForTest(pick, core.RelatedMatchesForTest{}, nil)
+	close(searchkit.RelatedPickReadyForTest(pick))
+	searchkit.RelatedPickFoundForTest(pick, searchkit.RelatedMatches{}, nil)
 	return pick
 }
 
@@ -634,10 +634,10 @@ func requireMeaningSlotsFree(t *testing.T, srv *api.ServerForTest, after string)
 func requireStoredRelatedLegDrop(t *testing.T, srv *api.ServerForTest, database *store.Store, project string, outcome *asks.CrossProject, wantReason string) {
 	t.Helper()
 	source := apitest.SeedRelatedTitles(t, database, project, []string{"Ledger close checklist"})[0]
-	core.ServerRecordRelatedCheckForTest(srv.Server, t.Context(),
-		*core.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
+	searchkit.ServerRecordRelatedCheckForTest(srv.Server, t.Context(),
+		*searchkit.NewSuggestionSourceForTest(core.SuggestionSourceFieldsForTest{Kind: "issue", IssueKey: source, Actor: model.Actor{Kind: "user", ID: "alice"}}),
 		&displaymodel.Suggestions{
-			Outcome: core.RelatedNoneForTest, Search: core.RelatedMeaningAndKeywordsForTest, Related: []displaymodel.WriteSuggestion{},
+			Outcome: searchkit.RelatedNone, Search: searchkit.RelatedMeaningAndKeywords, Related: []displaymodel.WriteSuggestion{},
 		},
 		project, []string{}, outcome,
 	)
@@ -673,7 +673,7 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	stageRead, legRead := concurrentReads(t, meaning)
 	var running sync.WaitGroup
 	testcleanup.Add(t, running.Wait)
-	answered := make(chan core.RelatedStageForTest, 1)
+	answered := make(chan searchkit.RelatedStage, 1)
 	running.Go(func() {
 		answered <- api.ServerRelatedMeaningStageForTest(srv, stageRead, legRead, "QUEUE", relatedLegQuestion, nil, apitest.EveryProjectViewer, pickedRelatedTerms(), nil, false)
 	})
@@ -684,20 +684,20 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	close(embedding)
 
 	stage := testwait.Receive(t, "the question's meaning stage", answered)
-	if core.RelatedStageReasonForTest(&stage) != "" || core.RelatedStageCrossForTest(&stage) == nil {
+	if searchkit.RelatedStageReasonForTest(&stage) != "" || searchkit.RelatedStageCrossForTest(&stage) == nil {
 		t.Fatalf("the stage answered reason %q, leg started %t, want its meaning statement's answer and its leg started",
-			core.RelatedStageReasonForTest(&stage), core.RelatedStageCrossForTest(&stage) != nil)
+			searchkit.RelatedStageReasonForTest(&stage), searchkit.RelatedStageCrossForTest(&stage) != nil)
 	}
 	if err := testwait.Receive(t, "the later question's place", later); err != nil {
 		t.Fatalf("the later question took no place once the stage gave its own back: %v", err)
 	}
 	apitest.WaitUntil(t, "the leg to wait for a place", func() bool { return placeIsQueued(places) })
-	results, outcome := api.ServerAwaitCrossProjectForTest(srv, meaning, core.RelatedStageCrossForTest(&stage), core.RelatedStageLegForTest(&stage))
+	results, outcome := api.ServerAwaitCrossProjectForTest(srv, meaning, searchkit.RelatedStageCrossForTest(&stage), searchkit.RelatedStageLegForTest(&stage))
 	if results != nil {
 		t.Fatalf("the check took %d results from a leg that never had a slot", len(results))
 	}
 	endMeaning()
-	if results := testwait.Receive(t, "the leg to end once the check ended it", core.RelatedStageCrossForTest(&stage)); len(results) != 0 {
+	if results := testwait.Receive(t, "the leg to end once the check ended it", searchkit.RelatedStageCrossForTest(&stage)); len(results) != 0 {
 		t.Fatalf("the leg that never had a slot answered %d results", len(results))
 	}
 	places.Release(3)
@@ -724,20 +724,20 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 	stageRead, legRead := concurrentReads(t, meaning)
 
 	stage := api.ServerRelatedMeaningStageForTest(srv, stageRead, legRead, "READ", relatedLegQuestion, nil, apitest.EveryProjectViewer, pickedRelatedTerms(), nil, false)
-	if core.RelatedStageReasonForTest(&stage) != "" || core.RelatedStageCrossForTest(&stage) == nil {
+	if searchkit.RelatedStageReasonForTest(&stage) != "" || searchkit.RelatedStageCrossForTest(&stage) == nil {
 		t.Fatalf("the stage answered reason %q, leg started %t, want its meaning statement's answer and its leg started",
-			core.RelatedStageReasonForTest(&stage), core.RelatedStageCrossForTest(&stage) != nil)
+			searchkit.RelatedStageReasonForTest(&stage), searchkit.RelatedStageCrossForTest(&stage) != nil)
 	}
 	testwait.Receive(t, "the leg to come to its read", reading)
 	if allPlacesFree(core.MeaningSlotsRelatedWorkOfForTest(api.ServerMeaningSearchSlotsForTest(srv)), core.DefaultMeaningSlots-1) {
 		t.Errorf("the leg held no internal place while it read, as a statement it stands for does")
 	}
-	results, outcome := api.ServerAwaitCrossProjectForTest(srv, meaning, core.RelatedStageCrossForTest(&stage), core.RelatedStageLegForTest(&stage))
+	results, outcome := api.ServerAwaitCrossProjectForTest(srv, meaning, searchkit.RelatedStageCrossForTest(&stage), searchkit.RelatedStageLegForTest(&stage))
 	if results != nil {
 		t.Fatalf("the check took %d results from a leg whose read never answered", len(results))
 	}
 	endMeaning()
-	testwait.Receive(t, "the leg to end once the check ended it", core.RelatedStageCrossForTest(&stage))
+	testwait.Receive(t, "the leg to end once the check ended it", searchkit.RelatedStageCrossForTest(&stage))
 	requireMeaningSlotsFree(t, srv, "the check had ended the leg")
 	requireStoredRelatedLegDrop(t, srv, database, "READ", outcome, "grace_ended")
 }

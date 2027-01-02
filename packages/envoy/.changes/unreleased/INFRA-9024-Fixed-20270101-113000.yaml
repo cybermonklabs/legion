@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Four orders in which a session of package `nativeclient` lost or held back its own mail. A message that the program
+  has put off comes again also where the mailbox has lost it meanwhile, and so does one on a page that was under way.
+  A notice that a message cannot be read is confirmed also where the message has come under a second number. And
+  readings from the start keep fewer than two pages of messages beside those that the program has.
+time: 2027-01-01T11:30:00Z
+custom:
+  Issue: INFRA-9024

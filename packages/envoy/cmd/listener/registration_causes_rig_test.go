@@ -268,7 +268,7 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 		relay.relays.clock = cfg.relayClock
 	}
 	if owns {
-		relay.relays.setOwned(true)
+		relay.relays.setOwned(endlessTerm())
 	}
 	return &causeRig{relayRig: relay, met: met, known: known, hooks: hooks}
 }
@@ -357,7 +357,7 @@ func (c *causeCase) handOver(t *testing.T, s *causeSession, next *causeRig) {
 	t.Helper()
 	testwait.Returns(t, "the first listener's session relays to stop", func() { c.a.relays.stop(testwait.Context(t)) })
 	from := c.wire.syncRig(t, c.a.sessionConsumerRig)
-	next.relays.setOwned(true)
+	next.relays.setOwned(endlessTerm())
 	c.wire.awaitPull(t, s.consumer, from)
 	c.a = next
 }
@@ -562,11 +562,16 @@ func requireCauseLogged(t *testing.T, rig *causeRig, s *causeSession, line strin
 
 func (c *causeCase) js(t *testing.T) natsgo.JetStreamContext {
 	t.Helper()
-	conn := testnats.Connect(t, c.url)
-	js, err := conn.JetStream(testnats.MaxWait(t))
+	js, err := c.connect(t).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
-	c.wire.follows = append(c.wire.follows, causeWireConn{"the test's JetStream connection " + id.New(), conn.PublishMsg})
 	return js
+}
+
+func (c *causeCase) connect(t *testing.T) *natsgo.Conn {
+	t.Helper()
+	conn := testnats.Connect(t, c.url)
+	c.wire.follows = append(c.wire.follows, causeWireConn{"the test's JetStream connection " + id.New(), conn.PublishMsg})
+	return conn
 }

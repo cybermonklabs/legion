@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In a request over several documents, Approve and Request changes wait while a document the reader opened has moved to a new version, until the reader reads that version.
+time: 2026-12-31T09:00:05Z
+custom:
+  Issue: INFRA-6758

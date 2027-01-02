@@ -13,6 +13,7 @@ import {
   type DurableEffect,
   type DurableReceipt,
   DurableReceiptSchema,
+  type FoundRow,
   type HostRead,
   type HostRecord,
   type HostWrite,
@@ -33,11 +34,7 @@ export interface HostFileRecordsOptions {
   readonly file: string
   readonly binding: Binding
   readonly journal: () => Promise<HostRead<JournalIdentity>>
-  readonly findRow: (
-    binding: Binding,
-    identity: HandledIdentity,
-    asOf: number,
-  ) => Promise<HostRead<RowReference>>
+  readonly findRow: (binding: Binding, identity: HandledIdentity, asOf: number) => Promise<FoundRow>
   readonly confirmRows: (
     binding: Binding,
     rows: readonly RowReference[],
@@ -103,6 +100,15 @@ async function writeAll(file: FileHandle, bytes: Buffer, position: number): Prom
   }
 }
 
+async function clearMark(lock: FileHandle, error: unknown): Promise<void> {
+  await lock.truncate(0).catch((cleanup: unknown) => {
+    throw new Error(
+      `${messageFor(error)}; the records mark was not cleared: ${messageFor(cleanup)}`,
+      { cause: error },
+    )
+  })
+}
+
 export interface HostFileSteps {
   readonly check: () => void
   readonly run: <T>(step: () => Promise<T>) => Promise<T>
@@ -152,21 +158,7 @@ async function lockedStep<T>(
   makeDirectory: boolean,
 ): Promise<T> {
   if (makeDirectory) await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-  let created = false
-  const lock = await open(
-    `${path}.lock`,
-    constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | OPEN,
-    0o600,
-  ).then(
-    (file) => {
-      created = true
-      return file
-    },
-    (error: unknown) => {
-      if (!hasErrnoCode(error, "EEXIST")) throw error
-      return open(`${path}.lock`, constants.O_RDWR | OPEN)
-    },
-  )
+  const lock = await open(`${path}.lock`, constants.O_RDWR | constants.O_CREAT | OPEN, 0o600)
   try {
     if (!(await lock.stat()).isFile()) throw new Error("Host record lock is not a regular file")
     const system = lockCalls()
@@ -177,10 +169,6 @@ async function lockedStep<T>(
       if (errno !== 4 && errno !== 11 && !(process.platform === "darwin" && errno === 35))
         throw new Error(`Host record advisory lock failed with errno ${errno}`)
       await delay(5)
-    }
-    if (created) {
-      await lock.sync()
-      await syncDirectory(dirname(path))
     }
     check()
     return await operation(lock)
@@ -200,6 +188,62 @@ interface FileState {
 interface FileDraft extends FileState {
   readonly pending: readonly string[]
   readonly batch: PreparedRecordBatch
+}
+
+export function readHostFileRecords({
+  binding,
+  file: path,
+  findRow,
+}: Pick<HostFileRecordsOptions, "binding" | "file" | "findRow">): HostFileRecords {
+  const unavailable = (error: unknown): Unavailable => ({
+    kind: "unavailable",
+    reason: messageFor(error),
+  })
+  const refuse = async (): Promise<Unavailable> =>
+    unavailable(new Error("this session only reads the records of another session"))
+  const wholeLines = async (): Promise<readonly string[]> => {
+    const file = await open(path, constants.O_RDONLY | OPEN)
+    try {
+      const bytes = await file.readFile()
+      const whole = bytes.subarray(0, bytes.lastIndexOf(10) + 1).toString("utf8")
+      return (whole.match(/[^\n]*\n/g) ?? []).filter((raw) => raw !== "\n")
+    } finally {
+      await file.close()
+    }
+  }
+  const search = async (
+    address: Binding,
+    identity: HandledIdentity,
+    asOf: number,
+  ): Promise<FoundRow> => {
+    if (!sameBinding(binding, address) || identity.sessionId !== binding.sessionId)
+      return unavailable(new Error("Row lookup belongs to another binding"))
+    return await findRow(address, identity, asOf).catch(unavailable)
+  }
+  return {
+    capability: "confirmed",
+    async read(address) {
+      if (!sameBinding(binding, address))
+        return unavailable(new Error("Host records belong to another binding"))
+      try {
+        const lines = await wholeLines()
+        return lines.length === 0
+          ? unavailable(new Error("Host record file holds no whole record"))
+          : projectRecords(binding, lines)
+      } catch (error) {
+        return unavailable(error)
+      }
+    },
+    findRow: (address, identity) => search(address, identity, Infinity),
+    findRepeat: search,
+    readRaw: refuse,
+    ensureMetadata: refuse,
+    append: refuse,
+    appendIf: refuse,
+    recoverLegacyRecords: refuse,
+    confirmRows: refuse,
+    confirmRow: refuse,
+  }
 }
 
 export function createHostFileRecords(options: HostFileRecordsOptions): HostFileRecords {
@@ -298,9 +342,14 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       if (completeBytes !== 0 || (repair && complete !== stamp.size)) await file.sync()
       if (!initialized && secret === undefined) return { kind: "absent" }
       if (!initialized && secret !== undefined) {
-        await writeAll(lock, Buffer.from("initialized\n"), 0)
-        await lock.sync()
         await syncDirectory(dirname(path))
+        try {
+          await writeAll(lock, Buffer.from("initialized\n"), 0)
+          await lock.sync()
+        } catch (error) {
+          await clearMark(lock, error)
+          throw error
+        }
       }
       const after = await file.stat()
       const named = await stat(path)
@@ -387,8 +436,14 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       await file.close()
     }
     await syncDirectory(dirname(path))
-    await writeAll(lock, Buffer.from("initialized\n"), 0)
-    await lock.sync()
+    const unmarked = (await lock.stat()).size === 0
+    try {
+      await writeAll(lock, Buffer.from("initialized\n"), 0)
+      await lock.sync()
+    } catch (error) {
+      if (unmarked) await clearMark(lock, error)
+      throw error
+    }
     cached = undefined
     return scan(lock, false)
   }
@@ -575,7 +630,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
     address: Binding,
     identity: HandledIdentity,
     asOf: number,
-  ): Promise<HostRead<RowReference>> {
+  ): Promise<FoundRow> {
     if (!sameBinding(binding, address) || identity.sessionId !== binding.sessionId)
       return unavailable(new Error("Row lookup belongs to another binding"))
     try {

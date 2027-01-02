@@ -34,9 +34,6 @@ func TestAnEmptySettingWithNoRecordedRunAddsNoAgentBootRequirements(t *testing.T
 	if err := decideAgentRuns(t.Context(), p, nil, nil, nil); err != nil {
 		t.Errorf("empty setting added a boot refusal: %v", err)
 	}
-	if err := wireAgentReports(p.agentRuns, plainDispatch{}, nil, quietLogger()); err != nil {
-		t.Errorf("empty setting needs a report sender: %v", err)
-	}
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, State: supervise.StateReady, Locator: agentPodLocator(token, 1)}
 	c.Locator.Sandbox.Namespace, c.Locator.Sandbox.Container = "legion-test", runtime.IssuePodContainer

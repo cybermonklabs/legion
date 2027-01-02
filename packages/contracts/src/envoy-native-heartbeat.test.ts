@@ -184,8 +184,6 @@ test("mail encoders refuse faults and fields of the other state", () => {
   expect(() => answer({ ...known, list_seq: 1n, list_write: "4F".repeat(16) })).toThrow(
     /list_write/
   );
-  expect(() => answer({ ...known, gaps_full: true } as never)).toThrow(/gaps_full/);
-  expect(() => answer({ state: "unknown", retry_after_ms: 1, gaps_full: true })).not.toThrow();
   expect(() => answer({ state: "unknown", retry_after_ms: 0 })).toThrow();
   expect(() => encodeHeartbeatRequest({ ...request, mail_fault: "" } as never)).toThrow();
   expect(() =>

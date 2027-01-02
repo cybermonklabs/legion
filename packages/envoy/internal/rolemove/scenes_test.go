@@ -255,7 +255,7 @@ func TestEachCutoffStandsBeforeAStepRestsOnIt(t *testing.T) {
 						}
 					}
 				}
-				r, writes, ahead, rest := s.start(other(from)), 0, false, false
+				r, tried, ahead, rest := s.start(other(from)), map[rolemove.CutoffWrite]bool{}, false, false
 				for !s.step(r) {
 					s.w.Fate = nil
 					for _, c := range s.cutoffs(rolelease.SideService)[:4] {
@@ -265,10 +265,11 @@ func TestEachCutoffStandsBeforeAStepRestsOnIt(t *testing.T) {
 					}
 					kind := first(r.last).Kind
 					if kind == rolemove.ActionCutoff {
-						if r.waits {
-							if writes++; writes%2 > 0 {
-								s.fate(fate)
-							}
+						cut := first(r.last).Cutoff
+						cut.Over = 0
+						if r.waits && !tried[cut] {
+							tried[cut] = true
+							s.fate(fate)
 						}
 						continue
 					}
@@ -335,14 +336,16 @@ func TestALateHolderNeverLandsAfterTheMove(t *testing.T) {
 	}
 }
 
+func deletesACopy(d rolemove.Decision) bool {
+	return first(d).Kind == rolemove.ActionDelete && !strings.HasPrefix(first(d).Delete.Subject, "cutoff")
+}
+
 func TestALateDeleteTakesNoCopyOfALaterMover(t *testing.T) {
 	t.Parallel()
 	s := served(t, rolelease.SideListener, 2)
 	s.until(s.start(rolelease.SideService), writes(rolemove.ActionHolder))
 	r := s.start(rolelease.SideService)
-	s.until(r, func(d rolemove.Decision) bool {
-		return first(d).Kind == rolemove.ActionDelete && d.State.Step == rolemove.StepAhead
-	})
+	s.until(r, deletesACopy)
 	s.fate(rolemovetest.Late)
 	s.act(r)
 	s.w.Fate = nil
@@ -361,9 +364,7 @@ func TestStepThreeTakesEachCopyOfAnEarlierTry(t *testing.T) {
 			s := served(t, rolelease.SideListener, 2)
 			s.stops(s.start(rolelease.SideService))
 			r := s.start(rolelease.SideService)
-			s.until(r, func(d rolemove.Decision) bool {
-				return first(d).Kind == rolemove.ActionDelete && !strings.HasPrefix(first(d).Delete.Subject, "cutoff")
-			})
+			s.until(r, deletesACopy)
 			if i > 0 {
 				s.act(r)
 				s.step(r)
@@ -597,6 +598,7 @@ func TestAHolderThatChangesAfterItsCopyIsCopiedAgain(t *testing.T) {
 			"process":     func(_ *rolemove.Holder, to *rolelease.Holder) { to.Process = "another" },
 			"claim":       func(_ *rolemove.Holder, to *rolelease.Holder) { to.ClaimedAt = start.Add(time.Minute) },
 			"session":     func(_ *rolemove.Holder, to *rolelease.Holder) { to.Session = sessionB },
+			"person":      func(_ *rolemove.Holder, to *rolelease.Holder) { to.Principal = "digest" },
 			"handed back": func(_ *rolemove.Holder, to *rolelease.Holder) { to.HandedBackAt = start.Add(time.Minute) },
 		} {
 			s := served(t, from, 1)
@@ -613,6 +615,9 @@ func TestAHolderThatChangesAfterItsCopyIsCopiedAgain(t *testing.T) {
 			x, y := got.Lease.Holder, h.Lease.Holder
 			if x == nil || x.Session != y.Session || x.Process != y.Process || !x.ClaimedAt.Equal(y.ClaimedAt) || !x.HandedBackAt.Equal(y.HandedBackAt) || got.Lease.Epoch != h.Lease.Epoch {
 				s.fail("from the %s, %s: there stands %+v, %+v", from, name, got.Lease, x)
+			}
+			if from == rolelease.SideListener && x != nil && x.Principal != y.Principal {
+				s.fail("%s: the service has the person %q", name, x.Principal)
 			}
 		}
 	}

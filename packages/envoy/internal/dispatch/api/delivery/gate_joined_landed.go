@@ -13,8 +13,10 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -60,9 +62,11 @@ func (g *GateReader) confirmJoinedApproval(ctx context.Context, issue, repo stri
 			select c.receipt_id, c.joined_approvals
 			from workflow_task_carried_heads c
 			join pull_request_heads h on h.repo = $2 and h.number = $3
-			join merge_window_repositories b on b.repo = c.repository and b.default_branch = $4 and b.base_sha = $5
+			left join merge_window_repositories b on b.repo = c.repository
+			left join repository_default_branches d on d.repo = c.repository
 			where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4
 			  and c.base_sha = $5 and c.head_sha = $6 and c.receipt_id = $7::uuid
+			  and coalesce(b.default_branch, d.default_branch) = $4 and `+store.RecordedDefaultBranchTipOf("b", "d")+` = $5
 			  and not c.joined_withdrawn and c.joined_approvals -> -1 ->> 'tree' = $8
 			  and (c.joined_approvals -> -1 -> 'verification_basis') - 'sequence' = $9::jsonb - 'sequence'
 			  and h.issue_key = $1 and h.attribution_complete and h.state = 'open' and h.base_ref = $4 and h.head_sha = $6
@@ -110,7 +114,7 @@ func (g *GateReader) settleLandedJoinedTask(ctx context.Context, prior *workflow
 		if !errors.As(err, &live) {
 			return err
 		}
-		live.checks, err = core.LiveCheckBlocks(ctx, g.S.Deps.Store.Pool, g.S.Deps.Docs, live.artifact, nil)
+		live.checks, err = checkkit.LiveCheckBlocks(ctx, g.S.Deps.Store.Pool, g.S.Deps.Docs, live.artifact, nil)
 		if err != nil {
 			return err
 		}
@@ -131,11 +135,14 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 	}
 	current := held.Pull(pull.Repository, pull.Number)
 	work := held.Attempt(source.ID)
-	if !current.Protected || !workflowstore.PlanTask(work.Definition).ProducesWork() || work.Report == nil {
+	if current == nil || !current.Protected || work == nil || work.Report == nil {
 		return core.ErrReportStale
 	}
 	if !held.JoinedDeliveryOwed(current, work.Report) {
 		return tx.Commit(ctx)
+	}
+	if held.OwedJoinedMergeSource(current) != work {
+		return core.ErrReportStale
 	}
 	rows, err := tx.Query(ctx, `
 		select c.base_sha, a.receipts, a.verification_basis, a.verification::text[], h.head_ref, factual.seq,
@@ -153,7 +160,7 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 			) factual on factual.seq is not null
 			left join lateral (
 				select min(e.seq) - 1 as sequence
-				from events e
+				from event_delivery e
 				where a.verification_basis is null and e.issue_key = $1 and e.type = $10
 				  and e.actor = '{"kind":"system","id":"dispatch"}'::jsonb and e.payload->>'task' = $11
 				  and e.seq < factual.seq and e.created_at between a.approved_at and a.confirmed_at
@@ -225,17 +232,13 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 	return g.publishTaskCarry(ctx, tx, held, source.Task)
 }
 
-// withdrawJoinedCarry withdraws the joined approval of source's receipt at pull's head and base, and
-// the carry of every receipt there: a check failed, or a step the approval rested on no longer
-// passes. A carry that withdrawJoinedApprovalKeepingCarry kept holds no joined scopes, so it stays, as
-// a carry that the gate recorded while a check waited does.
 func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, base string, source *workflowstore.TaskAttempt) error {
 	changed, err := tx.Exec(ctx, `
 		update workflow_task_carried_heads c
 		set joined_withdrawn = true, carry_kept = false, joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
 		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3
 		  and c.base_ref = $4 and c.head_sha = $5 and c.base_sha = $6
-		  and (not c.joined_withdrawn or c.carry_kept) and c.landed_sha is null
+		  and not c.joined_withdrawn and c.landed_sha is null
 		  and exists (select from workflow_task_carried_heads source
 		      where (source.issue_key, source.repository, source.pull_request, source.base_ref, source.head_sha, source.base_sha) =
 		            (c.issue_key, c.repository, c.pull_request, c.base_ref, c.head_sha, c.base_sha)
@@ -250,21 +253,10 @@ func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *w
 	return g.publishTaskCarry(ctx, tx, held, source.Task)
 }
 
-// withdrawJoinedApprovalKeepingCarry ends the joined approval of the receipt at head and base, where
-// one was recorded, and keeps the carry of that receipt in the form that the gate records while a
-// check waits before any approval: no joined scopes, not withdrawn, carry_kept. It is for a head the
-// producer did not report, where only checks that CI does not run and that hold no result there
-// fail (awaitsManualResults): R41 asks their decider for a new result or a carry, and the merger,
-// the decider when it made the merge, needs the kept carry to get its task
-// (forwardMergeAwaitsDecisions). A joined approval of the receipt at this head and an earlier base
-// ends too, and its row loses its scopes, so no approval resting on the missing result outlives it.
-// A merge in that state delivers the work through the carry, as a merge before any approval does.
-// The caller has proved the carry again in the same transaction (recordTaskCarry). It answers
-// whether a row changed.
 func withdrawJoinedApprovalKeepingCarry(ctx context.Context, tx pgx.Tx, issue, repo string, number int, baseRef, base, head, receipt string) (bool, error) {
 	changed, err := tx.Exec(ctx, `
 		update workflow_task_carried_heads c
-		set joined_scopes = null, joined_withdrawn = c.joined_withdrawn and c.base_sha <> $5,
+		set joined_scopes = null, joined_withdrawn = c.base_sha <> $5,
 		    carry_kept = c.carry_kept or c.base_sha = $5,
 		    joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
 		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4

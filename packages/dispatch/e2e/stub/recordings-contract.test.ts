@@ -13,6 +13,16 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { Page, Route } from "@playwright/test";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
+import {
+  mediaTypeOf,
+  type OpenApiDocument,
+  type OpenApiOperation,
+  type RouteTable,
+  readDocument,
+  routeOf,
+  routeTable,
+  schemaPointer,
+} from "../fake/contract";
 import { recordedOrigin } from "../stub/origin";
 import {
   bodyUnread,
@@ -50,9 +60,6 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "AskOptionWithTrees.label",
   "AskResolutionWithTrees.reason",
   "BlockPinRead.text",
-  "BroadcastCreated.body",
-  "BroadcastRead.body",
-  "BroadcastSummary.body",
   "Candidate.first_line",
   "CheckResult.observed",
   "CommentWithTrees.body",
@@ -67,6 +74,7 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "DecisionEntry.selected",
   "DecisionEntry.text",
   "DecisionReading.text",
+  "EditedComment.body",
   "GraphExcerpt.text",
   "GraphExcerptWithTrees.text",
   "GraphNodeRead.text",
@@ -75,10 +83,6 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "ItemBlock.text",
   "LensFinding.text",
   "LensFindingRead.text",
-  "LensInvoked.verdict",
-  "LensKindRead.words",
-  "LensKindSourceRead.reference",
-  "LensKindSourceRead.standard",
   "LensRead.verdict",
   "LensReadKind.words",
   "MessageReplyResult.body",
@@ -89,6 +93,8 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "MyReplyRow.subject",
   "MyReviewRow.reason",
   "PersonNode.title",
+  "PlanTaskWithTrees.role_prompt",
+  "PlanTaskWithTrees.text",
   "Priority.description",
   "PriorityAct.value",
   "PriorityRow.description",
@@ -119,6 +125,7 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
   "AskThreadRow.question",
   "AskWithTrees.question",
   "CheckBlock.text",
+  "CreatedAsk.question",
   "InboxRow.question",
   "IssueAskRow.question",
   "IssueOpenAsk.question",
@@ -134,32 +141,46 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
 
 const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "AgentMessageV2.body",
+  "ArtifactReadV2.markdown",
   "ArtifactReferenceV2.excerpt",
   "ArtifactV2.markdown",
-  "AskCreatedV2.question",
-  "AskCreatedV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
+  "AskEditV2.question",
   "AskThreadV2.question",
   "AskV2.question",
   "AskWriteV2.question",
-  "AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
+  "AttemptPlanTaskWithTrees.role_prompt",
+  "AttemptPlanTaskWithTrees.text",
+  "BroadcastCreated.body",
+  "BroadcastRead.body",
+  "BroadcastSummary.body",
   "CheckV2.text",
   "CommentBodyBlockV2.text",
   "CommentBodyV2.body",
   "CommentReadV2.body",
   "CommentThreadLogItemV2.body",
   "CommentWriteResponseWithWriteAdvice.body",
+  "CreatedAskV2.question",
+  "CreatedAskV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
   "GoingRequest.words",
   "GoingRunWithPlan.words",
   "IssueMessageResponseWithWriteAdvice.body",
   "IssueTreeAnswer.selected",
   "IssueTreeAnswer.text",
   "IssueTreeNode.text",
+  "IssueTreeResolution.reason",
+  "IssueTreeSupersededAnswer.selected",
+  "IssueTreeSupersededAnswer.text",
+  "LensInvoked.verdict",
+  "LensKindRead.words",
+  "LensKindSourceRead.reference",
+  "LensKindSourceRead.standard",
   "MeInboxAsk.question",
   "MessageReadV2.body",
   "MessageThreadLogItemV2.body",
   "MessageThreadV2.body",
   "PostCorrectionV2.body",
   "ReferenceRowV2.name",
+  "ReferenceSummaryRowV2.name",
   "WorkflowAskRead.question",
   "WorkflowIssueAskRead.question",
 ];
@@ -192,40 +213,18 @@ const TREE_HOLDERS: Readonly<Record<string, readonly string[]>> = {
   title: ["rows"],
   value: ["constraints"],
   verdict: ["lens", "lenses"],
-  words: ["kind", "lens_kinds"],
+  words: ["kind"],
 };
 
-interface OpenApiDocument {
-  components?: { schemas?: Record<string, unknown> };
-  paths: Record<string, Record<string, OpenApiOperation | undefined> | undefined>;
-}
-
-interface OpenApiOperation {
-  requestBody?: unknown;
-  responses?: Record<string, { content?: Record<string, { schema?: unknown } | undefined> }>;
-}
-
-function readDocument(file: string): OpenApiDocument {
-  const path = fileURLToPath(new URL(`../../../contracts/schemas/${file}`, import.meta.url));
-  return JSON.parse(readFileSync(path, "utf8")) as OpenApiDocument;
-}
-
-interface Contract {
-  /** The id each Ajv instance below holds the document under. */
+interface Contract extends RouteTable {
   readonly id: keyof typeof TREE_PAIRS;
-  /** Every path under this prefix is a route of `document`. */
   readonly prefix: string;
   readonly document: OpenApiDocument;
-  readonly routes: readonly { readonly route: string; readonly segments: readonly string[] }[];
-  /** The `$ref` of each schema in `document` that is an event with its display trees. */
   readonly eventRefs: ReadonlySet<string>;
 }
 
 function contractOf(id: Contract["id"], prefix: string, document: OpenApiDocument): Contract {
-  const routes = Object.keys(document.paths).map((route) => ({
-    route,
-    segments: route.split("/"),
-  }));
+  const routes = routeTable(document);
   const eventRefs = new Set(
     Object.entries(document.components?.schemas ?? {})
       .filter(([, schema]) => carriesEventTrees(schema))
@@ -245,41 +244,6 @@ function contractFor(path: string): Contract | undefined {
 const recordings = recordingsDirectory();
 
 const files = recordingsUnder(recordings);
-
-function routeOf({ routes }: Contract, path: string): string | undefined {
-  const wanted = path.split("/");
-  let best: string | undefined;
-  let bestLiterals = -1;
-  for (const { route, segments } of routes) {
-    if (segments.length !== wanted.length) continue;
-    let literals = 0;
-    let matches = true;
-    for (const [index, segment] of segments.entries()) {
-      if (segment.startsWith("{") && segment.endsWith("}")) continue;
-      if (segment !== wanted[index]) {
-        matches = false;
-        break;
-      }
-      literals += 1;
-    }
-    if (matches && literals > bestLiterals) {
-      best = route;
-      bestLiterals = literals;
-    }
-  }
-  return best;
-}
-
-function step(name: string): string {
-  return name.replaceAll("~", "~0").replaceAll("/", "~1");
-}
-
-function schemaPointer(root: string, route: string, method: string, code: string): string {
-  return (
-    `${root}#/paths/${step(route)}/${method}/responses/${step(code)}` +
-    `/content/${step("application/json")}/schema`
-  );
-}
 
 interface TreeChecks {
   readonly demandsByContract: readonly {
@@ -627,9 +591,9 @@ function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
     const path = new URL(entry.request.url).pathname;
     const contract = contractFor(path);
     if (contract === undefined) continue;
-    const route = routeOf(contract, path);
-    if (route === undefined) continue;
     const method = entry.request.method.toLowerCase();
+    const route = routeOf(contract, path, method);
+    if (route === undefined) continue;
     const declared = contract.document.paths[route]?.[method]?.responses ?? {};
     const code = declared["200"] === undefined ? "default" : "200";
     const schema = declared[code]?.content?.["application/json"]?.schema;
@@ -766,10 +730,10 @@ function checkContract(har: Har, file: string): void {
       `${where}: the request or its answer carries a secret, and a recording is committed to a ` +
         "public repository"
     ).toBe(true);
-    const route = routeOf(contract, url.pathname);
+    const method = entry.request.method.toLowerCase();
+    const route = routeOf(contract, url.pathname, method) ?? routeOf(contract, url.pathname);
     expect(route, `${where}: no route of the generated contract takes this path`).toBeDefined();
     if (route === undefined) continue;
-    const method = entry.request.method.toLowerCase();
     const operation = contract.document.paths[route]?.[method];
     expect(operation, `${where}: the route declares no such method`).toBeDefined();
     const status = String(entry.response.status);
@@ -779,22 +743,21 @@ function checkContract(har: Har, file: string): void {
       declared[code],
       `${where}: the operation declares no ${status} and no default`
     ).toBeDefined();
-    if (declared[code]?.content?.["application/json"]?.schema === undefined) continue;
-    // The page dropped this request before it was answered (`status` -1), or the browser never
-    // read the body, so the recording holds no answer to check: the layout rows, which read their
-    // answers, refuse the second below.
+    const content = declared[code]?.content ?? {};
+    const jsonTypes = Object.keys(content).filter((type) => content[type]?.schema !== undefined);
+    if (jsonTypes.length === 0) continue;
     if (entry.response.status <= 0 || bodyUnread(entry)) continue;
     const body = entry.response.content.text ?? "";
-    const mime = entry.response.content.mimeType ?? "";
+    const mime = mediaTypeOf(entry.response.content.mimeType ?? "");
     expect(
       body.trim(),
       `${where}: the contract declares a JSON answer and the recording holds an empty body`
     ).not.toBe("");
     expect(
-      mime,
-      `${where}: the contract declares a JSON answer and the recording's is ${mime}`
-    ).toContain("json");
-    const pointer = schemaPointer(contract.id, route, method, code);
+      jsonTypes,
+      `${where}: the contract declares ${jsonTypes.join(", ")} and the recording's is ${mime}`
+    ).toContain(mime);
+    const pointer = schemaPointer(contract.id, route, method, code, mime);
     const validate = ajv.getSchema(pointer);
     expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
     if (validate === undefined) continue;
@@ -1041,7 +1004,7 @@ describe("every committed recording answers what the generated contract declares
     const pointer = schemaPointer(v2.id, "/api/v2/projects/{key}/issues", "get", "200");
     const page = ajv.getSchema(pointer);
     expect(page, pointer).toBeDefined();
-    expect(page?.({ items: [], limit: 50, offset: 0, total: 0 })).toBe(true);
+    expect(page?.({ items: [], limit: 50, offset: 0, total: 0, next: null })).toBe(true);
     expect(page?.({ items: [] })).toBe(false);
   });
 

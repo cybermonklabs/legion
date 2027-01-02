@@ -57,11 +57,11 @@ func New(stores Stores, options Options) *Engine {
 }
 
 func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role) (rolelease.Facts, uint64, error) {
-	lease, revision, err := e.lease(ctx, role)
+	lease, record, err := e.lease(ctx, role)
 	if err != nil {
 		return rolelease.Facts{}, 0, err
 	}
-	f := rolelease.Facts{Lease: lease, LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt}
+	f := rolelease.Facts{Lease: lease, LeasesLostAt: rolelease.Latest(group.LeasesLostAt, record.LostAt), RestoredAt: group.RestoredAt}
 	if holder := lease.Holder; holder != nil {
 		if f.Presence, err = e.stores.Presence.Read(ctx, holder.Session, holder.Process); err != nil {
 			f.Presence = rolelease.Presence{}
@@ -69,7 +69,7 @@ func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role) (ro
 		}
 	}
 	f.Now = e.now()
-	return f, revision, nil
+	return f, record.Revision, nil
 }
 
 func (e *Engine) public(ctx context.Context) rolelease.Public {

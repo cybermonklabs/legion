@@ -1,15 +1,15 @@
 diff --git a/packages/dispatch/web/src/features/agents/AgentsPage.tsx b/packages/dispatch/web/src/features/agents/AgentsPage.tsx
-index 8c4c5c998977f17d2f4de4adcea39eb93be99457..0082ce6d2c2083b091710075f8a3048d3bf72e6d 100644
+index aa79bad3977c1..05ee4d61a2fd3 100644
 --- a/packages/dispatch/web/src/features/agents/AgentsPage.tsx
 +++ b/packages/dispatch/web/src/features/agents/AgentsPage.tsx
-@@ -1040,6 +1040,11 @@
-       chips={chosen}
-       className="mb-3"
+@@ -1076,6 +1076,11 @@ function AgentFilterBar({
+         open: filterOpen,
+       }}
        keyScope="agents"
 +      main={{
 +        icon: "close",
 +        label: "Clear machine filter",
-+        onPress: () => onFilters({ machines: [] }),
++        onPress: () => write({ machines: [] }),
 +      }}
        search={{
          "data-testid": "agents-filter-search",

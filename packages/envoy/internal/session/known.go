@@ -1,7 +1,6 @@
 package session
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -57,13 +56,15 @@ type KnownSession struct {
 	// record such a listener rewrote reads as one whose principal nobody knows - not as one that
 	// names none - until the session's next registration through this build, and the handover
 	// gate refuses it.
-	PrincipalRecorded      bool         `json:"principal_recorded,omitempty"`
-	Scope                  *KnownScope  `json:"scope,omitempty"`
-	KeyThumbprint          string       `json:"key_thumbprint,omitempty"`
-	KeyPrincipal           string       `json:"key_principal,omitempty"`
-	KeyPrincipalThumbprint string       `json:"key_principal_thumbprint,omitempty"`
-	ProofHash              string       `json:"proof_hash,omitempty"`
-	Expiry                 *KnownExpiry `json:"expiry,omitempty"`
+	PrincipalRecorded      bool                     `json:"principal_recorded,omitempty"`
+	Scope                  *KnownScope              `json:"scope,omitempty"`
+	KeyThumbprint          string                   `json:"key_thumbprint,omitempty"`
+	KeyPrincipal           string                   `json:"key_principal,omitempty"`
+	KeyPrincipalThumbprint string                   `json:"key_principal_thumbprint,omitempty"`
+	ProofHash              string                   `json:"proof_hash,omitempty"`
+	PendingMove            *pendingRegistrationMove `json:"pending_registration_move,omitempty"`
+	Expiry                 *KnownExpiry             `json:"expiry,omitempty"`
+	Returned               *KnownReturn             `json:"returned,omitempty"`
 }
 
 type KnownScope struct {
@@ -158,6 +159,13 @@ func (k KnownSession) ScopeCredential() (brokerToken, recorded bool) {
 	return k.Scope.credential.brokerToken, k.Scope.credential.recorded
 }
 
+// ScopeHolds answers whether the record's scope holds a registration's: a recorded scope of the same
+// named and refused projects, a credential the registration's may be (a record an earlier build wrote
+// says nothing of it), and the same key thumbprint.
+func (k KnownSession) ScopeHolds(projects TokenProjects, brokerToken bool, keyThumbprint string) bool {
+	return k.ScopeRecorded() && k.tokenProjects().Same(projects) && k.Scope.credential.mayBe(brokerToken) && k.KeyThumbprint == keyThumbprint
+}
+
 func (k KnownSession) ScopeProjects() []string {
 	return slices.Clone(k.tokenProjects().Named)
 }
@@ -175,35 +183,16 @@ func (k KnownSession) tokenProjects() TokenProjects {
 	return k.Scope.tokenProjects()
 }
 
-func (k *KnownSession) keepRegistration(registration KnownSession) {
-	k.Principal, k.PrincipalRecorded, k.Scope = registration.Principal, registration.PrincipalRecorded, registration.Scope
-	k.KeyThumbprint, k.KeyPrincipal, k.KeyPrincipalThumbprint = registration.KeyThumbprint, registration.KeyPrincipal, registration.KeyPrincipalThumbprint
-	k.ProofHash = registration.ProofHash
-}
-
-func (k KnownSession) keyHolder() string {
+func (k KnownSession) covers(registration SessionEntry) bool {
 	switch {
-	case k.KeyThumbprint == "":
-		return ""
-	case k.KeyPrincipalThumbprint == k.KeyThumbprint:
-		return k.KeyPrincipal
-	case k.PrincipalRecorded:
-		return k.Principal
+	case !k.ScopeRecorded():
+		return true
+	case !registration.ScopeRecorded():
+		return false
+	case len(registration.Projects) == 0:
+		return true
 	}
-	return ""
-}
-
-func (k *KnownSession) keepUnknownHolder(head []byte) {
-	if !kvchunk.IsManifest(head) || k.KeyThumbprint == "" {
-		return
-	}
-	var view struct {
-		KeyPrincipal string `json:"key_principal"`
-	}
-	if json.Unmarshal(head, &view) == nil && view.KeyPrincipal != "" {
-		return
-	}
-	k.KeyPrincipal, k.KeyPrincipalThumbprint = "", k.KeyThumbprint
+	return len(k.Scope.projects) > 0 && !slices.ContainsFunc(k.Scope.projects, func(project string) bool { return !slices.Contains(registration.Projects, project) })
 }
 
 var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())
@@ -243,13 +232,8 @@ func WithKnownSessionTimers(c envoyclock.Clock) KnownSessionsOption {
 }
 
 type KnownSessionTouches struct {
-	Sessions func() []ListedSession
+	Sessions func() []ListEntry
 	Ready    func(context.Context) error
-}
-
-type ListedSession struct {
-	SessionID string
-	UpdatedAt int64
 }
 
 func WithKnownSessionTouches(touches KnownSessionTouches) KnownSessionsOption {
@@ -522,18 +506,24 @@ func (s *KnownSessions) retireRepair() {
 }
 
 func (s *KnownSessions) awaitOpened() {
+	if s.awaitFirstRead() {
+		s.logger().Info("the known-session bucket is open; this listener writes and reads the 30-day records from now on",
+			slog.String("bucket", bus.KnownSessionBucket))
+	}
+}
+
+func (s *KnownSessions) awaitFirstRead() bool {
 	watcher := s.watch()
 	if watcher == nil {
-		return
+		return false
 	}
 	ctx, cancel := s.untilStopped()
 	defer cancel()
 	if err := watcher.WaitComplete(ctx); err != nil {
 		s.armRepair(s.retryFirst)
-		return
+		return false
 	}
-	s.logger().Info("the known-session bucket is open; this listener writes and reads the 30-day records from now on",
-		slog.String("bucket", bus.KnownSessionBucket))
+	return true
 }
 
 func (s *KnownSessions) untilStopped() (context.Context, context.CancelFunc) {
@@ -602,40 +592,67 @@ func (s *KnownSessions) Get(sessionID string) (KnownSession, bool) {
 	return record, held
 }
 
-// Lookup answers a session's record, or that the store holds none, from one look at a copy that could
-// be served, and ErrKnownSessionsUnavailable where it could not. A missing bucket holds no record.
+// Lookup answers a session's record, or that the store holds none, from a copy that could be served, and
+// the error of Look where it could not.
 func (s *KnownSessions) Lookup(sessionID string) (KnownSession, bool, error) {
-	watcher := s.watch()
-	if watcher == nil {
-		if s.BucketMissing() {
-			return KnownSession{}, false, nil
+	return s.Look().Lookup(sessionID)
+}
+
+// KnownLook is one look at whether the store's copy can be served. A request that reads several sessions
+// takes one, so that each of them gets the same answer also where the copy turns under the request.
+type KnownLook struct {
+	store  *KnownSessions
+	err    error
+	unread []string
+}
+
+// Look looks at the copy. A missing bucket holds no record, which can be served.
+func (s *KnownSessions) Look() KnownLook {
+	look := KnownLook{store: s}
+	if watcher := s.watch(); watcher == nil {
+		if !s.BucketMissing() {
+			look.err = ErrKnownSessionsUnavailable
 		}
-		return KnownSession{}, false, ErrKnownSessionsUnavailable
+	} else if err := watcher.Servable(); err != nil {
+		look.err = fmt.Errorf("%w: %w", ErrKnownSessionsUnavailable, err)
+	} else {
+		look.unread = watcher.Unread()
 	}
-	cutoff := s.cutoff()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if watcher.Servable() != nil {
-		return KnownSession{}, false, ErrKnownSessionsUnavailable
+	return look
+}
+
+// Err is ErrKnownSessionsUnavailable where the copy could not be served, and kvwatch.ErrRefilling too
+// where the copy of an opened bucket fills again.
+func (l KnownLook) Err() error { return l.err }
+
+// Lookup answers a session's record, or that the store holds none, and Err where the copy could not be
+// served. A copy that fills again keeps its records until the new read has completed.
+func (l KnownLook) Lookup(sessionID string) (KnownSession, bool, error) {
+	if l.err != nil {
+		return KnownSession{}, false, l.err
 	}
-	row, held := s.rowSinceLocked(sessionID, cutoff)
+	row, held := l.store.cached(sessionID)
 	return row.session(), held, nil
 }
 
+// Unread says that the stream's leader lists the session's record and cannot read it, so a row that the copy
+// holds for the session may be older than that record.
+func (l KnownLook) Unread(sessionID string) bool { return slices.Contains(l.unread, sessionID) }
+
 func (s *KnownSessions) cached(sessionID string) (knownRow, bool) {
-	row, _, ok := s.cachedKeeping(sessionID)
+	row, _, _, ok := s.cachedAt(sessionID, 0)
 	return row, ok
 }
 
-func (s *KnownSessions) cachedKeeping(sessionID string) (knownRow, map[string]json.RawMessage, bool) {
+func (s *KnownSessions) cachedAt(sessionID string, epoch uint64) (knownRow, map[string]json.RawMessage, uint64, bool) {
 	cutoff := s.cutoff()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	row, ok := s.rowSinceLocked(sessionID, cutoff)
 	if !ok {
-		return knownRow{}, nil, false
+		return knownRow{}, nil, 0, false
 	}
-	return row, s.unknown[sessionID], true
+	return row, s.unknown[sessionID], s.records.FenceFor(epoch, sessionID), true
 }
 
 func (s *KnownSessions) rowSinceLocked(sessionID string, cutoff int64) (knownRow, bool) {
@@ -664,117 +681,76 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 	})
 }
 
-func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession, sent kvchunk.Sent) error {
-	return s.writeWithin(ctx, record, true, nil, sent)
+// RestoredTopics is the topics that a caller took out of a session's interest row and stored there
+// again. Allowed answers which of them a record may name. Before is the record that named them before
+// they were taken out: a topic that comes back keeps the start that it had there, unless the session
+// has come back from the native path since, which begins the account of its topics anew.
+type RestoredTopics struct {
+	Allowed func(record KnownSession) []string
+	Before  KnownSession
 }
 
-func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, throttled bool, admission *Admission, sent kvchunk.Sent) error {
+// ReconcileTopicsWithin intersects a known record's full topic evidence with row's leader topics,
+// reading the record first and both again after a conditional-write conflict.
+// rowChanged forces a record write even when the intersection is unchanged, including a named
+// removal whose topic is already absent. A false judgment means the session is gone; an
+// unjudgeable row must return an error. No absent or undecodable record is created or replaced.
+//
+// restored is nil where the caller stored no topic again. Another write of the record can have left
+// those topics out in between, so a full record takes back those that Allowed answers and the row holds.
+// Allowed is called for each record that is read, again after a conflict, and never for a damaged one.
+func (s *KnownSessions) ReconcileTopicsWithin(ctx context.Context, sessionID string, registration SessionEntry, rowChanged bool, row func(context.Context) ([]string, bool, error), sent kvchunk.Sent, restored *RestoredTopics) error {
+	watcher := s.watch()
+	if sessionID == "" || watcher == nil {
+		return nil
+	}
+	return s.writeOverLeader(ctx, watcher, sessionID, "reconcile the topics of", knownWrite{kind: knownInterest, registration: registration, rowChanged: rowChanged, rows: row, restored: restored}, sent)
+}
+
+func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admission, record KnownSession, sent kvchunk.Sent) error {
 	watcher := s.watch()
 	if record.SessionID == "" || watcher == nil {
 		return nil
 	}
-	now := s.now()
-	requested := record
-	held, unknown, holds := s.cachedKeeping(record.SessionID)
-	if admission == nil && holds {
-		record.keepRegistration(held.session())
+	now := s.now().UnixMilli()
+	held := admission.admitted
+	held.kv, held.epoch = watcher.Handle()
+	merged := record
+	merged.keepExpiry(held.record, true, held.unreadAt, held.unreadTopics || held.unreadAt > 0)
+	confirms := record.Expiry != nil && record.Expiry.Confirming != nil
+	brokerToken, _ := record.ScopeCredential()
+	if !admission.wroteRow && !confirms && held.full && !held.damaged &&
+		storedWithinRefresh(held.record, merged, held.unknown, now) &&
+		admission.Holds(record.tokenProjects(), brokerToken, record.KeyThumbprint) &&
+		s.leaderAt(ctx, watcher, record.SessionID, admission.revision) == nil {
+		return nil
 	}
-	record.keepExpiry(held.session(), admission != nil, 0)
-	record.LastSeen = now.UnixMilli()
-	buf, err := store.EncodeKeeping(record, unknown)
-	if err != nil {
-		return err
-	}
-	confirms := requested.Expiry != nil && requested.Expiry.Confirming != nil
-	if throttled && holds && !confirms && now.UnixMilli()-held.LastSeen < KnownSessionRefreshAge.Milliseconds() {
-		unchanged := held.session()
-		unchanged.LastSeen = record.LastSeen
-		stored, err := store.EncodeKeeping(unchanged, unknown)
-		if err != nil {
-			return err
-		}
-		brokerToken, _ := record.ScopeCredential()
-		if bytes.Equal(buf, stored) && (admission == nil || (admission.Holds(record.tokenProjects(), brokerToken, record.KeyThumbprint) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision))) {
-			return nil
-		}
-	}
-	kv, epoch := watcher.Handle()
 	for attempt := 1; ; attempt++ {
-		prior, found, err := s.replacedRecord(ctx, kv, record.SessionID, admission, attempt)
-		if admission == nil && (errors.Is(err, ErrKnownSessionsUnavailable) || err == nil && !found) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		record = requested
-		if admission == nil {
-			record.keepRegistration(prior.record)
-		}
-		record.keepExpiry(prior.record, admission != nil, prior.damagedRevision)
-		record.LastSeen = now.UnixMilli()
-		if buf, err = store.EncodeKeeping(record, prior.unknown); err != nil {
-			return err
-		}
-		head := func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
-			if err := s.writeFault.met(ctx, admission, record.SessionID, value); err != nil {
-				return 0, err
+		if attempt > 1 {
+			var err error
+			held, err = s.readHeld(ctx, watcher, record.SessionID)
+			if err != nil {
+				if errors.Is(err, kvchunk.ErrDamaged) || errors.Is(err, errKnownUndecodable) {
+					return admission.writtenSince(record.SessionID)
+				}
+				return err
 			}
-			return kv.UpdateWithin(ctx, record.SessionID, value, prior.revision)
+			if !admission.standsOn(held) {
+				return admission.writtenSince(record.SessionID)
+			}
+			held.unreadTopics = admission.admitted.unreadAt > 0
 		}
-		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, prior.unknown, held.stored(), head, sent)
-		if admission == nil && errors.Is(err, ErrKnownSessionsUnavailable) {
-			return nil
-		}
+		written, _, err := s.write(ctx, watcher, record.SessionID, held, knownWrite{kind: knownRegistration, record: record, admission: &admission}, sent)
 		if err != nil {
 			return err
 		}
 		if written.Stored {
 			return nil
 		}
-		if attempt == knownKeepAttempts {
-			if admission != nil {
-				return admission.writtenSince(record.SessionID)
-			}
-			return fmt.Errorf("session: the known-session record of %s was written by another write before each of %d writes over the revision the bucket's leader held", record.SessionID, knownKeepAttempts)
+		if attempt == knownRegistrationAttempts {
+			return admission.writtenSince(record.SessionID)
 		}
 	}
-}
-
-func (s *KnownSessions) replacedRecord(ctx context.Context, kv bus.KeyValue, sessionID string, admission *Admission, attempt int) (prior knownPrior, found bool, err error) {
-	first := admission != nil && attempt == 1
-	if first && admission.prior != nil {
-		return *admission.prior, true, nil
-	}
-	var stored bus.LeaderEntry
-	if first {
-		stored = admission.head
-	} else if stored, err = kv.ReadFromLeader(ctx, sessionID); err != nil {
-		if knownBucketGone(ctx, kv) {
-			return knownPrior{}, false, ErrKnownSessionsUnavailable
-		}
-		return knownPrior{}, false, fmt.Errorf("session: keep the principal of the known-session record of %s: %w", sessionID, err)
-	}
-	if admission == nil && stored.Kind != bus.LeaderPut {
-		return knownPrior{}, false, nil
-	}
-	prior, err = s.priorOf(ctx, kv, sessionID, stored)
-	switch {
-	case admission != nil && !first && (errors.Is(err, kvchunk.ErrDamaged) || errors.Is(err, nats.ErrKeyNotFound)):
-		return knownPrior{}, false, admission.writtenSince(sessionID)
-	case admission != nil && err == nil && (prior.revision != stored.Revision || !first && !admission.standsOn(prior)):
-		return knownPrior{}, false, admission.writtenSince(sessionID)
-	case errors.Is(err, kvchunk.ErrDamaged):
-		held, unknown, _ := s.cachedKeeping(sessionID)
-		prior = knownPrior{record: headRecord(sessionID, stored), unknown: unknown, damagedRevision: stored.Revision}
-		prior.record.Expiry = held.session().Expiry
-	case admission == nil && errors.Is(err, nats.ErrKeyNotFound):
-		return knownPrior{}, false, nil
-	case err != nil && !errors.Is(err, nats.ErrKeyNotFound):
-		return knownPrior{}, false, fmt.Errorf("session: read the known-session record of %s whole: %w", sessionID, err)
-	}
-	prior.revision = stored.Revision
-	return prior, true, nil
 }
 
 // RecordClaimScopeWithin records projects, those the broker token of a role claim that landed names,
@@ -785,8 +761,12 @@ func (s *KnownSessions) replacedRecord(ctx context.Context, kv bus.KeyValue, ses
 // entry is gone it writes nothing: the stop that deleted the entry copied the scope the entry then had
 // (RecordStopScopeWithin). A claim and a stop write the record also where it names their scope
 // already, so that a claim which looked at the entry before them loses its write and looks again. A
-// registration leaves such a record unwritten (writeWithin). So a claim that wrote reads the entry once
+// registration without a key leaves such a record unwritten (recordRegistration), and the write of one with a
+// key can still be under way. So a claim that wrote reads the entry once
 // more, and where a registration or a later claim has written its own projects there, copies those.
+// Where nothing but an expiry write has written the record since, that write first takes back what the
+// claim's write changed on it, so the topics that the registration found recorded stay. Every other field
+// stays as the record then has it.
 // Neither write touches a record of another person or key than the claim's check read: the registration
 // that made it so records itself. The second one also leaves a record that names no person: a
 // registration has cleared it and records itself too, and until then the record names the entry that it
@@ -795,18 +775,17 @@ func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID st
 	checked := func(record KnownSession) bool {
 		return registration.authority == nil || *registration.authority == claimAuthorityOf(record)
 	}
-	wrote, err := s.rewriteScopeWithin(ctx, sessionID, "the claim's scope", true, live, func(record KnownSession, entry SessionEntry, found bool) (*KnownScope, bool) {
-		switch {
-		case !checked(record) || !found || !registration.recordedOn(entry):
-			return nil, false
-		case len(projects.Named) == 0:
-			return nil, true
+	replaced, claimed, err := s.rewriteScopeWithin(ctx, sessionID, "the claim's scope", live, func(held *knownHeld, entry SessionEntry, found bool) (knownWrite, bool) {
+		if !checked(held.record) || !found || !registration.recordedOn(entry) {
+			return knownWrite{}, false
 		}
-		scope := NewKnownScope(record.Principal, projects).WithCredential(true)
-		scope.registration = registration.AdmissionToken
-		return scope, true
+		w := knownWrite{kind: knownScope, registration: entry, moveSeen: true}
+		if len(projects.Named) > 0 {
+			w.scope = registrationScope(projects, true, registration.AdmissionToken)
+		}
+		return w, true
 	}, sent)
-	if err != nil || !wrote {
+	if err != nil || claimed == 0 {
 		return err
 	}
 	entry, found, err := live(ctx)
@@ -816,11 +795,16 @@ func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID st
 	if !found || registration.recordedOn(entry) {
 		return nil
 	}
-	_, err = s.rewriteScopeWithin(ctx, sessionID, "the scope that replaced the claim's", false, live, func(record KnownSession, entry SessionEntry, found bool) (*KnownScope, bool) {
-		if !record.PrincipalRecorded || !checked(record) {
-			return nil, false
+	_, _, err = s.rewriteScopeWithin(ctx, sessionID, "the scope that replaced the claim's", live, func(held *knownHeld, entry SessionEntry, found bool) (knownWrite, bool) {
+		if !held.record.PrincipalRecorded || !checked(held.record) {
+			return knownWrite{}, false
 		}
-		return scopeOfEntry(record, entry, found)
+		if held.origin == claimed {
+			held.record.Scope, held.record.Title, held.record.Capabilities = replaced.Scope, replaced.Title, replaced.Capabilities
+			held.record.Topics = replaced.Topics
+			held.record.takeStartsBack(replaced, replaced.Topics)
+		}
+		return entryScopeWrite(entry, found)
 	}, sent)
 	return err
 }
@@ -839,89 +823,82 @@ func (s *KnownSessions) RecordStopScopeWithin(ctx context.Context, sessionID str
 		}
 		return stopping.Entry, stopping.Record, nil
 	}
-	_, err := s.rewriteScopeWithin(ctx, sessionID, "the stopping registration's scope", false, live, scopeOfEntry, sent)
+	_, _, err := s.rewriteScopeWithin(ctx, sessionID, "the stopping registration's scope", live, func(_ *knownHeld, entry SessionEntry, found bool) (knownWrite, bool) {
+		return entryScopeWrite(entry, found)
+	}, sent)
 	return err
 }
 
-func scopeOfEntry(held KnownSession, entry SessionEntry, found bool) (*KnownScope, bool) {
-	switch {
-	case !found:
-		return nil, false
-	case len(entry.Projects) == 0 && !entry.CredentialRecorded():
-		return nil, entry.BrokerToken
-	}
-	scope := NewKnownScope(held.Principal, entry.TokenProjects()).WithCredential(entry.BrokerToken)
-	scope.registration = entry.AdmissionToken
-	return scope, true
+type scopeUnanswered struct {
+	replaced, stored KnownSession
+	over             uint64
 }
 
-func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what string, moveSeen bool, live func(context.Context) (SessionEntry, bool, error), scope func(record KnownSession, entry SessionEntry, found bool) (next *KnownScope, writes bool), sent kvchunk.Sent) (wrote bool, err error) {
-	if s == nil {
-		return false, nil
-	}
+func (u *scopeUnanswered) stands(held KnownSession) bool {
+	return u != nil && u.stored.Scope != nil && held.Scope != nil && held.Scope.registration == u.stored.Scope.registration &&
+		held.tokenProjects().Same(u.stored.tokenProjects())
+}
+
+func (u *scopeUnanswered) last(held knownHeld) bool {
+	return u.stands(held.record) && held.over == u.over && slices.Equal(held.record.Topics, u.stored.Topics)
+}
+
+func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what string, live func(context.Context) (SessionEntry, bool, error), build func(held *knownHeld, entry SessionEntry, found bool) (knownWrite, bool), sent kvchunk.Sent) (replaced KnownSession, written uint64, err error) {
 	watcher := s.watch()
 	if watcher == nil {
-		return false, nil
+		return KnownSession{}, 0, nil
 	}
+	var unanswered *scopeUnanswered
 	for attempt := 1; ; attempt++ {
-		kv, epoch := watcher.Handle()
-		stored, err := kv.ReadFromLeader(ctx, sessionID)
-		if err != nil {
-			if knownBucketGone(ctx, kv) {
-				return false, nil
-			}
-			return false, fmt.Errorf("session: record %s on the known-session record of %s: %w", what, sessionID, err)
-		}
-		if stored.Kind != bus.LeaderPut {
-			return false, nil
-		}
-		record, unknown, layout, revision, err := readKnownWhole(ctx, kv, sessionID, stored)
+		held, err := s.readHeld(ctx, watcher, sessionID)
 		switch {
-		case errors.Is(err, nats.ErrKeyNotFound):
-			return false, nil
 		case errors.Is(err, errKnownUndecodable):
 			s.logger().Warn("the known-session store left a record it cannot decode as it was, and wrote no scope on it",
 				slog.String("session_id", sessionID), slog.String("scope", what), slog.String("error", err.Error()))
-			return false, nil
+			return KnownSession{}, 0, nil
+		case err != nil && knownBucketGone(ctx, held.kv):
+			return KnownSession{}, 0, nil
 		case err != nil:
-			return false, fmt.Errorf("session: record %s on the known-session record of %s: %w", what, sessionID, err)
+			return KnownSession{}, 0, fmt.Errorf("session: record %s on the known-session record of %s: %w", what, sessionID, err)
+		case !held.found:
+			return KnownSession{}, 0, nil
 		}
 		entry, found, err := live(ctx)
 		if err != nil {
-			return false, fmt.Errorf("session: record %s on the known-session record of %s: read the live entry: %w", what, sessionID, err)
+			return KnownSession{}, 0, fmt.Errorf("session: record %s on the known-session record of %s: read the live entry: %w", what, sessionID, err)
 		}
-		next, writes := scope(record, entry, found)
-		if !writes {
-			return false, nil
+		stands, last := unanswered.stands(held.record), unanswered.last(held)
+		w, ok := build(&held, entry, found)
+		switch {
+		case last && (!ok || unanswered.stands(w.rescoped(held.record, 0))):
+			return unanswered.replaced, held.origin, nil
+		case !ok && stands:
+			return held.record, held.revision, nil
+		case !ok:
+			return KnownSession{}, 0, nil
 		}
-		record.Scope = next
-		if moveSeen {
-			record.LastSeen = s.now().UnixMilli()
-		}
-		buf, err := store.EncodeKeeping(record, unknown)
-		if err != nil {
-			return false, err
-		}
-		written, err := s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
-			return kv.UpdateWithin(ctx, sessionID, value, revision)
-		}, sent)
+		stored, attempted, err := s.write(ctx, watcher, sessionID, held, w, sent)
 		switch {
 		case errors.Is(err, ErrKnownSessionsUnavailable):
-			return false, nil
+			return KnownSession{}, 0, nil
 		case err != nil && attempt < knownKeepAttempts && ctx.Err() == nil && !errors.Is(err, bus.ErrRefused):
-			continue
+			unanswered = &scopeUnanswered{replaced: held.record, stored: w.rescoped(held.record, 0), over: held.revision}
 		case err != nil:
-			return false, err
-		case written.Stored:
-			return true, nil
+			return KnownSession{}, 0, err
+		case !attempted:
+			return KnownSession{}, 0, nil
+		case stored.Stored:
+			return held.record, stored.Revision, nil
 		case attempt == knownKeepAttempts:
-			return false, fmt.Errorf("session: the known-session record of %s was written by another write before each of %d writes of %s", sessionID, knownKeepAttempts, what)
+			return KnownSession{}, 0, fmt.Errorf("session: the known-session record of %s was written by another write before each of %d writes of %s", sessionID, knownKeepAttempts, what)
 		}
 	}
 }
 
+type recordWrite func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error)
+
 func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watcher, kv bus.KeyValue, epoch uint64, key string, record KnownSession, buf []byte,
-	unknown map[string]json.RawMessage, replaced kvchunk.Layout, head func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error), sent kvchunk.Sent) (kvchunk.Written, error) {
+	unknown map[string]json.RawMessage, replaced kvchunk.Layout, head recordWrite, sent kvchunk.Sent) (kvchunk.Written, error) {
 	view := func(room int) ([]byte, error) {
 		return store.ChunkedRecordView(room, record.Topics, func(topics []string) ([]byte, error) {
 			seen := record
@@ -953,7 +930,10 @@ func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watche
 	return written, nil
 }
 
-const knownKeepAttempts = 3
+const (
+	knownKeepAttempts         = 3
+	knownRegistrationAttempts = 8
+)
 
 func knownBucketGone(ctx context.Context, kv bus.KeyValue) bool {
 	_, err := kv.ReadStreamState(ctx)
@@ -961,15 +941,17 @@ func knownBucketGone(ctx context.Context, kv bus.KeyValue) bool {
 	return errors.Is(err, nats.ErrStreamNotFound)
 }
 
-func (s *KnownSessions) TouchWithin(ctx context.Context, sessionID string, sent kvchunk.Sent) error {
-	if s.watch() == nil {
+func (s *KnownSessions) TouchWithin(ctx context.Context, sessionID string, registration SessionEntry, sent kvchunk.Sent) error {
+	watcher := s.watch()
+	if watcher == nil {
 		return nil
 	}
-	held, ok := s.cached(sessionID)
-	if !ok {
+	if _, ok := s.cached(sessionID); !ok {
 		return nil
 	}
-	return s.writeWithin(ctx, held.session(), false, nil, sent)
+	return s.writeOverLeader(ctx, watcher, sessionID, "touch", knownWrite{kind: knownSeen, registration: registration, seen: func(_, now int64) (int64, bool) {
+		return now, true
+	}}, sent)
 }
 
 func (s *KnownSessions) Rewatch(ctx context.Context, conn *nats.Conn) error {
@@ -1143,9 +1125,9 @@ func (s *KnownSessions) touchDue(ctx context.Context) {
 	}
 }
 
-func (s *KnownSessions) touch(ctx context.Context, watcher *kvwatch.Watcher, listed ListedSession, now time.Time) error {
-	_, _, err := s.rewriteLastSeen(ctx, watcher, listed.SessionID, func(stored int64) (int64, bool) {
-		return max(stored, listed.UpdatedAt), now.UnixMilli()-stored >= knownSessionTouchAge.Milliseconds()
+func (s *KnownSessions) touch(ctx context.Context, watcher *kvwatch.Watcher, listed ListEntry, now time.Time) error {
+	_, _, err := s.rewriteLastSeen(ctx, watcher, listed.SessionID, listed.SessionEntry, func(stored int64) bool {
+		return now.UnixMilli()-stored >= knownSessionTouchAge.Milliseconds()
 	}, s.counters.Refreshes)
 	if err != nil {
 		return fmt.Errorf("session: touch the known-session record of %s: %w", listed.SessionID, err)
@@ -1153,86 +1135,56 @@ func (s *KnownSessions) touch(ctx context.Context, watcher *kvwatch.Watcher, lis
 	return nil
 }
 
-func (s *KnownSessions) recordLastHeartbeat(ctx context.Context, sessionID string, heartbeat int64, sent kvchunk.Sent) error {
+func (s *KnownSessions) recordLastHeartbeat(ctx context.Context, sessionID string, registration SessionEntry, sent kvchunk.Sent) error {
 	watcher := s.watch()
 	if watcher == nil {
 		return nil
 	}
-	written, attempted, err := s.rewriteLastSeen(ctx, watcher, sessionID, func(stored int64) (int64, bool) {
-		return heartbeat, stored < heartbeat
+	written, attempted, err := s.rewriteLastSeen(ctx, watcher, sessionID, registration, func(stored int64) bool {
+		return stored < registration.UpdatedAt
 	}, sent)
 	switch {
 	case err != nil:
-		return fmt.Errorf("session: write the last heartbeat %d of %s to its known-session record: %w", heartbeat, sessionID, err)
+		return fmt.Errorf("session: write the last heartbeat %d of %s to its known-session record: %w", registration.UpdatedAt, sessionID, err)
 	case attempted && !written.Stored:
-		return fmt.Errorf("session: write the last heartbeat %d of %s to its known-session record: another write of the record landed since its read", heartbeat, sessionID)
+		return fmt.Errorf("session: write the last heartbeat %d of %s to its known-session record: another write of the record landed since its read", registration.UpdatedAt, sessionID)
 	}
 	return nil
 }
 
-func (s *KnownSessions) rewriteLastSeen(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, next func(stored int64) (lastSeen int64, write bool), sent kvchunk.Sent) (written kvchunk.Written, attempted bool, err error) {
-	kv, epoch := watcher.Handle()
-	stored, err := kv.ReadFromLeader(ctx, sessionID)
+func (s *KnownSessions) rewriteLastSeen(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, registration SessionEntry, due func(stored int64) bool, sent kvchunk.Sent) (kvchunk.Written, bool, error) {
+	held, err := s.readHeld(ctx, watcher, sessionID)
 	if err != nil {
 		return kvchunk.Written{}, false, err
 	}
-	if stored.Kind != bus.LeaderPut {
-		return kvchunk.Written{}, false, nil
-	}
-	record, unknown, layout, revision, err := readKnownWhole(ctx, kv, sessionID, stored)
-	switch {
-	case errors.Is(err, nats.ErrKeyNotFound):
-		return kvchunk.Written{}, false, nil
-	case err != nil:
-		return kvchunk.Written{}, false, err
-	}
-	lastSeen, write := next(record.LastSeen)
-	if !write {
-		return kvchunk.Written{}, false, nil
-	}
-	record.LastSeen = lastSeen
-	buf, err := store.EncodeKeeping(record, unknown)
-	if err != nil {
-		return kvchunk.Written{}, false, err
-	}
-	written, err = s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
-		return kv.UpdateWithin(ctx, sessionID, value, revision)
-	}, sent)
-	return written, true, err
+	return s.write(ctx, watcher, sessionID, held, knownWrite{kind: knownSeen, registration: registration, seen: func(stored, _ int64) (int64, bool) {
+		return max(stored, registration.UpdatedAt), due(stored)
+	}}, sent)
 }
-
-var errKnownUndecodable = errors.New("decode it")
 
 // ReadKnownSession reads a session's whole known-session record from the leader of kv's stream, for a reader
 // that keeps no KnownSessions and so opens no watch. It answers nats.ErrKeyNotFound for a session
-// without one.
+// without one, and refuses a record that names another session, whose times say nothing about this one's mail.
 func ReadKnownSession(ctx context.Context, kv bus.KeyValue, sessionID string) (KnownSession, error) {
-	head, err := kv.ReadFromLeader(ctx, sessionID)
+	stored, err := kv.ReadFromLeader(ctx, sessionID)
 	switch {
 	case err != nil:
 		return KnownSession{}, err
-	case head.Kind == bus.LeaderServerWritten:
+	case stored.Kind == bus.LeaderServerWritten:
 		return KnownSession{}, fmt.Errorf("%w: the server wrote it", errKnownUndecodable)
-	case head.Kind != bus.LeaderPut:
+	case stored.Kind != bus.LeaderPut:
 		return KnownSession{}, nats.ErrKeyNotFound
 	}
-	record, _, _, _, err := readKnownWhole(ctx, kv, sessionID, head)
-	if err == nil && record.SessionID != sessionID {
-		err = fmt.Errorf("%w: it names another session", errKnownUndecodable)
-	}
-	return record, err
-}
-
-func readKnownWhole(ctx context.Context, kv bus.KeyValue, sessionID string, stored bus.LeaderEntry) (KnownSession, map[string]json.RawMessage, kvchunk.Layout, uint64, error) {
-	value, head, layout, revision, err := kvchunk.ReadHead(ctx, kv, sessionID, stored.Value, stored.Revision)
+	value, head, _, _, err := kvchunk.ReadHead(ctx, kv, sessionID, stored.Value, stored.Revision)
 	if err != nil {
-		return KnownSession{}, nil, kvchunk.Layout{}, 0, fmt.Errorf("read it whole: %w", err)
+		return KnownSession{}, fmt.Errorf("read it whole: %w", err)
 	}
-	var record KnownSession
-	unknown, err := store.DecodeKeeping(value, &record, knownSessionKeys)
+	record, _, err := decodeKnown(value, head)
 	if err != nil {
-		return KnownSession{}, nil, kvchunk.Layout{}, 0, fmt.Errorf("%w: %w", errKnownUndecodable, err)
+		return KnownSession{}, err
 	}
-	record.keepUnknownHolder(head)
-	return record, unknown, layout, revision, nil
+	if record.SessionID != sessionID {
+		return KnownSession{}, fmt.Errorf("%w: it names another session", errKnownUndecodable)
+	}
+	return record, nil
 }

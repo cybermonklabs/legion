@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -80,7 +81,7 @@ func readCollaborators(t *testing.T, handler http.Handler, key string) collabora
 		IssueKey       string `json:"issue_key"`
 		LegionRegistry string `json:"legion_registry"`
 		Items          []struct {
-			core.CollaboratorAgent
+			issues.CollaboratorAgent
 			Login string `json:"login"`
 		} `json:"items"`
 	}](t, response)
@@ -91,7 +92,7 @@ func readCollaborators(t *testing.T, handler http.Handler, key string) collabora
 	for _, row := range read.Items {
 		switch row.Kind {
 		case "user":
-			answer.People = append(answer.People, core.CollaboratorPerson{Kind: row.Kind, Login: row.Login, Reasons: row.Reasons, LastAt: row.LastAt})
+			answer.People = append(answer.People, issues.CollaboratorPerson{Kind: row.Kind, Login: row.Login, Reasons: row.Reasons, LastAt: row.LastAt})
 		case "session":
 			answer.Agents = append(answer.Agents, row.CollaboratorAgent)
 		default:
@@ -432,7 +433,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 	t.Run("two sessions of one role, one working its step and one not, are both current", func(t *testing.T) {
 		t.Parallel()
 		key := apitest.CreateInteractionIssue(t, handler, "ACME", "Two sessions of one role", "spec").Key
-		stored := testserver.PublishRoleHolderSessionSet(t, handler, key, []core.IssueRoleHolderSetEntryForTest{
+		stored := testserver.PublishRoleHolderSessionSet(t, handler, key, []legionkit.IssueRoleHolderSetEntryForTest{
 			{Role: "implementer", Session: "ses-implementer", Claim: testserver.ClaimTokenOf(key, "implementer"), WorksStep: true},
 			{Role: "implementer", Session: "ses-implementer-2", Claim: testserver.ClaimTokenOf(key, "implementer-2")},
 		})
@@ -497,7 +498,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		apitest.InsertEventAt(t, database, key, "issue.role_holders_changed", daemon,
 			model.IssueRoleHoldersChangedEventPayload{Key: key, Holders: []model.IssueRoleHolderRecord{b}, PreviousHolders: []model.IssueRoleHolderRecord{a}}, t2.Add(time.Millisecond))
 		if _, err := database.Pool.Exec(context.Background(), `
-			insert into issue_role_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
+			insert into issue_role_session_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
 		`, key, b.Role, b.Session, b.RecordedAt); err != nil {
 			t.Fatalf("store %s's implementer ses-b: %v", key, err)
 		}

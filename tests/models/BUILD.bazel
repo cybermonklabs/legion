@@ -5,6 +5,7 @@ load("//bazel/go:required_cases.bzl", "required_cases_check")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":agentsession_targets.bzl", "AGENTSESSION_PART_IDS", "agentsession_targets")
+load(":publish_order_selection.bzl", "publish_order_selection")
 load(":way_a_legs.bzl", "WAY_A_LEGS", "WAY_A_TLC_LEGS")
 
 ci_tools_excerpt(
@@ -18,6 +19,7 @@ _CATALOG_READS = [
     "//:bazel_pins",
     "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
     "//packages/envoy/internal/ciphertoken:all_files",
+    "//packages/envoy/internal/dispatch/outbox:publish_order_model",
     "//packages/envoy/internal/fold:go_files",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
@@ -42,8 +44,12 @@ _ROLE_SERVICE_LEGS = [
 
 # Their targets are in //packages/envoy/modelreplay/rolemove.
 _ROLE_MOVE_LEGS = [
-    "role-move/searches",
-    "role-move/tests",
+    "role-move",
+    "role-move-lost",
+    "role-move-plain",
+    "role-move-records",
+    "role-move-runs",
+    "role-move-small",
 ]
 
 _MANIFEST_READS = _CATALOG_READS + [
@@ -95,10 +101,16 @@ filegroup(
 
 # keep
 filegroup(
-    name = "role_move_model_reads",
+    name = "publish_order_model_reads",
     testonly = True,
-    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
-    visibility = ["//packages/envoy/modelreplay/rolemove:__pkg__"],
+    srcs = _CATALOG_VALIDATION_READS + [
+        "matrix-leg.sh",
+        "publish-order-ci-targets.txt",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+    ],
 )
 
 # keep
@@ -122,7 +134,7 @@ with_tools_test(
         "validate",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
-    ] + AGENTSESSION_PART_IDS + _ROLE_SERVICE_LEGS + _ROLE_MOVE_LEGS + list(WAY_A_LEGS) + list(WAY_A_TLC_LEGS),
+    ] + AGENTSESSION_PART_IDS + _ROLE_SERVICE_LEGS + list(WAY_A_LEGS) + list(WAY_A_TLC_LEGS),
     data = _CATALOG_VALIDATION_READS + [
         "matrix-leg.sh",
         ":quint_pin_row",
@@ -377,17 +389,6 @@ with_tools_test(
 # keep
 exports_files(
     [
-        "role-move/role_move.qnt",
-        "role-move/role_move_checks.qnt",
-    ],
-    visibility = [
-        "//packages/envoy/modelreplay/rolemove:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    [
         "role-service/role_service.qnt",
         "role-service/role_service_checks.qnt",
     ],
@@ -408,6 +409,16 @@ exports_files(
     visibility = [
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "way_a",
+    srcs = [
+        "way-a/way_a.qnt",
+        "way-a/way_a_fault.qnt",
+    ],
+    visibility = ["//packages/envoy/internal/catchup/calls:__pkg__"],
 )
 
 # keep
@@ -454,10 +465,10 @@ filegroup(
     name = "nested_manifest_paths",
     srcs = ["manifest.json"] + glob([
         "agentsession/**",
+        "agentsession-liveness/**",
         "dispatch-intake/**",
         "notice-delivery/**",
         "role-epoch/**",
-        "role-move/**",
         "role-service/**",
         "stall-notice-envoy/**",
         "way-a/**",
@@ -478,3 +489,6 @@ filegroup(
         "//tools/models/internal/runner:__pkg__",
     ],
 )
+
+# keep
+publish_order_selection()

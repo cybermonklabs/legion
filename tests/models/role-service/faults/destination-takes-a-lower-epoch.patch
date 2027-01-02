@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
 --- a/tests/models/role-service/role_service.qnt
 +++ b/tests/models/role-service/role_service.qnt
-@@ -97,7 +97,7 @@
+@@ -136,7 +136,7 @@
      else "refused"
  
    /// Whether the destination takes an effect once it has seen an epoch.

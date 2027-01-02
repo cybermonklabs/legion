@@ -27,6 +27,7 @@ func TestGroupPassAtAndTemporalCutUseDatabaseClock(t *testing.T) {
 				t.Fatal(err)
 			}
 			w.bot.Now = func() time.Time { return before.Add(offset) }
+			w.h.Exec(`update merge_window_repositories set github_readiness_complete_at=$2 where repo=$1`, mergewindowtest.Repo, w.bot.Now())
 			w.h.Pass()
 			w.bot.Step(t.Context())
 			if err := w.h.Store.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&after); err != nil {

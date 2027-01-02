@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -36,7 +37,7 @@ func raceAgainstDelete(t *testing.T, project string, write listWrite) {
 	if err != nil {
 		t.Fatalf("begin the delete of crew: %v", err)
 	}
-	deletePID := tx.Conn().PgConn().PID()
+	deletePID := store.ConnForTest(tx).PgConn().PID()
 	deleted := make(chan error, 1)
 	go func() {
 		deleted <- func() error {
@@ -117,7 +118,7 @@ func TestAGroupsDeleteReadsEachProjectAfterItsLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the delete of crew: %v", err)
 	}
-	deletePID := tx.Conn().PgConn().PID()
+	deletePID := store.ConnForTest(tx).PgConn().PID()
 	deleted := make(chan result, 1)
 	go func() {
 		defer tx.Rollback(context.Background())

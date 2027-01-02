@@ -10,8 +10,8 @@
  	if refusal := frame.Refusal(); refusal != "" {
  		return frameDrops(refusal)
  	}
--	if m.private == nil && !visible.HasPrivateName(frame.Subject(), origin) {
-+	if m.private == nil {
+-	if m.private == nil && !visible.HasPrivateName(frame.Subject(), origin) && frame.Text().Login == "" {
++	if m.private == nil && frame.Text().Login == "" {
  		return framePasses()
  	}
  	held, private := m.privateScope(sessionID), m.private.visibilityList()

@@ -1,8 +1,7 @@
+import type { IssueSummary } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import type { Row } from "@tanstack/react-table";
 import type { ReactNode } from "react";
-
-import type { IssueSummary } from "../../api/types";
 import { selectedCardBg } from "../../theme/classes";
 import { listFocusRing } from "../../theme/shell-classes";
 import { DataTableCells } from "../DataTable";
@@ -45,9 +44,7 @@ export function IssueRow<TItem extends IssueRowItem>({
       tabIndex={-1}
     >
       <DataTableCells
-        cellClass={(cell) =>
-          row.depth > 0 && cell.column.id === "select" ? "pl-6 any-pointer-coarse:pl-2" : ""
-        }
+        cellClass={(cell) => (row.depth > 0 && cell.column.id === "select" ? "pl-6" : "")}
         highlight={changed ? selectedCardBg : undefined}
         row={row}
       >

@@ -106,8 +106,8 @@ _PACKS = ["//:bun_install_inputs"]
 
 _TEST_DATA = _BUILD_DATA + _TEST_FILES + _ROOT_FILES + [
     "//packages/contracts:reads_claude_envoy",
-    "//packages/envoy-client:test_support",
-    "//packages/pi-shared:test_support",
+    "//packages/envoy-client:test_sources",
+    "//packages/pi-shared:test_sources",
     "//packages/test-fixtures:srcs",
     "//scripts:daemon-contract.sh",
 ]
@@ -180,6 +180,7 @@ bun_build(
 
 bun_script_test(
     name = "lint",
+    size = "small",
     bun_args = [
         "--diagnostic-level=warn",
         "--max-diagnostics=none",
@@ -307,6 +308,12 @@ _RECORD_TESTS = [
     "tests/mod-record-attribution.test.ts",
 ]
 
+_NATIVE_TESTS = [
+    "tests/claude-native-mail.test.ts",
+    "tests/claude-native-roles.test.ts",
+    "tests/native-channel.test.ts",
+]
+
 _STOP_TESTS = [
     "tests/claude-stop-told.test.ts",
 ]
@@ -344,7 +351,11 @@ _CODEX_HOOK_TAKE_SERVER_ROWS = "(a card that comes again|a managed worker.s mess
 
 _CODEX_NEW_THREAD_TESTS = ["tests/codex-new-thread.test.ts"]
 
-_CODEX_NEW_THREAD_HELD_ROWS = "(a message that a killed process|with a role, after) "
+_CODEX_NEW_THREAD_ROWS = {
+    "held": "(a message that a killed process|with a role, after) ",
+    "moves": "(a role|after a /)",
+    "topics": "(a fork.s own|a person.s removal|a session goes on|a topic|an empty topic|the Envoy tools) ",
+}
 
 _CODEX_NEW_THREAD_NOTICE_TESTS = ["tests/codex-new-thread-notices.test.ts"]
 
@@ -367,7 +378,22 @@ _CODEX_RECORD_TESTS = [
     "tests/codex-record-sync.test.ts",
 ]
 
-_WRITER_ORDER_TESTS = ["tests/mod-writer-orders.test.ts"]
+_CODEX_NATIVE_TESTS = {
+    "bun_test_codex_native_mail": [
+        "tests/codex-native-mail.test.ts",
+        "tests/codex-native-recovery.test.ts",
+    ],
+    "bun_test_codex_native_session": [
+        "tests/codex-native-new-thread.test.ts",
+        "tests/codex-native-paths.test.ts",
+        "tests/codex-native-roles.test.ts",
+    ],
+}
+
+_WRITER_ORDER_TESTS = [
+    "tests/mod-writer-orders.test.ts",
+    "tests/mod-writer-server-orders.test.ts",
+]
 
 _TERMINAL_ORDER_TESTS = {
     "bun_test_mod_orders": [
@@ -395,14 +421,17 @@ _PROGRAM_TESTS = [
     "tests/stop-open-asks-hook.test.ts",
 ]
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
+_MOD_SWITCH_TEST = "tests/mod-switch.test.ts"
+
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _NATIVE_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
     test_file
-    for test_files in _CODEX_ROLE_TESTS.values() + _TERMINAL_ORDER_TESTS.values()
+    for test_files in _CODEX_ROLE_TESTS.values() + _CODEX_NATIVE_TESTS.values() + _TERMINAL_ORDER_TESTS.values()
     for test_file in test_files
 ] + [
     _CODEX_NO_PROC_TEST,
     _CODEX_WORKING_COPY_TEST,
     _CODEX_HANDOFF_BOUNDARY_TEST,
+    _MOD_SWITCH_TEST,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
 ]
@@ -437,6 +466,22 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
     ),
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = [
+        "nats_servers",
+        "tmux",
+        "zsh",
+    ],
+)
+
+bun_test(
+    name = "bun_test_mod_switch",
+    size = "small",
+    srcs = [_MOD_SWITCH_TEST],
     data = _TEST_MAIN_DATA,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
@@ -550,6 +595,16 @@ bun_test(
 ]
 
 bun_test(
+    name = "bun_test_native",
+    size = "small",
+    srcs = _NATIVE_TESTS,
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
     name = "bun_test_transcript_sources",
     size = "small",
     srcs = _TRANSCRIPT_SOURCES_TESTS + _PROGRAM_TESTS,
@@ -590,20 +645,13 @@ bun_test(
                 "'^%s'" % _CODEX_HOOK_TAKE_SERVER_ROWS,
             ],
         ),
+        ("bun_test_codex_new_thread_notices", _CODEX_NEW_THREAD_NOTICE_TESTS, []),
         (
-            "bun_test_codex_new_thread_held",
+            "bun_test_codex_new_thread_rest",
             _CODEX_NEW_THREAD_TESTS,
             [
                 "-t",
-                "'^%s'" % _CODEX_NEW_THREAD_HELD_ROWS,
-            ],
-        ),
-        (
-            "bun_test_codex_new_thread_rest",
-            _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS,
-            [
-                "-t",
-                "'^(?!%s)'" % _CODEX_NEW_THREAD_HELD_ROWS,
+                "'^(?!%s)'" % "|".join(_CODEX_NEW_THREAD_ROWS.values()),
             ],
         ),
         (
@@ -657,6 +705,16 @@ bun_test(
             ],
         )
         for part, rows in _CODEX_RECORD_DELIVERY_ROWS.items()
+    ] + [
+        (
+            "bun_test_codex_new_thread_" + part,
+            _CODEX_NEW_THREAD_TESTS,
+            [
+                "-t",
+                "'^%s'" % rows,
+            ],
+        )
+        for part, rows in _CODEX_NEW_THREAD_ROWS.items()
     ]
 ]
 
@@ -702,6 +760,20 @@ bun_test(
     for name, test_files in _CODEX_ROLE_TESTS.items()
 ]
 
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = test_files,
+        bun_args = ["--timeout=30000"],
+        data = _TEST_MAIN_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for name, test_files in _CODEX_NATIVE_TESTS.items()
+]
+
 bun_test(
     name = "bun_test_codex_working_copy",
     size = "small",
@@ -709,6 +781,7 @@ bun_test(
         _CODEX_WORKING_COPY_TEST,
         _CODEX_HANDOFF_BOUNDARY_TEST,
     ],
+    bun_args = ["--timeout=45000"],
     data = _TEST_MAIN_DATA + ["//packages/daemon/cmd/legion"],
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_WORKING_COPY_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion)",
@@ -888,7 +961,11 @@ filegroup(
 )
 
 exports_files(
-    ["package.json"],
+    [
+        ".changie.yaml",
+        "codex/package.json",
+        "package.json",
+    ],
     visibility = ["//visibility:public"],
 )
 
@@ -898,6 +975,21 @@ exports_files(
         "codex/hooks/hooks.json",
     ],
     visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+)
+
+filegroup(
+    name = "owner_client",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "codex/.codex-plugin/plugin.json",
+        "package.json",
+    ],
+    visibility = [
+        "//scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
 )
 
 filegroup(

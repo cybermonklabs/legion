@@ -34,15 +34,15 @@ Dispatch sits beside Legion and the Secrets Broker.
 | **Projects** | A project's issues as a sortable, filterable, grouped List table or a Board, its documents, and, when the project has one, its architecture. |
 | **Issue page** | One issue: its header, the Spec, the Conversation, its child issues, and its files. |
 | **Agents** | The agents connected right now. You can message one, or broadcast to many. |
-| **Delivery** | How work reaches production: a timeline of merges and deploys, with the delivery measures and their targets above it. **Pipeline**, beside it, times each CI and deploy step over the last seven days. |
 | **Search** | `Ctrl+K` (`⌘K` on a Mac) searches everything and lists the actions for the page you are on. |
 | **Settings** | Projects with their default assignees and default repositories, architecture sources, and the tokens your agents use. |
 
-The sidebar links the Inbox, Agents, your pinned issues, every project, and Settings. The Inbox
-entry shows one count: the open asks that wait on you, plus the
-credential requests waiting on you and the threads you have not read. Widening the Inbox's
-filter lists more asks without changing that count. The Agents entry shows a count when an agent
-has replied to you and you have not read it.
+The navigation column links to **Inbox**, **Agents**, **Priorities**, pinned issues, projects
+and **Settings**. In a narrow window, choose **Menu** to open the column in a drawer.
+Open **Dispatch** at the top to visit your profile or sign out.
+
+The **Inbox** count includes open asks and credential requests waiting on you, plus unread
+threads, which include replies from agents. Widening the Inbox filter leaves that count unchanged.
 
 ## Your first ten minutes
 

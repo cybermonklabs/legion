@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func agent(session string) rolelease.Caller {
 type sent struct {
 	by     rolelease.Caller
 	change func(*roleservice.SendRequest)
-	answer roleservice.SendAnswer
+	answer rolelease.SendAnswer
 	at     time.Time
 }
 
@@ -53,6 +54,7 @@ type scene struct {
 	faults *storetest.Faults
 
 	sent     map[string]sent
+	tries    int
 	holders  []holder
 	copies   []native.RoleMailCopy
 	receipts map[string]bool
@@ -123,13 +125,15 @@ func (s *scene) release(by rolelease.Caller, mode string) native.RoleEndAnswer {
 	return s.engine.Release(s.Context(), by, native.RoleReleaseRequest{HeldRole: s.epochOf(by), Mode: mode})
 }
 
-func (s *scene) send(by rolelease.Caller, id string, change func(*roleservice.SendRequest)) roleservice.SendAnswer {
+func (s *scene) send(by rolelease.Caller, id string, change func(*roleservice.SendRequest)) rolelease.SendAnswer {
 	ask := roleservice.SendRequest{
 		Role: "reviewer", Project: "ACME", ID: id, Origin: "envoy.roles.v1.send." + string(by.Kind) + ".x", Mode: rolelease.ModeOrdinary,
 		Envelope: envelopeOf(s.T, func(item *contracts.Envelope) {
 			item.DedupeKey, item.EventID, item.PayloadSummary = id, "event-of-"+id, "the text of "+id
 			if by.Kind == rolelease.CallerDispatch {
 				item.Source, item.Payload = "dispatch", eventOn("ACME-4", "comment.created", `{}`)
+				s.tries++
+				item.EventID = fmt.Sprintf("event-%d-of-%s", s.tries, id)
 			}
 		}),
 	}
@@ -141,6 +145,9 @@ func (s *scene) send(by rolelease.Caller, id string, change func(*roleservice.Se
 		s.fails("Send: %v", err)
 	}
 	if first, repeated := s.sent[id]; repeated {
+		if h := first.answer.Holder; h != nil && by.Kind == rolelease.CallerSession && s.holders[len(s.holders)-1].by.Session != h.Session {
+			first.answer.Holder = nil
+		}
 		if answer.Result != rolelease.SendUnavailable && answer.Result != rolelease.SendEnded && !reflect.DeepEqual(answer, first.answer) {
 			s.fails("the sender of %s heard %+v first and then %+v", id, first.answer, answer)
 		}
@@ -170,16 +177,18 @@ func (s *scene) page(by rolelease.Caller, after uint64) native.RoleCatchupAnswer
 
 func (s *scene) read(by rolelease.Caller) {
 	s.Helper()
-	s.copies = nil
-	for after, more := uint64(0), true; more; {
-		page := s.page(by, after)
-		if page.Result != native.RoleCatchupResultPage {
-			s.fails("%s reads %+v, want a page", by.Session, page)
-			return
-		}
-		s.copies = append(s.copies, page.Copies...)
-		after, more = page.Next, page.More
+	if last := s.readsOn(by); last.Result != native.RoleCatchupResultPage {
+		s.fails("%s reads %+v, want a page", by.Session, last)
 	}
+}
+
+func (s *scene) readsOn(by rolelease.Caller) (last native.RoleCatchupAnswer) {
+	s.copies = nil
+	for last.More = true; last.More; {
+		last = s.page(by, last.Next)
+		s.copies = append(s.copies, last.Copies...)
+	}
+	return last
 }
 
 func (s *scene) ref(by rolelease.Caller) native.RoleReceiptRequest {
@@ -225,9 +234,9 @@ func eventOn(issue, kind, payload string) string {
 	return `{"id":1,"type":"` + kind + `","issue_key":"` + issue + `","project":"` + project + `","actor":{"kind":"user","id":"alice"},"payload":` + payload + `}`
 }
 
-func refuses(what string) storetest.Hook {
+func refuses(what ...string) storetest.Hook {
 	return func(_ context.Context, call storetest.Call, do func() error) error {
-		if call.Name == what {
+		if slices.Contains(what, call.Name) {
 			return rolemailbox.ErrTryAgain
 		}
 		return do()

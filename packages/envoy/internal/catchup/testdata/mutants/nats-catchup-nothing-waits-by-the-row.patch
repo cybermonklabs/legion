@@ -1,0 +1,18 @@
+# nats-catchup-nothing-waits-by-the-row: a page says that nothing waits once it has each copy that fan-out's row names, although a copy names one before it that the row lacks.
+# package: ./internal/catchup/
+# must fail: TestEachMissedCopyComesOnceAndInOrder
+# must fail: TestNothingWaitsIsSaidOnlyWhenNothingWaits
+--- a/packages/envoy/internal/catchup/chains/fetch.go
++++ b/packages/envoy/internal/catchup/chains/fetch.go
+@@ -151,11 +151,6 @@
+ 		c.end = min(c.end, at)
+ 	}
+ 	for c.fit < c.end && c.reads[c.fit].found == Here {
+-		before := c.reads[c.fit].entry.Header.MailboxBefore
+-		if before > c.last || before < c.last && c.fit != 0 {
+-			c.end = c.fit
+-			return
+-		}
+ 		c.last = c.numbers[c.fit]
+ 		c.fit++
+ 	}

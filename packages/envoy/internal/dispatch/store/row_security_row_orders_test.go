@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -15,6 +17,7 @@ import (
 )
 
 var statementOrders = map[string][]string{
+	"artifact_version_forms":      {"artifact_id, number"},
 	"ask_followers":               {"ask_id, session_id"},
 	"asks":                        {"id", "created_at, id"},
 	"block_refs":                  {"artifact_id, block_id, to_kind, to_id, kind"},
@@ -114,7 +117,7 @@ func proveRestampOrder(t *testing.T, rows restampedRows, ordered bool) {
 		carol   = `{"kind":"user","id":"carol"}`
 	)
 	ctx := testwait.Context(t)
-	database, classes := openTestStore(t), contentSQLRegistry()
+	database, classes := openTestStore(t), contentFinalRegistry()
 	facts.LoadHandWrittenRows(t, database.Pool)
 	if !ordered {
 		class := classes[rows.table]

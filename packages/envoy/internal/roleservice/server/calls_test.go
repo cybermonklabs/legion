@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// inMemory is a service with its stores in memory, on a NATS server that needs none. The side serves every role.
 func inMemory(url string, side roleservice.Side) *Shifts {
 	dial := func() (*nats.Conn, error) { return nats.Connect(url, nats.NoReconnect()) }
 	world := storetest.NewWorldOn(time.Now)
@@ -143,7 +142,7 @@ func startServiceOn(t *testing.T, cluster *testnats.Cluster, connect func(t test
 		}
 	})
 	go func() {
-		ended <- runOn(ctx, address, shifts, func() {}, slog.New(slog.NewJSONHandler(s.logs, nil)))
+		ended <- RunOn(ctx, address, shifts, func() {}, slog.New(slog.NewJSONHandler(s.logs, nil)))
 	}()
 	t.Cleanup(func() {
 		stop()
@@ -153,8 +152,6 @@ func startServiceOn(t *testing.T, cluster *testnats.Cluster, connect func(t test
 	return s
 }
 
-// loses closes a connection that takes calls, and returns once the hub has dropped it. Until then the hub can
-// give it a request, and that one is never answered: its caller has to ask again.
 func (s *service) loses(t *testing.T, calls *nats.Conn) {
 	t.Helper()
 	id, err := calls.GetClientID()
@@ -479,7 +476,7 @@ func fill(t *testing.T, s *service, role string, messages int) {
 		id, topic := fmt.Sprintf("waits.%d", i), "notifications.role.ACME."+role
 		body := envelope(t, id, map[string]any{"topic": topic})
 		sends.Go(func() error {
-			var heard roleservice.SendAnswer
+			var heard rolelease.SendAnswer
 			var err error
 			gaveUp := testwait.InHelper("fill", "the send of "+id+" to be taken", func() bool {
 				heard, err = engine.Send(ctx, by, roleservice.SendRequest{
@@ -501,8 +498,6 @@ const (
 	freeReads       = 100
 )
 
-// heldPass is a service whose next shift reads freeReads of waitingMessages and no more until open is closed,
-// so its first pass ends only where it is cut.
 type heldPass struct {
 	*service
 	epoch uint64

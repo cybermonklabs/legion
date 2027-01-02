@@ -1,12 +1,12 @@
 diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
 --- a/tests/models/role-move/role_move.qnt
 +++ b/tests/models/role-move/role_move.qnt
-@@ -515,7 +515,7 @@
+@@ -516,7 +516,7 @@
    action cutOffRolesWithCare(p: Mover, side: str, n: int, at: str): bool =
      val values = now.roleCut.get(side)
      val found = newest(values)
 -    if (p.phase == "reads") all { found.number <= n, turnsTo(p, if (found.number == 0) "empties" else "writes", found, now) }
 +    if (p.phase == "reads") all { found.number <= n, turnsTo(p, if (found == NO_VALUE) "empties" else "writes", found, now) }
-     else if (p.phase == "asks") all { not(now.lost) or now.note.number == n, turnsTo(p, "writes", p.over, now) }
+     else if (p.phase == "asks")
+       all { not(now.lost) or (if (signs(p) < 0) isApart else now.note.number == n), turnsTo(p, "writes", p.over, now) }
      else if (found != p.over) turnsTo(p, "reads", NO_VALUE, now)
-     else if (p.phase == "empties")

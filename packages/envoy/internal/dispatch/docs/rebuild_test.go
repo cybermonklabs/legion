@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
@@ -78,7 +79,7 @@ func rebuildDocument(t *testing.T, service *Service, artifactID string, markdown
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: its history and cold read are those of TestAnUndecodableHistoryLoadsAsDocumentUnloadable, which peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
+//nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: its history and cold read are those of TestAnUndecodableHistoryLoadsAsDocumentUnloadable, which peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, so docs_norace_unloadable_test runs it (BUILD.bazel).
 func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
@@ -332,6 +333,8 @@ type takeAnswerTx struct {
 	taken func() error
 }
 
+func (tx *takeAnswerTx) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx *takeAnswerTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	row := tx.Tx.QueryRow(ctx, sql, args...)
 	if !strings.Contains(sql, "owner_fence = owner_fence + 1") {
@@ -379,7 +382,7 @@ func TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // alone under the race detector it holds 509 to 623 MB of live heap after a collection, and its heap reaches 0.95 to 1.19 GB (build-cluster runs legion-race-docssoak-1 and -3); with the detector's shadow of it that is about three times as much, so beside the package's other tests it would take the binary past the memory its race targets reserve.
+//nolint:paralleltest // alone under the race detector its heap reaches 1.19 GB, and with the detector's shadow of it that is about three times as much, so docs_norace_unloadable_test runs it (BUILD.bazel).
 func TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
@@ -653,7 +656,7 @@ func TestARebuildGoesOnWhereItsProcessGivesTheDocumentUpWhileItReads(t *testing.
 		giveUp func(ctx context.Context, service *Service, standing roomowner.Standing)
 	}{
 		{"to another process's question", func(ctx context.Context, service *Service, standing roomowner.Standing) {
-			service.Queried(ctx, roombus.Query{ID: "asked during the read", Room: standing.Room, Kind: roombus.QueryHolds, Owner: service.processID, Fence: standing.Fence})
+			service.Queried(ctx, roombus.Query{ID: "asked during the read", Room: standing.Room, Kind: roombus.QueryHolds, Owner: service.processID, Fence: standing.Fence}, func(roombus.Answer) {})
 		}},
 		{"at the end of a compaction", func(_ context.Context, service *Service, standing roomowner.Standing) {
 			service.persistence.pgVersioned().giveUpUnlessOpen(service.store.Pool, standing.Room)
@@ -675,7 +678,7 @@ func TestARebuildGoesOnWhereItsProcessGivesTheDocumentUpWhileItReads(t *testing.
 				}
 				return standing
 			}
-			held.afterSourceRead = func() {
+			held.afterSourceRead = func(RebuildSource) {
 				before := owner()
 				test.giveUp(ctx, service, before)
 				if after := owner(); before.Owner != service.processID || after.Owner != "" || after.Fence != before.Fence {
@@ -831,7 +834,7 @@ func TestARebuildJudgesItsOwnerAgainUnderTheDocumentsLock(t *testing.T) {
 			backends, rebuilt := make(chan uint32, 1), make(chan error, 1)
 			go func() {
 				rebuilt <- joinedWrite(service, func(ctx context.Context) error {
-					backends <- ledgerFrom(ctx).tx.Conn().PgConn().PID()
+					backends <- storetest.ConnOf(ledgerFrom(ctx).tx).PgConn().PID()
 					_, _, err := service.RebuildDocument(ctx, room, nil, model.Actor{Kind: "user", ID: "alice"}, nil)
 					return err
 				})
@@ -997,6 +1000,47 @@ func TestARebuildWhoseCommitAnswerIsLostKeepsItsOwnership(t *testing.T) {
 		func(ctx context.Context, ledger *Ledger) error { return ledger.Commit(ctx) })
 	if !errors.Is(err, errCommitAnswerLost) {
 		t.Fatalf("the rebuild answered %v, want %v", err, errCommitAnswerLost)
+	}
+	requireOwnership(t, service, roomowner.Standing{Room: room, Owner: service.processID, Fence: 1}, true)
+}
+
+func TestARebuildThatConflictsAtItsCommitForgetsItsOwnershipBeforeItRunsAgain(t *testing.T) {
+	t.Parallel()
+	service, room := unloadableDocument(t, false)
+	for _, statement := range []string{
+		`create sequence rebuild_commits`,
+		`create function conflict_at_two_commits() returns trigger language plpgsql as $$
+			begin
+				if nextval('rebuild_commits') <= 2 then
+					raise exception 'planted conflict' using errcode = '40001';
+				end if;
+				return new;
+			end $$`,
+		`create constraint trigger conflict_at_two_commits after insert or update of owner on doc_room_state
+			deferrable initially deferred for each row when (new.owner is not null) execute function conflict_at_two_commits()`,
+	} {
+		if _, err := service.store.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("plant the conflicts: %v", err)
+		}
+	}
+	run := func() error {
+		return endRebuild(t, service, room, func(tx pgx.Tx) pgx.Tx { return tx }, func(ctx context.Context, ledger *Ledger) error {
+			if !service.roomOwners.Owns(room) {
+				t.Error("the rebuild took no ownership, so its end proves nothing")
+			}
+			return ledger.Commit(ctx)
+		})
+	}
+	for number := 1; number <= 2; number++ {
+		if err := run(); !store.ReadSQLState(err).Is(pgerrcode.SerializationFailure) {
+			t.Fatalf("run %d of the rebuild answered %v, want the conflict at its COMMIT", number, err)
+		}
+		if service.roomOwners.Owns(room) {
+			t.Errorf("after run %d of the rebuild stored nothing, this process still counts the document as its own", number)
+		}
+	}
+	if err := run(); err != nil {
+		t.Fatalf("the third run of the rebuild: %v", err)
 	}
 	requireOwnership(t, service, roomowner.Standing{Room: room, Owner: service.processID, Fence: 1}, true)
 }

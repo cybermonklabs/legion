@@ -29,7 +29,7 @@ go_test(
 # keep
 [
     with_tools_test(
-        name = "formal_model_role_move_" + leg,
+        name = "formal_model_" + leg.replace("-", "_"),
         size = "medium",
         args = [
             "--",
@@ -37,7 +37,7 @@ go_test(
             "tests/models/matrix-leg.sh",
             "run",
             "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-            "role-move/" + leg,
+            leg,
         ],
         data = [
             "//tests/models:role_move_model_reads",
@@ -64,7 +64,11 @@ go_test(
         ],
     )
     for leg in [
-        "searches",
-        "tests",
+        "role-move",
+        "role-move-lost",
+        "role-move-plain",
+        "role-move-records",
+        "role-move-runs",
+        "role-move-small",
     ]
 ]

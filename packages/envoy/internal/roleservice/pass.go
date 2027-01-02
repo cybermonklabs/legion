@@ -44,7 +44,7 @@ func (e *Engine) Run(ctx context.Context) {
 //
 // It ends the old messages of a role that a listener serves too: they stay here when the group of the role goes
 // back, and no holder reads them here. Until a move is finished no message ends by its age, since its copy can
-// lie on the other side too, and be read there.
+// lie on the other side too, and be read there. An end that was recorded already is finished meanwhile, in a stop too.
 //
 // It makes the groups' records whole first, whoever serves the roles.
 func (e *Engine) Pass(ctx context.Context) error {
@@ -57,7 +57,7 @@ func (e *Engine) Pass(ctx context.Context) error {
 		return errors.Join(wholeErr, err)
 	}
 	mailErr := e.passMail(ctx)
-	held, heldErr := e.heldLeases(ctx)
+	held, _, heldErr := e.heldLeases(ctx)
 	err = errors.Join(wholeErr, mailErr, heldErr, e.passGaps(ctx, groups, held))
 	if ctx.Err() == nil && e.signals.tidyIsDue(e.now()) {
 		err = errors.Join(err, e.tidy(ctx, held))
@@ -81,7 +81,7 @@ func (e *Engine) passGroups(ctx context.Context) (Groups, error) {
 	e.signals.clock.Set(apart.Seconds())
 	e.signals.sideOf("small", answer.Small.Side)
 	e.signals.sideOf("rest", answer.Rest.Side)
-	if apart > clockLimit {
+	if apart > ClockLimit {
 		return Groups{}, errClock
 	}
 	return answer, nil
@@ -128,7 +128,7 @@ func (e *Engine) passMail(ctx context.Context) error {
 		return e.serveOn(ctx, role, func(ctx context.Context, group Group) (err error) {
 			sights[i], err = e.passMailbox(ctx, group, role, boxes[i])
 			return err
-		}, SideService, SideListener)
+		}, SideService, SideListener, SideMoving)
 	})
 	now := e.now()
 	var oldest, live time.Duration
@@ -155,16 +155,17 @@ func (e *Engine) passMail(ctx context.Context) error {
 func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Role, box rolemailbox.Mailbox) (mailSight, error) {
 	var expired error
 	var untold int
-	ends := box.Due && group.StartedAt.IsZero()
-	if ends {
-		var ended int
-		ended, untold, expired = e.mail.Expire(ctx, box.Name, e.ender(role, group.Side))
-		e.signals.ended.Add(int64(ended), endedByAge)
+	if box.Due {
+		end, side := e.mail.Expire, group.Side
+		if !group.StartedAt.IsZero() {
+			end = e.mail.FinishEnds
+		}
+		if side == SideMoving {
+			end, side = e.mail.FinishEnds, group.From
+		}
+		untold, expired = end(ctx, box.Name, e.ender(role, side))
 	}
-	switch {
-	case group.Side == SideListener:
-		box = rolemailbox.Mailbox{Unreadable: box.Unreadable}
-	case ends:
+	if box.Due && group.Side == SideService {
 		var err error
 		if box, err = e.mailboxOf(ctx, role); err != nil {
 			return mailSight{unreadable: untold}, errors.Join(expired, err)
@@ -173,6 +174,9 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	sight := mailSight{unreadable: max(box.Unreadable, untold)}
 	if sight.unreadable > 0 {
 		e.logger.ErrorContext(ctx, "copies of a role cannot be read", "role", role.Key(), "copies", sight.unreadable)
+	}
+	if group.Side != SideService {
+		return sight, expired
 	}
 	mail, err := unread(box)
 	if err != nil || len(mail) == 0 {

@@ -1,6 +1,5 @@
 import { isPopupStop } from "@legion/design/ui";
 import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
-
 import { REQUEST_DEADLINE_MS } from "../api/client";
 import {
   moveTheBox,
@@ -9,12 +8,14 @@ import {
   thePagesOwnScrollCount,
   watchPageScroll,
 } from "../features/doc/readers-place";
-import { commitsOnBlur, MODIFIER_KEYS, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
+import { commitsOnBlur, takesText } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { MODIFIER_KEYS } from "../lib/modifier-keys";
 import { afterComponents } from "./after-components";
 import { CONTROL } from "./control-names";
+import { PANEL_ATTRIBUTE } from "./panel-attribute";
 import { ROW_SELECTOR } from "./row-marker";
 
 const FORM_FIELDS = ["button", "textarea", "input", "select"];
@@ -48,8 +49,6 @@ export function firstFocusableIn(
   return undefined;
 }
 
-// An element can leave the page before the box around it does. The box then holds it no more, so its
-// place is followed from box to box.
 export function removalOf(
   element: Node,
   records: readonly MutationRecord[]
@@ -127,11 +126,7 @@ function walkBackInRegion(element: Element, around: RegionPlace): HTMLElement | 
   const { region, spots } = around;
   if (!present(region)) return null;
   const drawn = drawnIn(region);
-  const back = walkBack(
-    drawn,
-    placeLeft({ ...around, element }, region, drawn),
-    atPlaceOf(rowsIn(spots), region)
-  );
+  const back = walkBack(drawn, placeLeft({ ...around, element }, region, drawn), spots, region);
   const landed = landFirstInSight(back);
   if (landed !== null) return landed;
   focusOwnStop(region);
@@ -235,7 +230,8 @@ export function useFocusPlace(
       walked = walkBack(
         controls,
         placeLeft(held, held.container, controls),
-        atPlaceOf(rowsIn(held.spots), held.container)
+        held.spots,
+        held.container
       );
     }
     const fallbackControl = fallback(held.container, held.index);
@@ -361,6 +357,49 @@ function markedListAround(bar: Element, marked: readonly Element[]): Element | n
     }
   }
   return null;
+}
+
+const dialogOpeners = new WeakMap<Element, () => Element | null>();
+
+export function registerDialogOpener(dialog: Element, read: () => Element | null): void {
+  dialogOpeners.set(dialog, read);
+}
+
+export function forgetDialogOpener(dialog: Element): void {
+  dialogOpeners.delete(dialog);
+}
+
+function dialogOpenerAround(element: Element): Element | null {
+  for (let around: Element | null = element; around !== null; around = around.parentElement) {
+    const read = dialogOpeners.get(around);
+    if (read !== undefined) return read();
+  }
+  return null;
+}
+
+function panelTriggerOf(control: Element | null): Element | null {
+  const panel = control?.closest(`[${PANEL_ATTRIBUTE}]`);
+  if (panel == null || panel.id === "") return control;
+  return document.querySelector(`[aria-controls~="${CSS.escape(panel.id)}"]`) ?? control;
+}
+
+function dialogOpenersOf(element: Element): Element[] {
+  const openers: Element[] = [];
+  let opener = panelTriggerOf(dialogOpenerAround(element));
+  while (opener !== null && !openers.includes(opener)) {
+    openers.push(opener);
+    opener = panelTriggerOf(dialogOpenerAround(opener));
+  }
+  return openers;
+}
+
+export function controlBehind(root: Element | null, element: Element | null): Element | null {
+  if (root === null || element === null || root.contains(element)) return element;
+  return dialogOpenersOf(element).find((opener) => root.contains(opener)) ?? element;
+}
+
+export function focusedControlFor(root: Element): Element | null {
+  return controlBehind(root, panelTriggerOf(document.activeElement));
 }
 
 const SELECTION_BAR = `[data-control="${CONTROL.selectionBar}"]`;
@@ -704,6 +743,10 @@ function clippingBoxesFrom(
   return boxes;
 }
 
+export function roomOver(element: Element): number {
+  return boxOf(element).bottom - sightOf(clippingBoxes(element)).top;
+}
+
 export function boxInSight(box: DOMRect, inside: Node): DOMRect | null {
   const nearest = inside instanceof HTMLElement ? inside : inside.parentElement;
   return meets(box, sightOf(clippingBoxesFrom(nearest))) ? box : null;
@@ -925,10 +968,6 @@ export function armHeldControl(control: Element, fromDialog?: HTMLElement): void
   if (armed?.control === control) armed.watchControl();
 }
 
-/**
- * Arms the press of an action its control accepts. A press the reader left on that control ends
- * first, so the action has a press of its own, which the earlier writes can neither keep nor end.
- */
 export function armAcceptedHandOff(
   control: Element,
   root?: Element,
@@ -949,7 +988,6 @@ export function armAcceptedHandOff(
   armHandOff(control, root, rows);
 }
 
-/** Arms an accepted action and watches its control for removal or disablement. */
 export function armAcceptedPress(control: Element): void {
   armAcceptedHandOff(control);
   if (armed?.control === control) armed.watchControl();
@@ -1046,7 +1084,6 @@ export function pressLive(press: WritePress): boolean {
 
 type HeldControlLoss = "unhandled" | "handled" | "pending" | "yielded";
 
-/** Resolves the active watcher's exact control loss; a claimed owner may still be settling. */
 export function resolveHeldControlLoss(control: Element): HeldControlLoss {
   return armed?.resolveHeldLoss(control) ?? "unhandled";
 }
@@ -1198,7 +1235,6 @@ function keepThroughRedraw(onSettled: () => void) {
   };
 }
 
-/** Ends the live press before the app goes to another page, whose drawing takes its control away. */
 export function endPressOnLeaving(): void {
   armed?.end();
 }
@@ -1207,8 +1243,10 @@ let pressedPath = "";
 const HOLDING_KEYS: readonly string[] = ["Enter", " "];
 const pressedOn = new Map<string, EventTarget | null>();
 
-export function keepRepeatsAway({ key, target }: KeyboardEvent): void {
-  pressedOn.set(key, target);
+const placeOf = ({ code, key }: KeyboardEvent): string => code || key;
+
+export function keepRepeatsAway(event: KeyboardEvent): void {
+  pressedOn.set(placeOf(event), event.target);
 }
 
 if (typeof window !== "undefined") {
@@ -1218,14 +1256,15 @@ if (typeof window !== "undefined") {
   window.addEventListener(
     "keydown",
     (event) => {
-      const { key, target } = event;
-      const holds = HOLDING_KEYS.includes(key);
+      const { target } = event;
+      const place = placeOf(event);
+      const holds = HOLDING_KEYS.includes(event.key);
       if (!event.repeat) {
-        if (holds) pressedOn.set(key, target);
-        else pressedOn.delete(key);
+        if (holds) pressedOn.set(place, target);
+        else pressedOn.delete(place);
       } else if (
-        (holds || pressedOn.has(key)) &&
-        pressedOn.get(key) !== target &&
+        (holds || pressedOn.has(place)) &&
+        pressedOn.get(place) !== target &&
         !inputMethodKey(event)
       ) {
         event.preventDefault();
@@ -1234,7 +1273,7 @@ if (typeof window !== "undefined") {
     },
     true
   );
-  window.addEventListener("keyup", ({ key }) => pressedOn.delete(key), true);
+  window.addEventListener("keyup", (event) => pressedOn.delete(placeOf(event)), true);
 }
 
 function armPress(
@@ -1252,8 +1291,10 @@ function armPress(
   const heldBefore = handedOver === undefined && isHeld(control);
   const madeIn = control.closest(PRESS_REGION) ?? control.closest("main");
   const placesAtArm = new WeakSet<Element>();
-  for (let place = control.parentElement; place !== null; place = place.parentElement) {
-    placesAtArm.add(place);
+  for (const from of [control, ...dialogOpenersOf(control)]) {
+    for (let place = from.parentElement; place !== null; place = place.parentElement) {
+      placesAtArm.add(place);
+    }
   }
   const roots = new Map<Element, (() => readonly Element[]) | undefined>();
   const heldAtArm = new Set<Element>();
@@ -1718,12 +1759,38 @@ export function focusOwnStop(region: HTMLElement): void {
   focusNoScroll(ownStopOf(region));
 }
 
+const FOCUS_PLACE = "[data-focus-place]";
+
+function placeBefore(spots: readonly Spot[], within: Element): Element | null {
+  const previous = spots.find((each) => goneFrom(each, within))?.previous;
+  if (!(previous instanceof Element)) return null;
+  return previous.matches(FOCUS_PLACE) ? previous : previous.querySelector(FOCUS_PLACE);
+}
+
+function placeStopOf(
+  spots: readonly Spot[],
+  next: Element | undefined,
+  within: Element
+): HTMLElement | null {
+  if (next === undefined) return null;
+  const place =
+    spots.find(({ node }) => node instanceof HTMLElement && node.matches(FOCUS_PLACE))?.node ??
+    placeBefore(spots, within);
+  if (!(place instanceof HTMLElement) || !present(place) || place.contains(next)) return null;
+  return ownStopOf(place);
+}
+
 function walkBack(
   controls: readonly HTMLElement[],
   index: number,
-  atPlace: (control: Element) => boolean
+  spots: readonly Spot[],
+  within: Element
 ): HTMLElement[] {
-  return placesFrom(controls, index, atPlace).filter((control) => !takesText(control));
+  const stop = placeStopOf(spots, controls[index], within);
+  if (stop !== null) return [stop];
+  return placesFrom(controls, index, atPlaceOf(rowsIn(spots), within)).filter(
+    (control) => !takesText(control)
+  );
 }
 
 export function inSightNow(element: Element, clips: Map<Element, boolean>): boolean {

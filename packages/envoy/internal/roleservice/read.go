@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
-	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -60,8 +59,7 @@ func (r *reader) MaySee(ctx context.Context, c rolemailbox.Copy) rolemailbox.Ans
 	if err != nil {
 		return r.passOver(ctx, c, err)
 	}
-	answer := rolelease.MaySee(record.Mentions, r.by, r.public(ctx))
-	if answer != rolelease.Yes || r.page == nil {
+	if answer := rolelease.MaySee(record.Mentions, r.by, r.public(ctx)); answer != rolelease.Yes {
 		return rolemailbox.Answer(answer)
 	}
 	if _, err := native.ParsePublicationDigest(string(c.ID)); err != nil {
@@ -75,6 +73,8 @@ func (r *reader) MaySee(ctx context.Context, c rolemailbox.Copy) rolemailbox.Ans
 		return r.passOver(ctx, c, verdict.Err)
 	case verdict.Answer == visible.Withheld:
 		return rolemailbox.No
+	case r.page == nil:
+		return rolemailbox.Yes
 	}
 	project := r.facts.Lease.Role.Project
 	if project == contracts.NoProject {
@@ -88,18 +88,16 @@ func (r *reader) MaySee(ctx context.Context, c rolemailbox.Copy) rolemailbox.Ans
 }
 
 func (r *reader) passOver(ctx context.Context, c rolemailbox.Copy, why error) rolemailbox.Answer {
-	r.signals.passedOver.Inc()
-	r.logger.ErrorContext(ctx, "a copy cannot be read, and its reader reads on after it", "role", r.facts.Lease.Role.Key(), "copy", c.ID, "error", why)
+	if r.page != nil {
+		r.signals.passedOver.Inc()
+		r.logger.ErrorContext(ctx, "a copy cannot be read, and its reader reads on after it", "role", r.facts.Lease.Role.Key(), "copy", c.ID, "error", why)
+	}
 	return rolemailbox.No
 }
 
 func (r *reader) judge(ctx context.Context, body []byte) visible.Verdict {
 	if !utf8.Valid(body) {
 		return visible.Verdict{Answer: visible.Withheld, Err: errors.New("its text is no UTF-8")}
-	}
-	if r.by.SeesAll && !r.by.Ceiling.Known {
-		text, err := frameprojects.WithoutListenerFields(body)
-		return visible.Verdict{Answer: visible.Whole, Data: text, Err: err}
 	}
 	frame, refusal := copyrules.ReadStoredFrame(r.facts.Lease.Role.Mailbox(), body)
 	if refusal != "" {
@@ -115,7 +113,7 @@ func (r *reader) judge(ctx context.Context, body []byte) visible.Verdict {
 		by.Projects = r.behindListener(visible.PrivateList{})
 	}
 	verdict := visible.Judge(by, visible.PrivateList{}, copied)
-	if verdict.Answer == visible.Whole || verdict.Answer != visible.NotNow && (r.by.Limited || r.by.SeesAll) {
+	if verdict.Answer == visible.Whole || verdict.Answer != visible.NotNow && r.by.Limited {
 		return verdict
 	}
 	list := r.private(ctx)
@@ -170,7 +168,7 @@ func (e *Engine) page(ctx context.Context, by rolelease.Caller, ask native.RoleC
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}
-	ctx, end, group, err := e.begin(ctx, role, false)
+	ctx, end, group, err := e.begin(ctx, role, true)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}
@@ -180,7 +178,7 @@ func (e *Engine) page(ctx context.Context, by rolelease.Caller, ask native.RoleC
 		return native.RoleCatchupAnswer{}, err
 	}
 	r := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch, page: map[rolemailbox.ID]native.RoleMailCopy{}}
-	page, err := e.mail.Page(ctx, rolemailbox.Name(role.Mailbox()), r, ask.After)
+	page, err := e.mail.Page(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role, group.Side), ask.After)
 	if err != nil {
 		return native.RoleCatchupAnswer{}, err
 	}

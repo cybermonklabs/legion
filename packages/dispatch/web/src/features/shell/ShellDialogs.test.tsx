@@ -14,13 +14,13 @@ import { issue as issueFixture } from "../margin/margin-fixture";
 import { setSelectedIssues } from "../search/bar-scope";
 import { recordRecent } from "../search/recents";
 import { searchAnswer } from "../search/search-fixture";
+import { AppDialog } from "./AppDialog";
 import * as loader from "./dialog-parts-loader";
 import { loadDialogParts, resetDialogParts } from "./dialog-parts-store";
 import { KeymapProvider } from "./KeymapProvider";
 import { appKeymap, type KeyBindingDescription, useKeymap } from "./keymap";
 import { ShellDialogs, ShellSearch } from "./ShellDialogs";
 import { UNSAVED_HOLD_WORDS } from "./save-before-reload";
-import { useDialog } from "./useDialog";
 
 let code: ReturnType<typeof Promise.withResolvers<loader.DialogParts>>;
 let parts: loader.DialogParts;
@@ -28,6 +28,7 @@ let load: Mock<typeof loader.importDialogParts>;
 let projects: Mock<typeof api.listProjects>;
 let create: Mock<typeof api.createIssue>;
 let find: Mock<typeof api.search>;
+let related: Mock<typeof api.relatedItems>;
 
 beforeEach(async () => {
   parts = await loader.importDialogParts();
@@ -37,6 +38,7 @@ beforeEach(async () => {
   projects = spyOn(api, "listProjects").mockResolvedValue([]);
   create = spyOn(api, "createIssue").mockResolvedValue({ key: "CORE-9" } as unknown as Issue);
   find = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
+  related = spyOn(api, "relatedItems").mockReturnValue(new Promise(() => {}));
 });
 
 afterEach(async () => {
@@ -45,6 +47,7 @@ afterEach(async () => {
   projects.mockRestore();
   create.mockRestore();
   find.mockRestore();
+  related.mockRestore();
   resetDialogParts();
   await loadDialogParts();
 });
@@ -112,15 +115,17 @@ function Shell({ onOne }: { onOne: () => void }): ReactNode {
   ]);
   return (
     <>
-      <button type="button">A row</button>
-      <Link to="/another">Another page</Link>
-      <button onClick={() => navigate(-1)} type="button">
-        Back
-      </button>
-      <button onClick={() => navigate("/projects/OPS/issues", { replace: true })} type="button">
-        Correct the address
-      </button>
-      <p data-testid="address">{useLocation().pathname}</p>
+      <main>
+        <button type="button">A row</button>
+        <Link to="/another">Another page</Link>
+        <button onClick={() => navigate(-1)} type="button">
+          Back
+        </button>
+        <button onClick={() => navigate("/projects/OPS/issues", { replace: true })} type="button">
+          Correct the address
+        </button>
+        <p data-testid="address">{useLocation().pathname}</p>
+      </main>
       <ShellSearch onClose={() => setSearching(false)} open={searching} />
       <ShellDialogs
         creating={creating}
@@ -168,17 +173,13 @@ const boxOf = (field: string) =>
 function Drawer(): ReactNode {
   const [open, setOpen] = useState(false);
   const first = useRef<HTMLButtonElement>(null);
-  const dialog = useDialog<HTMLDivElement>({
-    initialFocusRef: first,
-    onClose: () => setOpen(false),
-    open,
-  });
+  const close = () => setOpen(false);
   return open ? (
-    <div aria-label="Inbox" ref={dialog.containerRef} role="dialog">
-      <button onClick={() => setOpen(false)} ref={first} type="button">
+    <AppDialog initialFocusRef={first} label="Inbox" onClose={close} placement="right">
+      <button onClick={close} ref={first} type="button">
         Close the Inbox
       </button>
-    </div>
+    </AppDialog>
   ) : (
     <button onClick={() => setOpen(true)} type="button">
       Land the Inbox
@@ -263,6 +264,29 @@ for (const { field, kept, key, most, name, roles } of dialogs) {
     await arrives();
     await user.keyboard("b");
     expect(box()).toHaveValue("abc");
+  });
+
+  test(`${name}: as its code comes nothing behind it gets the focus, and its opener gets it at the end`, async () => {
+    const { row, user } = openPage(name);
+    await user.keyboard(`${key}ab`);
+    const behind: (string | null)[] = [];
+    const watching = new AbortController();
+    document.addEventListener(
+      "focusin",
+      ({ target }) => {
+        if (target instanceof Element && target.closest('[role="dialog"]') === null) {
+          behind.push(target.textContent);
+        }
+      },
+      { capture: true, signal: watching.signal }
+    );
+    await arrives();
+    await settled();
+    watching.abort();
+    expect(behind).toEqual([]);
+    expect(boxOf(field)).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(row, "the focus did not come back").toHaveFocus();
   });
 
   test(`${name}: words selected before its code comes are the ones the next key replaces`, async () => {
@@ -356,6 +380,24 @@ for (const { field, kept, key, most, name, roles } of dialogs) {
     expect(ones(), "a key reached the page").toBe(0);
   });
 }
+
+test("Keyboard shortcuts: closed before its code came, it goes on behind the words and not where the caret once stood", async () => {
+  const { user } = openPage("Keyboard shortcuts");
+  await user.keyboard("?ac{ArrowLeft}{Escape}");
+  await arrives();
+  await user.keyboard("?b");
+  expect(boxOf("Filter shortcuts")).toHaveValue("acb");
+});
+
+test("Keyboard shortcuts: opened again after its code came, it goes on behind the words and not where the caret once stood", async () => {
+  const { user } = openPage("Keyboard shortcuts");
+  await user.keyboard("?ac{ArrowLeft}");
+  await arrives();
+  await user.keyboard("b{Escape}");
+  await user.keyboard("?");
+  await user.keyboard("d");
+  expect(boxOf("Filter shortcuts")).toHaveValue("abcd");
+});
 
 const CORE: Project = {
   created_at: "2026-09-10T00:00:00Z",

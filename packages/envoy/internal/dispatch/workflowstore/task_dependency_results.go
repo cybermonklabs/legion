@@ -46,32 +46,6 @@ func newDependencyResultsReader(q store.Queryer) *dependencyResultsReader {
 	}
 }
 
-// UnresolvedAdmissionBlockers keeps legacy issue closure compatible before task plans are selected.
-func (w *TaskWorkflow) UnresolvedAdmissionBlockers(ctx context.Context, q store.Queryer) ([]string, error) {
-	reader := newDependencyResultsReader(q)
-	reader.workflows[w.Issue] = w
-	var held []string
-	for _, issue := range w.blockedBy {
-		if !w.Plan.TaskForm() {
-			source, err := reader.workflow(ctx, issue)
-			if err != nil {
-				return nil, err
-			}
-			if source != nil && !source.Open && !source.Plan.TaskForm() {
-				continue
-			}
-		}
-		delivered, err := reader.issueDelivery(ctx, issue)
-		if err != nil {
-			return nil, err
-		}
-		if len(delivered) == 0 {
-			held = append(held, issue)
-		}
-	}
-	return held, nil
-}
-
 type dependencyVisibilityKey struct{}
 
 // WithDependencyVisibility scopes result reads to the projects the caller may access.
@@ -87,9 +61,7 @@ func (r *dependencyResultsReader) visible(ctx context.Context, issue string) (bo
 	defer access.Span(ctx)()
 	var project string
 	var private bool
-	err := r.q.QueryRow(ctx, `
-		select p.key, p.visibility = 'private' from issues i join projects p on p.key = i.project_key
-		where i.key = $1`, issue).Scan(&project, &private)
+	err := r.q.QueryRow(ctx, access.IssueProjectQuery, issue).Scan(&project, &private, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -107,40 +79,67 @@ func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store
 	for i := range w.Attempts {
 		tasks = append(tasks, (*PlanTask)(&w.Attempts[i].Definition))
 	}
+	owners, err := DependencyEvidenceIssues(ctx, q, tasks)
+	if err != nil {
+		return err
+	}
+	r := dependencyResultsReader{q: q}
+	_, err = FilterHiddenReferences(tasks, owners, func(issues []string) (func(string) bool, error) {
+		seen := map[string]bool{w.Issue: true}
+		for _, issue := range issues {
+			if _, read := seen[issue]; read {
+				continue
+			}
+			allowed, err := r.visible(ctx, issue)
+			if err != nil {
+				return nil, err
+			}
+			seen[issue] = allowed
+		}
+		return func(issue string) bool { return seen[issue] }, nil
+	})
+	return err
+}
+
+// FilterHiddenReferences takes out of tasks, each a reader's copy, every reference to an issue that the reader does not
+// see and each dependency input whose evidence such an issue recorded, as owners (DependencyEvidenceIssues) names it,
+// where sees tells which of the issues that the tasks and owners name the reader sees. It says whether it took anything
+// out.
+func FilterHiddenReferences(tasks []*PlanTask, owners map[string]string, sees func(issues []string) (func(string) bool, error)) (bool, error) {
 	var issues []string
 	for _, task := range tasks {
 		issues = task.AppendReferenceIssues(issues)
 	}
-	owners, err := dependencyEvidenceIssues(ctx, q, tasks)
-	if err != nil {
-		return err
-	}
 	for _, issue := range owners {
 		issues = append(issues, issue)
 	}
-	r := dependencyResultsReader{q: q}
-	seen := map[string]bool{w.Issue: true}
-	for _, issue := range issues {
-		if _, read := seen[issue]; read {
-			continue
-		}
-		allowed, err := r.visible(ctx, issue)
-		if err != nil {
-			return err
-		}
-		seen[issue] = allowed
+	if len(issues) == 0 {
+		return false, nil
 	}
+	visible, err := sees(issues)
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(issues, func(issue string) bool { return !visible(issue) }) {
+		return false, nil
+	}
+	hidden := func(input TaskDependencyResult) bool {
+		owner := owners[input.Evidence]
+		return owner != "" && !visible(owner)
+	}
+	changed := false
 	for _, task := range tasks {
-		task.FilterReferenceIssues(func(issue string) bool { return seen[issue] })
-		task.DependencyInputs = slices.DeleteFunc(slices.Clone(task.DependencyInputs), func(input TaskDependencyResult) bool {
-			owner := owners[input.Evidence]
-			return owner != "" && !seen[owner]
-		})
+		changed = task.FilterReferenceIssues(visible) || changed
+		if slices.ContainsFunc(task.DependencyInputs, hidden) {
+			task.DependencyInputs, changed = slices.DeleteFunc(slices.Clone(task.DependencyInputs), hidden), true
+		}
 	}
-	return nil
+	return changed, nil
 }
 
-func dependencyEvidenceIssues(ctx context.Context, q store.Queryer, tasks []*PlanTask) (map[string]string, error) {
+// DependencyEvidenceIssues is the issue that recorded each delivery outcome that a dependency input of tasks names as
+// its evidence, by the outcome's id.
+func DependencyEvidenceIssues(ctx context.Context, q store.Queryer, tasks []*PlanTask) (map[string]string, error) {
 	var ids []int64
 	for _, task := range tasks {
 		for _, input := range task.DependencyInputs {
@@ -321,12 +320,14 @@ func (r *dependencyResultsReader) legacyReportBasis(ctx context.Context, workflo
 		// Preserve accepted legacy work only while the declared issue-level basis remains unchanged.
 		rows, err := r.q.Query(ctx, `
 			select distinct on (accepted.payload->>'receipt') accepted.payload->>'receipt',
-			       basis.blockers @> to_jsonb($4::text[]) and basis.blockers <@ to_jsonb($4::text[]),
+			       basis.blockers @> to_jsonb($3::text[]) and basis.blockers <@ to_jsonb($3::text[]),
 			       exists (
-					select 1 from events changed
-					where (changed.issue_key = $1 and changed.seq > accepted.seq and changed.payload->'changed' ? 'blocked_by')
-					   or (changed.id > accepted.id and basis.blockers ? changed.issue_key
-					       and changed.type = 'issue.updated' and changed.payload->'changed' ? 'closed_at')
+					select from events moved
+					where moved.issue_key = $1 and moved.seq > accepted.seq and moved.payload->'changed' ? 'blocked_by'
+			       ) or exists (
+					select from events reopened
+					where reopened.issue_key = any(array(select jsonb_array_elements_text(basis.blockers)))
+					  and reopened.id > accepted.id and reopened.type = 'issue.updated' and reopened.payload->'changed' ? 'closed_at'
 			       )
 			from events accepted
 			join lateral (
@@ -335,8 +336,8 @@ func (r *dependencyResultsReader) legacyReportBasis(ctx context.Context, workflo
 				  and jsonb_typeof(snapshot.payload->'blocked_by') = 'array'
 				order by snapshot.seq desc limit 1
 			) basis on jsonb_array_length(basis.blockers) > 0
-			where accepted.issue_key = $1 and accepted.type = $2 and accepted.payload->>'receipt' = any($3::text[])
-			order by accepted.payload->>'receipt', accepted.seq`, workflow.Issue, report.Event, receipts, workflow.blockedBy)
+			where accepted.issue_key = $1 and accepted.type = '`+report.Event+`' and accepted.payload->>'receipt' = any($2::text[])
+			order by accepted.payload->>'receipt', accepted.seq`, workflow.Issue, receipts, workflow.blockedBy)
 		if err != nil {
 			return nil, err
 		}
@@ -455,7 +456,7 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
 	var delivered []TaskDependencyResult
 	if workflow.Plan.TaskForm() {
 		for _, task := range workflow.Plan.Tasks {
-			if !workflow.Plan.SeparatelyMerges(task) {
+			if !workflow.EffectiveSeparatelyMerges(task) {
 				continue
 			}
 			attempt := workflow.TaskResultAttempt(workflow.Slot(task.TaskKey()))
@@ -494,7 +495,7 @@ func (w *TaskWorkflow) readSelectedDeliveryReadiness(ctx context.Context, q stor
 	reader.workflows[w.Issue] = w
 	for _, task := range w.Plan.Tasks {
 		slot := w.Slot(task.TaskKey())
-		if slot == nil || slot.Cancelled || !w.Plan.SeparatelyMerges(task) {
+		if slot == nil || slot.Cancelled || !w.EffectiveSeparatelyMerges(task) {
 			continue
 		}
 		slot.DeliveryReady = new(false)
@@ -643,7 +644,7 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil {
 		result.Repository = strings.ToLower(launch.Placement.Repository)
 	}
-	if needsDelivery && workflow.Plan.SeparatelyMerges(*task) {
+	if needsDelivery && workflow.sourceSeparatelyMerges(*task) {
 		pull, err := r.taskDeliveryPull(ctx, workflow, attempt)
 		if err != nil || pull == nil {
 			return nil, err
@@ -662,6 +663,9 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 		return nil, nil
 	}
 	if !attempt.Delivered {
+		if workflow.InputsHeld(attempt.TaskKey, "", []AttemptInput{{Attempt: attempt.ID}}) {
+			return nil, nil
+		}
 		stands, err := r.attemptInputsStand(ctx, workflow, attempt)
 		if err != nil || !stands {
 			return nil, err
@@ -715,7 +719,12 @@ type ContainingMerge struct {
 
 // ChildContainingMerges reads candidates without claiming Git containment.
 // The caller must prove each input revision belongs to the exact landed merge.
-func ChildContainingMerges(ctx context.Context, q store.Queryer, child, repository string) ([]ContainingMerge, error) {
+// repositoryID is GitHub's id of repository that the child's project recorded, 0 where it recorded
+// none: where a work's placement or a pull request carries its repository's id too, the ids decide
+// whether it is in repository (sameRepository), as a rename keeps the id and changes the name.
+// crossed is whether the caller's read crosses names: such a read takes a placement or a pull
+// request by the ids alone, so one without an id is in no repository.
+func ChildContainingMerges(ctx context.Context, q store.Queryer, child, repository string, repositoryID int64, crossed bool) ([]ContainingMerge, error) {
 	var parent string
 	if err := q.QueryRow(ctx, `select coalesce(parent_key, '') from issues where key = $1`, child).Scan(&parent); err != nil || parent == "" {
 		return nil, err
@@ -747,7 +756,7 @@ func ChildContainingMerges(ctx context.Context, q store.Queryer, child, reposito
 		}
 		// One protected pull can stand for the child only if all of the
 		// child's unmerged producing tasks belong to that repository.
-		if !strings.EqualFold(input.Repository, repository) {
+		if !sameRepository(input.Repository, placedRepositoryID(source, task), repository, repositoryID, crossed) {
 			return nil, nil
 		}
 		inputs = append(inputs, *input)
@@ -759,7 +768,7 @@ func ChildContainingMerges(ctx context.Context, q store.Queryer, child, reposito
 	for i := range owner.Attempts {
 		attempt := &owner.Attempts[i]
 		pull := owner.DeliveryPull(attempt)
-		if pull == nil || pull.State != "merged" || !strings.EqualFold(pull.Repository, repository) {
+		if pull == nil || pull.State != "merged" || !sameRepository(pull.Repository, pull.RepositoryID, repository, repositoryID, crossed) {
 			continue
 		}
 		if slices.ContainsFunc(inputs, func(input TaskDependencyResult) bool {
@@ -776,6 +785,33 @@ func ChildContainingMerges(ctx context.Context, q store.Queryer, child, reposito
 		}
 	}
 	return candidates, nil
+}
+
+// sameRepository answers whether two repositories are one: by GitHub's ids where both are known,
+// since a rename keeps the id and a repository that later takes the old name has another, and
+// else by name, without case. Where either id is missing, as on a record written before Dispatch
+// kept GitHub's ids, a repository that took the other's old name passes for it: no record tells the
+// two apart. In a read that crosses names (crossed), a name tells nothing, so two repositories are
+// one only where both ids are known and equal.
+func sameRepository(name string, id int64, otherName string, otherID int64, crossed bool) bool {
+	if id > 0 && otherID > 0 {
+		return id == otherID
+	}
+	return !crossed && strings.EqualFold(name, otherName)
+}
+
+// placedRepositoryID is GitHub's id of the repository that the latest launch of task's result
+// attempt was placed in, as taskResult takes that placement's repository, and 0 where the placement
+// records none.
+func placedRepositoryID(workflow *TaskWorkflow, task PlanTask) int64 {
+	attempt := workflow.TaskResultAttempt(workflow.Slot(task.TaskKey()))
+	if attempt == nil {
+		return 0
+	}
+	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil {
+		return launch.Placement.RepositoryID
+	}
+	return 0
 }
 
 func (r *dependencyResultsReader) verifiedClose(ctx context.Context, issue string) (*TaskDependencyResult, error) {

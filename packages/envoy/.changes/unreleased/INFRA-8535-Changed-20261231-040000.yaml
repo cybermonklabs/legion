@@ -8,8 +8,9 @@ body: |-
   `notifications.envoy.mailbox.role.<n>.<project>.<role>.<copy id>`, and what a client sees keeps the mailbox
   without the number. Nothing is moved from the one stream.
 
-  Make the four streams before you run this release: `envoy-role-service` creates none of them. A new process
-  takes no request while one of them is missing, takes another subject than
+  Before you run this release, stop `envoy-role-service`, delete the empty stream `ENVOY_ROLE_MAILBOXES`, and
+  make the four: a server makes none of them while that stream stands, since it takes their subjects too. The
+  service creates none of them. A new process takes no request while one of them is missing, takes another subject than
   `notifications.envoy.mailbox.role.<n>.>`, or names another number or another count in its metadata.
 
   Each stream has a hold barrier of its own, `notifications.envoy.mailbox.role.<n>.hold.barrier`, which the
@@ -17,10 +18,11 @@ body: |-
   of an earlier hold. `natsgrant.RoleStorage`, `natsgrant.ProtectedFamilies` and the account layout name the
   four.
 
-  `gcp:NatsHub` and `gcp:ClusteredNatsHub` refuse a static user whose publish rules admit one of these
-  barriers, and so do `envoy-infra barrier-read` and `step-read`. Give a hand-written `permissions` user that
-  publishes `>` a deny of `notifications.envoy.mailbox.role.*.hold.barrier` before you move the pin. Every user
-  that a hub builds from a kind passes as it is.
+  `aws:NatsService`, `gcp:NatsHub` and `gcp:ClusteredNatsHub` refuse a static user whose publish rules admit one
+  of these barriers, and so do `envoy-infra render nats-start-script`, `barrier-read` and `step-read`. Give a
+  hand-written `permissions` user that publishes `>` or `notifications.>` a deny of
+  `notifications.envoy.mailbox.role.*.hold.barrier` before you move the pin. Every user that a hub builds from a
+  kind passes as it is.
 time: 2026-12-31T04:00:00Z
 custom:
   Issue: INFRA-8535

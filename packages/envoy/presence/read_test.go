@@ -270,6 +270,30 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		}
 	})
 
+	t.Run("an answer to another question is an outage and not an absent session", func(t *testing.T) {
+		first, _, _ := instanceVectors(t)
+		ofAnother, err := native.PresenceKey("ses_another", "a")
+		require.NoError(t, err)
+		held := infoPage(1, 0, subjectsPerPage, "n1", first.Key)
+		for name, row := range map[string]struct{ page, message string }{
+			"a page about another stream":   {page: infoPageOf("KV_another", streamState{}, 0, 0, subjectsPerPage, "n1")},
+			"the error of another request":  {page: `{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`},
+			"a message of another stream":   {page: held, message: "notifications.agent.ses_a"},
+			"the record of another session": {page: held, message: "$KV." + native.PresenceBucket + "." + ofAnother},
+			"a page of another session":     {page: infoPage(1, 0, subjectsPerPage, "n1", ofAnother), message: "$KV." + native.PresenceBucket + "." + ofAnother},
+		} {
+			t.Run(name, func(t *testing.T) {
+				s := startStandIn(t)
+				s.servePages(t, atEachAsk(row.page)...)
+				s.serveLeaderGets(t, func(string) storedMessage { return storedMessage{subject: row.message, sequence: 7} })
+				session, err := presence.ReadSession(testnats.Context(t), s.client, "ses_a")
+				var outage *presence.Outage
+				require.ErrorAs(t, err, &outage, "the read answered %+v", session)
+				require.ErrorIs(t, err, bus.ErrOtherAnswer)
+			})
+		}
+	})
+
 	t.Run("an unanswered read is an outage beside a refusal of another request of the stream", func(t *testing.T) {
 		s := startStandIn(t)
 		asked := make(chan struct{}, 1)
@@ -303,6 +327,8 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		const sid = "ses_odd"
 		first, _, _ := instanceVectors(t)
 		_, err := r.kv.Put(ctx, sid+".YR", []byte(first.Value))
+		require.NoError(t, err)
+		_, err = r.js.Publish(ctx, "$KV."+native.PresenceBucket+"."+sid+".>", []byte(first.Value))
 		require.NoError(t, err)
 		record := first.record(t)
 		record.SessionID = sid

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  When a **Start next** is refused, the Issues list names the issue that did not move and says "Retry it in Pending changes." It no longer adds "0 of 1 changes saved."
+time: 2027-01-01T08:20:00Z
+custom:
+  Issue: INFRA-10521

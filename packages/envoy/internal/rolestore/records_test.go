@@ -136,10 +136,10 @@ func refusalWritesItsLine(t *testing.T, r *rig) {
 
 func groupRecords(t *testing.T, r *rig, client *nats.Conn) {
 	const (
-		small = `{"v":1,"side":"service","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"roles":["ACME.reviewer"]}`
-		rest  = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null}`
+		small = `{"v":1,"side":"service","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":5,"roles":["ACME.reviewer"]}`
+		rest  = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":5}`
 	)
-	service, listener := roleservice.Group{Side: roleservice.SideService}, roleservice.Group{Side: roleservice.SideListener}
+	service, listener := roleservice.Group{Side: roleservice.SideService, Number: 5}, roleservice.Group{Side: roleservice.SideListener, Number: 5}
 	inSmall := map[string]bool{"ACME.reviewer": true}
 	for name, c := range map[string]struct {
 		small, rest string
@@ -148,9 +148,9 @@ func groupRecords(t *testing.T, r *rig, client *nats.Conn) {
 	}{
 		"both are there":                        {small: small, rest: rest, want: roleservice.Groups{Small: service, Rest: listener, InSmall: inSmall}},
 		"the rest has none":                     {small: small, want: roleservice.Groups{Small: service, InSmall: inSmall}},
-		"the rest was deleted":                  {small: small, rest: "-", want: roleservice.Groups{Small: service, InSmall: inSmall}},
+		"the rest was deleted":                  {small: small, rest: "-", fails: true},
 		"the small group has none":              {rest: rest},
-		"the small group was deleted":           {small: "-", rest: rest},
+		"the small group was deleted":           {small: "-", rest: rest, fails: true},
 		"a later release wrote the small group": {small: `{"v":3}`, rest: rest},
 		"a later release wrote the rest":        {small: small, rest: `{"v":3,"side":"service"}`, want: roleservice.Groups{Small: service, InSmall: inSmall}},
 		"the small group is unreadable":         {small: rest, rest: rest, fails: true},
@@ -189,6 +189,9 @@ func projectsWithoutAWholeList(t *testing.T, r *rig, client *nats.Conn) {
 		"the marker was deleted":       func(t *testing.T) { r.drop(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey) },
 		"the marker has another text":  marker("private"),
 		"the marker is an empty value": marker(""),
+
+		"the marker is a time in another zone": marker("2026-12-31T16:05:09.12345678+02:00"),
+		"the marker's fraction ends in a zero": marker("2026-12-31T14:05:09.123456780Z"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			r.empty(t, projectsStream)
@@ -332,7 +335,6 @@ func projectThatNobodyCanJudge(t *testing.T, r *rig) {
 	}
 }
 
-// The first answer reads each name once, and none is read again while its verdict is kept.
 func requestsForTheProjects(t *testing.T, r *rig) {
 	const again = 20
 	want := []string{"ACME", "CORE", "INFRA"}

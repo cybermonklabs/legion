@@ -4,6 +4,8 @@ body: |-
   and `--store-lost` note the loss of a store in the records of both groups. The command then waits 30 seconds
   and says that the store can be made, so that no process still goes by the old record. `--side` writes a record
   again where none counts, and `--roles` changes the list of the small group while both groups are on one side.
+  `--number` gives the record a higher number than the command would, for a process that has read one above the
+  present time.
   The command moves no role from one side to the other.
 time: 2026-12-31T12:45:00Z
 custom:

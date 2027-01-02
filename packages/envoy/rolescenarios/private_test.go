@@ -3,6 +3,7 @@ package rolescenarios
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -13,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -24,15 +24,24 @@ import (
 
 func issueEvent(t *testing.T, project, title string, blockedBy ...string) string {
 	t.Helper()
-	key := project + "-1"
-	event := model.Event{
-		ID: 41, IssueKey: &key, Project: project, Seq: 7, Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Notify: true, CreatedAt: time.Now().UTC(),
-		Payload: model.IssueEventPayload{Issue: model.Issue{Key: key, Title: title, Status: "todo", BlockedBy: blockedBy}},
+	data, err := os.ReadFile("../cmd/listener/testdata/dispatch-frames.json")
+	if err != nil {
+		t.Fatal(err)
 	}
-	payload, err := json.Marshal(struct {
-		model.Event
-		Quiet bool `json:"quiet"`
-	}{Event: event})
+	var written struct {
+		Events map[string]string `json:"events"`
+	}
+	if err := json.Unmarshal(data, &written); err != nil {
+		t.Fatal(err)
+	}
+	var event map[string]any
+	if err := json.Unmarshal([]byte(written.Events["an issue's change, as the outbox publishes it"]), &event); err != nil {
+		t.Fatal(err)
+	}
+	key, issue := project+"-1", event["payload"].(map[string]any)
+	event["project"], event["issue_key"] = project, key
+	issue["key"], issue["title"], issue["blocked_by"] = key, title, blockedBy
+	payload, err := json.Marshal(event)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,8 +269,11 @@ func TestAMessageWaitsUntilSomebodyKnowsItsProject(t *testing.T) {
 	rolestoretest.Drop(t, r.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
 	r.forgetProjects()
 	page := a.page(0)
-	if len(page.Copies) != 1 || page.More || !strings.Contains(page.Copies[0].Body, "first") {
+	if len(page.Copies) != 1 || !page.More || !strings.Contains(page.Copies[0].Body, "first") {
 		t.Fatalf("without the list of private projects the holder reads %+v", page)
+	}
+	if got := a.triesToRead(page.Next); got.Result != native.RoleCatchupResultUnavailable {
+		t.Errorf("the holder reads on and hears %+v, want unavailable", got)
 	}
 	stranger := r.agent("ses_a", "CORE")
 	stranger.epoch = a.epoch
@@ -269,6 +281,9 @@ func TestAMessageWaitsUntilSomebodyKnowsItsProject(t *testing.T) {
 		t.Errorf("a holder whose own project needs the list hears %+v", got)
 	}
 	r.privateProjects()
+	if rest := a.readsAfter(page.Next); len(rest) != 2 || !strings.Contains(rest[0].Body, "second") || !strings.Contains(rest[1].Body, "third") {
+		t.Errorf("then the holder reads on and gets %+v, want the second message and the third", rest)
+	}
 	for _, holder := range []*agent{a, stranger} {
 		if got := holder.reads(); len(got) != 3 {
 			t.Errorf("then a session of %s reads %d copies, want 3", holder.by.scope.Projects, len(got))

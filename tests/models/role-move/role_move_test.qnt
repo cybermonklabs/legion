@@ -106,10 +106,23 @@ module role_move_test {
   run newerHolderOnTheReceivingSideTest =
     begin({ ...APART, mail: [] }).then(does("claim", "c", SERVICE)).then(beginAnew(SERVICE)).then(until("", OPENED)).expect(oneHolder)
 
+  /// The holder at the service releases the role, and the one at the listener asks again and hears "held" under that epoch.
+  run releaseUnderTheSameEpochTest =
+    begin({ ...APART, mail: [], acts: Set("claim", "release") }).then(does("release", "b", SERVICE)).then(does("claim", "a", LISTENER))
+      .then(beginAnew(LISTENER)).then(until("", OPENED)).expect(and { oneHolder, now.holder.get(LISTENER).who == NOBODY })
+
   /// Each side names another holder under one epoch, and no one can say who came last.
   run sameEpochTest =
     begin({ ...APART, mail: [] }).then(beginAnew(SERVICE)).then(until("", OPENED))
       .expect(and { oneHolder, now.holder.get(SERVICE).who == NOBODY })
+
+  /// After two records the first move is given up in its stop. The listener serves again, and the message that the service
+  /// took waits there, until the next move opens the service.
+  run stopGivenUpAfterTwoRecordsTest =
+    begin(APART).then(beginAnew(SERVICE)).then(until("", "cut off the mail here")).then(giveUp)
+      .expect(and { noMessageIsLost, now.note.side == LISTENER, not(stands(LISTENER, "m2")), stands(SERVICE, "m2") })
+      .then(beginMove).then(opensTheService)
+      .expect(and { noMessageIsLost, not(now.apart), stands(SERVICE, "m1"), stands(SERVICE, "m2") })
 
   /// The loss that the design accepts: a send stands still over a whole move, and then the cutoff that would refuse it is
   /// lost. Its message lies unread at the side that the group has left, until its age ends it there.

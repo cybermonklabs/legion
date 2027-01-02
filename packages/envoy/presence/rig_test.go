@@ -3,6 +3,7 @@
 package presence_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -342,6 +343,7 @@ func (s *standIn) servePages(t *testing.T, pages ...string) {
 }
 
 type storedMessage struct {
+	subject  string
 	sequence int
 	marker   bool
 }
@@ -356,7 +358,8 @@ func (s *standIn) serveLeaderGets(t *testing.T, stored func(subject string) stor
 			return
 		}
 		held := stored(request.LastBySubject)
-		message := map[string]any{"subject": request.LastBySubject, "seq": held.sequence, "data": []byte(`{}`), "time": time.Now().UTC()}
+		subject := cmp.Or(held.subject, request.LastBySubject)
+		message := map[string]any{"subject": subject, "seq": held.sequence, "data": []byte(`{}`), "time": time.Now().UTC()}
 		if held.marker {
 			message["hdrs"] = []byte("NATS/1.0\r\nKV-Operation: DEL\r\n\r\n")
 		}
@@ -464,16 +467,20 @@ func infoPage(total, offset, limit int, leader string, keys ...string) string {
 }
 
 func infoPageIn(state streamState, total, offset, limit int, leader string, keys ...string) string {
+	return infoPageOf(presenceStream, state, total, offset, limit, leader, keys...)
+}
+
+func infoPageOf(stream string, state streamState, total, offset, limit int, leader string, keys ...string) string {
 	subjects := make(map[string]uint64, len(keys))
 	for _, key := range keys {
 		subjects["$KV."+native.PresenceBucket+"."+key] = 1
 	}
 	page, _ := json.Marshal(map[string]any{
 		"type":    "io.nats.jetstream.api.v1.stream_info_response",
+		"config":  map[string]any{"name": stream},
 		"total":   total,
 		"offset":  offset,
 		"limit":   limit,
-		"config":  map[string]any{"name": presenceStream},
 		"cluster": map[string]any{"leader": leader},
 		"state":   map[string]any{"subjects": subjects, "messages": state.Messages, "last_seq": state.LastSeq},
 	})

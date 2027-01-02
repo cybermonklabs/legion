@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http/httptest"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +16,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -226,6 +230,59 @@ func TestTheStreamsFrontSpeaksUnlessTheWalkHasSeenEachMessage(t *testing.T) {
 			if speaks := rig.relays.frontGap(s.sessionID, streamID, s.position, s.first, nil); speaks != row.speaks {
 				t.Errorf("a front at %d tells a session at %d, with the record's boundary %d, a gap: %t, want %t (the walk: %+v)",
 					s.first, s.position, s.registeredAfter, speaks, row.speaks, s.walk)
+			}
+		})
+	}
+}
+
+// A relay keeps each gap that a start of it found until a frame tells one, and judges each by itself:
+// where no single start's gap still stands, the frame tells none. Control: one interval joined from
+// the starts' ends tells a gap that no start saw.
+func TestARelayJudgesEachStartsHeldGapByItself(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	streamID := rig.streamID(t)
+	rig.writePlace(t, func(walk *session.ExpiryWalk) {
+		*walk = session.ExpiryWalk{StreamID: streamID, KnownFrom: 20, Through: 21}
+	})
+	for _, row := range []struct {
+		name      string
+		confirmed uint64
+		starts    []relayStartGap
+		held      []relayStartGap
+		told      uint64
+	}{
+		{"one start's gap", 0, []relayStartGap{{3, 8}}, []relayStartGap{{3, 8}}, 7},
+		{"one the session has confirmed", 7, []relayStartGap{{3, 8}}, nil, 0},
+		{"a confirmed one and one whose messages the walk saw", 7, []relayStartGap{{3, 8}, {19, 22}}, nil, 0},
+		{"one that stands beside one whose messages the walk saw", 0, []relayStartGap{{3, 8}, {19, 22}}, []relayStartGap{{3, 8}}, 7},
+		{"a confirmed one and one past the walk", 7, []relayStartGap{{3, 8}, {21, 40}}, []relayStartGap{{21, 40}}, 39},
+		{"two that stand", 0, []relayStartGap{{3, 8}, {21, 40}}, []relayStartGap{{3, 8}, {21, 40}}, 39},
+		{"a later start's that holds the earlier one", 0, []relayStartGap{{3, 8}, {3, 12}}, []relayStartGap{{3, 12}}, 11},
+		{"a later start's that the earlier one holds", 0, []relayStartGap{{3, 12}, {3, 12}, {4, 9}}, []relayStartGap{{3, 12}}, 11},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
+				record.Expiry = &session.KnownExpiry{StreamID: streamID}
+				if row.confirmed > 0 {
+					record.Expiry.Confirmed = []session.ExpiryKey{{StreamID: session.FrontKeyStream(streamID), Sequence: row.confirmed}}
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("write the session's record: %v", err)
+			}
+			run := &relayRun{sessionID: rig.sessionID, relay: &relayRecord{sessionID: rig.sessionID}}
+			var start bus.SessionConsumerStart
+			for _, gap := range row.starts {
+				start = bus.SessionConsumerStart{StreamID: streamID, Gap: true, AckFloor: gap.position, FirstSeq: gap.first}
+				run.relay.holdGaps(&start, nil)
+			}
+			var told uint64
+			if notice, _ := rig.relays.startNotice(run, start); notice != nil {
+				told = notice.key.Sequence
+			}
+			if told != row.told || !slices.Equal(run.relay.gaps, row.held) {
+				t.Errorf("the relay tells a gap through %d and holds %+v, want %d and %+v", told, run.relay.gaps, row.told, row.held)
 			}
 		})
 	}
@@ -537,5 +594,409 @@ func TestAFrontThatMovesDuringAJudgementIsToldOnce(t *testing.T) {
 				t.Fatal("UNKNOWN: no write of the session's record moved the front")
 			}
 		})
+	}
+}
+
+type frontMoves struct {
+	*expiryRig
+	standIn *sessionStandIn
+	gone    []session.ExpiryKey
+}
+
+func (r *frontMoves) move(t *testing.T) {
+	t.Helper()
+	last := r.storeBeside(t)
+	for sequence := streamFirstSeq(t, r.harness.client); sequence <= last; sequence++ {
+		if err := r.harness.client.JS().DeleteMsg(bus.Stream, sequence); err != nil && !errors.Is(err, natsgo.ErrMsgNotFound) {
+			t.Fatalf("remove the message at %d from the stream's front: %v", sequence, err)
+		}
+	}
+	r.gone = append(r.gone, r.frontKey(t, last))
+}
+
+func (r *frontMoves) awaitReported(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the record to report %+v", r.gone), func() ([]session.ExpiryReport, bool) {
+		record, held := r.deps.known.Get(r.sessionID)
+		if !held || record.Expiry == nil {
+			return nil, false
+		}
+		return record.Expiry.Reports, slices.EqualFunc(record.Expiry.Reports, r.gone, func(report session.ExpiryReport, gone session.ExpiryKey) bool { return report.Key == gone })
+	})
+}
+
+func (r *frontMoves) frameTells(t *testing.T, gone session.ExpiryKey) {
+	t.Helper()
+	sequence := r.store(t, r.inbox())
+	r.requireFrameNames(t, r.standIn.receive(t, 1)[0], gone)
+	awaitAcked(t, r.consumers, r.sessionID, sequence)
+}
+
+func TestARegistrationThatARelayStartsAfterLeavesItsFrontGapsToItsFrames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		start func(t *testing.T, rig *frontMoves)
+	}{
+		{"a start on the consumer as it was listed before the registration", func(*testing.T, *frontMoves) {}},
+		{"a second start, after the front moved again", func(t *testing.T, rig *frontMoves) {
+			rig.frameTells(t, rig.gone[0])
+			rig.move(t)
+			if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
+				t.Fatalf("reconnect the session-consumer connection, so that the relay starts again: %v", err)
+			}
+			rig.awaitReported(t)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			relay := expiryRelay(t)
+			onStillClock(relay.deps, heldToTheGiveUpOn(t, clocktest.New(time.Now())))
+			rig := &frontMoves{expiryRig: expiryRigOn(t, relay)}
+			rig.join(t, expirySession)
+			rig.requireNoLoss(t, "before any mail left", expiryReturn{})
+			rig.standIn = startSessionStandIn(t, rig.url, rig.sessionID, answerDone)
+			rig.move(t)
+
+			consumers := rig.deps.consumers
+			hold := func(hook *func()) (reached chan struct{}, release func()) {
+				reached, held := make(chan struct{}), make(chan struct{})
+				release = sync.OnceFunc(func() { close(held) })
+				t.Cleanup(release)
+				*hook = sync.OnceFunc(func() {
+					close(reached)
+					<-held
+				})
+				return reached, release
+			}
+			registering, register := hold(&consumers.beforeRegister)
+			answering, answer := hold(&consumers.beforeAnswer)
+			body, answers := rig.registration(t, expiryReturn{confirms: true}), make(chan *httptest.ResponseRecorder, 1)
+			go func() { answers <- rig.send(t, body) }()
+			testwait.Receive(t, "the registration to come to its consumer call", registering)
+			unlock := consumers.locks.lock(rig.sessionID)
+			register()
+			awaitLockUsers(t, &consumers.locks, rig.sessionID, 2)
+			rig.relays.setOwned(endlessTerm())
+			awaitLockUsers(t, &consumers.locks, rig.sessionID, 3)
+			unlock()
+			testwait.Receive(t, "the registration to come to its record's write", answering)
+			rig.awaitReported(t)
+			rig.relays.framesMu.Lock()
+			for record := range rig.relays.records {
+				if run := record.owner; run.listedAt == 0 || run.restartedAt.Load() != run.listedAt {
+					t.Errorf("UNKNOWN: the relay started at mark %d, want it to keep its consumer as it was listed at mark %d", run.restartedAt.Load(), run.listedAt)
+				}
+			}
+			rig.relays.framesMu.Unlock()
+			row.start(t, rig)
+			answer()
+			requireNoLossIn(t, "at the registration, with each front gap left to the first frame of its relay's start", expiryAnswerOf(t, testwait.Receive(t, "the registration's answer", answers)))
+			rig.frameTells(t, rig.gone[len(rig.gone)-1])
+		})
+	}
+}
+
+// Each presence cycle holds the stream's front before its expiry walk begins, so a heartbeat that
+// comes while the walk runs is judged by the front of that cycle. The walk here takes its whole
+// budget: 29 s at the read of its place, and then the record of another running session until the
+// budget ends the walk. The stream's front moves 1 s after one cycle's read, and the heartbeat 9 s
+// into the next cycle tells the gap. Where the walk had seen each message that left, the same
+// heartbeat tells none. Control: walk first, and the heartbeat still judges by the old front, so the
+// gap waits for the next one, 158 s after the front moved.
+func TestAHeartbeatDuringACyclesExpiryWalkIsJudgedByThatCyclesFront(t *testing.T) {
+	t.Parallel()
+	const other = "ses_expiry_walk_held"
+	for _, row := range []struct {
+		name   string
+		walked bool
+	}{{"mail the walk had not seen left the stream", false}, {"only mail the walk had seen left the stream", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake, reads, relay := clocktest.New(time.Now()), &knownLeaderReads{}, expiryRelay(t)
+			relay.relays.clock = fake
+			met := countOutcomes(relay)
+			counters := newProductionCheckCounters(met)
+			relay.deps.checkCounters, relay.deps.consumers.checkCounters = counters, counters
+			rig := unwalkedExpiryRigOn(t, relay, session.WithKnownSessionBucketWrap(reads.wrap))
+			reads.open(t, rig.url)
+			rig.pass(t, 0)
+			rig.join(t, other)
+			rig.join(t, expirySession)
+			gone := rig.store(t, contracts.LegacyAgentSubject(other))
+			if row.walked {
+				gone = rig.storeBeside(t)
+			}
+			rig.pass(t, walkedAge)
+			if !row.walked {
+				gone = rig.storeBeside(t)
+			}
+			held := startSessionStandIn(t, rig.url, other, func(relayedFrame) []string { return []string{bus.RelayReplyReceived} })
+			rig.attach(t, answerDone)
+			held.receive(t, 1)
+			back := expiryReturn{resume: &rig.resume}
+			rig.requireGaps(t, "before any mail left", back, false, false)
+
+			registrations := func(path string) float64 {
+				const series = "envoy_listener_registrations_total"
+				count, _ := bodySeriesValue(string(met.Text(series)), series+`{path="`+path+`"}`)
+				return count
+			}
+			heartbeat := func(when string, want bool) {
+				t.Helper()
+				unchanged, full := registrations("unchanged"), registrations("full")
+				if answer := rig.comeBack(t, back); answer.gap != want {
+					t.Errorf("%s: the heartbeat was answered %s, want gap %t", when, answer.raw, want)
+				}
+				if registrations("unchanged") != unchanged+1 || registrations("full") != full {
+					t.Errorf("UNKNOWN: %s: the heartbeat took the full path, want the unchanged one", when)
+				}
+			}
+			front := func() heldStreamFront {
+				if held := rig.deps.consumers.heldStream.Load(); held != nil {
+					return *held
+				}
+				return heldStreamFront{}
+			}
+
+			origin := fake.Now()
+			at := func(second time.Duration) { fake.Set(origin.Add(second * time.Second)) }
+			cycleEnds := func(next time.Duration) {
+				t.Helper()
+				fake.AwaitArmedAt(t, "the presence cycle to end", origin.Add(next*time.Second))
+			}
+			ctx, stop := context.WithCancel(context.Background())
+			done := startPresenceObserver(ctx, rig.relays, streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client},
+				fake, presenceInterval, logging.New("test"))
+			walked := make(chan struct{})
+			release := sync.OnceFunc(func() { close(walked) })
+			t.Cleanup(func() {
+				release()
+				stop()
+				testwait.Receive(t, "the presence observer to stop", done)
+			})
+			cycleEnds(60)
+			at(39)
+			heartbeat("before the observer's first cycle", false)
+			at(60)
+			cycleEnds(120)
+			streamID := rig.streamID(t)
+			if held := front(); held.streamID != streamID || held.firstSeq > rig.resume+1 {
+				t.Fatalf("UNKNOWN: the first cycle left the listener holding %+v, want stream %s at %d or before", held, streamID, rig.resume+1)
+			}
+
+			at(61)
+			rig.storeBeside(t)
+			if err := rig.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: gone + 1}); err != nil {
+				t.Fatalf("remove the messages through %d from the stream: %v", gone, err)
+			}
+			placed, judging := make(chan struct{}), make(chan struct{})
+			reachPlace, reachRecord := sync.OnceFunc(func() { close(placed) }), sync.OnceFunc(func() { close(judging) })
+			reads.arm(session.ExpiryWalkKey, func(ctx context.Context, _ int) error {
+				reachPlace()
+				select {
+				case <-walked:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}, nil)
+			at(120)
+			testwait.Receive(t, "the walk to read its place", placed)
+			at(129)
+			if held := front(); held != (heldStreamFront{streamID: streamID, firstSeq: gone + 1}) {
+				t.Errorf("while the walk runs the listener holds %+v, want stream %s at %d, which this cycle read", held, streamID, gone+1)
+			}
+			heartbeat("9 s into the walk", !row.walked)
+
+			at(149)
+			reads.arm(other, func(ctx context.Context, _ int) error {
+				reachRecord()
+				<-ctx.Done()
+				return ctx.Err()
+			}, nil)
+			release()
+			testwait.Receive(t, "the walk to read the other session's record", judging)
+			at(160)
+			cycleEnds(180)
+			reads.disarm()
+			at(180)
+			cycleEnds(240)
+			at(219)
+			heartbeat("after the walk", false)
+			want := outcomeCounts{gapSeries: 0}
+			if !row.walked {
+				want[gapSeries] = 1
+			}
+			requireCounts(t, met, want)
+		})
+	}
+}
+
+// What a cycle removes, it judges by a read that follows its walk. The stream's front stands at 9 when a
+// cycle first reads it. While that cycle's walk runs, the stream is restored under its own identity with
+// an earlier front, and holds a role message at 7. The relay pulls that message for the first time during
+// the walk, or it holds it from before and pulls it again: during the walk, with the read of its role's
+// claim outlasting the cycle, or only after the cycle. Each time nothing counts as removed, and the
+// session's done completes the message and sends its role receipt. Control: judge by the first read.
+func TestAMessageRestoredDuringTheExpiryWalkOutlivesTheReadBeforeTheWalk(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		holds, waits bool
+	}{
+		{name: "which the relay pulls during the walk"},
+		{name: "which the relay holds and pulls again during the walk", holds: true},
+		{name: "which the relay holds and pulls again after the cycle", holds: true, waits: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const holder, role, key = "ses_expiry_restored", "expiry-restored", "legion-outbox:88"
+			fake, reads, relay := clocktest.New(time.Now()), &knownLeaderReads{}, expiryRelay(t)
+			relay.relays.clock = fake
+			met := countOutcomes(relay)
+			rig := unwalkedExpiryRigOn(t, relay, session.WithKnownSessionBucketWrap(reads.wrap))
+			reads.open(t, rig.url)
+			rig.relays.setOwned(endlessTerm())
+			rig.pass(t, 0)
+			item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
+			standIn := startSessionStandIn(t, rig.url, holder, nil)
+			storedAt7 := func() {
+				t.Helper()
+				if seq := storeOwed(t, rig.relayRig, holder, item, header); seq != 7 {
+					t.Fatalf("UNKNOWN: the stream stored the role message at %d, want 7", seq)
+				}
+			}
+			received := func() relayedFrame {
+				t.Helper()
+				frame := standIn.receive(t, 1)[0]
+				requireFrames(t, []relayedFrame{frame}, item)
+				standIn.reply(frame, bus.RelayReplyReceived)
+				awaitCounts(t, met, outcomeCounts{openReceiptsMetric: 1})
+				return frame
+			}
+			if row.holds {
+				for rig.storeBeside(t) < 6 {
+				}
+				rig.join(t, holder)
+				storedAt7()
+				received()
+			}
+			for rig.storeBeside(t) < 9 {
+			}
+			rig.ageOut(t, 8)
+
+			walking, walked := make(chan struct{}), make(chan struct{})
+			reach, release := sync.OnceFunc(func() { close(walking) }), sync.OnceFunc(func() { close(walked) })
+			reads.arm(session.ExpiryWalkKey, func(ctx context.Context, _ int) error {
+				reach()
+				select {
+				case <-walked:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}, nil)
+			ctx, stop := context.WithCancel(context.Background())
+			due := fake.Now().Add(presenceInterval)
+			done := startPresenceObserver(ctx, rig.relays, streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client},
+				fake, presenceInterval, logging.New("test"))
+			t.Cleanup(func() {
+				release()
+				stop()
+				testwait.Receive(t, "the presence observer to stop", done)
+			})
+			fake.AwaitArmedAt(t, "the presence observer's first cycle", due)
+			fake.Set(due)
+			testwait.Receive(t, "the walk to read its place", walking)
+			if held := rig.deps.consumers.heldStream.Load(); held == nil || held.firstSeq != 9 {
+				t.Fatalf("UNKNOWN: the cycle left the listener holding %+v before its walk, want the front at 9", held)
+			}
+
+			if row.waits {
+				for range cap(rig.relays.restarts) {
+					rig.relays.restarts <- struct{}{}
+				}
+			}
+			recreateStream(t, rig.harness.client, true)
+			for range 6 {
+				rig.storeBeside(t)
+			}
+			pullsAgain := func() {
+				t.Helper()
+				before := uint64(6)
+				rig.comeBack(t, expiryReturn{epoch: "epoch-2", resume: &before})
+			}
+			pulled, judged := make(chan struct{}), make(chan struct{})
+			judge := sync.OnceFunc(func() { close(judged) })
+			var frame relayedFrame
+			switch {
+			case row.waits:
+				storedAt7()
+			case row.holds:
+				reached := sync.OnceFunc(func() { close(pulled) })
+				setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayClaimRead: func(string) error {
+					reached()
+					<-judged
+					return nil
+				}})
+				t.Cleanup(judge)
+				pullsAgain()
+				storedAt7()
+				testwait.Receive(t, "the relay to pull the message again and read its role's claim", pulled)
+			default:
+				rig.join(t, holder)
+				storedAt7()
+				frame = received()
+			}
+			release()
+			fake.AwaitArmedAt(t, "the presence cycle to end", due.Add(presenceInterval))
+			if wrong := (outcomeCounts{openReceiptsMetric: 1, expirySeries(expiryStreamRemoved): 0}).mismatches(t, met); wrong != "" {
+				t.Errorf("after the cycle, before the session's done: %s", wrong)
+			}
+			if row.waits {
+				pullsAgain()
+				for range cap(rig.relays.restarts) {
+					<-rig.relays.restarts
+				}
+			}
+			judge()
+			if row.holds {
+				frame = received()
+			}
+			standIn.reply(frame, bus.RelayReplyDone)
+			awaitAcked(t, rig.consumers, holder, 7)
+			requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeDone): 1, openReceiptsMetric: 0, expirySeries(expiryStreamRemoved): 0})
+			requireReceipt(t, rig.relayRig, item, id, key, holder, role)
+		})
+	}
+}
+
+var errFrontUnread = errors.New("the stream's front was not read")
+
+type unreadFront struct{ presenceReads }
+
+func (unreadFront) StreamPresence(context.Context) (bus.StreamPresence, error) {
+	return bus.StreamPresence{}, errFrontUnread
+}
+
+// A cycle that cannot read the stream's front still walks the expiring messages. Control: end the
+// cycle at the failed read, and the loss is not recorded.
+func TestACycleThatCannotReadTheFrontStillRecordsWhatExpired(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	lost := rig.store(t, rig.inbox())
+	rig.runSessions(t, expirySession)[0].receive(t, 1)
+	rig.awaitStartJudged(t)
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, lost)
+	now := time.Now().Add(walkedAge + time.Minute)
+	rig.setClock(now)
+	reads := unreadFront{streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client}}
+	observer := newPresenceObserver(rig.relays, reads, logging.New("test"))
+	observer.clock = clocktest.New(now)
+	observer.cycle(testwait.Context(t))
+	if recorded := expirySequences(rig.readExpiry(t, expirySession).Lost); !slices.Equal(recorded, []uint64{lost}) {
+		t.Fatalf("a cycle whose read of the front failed recorded the losses %v, want %d", recorded, lost)
 	}
 }

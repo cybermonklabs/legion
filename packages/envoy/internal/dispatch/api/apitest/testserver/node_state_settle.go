@@ -9,7 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -53,20 +54,9 @@ func newSettleRigOn(t *testing.T, options TestServerOptions) SettleRig {
 	return rig
 }
 
-func (r SettleRig) Agent(t *testing.T, session, person, token string) apitest.Sender {
+func (r SettleRig) Posted(t *testing.T, name, target string, as apitest.Sender, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	caller := NewBrokerCaller(t)
-	answer := apitest.LiveNamedToken(caller.Jkt)
-	answer.Session, answer.Person = session, person
-	r.Broker.Says(token, answer)
-	return func(method, path string, body any) *httptest.ResponseRecorder {
-		return r.Serve(caller.Presenting(t, method, path, token, body))
-	}
-}
-
-func (r SettleRig) Posted(t *testing.T, name, path string, as apitest.Sender, body map[string]any) *httptest.ResponseRecorder {
-	t.Helper()
-	response := as(http.MethodPost, "/api/v1/issues/"+r.Issue.Key+path, body)
+	response := as(http.MethodPost, target, body)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("%s: status=%d body=%s", name, response.Code, response.Body.String())
 	}
@@ -75,19 +65,19 @@ func (r SettleRig) Posted(t *testing.T, name, path string, as apitest.Sender, bo
 
 func (r SettleRig) Invoke(t *testing.T, name string, as apitest.Sender, body map[string]any) issues.LensInvokedForTest {
 	t.Helper()
-	return apitest.DecodeBody[issues.LensInvokedForTest](t, r.Posted(t, name, "/lenses", as, body))
+	return apitest.DecodeBody[issues.LensInvokedForTest](t, r.Posted(t, name, apitest.NodeRoutes{}.Lenses(r.Issue.Key), as, body))
 }
 
 func (r SettleRig) Risk(t *testing.T, name string, as apitest.Sender, lens string) issues.RiskWrittenForTest {
 	t.Helper()
-	return apitest.DecodeBody[issues.RiskWrittenForTest](t, r.Posted(t, name, "/risks", as, map[string]any{
+	return apitest.DecodeBody[issues.RiskWrittenForTest](t, r.Posted(t, name, "/api/v1/issues/"+r.Issue.Key+"/risks", as, map[string]any{
 		"lens": lens, "heading": name, "early_warning": "It shows early.", "prevention": "It is kept from happening.",
 	}))
 }
 
 func StoredNodeOf(t *testing.T, database *store.Store, address string) graphstore.Node {
 	t.Helper()
-	kind, id, ok := core.DecodeNodeAddressForTest(address)
+	kind, id, ok := graphkit.DecodeNodeAddressForTest(address)
 	if !ok {
 		t.Fatalf("decode the node address %s", address)
 	}

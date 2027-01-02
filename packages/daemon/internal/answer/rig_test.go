@@ -52,6 +52,30 @@ type apiCase struct {
 	text                         func(text string, u usage) string
 	calls                        func(u usage, calls ...toolUse) string
 	limitFields                  []string
+	appendOnly                   bool
+}
+
+func responsesCase(model string) apiCase {
+	return apiCase{
+		api: "openai-responses", provider: "openai", model: model, suffix: "/v1",
+		text: func(text string, u usage) string {
+			return responsesStream(model, u, responsesMessage("msg_1", text))
+		},
+		calls: func(u usage, calls ...toolUse) string {
+			var items []responsesItem
+			for i, call := range calls {
+				items = append(items, responsesFunctionCall(fmt.Sprintf("fc_%d", i), call))
+			}
+			return responsesStream(model, u, items...)
+		},
+		limitFields: []string{"max_output_tokens"},
+	}
+}
+
+func appendOnlyResponses() apiCase {
+	api := responsesCase("gpt-6.2-sol")
+	api.appendOnly = true
+	return api
 }
 
 var (
@@ -69,20 +93,7 @@ var (
 		},
 		limitFields: []string{"max_tokens"},
 	}
-	openaiResponses = apiCase{
-		api: "openai-responses", provider: "openai", model: "gpt-5.2", suffix: "/v1",
-		text: func(text string, u usage) string {
-			return responsesStream("gpt-5.2", u, responsesMessage("msg_1", text))
-		},
-		calls: func(u usage, calls ...toolUse) string {
-			var items []responsesItem
-			for i, call := range calls {
-				items = append(items, responsesFunctionCall(fmt.Sprintf("fc_%d", i), call))
-			}
-			return responsesStream("gpt-5.2", u, items...)
-		},
-		limitFields: []string{"max_output_tokens"},
-	}
+	openaiResponses   = responsesCase("gpt-5.2")
 	openaiCompletions = apiCase{
 		api: "openai-completions", provider: "gateway", model: "kimi-k2", suffix: "/v1",
 		text: func(text string, u usage) string {
@@ -399,6 +410,10 @@ func outputLimit(t *testing.T, api apiCase, body []byte) int {
 }
 
 func agentRoutes(api apiCase, baseURL string) string {
+	model := "        reasoning: false\n"
+	if api.appendOnly {
+		model = "        reasoning: true\n        compat:\n          supportsDeveloperRole: true\n"
+	}
 	return "providers:\n" +
 		"  " + api.provider + ":\n" +
 		"    baseUrl: " + baseURL + "\n" +
@@ -411,7 +426,7 @@ func agentRoutes(api apiCase, baseURL string) string {
 		"    models:\n" +
 		"      - id: " + api.model + "\n" +
 		"        name: Stand-in\n" +
-		"        reasoning: false\n" +
+		model +
 		"        maxTokens: 128000\n" +
 		"        omitMaxOutputTokens: true\n" +
 		"  elsewhere:\n" +
@@ -437,6 +452,7 @@ type rig struct {
 	sessionFile string
 	agentNote   string
 	agentRole   string
+	agentTools  string
 	engine      *Engine
 	answers     config.Answers
 	gh          *fakeGH
@@ -451,6 +467,8 @@ func withBounds(change func(*config.AnswerBounds)) rigOption {
 func withAgentNote(note string) rigOption { return func(r *rig) { r.agentNote = note } }
 
 func withAgentRole(role string) rigOption { return func(r *rig) { r.agentRole = role } }
+
+func withAgentTools(names string) rigOption { return func(r *rig) { r.agentTools = names } }
 
 func withCredential(credential config.AnswerCredential) rigOption {
 	return func(r *rig) {
@@ -582,9 +600,13 @@ func (r *rig) agentSession() (string, string) {
 	if note == "" {
 		note = "Noted: the code word is plum."
 	}
+	flags := slices.Clone(offFlags)
+	if r.agentTools != "" {
+		flags[slices.Index(flags, "--no-tools")] = "--tools=" + r.agentTools
+	}
 	r.stand.then(step{body: r.stand.api.text(note, standInUsage)})
 	client, err := omprpc.Start(omprpc.Spec{
-		Path: r.omp, Args: append(args, offFlags...), Env: env, Dir: work, Start: procgroup.NoReaper,
+		Path: r.omp, Args: append(args, flags...), Env: env, Dir: work, Start: procgroup.NoReaper,
 	})
 	if err != nil {
 		t.Fatal(err)

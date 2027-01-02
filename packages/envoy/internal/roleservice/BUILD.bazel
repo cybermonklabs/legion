@@ -20,6 +20,7 @@ go_library(
         "message.go",
         "nudge.go",
         "pass.go",
+        "principal.go",
         "read.go",
         "receipt.go",
         "records.go",
@@ -31,6 +32,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/roleservice",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/frameprojects",
@@ -71,7 +73,9 @@ go_test(
         "-test.skip",
         "^TestTwoEnginesInEveryOrder$$/^(part_1|part_2|part_3|part_4)$$",
     ],  # keep
+    data = glob(["testdata/**"]),
     embed = [":roleservice"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/bus",

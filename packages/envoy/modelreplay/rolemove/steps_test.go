@@ -89,10 +89,6 @@ func (r *replay) compare(w world, p mover, what string, wrote []string) {
 	case !p.isOwn(w):
 		r.same("another record", false, !strings.HasPrefix(p.At, "copy the rest") && slices.ContainsFunc(says, p.takesAStep))
 	default:
-		if fmt.Sprint(wrote) != fmt.Sprint(says) && !r.wrong[what] {
-			d := rolemove.Next(p.state(w), w.input(p))
-			r.t.Logf("DEBUG %s: mover %+v\nworld %+v\nstate %+v\nend %q cause %q", what, p, w, p.state(w), d.End, d.Cause)
-		}
 		r.same(what, fmt.Sprint(wrote), fmt.Sprint(says))
 	}
 	if what == "copy the rest: record" && p.Leaves == listener {
@@ -201,14 +197,20 @@ func (p mover) repairs() bool { return strings.HasPrefix(p.At, "hold back") || p
 
 func (w world) isApart() bool { return w.Note.Side == moving && w.Note.Leaves == "nobody" }
 
-func (p mover) owns(w world, side string, number uint64) bool {
-	by := int64(p.Number)
+// signs is the name under which the model's mover writes its cutoffs of the holders.
+func (p mover) signs() int64 {
 	if p.repairs() {
-		by = -by
+		return -int64(p.Number)
 	}
+	return int64(p.Number)
+}
+
+// owns says whether each value of the cutoff of the holders has this number, and the last one is the mover's own.
+func (p mover) owns(w world, side string, number uint64) bool {
 	values := w.RoleCut[side]
 	_, _, keeps := stores(side)
-	return len(values) > 0 && (w.keepsOne() || len(values) == keeps) && !slices.ContainsFunc(values, func(v value) bool { return v.Number != number || v.By != by })
+	return (w.keepsOne() || len(values) == keeps) && w.newest(side).By == p.signs() &&
+		!slices.ContainsFunc(values, func(v value) bool { return v.Number != number })
 }
 
 // hasCutoffs says whether the cutoffs that the mover has written still stand.
@@ -262,7 +264,8 @@ func revision(v value) uint64 {
 
 // decided has the writes that the function wants in this state, as far as the model's step tells them apart: the first
 // one, each delete, and of what it copies ahead the one that the model has copied. Both sides are cut off after two
-// different records in any order, so there the write that the model has done counts if it is one of them.
+// different records in any order, so there the write that the model has done counts if it is one of them. A start takes
+// its number from the clock, and in the model it is the next one. Either way it is above each cutoff of the mover.
 func decided(w world, p mover, what string, wrote []string) []string {
 	state, in := p.state(w), w.input(p)
 	if strings.HasPrefix(what, "copy ahead") && what != "copy ahead: record" {
@@ -271,6 +274,9 @@ func decided(w world, p mover, what string, wrote []string) []string {
 	d := rolemove.Next(state, in)
 	var all []string
 	for _, a := range d.State.Plan {
+		if what == "settle: record" && a.Note.Record.Number > p.Number {
+			a.Note.Record.Number = p.Number + 1
+		}
 		all = append(all, inWords(a))
 	}
 	only := func(kind string) []string {
@@ -351,7 +357,7 @@ func (p mover) state(w world) rolemove.State {
 			number = p.Number
 		}
 		mail, holders, _ := stores(side)
-		if v := w.newest(side); p.owns(w, side, number) || v == p.Over && v.Number == number {
+		if v := w.newest(side); v.Number == number && v.By == p.signs() {
 			s.Cuts[holders] = rolemove.OwnCutoff{Store: holders, Number: number, Revision: revision(v)}
 		}
 		for k := range uint8(topology.RoleMailStreams) {
@@ -467,7 +473,7 @@ func (w world) read(side string) *rolemove.SideRead {
 // and gives out what its lanes do not show as done.
 func (r *replay) olderListener(w world, p mover) {
 	opened := rolemove.Next(p.state(w), w.input(p)).State.Plan
-	if len(opened) == 0 || opened[0].Kind != rolemove.ActionNote {
+	if len(opened) == 0 || opened[0].Kind != rolemove.ActionNote || opened[0].Note.Record.Side != roles.GroupService {
 		return
 	}
 	state, in := p.state(w), w.input(p)

@@ -125,11 +125,11 @@ func wrongSide() rolemove.WriteResult {
 	return rolemove.WriteResult{State: rolemove.WriteRefused, Failure: rolemove.FailureWrongSide, Cause: "this side takes no such write"}
 }
 
-// stamp is the time that a store gives now, in whole milliseconds as the groups' records keep it.
-func (w *World) stamp() time.Time { return w.now().UTC().Truncate(time.Millisecond) }
+// stamp is the time that a store gives now. It is finer than the milliseconds that the groups' records keep, as on a server.
+func (w *World) stamp() time.Time { return w.now().UTC().Truncate(time.Millisecond).Add(456_789) }
 
 type noteValue struct {
-	text     []byte
+	answer   roles.GroupAnswer
 	revision uint64
 }
 
@@ -170,8 +170,22 @@ func (n *Notes) PutText(store int, group string, text []byte) {
 func (n *Notes) put(store int, group string, text []byte) uint64 {
 	s := &n.stores[store]
 	s.last++
-	s.values[group] = noteValue{text: text, revision: s.last}
+	s.values[group] = noteValue{answer: answerOf(group, text), revision: s.last}
 	return s.last
+}
+
+func answerOf(group string, text []byte) roles.GroupAnswer {
+	if text == nil {
+		return roles.GroupAnswer{}
+	}
+	g, err := roles.DecodeGroup(group, text)
+	switch {
+	case errors.Is(err, roles.ErrNewerGroup):
+		return roles.GroupAnswer{Said: roles.GroupNewer}
+	case err != nil:
+		return roles.GroupAnswer{Said: roles.GroupSpoiled}
+	}
+	return roles.GroupAnswer{Said: roles.GroupGood, Group: g}
 }
 
 // Group is what both stores together say of a group, whether they answer or not.
@@ -189,20 +203,7 @@ func (n *Notes) Group(group string) roles.Group {
 
 func (n *Notes) read(store int, group string) rolemove.NoteRead {
 	value := n.stores[store].values[group]
-	read := rolemove.NoteRead{State: rolemove.ReadFound, Revision: value.revision, At: n.world.now()}
-	if value.text == nil {
-		return read
-	}
-	g, err := roles.DecodeGroup(group, value.text)
-	switch {
-	case errors.Is(err, roles.ErrNewerGroup):
-		read.Answer = roles.GroupAnswer{Said: roles.GroupNewer}
-	case err != nil:
-		read.Answer = roles.GroupAnswer{Said: roles.GroupSpoiled}
-	default:
-		read.Answer = roles.GroupAnswer{Said: roles.GroupGood, Group: g}
-	}
-	return read
+	return rolemove.NoteRead{State: rolemove.ReadFound, Revision: value.revision, At: n.world.now(), Answer: value.answer}
 }
 
 // Read implements rolemove.Notes.

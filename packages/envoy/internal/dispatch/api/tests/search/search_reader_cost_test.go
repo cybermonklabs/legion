@@ -20,8 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -31,7 +33,19 @@ const (
 	readerCostHidden = 10 * readerCostOpen
 )
 
-func seedReaderCostCorpus(t *testing.T, database *store.Store) {
+func readerCostFilled(t testing.TB) storetest.Filled {
+	t.Helper()
+	requireEagerUser(t, readerCostUsers)
+	return storetest.Filled{
+		Key: "OPEN and VAULT, ten times its size, each item holding the word routine (seedReaderCostCorpus)",
+		Fill: func(ctx context.Context, database *store.Store) error {
+			seedReaderCostCorpus(t, ctx, database)
+			return nil
+		},
+	}
+}
+
+func seedReaderCostCorpus(t testing.TB, ctx context.Context, database *store.Store) {
 	t.Helper()
 	for _, table := range []string{"projects", "issues", "comments", "asks", "messages", "artifacts", "artifact_versions", "search_items"} {
 		apitest.SeedExec(t, database, "hold "+table+"'s statistics still",
@@ -54,7 +68,7 @@ func seedReaderCostCorpus(t *testing.T, database *store.Store) {
 	} {
 		apitest.SeedExec(t, database, step.what, step.statement)
 	}
-	apitest.DrainThenAnalyze(t, t.Context(), database, "vacuum analyze")
+	apitest.DrainThenAnalyze(t, ctx, database, "vacuum analyze")
 }
 
 func dropPreparedStatements(t *testing.T, ctx context.Context, database *store.Store) {
@@ -191,20 +205,33 @@ func requireReaderCost(t testing.TB, what string, got, alone readerCost) {
 // names, which the server takes out, reads VAULT's rows and fails the bound.
 func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T) {
 	t.Parallel()
+	aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t, kindLists)
+}
+
+// TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywordList compares the same
+// buffers with DISPATCH_SEARCH_KEYWORD_LIST=one, whose count runs under plan_cache_mode =
+// force_custom_plan as its candidate read does.
+func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t, oneList)
+}
+
+func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, lists searchkit.SearchKeywordLists) {
+	t.Helper()
 	ctx := context.Background()
-	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	seedReaderCostCorpus(t, database)
+	database := storetest.OpenFilled(t, readerCostFilled(t))
+	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 
 	stages := []struct {
 		name string
-		of   func(core.SearchParametersForTest) string
+		of   func(searchkit.SearchParameters) string
 	}{
-		{name: "the candidate read", of: func(p core.SearchParametersForTest) string {
+		{name: "the candidate read", of: func(p searchkit.SearchParameters) string {
 			read, _ := testserver.Bm25ReadOf(t, deps.Store, p)
 			return read
 		}},
-		{name: "the count", of: core.SearchParametersBm25CountForTest},
-		{name: "the page", of: core.SearchParametersKeywordStatementForTest},
+		{name: "the count", of: searchkit.SearchParametersBm25CountForTest},
+		{name: "the page", of: searchkit.SearchParametersKeywordStatementForTest},
 	}
 	notices := &readerCostNotices{sent: make([]apitest.SentText, len(stages)), buffers: make([][]int, len(stages))}
 	for i := range stages {
@@ -213,9 +240,10 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 	deps.Store = apitest.ExplainedStore(t, ctx, database, notices.notice, "set auto_explain.log_buffers = on")
 	served := testserver.DirectServer(deps)
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	costs := func(t *testing.T, who string, parameters core.SearchParametersForTest) []readerCost {
+	costs := func(t *testing.T, who string, parameters searchkit.SearchParameters) []readerCost {
 		t.Helper()
-		parameters.Text, parameters.Limit, parameters.Who = readerCostWord, core.SearchDefaultLimitForTest, bob
+		parameters.Text, parameters.Limit, parameters.Who = readerCostWord, searchkit.SearchDefaultLimit, bob
+		*searchkit.SearchParametersListsForTest(&parameters) = lists
 		statements := make([]string, len(stages))
 		for i := range stages {
 			statements[i] = stages[i].of(parameters)
@@ -229,7 +257,7 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 		dropPreparedStatements(t, ctx, deps.Store)
 		buffers := make([][]int, len(stages))
 		for run := 1; run <= 9; run++ {
-			answer, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewerForTest(ctx, parameters.Viewer), parameters, core.SearchStatementBoundForTest)
+			answer, err := api.ServerRunKeywordSearchForTest(served, core.WithHeldViewerForTest(ctx, parameters.Viewer), parameters, searchkit.SearchStatementBoundForAPI)
 			if err != nil {
 				t.Fatalf("run %d of the search %s: %v", run, who, err)
 			}
@@ -258,7 +286,7 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 	everyProject := model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"OPEN", "VAULT"}}
 	restricted := model.Viewer{Restricted: true, AnyPrivate: true, Sees: []string{"OPEN"}}
 	both := []string{"OPEN", "VAULT"}
-	alone := costs(t, "of OPEN by a reader of every project", *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Project: "OPEN", Viewer: everyProject}))
+	alone := costs(t, "of OPEN by a reader of every project", *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Project: "OPEN", Viewer: everyProject}))
 	for _, reader := range []struct {
 		name   string
 		viewer model.Viewer
@@ -268,10 +296,10 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 	} {
 		for _, ask := range []struct {
 			name       string
-			parameters core.SearchParametersForTest
+			parameters searchkit.SearchParameters
 		}{
-			{"of OPEN", *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Project: "OPEN"})},
-			{"of OPEN and VAULT", *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Projects: both})},
+			{"of OPEN", *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Project: "OPEN"})},
+			{"of OPEN and VAULT", *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Projects: both})},
 		} {
 			who := fmt.Sprintf("%s by %s who may read OPEN alone", ask.name, reader.name)
 			t.Run(who, func(t *testing.T) {
@@ -283,15 +311,15 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 		}
 	}
 
-	left := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: readerCostWord, Projects: both, Limit: core.SearchDefaultLimitForTest, Who: bob, Viewer: everyProject})
-	engine, err := core.ReadSearchEngineForTest(ctx, deps.Store.Pool, left.Text)
+	left := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: readerCostWord, Projects: both, Limit: searchkit.SearchDefaultLimit, Who: bob, Viewer: everyProject, Lists: lists})
+	engine, err := searchkit.ReadSearchEngine(ctx, deps.Store.Pool, left.Text)
 	if err != nil {
 		t.Fatalf("read %q: %v", left.Text, err)
 	}
-	arguments := core.SearchBM25CountArgumentsForTest(left, engine)
+	arguments := searchkit.SearchBM25CountArgumentsForTest(left, engine)
 	arguments[len(arguments)-1] = access.VisibilityArgument(restricted)
 	var raw json.RawMessage
-	if err := deps.Store.Pool.QueryRow(ctx, "explain (analyze, buffers, timing off, format json) "+core.SearchParametersBm25CountForTest(left), arguments...).Scan(&raw); err != nil {
+	if err := deps.Store.Pool.QueryRow(ctx, "explain (analyze, buffers, timing off, format json) "+searchkit.SearchParametersBm25CountForTest(left), arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain the count with VAULT left in: %v", err)
 	}
 	plan := explaintest.OnePlan(t, raw)

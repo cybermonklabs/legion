@@ -3,6 +3,7 @@
 package jsstore
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -198,6 +199,7 @@ const (
 type answer struct {
 	Error   *nats.APIError `json:"error"`
 	Stream  string         `json:"stream"`
+	Stored  uint64         `json:"seq"`
 	Purged  uint64         `json:"purged"`
 	Message struct {
 		Subject  string    `json:"subject"`
@@ -356,10 +358,7 @@ func (s *stream) info(ctx context.Context, request infoRequest) (answer, error) 
 		if err != nil {
 			return answer{}, err
 		}
-		err = bus.AnsweredByLeader(a.Cluster, a.Config.Copies)
-		if err == nil {
-			err = bus.RefuseCrossed(s.name, a.Config.Name)
-		}
+		err = cmp.Or(bus.RefuseOtherStream(s.name, a.Config.Name), bus.AnsweredByLeader(a.Cluster, a.Config.Copies))
 		if err == nil {
 			err = bus.RefuseCrossed(request.Subjects, slices.Collect(maps.Keys(a.State.Subjects))...)
 		}
@@ -376,6 +375,18 @@ func (s *stream) info(ctx context.Context, request infoRequest) (answer, error) 
 	})
 }
 
+func copyMessage(subject string, meta map[string]string, body []byte) *nats.Msg {
+	msg := &nats.Msg{Subject: subject, Header: make(nats.Header, len(meta)+1), Data: body}
+	for name, value := range meta {
+		msg.Header[name] = []string{value}
+	}
+	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, "0")
+	return msg
+}
+
+// CopyBytes is what a copy takes of the server's limit for one message when Put stores it: its text and its headers.
+func CopyBytes(meta map[string]string, body []byte) int { return copyMessage("", meta, body).Size() }
+
 func (s *stream) put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
 	listed, err := s.info(ctx, infoRequest{Subjects: subject})
 	if err == nil && listed.Total == 0 {
@@ -387,14 +398,16 @@ func (s *stream) put(ctx context.Context, subject string, meta map[string]string
 	if listed.Total > 0 {
 		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)
 	}
-	msg := &nats.Msg{Subject: subject, Header: make(nats.Header, len(meta)+1), Data: body}
-	for name, value := range meta {
-		msg.Header[name] = []string{value}
+	stored, err := s.write(ctx, copyMessage(subject, meta, body))
+	var crossed error
+	switch {
+	case err == nil:
+		crossed = bus.RefuseCrossedAck(&jetstream.PubAck{Stream: stored.Stream, Sequence: stored.Stored}, s.name, 0)
+	case stored.Stream != "":
+		crossed = bus.RefuseCrossed(s.name, stored.Stream)
 	}
-	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, "0")
-	stored, err := s.write(ctx, msg)
-	if stored.Stream != s.name && (err == nil || stored.Stream != "") {
-		return fmt.Errorf("%w: %s: %w", rolemailbox.ErrTryAgain, subject, bus.RefuseCrossed(s.name, stored.Stream))
+	if crossed != nil {
+		return fmt.Errorf("%w: %s: %w", rolemailbox.ErrTryAgain, subject, crossed)
 	}
 	if refusedWith(err, nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant) {
 		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)
@@ -414,7 +427,7 @@ func (s *stream) read(ctx context.Context, subject string) (rolemailbox.Copy, er
 			if err != nil {
 				return answer{}, err
 			}
-			if err := bus.RefuseCrossed(subject, a.Message.Subject); err != nil {
+			if err := bus.RefuseOutside(subject, a.Message.Subject); err != nil {
 				return answer{}, fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, err)
 			}
 			return a, nil
@@ -425,7 +438,11 @@ func (s *stream) read(ctx context.Context, subject string) (rolemailbox.Copy, er
 		if !bus.LeaderReturnedNoMessage(err) {
 			return rolemailbox.Copy{}, err
 		}
+		failed := bus.LeaderFailedToRead(err)
 		listed, err := s.info(ctx, infoRequest{Subjects: subject})
+		if err == nil && listed.Total == 0 && failed {
+			listed, err = s.info(ctx, infoRequest{Subjects: subject})
+		}
 		if err != nil {
 			return rolemailbox.Copy{}, err
 		}

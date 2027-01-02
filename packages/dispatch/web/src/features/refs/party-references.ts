@@ -1,7 +1,6 @@
 import { trimReference } from "@legion/contracts/reference-spans";
 
 import { codeRanges } from "./code-ranges";
-import { deliveryAddressOf } from "./party-mention";
 import type { DispatchReferenceRoute, PartyRoute } from "./routes";
 import { readTextReferences, type TextReference } from "./text-references";
 
@@ -9,25 +8,13 @@ export function isPartyRoute(route: DispatchReferenceRoute): route is PartyRoute
   return route.kind === "agent-session" || route.kind === "role" || route.kind === "person";
 }
 
-export interface DraftParties {
-  readonly targets: readonly string[];
-  readonly named: boolean;
-}
+export type PartyReference = TextReference & { readonly route: PartyRoute };
 
-export function draftParties(body: string): DraftParties {
-  const targets: string[] = [];
-  const seen = new Set<string>();
-  let named = false;
-  for (const found of readTextReferences(body, {}, { wholeText: true }).references) {
-    const route = found.route;
-    if (found.inCode || route === undefined || !isPartyRoute(route)) continue;
-    named = true;
-    const target = deliveryAddressOf(route);
-    if (target === undefined || seen.has(target)) continue;
-    seen.add(target);
-    targets.push(target);
-  }
-  return { named, targets };
+export function partyReferenceCandidates(body: string): readonly PartyReference[] {
+  return readTextReferences(body, {}, { wholeText: true }).references.filter(
+    (ref): ref is PartyReference =>
+      !ref.inCode && ref.route !== undefined && isPartyRoute(ref.route)
+  );
 }
 
 export interface InlineLink {
@@ -212,7 +199,11 @@ function linkWithAddress(body: string, start: number, end: number): InlineLink |
   );
 }
 
-function linkAround(body: string, start: number, end: number): { end: number; start: number } {
+export function linkAround(
+  body: string,
+  start: number,
+  end: number
+): { end: number; start: number } {
   const link = linkWithAddress(body, start, end);
   return link === undefined ? { end, start } : { end: link.close, start: link.open };
 }
@@ -239,23 +230,4 @@ export function inLinkWords(
   return inlineLinks(body).some(
     (link) => link.open < reference.start && reference.end <= link.wordsEnd
   );
-}
-
-export function partyMentionSpan(
-  body: string,
-  target: string
-): { end: number; start: number } | undefined {
-  for (const found of readTextReferences(body, {}, { wholeText: true }).references) {
-    const route = found.route;
-    if (
-      found.inCode ||
-      route === undefined ||
-      !isPartyRoute(route) ||
-      deliveryAddressOf(route) !== target
-    ) {
-      continue;
-    }
-    return linkAround(body, found.start, found.end);
-  }
-  return undefined;
 }

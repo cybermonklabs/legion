@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Where the session records, the mailboxes and the store of fan-out are lost at once and the log
+  stays, a session that replaced another one now hears of each copy that stood in the other one's
+  mailbox at the loss that it may have been handled before (`handled_elsewhere` is `maybe`). Before,
+  the service took the list of the replaced session back out of the log without that note, so each
+  such copy said `no`, and the agent could do the work a second time without a warning.
+  Mail that comes after the loss says `no` once the service has taken the list back, and `maybe`
+  before that. A session's own mail still says `no`, as does the waiting mail of a session that moves
+  over from the relay.
+time: 2027-01-01T21:30:00Z
+custom:
+    Issue: INFRA-8632

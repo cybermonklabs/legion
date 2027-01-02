@@ -158,7 +158,7 @@ var (
 func looks(w world, a act) string {
 	before := sight(note{Number: a.Note, Side: a.Side}, true, uint64(max(a.Cutoff, 0)))
 	after := rolelease.GroupSight{Note: before.Note, Cutoff: rolelease.Cutoff{Known: true, Number: w.roleCutoff(a.Side)}}
-	if w.Lost {
+	if w.Lost && !w.isApart() {
 		after.Note = w.Note.facts(true)
 	}
 	return saysOfLook[rolelease.Look(rolelease.LookInput{

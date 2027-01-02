@@ -23,7 +23,7 @@ type Visibility struct {
 
 // Holder is the session that holds a role. Principal is the last one that a claim of it named, as Claim
 // writes it. Context is the one that claimed last, where a push goes, and Sees is what it sees. If Sees is
-// not known, no push and no wake is held back.
+// not known, no push and no wake is held back, except of mail that no login may read.
 type Holder struct {
 	Session      string
 	Process      string
@@ -70,7 +70,7 @@ type leaseWire struct {
 	GoneAt     *int64      `json:"gone_at"`
 }
 
-// WithGap notes that a message of the role ended unread at this time. The epoch stays as it is.
+// WithGap notes at this time that a message of the role ended unread. The epoch stays as it is.
 func (l Lease) WithGap(at time.Time) Lease {
 	if at.After(l.GapAt) {
 		l.GapAt = at
@@ -78,7 +78,7 @@ func (l Lease) WithGap(at time.Time) Lease {
 	return l
 }
 
-// Gap is the last time at which messages of the role ended unread or can have been lost, zero for
+// Gap is when it was last noted that messages of the role ended unread, or when they can have been lost, zero for
 // none. restoredAt is when the store of the role's group was last restored. It counts for 72 hours:
 // a message that was lost then would have ended by now.
 func (l Lease) Gap(restoredAt, now time.Time) time.Time {

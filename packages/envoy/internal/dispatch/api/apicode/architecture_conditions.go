@@ -1,13 +1,9 @@
 package apicode
 
 var (
-	// ArchitectureSourceMissing is a repository a route names as one of a project's architecture
-	// sources (the {owner}/{repo} of DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo},
-	// a member of POST /api/v2/projects/{key}/architecture-syncs's repos) that the project has no
-	// source from, before the route acts or while it runs.
-	ArchitectureSourceMissing = Condition{"architecture source missing"}
-	// SpecSourceMissing is a removal of a repository that is no spec source of the project.
-	SpecSourceMissing = Condition{"spec source missing"}
+	// SourceMissing is a repository a request names as an architecture source or a spec source of a
+	// project that has no such source, before the route acts or while it runs.
+	SourceMissing = shared("source missing", SourceNotFound)
 )
 
 var (

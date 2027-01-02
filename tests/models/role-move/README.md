@@ -53,6 +53,7 @@ One role stands for the group.
   The clock gives the epoch of a new holder, so a claim on one side has a higher epoch than an earlier one on the other.
   A start first holds back both sides, settles who holds the role on the side that the group leaves, and then writes step 1.
   Its numbers are its own.
+  Where nobody holds the role then, what a session heard before counts no more, since it learns so at its next call.
   Two such starts can choose the same number, so in the stores of the holders a mover knows its value by the revision, which `by` stands for.
 
 - **Step 9 at the service** is done by the next start, if the mover has not done it.
@@ -92,8 +93,18 @@ One role stands for the group.
 `SETTINGS` bounds one behaviour: the acts that begin, the tries of a mover, and the stores that can lose their cutoff.
 Give-ups, receipts, and the steps of what has begun have no bound.
 
-**`ci`** visits every state of these settings.
-Each has two movers but for the one that names three, and starts at the side where its messages lie.
+Six entries of the [manifest](../manifest.json) share this model, so that each part ends within five minutes.
+
+| Entry | What `ci` does |
+| --- | --- |
+| `role-move` | Takes samples of all settings, and finds the planted faults that have no scripted run |
+| `role-move-runs` | Takes the scripted runs of `role_move_test.qnt`, and finds the planted faults that have one |
+| `role-move-plain` | Visits every state of the settings where nothing is lost |
+| `role-move-lost` | Visits every state of the settings where a cutoff is lost |
+| `role-move-records` | Visits every state of the settings after two different records |
+| `role-move-small` | Visits every state of smaller forms of the settings that are too large for a check |
+
+Each setting has two movers but for those that name three, and starts at the side where its messages lie.
 After two different records `m1` lies at the listener and `m2` at the service.
 
 | Setting | What begins | What it is for |
@@ -113,8 +124,15 @@ After two different records `m1` lies at the listener and `m2` at the service.
 | `a lost cutoff of messages` | Two sends, one lost cutoff of the messages | A move after such a loss |
 | `two records, claims` | Two claims of three sessions, with a holder on each side under one epoch | Who holds the role after two different records, wherever the newer holder is |
 | `two records, messages` | Two ends, with one message on each side and a holder at the service alone | What lies unread on both sides, and an end that has begun on the receiving one |
+| `two records, a send and a claim` | A send and a claim, with one message on each side | What goes by one of the two records while a start holds back both sides |
+| `two records, a lost cutoff` | A claim, one lost cutoff of the holders | The empty cutoff that comes first, also while a start holds back both sides |
+| `two records, three movers` | Nothing, with one message on each side | Two starts that hold back both sides beside a third one |
+| `two records, releases and renewals` | Two claims, releases or renewals, with a holder on each side under one epoch | A release on one side and a renewal on the other one |
 
-**`deep`** takes samples of two settings that hold all of it at once, one that starts at each side, with three movers and six acts.
+Two settings are too large for a check: `copies of the service` and `a lost cutoff, three movers`.
+`ci` visits every state of two smaller forms of each, one without the claim and one with fewer messages.
+**`deep`** visits every state of both as they stand in the table.
+It also takes samples of three settings that hold all of it at once, one that starts at each side and one after two different records, with three movers and six acts.
 
 ## Planted faults
 
@@ -173,6 +191,7 @@ It compares the write that the function wants with what the model's mover did: t
 
 - The model's mover can still write after another one has begun, since each write can be late.
   The function decides on what it reads, so there the test asks only that it neither stops the group nor opens a side.
+- A start takes its number from the clock, and in the model it is the next one.
 - Where no cutoff of the holders stands, the function always writes an empty one first.
   The model does so only in the settings that can lose one.
 - After a move to the service a listener of an older release starts.
@@ -181,9 +200,14 @@ It compares the write that the function wants with what the model's mover did: t
 
 ## What the design accepts
 
+After two different records a move can be given up before it has opened a side.
+The side that the group was to leave serves again then, and what senders stored on the other side waits there unread.
+Nothing of it is lost: the status of the group names it, and the next move that opens the other side takes it along.
+`stopGivenUpAfterTwoRecordsTest` in `role_move_test.qnt` shows both.
+
 A send can stand still over a whole move.
 If the cutoff that would refuse it is lost after step 10, its message lies unread at the side that the group has left, until its age ends it there.
-`acceptedLossTest` in `role_move_test.qnt` shows this order of steps, and that `noMessageIsLost` does not hold in it.
+`acceptedLossTest` in the same file shows this order of steps, and that `noMessageIsLost` does not hold in it.
 No setting of the searches has it: there a loss of a message's cutoff leaves no send under way.
 
 ## What the model leaves out

@@ -10,5 +10,5 @@
 -			auth, held := s.authConf, map[string]string{clusteredHubNatsConf: config}
 +			auth, held := s.authConf, map[string]string{}
  			if s.fileConfigMap == "" {
- 				if auth, ok = stringMapValue(values[1], clusteredHubAuthConf); !ok {
+ 				if auth, ok = stringMapValue(data, clusteredHubAuthConf); !ok {
  					return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no " + clusteredHubAuthConf + " text")}

@@ -1,0 +1,5 @@
+kind: Fixed
+body: On an issue's Threads tab, All holds each comment thread in which a person wrote or is named, or which is tied to text, and Agents now holds the other comment threads beside the messages between agents, by last activity and 20 at a time. A thread that the project's Legion daemon started on no text is in neither list, only in the history. The issue comment and comment thread routes take `person=none` beside `person=in`, and a thread that names a person is on the pages of `person=in`.
+time: 2027-01-01T09:54:06Z
+custom:
+    Issue: INFRA-9221

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type MouseEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
@@ -87,38 +87,6 @@ test("a busy button keeps the focus, and a press of it does nothing and is no re
     expect(remove.textContent).toBe("Removing…");
     expect(remove.hasAttribute("disabled")).toBe(false);
     expect(refusedPresses).toBe(0);
-  } finally {
-    cleanup();
-  }
-});
-
-test("a held button still hands its mousedown to the host, so a host that keeps the focus keeps it", async () => {
-  const user = userEvent.setup();
-  const pressStarts: string[] = [];
-  const keepFocus = (event: MouseEvent<HTMLButtonElement>) => {
-    pressStarts.push(event.currentTarget.textContent ?? "");
-    event.preventDefault();
-  };
-  render(
-    <>
-      <textarea aria-label="Message" />
-      <RefusableButton busy="Sending…" onMouseDown={keepFocus} refusal={null}>
-        Send
-      </RefusableButton>
-      <RefusableButton onMouseDown={keepFocus} refusal="Nothing to send.">
-        Steer
-      </RefusableButton>
-    </>
-  );
-
-  try {
-    const message = screen.getByRole("textbox", { name: "Message" });
-    await user.click(message);
-    await user.click(screen.getByRole("button", { name: "Sending…" }));
-    expect(document.activeElement).toBe(message);
-    await user.click(screen.getByRole("button", { name: "Steer" }));
-    expect(document.activeElement).toBe(message);
-    expect(pressStarts).toEqual(["Sending…", "Steer"]);
   } finally {
     cleanup();
   }

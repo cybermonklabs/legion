@@ -1,10 +1,9 @@
 // Package workflowstore is the one place in the tree that writes `workflow_nodes` and
-// `workflow_tuples`: the record of each run of each step of an issue's workflow, and the plan each
-// run of the issue ran from. A run is one node of kind KindStep and a plan one node of kind
-// KindPlan, each part of its issue by one `part_of` relation; each of its fields is an attribute,
-// stated by one value tuple and held on the node row, which is the projection of its tuples
-// (store/migrations/20261116235202_workflow_nodes.up.sql). Nothing here updates a tuple and
-// nothing deletes one.
+// `workflow_tuples`: an issue's steps, plans and milestones. A run is one node of kind KindStep,
+// a plan one node of kind KindPlan, and a milestone one node of kind KindMilestone. A `part_of`
+// relation places each node under its issue. Each field is an attribute, stated by one value tuple
+// and held on the node row, which is the projection of its tuples. Nothing here updates a tuple
+// and nothing deletes one.
 //
 // The Legion daemon writes a run twice, at its start and at its end, under one id, and the two
 // writes can arrive in either order, or more than once; the rating of a retro is a third write of
@@ -13,19 +12,25 @@
 // put in an experiment's group, it also writes the run's identity with the experiment and the
 // variant after each of the run's own writes, in any order with them too. It writes a run's plan
 // under one id too, when the work starts and again at each later version of the owner's plan that
-// Legion takes. So a write never refuses for its order, and makes the node when none exists. A
-// run's write sets each field the node does not hold yet, but returned_to, which only the write
-// that sets the result sets, and leaves each field it holds (PutStep); it sets the experiment and
-// the variant together or neither. A plan's source, document, version and tasks are one fact.
+// Legion takes. So a write makes the node when none exists and never refuses for its order, but
+// for an edit of a plan's text: it names the version it edits, and is refused ErrTaskStale where
+// the plan holds another. A run's write sets each field the node does not hold yet, but
+// returned_to, which only the write that sets the result sets, and leaves each field it holds
+// (PutStep); it sets the experiment and the variant together or neither. A plan's source,
+// document, version and tasks are one fact.
 // A higher version replaces it whole. The same version of the same source and document can fill
 // missing block IDs or attesters without replacing recorded fields (PutPlan). The reads
 // of an issue answer each run with its attempt, which no write stores (IssueSteps), and the plan of
 // its newest run (NewestPlan); the read of a project (ProjectPlans) answers each of its finished
 // issues with its plan, its ratings, its time, its count of failed steps, its count of fixes, and
 // the experiment and the variant the step records of its newest run name, nil where they name
-// none. That read also counts each issue's runs against their set model. A run's write that
-// appends a tuple signals its issue on RunsChannel at its commit, and IssueRunsRevision counts the
-// tuples of an issue's runs, which each such commit raises.
+// none. That read also counts each issue's runs against their set model. PlansOfIssues answers the
+// same of the issues it is given by key. A run's write that appends a tuple signals its issue on
+// RunsChannel at its commit, and IssueRunsRevision counts the tuples of an issue's runs, which each
+// such commit raises.
+//
+// People and sessions write milestones through the issue API. The store dates each write
+// and removal so IssueMilestones can read the milestones at an earlier time.
 //
 // A run of role acceptance has a second writer beside the daemon: the issue's assignee, or a
 // session acting with the assignee's person-scoped token, records an acceptance under an id of its
@@ -58,6 +63,7 @@ import (
 const (
 	KindStep                   = "step"
 	KindPlan                   = "plan"
+	KindMilestone              = "milestone"
 	KindAttestation            = "attestation"
 	KindPullRequestAttestation = "pull_request_attestation"
 	KindAttestationRun         = "attestation_run"
@@ -88,11 +94,9 @@ const (
 	StateLive         = "live"
 )
 
-// NoEvent is the source_event of every row this store writes: no event of Dispatch's log causes a
-// write here, since the Legion daemon makes each one through the steps and plans routes. The event
-// of a run's or a plan's write, `step.recorded` or `plan.recorded`, is appended by that route
-// inside the write's own transaction (api/steps.go, commitRecordWrite). `events.id` is a
-// bigserial, so no event ever carries 0.
+// NoEvent is the source_event of every row this store writes. A route writes the store directly:
+// the daemon writes steps and plans, and people and sessions write milestones. The route appends
+// the record's event in the same transaction. Dispatch event ids start above zero.
 const NoEvent int64 = 0
 
 // The three kinds of a run. StepKindStep is a step a plan names, at its place from 1; the retro and
@@ -167,7 +171,6 @@ const (
 	AttributeVersion             = "version"
 	AttributeTasks               = "tasks"
 	AttributePlanGroup           = "plan_group"
-	AttributeProductionCheckRole = "production_check_role"
 	attributePlanTextEditReceipt = "text_edit_receipt"
 )
 
@@ -182,7 +185,8 @@ func RecordFields(set []string) []string {
 
 // The two sources of a plan: the owner's document, or the plan the Legion daemon selects itself:
 // the project's default steps or, for an owner-alone issue, its owner's implementer and acceptance
-// tasks.
+// tasks, or, for one opened from a pull request, only its owner's acceptance, which merges that
+// pull request.
 const (
 	PlanSourceDefault = "default"
 	PlanSourceOwner   = "owner"
@@ -227,7 +231,6 @@ var (
 // person, with the session it acted through, for an acceptance the assignee recorded
 // (PutOwnAcceptance).
 // MadeAt is the first write's time (workflow_nodes.made_at); a retry does not move it.
-// The counted IssuesSteps read leaves MadeAt zero.
 type Step struct {
 	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report string
 	StartCommit, EndCommit, FixCheck                                                                     string
@@ -324,7 +327,6 @@ type Plan struct {
 	ID, Issue, Project, Source string
 	Group                      string
 	Generation                 int64
-	ProductionCheckRole        string
 	Document                   *PlanDocument
 	TextEditBaseVersion        *int
 	Tasks                      []PlanTask
@@ -344,21 +346,22 @@ type PlanDocument struct {
 // Document left zero states none, as a default plan's does. The project is set once, never
 // required.
 // CancelAll permits an explicitly empty tasks list after the selector validates the cancellations.
+// PassesOverOwner lets a default plan replace an owner's plan, as PutPlan says.
 type PlanWrite struct {
 	ID, Issue           string
 	Group               string
 	Project, Source     *string
 	Generation          *int64
-	ProductionCheckRole *string
 	Document            PlanDocument
 	TextEditBaseVersion *int
 	Tasks               []PlanTask
 	CancelAll           bool
+	PassesOverOwner     bool
 }
 
-// IssuePlan is one finished issue of a project as the read of the project answers it
-// (ProjectPlans): its plan (the node of its newest run, nil where it has none), every selection its
-// plan nodes recorded (Plans, newest first, each version as it was written), the rating of each
+// IssuePlan is one issue as the read of its project (ProjectPlans, finished issues alone) and the
+// read by key (PlansOfIssues) answer it: its close, zero while it is open, its plan (the node of
+// its newest run, nil where it has none), every selection its plan nodes recorded (Plans, newest first, each version as it was written), the rating of each
 // retro of its runs (nil where no retro rated it; the route answers that as []), the earliest start
 // and the latest end its runs hold (each nil where none holds one), its count of step nodes of kind
 // step that failed (FailedSteps), its count of runs (Attempts: its step nodes and its task attempts,
@@ -381,7 +384,7 @@ type IssuePlan struct {
 	Fixes              int
 }
 
-// SetModelSteps counts the runs of one finished issue that name an agent, each run in one count.
+// SetModelSteps counts the runs of one issue that name an agent, each run in one count.
 // On holds a run that names its set model, knows its answers and names no other model, an empty
 // list included. Off holds a run that names its set model, knows its answers and names another
 // model. Unknown holds every other run. It has the fields of model.SetModelSteps, which the route

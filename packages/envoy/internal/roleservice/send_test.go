@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
@@ -304,6 +305,18 @@ func TestASendThatFailsAfterItsFirstTryCanBeStored(t *testing.T) {
 	}
 }
 
+func TestASendWhoseMessageIsStoredSaysSoWhenItsHolderIsUnknown(t *testing.T) {
+	s := plainScene(t)
+	s.holds(agent(sessionA))
+	s.engine = s.once("Outcomes.Write", func(func() error) error {
+		s.world.LosePresence()
+		return nil
+	})
+	if got := s.send(daemon, "m-1", nil); got.Result != rolelease.SendUnavailable || got.Reason != native.RoleUnavailableMaybeStored || waiting(t, s) != 1 {
+		t.Errorf("the send = %+v with %d copies, want it unavailable for %q with one", got, waiting(t, s), native.RoleUnavailableMaybeStored)
+	}
+}
+
 func (s *scene) once(before string, then func(do func() error) error) *roleservice.Engine {
 	var reached bool
 	return s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
@@ -328,7 +341,7 @@ func TestARefusedTryHidesNoMessageThatAnotherTryStored(t *testing.T) {
 
 func refusedTryHidesNoMessage(t *testing.T, ofTheFirst func(*roleservice.SendRequest)) {
 	s := plainScene(t)
-	var second roleservice.SendAnswer
+	var second rolelease.SendAnswer
 	s.engine = s.once("Outcomes.Write", func(refusal func() error) error {
 		var landed error
 		s.holds(agent(sessionA))
@@ -387,6 +400,78 @@ func TestOtherWordsUnderAnIdAreAnotherMessage(t *testing.T) {
 	}
 }
 
+func TestARepeatOfDispatchHearsTheEventIdOfTheStoredMessage(t *testing.T) {
+	a := agent(sessionA)
+	lost := errors.New("no answer")
+	after := func(do func() error) error { return errors.Join(do(), lost) }
+	before := func(func() error) error { return lost }
+	for _, row := range []struct {
+		what   string
+		broken string
+		how    func(do func() error) error
+		then   func(s *scene)
+		first  string
+	}{
+		{"which waits", "", nil, func(*scene) {}, rolelease.SendDelivered},
+		{"whose store got no answer", "Mail.Put", after, func(*scene) {}, rolelease.SendUnavailable},
+		{"whose outcome was not written", "Outcomes.Write", before, func(*scene) {}, rolelease.SendUnavailable},
+		{"whose outcome was written without an answer", "Outcomes.Write", after, func(*scene) {}, rolelease.SendUnavailable},
+		{"which its holder has confirmed", "", nil, func(s *scene) { s.receipt(a) }, rolelease.SendDelivered},
+		{"whose outcome got no answer, and which its holder has confirmed", "Outcomes.Write", after, func(s *scene) { s.receipt(a) }, rolelease.SendUnavailable},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s := plainScene(t)
+			s.holds(a)
+			if row.broken != "" {
+				s.engine = s.once(row.broken, row.how)
+			}
+			first := s.send(dispatch, "m-1", nil)
+			s.engine = s.world.Engine()
+			s.read(a)
+			if len(s.copies) != 1 {
+				t.Fatalf("the holder reads %d copies after %+v, want one", len(s.copies), first)
+			}
+			stored := eventOf(t, s.copies[0].Body)
+			if first.Result != row.first || first.EventID != "" && first.EventID != stored {
+				t.Errorf("the first try hears %+v, want %s and the event %s", first, row.first, stored)
+			}
+			row.then(s)
+			for range 2 {
+				if again := s.send(dispatch, "m-1", nil); again.Result != rolelease.SendDelivered || again.EventID != stored {
+					t.Errorf("a repeat hears %+v, want delivered and the event %s", again, stored)
+				}
+			}
+		})
+	}
+}
+
+func TestTheNoticeOfAnEndNamesTheEventThatEachTryOfDispatchHeard(t *testing.T) {
+	a, s := agent(sessionA), plainScene(t)
+	s.holds(a)
+	s.engine = s.once("Outcomes.Write", func(func() error) error { return errors.New("no answer") })
+	inAnotherCase := func(ask *roleservice.SendRequest) {
+		ask.Envelope = append(bytes.TrimSuffix(ask.Envelope, []byte("}")), `,"EVENT_ID":"another"}`...)
+	}
+	if lost := s.send(dispatch, "m-1", inAnotherCase); lost.Result != rolelease.SendUnavailable {
+		t.Fatalf("the try without an outcome hears %+v, want unavailable", lost)
+	}
+	first, again := s.send(dispatch, "m-1", nil), s.send(dispatch, "m-1", nil)
+	s.read(a)
+	s.refuse(a)
+	var told bus.KeptCopyExpiry
+	if notices := s.world.Notices(); len(notices) != 1 {
+		t.Fatalf("%d notices, want one", len(notices))
+	} else if err := json.Unmarshal(notices[0].Body, &told); err != nil {
+		t.Fatal(err)
+	}
+	if told.EventID != "event-1-of-m-1" || first.EventID != told.EventID || again.EventID != told.EventID {
+		t.Errorf("the notice names the event %q, and the tries heard %q and %q; want that of the first try", told.EventID, first.EventID, again.EventID)
+	}
+	if ended := s.send(dispatch, "m-1", nil); ended.Result != rolelease.SendEnded || ended.EventID != "" {
+		t.Errorf("a repeat after the end hears %+v, want ended and no event", ended)
+	}
+}
+
 func TestAnotherPayloadUnderTheSameSummaryIsAnotherMessage(t *testing.T) {
 	s := plainScene(t)
 	saying := func(payload string) func(*roleservice.SendRequest) {
@@ -405,7 +490,7 @@ func TestAnotherPayloadUnderTheSameSummaryIsAnotherMessage(t *testing.T) {
 
 func TestOfTwoTriesInOtherWordsAtOneMomentOneIsStored(t *testing.T) {
 	s := plainScene(t)
-	var stored roleservice.SendAnswer
+	var stored rolelease.SendAnswer
 	s.engine = s.once("Mail.Put", func(put func() error) error {
 		s.engine = s.world.Engine()
 		stored = s.send(sender, "m-1", inOtherWords)
@@ -441,11 +526,67 @@ func TestARepeatLeavesNoCopyOfAMessageThatEnded(t *testing.T) {
 	}
 }
 
-func TestASendWhoseCopyIsNotTakenBackCanBeStored(t *testing.T) {
+// The first text is stored and stops before its outcome. It ends after the second text has looked for an
+// outcome and before that one is stored.
+func TestTheSecondTextUnderAnIdHearsThatTheIdIsTakenAndReachesNobody(t *testing.T) {
+	a := agent(sessionA)
+	for _, row := range []struct {
+		first   string
+		waits   time.Duration
+		ends    func(s *scene)
+		notices int
+	}{
+		{"was confirmed", 0, func(s *scene) { s.holds(a); s.read(a); s.receipt(a) }, 0},
+		{"was refused", 0, func(s *scene) { s.holds(a); s.read(a); s.refuse(a) }, 1},
+		{"expired", 72 * time.Hour, func(s *scene) {
+			if err := s.world.Engine().Pass(t.Context()); err != nil {
+				t.Error(err)
+			}
+			s.holds(a)
+		}, 1},
+	} {
+		for what, unanswered := range map[string]bool{"its copy goes at once": false, "its copy stays until a pass": true} {
+			t.Run("the first "+row.first+", and "+what, func(t *testing.T) {
+				s := plainScene(t)
+				s.engine = s.once("Outcomes.Write", func(func() error) error { return errors.New("the process stops") })
+				s.send(sender, "m-1", inOtherWords)
+				s.sent = map[string]sent{}
+				s.world.Pass(row.waits)
+				left := 0
+				s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+					switch {
+					case call.Name == "Mail.Put":
+						s.engine = s.world.Engine()
+						if row.ends(s); waiting(t, s) != 0 {
+							t.Errorf("the end leaves %d copies, want none", waiting(t, s))
+						}
+					case call.Name == "Mail.End" && unanswered:
+						left = 1
+						return errors.New("the store does not answer")
+					}
+					return do()
+				}))
+				second := s.send(sender, "m-1", nil)
+				if second.Result != rolelease.SendRefused || second.Reason != rolelease.SendKeyTaken || waiting(t, s) != left || unanswered != (left == 1) {
+					t.Errorf("the second text = %+v with %d copies, want key_taken and %d", second, waiting(t, s), left)
+				}
+				if s.read(a); len(s.copies) != 0 {
+					t.Errorf("the holder gets %+v, want nothing", s.copies)
+				}
+				if err := s.world.Engine().Pass(t.Context()); err != nil || waiting(t, s) != 0 || len(notices(s)) != row.notices {
+					t.Errorf("a pass leaves %d copies and %d notices (%v), want no copy and %d", waiting(t, s), len(notices(s)), err, row.notices)
+				}
+			})
+		}
+	}
+}
+
+func TestACopyOfAnEndedMessageThatStaysReachesNobody(t *testing.T) {
 	s := plainScene(t)
 	a := agent(sessionA)
 	s.holds(a)
-	s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+	var unanswered *roleservice.Engine
+	unanswered = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
 		switch call.Name {
 		case "Mail.Put":
 			s.engine = s.world.Engine()
@@ -458,11 +599,18 @@ func TestASendWhoseCopyIsNotTakenBackCanBeStored(t *testing.T) {
 		}
 		return do()
 	}))
-	if got := s.send(sender, "m-1", nil); got.Result != rolelease.SendUnavailable || got.Reason != native.RoleUnavailableMaybeStored || waiting(t, s) != 1 {
-		t.Errorf("a try whose copy of an ended message stays = %+v with %d copies, want unavailable for maybe_stored and one", got, waiting(t, s))
+	s.engine = unanswered
+	for range 2 {
+		if got := s.send(sender, "m-1", nil); got.Result != rolelease.SendEnded || got.Reason != rolelease.EndRefused {
+			t.Errorf("a try of a message that the holder refused = %+v, want ended", got)
+		}
+		s.engine = unanswered
+		if s.read(a); len(s.copies) != 0 || waiting(t, s) != 1 {
+			t.Errorf("the holder gets %d of %d copies, want none of one", len(s.copies), waiting(t, s))
+		}
 	}
-	if got := s.send(sender, "m-1", nil); got.Result != rolelease.SendEnded || got.Reason != rolelease.EndRefused || waiting(t, s) != 1 {
-		t.Errorf("the same send again = %+v with %d copies, want ended and no second copy", got, waiting(t, s))
+	if err := s.world.Engine().Pass(t.Context()); err != nil || waiting(t, s) != 0 || len(notices(s)) != 1 {
+		t.Errorf("a pass leaves %d copies and %d notices (%v), want no copy, and the one notice of the refusal", waiting(t, s), len(notices(s)), err)
 	}
 }
 

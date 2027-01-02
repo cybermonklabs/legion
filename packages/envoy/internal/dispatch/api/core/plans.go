@@ -160,62 +160,41 @@ func (input PlanRecordInput) Document() workflowstore.PlanDocument {
 	return document
 }
 
+// RedactVisiblePlanReferences takes out of tasks, each a reader's copy, every reference to an issue that the request's
+// viewer cannot see, and says whether it took anything out.
 func RedactVisiblePlanReferences(ctx context.Context, q store.Queryer, tasks []*workflowstore.PlanTask) (bool, error) {
-	var issues []string
-	for _, task := range tasks {
-		issues = task.AppendReferenceIssues(issues)
-	}
-	if len(issues) == 0 {
-		return false, nil
-	}
-	seen, err := SeenIssueKeys(ctx, q, issues)
-	if err != nil {
-		return false, err
-	}
-	if len(seen) == len(issues) {
-		return false, nil
-	}
-	visible := make(map[string]bool, len(seen))
-	for _, issue := range seen {
-		visible[issue] = true
-	}
-	sees := func(issue string) bool { return visible[issue] }
-	changed := false
-	for _, task := range tasks {
-		changed = task.FilterReferenceIssues(sees) || changed
-	}
-	return changed, nil
+	return workflowstore.FilterHiddenReferences(tasks, nil, seenIssuesFor(ctx, q))
 }
 
-// ProjectKeptPlan is a kept answer that is a plan, less the references to an issue that the request's viewer cannot see.
+func seenIssuesFor(ctx context.Context, q store.Queryer) func([]string) (func(string) bool, error) {
+	return func(issues []string) (func(string) bool, error) {
+		seen, err := SeenIssues(ctx, q, issues)
+		return func(issue string) bool { return seen[issue] }, err
+	}
+}
+
+// ProjectKeptPlan is a kept answer that is a plan, less the references to an issue that the request's viewer cannot
+// see, and less each dependency input whose evidence such an issue recorded, as the task workflow's read leaves them
+// out.
 func ProjectKeptPlan(ctx context.Context, q store.Queryer, body []byte) ([]byte, error) {
 	plan, err := decodeStoredPlan(body)
 	if err != nil {
 		return nil, fmt.Errorf("decode a kept plan: %w", err)
 	}
-	if changed, err := RedactVisiblePlanReferences(ctx, q, plan.references()); err != nil || !changed {
+	tasks := plan.references()
+	owners, err := workflowstore.DependencyEvidenceIssues(ctx, q, tasks)
+	if err != nil {
+		return nil, err
+	}
+	if changed, err := workflowstore.FilterHiddenReferences(tasks, owners, seenIssuesFor(ctx, q)); err != nil || !changed {
 		return body, err
 	}
 	return plan.projected()
 }
 
-// RedactVisiblePlanVersions takes out of each version, in place, the references to an issue that the
-// request's viewer cannot see.
-func RedactVisiblePlanVersions(ctx context.Context, q store.Queryer, versions []workflowstore.MadePlan) error {
-	var tasks []*workflowstore.PlanTask
-	for i := range versions {
-		for j := range versions[i].Plan.Tasks {
-			tasks = append(tasks, &versions[i].Plan.Tasks[j])
-		}
-	}
-	_, err := RedactVisiblePlanReferences(ctx, q, tasks)
-	return err
-}
-
 func PlanRecord(plan workflowstore.Plan) model.PlanRecord {
 	record := model.PlanRecord{
 		ID: plan.ID, Issue: plan.Issue, Generation: plan.Generation, Source: plan.Source, PlanGroup: plan.Group,
-		ProductionCheckRole: plan.ProductionCheckRole,
 		TextEditBaseVersion: plan.TextEditBaseVersion,
 		Tasks:               make([]model.PlanTask, len(plan.Tasks)),
 	}

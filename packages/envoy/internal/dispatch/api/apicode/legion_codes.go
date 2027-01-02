@@ -14,7 +14,7 @@ var (
 )
 
 var (
-	InvalidRoleHolder = both("INVALID_ROLE_HOLDER", http.StatusBadRequest, "The role holders are invalid: for example holders is missing, or a holder names no role of an issue, a claim not of the issue, works_step without a claim, or an empty or malformed session, or names a role, claim or session twice.")
+	InvalidRoleHolder = v2Only("INVALID_ROLE_HOLDER", http.StatusBadRequest, "The role holders are invalid: for example holders is missing, or a holder names no role of an issue, a claim not of the issue, works_step without a claim, or an empty or malformed session, or names a role, claim or session twice.")
 )
 
 var (
@@ -28,7 +28,7 @@ var (
 
 var (
 	RoleHolderForbidden = both("ROLE_HOLDER_FORBIDDEN", http.StatusForbidden, "The caller may not make this Legion write: for example only a Legion daemon publishes an issue's role holders, only the project's own daemon publishes its controller or writes its Legion outages, and only that daemon or a person clears the controller.")
-	RoleHolderNotProven = both("ROLE_HOLDER_NOT_PROVEN", http.StatusForbidden, "The project records proven sessions, and the credential does not prove the session the daemon publishes as.")
+	RoleHolderNotProven = v2Only("ROLE_HOLDER_NOT_PROVEN", http.StatusForbidden, "The project records proven sessions, and the credential does not prove the session the daemon publishes as.")
 )
 
 var (
@@ -52,7 +52,7 @@ var (
 	FenceBusy       = v2Only(contracts.FenceBusyCode, http.StatusServiceUnavailable, "A raise of a project's Legion fence waited past its bound for a lock that another transaction holds, such as a write of the project's daemon, another raise or a server process's registration. The fence is not raised.")
 	FenceNotChecked = v2Only(contracts.FenceNotCheckedCode, http.StatusServiceUnavailable, "A server process of a build that does not check the Legion fence may still serve, so the fence is not raised. The error names each such process.")
 
-	RoleHoldersChanged = both(contracts.RoleHoldersChangedCode, http.StatusConflict, "The write's expected_revision is not the revision of the issue's stored role-holder set, also where the write's holders are the stored ones. Nothing is stored.")
+	RoleHoldersChanged = v2Only(contracts.RoleHoldersChangedCode, http.StatusConflict, "The write's expected_revision is not the revision of the issue's stored role-holder set, also where the write's holders are the stored ones. Nothing is stored.")
 )
 
 // The Legion fence's refusals that name a fault of the caller's own build or credential, which no
@@ -78,8 +78,13 @@ var (
 	RunReportMissing                 = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound, "The issue or run holds no matching workflow record, for example the task, attempt, launch or report receipt the request names.")
 	RunReportConflict                = renamed("STATE_STALE", http.StatusConflict, "RUN_REPORT_CONFLICT", "The workflow request conflicts with the recorded state or lacks required evidence: for example the task, attempt, run, launch, plan or dependencies are no longer current, the source still holds its plan or needs approval, a requirements reference is unreadable, a report is held or differs from the submission, a correction or receipt disposition is not permitted, release-stop attestation is missing, a pull request's identity is refused or its head or protected merge is unconfirmed, or a merger's return does not meet the current-work, assigned-pull, head or failed-check rules.")
 	RunReportPullIdentityUnavailable = v2Only("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable, "Dispatch lacks a required pull request observation or evidence establishing the repository. Retry the same request once Dispatch has that evidence. If a rename leaves the launch's repository ID unknown, a new launch can name the current repository.")
-	TaskTextMissing                  = v2Only("TASK_TEXT_NOT_FOUND", http.StatusNotFound, "The launch has no saved task text: its daemon sends the worker the text itself.")
+	NoTaskReady                      = internalOnly("NO_TASK_READY", http.StatusNotFound, "No task is ready for the session: it has no open launch left, or the text or an input of its open launch is not ready.")
+	TaskLaunchTaken                  = internalOnly("TASK_LAUNCH_TAKEN", http.StatusConflict, "The session's newest launch was taken from it: it was retired, or its task was stopped, changed, released or given to another agent. The answer names the launch in attempt and launch.")
 	WorkflowWaitMissing              = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound, "The issue has no workflow wait with the id the request names.")
+
+	// TaskHandbackMismatch refuses a hand back whose held attempt, launches or binding differ from
+	// what the team names. Nothing is written; the team closes the task instead.
+	TaskHandbackMismatch = v2Only("TASK_HANDBACK_MISMATCH", http.StatusConflict, "The task cannot be given back: it is closed, another attempt holds it, or its launches or launch binding differ from the ones the hand back names. Nothing is written; close the task instead.")
 
 	// TaskTakeFleetBehind refuses a cross-issue take until the deployment confirms that every
 	// serving process shares the plan and issue dependency graph. The caller can retry the same take.

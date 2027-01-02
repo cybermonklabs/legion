@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -32,13 +33,13 @@ func TestABM25RepackWarningSurvivesFailedFirstTryCleanup(t *testing.T) {
 	ranking.version = "1.5.1"
 	database.ranking.Store(&ranking)
 	otherTaskExec(t, database, `create function reject_first_try_cleanup() returns trigger language plpgsql as $$
-		begin raise exception 'first-try cleanup refused' using errcode = '42501'; end $$;
+		begin raise exception 'first-try cleanup refused' using errcode = 'insufficient_privilege'; end $$;
 		create trigger reject_first_try_cleanup before delete on index_build_declarations
 		for each row execute function reject_first_try_cleanup()`)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	built, err := database.buildSearchIndexes(ctx, []SearchIndex{index})
-	if !ReadSQLState(err).Is("42501") || !slices.Equal(built, []SearchIndexBuildResult{{Name: index.Name, Outcome: SearchIndexBuilt}}) {
+	if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) || !slices.Equal(built, []SearchIndexBuildResult{{Name: index.Name, Outcome: SearchIndexBuilt}}) {
 		t.Fatalf("build = %v (%v), want the completed index and cleanup refusal", built, err)
 	}
 	if _, valid, found := indexValidity(t, database, index.Name); !found || !valid {

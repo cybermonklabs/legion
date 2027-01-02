@@ -7,12 +7,14 @@ import { type ReactNode, StrictMode, useEffect, useRef, useState } from "react";
 import { disarm } from "../../__tests__/armed-press";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { AnchoredPanel } from "../../components/AnchoredPanel";
+import { controlBehind } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { KeptPanel } from "../../components/KeptPanel";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { KeymapProvider } from "./KeymapProvider";
 import { useKeymap } from "./keymap";
-import { type UseDialogOptions, useDialog } from "./useDialog";
+import { dialogOpen, type UseDialogOptions, useDialog } from "./useDialog";
 
 function Dialog({
   label,
@@ -121,6 +123,65 @@ test("Escape pressed outside an open dialog still closes it", async () => {
   } finally {
     view.unmount();
   }
+});
+
+test("while a dialog that stays in the page is open, the page behind it is not read", () => {
+  const page = (open: boolean) => (
+    <KeymapProvider>
+      <main>
+        <button type="button">Behind</button>
+        <Dialog label="Details" onClose={() => undefined} open={open} />
+      </main>
+    </KeymapProvider>
+  );
+  const view = render(page(true));
+  expect(view.getByRole("button", { name: "First control of Details" })).toBeVisible();
+  expect(view.queryByRole("button", { name: "Behind" })).toBeNull();
+  view.rerender(page(false));
+  expect(view.getByRole("button", { name: "Behind" })).toBeVisible();
+});
+
+test("a dialog in a hidden view holds neither the page nor its keys, and takes the focus again with its view", async () => {
+  let closes = 0;
+  let pressed = 0;
+  function PageKey(): ReactNode {
+    useKeymap("global", [
+      { effect: "moves nothing", id: "test.p", keys: "p", label: "P", run: () => (pressed += 1) },
+    ]);
+    return null;
+  }
+  const page = (shown: boolean) => (
+    <KeymapProvider>
+      <PageKey />
+      <button type="button">Other view</button>
+      <KeptPanel shown={shown}>
+        <Dialog label="Reviews" onClose={() => (closes += 1)} open />
+      </KeptPanel>
+    </KeymapProvider>
+  );
+  const user = userEvent.setup();
+  const view = render(page(true));
+  await act(afterFrameAndTasks);
+  expect(focusedName()).toBe("First control of Reviews");
+  expect(view.queryByRole("button", { name: "Other view" })).toBeNull();
+  await user.keyboard("p");
+  expect(pressed, "a key of the page went past the open dialog").toBe(0);
+
+  view.rerender(page(false));
+  await act(afterFrameAndTasks);
+  expect(dialogOpen()).toBe(false);
+  const other = view.getByRole("button", { name: "Other view" });
+  expect(document.body).toHaveFocus();
+  await user.click(other);
+  await user.keyboard("p{Escape}");
+  expect([pressed, closes], "the hidden dialog still takes the keys").toEqual([1, 0]);
+
+  view.rerender(page(true));
+  await act(afterFrameAndTasks);
+  expect(focusedName()).toBe("First control of Reviews");
+  expect(view.queryByRole("button", { name: "Other view" })).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(closes).toBe(1);
 });
 
 function Notice(): ReactNode {
@@ -580,6 +641,50 @@ test("an Enter or a Space typed in the first frame of a dialog that names its Co
   }
 });
 
+function NamesAListOpener({ held, onSend }: { held: boolean; onSend: () => void }): ReactNode {
+  const opener = useRef<HTMLButtonElement>(null);
+  const dialog = useDialog<HTMLDivElement>({
+    initialFocusRef: opener,
+    onClose: () => {},
+    open: true,
+  });
+  return (
+    <div aria-label="New message" ref={dialog.containerRef} role="dialog">
+      <button onClick={onSend} type="button">
+        Send
+      </button>
+      <button aria-haspopup="listbox" disabled={held} ref={opener} type="button">
+        Recipients
+      </button>
+    </div>
+  );
+}
+
+for (const held of [false, true]) {
+  test(`a dialog that names a control which opens a list gives the focus ${held ? "to its first control with the frame where that one is disabled" : "to it as the dialog opens"}`, () => {
+    let sent = 0;
+    const frames = holdFrames();
+    const view = render(
+      <KeymapProvider>
+        <NamesAListOpener held={held} onSend={() => (sent += 1)} />
+      </KeymapProvider>
+    );
+    try {
+      const atOnce = held
+        ? view.getByRole("dialog")
+        : view.getByRole("button", { name: "Recipients" });
+      expect(document.activeElement).toBe(atOnce);
+      frames.run();
+      const after = view.getByRole("button", { name: held ? "Send" : "Recipients" });
+      expect(document.activeElement).toBe(after);
+      expect(sent).toBe(0);
+    } finally {
+      frames.restore();
+      view.unmount();
+    }
+  });
+}
+
 test("a focus moved off a dialog's named text field to the body before its first frame stays on the body", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -763,10 +868,7 @@ for (const staysMounted of [false, true]) {
       await user.click(view.getByRole("button", { name: "Menu" }));
       frames.run();
       await user.click(view.getByRole("button", { name: "Search" }));
-      expect(
-        view.queryByRole("dialog", { name: "Sheet" }),
-        "Search left the sheet open"
-      ).toBeNull();
+      expect(view.queryByLabelText("Sheet"), "Search left the sheet open").toBeNull();
       expect(document.activeElement, "the closing sheet took the focus from Search's dialog").toBe(
         view.getByRole("dialog", { name: "Search" })
       );
@@ -1259,8 +1361,8 @@ for (const { control, list, where } of [
       await user.click(view.getByRole("button", { name: "More" }));
       await user.click(view.getByRole("button", { name: "Search" }));
       const palette = view.getByRole("dialog", { name: "Palette" });
-      if (list === "Labels") await user.click(view.getByRole("button", { name: "Labels" }));
-      const away = view.getByRole("button", { name: control });
+      if (list === "Labels") await user.click(view.getByText("Labels"));
+      const away = view.getByText(control);
       act(() => away.focus());
       expect(document.activeElement, `${control} took no focus`).toBe(away);
       expect(palette.contains(away), `${control} is inside the palette's element`).toBe(false);
@@ -1286,7 +1388,7 @@ test("a dialog's late frame takes the focus from a control of the page to its fi
   const frames = holdFrames();
   try {
     await user.click(view.getByRole("button", { name: "Search" }));
-    const elsewhere = view.getByRole("button", { name: "Elsewhere" });
+    const elsewhere = view.getByText("Elsewhere");
     act(() => elsewhere.focus());
     expect(document.activeElement, "Elsewhere took no focus").toBe(elsewhere);
     frames.run();
@@ -1551,10 +1653,7 @@ for (const staysMounted of [false, true]) {
       frames.run();
       document.addEventListener("focusin", recordFocus);
       await user.click(view.getByRole("button", { name: "Search" }));
-      expect(
-        view.queryByRole("dialog", { name: "Sheet" }),
-        "Search left the sheet open"
-      ).toBeNull();
+      expect(view.queryByLabelText("Sheet"), "Search left the sheet open").toBeNull();
       const search = view.getByRole("dialog", { name: "Search" });
       const list = view.getByRole("dialog", { name: "Status" });
       expect(
@@ -1988,6 +2087,41 @@ test("a vetoed hidden parent gives its surviving nested dialog no return target"
     );
   } finally {
     frames.restore();
+    view.unmount();
+  }
+});
+
+function PanelThatIsADialogForAWhile({ open }: { open: boolean }): ReactNode {
+  const dialog = useDialog<HTMLDivElement>({ onClose: () => {}, open });
+  return (
+    <>
+      <main>
+        <button type="button">Open panel</button>
+      </main>
+      <div ref={dialog.containerRef}>
+        <button type="button">In the panel</button>
+      </div>
+    </>
+  );
+}
+
+test("a panel that stays on the page once it is no dialog no longer stands for its opener", () => {
+  const draw = (open: boolean) => (
+    <KeymapProvider>
+      <PanelThatIsADialogForAWhile open={open} />
+    </KeymapProvider>
+  );
+  const view = render(draw(false));
+  try {
+    const opener = view.getByRole("button", { name: "Open panel" });
+    const inPanel = view.getByRole("button", { name: "In the panel" });
+    const main = view.getByRole("main");
+    act(() => opener.focus());
+    view.rerender(draw(true));
+    expect(controlBehind(main, inPanel)).toBe(opener);
+    view.rerender(draw(false));
+    expect(controlBehind(main, inPanel)).toBe(inPanel);
+  } finally {
     view.unmount();
   }
 });

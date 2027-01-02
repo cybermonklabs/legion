@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, Switch } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -16,7 +16,6 @@ import { focusNoScroll } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
-import { switchOffBg, switchOnBg, switchThumbBg } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -26,9 +25,11 @@ import {
 } from "../../theme/shell-classes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
-import { isLive, useWriteSelection, useWrites, type Writes } from "../writes/write-store";
+import { useWriteSelection, useWrites } from "../writes/useWrites";
+import { isLive } from "../writes/write-rows";
+import type { Writes } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 type AccessChange =
@@ -157,13 +158,14 @@ function refusalText(change: RefusedChange): string {
   if (error instanceof ApiError && error.code === "MACHINE_LOGIN_APPROVAL_IN_FLIGHT") {
     return "Dispatch is still sending an approval for this person. Try again in a moment.";
   }
-  if (error instanceof SendStoppedError) {
-    return stoppedWriteNote("the access change", "saved", {
-      anew: "Making the change again is a new write, so check first that nobody has made a newer change.",
-      stopped: error,
-    });
-  }
-  return apiErrorMessage(error, "Could not change project access.");
+  return (
+    doubtedNote(
+      error,
+      "the access change",
+      "saved",
+      "Making the change again is a new write, so check first that nobody has made a newer change."
+    ) ?? apiErrorMessage(error, "Could not change project access.")
+  );
 }
 
 const headingClass = `font-semibold ${textPrimaryOnCanvas}`;
@@ -252,6 +254,7 @@ export function ProjectAccessPanel({
   if (access.isError) {
     return (
       <QueryError
+        error={access.error}
         message={apiErrorMessage(access.error, "Could not load project access.")}
         onRetry={() => access.refetch()}
         retrying={access.isFetching}
@@ -309,32 +312,21 @@ export function ProjectAccessPanel({
         </p>
         <div className={`flex flex-wrap items-center gap-2 text-sm ${textPrimaryOnCanvas}`}>
           {canEdit ? (
-            <button
-              aria-checked={isPrivate}
-              aria-label="Private project"
-              className="inline-flex min-h-11 shrink-0 items-center md:min-h-9"
+            <Switch
+              checked={isPrivate}
+              label="Private project"
               {...heldPress(busy, () => {
                 if (isPrivate) setAskingPublic(true);
                 else submit({ kind: "visibility", visibility: "private" });
               })}
-              role="switch"
-              type="button"
-            >
-              <span
-                aria-hidden
-                className={`inline-flex h-5 w-9 items-center rounded-full ${isPrivate ? switchOnBg : switchOffBg}`}
-              >
-                <span
-                  className={`h-4 w-4 rounded-full ${switchThumbBg} ${isPrivate ? "translate-x-4.5" : "translate-x-0.5"}`}
-                />
-              </span>
-            </button>
+            />
           ) : null}
           <span>Visibility: {isPrivate ? "Private" : "Public"}</span>
         </div>
       </section>
       {me.isError ? (
         <QueryError
+          error={me.error}
           message="Could not check project access permissions."
           onRetry={() => me.refetch()}
           retrying={me.isFetching}
@@ -450,7 +442,6 @@ export function ProjectAccessPanel({
       ) : null}
       {askingPublic && canEdit ? (
         <ConfirmDialog
-          body="Everybody can then read it."
           confirmLabel="Make public"
           focusFirst="cancel"
           onCancel={() => setAskingPublic(false)}
@@ -459,15 +450,12 @@ export function ProjectAccessPanel({
             setAskingPublic(false);
           }}
           title={`Make ${project} public?`}
-        />
+        >
+          Everybody can then read it.
+        </ConfirmDialog>
       ) : null}
       {newOwner === undefined || !canEdit ? null : (
         <ConfirmDialog
-          body={
-            <span className={wrap}>
-              Give ownership of {project} to {newOwner}?
-            </span>
-          }
           confirmLabel="Transfer ownership"
           onCancel={() => setNewOwner(undefined)}
           onConfirm={() => {
@@ -475,7 +463,9 @@ export function ProjectAccessPanel({
             setNewOwner(undefined);
           }}
           title="Transfer ownership?"
-        />
+        >
+          {`Give ownership of ${project} to ${newOwner}?`}
+        </ConfirmDialog>
       )}
     </div>
   );

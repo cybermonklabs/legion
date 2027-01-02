@@ -427,7 +427,7 @@ func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 	if after-before >= 1000 {
 		t.Errorf("TL's blocker summary read %d rows more once 2,000 waits of another project are stored, want fewer than 1,000", after-before)
 	}
-	restore := changedViewOf(t, store, blockerWaitsStoredMigration, "issue_blocker_waits",
+	restore := changedView(t, store, "issue_blocker_waits_of_snapshot",
 		"AND project = splitByChar('-', {issues:String})[1] AND issue_key LIKE {issues:String}",
 		"AND lower(toString(project)) = lower(splitByChar('-', {issues:String})[1]) AND ilike(issue_key, {issues:String})")
 	if unbounded := read(); unbounded-after < 1000 {

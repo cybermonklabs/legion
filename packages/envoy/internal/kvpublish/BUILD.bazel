@@ -1,8 +1,13 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
 
 go_library(
     name = "kvpublish",
-    srcs = ["kvpublish.go"],
+    srcs = [
+        "kvpublish.go",
+        "once.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/kvpublish",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -13,17 +18,28 @@ go_library(
 
 go_test(
     name = "kvpublish_test",
-    size = "small",  # keep
+    size = "small",
     srcs = [
+        "confirmation_test.go",
         "headers_test.go",
-        "kvpublish_test.go",
+        "once_live_test.go",
     ],
-    embed = [":kvpublish"],
+    shards = 1,  # keep
     deps = [
+        ":kvpublish",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "kvpublish_natslive_test",
+    size = "small",
+    of = "kvpublish_test",
+    deadline = 60,
+    tag = "natslive",
 )

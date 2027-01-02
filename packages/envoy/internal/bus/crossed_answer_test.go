@@ -202,7 +202,7 @@ func TestACrossedAnswerBelowTheAskedRevisionIsNoAnswer(t *testing.T) {
 			return []uint64{entry.Revision}, err
 		}},
 		"the last good value and the newest": {[]uint64{asked, spoiled}, func(ctx context.Context, kv KeyValue) ([]uint64, error) {
-			last, newest, err := kv.LastGood(ctx, "asked", func([]byte) bool { return true })
+			last, newest, err := kv.LastGood(ctx, "asked", func(LeaderEntry) bool { return true })
 			return []uint64{last.Revision, newest}, err
 		}},
 		"the next value of a stream": {[]uint64{asked}, func(ctx context.Context, kv KeyValue) ([]uint64, error) {
