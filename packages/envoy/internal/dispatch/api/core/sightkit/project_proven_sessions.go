@@ -8,11 +8,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func lockProvenSessionsShared(ctx context.Context, tx pgx.Tx, project string) error {
-	lock := store.AdvisoryLock{Key: `hashtext('dispatch-proven-sessions'), hashtext($1)`, Arg: project}
-	if err := store.LockAdvisoryShared(ctx, tx, lock); err != nil {
+	if err := store.LockAdvisory(ctx, tx, advisorystore.LockProvenSessions(project, advisorystore.Shared)); err != nil {
 		return fmt.Errorf("lock the proven-sessions setting of %s for share: %w", project, err)
 	}
 	return nil

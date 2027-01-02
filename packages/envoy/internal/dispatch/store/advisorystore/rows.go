@@ -1,7 +1,10 @@
 // Package advisorystore names and takes Dispatch's PostgreSQL advisory locks.
 package advisorystore
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Mode is a bit (or set of bits) in a row's Modes. Tried describes a conditional take,
 // not a PostgreSQL lock mode. The statement determines whether that try is shared or exclusive.
@@ -82,6 +85,15 @@ type Statement struct {
 
 func (s Statement) triesShared() bool {
 	return s.Mode == Tried && strings.Contains(s.sql, "_lock_shared(")
+}
+
+// Tries reports whether the row lists a try that takes its key for a transaction in mode, Exclusive
+// or Shared. A write's opening in store's turn queue (Pool.BeginInTurn) tries each key that it
+// takes, in the mode in which it takes it.
+func (r *Row) Tries(mode Mode) bool {
+	return slices.ContainsFunc(r.Statements, func(s Statement) bool {
+		return s.Mode == Tried && s.Scope == Transaction && s.triesShared() == (mode == Shared)
+	})
 }
 
 // SQLMode is a mode of a Go row's key that only a migration's SQL function takes: Function, which

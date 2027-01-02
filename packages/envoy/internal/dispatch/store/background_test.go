@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -262,7 +263,7 @@ func TestAStepOfTwoLocksThatNeedsBothGetsThemWhileWritesKeepComing(t *testing.T)
 			}
 		})
 	}
-	pull := AdvisoryLock{Key: "hashtext('pull-request:' || $1)", Arg: "7002"}
+	pull := advisorystore.LockPullRequestLinkRead("acme/widgets", 7002)
 	releasePull := holdAdvisoryOutside(t, database, pull)
 	done := process.startStep(turnBackground(t), BackgroundStep{
 		Name: "pull-request-heads",
@@ -289,7 +290,7 @@ func TestAStepThatWaitsWithSomeOfItsLocksGivesThemBack(t *testing.T) {
 	limits.Round = time.Hour
 	process := newTurnProcess(t, database, "step-partial", limits)
 	other := newTurnProcess(t, database, "step-partial-other", limits)
-	pull := AdvisoryLock{Key: "hashtext('pull-request:' || $1)", Arg: "7002"}
+	pull := advisorystore.LockPullRequestLinkRead("acme/widgets", 7002)
 	release := holdOutside(t, database, issues...)
 	done := process.startStep(turnBackground(t), BackgroundStep{
 		Name: "pull-request-heads", GiveWay: -1,
@@ -470,7 +471,7 @@ func TestAStepBehindAWriteOfItsProcessHoldsUpNoOtherWrite(t *testing.T) {
 	limits.GiveWay, limits.Round = -1, time.Hour
 	process := newTurnProcess(t, database, "step-behind", limits)
 	holder := process.begin(turnRequestContext(t), "the write that keeps the issue", issues[0])
-	pull := AdvisoryLock{Key: "hashtext('pull-request:' || $1)", Arg: "7002"}
+	pull := advisorystore.LockPullRequestLinkRead("acme/widgets", 7002)
 	done := process.startStep(turnBackground(t), stepOfPullRequest(pull, issues[0]))
 	process.awaitCounts("the step in memory", turnCounts{inMemory: 1, working: 1})
 	for range 2 {
@@ -481,7 +482,7 @@ func TestAStepBehindAWriteOfItsProcessHoldsUpNoOtherWrite(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
-func stepOfPullRequest(pull AdvisoryLock, issue Owner) BackgroundStep {
+func stepOfPullRequest(pull advisorystore.Take, issue Owner) BackgroundStep {
 	return BackgroundStep{
 		Name: "pull-request-heads",
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
@@ -494,8 +495,8 @@ func stepOfPullRequest(pull AdvisoryLock, issue Owner) BackgroundStep {
 	}
 }
 
-func (p *turnProcess) startLocking(t *testing.T, lock AdvisoryLock) <-chan turnWriteResult {
-	return p.start(turnBackground(t), "a write that needs "+lock.Arg+" alone", func(ctx context.Context, tx pgx.Tx) error {
+func (p *turnProcess) startLocking(t *testing.T, lock advisorystore.Take) <-chan turnWriteResult {
+	return p.start(turnBackground(t), "a write that needs "+lock.Keys()[0].Text+" alone", func(ctx context.Context, tx pgx.Tx) error {
 		return LockAdvisory(ctx, tx, lock)
 	})
 }
@@ -507,7 +508,7 @@ func TestAStepThatHasWaitedOneRoundGoesBeforeNewWritesOfItsFreeLock(t *testing.T
 	limits.GiveWay, limits.Round = -1, 50*time.Millisecond
 	process := newTurnProcess(t, database, "step-old", limits)
 	holder := process.begin(turnRequestContext(t), "the write that keeps the issue", issues[0])
-	pull := AdvisoryLock{Key: "hashtext('pull-request:' || $1)", Arg: "7003"}
+	pull := advisorystore.LockPullRequestLinkRead("acme/widgets", 7003)
 	done := process.startStep(turnBackground(t), stepOfPullRequest(pull, issues[0]))
 	testwait.Eventually(t, "the step, with one owner left, to have waited a round", func() bool {
 		process.pool.turns.mu.Lock()
@@ -572,18 +573,18 @@ func TestAStepThatKnowsNoIssueYetGivesUpItsFreeLocksAfterARound(t *testing.T) {
 	limits := quickTurns
 	limits.GiveWay, limits.Round = -1, 50*time.Millisecond
 	process := newTurnProcess(t, database, "step-no-issue", limits)
-	free, busy := PullRequestHeadLockOf("acme/widgets", 7004), PullRequestHeadLockOf("acme/widgets", 7005)
+	free, busy := advisorystore.LockPullRequestLinkRead("acme/widgets", 7004), advisorystore.LockPullRequestLinkRead("acme/widgets", 7005)
 	holder := process.granted(process.startLocking(t, busy), "the write that keeps the busy head")
 	var beganAgain atomic.Bool
 	done := process.startStep(turnBackground(t), BackgroundStep{
 		Name: "stored-attribution",
 		Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
-			heads := []string{busy.Arg, free.Arg}
+			heads := []int64{7005, 7004}
 			if most == 1 {
 				beganAgain.Store(true)
 				heads = heads[:1]
 			}
-			return LockAdvisories(ctx, tx, PullRequestHeadAdvisoryKey, heads)
+			return LockPullRequestHeads(ctx, tx, "acme/widgets", heads)
 		},
 		Work: noWork,
 	})
@@ -602,8 +603,9 @@ func TestAStepWaitsForASharedLockOnlyWhileAWriteHoldsItAlone(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(1)
 	process := newTurnProcess(t, database, "step-shared", quickTurns)
-	const key = "hashtext('turn-test-shared:' || $1)"
-	share := func(ctx context.Context, tx pgx.Tx) error { return LockAdvisoriesShared(ctx, tx, key, []string{"one"}) }
+	share := func(ctx context.Context, tx pgx.Tx) error {
+		return LockAdvisories(ctx, tx, advisorystore.LockPersonMarks("one", advisorystore.Shared))
+	}
 	step := BackgroundStep{
 		Name: "pull-request-heads", GiveWay: -1,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
@@ -618,7 +620,7 @@ func TestAStepWaitsForASharedLockOnlyWhileAWriteHoldsItAlone(t *testing.T) {
 	requireStep(t, "a step beside another write that shares the lock", process.startStep(turnBackground(t), step))
 	releaseShared()
 
-	releaseAlone := holdAdvisoryOutside(t, database, AdvisoryLock{Key: key, Arg: "one"})
+	releaseAlone := holdAdvisoryOutside(t, database, advisorystore.LockPersonMarks("one", advisorystore.Exclusive))
 	done := process.startStep(turnBackground(t), step)
 	process.awaitCounts("the step in line behind the write that holds the lock alone", turnCounts{inLine: 1})
 	releaseAlone()
@@ -626,9 +628,14 @@ func TestAStepWaitsForASharedLockOnlyWhileAWriteHoldsItAlone(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
-func holdAdvisoryOutside(t *testing.T, database *Store, lock AdvisoryLock) (release func()) {
+func holdAdvisoryOutside(t *testing.T, database *Store, take advisorystore.Take) (release func()) {
 	t.Helper()
-	return holdLockedOutside(t, database, func(ctx context.Context, tx pgx.Tx) error { return LockAdvisory(ctx, tx, lock) })
+	return holdLockedOutside(t, database, func(ctx context.Context, tx pgx.Tx) error { return LockAdvisory(ctx, tx, take) })
+}
+
+func tryKey(ctx context.Context, tx pgx.Tx, key advisorystore.TakeKey) (free bool, err error) {
+	err = tx.QueryRow(ctx, "select pg_catalog.pg_try_advisory_xact_lock("+key.SQL+")", key.Args...).Scan(&free)
+	return free, err
 }
 
 func holdLockedOutside(t *testing.T, database *Store, lock func(context.Context, pgx.Tx) error) (release func()) {
@@ -647,34 +654,35 @@ func holdLockedOutside(t *testing.T, database *Store, lock func(context.Context,
 
 func TestAStepStandsInLineForItsFirstLocksInTheOrderInWhichItAsks(t *testing.T) {
 	t.Parallel()
-	const pulls, bases = "hashtext('pull-request:' || $1)", "hashtext('base:' || $1)"
+	const repo = "acme/widgets"
+	base := advisorystore.LockPullRequestHeadIdentities([]int64{1}, []int64{1})
 	database := openTestStore(t)
 	limits := quickTurns
 	limits.Round, limits.Partial = time.Hour, time.Hour
 	process := newTurnProcess(t, database, "step-order", limits)
 	other := newTurnProcess(t, database, "step-order-other", limits)
-	releaseLast := holdAdvisoryOutside(t, database, AdvisoryLock{Key: bases, Arg: "main"})
+	releaseLast := holdAdvisoryOutside(t, database, base)
 	done := process.startStep(turnBackground(t), BackgroundStep{
 		Name: "pull-request-heads", GiveWay: -1,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
-			if err := LockAdvisories(ctx, tx, pulls, []string{"3", "1", "2", "2"}); err != nil {
+			if err := LockPullRequestHeads(ctx, tx, repo, []int64{3, 1, 2, 2}); err != nil {
 				return err
 			}
-			return LockAdvisory(ctx, tx, AdvisoryLock{Key: bases, Arg: "main"})
+			return LockAdvisory(ctx, tx, base)
 		},
 		Work: noWork,
 	})
 	process.awaitCounts("the step in line for its last lock", turnCounts{inLine: 1})
-	for _, number := range []string{"1", "2", "3"} {
-		testwait.Eventually(t, "the step to hold pull request "+number+" while it waits", func() bool {
+	for _, number := range []int{1, 2, 3} {
+		testwait.Eventually(t, fmt.Sprint("the step to hold pull request ", number, " while it waits"), func() bool {
 			tx, err := other.pool.Begin(turnBackground(t))
 			if err != nil {
 				t.Fatalf("open a transaction: %v", err)
 			}
 			defer tx.Rollback(context.Background())
-			var free bool
-			if err := tx.QueryRow(context.Background(), `select pg_try_advisory_xact_lock(hashtext('pull-request:' || $1))`, number).Scan(&free); err != nil {
-				t.Fatalf("try the lock of pull request %s: %v", number, err)
+			free, err := tryKey(context.Background(), tx, advisorystore.LockPullRequestLinkRead(repo, number).Keys()[0])
+			if err != nil {
+				t.Fatalf("try the lock of pull request %d: %v", number, err)
 			}
 			return !free
 		})
@@ -1116,7 +1124,7 @@ func (g *lineGate) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBa
 func TestAWriteThatWaitedForALockOfAStepGoesBeforeTheStepsNextTry(t *testing.T) {
 	t.Parallel()
 	const partial = 200 * time.Millisecond
-	pull := AdvisoryLock{Key: "hashtext('pull-request:' || $1)", Arg: "7002"}
+	pull := advisorystore.LockPullRequestLinkRead("acme/widgets", 7002)
 	for _, row := range []struct {
 		name  string
 		step  func([]Owner) func(context.Context, pgx.Tx, int) error
@@ -1158,7 +1166,7 @@ func TestAWriteThatWaitedForALockOfAStepGoesBeforeTheStepsNextTry(t *testing.T) 
 			},
 			scene: func(t *testing.T, database *Store, issues []Owner) (*lineGate, func(), func()) {
 				ends, startsAgain, endsAgain := lineMoment{line: 1, ended: true}, lineMoment{line: 2}, lineMoment{line: 2, ended: true}
-				gate := newLineGate([]string{pull.Arg}, ends, startsAgain, endsAgain)
+				gate := newLineGate([]string{"acme/widgets#7002"}, ends, startsAgain, endsAgain)
 				releaseIssue := holdOutside(t, database, issues[1])
 				releasePull := func() {}
 				return gate, func() {
@@ -1218,7 +1226,7 @@ func TestAWriteThatWaitedForALockOfAStepGoesBeforeTheStepsNextTry(t *testing.T) 
 	}
 }
 
-func standOutside(t *testing.T, database *Store, lock AdvisoryLock) (release func()) {
+func standOutside(t *testing.T, database *Store, lock advisorystore.Take) (release func()) {
 	t.Helper()
 	ctx, reads := turnBackground(t), turnBackground(t)
 	tx, err := database.Pool.Begin(ctx)

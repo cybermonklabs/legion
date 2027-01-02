@@ -11,10 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func lockAgentArtifacts(ctx context.Context, tx pgx.Tx, session string) error {
-	if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtext('agent-artifacts:' || $1)`, Arg: session}); err != nil {
+	if err := store.LockAdvisory(ctx, tx, advisorystore.LockAgentArtifacts(session)); err != nil {
 		return fmt.Errorf("lock the agent's artifacts: %w", err)
 	}
 	return nil

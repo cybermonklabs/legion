@@ -75,7 +75,7 @@ func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 		{
 			name: "an unqualified derived lock lifts before its prepare",
 			sql: []string{SaveStatementTimeout, LiftDefaultStatementTimeout,
-				pullRequestHeadsLock,
+				rankLocks,
 				RestoreStatementTimeout},
 			bound: 16, ends: []int{2, 4},
 		},

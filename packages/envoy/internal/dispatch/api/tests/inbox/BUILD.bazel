@@ -60,6 +60,7 @@ go_test(
         "//packages/envoy/internal/dispatch/platform/threadpage",
         "//packages/envoy/internal/dispatch/recipients",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/explaintest",

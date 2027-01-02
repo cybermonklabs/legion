@@ -87,6 +87,8 @@ const (
 	lensKindSQL              = `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`
 	personMarksShared        = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`
 	personMarksExclusive     = `select pg_advisory_xact_lock($1, hashtext($2::text))`
+	personMarksTry           = `select pg_try_advisory_xact_lock($1, hashtext($2::text))`
+	personMarksSharedTry     = `select pg_try_advisory_xact_lock_shared($1, hashtext($2::text))`
 	testHookSQL              = `select pg_try_advisory_lock($1, $2)`
 	dashboardAssetsShared    = `select pg_advisory_xact_lock_shared(hashtext($1))`
 	dashboardAssetsExclusive = `select pg_advisory_xact_lock(hashtext($1))`
@@ -143,8 +145,8 @@ const (
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
 		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
-	pullRequestHeadIdentityPrefix      = "pull-request-head-identity:"
-	PullRequestHeadIdentityAdvisoryKey = `hashtextextended('` + pullRequestHeadIdentityPrefix + `' || $1::text, 0)`
+	pullRequestHeadIdentityPrefix = "pull-request-head-identity:"
+	pullRequestHeadIdentityTry    = `select pg_try_advisory_xact_lock(hashtextextended('` + pullRequestHeadIdentityPrefix + `' || $1::text, 0))`
 
 	pullRequestHeadIdentitiesSQL = `
 	select pg_advisory_xact_lock(key)
@@ -171,7 +173,9 @@ const (
 	goingPlanWritesSQL           = `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`
 	goingPlanWritesTry           = `select pg_try_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`
 	externalLinkSQL              = `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`
+	externalLinkTry              = `select pg_try_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`
 	issueCreateExternalSQL       = `select pg_advisory_xact_lock(hashtextextended('issue-create-external:' || $1, 0))`
+	issueCreateExternalTry       = `select pg_try_advisory_xact_lock(hashtextextended('issue-create-external:' || $1, 0))`
 	recipientsCatchUpTry         = `select pg_try_advisory_xact_lock(hashtext('dispatch-recipients-catch-up'), 0)`
 	pullRequestLinkReadSharedTry = `select pg_try_advisory_xact_lock_shared(` + pullRequestLinkReadKey + `)
 		from (values ($2::bigint)) pr(number)`
@@ -180,6 +184,7 @@ const (
 	provenSessionsSQL             = `select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`
 	provenSessionsShared          = `select pg_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext($1))`
 	provenSessionsTry             = `select pg_try_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`
+	provenSessionsSharedTry       = `select pg_try_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext($1))`
 	eventIDsRaiseTry              = `select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids'))`
 	priorityMembersSQL            = `select public.priority_members_lock()`
 	meaningVectorIndexBuildSQL    = `select pg_try_advisory_lock($1)`

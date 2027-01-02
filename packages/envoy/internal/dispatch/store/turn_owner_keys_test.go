@@ -133,7 +133,7 @@ func TestAnOwnerWaitNamesTheOwnerOfTheFirstKeyItListedAndWasNotGranted(t *testin
 					t.Errorf("naming the busy owner panicked: %v", read)
 				}
 			}()
-			if got := busyOwnerAt(wants, of, c.listed, c.granted); got.owner != c.want {
+			if got := busyKeyAt(wants, of, c.listed, c.granted); got.owner != c.want {
 				t.Errorf("the busy owner is %s, want %s", got.owner.Key, c.want.Key)
 			}
 		})

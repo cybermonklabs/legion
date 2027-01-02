@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -202,9 +203,8 @@ func TestARepeatThatHasWaitedLongLeavesThePlaceOfItsOvertakenAttempt(t *testing.
 
 func TestAWriteThatHasWaitedLongForALockAloneLetsThoseWhoShareItPass(t *testing.T) {
 	t.Parallel()
-	const key = "hashtextextended('turn-release:' || $1, 0)"
 	share := func(ctx context.Context, tx pgx.Tx) error {
-		return LockAdvisoriesShared(ctx, tx, key, []string{"one"})
+		return LockAdvisories(ctx, tx, advisorystore.LockPersonMarks("one", advisorystore.Shared))
 	}
 	for _, test := range []struct {
 		name    string
@@ -223,7 +223,7 @@ func TestAWriteThatHasWaitedLongForALockAloneLetsThoseWhoShareItPass(t *testing.
 			holder := holds.granted(holds.start(turnRequestContext(t), "the one that shares it", share), "the one that shares it")
 			began := time.Now()
 			alone := process.start(turnRequestContext(t), "the write that needs it alone", func(ctx context.Context, tx pgx.Tx) error {
-				return LockAdvisories(ctx, tx, key, []string{"one"})
+				return LockAdvisories(ctx, tx, advisorystore.LockPersonMarks("one", advisorystore.Exclusive))
 			})
 			testwait.Eventually(t, "the write that needs it alone to wait", func() bool {
 				counts := process.counts()

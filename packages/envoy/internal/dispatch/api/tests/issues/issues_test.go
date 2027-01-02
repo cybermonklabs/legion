@@ -1485,7 +1485,7 @@ func TestExternalIssueLinkWritersWaitAndReadTheCommittedOwner(t *testing.T) {
 			}
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() { answered <- apitest.DispatchRequest(t, handler, method, path, body, "alice") }()
-			apitest.WaitForLockWait(t, database, "%pg_advisory_xact_lock%external-link:%", answered)
+			apitest.WaitForLockWait(t, database, "%external-link:%pg_advisory_xact_lock%", answered)
 			if err := other.Commit(t.Context()); err != nil {
 				t.Fatal(err)
 			}

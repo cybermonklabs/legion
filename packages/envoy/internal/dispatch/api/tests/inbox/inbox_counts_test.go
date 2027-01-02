@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -579,7 +580,7 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 	answer := apitest.ServeRequest(t, handler, http.MethodPost, "/api/v1/me/inbox/read-by-type", map[string]any{
 		"type": []string{"comment"}, "read_through": testserver.DatabaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano),
 	}, "bob")
-	storetest.WaitForStatementBehind(t, database, held.Tx, fmt.Sprintf(`select pg_advisory_xact_lock_shared(%d, hashtext($1))`, core.PersonMarksLockNamespaceForTest))
+	storetest.WaitForStatementBehind(t, database, held.Tx, advisorystore.WaitKeys(advisorystore.LockPersonMarks("bob", advisorystore.Shared).Keys(), []advisorystore.Mode{advisorystore.Shared}).SQL())
 	makeInboxFixtureProjectPrivate(t, database, deps)
 	for _, query := range []string{"?limit=1", "?state=inbox"} {
 		page := apitest.GetMyThreadsV2(t, handler, "bob", query)

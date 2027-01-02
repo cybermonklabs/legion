@@ -16,6 +16,7 @@ go_test(
         "one_rule_test.go",
         "outside_turn_test.go",
         "private_project_repair_test.go",
+        "turn_tries_test.go",
     ],
     data = [
         ":dispatch_sources",  # keep
@@ -27,6 +28,7 @@ go_test(
         "//packages/envoy/nativeclient:BUILD.bazel",  # keep
     ],
     embed = [":textcheck"],
+    deps = ["//packages/envoy/internal/dispatch/store/advisorystore"],
 )
 
 # keep

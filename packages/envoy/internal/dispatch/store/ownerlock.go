@@ -132,32 +132,15 @@ func lockOwnersAt(ctx context.Context, tx pgx.Tx, level *ownerLockLevel, owners 
 		return turn.take(ctx, tx, ownerTurnLocks(owners), level.mode, true, read)
 	}
 	watchLocks(tx, owners)
-	batch := &LockBatch{}
+	var keys []advisorystore.TakeKey
 	if len(owners) > 0 {
-		keys := ownerKeys(owners)
-		restore := queueLiftDefaultStatementTimeout(&batch.batch)
-		batch.QueueKeys(advisorystore.WaitKeys(keys, level.mode.each(len(keys))))
-		restore()
+		keys = ownerKeys(owners)
 	}
-	readStarted := false
-	var readErr error
-	if read != nil {
-		batch.Queue(read.sql, read.args...).Query(func(rows pgx.Rows) error {
-			readStarted = true
-			readErr = (batchRow{rows: rows}).Scan(read.dest...)
-			if readErr == pgx.ErrNoRows {
-				return nil
-			}
-			return readErr
-		})
+	readStarted, err := sendKeysWait(ctx, tx, keys, level.mode.each(len(keys)), read)
+	if err != nil && !readStarted {
+		return level.failed(owners, err)
 	}
-	if err := SendBatch(ctx, tx, batch); err != nil {
-		if !readStarted {
-			return level.failed(owners, err)
-		}
-		return err
-	}
-	return readErr
+	return err
 }
 
 func ownerKeys(owners []Owner) []advisorystore.TakeKey {

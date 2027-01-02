@@ -91,10 +91,11 @@ var (
 	}
 	IssueCreateExternal = Row{
 		Name: "issue-create-external", Key: single(extendedHash("issue-create-external:")),
-		Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "Creation or replay of an issue imported from one external GitHub reference, before the external-link reservation and dependency or owner locks.",
 		ChanceMeeting: chance64, KeyCapturedAt: "e54d6530",
-		Statements: []Statement{{Exclusive, Transaction, issueCreateExternalSQL}},
+		Statements:        []Statement{{Exclusive, Transaction, issueCreateExternalSQL}, {Tried, Transaction, issueCreateExternalTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "72e6d200"}},
 	}
 	RecipientsCatchUp = Row{
 		Name: "recipients-catch-up", Key: pair(hashName("dispatch-recipients-catch-up"), literal(0)),
@@ -127,9 +128,10 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, lensKindSQL}},
 	}
 	PersonMarks = Row{
-		Name: "person-marks", Key: pair(literal(int64(PersonMarksNamespace)), hashInput("")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
+		Name: "person-marks", Key: pair(literal(int64(PersonMarksNamespace)), hashInput("")), Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A person's Inbox read and dismissal marks against changes that read or clear them.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, personMarksExclusive}, {Shared, Transaction, personMarksShared}},
+		Statements:        []Statement{{Exclusive, Transaction, personMarksExclusive}, {Shared, Transaction, personMarksShared}, {Tried, Transaction, personMarksTry}, {Tried, Transaction, personMarksSharedTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "72e6d200"}, {Tried | Shared, Transaction, "72e6d200"}},
 	}
 	TestHook = Row{
 		Name: "test-hook", Key: pair(literal(int64(TestHookNamespace)), KeyPart{Form: BackendPID}), Modes: Tried, Scopes: Session, Extent: PerProcess,
@@ -368,10 +370,11 @@ var (
 		StatementCaptures: []StatementCapture{{Tried | Shared, Transaction, "e54d6530"}, {Tried, Transaction, "a2ce8e9a"}},
 	}
 	PullRequestHeadIdentity = Row{
-		Name: "pull-request-head-identity", Key: single(extendedHash(pullRequestHeadIdentityPrefix)), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "Plan selection and publication of the original pull request's head, including its first observation under a new repository name.",
-		ChanceMeeting: chance64,
-		Statements:    []Statement{{Exclusive, Transaction, pullRequestHeadIdentitiesSQL}},
+		Name: "pull-request-head-identity", Key: single(extendedHash(pullRequestHeadIdentityPrefix)), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:            "Plan selection and publication of the original pull request's head, including its first observation under a new repository name.",
+		ChanceMeeting:     chance64,
+		Statements:        []Statement{{Exclusive, Transaction, pullRequestHeadIdentitiesSQL}, {Tried, Transaction, pullRequestHeadIdentityTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "72e6d200"}},
 	}
 	MergeWindowPostBudget = Row{
 		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -410,19 +413,20 @@ var (
 		StatementCaptures: []StatementCapture{{Tried, Transaction, "a2ce8e9a"}},
 	}
 	ExternalLink = Row{
-		Name: "external-link", Key: single(extendedHash("external-link:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One GitHub issue's link to a Dispatch issue: an import's create and a PATCH that writes external links each take it for every GitHub issue they name before they read which issue already links it, so two writes never both link one GitHub issue.",
-		ChanceMeeting: chance64,
-		KeyCapturedAt: "3d5945b4",
-		Statements:    []Statement{{Exclusive, Transaction, externalLinkSQL}},
+		Name: "external-link", Key: single(extendedHash("external-link:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:            "One GitHub issue's link to a Dispatch issue: an import's create and a PATCH that writes external links each take it for every GitHub issue they name before they read which issue already links it, so two writes never both link one GitHub issue.",
+		ChanceMeeting:     chance64,
+		KeyCapturedAt:     "3d5945b4",
+		Statements:        []Statement{{Exclusive, Transaction, externalLinkSQL}, {Tried, Transaction, externalLinkTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "72e6d200"}},
 	}
 	ProvenSessions = Row{
 		Name: "proven-sessions", Key: pair(hashName("dispatch-proven-sessions"), hashInput("")), Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards:            "One project's proven-sessions setting: a write of the setting holds it exclusive, and an issue's status or parent write holds it shared before it reads the setting, so no write decides by a setting that another write is changing.",
 		ChanceMeeting:     chance32,
 		KeyCapturedAt:     "2f20b6e8",
-		Statements:        []Statement{{Exclusive, Transaction, provenSessionsSQL}, {Shared, Transaction, provenSessionsShared}, {Tried, Transaction, provenSessionsTry}},
-		StatementCaptures: []StatementCapture{{Tried, Transaction, "dfad8d55"}},
+		Statements:        []Statement{{Exclusive, Transaction, provenSessionsSQL}, {Shared, Transaction, provenSessionsShared}, {Tried, Transaction, provenSessionsTry}, {Tried, Transaction, provenSessionsSharedTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "dfad8d55"}, {Tried | Shared, Transaction, "72e6d200"}},
 	}
 	EventIDsRaise = Row{
 		Name: "event-ids-raise", Key: single(hashName("dispatch-event-ids")), Modes: Tried, Scopes: Transaction, Extent: Deployment,

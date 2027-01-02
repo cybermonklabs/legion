@@ -5,29 +5,61 @@ package store
 import (
 	"context"
 	"errors"
-	"fmt"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func awaitLineFor(t *testing.T, database *Store, process *turnProcess, lock AdvisoryLock) {
+func awaitLineFor(t *testing.T, database *Store, process *turnProcess, key advisorystore.TakeKey) {
 	t.Helper()
 	reads := turnBackground(t)
-	testwait.Eventually(t, process.name+" to stand in line for "+lock.Arg, func() bool {
+	classid, objid, objsubid := lockOfKey(t, database, key)
+	testwait.Eventually(t, process.name+" to stand in line for "+key.Text, func() bool {
 		var stands bool
 		if err := database.Pool.QueryRow(reads, `select exists (select 1 from pg_locks l join pg_stat_activity a on a.pid = l.pid
-			where a.datname = current_database() and a.application_name = $2 and l.locktype = 'advisory' and not l.granted and l.objid::bigint = (`+lock.Key+`)::bigint & 4294967295)`,
-			lock.Arg, process.name).Scan(&stands); err != nil {
+			where a.datname = current_database() and a.application_name = $1 and l.locktype = 'advisory' and not l.granted
+				and l.classid = $2::bigint::oid and l.objid = $3::bigint::oid and l.objsubid = $4)`,
+			process.name, classid, objid, objsubid).Scan(&stands); err != nil {
 			t.Fatalf("read who stands in line: %v", err)
 		}
 		return stands
 	})
+}
+
+func lockOfKey(t *testing.T, database *Store, key advisorystore.TakeKey) (classid, objid int64, objsubid int16) {
+	t.Helper()
+	first, second, two := keyNumbers(t, database, key)
+	if two {
+		return int64(uint32(first)), int64(uint32(second)), 2
+	}
+	return int64(uint64(first) >> 32), int64(uint32(first)), 1
+}
+
+func keyNumbers(t *testing.T, database *Store, key advisorystore.TakeKey) (first, second int64, two bool) {
+	t.Helper()
+	rows, err := database.Pool.Query(turnBackground(t), "select "+key.SQL, key.Args...)
+	if err != nil {
+		t.Fatalf("read the numbers of %s: %v", key.Text, err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatalf("read the numbers of %s: %v", key.Text, rows.Err())
+	}
+	values, err := rows.Values()
+	if err != nil {
+		t.Fatalf("read the numbers of %s: %v", key.Text, err)
+	}
+	if len(values) == 2 {
+		return int64(values[0].(int32)), int64(values[1].(int32)), true
+	}
+	return values[0].(int64), 0, false
 }
 
 func TestAWriteOfAFreeIssueGoesWhileTwoStepsWaitBeforeIt(t *testing.T) {
@@ -63,7 +95,7 @@ func TestAStepThatStandsForItsFirstLockLetsAWriteOfItsOtherOneGo(t *testing.T) {
 	limits := quickTurns
 	limits.Round = time.Hour
 	process := newTurnProcess(t, database, "step-first-lock", limits)
-	pull := AdvisoryLock{Key: "hashtext('pull-request:' || $1)", Arg: "7002"}
+	pull := advisorystore.LockPullRequestLinkRead("acme/widgets", 7002)
 	releaseIssue := holdOutside(t, database, issues[0])
 	step := process.startStep(turnBackground(t), BackgroundStep{
 		Name: "pull-request-heads", GiveWay: -1, Work: noWork,
@@ -76,7 +108,7 @@ func TestAStepThatStandsForItsFirstLockLetsAWriteOfItsOtherOneGo(t *testing.T) {
 	})
 	process.awaitCounts("the step in line for the held issue", turnCounts{inLine: 1})
 	releasePull := standOutside(t, database, pull)
-	awaitLineFor(t, database, process, pull)
+	awaitLineFor(t, database, process, pull.Keys()[0])
 	releaseIssue()
 	write := process.start(turnRequestContext(t), "a write of the free issue", lockEach(issues[0]))
 	requireTurnCommit(t, process.granted(write, "the write of the free issue while another process has the pull request"))
@@ -87,44 +119,72 @@ func TestAStepThatStandsForItsFirstLockLetsAWriteOfItsOtherOneGo(t *testing.T) {
 
 func TestAStepThatLearnsASecondLockOfAListTakesThemInTheOrderOfTheirKeys(t *testing.T) {
 	t.Parallel()
-	const pulls, branches = "hashtext('pull-request:' || $1)", "hashtext('branch:' || $1)"
+	const repo = "acme/widgets"
+	pull := func(head int) advisorystore.Take { return advisorystore.LockPullRequestLinkRead(repo, head) }
+	marks := func(mode advisorystore.Mode) func(head int) advisorystore.Take {
+		return func(head int) advisorystore.Take { return advisorystore.LockPersonMarks(strconv.Itoa(head), mode) }
+	}
+	each := func(heads []int, take func(head int) advisorystore.Take) []advisorystore.Take {
+		takes := make([]advisorystore.Take, len(heads))
+		for i, head := range heads {
+			takes[i] = take(head)
+		}
+		return takes
+	}
+	pulls := func(ctx context.Context, tx pgx.Tx, heads []int) error {
+		return LockAdvisories(ctx, tx, each(heads, pull)...)
+	}
 	for _, test := range []struct {
 		name string
-		lock func(ctx context.Context, tx pgx.Tx, heads []string) error
+		key  func(head int) advisorystore.Take
+		lock func(ctx context.Context, tx pgx.Tx, heads []int) error
 	}{
-		{"alone", func(ctx context.Context, tx pgx.Tx, heads []string) error {
-			return LockAdvisories(ctx, tx, pulls, heads)
+		{"alone", pull, pulls},
+		{"shared", marks(advisorystore.Exclusive), func(ctx context.Context, tx pgx.Tx, heads []int) error {
+			return LockAdvisories(ctx, tx, each(heads, marks(advisorystore.Shared))...)
 		}},
-		{"shared", func(ctx context.Context, tx pgx.Tx, heads []string) error {
-			return LockAdvisoriesShared(ctx, tx, pulls, heads)
-		}},
-		{"behind the branches of their repositories", func(ctx context.Context, tx pgx.Tx, heads []string) error {
-			if err := LockAdvisoriesShared(ctx, tx, branches, heads); err != nil {
+		{"behind the branches of their repositories", pull, func(ctx context.Context, tx pgx.Tx, heads []int) error {
+			branches := make([]string, len(heads))
+			for i, head := range heads {
+				branches[i] = "acme/" + strconv.Itoa(head)
+			}
+			if err := LockAdvisories(ctx, tx, advisorystore.LockRepositoryHeadWrites(branches)); err != nil {
 				return err
 			}
-			return LockAdvisories(ctx, tx, pulls, heads)
+			return pulls(ctx, tx, heads)
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
-			later, earlier := AdvisoryLock{Key: pulls}, AdvisoryLock{Key: pulls}
-			if err := database.Pool.QueryRow(turnBackground(t), `
-				select x.n::text, y.n::text from generate_series(1, 50) as x(n), generate_series(1, 50) as y(n)
-				where hashtext('pull-request:' || y.n::text) < hashtext('pull-request:' || x.n::text) limit 1`).Scan(&later.Arg, &earlier.Arg); err != nil {
-				t.Fatalf("find two pull requests: %v", err)
+			numbers := make([][2]int64, 51)
+			for head := 1; head <= 50; head++ {
+				first, second, _ := keyNumbers(t, database, test.key(head).Keys()[0])
+				numbers[head] = [2]int64{first, second}
+			}
+			later, earlier := 0, 0
+			for x := 1; later == 0 && x <= 50; x++ {
+				for y := 1; y <= 50; y++ {
+					if numbers[y][0] < numbers[x][0] || numbers[y][0] == numbers[x][0] && numbers[y][1] < numbers[x][1] {
+						later, earlier = x, y
+						break
+					}
+				}
+			}
+			if later == 0 {
+				t.Fatal("find two heads whose keys stand in the other order")
 			}
 			limits := quickTurns
 			limits.GiveWay, limits.Round, limits.Partial = -1, time.Hour, time.Hour
 			process := newTurnProcess(t, database, "step-list", limits)
-			releaseLater := holdAdvisoryOutside(t, database, later)
+			releaseLater := holdAdvisoryOutside(t, database, test.key(later))
 			var learns atomic.Bool
 			step := process.startStep(turnBackground(t), BackgroundStep{
 				Name: "stored-attribution", Hold: -1, Work: noWork,
 				Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
-					heads := []string{later.Arg}
+					heads := []int{later}
 					if learns.Load() {
-						heads = append(heads, earlier.Arg)
+						heads = append(heads, earlier)
 					}
 					return test.lock(ctx, tx, heads)
 				},
@@ -137,12 +197,12 @@ func TestAStepThatLearnsASecondLockOfAListTakesThemInTheOrderOfTheirKeys(t *test
 				t.Fatalf("open the other process's transaction: %v", err)
 			}
 			defer func() { _ = other.Rollback(context.Background()) }()
-			if err := LockAdvisory(own, other, earlier); err != nil {
+			if err := LockAdvisory(own, other, test.key(earlier)); err != nil {
 				t.Fatalf("lock the first pull request in the other process: %v", err)
 			}
 			releaseLater()
-			awaitLineFor(t, database, process, earlier)
-			if err := LockAdvisory(own, other, later); err != nil {
+			awaitLineFor(t, database, process, test.key(earlier).Keys()[0])
+			if err := LockAdvisory(own, other, test.key(later)); err != nil {
 				t.Errorf("the other process, which takes the pull requests in the order of their keys: %v", err)
 			}
 			_ = other.Rollback(context.Background())
@@ -239,16 +299,22 @@ func TestARefusalNamesTheIssueThatIsBusyAtTheEnd(t *testing.T) {
 
 func TestOthersShareALockThatAWriterInLineOnlyFoundBusy(t *testing.T) {
 	t.Parallel()
-	const marks = "hashtext('turn-test-marks:' || $1)"
+	marks := func(person string) advisorystore.Take {
+		return advisorystore.LockPersonMarks(person, advisorystore.Exclusive)
+	}
 	share := func(ctx context.Context, tx pgx.Tx, people ...string) error {
-		return LockAdvisoriesShared(ctx, tx, marks, people)
+		takes := make([]advisorystore.Take, len(people))
+		for i, person := range people {
+			takes[i] = advisorystore.LockPersonMarks(person, advisorystore.Shared)
+		}
+		return LockAdvisories(ctx, tx, takes...)
 	}
 	t.Run("while it stands for its issue", func(t *testing.T) {
 		t.Parallel()
 		database, issue := openTestStore(t), turnIssues(1)[0]
 		process := newTurnProcess(t, database, "turn-shared-issue", defaultTurnLimits)
-		issueLock := AdvisoryLock{Key: "hashtext($1)", Arg: issue.LockKey()}
-		releaseIssue, releaseMarks := holdOutside(t, database, issue), holdAdvisoryOutside(t, database, AdvisoryLock{Key: marks, Arg: "bob"})
+		issueKey := ownerKeys([]Owner{issue})[0]
+		releaseIssue, releaseMarks := holdOutside(t, database, issue), holdAdvisoryOutside(t, database, marks("bob"))
 		foundMarks := make(chan struct{}, 100)
 		writer := process.start(turnRequestContext(t), "the writer of the issue", func(ctx context.Context, tx pgx.Tx) error {
 			if err := LockOwner(ctx, tx, issue); err != nil {
@@ -258,11 +324,11 @@ func TestOthersShareALockThatAWriterInLineOnlyFoundBusy(t *testing.T) {
 			foundMarks <- struct{}{}
 			return err
 		})
-		awaitLineFor(t, database, process, issueLock)
-		releaseNext := standOutside(t, database, AdvisoryLock{Key: fmt.Sprintf("%d, hashtext($1)", OwnerLockNamespace), Arg: issue.LockKey()})
+		awaitLineFor(t, database, process, issueKey)
+		releaseNext := standOutside(t, database, advisorystore.OwnerLocks(advisorystore.Exclusive, []string{issue.LockKey()}))
 		releaseIssue()
 		_ = testwait.Receive(t, "the writer to find the marks busy", foundMarks)
-		awaitLineFor(t, database, process, issueLock)
+		awaitLineFor(t, database, process, issueKey)
 		releaseMarks()
 		other := process.start(turnRequestContext(t), "a writer that shares the marks", func(ctx context.Context, tx pgx.Tx) error { return share(ctx, tx, "bob") })
 		requireTurnCommit(t, process.granted(other, "the writer that shares the free marks"))
@@ -278,14 +344,14 @@ func TestOthersShareALockThatAWriterInLineOnlyFoundBusy(t *testing.T) {
 		var first, second string
 		if err := database.Pool.QueryRow(turnBackground(t), `
 			select x.n::text, y.n::text from generate_series(1, 50) as x(n), generate_series(1, 50) as y(n)
-			where hashtext('turn-test-marks:' || x.n::text) < hashtext('turn-test-marks:' || y.n::text) limit 1`).Scan(&first, &second); err != nil {
+			where hashtext(x.n::text) < hashtext(y.n::text) limit 1`).Scan(&first, &second); err != nil {
 			t.Fatalf("find two people: %v", err)
 		}
 		start := func(what string, people ...string) <-chan turnWriteResult {
 			return process.start(turnRequestContext(t), what, func(ctx context.Context, tx pgx.Tx) error { return share(ctx, tx, people...) })
 		}
-		releaseFirst := holdAdvisoryOutside(t, database, AdvisoryLock{Key: marks, Arg: first})
-		releaseSecond := holdAdvisoryOutside(t, database, AdvisoryLock{Key: marks, Arg: second})
+		releaseFirst := holdAdvisoryOutside(t, database, marks(first))
+		releaseSecond := holdAdvisoryOutside(t, database, marks(second))
 		both := start("the writer of both", second, first)
 		process.awaitCounts("the writer of both in line", turnCounts{inLine: 1})
 		releaseSecond()

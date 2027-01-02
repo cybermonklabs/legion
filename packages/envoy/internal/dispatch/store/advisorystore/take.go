@@ -431,6 +431,63 @@ func LockExternalIssueCreation(reference string) Take {
 	return take(&IssueCreateExternal, Exclusive, Transaction, reference, reference)
 }
 
+// LockExternalLink takes the lock of one GitHub issue's link, which link names, before a write
+// reads which issue links it.
+func LockExternalLink(link string) Take { return TakeOf(&ExternalLink, Exclusive, Transaction, link) }
+
+// LockProvenSessions takes the lock of project's proven-sessions setting in mode: exclusive for a
+// write of the setting, shared for a write that reads it.
+func LockProvenSessions(project string, mode Mode) Take {
+	return TakeOf(&ProvenSessions, mode, Transaction, project)
+}
+
+// LockAgentArtifacts takes the lock of an agent session's artifact additions.
+func LockAgentArtifacts(session string) Take {
+	return TakeOf(&AgentArtifacts, Exclusive, Transaction, session)
+}
+
+// LockProjectArtifacts takes the lock of the list of project's own documents.
+func LockProjectArtifacts(project string) Take {
+	return take(&ProjectArtifacts, Exclusive, Transaction, project, project)
+}
+
+// LockGoingPlanWrites takes the lock of one command-bar run's approved writes.
+func LockGoingPlanWrites(run string) Take {
+	return TakeOf(&GoingPlanWrites, Exclusive, Transaction, run)
+}
+
+// LockPersonMarks takes the lock of login's Inbox marks in mode: exclusive for a change of the
+// marks, shared for a write beside the Inbox that reads them.
+func LockPersonMarks(login string, mode Mode) Take {
+	return take(&PersonMarks, mode, Transaction, login, PersonMarksNamespace, login)
+}
+
+// LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
+// write does before it reads the head's row.
+func LockPullRequestLinkRead(repo string, number int) Take {
+	return take(&PullRequestLinkRead, Exclusive, Transaction, linkReadIdentity(repo, int64(number)), repo, number)
+}
+
+// LockRepositoryDefaultBranch takes the default-branch lock of repo exclusive, as a write of the
+// repository's default branch does before it records the branch.
+func LockRepositoryDefaultBranch(repo string) Take {
+	return take(&RepositoryDefaultBranch, Exclusive, Transaction, strings.ToLower(repo), repo)
+}
+
+// LockRepositoryHeadWrites takes the default-branch lock of each of repos shared, in one
+// statement that takes each repository's key once, its name in lower case, in the order of the
+// keys, as a pull request's head write does for its repository and the walk of stored merged pull
+// requests does for the repositories it writes, before their link-read locks.
+func LockRepositoryHeadWrites(repos []string) Take {
+	t := take(&RepositoryDefaultBranch, Shared, Transaction, "", repos)
+	t.keys = make([]string, 0, len(repos))
+	for _, repo := range repos {
+		t.keys = append(t.keys, strings.ToLower(repo))
+	}
+	t.keys = distinctKeys(t.keys)
+	return t
+}
+
 // TryRecipientsCatchUp tries the deployment's recipients catch-up cursor for one transaction.
 func TryRecipientsCatchUp() Take {
 	return take(&RecipientsCatchUp, Tried, Transaction, "")

@@ -400,10 +400,10 @@ var insertHeadForAttribution = `
 	on conflict (lower(repo), number) do nothing`
 
 // LockPullRequestHead takes, in tx, the lock every write of repo#number's head row takes
-// (store.PullRequestHeadLockOf), held to tx's end: a writer outside this package that must not write
-// while the pull request's head moves takes it before it reads the row, and a head write waits for
-// it, so either that writer's read and write come before the move or the move comes before its
-// read.
+// (advisorystore.LockPullRequestLinkRead), held to tx's end: a writer outside this package that
+// must not write while the pull request's head moves takes it before it reads the row, and a head
+// write waits for it, so either that writer's read and write come before the move or the move comes
+// before its read.
 func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
 	if err := lockHeadLinkReadOf(ctx, tx, repo, number); err != nil {
 		return fmt.Errorf("lock the head of %s#%d: %w", repo, number, err)
@@ -412,7 +412,7 @@ func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int
 }
 
 func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	return store.LockAdvisory(ctx, tx, store.PullRequestHeadLockOf(repo, number))
+	return store.LockAdvisory(ctx, tx, advisorystore.LockPullRequestLinkRead(repo, number))
 }
 
 func lockObservedPullHead(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
@@ -445,12 +445,8 @@ func LockPullRequestHeadWrites(ctx context.Context, tx pgx.Tx, pulls []report.Re
 }
 
 func lockNamedPullHeads(ctx context.Context, tx pgx.Tx, repositories []string, numbers []int, repositoryIDs, pullIDs []int64) error {
-	args := make([]string, len(repositories))
-	for i, repository := range repositories {
-		args[i] = store.PullRequestHeadLockArg(repository, numbers[i])
-	}
 	var storedRepositoryIDs, storedPullIDs []int64
-	if err := store.LockAdvisoriesAndRead(ctx, tx, store.PullRequestHeadAdvisoryKey, args, `
+	if err := store.LockAdvisoriesAndRead(ctx, tx, []advisorystore.Take{advisorystore.LockPullRequestLinkReadPairs(repositories, numbers)}, `
 		select coalesce(array_agg(stored.pull_repository_id), '{}'), coalesce(array_agg(stored.pull_request_id), '{}')
 		from (select distinct h.pull_repository_id, h.pull_request_id
 			from unnest($1::text[], $2::int[]) as named(repo, number)
@@ -460,8 +456,7 @@ func lockNamedPullHeads(ctx context.Context, tx pgx.Tx, repositories []string, n
 		return err
 	}
 	repositoryIDs, pullIDs = append(repositoryIDs, storedRepositoryIDs...), append(pullIDs, storedPullIDs...)
-	return store.LockAdvisories(ctx, tx, advisorystore.PullRequestHeadIdentityAdvisoryKey,
-		advisorystore.PullRequestHeadIdentityArgs(repositoryIDs, pullIDs))
+	return store.LockAdvisories(ctx, tx, advisorystore.LockPullRequestHeadIdentities(repositoryIDs, pullIDs))
 }
 
 const upsertHeadNewIdentity = `($20::bigint > 0 and $21::bigint > 0 and ($28::boolean or $6 <> 'merged' or $15 <> ''))`

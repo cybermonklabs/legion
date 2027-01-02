@@ -6,42 +6,29 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
-// LockAdvisory takes lock for tx's transaction. It waits as ExecLockWait does, and only tries while
-// BeginInTurn opens the transaction.
-func LockAdvisory(ctx context.Context, tx pgx.Tx, lock AdvisoryLock) error {
-	return lockAdvisories(ctx, tx, []turnLock{{advisory: lock}}, turnExclusive, false)
+// LockAdvisory takes the lock of take, a take of the lock registry, in its mode, Exclusive or Shared,
+// for tx's transaction: the registry's wait over its key (advisorystore.WaitKeys), which waits as
+// ExecLockWait does. While BeginInTurn opens the transaction it only tries the key, with the row's
+// try in that mode (advisorystore.TryKeys), and it panics for a row that lists no such try
+// (advisorystore.Row.Tries).
+func LockAdvisory(ctx context.Context, tx pgx.Tx, take advisorystore.Take) error {
+	return lockAdvisories(ctx, tx, []advisorystore.Take{take}, false, nil)
 }
 
-// LockAdvisoryShared takes lock as LockAdvisory does, and stands beside each other write that shares it.
-func LockAdvisoryShared(ctx context.Context, tx pgx.Tx, lock AdvisoryLock) error {
-	return lockAdvisories(ctx, tx, []turnLock{{advisory: lock}}, turnShared, false)
+// LockAdvisories takes the keys of takes, takes of one row in one mode, each key once, as
+// LockAdvisory takes one. Those that it waits for, it takes in the order of their keys.
+func LockAdvisories(ctx context.Context, tx pgx.Tx, takes ...advisorystore.Take) error {
+	return lockAdvisories(ctx, tx, takes, true, nil)
 }
 
-// LockAdvisories takes the lock of each of args under one key, as LockAdvisory takes one. Those that
-// it waits for, it takes in the order of their keys.
-func LockAdvisories(ctx context.Context, tx pgx.Tx, key string, args []string) error {
-	return lockAdvisories(ctx, tx, advisoriesOf(AdvisoryLock{Key: key}, args), turnExclusive, true)
-}
-
-// LockAdvisoriesAndRead takes the locks as LockAdvisories does and then scans the one row of read into
-// dest. While BeginInTurn opens the transaction, both go in one round trip.
-func LockAdvisoriesAndRead(ctx context.Context, tx pgx.Tx, key string, args []string, read string, readArgs []any, dest ...any) error {
-	locks := advisoriesOf(AdvisoryLock{Key: key}, args)
-	if turn := openingTurn(tx); turn != nil && len(locks) != 0 {
-		return turn.take(ctx, tx, locks, turnExclusive, true, &guardedRead{sql: read, args: readArgs, dest: dest})
-	}
-	if err := lockAdvisories(ctx, tx, locks, turnExclusive, true); err != nil {
-		return err
-	}
-	return tx.QueryRow(ctx, read, readArgs...).Scan(dest...)
-}
-
-// LockAdvisoriesShared takes the locks as LockAdvisories does, and stands beside each other write that
-// shares them.
-func LockAdvisoriesShared(ctx context.Context, tx pgx.Tx, key string, args []string) error {
-	return lockAdvisories(ctx, tx, advisoriesOf(AdvisoryLock{Key: key}, args), turnShared, true)
+// LockAdvisoriesAndRead takes the keys as LockAdvisories does and then scans the one row of read into
+// dest, in one batch with the keys' statement.
+func LockAdvisoriesAndRead(ctx context.Context, tx pgx.Tx, takes []advisorystore.Take, read string, readArgs []any, dest ...any) error {
+	return lockAdvisories(ctx, tx, takes, true, &guardedRead{sql: read, args: readArgs, dest: dest})
 }
 
 func advisoriesOf(lock AdvisoryLock, args []string) []turnLock {
@@ -53,15 +40,60 @@ func advisoriesOf(lock AdvisoryLock, args []string) []turnLock {
 	return locks
 }
 
-func lockAdvisories(ctx context.Context, tx pgx.Tx, locks []turnLock, mode turnMode, listed bool) error {
-	if len(locks) == 0 {
-		return nil
+func lockAdvisories(ctx context.Context, tx pgx.Tx, takes []advisorystore.Take, listed bool, read *guardedRead) error {
+	var keys []advisorystore.TakeKey
+	if len(takes) == 1 {
+		keys = takes[0].Keys()
+	} else {
+		seen := make(map[string]bool, len(takes))
+		for _, take := range takes {
+			for _, key := range take.Keys() {
+				if !seen[key.Text] {
+					seen[key.Text] = true
+					keys = append(keys, key)
+				}
+			}
+		}
+	}
+	if len(keys) == 0 {
+		if read == nil {
+			return nil
+		}
+		return tx.QueryRow(ctx, read.sql, read.args...).Scan(read.dest...)
+	}
+	mode := turnModeOf(takes[0].Mode())
+	if row := keys[0].Row(); !row.Tries(mode.registry()) {
+		panic("store: " + row.Name + " lists no try in the mode in which it is taken")
 	}
 	if turn := openingTurn(tx); turn != nil {
-		return turn.take(ctx, tx, locks, mode, listed, nil)
+		return turn.take(ctx, tx, turn.writer.keyLocks(keys), mode, listed, read)
 	}
-	statement, args := turnStatement(locks, mode)
-	return ExecLockWait(ctx, tx, statement, args...)
+	_, err := sendKeysWait(ctx, tx, keys, mode.each(len(keys)), read)
+	return err
+}
+
+func sendKeysWait(ctx context.Context, tx pgx.Tx, keys []advisorystore.TakeKey, modes []advisorystore.Mode, read *guardedRead) (readStarted bool, err error) {
+	batch := &LockBatch{}
+	if len(keys) > 0 {
+		restore := queueLiftDefaultStatementTimeout(&batch.batch)
+		batch.QueueKeys(advisorystore.WaitKeys(keys, modes))
+		restore()
+	}
+	var readErr error
+	if read != nil {
+		batch.Queue(read.sql, read.args...).Query(func(rows pgx.Rows) error {
+			readStarted = true
+			readErr = (batchRow{rows: rows}).Scan(read.dest...)
+			if readErr == pgx.ErrNoRows {
+				return nil
+			}
+			return readErr
+		})
+	}
+	if err := SendBatch(ctx, tx, batch); err != nil {
+		return readStarted, err
+	}
+	return readStarted, readErr
 }
 
 // LockRows runs sql, a statement that ends with the clause of its row lock (for update, for share),
