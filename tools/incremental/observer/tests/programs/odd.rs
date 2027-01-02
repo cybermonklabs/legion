@@ -2129,6 +2129,11 @@ pub fn main() {
             );
         },
         "netlink-over" => unsafe { println!("{}", asks_over(s(1).parse().unwrap(), RTM_GETROUTE, false)) },
+        "wireless" => unsafe {
+            let mut of: ifreq = std::mem::zeroed();
+            of.ifr_name[..2].copy_from_slice(&[b'l' as _, b'o' as _]);
+            println!("{}", ioctl(socket(AF_INET, SOCK_DGRAM, 0), 0x8b01, &raw mut of));
+        },
         "raw-socket" => unsafe { println!("{}", socket(AF_INET, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_ICMP)) },
         // Wants to be told when an interface changes.
         "netlink-news" => unsafe {

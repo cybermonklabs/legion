@@ -185,8 +185,8 @@ pub fn build(stop: u32, blind: &[c_long], ends_stop: bool) -> Filter {
     body.extend([go, no]);
     block(&mut p, SYS_fcntl, &body);
     block(&mut p, SYS_flock, &[i(LD, 0, 0, 24), i(JEQ, 0, 1, LOCK_UN as u32), go, no]);
-    // ioctl 0x89xx asks about network interfaces; the rest works on a descriptor already seen.
-    block(&mut p, SYS_ioctl, &[i(LD, 0, 0, 24), i(JGE, 0, 2, 0x8900), i(JGT, 1, 0, 0x89ff), no, go]);
+    // ioctl 0x89xx asks about network interfaces, and 0x8Bxx about wireless ones; the rest works on a descriptor already seen.
+    block(&mut p, SYS_ioctl, &[i(LD, 0, 0, 24), i(JGE, 0, 2, 0x8900), i(JGT, 1, 0, 0x8bff), no, go]);
     // clone stops where it makes a process and no thread, and where a thread gets a network or other answers of its own.
     // clone3 has its flags in memory, so it always stops.
     let (thread, world) = (CLONE_THREAD as u32, (CLONE_NEWNET | CLONE_NEWNS | crate::world::OTHER_ANSWERS) as u32);
@@ -315,6 +315,15 @@ mod tests {
         ] {
             let args = [family as u64, kind as u64, 0, 0, 0, 0];
             assert_eq!(filter.answer(SYS_socket as u32, ARCH_X86_64, args), wants, "socket {family} {kind}");
+        }
+        for (what, wants) in [
+            (0x5401, RET_ALLOW),
+            (0x8912, RET_USER_NOTIF),
+            (0x8b01, RET_USER_NOTIF),
+            (0x8bff, RET_USER_NOTIF),
+            (0x8c00, RET_ALLOW),
+        ] {
+            assert_eq!(filter.answer(SYS_ioctl as u32, ARCH_X86_64, [3, what, 0, 0, 0, 0]), wants, "ioctl {what:#x}");
         }
         for (level, what, wants) in [
             (IPPROTO_IPV6, IPV6_V6ONLY, RET_USER_NOTIF),
