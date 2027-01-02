@@ -1130,8 +1130,7 @@ def recover_required_tests(base, head, packages, related, extra_tests, failure):
     candidate_graph = RuleGraph.load(startup_flags=tuple(head_startup()))
     previous = graph_required_tests(previous_graph, {
         label for label in previous_graph.rules
-        if (label_package(label) in packages or named_by(related, label) or label in extra_tests)
-        and (label not in BIOME_TREE_LABELS or label in extra_tests)
+        if label_package(label) in packages or named_by(related, label) or label in extra_tests
     })
     affected = set()
     for graph in (previous_graph, candidate_graph):
