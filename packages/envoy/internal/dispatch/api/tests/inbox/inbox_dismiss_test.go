@@ -495,7 +495,7 @@ func TestDismissedPagesFromItsCursor(t *testing.T) {
 			t.Fatalf("row %d carries no dismissal mark: %#v", index, row)
 		}
 	}
-	from := apiinbox.MyRepliesCursorOfForTest(page.Items[0])
+	from := apiinbox.MyRepliesCursorOfForTest(page.Items[0].MyReplyRowFields)
 	for query, want := range map[string][]string{
 		"?state=dismissed&before=" + from: {threads[1], threads[0]},
 		"?state=dismissed&limit=1":        {threads[2]},

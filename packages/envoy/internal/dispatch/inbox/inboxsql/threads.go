@@ -70,9 +70,9 @@ var (
 // one row per issue whatever they start from, and a distinct here is a sort the planner may put
 // over the page, which no Reply read may make (replies_plan_test.go). An ask's thread carries its
 // ask's type (askrows.Type), and every thread its newest write by an agent session that is not
-// deleted (agent_write), which is where a check-in's report stands. The subject and newest write
-// resolve against documents for the reader whose credential param binds.
-func MyRepliesPageRestFor(param string) string {
+// deleted (agent_write), which is where a check-in's report stands. The viewer judges the
+// newest agent write's sight, and param binds the credential for named documents and references.
+func MyRepliesPageRestFor(param, viewer string) string {
 	return `
 	subjects as (
 		select p.issue_key as key from page p where p.issue_key is not null
@@ -155,13 +155,17 @@ func MyRepliesPageRestFor(param string) string {
 	left join lateral (
 		select max(to_char(w.created_at at time zone 'UTC', 'YYYYMMDDHH24MISSUS') || w.kind || w.id::text) as newest
 		from (
-			select a.id, 'ask' as kind, a.author, a.created_at where p.kind = 'ask' and a.id is not null
+			select a.id, 'ask' as kind, a.author, a.created_at
+			where p.kind = 'ask' and a.id is not null and ` + refs.VisibleKind("ask", "a.id::text", param) + `
+			  and exists (select 1 from ` + askrows.Seen(viewer, askrows.ID) + ` seen where seen.id = a.id)
 			union all
 			select c.id, 'comment', c.author, c.created_at from comments c
 			where p.kind = 'ask' and c.ask_id = p.thread_id and c.deleted_at is null
+			  and ` + replyCommentSight("c", viewer, param) + `
 			union all
 			select c.id, 'comment', c.author, c.created_at from comments c
 			where p.kind = 'comment' and (c.id = p.thread_id or c.reply_to = p.thread_id) and c.deleted_at is null
+			  and ` + replyCommentSight("c", viewer, param) + `
 		) w
 		where w.author->>'kind' = 'session'
 	) agent_newest on true
@@ -177,6 +181,10 @@ func MyRepliesPageRestFor(param string) string {
 	left join issues i on i.key = p.issue_key
 	` + refs.IssuePriorityJoin + `
 	left join artifacts ar on ar.id = p.artifact_id`
+}
+
+func replyCommentSight(alias, viewer, credential string) string {
+	return access.PostClause(alias, viewer) + ` and ` + refs.VisibleKind("comment", alias+`.id::text`, credential)
 }
 
 // MyCheckInRows are the caller's ($1) rows of the threads that have a check-in that is not
@@ -206,25 +214,25 @@ const reportPartHeading = `(?:^|[\r\n])(?:` +
 	`(?:[[:blank:]]*:|(?:[[:blank:]]+#+)?[[:blank:]]*(?:[\r\n]|$)))`
 
 // PageCheckIns reads the standing and report candidates of each thread's live check-in
-// ($1, uuid[]). The viewer ($2) and acting credential ($3) decide sight. It keeps the newest
-// marked comment with a form heading and up to eight unmarked ones with headings, in post order.
+// ($1, uuid[]). The viewer ($2) and acting credential ($3) decide sight. It keeps up to eight
+// marked and eight unmarked comments with form headings, ordered by posting time and id.
 // An edit can keep the mark on a plain reply, so both kinds need headings. If none of the
 // candidates parses, the flag is false. The thread key comes last.
 var PageCheckIns = `
 	select ` + checkins.RowColumns + `, ` + checkins.SilentSinceSQL + `,
 	       array(
 		with candidates as materialized (
-			select c.id, c.body, c.created_at, c.check_in_id is not null as recorded
+			select c.id, ` + refs.StatusCommentBodySQL("c.body", "c.author", "$2") + ` as body,
+			       c.created_at, c.check_in_id is not null as recorded
 			from public.comments c
 			where (c.id = ci.thread_id or c.reply_to = ci.thread_id) and c.deleted_at is null
 			  and c.author->>'kind' <> 'user'
 			  and c.body ~* '` + reportPartHeading + `'
-			  and ` + access.ProjectClause("c.project_key", "$2") + `
-			  and ` + refs.VisibleKind("comment", "c.id::text", "$3") + `
+			  and ` + replyCommentSight("c", "$2", "$3") + `
 		)
 		select jsonb_build_object('body', c.body, 'recorded', c.recorded)
 		from (
-			(select * from candidates where recorded order by created_at desc, id desc limit 1)
+			(select * from candidates where recorded order by created_at desc, id desc limit 8)
 			union all
 			(select * from candidates where not recorded order by created_at desc, id desc limit 8)
 		) c

@@ -172,6 +172,29 @@ func (p sightPlanter) plantCheckIn() {
 	recorded := p.signed(http.MethodPost, path, map[string]any{"check_in_id": id})
 	apitest.RequireTaken(p.t, "plant a reminder for HIDDEN's check-in", recorded, http.StatusCreated)
 	p.exec("bring HIDDEN's check-in due again", `update check_ins set anchor_at = now() - interval '1 day' where id = $1`, id)
+
+	seen := p.f.Seen
+	assigned := testserver.NewPersonsAgent(p.t, p.f.Rig, apitest.SightControl, p.f.Hidden.Key)
+	p.exec("place the agent assigned to SEEN's check-in in HIDDEN",
+		`insert into session_projects (session_id, project_key) values ($1, $2)`, assigned.Token, p.f.Hidden.Key)
+	p.f.PlantedIDs["session"] = append(p.f.PlantedIDs["session"], assigned.Token)
+	p.f.WalkMarkers = append(p.f.WalkMarkers, assigned.Token)
+	if err := p.tour.Database.Pool.QueryRow(p.t.Context(), `
+		insert into check_ins (issue_key, thread_id, owner_login, session_id, prompt, interval_hours, state, anchor_at, created_at, updated_at)
+		values ($1, $2, $3, $4, 'Report here.', 2, 'active', now() - interval '1 day', now(), now())
+		returning id::text`,
+		seen.Issue, seen.Comment, apitest.SightControl, assigned.Token).Scan(&id); err != nil {
+		p.t.Fatalf("plant SEEN's check-in for HIDDEN's agent: %v", err)
+	}
+	path = "/api/v2/issues/" + seen.Issue
+	recorded = p.f.ServeAgent(p.t, assigned, http.MethodPost, path+"/check-in/reminders", map[string]any{"check_in_id": id}, uuid.NewString())
+	apitest.RequireTaken(p.t, "plant a reminder for SEEN's check-in", recorded, http.StatusCreated)
+	for _, include := range []string{"check_in", "check_in_reminders"} {
+		p.call(http.MethodGet+" "+sightIssueV2, path, url.Values{"include": {include}}, seen.Issue)
+	}
+	query := url.Values{"include": {"check_in"}, "key": {seen.Issue}}
+	p.call("GET /api/v2/issues", "/api/v2/issues", query)
+	p.call("GET /api/v2/projects/{key}/issues", "/api/v2/projects/"+seen.Key+"/issues", query, seen.Key)
 }
 
 type sightKept struct {
