@@ -5,6 +5,7 @@ import {
   type ReactNode,
   useCallback,
   useContext,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -13,7 +14,12 @@ import { createPortal } from "react-dom";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { ItemChip } from "./ItemChip";
 import type { TransformReferenceAnchors } from "./markdown-anchors";
-import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
+import {
+  loadedTablePart,
+  type MarkdownEngine,
+  markdownClassName,
+  type SoftBreaks,
+} from "./markdown-engine";
 import { ATTACH_BATCH } from "./markdown-paint";
 import { nodeCount } from "./node-count";
 import { paintAgentInlineMarkdown, paintInlineMarkdown } from "./paint-inline-markdown";
@@ -55,6 +61,7 @@ export function finishBlock(element: HTMLElement): void {
       paragraph.replaceWith(...paragraph.childNodes);
     }
   }
+  if (element.querySelector("table") !== null) loadedTablePart()?.frameTables(element);
 }
 
 export function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
@@ -63,16 +70,35 @@ export function markFirstTextBlock(root: HTMLElement, marker: string | null): vo
   }
 }
 
-const paintBlock: PaintMarkdown = (element, parsed, { serializer }, taskComments, beforeAttach) => {
+const paintBlock: PaintMarkdown = (
+  element,
+  parsed,
+  { serializer },
+  taskComments,
+  beforeAttach,
+  tableKey
+) => {
   if (typeof __DISPATCH_TEST_HOOKS__ !== "undefined" && __DISPATCH_TEST_HOOKS__) {
     window.__taskDrawingProbe?.("paintBlock", parsed, taskComments);
   }
-  const fragment = serializer.serializeFragment(drawnTree(parsed, taskComments).content);
+  const drawn = drawnTree(parsed, taskComments);
+  const marking = blockSerializer(serializer, drawn, tableKey);
+  const fragment = marking.serializeFragment(drawn.content);
   beforeAttach?.(fragment);
   element.replaceChildren(fragment);
   finishBlock(element);
   markFirstTextBlock(element, element.getAttribute("elementtiming"));
 };
+
+function blockSerializer(
+  serializer: MarkdownEngine["serializer"],
+  drawn: ProseMirrorNode,
+  tableKey: string | undefined
+): MarkdownEngine["serializer"] {
+  return tableKey === undefined
+    ? serializer
+    : (loadedTablePart()?.serializerMarkingTables(serializer, drawn) ?? serializer);
+}
 
 function* appendNode(
   parent: Node,
@@ -111,15 +137,17 @@ function* appendNode(
 function* buildBlockInSlices(
   parsed: ProseMirrorNode,
   engine: MarkdownEngine,
-  taskComments: TaskCommentScope
+  taskComments: TaskCommentScope,
+  tableKey?: string
 ): Generator<undefined, HTMLElement> {
   if (typeof __DISPATCH_TEST_HOOKS__ !== "undefined" && __DISPATCH_TEST_HOOKS__) {
     window.__taskDrawingProbe?.("buildBlockInSlices", parsed, taskComments);
   }
   const element = document.createElement("div");
   const drawn = drawnTree(parsed, taskComments);
+  const marking = { ...engine, serializer: blockSerializer(engine.serializer, drawn, tableKey) };
   for (let block = 0; block < drawn.childCount; block += 1) {
-    yield* appendNode(element, drawn.child(block), engine);
+    yield* appendNode(element, drawn.child(block), marking);
   }
   finishBlock(element);
   return element;
@@ -156,12 +184,13 @@ function* replaceBlockInSlices(
   parsed: ProseMirrorNode,
   engine: MarkdownEngine,
   taskComments: TaskCommentScope,
-  beforeAttach?: BeforeMarkdownAttach
+  beforeAttach?: BeforeMarkdownAttach,
+  tableKey?: string
 ): Generator<SliceYield> {
   if (typeof __DISPATCH_TEST_HOOKS__ !== "undefined" && __DISPATCH_TEST_HOOKS__) {
     window.__taskDrawingProbe?.("replaceBlockInSlices", parsed, taskComments);
   }
-  const built = yield* buildBlockInSlices(parsed, engine, taskComments);
+  const built = yield* buildBlockInSlices(parsed, engine, taskComments, tableKey);
   beforeAttach?.(built);
   markFirstTextBlock(built, element.getAttribute("elementtiming"));
   yield;
@@ -280,6 +309,7 @@ type MarkdownBodyProps = {
   source?: TextSource;
   standaloneParagraphs?: boolean;
   surface?: DispatchReadingSurface;
+  tableKey?: string;
   taskComments: TaskCommentScope;
   tree?: DisplayTree;
   wholeText?: boolean;
@@ -298,6 +328,10 @@ type MarkdownBodyProps = {
 export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
   return hostDrawsMarkup(host) ? <PaintedBody {...props} /> : props.markdown;
+}
+
+export function sourceTableKey(source: Pick<TextSource, "kind" | "id">): string {
+  return `${source.kind}:${source.id}`;
 }
 
 function PaintedBody({
@@ -320,6 +354,7 @@ function PaintedBody({
   softBreaks = "space",
   source,
   standaloneParagraphs = false,
+  tableKey,
   taskComments,
   tree,
   variant = "block",
@@ -330,6 +365,8 @@ function PaintedBody({
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
   const asEditor = variant === "editor";
+  const bodyId = useId();
+  const tables = tableKey ?? (source === undefined ? `body${bodyId}` : sourceTableKey(source));
   const classifier = useContext(StandaloneParagraphClassifier);
   const classifyParagraph =
     standaloneParagraphs && !inline && !asEditor && hostLinksReferences(host)
@@ -419,6 +456,7 @@ function PaintedBody({
       rawHtml: "text",
       references,
       softBreaks,
+      tableKey: inline ? undefined : tables,
       tracksDrawnReferences: gathered,
       taskComments,
       transformReferences: drawChips ? takeIssueLinks : undefined,
