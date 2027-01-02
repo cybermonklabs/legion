@@ -376,7 +376,7 @@ func (c *foldStaleReleaseClient) ConfirmTaskLaunch(ctx context.Context, issue, a
 	if err != nil || binding.BindingID != launch.BindingID {
 		return report.Confirmation{}, fmt.Errorf("confirm %v using binding %s: stored binding %s, error %v", id, binding.BindingID, launch.BindingID, err)
 	}
-	return report.Confirmation{Placement: &c.placement}, nil
+	return report.Confirmation{Placement: &c.placement, TaskText: boundTaskText(binding)}, nil
 }
 
 func (c *foldStaleReleaseClient) CloseTaskRelease(ctx context.Context, issue, task string, input dispatch.TaskReleaseClose) (dispatch.TaskRelease, error) {

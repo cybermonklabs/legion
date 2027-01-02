@@ -630,7 +630,7 @@ type importedBehindRelaunch struct {
 	importer *workflowRuntime
 }
 
-func newImportedBehindRelaunch(t *testing.T, tree, session string, generation uint64, left bool, change ...func(*supervise.Claim)) *importedBehindRelaunch {
+func newImportedBehindRelaunch(t *testing.T, tree, session string, generation uint64, message bool, change ...func(*supervise.Claim)) *importedBehindRelaunch {
 	t.Helper()
 	attempt := workflow.StepID(custodyTestIssue, 1, record.StepPlace{Task: "build", Kind: "step", Place: 1}, 0)
 	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: pacedLaunchRepo},
@@ -661,7 +661,7 @@ func newImportedBehindRelaunch(t *testing.T, tree, session string, generation ui
 	if _, err := p.st.PutClaim(p.ctx, left); err != nil {
 		t.Fatal(err)
 	}
-	if left {
+	if message {
 		leaveEarlierMessage(t, p.st, worker)
 	}
 	if _, err := p.st.Pool().Exec(p.ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
