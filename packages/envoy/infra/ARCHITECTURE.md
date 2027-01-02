@@ -60,6 +60,8 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The operator may ask for no information of the mailboxes or of `envoy_fanout`, so the command reads from the refusal of a step-down which server leads, and takes the names of the servers from their StatefulSet or from `--servers`.
   The operator may read a note only by a direct get, which any server answers, also one that is behind.
   So the leader has to confirm the note's number: it names that number as it refuses a write that it can never take.
+  A leader that cannot open the note's storage block answers as if there were no note.
+  So the command asks several times before it believes that there is none, and no answer takes back a number that a server has shown.
   No answer to a read names its server, so a reading counts only between two such refusals that lie closer together than an election.
   Its entry goes out before a note does: an interruption between the two leaves a note, and the next run asks the servers again.
   For a hub outside Kubernetes the operator names one server that stands alone, or the three of a cluster, with `--servers`.
