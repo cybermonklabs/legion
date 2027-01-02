@@ -224,10 +224,6 @@ func startFailedCheckRig(t *testing.T) *failedCheckRig {
 Implement p.
 :::
 
-:::plan_task{#p-review role="reviewer" needs=%[1]q attests=%[1]q pull_request=%[2]q}
-Review p.
-:::
-
 :::plan_task{#p-test role="tester" needs=%[1]q attests=%[1]q pull_request=%[2]q}
 Test p.
 :::
@@ -250,9 +246,6 @@ Implement q.
 	f.p.submit(t, client, report.Facts{Summary: "Implemented p.", Commit: f.pHead, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: f.pPull}})
 	f.p.worker.endTurn()
-	review := takeAttestationTask(r, client, "p-review", claim.RoleReviewer, f.pHead, f.pPull)
-	review.submit(t, client, report.Facts{Summary: "Reviewed p.", Commit: f.pHead, Verdict: "pass", Body: "{}"})
-	review.worker.endTurn()
 	tester := takeAttestationTask(r, client, "p-test", claim.RoleTester, f.pHead, f.pPull)
 	f.pTested = tester.submit(t, client, report.Facts{Summary: "Tested p.", Commit: f.pHead, Body: "{}"})
 	f.passResult = recordAttestationCheck(r, f.pHead, "pass")
