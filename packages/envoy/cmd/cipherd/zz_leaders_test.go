@@ -57,7 +57,7 @@ func TestZZLeadersOfTheStores(t *testing.T) {
 			for _, name := range names {
 				done.Go(func() {
 					leader, lastGood, late := "", made, false
-					for first := true; time.Since(made) < 15*time.Second; time.Sleep(200 * time.Millisecond) {
+					for ; time.Since(made) < 15*time.Second; time.Sleep(200 * time.Millisecond) {
 						ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 						info, err := js.StreamInfo(name, nats.Context(ctx))
 						cancel()
@@ -79,7 +79,7 @@ func TestZZLeadersOfTheStores(t *testing.T) {
 						if behind != "" {
 							say("BEHIND %s at +%s, leader %s:%s", name, time.Since(made).Round(10*time.Millisecond), info.Cluster.Leader, behind)
 						}
-						leader, lastGood, late, first = info.Cluster.Leader, time.Now(), false, false
+						leader, lastGood, late = info.Cluster.Leader, time.Now(), false
 					}
 					if late {
 						say("GAP %s: no answer at the end, for %s", name, time.Since(lastGood).Round(10*time.Millisecond))
