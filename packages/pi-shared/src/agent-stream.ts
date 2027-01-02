@@ -111,6 +111,7 @@ import {
   resultChildren,
   TOOL_STARTS_KEPT,
   toolCallIds,
+  WAITING_RESULTS_KEPT,
   waitedWork,
   workState,
 } from "./agent-stream-tools";
@@ -1696,7 +1697,7 @@ export class AgentStreamPublisher {
     if (work === undefined) return;
     this.#waiting.delete(entry.key);
     this.#waiting.set(entry.key, { entry, state: workState(this.#work, work), work });
-    if (this.#waiting.size <= AGENT_STREAM_LIMITS.historyMessages) return;
+    if (this.#waiting.size <= WAITING_RESULTS_KEPT) return;
     const ended = [...this.#waiting].find(([, call]) => !call.state.startsWith("in_progress"));
     this.#waiting.delete(ended?.[0] ?? this.#waiting.keys().next().value ?? entry.key);
   }

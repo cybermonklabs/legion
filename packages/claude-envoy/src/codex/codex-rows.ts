@@ -1,5 +1,6 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts"
 import { sizedImage } from "@legion/pi-shared/agent-stream"
+import { WAITING_RESULTS_KEPT } from "@legion/pi-shared/agent-stream-tools"
 import { rememberBoundedEntry } from "../bounded-set"
 import { redactFields } from "../claude-transcript-events"
 import type { CodexRowSource, RolloutRead, RowPick } from "./codex-history"
@@ -12,7 +13,6 @@ import {
 } from "./codex-transcript"
 
 export const CODEX_PROVIDER = "openai"
-const UNFAILED_RESULTS_MAX = 512
 
 function retainedOutput(output: string): string {
   const shown = capAgentStreamText(output, AGENT_STREAM_LIMITS.toolChars)
@@ -289,7 +289,7 @@ export function codexRowDrawing(
           const kept = { ...event, output: retainedOutput(event.output) }
           const drawnResult = { context, event: kept, place: timestamp, read, toolName }
           unfailedResults.delete(id)
-          rememberBoundedEntry(unfailedResults, id, drawnResult, UNFAILED_RESULTS_MAX)
+          rememberBoundedEntry(unfailedResults, id, drawnResult, WAITING_RESULTS_KEPT)
         }
         return
       }

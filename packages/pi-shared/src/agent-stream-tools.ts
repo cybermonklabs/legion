@@ -111,6 +111,7 @@ export interface AgentStreamToolFrames {
 }
 
 export const TOOL_STARTS_KEPT = 1_024;
+export const WAITING_RESULTS_KEPT = 512;
 
 export function resultChildren(
   tools: AgentStreamToolFrames | undefined,
