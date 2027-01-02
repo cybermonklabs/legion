@@ -316,14 +316,14 @@ func (s *Server) changePriority(ctx context.Context, actor model.Actor, id strin
 	if err != nil {
 		return none, err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	answer := priorityAnswer(priorityFrom(node), trees)
+	if err := s.CommitIn(ctx, tx, core.WriteAnswer{Status: http.StatusOK, Body: answer, Events: []model.Event{event}}); err != nil {
 		return none, err
 	}
-	s.Publish(ctx, event)
 	if input.Description != nil {
 		graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, *input.Description)
 	}
-	return priorityAnswer(priorityFrom(node), trees), nil
+	return answer, nil
 }
 
 func (s *Server) beginPriorityWrite(ctx context.Context, id string, isMoved bool) (pgx.Tx, error) {

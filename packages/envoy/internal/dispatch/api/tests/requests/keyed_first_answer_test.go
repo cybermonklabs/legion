@@ -68,6 +68,13 @@ func (h handedRun) handOver(tx pgx.Tx) {
 	}
 }
 
+var handOverForms = map[string]func(http.ResponseWriter, *http.Request, pgx.Tx, core.WriteAnswer) error{
+	"a handler that has the writer": core.HandOver,
+	"a handler that has its context alone": func(_ http.ResponseWriter, r *http.Request, tx pgx.Tx, answer core.WriteAnswer) error {
+		return core.HandOverIn(r.Context(), tx, answer)
+	},
+}
+
 func (h handedRun) commit(tx pgx.Tx) {
 	h.t.Helper()
 	if err := tx.Commit(h.r.Context()); err != nil {
@@ -134,31 +141,38 @@ func requireWrites(t *testing.T, rig *testserver.KeyedRig, want ...int32) {
 
 func TestARepeatGetsTheFirstAnswerOfAServerThatDiedAfterTheCommit(t *testing.T) {
 	t.Parallel()
-	died := make(chan struct{})
-	release, releaseOnce := apitest.HeldUntilReleased(t)
-	rig := newHandingRig(t, func(h handedRun) {
-		h.w.Header().Set("Location", "/item/1")
-		tx := h.written(h.r.Context())
-		h.handOver(tx)
-		h.commit(tx)
-		close(died)
-		<-release
-		h.answer()
-	})
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- rig.Send(t, "a", nil, "alice", "died") }()
-	testwait.Receive(t, "the handler to commit", died)
+	for name, handOver := range handOverForms {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			died := make(chan struct{})
+			release, releaseOnce := apitest.HeldUntilReleased(t)
+			rig := newHandingRig(t, func(h handedRun) {
+				h.w.Header().Set("Location", "/item/1")
+				tx := h.written(h.r.Context())
+				if err := handOver(h.w, h.r, tx, core.WriteAnswer{Status: http.StatusCreated, Body: h.sent}); err != nil {
+					h.t.Errorf("hand over: %v", err)
+				}
+				h.commit(tx)
+				close(died)
+				<-release
+				h.answer()
+			})
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- rig.Send(t, "a", nil, "alice", "died") }()
+			testwait.Receive(t, "the handler to commit", died)
 
-	requireFirstAnswer(t, rig, "died", "{\"run\":1}\n")
-	if repeat := rig.Send(t, "a", nil, "alice", "died"); repeat.Header().Get("Location") != "/item/1" {
-		t.Fatalf("the repeat's headers are %v, want the first answer's Location", repeat.Header())
+			requireFirstAnswer(t, rig, "died", "{\"run\":1}\n")
+			if repeat := rig.Send(t, "a", nil, "alice", "died"); repeat.Header().Get("Location") != "/item/1" {
+				t.Fatalf("the repeat's headers are %v, want the first answer's Location", repeat.Header())
+			}
+			requireWrites(t, rig, 1)
+			releaseOnce()
+			if first := apitest.AwaitResponse(t, answered); first.Code != http.StatusCreated || apitest.Replayed(first) || first.Body.String() != "{\"run\":1}\n" {
+				t.Fatalf("the first request answers %d %s", first.Code, first.Body.String())
+			}
+			requireFirstAnswer(t, rig, "died", "{\"run\":1}\n")
+		})
 	}
-	requireWrites(t, rig, 1)
-	releaseOnce()
-	if first := apitest.AwaitResponse(t, answered); first.Code != http.StatusCreated || apitest.Replayed(first) || first.Body.String() != "{\"run\":1}\n" {
-		t.Fatalf("the first request answers %d %s", first.Code, first.Body.String())
-	}
-	requireFirstAnswer(t, rig, "died", "{\"run\":1}\n")
 }
 
 func TestARollbackAfterTheHandOverLeavesNoAnswerUnderTheKey(t *testing.T) {
@@ -556,30 +570,34 @@ func TestTheAnswerOfAKeyedWriteNamesEachEventThatItsTransactionStored(t *testing
 		{name: "one left out of the answer alone", handed: first, named: both, reported: true},
 		{name: "one forgotten after the commit too", handed: first, named: first, reported: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var problems []string
-			rig := newHandingRig(t, func(h handedRun) {
-				core.ReportBrokenHandOverForTest(h.r, reportTo(&problems))
-				h.named(func(w http.ResponseWriter, r *http.Request) {
-					tx := h.written(r.Context())
-					stored := events{h.event(tx), h.event(tx)}
-					h.handOverAs(w, tx, core.WriteAnswer{Status: http.StatusCreated, Body: h.sent, Events: tc.handed(stored)})
-					h.commit(tx)
-					h.rig.Server.Publish(r.Context(), tc.named(stored)...)
-					if tc.unnamed != nil {
-						h.rig.Server.PublishUnnamed(r.Context(), tc.unnamed(stored)...)
-					}
-					core.WriteJSON(w, http.StatusCreated, h.sent)
+		for form, handOver := range handOverForms {
+			t.Run(tc.name+", by "+form, func(t *testing.T) {
+				t.Parallel()
+				var problems []string
+				rig := newHandingRig(t, func(h handedRun) {
+					core.ReportBrokenHandOverForTest(h.r, reportTo(&problems))
+					h.named(func(w http.ResponseWriter, r *http.Request) {
+						tx := h.written(r.Context())
+						stored := events{h.event(tx), h.event(tx)}
+						if err := handOver(w, r, tx, core.WriteAnswer{Status: http.StatusCreated, Body: h.sent, Events: tc.handed(stored)}); err != nil {
+							h.t.Errorf("hand over: %v", err)
+						}
+						h.commit(tx)
+						h.rig.Server.Publish(r.Context(), tc.named(stored)...)
+						if tc.unnamed != nil {
+							h.rig.Server.PublishUnnamed(r.Context(), tc.unnamed(stored)...)
+						}
+						core.WriteJSON(w, http.StatusCreated, h.sent)
+					})
 				})
+				if answered := rig.Send(t, "a", nil, "alice", "events"); answered.Code != http.StatusCreated {
+					t.Fatalf("the write answers %d %s", answered.Code, answered.Body.String())
+				}
+				if reported := len(problems) != 0; reported != tc.reported {
+					t.Fatalf("the broken rules of the request are %q, want one: %v", problems, tc.reported)
+				}
 			})
-			if answered := rig.Send(t, "a", nil, "alice", "events"); answered.Code != http.StatusCreated {
-				t.Fatalf("the write answers %d %s", answered.Code, answered.Body.String())
-			}
-			if reported := len(problems) != 0; reported != tc.reported {
-				t.Fatalf("the broken rules of the request are %q, want one: %v", problems, tc.reported)
-			}
-		})
+		}
 	}
 }
 

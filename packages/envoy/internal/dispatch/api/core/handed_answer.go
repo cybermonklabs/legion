@@ -33,30 +33,49 @@ func HandOver(w http.ResponseWriter, r *http.Request, tx pgx.Tx, answer WriteAns
 	if handed == nil {
 		return nil
 	}
+	var capture *WriteEventCapture
+	if named := recipientWriterOf(w); named != nil {
+		capture = named.capture
+	}
+	return handOver(handed, tx, w.Header(), capture, answer)
+}
+
+// HandOverIn is HandOver for a handler that has the context of its request alone, as a typed operation's does.
+func HandOverIn(ctx context.Context, tx pgx.Tx, answer WriteAnswer) error {
+	handed, _ := ctx.Value(HandedAnswerKey{}).(*HandedAnswer)
+	if handed == nil {
+		return nil
+	}
+	capture, _ := ctx.Value(WriteCaptureKey{}).(*WriteEventCapture)
+	return handOver(handed, tx, handed.Header(), capture, answer)
+}
+
+func handOver(handed *HandedAnswer, tx pgx.Tx, header http.Header, capture *WriteEventCapture, answer WriteAnswer) error {
 	encoded, err := json.Marshal(answer.Body)
 	if err != nil {
 		return fmt.Errorf("encode the answer of a write: %w", err)
 	}
-	named := recipientWriterOf(w)
-	if named == nil || answer.Status/100 != 2 {
-		return handed.Give(tx, w.Header(), answer.Later, func(held *KeyedAnswer) {
-			if answer.Status == http.StatusNoContent {
-				held.WriteHeader(answer.Status)
-				return
-			}
+	var recipients *model.WriteRecipients
+	if capture != nil && answer.Status/100 == 2 {
+		if recipients, err = capture.Appended(answer.Events); err != nil {
+			return err
+		}
+	}
+	if err := handed.Give(tx, header, answer.Later, func(held *KeyedAnswer) {
+		switch {
+		case recipients != nil:
+			keepNamed(held, answer.Status, encoded, recipients)
+		case answer.Status == http.StatusNoContent:
+			held.WriteHeader(answer.Status)
+		default:
 			routing.WriteJSON(held, answer.Status, json.RawMessage(encoded))
-		})
-	}
-	recipients, err := named.capture.Appended(answer.Events)
-	if err != nil {
-		return err
-	}
-	if err := handed.Give(tx, w.Header(), answer.Later, func(held *KeyedAnswer) {
-		named.writeNamed(held, answer.Status, answer.Body, encoded, recipients)
+		}
 	}); err != nil {
 		return err
 	}
-	handed.Name(named.capture, recipients)
+	if recipients != nil {
+		handed.Name(capture, recipients)
+	}
 	return nil
 }
 
@@ -151,6 +170,18 @@ func (s *Server) CommitAnswer(
 	s.Publish(r.Context(), appended...)
 	writeAnswer(w, status, body)
 	return true
+}
+
+// CommitIn is CommitAnswer for a handler that has the context of its request alone, and returns what it answers.
+func (s *Server) CommitIn(ctx context.Context, tx pgx.Tx, answer WriteAnswer) error {
+	if err := HandOverIn(ctx, tx, answer); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.Publish(ctx, answer.Events...)
+	return nil
 }
 
 // HandingOver is the last step of the write of r, for docs.Ledger.CommitReading: it hands over the answer, with the events

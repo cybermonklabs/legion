@@ -23,8 +23,7 @@ type HandedAnswerKey struct{}
 // answer counts only for the transaction that it names, and for nothing once that transaction rolled back. It also holds
 // what each commit of the write left under the key.
 type HandedAnswer struct {
-	w       http.ResponseWriter
-	request *http.Request
+	running *KeyedAnswer
 	hooks   handedHooks
 	mu      sync.Mutex
 	tx      pgx.Tx
@@ -52,10 +51,11 @@ const LaterDeliveries = "deliveries"
 // CommitWithoutAnswer is the problem of a write that committed without its answer.
 const CommitWithoutAnswer = "its commit leaves no answer under its key"
 
-// NewHandedAnswer is an empty place for the answer to r, which Deliver sends to w.
-func NewHandedAnswer(w http.ResponseWriter, r *http.Request) *HandedAnswer {
-	return &HandedAnswer{w: w, request: r}
-}
+// NewHandedAnswer is an empty place for the answer of the handler that writes to running, which Deliver sends in its place.
+func NewHandedAnswer(running *KeyedAnswer) *HandedAnswer { return &HandedAnswer{running: running} }
+
+// Header is the headers that the handler's answer has so far.
+func (h *HandedAnswer) Header() http.Header { return h.running.Header() }
 
 // Forget empties the place for a new attempt.
 func (h *HandedAnswer) Forget() {
@@ -72,8 +72,8 @@ func (h *HandedAnswer) Give(tx pgx.Tx, header http.Header, later []string, write
 	if h.live() {
 		return ErrWriteAfterAnswer
 	}
-	h.tx, h.held, h.later = tx, wirekit.HoldAnswer(h.w), later
-	h.answer = &KeyedAnswer{W: h.held, Request: h.request, header: header.Clone()}
+	h.tx, h.held, h.later = tx, wirekit.HoldAnswer(h.running.W), later
+	h.answer = &KeyedAnswer{W: h.held, Request: h.running.Request, header: header.Clone()}
 	write(h.answer)
 	return nil
 }

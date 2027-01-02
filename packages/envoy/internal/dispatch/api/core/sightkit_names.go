@@ -150,8 +150,8 @@ var (
 	seenAskStatement              = sightkit.SeenAskStatement
 )
 
-func NewHandedAnswer(w http.ResponseWriter, r *http.Request) *sightkit.HandedAnswer {
-	return sightkit.NewHandedAnswer(w, r)
+func NewHandedAnswer(running *sightkit.KeyedAnswer) *sightkit.HandedAnswer {
+	return sightkit.NewHandedAnswer(running)
 }
 
 func ActiveTaskTeamRun(ctx context.Context, q store.Queryer, issue string, project string, run string) (string, error) {

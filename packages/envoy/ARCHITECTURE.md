@@ -5781,7 +5781,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Outside the store, only background work and a document room's append of a browser's updates write on a raw connection.
   The mark of a request's `Idempotency-Key` commits only with a transaction whose record holds a write.
   The mark asks PostgreSQL for the transaction's id, and it reads no lock table.
-  It also stores the answer that the handler handed over for that transaction (`core.HandOver`), so a repeat gets the first answer where the process ended right after the commit.
+  It also stores the answer that the handler handed over for that transaction (`core.HandOver`, or `core.HandOverIn` in the handler of a typed operation), so a repeat gets the first answer where the process ended right after the commit.
   Where a step after the commit gives a part of the answer, the key keeps the answer with that part not known beside its recovery point, and a repeat gets it only once the lease of the key has lapsed.
   No write of the request commits after the one whose transaction took the answer, except one begun under `store.AsideFromRequest`.
   A commit of a keyed write with no answer logs an error that names the route, and answers `500` in a build with the tag `testhooks`.

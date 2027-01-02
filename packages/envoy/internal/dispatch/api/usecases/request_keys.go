@@ -197,7 +197,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 				NeedsPoint:              route.NeedsPoint,
 			}
 		}
-		handed := core.NewHandedAnswer(w, r)
+		handed := core.NewHandedAnswer(answer)
 		runs = context.WithValue(runs, core.HandedAnswerKey{}, handed)
 		runs = store.WithBeforeCommit(runs, requestkit.MarkRequestKeyCommitted(claim, &running, func() string { return accesslog.ActingSession(r.Context()) },
 			requestkit.Of(s.Server).HandingOf(r, handed, settlement)))
