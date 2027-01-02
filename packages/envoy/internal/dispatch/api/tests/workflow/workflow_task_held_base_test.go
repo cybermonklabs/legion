@@ -489,6 +489,7 @@ func heldPaths() []heldPath {
 		{name: "unrelated_owe_while_held", events: []heldEvent{{2 * time.Minute, heldOwe}, {20 * time.Minute, heldBasePush(1)}}},
 		{name: "own_commit_then_base_push", ownCommit: true, events: []heldEvent{{5 * time.Minute, heldBasePush(1)}}},
 		{name: "recheck_then_base_push", rechecks: 1, events: []heldEvent{{time.Minute, heldBasePush(1)}}},
+		{name: "recheck_twice_then_base_push", rechecks: 2, events: []heldEvent{{2 * time.Minute, heldBasePush(1)}}},
 	}
 }
 
