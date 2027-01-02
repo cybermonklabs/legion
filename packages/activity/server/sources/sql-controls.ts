@@ -24,7 +24,7 @@ import {
   readLabelMemberships,
 } from "./experiments";
 import { createSources } from "./index";
-import { NativeReads, nativeReadTimeoutMs } from "./native-reads";
+import { clickHouseCommand, NativeReads, nativeReadTimeoutMs } from "./native-reads";
 import { queries } from "./queries";
 import { defaultSpanView, spanExperimentQuery } from "./spans";
 import {
@@ -208,9 +208,9 @@ tables["transcripts.tool_calls"] = tables["transcripts.calls"] ?? "";
 
 // Restrict the SQL passed to the read-only store to local expressions over inline rows.
 const localFunctions = new Set(
-  `and any argmax argmaxif argmaxornull arraydistinct arrayexcept arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arraysort arrayzip
+  `and any argmax argmaxif argmaxornull arraydistinct arrayenumerate arrayexcept arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arraypushfront arraysort arrayzip
    as assumenotnull cast char cityhash64 coalesce concat count countif distinct empty extract extractall from greatest
-   fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in intdiv isnotnull isnull join jsonextract jsonextractstring
+   fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in indexof intdiv isnotnull isnull join jsonextract jsonextractstring
    least leftpad length lengthutf8 match max maxif maxornull maxornullif min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
    sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 touint64ornull tounixtimestamp64milli tounixtimestamp64nano toyyyymm tuple
    tupleelement upper using nullable prewhere where with`.split(/\s+/)
@@ -233,6 +233,11 @@ export function fixtureQuery(
   const guardFixture = params.some(
     ([name, value]) => name === "observedAt" && value === String(guardCut.observedAt)
   );
+  const parentsFixture = params.some(
+    ([name, value]) =>
+      name === "observedAt" &&
+      (value === String(parentsPrevious) || value === String(parentsObservedAt))
+  );
   const revisionFixture = params.some(
     ([name, value]) =>
       name === "previous" &&
@@ -250,6 +255,7 @@ export function fixtureQuery(
       ? metadataRelations(Number(params.find(([name]) => name === "observedAt")?.[1]))
       : {}),
     ...(guardFixture ? guardRelations : {}),
+    ...(parentsFixture ? parentsRelations : {}),
     ...replaced,
   };
   const masked = sql.replace(/'(?:\\.|''|[^'\\])*'|`(?:from|to)`|\{\w+:[^}]+\}/g, (value) =>
@@ -488,6 +494,217 @@ export async function verifyIssueChanges(
       ["DEMO-3", "Top level", true],
       ["DEMO-4", null, false],
     ]
+  );
+}
+
+const parentsPrevious = at + 300_000_000;
+const parentsObservedAt = parentsPrevious + 100_000;
+const parentsAt = parentsPrevious - at;
+const parentSnapshot = (
+  key: string,
+  id: number,
+  type: string,
+  issued: number,
+  payload: unknown,
+  written = issued
+) =>
+  `('${key}','DEMO',${id},'${type}','','user',${time(parentsAt + issued)},${time(parentsAt + written)},${json(payload)})`;
+const chainOf = (first: number, count: number) =>
+  Array.from({ length: count }, (_, index) => `DEMO-${first + index}`);
+const parentsRelations = {
+  "events.dispatch_events_public": `values('issue_key String, project String, event_id UInt64, type String, actor_id String, actor_kind String, issued_at DateTime64(3), written_at DateTime64(3), payload String',
+    ${[
+      parentSnapshot("DEMO-101", 101, "issue.created", -50, {
+        parent: "DEMO-102",
+        ancestors: ["DEMO-102", "DEMO-103"],
+      }),
+      parentSnapshot("DEMO-114", 111, "issue.created", -45, {
+        parent: "DEMO-122",
+        ancestors: ["DEMO-122"],
+      }),
+      parentSnapshot("DEMO-120", 112, "issue.created", -25, {
+        parent: "DEMO-232",
+        ancestors: ["DEMO-232", "DEMO-121"],
+      }),
+      parentSnapshot("DEMO-104", 102, "issue.created", -40, {
+        parent: "DEMO-102",
+        ancestors: ["DEMO-102", "DEMO-105"],
+      }),
+      parentSnapshot("DEMO-108", 103, "issue.created", -30, {
+        parent: "DEMO-109",
+        ancestors: ["DEMO-109", "DEMO-110", "DEMO-109", "DEMO-110"],
+      }),
+      parentSnapshot("DEMO-112", 104, "issue.created", -20, {
+        parent: "DEMO-301",
+        ancestors: chainOf(301, 31),
+      }),
+      parentSnapshot("DEMO-113", 105, "issue.created", -10, { parent: "DEMO-114" }),
+      parentSnapshot("DEMO-115", 106, "issue.created", -5, { parent: null, ancestors: [] }),
+      parentSnapshot("DEMO-116", 107, "comment.created", -3, { ancestors: ["DEMO-117"] }),
+      parentSnapshot("DEMO-101", 108, "issue.updated", 10, {
+        parent: "DEMO-106",
+        ancestors: ["DEMO-106", "DEMO-102", "DEMO-107"],
+      }),
+      parentSnapshot("DEMO-111", 109, "issue.created", 20, {
+        parent: "DEMO-201",
+        ancestors: chainOf(201, 32),
+      }),
+      parentSnapshot(
+        "DEMO-118",
+        110,
+        "issue.updated",
+        30,
+        { parent: "DEMO-119", ancestors: ["DEMO-119"] },
+        200_000
+      ),
+    ].join(",\n    ")})`,
+};
+
+type IssueParentRow = {
+  key: string;
+  parent: string | null;
+  parentKnown: boolean;
+  event: string;
+  owner: string;
+  knownParent: string | null;
+  knownEvent: string | null;
+  knownOwner: string | null;
+};
+
+/**
+ * Each issue a snapshot names takes its parent from the newest such snapshot: the next issue after
+ * its first place on the chain, so a chain that repeats a loop gives each issue on it one parent.
+ * The last issue of a chain of `dispatchAncestorCap` ancestors, and the parent named by a snapshot
+ * with no ancestor list, have unknown parents; a chain one shorter runs to a top-level issue. A
+ * comment's ancestors and an update written after the observation name nothing. Beside it, each
+ * issue has the newest snapshot that says its parent, which can be older than a newer snapshot
+ * that stops at the issue, and none when no snapshot read says it. The read after a previous
+ * refresh, kept where newer as the writer does, equals a whole read at the new cut.
+ */
+export async function verifyIssueParents(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const parents = async (cut: { to: number; previous: number }) =>
+    (
+      await read(
+        queries.issueParents,
+        Object.entries({
+          from: String(sqlCut.from),
+          to: String(cut.to),
+          observedAt: String(cut.to),
+          issueKeys: "[]",
+          previous: String(cut.previous),
+          previousTo: String(cut.previous),
+        })
+      )
+    )
+      .trim()
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as IssueParentRow);
+  const earlier = await parents({ to: parentsPrevious, previous: 0 });
+  const changed = await parents({ to: parentsObservedAt, previous: parentsPrevious });
+  const whole = await parents({ to: parentsObservedAt, previous: 0 });
+  const order = (offset: number, eventId: number) => {
+    const ms = String(at + parentsAt + offset).padStart(15, "0");
+    return `${ms}${String(eventId).padStart(20, "0")}${ms}`;
+  };
+  const merged = new Map(earlier.map((row) => [row.key, row]));
+  const newer = (
+    row: { event: string | null; owner: string | null },
+    kept: { event: string | null; owner: string | null }
+  ) =>
+    (row.event ?? "") > (kept.event ?? "") ||
+    ((row.event ?? "") === (kept.event ?? "") && (row.owner ?? "") >= (kept.owner ?? ""));
+  for (const row of changed) {
+    const kept = merged.get(row.key);
+    if (kept === undefined) {
+      merged.set(row.key, row);
+      continue;
+    }
+    const newest = newer(row, kept) ? row : kept;
+    const known =
+      row.knownOwner !== null &&
+      (kept.knownOwner === null ||
+        newer(
+          { event: row.knownEvent, owner: row.knownOwner },
+          { event: kept.knownEvent, owner: kept.knownOwner }
+        ))
+        ? row
+        : kept;
+    merged.set(row.key, {
+      ...newest,
+      knownParent: known.knownParent,
+      knownEvent: known.knownEvent,
+      knownOwner: known.knownOwner,
+    });
+  }
+  assert.deepEqual(
+    [...merged.values()].sort((left, right) => (left.key < right.key ? -1 : 1)),
+    whole
+  );
+  assert.deepEqual(
+    changed.map(({ key }) => key),
+    ["DEMO-101", "DEMO-102", "DEMO-106", "DEMO-107", "DEMO-111", ...chainOf(201, 32)].sort()
+  );
+  assert.equal(whole.length, 18 + 32 + 31);
+  const row = (
+    key: string,
+    parent: string | null,
+    parentKnown: boolean,
+    offset: number,
+    id: number,
+    owner: string,
+    known: [string | null, number, number, string] | null = parentKnown
+      ? [parent, offset, id, owner]
+      : null
+  ): IssueParentRow => ({
+    key,
+    parent,
+    parentKnown,
+    event: order(offset, id),
+    owner,
+    knownParent: known ? known[0] : null,
+    knownEvent: known ? order(known[1], known[2]) : null,
+    knownOwner: known ? known[3] : null,
+  });
+  const picked = [
+    "DEMO-101",
+    "DEMO-102",
+    "DEMO-103",
+    "DEMO-109",
+    "DEMO-110",
+    "DEMO-113",
+    "DEMO-114",
+    "DEMO-115",
+    "DEMO-231",
+    "DEMO-232",
+    "DEMO-331",
+  ];
+  assert.deepEqual(
+    whole.filter(({ key }) => picked.includes(key)),
+    [
+      row("DEMO-101", "DEMO-106", true, 10, 108, "DEMO-101"),
+      row("DEMO-102", "DEMO-107", true, 10, 108, "DEMO-101"),
+      row("DEMO-103", null, true, -50, 101, "DEMO-101"),
+      row("DEMO-109", "DEMO-110", true, -30, 103, "DEMO-108"),
+      row("DEMO-110", "DEMO-109", true, -30, 103, "DEMO-108"),
+      row("DEMO-113", "DEMO-114", true, -10, 105, "DEMO-113"),
+      row("DEMO-114", null, false, -10, 105, "DEMO-113", ["DEMO-122", -45, 111, "DEMO-114"]),
+      row("DEMO-115", null, true, -5, 106, "DEMO-115"),
+      row("DEMO-231", "DEMO-232", true, 20, 109, "DEMO-111"),
+      row("DEMO-232", null, false, 20, 109, "DEMO-111", ["DEMO-121", -25, 112, "DEMO-120"]),
+      row("DEMO-331", null, true, -20, 104, "DEMO-112"),
+    ]
+  );
+  // The read after the previous refresh holds no snapshot that says DEMO-232's parent, only the
+  // newer chain that stops at it. So its known fields are null, and the merge keeps the older one.
+  assert.deepEqual(
+    changed.find(({ key }) => key === "DEMO-232"),
+    row("DEMO-232", null, false, 20, 109, "DEMO-111")
+  );
+  console.log(
+    "issue parents control: the newest snapshot naming each issue and the newest that says its parent, a loop's first places, a chain cut at the ancestor cap, a parent with no ancestor list, and a delta read merged like the writer, from ClickHouse"
   );
 }
 
@@ -988,8 +1205,11 @@ const guardRelations = {
     ('fixture-guard-open',1,${time(700_000)},4))`,
   "transcripts.load_starts": `values('host String, batch Int32, started_at DateTime64(3)',
     ('${guardHost}',3,${time(790_000)}), ('fixture-guard-open',2,${time(770_000)}))`,
+  // `reset-then-usage`: a batch wrote a full reset, then a usage reset of the same file. FINAL on
+  // the store would keep only the usage row; the guard reads every row, so it refuses the session.
   "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String)',
     ('${guardHost}',3,'reset',NULL), ('${guardHost}',3,'reset-empty',NULL), ('${guardHost}',3,'usage','usage'),
+    ('${guardHost}',3,'reset-then-usage',NULL), ('${guardHost}',3,'reset-then-usage','usage'),
     ('${guardHost}',1,'committed-reset',NULL))`,
   "transcripts.tool_calls": guardCalls,
   "transcripts.calls": `(SELECT * FROM ${guardCalls} ORDER BY rev DESC LIMIT 1 BY host, session_id, call_id)`,
@@ -1055,6 +1275,7 @@ export async function verifyCutGuard(
     "no-start",
     "reset",
     "reset-empty",
+    "reset-then-usage",
     "session-row",
     "steady",
     "usage",
@@ -1070,6 +1291,7 @@ export async function verifyCutGuard(
       [
         ["reset", "reset"],
         ["reset-empty", "reset"],
+        ["reset-then-usage", "reset"],
       ],
     ],
     [
@@ -1080,6 +1302,7 @@ export async function verifyCutGuard(
         ["no-start", "unproven_call"],
         ["reset", "reset"],
         ["reset-empty", "reset"],
+        ["reset-then-usage", "reset"],
       ],
     ],
     [
@@ -1087,6 +1310,7 @@ export async function verifyCutGuard(
       [
         ["reset", "reset"],
         ["reset-empty", "reset"],
+        ["reset-then-usage", "reset"],
         ["session-row", "newer_session_row"],
       ],
     ],
@@ -1098,6 +1322,7 @@ export async function verifyCutGuard(
         ["no-start", "unproven_call"],
         ["reset", "reset"],
         ["reset-empty", "reset"],
+        ["reset-then-usage", "reset"],
         ["session-row", "newer_session_row"],
       ],
     ],
@@ -1491,8 +1716,8 @@ const sourceQueries = new Set<string>([
   spanExperimentQuery(defaultSpanView, { ...sqlCut, previous: null }).sql,
 ]);
 
-async function verifyStandaloneControls(tq: string) {
-  await using reads = new NativeReads(tq);
+async function verifyStandaloneControls(command: readonly string[]) {
+  await using reads = new NativeReads(command);
   await verifySkillTranscriptCoverage((query) => reads.read(query));
   const versions = await reads.read(
     fixtureQuery(
@@ -2340,8 +2565,8 @@ async function verifyStandaloneControls(tq: string) {
   );
 }
 
-async function runNativeSqlWorkload(tq: string) {
-  await using reads = new NativeReads(tq);
+async function runNativeSqlWorkload(command: readonly string[]) {
+  await using reads = new NativeReads(command);
   const recording = recordSql((sql, params, signal) => {
     assert(
       sourceQueries.has(sql),
@@ -2352,6 +2577,7 @@ async function runNativeSqlWorkload(tq: string) {
   const counts = await runSqlWorkload(recording.read, nativeReadTimeoutMs + 5_000);
   await verifyRecoveryResets(recording.read);
   await verifyIssueChanges(recording.read);
+  await verifyIssueParents(recording.read);
   await verifyVisibleProjects(recording.read);
   await verifyChangeSelection(recording.read);
   await verifyRevisionChanges(recording.read);
@@ -2362,10 +2588,9 @@ async function runNativeSqlWorkload(tq: string) {
 }
 
 if (import.meta.main) {
-  const tq = Bun.which("tq");
-  assert(tq, "Install tq to run the synthetic SQL controls");
-  const { counts, rows } = await runNativeSqlWorkload(tq);
-  await verifyStandaloneControls(tq);
+  const command = clickHouseCommand();
+  const { counts, rows } = await runNativeSqlWorkload(command);
+  await verifyStandaloneControls(command);
   const { modernOnly, configured, afterCut } = counts;
   console.log(
     `Experiment members: ${modernOnly} published without legacy config, ${configured} published with it, ${afterCut} read after the observation cut`
