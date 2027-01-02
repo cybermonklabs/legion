@@ -24,7 +24,7 @@ func claimMatchesStagedHead(member Member, head string, rank mergewindow.Deliver
 
 func (b *Bot) evaluatedDepartureIssue(s Staging, member Member, head string) string {
 	seen := b.latest[s.Repo]
-	if read := seen.evaluation.InputReadAt; !read.IsZero() && read.Before(s.StartedAt) {
+	if read := seen.evaluation.InputReadAt; !read.IsZero() && !read.Before(s.StartedAt) {
 		return member.Rank.IssueKey
 	}
 	for _, pr := range seen.snapshot.PullRequests {
