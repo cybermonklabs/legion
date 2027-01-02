@@ -88,7 +88,7 @@ func loginLevelRenders(t *testing.T) []levelRender {
 		render.name, render.a.Held = render.name+"/held", true
 		renders = append(renders, render)
 	}
-	return renders
+	return append(renders, levelRender{"native", nativeRenderInput()})
 }
 
 func replacedOnce(t *testing.T, text, from, to string) string {
@@ -585,7 +585,7 @@ func TestLoginLevelOfACalloutInAnotherAccount(t *testing.T) {
 	t.Parallel()
 	level := loginLevels()[2]
 	for _, render := range loginLevelRenders(t) {
-		if render.a.Layout == natslayout.StepNone {
+		if render.a.Layout == natslayout.StepNone || render.a.Layout == natslayout.StepNative {
 			continue
 		}
 		t.Run(render.name, func(t *testing.T) {

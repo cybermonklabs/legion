@@ -48,11 +48,14 @@ type connection struct {
 
 // Send hands the request on, and lets the session read the answer to a list, a page or a receipt before the library does.
 func (c connection) Send(subject string, header nats.Header, body []byte, id string) (nativeclient.Pending, error) {
+	verb, _, _ := strings.Cut(strings.TrimPrefix(subject, native.CatchupPrefix), ".")
+	if verb == native.SessionCallVerbList {
+		c.s.asksForList(body, time.Now())
+	}
 	pending, err := c.Connection.Send(subject, header, body, id)
 	if err != nil {
 		return nil, err
 	}
-	verb, _, _ := strings.Cut(strings.TrimPrefix(subject, native.CatchupPrefix), ".")
 	switch verb {
 	case native.SessionCallVerbMail:
 		return answered{pending, func(raw []byte) {

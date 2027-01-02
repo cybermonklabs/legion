@@ -193,8 +193,8 @@ func RolePassListener() Permissions {
 // other kind, and what Edge refuses.
 //
 // It lacks the denies that the auth service adds as it issues the grant (ProtectedConsumers.Deny and
-// FamilyDeny): each release carries it (cmd/dispatch-grant -listeners) for a comparison with another
-// release's, which would take a new deny for a right withdrawn.
+// FamilyDeny): each release carries it (cmd/dispatch-grant) for a comparison with another release's, which
+// would take a new deny for a right withdrawn.
 func ListenerEntry(kind, machineID string, storeWords []string, allProjects bool, projects []string) (Permissions, error) {
 	var static, pass Permissions
 	var privateProjects []string
