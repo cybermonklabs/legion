@@ -196,11 +196,12 @@ func startFailedCheckRig(t *testing.T) *failedCheckRig {
 	if err := os.WriteFile(account, []byte("failed-check-dispatch-account"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	nats := workflowNATS(t)
-	listener := startIdleRigListener(t, nats, "failed-check-proof", "ENVOY_WEBHOOKS=github",
-		"ENVOY_GITHUB_WEBHOOK_SECRET="+findingWebhookSecret, "ENVOY_REVIEWER_APP_ID=1")
-	r, client := newAttestationRigOn(t, nats, func(r *tasksRig) { r.cfg.EnvoyURL = listener.url }, nil,
-		"ENVOY_URL="+sendsURL, "ENVOY_ACCOUNT_TOKEN_FILE="+account)
+	var listener *idleRigListener
+	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
+		listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "failed-check-proof", "ENVOY_WEBHOOKS=github",
+			"ENVOY_GITHUB_WEBHOOK_SECRET="+findingWebhookSecret, "ENVOY_REVIEWER_APP_ID=1")
+		r.cfg.EnvoyURL = listener.url
+	}, "ENVOY_URL="+sendsURL, "ENVOY_ACCOUNT_TOKEN_FILE="+account)
 	f := &failedCheckRig{r: r, client: client, listener: listener, sends: sends, block: "dispatch://" + r.key + "/artifact/plan-md#b-"}
 	base := r.repo.Head(t, "main")
 	f.pBranch, f.qBranch = claim.IssueBranch(r.key)+".p", claim.IssueBranch(r.key)+".q"
