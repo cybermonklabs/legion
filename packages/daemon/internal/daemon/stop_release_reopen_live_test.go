@@ -38,7 +38,7 @@ func checkStoppedTaskReopens(t *testing.T, restart bool) {
 		t.Fatalf("premise: %s's task a must be held by its implementer's attempt: %+v", root, held)
 	}
 
-	r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "backlog"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+root, map[string]any{"status": "backlog"}, http.StatusOK, nil)
 	testwait.Eventually(t, "the release of "+string(implementer.token), func() bool {
 		_, releases := processEnds(r.rt, implementer.token)
 		return releases > 0
@@ -57,7 +57,7 @@ func checkStoppedTaskReopens(t *testing.T, restart bool) {
 		from = 0
 	}
 
-	r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "todo"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+root, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	testwait.Eventually(t, "the re-admission of "+root+" on its person's todo", func() bool {
 		got, ok := r.d.state().Issues[root]
 		return ok && got.Phase != phase.Done

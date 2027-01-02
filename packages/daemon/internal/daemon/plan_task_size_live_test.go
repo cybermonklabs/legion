@@ -326,7 +326,7 @@ func ordinaryKeepsAnchoredSize(r *ownerStepsRig, conn *pgx.Conn, issue string, a
 	var comment struct {
 		ID string `json:"id"`
 	}
-	r.person(http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
+	r.person(http.MethodPost, issueCommentsPath(issue), map[string]any{
 		"body": "Is the estimate right?", "anchor": map[string]any{"artifact": anchored.id, "quote": sizeAnchoredQuote}}, http.StatusCreated, &comment)
 	requireAnchoredComment(r, "the comment anchored on "+anchored.name, comment.ID)
 	var live sizeText

@@ -205,7 +205,7 @@ func (w *archWorld) setupDispatch(work string) {
 	w.cfg.DispatchURL = w.scratch.base
 	w.rt.environment = append(w.rt.environment, "PATH="+workerbin.Path(filepath.Dir(w.cli)+string(os.PathListSeparator)+os.Getenv("PATH"), w.cfg.StateDir))
 	w.signIn()
-	w.person(http.MethodPost, "/api/v1/projects", map[string]any{"key": w.cfg.Project, "name": "Architect checks " + w.cfg.Project}, http.StatusCreated, nil)
+	w.person(http.MethodPost, "/api/v2/projects", map[string]any{"key": w.cfg.Project, "name": "Architect checks " + w.cfg.Project}, http.StatusCreated, nil)
 	w.person(http.MethodPut, "/api/v1/projects/"+w.cfg.Project+"/default-repository", map[string]any{"repo": w.repos[0].full()}, http.StatusOK, nil)
 	w.cfg.InstructionsPath = filepath.Join(work, "deployment-instructions.md")
 	var repos strings.Builder
@@ -280,7 +280,7 @@ func (w *archWorld) signIn() {
 		t.Fatalf("sign-in: the callback answered %d and set no session cookie", called.StatusCode)
 	}
 	var me map[string]any
-	w.person(http.MethodGet, "/api/v1/whoami", nil, http.StatusOK, &me)
+	w.person(http.MethodGet, "/api/v2/me", nil, http.StatusOK, &me)
 	w.note("the person signed in through dev-oidc-issuer: whoami %v", me)
 }
 
@@ -336,15 +336,15 @@ func (w *archWorld) rootIssue(title, spec string, repo *archRepo, priority *int)
 	w.t.Helper()
 	body := map[string]any{"project": w.cfg.Project, "title": title, "spec": spec, "repo": repo.full(), "force": true}
 	var created archIssue
-	w.person(http.MethodPost, "/api/v1/issues", body, http.StatusCreated, &created)
+	w.person(http.MethodPost, "/api/v2/issues", body, http.StatusCreated, &created)
 	if created.Key == "" {
 		w.fails("dispatch", "Dispatch created the issue %q with no key", title)
 	}
 	if priority != nil {
-		w.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"priority": *priority}, http.StatusOK, nil)
+		w.person(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"priority": *priority}, http.StatusOK, nil)
 	}
-	w.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "todo"}, http.StatusOK, nil)
-	w.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
+	w.person(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"status": "todo"}, http.StatusOK, nil)
+	w.person(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
 	dir := w.rt.workDir(repo.full(), created.Key)
 	w.clone(repo, dir)
 	w.note("the person made %s (%s) of %s, its spec %s, and handed it to Legion; its working directory %s is a clone of %s",
@@ -355,7 +355,7 @@ func (w *archWorld) rootIssue(title, spec string, repo *archRepo, priority *int)
 func (w *archWorld) readIssue(key string) archIssue {
 	w.t.Helper()
 	var issue archIssue
-	w.person(http.MethodGet, "/api/v1/issues/"+key, nil, http.StatusOK, &issue)
+	w.person(http.MethodGet, "/api/v2/issues/"+key, nil, http.StatusOK, &issue)
 	return issue
 }
 

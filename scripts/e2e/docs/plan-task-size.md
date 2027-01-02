@@ -61,7 +61,9 @@ manifest="$PWD/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json"
 for version in 18 19; do
   jq --argjson version "$version" '
     .version = $version
-    | .nodes |= map(select((.since // 1) <= $version))
+    | .nodes |= map(
+        select((.since // 1) <= $version)
+        | if .attribute_versions then .attribute_versions |= with_entries(select((.value.since // 1) <= $version)) else . end)
     | .marks |= map(select((.since // 1) <= $version))
     | .types |= map(
         select((.since // 1) <= $version)

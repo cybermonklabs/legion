@@ -246,10 +246,10 @@ func newGoalContextRecovery(t *testing.T) *goalContextRecovery {
 func (r *goalContextRecovery) seed() {
 	t := r.t
 	t.Helper()
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Goal context recovery"}, nil)
+	r.person(http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": "Goal context recovery"}, nil)
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]string{"repo": liveRepo}, nil)
 	var issue scratchIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]any{
+	r.person(http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": r.cfg.Project, "title": "Recover the goal context", "force": true, "repo": liveRepo,
 		"spec": "# Retain approved records\n\n## Summary\n\n" + recoverySummaryV1 +
 			"\n\n:::requirement{#r-retention}\n**Retain the approved records.**\n:::\n",
@@ -259,14 +259,14 @@ func (r *goalContextRecovery) seed() {
 	}
 	r.root, r.spec = issue.Key, issue.PrimaryArtifactID
 	status := sessionsStatus(phase.Admitted)
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.root, map[string]any{"status": status, "labels": []string{"legion"}}, &issue)
+	r.person(http.MethodPatch, "/api/v2/issues/"+r.root, map[string]any{"status": status, "labels": []string{"legion"}}, &issue)
 	planBlock := fmt.Sprintf(":::plan_task{#%s role=\"implementer\" merges=\"false\" serves=\"dispatch://%s/spec#b-r-retention\"}\n%s\n:::\n",
 		recoveryPlanTask, r.root, recoveryPlanTextV1)
 	r.plan = r.upload("plan.md", planBlock)
 	var identity struct {
 		Slug string `json:"slug"`
 	}
-	r.person(http.MethodGet, "/api/v1/artifacts/"+r.plan, nil, &identity)
+	r.person(http.MethodGet, "/api/v2/artifacts/"+r.plan, nil, &identity)
 	if identity.Slug == "" {
 		t.Fatal("Dispatch did not return the plan's slug")
 	}
@@ -350,7 +350,7 @@ func (r *goalContextRecovery) upload(name, markdown string) string {
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	r.person(http.MethodPost, "/api/v1/issues/"+r.root+"/artifacts",
+	r.person(http.MethodPost, issueDocumentsPath(r.root),
 		map[string]string{"name": name, "content": markdown}, &uploaded)
 	if uploaded.Artifact.ID == "" || uploaded.Version.Number != 1 {
 		r.t.Fatalf("Dispatch did not create %s at version 1: %+v", name, uploaded)
@@ -365,7 +365,7 @@ func (r *goalContextRecovery) edit(artifact, before, after string) {
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	r.person(http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+	r.person(http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": before, "with": after}},
 	}, &edited)
 	if edited.Version == nil || edited.Version.Number != 2 {
@@ -379,7 +379,7 @@ func (r *goalContextRecovery) approve(want int) {
 		Version int    `json:"version"`
 		State   string `json:"state"`
 	}
-	r.person(http.MethodPost, "/api/v1/artifacts/"+r.spec+"/reviews", map[string]string{"state": "approved"}, &review)
+	r.person(http.MethodPost, documentReviewsPath(r.spec), map[string]string{"state": "approved"}, &review)
 	if review.Version != want || review.State != "approved" {
 		r.t.Fatalf("spec approval = %+v, want approved version %d", review, want)
 	}

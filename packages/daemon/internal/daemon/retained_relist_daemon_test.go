@@ -77,19 +77,12 @@ func (b *relistBoard) serve(t *testing.T) string {
 		path := r.URL.Path
 		var body any
 		if r.Method == http.MethodGet {
-			v1 := strings.TrimPrefix(path, "/api/v1/issues/")
 			v2 := strings.TrimPrefix(path, "/api/v2/issues/")
 			switch {
-			case path == "/api/v1/issues":
-				body = b.rows
 			case path == "/api/v2/projects/"+b.project+"/rank-order":
 				body = map[string]any{"project": b.project, "revision": 1, "keys": []string{}}
 			case path == "/api/v2/projects/"+b.project+"/outside-task-grants":
 				body = map[string]any{"grants": []any{}}
-			case v1 != path && strings.HasSuffix(v1, "/events"):
-				if key := strings.TrimSuffix(v1, "/events"); b.row(key) != nil {
-					body = b.page(key, r.URL.Query())
-				}
 			case path == "/api/v2/issues":
 				body = dispatchtest.Page(r.URL.Query(), b.rows)
 			case v2 != path && strings.HasSuffix(v2, "/events"):
@@ -102,8 +95,6 @@ func (b *relistBoard) serve(t *testing.T) string {
 				}
 			case v2 != path && !strings.Contains(v2, "/"):
 				body = b.show(v2)
-			case v1 != path && !strings.Contains(v1, "/"):
-				body = b.show(v1)
 			}
 		}
 		if body == nil {
@@ -479,7 +470,7 @@ func TestAnUnlabelledChildIsAdmittedAgainAfterARelistWhoseReadFails(t *testing.T
 			return false
 		}
 		switch path := req.URL.Path; {
-		case path == "/api/v2/issues" || path == "/api/v1/issues":
+		case path == "/api/v2/issues":
 			listed++
 		case refused == 0 && strings.HasSuffix(path, "/issues/"+r.moved+"/events"):
 			refused++
@@ -537,9 +528,9 @@ func TestAnUnlabelledChildWhoseWorkflowMovesOnDuringTheRelistIsReadAgain(t *test
 			return false
 		}
 		switch path := req.URL.Path; {
-		case path == "/api/v2/issues" || path == "/api/v1/issues":
+		case path == "/api/v2/issues":
 			listed++
-		case path == "/api/v2/issues/"+r.moved || path == "/api/v1/issues/"+r.moved:
+		case path == "/api/v2/issues/"+r.moved:
 			issueReads++
 			served = r.board.row(r.moved)["last_seq"].(int64)
 		case !commented && path == "/api/v2/issues/"+r.moved+"/workflow":

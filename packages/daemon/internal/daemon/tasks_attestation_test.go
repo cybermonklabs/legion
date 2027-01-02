@@ -249,7 +249,7 @@ func publishRefusalPlan(r *tasksRig, write func(string, string, any) (int, []byt
 	if artifact != "" {
 		body["precondition"] = map[string]string{"document": r.live(artifact).Token}
 	}
-	status, raw := write(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts", body)
+	status, raw := write(http.MethodPost, issueDocumentsPath(r.key), body)
 	var answer struct {
 		Artifact struct {
 			ID string `json:"id"`
@@ -294,7 +294,7 @@ func joinedChecksAttestTheirNamedInputs(t *testing.T, order []string) {
 Both inputs work together in the joined tree.
 :::
 `)
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, documentReviewsPath(verification), map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	block := "dispatch://" + r.key + "/artifact/plan-md#b-"
 	artifact := r.document("plan.md", fmt.Sprintf(`:::plan_task{#a role="implementer" merges="false" workspace="worktree"}
 Implement A.
@@ -617,7 +617,7 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 Both inputs work together in the joined tree.
 :::
 `)
-	r.person(http.MethodPost, "/api/v2/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, documentReviewsPath(verification), map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	planBlock := "dispatch://" + r.key + "/artifact/plan-md#b-"
 	inputs := planBlock + "a " + planBlock + "b"
 	if control == "early-start" {
@@ -1763,7 +1763,7 @@ func approveAttestationCheck(r *tasksRig) {
 The implementation passes on its reported revision.
 :::
 `, attestationCheck))
-	r.person(http.MethodPost, "/api/v1/artifacts/"+id+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, documentReviewsPath(id), map[string]string{"state": "approved"}, http.StatusCreated, nil)
 }
 
 func recordAttestationCheck(r *tasksRig, head, verdict string) string {
@@ -1773,7 +1773,7 @@ func recordAttestationCheck(r *tasksRig, head, verdict string) string {
 			ID string `json:"id"`
 		} `json:"result"`
 	}
-	r.person(http.MethodPost, "/api/v2/issues/"+r.key+"/results", map[string]string{
+	r.person(http.MethodPost, issueResultsPath(r.key), map[string]string{
 		"check": attestationCheck, "verdict": verdict, "commit": head,
 		"surface": "cli", "run": "check joined inputs", "observed": "The check reported " + verdict + " for the joined inputs.",
 		"negative_control": "Replace input A with its broken implementation while keeping input B.",
@@ -1977,7 +1977,7 @@ func TestUncheckedDefaultUpgradeKeepsRunningWorkAndRecoversAfterConfigChange(t *
 
 	fresh, _ := r.approvedIssue("New work needs a checked default")
 	r.issues = append(r.issues, walkIssue{key: fresh.Key})
-	r.person(http.MethodPatch, "/api/v1/issues/"+fresh.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+fresh.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
 	awaitDispatchStatus(t, board.base, fresh.Key, "in_progress")
 	r.workerOf(fresh.Key, claim.RoleArchitect)
 	wantReason := "projects." + r.cfg.Project + ".default_steps: no task checks implementer. Add a task whose attests names implementer."
