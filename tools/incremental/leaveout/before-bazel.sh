@@ -8,11 +8,19 @@
 #
 # With RUN=1 this is the run of those tests, as on main: what has no record that holds runs here first and leaves one, so Bazel tests only what failed
 # here, what the plug-in cannot run, and what it builds or starts in a way in which it never passed.
+#
+# With PARTS=<dir>, a target whose tests hold only in part stays in the list, and the tests that hold are added to <dir>/lists.tsv, a line each:
+# the label, the test and why, tab by tab. <dir> is a Bazel repository; Bazel tests with --override_repository=stored_passes=<dir>, and wrapper.sh
+# leaves out those tests (bazel/go/stored_passes.bzl). Start each run with an empty or no <dir>: each call with another MODULE adds to it. The
+# queries here run without the override, so that Bazel builds and starts the targets as when they passed.
 set -euo pipefail
 list=$(realpath "$1") state=$(realpath "$2") report=$(realpath -m "$3"); : "${MODULE:?}" "${BAZEL_FLAGS:?}"
 BAZEL=${BAZEL:-bazel}; root=$PWD; work=$(mktemp -d); trap 'rm -rf -- "$work"' EXIT
 step() { printf 'before-bazel: %s: %s ms\n' "$1" "$(( ${EPOCHREALTIME/./} / 1000 - began ))" >&2; began=$(( ${EPOCHREALTIME/./} / 1000 )); }
 began=$(( ${EPOCHREALTIME/./} / 1000 ))
+if [[ -n ${PARTS:-} ]]; then
+  PARTS=$(realpath -m "$PARTS"); mkdir -p "$PARTS"; : > "$PARTS/REPO.bazel"; printf 'exports_files(["lists.tsv"])\n' > "$PARTS/BUILD.bazel"; touch "$PARTS/lists.tsv"
+fi
 if grep -qE '(^-|\.\.\.|\*|:all$|:all-targets$)' "$list"; then
   echo 'Nothing is left out: the list asks for all.' | tee "$report"
   exit 0
@@ -61,5 +69,8 @@ done 3< "$work/programs"
 cat "$work"/tests.* > "$work/tests"
 targets -list "$work/labels" -steps "$work/steps.json" -environment "$work/environment" -tests "$work/tests" -base "$base" -root "$root" -out "$work/targets.json"
 [[ -z ${TARGETS_OUT:-} ]] || cp "$work/targets.json" "$TARGETS_OUT"
-leaveout -list "$list" -targets "$work/targets.json" -built "$state/built.json" "${status[@]}" "${says[@]}" -report "$report"
+parts=()
+[[ -z ${PARTS:-} ]] || parts=(-parts "$work/parts")
+leaveout -list "$list" -targets "$work/targets.json" -built "$state/built.json" "${status[@]}" "${says[@]}" "${parts[@]}" -report "$report"
+[[ -z ${PARTS:-} || ! -s $work/parts ]] || cat "$work/parts" >> "$PARTS/lists.tsv"
 step 'the decision'

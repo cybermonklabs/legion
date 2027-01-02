@@ -22,11 +22,12 @@ import (
 )
 
 // target is what a test target runs. Built stands for how Bazel builds and starts it, without the code that the records of its tests cover.
-// Unknown says why nobody can tell what it runs.
+// Unknown says why nobody can tell what it runs. Whole says why wrapper.sh would run all its tests even where records hold for some.
 type target struct {
 	Tests   []string `json:"tests"`
 	Built   string   `json:"built"`
 	Unknown string   `json:"unknown,omitempty"`
+	Whole   string   `json:"whole,omitempty"`
 }
 
 // held is a test whose record holds now. From is the commit of the recorded run. Gap names the changed code that the test can reach and that
@@ -150,9 +151,12 @@ func decideIn(list []string, targets map[string]target, recorded records, parts 
 		case why == "":
 			d.out = append(d.out, v)
 			continue
-		case parts && len(held) > 0:
+		case parts && len(held) > 0 && of.Whole == "":
 			v.held = held
 			d.part = append(d.part, v)
+		case parts && len(held) > 0:
+			v.why += "; it runs whole, since " + of.Whole
+			d.run = append(d.run, v)
 		default:
 			d.run = append(d.run, v)
 		}

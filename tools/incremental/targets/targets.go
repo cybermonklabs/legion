@@ -33,6 +33,7 @@ type target struct {
 	Tests   []string `json:"tests"`
 	Built   string   `json:"built"`
 	Unknown string   `json:"unknown,omitempty"`
+	Whole   string   `json:"whole,omitempty"`
 }
 
 // programs gives for each set of options the packages that are tested with them.
@@ -87,7 +88,49 @@ func targetOf(a *steps.Answer, environment string, settings []string, tests map[
 	}
 	// What the files of the tests hold is not here: the record of a test names those that it opened.
 	t.Built = digest(slices.Concat([]string{a.Steps, environment}, settings, []string{""}, a.Files)...)
+	t.Whole = whole(a.Starts)
 	return t
+}
+
+// names is the form of -test.skip that wrapper.sh can add names to.
+var names = regexp.MustCompile(`^\^\([A-Za-z0-9_]+(\|[A-Za-z0-9_]+)*\)\$$`)
+
+// whole says why wrapper.sh runs every test of a target in spite of stored passes, as it says it in its log, or nothing where it can leave out
+// tests. It leaves none out where something else chooses or reads the tests that run.
+func whole(starts []string) string {
+	skips, skip := 0, ""
+	for i := 0; i < len(starts); i++ {
+		name, value, joined := strings.Cut(starts[i], "=")
+		switch strings.TrimLeft(name, "-") {
+		case "":
+			return skipsWhole(skips, skip)
+		case "check":
+			return "its check reads the tests that ran"
+		case "tagged":
+			return "it runs the tests of a tag"
+		case "native":
+			return "it runs through an adapter"
+		case "test.run":
+			return "its tests are chosen by name"
+		case "test.skip":
+			if !joined && i+1 < len(starts) {
+				i++
+				value = starts[i]
+			}
+			skips, skip = skips+1, value
+		}
+	}
+	return skipsWhole(skips, skip)
+}
+
+func skipsWhole(skips int, skip string) string {
+	switch {
+	case skips > 1:
+		return "it has more than one -test.skip"
+	case skips == 1 && !names.MatchString(skip):
+		return "its own -test.skip is no list of names"
+	}
+	return ""
 }
 
 // programOf gives the package of a test program, and how it is built. The plug-in names the program by both.
