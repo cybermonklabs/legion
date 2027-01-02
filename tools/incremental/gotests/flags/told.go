@@ -522,7 +522,7 @@ func hears(out string, b *analysis.Binary) (made map[string]string, root string,
 		"runtime":          toldGo,
 		"syscall":          []byte(generated + "package syscall\n" + asksGo + standsGo),
 		"internal/testlog": []byte(generated + "package testlog\n" + asksGo + logGo),
-		"os":               []byte(generated + "package os\n" + asksGo + sameGo + hiddenGo),
+		"os":               []byte(generated + "package os\n\nimport \"syscall\"\n" + asksGo + sameGo + hiddenGo),
 		"path/filepath":    []byte(generated + "package filepath\n" + asksGo + fitsGo),
 		"testing":          []byte(generated + "package testing\n\nimport (\"os\"; \"syscall\")\n" + asksGo + outGo),
 	} {

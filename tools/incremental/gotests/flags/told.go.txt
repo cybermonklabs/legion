@@ -205,6 +205,7 @@ func legionHeard(kind, name string, marks bool) (first uintptr) {
 		return
 	}
 	legionSay(kind, name, of)
+	return
 }
 
 // legionSay adds a line. line is left out where it is below zero.
