@@ -132,6 +132,7 @@ type Runtime struct {
 	ownJobWaits    func(issue string) bool
 	alerts         AlertSender
 	images         imageVerdicts
+	rolePIDs       rolePIDLog
 	probeInterval  time.Duration
 	rescue         *Rescue
 	provisionBound time.Duration
@@ -458,6 +459,7 @@ func (o *observer) next() (claim.Token, bool) {
 }
 
 func (r *Runtime) reported(token claim.Token) {
+	r.logRolePID(token)
 	r.mu.Lock()
 	o := r.observer
 	r.mu.Unlock()

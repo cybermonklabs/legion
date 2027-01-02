@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+  The actor runtime logs one line, "actor runtime: role process", at each role start and at each
+  resume of an actor, naming the claim, the actor's UID and activation, the role's generation and
+  the PID its launcher reports, so that an operator can read each role's PID, and whether a resume
+  kept it, in a normal build.
+time: 2027-01-02T04:09:55Z
+custom:
+  Issue: INFRA-9380

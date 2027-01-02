@@ -54,7 +54,8 @@
     "TestAnActorWhoseLauncherPredatesTheProbeStartsNoRole",
     "TestAnActorsRoleLauncherThatCannotLookASessionUpIsSentNoResume",
     "TestAnActorsRoleLauncherThatCannotOpenATaskWorktreeIsSentNoStart",
-    "TestAnActorsRoleLauncherWithoutTheAgentProgramWaitsAndIsNamed"
+    "TestAnActorsRoleLauncherWithoutTheAgentProgramWaitsAndIsNamed",
+    "TestEachActorRoleStartAndResumeLogsTheRolesPID"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",
