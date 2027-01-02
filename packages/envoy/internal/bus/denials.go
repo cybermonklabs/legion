@@ -1293,6 +1293,9 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 		}
 		select {
 		case answer := <-replies:
+			if nc.IsClosed() {
+				return nil, refusals.orRefusal(ctx, nc, reply, msg.Subject, nats.ErrConnectionClosed)
+			}
 			if answer.Subject == reply {
 				return replyAnswer(msg, answer, read)
 			}
@@ -1331,16 +1334,7 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 }
 
 func replyIn(replies <-chan *nats.Msg, reply string) (*nats.Msg, bool) {
-	for {
-		select {
-		case answer := <-replies:
-			if answer.Subject == reply {
-				return answer, true
-			}
-		default:
-			return nil, false
-		}
-	}
+	return nil, false
 }
 
 func replyAnswer(msg, answer *nats.Msg, read func()) (*nats.Msg, error) {
