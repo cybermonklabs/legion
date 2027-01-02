@@ -3,7 +3,7 @@
 # checks in the agentsession module.
 --- a/tests/models/agentsession/protocol_driver.qnt
 +++ b/tests/models/agentsession/protocol_driver.qnt
-@@ -123,7 +123,7 @@
+@@ -124,7 +124,7 @@
          turnOver' = if (calls == Set()) true else turnOver,
        },
      },

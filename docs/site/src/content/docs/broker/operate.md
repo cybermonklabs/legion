@@ -404,6 +404,14 @@ The start line names both as `legion_projects` and `listener_machine_ids`.
 Render both variables before deploying the broker release that requires them.
 An already admitted NATS connection keeps its earlier grant until that user expires.
 
+A `wake-advisories/-/*=<account>` entry of `BROKER_NATS_SERVICES` needs `BROKER_NATS_WAKE_READERS`: the
+wake readers that the subscriber's grant enrolls, parted by spaces. Each is a wake reader of a project
+of `BROKER_NATS_LEGION_PROJECTS` (`legion-go-<KEY>-wake`, `legion-go-<KEY>-private-wake`,
+`legion-go-<KEY>-wake-project` or `legion-go-<KEY>-wake-project%2`) or the session watch's
+`theorem-session-watch-wake`. The broker refuses another name, a name listed twice, and the entry while
+the variable is unset or empty. The grant hears the acknowledgements and the `MSG_TERMINATED` and
+`MAX_DELIVERIES` advisories of those readers alone, and makes only the consumers of its own pool.
+
 **The cut of a connection whose right has ended** needs `BROKER_NATS_SERVER_NAMES` and a
 `connection-cut` entry in `BROKER_NATS_SERVICES`. The broker refuses to start with one of them alone.
 `BROKER_NATS_SERVER_NAMES` names every server of the hub and no other, parted by commas, each as the

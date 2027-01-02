@@ -217,6 +217,7 @@ type TestServerOptions struct {
 	LiveKinds              map[string]core.LiveKindForTest
 	DashboardEntry         string
 	RewriteDefine          *core.RewriteDefine
+	AskCompare             *core.AskCompare
 	TestModels             map[string]reviewer.Model
 	BuildCommit            string
 	DashboardAssets        core.DashboardAssets
@@ -410,6 +411,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		LargeFileStorage:       options.LargeFileStorage,
 		DashboardEntry:         options.DashboardEntry,
 		RewriteDefine:          options.RewriteDefine,
+		AskCompare:             options.AskCompare,
 		BuildCommit:            options.BuildCommit,
 		GraphDepsInput:         graphInput,
 		DashboardAssets:        options.DashboardAssets,

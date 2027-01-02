@@ -95,7 +95,7 @@ func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry ses
 	if side.Moved && side.Side == sessionpath.Old {
 		return nativeRecipient{}
 	}
-	last, err := n.lastEntry(ctx, sessionID)
+	last, err := lastListEntry(ctx, n.client, sessionID)
 	switch {
 	case err != nil:
 		return n.pathUnread(sessionID, err)
@@ -193,8 +193,10 @@ func (n *nativeRecipients) unread(line, sessionID string, err error) {
 	n.logger.Warn(line, slog.String("session_id", sessionID), slog.String("error", err.Error()))
 }
 
-func (n *nativeRecipients) lastEntry(ctx context.Context, sessionID string) (*loggedEntry, error) {
-	stored, err := n.client.LastStoredMessage(ctx, native.SessionListPrefix+sessionID)
+var errMalformedSessionList = errors.New("malformed session list")
+
+func lastListEntry(ctx context.Context, client *bus.Client, sessionID string) (*loggedEntry, error) {
+	stored, err := client.LastStoredMessage(ctx, native.SessionListPrefix+sessionID)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return nil, nil
 	}
@@ -211,15 +213,23 @@ func (n *nativeRecipients) lastEntry(ctx context.Context, sessionID string) (*lo
 		entry.Entry, err = listentry.Decode(header, stored.Data)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read the last list entry of session %s, stored at %d: %w", sessionID, stored.Sequence, err)
+		return nil, fmt.Errorf("read the last list entry of session %s, stored at %d: %w: %w", sessionID, stored.Sequence, errMalformedSessionList, err)
 	}
 	return &entry, nil
 }
 
-func (e loggedEntry) registration(sessionID string, now time.Time) (session.SessionEntry, error) {
+func (e loggedEntry) rights(sessionID string) (native.CanonicalScope, error) {
 	var rights native.CanonicalScope
 	if err := json.Unmarshal(e.List.Scope, &rights); err != nil {
-		return session.SessionEntry{}, fmt.Errorf("read the rights of the last list entry of session %s, stored at %d: %w", sessionID, e.seq, err)
+		return native.CanonicalScope{}, fmt.Errorf("read the rights of the last list entry of session %s, stored at %d: %w: %w", sessionID, e.seq, errMalformedSessionList, err)
+	}
+	return rights, nil
+}
+
+func (e loggedEntry) registration(sessionID string, now time.Time) (session.SessionEntry, error) {
+	rights, err := e.rights(sessionID)
+	if err != nil {
+		return session.SessionEntry{}, err
 	}
 	return session.SessionEntry{
 		SessionID: sessionID, Projects: rights.Projects, BrokerToken: true, ProjectsCheckedAt: now.UnixMilli(),
@@ -247,21 +257,33 @@ func (n *nativeRecipients) readPresence(ctx context.Context, sessionID string) (
 }
 
 func (n *nativeRecipients) reader(ctx context.Context, sessionID string, last *loggedEntry) (string, error) {
-	way := []mailrules.HandoverNode{last.node(sessionID)}
-	way[0].OnNewPath = true
-	for next := way[0].To; next != "" && !slices.ContainsFunc(way, func(node mailrules.HandoverNode) bool { return node.Session == next }); {
-		entry, err := n.lastEntry(ctx, next)
-		if err != nil {
-			return "", err
-		}
-		way = append(way, entry.node(next))
-		next = way[len(way)-1].To
+	first := last.node(sessionID)
+	first.OnNewPath = true
+	way, err := handoverWay(first, func(next string) (mailrules.HandoverNode, error) {
+		entry, err := lastListEntry(ctx, n.client, next)
+		return entry.node(next), err
+	})
+	if err != nil {
+		return "", err
 	}
 	end := mailrules.FollowHandovers(sessionID, way)
 	if end.Nowhere {
 		return "", nil
 	}
 	return cmp.Or(end.End, sessionID), nil
+}
+
+func handoverWay(first mailrules.HandoverNode, read func(sessionID string) (mailrules.HandoverNode, error)) ([]mailrules.HandoverNode, error) {
+	way := []mailrules.HandoverNode{first}
+	for next := first.To; next != "" && !slices.ContainsFunc(way, func(node mailrules.HandoverNode) bool { return node.Session == next }); {
+		node, err := read(next)
+		if err != nil {
+			return nil, err
+		}
+		way = append(way, node)
+		next = node.To
+	}
+	return way, nil
 }
 
 func (e *loggedEntry) node(sessionID string) mailrules.HandoverNode {

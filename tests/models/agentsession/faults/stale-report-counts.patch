@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_reaper.qnt
 +++ b/tests/models/agentsession/protocol_reaper.qnt
-@@ -39,8 +39,7 @@
+@@ -40,8 +40,7 @@
    // A reaper report is accepted only for the incarnation's current generation, with exactly the
    // cutoff that generation's own record holds, and never for a generation recorded lost.
    def reportAccepted(r: ReaperReport): bool =

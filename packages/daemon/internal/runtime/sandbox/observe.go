@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -89,6 +90,63 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 		return loc, true, nil
 	}
 	return runtime.Locator{}, false, nil
+}
+
+func (r *Runtime) ReadPreparedTaskStart(ctx context.Context, loc runtime.Locator) (found, absent bool, err error) {
+	if err := r.checkOwnLocator(loc); err != nil {
+		return false, false, err
+	}
+	ctx, cancel := call(ctx)
+	defer cancel()
+	pod, err := r.recordedPod(ctx, loc)
+	if errors.Is(err, runtime.ErrPodGone) {
+		return false, true, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	running, exited, empty := r.launchers.PreparedTaskStart(loc.Claim, loc.Sandbox.PodUID, loc.Sandbox.Generation, loc.PreparedOn)
+	if running || exited && !terminal(pod) {
+		return true, false, nil
+	}
+	var preparedAt time.Time
+	if loc.PreparedOn != nil {
+		preparedAt = loc.PreparedOn.PreparedAt
+	}
+	if ended, _ := taskScopeEndedInPod(pod, loc.Sandbox.Container, preparedAt); ended {
+		return false, true, nil
+	}
+	if empty != nil {
+		stop := r.stopFrame(loc.Sandbox.Generation)
+		return false, r.launchers.ProvePreparedTaskScopeEnd(ctx, empty, stop), nil
+	}
+	return exited, false, nil
+}
+
+// ReadLegacyTaskStart checks the issue's regular and adopted Pods for a launch saved without a Pod UID.
+func (r *Runtime) ReadLegacyTaskStart(ctx context.Context, token claim.Token) (bool, error) {
+	issue, ok := token.Issue()
+	if !ok {
+		return false, fmt.Errorf("legacy task %s does not name an issue", token)
+	}
+	ctx, cancel := call(ctx)
+	defer cancel()
+	pod, err := r.apiPod(ctx, SandboxName(token))
+	if ended, _ := taskScopeEndedInPod(pod, "", time.Time{}); err != nil || !ended {
+		return false, err
+	}
+	pods, err := r.kube.CoreV1().Pods(r.namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: labelProject + "=" + r.project + "," + labelIssue + "=" + labelValue(issue),
+	})
+	if err != nil {
+		return false, err
+	}
+	for i := range pods.Items {
+		if ended, _ := taskScopeEndedInPod(&pods.Items[i], "", time.Time{}); !ended {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {

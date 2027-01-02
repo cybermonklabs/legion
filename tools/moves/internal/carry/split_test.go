@@ -800,7 +800,7 @@ func TestCarryRefusesMalformedSplit(t *testing.T) {
 		testrepo.Git(t, dir, "checkout", "-q", "--detach")
 		testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
 		testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
-		return dir, testrepo.Commit(t, dir, map[string]string{"README.md": "the branch's readme\n"}, nil, "branch work")
+		return dir, testrepo.Commit(t, dir, map[string]string{splitShared: guide + "\nThe branch's last line.\n"}, nil, "branch work")
 	}
 	splitter := func(argv ...string) func(*manifest.Manifest) {
 		return func(m *manifest.Manifest) { m.Splitter = argv }
@@ -907,7 +907,7 @@ func TestCarryRefusesMalformedSplit(t *testing.T) {
 		testrepo.Git(t, dir, "checkout", "-q", "--detach")
 		testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
 		testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
-		head := testrepo.Commit(t, dir, map[string]string{"README.md": "the branch's readme\n"}, nil, "branch work")
+		head := testrepo.Commit(t, dir, map[string]string{splitShared: splitGuide + "\nThe branch's last line.\n"}, nil, "branch work")
 		o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
 		refused(t, o, "bad-move-map", dir, head, "")
 		file := manifest.RegistryDir + "/" + splitID + "/manifest.json"

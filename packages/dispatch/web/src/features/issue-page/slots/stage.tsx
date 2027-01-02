@@ -192,7 +192,7 @@ function useTakeViewPresses(drawn: {
   useLayoutEffect(() => {
     const take = (preset: Preset, to: string): boolean => {
       const { following, here, views, waitsToMount } = last.current;
-      const held = presses.held();
+      const held = presses.get();
       const live = held?.from === following ? held : undefined;
       if (live?.preset === preset) return true;
       if (
@@ -226,13 +226,13 @@ function useFollowPress(
     go.current = navigate;
   });
   useLayoutEffect(() => {
-    const held = presses.held();
+    const held = presses.get();
     if (held !== undefined && held.from !== following) presses.set(undefined);
   }, [following, presses]);
   const pressActs = useRef<AbortController | undefined>(undefined);
   const follow = useCallback(
     (preset: Preset) => {
-      const held = presses.held();
+      const held = presses.get();
       if (held?.preset !== preset) return;
       const acted = pressActs.current?.signal.aborted === true;
       held.handBack();

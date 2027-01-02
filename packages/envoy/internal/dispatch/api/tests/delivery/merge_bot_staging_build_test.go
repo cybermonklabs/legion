@@ -54,7 +54,7 @@ func TestMergeBotStagingShowsTheBuildServiceRun(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	pod := &mergebot.BuildPod{Name: "p", UID: "uid-p", OwnerUID: "uid-w", Phase: "Succeeded",
-		Ended: []mergebot.BuildContainerEnd{{Name: "test", Message: "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=" + strings.Repeat("a", 64) + "\n"}}}
+		Ended: []mergebot.BuildContainerEnd{{Name: "test", Message: "LEGION_REMOTE_TEST_EXIT=0\n"}}}
 	reads := &buildStagingReads{
 		stagings: []mergebot.Staging{
 			{ID: uuid.New(), Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{{N: 1, IntendedAt: at}, {N: 2, IntendedAt: at}}},

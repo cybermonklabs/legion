@@ -69,6 +69,7 @@ This package has no `AGENTS.md`.
 
 - A popup that closes gives the focus back to its trigger through `usePopupFinalFocus` in `src/ui/layers.ts`, unless the focus has already moved to the page or to a popup that was open before this one, such as a text box that a press beside the popup focused.
   A popup opened after this one counts as part of it, and so does a list inside it, such as an inline combobox's, also when the popup stays mounted while closed.
+  A modal dialog opened after this one does not: while it is open it keeps the focus, as Search does when its key opens it over an open menu.
   A focus that is on the control that had it when the popup opened, such as a combobox's input or a text box under a `keepSelection` menu, goes where the caller's `restoreFocusTo` names, and stays where it is when the caller names no target.
   A `Menu` is not modal by default, so a press beside it reaches the page, while a `Select` or a `Dialog` is modal and takes that press.
 
@@ -80,7 +81,7 @@ This package has no `AGENTS.md`.
   A part of the page that can leave while its popup is open gives `PopupContainer` an element of its own, and its popups outside a modal are drawn there and leave with it.
   A notice takes `NOTICE_LAYER`: it goes below a list that is open on the page, but above an open `Dialog` of this package and every part in it, a list in it included.
   An app whose notice stands over the foot of an open dialog writes the height that the dialog must leave free there as `--dialog-foot` on the root element, as Dispatch does in `packages/dispatch/web/src/hooks/useFootInset.ts`.
-  The frames of the placements `center`, `top` and `top-card` end above that height, and those of `left`, `right`, `bottom` and `full` do not read it.
+  The frames of the placements `center`, `top`, `under-bar` and `top-card` end above that height, and those of `left`, `right`, `bottom` and `full` do not read it.
 
 - A popover draws nothing until the button that its `anchor` names is drawn, so it takes no focus from a page that lacks the button.
   It looks again for two frames and then says that it closes, with `anchorGone` in the details of that change.
@@ -112,7 +113,8 @@ This package has no `AGENTS.md`.
 
 - `useListbox` (`src/ui/use-listbox.ts`) holds the typed words, the marked row and the keys of a list that a person searches and walks by key.
   Dispatch's pickers of labels, people, status and priority use it, and its Filter and View menus.
-  Its `keys` answers true when the caller has to stop there: the hook used the key, or the key belongs to an input method.
+  `useListboxRows` holds the mark and the keys alone, for a list whose rows are found elsewhere, as in Search; there a marked row that leaves is forgotten.
+  The `keys` of both answers true when the caller has to stop there: the hook used the key, or the key belongs to an input method.
   `setActive(null)` marks no row, and `setActive(undefined)` marks the first.
 
 - A button in a row of 12 px words takes `size="compact"`, which makes its words 12 px and keeps the height and the press area of every button; `secondary-compact` and `secondary-small` have heights of their own for the pages that draw them today.

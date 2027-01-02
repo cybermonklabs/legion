@@ -672,6 +672,16 @@ func RelatedMatchesKindsForTest(v *RelatedMatches) *[]string { return &v.kinds }
 
 func RelatedRecordReasonForTest(v *RelatedRecord) *string { return &v.Reason }
 
+var NearestAsksArgumentsForTest = nearestAsksArguments
+
+var NearestAsksSQLForTest = nearestAsksSQL
+
+const NearestWaitForTest = nearestWait
+
+func ServerNearestTurnForTest(s *core.Server, ctx context.Context) (done func(), err error) {
+	return Of(s).nearestTurn(ctx)
+}
+
 func RelatedStageLegForTest(v *RelatedStage) *CrossProjectLeg { return v.leg }
 
 func ServerRecordRelatedCheckForTest(s *core.Server, ctx context.Context, source SuggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome *asks.CrossProject) {

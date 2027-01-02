@@ -110,6 +110,7 @@ import { storedFacts, storedTag, stringField } from "./read-once";
 
 export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream-history";
 export { conversationPlace } from "./agent-stream-history";
+export { type SizedImage, sizedImage } from "./agent-stream-images";
 
 export interface AgentStreamEvent {
   readonly role: "event";

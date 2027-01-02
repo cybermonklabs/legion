@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -254,6 +255,10 @@ func (e workflowBehindError) Error() string {
 // notification for this project lets intake check the event once the notification is old.
 func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) error {
 	err := q.reconcileWith(ctx, hint, q.reconcileEventReader())
+	if ctx.Err() == nil && errors.Is(err, runtime.ErrAwaitingPodRound) && onlyTaskStartWait(err) {
+		q.deferRead(hint)
+		return nil
+	}
 	if _, behind := err.(workflowBehindError); behind && ctx.Err() == nil &&
 		hint.Event > 0 && hint.Revision > 0 && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		return &intake.DispatchEventUnconfirmedError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision, Err: err}

@@ -371,6 +371,10 @@ if [ -n "${DEPLOY_KEY+x}" ]; then event exposed "$program"; exit 1; fi
 case $program in
   release-plan.sh)
     printf '%q ' "$@" >> "$EVENTS.plans"; printf '\n' >> "$EVENTS.plans"
+    source_root=${RELEASE_SOURCE_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
+    case " $* " in *' --pre-build '*)
+      [ -d "$source_root/$2" ] || { echo "release-plan.sh: $source_root holds no $2 to pack" >&2; exit 1; } ;;
+    esac
     if [ "${REAL_PLAN:-false}" = true ] && [ "$1" = pi-envoy-v ]; then
       cp "$REAL_SCRIPTS/release-plan.sh" "$(dirname "$0")/release-plan-real.sh"
       exec "$(dirname "$0")/release-plan-real.sh" "$@"
@@ -761,6 +765,7 @@ class ReleaseFixtures:
             "packages/envoy/docker/merge-proofs.Dockerfile",
             "packages/envoy/docker/intake-receiver.Dockerfile",
             "packages/envoy/docker/loadtest.Dockerfile",
+            "packages/claude-envoy/codex/package.json",
         ):
             target = repo / path
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -1576,6 +1581,7 @@ fi
         ("all", "request", "legion-v1.2.3", "legion-v1.2.3"), ("all", "", "legion-v1.2.3`", ""),
         ("all", f"Dispatch images · {old}", "", ""), ("dispatch", "", "", ""), ("dispatch", f"Test images · {old}", "", ""),
         ("dispatch", "", "legion-v1.2.3", ""),
+        ("all", f"Loadtest images · {old}", "", ""), ("loadtest", f"Test images · {old}", "", ""), ("loadtest", "", "legion-v1.2.3", ""),
     ):
         output.unlink(missing_ok=True)
         summary.unlink(missing_ok=True)
@@ -1616,6 +1622,9 @@ fi
     dispatch_required = recipe_requirements(selected, "dispatch", UNAVAILABLE_TREE=selected)
     assert dispatch_required == {"RELEASE_SHA": selected, "IMAGES": "dispatch", "POSTGRES_REQUIRED": "false",
                                  "LOADTEST_REQUIRED": "false", "DIST_REQUIRED": "false"}
+    loadtest_required = recipe_requirements(selected, "loadtest", UNAVAILABLE_TREE=selected)
+    assert loadtest_required == {"RELEASE_SHA": selected, "IMAGES": "loadtest", "POSTGRES_REQUIRED": "false",
+                                 "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "false"}
     assert recipe_requirements("f" * 40) is None
     assert recipe_requirements(selected, TRUNCATED_TREE=images) is None
     assert recipe_requirements(selected, TRUNCATED_TREE=docker) is None
@@ -1681,14 +1690,20 @@ fi
         writes = [line.split() for line in log if line.startswith("docker buildx imagetools create --tag ")]
         assert len(writes) == len(tags) and {words[5] for words in writes} == tags, writes
 
-    def assert_signed(commit=selected):
+    def assert_signed(images, commit=selected):
         published = dict(line.split("=", 1) for line in output.read_text().splitlines())
         build = f"https://github.example.invalid/{repo}/actions/runs/123"
-        context = {"github": {"repository": repo, "sha": current, "event": {"workflow_run": {"html_url": build, "run_attempt": 2}}},
-                   "steps": {source_step["id"]: {"outputs": {"commit": commit}}, publish_step["id"]: {"outputs": published}}}
+        build_run = {"html_url": build, "run_attempt": 2, "path": ".github/workflows/release.yaml", "conclusion": "success",
+                     "head_repository": {"full_name": repo}, "head_branch": "main", "event": "workflow_dispatch"}
+        context = {"github": {"repository": repo, "sha": current, "event_name": "workflow_run", "event": {"workflow_run": build_run}},
+                   "steps": {source_step["id"]: {"outputs": {"commit": commit, "images": images}}, publish_step["id"]: {"outputs": published}}}
         outputs = {name: rendered(value, context) for name, value in listener["jobs"]["publish_test_images"]["outputs"].items()}
         signer = listener["jobs"]["sign_test_images"]
         context["needs"] = {"publish_test_images": {"result": "success", "outputs": outputs}}
+        signs = truthy(eval_expr(signer["if"], context)[1])
+        assert signs == (images != "loadtest"), (images, signs)
+        if not signs:
+            return
         context["env"] = {name: rendered(value, context) for name, value in signer["env"].items()}
         signed = {}
         for step in signer["steps"]:
@@ -1758,18 +1773,20 @@ fi
         retired.parent.mkdir()
         write_archive(retired, [("index.json", index_json(digest))])
     assert_published(archives)
-    assert_signed()
+    assert_signed("all")
     assert_published(("envoy", "envoy-merge-window"), requirements=dispatch_required)
-    assert_signed()
+    assert_signed("dispatch")
+    assert_published(("loadtest",), requirements=loadtest_required)
+    assert_signed("loadtest")
     assert_published(archives.keys() - {"dist"}, current, current_required)
     old_images = archives.keys() - {"dist", "loadtest", "postgres-fixture"}
     assert_published(old_images, old, old_required)
     check_reads_after_a_push()
     amd64, arm64 = [(inputs / archive).parent for archive, _ in archives["loadtest"]]
-    for missing in ((amd64, arm64), (amd64,), (arm64,)):
+    for missing, requirements in (((amd64, arm64), loadtest_required), ((amd64,), current_required), ((arm64,), current_required)):
         for artifact in missing:
             artifact.rename(work / artifact.name)
-        rejected = run_publisher(**current_required)
+        rejected = run_publisher(**requirements)
         assert rejected.returncode != 0, ("required loadtest archives missing", missing, rejected)
         assert missing[0].name in rejected.stderr and not calls.exists(), rejected
         for artifact in missing:

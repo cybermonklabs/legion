@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -88,7 +88,7 @@
+@@ -89,7 +89,7 @@
        instance' = if (writes) instance.set(currentInc, nextInstance(currentInc)) else instance,
        retired' = if (writes) retired.exclude(Set(currentInc)) else retired,
        reservedLaunch' = if (writes) reservedLaunch.union(Set(tkt)) else reservedLaunch,

@@ -138,6 +138,7 @@ export interface SessionTransport
   status(): TransportPathStatus;
   native(): NativeSession | undefined;
   untilEnded(identity: HandledIdentity): Promise<void> | undefined;
+  stopUnfinished(): Promise<readonly StoppedMessage[]> | undefined;
   leave(): Promise<void>;
   passOn(): SessionTransport;
   chain(): Promise<readonly ReplacedSession[]>;
@@ -473,6 +474,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     status: () => controller?.status() ?? { kind: isClosed ? "closed" : "disconnected" },
     native: () => open?.native,
     untilEnded: (identity) => unfinished?.untilEnded(identity),
+    stopUnfinished: () => unfinished?.stop(),
     async setDeliveryModes(modes) {
       deliveryModes = modes;
       await controller?.setDeliveryModes(modes);
@@ -492,7 +494,16 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       holder = undefined;
       return passed;
     },
-    chain: async () => replacedChain(await setup.view(), open === undefined ? "relay" : "native"),
+    async chain() {
+      const view = await setup.view().catch((error: unknown) => {
+        warn("the record of a session that another one replaces was not read", error);
+        return undefined;
+      });
+      const path = open === undefined ? "relay" : "native";
+      return view === undefined
+        ? [{ session: sessionId, path, connectedAt: "not-known" }]
+        : replacedChain(view, path);
+    },
     async end() {
       if (open !== undefined)
         ending = open.session.end(END_WITHIN_MS, "replaced").catch((error: unknown) => {

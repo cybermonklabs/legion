@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -106,6 +108,12 @@ func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, e
 	return k.ViewerAt(ctx, caller)
 }
 
+func (k AskKit) ViewerNow(r *http.Request) (now model.Viewer, refusal, err error) {
+	return apiaccess.Of(k.Server).ViewerNow(r)
+}
+
+func (k AskKit) PostContext() context.Context { return conversationkit.Of(k.Server).PostContext() }
+
 func (k AskKit) RequireRead(w http.ResponseWriter, r *http.Request, missing error) bool {
 	return k.RequireCallerReads(w, r, missing, routing.ProjectPathAsk)
 }
@@ -188,11 +196,59 @@ func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person
 		if asked := run.Waiting; asked != nil {
 			started.waiting = &waitingSideQuestion{message: asked.Message, question: asked.Question, deadline: asked.Until}
 		}
-		core.GoReserved(ctx, worker, func() { Of(k.server).runAskRewrite(conversationkit.Of(k.AskKit.Server).PostContext(), started) })
+		core.GoReserved(ctx, worker, func() { Of(k.server).runAskRewrite(k.PostContext(), started) })
 	}
 	if !store.AttemptFrom(ctx).RefusedWith(refused) {
 		Of(k.server).recordRewriteRequest(person, requested.Project, method, route)
 	}
+}
+
+func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
+	ctx, q := r.Context(), k.Database()
+	own := core.IssueOwner(r.PathValue("key"))
+	if r.PathValue("key") == "" {
+		_, document, err := k.DocumentOwnerOf(ctx, q, r.PathValue("id"), core.ApiV2, core.RefusesDeleted)
+		if err != nil {
+			return err
+		}
+		own = document
+	}
+	writer, _, err := k.Writer(r, input.Actor)
+	if err != nil {
+		return err
+	}
+	opening := asks.New{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID, Author: writer}
+	if _, err := askroutes.NewAskOf(input, true); err != nil {
+		return err
+	}
+	if input.AskedOf != nil {
+		login, err := k.MayBeAsked(ctx, *input.AskedOf, func() (string, error) {
+			return k.AskReads().In(q).OwnerProject(ctx, own.IssueKey, own.ArtifactID)
+		})
+		if err != nil {
+			return err
+		}
+		opening.AskedOf = &login
+	}
+	under, err := askroutes.UnderOf(asking.Owner{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID}, input)
+	if err != nil {
+		return err
+	}
+	if err := core.OpenOwnerRefusal(ctx, q, own, core.RefusedWhenClosed); err != nil {
+		return err
+	}
+	if under != nil {
+		if under.Reader, err = k.UnderReader(r); err != nil {
+			return err
+		}
+		if opening.Under, err = conversationkit.PlaceAskUnder(ctx, q, *own.IssueKey, *under, uuid.NewString(), time.Now()); err != nil {
+			return err
+		}
+	}
+	if err := opening.RefuseUnread(ctx, q); err != nil {
+		return err
+	}
+	return conversationkit.Of(k.Server).RefuseAskQuote(ctx, q, own, input.Anchor)
 }
 
 func (s *Server) openIssueAsk(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
@@ -205,15 +261,25 @@ func (s *Server) openDocumentAsk(w http.ResponseWriter, r *http.Request, recover
 	}
 }
 
+func createAskQuery(r *http.Request) askroutes.CreateAskQuery {
+	query := core.V2Query[askroutes.CreateAskQuery](r)
+	if query.DryRun {
+		accesslog.NoteDryRun(r.Context())
+	}
+	return query
+}
+
 func (s *Server) openIssueAskV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
+	query := createAskQuery(r)
 	if s.RequireIssueV2(w, r, r.PathValue("key")) {
-		s.AskRoutes().CreateV2(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskInput](r), conversationkit.KeepOpenedAsk(recovery))
+		s.AskRoutes().CreateV2(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskInput](r), query, conversationkit.KeepOpenedAsk(recovery))
 	}
 }
 
 func (s *Server) openDocumentAskV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
+	query := createAskQuery(r)
 	if owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
-		s.AskRoutes().CreateV2(w, r, conversationkit.Of(s.Server).AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r), conversationkit.KeepOpenedAsk(recovery))
+		s.AskRoutes().CreateV2(w, r, conversationkit.Of(s.Server).AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r), query, conversationkit.KeepOpenedAsk(recovery))
 	}
 }
 

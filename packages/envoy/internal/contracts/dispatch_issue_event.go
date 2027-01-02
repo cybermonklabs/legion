@@ -53,7 +53,7 @@ func DispatchArtifactAttributionEvent(kind string) bool {
 // DispatchWorkflowActorScoped reports whether an event can name a foreign project actor.
 func DispatchWorkflowActorScoped(kind string) bool {
 	switch kind {
-	case "workflow.task.changed", "workflow.report.accepted", "handoff.recorded", dispatchPlanRecorded:
+	case "workflow.task.changed", "workflow.report.accepted", "handoff.recorded", "milestone.recorded", dispatchPlanRecorded:
 		return true
 	default:
 		return DispatchArtifactAttributionEvent(kind)

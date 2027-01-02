@@ -364,6 +364,7 @@ sh_binary(
     data = [
         ":squawk_migrations_files",
         "//:.squawk.toml",
+        "//dispatch/internal:squawk_migrations_files",
         "//packages/envoy/scripts:squawk-migrations.sh",
     ],
 )

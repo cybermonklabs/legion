@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
   AGENT_STREAM_PROTOCOL,
@@ -8,6 +9,7 @@ import {
   agentStreamControlSubject,
   agentStreamFramesSubject,
 } from "@legion/contracts";
+import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { until } from "@legion/test-fixtures/wait";
 import { replayAnswer } from "../test/agent-stream-harness";
 import type { EnvoyModule } from "../test/envoy-module";
@@ -457,6 +459,359 @@ describe("envoy OMP extension", () => {
         ["completed", "call-task"],
       ]);
       expect(children()).toEqual([[["Scout", "running"]], [["Scout", "completed"]]]);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+});
+
+describe("subagents read again from the session's records", () => {
+  type Entry = Readonly<Record<string, unknown>> & { readonly id: string };
+  type SubagentsFrame = Extract<AgentStreamFrame, { kind: "subagents" }>;
+  const TASK_CALL = "toolu_0139ELP6Uw79tYSxqVy41nYw";
+  const at = (time: string) => Date.parse(`2026-12-18T${time}Z`);
+  const recorded = (name: string) => {
+    const file = path.join(import.meta.dir, "../test/fixtures", name, "session.jsonl");
+    const entries = readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Entry);
+    const upTo = (id: string) =>
+      entries.slice(0, entries.findIndex((entry) => entry.id === id) + 1);
+    return { entries, file, folder: file.slice(0, -".jsonl".length), upTo };
+  };
+  const after = (parent: Entry | undefined, id: string, entry: Record<string, unknown>): Entry => ({
+    id,
+    parentId: parent?.id ?? null,
+    timestamp: "2026-12-18T09:00:00.000Z",
+    ...entry,
+  });
+  const person = { type: "message", message: { content: "Next.", role: "user", timestamp: 1 } };
+  const hostChild = (folder: string, id: string, status: string) => ({
+    createdAt: at("08:47:03.000"),
+    id,
+    kind: "sub" as const,
+    session: { sessionManager: { getSessionId: () => `ses_${id}` } },
+    sessionFile: `${folder}/${id}.jsonl`,
+    status,
+  });
+  const recordedContext = (
+    session: string,
+    file: string | undefined,
+    branch: () => readonly unknown[]
+  ): SessionContext => {
+    const context = storedContext(session, new Map());
+    Object.assign(context.sessionManager, {
+      getBranch: branch,
+      getSessionFile: () => file,
+      getStorage: () => ({ readText: (key: string) => readFile(key, "utf8") }),
+    });
+    return context;
+  };
+  const started = async (
+    query: string,
+    session: string,
+    file: string,
+    branch: () => readonly unknown[]
+  ) => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+    const context = recordedContext(session, file, branch);
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    return { context, fixture };
+  };
+  const rows = (session: string, from = 0) =>
+    natsState.published
+      .slice(from)
+      .filter(({ subject }) => subject === agentStreamFramesSubject(session))
+      .map(({ data }) => JSON.parse(decoder.decode(data)) as AgentStreamFrame)
+      .findLast((frame): frame is SubagentsFrame => frame.kind === "subagents")?.subagents;
+  const states = (session: string, from = 0) =>
+    rows(session, from)?.map(({ id, state }) => `${id}:${state}`);
+  const watched = async (session: string) => {
+    const from = natsState.published.length;
+    const replay = await replayAnswer(session, `inbox-${session}-${from}`);
+    await until(`${session}'s subagents`, () => rows(session, from));
+    return { from, replay };
+  };
+  const callChildren = (frames: readonly Readonly<Record<string, unknown>>[]) => {
+    const call = (frames as readonly AgentStreamFrame[]).find(
+      (frame): frame is Extract<AgentStreamFrame, { kind: "tool-result" }> =>
+        frame.kind === "tool-result" && frame.result.toolCallId === TASK_CALL
+    );
+    return call?.result.view?.kind === "subagent" ? call.result.view.children : undefined;
+  };
+  const opens = async (session: string, cursor: string | undefined) => {
+    const inbox = `inbox-${session}-page-${natsState.published.length}`;
+    ask(session, cursor ?? "", inbox);
+    const answered = await until("the child's page", () => answerOn(inbox));
+    const page = JSON.parse(decoder.decode(answered.data)) as AgentStreamHistoryPage;
+    return page.frames.flatMap((frame) => (frame.kind === "message" ? [frame.message.role] : []));
+  };
+
+  test("after a restart, a child that ended shows its end, one that runs shows running, one whose process is gone reads incomplete, and each opens its transcript", async () => {
+    const { file, folder, upTo } = recorded("omp-subagents");
+    const branch = upTo("c0f90880");
+    for (const [host, state] of [
+      ["running", "running"],
+      ["idle", "incomplete"],
+      [undefined, "incomplete"],
+    ] as const) {
+      const session = `ses_restart_${host ?? "unknown"}`;
+      testAgentRoster().length = 0;
+      if (host !== undefined) testAgentRoster().push(hostChild(folder, "DefiniteSparrow", host));
+      const { context, fixture } = await started(session, session, file, () => branch);
+      try {
+        const { from, replay } = await watched(session);
+        expect(
+          rows(session, from)?.map(({ endedAt, id, startedAt, state, toolCallId }) => ({
+            endedAt,
+            id,
+            startedAt,
+            state,
+            toolCallId,
+          }))
+        ).toEqual([
+          {
+            endedAt: at("08:47:02.406") + 4396,
+            id: "ChronicPerch",
+            startedAt: at("08:47:02.406"),
+            state: "completed",
+            toolCallId: TASK_CALL,
+          },
+          {
+            endedAt: state === "running" ? undefined : expect.any(Number),
+            id: "DefiniteSparrow",
+            startedAt: at("08:47:02.406"),
+            state,
+            toolCallId: TASK_CALL,
+          },
+        ]);
+        expect(
+          callChildren(replay.frames)?.map(({ id, state, transcriptCursor }) => [
+            id,
+            state,
+            transcriptCursor === rows(session)?.find((row) => row.id === id)?.transcriptCursor,
+          ])
+        ).toEqual([
+          ["ChronicPerch", "completed", true],
+          ["DefiniteSparrow", state, true],
+        ]);
+        for (const row of rows(session) ?? []) {
+          expect(await opens(session, row.transcriptCursor)).toContain("user");
+        }
+      } finally {
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
+    }
+  });
+
+  test("a resume back to a session lists its children again, and the session between lists none", async () => {
+    const { entries, file } = recorded("omp-subagents");
+    const session = "ses_resumed";
+    const { context, fixture } = await started("resumed", session, file, () => entries);
+    try {
+      const { from } = await watched(session);
+      expect(states(session, from)).toEqual([
+        "ChronicPerch:completed",
+        "DefiniteSparrow:completed",
+      ]);
+      expect(
+        rows(session, from)?.map(({ endedAt, startedAt }) => (endedAt ?? 0) - (startedAt ?? 0))
+      ).toEqual([4396, 4711]);
+      await fixture.handlers.get("session_switch")?.(
+        { reason: "new" },
+        recordedContext("ses_between", undefined, () => [])
+      );
+      expect(states("ses_between", (await watched("ses_between")).from)).toEqual([]);
+
+      await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+      expect(states(session, (await watched(session)).from)).toEqual([
+        "ChronicPerch:completed",
+        "DefiniteSparrow:completed",
+      ]);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a move within the session keeps the list as it is, and draws the children of a task call the list did not hold", async () => {
+    const { entries, file, folder, upTo } = recorded("omp-subagents");
+    let branch: readonly unknown[] = upTo("a8df3019");
+    const session = "ses_moved";
+    const { context, fixture } = await started("moved", session, file, () => branch);
+    try {
+      await watched(session);
+      expect(states(session)).toEqual([]);
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        id: "Scout",
+        sessionFile: `${folder}/Scout.jsonl`,
+        status: "started",
+      });
+      branch = entries;
+      await fixture.handlers.get("session_tree")?.({}, context);
+      expect(states(session)).toEqual(["Scout:running"]);
+      const { replay } = await watched(session);
+      expect(callChildren(replay.frames)?.map(({ id, state }) => `${id}:${state}`)).toEqual([
+        "ChronicPerch:completed",
+        "DefiniteSparrow:completed",
+      ]);
+
+      testAgentRoster().push(hostChild(folder, "Scout", "idle"));
+      branch = upTo("a8df3019");
+      await fixture.handlers.get("session_tree")?.({}, context);
+      expect(states(session)).toEqual(["Scout:running"]);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("after a plugin restart, a running child's own running subagent is listed from the host's agent list and opens its transcript, and another session's is not listed", async () => {
+    const { file, folder, upTo } = recorded("omp-nested");
+    testAgentRoster().push(
+      hostChild(folder, "BadCaterpillar", "running"),
+      hostChild(`${folder}/BadCaterpillar`, "BadCaterpillar.UpsetTahr", "running"),
+      hostChild(`${path.dirname(folder)}/other-session`, "Stranger", "running")
+    );
+    const session = "ses_nested_restart";
+    const { context, fixture } = await started(session, session, file, () => upTo("008623bb"));
+    try {
+      const { from } = await watched(session);
+      expect(
+        rows(session, from)?.map(({ id, startedAt, state, toolCallId }) => ({
+          id,
+          startedAt,
+          state,
+          toolCallId,
+        }))
+      ).toEqual([
+        {
+          id: "BadCaterpillar",
+          startedAt: Date.parse("2026-12-19T22:19:27.873Z"),
+          state: "running",
+          toolCallId: "toolu_012DTiLYzYSfeqm19gwjXm6g",
+        },
+        {
+          id: "BadCaterpillar.UpsetTahr",
+          startedAt: at("08:47:03.000"),
+          state: "running",
+          toolCallId: undefined,
+        },
+      ]);
+      expect(await opens(session, rows(session)?.[1]?.transcriptCursor)).toContain("user");
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a running child's own subagent reaches the pinned list live through the child's instance, with its progress, its transcript and its end", async () => {
+    const { file, folder, upTo } = recorded("omp-nested");
+    testAgentRoster().push(hostChild(folder, "BadCaterpillar", "running"));
+    const session = "ses_nested_live";
+    const { context, fixture } = await started(session, session, file, () => upTo("008623bb"));
+    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${session}`);
+    const child = createPi();
+    await envoyExtension(child.pi);
+    const childContext = recordedContext("ses_child", `${folder}/BadCaterpillar.jsonl`, () => []);
+    await child.handlers.get("session_start")?.({}, childContext);
+    const grandchild = {
+      agent: "task",
+      id: "BadCaterpillar.UpsetTahr",
+      parentToolCallId: "toolu_child_task",
+      sessionFile: `${folder}/BadCaterpillar/BadCaterpillar.UpsetTahr.jsonl`,
+    };
+    try {
+      await watched(session);
+      expect(states(session)).toEqual(["BadCaterpillar:running"]);
+      child.pi.events.emit("task:subagent:lifecycle", { ...grandchild, status: "started" });
+      expect(states(session)).toEqual([
+        "BadCaterpillar:running",
+        "BadCaterpillar.UpsetTahr:running",
+      ]);
+      child.pi.events.emit("task:subagent:progress", {
+        progress: {
+          currentTool: "bash",
+          currentToolArgs: "sleep 90",
+          id: grandchild.id,
+          toolCount: 1,
+        },
+      });
+      await until("the grandchild's progress", () => rows(session)?.[1]?.toolCount === 1);
+      expect(rows(session)?.[1]?.activity).toBe("bash: sleep 90");
+      expect(await opens(session, rows(session)?.[1]?.transcriptCursor)).toContain("user");
+      child.pi.events.emit("task:subagent:lifecycle", { ...grandchild, status: "completed" });
+      expect(states(session)).toEqual([
+        "BadCaterpillar:running",
+        "BadCaterpillar.UpsetTahr:completed",
+      ]);
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, childContext);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a child an earlier process left running reads incomplete from the next process's start, and leaves when a later turn starts", async () => {
+    const { file, upTo } = recorded("omp-subagents");
+    const base = upTo("c0f90880");
+    const activation = after(base.at(-1), "activation", {
+      customType: "session_activation",
+      data: {},
+      type: "custom",
+    });
+    for (const [name, branch, expected] of [
+      [
+        "activated",
+        [...base, activation],
+        ["ChronicPerch:completed", "DefiniteSparrow:incomplete"],
+      ],
+      ["activated-turn", [...base, activation, after(activation, "next", person)], []],
+      ["turn", [...base, after(base.at(-1), "next", person)], ["DefiniteSparrow:incomplete"]],
+    ] as const) {
+      const session = `ses_process_${name}`;
+      const { context, fixture } = await started(session, session, file, () => branch);
+      try {
+        expect(states(session, (await watched(session)).from)).toEqual([...expected]);
+        if (name === "activated") {
+          expect(rows(session)?.[1]?.endedAt).toBe(at("09:00:00.000"));
+        }
+      } finally {
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
+    }
+  });
+
+  test("a plugin loaded again in the middle of a turn lists the children that still run as running and the one whose process is gone as incomplete, then follows their ends", async () => {
+    const { file, folder, upTo } = recorded("omp-subagents");
+    testAgentRoster().push(
+      hostChild(folder, "ChronicPerch", "running"),
+      hostChild(folder, "DefiniteSparrow", "aborted"),
+      hostChild(folder, "Wren", "running")
+    );
+    const session = "ses_reloaded_mid_turn";
+    const { context, fixture } = await started(session, session, file, () => upTo("2ce596cc"));
+    try {
+      expect(states(session, (await watched(session)).from)).toEqual([
+        "ChronicPerch:running",
+        "DefiniteSparrow:incomplete",
+        "Wren:running",
+      ]);
+      for (const [id, status] of [
+        ["ChronicPerch", "completed"],
+        ["Wren", "failed"],
+      ]) {
+        fixture.pi.events.emit("task:subagent:lifecycle", {
+          id,
+          sessionFile: `${folder}/${id}.jsonl`,
+          status,
+        });
+      }
+      expect(states(session)).toEqual([
+        "ChronicPerch:completed",
+        "DefiniteSparrow:incomplete",
+        "Wren:failed",
+      ]);
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }

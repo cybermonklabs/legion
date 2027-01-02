@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -113,12 +111,12 @@ const (
 // (forwardOf), so a batch dates its forwards, and the role's claim its record states, by when the
 // holder was read (resolveRoleHolders, deliveredGraph).
 type roleResolution struct {
-	resolution roles.Resolution
+	resolution roleresolution.Resolution
 	err        error
 	at         time.Time
 }
 
-func (r roleResolution) live() bool { return r.resolution.State == roles.Live }
+func (r roleResolution) live() bool { return r.resolution.State == roleresolution.Live }
 
 var errControllerVacant = errors.New("no live session holds the controller role")
 
@@ -130,7 +128,7 @@ func eventRoleForward(deps Deps, event *batchEvent, role string, result roleReso
 		forward.err = errControllerVacant
 	}
 	if deps.atService() {
-		if result.resolution.State == roles.Unclaimed && roles.Valid(role) {
+		if result.resolution.State == roleresolution.Unclaimed && roleresolution.Valid(role) {
 			forward.skip = ""
 		}
 		return throughRoleService(event.event, role, forward)
@@ -145,7 +143,7 @@ func eventRoleForward(deps Deps, event *batchEvent, role string, result roleReso
 // logged too, since its error names the store and the step that makes it. It is the one resolution
 // a batch's open (resolveRoleHolders) and the handover behind a keep (handOverKept) share, so the
 // liveness rule and those lines are written once.
-func resolveRole(ctx context.Context, deps Deps, role string) (roles.Resolution, error) {
+func resolveRole(ctx context.Context, deps Deps, role string) (roleresolution.Resolution, error) {
 	if deps.roleHolder != nil {
 		return deps.roleHolder(ctx, role)
 	}
@@ -153,7 +151,7 @@ func resolveRole(ctx context.Context, deps Deps, role string) (roles.Resolution,
 	switch {
 	case errors.Is(err, bus.ErrStreamNotMade), errors.Is(err, bus.ErrBucketMissing):
 		slog.Error("dispatch outbox: a role's holder cannot be read while a store it needs is missing", "role", role, "error", err)
-	case err == nil && resolution.State == roles.Lapsed:
+	case err == nil && resolution.State == roleresolution.Lapsed:
 		slog.Info("dispatch outbox: a role's holder is not answering", "role", role,
 			"holder", resolution.Holder, "holder_state", resolution.HolderState,
 			"last_seen", resolution.LastSeen, "claim_released", false)
@@ -161,11 +159,11 @@ func resolveRole(ctx context.Context, deps Deps, role string) (roles.Resolution,
 	return resolution, err
 }
 
-func readRoleHolder(ctx context.Context, deps Deps, role string) (roles.Resolution, error) {
+func readRoleHolder(ctx context.Context, deps Deps, role string) (roleresolution.Resolution, error) {
 	if deps.RoleClaims == nil || deps.Sessions == nil {
-		return roles.Resolution{}, errNoRoleReaders
+		return roleresolution.Resolution{}, errNoRoleReaders
 	}
-	return roles.ResolveHolder(ctx, deps.RoleClaims, deps.Sessions, role)
+	return roleresolution.ResolveHolder(ctx, deps.RoleClaims, deps.Sessions, role)
 }
 
 const holderReadsAtOnce = 16
@@ -224,15 +222,15 @@ func (h *holderReads) RoleClaim(ctx context.Context, role string) (roleresolutio
 	return read.claim, read.claimErr
 }
 
-func (h *holderReads) holder(ctx context.Context, role string) (roles.Resolution, error) {
+func (h *holderReads) holder(ctx context.Context, role string) (roleresolution.Resolution, error) {
 	if _, err := h.RoleClaim(ctx, role); err != nil {
-		return roles.Resolution{}, err
+		return roleresolution.Resolution{}, err
 	}
 	read := h.entry(role)
 	select {
 	case read.gate <- struct{}{}:
 	case <-ctx.Done():
-		return roles.Resolution{}, ctx.Err()
+		return roleresolution.Resolution{}, ctx.Err()
 	}
 	defer func() { <-read.gate }()
 	if read.resolved {
@@ -241,7 +239,7 @@ func (h *holderReads) holder(ctx context.Context, role string) (roles.Resolution
 	select {
 	case h.slots <- struct{}{}:
 	case <-ctx.Done():
-		return roles.Resolution{}, ctx.Err()
+		return roleresolution.Resolution{}, ctx.Err()
 	}
 	defer func() { <-h.slots }()
 	deps := h.deps
@@ -261,7 +259,7 @@ func (h *holderReads) copyNeedsHolder(ctx context.Context, event *batchEvent, de
 	if !event.holderDecides(dest) {
 		return false
 	}
-	if dest.intent != nil || dest.postIntentComment != "" || !roles.Valid(dest.role) {
+	if dest.intent != nil || dest.postIntentComment != "" || !roleresolution.Valid(dest.role) {
 		return true
 	}
 	claim, err := h.RoleClaim(ctx, dest.role)
@@ -310,7 +308,7 @@ func (e *batchEvent) holderDecides(dest destination) bool {
 			return beside.postIntentComment != "" && !e.delivered.has(beside.subject)
 		})
 	}
-	return dest.role != "" && (dest.postIntentComment != "" || e.item.SourceSession != "" || !roles.Valid(dest.role))
+	return dest.role != "" && (dest.postIntentComment != "" || e.item.SourceSession != "" || !roleresolution.Valid(dest.role))
 }
 
 func resolveHoldersOf(ctx context.Context, deps Deps, events []*batchEvent, needed func(*batchEvent, destination) bool) {
@@ -427,20 +425,20 @@ func resolveRoles(ctx context.Context, deps Deps, names []string) map[string]rol
 //
 // Every forward carries resolvedAt, the time the resolution was made: a live holder's send is
 // fenced by it (forward), and the batch's record dates the role's claim by it (deliveredGraph).
-func forwardOf(project, role string, item contracts.Envelope, resolution roles.Resolution, err error, resolvedAt time.Time) *roleForward {
+func forwardOf(project, role string, item contracts.Envelope, resolution roleresolution.Resolution, err error, resolvedAt time.Time) *roleForward {
 	holder := resolution.Holder
 	forward := &roleForward{project: project, holder: holder, resolvedAt: resolvedAt}
 	switch {
 	case err != nil:
 		forward.heldState, forward.err = heldStateUnresolved, fmt.Errorf("resolve the role's holder: %w", err)
-	case resolution.State == roles.Unclaimed:
+	case resolution.State == roleresolution.Unclaimed:
 		forward.keepOrSkip(role, resolution.State, "the role has no claim")
-	case resolution.State == roles.Lapsed && resolution.LastSeen == 0:
+	case resolution.State == roleresolution.Lapsed && resolution.LastSeen == 0:
 		forward.heldState = heldStateUndated
 		forward.err = fmt.Errorf("the role's holder %s has no session record and nothing dates it", holder)
-	case resolution.State == roles.Lapsed && resolution.HolderState == session.Gone:
+	case resolution.State == roleresolution.Lapsed && resolution.HolderState == roleresolution.SessionGone:
 		forward.keepOrSkip(role, resolution.State, "the role's holder is gone")
-	case resolution.State == roles.Lapsed:
+	case resolution.State == roleresolution.Lapsed:
 		forward.heldState = string(resolution.HolderState)
 		forward.err = fmt.Errorf("the role's holder %s is %s: it has not heartbeated since %s",
 			holder, resolution.HolderState, time.UnixMilli(resolution.LastSeen).UTC().Format(time.RFC3339))
@@ -465,9 +463,9 @@ func forwardOf(project, role string, item contracts.Envelope, resolution roles.R
 // than a new claim takes. A copy kept for it would wait for a claim that cannot be made and expire
 // unread. That is the rule of the claim route and of the listener's own keep (roles.Keepable), which
 // the two writers of a role's kept lane must agree on.
-func (f *roleForward) keepOrSkip(role string, claim roles.State, skipped string) {
+func (f *roleForward) keepOrSkip(role string, claim roleresolution.State, skipped string) {
 	f.holder = ""
-	if !roles.Keepable(role, claim) {
+	if !roleresolution.Keepable(role, claim) {
 		f.skip = skipped
 		return
 	}
@@ -525,7 +523,7 @@ func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, it
 // subject stays there, and the next holder is forwarded the event under the same key the stream
 // and its host drop a repeat of, so it takes it once.
 func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envelope) <-chan error {
-	if now := deps.now(); roles.ResolutionTooOld(f.resolvedAt, now) {
+	if now := deps.now(); roleresolution.ResolutionTooOld(f.resolvedAt, now) {
 		age := now.Sub(f.resolvedAt)
 		stale := make(chan error, 1)
 		stale <- fmt.Errorf("forward to %s: %w (resolved %s ago)", f.holder, errStaleRoleResolution, age.Round(time.Second))
@@ -552,9 +550,9 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 				warnNoForm(item.EventID, placed.Subject, unnamed)
 			}
 		}
-		if err == nil && roles.ForwardStoredTooLate(f.resolvedAt, now, roleForwardAckTimeout) {
+		if err == nil && roleresolution.ForwardStoredTooLate(f.resolvedAt, now, roleForwardAckTimeout) {
 			err = fmt.Errorf("forward to %s: %w (resolved %s before the stream stored it)",
-				f.holder, roles.ErrForwardStoredTooLate, now.Sub(f.resolvedAt).Round(time.Second))
+				f.holder, roleresolution.ErrForwardStoredTooLate, now.Sub(f.resolvedAt).Round(time.Second))
 		}
 		answer <- err
 	}()

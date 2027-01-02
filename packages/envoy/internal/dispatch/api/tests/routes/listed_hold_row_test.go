@@ -25,6 +25,6 @@ func listedHoldRow(s *core.Server) core.RouteRow {
 			"subscription": {Entry: testserver.RegisteredRow(s, http.MethodDelete, "/issues/{key}/subscribers/{session_id}"),
 				Path: map[string]string{"key": "issue", "session_id": "session_id"}},
 		},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: core.ClaimAnswer{}}, RefusalForm: core.RefusalProblem,
+		Shape: core.RouteShape{Status: http.StatusOK, Response: core.ClaimAnswer{}},
 	}
 }

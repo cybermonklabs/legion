@@ -70,7 +70,12 @@ type Model struct {
 	ToolChanges bool
 }
 
-const EffortThinkingOff = "thinking-off"
+const (
+	EffortThinkingOff = "thinking-off"
+	// EffortUnset sends no field for effort or thinking, so the model thinks as it does by default.
+	// An empty effort does not: it still asks an Anthropic model for adaptive thinking.
+	EffortUnset = "unset"
+)
 
 func (m Model) validate() error {
 	switch {

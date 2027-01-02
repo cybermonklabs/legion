@@ -6,16 +6,17 @@ The Go code it describes is under `packages/daemon/internal/agentsession/` and `
 ## Files and modules
 
 [`protocol.qnt`](protocol.qnt) composes the finite [`protocol_state.qnt`](protocol_state.qnt) with the gateway, driver, executor, stop and reaper transition modules. It defines the properties, witnesses, inductive invariant and steps.
+Each transition module imports `protocol_state` and exports it again, because Quint 0.35.0 needs that export. Without it, the copies of `protocol_state`'s definitions in a transition module stay hidden, and `protocol`'s own export of them is skipped as already added. Then a module that imports `protocol` as `P`, such as `agentsessionInd`, fails to flatten with `QNT404` on the first state variable it names, for example `P::drvEpoch`.
 
-[`agentsession.qnt`](agentsession.qnt) holds five modules:
+[`bounds.qnt`](bounds.qnt) holds module `bounds`, the instance the inductive, scripted, simulated and TLC checks read (the liveness model sets its own smaller bounds): 2 drivers, 2 calls (`CALL_ORDER` c1, c2), 2 deliveries (`u1` sent twice, `u2` once), `MAX_EPOCH` 2 and `MAX_CRASHES` 2.
+[`agentsession_ind.qnt`](agentsession_ind.qnt) holds module `agentsessionInd`, the inductive check: `stepOnce`, the holds, `TypeOK`, `Bounds` and `IndInv`. It has its own file so that compiling it reads only the protocol and the bounds, not the scripted runs.
+[`agentsession.qnt`](agentsession.qnt) holds the other three modules:
 
 | Module | What reads it |
 | --- | --- |
-| `bounds` | Every other module: 2 drivers, 2 calls (`CALL_ORDER` c1, c2), 2 deliveries (`u1` sent twice, `u2` once), `MAX_EPOCH` 2 and `MAX_CRASHES` 2. |
 | `agentsession` | The manifest's `quint.module`: the scripted runs, `Agrees`, and `TestSimulation`'s replay (`packages/daemon/internal/agentsession/sim`). It keeps the session's log (`log`) and the tool starts (`startList`) as history no guard reads. |
 | `agentsessionSim` | Sampled runs: `init` and `protocol`'s `stepWeighted`, the 9 holds and the 8 witnesses. |
 | `agentsessionTlc` | TLC: `protocol`'s `stepOnce`, the holds, the witnesses and `ViewSym`, which counts a state and its swap of `d1` and `d2` as one. |
-| `agentsessionInd` | The inductive check: `stepOnce`, the holds, `TypeOK`, `Bounds` and `IndInv`. |
 
 Each instance module imports `protocol` as `P` and declares again each property and witness it checks (`val NoLostInput = P::NoLostInput`): the manifest validator reads the main module's own text, and a TLA+ transpile drops an imported module's definitions that the main module does not use.
 A trace names `protocol`'s variables `agentsession::P::<name>`, and the main module's own variables by their names.
@@ -325,7 +326,7 @@ Random simulation did not find this trace, before or after the fix's fault was p
 
 ## Fault patches
 
-The patches in [`faults/`](faults/) change `protocol.qnt` or `agentsession.qnt`.
+The patches in [`faults/`](faults/) change the protocol modules or `agentsession.qnt`.
 
 | Patch | Change | Refutes |
 | --- | --- | --- |
@@ -363,7 +364,7 @@ The patches in [`faults/`](faults/) change `protocol.qnt` or `agentsession.qnt`.
 | `run-crash-admits-during-stop` | `exRunCrash` admits during a pending Stop whenever the instance is not yet retired. | `NoLaunchAfterSeal`, in `runCrashDuringStopAdmitsNothingTest` |
 | `fence-leaves-open-calls` | A fence leaves a planned call of the fenced incarnation with no result. | `FenceClosesOpenCalls`, in `reaperLossThenFenceClosesCallTest` |
 
-Each `//tests/models:control_agentsession_inductive_*` target applies one patch from [`proof-controls/`](proof-controls/) and runs that obligation with Apalache. It requires a counterexample to that obligation, including the second state for a failed preservation step. A timeout or missing verdict fails the target. Separately, `//tests/models:agentsession_proof_controls_apply` checks that each control and every registered fault still apply and that offset hunks stay in their named scopes.
+Each `//tests/models:control_agentsession_inductive_*` target applies one patch from [`proof-controls/`](proof-controls/) and runs that obligation with Apalache. It requires a counterexample to that obligation, including the second state for a failed preservation step. A timeout or missing verdict fails the target. Separately, `//tests/models:agentsession_proof_controls_apply` checks that each control and every registered fault still apply. Each hunk must match exactly one place in its file, the place git applies it, and all its edits must lie in one module. In a file with more than one module, and wherever git applies a hunk off its stated line, the hunk's header must name that module exactly. Each section of a patch edits a different file, the one git checks for it, and a patch holds nothing else but git headers and `#` comments before its first section, so a binary section or a second section for one file is refused. A `\ No newline at end of file` marker must end its side of the last hunk in its section, since git joins the marked line to any later line of that side; Here and wherever a control or fault patch is applied (`control-run.sh` and the models runner), git runs with whitespace ignoring and fixing off, no inherited `GIT_` variable, no user or system config, no attributes file, and no repository (`GIT_DIR` names a path under `/dev/null`, which cannot exist), so neither git's settings nor the checkout's attributes, such as `text` or `core.autocrlf`, can move a hunk or change the edit. `control-run.sh` applies each patch to private copies of the files, puts each result in place by a rename from a new file beside it, and on exit, or after the summary fault, restores the saved files byte for byte the same way instead of reversing the patch, whose reverse the check does not place. Before each put, it checks again that every path is still a regular model file reached through real directories; if it cannot restore the files, it fails and keeps the saved originals. A patch may not declare a mode other than a regular file's, and a model file may not be a symlink outside `bazel test`, since git patches a link as a link; under `bazel test` the controls run in a `cp -RL` copy, where every file is regular. No hunk may create or delete a file, name two different files, change a file's mode or name, edit a line outside every module, or add or remove a line where a module starts or ends, so no control can move a fault's edit into another module. So that the module of each line is exact, the check refuses a model file that breaks the layout these files use: each module starts with `module NAME {` and ends with `}` alone, both at column 0, with no block comments, no string that continues on a later line, no carriage return before the end of a line, and no code between modules. The check ignores the text inside strings and `//` comments. Quint accepts other layouts; this check does not. Finally, whatever git's parsing does, the check applies each patch to a copy of the files git checked and compares each file before and after: it must hold the same modules in the same order and keep the layout, its text outside every module must not change, and exactly one module must change, the one the section's hunk headers name.
 
 Each of the twelve faults on a property also breaks `IndInv`.
 The runner applies each test-stage patch and reruns its named scripted run, which must fail.
@@ -407,9 +408,10 @@ Install the pinned tools as [Tools](../README.md#tools) says (`tools --java` for
 ```sh
 MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth ci --enforce-limit
 quint typecheck tests/models/agentsession/agentsession.qnt
+quint typecheck tests/models/agentsession/agentsession_ind.qnt
 quint test tests/models/agentsession/agentsession.qnt --main agentsession
 bash tests/models/agentsession/steps-agree.sh tests/models/agentsession/protocol.qnt \
-  tests/models/agentsession/agentsession.qnt tests/models/manifest.json
+  tests/models/agentsession/agentsession_ind.qnt tests/models/manifest.json
 bash tests/models/agentsession/proof-controls-applies.sh
 ```
 
@@ -423,7 +425,7 @@ The inductive check runs against an Apalache server of its own, on a port no oth
 
 ```sh
 JVM_ARGS='-Xmx3g -Xss16m' "$QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc" server --port=28822 &
-quint verify tests/models/agentsession/agentsession.qnt --main agentsessionInd --server-endpoint localhost:28822 \
+quint verify tests/models/agentsession/agentsession_ind.qnt --main agentsessionInd --server-endpoint localhost:28822 \
   --inductive-invariant IndInv --invariants NoLostInput OneResultPerCall NoSecondStart FencedWrites \
   CheckpointKeepsPairs MayHaveRunOnlyWithoutRecord NoStartAfterNewerReconcile NoStartAfterCancel \
   NotStartedOnlyWithoutStart

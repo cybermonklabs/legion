@@ -310,19 +310,28 @@ _RENDER_STORMS = [
 # keep
 _LIMIT_HEAP = [
     "TestDocumentsThatOpenTogetherStayWithinTheLimit",
+    "TestTheChargeCoversDeletionsThatSplitALoadedPiece",
     "TestTheChargeCoversPastesThatArriveInOneRelay",
-    "TestTheChargeOfAnOpenDocumentCoversItsHeap",
     "TestWhatOneKeptDocumentTakes",
 ]
+
+# keep
+_ELEMENT_HEAP = ["TestTheChargeOfManyElementsCoversTheirHeap"]
+
+# keep
+_TEXT_HEAP = ["TestTheChargeOfTextAndItsEditsCoversItsHeap"]
+
+# keep
+_CLIENT_HEAP = ["TestTheChargeOfManyClientsCoversTheirHeap"]
 
 # keep
 _LIMIT_PEAK = ["TestTheOpenDocumentsOfThreePeaksFitTheLimit"]
 
 # keep
-_FOLD_HEAP = [
-    "TestTheChargeCoversDeletionsThatSplitALoadedPiece",
-    "TestTheChargeOfAFoldedDocumentCoversItsHeap",
-]
+_FOLD_HEAP = ["TestTheChargeOfAFoldedDocumentCoversItsHeap"]
+
+# keep
+_NESTED_HEAP = ["TestTheChargeOfNestedAndMarkedDocumentsCoversTheirHeap"]
 
 # keep
 _EDIT_REBUILD = [
@@ -1522,6 +1531,51 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "docs_norace_element_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_ELEMENT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_text_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_TEXT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_client_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_CLIENT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "docs_norace_limit_peak_test",
     size = "small",
     timeout = "short",
@@ -1544,6 +1598,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_FOLD_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_nested_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_NESTED_HEAP),
         "-test.v",
     ],
     deadline = 60,

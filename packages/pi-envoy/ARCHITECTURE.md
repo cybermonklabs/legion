@@ -49,6 +49,7 @@ claude-envoy is the same design for Claude Code.
 
 - One session has one way at a time, and only one path of it is open.
   Before a change of conversation the old session's way stops and its records are read once more.
+  The change does not wait for records that do not answer, and then they are no longer the program's own: the session's saved file is read in their place (`savedView` in `src/session-way.ts`).
   A heartbeat during the change can open the old session's way again, and then what that opening read stands for this read.
   A new conversation names the session that it replaces, which ends once the new one has its mail; a resumed one names none.
   A role stays with the session when the program ends, since the same session can come back for it.

@@ -52,13 +52,17 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 
 - `fanoutcmd` is the operator's repair of a stop of fan-out.
   It takes the judgement of one server's answer from fan-out's `signkey`, the decision on the entries of `envoy-lacking-servers` from Envoy's `topology`, and the servers of each store from `topology.ServersOf`.
-  Its own rules are the decision over three servers, and which of them gets an entry for a wrong message.
+  Its own rules are the decision over one or three servers, and which of them gets an entry for a wrong message.
   That entry is a person's, because a comparison of counts finds such a server equal to the others and may end an entry of any other kind but a recovery's.
   Each set of servers has its own namespace and its own `envoy-lacking-servers`, whose readers refuse an entry that names a server of another set.
   It imports nothing else of fan-out, because every package that `cmd/envoy-infra` reaches is an input of its release.
-  The operator may ask for no information of the mailboxes or of `envoy_fanout`, so the command reads from the refusal of a step-down which server leads, and takes the names of the servers from their StatefulSet.
+  The operator may ask for no information of the mailboxes or of `envoy_fanout`, so the command reads from the refusal of a step-down which server leads, and takes the names of the servers from their StatefulSet or from `--servers`.
   No answer to a read names its server, so a reading counts only between two such refusals that lie closer together than an election.
   Its entry goes out before a note does: an interruption between the two leaves a note, and the next run asks the servers again.
+  For a hub outside Kubernetes the operator names one server that stands alone, or the three of a cluster, with `--servers`.
+  The command writes no entry there, because nothing reads one, and it refuses no hour, because only the machines of a hub in Kubernetes restart at night by plan.
+  A server that stands alone refuses every step-down, so the command sends it none, and a reading counts only if the connection is to the server of that name before and after it.
+  One name for a server of a cluster is an error, because another server could give the answers.
 
 - On a clustered hub with accounts, a server takes a new file only by a restart.
   A server that takes an account in at a reload does not learn what clients on the other servers follow in it, and a message that no store keeps then gets lost.

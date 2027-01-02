@@ -562,11 +562,16 @@ func requireCauseLogged(t *testing.T, rig *causeRig, s *causeSession, line strin
 
 func (c *causeCase) js(t *testing.T) natsgo.JetStreamContext {
 	t.Helper()
-	conn := testnats.Connect(t, c.url)
-	js, err := conn.JetStream(testnats.MaxWait(t))
+	js, err := c.connect(t).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
-	c.wire.follows = append(c.wire.follows, causeWireConn{"the test's JetStream connection " + id.New(), conn.PublishMsg})
 	return js
+}
+
+func (c *causeCase) connect(t *testing.T) *natsgo.Conn {
+	t.Helper()
+	conn := testnats.Connect(t, c.url)
+	c.wire.follows = append(c.wire.follows, causeWireConn{"the test's JetStream connection " + id.New(), conn.PublishMsg})
+	return conn
 }

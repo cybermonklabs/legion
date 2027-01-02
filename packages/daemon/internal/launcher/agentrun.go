@@ -195,7 +195,10 @@ func (h *agentHost) Start(ctx context.Context, cmd agentrun.Command) (agentrun.P
 		}
 		return nil, err
 	}
+	startedBefore := h.m.startMayHaveRun
+	h.m.startMayHaveRun = max(h.m.startMayHaveRun, h.generation)
 	if err := process.start(); err != nil {
+		h.m.startMayHaveRun = startedBefore
 		h.m.mu.Unlock()
 		closePipes()
 		return nil, fmt.Errorf("start the agent program: %w", err)

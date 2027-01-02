@@ -399,10 +399,7 @@ func baseAttributeCensus(name, nodeKind string, narrow func(id string) string, f
 		return narrow(id)
 	}
 	newest := func(attribute string) string {
-		return `(select case when v.asserted then v.to_id end from graph_tuples v
-				where v.from_kind = '` + nodeKind + `' and v.from_id = keyed.id and v.kind = '` + attribute + `'
-				  and v.to_kind = '` + graphstore.KindValue + `'
-				order by v.seq desc limit 1)`
+		return newestValue(`case when v.asserted then v.to_id end`, `'`+nodeKind+`'`, `keyed.id`, `'`+attribute+`'`)
 	}
 	digest := func(visibility, state string) string {
 		return `'` + graphstore.AttributeVisibility + `:' || coalesce(md5(` + visibility + `), 'none')
@@ -440,12 +437,16 @@ func baseAttributeCensus(name, nodeKind string, narrow func(id string) string, f
 	}
 }
 
+func newestValue(value, kind, id, attribute string) string {
+	return `(select ` + value + ` from graph_tuples v
+			where v.from_kind = ` + kind + ` and v.from_id = ` + id + ` and v.kind = ` + attribute + `
+			  and v.to_kind = '` + graphstore.KindValue + `'
+			order by v.seq desc limit 1)`
+}
+
 func documentBlockCensus() projection {
 	newest := func(kind, id, attribute string) string {
-		return `(select case when v.asserted then md5(v.to_id) else 'none' end from graph_tuples v
-				where v.from_kind = '` + kind + `' and v.from_id = ` + id + ` and v.kind = '` + attribute + `'
-				  and v.to_kind = '` + graphstore.KindValue + `'
-				order by v.seq desc limit 1)`
+		return newestValue(`case when v.asserted then md5(v.to_id) else 'none' end`, `'`+kind+`'`, id, `'`+attribute+`'`)
 	}
 	digest := func(visibility, project string) string {
 		return `'` + graphstore.AttributeVisibility + `:' || coalesce(` + visibility + `, 'none')
@@ -481,6 +482,7 @@ func documentBlockCensus() projection {
 		join graph_nodes document on document.kind = '` + graphstore.KindArtifact + `' and document.id = ` + document + `
 		where ` + blocks,
 		mayBeEmpty: true,
+		leftOut:    `select from graph_nodes n where ` + blocks + ` and n.state <> '` + graphstore.StateGone + `'`,
 	}
 }
 

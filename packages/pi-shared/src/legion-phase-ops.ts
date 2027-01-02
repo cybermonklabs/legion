@@ -159,6 +159,37 @@ const reportPullRequest = /* @__PURE__ */ lazySchema("reportPullRequest", () =>
   })
 );
 
+const PULL_REQUEST_FIELDS = `The report's pull_request is an object with repository (owner/name) and number. It may add GitHub's repository_id and pull_id. Give number and both IDs as positive integers, not as text. Only a merger adds merge_commit: ${COMMIT_ID_RULE_WORDS}.`;
+
+const SHOWN_FIELD_NAME = /^[A-Za-z_]{1,24}$/;
+const SHOWN_FIELD_NAMES_MAX = 5;
+
+function pullRequestRefusal(issues: z.ZodError["issues"]): string {
+  const unknown = issues.flatMap((issue) => (issue.code === "unrecognized_keys" ? issue.keys : []));
+  const wrong = new Set(
+    issues.flatMap((issue) =>
+      issue.code === "unrecognized_keys" ? [] : [String(issue.path[1] ?? "pull_request")]
+    )
+  );
+  const shown = unknown
+    .filter((name) => SHOWN_FIELD_NAME.test(name))
+    .slice(0, SHOWN_FIELD_NAMES_MAX);
+  return [
+    PULL_REQUEST_FIELDS,
+    ...(unknown.length === 0
+      ? []
+      : [`Remove every other field${shown.length === 0 ? "" : `: ${shown.join(", ")}`}.`]),
+    ...[...wrong].map((field) => {
+      if (field === "pull_request") return "Correct pull_request, or omit it if you opened none.";
+      if (field === "repository" || field === "number") return `Correct ${field}.`;
+      if (field === "merge_commit") {
+        return "Correct merge_commit, or omit it if you report no merge.";
+      }
+      return `Correct ${field}, or omit it.`;
+    }),
+  ].join(" ");
+}
+
 const reportedMerge = /* @__PURE__ */ lazySchema("reportedMerge", () =>
   z.object({ head: z.string().regex(COMMIT_ID_PATTERN) })
 );
@@ -482,6 +513,7 @@ export function legionToolDescription(host: {
     "For implementation, push your working copy's `@-` to the task branch at `origin`. Set the report's `head` to that commit. " +
     "When the assignment calls for a pull request, use an open pull request at that head or your task's own pull request with a recorded merge at that head. " +
     "When you open a pull request for a bound task, include `pull_request` in the JSON `report`. Give its repository and number from GitHub. " +
+    "Put no `head` in `pull_request`: the report's own `head` names the commit. `task_report.pull_request` does not carry your pull request. " +
     "When the assignment calls only for a push, report the exact head and omit `pull_request`. Leave `task_report` as supplied by the assignment.\n" +
     "A merge into a join branch or another issue's branch does not qualify. " +
     "After GitHub deletes a merged branch, a bound task uses the pull request in its task identity. An earlier task uses Dispatch's verified merge for the pull request assigned to its imported launch. " +
@@ -890,11 +922,7 @@ async function completeTaskReport(
   const retro = role === "retro" && phase === "step";
   const body = JSON.parse(args.report ?? "{}");
   const pull = reportPullRequest.safeParse(body);
-  if (!pull.success) {
-    throw new Error(
-      "A result pull request requires a valid repository and number. Any supplied GitHub IDs must be positive integers."
-    );
-  }
+  if (!pull.success) throw new Error(pullRequestRefusal(pull.error.issues));
   const suppliedPull = pull.data.pull_request;
   const pullRequest =
     suppliedPull === undefined

@@ -946,6 +946,28 @@ describe("a session that another one replaces", () => {
     await next.transport.close();
   });
 
+  test("a session whose record cannot be read is named all the same, and the new one starts", async () => {
+    const broken = new Error("the journal is closed");
+    let isClosed = false;
+    const desk: Desk = new Desk(new World(), {
+      view: () => (isClosed ? Promise.reject(broken) : desk.runtime.view()),
+    });
+    await desk.start();
+    isClosed = true;
+    const world = new NextWorld();
+    let names: NativeSessionPayload = {};
+    const save = async (payload: NativeSessionPayload): Promise<void> => {
+      names = payload;
+      world.seed(named(payload));
+    };
+    const next = await replace(desk, { save }, "native", world);
+    expect(names.replaces).toEqual([
+      { session: SESSION, path: "native", connectedAt: "not-known" },
+    ]);
+    expect(next.library.options.start.replaced).toEqual([{ session: SESSION }]);
+    await next.transport.close();
+  });
+
   test("on the relay it has no end at Envoy, and its record says on which path it was", async () => {
     const world = new World();
     const desk = new Desk(world);

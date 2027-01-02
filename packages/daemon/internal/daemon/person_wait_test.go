@@ -516,7 +516,7 @@ func TestAPersonsAnswerReachesAnArchitectThatWorksAnotherRolesTask(t *testing.T)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	r.sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
-	if err := m.StartTaskProcess(r.ctx, "", supervise.EndsWithIssue, nil); err != nil {
+	if err := m.StartTaskProcess(r.ctx, "", false, supervise.EndsWithIssue, nil); err != nil {
 		t.Fatalf("start the process of the implementer's task: %v", err)
 	}
 	answerLaunch(t, r.ctx, m, r.token, "ses-implementer")

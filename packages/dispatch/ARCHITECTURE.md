@@ -68,7 +68,7 @@ Each concern goes through one module (paths under `web/src/`):
 - An issue's "Referenced by": `features/refs/referenced-by-pages.ts` keeps one owner of the reads for each issue and surface, since the lists of one issue on one surface draw from the same cached pages, and a press, a refresh or a Retry in one of them decides what each other one may say.
   A list itself keeps only the number of rows it may draw and its own press that is out, and a press whose read fails leaves that number as it was.
   The server pages by offset, so a link that goes while a later page is out moves the rows behind it, and that page skips one.
-  The refresh that follows brings the row back; where it fails, the count can equal the rows drawn while one is missing, so Details keeps Show more over more than one page, and a press with no held row left to draw reads again from the first page.
+  The refresh that follows brings the row back; where it fails, the count can equal the rows drawn while one is missing, so the new page's foot keeps Show more over more than one page, and a press with no held row left to draw reads again from the first page.
   A press that reads again and finds no more rows ends Show more until a later answer differs or a refresh fails, since the count can name a row that no page gives.
   That end says only that no more rows can be read: a list that draws fewer rows than the pages hold still names how many are left.
   A read keeps how many rows it was sent to reach, since the rows held or drawn when it fails do not say what somebody asked for: Retry goes on to that number, or to more where a later press or open asks for more.

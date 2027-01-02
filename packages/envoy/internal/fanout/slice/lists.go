@@ -58,7 +58,7 @@ func (s *Start) lookAtRowLists(ctx context.Context, cfg Config, d Takeover, judg
 		if named == nil || named.LogID != s.Place.LogID || named.RecordsID != cfg.RecordsID || s.reads(session, *named) {
 			continue
 		}
-		known := look.Known{LogID: named.LogID, Seq: named.LogSeq, StoredAt: named.StoredAt}
+		known := knownList(*named)
 		verdict, err := judge.Number(ctx, known)
 		switch {
 		case err != nil:
@@ -68,7 +68,7 @@ func (s *Start) lookAtRowLists(ctx context.Context, cfg Config, d Takeover, judg
 		case verdict == look.Sign:
 			slog.ErrorContext(ctx, "fanout: neither the records nor the log hold the list entry that a row names",
 				"slice", cfg.Slice, "session", session, "list", named.LogSeq, "write", named.WriteID, "stored_at", named.StoredAt)
-			return signOfList(known, named.WriteID), nil
+			return signAt(known, ""), nil
 		case verdict == look.NoLoss:
 			m, err := look.NewStreamLeader(d.Log, bus.Stream).Get(ctx, named.LogSeq)
 			if err != nil {
@@ -85,6 +85,10 @@ func (s *Start) lookAtRowLists(ctx context.Context, cfg Config, d Takeover, judg
 		}
 	}
 	return nil, nil
+}
+
+func knownList(named native.FanoutListEntry) look.Known {
+	return look.Known{LogID: named.LogID, Seq: named.LogSeq, StoredAt: named.StoredAt, Write: named.WriteID}
 }
 
 // followNamed reads the entries of the names to which a handover leads that Entries did not know.

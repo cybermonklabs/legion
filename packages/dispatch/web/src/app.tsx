@@ -1109,7 +1109,11 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         </PageReadTogether>
         <ShellSearch onClose={() => setBarOpen(false)} open={barOpen} />
         {inboxDrawer !== "unopened" ? (
-          <ErrorBoundary region="the Inbox drawer" resetKey={location.pathname}>
+          <ErrorBoundary
+            onDismiss={() => setInboxDrawer("unopened")}
+            region="the Inbox drawer"
+            resetKey={`${inboxDrawer} ${location.pathname}`}
+          >
             <Suspense fallback={null}>
               <LazyInboxDrawer onClose={closeInboxDrawer} open={inboxDrawer === "open"} />
             </Suspense>
@@ -1123,9 +1127,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         />
         <LinkClickHost />
         <RefPreviewHost surface="reference-hover-card" />
-        <ErrorBoundary region="the picture" resetKey={location.pathname}>
-          <PictureViewerHost />
-        </ErrorBoundary>
+        <PictureViewerHost />
         <SelectedWordsBar />
       </div>
     </ShellProviders>

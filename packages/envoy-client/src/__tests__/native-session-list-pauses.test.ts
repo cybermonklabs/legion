@@ -3,7 +3,7 @@ import { idle, page, Rig, STORED, saveAll } from "../../test/native/session-benc
 
 const HALF_A_MINUTE = 30_000;
 
-/** @internal When each `list` goes from `from` on, by the steps that the library asks for. */
+/** @internal When each further `list` goes until then, counted from now, to a quarter of a second. */
 function listsUntil(rig: Rig, until: number): readonly number[] {
   const from = rig.now;
   let before = rig.calls("list").length;

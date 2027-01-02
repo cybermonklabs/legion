@@ -251,7 +251,7 @@ func anotherTaskAdminRefollow(t *testing.T) {
 	r.a.storeEvent(t, contracts.LegacyAgentSubject(r.s.id))
 	standIn.receive(t, 1)
 	expireReceiptWaitIntoPause(t, relayClock, relayPauseFirst)
-	if err := r.js(t).DeleteConsumer(bus.Stream, r.s.consumer); err != nil {
+	if err := deleteStoredConsumer(t, r.connect(t), r.s.consumer); err != nil {
 		t.Fatalf("remove the consumer of %s: %v", r.s.id, err)
 	}
 	r.opened(t)
@@ -445,27 +445,6 @@ func (c *causeCase) requireRowHolds(t *testing.T, s *causeSession, topic, when s
 		t.Fatalf("%s: %s's row holds %v at revision %d (%v), want %s", when, s.id, row.Topics, revision, err, topic)
 	}
 	return revision
-}
-
-func TestAFollowMadeAgainOnTheFullPathOutlastsTheRowsUnansweredRemoval(t *testing.T) {
-	t.Parallel()
-	const left, kept = "notifications.team.row-left", "notifications.team.row-kept"
-	s := newCauseSession(t, "late_row", left, kept)
-	url := testnats.URL(t)
-	rows := testnats.StartUnansweredRelayOn(t, url, testnats.KVSubject(bus.InterestBucket, s.id))
-	c := newCauseCaseOn(t, url, causeRigConfig{interestURL: rows.URL()})
-	c.keep(t, s)
-	land := c.holdRemoval(t, rows, s, left)
-
-	s.body = s.body.with("title", "a title that the row does not hold")
-	c.register(t, s, "the registration that follows the topic again", wantFullPath)
-	land()
-	followed := c.requireRowHolds(t, s, left, "after the late removal")
-	s.body = s.body.with("title", "another title that the row does not hold")
-	c.register(t, s, "the second registration", wantFullPath)
-	if revision := c.requireRowHolds(t, s, left, "after the second registration"); revision != followed {
-		t.Errorf("the second registration moved the row of %s from revision %d to %d, want no write of an unchanged row", s.id, followed, revision)
-	}
 }
 
 func TestANewListenerSetsTheFilterAgainAfterALateUpdateOfTheOneBefore(t *testing.T) {

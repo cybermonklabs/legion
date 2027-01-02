@@ -816,12 +816,10 @@ func (b *Bot) mainMovedFrom(ctx context.Context, repo, mode string, seen evaluat
 	}
 	main, err := reads.BranchHead(ctx, repo, seen.snapshot.DefaultBranch)
 	if err == nil && main != base {
-		var now, then Commit
-		if now, err = reads.Commit(ctx, repo, main); err == nil {
-			if then, err = reads.Commit(ctx, repo, base); err == nil && now.Tree != then.Tree {
-				b.noticeStaleBase(repo, base, main)
-				return true
-			}
+		var same bool
+		if same, err = commitsShareTree(ctx, reads, repo, main, base); err == nil && !same {
+			b.noticeStaleBase(repo, base, main)
+			return true
 		}
 	}
 	if err != nil {

@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_driver.qnt
 +++ b/tests/models/agentsession/protocol_driver.qnt
-@@ -148,7 +148,7 @@
+@@ -149,7 +149,7 @@
  
    action sendModel(d: str, a: str): bool = all {
      MODEL_ATTEMPTS.contains(a), not(sentAttempts.contains(a)), pendingAttempts == Set(),

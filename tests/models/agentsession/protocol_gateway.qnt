@@ -1,5 +1,6 @@
 module protocol_gateway {
   import protocol_state.* from "./protocol_state"
+  export protocol_state.* // Quint 0.35.0 needs this export: README, "Files and modules".
   action clientSend(u: str): bool = all {
     sends.get(u) < MAX_SENDS.get(u),
     pending' = pending.union(Set(u)), sends' = sends.set(u, sends.get(u) + 1),

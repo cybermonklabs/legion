@@ -438,7 +438,11 @@
           "name": "serial-stop-requests",
           "patch": "tests/models/agentsession/faults/serial-stop-requests.patch",
           "violates": "NoTurnFromInputAfterStop",
-          "tests": ["overlappingStopsLaterAnswerFirstTest", "overlappingStopsEarlierAnswerFirstTest", "overlappingStopsGroupChallengesTest"]
+          "tests": [
+            "overlappingStopsLaterAnswerFirstTest",
+            "overlappingStopsEarlierAnswerFirstTest",
+            "overlappingStopsGroupChallengesTest"
+          ]
         },
         {
           "name": "run-crash-admits-during-stop",
@@ -458,6 +462,7 @@
             "trace_module": "agentsessionSim"
           },
           "inductive": {
+            "main": "agentsession_ind.qnt",
             "invariant": "IndInv",
             "module": "agentsessionInd",
             "timeout": "4m",
@@ -555,7 +560,11 @@
               "members": ["mayHaveRunMarked", "checkpointCoversCall"]
             },
             { "name": "witness-four", "part": "witness", "members": ["cancelKilledRunning"] },
-            { "name": "witness-five", "part": "witness", "members": ["notStartedReported", "launchRightOpen", "drainChallenged"] },
+            {
+              "name": "witness-five",
+              "part": "witness",
+              "members": ["notStartedReported", "launchRightOpen", "drainChallenged"]
+            },
             { "name": "witness-six", "part": "witness" },
             {
               "name": "fault-fence",
@@ -602,6 +611,7 @@
             "timeouts": { "witness": "5m", "fault": "10m", "transpile": "2m" }
           },
           "inductive": {
+            "main": "agentsession_ind.qnt",
             "invariant": "IndInv",
             "module": "agentsessionInd",
             "timeout": "4m",
@@ -665,28 +675,60 @@
         "packages/daemon/internal/agentsession/executor"
       ],
       "quint": { "main": "liveness.qnt", "module": "liveness", "tests": [] },
-      "properties": [
-        { "name": "TurnEventuallyEnds", "kind": "hold", "temporal": true }
-      ],
+      "properties": [{ "name": "TurnEventuallyEnds", "kind": "hold", "temporal": true }],
       "faults": [],
       "depths": {
         "ci": {
           "limit": "55s",
-          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "25s", "timeouts": { "transpile": "25s" } }
+          "exhaustive": {
+            "workers": 4,
+            "heap": "2G",
+            "timeout": "25s",
+            "timeouts": { "transpile": "25s" }
+          }
         },
         "deep": {
           "limit": "55s",
-          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "25s", "timeouts": { "transpile": "25s" } }
+          "exhaustive": {
+            "workers": 4,
+            "heap": "2G",
+            "timeout": "25s",
+            "timeouts": { "transpile": "25s" }
+          }
         }
       },
       "inputs": [
         { "path": "tests/models/agentsession/protocol.qnt", "depth": "deep", "use": "quint-test" },
-        { "path": "tests/models/agentsession/protocol_state.qnt", "depth": "deep", "use": "quint-test" },
-        { "path": "tests/models/agentsession/protocol_stop.qnt", "depth": "deep", "use": "quint-test" },
-        { "path": "tests/models/agentsession/protocol_reaper.qnt", "depth": "deep", "use": "quint-test" },
-        { "path": "tests/models/agentsession/protocol_gateway.qnt", "depth": "deep", "use": "quint-test" },
-        { "path": "tests/models/agentsession/protocol_driver.qnt", "depth": "deep", "use": "quint-test" },
-        { "path": "tests/models/agentsession/protocol_executor.qnt", "depth": "deep", "use": "quint-test" }
+        {
+          "path": "tests/models/agentsession/protocol_state.qnt",
+          "depth": "deep",
+          "use": "quint-test"
+        },
+        {
+          "path": "tests/models/agentsession/protocol_stop.qnt",
+          "depth": "deep",
+          "use": "quint-test"
+        },
+        {
+          "path": "tests/models/agentsession/protocol_reaper.qnt",
+          "depth": "deep",
+          "use": "quint-test"
+        },
+        {
+          "path": "tests/models/agentsession/protocol_gateway.qnt",
+          "depth": "deep",
+          "use": "quint-test"
+        },
+        {
+          "path": "tests/models/agentsession/protocol_driver.qnt",
+          "depth": "deep",
+          "use": "quint-test"
+        },
+        {
+          "path": "tests/models/agentsession/protocol_executor.qnt",
+          "depth": "deep",
+          "use": "quint-test"
+        }
       ]
     },
     {
@@ -6287,8 +6329,12 @@
       "depths": {
         "ci": {
           "limit": "5m",
-          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40,
-            "trace_module": "agentstopSim" },
+          "simulate": {
+            "seed": "0x51a7",
+            "samples": 10000,
+            "steps": 40,
+            "trace_module": "agentstopSim"
+          },
           "exhaustive": { "workers": 2, "heap": "2G" }
         },
         "deep": {
@@ -6298,7 +6344,11 @@
             {
               "name": "tree",
               "stages": ["typecheck", "test", "simulate", "exhaustive"],
-              "properties": ["RootCompletesAfterTree", "NoNewWorkWhileHeld", "treeStoppedThenContinued"]
+              "properties": [
+                "RootCompletesAfterTree",
+                "NoNewWorkWhileHeld",
+                "treeStoppedThenContinued"
+              ]
             },
             {
               "name": "admission",
@@ -6308,7 +6358,11 @@
             {
               "name": "completion",
               "stages": ["typecheck", "simulate", "exhaustive"],
-              "properties": ["NoCompleteBeforeRecord", "NoHoldWithoutStop", "idleRootWaitedForChild"]
+              "properties": [
+                "NoCompleteBeforeRecord",
+                "NoHoldWithoutStop",
+                "idleRootWaitedForChild"
+              ]
             }
           ]
         }

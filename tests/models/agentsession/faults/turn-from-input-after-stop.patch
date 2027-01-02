@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_driver.qnt
 +++ b/tests/models/agentsession/protocol_driver.qnt
-@@ -79,7 +79,7 @@
+@@ -80,7 +80,7 @@
      drvPhase.get(d) == "active",
      fenceOk(drvEpoch.get(d)),
      running == 0,

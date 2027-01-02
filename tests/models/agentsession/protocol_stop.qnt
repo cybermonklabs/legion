@@ -1,5 +1,6 @@
 module protocol_stop {
   import protocol_state.* from "./protocol_state"
+  export protocol_state.* // Quint 0.35.0 needs this export: README, "Files and modules".
 
   // The gateway appends a Stop request whether or not another is pending (`stoptree.go`,
   // `requestStop`): it never refuses one for overlap. The first request's cut stays the admission

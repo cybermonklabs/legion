@@ -342,7 +342,6 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.session_clause_visible(text,jsonb,boolean)", "u"},
 		{"public.session_content_visible(text,jsonb)", "u"},
 		{"public.session_addressed_visible(text,jsonb)", "u"},
-		{"public.dispatch_search_coverage_facts()", "u"},
 		{"public.dispatch_search_items(text,text,tsquery,text[],text[],text,text,timestamptz,timestamptz,text,integer,tid[],text[],jsonb)", "u"},
 		{"public.dispatch_search_items_terms(tid[],text,jsonb)", "s"},
 		{"public.dispatch_lock_going_inputs(uuid,text[],text[],uuid[],uuid[])", "u"},

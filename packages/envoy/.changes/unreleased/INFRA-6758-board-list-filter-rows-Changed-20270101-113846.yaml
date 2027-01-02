@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The Board and the List list their filters as rows in the Filter panel, the same rows the Inbox,
+  the Threads tab and the Agents page use. On the Board, Labels opens its labels in place, and
+  Needs you, Unread, Unclaimed and Roots each choose Any or Only. On the List, Needs you, Unread
+  and Unclaimed are rows of the same kind, and each narrowing set from a column header, or from a
+  link that picks issues, is a row that takes it off, also when its column is hidden. The chips
+  under the bar are gone, and the List keeps its column header filters. The List's View holds
+  the grouping as a row. The issue tables of the Priorities pages change in the same way.
+  In every Filter and View panel, also on the Inbox, the Threads tab and the Agents page, a
+  row's list of choices now opens at the chosen one, which stays in sight when the panel is
+  placed again or the window grows and shrinks. Before, a chosen value near the end of a long
+  list opened out of sight. A list of several choices also draws each chosen value that its
+  options lack as a ticked row, so a Board label that no issue holds any more comes off alone.
+time: 2027-01-01T11:38:46Z
+custom:
+    Issue: INFRA-6758

@@ -114,7 +114,7 @@ func (r *commandArchitect) startTheImplementersProcess() {
 	r.t.Helper()
 	m := r.architect()
 	r.sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
-	if err := m.StartTaskProcess(r.ctx, "", supervise.EndsWithIssue, nil); err != nil {
+	if err := m.StartTaskProcess(r.ctx, "", false, supervise.EndsWithIssue, nil); err != nil {
 		r.t.Fatalf("start the process of the implementer's task: %v", err)
 	}
 	r.answerAs("ses-implementer")
@@ -788,7 +788,7 @@ func TestTheWordsOfAStartGoToTheSessionThatRuns(t *testing.T) {
 		t.Fatalf("while no process runs, the words were sent as %+v and the claim is at launch %d after %d; want them to wait and launch nothing", r.sent, m.Claim().Generation, launch)
 	}
 	r.sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
-	if err := m.StartTaskProcess(r.ctx, "", supervise.EndsWithIssue, nil); err != nil {
+	if err := m.StartTaskProcess(r.ctx, "", false, supervise.EndsWithIssue, nil); err != nil {
 		t.Fatal(err)
 	}
 	r.answerAs("ses-second")

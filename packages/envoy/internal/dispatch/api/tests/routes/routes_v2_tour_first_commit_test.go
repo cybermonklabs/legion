@@ -45,6 +45,7 @@ const (
 var (
 	refreshesSearchTerms = firstCommitDifference{Tables: []string{"search_term_queue", "search_term_stats", "search_term_totals"}, Reason: relatedSearchRefresh}
 	recordsAFailedSync   = firstCommitDifference{Status: http.StatusInternalServerError, Reason: failedSyncRecord}
+	recordsAComparison   = firstCommitDifference{Tables: []string{"near_copy_checks"}, Reason: "The dry run opens no ask. It writes the row of its comparison outside a transaction, so it has no commit to refuse."}
 	storesASyncedTree    = firstCommitDifference{Status: http.StatusInternalServerError, Reason: refusedSyncWrite}
 )
 
@@ -58,6 +59,8 @@ var firstCommitDifferences = map[string]firstCommitDifference{
 	"POST /api/v2/projects/{key}/related-searches":                                     refreshesSearchTerms,
 	"POST /api/v2/projects/{key}/related-searches: with the other projects' questions": refreshesSearchTerms,
 	"POST /api/v1/projects/{key}/related":                                              refreshesSearchTerms,
+	"POST /api/v2/artifacts/{id}/asks: dry run":                                        recordsAComparison,
+	"POST /api/v2/issues/{key}/asks: dry run":                                          recordsAComparison,
 	"POST /api/v2/agents/{session_id}/interrupts: a stop that withdraws a message": {
 		Tables: []string{"message_deliveries", "events", "event_delivery_state"}, Reason: stopsAnAgent,
 	},

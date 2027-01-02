@@ -1,11 +1,11 @@
 diff --git a/packages/envoy/internal/fanout/slice/lists.go b/packages/envoy/internal/fanout/slice/lists.go
 --- a/packages/envoy/internal/fanout/slice/lists.go
 +++ b/packages/envoy/internal/fanout/slice/lists.go
-@@ -66,7 +66,7 @@
+@@ -68,7 +68,7 @@
  		case verdict == look.Sign:
  			slog.ErrorContext(ctx, "fanout: neither the records nor the log hold the list entry that a row names",
  				"slice", cfg.Slice, "session", session, "list", named.LogSeq, "write", named.WriteID, "stored_at", named.StoredAt)
--			return signOfList(known, named.WriteID), nil
+-			return signAt(known, ""), nil
 +			continue
  		case verdict == look.NoLoss:
  			m, err := look.NewStreamLeader(d.Log, bus.Stream).Get(ctx, named.LogSeq)

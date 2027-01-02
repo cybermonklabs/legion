@@ -947,8 +947,8 @@ func TestAReplacementWhoseCreateFailsKeepsTheReplacedPodsRolesDisplaced(t *testi
 		return true, nil, apierrors.NewForbidden(sandboxGVR.GroupResource(), name, errors.New("exceeded quota"))
 	})
 	g.launcher(workerToken)
-	if err := failedLaunch(t, g, workerSpec(t)); err == nil || !strings.Contains(err.Error(), "create sandbox") {
-		t.Fatalf("a launch whose replacement's Create is refused = %v, want its create's refusal", err)
+	if err := failedLaunch(t, g, workerSpec(t)); !errors.Is(err, runtime.ErrNoProcessStarted) || !strings.Contains(err.Error(), "create sandbox") {
+		t.Fatalf("a launch whose replacement's Create is refused = %v, want its create's refusal with proof that no process started", err)
 	}
 	if g.sandbox(name) != nil {
 		t.Fatal("the issue holds a Sandbox after its replacement's Create was refused")
@@ -1555,7 +1555,7 @@ func TestALaunchThatFailsAfterRunningLeavesItsSandboxSuspended(t *testing.T) {
 		s, err := g.r.storedSandbox(name)
 		return err == nil && s != nil && s.mode() == modeRunning
 	})
-	awaitArmedAt(t, fc, "the launch's wait for its new pod", fc.Now().Add(g.r.bootTimeout), nil)
+	awaitArmedAt(t, fc, "the launch's new pod recheck", fc.Now().Add(recheckInterval), nil)
 	fc.Advance(g.r.bootTimeout)
 	if err := testwait.Receive(t, "the launch", result); err == nil || !strings.Contains(err.Error(), "wait for its new pod") {
 		t.Fatalf("Spawn: %v, want the new pod's timeout", err)
@@ -1563,6 +1563,65 @@ func TestALaunchThatFailsAfterRunningLeavesItsSandboxSuspended(t *testing.T) {
 	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "write template", "run", "suspend")
 	if mode := g.sandbox(name).mode(); mode != modeSuspended {
 		t.Fatalf("the failed launch left its sandbox %s", mode)
+	}
+}
+
+func TestFailedNativeLaunchOnlySuspendsItsOwnRunningSandbox(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		newVersion bool
+		wantMode   string
+	}{
+		{name: "unchanged Sandbox", wantMode: modeSuspended},
+		{name: "newer Sandbox", newVersion: true, wantMode: modeRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := clocktest.New(rigNow)
+			spec := workerSpec(t)
+			spec.TaskScope = true
+			spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+				return errors.New("the fixture holds creation of the Pod")
+			}
+			name := SandboxName(spec.Claim)
+			suspended := sandboxObject(t, name, "uid-sandbox-suspended", modeSuspended, claimLabels(spec.Role),
+				metav1.Condition{Type: conditionSuspended, Status: metav1.ConditionTrue, ObservedGeneration: 2,
+					LastTransitionTime: metav1.NewTime(rigNow), Reason: "PodTerminated"})
+			g := newRig(t, []k8sruntime.Object{suspended}, withOptions(func(o *Options) { o.BootTimeout = 300 * time.Millisecond }))
+			g.r.clock = fc
+			g.setHold(true)
+			g.dyn.PrependReactor("patch", "sandboxes", fenceSandboxMergePatches(g))
+			result := make(chan error, 1)
+			go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
+			g.eventually("the store to hold the Running Sandbox", func() bool {
+				select {
+				case err := <-result:
+					t.Fatalf("native launch returned before its Sandbox was Running: %v", err)
+				default:
+				}
+				s, err := g.r.storedSandbox(name)
+				return err == nil && s != nil && s.mode() == modeRunning
+			})
+			awaitArmedAt(t, fc, "the native launch's new Pod recheck", fc.Now().Add(recheckInterval), nil)
+			running := g.sandbox(name)
+			if running.mode() != modeRunning || running.ResourceVersion == "" {
+				t.Fatalf("the native launch did not write a versioned Running Sandbox: %+v", running)
+			}
+			version := running.ResourceVersion
+			if tc.newVersion {
+				version = nextRigVersion()
+				setResourceVersion(g, name, version)
+			}
+			fc.Advance(g.r.bootTimeout)
+			if err := testwait.Receive(t, "the native launch", result); err == nil || !strings.Contains(err.Error(), "wait for its new pod") {
+				t.Fatalf("Spawn: %v, want the new Pod's timeout", err)
+			}
+			current := g.sandbox(name)
+			if current.UID != running.UID || current.mode() != tc.wantMode || tc.newVersion && current.ResourceVersion != version {
+				t.Fatalf("failed native launch left Sandbox %s at version %s in mode %s, want %s and a newer version untouched",
+					current.UID, current.ResourceVersion, current.mode(), tc.wantMode)
+			}
+		})
 	}
 }
 
@@ -1610,7 +1669,7 @@ func TestALaunchThatWaitsOutItsPodSaysWhatTheSandboxReports(t *testing.T) {
 		ready := s.condition(conditionReady)
 		return ready != nil && ready.Status == blocked.Status && ready.Reason == blocked.Reason
 	})
-	awaitArmedAt(t, fc, "the launch's wait for its new pod", fc.Now().Add(g.r.bootTimeout), nil)
+	awaitArmedAt(t, fc, "the launch's new pod recheck", fc.Now().Add(recheckInterval), nil)
 	fc.Advance(g.r.bootTimeout)
 
 	err := testwait.Receive(t, "the launch", result)
@@ -2253,13 +2312,15 @@ type scriptedStartLauncher struct {
 
 func (g *rig) scriptedStartLauncher(
 	token claim.Token, running uint64, answer func(shimwire.LauncherStart) *shimwire.LauncherStartResult,
+	agentPrograms ...string,
 ) *scriptedStartLauncher {
 	g.t.Helper()
-	return g.scriptedStartLauncherOver(token, running, answer, nil)
+	return g.scriptedStartLauncherOver(token, running, answer, nil, agentPrograms...)
 }
 
 func (g *rig) scriptedStartLauncherOver(
 	token claim.Token, running uint64, answer func(shimwire.LauncherStart) *shimwire.LauncherStartResult, wrap func(net.Conn) net.Conn,
+	agentPrograms ...string,
 ) *scriptedStartLauncher {
 	g.t.Helper()
 	old := launcherSessionOf(g, token)
@@ -2273,6 +2334,7 @@ func (g *rig) scriptedStartLauncherOver(
 	pod := g.pod(SandboxName(token))
 	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "scripted-" + string(token), PodUID: string(pod.UID), ResumesBySession: g.resumesBySession,
+		AgentPrograms: agentPrograms, SendsReports: !g.givesReports, DispatchTaskStart: !g.lacksTaskStart,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	scripted := &scriptedStartLauncher{

@@ -1999,6 +1999,69 @@ test(
   })
 );
 
+describe("a new conversation whose earlier one could not be read to the end", () => {
+  const left = async (label: string, saved: "on disk" | "nowhere") => {
+    const { host, envoy } = await start(label, new StandInEnvoy(), {
+      sessionDirectory: configDirectory,
+    });
+    await envoy.library.save({ list: FIRST_LIST });
+    if (saved === "on disk") {
+      const lines = host.journal().rows.map((row) => JSON.stringify(row));
+      writeFileSync(join(configDirectory, `${RECORDED_SESSION}.jsonl`), lines.join("\n"));
+    }
+    return { host, envoy, next: new ConfirmedJournal([], NEXT_SESSION) };
+  };
+  type Left = Awaited<ReturnType<typeof left>>;
+  const getsItsMail = async ({ host, envoy }: Left, connectedAt: unknown): Promise<void> => {
+    await until(
+      "the next session to open its mail",
+      rowProbe(() => envoy.libraries.length === 2)
+    );
+    const named = nativeNewsIn(host.journal().rows).flatMap(({ replaces = [] }) => replaces);
+    expect(named).toMatchObject([{ session: RECORDED_SESSION, connectedAt }]);
+    const { library } = envoy;
+    const from = { from: RECORDED_SESSION };
+    expect(await library.give("m-1", sessionMail("unread"), from)).toBe("handled");
+    expect(await library.give("m-2", sessionMail("its own"))).toBe("handled");
+    expect(["unread", "its own"].map((words) => host.shown(`words ${words}`).length)).toEqual([
+      1, 1,
+    ]);
+  };
+
+  test(
+    "its journal closes while the session leaves",
+    inRow(async () => {
+      const row = await left("left-closed-during", "nowhere");
+      const leaving = row.host.announceSwitch("new");
+      row.host.moveTo(row.next);
+      await leaving;
+      await row.host.finishSwitch(row.next, "new");
+      await getsItsMail(row, expect.any(Number));
+    })
+  );
+
+  test.each([
+    ["on disk", expect.any(Number)],
+    ["nowhere", "not-known"],
+  ] as const)(
+    "its journal does not answer until the switch goes on without it, and it is saved %s",
+    (saved, connectedAt) =>
+      inRow(async () => {
+        const row = await left(`left-silent-${saved.replace(" ", "-")}`, saved);
+        row.host.journal().failReads(() => true);
+        await onPassClock(async (clock) => {
+          let isOver = false;
+          const switched = row.host.switchTo(row.next, "new").finally(() => {
+            isOver = true;
+          });
+          while (!isOver) await clock.advance(50);
+          await switched;
+        });
+        await getsItsMail(row, connectedAt);
+      })()
+  );
+});
+
 describe("task subagents on the native path", () => {
   test(
     "a subagent has an address of its own once Envoy has stored the session's list",

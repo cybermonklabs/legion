@@ -25,6 +25,7 @@ export class ListClock {
     this.#next = this.now;
   }
   reconnects(): void {
+    this.#pauses = PAUSES;
     this.#next = this.now;
   }
 }

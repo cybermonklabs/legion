@@ -2,19 +2,17 @@ package visible
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"maps"
-	"reflect"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -90,20 +88,61 @@ func plain(t *testing.T, subject, source string) Copy {
 	return on(subject, envelope(t, subject, source, "a text"))
 }
 
-var longPreview = strings.Repeat("é", 160)
+type dispatchFile struct {
+	Frames map[string]string         `json:"frames"`
+	Fields map[string]map[string]any `json:"fields"`
+}
+
+var readDispatchFile = sync.OnceValues(func() (file dispatchFile, err error) {
+	data, err := os.ReadFile("../../cmd/listener/testdata/dispatch-frames.json")
+	if err == nil {
+		err = json.Unmarshal(data, &file)
+	}
+	return file, err
+})
+
+func dispatchWrites(t *testing.T) dispatchFile {
+	t.Helper()
+	file, err := readDispatchFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+const (
+	answeringMessage = "a reply in the session's own conversation to a long message"
+	textLeftOut      = ", its text left out"
+)
+
+func dispatchPayload(t *testing.T, name, to string) string {
+	t.Helper()
+	frame, there := dispatchWrites(t).Frames[name]
+	if !there {
+		t.Fatalf("Dispatch's file holds no frame %q", name)
+	}
+	return strings.ReplaceAll(payloadOf(t, []byte(frame)), "ses_v", to)
+}
+
+func dispatchSend(t *testing.T, name, to string) []byte {
+	t.Helper()
+	return envelope(t, contracts.LegacyAgentSubject(to), "dispatch", dispatchPayload(t, name, to))
+}
 
 func directMessage(t *testing.T, to string) []byte {
 	t.Helper()
-	return directDelivery(t, to, directMessageEvent(to))
+	return dispatchSend(t, answeringMessage, to)
 }
 
-func directMessageEvent(to string) model.Event {
-	target, created := "session:"+to, time.Date(2026, 11, 23, 20, 0, 0, 0, time.UTC)
-	person := model.Actor{Kind: "user", ID: "alice"}
-	return model.Event{Type: "message.created", Actor: person, Payload: model.MessageEventPayload{Message: model.Message{
-		ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", Author: person, Body: "Look at the build.", Target: &target,
-		InReplyTo: new("0b0e0c4e-7f0a-4b51-9a4f-3f1f4d5e6a7b"), CreatedAt: created, Deliveries: []model.MessageDelivery{},
-	}, ReplyBody: longPreview}}
+func directMessageEvent(t *testing.T, to string) string {
+	t.Helper()
+	var sent struct {
+		Event json.RawMessage `json:"event"`
+	}
+	if err := json.Unmarshal([]byte(dispatchPayload(t, answeringMessage, to)), &sent); err != nil {
+		t.Fatal(err)
+	}
+	return string(sent.Event)
 }
 
 func directDelivery(t *testing.T, to string, event any) []byte {
@@ -111,15 +150,6 @@ func directDelivery(t *testing.T, to string, event any) []byte {
 	return envelope(t, contracts.LegacyAgentSubject(to), "dispatch", encoded(t, map[string]any{
 		"event": event, "delivery": map[string]any{"attempt": 1, "mode": "steer"},
 	}))
-}
-
-func smallCopy(t *testing.T, data []byte) []byte {
-	t.Helper()
-	var item contracts.Envelope
-	if err := json.Unmarshal(data, &item); err != nil {
-		t.Fatal(err)
-	}
-	return envelope(t, item.Topic, item.Source, model.StandInFrame(item.Payload))
 }
 
 func onDispatchForm(t *testing.T, project, session, payload string) Copy {
@@ -142,22 +172,12 @@ func payloadOf(t *testing.T, data []byte) string {
 
 func directPost(t *testing.T, to string, more map[string]any) []byte {
 	t.Helper()
-	const id = "6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b"
-	target, created := "session:"+to, time.Date(2026, 11, 23, 20, 0, 0, 0, time.UTC)
-	person := model.Actor{Kind: "user", ID: "alice"}
-	payload := map[string]any{
-		"id": id, "issue_key": nil, "artifact_id": nil, "artifact_name": "", "direct_session_id": to, "broadcast_id": nil,
-		"author": person, "body": "Look at the build.", "body_truncated": false, "reply_to": nil, "answers": nil, "ask_id": nil,
-		"thread_root_id": id, "created_at": created, "edited_at": nil, "deleted_at": nil, "deleted_by": nil,
-		"mentions":    []model.Mention{{Target: target, Delivery: "steer", SessionID: &to}},
-		"deliveries":  []model.CommentDelivery{{CommentID: id, Target: target, Attempt: 1, Delivery: "steer", SessionID: &to, State: "sent"}},
-		"reply_block": nil,
+	var sent map[string]map[string]any
+	if err := json.Unmarshal([]byte(dispatchPayload(t, "a direct post: the post that starts the session's conversation", to)), &sent); err != nil {
+		t.Fatal(err)
 	}
-	maps.Copy(payload, more)
-	event := model.Event{ID: 41, Seq: 7, Type: "comment.created", Actor: person, Notify: true, CreatedAt: created, Payload: payload}
-	return envelope(t, contracts.LegacyAgentSubject(to), "dispatch", encoded(t, map[string]any{
-		"event": event, "delivery": map[string]any{"attempt": 1, "mode": "steer", "comment_id": id, "target": target},
-	}))
+	maps.Copy(sent["event"]["payload"].(map[string]any), more)
+	return envelope(t, contracts.LegacyAgentSubject(to), "dispatch", encoded(t, sent))
 }
 
 func full(projects ...string) Reader {
@@ -268,11 +288,11 @@ func TestJudge(t *testing.T) {
 		{name: "direct-post-with-the-command-that-answers-it", reader: full("INFRA"), list: listed,
 			copied: on(ownSubject, directPost(t, reads, map[string]any{"reply_with": map[string]any{"command": "dispatch message"}})), want: Whole},
 		{name: "direct-message-with-its-text-left-out", reader: full("INFRA"), list: listed,
-			copied: on(ownSubject, smallCopy(t, directMessage(t, reads))), want: Whole},
+			copied: on(ownSubject, dispatchSend(t, "the small copy of a reply to a long message, which keeps its text", reads)), want: Whole},
 		{name: "direct-post-with-its-text-left-out", reader: full("INFRA"), list: listed,
-			copied: on(ownSubject, smallCopy(t, directPost(t, reads, map[string]any{"reply_to": other, "reply_block": model.ReplyBlock{Text: longPreview}}))), want: Whole},
+			copied: on(ownSubject, dispatchSend(t, "a direct post: a reply that quotes a long block"+textLeftOut, reads)), want: Whole},
 		{name: "direct-post-with-a-part-of-its-own-left-out", reader: full("INFRA"), list: listed,
-			copied: on(ownSubject, smallCopy(t, directPost(t, reads, map[string]any{"suggestion": model.Suggestion{ReplaceWith: strings.Repeat("a", 300)}}))), want: Whole},
+			copied: on(ownSubject, dispatchSend(t, "a direct post: a suggestion of a long text"+textLeftOut, reads)), want: Whole},
 		{name: "direct-message-to-another-session", reader: full("INFRA"), list: listed,
 			copied: on(ownSubject, directMessage(t, other)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
 		{name: "direct-message-to-another-session-list-unread", reader: full("INFRA"), list: unlisted,
@@ -1030,21 +1050,21 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 	}
 	for _, part := range []struct {
 		name     string
-		of       reflect.Type
+		of       string
 		accepted []string
 		standIn  []string
 		object   func(event map[string]any) map[string]any
 	}{
-		{"the event", reflect.TypeFor[model.Event](), directMessageEventKeys, []string{contracts.ProtectedProjectsField}, func(event map[string]any) map[string]any { return event }},
-		{"the message", reflect.TypeFor[model.MessageEventPayload](), directMessageKeys, []string{"payload_omitted"}, func(event map[string]any) map[string]any { return event["payload"].(map[string]any) }},
+		{"the event", "model.Event", directMessageEventKeys, []string{contracts.ProtectedProjectsField}, func(event map[string]any) map[string]any { return event }},
+		{"the message", "model.MessageEventPayload", directMessageKeys, []string{"payload_omitted"}, func(event map[string]any) map[string]any { return event["payload"].(map[string]any) }},
 	} {
-		written := jsonFieldsOf(part.of)
+		written := dispatchWrites(t).Fields[part.of]
 		if len(written) < 8 {
 			t.Fatalf("%s: read %d JSON keys of %s, too few to be the type's", part.name, len(written), part.of)
 		}
 		for key, empty := range written {
 			var event map[string]any
-			if err := json.Unmarshal([]byte(encoded(t, directMessageEvent(reads))), &event); err != nil {
+			if err := json.Unmarshal([]byte(directMessageEvent(t, reads)), &event); err != nil {
 				t.Fatal(err)
 			}
 			if object := part.object(event); object[key] == nil {
@@ -1065,21 +1085,4 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 			}
 		}
 	}
-}
-
-func jsonFieldsOf(of reflect.Type) map[string]any {
-	fields := map[string]any{}
-	for index := range of.NumField() {
-		field := of.Field(index)
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		switch {
-		case name == "-":
-		case field.Anonymous && name == "" && field.Type.Kind() == reflect.Struct:
-			maps.Copy(fields, jsonFieldsOf(field.Type))
-		case !field.IsExported():
-		default:
-			fields[cmp.Or(name, field.Name)] = reflect.Zero(field.Type).Interface()
-		}
-	}
-	return fields
 }

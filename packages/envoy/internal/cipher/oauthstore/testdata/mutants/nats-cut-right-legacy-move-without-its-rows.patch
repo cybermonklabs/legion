@@ -3,6 +3,7 @@
 # must fail: TestALegacyMoveEndsTheLegacyAccountsTokensUnderTheMovedName
 # package: ./cmd/cipherd/
 # must fail: TestALegacyMoveCutsTheLegacyAccountsConnectionsUnderTheMovedName
+# must fail: TestWithoutTheCutTheMovedLegacyConnectionsActUntilTheirLoginsEndAndThePodComesInAfter
 --- a/packages/envoy/internal/cipher/oauthstore/session_bindings.go
 +++ b/packages/envoy/internal/cipher/oauthstore/session_bindings.go
 @@ -326,9 +326,7 @@

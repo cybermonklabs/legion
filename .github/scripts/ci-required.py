@@ -9,6 +9,7 @@ LEGION_DISPATCH_GRAPH names has those inputs. ci-required.py graph SHA, with GIT
 the graph of SHA to that file unless it has them already, for selections whose comparison base has those inputs.
 ci-required.py graph-check SHA then fails when that graph does not hold DISPATCH_TEST_INPUTS, GRAPH_FILE_READERS or
 GRAPH_GAPS.
+ci-required.py biome-scope BASE_SHA TESTED_SHA OUTPUT_DIR writes a mode and five NUL-delimited path lists.
 """
 
 import ast
@@ -17,6 +18,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import posixpath
 import re
 import stat
 import subprocess
@@ -127,7 +129,67 @@ DISPATCH_TEST_INPUTS = {
 # the daemon's go.mod and go.sum, which it reads through //:go_work, and it builds the daemon's packages, so a change in
 # any of them must select it.
 LEGIOND_TEST = '//packages/daemon/cmd/legiond:legiond_test'
-GRAPH_TESTS = {LEGIOND_TEST}
+# A route census walks every route of Dispatch's server and judges what each takes or answers, so a change in any
+# package that a route's handler or answer comes from can turn it red, though the change touches no file of the
+# census's package. The graph selects each that a change reaches, small or medium: the required job runs both sizes. A
+# change must keep each a test that the required job runs (check_graph_tests), and a label that it adds must be one
+# (added_graph_tests): this stays a set of label strings, so that the comparison base's selector reads the tested one
+# without running it (registered_graph_tests). The parts of api/tests/routes that walk the routes against a database
+# follow its parts.bzl, and a new part needs a row here. route_tour_test stays out until it is split: alone, it takes
+# longer than any other test of the required job.
+ROUTE_CENSUSES = {
+    # TestEachTextOfAReadHasATreeOrAReason
+    '//packages/envoy/internal/dispatch/api/tests/issues:no_database_test',
+    # TestEvery*V2*AnswersAHiddenTargetAsOneThatNobodyHas*
+    '//packages/envoy/internal/dispatch/api/tests/sight:hidden_targets_test',
+    # TestEachStepIsARowOfOneWalkOverHiddenTargets
+    '//packages/envoy/internal/dispatch/api/tests/sight:no_database_test',
+    # TestTheServedV2RoutesAreTheListedOnes and 17 more
+    '//packages/envoy/internal/dispatch/api/tests/routes:no_database_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_3_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_4_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_5_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_6_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_7_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_8_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_9_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_10_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_3_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_4_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_5_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_6_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_7_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_8_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_9_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_10_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_11_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_12_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_13_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_14_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_15_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_16_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_17_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_18_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_3_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_4_test',
+    # TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter
+    '//packages/envoy/internal/dispatch/api/tests/routes:read_class_drive_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:route_inventory_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:route_inventory_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_3_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_4_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_5_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_6_test',
+}
+GRAPH_TESTS = {LEGIOND_TEST, *ROUTE_CENSUSES}
 # Files that the graph must show as inputs of these tests, as it must hold each row of DISPATCH_TEST_INPUTS.
 GRAPH_FILE_READERS = {'//packages/daemon:go.mod': {LEGIOND_TEST}, '//packages/daemon:go.sum': {LEGIOND_TEST}}
 # Narrower rows for files that a repository rule reads, each of which otherwise selects every test of the graph. A key
@@ -136,9 +198,6 @@ GRAPH_FILE_READERS = {'//packages/daemon:go.mod': {LEGIOND_TEST}, '//packages/da
 GRAPH_GAPS = {
     ('packages/envoy/scripts', 'dispatch-build-pins.txt'): {'//packages/envoy/scripts:dispatch_previous_release'},
 }
-DISPATCH_GRAPH_QUERY = (f'let tests = attr(size, "^small$", kind(".*_test rule$", //{DISPATCH_WEB}:* + '
-                        f'set({" ".join(sorted(GRAPH_TESTS))}))) in '
-                        'let inputs = deps($tests) in $inputs + buildfiles($inputs)')
 GRAPH_KEY_NAMES = frozenset({
     'BUILD', 'BUILD.bazel', 'MODULE.bazel', 'MODULE.bazel.lock', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel',
     'WORKSPACE.bzlmod', '.bazelrc', '.bazelversion', '.bazelignore', 'go.mod', 'go.sum', 'go.work', 'go.work.sum',
@@ -294,6 +353,20 @@ GO_MOD_TIDY = '//bazel/go:check_go_mod_tidy'
 GO_WORK_SUM = '//bazel/go:check_go_work_sum'
 WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_pins', GO_WORK_SUM)
 
+BIOME_TREE_PARTS = (
+    ('dispatch_server', (DISPATCH, DISPATCH_MODULE)),
+    ('envoy', (ENVOY,)),
+    ('daemon', ('packages/daemon',)),
+    ('dispatch_web', ('packages/contracts', 'packages/dispatch')),
+    ('rest', ('',)),
+)
+BIOME_TREE_PREFIX = '//scripts:check_biome_tree_'
+BIOME_TREE_LABELS = {BIOME_TREE_PREFIX + part for part, _ in BIOME_TREE_PARTS}
+BIOME_CONFIG_NAMES = {'biome.json', 'biome.jsonc'}
+BIOME_TREE_SUFFIXES = ('.ts', '.tsx', '.js', '.jsx', '.cjs', '.mjs', '.cts', '.mts', '.json',
+                       '.jsonc', '.json5', '.css', '.html', '.svg', '.grit', '.webmanifest',
+                       '.graphql', '.gql', '.vue', '.svelte', '.astro')
+
 KNOWN_FAILURES = {
 }
 
@@ -305,17 +378,21 @@ def git(*args):
 SELECTOR = '.github/scripts/ci-required.py'
 
 
-def known_failure_nodes(module):
+def assignment_nodes(module, name):
     return [node for node in module.body
             if (isinstance(node, ast.Assign) and
-                any(isinstance(target, ast.Name) and target.id == 'KNOWN_FAILURES' for target in node.targets)) or
+                any(isinstance(target, ast.Name) and target.id == name for target in node.targets)) or
             (isinstance(node, ast.AnnAssign) and node.value is not None and
-             isinstance(node.target, ast.Name) and node.target.id == 'KNOWN_FAILURES')]
+             isinstance(node.target, ast.Name) and node.target.id == name)]
 
 
-def listed_failures(module):
-    """The KNOWN_FAILURES that a selector's syntax tree assigns last, read without running the selector."""
-    nodes = known_failure_nodes(module)
+def known_failure_nodes(module):
+    return assignment_nodes(module, 'KNOWN_FAILURES')
+
+
+def assigned_labels(module, name):
+    """The labels that a selector's syntax tree assigns to name last, read without running the selector."""
+    nodes = assignment_nodes(module, name)
     if not nodes:
         return set()
     try:
@@ -323,9 +400,14 @@ def listed_failures(module):
     except (TypeError, ValueError):
         labels = None
     if not (labels == {} or (isinstance(labels, set) and all(isinstance(label, str) for label in labels))):
-        sys.exit(f'KNOWN_FAILURES in {SELECTOR} must be a set of label strings: the selector reads it without '
+        sys.exit(f'{name} in {SELECTOR} must be a set of label strings: the selector reads it without '
                  'running the file.')
     return set(labels)
+
+
+def listed_failures(module):
+    """The KNOWN_FAILURES that a selector's syntax tree assigns last, read without running the selector."""
+    return assigned_labels(module, 'KNOWN_FAILURES')
 
 
 def selector_module(commit):
@@ -335,6 +417,44 @@ def selector_module(commit):
         return ast.parse(subprocess.check_output(['git', 'show', f'{commit}:{SELECTOR}']))
     except SyntaxError:
         sys.exit(f'{SELECTOR} at {commit} does not parse.')
+
+
+GRAPH_REGISTRY = ('LEGIOND_TEST', 'ROUTE_CENSUSES', 'GRAPH_TESTS')
+MUTATORS = {'add', 'update', 'discard', 'remove', 'pop', 'clear', 'intersection_update', 'difference_update',
+            'symmetric_difference_update'}
+
+
+def registered_graph_tests(module):
+    """The labels of GRAPH_TESTS in a selector's syntax tree, read without running the selector. GRAPH_TESTS must be
+    {LEGIOND_TEST, *ROUTE_CENSUSES}, each assigned once as a literal and changed by no other statement, so that these
+    labels are the ones that its graph query names."""
+    if not assignment_nodes(module, 'GRAPH_TESTS'):
+        return set()
+    changed = [node for node in ast.walk(module)
+               if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id in
+               GRAPH_REGISTRY or isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and
+               node.func.attr in MUTATORS and isinstance(node.func.value, ast.Name) and
+               node.func.value.id in GRAPH_REGISTRY]
+    shape = ast.dump(ast.parse('{LEGIOND_TEST, *ROUTE_CENSUSES}', mode='eval').body)
+    nodes = {name: assignment_nodes(module, name) for name in GRAPH_REGISTRY}
+    legiond = nodes['LEGIOND_TEST'][0].value if len(nodes['LEGIOND_TEST']) == 1 else None
+    legiond = legiond.value if isinstance(legiond, ast.Constant) else None
+    if (changed or any(len(assigned) != 1 for assigned in nodes.values()) or not isinstance(legiond, str)
+            or ast.dump(nodes['GRAPH_TESTS'][0].value) != shape):
+        sys.exit(f'GRAPH_TESTS in {SELECTOR} must be {{LEGIOND_TEST, *ROUTE_CENSUSES}}, each assigned once as a literal '
+                 'and changed by no other statement: the selector of the comparison base reads them without running '
+                 'the file, to check each label that the change adds.')
+    return {legiond} | assigned_labels(module, 'ROUTE_CENSUSES')
+
+
+def added_graph_tests(base, head):
+    """The labels that the tested selector adds to GRAPH_TESTS. The comparison base's selector runs the selection, so
+    it reads them without running the tested one, and the selection checks each (check_graph_tests) before a later
+    base's graph query names it."""
+    if not git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', base, head, '--', SELECTOR):
+        return set()
+    module = selector_module(head)
+    return set() if module is None else registered_graph_tests(module) - GRAPH_TESTS
 
 
 def quarantined(base, head):
@@ -429,12 +549,21 @@ def is_proof_selection_input(path):
         parent != 'scripts/e2e/lib' and (name == 'BUILD.bazel' or name.endswith('.sh'))))
 
 
-def changed_inputs(base, head, *, exclude_docs=False):
+def checked_comparison(base, head):
     if not all(re.fullmatch('[0-9a-f]{40}', revision) for revision in (base, head)):
         sys.exit('Expected two full commit hashes')
     if git('rev-parse', 'HEAD').strip() != head:
         sys.exit('The checkout does not match the tested commit')
+
+
+def changed_file_statuses(base, head):
     files = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
+    fields = iter(files.split('\0')[:-1])
+    return zip(fields, fields, strict=True)
+
+
+def changed_inputs(base, head, *, exclude_docs=False):
+    checked_comparison(base, head)
     before, old_paths = tree_files(base)
     after, paths = tree_files(head)
     for package in after:
@@ -442,12 +571,13 @@ def changed_inputs(base, head, *, exclude_docs=False):
             sys.exit(f'Design plugins must stay in //scripts, not //{package}')
     packages, modules, native = set(), set(), set()
     script_tests, dispatch_inputs = set(), set()
+    changed_paths = set()
     entries = False
     build_changed = False
     notes_changed = False
     path_patterns = set()
-    fields = iter(files.split('\0')[:-1])
-    for status, path in zip(fields, fields, strict=True):
+    for status, path in changed_file_statuses(base, head):
+        changed_paths.add(path)
         entry = CHANGELOG_ENTRY.fullmatch(path)
         modes = {tree[path] for tree in (old_paths, paths) if path in tree}
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
@@ -510,7 +640,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
                 break
     modules -= {DISPATCH_MODULE} - after.keys()
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
-            entries, build_changed, notes_changed, path_patterns, dispatch_inputs, script_tests)
+            entries, build_changed, notes_changed, changed_paths, path_patterns, dispatch_inputs, script_tests)
 
 
 def documents_rule(commit):
@@ -542,8 +672,9 @@ def workspace_manifest(paths):
 def reads_dispatch_graph(changed, old_tree, dispatch_inputs):
     """Whether a required selection reads the comparison base's graph of the small tests of packages/dispatch: the
     change has an input of the graph and does not already select each package whose tests the graph serves."""
-    graphed = {DISPATCH_WEB, *(label[2:].partition(':')[0] for label in GRAPH_TESTS)}
-    return DISPATCH_WEB in old_tree and bool(dispatch_inputs) and not graphed <= changed
+    graphed = {DISPATCH_WEB, *(label_package(label) for label in GRAPH_TESTS)}
+    return (DISPATCH_WEB in old_tree and bool(dispatch_inputs) and
+            not graphed <= {table_name(package) for package in changed})
 
 
 def owners(base, head):
@@ -555,6 +686,64 @@ def owners(base, head):
 
 def changes_envoy_module(changed):
     return any(within(name, ENVOY) and not within(name, ENVOY + '/infra') for name in changed)
+
+
+def biome_preset_changed(head, paths, changed_paths):
+    configs = {path for path in paths if PurePosixPath(path).name in BIOME_CONFIG_NAMES}
+    visited = set()
+    string = r'"(?:\\.|[^"\\])*"'
+    comments = re.compile(rf'({string})|//[^\r\n]*|/\*[\s\S]*?\*/')
+    trailing_commas = re.compile(rf'({string})|,\s*(?=[}}\]])')
+    while configs:
+        path = configs.pop()
+        if path in changed_paths:
+            return True
+        if path in visited or path not in paths:
+            continue
+        visited.add(path)
+        if paths[path] not in {'100644', '100755'}:
+            return True
+        text = git('show', f'{head}:{path}')
+        try:
+            config = json.loads(trailing_commas.sub(lambda match: match[1] or '',
+                                                    comments.sub(lambda match: match[1] or ' ', text)))
+        except json.JSONDecodeError:
+            return True
+        if not isinstance(config, dict):
+            return True
+        extends = config.get('extends', [])
+        if extends == '//':
+            continue
+        if not isinstance(extends, list) or not all(isinstance(item, str) for item in extends):
+            return True
+        configs.update(posixpath.normpath(posixpath.join(posixpath.dirname(path), item)) for item in extends)
+    return False
+
+
+def biome_scope(changed_paths, head, paths):
+    by_part = {}
+    for path in sorted(changed_paths):
+        name = PurePosixPath(path).name
+        if name in BIOME_CONFIG_NAMES or (name.startswith('tsconfig') and name.endswith('.json')):
+            return True, {}
+        if path.endswith(BIOME_TREE_SUFFIXES):
+            part = next(name for name, roots in BIOME_TREE_PARTS
+                        if any(not root or within(path, root) for root in roots))
+            files = by_part.setdefault(part, [])
+            if paths.get(path) in ('100644', '100755'):
+                files.append(path)
+    return bool(changed_paths) and biome_preset_changed(head, paths, changed_paths), by_part
+
+
+def write_biome_scope(base, head, directory):
+    checked_comparison(base, head)
+    _, paths = tree_files(head)
+    changed = {path for _, path in changed_file_statuses(base, head)}
+    full, by_part = biome_scope(changed, head, paths)
+    output = Path(directory)
+    (output / 'mode').write_text('full\n' if full else 'changed\n')
+    for part, _ in BIOME_TREE_PARTS:
+        (output / f'{part}.paths').write_bytes(b''.join(os.fsencode(path) + b'\0' for path in by_part.get(part, ())))
 
 
 def dead_code_targets(changed):
@@ -788,8 +977,9 @@ def public_test(label):
 
 
 # The selector asks for these tests, or looks for them in the graph, by this label alone.
-EXACT_TESTS = {GAZELLE_TEST, CHANGELOG_TEST, *label_places(NOTE_CHECK), GO_MOD_TIDY, *WORKSPACE_GUARDS, *GRAPH_TESTS,
-               *ALWAYS_REQUIRED, *BUILD_SERVICE_REQUIRED,
+EXACT_TESTS = {GAZELLE_TEST, CHANGELOG_TEST, *label_places(NOTE_CHECK), GO_MOD_TIDY, *WORKSPACE_GUARDS,
+               *(name for label in GRAPH_TESTS for name in label_places(label)), *ALWAYS_REQUIRED,
+               *BUILD_SERVICE_REQUIRED,
                *(f'//{module}:{vet}' for module, vets in VETS.items() for vet in vets),
                *(f'//{DISPATCH_WEB}:{name}' for names in DISPATCH_TEST_INPUTS.values() for name in names)}
 
@@ -818,7 +1008,8 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     if mode in ('rules', 'test rules'):
         rules = 'kind(".* rule$", $pool)'
     else:
-        sizes = {'required': '^small$', 'larger': '^(medium|large|enormous)$', 'medium': '^medium$'}[mode]
+        sizes = {'required': '^small$', 'required medium': '^medium$', 'larger': '^(medium|large|enormous)$',
+                 'medium': '^medium$'}[mode]
         rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
     query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
     query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
@@ -840,6 +1031,8 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
             if rule['ruleClass'].endswith('_test'):
                 labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
+            if label in BIOME_TREE_LABELS and not extra:
+                continue
             tags = {tag for attr in rule.get('attribute', []) if attr['name'] == 'tags'
                     for tag in attr.get('stringListValue', [])}
             wanted = (package in changed or label in related or public_test(label) in related or extra
@@ -1159,7 +1352,8 @@ def graph_targets(query, workspace):
 
 
 def graph_test(label, rule_class):
-    return rule_class.endswith('_test') and (label.startswith(f'//{DISPATCH_WEB}:') or label in GRAPH_TESTS)
+    return rule_class.endswith('_test') and (label.startswith(f'//{DISPATCH_WEB}:')
+                                             or bool(label_places(label) & GRAPH_TESTS))
 
 
 def label_package(label):
@@ -1203,7 +1397,8 @@ def updated_graph(graph, base, entries, declared):
             if unread - {label_package(label) for label in files if label.rpartition(':')[2] in builds}:
                 return None
             inputs.update((label, names) for label, names in added.items() if label_package(label) in unread)
-            tests.update(label for label, (kind, size) in rules.items() if size == 'small' and graph_test(label, kind))
+            tests.update(label for label, (kind, size) in rules.items()
+                         if graph_test(label, kind) and (size == 'small' or label_places(label) & GRAPH_TESTS))
             loads.update(label for label in files if label.startswith('//') and label.endswith(('.bzl', '.scl')))
             read |= unread
         found, queue, unread, readers = set(tests), list(tests), set(), {}
@@ -1239,6 +1434,20 @@ def updated_graph(graph, base, entries, declared):
             'readers': {label: sorted(names) for label, names in sorted(readers.items())}}, reads & entries.keys()
 
 
+def dispatch_graph_query(entries):
+    """Bazel's query of the graph of a commit whose tree has these entries. Bazel fails a query that names a target or a
+    package that the tree lacks, so it names neither: it takes the tests of GRAPH_TESTS by name from those of their
+    packages that the tree holds. The graph then leaves out such a test, and each selection takes every test of the
+    graph (broken_dispatch_rows)."""
+    packages = sorted({path for label in GRAPH_TESTS for path in places(label_package(label))
+                       if any(f'{path}/{name}'.lstrip('/') in entries for name in ('BUILD', 'BUILD.bazel'))})
+    names = '|'.join(re.escape(name) for label in sorted(GRAPH_TESTS) for name in sorted(label_places(label)))
+    pool = ' '.join(f'//{package}:*' for package in packages)
+    graphed = f' + kind(".*_test rule$", filter("^({names})$", set({pool})))' if packages else ''
+    return (f'let tests = attr(size, "^small$", kind(".*_test rule$", //{DISPATCH_WEB}:*)){graphed} in '
+            'let inputs = deps($tests) in $inputs + buildfiles($inputs)')
+
+
 def dispatch_graph(base, update=False):
     """Bazel's graph of the base's small tests of packages/dispatch and GRAPH_TESTS: for each target of this repository
     in their inputs, the targets that read it, and the .bzl files that their packages load; and the files that
@@ -1260,7 +1469,7 @@ def dispatch_graph(base, update=False):
             print(f'Could not make the Bazel graph of {base} from that of {kept["base"]}: {error}', file=sys.stderr)
     started = time.monotonic()
     workspace = comparison_workspace(base)
-    inputs, rules, files = graph_targets(DISPATCH_GRAPH_QUERY, workspace)
+    inputs, rules, files = graph_targets(dispatch_graph_query(entries), workspace)
     readers = {}
     for label, names in inputs.items():
         for name in names:
@@ -1336,7 +1545,7 @@ def broken_dispatch_rows(graph, reads):
         if missing := sorted(tests - graph_readers(graph, {name})):
             broken.append(f'Bazel\'s graph shows no path from {name} to {missing}, which GRAPH_FILE_READERS says '
                           'read it')
-    if missing := sorted(GRAPH_TESTS - set(graph['tests'])):
+    if missing := sorted(GRAPH_TESTS - {name for test in graph['tests'] for name in label_places(test)}):
         broken.append(f'Bazel\'s graph holds no test {missing}, which GRAPH_TESTS names')
     if missing := sorted(set().union(*GRAPH_GAPS.values()) - set(graph['targets'])):
         broken.append(f'Bazel\'s graph holds no target {missing}, which GRAPH_GAPS names')
@@ -1408,6 +1617,47 @@ def check_kept(omitted, packages):
                  'request.')
 
 
+def among(labels, tree):
+    """Each of labels that tree holds, by the label at which tree holds it, with the label that was asked. Without a
+    tree, each of labels by itself."""
+    if tree is None:
+        return {label: label for label in labels}
+    return {label_at(label, tree): label for label in labels if place(label_package(label), tree) in tree}
+
+
+def required_tests_among(labels, tree=None, cwd=None):
+    """Which of labels are small or medium nonmanual tests of the tested checkout, or of the checkout in cwd, wherever
+    tree holds them."""
+    held = among(labels, tree)
+    found = (query_labels(set(), 'required', cwd=cwd, related=set(held)) |
+             query_labels(set(), 'required medium', cwd=cwd, related=set(held)))
+    return {held.get(label, label) for label in found}
+
+
+def test_rules_among(labels, tree=None, cwd=None):
+    """Which of labels are test rules of any size and tags, of the tested checkout or of the checkout in cwd, wherever
+    tree holds them."""
+    held = among(labels, tree)
+    return {held[label] for label in query_labels(set(), 'test rules', cwd=cwd, related=set(held)) if label in held}
+
+
+def check_graph_tests(unselected, tree, added, base, old_tree=None):
+    """Refuse the change where a test of GRAPH_TESTS that it adds, or that it could change, is no small or medium
+    nonmanual test of the head. The graph takes each by name, of any size and tags, so without it each selection on the
+    next base would take every test of the graph, and the required job would not run an ineligible one. Of the base's
+    own tests, it refuses what the change does: removing a test rule that the base holds, or making one that the base
+    runs ineligible. Each tree holds such a test below DISPATCH or at DISPATCH_MODULE."""
+    ineligible = unselected - required_tests_among(unselected, tree)
+    refused = ineligible & added
+    if before := ineligible - added:
+        workspace, kept = comparison_workspace(base), test_rules_among(before, tree)
+        refused |= ((test_rules_among(before, old_tree, cwd=workspace) - kept) |
+                    (required_tests_among(before, old_tree, cwd=workspace) & kept))
+    if refused:
+        sys.exit(f'GRAPH_TESTS names {", ".join(sorted(refused))}, which is no small or medium nonmanual test of the '
+                 'head. Keep each such a test, or first merge a selector that no longer names it.')
+
+
 def workspace_changed(base, head):
     return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
                     'go.work', 'go.work.sum', ':(glob)**/go.mod', ':(glob)**/go.sum',
@@ -1416,7 +1666,7 @@ def workspace_changed(base, head):
 
 def macros_changed(base, head):
     return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
-                    ':(glob)**/*.bzl'))
+                    ':(glob)**/*.bzl', ':(glob)**/*.scl'))
 
 
 def outside_imports(source):
@@ -1490,9 +1740,9 @@ def mutants_changed(base, head, paths):
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe() if mode != 'medium' else None
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-     notes_changed, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
+     notes_changed, changed_paths, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
          base, head, exclude_docs=mode == 'medium')
-    related, previous, guarded, whole, reached = set(), set(), set(), set(), set()
+    related, previous, guarded, whole, reached, watched, added = set(), set(), set(), set(), set(), set(), set()
     changed = {table_name(package) for package in before | packages}
     order = ENVOY_CHECKS if mode == 'required' and changes_envoy_module(changed) else set()
     extra_tests = set()
@@ -1502,12 +1752,15 @@ def select(base, head, mode='required'):
         triggered = {GAZELLE_TEST: build_changed or gazelle_changed(base, head), NOTE_CHECK: notes_changed}
         extra_tests = {label_at(label, new_tree) for label, selected in triggered.items() if selected}
         protected = {label_at(label, old_tree) for label in triggered}
+        full_biome, biome_paths = biome_scope(changed_paths, head, paths)
+        extra_tests.update(BIOME_TREE_LABELS if full_biome else (BIOME_TREE_PREFIX + part for part in biome_paths))
         census = census_wanted(changed, census_inputs(base))
         removed = REMOVED_ROUTE_READERS if routes_removed(base, head) else {}
         mutants = MUTANT_READERS if mutants_changed(base, head, paths) else {}
         compared = (related_targets(changed, old_tree, script_tests, census) | path_targets(path_patterns, old_tree) |
                     labels_in(removed, old_tree) | labels_in(mutants, old_tree))
-        gone = sorted(label for label in compared
+        graphed = {label for label in GRAPH_TESTS if place(label_package(label), old_tree) in old_tree}
+        gone = sorted(label for label in compared | graphed
                       if place(label_package(label), new_tree) not in new_tree
                       and label not in DEMOTION_EXCEPTIONS)
         if gone:
@@ -1521,12 +1774,26 @@ def select(base, head, mode='required'):
             if broken := broken_dispatch_rows(graph, reads):
                 print(f'::error::{broken} So this selects every small test of //{DISPATCH_WEB} and '
                       f'{" ".join(sorted(GRAPH_TESTS))}.', file=sys.stderr)
-                whole, reached = {DISPATCH_WEB}, set(GRAPH_TESTS)
+                whole, reached = {DISPATCH_WEB}, {label_at(label, old_tree) for label in GRAPH_TESTS}
             else:
                 reached = dispatch_readers(graph, dispatch_inputs)
                 print(f'Tests of the Bazel graph that read a changed file: {len(reached)}', file=sys.stderr)
             compared |= reached
-        if macros_changed(base, head):
+        elif DISPATCH_WEB in old_tree and dispatch_inputs:
+            # The change selects each package of the graph's tests, so the graph adds no small test, and each test of
+            # GRAPH_TESTS of a larger size still runs.
+            reached = set(GRAPH_TESTS)
+        # A test that the head deleted with its package runs nowhere, and each other where the head holds it.
+        reached = {label_at(label, new_tree) for label in reached
+                   if place(label_package(label), new_tree) in new_tree}
+        macros = macros_changed(base, head)
+        # Without a test of GRAPH_TESTS, each selection takes every test of the graph. So a change that could remove or
+        # rename one of the base's, tag it manual or make it large, and each label that the change adds to
+        # ROUTE_CENSUSES, must keep it or make it a test that the required job runs (check_graph_tests).
+        watched = graphed if macros else {label for label in graphed if label_package(label) in changed}
+        added = added_graph_tests(base, head)
+        watched |= added
+        if macros:
             compared |= labels_in(RELATED_TESTS, old_tree)
             guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related - reached
                        if label[2:].partition(':')[0] not in packages | whole}
@@ -1539,6 +1806,12 @@ def select(base, head, mode='required'):
         workspace_tests = (GO_MOD_TIDY,) if root_module(paths) else WORKSPACE_GUARDS
     labels = query_labels(packages | whole | (order & new_tree.keys()), mode,
                           related=related | guarded | reached, extra_tests=extra_tests.union(workspace_tests))
+    # The small query above leaves out a medium test of GRAPH_TESTS, which the required job also runs (ci.yaml's
+    # test_sizes): take each that the graph reached, and its shards, as that query takes a related test.
+    if mode == 'required' and (larger := {label for label in reached if label_places(label) & GRAPH_TESTS} - labels):
+        labels |= query_labels(set(), 'required medium', related=larger)
+    if unselected := {label for label in watched if label_at(label, new_tree) not in labels}:
+        check_graph_tests(unselected, new_tree, added, base, old_tree)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
@@ -1582,7 +1855,9 @@ def select(base, head, mode='required'):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 3 and sys.argv[1] == 'graph':
+    if len(sys.argv) == 5 and sys.argv[1] == 'biome-scope':
+        write_biome_scope(*sys.argv[2:])
+    elif len(sys.argv) == 3 and sys.argv[1] == 'graph':
         keep_dispatch_graph(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == 'graph-check':
         check_dispatch_graph(sys.argv[2])

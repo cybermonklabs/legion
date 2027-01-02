@@ -476,4 +476,9 @@ func FillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store
 	}
 }
 
+func MarkMeaningVectorsFillDone(t testing.TB, database *store.Store) {
+	t.Helper()
+	SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+}
+
 var WalkTwinPartition = regexp.MustCompile(`^meaning_vectors_p_([a-z0-9_]+)$`)

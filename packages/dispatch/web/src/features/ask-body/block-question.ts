@@ -112,15 +112,20 @@ function drawnHeight(text: Element, width: number): number {
     frame.style.setProperty("--ask-measure-width", `${width}px`);
     frame.setAttribute("data-ask-measure", "");
   }
+  const height = renderedQuestionHeight(text);
+  if (hidden) {
+    frame.removeAttribute("data-ask-measure");
+    frame.style.removeProperty("--ask-measure-width");
+  }
+  return height;
+}
+
+function renderedQuestionHeight(text: Element): number {
   const top = text.getBoundingClientRect().top;
   let bottom = top;
   for (const child of text.children) {
     const box = child.getBoundingClientRect();
     if (box.height > 0) bottom = Math.max(bottom, box.bottom);
-  }
-  if (hidden) {
-    frame.removeAttribute("data-ask-measure");
-    frame.style.removeProperty("--ask-measure-width");
   }
   return bottom - top;
 }
@@ -257,6 +262,55 @@ function resizeToward(
   progress.step = step;
 }
 
+function settleReturnedHeight(
+  element: HTMLElement,
+  height: number,
+  measure: () => number,
+  editor?: { frame: HTMLElement; marginBottom: string }
+): (() => void) | undefined {
+  const naturalHeight = element.getBoundingClientRect().height;
+  if (Math.abs(naturalHeight - height) <= 0.5) return undefined;
+  const owner = editor?.frame ?? element;
+  const property = editor === undefined ? "height" : "--ask-returned-height";
+  const previousHeight = owner.style.getPropertyValue(property);
+  const overflow = element.style.overflow;
+  const measurementOffset = naturalHeight - measure();
+  if (editor === undefined) {
+    element.style.overflow = "clip";
+  } else {
+    owner.style.setProperty("--ask-returned-margin", editor.marginBottom);
+    owner.setAttribute("data-ask-returned-height", "");
+  }
+  owner.style.setProperty(property, `${height}px`);
+  const progress = { target: naturalHeight, step: 0 };
+  const restore = () => {
+    owner.style.setProperty(property, previousHeight);
+    if (editor === undefined) {
+      element.style.overflow = overflow;
+    } else {
+      owner.removeAttribute("data-ask-returned-height");
+      owner.style.removeProperty("--ask-returned-margin");
+    }
+  };
+  const draw = () => {
+    const target = measure() + measurementOffset;
+    resizeToward(owner, element.getBoundingClientRect().height, target, progress, property);
+    if (progress.step > 0) pending = requestAnimationFrame(draw);
+    else {
+      pending = 0;
+      restore();
+    }
+  };
+  let pending = requestAnimationFrame(() => {
+    pending = requestAnimationFrame(draw);
+  });
+  return () => {
+    if (pending === 0) return;
+    cancelAnimationFrame(pending);
+    restore();
+  };
+}
+
 export function useBlockQuestionPlacement({
   ask,
   draft,
@@ -301,6 +355,9 @@ export function useBlockQuestionPlacement({
   >(undefined);
   const questionProgress = useRef<ResizeProgress>({ target: 0, step: 0 });
   const optionProgress = useRef<ResizeProgress>({ target: 0, step: 0 });
+  const returnedHeights = useRef<
+    { question: number; marginBottom: string; options: number | undefined } | undefined
+  >(undefined);
   const own = held?.askId === ask.id && held.slot === slot ? held : undefined;
   const at = rewrite?.at ?? ask.edited_at ?? undefined;
   const handedBack = released?.askId === ask.id && released.slot === slot && released.at === at;
@@ -499,20 +556,68 @@ export function useBlockQuestionPlacement({
   }, [locksOptions, optionBox]);
 
   useLayoutEffect(() => {
+    if (!handedBack || hasBox || locksOptions || frame === null) return undefined;
+    const heights = returnedHeights.current;
+    returnedHeights.current = undefined;
+    if (reducedMotion || heights === undefined) return undefined;
+    const editorBox = frame.querySelector<HTMLElement>(":scope > [data-proof-block-content]");
+    const stopQuestion =
+      editorBox === null
+        ? undefined
+        : settleReturnedHeight(
+            editorBox,
+            heights.question,
+            () => renderedQuestionHeight(editorBox),
+            { frame, marginBottom: heights.marginBottom }
+          );
+    const stopOptions =
+      optionBox === null || options === null || heights.options === undefined
+        ? undefined
+        : settleReturnedHeight(
+            optionBox,
+            heights.options,
+            () => options.getBoundingClientRect().height
+          );
+    return () => {
+      stopQuestion?.();
+      stopOptions?.();
+    };
+  }, [frame, handedBack, hasBox, locksOptions, optionBox, options, reducedMotion]);
+
+  useLayoutEffect(() => {
     if (showSaved || (handedBack && !hasBox)) scroll.restore();
   }, [handedBack, hasBox, scroll, showSaved]);
 
   const handingBack = returning && ready;
+  const returningSaved = handingBack && rewrite?.state === "rewritten";
+  const returningRefused = handingBack && rewrite?.state === "failed";
   const instantResize = reducedMotion || paintSaved;
   useLayoutEffect(() => {
     if (box === null || frame === null || slot === null || !box.isConnected) return undefined;
     const drawing = box.firstElementChild;
     if (drawing === null) return undefined;
-    if (instantResize && handingBack) {
-      scroll.capture(frame);
+    const release = (heights?: typeof returnedHeights.current) => {
+      returnedHeights.current = heights;
       setHeld(undefined);
       setReleased({ askId: ask.id, slot, at });
+    };
+    if (handingBack && instantResize) {
+      scroll.capture(frame);
+      release();
       return undefined;
+    }
+    if (returningSaved) {
+      let pending = requestAnimationFrame(() => {
+        pending = requestAnimationFrame(() => {
+          if (!box.isConnected) return;
+          release({
+            question: box.getBoundingClientRect().height,
+            marginBottom: getComputedStyle(box).marginBottom,
+            options: optionBox?.getBoundingClientRect().height,
+          });
+        });
+      });
+      return () => cancelAnimationFrame(pending);
     }
     if (staging) {
       const heldHeight = slot.style.getPropertyValue("--ask-question-height");
@@ -524,11 +629,11 @@ export function useBlockQuestionPlacement({
     const draw = (): void => {
       pending = 0;
       if (!box.isConnected) return;
+      const editorBox = frame.querySelector(":scope > [data-proof-block-content]");
+      if (editorBox === null) return;
       const current = box.getBoundingClientRect();
-      const editor = frame.querySelector(":scope > [data-proof-block-content]");
-      if (editor === null) return;
       const height = handingBack
-        ? drawnHeight(editor, current.width)
+        ? drawnHeight(editorBox, current.width)
         : growing || (returning && !instantResize)
           ? Math.max(current.height, drawing.getBoundingClientRect().height)
           : !returning
@@ -567,10 +672,7 @@ export function useBlockQuestionPlacement({
       if (questionProgress.current.step > 0 || optionProgress.current.step > 0) {
         schedule();
       } else if (handingBack) {
-        flushSync(() => {
-          setHeld(undefined);
-          setReleased({ askId: ask.id, slot, at });
-        });
+        flushSync(release);
       }
     };
     function schedule(): void {
@@ -580,7 +682,15 @@ export function useBlockQuestionPlacement({
     resize.observe(drawing);
     resize.observe(frame);
     if (options !== null) resize.observe(options);
-    schedule();
+    if (returningRefused) {
+      questionProgress.current.step = 0;
+      optionProgress.current.step = 0;
+      pending = requestAnimationFrame(() => {
+        pending = requestAnimationFrame(draw);
+      });
+    } else {
+      schedule();
+    }
     return () => {
       cancelAnimationFrame(pending);
       resize.disconnect();
@@ -597,6 +707,8 @@ export function useBlockQuestionPlacement({
     options,
     paintSaved,
     returning,
+    returningRefused,
+    returningSaved,
     scroll,
     slot,
     staging,

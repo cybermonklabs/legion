@@ -2,7 +2,7 @@
 # lease still writes: refutes FencedWrites.
 --- a/tests/models/agentsession/protocol_driver.qnt
 +++ b/tests/models/agentsession/protocol_driver.qnt
-@@ -104,7 +104,6 @@
+@@ -105,7 +105,6 @@
  
    action replyWith(d: str, calls: Set[str]): bool = all {
      drvPhase.get(d) == "active",

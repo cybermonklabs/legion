@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -91,7 +92,7 @@ func TestALauncherReportWakesTheRoleStart(t *testing.T) {
 		defer cancel()
 		result := make(chan error, 1)
 		go func() {
-			ended, _, err := r.awaitRoleLauncher(ctx, loc, s)
+			ended, _, err := r.awaitRoleLauncher(ctx, loc, s, claim.RoleImplementer, false)
 			if ended {
 				t.Error("the role start lost its pod")
 			}
@@ -149,6 +150,52 @@ func TestALaunchGivesUpTheBootTimeoutAfterItsPodStopsProvisioning(t *testing.T) 
 	}
 	if waited := l.endedAt.Sub(l.began); waited < 2*g.r.bootTimeout {
 		t.Fatalf("the launch gave up %s after its pod appeared, want the boot timeout counted from the end of provisioning", waited)
+	}
+}
+
+func TestNativeTaskDoesNotHoldAfterItsPodInitFailsBeforeStart(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withTestBootTimeout())
+	g.autoStart.Store(false)
+	fc := clocktest.New(rigNow)
+	spec := workerSpec(t)
+	var prepared bool
+	spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+		prepared = true
+		return nil
+	}
+	start, err := g.r.prepare(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.r.ensureSandbox(g.ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("the controller to report the empty Sandbox suspended", func() bool {
+		s := g.sandbox(start.name)
+		if s == nil {
+			return false
+		}
+		suspended := s.condition(conditionSuspended)
+		return suspended != nil && suspended.Status == metav1.ConditionTrue
+	})
+	l := g.launchOnFakeClock(fc, spec, g.r.bootTimeout)
+	g.update(g.pod(l.name), func(p *corev1.Pod) {
+		p.Status.Phase = corev1.PodPending
+		p.Status.InitContainerStatuses = []corev1.ContainerStatus{{
+			Name: initContainer, RestartCount: initRestartGrace + 1,
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}},
+		}}
+	})
+	g.eventually("the launcher's Pod read to see the failed init", func() bool {
+		_, ended := failedInit(g.r.storedPod(l.name))
+		return ended != nil
+	})
+	g.stepTo(fc, fc.Now().Add(recheckInterval), l.ended)
+	err = testwait.Receive(t, "the launch with a failed init", l.result)
+	if err == nil || errors.Is(err, runtime.ErrTaskPodHeld) ||
+		!strings.Contains(err.Error(), "init container "+initContainer) || prepared {
+		t.Fatalf("init failure must diagnose the failed container before task preparation: err=%v prepared=%t", err, prepared)
 	}
 }
 
@@ -492,7 +539,15 @@ func (g *rig) launchOnFakeClock(fc *clocktest.Fake, spec runtime.SpawnSpec, star
 	g.r.clock = fc
 	l := &fakeClockLaunch{name: SandboxName(spec.Claim), result: make(chan error, 1)}
 	go func() { _, err := g.r.Spawn(g.ctx, spec); l.result <- err }()
-	g.pendingPod(l.name, pulling)
+	testwait.Eventually(g.t, "the new Pending pod", func() bool {
+		select {
+		case err := <-l.result:
+			g.t.Fatalf("the launch returned before it made its Pod: %v", err)
+		default:
+		}
+		return g.pod(l.name) != nil
+	})
+	g.update(g.pod(l.name), pulling)
 	l.began = g.launcherWaitBegun(fc, start)
 	return l
 }

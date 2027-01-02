@@ -26,7 +26,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Authorities: []routing.AuthorityRule{{
 			Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "include"}, Value: "default_assignee", Scopes: core.V2PersonScope,
 		}},
-		Refusals:    core.ListRefusals(),
-		RefusalForm: routing.RefusalProblem,
+		Refusals: core.ListRefusals(),
 	}
 })

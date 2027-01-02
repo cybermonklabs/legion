@@ -28,10 +28,12 @@ function recorded(): { actions: AskCardActions; calls: string[] } {
 function Card({
   actions,
   children,
+  focusOnMount = false,
   id,
 }: {
   actions: AskCardActions;
   children?: ReactNode;
+  focusOnMount?: boolean;
   id: string;
 }): ReactNode {
   const [root, setRoot] = useState<HTMLElement | null>(null);
@@ -39,7 +41,12 @@ function Card({
   return (
     <article data-ask-card={id} tabIndex={-1}>
       <section data-ask-answering="" ref={setRoot}>
-        <button data-ask-option="" data-ask-option-key="1" type="button">
+        <button
+          data-ask-option=""
+          data-ask-option-key="1"
+          ref={focusOnMount ? (option) => option?.focus() : undefined}
+          type="button"
+        >
           {`${id} option`}
         </button>
         <textarea aria-label={`${id} answer`} data-ask-answer="" />
@@ -72,6 +79,23 @@ function drawOuterThenNested(): { nested: string[]; outer: string[]; unmount: ()
   view.rerender(drawn(<Card actions={nested.actions} id="nested" />));
   return { nested: nested.calls, outer: outer.calls, unmount: view.unmount };
 }
+
+test("Rewrite works when a decision option took focus during mount", async () => {
+  const user = userEvent.setup();
+  const { actions, calls } = recorded();
+  const view = render(
+    <KeymapProvider>
+      <Card actions={actions} focusOnMount id="decision" />
+    </KeymapProvider>
+  );
+  try {
+    expect(screen.getByRole("button", { name: "decision option" })).toHaveFocus();
+    await user.keyboard("r");
+    expect(calls).toEqual(["rewrite"]);
+  } finally {
+    view.unmount();
+  }
+});
 
 test("the letter keys of a question drawn in another question's document act on that question alone", async () => {
   const user = userEvent.setup();

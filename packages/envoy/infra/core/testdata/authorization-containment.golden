@@ -133,6 +133,8 @@ accounts {
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LIST.*"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.INFO.*.*"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS.>"}
+      {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.ENVOY_NOTIFICATIONS.*"}
+      {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX.notifications.>"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy.notifications.>"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy_edge_example-edge.notifications.>"}
@@ -904,6 +906,8 @@ accounts {
       {"service": {"account": "STORE", "subject": "$KV.envoy_fanout.sign.*"}}
       {"stream": {"account": "STORE", "subject": "$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES"}}
       {"stream": {"account": "STORE", "subject": "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"}}
+      {"stream": {"account": "JETSTREAM", "subject": "$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.ENVOY_NOTIFICATIONS.*"}}
+      {"stream": {"account": "JETSTREAM", "subject": "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.ENVOY_NOTIFICATIONS.*"}}
       {"stream": {"account": "MAILBOXES", "subject": "envoy.live.session.>"}}
       {"stream": {"account": "JETSTREAM", "subject": "_INBOX.notifications.>"}}
       {"stream": {"account": "JETSTREAM", "subject": "_INBOX_envoy.notifications.>"}}

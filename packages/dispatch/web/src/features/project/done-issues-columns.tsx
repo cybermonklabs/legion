@@ -15,7 +15,6 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { ProgressChips } from "../issue/ProgressChips";
-import { UnreachableRouteMarker } from "../issue/RouteReach";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
@@ -196,7 +195,6 @@ export function TwoLineTitle({ issue }: { issue: Item["issue"] }): ReactNode {
   const more =
     issue.open_asks > 0 ||
     issue.parent !== null ||
-    issue.route_status === "no_holder" ||
     issue.progress.children !== null ||
     issue.progress.tasks !== null;
   return (
@@ -209,7 +207,6 @@ export function TwoLineTitle({ issue }: { issue: Item["issue"] }): ReactNode {
               {issue.open_asks > 0 ? <Count attention value={issue.open_asks} /> : null}
               <ProgressChips progress={issue.progress} />
             </span>
-            <UnreachableRouteMarker issue={issue} />
             {issue.parent === null ? null : (
               <Link
                 className={`ds-press min-h-0! min-w-0! shrink-0 whitespace-nowrap text-xs ${linkText} ${linkHoverText}`}

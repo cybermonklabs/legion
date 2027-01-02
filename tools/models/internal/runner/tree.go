@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -299,8 +300,20 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 	return tree, nil
 }
 
+// gitEnv is the environment of a git apply: the session's, made by manifest.GitApplyEnv. A tree under
+// another checkout, such as a TMPDIR inside one, is then patched as plain files; git would otherwise
+// apply paths from that checkout's root and skip the patch.
+func (s *session) gitEnv() checker.Env {
+	env := checker.Environment()
+	if s.env != nil {
+		env = maps.Clone(s.env)
+	}
+	manifest.GitApplyEnv(env)
+	return env
+}
+
 func (s *session) patchRemovals(ctx context.Context, tree, patch string) (map[string]bool, error) {
-	out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "--summary", "-p1", filepath.Join(s.Root, patch)}, Dir: tree, Env: s.env, Timeout: manifest.FaultPatchBound})
+	out := s.capture(ctx, checker.Command{Args: append(append([]string{"git"}, manifest.GitApply...), "--summary", "-p1", filepath.Join(s.Root, patch)), Dir: tree, Env: s.gitEnv(), Timeout: manifest.FaultPatchBound})
 	if out.Problem != "" {
 		return nil, errors.New(out.Problem)
 	}
@@ -380,7 +393,7 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 		return err
 	}
 	if opts.fault != "" {
-		out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env, Timeout: manifest.FaultPatchBound})
+		out := s.capture(ctx, checker.Command{Args: append(append([]string{"git"}, manifest.GitApply...), "-p1", filepath.Join(s.Root, opts.fault)), Dir: tree, Env: s.gitEnv(), Timeout: manifest.FaultPatchBound})
 		if out.Problem != "" {
 			return errors.New(out.Problem)
 		}
