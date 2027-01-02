@@ -60,3 +60,15 @@ e. **A declared `REVOKE` from `PUBLIC` alone prints no line.** `pg_dump` writes 
 f. Minor: a migration that takes away a comment of PostgreSQL itself, such as `comment on function pg_catalog.now() is null`, passes in silence. #21983 does the same.
 
 These stop as R1 says: a fixed time with its zone in a `jsonb`, a `text` and a `date`.
+
+## 9. A new test fails wherever only one test runs at a time
+
+`TestATestTakesItsProcessSlotBeforeItMakesATemplate` in `cmd/dispatch/process_slots_test.go`, which this change adds, starts two parallel subtests. `maker` waits for `holder` while it holds the only place of `-parallel`, so `holder` never starts. Run in the pod at the head:
+
+- `-parallel 1`: fails after one minute, "gave up waiting for the other test asks for its slots".
+- `-parallel 2`: fails the same way, because `testdb` lowered it to 1 on a server with few connections.
+- `-parallel 4`, which `testdb` lowered to 2: passes in 0.3 s.
+
+On a full runner, other parallel tests can also take the place that `holder` needs. I did not see that. A goroutine in place of the second parallel subtest needs no such place.
+
+Command, in `packages/envoy` with `DISPATCH_TEST_DATABASE_URL` set: `go test -count=1 -parallel 1 ./cmd/dispatch -run '^TestATestTakesItsProcessSlotBeforeItMakesATemplate$'`
