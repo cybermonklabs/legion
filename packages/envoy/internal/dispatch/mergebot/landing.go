@@ -32,8 +32,6 @@ type landing struct {
 	reads  LandReads
 	writes LandWrites
 	s      Staging
-	// dbNow is the database's clock when the landing's step read its staging (InFlightStaging),
-	// the clock of the staging's stored times.
 	dbNow  time.Time
 	merged map[string]bool
 }

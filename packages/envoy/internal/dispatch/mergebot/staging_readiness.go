@@ -31,43 +31,28 @@ func (b *Bot) evaluatedDepartureIssue(repo string, member Member, head string) s
 	return member.Rank.IssueKey
 }
 
-// admissionWait is how long a staged member at its unchanged head may lack a merge window
-// admission after its staging's run completed (StagingPush.CompletedAt, by the database's
-// clock) before it leaves, where the window's verdict names no reason to leave it out
-// (awaitsAdmission): the window's bound on a missing fact (mergewindow.GitHubReadBound,
-// 15 minutes), after which the window's own check says "Not judged". Each pass in that time
-// judges the member again. It ends 15 minutes before the stall bound counted from the same
-// completion (StagingStallAfter), so a member that no pass admits leaves not_ready and the
-// staging does not stall.
 const admissionWait = mergewindow.GitHubReadBound
 
-// awaitsAdmission is whether a later window pass may admit member at its unchanged head, where
-// the window's evaluation has no admission for it there and pr is its pull request as the window
-// read it: pr is not in the merge queue at that head, and the window gives it no verdict there or
-// one that names no reason to leave it out (Free, or Not judged for a fact not read). A place in
-// the merge queue names one, as does any other verdict, such as a conflict with the default
-// branch or a wait for the queue cap or a layer below it; the member then leaves at once.
+func memberVerdict(e mergewindow.Evaluation, number int, head string) (mergewindow.PullRequestVerdict, bool) {
+	for _, h := range e.Heads {
+		if h.Head != head {
+			continue
+		}
+		if i := slices.IndexFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool { return v.Number == number }); i >= 0 {
+			return h.PullRequests[i], true
+		}
+	}
+	return mergewindow.PullRequestVerdict{}, false
+}
+
 func awaitsAdmission(e mergewindow.Evaluation, pr mergewindow.PullRequest, member Member) bool {
 	if pr.Queued && (pr.QueueHead == "" || pr.QueueHead == member.Head) {
 		return false
 	}
-	for _, h := range e.Heads {
-		if h.Head != member.Head {
-			continue
-		}
-		for _, v := range h.PullRequests {
-			if v.Number == member.Number {
-				return v.Kind == mergewindow.Free || v.Kind == mergewindow.NotJudged
-			}
-		}
-	}
-	return true
+	v, found := memberVerdict(e, member.Number, member.Head)
+	return !found || v.Kind == mergewindow.Free || v.Kind == mergewindow.NotJudged
 }
 
-// notReadyAtConclusion judges a staging's members at the conclusion of push's run, at now by
-// the database's clock. pending is a judgement that waits for the window: a peer read within its
-// bound, or a member at its unchanged head with no admission there that awaits one
-// (awaitsAdmission), within admissionWait.
 func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, push StagingPush, now time.Time) (notReady []StagingLeft, ready, judged, pending bool) {
 	run := push.Run
 	seen, found := b.latest[s.Repo]
@@ -110,11 +95,9 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, push StagingP
 		if b.Modes.Of(s.Repo) == ModeStage && pr.Queued && pr.QueueHead == member.Head {
 			continue
 		}
-		r, _, err := b.readStagedMember(ctx, s, &seen, pr, member, bases[pr.BaseRef])
+		r, _, err := b.readStagedMember(ctx, s, &seen, pr, member, bases[pr.BaseRef], now, push.CompletedAt)
 		switch {
-		case err == errPeerReadPending:
-			wait = true
-		case err == errNoWindowAdmission && awaitsAdmission(seen.evaluation, pr, member) && now.Before(push.CompletedAt.Add(admissionWait)):
+		case err == errPeerReadPending, err == errAwaitsAdmission:
 			wait = true
 		case err == errNoWindowAdmission:
 			leaves(err.Error(), []int{})
@@ -148,34 +131,45 @@ func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewi
 	if i := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == number && a.Head == head }); i >= 0 {
 		return e.Admissions[i], true
 	}
-	for _, h := range e.Heads {
-		if h.Head != head {
-			continue
-		}
-		for _, v := range h.PullRequests {
-			if v.Number == number && v.Kind == mergewindow.Held {
-				return mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Held, Reason: v.Line}, true
-			}
-		}
+	if v, found := memberVerdict(e, number, head); found && v.Kind == mergewindow.Held {
+		return mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Held, Reason: v.Line}, true
 	}
 	return mergewindow.Admission{}, false
 }
 
-var errNoWindowAdmission = errors.New("no merge window admission at this head")
+var (
+	errNoWindowAdmission = errors.New("no merge window admission at this head")
+	errAwaitsAdmission   = errors.New("no merge window admission at this head yet")
+)
 
-func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, base string) (Readiness, []GroupTargetCheck, error) {
+func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, base string, now, since time.Time) (Readiness, []GroupTargetCheck, error) {
+	r, peerPending, err := b.stagedBeforeIssue(seen, pr, member, base, now, since)
+	if err != nil || !r.Ready {
+		return r, nil, err
+	}
+	results, err := b.readIssueForTester(ctx, staging.Repo, seen.snapshot.EventCIEvidence, pr, member.Head, base, staging.Tester, nil)
+	if err != nil {
+		return Readiness{}, nil, err
+	}
+	r = refusedOnMissingCIRecord(readyWithIssue(pr, results))
+	if r.Ready && peerPending {
+		return Readiness{}, nil, errPeerReadPending
+	}
+	return r, results.GroupTargets, nil
+}
+
+func (b *Bot) stagedBeforeIssue(seen *evaluated, pr mergewindow.PullRequest, member Member, base string, now, since time.Time) (Readiness, bool, error) {
 	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
-	peerPending := (!found || admission.Kind == mergewindow.NotJudged) && windowReadPending(seen.evaluation, member, b.now)
+	judged := found && admission.Kind != mergewindow.NotJudged
+	peerPending := !judged && windowReadPending(seen.evaluation, member, b.now)
 	ended := false
-	if !found && !peerPending {
-		admission, found = peerReadEnded(seen.evaluation, member, b.now)
-		ended = found
+	if !judged && !peerPending {
+		if a, ok := peerReadEnded(seen.evaluation, member, b.now); ok {
+			admission, found, ended = a, true, true
+		}
 	}
 	if !found && !peerPending && pr.Queued && !mergewindow.QueuePlaceUnread(pr) {
-		// A read place in the merge queue at its head (the callers read pr at member.Head) is why
-		// the window leaves the member out, whatever other fact of it is not read: it has no
-		// admission, and it does not wait for one (awaitsAdmission).
-		return Readiness{}, nil, errNoWindowAdmission
+		return Readiness{}, false, errNoWindowAdmission
 	}
 	var gate *mergewindow.Admission
 	if found && !peerPending {
@@ -184,54 +178,30 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	s := &seen.snapshot
 	if r := readyBeforeIssue(pr, gate, s.DefaultBranch, base, s.Producer.DispatchApp); !r.Ready {
 		if ended && r.Reason == LeftOutNotJudged && admission.Reason != "" {
-			// The departure names the window's Not judged line, which can name any pull request.
 			r.Fact, r.Copied = admission.Reason, true
 		}
-		return r, nil, nil
+		return r, false, nil
 	}
 	if !found && !peerPending {
-		return Readiness{}, nil, errNoWindowAdmission
+		if awaitsAdmission(seen.evaluation, pr, member) && now.Before(since.Add(admissionWait)) {
+			return Readiness{}, false, errAwaitsAdmission
+		}
+		return Readiness{}, false, errNoWindowAdmission
 	}
-	results, err := b.readIssueForTester(ctx, staging.Repo, s.EventCIEvidence, pr, member.Head, base, staging.Tester, nil)
-	if err != nil {
-		return Readiness{}, nil, err
-	}
-	r := refusedOnMissingCIRecord(readyWithIssue(pr, results))
-	if r.Ready && peerPending {
-		return Readiness{}, nil, errPeerReadPending
-	}
-	return r, results.GroupTargets, nil
+	return Readiness{Ready: true}, peerPending, nil
 }
 
 func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.Time) bool {
-	for _, h := range e.Heads {
-		if h.Head == member.Head {
-			return slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
-				return v.Number == member.Number && v.Kind == mergewindow.NotJudged &&
-					(v.ConflictReadPending || !v.PeerReadUntil.IsZero() && now().Before(v.PeerReadUntil))
-			})
-		}
-	}
-	return false
+	v, found := memberVerdict(e, member.Number, member.Head)
+	return found && v.Kind == mergewindow.NotJudged && (v.ConflictReadPending || !v.PeerReadUntil.IsZero() && now().Before(v.PeerReadUntil))
 }
 
-// peerReadEnded is the window's Not judged verdict of member at its head whose wait for another
-// pull request's facts passed its bound (PullRequestVerdict.PeerReadUntil), as an admission: the
-// window already waited its bound on that missing fact, so the member is not ready now, and its
-// departure names the verdict and its line (readStagedMember), not a missing admission.
 func peerReadEnded(e mergewindow.Evaluation, member Member, now func() time.Time) (mergewindow.Admission, bool) {
-	for _, h := range e.Heads {
-		if h.Head != member.Head {
-			continue
-		}
-		for _, v := range h.PullRequests {
-			if v.Number == member.Number && v.Kind == mergewindow.NotJudged && !v.ConflictReadPending &&
-				!v.PeerReadUntil.IsZero() && !now().Before(v.PeerReadUntil) {
-				return mergewindow.Admission{Number: member.Number, Head: member.Head, Kind: mergewindow.NotJudged, Reason: v.Line}, true
-			}
-		}
+	v, found := memberVerdict(e, member.Number, member.Head)
+	if !found || v.Kind != mergewindow.NotJudged || v.ConflictReadPending || v.PeerReadUntil.IsZero() || now().Before(v.PeerReadUntil) {
+		return mergewindow.Admission{}, false
 	}
-	return mergewindow.Admission{}, false
+	return mergewindow.Admission{Number: member.Number, Head: member.Head, Kind: mergewindow.NotJudged, Reason: v.Line}, true
 }
 
 func (b *Bot) readIssue(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
