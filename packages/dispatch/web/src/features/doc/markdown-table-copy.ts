@@ -134,7 +134,10 @@ export function copyVisibleTables(
     return;
   }
   const covered = frames.filter(({ table }) => range.intersectsNode(table));
-  if (!covered.some((frame) => !frame.projected.hidden || isFirstPage(frame))) return;
+  if (!covered.some(({ projected }) => !projected.hidden)) {
+    if (event.type === "cut") return;
+    if (!covered.some((frame) => isFirstPage(frame) && !frame.editable)) return;
+  }
   const copies = new Map(
     covered.map((frame) => [frame.frame, clipboardTable(frame, range, engine, orders.get(frame))])
   );

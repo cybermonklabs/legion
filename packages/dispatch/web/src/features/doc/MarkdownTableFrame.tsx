@@ -172,7 +172,11 @@ function MarkdownTableFrame({
 
   const change = (update: (before: MarkdownTableView) => MarkdownTableView) =>
     views.update(stateKey, update);
-  const setPage = (next: TablePage | null) => change((before) => ({ ...before, page: next }));
+  const setPage = (next: TablePage) =>
+    change((before) => ({
+      ...before,
+      page: next.index === 0 && next.size === frame.pageSize ? null : next,
+    }));
   const sortIndex = columns.findIndex(({ key }) => key === view.sort?.column);
   const sorted = columns[sortIndex];
   const sortChip =
@@ -274,7 +278,7 @@ function MarkdownTableFrame({
       {paged || large
         ? createPortal(
             <div className="flex flex-wrap items-center gap-2">
-              {frame.editable && !active ? (
+              {(frame.editable || !paged) && !active ? (
                 <Button
                   onClick={() => change((before) => ({ ...before, allRows: paged, page: null }))}
                   size="compact"

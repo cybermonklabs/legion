@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 import type { EditorView } from "@legion/proof-editor";
-import { TextSelection, Y } from "@legion/proof-editor/testing";
+import { AllSelection, CellSelection, TextSelection, Y } from "@legion/proof-editor/testing";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
@@ -40,6 +40,50 @@ function caretAt(view: EditorView, pos: number): void {
   act(() => {
     view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(pos), -1)));
   });
+}
+
+function cellAt(view: EditorView, row: number, column: number): number {
+  const table = view.state.doc.child(0);
+  let at = 1;
+  for (let index = 0; index < row; index += 1) at += table.child(index).nodeSize;
+  at += 1;
+  for (let index = 0; index < column; index += 1) at += table.child(row).child(index).nodeSize;
+  return at;
+}
+
+function clip(view: EditorView, type: "copy" | "cut", range: Range) {
+  const selection = view.dom.ownerDocument.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+  const clipboardData = new DataTransfer();
+  act(() => {
+    view.dom.dispatchEvent(
+      new ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData })
+    );
+  });
+  return clipboardData.getData("text/plain");
+}
+
+function cellsOfRow(view: EditorView, row: number): Range {
+  const range = view.dom.ownerDocument.createRange();
+  const first = view.nodeDOM(cellAt(view, row, 0));
+  const last = view.nodeDOM(cellAt(view, row, 1));
+  if (first === null || last === null) throw new Error(`Expected the cells of row ${row}`);
+  range.setStart(first, 0);
+  range.setEnd(last, last.childNodes.length);
+  return range;
+}
+
+function selectCellsOfRow(view: EditorView, row: number): Range {
+  act(() => {
+    const { doc } = view.state;
+    view.dispatch(
+      view.state.tr.setSelection(
+        CellSelection.create(doc, cellAt(view, row, 0), cellAt(view, row, 1))
+      )
+    );
+  });
+  return cellsOfRow(view, row);
 }
 
 beforeAll(async () => {
@@ -303,5 +347,122 @@ test("a margin mark in a row a first page hides sits at the table frame", async 
     expect(editor.markOffsets().get("late-note")).toBe(400 - (rootTop ?? 0));
   } finally {
     await cleanUp();
+  }
+});
+
+test("a writer's select-all and cut of a document with a long table on its first page removes the text", async () => {
+  const { cleanUp, editor, frames } = await mountTables(`${LONG_TABLE}\n\nWords after the table.`);
+  try {
+    const [frame] = frames;
+    await within(frame).findByText("Page 1 of 3");
+    expect(frame.hasAttribute(FIRST_PAGE)).toBe(true);
+    const { view } = editor;
+    act(() => view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc))));
+    const range = view.dom.ownerDocument.createRange();
+    range.selectNodeContents(view.dom);
+    const text = clip(view, "cut", range);
+    expect(text).toContain("Checkpoint 144");
+    expect(view.state.doc.textContent).not.toContain("Checkpoint");
+    expect(view.state.doc.textContent).not.toContain("Words after the table.");
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("a writer's cut and copy of cells in a long table's first page go to the editor", async () => {
+  const { cleanUp, editor, frames } = await mountTables(LONG_TABLE);
+  try {
+    const [frame] = frames;
+    await within(frame).findByText("Page 1 of 3");
+    const { view } = editor;
+    const copied = clip(view, "copy", selectCellsOfRow(view, 5));
+    expect(copied).toContain("Checkpoint 5");
+    expect(copied).not.toContain("Milestone");
+    expect(view.state.doc.child(0).child(5).textContent).toBe("Checkpoint 5Pending");
+    clip(view, "cut", selectCellsOfRow(view, 5));
+    expect(view.state.doc.child(0).child(5).textContent).toBe("");
+    expect(view.state.doc.child(0).childCount).toBe(145);
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("a writer's cell selection from row 50 into a hidden row shows every row", async () => {
+  const { cleanUp, editor, frames } = await mountTables(LONG_TABLE);
+  try {
+    const [frame] = frames;
+    const controls = within(frame);
+    await controls.findByText("Page 1 of 3");
+    const { view } = editor;
+    act(() => {
+      view.dispatch(
+        view.state.tr.setSelection(
+          CellSelection.create(view.state.doc, cellAt(view, 50, 0), cellAt(view, 51, 0))
+        )
+      );
+    });
+    expect(frame.hasAttribute(FIRST_PAGE)).toBe(false);
+    await controls.findByRole("button", { name: "Read by page" });
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("a peer's row above a focused writer's caret in row 50 shows every row, and not when unfocused", async () => {
+  for (const focused of [true, false]) {
+    const { cleanUp, documentModel, editor, frames } = await mountTables(LONG_TABLE);
+    try {
+      const [frame] = frames;
+      await within(frame).findByText("Page 1 of 3");
+      const { view } = editor;
+      caretAt(view, endOfRow(view, 50) - 1);
+      if (focused) act(() => view.focus());
+      expect(view.hasFocus()).toBe(focused);
+      expect(frame.hasAttribute(FIRST_PAGE)).toBe(true);
+      const peer = new Y.Doc();
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(documentModel));
+      peer.on("update", (update: Uint8Array) => Y.applyUpdate(documentModel, update));
+      const table = peer.getXmlFragment("prosemirror").get(0) as Y.XmlElement;
+      act(() => table.insert(1, [(table.get(1) as Y.XmlElement).clone()]));
+      await waitFor(() => expect(view.state.doc.child(0).childCount).toBe(146));
+      expect(frame.hasAttribute(FIRST_PAGE), `focused: ${focused}`).toBe(!focused);
+    } finally {
+      await cleanUp();
+    }
+  }
+});
+
+test("a jump to a block in a hidden row shows every row, for a reader too", async () => {
+  for (const editable of [true, false]) {
+    const { cleanUp, editor, frames } = await mountTables(LONG_TABLE);
+    try {
+      const [frame] = frames;
+      const controls = within(frame);
+      if (!editable) act(() => editor.view.setProps({ editable: () => false }));
+      await controls.findByText("Page 1 of 3");
+      const { view } = editor;
+      const blockId = view.state.doc.child(0).child(100).child(0).child(0).attrs.blockId;
+      expect(typeof blockId).toBe("string");
+      const cell = view.nodeDOM(cellAt(view, 100, 0)) as HTMLElement;
+      let scrolled: Element | undefined;
+      const scrolls = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function (this: Element) {
+        scrolled ??= this;
+      };
+      try {
+        act(() => {
+          expect(editor.focusBlock(blockId)).toBe(true);
+        });
+      } finally {
+        Element.prototype.scrollIntoView = scrolls;
+      }
+      expect(frame.hasAttribute(FIRST_PAGE), `editable: ${editable}`).toBe(false);
+      expect(scrolled === undefined ? false : cell.contains(scrolled)).toBe(true);
+      await controls.findByRole("button", { name: "Read by page" });
+      await userEvent.setup().click(controls.getByRole("button", { name: "Read by page" }));
+      await controls.findByText("Page 1 of 3");
+    } finally {
+      await cleanUp();
+    }
   }
 });

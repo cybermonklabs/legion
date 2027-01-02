@@ -27,9 +27,11 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   The node views supply slots for the shared search field, column filters, chips and pager.
   A table of more than 50 rows opens on its first page: the node view marks the frame and a style rule hides the later source rows, so that page needs no row model.
   A writer can show all rows to edit them, and that choice lasts until the page reloads.
+  A writer's caret or edit that reaches a hidden row shows all rows the same way, and so does any reader's jump to a mark or block in one.
   The authenticated app keeps each table's view in memory across editor remounts.
   The first press on Sort or Search and filter loads its row model.
-  With a sort, a search, a filter or a later page shown, the editor keeps the source rows in document order, refuses local changes to the table and draws the shown rows in a separate body.
+  With a sort, a search, a filter or a page the reader chose shown, the editor keeps the source rows in document order, refuses local changes to the table and draws the shown rows in a separate body.
+  A cut or a writer's copy goes to the editor unless such a table is in the selection.
   A copy of a whole table gives its matching rows in the order shown.
 
 - The edits a browser saved of a document and cannot send are kept until the person discards them: no page deletes such a row.

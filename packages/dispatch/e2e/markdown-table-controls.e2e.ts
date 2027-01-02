@@ -280,6 +280,8 @@ test("a sorted document takes no edits and shows peer changes", async ({
       "Backspace",
       "Delete",
       "Enter",
+      "ControlOrMeta+Enter",
+      "Shift+Enter",
       "ControlOrMeta+z",
       "ControlOrMeta+Shift+z",
       "ControlOrMeta+v",
@@ -293,6 +295,9 @@ test("a sorted document takes no edits and shows peer changes", async ({
     await page.keyboard.press("ControlOrMeta+a");
     expect((await editorDocument(editor)).selection.empty).toBe(false);
     await page.keyboard.press("Delete");
+    expect((await editorDocument(editor)).markdown).toBe(before);
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("ControlOrMeta+x");
     expect((await editorDocument(editor)).markdown).toBe(before);
     await visible.first().click();
     await page.keyboard.type("new text");
@@ -632,6 +637,31 @@ test("a long Markdown table sorts and filters all rows before paging", async ({
     await expect(
       frame.getByRole("button", { name: "Edit table cells", exact: true })
     ).toBeVisible();
+  });
+  await test.step("a writer's Tab or Shift+ArrowDown into a hidden row shows every row", async () => {
+    const rowFifty = table.locator("[data-markdown-table-content] > tr:visible").nth(50);
+    const byPage = frame.getByRole("button", { name: "Read by page", exact: true });
+    await placeCaret(page, "after", due(95), rowFifty.locator("td").last());
+    await page.keyboard.press("Tab");
+    await expect(checkpointCells).toHaveCount(144);
+    await page.keyboard.type("typed");
+    expect((await editorDocument(editor)).markdown).toContain("| typed |");
+    await byPage.click();
+    await expect(checkpointCells).toHaveCount(50);
+    await placeCaret(page, "after", "Checkpoint 95", rowFifty.locator("td").first());
+    await page.keyboard.press("Shift+ArrowDown");
+    await expect(checkpointCells).toHaveCount(144);
+    await byPage.click();
+    await expect(checkpointCells).toHaveCount(50);
+  });
+  await test.step("a writer's select-all and cut on a first page removes every row", async () => {
+    await editor.focus();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("ControlOrMeta+x");
+    await expect
+      .poll(async () => (await editorDocument(editor)).markdown)
+      .not.toContain("Checkpoint");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("Checkpoint 50");
   });
 });
 

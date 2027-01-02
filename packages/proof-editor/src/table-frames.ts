@@ -93,6 +93,7 @@ function keepTableMenuRoom(frame: HTMLElement, enabled: boolean): void {
 
 let nextKey = 0;
 const headers = new WeakMap<Element, TableFrameHeader>();
+const frameViews = new WeakMap<Element, TableFrameView>();
 
 function appendSlot<K extends keyof HTMLElementTagNameMap>(
   parent: Element,
@@ -280,6 +281,7 @@ class TableFrames {
   revealTouched(view: EditorView, work: LocalWork): boolean {
     if (!view.editable) return false;
     const { anchor, head } = view.state.selection;
+    const placed = work.moved || view.hasFocus();
     let revealed = false;
     for (const frame of this.mounted) {
       if (this.protection.frozen.has(frame)) continue;
@@ -287,7 +289,7 @@ class TableFrames {
       if (hidden === undefined) continue;
       const { from, start, to } = hidden;
       const end = start + frame.node.nodeSize;
-      const caret = work.moved && [anchor, head].some((at) => at > from && at < to);
+      const caret = placed && [anchor, head].some((at) => at > from && at < to);
       const edit = work.changed.some(([a, b]) => a <= to && b >= from && (a > start || b < end));
       if (!caret && !edit) continue;
       frame.revealRows();
@@ -376,6 +378,7 @@ class TableFrameView implements NodeView, EditorTableFrame {
     const doc = view.dom.ownerDocument;
     this.doc = doc;
     this.dom = doc.createElement("div");
+    frameViews.set(this.dom, this);
     this.dom.setAttribute("data-markdown-table-frame", "");
     this.bar = appendSlot(this.dom, "div", "data-markdown-table-bar");
     this.bar.className = "not-prose";
@@ -542,6 +545,7 @@ class TableFrameView implements NodeView, EditorTableFrame {
   }
 
   destroy(): void {
+    frameViews.delete(this.dom);
     this.frames.unwatch(this);
   }
 }
@@ -627,15 +631,25 @@ export function frozenTable(table: Element): boolean {
   return table.closest(ACTIVE) !== null;
 }
 
-export function shownTableAnchor(element: Element): Element {
+function hiddenRowOf(element: Element): { frame: Element; hidden: boolean } | undefined {
   const row = element.closest<HTMLTableRowElement>(
     `${FRAME} [data-markdown-table-content] > tr:not(:first-child)`
   );
-  if (row === null) return element;
-  const frame = row.closest(FRAME);
-  if (frame === null) return element;
-  return frame.matches(ACTIVE) ||
-    (frame.hasAttribute(FIRST_PAGE) && row.sectionRowIndex > TABLE_PAGE_SIZE)
-    ? frame
-    : element;
+  const frame = row?.closest(FRAME);
+  if (row == null || frame == null) return undefined;
+  return {
+    frame,
+    hidden: frame.hasAttribute(FIRST_PAGE) && row.sectionRowIndex > TABLE_PAGE_SIZE,
+  };
+}
+
+export function shownTableAnchor(element: Element): Element {
+  const row = hiddenRowOf(element);
+  return row !== undefined && (row.frame.matches(ACTIVE) || row.hidden) ? row.frame : element;
+}
+
+export function revealTableRowsAt(element: Element): void {
+  const row = hiddenRowOf(element);
+  if (row === undefined || !row.hidden || row.frame.matches(ACTIVE)) return;
+  frameViews.get(row.frame)?.revealRows();
 }

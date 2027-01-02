@@ -215,7 +215,12 @@ import {
   withNullAlignmentsAsNone,
 } from "./table-cell-alignment";
 import { proofTableEditingPlugin } from "./table-editing";
-import { shownTableAnchor, type TableFrameOptions, tableFramesPlugin } from "./table-frames";
+import {
+  revealTableRowsAt,
+  shownTableAnchor,
+  type TableFrameOptions,
+  tableFramesPlugin,
+} from "./table-frames";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 import { taskFormCommentPlugin } from "./task-form-comment-plugin";
@@ -900,9 +905,10 @@ async function theConstruction(
       if (reveal) {
         revealFoldsAt(view, elements[0]);
         openSourceAround(elements[0]);
+        revealTableRowsAt(elements[0]);
       }
       // `features/doc/refocus-when-settled.ts`).
-      scrollAnchorIntoView(elements[0]);
+      scrollAnchorIntoView(shownTableAnchor(elements[0]));
       pulseHighlight(view, "mark", markId);
       return true;
     },
@@ -910,9 +916,12 @@ async function theConstruction(
       if (view.isDestroyed) return false;
       const element = drawnBlock(view, blockId);
       if (element === null) return false;
-      if (reveal) revealFoldsAt(view, element);
+      if (reveal) {
+        revealFoldsAt(view, element);
+        revealTableRowsAt(element);
+      }
       // The editor's own focus scroll again, for a block, at its fold where one still hides it.
-      scrollAnchorIntoView(element);
+      scrollAnchorIntoView(shownTableAnchor(element));
       pulseHighlight(view, "block", blockId);
       return true;
     },

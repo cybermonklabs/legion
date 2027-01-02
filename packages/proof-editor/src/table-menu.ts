@@ -26,7 +26,8 @@ const LABELS: Record<TableItem, string> = {
   "delete-column": "Delete column",
 };
 
-const FROZEN = "Clear the sort, search or filters to edit this table.";
+const FROZEN =
+  "To edit this table, clear the sort, search and filters. On a page you chose, press Edit table cells.";
 
 interface TableAnchor {
   id: string;
