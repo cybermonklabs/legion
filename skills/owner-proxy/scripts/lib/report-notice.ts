@@ -256,6 +256,8 @@ export function reportCauseKey({
     return JSON.stringify([type, "source", kind]);
   if (type === "source_unreadable" && key?.startsWith(sourceReadEpisodePrefix))
     return JSON.stringify([type, key]);
+  if ((type === "heartbeat_failed" || type === "downtime_failed") && key?.startsWith("monitoring:"))
+    return JSON.stringify([type, key]);
   const source = type === "source_unreadable" ? sourceFailure : undefined;
   const grant =
     type === "grant_expiring" && key?.startsWith("grant_expiring:")

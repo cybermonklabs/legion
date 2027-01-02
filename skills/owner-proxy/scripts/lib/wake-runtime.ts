@@ -90,6 +90,11 @@ export async function runWakeCommand(
       checkWakeDeadline();
       await hook.onPeriodicWake?.(active);
     }
+  } else if (active && !githubDelivery && lifecycle?.type === "stop") {
+    for (const hook of wakeHooks) {
+      checkWakeDeadline();
+      await hook.onStoppedPeriodicWake?.(active);
+    }
   }
   if (
     active &&

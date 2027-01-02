@@ -34,13 +34,19 @@ export { lifecycleState, stopAction, stopWork } from "./lifecycle-state.ts";
 
 const TIMEOUT_MS = 30_000;
 
-function stopLedger(ledger: Ledger) {
+function stopLedger(ledger: Ledger, ownerRequested = false) {
   return {
     read: () => ledger.readDays(),
     async append(fields: LifecycleFields, ifLatest?: string) {
       const session = proxySession();
       try {
-        return await ledger.append(newEntry({ ...fields, session, actor: session }), { ifLatest });
+        const entry = newEntry({
+          ...fields,
+          ...(ownerRequested && fields.type === "stop" && { owner_requested: true }),
+          session,
+          actor: session,
+        });
+        return await ledger.append(entry, { ifLatest });
       } catch (error) {
         if (ifLatest && error instanceof LedgerConflictError) return null;
         throw error;
@@ -164,7 +170,10 @@ export async function runStop(args: string[], configPath?: string) {
   }
   const ref = readLedgerLocation(config.path) ?? config.ledger;
   const ledger = openLedger(ref);
-  const pending = await stopLifecycle(stopLedger(ledger), values.reason ?? "Owner requested stop");
+  const pending = await stopLifecycle(
+    stopLedger(ledger, true),
+    values.reason ?? "Owner requested stop"
+  );
   await runStopHooks({ ...config, ledger: ref });
   return { stopped: true, draining: pending.length > 0, pending };
 }
