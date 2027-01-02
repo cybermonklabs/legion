@@ -943,16 +943,19 @@ func TestAMessageThatIsRefusedAgainAndAgainDoesNotStopItsRole(t *testing.T) {
 	for _, id := range []string{"first", "second"} {
 		c.Put(Message{ID: id, Role: "lead"}, func(string) {})
 	}
-	for range refusalsInOrder {
-		e, _, _ := c.next()
-		require.Equal(t, "first", e.ID)
-		e.state = sending
-		c.answered(t.Context(), e, acp.NewInternalError(nil), c.at)
-		e.after = time.Now()
+	for refusal := 1; refusal <= 5; refusal++ {
+		first, _, _ := c.next()
+		require.Equal(t, "first", first.ID)
+		first.state = sending
+		c.answered(t.Context(), first, acp.NewInternalError(nil), c.at)
+		later, _, _ := c.next()
+		if refusal < 5 {
+			require.Nil(t, later, "after refusal %d", refusal)
+		} else {
+			require.Equal(t, "second", later.ID)
+		}
+		first.after = time.Now()
 	}
-	c.entry("first").after = time.Now().Add(time.Minute)
-	e, _, _ := c.next()
-	require.Equal(t, "second", e.ID)
 }
 
 func TestAMessageThatIsForgottenJustBeforeItIsSent(t *testing.T) {

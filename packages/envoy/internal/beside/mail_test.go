@@ -88,9 +88,13 @@ func frame(t testing.TB, seq uint64, e listenerwire.Envelope) *nats.Msg {
 	data, err := json.Marshal(e)
 	require.NoError(t, err)
 	at := time.Date(2026, 12, 30, 5, 0, int(seq), 0, time.UTC)
+	subject := e.Topic
+	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
+		subject = contracts.AgentTopicPrefix + ownSession
+	}
 	return &nats.Msg{
 		Subject: bus.DeliverSubject(ownSession), Reply: fmt.Sprint("reply-", seq), Data: data,
-		Header: bus.RelayFrameHeader(e.Topic, seq, stream, 1, at, false, bus.RelayGapRetention),
+		Header: bus.RelayFrameHeader(subject, seq, stream, 1, at, false, bus.RelayGapRetention),
 	}
 }
 
@@ -104,14 +108,17 @@ func agentSent(id, text string) listenerwire.Envelope {
 func TestAMessageToARoleNamesIt(t *testing.T) {
 	t.Parallel()
 	i := startMail(t)
-	toRole := agentSent("m2", "for the role")
-	toRole.Topic = "notifications.role.lead"
-	i.Receive(frame(t, 1, agentSent("m1", "for the session")))
-	i.Receive(frame(t, 2, toRole))
-	i.waitPut("m1", "m2")
+	published, old, sent := agentSent("m2", "for the role"), agentSent("m3", "for the role"), agentSent("m4", "for the role")
+	published.Topic, old.Topic, sent.Role = "notifications.role._.infra-lead", "notifications.role.infra-lead", "infra-lead"
+	for n, e := range []listenerwire.Envelope{agentSent("m1", "for the session"), published, old, sent} {
+		i.Receive(frame(t, uint64(n+1), e))
+	}
+	i.waitPut("m1", "m2", "m3", "m4")
 	i.read(func() {
 		require.Empty(t, i.put[0].Role)
-		require.Equal(t, "lead", i.put[1].Role)
+		for _, m := range i.put[1:] {
+			require.Equal(t, "infra-lead", m.Role, m.ID)
+		}
 	})
 }
 
