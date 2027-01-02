@@ -824,7 +824,7 @@ func TestARepositoryChangeAloneAdmitsALinkedHead(t *testing.T) {
 			name: "its project",
 			before: func(t *testing.T, rig *testserver.CheckStatesRig) {
 				rig.Exec(t, `update projects set default_repo = $1 where key = $2`, linked, apitest.CiJobProject)
-				if response := apitest.DispatchRequest(t, rig.Handler, "POST", "/api/v1/projects",
+				if response := apitest.DispatchRequest(t, rig.Handler, "POST", "/api/v2/projects",
 					map[string]string{"key": "WIDG", "name": "Widgets project"}, "alice"); response.Code != 201 {
 					t.Fatalf("create project WIDG: status=%d body=%s", response.Code, response.Body.String())
 				}
