@@ -401,6 +401,7 @@ A dropped table also leaves `RowSecurityClasses`.
 If the tests of the migrations that are made from that list then find a difference, move its entry to `droppedTables` (`row_security_migrations.go`), because those migrations never change.
 A table that left the key fill a release before stands in `droppedAfterLeaving` (`row_security_leaving_migrations.go`) instead, which gives it back to each of those migrations as it was then.
 Its entry names the migration with which it left, and a table whose rule equals the one it had.
+Where no table has that rule, give the entry the rule itself, as an entry of `droppedTables` has it.
 
 **Before you add a table that keeps a list's answer, write down each input of the list's access rule.**
 Where a row of the table lacks one, such as the session that received a message, the table can answer only while `access.SeesEveryRow` holds.
@@ -425,7 +426,7 @@ The key fill ends such a row again wherever a restore has opened it (`endStepsOf
 It does the same for a name that is a view now, and for a table that `RetireSearchUpkeep` dropped.
 When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
 The migration that drops it also deletes its row in `key_fills`: no release knows the row after that, so nothing would end it once a restore had opened it again.
-It takes each line about a row of the table out of `waits_for` in `key_fill_control` too, because no walk of the key fill comes to that row any more.
+It takes each line about a row of the table out of `waits_for` in `key_fill_control` too, as the last statement of `20270102035540_comment_thread_follows_last_links` does, because no walk of the key fill comes to that row any more.
 
 A statement that finds rows by a list of two or more columns takes the table's whole key from the list, also a column that is the same for each entry, such as the document's id, as `namedLinks` in `internal/dispatch/refs` does.
 After five executions on one connection PostgreSQL can keep one plan for lists of every length, which expects ten entries and, where most documents have few rows, one stored row.

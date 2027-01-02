@@ -11,7 +11,8 @@
 --
 -- A link takes its writer from the event of its command. Where that event is missing, says the opposite, or has a link of another
 -- time already, the link is made from the row alone: no event stands behind it, and its writer is Dispatch, because the row does
--- not say who gave the command. So every row can get its link, and the check at the end guards against a fault of this file alone.
+-- not say who gave the command. So each row gets its link, unless its session id is too long for the indexes of graph_tuples,
+-- which hold each id of up to 2600 bytes. The check at the end guards against a fault of this file alone.
 --
 -- The key fill left the table in an earlier release, and no release after this one knows its row in key_fills: a restore that
 -- opens every step again would find nothing that ends it. So the row goes too. A line of waits_for about a row of this table

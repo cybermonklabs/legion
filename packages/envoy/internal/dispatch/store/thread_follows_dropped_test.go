@@ -140,14 +140,26 @@ func TestEachRowWrittenPastTheTriggerGetsItsLinkBeforeTheTableGoes(t *testing.T)
 		requireListed("after the upgrade", row.session, row.after)
 		var newest string
 		var node bool
+		var fromTheRow int
 		if err := db.Pool.QueryRow(t.Context(), `
 			select concat_ws(' ', case when asserted then 'follows' else 'left' end, (at at time zone 'UTC')::date, who->>'id'),
-			       exists (select from graph_nodes where kind = 'session' and id = $1)
-			  from graph_tuples where from_kind = 'comment' and kind = 'followed_by' and to_id = $1 order by seq desc limit 1`, row.session).Scan(&newest, &node); err != nil {
+			       exists (select from graph_nodes where kind = 'session' and id = $1),
+			       (select count(*) from graph_tuples made
+			         where made.who = '{"kind":"system","id":"dispatch-thread-follows"}' and made.source_event = 0 and made.at = '2026-12-01Z' and (made.to_id = $1
+			           or made.from_kind = 'session' and made.from_id = $1 and made.asserted and (made.kind, made.to_kind, made.to_id) in (('state', 'value', 'live'), ('visibility', 'value', 'project'))))
+			  from graph_tuples where from_kind = 'comment' and kind = 'followed_by' and to_id = $1 order by seq desc limit 1`, row.session).Scan(&newest, &node, &fromTheRow); err != nil {
 			t.Fatalf("read the newest link of the session %.20q: %v", row.session, err)
 		}
-		if made := strings.HasSuffix(newest, "carol") || strings.HasSuffix(newest, "dispatch-thread-follows"); newest != row.newest || node != (made && len(row.session) <= 1024) {
-			t.Errorf("the newest link of the session %.20q says %q, and it has a node: %t; want %q and a node where its id fits one", row.session, newest, node, row.newest)
+		byDispatch := strings.HasSuffix(row.newest, "dispatch-thread-follows")
+		fits, want := len(row.session) <= 1024, 0
+		switch {
+		case byDispatch && fits:
+			want = 3
+		case byDispatch:
+			want = 1
+		}
+		if newest != row.newest || node != (fits && (byDispatch || strings.HasSuffix(row.newest, "carol"))) || fromTheRow != want {
+			t.Errorf("the newest link of the session %.20q says %q, it has a node: %t, and %d links were made from its row alone; want %q, a node where its id fits one, and %d", row.session, newest, node, fromTheRow, row.newest, want)
 		}
 	}
 }

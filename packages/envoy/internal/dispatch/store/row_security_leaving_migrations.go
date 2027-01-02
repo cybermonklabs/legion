@@ -3,7 +3,6 @@
 package store
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -56,12 +55,11 @@ func contentLeftThrough(migration string) RowSecurityList {
 }
 
 func refuseLeave(earlier, later RowSecurityList, leaving []string) error {
-	stay := stepsOf(later.keyFills())
 	fills := slices.DeleteFunc(earlier.keyFills(), func(fill keyFill) bool {
-		return !slices.Contains(leaving, fill.table) && slices.Contains(stay, cmp.Or(fill.progress, fill.table))
+		return !slices.Contains(leaving, fill.table) && !slices.Contains(leaving, fill.over)
 	})
 	if steps := stepsOf(fills); len(steps) != len(leaving) {
-		return fmt.Errorf("row security: %q leave the key fill with more steps than one for each: %q", leaving, steps)
+		return fmt.Errorf("row security: %q have more steps in the key fill than one for each: %q", leaving, steps)
 	}
 	installed := activePropagationTables(earlier)
 	for _, parent := range slices.Sorted(maps.Keys(later)) {
