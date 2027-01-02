@@ -14,6 +14,8 @@ A new test of a subject that has more than one goes to the one of its topic:
 |`issuelists`|the lists of issues and their query plans|
 |`issuestate`|status changes, closes, claims and role holders|
 |`projects`|projects, priorities and ranks|
+|`rest`|the server beside its subjects: turns, rooms, sockets and answers|
+|`writes`|what each write does for each caller and each state of its target, the room state that it leaves, and the broker and the listener|
 
 A pattern that takes several of them (`./...`, `./internal/dispatch/...`) runs them beside each other on one database service, so each takes longer than it does alone.
 Every command that runs one of these packages whole, by name or in a pattern, passes `-timeout 20m`:
@@ -58,8 +60,8 @@ send the label of that group's target instead, which `packages/envoy/internal/di
 Bazel's `--test_filter` selects the same test when you run Bazel directly on the target.
 A name filter that matches no test of the target fails rather than returning a pass.
 
-The write matrices of `rest` and the tests that share their rig run in two such groups, because together with the package's other tests they fill `rest_test`'s limit.
-A new test in one of the files below needs its empty file in that file's group, or it runs in `rest_test`:
+The write matrices of `writes` and the tests that share their rig run in two such groups, because together with the package's other tests they fill `writes_test`'s limit.
+A new test in one of the files below needs its empty file in that file's group, or it runs in `writes_test`:
 `write_matrix` for `write_matrix_*_test.go`, and `write_rows` for every other `write_*_test.go` and each other file that has a test in `test_membership/write_rows/`.
 The exception is `write_check_test.go`, whose tests run in `rest_test`.
 

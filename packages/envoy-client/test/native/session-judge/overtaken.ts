@@ -25,8 +25,8 @@ export interface Row {
 }
 
 /** @internal The answered lists of one row, whatever each answer was, and how many of them have gone so late that a pause can have
- * held them. No pause holds a list for a topic that none of the row has `asked` for, so its delay has another cause. Only an answer
- * that leaves no list to send, and nothing to save but its own list, ends the row. `since` is the last answer. */
+ * held them. No pause holds a list that is not whole and names a topic that none of the row has `asked` for, so its delay has another
+ * cause. Only an answer that leaves no list to send, and nothing to save but its own list, ends the row. `since` is the last answer. */
 export interface ListsInRow {
   readonly asked: ReadonlySet<string>;
   readonly answers: number;

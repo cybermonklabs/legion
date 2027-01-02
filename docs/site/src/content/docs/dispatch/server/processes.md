@@ -258,7 +258,7 @@ The maximum connections of a process leave it out: no production path prunes, an
 
 Each process has its own queue of the writes that wait for an issue, a document or a project, and takes its turn in Postgres's line beside the other processes, so the writes of several processes on one issue do not run in the order in which they all came.
 A write that has waited for 10 s keeps its place only at what is busy, in its process and in Postgres, because a place that it kept elsewhere would hold up the writes of every process.
-Where it needs a lock alone that others may share, it keeps no place in Postgres at all, and tries again until nobody has that lock.
+Where it needs alone a lock that is none of an issue, a document, a project or a board, it keeps no place in Postgres at all, and tries again until nobody has that lock.
 
 `maxConnAge` retires reused HTTP connections so new processes receive traffic.
 `maxConnAge` redistributes load rather than draining shutdown: Go's HTTP server disables keepalive reuse when `Shutdown` begins.

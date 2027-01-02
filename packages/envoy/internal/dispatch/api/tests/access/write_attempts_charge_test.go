@@ -82,12 +82,12 @@ func TestAWriteThatRunsAgainIsChargedAsARequestThatRanOnce(t *testing.T) {
 			conflicting := review("AGAIN")
 			attempts := testserver.MeetConflict(served, http.MethodPost+" "+conflicting, 1,
 				store.ConflictFault{SQLState: pgerrcode.SerializationFailure, Place: store.CommitConflict, Transaction: 1})
-			(*api.ServerWriteAttemptWaitForTest(served)) = func() time.Duration {
+			api.SetServerWriteAttemptWaitForTest(served, func() time.Duration {
 				if write.between != "" {
 					apitest.SeedExec(t, database, "another person's session", write.between)
 				}
 				return 0
-			}
+			})
 			again, twice := send(conflicting, "a-write-that-runs-again")
 			if ran := attempts(); len(ran) != 2 || ran[0].CaseID == "" {
 				t.Fatalf("the review ran %d times, want twice with the conflict in the first: %+v", len(ran), ran)

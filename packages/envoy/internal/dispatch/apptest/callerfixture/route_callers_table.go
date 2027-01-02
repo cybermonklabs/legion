@@ -62,11 +62,7 @@ func CallerReplyOf(t *testing.T, sent string, status int, header http.Header, bo
 	return reply
 }
 
-// String is the reply as the table writes it: its status, then its code where it carries one, then
-// each header the table holds that it carries, ", WWW-Authenticate: " and ", Connection: " before
-// each, then CallerNamesKey where it names the request's key back, CallerNamesExpiry where it
-// names a personal token's expiry, then ", Cache-Control: " and that header (parseCallerReply
-// reads it back).
+// String writes the form that the table's reader takes back.
 func (reply CallerReply) String() string {
 	text := strconv.Itoa(reply.Status)
 	if reply.Code != "" {

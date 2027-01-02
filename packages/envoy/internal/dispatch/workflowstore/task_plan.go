@@ -217,7 +217,7 @@ func taskNeeds(task PlanTask) []string {
 	return *task.Needs
 }
 
-func validateTaskPlan(tasks []PlanTask) error {
+func validateTaskPlan(issue string, tasks []PlanTask) error {
 	byID := make(map[string]PlanTask, len(tasks))
 	keys := make(map[string]bool, len(tasks))
 	pulls := make(map[StepPullRequest]bool)
@@ -291,7 +291,7 @@ func validateTaskPlan(tasks []PlanTask) error {
 			return err
 		}
 	}
-	return validateTaskMergeWaits(tasks, byID)
+	return validateTaskMergeWaits(issue, tasks)
 }
 
 // ValidateArchitectPlanAttestations checks new selections made under a held plan attempt.
@@ -436,13 +436,13 @@ func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
 	return !task.Checking() && !task.Joins() && w.SeparatelyMerges(input)
 }
 
-func validateTaskMergeWaits(tasks []PlanTask, byID map[string]PlanTask) error {
-	workflow := TaskWorkflow{Plan: &Plan{Tasks: tasks}}
+func validateTaskMergeWaits(issue string, tasks []PlanTask) error {
+	workflow := TaskWorkflow{Plan: &Plan{Issue: issue, Tasks: tasks}}
 	graph := make(map[taskWait][]taskWait, len(tasks))
 	for _, task := range tasks {
 		ready := taskWait{id: task.ID}
-		for _, id := range taskNeeds(task) {
-			graph[ready] = append(graph[ready], taskWait{id: id, delivered: workflow.needsTaskDelivery(task, byID[id])})
+		for _, input := range workflow.Plan.sameIssueNeeds(task) {
+			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: workflow.needsTaskDelivery(task, input)})
 		}
 		for _, id := range task.Attests {
 			graph[ready] = append(graph[ready], taskWait{id: id})
