@@ -12,19 +12,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 func TestCodeSurvivalLive(t *testing.T) {
 	ctx := t.Context()
-	live := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	live.Migrate(t)
+	live := startedEventStore(t)
 	const user = "events_code_survival"
 	const password = "code-survival-test"
-	login := telemetry.Login{User: user, Password: password}
-	admin := &clickhouseCodeStore{client: live.Client(telemetrytest.Admin)}
-	store, err := newClickhouseCodeStore(ctx, live.URL, login)
+	login := eventstoreaccess.Login{User: user, Password: password}
+	admin := &clickhouseCodeStore{client: live.admin}
+	store, err := newClickhouseCodeStore(ctx, live.url, login)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,14 +132,14 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 			if _, err := admin.client.Query(ctx, query); err != nil {
 				t.Fatalf("control: admin could not read %s: %v", target, err)
 			}
-			if _, err := store.client.Query(ctx, query); !telemetry.IsCode(err, 497) {
+			if _, err := store.client.Query(ctx, query); !eventstoreaccess.IsCode(err, 497) {
 				t.Fatalf("job login read %s: %v, want access denied", target, err)
 			}
 		}
-		if raw := live.Query(t, telemetrytest.Admin, "SELECT count() FROM events.github_deliveries"); raw != "6" {
+		if raw := live.query(t, eventStoreAdmin, "SELECT count() FROM events.github_deliveries"); raw != "6" {
 			t.Fatalf("control: raw deliveries = %q, want six including a different kind and an unlisted repository", raw)
 		}
-		if visible := live.Query(t, login, "SELECT count() FROM events.github_pull_messages"); visible != "4" {
+		if visible := live.query(t, login, "SELECT count() FROM events.github_pull_messages"); visible != "4" {
 			t.Fatalf("scoped messages = %q, want four from the listed repository and its former name", visible)
 		}
 		list, err := store.listedRepositories(ctx)
@@ -218,7 +216,7 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 		if err != nil || len(pulls) != 4 || !slices.Equal(gonePulls, []uint64{2, 3, 4}) {
 			t.Fatalf("stored pulls = %+v, %v; want four pulls with only #2, #3 and #4 gone", pulls, err)
 		}
-		if got := live.Query(t, telemetrytest.Admin, "SELECT pull_request FROM events.code_commit_pulls WHERE commit = "+quote(merge)); got != "0" {
+		if got := live.query(t, eventStoreAdmin, "SELECT pull_request FROM events.code_commit_pulls WHERE commit = "+quote(merge)); got != "0" {
 			t.Fatalf("stored answer = %q; want one row with pull_request = 0", got)
 		}
 	}) {
@@ -230,7 +228,7 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 			t.Helper()
 			cmd := testCommand(t, "code-survival")
 			cmd.Env = append(cmd.Env,
-				"EVENT_JOBS_CLICKHOUSE_URL="+live.URL, "EVENT_JOBS_CLICKHOUSE_USER="+user,
+				"EVENT_JOBS_CLICKHOUSE_URL="+live.url, "EVENT_JOBS_CLICKHOUSE_USER="+user,
 				"EVENT_JOBS_CLICKHOUSE_PASSWORD="+password, "EVENT_JOBS_WORK_DIR="+work,
 				"GITHUB_TOKEN=test-token", "GITHUB_TOKEN_FILE=", "GITHUB_API_URL="+github.server.URL, "CODE_SURVIVAL_GIT_BASE="+h.remote.base)
 			if out, err := cmd.CombinedOutput(); err != nil {
@@ -285,7 +283,7 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 		exec(t, "INSERT INTO events.code_line_versions FORMAT JSONEachRow\n"+string(body))
 		exec(t, "SYSTEM START MERGES events.code_line_versions")
 		exec(t, "OPTIMIZE TABLE events.code_line_versions FINAL")
-		if got := live.Query(t, telemetrytest.Admin, "SELECT count() > 1, toString(max(counted_at)) FROM events.code_line_versions WHERE repository = "+
+		if got := live.query(t, eventStoreAdmin, "SELECT count() > 1, toString(max(counted_at)) FROM events.code_line_versions WHERE repository = "+
 			quote(survivalRepo)+" AND pull_request = 1"); got != "1\t"+stamp {
 			t.Fatalf("control: #1's rows after the merge read %q, want several, the newest the stopped run's %s", got, stamp)
 		}
@@ -305,7 +303,7 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 		}
 		stamp := time.UnixMilli(newest + 1000).UTC().Format(millisLayout)
 		running := func() string {
-			return live.Query(t, telemetrytest.Admin, "SELECT count() FROM system.processes WHERE user = "+quote(user)+
+			return live.query(t, eventStoreAdmin, "SELECT count() FROM system.processes WHERE user = "+quote(user)+
 				" AND query LIKE 'INSERT INTO events.code_line_versions%'")
 		}
 		left, leave := context.WithCancel(ctx)
@@ -330,7 +328,7 @@ VALUES (1, 'ALPHA', 'example-org/retired', [], '2026-01-01 00:00:00.000'),
 		if got := running(); got != "0" {
 			t.Fatalf("after the run the left insert still runs %s times", got)
 		}
-		if got := live.Query(t, telemetrytest.Admin, "SELECT count() FROM events.code_line_versions WHERE counted_at = toDateTime64("+
+		if got := live.query(t, eventStoreAdmin, "SELECT count() FROM events.code_line_versions WHERE counted_at = toDateTime64("+
 			quote(stamp)+", 3, 'UTC')"); got != "0" {
 			t.Fatalf("the left insert landed %s rows", got)
 		}

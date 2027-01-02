@@ -951,6 +951,26 @@ func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T)
 	}
 }
 
+// TestAStatementIsNotToldThatTheViewersListReadsEachProject: each of these functions finds a project by key and asks for the
+// viewer's list, which reads every project. The statement calls one as its proof does, because a call that finds no row
+// never asks for the list.
+func TestAStatementIsNotToldThatTheViewersListReadsEachProject(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+	rows := []string{catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueAsk}
+	for _, function := range []string{"dispatch_read_project_rank_revision", "dispatch_session_ask_keys", "dispatch_title_writer_keys", "dispatch_writer_keys"} {
+		report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
+			{sql: ownerFunctionProofs[function].Calls[0].SQL, place: "prod.caller (caller.go:1)", kept: true},
+		}, rows, ownerFunctionProofs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := faultsOf(report.faults, function); len(got) != 0 {
+			t.Errorf("a statement that calls %s answers %v, want no fault", function, got)
+		}
+	}
+}
+
 func TestAWholeReadOnPurposeIsNotLaidOnAFunctionBesideIt(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t)
