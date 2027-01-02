@@ -106,7 +106,7 @@ go_test(
     ],
     embed = [":agentrun"],
     race = "on",  # keep: a turn, its proof, a stop and the socket meet in one runner
-    shards = 8,  # keep
+    shards = 16,  # keep
     deps = [
         "//packages/daemon/internal/acphub",
         "//packages/daemon/internal/agentrun/agentruntest",

@@ -93,7 +93,7 @@ const windowReviewArgs = `first:20,writersOnly:true`
 
 const windowReviewPageInfo = `pageInfo{hasNextPage endCursor}`
 
-const windowCorePullSelection = `number ` + windowReadinessPullIDs + ` state updatedAt headRefOid headRefName baseRefName isDraft lastEditedAt mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}}`
+const windowCorePullSelection = `number state updatedAt headRefOid headRefName baseRefName isDraft lastEditedAt mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}}`
 
 type windowPage struct {
 	HasNextPage bool   `json:"hasNextPage"`

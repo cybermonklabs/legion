@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  Dispatch's worker now checks each copy of the ClickHouse event store and publishes counts alone on its
+  `/metrics`, as `envoy_dispatch_event_store_check_*`. It reads each copy once at its start, beside the
+  migrations; after the migrations have applied and its first pass of the projects' visibility after
+  them has succeeded, again every 15 seconds for at most 3 minutes while an item differs; and, while migration `20261227035900`'s rewrite of `github_deliveries` is open on a
+  copy, at most once a minute for at most an hour. It compares the recorded versions with this release's
+  migrations, each object's definition with `storecheck_definitions.tsv`, the schema login's grants with the
+  ones the migrations expect, Keeper, replication, open table changes, the rewrite, and each project's
+  visibility with Dispatch's own, and each copy with copy 0; two URLs that reach one server (the same
+  `serverUUID()`) fail each comparison. Each item's outcome is one of `missing`,
+  `partial`, `unavailable`, `unknown`, `stale`, `fail` and `pass`.
+
+  The new setting `DISPATCH_CLICKHOUSE_REPLICA_URLS` names each copy's HTTP interface, copy 0 first;
+  unset, the check reads `DISPATCH_CLICKHOUSE_URL` alone. The check sends only fixed statements, as the
+  schema login, to those URLs alone: it takes no proxy from the environment and follows no redirect. It
+  writes no log line with data (one line says that the check did not start), and nothing waits for it: a copy that does not answer is `unavailable` and delays no
+  migration. See "The worker's check of the store's copies" in
+  `internal/dispatch/telemetry/REFERENCE.md`.
+time: 2027-01-02T06:10:00Z
+custom:
+    Issue: INFRA-3663

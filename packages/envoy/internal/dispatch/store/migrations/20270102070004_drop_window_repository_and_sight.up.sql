@@ -24,14 +24,11 @@ begin
 end
 $$;
 
-drop trigger pull_request_window_facts_lock_head on public.pull_request_window_facts;
 drop trigger pull_request_window_facts_from_head on public.pull_request_window_facts;
 drop trigger pull_request_window_facts_to_head on public.pull_request_window_facts;
 drop trigger check_scope_owe_fork_window_insert on public.pull_request_window_facts;
 drop trigger check_scope_owe_fork_window_update on public.pull_request_window_facts;
 drop trigger check_scope_owe_fork_window_delete on public.pull_request_window_facts;
--- squawk-ignore ban-drop-function
-drop function public.pull_request_window_facts_lock_head();
 -- squawk-ignore ban-drop-function
 drop function public.pull_request_window_facts_from_head();
 -- squawk-ignore ban-drop-function

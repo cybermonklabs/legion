@@ -1317,8 +1317,8 @@ var keyedUnnaming = []keyedColumn{
 	{"embeddings", "content_hash"},
 	{"agent_tokens", "prefix"},
 	{"agent_tokens", "token_hash"},
-	{"workflow_run_report_acceptances", "request_digest"},
-	{"workflow_run_report_acceptances", "original_reply"},
+	{"workflow_run_report_answers", "request_digest"},
+	{"workflow_run_report_answers", "original_reply"},
 }
 
 func keyedColumns(t *testing.T, database *store.Store) (map[keyedColumn]keyedColumn, map[keyedColumn]bool) {

@@ -2,9 +2,10 @@
 -- file of their own because a function locks no table. 20270102050012 installs their triggers and drops the copy.
 --
 -- Brings three facts that the merge window and the claims hold into the row of each pull request (the record). Of several answers on the repository
--- of the branch, the row's own one decides if it holds for the present commit and event. Then the one of the claims
--- decides, then the window's with GitHub's ids, then the window's without them, each only for the present commit and
--- event. A row with no answer at all takes one of an earlier commit, with that commit, and it decides nothing.
+-- of the branch for the present commit and event, one with GitHub's ids of this pull request decides before one without them.
+-- Among the others the order is the row, the claims, the window. 20270102050012 then lets a fork that the window confirmed
+-- decide over each of them.
+-- A row with no answer at all takes one of an earlier commit, with that commit, and it decides nothing.
 -- A name that nobody stored is '', and it never gets ids: '' with ids says that GitHub knows no repository any more.
 -- p_part is one of ten parts, 8 and 9 for the open pull requests, and null is every pull request. The copy of a part runs
 -- beside other writes. So it leaves out each row that one of them holds or has changed, and it waits for none of them.
@@ -13,12 +14,13 @@ create function public.copy_pull_request_facts(p_part integer) returns void
     as $$
     with read as (
         select h.repo, h.number, h.xmin as version, c as claim, f as facts,
-            case when h.verified_head_repository is not null and h.verified_repository_head_sha is not distinct from h.head_sha
-                    and h.verified_repository_event_at is not distinct from h.event_at then null
-                when c.head_in_repo is not null and c.head_sha = h.head_sha and c.updated_at is not distinct from h.event_at then 'claim'
-                when f.verified_cross_repository is not null and f.verified_repository_head_sha = h.head_sha
-                    and f.verified_repository_event_at is not distinct from h.event_at then 'confirmed'
-                when f.cross_repository is not null and f.head_sha = h.head_sha and f.event_at is not distinct from h.event_at then 'seen'
+            case when present.own and identified.own then null
+                when present.claim and identified.claim then 'claim'
+                when present.confirmed and identified.confirmed then 'confirmed'
+                when present.own then null
+                when present.claim then 'claim'
+                when present.confirmed then 'confirmed'
+                when present.seen then 'seen'
                 when h.verified_head_repository is not null then null
                 when c.head_in_repo is not null then 'claim'
                 when f.verified_cross_repository is not null then 'confirmed'
@@ -31,6 +33,15 @@ create function public.copy_pull_request_facts(p_part integer) returns void
         from public.pull_request_heads h
         left join public.merge_bot_pull_request_claims c on c.repo = h.repo and c.number = h.number
         left join public.pull_request_window_facts f on lower(f.repo) = lower(h.repo) and f.number = h.number
+        cross join lateral (select
+            h.verified_head_repository is not null and (h.verified_repository_head_sha, h.verified_repository_event_at) is not distinct from (h.head_sha, h.event_at) as own,
+            c.head_in_repo is not null and (c.head_sha, c.updated_at) is not distinct from (h.head_sha, h.event_at) as claim,
+            f.verified_cross_repository is not null and (f.verified_repository_head_sha, f.verified_repository_event_at) is not distinct from (h.head_sha, h.event_at) as confirmed,
+            f.cross_repository is not null and (f.head_sha, f.event_at) is not distinct from (h.head_sha, h.event_at) as seen) present
+        cross join lateral (select
+            (h.verified_repository_pull_repository_id, h.verified_repository_pull_request_id) = (h.pull_repository_id, h.pull_request_id) as own,
+            (c.verified_pull_repository_id, c.verified_pull_request_id) = (h.pull_repository_id, h.pull_request_id) as claim,
+            (f.verified_pull_repository_id, f.verified_pull_request_id) = (h.pull_repository_id, h.pull_request_id) as confirmed) identified
         where (c.number is not null or f.number is not null)
             and (p_part is null or p_part = case when h.state = 'open' then 8 + h.number % 2 else h.number % 8 end)
     ), said as (
@@ -46,39 +57,33 @@ create function public.copy_pull_request_facts(p_part integer) returns void
         from read r
         where r.source is not null or r.stored is distinct from (r.closed_seen, r.issue, r.issue_head, r.issue_event)
     ), held as (
-        select said.* from public.pull_request_heads h
+        select said.*, case
+            when said.source is null or (lower(h.verified_head_repository) <> lower(h.repo)) = said.from_fork then h.verified_head_repository
+            when said.from_fork then '' else h.repo end as head_repository
+        from public.pull_request_heads h
         join said on said.repo = h.repo and said.number = h.number and said.version = h.xmin
         for no key update of h skip locked
     )
     update public.pull_request_heads h
-    set verified_head_repository = case
-            when held.source is null or (lower(h.verified_head_repository) <> lower(h.repo)) = held.from_fork then h.verified_head_repository
-            when held.from_fork then '' else h.repo end,
+    set verified_head_repository = held.head_repository,
         verified_repository_head_sha = case when held.source is null then h.verified_repository_head_sha else held.head_sha end,
         verified_repository_event_at = case when held.source is null then h.verified_repository_event_at else held.event_at end,
         verified_repository_pull_repository_id = case when held.source is null then h.verified_repository_pull_repository_id
-            when not held.from_fork then held.repository_id end,
+            when held.head_repository <> '' then held.repository_id end,
         verified_repository_pull_request_id = case when held.source is null then h.verified_repository_pull_request_id
-            when not held.from_fork then held.pull_id end,
+            when held.head_repository <> '' then held.pull_id end,
         closed_seen_head_sha = held.closed_seen, named_issue_key = held.issue, named_issue_head_sha = held.issue_head,
         named_issue_event_at = held.issue_event
     from held
     where h.repo = held.repo and h.number = held.number
 $$;
 
--- Every write of both builds that can change the repository or the sight of the facts starts with an insert of their row.
--- So it locks the head row first, as the writer of the head row does.
-create function public.pull_request_window_facts_lock_head() returns trigger
-    language plpgsql security definer
-    set search_path to pg_catalog, public, pg_temp
-    as $$
-begin
-    perform from public.pull_request_heads h where lower(h.repo) = lower(new.repo) and h.number = new.number
-        order by h.repo collate "C" for no key update;
-    return new;
-end
-$$;
-
+-- Every write of both builds that can change the repository or the sight of the facts starts with an insert of their row. So
+-- the insert locks the head row, as the writer of the head row does before it writes the facts. Where there is no head row,
+-- it takes the named lock of the head, which each writer takes before it makes the row, and looks for the row again. It
+-- leaves the named lock out where the row exists, because a write of check results keeps that lock while it sends them.
+-- The read of GitHub's merge queue inserts the facts of several pull requests, without their repository or sight, and
+-- another write locks several of them in another order. So that read takes neither.
 create function public.pull_request_window_facts_from_head() returns trigger
     language plpgsql security definer
     set search_path to pg_catalog, public, pg_temp
@@ -87,6 +92,13 @@ declare
     from_fork boolean;
     closed_seen text;
 begin
+    if tg_op = 'INSERT' and not new.queued then
+        perform from public.pull_request_heads h where lower(h.repo) = lower(new.repo) and h.number = new.number for no key update;
+        if not found then
+            perform pg_advisory_xact_lock(hashtextextended('pull-request-link-read:' || lower(new.repo) || '#' || new.number, 0));
+            perform from public.pull_request_heads h where lower(h.repo) = lower(new.repo) and h.number = new.number for no key update;
+        end if;
+    end if;
     select lower(h.verified_head_repository) <> lower(h.repo), h.closed_seen_head_sha into from_fork, closed_seen
     from public.pull_request_heads h
     where lower(h.repo) = lower(new.repo) and h.number = new.number;
@@ -129,14 +141,18 @@ begin
             when from_fork then '' else h.repo end,
         verified_repository_head_sha = new.head_sha,
         verified_repository_event_at = new.event_at,
-        verified_repository_pull_repository_id = case when confirmed and not from_fork then new.verified_pull_repository_id end,
-        verified_repository_pull_request_id = case when confirmed and not from_fork then new.verified_pull_request_id end
+        (verified_repository_pull_repository_id, verified_repository_pull_request_id) = (
+            select new.verified_pull_repository_id, new.verified_pull_request_id
+            where confirmed and not (from_fork and lower(h.verified_head_repository) in ('', lower(h.repo))))
     where from_fork is not null and lower(h.repo) = lower(new.repo) and h.number = new.number
         and (h.verified_head_repository is null
             or new.head_sha = h.head_sha and new.event_at is not distinct from h.event_at
                 and (h.verified_repository_head_sha is distinct from h.head_sha
                     or h.verified_repository_event_at is distinct from h.event_at
-                    or confirmed and not from_fork and h.verified_repository_pull_request_id is null));
+                    or confirmed and h.verified_repository_pull_request_id is null
+                        and not (from_fork and lower(h.verified_head_repository) in ('', lower(h.repo)))
+                    or confirmed and from_fork and lower(h.verified_head_repository) = lower(h.repo)
+                        and (new.verified_pull_repository_id, new.verified_pull_request_id) = (h.pull_repository_id, h.pull_request_id)));
     return null;
 end
 $$;
@@ -216,7 +232,6 @@ begin
 end
 $$;
 
-revoke all on function public.pull_request_window_facts_lock_head() from public;
 revoke all on function public.pull_request_window_facts_from_head() from public;
 revoke all on function public.pull_request_window_facts_to_head() from public;
 revoke all on function public.pull_request_heads_to_window_facts() from public;

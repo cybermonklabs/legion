@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `dispatch plans` counts under `failed steps` each run of a step that failed, also a run that Dispatch holds only as an attempt of a task.
+time: 2027-01-01T11:15:00Z
+custom:
+    Issue: INFRA-10506

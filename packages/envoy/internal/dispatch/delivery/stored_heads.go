@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
@@ -66,6 +67,8 @@ type PullRequestHead struct {
 	keptForID                bool
 	creditableByID           bool
 	owesRead                 bool
+	itemEvidence             *itemHeadEvidence
+	itemWordsRefused         bool
 	commitRead               bool
 	taskBaseDue              bool
 	taskBase                 *taskPullBaseRead
@@ -233,18 +236,22 @@ const recordFormerHead = `
 	on conflict (repo, number, head_sha) do update
 		set event_at = greatest(pull_request_former_heads.event_at, excluded.event_at)`
 
+func (head PullRequestHead) completes() bool {
+	return head.AttributionComplete && head.keep == nil
+}
+
 func (head PullRequestHead) seedsBranch() bool {
 	return head.State == "merged" && head.BaseRef != "" && head.MergeCommitSHA != ""
 }
 
-func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, stored bool, err error) {
+func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, stored, open bool, err error) {
 	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
 		stored = true
-		return row.Scan(&issue)
-	}, `select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update`, repoFull, number); err != nil {
-		return nil, false, fmt.Errorf("read the issue of %s#%d: %w", repoFull, number, err)
+		return row.Scan(&issue, &open)
+	}, `select issue_key, coalesce(state = 'open', false) from pull_request_heads where repo = $1 and number = $2 for no key update`, repoFull, number); err != nil {
+		return nil, false, false, fmt.Errorf("read the issue of %s#%d: %w", repoFull, number, err)
 	}
-	return issue, stored, nil
+	return issue, stored, open, nil
 }
 
 func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) { _ = store.RollbackDetached(ctx, tx) }
@@ -411,13 +418,43 @@ func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int
 }
 
 func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	return store.LockAdvisory(ctx, tx, store.PullRequestHeadLockOf(repo, number))
+	if err := store.LockAdvisory(ctx, tx, store.PullRequestHeadLockOf(repo, number)); err != nil {
+		return err
+	}
+	return markPullRequestWriter(ctx, tx, []string{repo}, []int{number})
+}
+
+func lockHeadWrite(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	if err := LockRepositoryHeadWrites(ctx, tx, []string{repo}); err != nil {
+		return err
+	}
+	return lockHeadLinkReadOf(ctx, tx, repo, number)
+}
+
+func markPullRequestWriter(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
+	_, err := tx.Exec(ctx, store.PullRequestWritersMark, repos, numbers)
+	return err
+}
+
+func shareHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	return store.LockAdvisoryShared(ctx, tx, store.PullRequestHeadLockOf(repo, number))
 }
 
 func lockObservedPullHead(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
-	return LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{{
+	return lockWrittenPullHeads(ctx, tx, []report.ResultPullRequest{{
 		Repository: head.Repo, Number: head.Number, RepositoryID: head.PullRepositoryID, PullID: head.PullRequestID,
 	}})
+}
+
+func lockWrittenPullHeads(ctx context.Context, tx pgx.Tx, pulls []report.ResultPullRequest) error {
+	if err := LockPullRequestHeadWrites(ctx, tx, pulls); err != nil {
+		return err
+	}
+	repos, numbers := make([]string, len(pulls)), make([]int, len(pulls))
+	for i, pull := range pulls {
+		repos[i], numbers[i] = pull.Repository, pull.Number
+	}
+	return markPullRequestWriter(ctx, tx, repos, numbers)
 }
 
 // LockPullRequestHeadWrites takes repository and named pull locks before the immutable identities
@@ -499,7 +536,7 @@ var upsertHeadObservesSettledTaskMerge = `(not ` + upsertHeadReplaced + `
 const upsertHeadVerifiedRepositoryIdentity = `($22::text is not null and $20::bigint > 0 and $21::bigint > 0)`
 
 const upsertHeadAppliesRepositoryObservation = `(excluded.verified_head_repository is not null and (
-	stored.verified_head_repository is distinct from '' or
+	stored.verified_head_repository is distinct from '' or stored.verified_repository_pull_request_id is null or
 	(excluded.verified_repository_head_sha, excluded.verified_repository_event_at,
 	 excluded.verified_repository_pull_repository_id, excluded.verified_repository_pull_request_id)
 	is distinct from
@@ -701,10 +738,15 @@ const storeReadInputs = `update pull_request_heads set read_inputs_digest = $3 w
 func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, number int, head, base string, pullID int64) (*commitKeys, error) {
 	var keys commitKeys
 	err := db.QueryRow(ctx, `
-		select commit_keys, commit_trailer_keys from pull_request_heads
-		where lower(repo) = lower($1) and number = $2 and commit_keys_head = $3 and commit_keys_base = $4 and commit_keys_version = $5
-			and not `+anotherPullRequest("pull_request_id", "$6::bigint")+`
-		order by repo limit 1`, repoFull, number, head, base, attributiontext.Version, pullID).Scan(&keys.keys, &keys.trailerKeys)
+		select h.commit_keys, h.commit_trailer_keys, exists (
+			select from pull_request_items i
+			where i.repo = $6 and i.number = h.number and i.own_inputs->>'head_sha' = $3 and i.own_inputs->>'base_ref' = $4
+				and (i.own_inputs->>'version')::integer = $5 and i.own_inputs->'inputs'->'CommitKeys' = to_jsonb(h.commit_keys)
+				and i.own_inputs->'inputs'->'CommitTrailerKeys' = to_jsonb(h.commit_trailer_keys)
+		) from pull_request_heads h
+		where lower(h.repo) = lower($1) and h.number = $2 and h.commit_keys_head = $3 and h.commit_keys_base = $4 and h.commit_keys_version = $5
+			and not `+anotherPullRequest("h.pull_request_id", "$7::bigint")+`
+		order by h.repo limit 1`, repoFull, number, head, base, attributiontext.Version, refs.RepoKey(repoFull), pullID).Scan(&keys.keys, &keys.trailerKeys, &keys.whole)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil

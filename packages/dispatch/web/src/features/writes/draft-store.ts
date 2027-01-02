@@ -1,5 +1,6 @@
 import { type Dispatch, type SetStateAction, useCallback, useSyncExternalStore } from "react";
 
+import { DRAFT_STORE_NAMES, type DraftStoreName } from "../../contributions/ids.generated";
 import { keyedListeners } from "../../lib/keyed-listeners";
 import { ownWords } from "../../lib/own-words";
 import { valueStore } from "../../lib/value-store";
@@ -44,10 +45,6 @@ const TEXT_DRAFTS: DraftKind<string> = {
 };
 
 const ENTRY_PREFIX = "dispatch.draft:";
-
-export const STORE_NAMES = ["unsent", "away", "answer", "reply", "live"] as const;
-
-export type StoreName = (typeof STORE_NAMES)[number];
 
 const swept = new WeakSet<Storage>();
 
@@ -131,21 +128,21 @@ function sweepOnce(storage: Storage): void {
   if (swept.has(storage)) return;
   swept.add(storage);
   renameOlderBoxes(storage);
-  const known = STORE_NAMES.map((name) => `${ENTRY_PREFIX}${name}:`);
+  const known = DRAFT_STORE_NAMES.map((name) => `${ENTRY_PREFIX}${name}:`);
   for (const entry of entryNames(storage, ENTRY_PREFIX)) {
     if (!known.some((prefix) => entry.startsWith(prefix))) removeEntry(storage, entry);
   }
 }
 
 export function createDraftStore(
-  name: StoreName,
+  name: DraftStoreName,
   storage: Storage | undefined = pageStorage()
 ): DraftStore {
   return draftStore(name, TEXT_DRAFTS, storage);
 }
 
 export function draftStore<D>(
-  name: StoreName,
+  name: DraftStoreName,
   kind: DraftKind<D>,
   storage: Storage | undefined = pageStorage()
 ): DraftStore<D> {

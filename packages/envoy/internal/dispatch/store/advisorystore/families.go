@@ -289,7 +289,7 @@ var (
 	}
 	WorkflowTaskAttemptKeysFill = Row{
 		Name: "workflow-task-attempt-keys-fill", Key: single(literal(WorkflowTaskAttemptKeysFillKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "The release pass that copies workflow task attempt keys and advances the durable cursor.",
+		Guards:        "The release pass of an earlier release that copies workflow task attempt keys and advances the durable cursor.",
 		Why:           "Concurrent release passes wait without a transaction so the active runner can commit each batch and release source row locks.",
 		KeyCapturedAt: "75581d57f00",
 		Statements:    []Statement{{Tried, Session, migrationSQL}}, unlockSQL: migrationUnlock,
@@ -361,7 +361,7 @@ var (
 	}
 	PullRequestLinkRead = Row{
 		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:            "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads, the walk of stored merged pull requests (delivery.AttributePullRequests) and the binding of a plan's tasks to their pull requests each take it before they read the pull request's rows, so one commits before the other reads them.",
+		Guards:            "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads, the walk of stored merged pull requests (delivery.AttributePullRequests) and the binding of a plan's tasks to their pull requests each take it before they read the pull request's rows, so one commits before the other reads them. A write of the merge window's facts of a pull request that has no head row takes it too, and then looks for the row again (delivery.lockWindowHead). Where the row exists, that write locks the row and does not wait for this lock. The read of GitHub's merge queue, which inserts the facts of several pull requests, takes neither.",
 		ChanceMeeting:     chance64,
 		KeyCapturedAt:     "7481eb71",
 		Statements:        []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}, {Tried, Transaction, pullRequestLinkReadTry}, {Tried, Transaction, pullRequestLinkReadSharedTry}},
@@ -598,5 +598,12 @@ var (
 		ChanceMeeting: chance8,
 		ReachedBy:     "The deferred trigger on person_node_notes (person_nodes_settle) takes it at the commit through person_nodes_bring, for every person whose list the write changed at once; each batch of the fill (store.FillPersonNodes) takes it for one person through the same function.",
 		KeyCapturedAt: "c67bbc91ab6a",
+	}
+	SourceValue = Row{
+		Name: "source-value", Key: pair(literal(int64(SourceValueNamespace)), hashNamedInputSlot()), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One value by which a pull request finds an issue: an issue's key, or the address of a GitHub issue or pull request that an issue links. Whoever stores what a pull request names takes each value that it does not find shared before it reads again, and the write that stores the issue or the link takes the value exclusive, so one of the two reads what the other committed.",
+		ChanceMeeting: chance10,
+		ReachedBy:     "An insert of issues fires issues_value_lock for each row, and an insert of issue_external_links fires issue_external_links_item_claims once for the statement: each takes it exclusive. A write of a pull request's head, delivery row or links takes it shared through lock_unfound_item_sources and settled_pull_request_item_claims, and the pass over the marked pull requests through settle_pull_request_item_claim_marks.",
+		KeyCapturedAt: "27891442ab42",
 	}
 )

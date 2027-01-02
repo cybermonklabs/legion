@@ -14,8 +14,8 @@ import (
 
 	"github.com/google/go-github/v93/github"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -32,48 +32,48 @@ const rerunJobsTries = 3
 
 type Writer interface {
 	RecordWorkflowRuns(context.Context, contracts.CIHead, []contracts.SuiteEventObservation, []string) (bool, error)
-	RecordHeadRuns(context.Context, contracts.CIHead, cistore.HeadListing) (bool, error)
+	RecordHeadRuns(context.Context, contracts.CIHead, cirecord.HeadListing) (bool, error)
 	RecordHeadEvidence(context.Context, contracts.CIHead, []contracts.CIObservation, []contracts.StatusObservation) (bool, error)
-	CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error)
-	ReadHead(owner, repo, number, sha string) (cistore.HeadRecord, error)
-	ReadHeadFromLeader(owner, repo, number, sha string) (cistore.HeadRecord, error)
+	CarriesHead(owner, repo, number, sha string) (cirecord.Carriage, error)
+	ReadHead(owner, repo, number, sha string) (cirecord.HeadRecord, error)
+	ReadHeadFromLeader(owner, repo, number, sha string) (cirecord.HeadRecord, error)
 	HasRecord(ctx context.Context, owner, repo, number, sha string) (exists bool, created time.Time, err error)
 	MaxAge() (time.Duration, error)
-	ReadMarks(ctx context.Context, now, since time.Time, cursor cistore.MarksCursor) (cistore.Marks, error)
+	ReadMarks(ctx context.Context, now, since time.Time, cursor cirecord.MarksCursor) (cirecord.Marks, error)
 	VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error)
 	VerifyRequest(contracts.CIHead) (contracts.CIVerifyRequest, time.Time, bool, error)
-	VerifyPlaces(context.Context, []contracts.CIVerifyRequest) ([]cistore.VerifyPlace, error)
+	VerifyPlaces(context.Context, []contracts.CIVerifyRequest) ([]cirecord.VerifyPlace, error)
 	MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error)
 	MarkHeld(context.Context, contracts.CIHead, uint64, int64) (bool, error)
 	DoneVerifying(context.Context, contracts.CIVerifyRequest) error
-	RetireVerify(context.Context, contracts.CIVerifyRequest) (cistore.Retirement, uint64, error)
-	ClearVerifyStop(context.Context, contracts.CIHead, cistore.VerifyStop, int64) (bool, error)
+	RetireVerify(context.Context, contracts.CIVerifyRequest) (cirecord.Retirement, uint64, error)
+	ClearVerifyStop(context.Context, contracts.CIHead, cirecord.VerifyStop, int64) (bool, error)
 	ReadRequests(context.Context) ([]contracts.CIReadRequest, error)
 	DoneReading(context.Context, contracts.CIReadRequest) error
 }
 
 type (
-	headRecord        = cistore.HeadRecord
-	bucketMarks       = cistore.Marks
-	headCarriage      = cistore.Carriage
-	retirementOutcome = cistore.Retirement
-	verifyPlace       = cistore.VerifyPlace
+	headRecord        = cirecord.HeadRecord
+	bucketMarks       = cirecord.Marks
+	headCarriage      = cirecord.Carriage
+	retirementOutcome = cirecord.Retirement
+	verifyPlace       = cirecord.VerifyPlace
 )
 
-func retirementEndsEpisode(outcome cistore.Retirement) bool {
-	return outcome == cistore.RetirementStopped || outcome == cistore.RetirementEnded
+func retirementEndsEpisode(outcome cirecord.Retirement) bool {
+	return outcome == cirecord.RetirementStopped || outcome == cirecord.RetirementEnded
 }
 
-func retirementAnswered(outcome cistore.Retirement) bool {
-	return outcome == cistore.RetirementAnswered
+func retirementAnswered(outcome cirecord.Retirement) bool {
+	return outcome == cirecord.RetirementAnswered
 }
 
-func retirementStopped(outcome cistore.Retirement) bool {
-	return outcome == cistore.RetirementStopped
+func retirementStopped(outcome cirecord.Retirement) bool {
+	return outcome == cirecord.RetirementStopped
 }
 
 func streamChanged(err error) bool {
-	return cistore.IsStreamChanged(err)
+	return cirecord.IsStreamChanged(err)
 }
 
 type pullHead struct {
@@ -374,7 +374,7 @@ func (r *Reconciler) recordHeadEvidence(ctx context.Context, writer Writer, head
 }
 
 func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun, suites []contracts.CIObservation, attempts map[int64]int) (changedRecord, whole, ok bool) {
-	listing := cistore.HeadListing{Runs: make([]contracts.CIObservation, 0, len(items)), Suites: suites}
+	listing := cirecord.HeadListing{Runs: make([]contracts.CIObservation, 0, len(items)), Suites: suites}
 	for i := range items {
 		observation, mapped := githubCheckRunObservation(&items[i], head.owner, head.repo, head.number)
 		if !mapped || observation.SHA != head.sha {

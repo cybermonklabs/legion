@@ -199,7 +199,7 @@ func listenerPrefixOf(reason string) string {
 	return parts[0] + ": " + parts[1]
 }
 
-func requireSentAnswers(t *testing.T, answers map[string]sentAnswer) {
+func heldSentAnswers(t *testing.T) map[string]sentAnswer {
 	t.Helper()
 	var held map[string]sentAnswer
 	data, err := os.ReadFile(sendMaybeStoredAnswers)
@@ -208,9 +208,13 @@ func requireSentAnswers(t *testing.T, answers map[string]sentAnswer) {
 	}
 	if err != nil {
 		t.Errorf("read %s (-update writes it): %v", sendMaybeStoredAnswers, err)
-		return
 	}
-	if !reflect.DeepEqual(held, answers) {
+	return held
+}
+
+func requireSentAnswers(t *testing.T, answers map[string]sentAnswer) {
+	t.Helper()
+	if held := heldSentAnswers(t); !reflect.DeepEqual(held, answers) {
 		t.Errorf("the listener answered %+v, and %s holds %+v: write it again with -update, and run Dispatch's test of this name",
 			answers, sendMaybeStoredAnswers, held)
 	}

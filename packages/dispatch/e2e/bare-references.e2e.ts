@@ -490,7 +490,7 @@ test("the one-line preview shows each reference the shared table links as its ta
   const questions = new Map<string, string>();
   for (let offset = 0; ; ) {
     const listed = await listMyAnswers({ limit: 50, offset });
-    const rows = listed.rows ?? [];
+    const rows = listed.items ?? [];
     for (const row of rows) {
       questions.set(row.ask_id, row.question);
     }

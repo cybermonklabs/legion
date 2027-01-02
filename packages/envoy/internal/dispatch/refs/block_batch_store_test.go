@@ -848,7 +848,7 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `
 		with node as (
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('block', $2 || '#noise', 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
+			values ('block', $2 || '#noise', 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
 			returning kind, id
 		)
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, source_seq, node_kind, node_address)
@@ -868,7 +868,7 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 	for _, statement := range []string{`
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		select case when block_id = 'destination' then 'ask' else 'block' end,
-		       $2 || '#' || block_id, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+		       $2 || '#' || block_id, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
 		from (select 'hot-' || n || '` + suffix + `' as block_id from generate_series(1, $3::int) n
 		      union all select 'dense` + suffix + `' union all select 'destination') blocks
 		where $1::uuid is not null and $4::int > 0

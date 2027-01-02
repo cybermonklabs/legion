@@ -218,10 +218,12 @@ const BoundPullObservationOrder = `p.event_at desc nulls last, p.checked_at desc
 // to its own repository. A false value records a negative observation, and
 // null means there is no current repository observation.
 const PullRequestRepositoryProof = `case
-	when (h.number, h.pull_repository_id, h.pull_request_id, h.head_sha, h.event_at) in (
-		select deleted.number, deleted.pull_repository_id, deleted.pull_request_id, deleted.head_sha, deleted.event_at
-		from pull_request_heads deleted
-		where deleted.verified_head_repository = ''
+	when exists (
+		select from pull_request_heads deleted
+		where deleted.number = h.number
+		  and deleted.pull_repository_id = h.pull_repository_id and deleted.pull_request_id = h.pull_request_id
+		  and deleted.head_sha = h.head_sha and deleted.event_at = h.event_at
+		  and deleted.verified_head_repository = ''
 		  and deleted.pull_repository_id > 0 and deleted.pull_request_id > 0
 		  and deleted.verified_repository_pull_repository_id = deleted.pull_repository_id
 		  and deleted.verified_repository_pull_request_id = deleted.pull_request_id
@@ -235,6 +237,12 @@ const PullRequestRepositoryProof = `case
 	     and h.verified_repository_pull_request_id = h.pull_request_id
 		then lower(h.verified_head_repository) = lower(h.repo)
 	end`
+
+// LegacyOwnRepositoryObservation is whether an answer without GitHub's ids says that the branch of h
+// is in its own repository at the present commit and event.
+const LegacyOwnRepositoryObservation = `coalesce(lower(h.verified_head_repository) = lower(h.repo)
+	and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
+	and h.verified_repository_pull_repository_id is null and h.verified_repository_pull_request_id is null, false)`
 
 // HeadCrossRepository is, for the row h of pull_request_heads, whether its branch is in another
 // repository. Null means that Dispatch does not know it for the present commit and event.
