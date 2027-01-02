@@ -54,7 +54,7 @@ const (
 // CurrencyCurrent and CurrencyOlder are the two words of displaymodel.CheckResult.Currency, the
 // compatibility field the results read answers for `dispatch` clients older than pi-envoy
 // 17.1.0. Those clients print the field beside each result and read nothing of the comparison
-// (api/issues/results_currency.go).
+// (api/issues/results/results_currency.go).
 const (
 	CurrencyCurrent = "current"
 	CurrencyOlder   = "older"
