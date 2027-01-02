@@ -3665,6 +3665,7 @@ go_test(
 # gazelle:exclude mix_reads_test.go
 # gazelle:exclude mix_registered_test.go
 # gazelle:exclude mix_replay_test.go
+# gazelle:exclude mix_search_burst_test.go
 # gazelle:exclude mix_search_input_test.go
 # gazelle:exclude mix_search_test.go
 # gazelle:exclude mix_target_check_test.go
@@ -3744,6 +3745,7 @@ go_test(
         "mix_reads_test.go",
         "mix_registered_test.go",
         "mix_replay_test.go",
+        "mix_search_burst_test.go",
         "mix_search_input_test.go",
         "mix_search_test.go",
         "mix_target_check_test.go",

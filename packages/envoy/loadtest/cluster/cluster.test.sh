@@ -13921,6 +13921,9 @@ for bad in "--prewarm restart,bogus --prewarm-duration 4m --prewarm-at 33m|--pre
   "--dispatch-env DISPATCH_A=1 --production-env DISPATCH_A=2|--dispatch-env and --production-env both name DISPATCH_A" \
   "--graph-bound issue=5100|--graph-bound 'issue=5100' is not KIND>N or KIND>=N" "--graph-bound Issue>5100|--graph-bound 'Issue>5100' is not KIND>N or KIND>=N" \
   "--graph-bound issue>-1|--graph-bound 'issue>-1' is not KIND>N or KIND>=N" "--graph-wait 1h|shape takes no --graph-wait" \
+  "--search-burst 45|--search-burst '45' is not RATE@OFFSET/LENGTH" "--search-burst x@15m/2m|--search-burst 'x@15m/2m' is not RATE@OFFSET/LENGTH" \
+  "--search-burst 45@15m/0s|--search-burst '45@15m/0s' is not RATE@OFFSET/LENGTH" "--search-burst 45@15/2m|--search-burst '45@15/2m' is not RATE@OFFSET/LENGTH" \
+  "--search-burst 45@29m/2m|--search-burst 45@29m/2m ends after the step's --warmup 30m" \
   "--prewarm-at 33m|--prewarm-at belongs to --prewarm" "--flag effective_cache_size=100GB|keeps Cloud SQL's default effective_cache_size" \
   "--tier db-custom-48-393216 --zone us-central1-a|--zone is create's alone" "--dump-bucket $restore_bucket|shape takes no --dump-bucket" \
   "--variant-sql $hot|shape takes no --variant-sql" "--headroom 1.2,0.9 --headroom-duration 1m|--headroom '1.2,0.9' is not" \
@@ -14224,7 +14227,9 @@ pass "a headroom step runs before the prewarm steps; a prewarm restart step (no 
 part_shape_prewarm_restarts() {
 
 local run_dir set_at
-FAKE_SEARCH_P95=1.6 shape_prewarm_run "$tmp/root-shape" "" "restart,restart:$prewarm_settings" --prewarm-past-search-limit
+FAKE_SEARCH_P95=1.6 shape_prewarm_run "$tmp/root-shape" "" "restart,restart:$prewarm_settings" --prewarm-past-search-limit --search-burst 45@15m/2m
+[ "$(grep -F -- ' -search-burst ' "$fake/runner-starts" | grep -cE '^replay-mix-prewarm-restart .* -search-burst 45@15m/2m ')/$(grep -cF -- ' -search-burst ' "$fake/runner-starts")" = 1/1 ] ||
+  fail "the burst of searches is not in the first restart step's replay alone: $(grep '^replay-mix-' "$fake/runner-starts")"
 shape_prewarm_own "
 restart $inst
 restart $inst" "shape prewarm-restart prewarm-restart-2" '["clone", "set", "restart", "restart"]' \
