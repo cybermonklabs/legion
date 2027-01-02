@@ -18,8 +18,7 @@ declare global {
 export const lostWords = (page: Page) =>
   page.getByRole("region", { name: "Your words that were removed" });
 
-export const removedLine = (page: Page) =>
-  lostWords(page).getByText("Your words were removed: ");
+export const removedLine = (page: Page) => lostWords(page).getByText("Your words were removed: ");
 
 export async function openDocument(page: Page, title: string) {
   await createProject({ key: "LOST", name: "Lost words" });
@@ -61,9 +60,7 @@ export async function wordsTypedBesideADeletion(
 ): Promise<void> {
   await placeCaret(page, "after", NEXT);
   await page.keyboard.type(" The agent reads this.");
-  await expect
-    .poll(() => document.markdown(process), PROBE)
-    .toContain("The agent reads this.");
+  await expect.poll(() => document.markdown(process), PROBE).toContain("The agent reads this.");
   await document.agentDeletes(document.next, process);
   await expect(documentEditor(page)).not.toContainText("The agent reads this.");
   await expect(lostWords(page)).toHaveCount(0);

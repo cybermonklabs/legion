@@ -21,3 +21,5 @@ sed -i 's/return (client, clock) => !inRanges(named, client, clock);/return (cli
 sed -i 's/lostWords?.rowsRestored(/((_rows: unknown) => {})(/' $S/pending-sync.ts; fault rows-not-read
 sed -i 's/isKept: (client, clock) => keepsLetter(artifactId, client, clock)/isKept: (client, clock) => keepsLetter(artifactId, client, clock) \&\& false/' $S/transport.ts; fault letters-not-kept
 sed -i 's/setWords(Math.max(1, fitting))/setWords(Math.max(1, fitting + 1))/' packages/dispatch/web/src/features/doc/LostWords.tsx; fault one-word-too-many
+(cd packages/proof-editor && step all-editor timeout 1500 bun run test) || { grep -aE '^\(fail\)' $P/all-editor.log | head -30; tail -5 $P/all-editor.log; }
+(cd packages/dispatch && step all-web-doc timeout 1500 bun run test:web web/src/features/doc) || { grep -aE '^\(fail\)' $P/all-web-doc.log | head -30; tail -5 $P/all-web-doc.log; }
