@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -168,7 +170,7 @@ func (m *mover) unfit() []string {
 		}
 	}
 	for _, u := range here.Unreadable {
-		if !slices.Contains(m.Leave, u.StoredID) {
+		if !u.Ended && !slices.Contains(m.Leave, u.StoredID) {
 			all = append(all, cannotBeRead(u))
 		}
 	}
@@ -179,13 +181,14 @@ func cannotBeRead(u Unreadable) string {
 	return fmt.Sprintf("no server can read the copy %s for the role %s: the message %q of the sender %q", u.StoredID, u.Role.Key(), u.ID, u.From)
 }
 
-// missing says which store lists more messages than its reading has, beside the copies that it names as unreadable.
-func (m *mover) missing() string {
+// missing says which store of a side lists more messages than its reading has, beside the copies that it names as
+// unreadable.
+func (m *mover) missing(side rolelease.Side) string {
 	named := map[Store]int{}
-	for _, u := range m.side(m.Leaving).Unreadable {
+	for _, u := range m.side(side).Unreadable {
 		named[u.Store]++
 	}
-	for _, p := range m.side(m.Leaving).Positions {
+	for _, p := range m.side(side).Positions {
 		if p.Read+named[p.Store] < p.Listed {
 			return fmt.Sprintf("the leader lists %d unread messages in %s, and gives %d of them", p.Listed, p.Store, p.Read)
 		}
@@ -203,12 +206,11 @@ func copyIDOf(key []byte, move uint64, name string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// copiesOf has the copies for the receiving side, in turn one for each cutoff, and those for one in the given order.
-func (m *mover) copiesOf(messages []Message) []Action {
+// copiesOf has the copies for the side there, in turn one for each cutoff, and those for one in the given order.
+func (m *mover) copiesOf(messages []Message, there rolelease.Side) []Action {
 	var plan []Action
 	turns, turn := map[Store]int{}, map[string]int{}
 	for _, e := range messages {
-		there := m.receiving()
 		record := e.Record
 		record.Move = m.Number
 		turns[storeOf(there, e.Role)]++
@@ -227,9 +229,20 @@ func (m *mover) copiesOf(messages []Message) []Action {
 
 // doubt remembers a copy whose write had no answer, also if a later one gets one.
 func (m *mover) doubt(e Message) {
-	if c := (Copied{Message: nameOf(e), Role: e.Role}); !slices.Contains(m.Unsure, c) {
-		m.Unsure = append(m.Unsure[:len(m.Unsure):len(m.Unsure)], c)
+	c := Copied{Message: nameOf(e), Role: e.Role}
+	m.Unsure = append(slices.DeleteFunc(slices.Clone(m.Unsure), func(x Copied) bool { return x.Message == c.Message }), c)
+}
+
+// mayStand says whether a store may have refused a copy since an earlier write of it landed without an answer. The next
+// reading shows it then, and the copy does not go out again.
+func (m *mover) mayStand(e Message) bool {
+	i := slices.IndexFunc(m.Unsure, func(c Copied) bool { return c.Message == nameOf(e) })
+	if i < 0 || m.Unsure[i].Refused {
+		return false
 	}
+	m.Unsure = slices.Clone(m.Unsure)
+	m.Unsure[i].Refused = true
+	return true
 }
 
 // difference is what the receiving side lacks. void are the ids of the copies whose message was read or has ended, doubt
@@ -249,8 +262,8 @@ func (d difference) cannotEnd(there rolelease.Side) string {
 	switch {
 	case there == rolelease.SideService:
 		return d.doubt
-	case len(d.void) > voidAtMost:
-		return fmt.Sprintf("%d copies in the log are void, and a record names %d at most", len(d.void), voidAtMost)
+	case len(d.void) > roles.GroupVoidMax:
+		return fmt.Sprintf("%d copies in the log are void, and a record names %d at most", len(d.void), roles.GroupVoidMax)
 	}
 	return ""
 }
@@ -288,7 +301,7 @@ func (m *mover) compare() difference {
 			d.doubt = "a copy for the role " + c.Role.Key() + " had a write without an answer, and its message was read or has ended since"
 		}
 	}
-	d.copies = m.copiesOf(slices.DeleteFunc(slices.Clone(unread), func(e Message) bool { return stands[nameOf(e)] }))
+	d.copies = m.copiesOf(slices.DeleteFunc(slices.Clone(unread), func(e Message) bool { return stands[nameOf(e)] }), m.receiving())
 	d.notices = m.noticesOf(over)
 	for _, u := range m.side(m.Leaving).Unreadable {
 		if slices.Contains(m.Leave, u.StoredID) && !u.Ended {
@@ -323,7 +336,7 @@ func (m *mover) mail() (unread, over []Message) {
 	for _, e := range m.side(rolelease.SideListener).Messages {
 		switch {
 		case m.Leaving == rolelease.SideListener || e.Record.Move > 0 || !m.covers(e) || m.Own.Place.Done(e.Sequence, e.At, e.StoredID):
-		case e.End != nil && e.End.Sequence < m.Cuts[e.End.Store].Revision:
+		case m.isOver(e):
 			over = append(over, e)
 		default:
 			unread, merged = append(unread, e), true
@@ -340,6 +353,11 @@ func (m *mover) mail() (unread, over []Message) {
 		return twice
 	})
 	return unread, slices.DeleteFunc(over, func(e Message) bool { return waits[nameOf(e)] })
+}
+
+// isOver says whether a message has ended on its side. A mark at the listener counts if it lies before the mover's cutoff.
+func (m *mover) isOver(e Message) bool {
+	return outcomeEnds(e) || e.End != nil && e.End.Sequence < m.Cuts[e.End.Store].Revision
 }
 
 // hasEnded says whether the end of a message on the leaving side counts. In the stop a mark at the listener counts only if
@@ -498,6 +516,77 @@ func (m *mover) holdersToSettle() []Action {
 		}
 	}
 	return plan
+}
+
+// Disputed is a role that Session holds by its claim on the side HeldAt, while the other side had it as released when two
+// different records contradicted each other. ReleasedAt is the time of that release, and zero where the other side has
+// nothing of the role.
+type Disputed struct {
+	Role       rolelease.Role
+	Session    string
+	HeldAt     rolelease.Side
+	ReleasedAt time.Time
+}
+
+func (d Disputed) String() string {
+	held := fmt.Sprintf("the session %s holds the role %s by its claim at the side %s", d.Session, d.Role.Key(), d.HeldAt)
+	if d.ReleasedAt.IsZero() {
+		return fmt.Sprintf("%s, and the side %s has nothing of the role", held, other(d.HeldAt))
+	}
+	return fmt.Sprintf("%s, and the side %s has its release of %s", held, other(d.HeldAt), d.ReleasedAt.UTC().Format(time.RFC3339))
+}
+
+// dispute notes the disputed roles before their holders are settled, since both sides say the same after that. A claim
+// that is newer than the release answers it. The service has nothing of a role that it never had, so there only a release
+// counts.
+func (m *mover) dispute() {
+	known := [2]map[rolelease.Role]Holder{{}, {}}
+	for i, read := range m.in.Sides {
+		for _, h := range read.Holders {
+			known[i][h.Lease.Role] = h
+		}
+	}
+	for i, side := range []rolelease.Side{rolelease.SideListener, rolelease.SideService} {
+		for _, h := range m.side(side).Holders {
+			there, found := known[1-i][h.Lease.Role]
+			released := there.Lease.ReleasedAt
+			switch {
+			case h.Lease.Holder == nil || there.Lease.Holder != nil || there.Lease.Epoch >= h.Lease.Epoch:
+			case !found && side == rolelease.SideListener:
+			case !released.IsZero() && released.Add(clockLimit).Before(h.Lease.Holder.ClaimedAt):
+			case slices.ContainsFunc(m.Disputed, func(d Disputed) bool { return d.Role == h.Lease.Role }):
+			default:
+				m.Disputed = append(m.Disputed[:len(m.Disputed):len(m.Disputed)], Disputed{
+					Role: h.Lease.Role, Session: h.Lease.Holder.Session, HeldAt: side, ReleasedAt: released,
+				})
+			}
+		}
+	}
+}
+
+// mailToSettle puts on the leaving side what lies unread on the receiving one alone as the copy of an earlier move, and
+// tells of what has ended there. Where that move was finished, no other copy is left, and this move takes away or covers
+// each copy of an earlier one. Like the holders it is settled before a record counts again.
+func (m *mover) mailToSettle() []Action {
+	isDone := func(e Message) bool {
+		return e.Store.Kind == StoreLog && m.Own.Place.Done(e.Sequence, e.At, e.StoredID)
+	}
+	known := map[string]bool{}
+	for _, e := range m.side(m.Leaving).Messages {
+		known[nameOf(e)] = known[nameOf(e)] || !isDone(e)
+	}
+	var unread, over []Message
+	for _, e := range m.side(m.receiving()).Messages {
+		switch {
+		case e.Record.Move == 0 || isDone(e) || known[nameOf(e)]:
+		case m.isOver(e):
+			over = append(over, e)
+		default:
+			unread = append(unread, e)
+			known[nameOf(e)] = true
+		}
+	}
+	return slices.Concat(m.noticesOf(over), m.copiesOf(unread, m.Leaving))
 }
 
 // released is h without its holder and with the role's last epoch, since no mover deletes such a record.

@@ -27,7 +27,7 @@ type reading struct {
 }
 
 func (r reading) input() rolemove.Input {
-	return rolemove.Input{Now: r.now, Notes: &r.notes, Checked: new([]string), Sides: [2]*rolemove.SideRead{&r.sides[0], &r.sides[1]}}
+	return rolemove.Input{Now: r.now, NotesAt: r.now, Notes: &r.notes, Checked: new([]string), Sides: [2]*rolemove.SideRead{&r.sides[0], &r.sides[1]}}
 }
 
 func first(d rolemove.Decision) rolemove.Action {

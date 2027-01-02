@@ -623,10 +623,15 @@ func TestTheLastPlaceCoversOnlyWhatWasFound(t *testing.T) {
 	s.now = r.last.Until.Add(-time.Second)
 	s.put(rolelease.SideListener, builder, "late")
 	s.until(r, writes(rolemove.ActionNote))
+	mail := s.w.Listener.Mail()
+	late := mail[len(mail)-1]
 	s.put(rolelease.SideListener, builder, "later")
 	s.ends(r, rolemove.EndDone)
 	if got := s.waiting(rolelease.SideListener); !slices.Equal(got, []string{"later"}) {
 		s.fail("the place leaves %v open", got)
+	}
+	if got, want := s.group().Place, (rolelease.Place{Number: late.Sequence, At: late.At.Truncate(time.Millisecond)}); !got.Equal(want) {
+		s.fail("the place is %+v, and the last message that was found has %+v", got, want)
 	}
 	s.ends(s.start(rolelease.SideListener), rolemove.EndDone)
 	if got := s.waiting(rolelease.SideListener); !slices.Equal(got, []string{"m2", "late", "later"}) {
@@ -647,6 +652,16 @@ func TestTheNumberStandsAboveEachRecord(t *testing.T) {
 			s.fail("after the number %d in the store %d comes %d", g.Number, store, r.State.Number)
 		}
 		s.ends(r, rolemove.EndDone)
+
+		r = s.start(rolelease.SideListener)
+		s.until(r, atStep(rolemove.StepAhead))
+		highest := s.group().Number
+		s.w.Notes.Answer(0, rolemove.ReadMissing)
+		r = s.start(rolelease.SideListener)
+		r.State.FirstGone = true
+		if d := s.runs(r); d.End != rolemove.EndDone || s.group().Number != highest+1 {
+			s.fail("%q: after the number %d in the second store alone comes %+v", d.End, highest, s.group())
+		}
 	}
 }
 
@@ -725,11 +740,14 @@ func TestAHolderThatChangesAfterItsCopyIsCopiedAgain(t *testing.T) {
 	t.Parallel()
 	for _, from := range sides {
 		for name, change := range map[string]func(h *rolemove.Holder, to *rolelease.Holder){
-			"epoch":       func(h *rolemove.Holder, _ *rolelease.Holder) { h.Lease.Epoch++ },
-			"process":     func(_ *rolemove.Holder, to *rolelease.Holder) { to.Process = "another" },
-			"claim":       func(_ *rolemove.Holder, to *rolelease.Holder) { to.ClaimedAt = start.Add(time.Minute) },
-			"session":     func(_ *rolemove.Holder, to *rolelease.Holder) { to.Session = sessionB },
-			"person":      func(_ *rolemove.Holder, to *rolelease.Holder) { to.Principal = "digest" },
+			"epoch":   func(h *rolemove.Holder, _ *rolelease.Holder) { h.Lease.Epoch++ },
+			"process": func(_ *rolemove.Holder, to *rolelease.Holder) { to.Process = "another" },
+			"claim":   func(_ *rolemove.Holder, to *rolelease.Holder) { to.ClaimedAt = start.Add(time.Minute) },
+			"session": func(_ *rolemove.Holder, to *rolelease.Holder) { to.Session = sessionB },
+			"person":  func(_ *rolemove.Holder, to *rolelease.Holder) { to.Principal = "digest" },
+			"view": func(_ *rolemove.Holder, to *rolelease.Holder) {
+				to.Sees = rolelease.Visibility{Known: true, Projects: []string{"ACME"}}
+			},
 			"handed back": func(_ *rolemove.Holder, to *rolelease.Holder) { to.HandedBackAt = start.Add(time.Minute) },
 		} {
 			s := served(t, from, 1)
@@ -747,15 +765,15 @@ func TestAHolderThatChangesAfterItsCopyIsCopiedAgain(t *testing.T) {
 			if x == nil || x.Session != y.Session || x.Process != y.Process || !x.ClaimedAt.Equal(y.ClaimedAt) || !x.HandedBackAt.Equal(y.HandedBackAt) || got.Lease.Epoch != h.Lease.Epoch {
 				s.fail("from the %s, %s: there stands %+v, %+v", from, name, got.Lease, x)
 			}
-			if from == rolelease.SideListener && x != nil && x.Principal != y.Principal {
-				s.fail("%s: the service has the person %q", name, x.Principal)
+			if from == rolelease.SideListener && x != nil && (x.Principal != y.Principal || x.Sees.Known != y.Sees.Known) {
+				s.fail("%s: the service has the person %q and the view %+v", name, x.Principal, x.Sees)
 			}
 		}
 	}
 }
 
 // TestWhatTheListenersLearnOfAHolderGoesOver has a holder that keeps its claim while the group moves. What the listeners do
-// not know of it takes nothing from the service.
+// not know of it takes nothing from the service. The next holder gets nothing of what the service knew of the one before.
 func TestWhatTheListenersLearnOfAHolderGoesOver(t *testing.T) {
 	t.Parallel()
 	sees := func(projects ...string) rolelease.Visibility {
@@ -769,39 +787,47 @@ func TestWhatTheListenersLearnOfAHolderGoesOver(t *testing.T) {
 		handsBack  bool
 		wantPerson string
 		want       rolelease.Visibility
+		session    string
 	}{
-		"another project":               {"digest", sees("BETA"), false, "digest", sees("BETA")},
-		"no project":                    {"digest", sees(), false, "digest", sees()},
-		"limited":                       {"digest", limited, false, "digest", limited},
-		"no view known":                 {"digest", rolelease.Visibility{}, false, "digest", sees("ACME")},
-		"another view and no person":    {"", sees("BETA"), false, "digest", sees("BETA")},
-		"another person and no view":    {"another", rolelease.Visibility{}, false, "another", sees("ACME")},
-		"handed back and nothing known": {"", rolelease.Visibility{}, true, "digest", sees("ACME")},
+		"another project":               {person: "digest", sees: sees("BETA"), wantPerson: "digest", want: sees("BETA")},
+		"no project":                    {person: "digest", sees: sees(), wantPerson: "digest", want: sees()},
+		"limited":                       {person: "digest", sees: limited, wantPerson: "digest", want: limited},
+		"no view known":                 {person: "digest", wantPerson: "digest", want: sees("ACME")},
+		"another view and no person":    {sees: sees("BETA"), wantPerson: "digest", want: sees("BETA")},
+		"another person and no view":    {person: "another", wantPerson: "another", want: sees("ACME")},
+		"handed back and nothing known": {handsBack: true, wantPerson: "digest", want: sees("ACME")},
+		"another session, not known":    {session: sessionB},
 	} {
 		s := served(t, rolelease.SideListener, 1)
-		has := func(change func(*rolelease.Holder)) {
-			h, revision := s.w.Listener.Holder(builder)
+		has := func(side *rolemovetest.Side, change func(*rolelease.Holder)) {
+			h, revision := side.Holder(builder)
 			holder := *h.Lease.Holder
 			change(&holder)
 			h.Lease.Holder = &holder
-			s.w.Listener.SetHolder(h, revision)
+			side.SetHolder(h, revision)
 		}
-		has(func(h *rolelease.Holder) { h.Principal, h.Sees = "digest", sees("ACME") })
+		has(s.w.Listener, func(h *rolelease.Holder) { h.Principal, h.Sees = "digest", sees("ACME") })
 		r := s.start(rolelease.SideService)
 		s.until(r, record(roles.GroupMoving))
 		if got, _ := s.w.Service.Holder(builder); got.Lease.Holder == nil || !slices.Equal(got.Lease.Holder.Sees.Projects, []string{"ACME"}) {
 			s.fail("%s: before the stop there stands %+v", name, got.Lease.Holder)
 		}
-		has(func(h *rolelease.Holder) {
+		context := strings.Repeat("ab", 32)
+		has(s.w.Service, func(h *rolelease.Holder) { h.Context = context })
+		has(s.w.Listener, func(h *rolelease.Holder) {
 			h.Principal, h.Sees = c.person, c.sees
 			if c.handsBack {
 				h.HandedBackAt = start.Add(time.Minute)
+			}
+			if c.session != "" {
+				h.Session, h.ClaimedAt, context = c.session, start.Add(time.Minute), ""
+				s.heard[rolelease.SideListener] = false
 			}
 		})
 		s.ends(r, rolemove.EndDone)
 		h, _ := s.w.Service.Holder(builder)
 		got := h.Lease.Holder
-		if got == nil || got.Principal != c.wantPerson || got.Sees.Known != c.want.Known || got.Sees.Limited != c.want.Limited || !slices.Equal(got.Sees.Projects, c.want.Projects) || got.HandedBackAt.IsZero() == c.handsBack {
+		if got == nil || c.session != "" && got.Session != c.session || got.Context != context || got.Principal != c.wantPerson || got.Sees.Known != c.want.Known || got.Sees.Limited != c.want.Limited || !slices.Equal(got.Sees.Projects, c.want.Projects) || got.HandedBackAt.IsZero() == c.handsBack {
 			s.fail("%s: there stands %+v", name, got)
 		}
 	}

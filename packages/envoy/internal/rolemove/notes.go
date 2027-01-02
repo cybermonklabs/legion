@@ -48,6 +48,7 @@ func (m *mover) start() Decision {
 	wasRead := m.side(both[0]) != nil && m.side(both[1]) != nil && slices.Equal(asks.Small, m.Small)
 	m.Small = asks.Small
 	if !m.FirstGone && contradict(notes) {
+		m.Own = roles.Group{Place: asks.Place}
 		if !wasRead {
 			return m.again(true, both...)
 		}
@@ -66,7 +67,7 @@ func (m *mover) start() Decision {
 	if g.Side == roles.GroupMoving {
 		m.Leaving = rolelease.Side(g.From)
 		if !m.isOverdue() {
-			return m.reads(m.StopAt.Add(time.Second), true, both...)
+			return m.reads(m.StopAt.Add(stopLasts), true, both...)
 		}
 		return m.giveUp("the mover of this stop has ended")
 	}
@@ -87,7 +88,7 @@ func (m *mover) start() Decision {
 		return m.begin(g)
 	}
 	m.Leaving = other(rolelease.Side(g.Side))
-	if d, waits := m.partly(both...); waits {
+	if d, waits := m.partly(m.Leaving, both...); waits {
 		return d
 	}
 	if started {
@@ -115,7 +116,7 @@ func (m *mover) leftBehind() string {
 			all = append(all, cannotBeRead(u))
 		}
 	}
-	if why := m.missing(); why != "" {
+	if why := m.missing(side); why != "" {
 		all = append(all, why)
 	}
 	return sentences(all)
@@ -148,8 +149,8 @@ func (m *mover) noStart() (EndReason, string) {
 		return EndBlocked, "the first store of the groups' records answers, so it is not gone"
 	case !m.FirstGone && !answers(notes[1]):
 		return EndUnanswered, "the second store of the groups' records gives no answer"
-	case first.At.Before(m.in.Now.Add(-clockLimit)) || first.At.After(m.in.Now.Add(clockLimit)):
-		return EndBlocked, fmt.Sprintf("the clock here says %s, and that of the store %s", m.in.Now.UTC(), first.At.UTC())
+	case first.At.Before(m.in.NotesAt.Add(-clockLimit)) || first.At.After(m.in.NotesAt.Add(clockLimit)):
+		return EndBlocked, fmt.Sprintf("the clock here says %s, and that of the store %s", m.in.NotesAt.UTC(), first.At.UTC())
 	case !known && contradict(m.in.Notes.Small):
 		small := m.in.Notes.Small
 		return EndBlocked, fmt.Sprintf("the two stores name different roles for the small group: %q and %q", small[0].Answer.Group.Roles, small[1].Answer.Group.Roles)
@@ -437,6 +438,9 @@ func (m *mover) settle() (Decision, bool) {
 	case g.Equal(m.Own):
 		if m.Own.Side == roles.GroupMoving && !m.Wants.StartedAt.IsZero() && m.isOverdue() {
 			return m.giveUp("the stop has lasted too long"), true
+		}
+		if m.Own.Side != roles.GroupMoving {
+			m.StopAt = m.in.Now
 		}
 		return m.write(*m.Wants), true
 	case m.Wants != nil && g.Equal(*m.Wants):
