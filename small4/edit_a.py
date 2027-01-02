@@ -231,3 +231,35 @@ text = (
     + text[end:]
 )
 test.write_text(text)
+
+ends_go = "internal/cipher/ends/ends.go"
+fault(
+    "nats-cut-answers-kept-in-memory.patch",
+    ends_go,
+    (
+        '"answered_at is not null and found_at <= clock_timestamp() - $2::interval", lastsElsewhere)',
+        '"number = any($3) and found_at <= clock_timestamp() - $2::interval", lastsElsewhere, answeredHere)',
+    ),
+    ('\t\tasked = " and answered_at is null"\n', '\t\tasked = " and not (number = any($1))"\n'),
+    (
+        "where finished_at is null and found_at is not null`+asked+` order by number`)\n",
+        "where finished_at is null and found_at is not null`+asked+` order by number`, answeredArgs(s)...)\n",
+    ),
+    (
+        "\treturn open, unfound, nil\n}\n",
+        "\treturn open, unfound, nil\n}\n\nvar answeredHere = []int64{}\n\nfunc answeredArgs(s Store) []any {\n"
+        "\tif !s.OtherServers {\n\t\treturn nil\n\t}\n\treturn []any{answeredHere}\n}\n",
+    ),
+    ('\t\tdone = "answered_at"\n', "\t\tansweredHere = append(answeredHere, numbers...)\n\t\treturn nil\n"),
+)
+fault(
+    "nats-cut-row-closes-at-the-logins-end.patch",
+    ends_go,
+    (
+        '\t\treturn nil, 0, fmt.Errorf("ends: find the new rows: %w", err)\n\t}\n',
+        '\t\treturn nil, 0, fmt.Errorf("ends: find the new rows: %w", err)\n\t}\n'
+        "\tif _, err := s.Pool.Exec(ctx, `update `+s.table(\"nats_cuts\")+` set finished_at = clock_timestamp()\n"
+        "\t\twhere finished_at is null and found_at <= clock_timestamp() - interval '20 seconds'`); err != nil {\n"
+        "\t\treturn nil, 0, err\n\t}\n",
+    ),
+)

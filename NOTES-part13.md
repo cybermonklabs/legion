@@ -78,3 +78,13 @@ The log of a run is `gs://theorem-build-io/out/legion/<run>/pod.log`, also when 
 - One exception to point G: an undecided refusal beside a decision of the same program stays as it was. The existing row "Cipher decides twice, once undecided" expects it, and no let-in is hidden so.
 - The guide's filters name the container with a placeholder, since no component of this repository deploys the broker.
 - Left out of the smaller points: the two lengths (600 and 560 against 640), an unknown member, the one-second window, a line outside the window, the lost line counted twice, a package of its own, `legacy` and `native` as literals.
+
+
+## `small-repairs-4`, from 11:45Z on 2 January 2027
+
+- New base: the join `7c2097224dda72828b0e2c1a93025471e33d1443` (`refs/keep/alone2-s4join3`) of `2720f24bc4e5` and #23319's `6dde15f9426e`. #23319 gets another head (a join and the constant in three guides), so the pull request is made on `main` once #23032, #23205 and #23319 are there.
+- Three commits on it, `refs/keep/alone2-s4A4` (#23032, #22548, CI selector), `…-s4B4` (#23205), `…-s4C4` (#23319's points 2, 3 and 4), on `legion/INFRA-9351.wip-small4-1`. `small4/stack.sh` makes them, `small4/pick.sh` moves a commit to another base.
+- The selector's test passes on the newer `main` and is red with the old `ci-required.py` (tried in the pod).
+- Two stored faults on `ends.go` are written anew, since their lines changed: `nats-cut-answers-kept-in-memory` and `nats-cut-row-closes-at-the-logins-end`. They still have to be run once.
+- Runs: `run7.sh` in `alone/p2/scripts`, cases `s4` (all), `s4r1` (four faults at once), `s4r2` (the hand-over as it was). The trees of the faulty variants are `alone/s4/red1` and `red2`.
+- Description: `small4/body.md`.

@@ -11,6 +11,8 @@ $E/internal/cipher/ends/ends_test.go
 $E/internal/cipher/ends/testdata/mutants/nats-loss-names-stop-the-look.patch
 $E/internal/cipher/ends/testdata/mutants/nats-loss-names-take-the-whole-look.patch
 $E/internal/cipher/ends/testdata/mutants/nats-loss-row-names-the-loss.patch
+$E/internal/cipher/ends/testdata/mutants/nats-cut-answers-kept-in-memory.patch
+$E/internal/cipher/ends/testdata/mutants/nats-cut-row-closes-at-the-logins-end.patch
 $E/internal/cipher/enroll/enroll.go
 $E/internal/cipher/enroll/service_end_test.go
 $E/internal/cipher/oauthstore/store.go
