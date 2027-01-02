@@ -36,7 +36,7 @@
   },
   "packages/dispatch/web/src/api/event-refresh.ts": {
     "@typescript-eslint/switch-exhaustiveness-check": {
-      "count": 8
+      "count": 10
     }
   },
   "packages/dispatch/web/src/api/github-account.ts": {
@@ -93,11 +93,6 @@
   "packages/dispatch/web/src/components/FieldMenu.tsx": {
     "react-hooks/refs": {
       "count": 2
-    }
-  },
-  "packages/dispatch/web/src/components/MoreMenu.tsx": {
-    "react-hooks/exhaustive-deps": {
-      "count": 1
     }
   },
   "packages/dispatch/web/src/components/MoreMenuBody.tsx": {
@@ -290,16 +285,6 @@
   },
   "packages/dispatch/web/src/components/useNestedPanels.ts": {
     "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/components/usePanelDismiss.test.tsx": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/components/usePanelDismiss.ts": {
-    "react-hooks/refs": {
       "count": 1
     }
   },
@@ -909,7 +894,7 @@
   },
   "packages/dispatch/web/src/features/inbox/head-more.tsx": {
     "react-hooks/refs": {
-      "count": 2
+      "count": 1
     }
   },
   "packages/dispatch/web/src/features/inbox/head-parts.tsx": {
@@ -1354,6 +1339,20 @@
   "packages/dispatch/web/src/features/issue-page/threads/threads-view-fixture.tsx": {
     "react-hooks/immutability": {
       "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/timeline/Timeline.tsx": {
+    "react-hooks/immutability": {
+      "count": 6
+    },
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 5
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 2
     }
   },
   "packages/dispatch/web/src/features/issue-page/useDialog.row-return.test.tsx": {
