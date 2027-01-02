@@ -219,7 +219,7 @@ func (w *issueWrite) lockAlone(ctx context.Context) (err error) {
 	}
 	gate := input.Status != nil && before.Status != read.Status || reopens || w.movesParent()
 	if gate || input.Rank != nil || w.locks.restoresRank || read.PriorityProvided || read.Waits.Provided || read.ChangesBlockers {
-		seeds := []deliveryrank.Seed{{Issue: key, Gate: gate}}
+		seeds := []deliveryrank.Seed{{Issue: key, Gate: gate, Links: read.Waits.Provided || read.ChangesBlockers}}
 		if reopens {
 			for _, above := range w.owners.chain {
 				seeds = append(seeds, deliveryrank.Seed{Issue: above, Gate: true})
@@ -557,7 +557,7 @@ func (w *issueWrite) prepareRest(ctx context.Context) (*IssueWriteResult, error)
 	if moves || w.decided.statusChanged {
 		seeds := []deliveryrank.Seed{{
 			Issue: key, Gate: w.decided.parentChanged || (before.Status == "done") != (afterStatus == "done"),
-			Enters: deliveryrank.InOrder(afterStatus), Moves: moves,
+			Links: w.columns.linksMoved, Enters: deliveryrank.InOrder(afterStatus), Moves: moves,
 		}}
 		for _, above := range w.prepared.above.keys() {
 			seeds = append(seeds, deliveryrank.Seed{Issue: above, Gate: true, Enters: true, Moves: true})

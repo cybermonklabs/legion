@@ -443,10 +443,13 @@ func TestAWriteStagesOnlyAProjectWhoseOrderHoldsAnIssueThatItAffects(t *testing.
 		}, "alice")
 		apitest.RequireTaken(t, "create a third waiter", created, http.StatusCreated)
 	})
-	below := apitest.RankOrderIssues(t, handler, database, "DEEP", "m", "n")
-	apitest.SeedExec(t, database, "two issues of DEEP to do", `update issues set status = 'todo' where key = any($1)`, below)
-	apitest.PatchRankOrderIssue(t, handler, blocker, map[string]any{"needs_add": []string{below[0]}})
-	requireStaged(t, database, "the close of a waiter two links above an issue", []string{"CORE", "DEEP", "SIDE"}, func() {
+	below := apitest.RankOrderIssues(t, handler, database, "DEEP", "m")[0]
+	apitest.SeedExec(t, database, "the issue of DEEP to do", `update issues set status = 'todo' where key = $1`, below)
+	requireStaged(t, database, "a blocker of the blocker's own, while planned blocker delivery is off", []string{"CORE"}, func() {
+		apitest.PatchRankOrderIssue(t, handler, blocker, map[string]any{"needs_add": []string{active}})
+	})
+	apitest.PatchRankOrderIssue(t, handler, active, map[string]any{"needs_add": []string{below}})
+	requireStaged(t, database, "the close of a waiter three links above an issue", []string{"CORE", "DEEP", "SIDE"}, func() {
 		apitest.PatchRankOrderIssue(t, handler, waiter, map[string]any{"status": "done"})
 	})
 }
