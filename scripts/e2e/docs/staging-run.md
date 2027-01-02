@@ -7,6 +7,7 @@ A case drives those changes through the application and GitHub between runner co
 Set `STAGING_RUN_DISPATCH_URL`, `STAGING_RUN_PROJECT`, `STAGING_RUN_REPOSITORY`, and `STAGING_RUN_BROKER_URL` to the approved staging target and run with the staging pod's identity.
 Repository operations use the pod's configured GitHub identity.
 For a scratch rehearsal, set `STAGING_RUN_TARGET=scratch`, use explicit loopback HTTP origins for Dispatch and `STAGING_RUN_GITHUB_URL`, and supply the scratch Dispatch CLI's token as `STAGING_RUN_SCRATCH_TOKEN`.
+With `STAGING_RUN_PERSON`, a scratch run creates its issue as that person, through Dispatch's trusted identity header, since a server with `DISPATCH_ISSUE_CREATE_SCOPE=on` refuses the shared token.
 For a single-node run, set `STAGING_RUN_TARGET=single-node`: Dispatch is the rig's loopback origin and `STAGING_RUN_SCRATCH_TOKEN` its CLI token, as in a scratch run, and the repository is the real test repository, read and cleaned up through `gh`, as in staging.
 A single-node `create` refuses a project under which the repository already holds a branch (`legion/PROJECT-…`) or a pull request from one, or whose branches or pull requests it cannot list whole, so its cleanup can never close or delete another run's objects; a child issue (`--parent`) takes its parent's project.
 [`single-node-acceptance.sh`](single-node-acceptance.md) drives its issues this way.
