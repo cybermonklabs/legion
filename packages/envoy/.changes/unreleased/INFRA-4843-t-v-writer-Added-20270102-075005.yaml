@@ -4,15 +4,22 @@ body: |-
   heads of each repository in `DISPATCH_VERIFICATION_REPOS`. An input that can change a decision
   (check states, step records, task runs, reports and launches, the design gate, head rows, issue
   links, fork facts and stacked bases) marks its issue owed in `verification_owed`; a change of
-  which pull requests decide at a head marks every open pull request there. The writer decides
-  each open pull request of an owed issue twice, and stores and posts nothing where the two reads
-  differ. It stores each changed decision in `verification_decisions` with its revision, and posts
-  one run for each head through the named check publisher. A head passes only where every pull
-  request that decides there passes; where a pull request of the repository is open at a head,
-  forks there decide nothing. A run whose conclusion, title, summary and revision are unchanged is
-  not posted again, and a success is not posted where a newer decision superseded it or the pull
-  request left that head. At boot the writer marks each head that has no run of its App carrying
-  the newest decision. Each post logs `dispatch: verification: posted the check run` once for each
+  which pull requests decide at a head marks every open pull request there. `verification_owed`
+  holds one row for each owed issue, whether or not a writer runs: a new mark moves the row to its
+  next generation, due at once. The writer deletes or backs off a row only where its id and
+  generation are still the ones it read, so an input that changes while it decides leaves the issue
+  owed. The writer decides each open pull request of an owed issue twice, and stores and posts
+  nothing where the two reads differ. It stores each changed decision in `verification_decisions`
+  with its revision, and posts one run for each head through the named check publisher. A head
+  passes only where every pull request that decides there passes; where a pull request of the
+  repository is open at a head, forks there decide nothing. A run whose conclusion, title, summary
+  and revision are unchanged is not posted again, and a success is not posted where a newer
+  decision superseded it or the pull request left that head. Each pass of the writer first records
+  its App and repositories in `verification_writer_scope`; where they differ from the ones recorded,
+  it marks every open pull request of its repositories, and at boot with the same scope it marks
+  each head that has no run of its App carrying the newest decision. A run counts as posted only
+  where its App and repository are in the recorded scope and no issue with a pull request open at
+  its head is owed. Each post logs `dispatch: verification: posted the check run` once for each
   pull request that decides it, with `repository`, `pr`, `head`, `check_run_id`, `conclusion` and
   the `revision` of that pull request's own decision. The writer keeps the run it logged last at
   each head in `verification_logged_runs`, so a post whose read failed is logged by the retry.

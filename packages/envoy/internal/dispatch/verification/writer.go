@@ -40,8 +40,8 @@ type Publisher interface {
 // Writer decides each owed issue's open pull requests in its repositories again, stores each
 // changed decision in verification_decisions with its revision, and posts one finished run of
 // Dispatch verification per head through Publisher (spec R23, R27, R29, R31). AppID is the GitHub
-// App the publisher posts as (DISPATCH_APP_ID): the catch-up marks a head whose run is another
-// App's, and a round reads only marks that are untagged or its own App's.
+// App the publisher posts as (DISPATCH_APP_ID). Each pass first brings the owed marks up to the
+// writer's App and repositories (catchUp), then serves the due marks.
 type Writer struct {
 	AppID     int64
 	Pool      *store.Pool
@@ -53,6 +53,10 @@ type Writer struct {
 	// Origin is Dispatch's canonical origin (DISPATCH_SERVER_URL), on which each run's summary links
 	// the stored decision of each pull request it names (CheckRunText); "" links none.
 	Origin string
+
+	// caughtUp is true once a catch-up of this writer committed: from then on a pass whose scope
+	// stands as recorded marks nothing.
+	caughtUp bool
 }
 
 func (w *Writer) log() *slog.Logger {
@@ -77,6 +81,14 @@ func (w *Writer) repos() []string {
 	return repos
 }
 
+// scopeRepos is the writer's repositories as verification_writer_scope records them: lower-case,
+// sorted, each once.
+func (w *Writer) scopeRepos() []string {
+	repos := w.repos()
+	slices.Sort(repos)
+	return slices.Compact(repos)
+}
+
 // openIssueHeads is each open pull request of the writer's repositories with the issue that owns
 // it (verification_pr_issue), one row per pull request.
 const openIssueHeads = `
@@ -84,69 +96,101 @@ const openIssueHeads = `
 	from pull_request_heads h
 	where h.state = 'open' and lower(h.repo) = any($1::text[])`
 
-// CatchUp runs once at boot, before Run, in one transaction. It deletes each mark of another App
-// (no running writer reads it), the marks of issues that own no open pull request of its
-// repositories, and every mark of an issue but its newest, which a running round may not have read
-// yet. Then it marks owed, tagged with AppID, each issue that owns an open pull request of its
-// repositories whose head has no stored decision, or has no confirmed run of Dispatch verification of
-// this App that carries the newest stored decision of the open pull requests there: an App switch
-// owes each head a run of the new App, and a decision whose post never went out (its mark was of
-// the App before) is posted. An issue whose open heads all have a stored decision and a current run
-// of this App gets no mark, so a restart holds no merge.
-func (w *Writer) CatchUp(ctx context.Context) error {
+// oweIssues marks owed, through verification_owe and in the order of their keys, each issue that
+// owns an open pull request of the repositories $1 and meets the condition where (over heads), or
+// every such issue where where is empty.
+func oweIssues(where string) string {
+	if where != "" {
+		where = " and (" + where + ")"
+	}
+	return `
+		select verification_owe(owed.issue)
+		from (
+			select distinct heads.issue
+			from (` + openIssueHeads + `) heads (repo, number, head_sha, issue)
+			where heads.issue is not null` + where + `
+			order by heads.issue) owed`
+}
+
+// undecidedHead holds for a head with no stored decision, or with no confirmed run of Dispatch
+// verification ($3) of this App ($2) that carries the newest stored decision of the open pull
+// requests there.
+const undecidedHead = `
+	not exists (
+		select 1 from verification_decisions d
+		where lower(d.repo) = heads.repo and d.number = heads.number and d.head_sha = heads.head_sha)
+	or not exists (
+		select 1 from check_run_verdicts v
+		where v.repo = heads.repo and v.head_sha = heads.head_sha and v.check_name = $3
+		  and v.confirmed and v.app_id = $2
+		  and v.decision_revision >= (
+			select max(d.revision) from verification_decisions d
+			join pull_request_heads o on lower(o.repo) = lower(d.repo) and o.number = d.number
+			  and o.head_sha = d.head_sha and o.state = 'open'
+			where lower(d.repo) = heads.repo and d.head_sha = heads.head_sha))`
+
+// catchUp brings the owed marks up to this writer's scope, its App and its repositories, before a
+// pass serves any mark. It runs on the lease connection, so only the lease holder runs it, in one
+// transaction.
+//
+// Where verification_writer_scope records no scope, or another App or other repositories, it marks
+// owed every issue that owns an open pull request of its repositories, and records its own scope.
+// While a head was outside the scope no writer decided it, a writer of other repositories may have
+// served its issue's mark, and a run of another App is not this writer's. The marks and the scope
+// commit together: where a mark fails, no scope is recorded and the next pass marks them all again.
+//
+// Where the scope stands as recorded, the first catch-up of this writer marks owed only each issue
+// that owns an open pull request whose head is undecided (undecidedHead), so a decision whose post
+// never went out is posted, and a restart with nothing changed holds no merge. Later passes of the
+// writer mark nothing.
+//
+// Every mark goes through verification_owe, the upsert that input writes use, so an issue that is
+// already owed keeps its one row. No mark is deleted here.
+func (w *Writer) catchUp(ctx context.Context, lease *pgxpool.Conn) error {
 	if len(w.Repos) == 0 {
 		return nil
 	}
-	return pgx.BeginFunc(ctx, w.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `delete from verification_owed where app_id is not null and app_id <> $1`, w.AppID); err != nil {
-			return fmt.Errorf("delete the marks of another App: %w", err)
+	repos := w.scopeRepos()
+	var same bool
+	if err := lease.QueryRow(ctx, `select exists (select 1 from verification_writer_scope where app_id = $1 and repos = $2::text[])`,
+		w.AppID, repos).Scan(&same); err != nil {
+		return fmt.Errorf("read the scope: %w", err)
+	}
+	if same && w.caughtUp {
+		return nil
+	}
+	err := pgx.BeginFunc(ctx, lease, func(tx pgx.Tx) error {
+		var changed bool
+		if err := tx.QueryRow(ctx, `
+			with recorded as (
+				insert into verification_writer_scope as s (app_id, repos) values ($1, $2::text[])
+				on conflict (id) do update set app_id = excluded.app_id, repos = excluded.repos, prepared_at = now()
+				where (s.app_id, s.repos) is distinct from (excluded.app_id, excluded.repos)
+				returning 1)
+			select exists (select 1 from recorded)`, w.AppID, repos).Scan(&changed); err != nil {
+			return fmt.Errorf("record the scope: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `
-			delete from verification_owed o
-			where not exists (
-				select 1 from pull_request_heads h
-				where h.state = 'open' and lower(h.repo) = any($1::text[]) and verification_pr_issue(h.repo, h.number) = o.issue_key)`,
-			w.repos()); err != nil {
-			return fmt.Errorf("delete the marks of issues with no open pull request: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `
-			delete from verification_owed o
-			where exists (select 1 from verification_owed n where n.issue_key = o.issue_key and n.id > o.id)`); err != nil {
-			return fmt.Errorf("keep each issue's newest mark: %w", err)
-		}
-		tag, err := tx.Exec(ctx, `
-			insert into verification_owed (issue_key, app_id)
-			select distinct heads.issue, $2::bigint
-			from (`+openIssueHeads+`) heads (repo, number, head_sha, issue)
-			where heads.issue is not null and (
-				not exists (
-					select 1 from verification_decisions d
-					where lower(d.repo) = heads.repo and d.number = heads.number and d.head_sha = heads.head_sha)
-				or not exists (
-					select 1 from check_run_verdicts v
-					where v.repo = heads.repo and v.head_sha = heads.head_sha and v.check_name = $3
-					  and v.confirmed and v.app_id = $2
-					  and v.decision_revision >= (
-						select max(d.revision) from verification_decisions d
-						join pull_request_heads o on lower(o.repo) = lower(d.repo) and o.number = d.number
-						  and o.head_sha = d.head_sha and o.state = 'open'
-						where lower(d.repo) = heads.repo and d.head_sha = heads.head_sha)))`,
-			w.repos(), w.AppID, checknames.DispatchVerificationCheck)
-		if err != nil {
-			return fmt.Errorf("mark the undecided heads owed: %w", err)
-		}
-		if tag.RowsAffected() > 0 {
-			if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, OwedChannel); err != nil {
-				return fmt.Errorf("wake the writer: %w", err)
+		if changed {
+			if _, err := tx.Exec(ctx, oweIssues(""), repos); err != nil {
+				return fmt.Errorf("mark every open pull request of the scope owed: %w", err)
 			}
+			return nil
+		}
+		if _, err := tx.Exec(ctx, oweIssues(undecidedHead), repos, w.AppID, checknames.DispatchVerificationCheck); err != nil {
+			return fmt.Errorf("mark the undecided heads owed: %w", err)
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	w.caughtUp = true
+	return nil
 }
 
 // Run decides the owed marks under the lease verification-writer: a pass at start, on each wake
-// and when the earliest kept mark falls due. A pass reads up to 200 due marks a round, and runs
-// rounds until none is left due.
+// and when the earliest kept mark falls due. A pass first catches up (catchUp), then reads up to
+// 200 due marks a round, and runs rounds until none is left due.
 func (w *Writer) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	held := &duty.HeldLease{Leases: leases}
 	loop := duty.WokenLoop{Lease: writerLease, Leases: held, Logger: w.log(), Wake: wake, Retry: writerRetry,
@@ -157,7 +201,16 @@ func (w *Writer) Run(ctx context.Context, leases duty.Leases, wake <-chan struct
 	duty.RunWoken(ctx, loop)
 }
 
+// pass catches up and serves the due marks. A catch-up that fails serves no mark, and the next
+// pass, after writerRetry, catches up again: a mark is never served under a scope it was not
+// prepared for.
 func (w *Writer) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
+	if err := w.catchUp(ctx, lease); err != nil {
+		if ctx.Err() == nil {
+			w.log().Error("dispatch: verification writer catch-up failed", "retry_in", writerRetry, "error", err)
+		}
+		return w.now().Add(writerRetry)
+	}
 	for {
 		more, err := w.round(ctx, lease)
 		if err != nil {
@@ -178,10 +231,10 @@ func (w *Writer) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	return next
 }
 
-// nextDue is the due time of the earliest mark a round of this writer reads, or the zero time.
+// nextDue is the due time of the earliest owed mark, or the zero time.
 func (w *Writer) nextDue(ctx context.Context, q store.Queryer) (time.Time, error) {
 	var next *time.Time
-	if err := q.QueryRow(ctx, `select min(due_at) from verification_owed where app_id is null or app_id = $1`, w.AppID).Scan(&next); err != nil {
+	if err := q.QueryRow(ctx, `select min(due_at) from verification_owed`).Scan(&next); err != nil {
 		return time.Time{}, err
 	}
 	if next == nil {
@@ -196,37 +249,43 @@ func (w *Writer) round(ctx context.Context, lease *pgxpool.Conn) (more bool, err
 	return w.drainIssues(ctx, lease)
 }
 
+// owedMark is one row of verification_owed as a round read it: its identity and generation name
+// the version of the mark the round serves.
 type owedMark struct {
 	id       int64
+	gen      int64
 	issue    string
 	failures int
 }
 
-// issueWork is the marks of one issue a round read, and whether every head it serves was
-// published in full.
+// issueWork is the mark of one issue a round read, and whether every head it serves was published
+// in full.
 type issueWork struct {
 	issue    string
-	ids      []int64
+	id, gen  int64
 	failures int
 	failed   bool
 	retryAt  time.Time
 	again    bool
 }
 
+// drainIssues serves one round of due marks. It holds no lock on a mark while it decides and
+// posts: an input write during the round moves the mark's generation, and settleMarks leaves a
+// mark whose generation moved.
 func (w *Writer) drainIssues(ctx context.Context, lease *pgxpool.Conn) (bool, error) {
 	if len(w.Repos) == 0 {
 		return false, nil
 	}
 	rows, err := lease.Query(ctx, `
-		select id, issue_key, failures from verification_owed
-		where due_at <= $1 and (app_id is null or app_id = $2)
-		order by due_at, id limit $3`, w.now(), w.AppID, marksPerRound)
+		select id, gen, issue_key, failures from verification_owed
+		where due_at <= $1
+		order by due_at, id limit $2`, w.now(), marksPerRound)
 	if err != nil {
 		return false, fmt.Errorf("read the owed marks: %w", err)
 	}
 	marks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedMark, error) {
 		var m owedMark
-		return m, row.Scan(&m.id, &m.issue, &m.failures)
+		return m, row.Scan(&m.id, &m.gen, &m.issue, &m.failures)
 	})
 	if err != nil {
 		return false, fmt.Errorf("read the owed marks: %w", err)
@@ -234,17 +293,12 @@ func (w *Writer) drainIssues(ctx context.Context, lease *pgxpool.Conn) (bool, er
 	if len(marks) == 0 {
 		return false, nil
 	}
-	var works []*issueWork
-	byIssue := map[string]*issueWork{}
+	works := make([]*issueWork, 0, len(marks))
+	byIssue := make(map[string]*issueWork, len(marks))
 	for _, m := range marks {
-		work := byIssue[m.issue]
-		if work == nil {
-			work = &issueWork{issue: m.issue}
-			byIssue[m.issue] = work
-			works = append(works, work)
-		}
-		work.ids = append(work.ids, m.id)
-		work.failures = max(work.failures, m.failures)
+		work := &issueWork{issue: m.issue, id: m.id, gen: m.gen, failures: m.failures}
+		byIssue[m.issue] = work
+		works = append(works, work)
 	}
 	plans, err := w.planHeads(ctx, lease, works)
 	if err != nil {
@@ -622,36 +676,55 @@ func (w *Writer) posted(ctx context.Context, q store.Queryer, repo string, post 
 	return same, nil
 }
 
-// settleMarks deletes the marks a round served in full. A mark whose head failed keeps its place
-// until the later of the publisher's retry time and 2^failures seconds (at most five minutes), with
-// one failure more. An issue whose success the publisher found superseded is marked again, due now.
+// settleMarks settles each mark a round read, where its row still holds the identity and the
+// generation the round read: an input write during the round moved the generation, or replaced the
+// row, and that mark stays owed as the write left it. One statement settles each outcome, so a pass
+// cut short between them leaves the rest owed.
+//
+// A mark whose success the publisher found superseded stays due, with no failure: its issue is
+// decided again. A mark whose head failed waits until the later of the publisher's retry time and
+// 2^failures seconds (at most five minutes), with one failure more. A mark served in full is
+// deleted.
 func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*issueWork) error {
 	now := w.now()
-	var done []int64
+	var doneIDs, doneGens, waitIDs, waitGens, againIDs, againGens []int64
+	var waitDue []time.Time
 	for _, work := range works {
-		if !work.failed {
-			done = append(done, work.ids...)
-			continue
-		}
-		due := now.Add(backoff(work.failures))
-		if work.retryAt.After(due) {
-			due = work.retryAt
-		}
-		if _, err := q.Exec(ctx, `update verification_owed set due_at = $2, failures = failures + 1 where id = any($1::bigint[])`,
-			work.ids, due); err != nil {
-			return fmt.Errorf("keep the marks of %s: %w", work.issue, err)
-		}
-	}
-	if len(done) > 0 {
-		if _, err := q.Exec(ctx, `delete from verification_owed where id = any($1::bigint[])`, done); err != nil {
-			return fmt.Errorf("delete the served marks: %w", err)
-		}
-	}
-	for _, work := range works {
-		if work.again {
-			if _, err := q.Exec(ctx, `select verification_owe($1)`, work.issue); err != nil {
-				return fmt.Errorf("mark %s again: %w", work.issue, err)
+		switch {
+		case work.again:
+			againIDs, againGens = append(againIDs, work.id), append(againGens, work.gen)
+		case work.failed:
+			due := now.Add(backoff(work.failures))
+			if work.retryAt.After(due) {
+				due = work.retryAt
 			}
+			waitIDs, waitGens, waitDue = append(waitIDs, work.id), append(waitGens, work.gen), append(waitDue, due)
+		default:
+			doneIDs, doneGens = append(doneIDs, work.id), append(doneGens, work.gen)
+		}
+	}
+	if len(againIDs) > 0 {
+		if _, err := q.Exec(ctx, `
+			update verification_owed o set failures = 0
+			from unnest($1::bigint[], $2::bigint[]) v (id, gen)
+			where (o.id, o.gen) = (v.id, v.gen)`, againIDs, againGens); err != nil {
+			return fmt.Errorf("keep the superseded marks due: %w", err)
+		}
+	}
+	if len(waitIDs) > 0 {
+		if _, err := q.Exec(ctx, `
+			update verification_owed o set due_at = v.due, failures = o.failures + 1
+			from unnest($1::bigint[], $2::bigint[], $3::timestamptz[]) v (id, gen, due)
+			where (o.id, o.gen) = (v.id, v.gen)`, waitIDs, waitGens, waitDue); err != nil {
+			return fmt.Errorf("keep the failed marks: %w", err)
+		}
+	}
+	if len(doneIDs) > 0 {
+		if _, err := q.Exec(ctx, `
+			delete from verification_owed o
+			using unnest($1::bigint[], $2::bigint[]) v (id, gen)
+			where (o.id, o.gen) = (v.id, v.gen)`, doneIDs, doneGens); err != nil {
+			return fmt.Errorf("delete the served marks: %w", err)
 		}
 	}
 	return nil

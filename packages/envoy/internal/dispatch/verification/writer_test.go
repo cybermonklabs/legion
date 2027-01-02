@@ -272,11 +272,26 @@ func (r *writerRig) roundOf(w *Writer) bool {
 	return more
 }
 
+// catchUp runs w's catch-up on a lease connection of its own, as the first step of a pass.
 func (r *writerRig) catchUp(w *Writer) {
 	r.t.Helper()
-	if err := w.CatchUp(r.t.Context()); err != nil {
+	ctx := r.t.Context()
+	lease, err := r.db.Pool.Acquire(ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer lease.Release()
+	if err := w.catchUp(ctx, lease); err != nil {
 		r.t.Fatalf("catch up: %v", err)
 	}
+}
+
+// scope records app and repos as the scope the owed marks were last prepared for, as a writer of
+// app on repos that caught up before this process leaves it.
+func (r *writerRig) scope(app int64, repos ...string) {
+	r.t.Helper()
+	r.exec(`insert into verification_writer_scope (app_id, repos) values ($1, $2::text[])
+		on conflict (id) do update set app_id = excluded.app_id, repos = excluded.repos`, app, repos)
 }
 
 // runs answers each head's run as the fake GitHub holds it now. An output-only patch sends no
@@ -684,7 +699,11 @@ func TestEvidenceChangedBetweenTheTwoReadsPostsNothingUntilAStableRetry(t *testi
 	}
 }
 
-func TestTheCatchUpMarksOnlyUndecidedHeadsAndDropsStaleMarks(t *testing.T) {
+// TestABootCatchUpOfAnUnchangedScopeMarksOnlyUndecidedHeads: with the scope recorded as its own, a
+// writer's first catch-up marks the issue of a head that has no stored decision alone, and deletes
+// no mark: the mark of an issue that owns no open pull request stays for a round to serve. A later
+// catch-up of the same writer marks nothing.
+func TestABootCatchUpOfAnUnchangedScopeMarksOnlyUndecidedHeads(t *testing.T) {
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.pull(2, head2, issue2)
@@ -695,9 +714,10 @@ func TestTheCatchUpMarksOnlyUndecidedHeadsAndDropsStaleMarks(t *testing.T) {
 	r.round()
 	r.clearMarks()
 	r.owe(issue3)
+	r.scope(wApp, wRepo)
 	r.catchUp(r.writer)
 	var marks []string
-	rows, err := r.db.Pool.Query(t.Context(), `select issue_key || ' ' || coalesce(app_id::text, 'none') from verification_owed order by 1`)
+	rows, err := r.db.Pool.Query(t.Context(), `select issue_key from verification_owed order by 1`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -709,15 +729,13 @@ func TestTheCatchUpMarksOnlyUndecidedHeadsAndDropsStaleMarks(t *testing.T) {
 		marks = append(marks, mark)
 	}
 	rows.Close()
-	if want := []string{issue2 + " 1"}; !slices.Equal(marks, want) {
-		t.Fatalf("marks after the catch-up %q, want %q: the undecided head alone, and no mark of an issue with no open pull request", marks, want)
+	if want := []string{issue2, issue3}; !slices.Equal(marks, want) {
+		t.Fatalf("marks after the catch-up %q, want %q: the undecided head's issue, and the mark that stood before", marks, want)
 	}
 	r.clearMarks()
-	handed := len(r.publisher.handed())
-	r.round()
-	if n := r.count(`select count(*) from verification_owed`); n != 0 || len(r.publisher.handed()) != handed {
-		t.Fatalf("a round after the catch-up left %d marks and handed %d posts while no mark was owed, want none: only the boot catches up",
-			n, len(r.publisher.handed())-handed)
+	r.catchUp(r.writer)
+	if n := r.count(`select count(*) from verification_owed`); n != 0 {
+		t.Fatalf("the writer's second catch-up left %d marks, want none: only its first catch-up repairs", n)
 	}
 }
 
@@ -729,96 +747,90 @@ func TestTheCatchUpMarksAHeadWhoseRunIsOfAnotherApp(t *testing.T) {
 		values ($1, 1, $2, $3, true, false, '[]', '[]')`, wRepo, head1, issue1)
 	r.exec(`insert into check_run_verdicts (repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256, posted_at, confirmed, decision_revision, app_id)
 		values ($1, $2, 'Dispatch verification', 77, 'success', 't', '', now(), true, 1, 5341305)`, wRepo, head1)
+	r.scope(5341240, wRepo)
 	w := *r.writer
 	w.AppID = 5341240
 	r.catchUp(&w)
-	if n := r.count(`select count(*) from verification_owed where issue_key = $1 and app_id = 5341240`, issue1); n != 1 {
-		t.Fatalf("the catch-up of App 5341240 left %d marks naming it for a head whose run is App 5341305's, want 1", n)
+	if n := r.marks(issue1); n != 1 {
+		t.Fatalf("the catch-up of App 5341240 left %d marks for a head whose run is App 5341305's, want 1", n)
 	}
 }
 
+// TestARevertedAppSwitchLeavesNoMarkThatHoldsAMerge: a writer of another App recorded its scope
+// and left a mark, and the writer of this App returns. Its catch-up marks every open pull request of
+// its scope through the upsert, so the mark that stood stays one row, and its round serves them all:
+// after the round no mark holds a merge, and the run at each head reads posted.
 func TestARevertedAppSwitchLeavesNoMarkThatHoldsAMerge(t *testing.T) {
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.pull(2, head2, issue2)
-	r.clearMarks()
-	r.exec(`insert into verification_decisions (repo, number, head_sha, issue_key, pass, legion_pr, counted, missing)
-		values ($1, 1, $2, $3, true, false, '[]', '[]')`, wRepo, head1, issue1)
-	r.exec(`insert into check_run_verdicts (repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256, posted_at, confirmed, decision_revision, app_id)
-		values ($1, $2, 'Dispatch verification', 77, 'success', 't', '', now(), true, (select max(revision) from verification_decisions), 5341305)`, wRepo, head1)
-	r.exec(`insert into verification_owed (issue_key) values ($1)`, issue2)
-	r.exec(`insert into verification_owed (issue_key, app_id) values ($1, 5341240)`, issue1)
-	w := *r.writer
-	w.AppID = 5341305
-	r.catchUp(&w)
-	_, _, posted, err := Published(t.Context(), r.db.Pool, wRepo, head1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !posted {
-		t.Fatalf("a head with a stored decision and a confirmed run of App 5341305 reads not posted after the reverted switch: a mark of App 5341240 holds it")
-	}
-	if n := r.count(`select count(*) from verification_owed where issue_key = $1 and app_id is null`, issue2); n != 1 {
-		t.Fatalf("the older untagged mark of %s: %d left, want it kept for a round", issue2, n)
-	}
-}
-
-func TestAnOldAppWriterLeavesTheNewAppsMarks(t *testing.T) {
-	r := newWriterRig(t)
-	r.pull(1, head1, issue1)
 	r.reader.pass(issue1, 1, head1)
+	r.reader.pass(issue2, 2, head2)
 	r.clearMarks()
-	r.exec(`insert into verification_owed (issue_key, app_id) values ($1, 5341240)`, issue1)
-	old := *r.writer
-	old.AppID = 5341305
-	r.roundOf(&old)
-	if handed := r.publisher.handed(); len(handed) != 0 {
-		t.Fatalf("the old App's writer decided the new App's mark: %+v", handed)
+	r.owe(issue1)
+	r.owe(issue2)
+	r.round()
+	r.scope(otherApp, wRepo)
+	r.owe(issue2)
+	stood := r.markOf(issue2)
+	r.catchUp(r.writer)
+	if got := r.markOf(issue2); got.rows != 1 || got.id != stood.id {
+		t.Fatalf("the returning App's catch-up left %s's mark at %+v, want the row that stood, %d", issue2, got, stood.id)
 	}
 	if n := r.marks(issue1); n != 1 {
-		t.Fatalf("the old App's round left %d marks of the new App, want 1", n)
+		t.Fatalf("the returning App's catch-up left %d marks of %s, want 1", n, issue1)
 	}
-	fresh := *r.writer
-	fresh.AppID = 5341240
-	r.roundOf(&fresh)
-	if handed := r.publisher.handed(); len(handed) != 1 || handed[0].Head != head1 {
-		t.Fatalf("the new App's writer handed %+v, want a run at #1's head", handed)
+	if r.postedAt(wRepo, head1) {
+		t.Fatalf("#1's head reads posted while its issue is owed after the switch back")
+	}
+	r.round()
+	for _, head := range []string{head1, head2} {
+		if !r.postedAt(wRepo, head) {
+			t.Fatalf("after the returning App's round the run at %s reads not posted: a mark holds the merge", head)
+		}
+	}
+	if n := r.count(`select count(*) from verification_owed`); n != 0 {
+		t.Fatalf("the returning App's round left %d marks, want none", n)
 	}
 }
 
+// TestTheCatchUpKeepsTheNewestMarkARunningRoundHasNotRead: while a round posts, an input write and
+// the catch-up of another lease holder move the mark the round read to later generations. The
+// round's settlement names the generation it read, so it leaves the newest one owed.
 func TestTheCatchUpKeepsTheNewestMarkARunningRoundHasNotRead(t *testing.T) {
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.reader.pass(issue1, 1, head1)
 	r.clearMarks()
 	r.owe(issue1)
-	var second int64
+	read := r.markOf(issue1)
+	var during owedRow
 	r.publisher.before = func(ctx context.Context, lease *pgxpool.Conn) {
-		if err := r.db.Pool.QueryRow(ctx, `insert into verification_owed (issue_key) values ($1) returning id`, issue1).Scan(&second); err != nil {
-			t.Error(err)
-			return
-		}
-		if err := r.writer.CatchUp(ctx); err != nil {
-			t.Error(err)
-		}
+		r.owe(issue1)
+		r.catchUp(r.writerOf(wApp, wRepo))
+		during = r.markOf(issue1)
 	}
 	r.round()
-	if n := r.count(`select count(*) from verification_owed where id = $1`, second); n != 1 {
-		t.Fatalf("the mark written while the round ran is gone, want it kept: the round read only the first")
+	r.publisher.before = nil
+	if during.rows != 1 || during.id != read.id || during.gen <= read.gen {
+		t.Fatalf("during the round %s's mark reads %+v, want the row the round read, %+v, at a later generation", issue1, during, read)
+	}
+	if after := r.markOf(issue1); after.rows != 1 || after.gen != during.gen || !after.due {
+		t.Fatalf("the round left %s's mark at %+v, want the newest generation %d owed", issue1, after, during.gen)
 	}
 }
 
 func TestTheWriterServesMarksInRoundsOfTwoHundred(t *testing.T) {
 	r := newWriterRig(t)
 	r.clearMarks()
-	r.exec(`insert into verification_owed (issue_key) select $1 from generate_series(1, 201)`, issue1)
+	r.exec(`insert into verification_owed (issue_key) select 'ACME-' || (1000 + g) from generate_series(1, 201) g`)
 	if more := r.round(); !more {
 		t.Fatalf("a round of 200 of 201 marks says no more is due")
 	}
 	if more := r.round(); more {
 		t.Fatalf("the round of the last mark says more is due")
 	}
-	if n := r.marks(issue1); n != 0 {
+	if n := r.count(`select count(*) from verification_owed`); n != 0 {
 		t.Fatalf("%d marks left, want none", n)
 	}
 }
@@ -904,20 +916,20 @@ func TestAPullRequestOfNoIssueOpeningAtAPassingHeadTurnsItToFailure(t *testing.T
 }
 
 // TestACatchUpOfANewAppPostsADecisionTheOldAppNeverPosted stores a decision whose post never went
-// out under App 5341305, whose mark stands. A boot under App 5341240 deletes that App's mark, so it
-// must mark the head again for itself: no run of 5341240 carries the decision.
+// out under App 5341305, whose scope stands recorded, with no mark. A boot under App 5341240 must
+// mark the head for itself: no run of 5341240 carries the decision.
 func TestACatchUpOfANewAppPostsADecisionTheOldAppNeverPosted(t *testing.T) {
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.clearMarks()
 	r.exec(`insert into verification_decisions (repo, number, head_sha, issue_key, pass, legion_pr, counted, missing)
 		values ($1, 1, $2, $3, true, false, '[]', '[]')`, wRepo, head1, issue1)
-	r.exec(`insert into verification_owed (issue_key, app_id) values ($1, 5341305)`, issue1)
+	r.scope(5341305, wRepo)
 	w := *r.writer
 	w.AppID = 5341240
 	r.catchUp(&w)
-	if n := r.count(`select count(*) from verification_owed where issue_key = $1 and app_id = 5341240`, issue1); n != 1 {
-		t.Fatalf("the catch-up of App 5341240 left %d marks naming it for a head whose decision no run carries, want 1", n)
+	if n := r.marks(issue1); n != 1 {
+		t.Fatalf("the catch-up of App 5341240 left %d marks for a head whose decision no run of it carries, want 1", n)
 	}
 }
 
