@@ -512,10 +512,9 @@ func roleProjectsSQL(roleExpr string) string {
 // (HiddenProjectClause). A null key and a key no project holds pass, and for a viewer that sees every
 // row the clause is true before it reads a project (R9).
 //
-// It is the one spelling of the half of a role's rule that reads the role's name. RoleClause
-// splices it beside the role's held_by holders; the api's reads splice it where a role's holder
-// comes from the Envoy listener's answer instead of a tuple (a route's reach, a delivery's
-// resolve), each keeping its own holder lookup.
+// RoleClause splices it beside the role's held_by holders, and the api's list of agents asks it of
+// the roles in the Envoy listener's answer. What tells whether anybody holds a role, such as a
+// route's reach or a delivery, goes by ReadsDelivery, which also refuses a key that no project holds.
 func RoleProjectClause(keyExpr, viewerParam string) string {
 	return clause("RoleProjectClause",
 		`(`+EveryRowSeen(viewerParam)+` or not `+HiddenProjectClause(keyExpr, viewerParam)+`)`)

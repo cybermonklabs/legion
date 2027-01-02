@@ -42,9 +42,9 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 				gates := []map[string]any{{"step": model.GatedStepSpec, "artifact_id": sent}}
 				var response *httptest.ResponseRecorder
 				if prefix == "/api/v1" {
-					response = apitest.PublishDesignGatesResponse(t, handler, created.Key, map[string]any{"gates": gates, "actor": apitest.SessionActor()})
+					response = rig.Serve(rig.DesignGatesRequest(t, created.Key, map[string]any{"gates": gates}))
 				} else {
-					response = apitest.DispatchRequest(t, handler, http.MethodPatch, prefix+"/issues/"+created.Key, map[string]any{"design_gates": gates}, "alice")
+					response = rig.Serve(rig.DaemonOf(t, project)(http.MethodPatch, prefix+"/issues/"+created.Key, map[string]any{"design_gates": gates}))
 				}
 				apitest.WantStatus(t, "publish gate", response, http.StatusOK)
 				if got := apitest.StoredText(t, database, "the gate's document", `select artifact_id from design_gates where issue = $1 and step = $2`, created.Key, model.GatedStepSpec); got != sent {
