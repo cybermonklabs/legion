@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func programsOnNewServers() []program {
@@ -43,7 +44,7 @@ func programsOnNewServers() []program {
 		{kind: config.NATSFanoutAnswer, user: natscred.FanoutAnswerUser, account: "CLIENTS", inbox: "_INBOX_test", right: natsgrant.FanoutAnswer()},
 		{kind: config.NATSStepDown, user: "stepdown", account: "STEPDOWN", inbox: natsgrant.StepDownInbox, right: natsgrant.StepDown()},
 		{kind: config.NATSOperator, user: "service", account: "CLIENTS", inbox: natsgrant.OperatorInbox,
-			right: operatorWithoutLeadMoves(), reads: []string{"ENVOY_MAILBOXES"}},
+			right: natslayout.OperatorAtNative(), reads: []string{"ENVOY_MAILBOXES"}},
 	}
 	for _, account := range storeAccounts() {
 		word := strings.ToLower(account)
@@ -52,12 +53,6 @@ func programsOnNewServers() []program {
 			program{kind: config.NATSOperator, user: natscred.OperatorUserPrefix + word, account: account, inbox: natsgrant.OperatorInbox, describes: storesOf(account)})
 	}
 	return programs
-}
-
-func operatorWithoutLeadMoves() natsgrant.Permissions {
-	right, moves := natsgrant.HeldClientsOperator(), natsgrant.StepDown().Publish
-	right.Publish = slices.DeleteFunc(right.Publish, func(call string) bool { return slices.Contains(moves, call) })
-	return right
 }
 
 func storeAccounts() []string {
@@ -153,7 +148,7 @@ func TestProgramsSignInOnBothSets(t *testing.T) {
 				heard[(<-reports).Subject] = true
 			}
 			return slices.Sorted(maps.Keys(heard)), slices.Equal(slices.Sorted(maps.Keys(heard)),
-				[]string{"envoy.audit.mailboxes", "envoy.audit.roleleases", "envoy.audit.rolesuccession", "envoy.audit.store"})
+				[]string{"envoy.audit.cistate", "envoy.audit.jetstream", "envoy.audit.mailboxes", "envoy.audit.roleleases", "envoy.audit.rolesuccession", "envoy.audit.store"})
 		})
 	})
 	s.requireOnlyTheAuthServiceInG(t)
@@ -169,35 +164,23 @@ func userOnTodaysServers(p program) string {
 	return p.user
 }
 
-// placedOnNewServers are the programs that have an account on the new servers.
-func placedOnNewServers() map[string]bool {
-	placed := map[string]bool{}
-	for _, p := range append(programsOnNewServers(), program{kind: config.NATSAuditRead, user: "service"}) {
-		placed[p.String()] = true
-	}
-	return placed
-}
-
 func TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone(t *testing.T) {
 	t.Parallel()
 	s := newSetsStand(t)
 	s.native.start(t)
 	s.start(t, s.onBothSets())
 	s.awaitIn(t, s.native.url(), program{kind: config.NATSRoleService, user: "role-service", inbox: natsgrant.RoleServiceInbox})
-	placed, refused := placedOnNewServers(), []config.NATSServiceKind{}
+	without := []config.NATSServiceKind{
+		config.NATSBrokerWake, config.NATSDispatchListener, config.NATSEdgeListener, config.NATSIntakeReceiver, config.NATSJSRead,
+		config.NATSMeasure, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
+	}
 	for _, p := range everyProgramAs() {
-		if placed[p.String()] {
+		if !slices.Contains(without, p.kind) {
 			s.requireIn(t, s.native.url(), p)
 			continue
 		}
-		refused = append(refused, p.kind)
 		s.requireRefusedOnNewServers(t, p, "no_account")
 		s.requireIn(t, s.hub, p)
-	}
-	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSDaemon, config.NATSJSRead, config.NATSSessionWatch} {
-		if !slices.Contains(refused, kind) {
-			t.Errorf("no %s was refused, so this test says nothing about it", kind)
-		}
 	}
 	s.requireOnlyTheAuthServiceInG(t)
 }

@@ -32,7 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslayout/reviewed"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -52,29 +52,17 @@ const (
 	renderedNativeFile = "../../infra/core/testdata/authorization-native.golden"
 )
 
-type nativeStore struct{ stream, account, subjects string }
+type nativeStore struct {
+	stream, account string
+	subjects        []string
+}
 
-// nativeStores are the stores that the layout's table places on the new servers.
+// nativeStores are the stores that the reviewed table places on the new servers.
 var nativeStores = sync.OnceValue(func() []nativeStore {
-	layout, err := natslayout.Declared(natslayout.StepNative, natslayout.Inputs{})
-	if err != nil {
-		panic(err)
-	}
-	subjects := map[string]string{native.MailboxStream: native.SessionMailboxPrefix + ">"}
-	for n := range topology.RoleMailStreams {
-		subjects[n.Name()] = n.Prefix() + "*.*.*"
-	}
 	var stores []nativeStore
-	for _, account := range layout.Accounts {
-		if account.JetStream == nil {
-			continue
-		}
-		for _, stream := range account.JetStream.Streams {
-			kept := subjects[stream]
-			if bucket, isBucket := strings.CutPrefix(stream, "KV_"); isBucket {
-				kept = "$KV." + bucket + ".>"
-			}
-			stores = append(stores, nativeStore{stream, account.Name, kept})
+	for _, account := range reviewed.Native().Accounts {
+		for _, store := range account.Stores {
+			stores = append(stores, nativeStore{store.Stream, account.Name, store.Subjects})
 		}
 	}
 	return stores
@@ -226,7 +214,7 @@ func (store nativeStore) makeOver(t *testing.T, conn *nats.Conn) {
 	t.Helper()
 	js, err := conn.JetStream()
 	if err == nil {
-		_, err = js.AddStream(&nats.StreamConfig{Name: store.stream, Subjects: []string{store.subjects}, AllowDirect: strings.HasPrefix(store.stream, "KV_")})
+		_, err = js.AddStream(&nats.StreamConfig{Name: store.stream, Subjects: store.subjects, AllowDirect: strings.HasPrefix(store.stream, "KV_")})
 	}
 	readers := append(topology.FanoutReaders(), topology.FixedReader{Stream: native.MailboxStream, Consumer: topology.CatchupOldMail()})
 	for _, reader := range readers {
@@ -420,8 +408,12 @@ func callsOn(right natsgrant.Permissions, store nativeStore) []string {
 			if slices.Contains(strings.Split(entry, "."), store.stream) {
 				calls = append(calls, literal.Replace(entry))
 			}
-		} else if subject, kept := natsgrant.SubjectsMeet(entry, store.subjects); kept {
-			calls = append(calls, literal.Replace(subject))
+			continue
+		}
+		for _, subjects := range store.subjects {
+			if subject, kept := natsgrant.SubjectsMeet(entry, subjects); kept {
+				calls = append(calls, literal.Replace(subject))
+			}
 		}
 	}
 	return calls
