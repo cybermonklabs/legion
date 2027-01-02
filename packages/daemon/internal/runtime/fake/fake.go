@@ -85,6 +85,7 @@ type Runtime struct {
 	holdIssue             func()
 	stopped               map[stoppedProcess]bool
 	holdStop              func(runtime.Locator)
+	holdRelease           func(runtime.Known)
 	suspendedOver         map[string]bool
 	onRead                func()
 	took                  map[string]bool
@@ -382,6 +383,13 @@ func (r *Runtime) HoldStop(hold func(runtime.Locator)) {
 	r.holdStop = hold
 }
 
+// HoldRelease has each Release call hold with its claim before the fake records the call.
+func (r *Runtime) HoldRelease(hold func(runtime.Known)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.holdRelease = hold
+}
+
 type stoppedProcess struct {
 	claim       claim.Token
 	incarnation string
@@ -590,6 +598,12 @@ func (r *Runtime) Stop(_ context.Context, loc runtime.Locator) error {
 }
 
 func (r *Runtime) Release(_ context.Context, k runtime.Known) error {
+	r.mu.Lock()
+	hold := r.holdRelease
+	r.mu.Unlock()
+	if hold != nil {
+		hold(k)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "Release", Released: copyKnown(k)})

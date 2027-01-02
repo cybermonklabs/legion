@@ -63,6 +63,7 @@ type workflowRuntime struct {
 	dispatch                                                dispatch.Client
 	taskIssues                                              *taskIssueQueue
 	taskReady                                               chan struct{}
+	stopsAtBoot                                             func(context.Context, []dispatch.IssueSummary)
 	completeReport                                          api.ReportCompleter
 	runner                                                  *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	startFailures                                           *startFailureQueue

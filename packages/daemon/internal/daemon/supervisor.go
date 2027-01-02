@@ -42,6 +42,9 @@ type supervisor struct {
 	finals          pendingFinals
 	streamPassed    func() <-chan struct{}
 	pumping         atomic.Bool
+	early           earlyMachines
+	restoring       sync.Mutex
+	restoredAtBoot  bool
 
 	mu               sync.RWMutex
 	stopped          bool
@@ -128,8 +131,10 @@ func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.Cla
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.durableState = callback
-	for _, member := range s.everyMember {
-		member.machine.OnDurableState(callback)
+	for token, member := range s.everyMember {
+		if !s.early.has(token) {
+			member.machine.OnDurableState(callback)
+		}
 	}
 }
 
@@ -234,7 +239,7 @@ func (s *supervisor) evict(machine *supervise.Machine) {
 }
 
 func (s *supervisor) evictLocked(token claim.Token, held *member) {
-	if s.keepOverMachines || held.pins != 0 || !held.machine.Evict() {
+	if s.keepOverMachines || held.pins != 0 || s.early.untaken(token) || !held.machine.Evict() {
 		return
 	}
 	s.members.Delete(token)
@@ -338,10 +343,21 @@ func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.Ste
 }
 
 func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]claim.Token, error) {
+	s.restoring.Lock()
+	defer s.restoring.Unlock()
+	s.restoredAtBoot = true
+	return s.restoreClaims(ctx, claims)
+}
+
+func (s *supervisor) restoreClaims(ctx context.Context, claims []supervise.Claim) ([]claim.Token, error) {
 	var unfinished []claim.Token
 	for i, c := range claims {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if kept, early := s.takeEarly(c.Token); early {
+			claims[i] = kept
+			continue
 		}
 		dropped := supervise.DropStaleStartFailure(&c)
 		unfinishedLaunch := c.UnfinishedLaunch()
@@ -381,7 +397,11 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 }
 
 func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
-	m.OnDurableState(s.durableState)
+	if s.early.has(token) {
+		m.OnDurableState(s.early.report)
+	} else {
+		m.OnDurableState(s.durableState)
+	}
 	m.OnQuiescent(s.evict)
 	queue := newInbox()
 	held := &member{token: token, machine: m, inbox: queue}
