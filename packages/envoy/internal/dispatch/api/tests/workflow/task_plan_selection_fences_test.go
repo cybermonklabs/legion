@@ -436,6 +436,64 @@ func TestSuppliedPlanSelectorNeedsTheDocumentsTaskGraph(t *testing.T) {
 	}
 }
 
+func TestDirectPlanSelectorStaysHiddenWithItsHiddenArchitect(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	project, private := core.LegionProjectOfForTest(rig.Issue.Key), rig.RouteTour.Project(t)
+	makeSightProjectPrivate(t, rig.RouteTour, private)
+	const architect = "session-architect"
+	const authored = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n\n" +
+		":::plan_task{#check role=\"tester\" needs=\"work\" attests=\"work\"}\nCheck the widget.\n:::\n"
+	artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", authored)
+	testserver.ActivateTaskTeam(t, rig)
+	apitest.SeedExec(t, rig.Database, "place the architect also in a private project", `
+		insert into session_projects (session_id, project_key) values ($1, $2), ($1, $3)`, architect, project, private)
+	caller := testserver.NewBrokerCaller(t)
+	readers := []struct {
+		token    string
+		projects []string
+		selector string
+	}{
+		{token: "public-plan-reader", projects: []string{project}},
+		{token: "private-plan-reader", projects: []string{project, private}, selector: architect},
+	}
+	for _, reader := range readers {
+		answer := apitest.LiveNamedToken(caller.Jkt)
+		answer.Projects = reader.projects
+		rig.BrokerSays(reader.token, answer)
+	}
+	before := apitest.EventHead(t, rig.Database)
+	apitest.WantStatus(t, "the architect selects the supplied plan with its own credential",
+		rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Worker(t, architect), map[string]any{
+			"source": "owner", "generation": 1, "plan_group": "owner", "artifact_id": artifact, "version": 1,
+			"tasks": []map[string]any{apitest.GraphTask("work"), apitest.WithFields(apitest.GraphTester("check", "work"), map[string]any{"needs": []string{"work"}})},
+		}), http.StatusOK)
+	eventID := planEventAfter(t, rig.RouteTour, rig.Issue.Key, before)
+	path := fmt.Sprintf("/api/v2/events?after=%d", before)
+	for _, reader := range readers {
+		page := apitest.AwaitHorizonRead(t, rig.Database, "read the committed plan as "+reader.token,
+			func() []model.Event {
+				response := apitest.WantStatus(t, path, rig.Serve(caller.Presenting(t, http.MethodGet, path, reader.token, nil)), http.StatusOK)
+				return apitest.DecodeBody[core.PageForTest[model.Event]](t, response).Items
+			}, func(events []model.Event) bool {
+				return slices.ContainsFunc(events, func(event model.Event) bool { return event.ID == eventID })
+			}, func(events []model.Event) string { return fmt.Sprintf("%d rows", len(events)) })
+		for _, event := range page {
+			if event.ID != eventID {
+				continue
+			}
+			if event.Actor.ID != architect {
+				t.Fatalf("%s reads the actor %q, want the architect", reader.token, event.Actor.ID)
+			}
+			raw, err := json.Marshal(event.Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requirePlanSelector(t, raw, reader.selector)
+		}
+	}
+}
+
 func callPlanRelay(t *testing.T, rig testserver.TaskWorkflowRig, caller testserver.TourCaller, path, relay string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	request := rig.RequestFor(t, http.MethodPut, path, caller, body)
