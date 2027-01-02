@@ -240,8 +240,11 @@ func TestSignInsAboveTheirPaceGetInAllTheTime(t *testing.T) {
 			b.clock.Advance(time.Second)
 			atRest()
 		}
+		testwait.Until(t, fmt.Sprintf("somebody to get in during stretch %d of %d seconds", stretch+1, seconds), func() (float64, bool) {
+			through := b.listed(t, "no_list")
+			return through, through > before
+		})
 		t.Logf("after %d seconds: %g through, %g refused, %g cut off at work", (stretch+1)*seconds, b.listed(t, "no_list"), b.listed(t, "no_place"), b.listed(t, "unavailable"))
-		require.Greater(t, b.listed(t, "no_list"), before, "nobody got in during stretch %d of %d seconds", stretch+1, seconds)
 	}
 	require.Zero(t, b.listed(t, "unavailable"), "sign-ins that were cut off at work")
 	for held := 1; held != 0; held, _ = b.service.ListsHeld() {
