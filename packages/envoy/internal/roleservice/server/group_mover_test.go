@@ -53,13 +53,19 @@ func (m *groupMover) bringsBack(t *testing.T) {
 	m.away = nil
 }
 
-const listenerLooks = 2 * time.Second
+const (
+	listenerLooks = 2 * time.Second
+	replicaLooks  = 5 * time.Second
+)
 
 func (m *groupMover) awaitNote(t *testing.T) {
 	t.Helper()
+	written := time.Now()
 	m.awaitNoteRead(t)
 	seen := time.Now()
-	testwait.Eventually(t, "each listener to end the long pause that it was in", func() bool { return time.Since(seen) >= listenerLooks })
+	testwait.Eventually(t, "each listener and each replica to end the long pause that it was in", func() bool {
+		return time.Since(seen) >= listenerLooks && time.Since(written) >= replicaLooks
+	})
 }
 
 func (m *groupMover) awaitNoteRead(t *testing.T) {
