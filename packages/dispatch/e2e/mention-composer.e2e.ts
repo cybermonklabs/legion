@@ -745,10 +745,14 @@ test("a mention of a session the listener could not read stays pending, not refu
         {
           deliveries: [
             {
-              attempt: 1,
-              resolve_error:
-                "envoy listener: GET /v1/registry/planner returned 503: envoy: the message bus did not answer: nats: no responders available",
-              state: "pending",
+              attempts: [
+                {
+                  attempt: 1,
+                  resolve_error:
+                    "envoy listener: GET /v1/registry/planner returned 503: envoy: the message bus did not answer: nats: no responders available",
+                  state: "pending",
+                },
+              ],
             },
           ],
         },

@@ -123,9 +123,7 @@ test("an edit that adds a party delivers to it once, and one that removes the pa
           body: `${plannerMention} is named now.`,
           deliveries: [
             {
-              attempt: 1,
-              delivery: "steer",
-              state: "sent",
+              attempts: [{ attempt: 1, delivery: "steer", state: "sent" }],
               target: `session:${plannerSession.session_id}`,
             },
           ],
@@ -142,7 +140,10 @@ test("an edit that adds a party delivers to it once, and one that removes the pa
         {
           body: "Nobody is named here, after all.",
           deliveries: [
-            { attempt: 1, state: "sent", target: `session:${plannerSession.session_id}` },
+            {
+              attempts: [{ attempt: 1, state: "sent" }],
+              target: `session:${plannerSession.session_id}`,
+            },
           ],
           mentions: [{ target: `session:${plannerSession.session_id}` }],
         },
