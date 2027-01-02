@@ -369,7 +369,10 @@ test("a page opened after a rebuild edits, goes offline, edits and connects agai
   browser,
 }) => {
   const document = await savedEditDocument("Fresh notes");
-  const empty = { ...(await savedEditDocument("Emptied notes", "EMPTIED")), shows: "" };
+  const empty = {
+    ...(await savedEditDocument("Emptied notes", { project: "EMPTIED" })),
+    shows: "",
+  };
   const alice = await asUser(browser, "alice");
   try {
     const emptied = await alice.newPage();

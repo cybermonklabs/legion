@@ -281,22 +281,18 @@ func TestStoredEscapedTildesAndBracketsStayWithinTheMemoryBound(t *testing.T) {
 
 func requireStoredEscapesMemoryBound(t *testing.T, part storedMemoryPart, want int) {
 	t.Helper()
-	requireStoredMemoryBound(t, storedBuildsOf(t, part, want), false)
+	requireStoredMemoryBound(t, part, want, false)
 }
 
 func requireStoredPartMemoryBound(t *testing.T, part storedMemoryPart, want int) {
 	t.Helper()
-	requireStoredMemoryBound(t, storedBuildsOf(t, part, want), true)
+	requireStoredMemoryBound(t, part, want, true)
 }
 
-func storedBuildsOf(t *testing.T, part storedMemoryPart, want int) []admittedBuild {
+func requireStoredMemoryBound(t *testing.T, part storedMemoryPart, want int, edited bool) {
 	t.Helper()
-	return buildsOfPart(t, slices.Concat(heaviestAdmittedBuilds(), escapedAdmittedBuilds()), "stored-document", storedMemoryPartOf, part, want)
-}
-
-func requireStoredMemoryBound(t *testing.T, builds []admittedBuild, edited bool) {
-	t.Helper()
-	for _, build := range builds {
+	selected := buildsOfPart(t, slices.Concat(heaviestAdmittedBuilds(), escapedAdmittedBuilds()), "stored-document", storedMemoryPartOf, part, want)
+	for _, build := range selected {
 		t.Run(build.name, func(t *testing.T) {
 			t.Parallel()
 			shape := requireAdmittedShape(t, build)

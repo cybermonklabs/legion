@@ -233,7 +233,6 @@ const testWithAAlone = test.extend<{ browserWithAAlone: { browser: Browser; admi
       const manifest = manifestOf("a");
       const page = { creatable: schemaCreatable(manifest), version: manifest.version };
       const live = await liveDashboardProcesses();
-      // Both fixtures contain only headings and plain text, which use schema version 1.
       const documentSince = 1;
       const admission = JSON.stringify({ documentSince, live, page });
       console.log(`A's writable document fixture: ${admission}`);
@@ -627,8 +626,9 @@ testWithAAlone(
   async ({ browserWithAAlone: { admission, browser } }) => {
     const onA = { process: "a" } as const;
     await createProject({ key: "XBL", name: "Cross build lock" }, onA);
+    const specWithoutHeading = "Written before the lock.\n";
     const issue = await createIssue(
-      { project: "XBL", spec: "Written before the lock.\n", title: "A held lock" },
+      { project: "XBL", spec: specWithoutHeading, title: "A held lock" },
       onA
     );
     const artifactId = issue.primary_artifact_id;

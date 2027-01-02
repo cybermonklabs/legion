@@ -340,14 +340,11 @@ export interface SavedEditDocument {
 
 export async function savedEditDocument(
   name: string,
-  project = "KEPT"
+  { project = "KEPT", content = `# ${name}\n\n${SHOWS}\n` } = {}
 ): Promise<SavedEditDocument & IssueDocument> {
   await createProject({ key: project, name: "Kept edits" });
   const issue = await createIssue({ project, title: "Kept edits" });
-  const { artifact } = await createIssueArtifact(issue.key, {
-    content: `# ${name}\n\n${SHOWS}\n`,
-    name,
-  });
+  const { artifact } = await createIssueArtifact(issue.key, { content, name });
   return {
     artifact,
     id: artifact.id,

@@ -825,7 +825,10 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
   browser,
 }) => {
   test.setTimeout(180_000);
-  const document = await savedEditDocument("Rows refused copy notes");
+  const contentWithoutHeading = `${SHOWS}\n`;
+  const document = await savedEditDocument("Rows refused copy notes", {
+    content: contentWithoutHeading,
+  });
   const typed = "Typed in tab Y.";
   const alice = await asUser(browser, "alice");
   let gate: StoreGate | undefined;
