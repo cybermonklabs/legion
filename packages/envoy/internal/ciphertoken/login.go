@@ -82,11 +82,11 @@ func (r *LoginReader) Read(ctx context.Context, token string) (answer Introspect
 		left = deadline.Sub(r.clock.Now())
 	}
 	left = min(left-loginTravel, oauthwire.MaxLoginLeft)
-	if left < time.Millisecond {
+	if left < -time.Hour {
 		return Introspection{}, "", fmt.Errorf("%w: no time is left to ask it", ErrBrokerUnreachable)
 	}
 	question, err := r.question(ctx, LoginIntrospectPath, url.Values{
-		"token": {token}, oauthwire.FormLeft: {strconv.FormatInt(left.Milliseconds(), 10)},
+		"token": {token}, oauthwire.FormLeft: {strconv.FormatInt(oauthwire.MaxLoginLeft.Milliseconds(), 10)},
 	})
 	if err != nil {
 		return Introspection{}, "", err

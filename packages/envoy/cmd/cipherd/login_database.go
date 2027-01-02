@@ -56,7 +56,6 @@ func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Sto
 }
 
 func (l *loginDatabase) start(ctx context.Context) error {
-	go l.learnID(ctx)
 	if !l.Apart() {
 		return l.prepare(ctx)
 	}
