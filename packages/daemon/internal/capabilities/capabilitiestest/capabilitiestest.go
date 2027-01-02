@@ -6,7 +6,6 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 )
 
@@ -108,20 +107,6 @@ func ThisMachinesClaudeCodePlatform(t testing.TB) ClaudeCodePlatform {
 		t.Fatalf("no Claude Code package runs on GOARCH %s", runtime.GOARCH)
 	}
 	return platform
-}
-
-func ClaudeRoot(t testing.TB, contract string) string {
-	t.Helper()
-	files := map[string]string{
-		"package.json":          `{"name":"@sjawhar/claude-envoy","version":"1.0.0","legion":{"daemonApiVersion":` + contract + `}}`,
-		"dist/envoy-channel.js": "// the channel server\n",
-	}
-	for _, file := range claudelaunch.PluginFiles() {
-		if file != "dist/envoy-channel.js" {
-			files[file] = `{"name":"` + filepath.Base(filepath.Dir(filepath.Dir(file))) + `"}`
-		}
-	}
-	return writeTree(t, files)
 }
 
 func ClaudeCodePin(t testing.TB) string {

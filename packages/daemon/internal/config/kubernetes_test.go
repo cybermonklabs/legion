@@ -249,7 +249,7 @@ func TestLoadForValidationChecksBlockWorkSelection(t *testing.T) {
 		t.Errorf("block work = %+v, want %+v", got, want)
 	}
 
-	cfg, err = LoadForValidation(writeConfigFile(t, kubernetesFile+microVM+work+"}\n"), noEnv)
+	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVM+work+"}\n"), noEnv)
 	if err != nil {
 		t.Fatalf("omitting issues in a project without virtual workspaces: %v", err)
 	}

@@ -35,13 +35,13 @@ esac
 `
 
 type stubs struct {
-	t                           *testing.T
-	bin, home, omp, claude, pin string
+	t                   *testing.T
+	bin, home, omp, pin string
 }
 
 func newStubs(t *testing.T) stubs {
 	t.Helper()
-	s := stubs{t: t, bin: t.TempDir(), home: t.TempDir(), claude: capabilitiestest.ClaudeRoot(t, "1"), pin: capabilitiestest.ClaudeCodePin(t)}
+	s := stubs{t: t, bin: t.TempDir(), home: t.TempDir(), pin: capabilitiestest.ClaudeCodePin(t)}
 	capabilitiestest.InstallBinaries(t, s.bin)
 	s.omp = filepath.Join(t.TempDir(), "omp")
 	if err := os.WriteFile(s.omp, []byte(fakeOmp), 0o755); err != nil {
@@ -135,8 +135,7 @@ func TestCheckImageRendersEveryRowWhenEveryImageRowIsPresent(t *testing.T) {
 		LSP:        s.onPATH("gopls", "typescript-language-server", "pyright-langserver"),
 		CodeGraph:  filepath.Join(s.bin, "codegraph") + " on PATH; @bopstack/pi-codegraph enabled in " + s.lock(),
 		Toolchain:  s.onPATH("go", "gcc", "curl", "wget", "python3", "node", "bun", "uv", "kubectl", "jq", "ssh-keygen", "flock", "psql", "redis-cli", "sqlite3", "nc", "dig") + "; go version go1.27.5 linux/amd64",
-		ClaudeCode: s.claude + " holds dist/envoy-channel.js and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for every rebuilt role plugin; " +
-			s.pin + " pins @anthropic-ai/claude-code " + capabilitiestest.ClaudeCodeVersion + " with the sha512 integrity of " + capabilitiestest.ThisMachinesClaudeCodePlatform(t).Package + "; " +
+		ClaudeCode: s.pin + " pins @anthropic-ai/claude-code " + capabilitiestest.ClaudeCodeVersion + " with the sha512 integrity of " + capabilitiestest.ThisMachinesClaudeCodePlatform(t).Package + "; " +
 			s.onPATH("npm", "node"),
 		RepositoryExtensions: "a claimed session reports it while it runs, so the probe cannot check it; `legion state` renders it: loads the Oh My Pi extensions the repository it works carries",
 		ResourceLimits:       "the daemon reports it from the deployment's configuration: runs within the CPU and memory the deployment's pod resources give it",
@@ -326,25 +325,19 @@ func TestCheckImageNeedsTheCodeGraphCLIAndItsPluginEnabled(t *testing.T) {
 	}
 }
 
-func TestCheckImageNeedsTheClaudePluginThePinAndWhatInstallsFromIt(t *testing.T) {
+func TestCheckImageNeedsTheClaudeCodePinAndWhatInstallsFromIt(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		setup func(s *stubs)
 		want  string
 	}{
-		"no root given": {func(s *stubs) { s.claude = "" }, "no claude-envoy root was given to check"},
-		"no pin given":  {func(s *stubs) { s.pin = "" }, "no Claude Code pin was given to check"},
-		"npm off PATH":  {func(s *stubs) { s.remove("npm") }, "npm is not on PATH"},
-		"no channel server": {func(s *stubs) {
-			os.Remove(filepath.Join(s.claude, "dist", "envoy-channel.js"))
-		}, "holds no dist/envoy-channel.js"},
+		"npm off PATH": {func(s *stubs) { s.remove("npm") }, "npm is not on PATH"},
 		"no lockfile": {func(s *stubs) {
 			os.Remove(filepath.Join(s.pin, "package-lock.json"))
 		}, "the Claude Code pin cannot be read: open "},
-		"all three at once": {func(s *stubs) {
-			os.Remove(filepath.Join(s.claude, "legion", "roles", "architect", "superpowers", ".claude-plugin", "plugin.json"))
+		"both at once": {func(s *stubs) {
 			os.Remove(filepath.Join(s.pin, "package.json"))
 			s.remove("node")
-		}, "holds no legion/roles/architect/superpowers/.claude-plugin/plugin.json"},
+		}, "the Claude Code pin cannot be read: open "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newStubs(t)
@@ -356,8 +349,8 @@ func TestCheckImageNeedsTheClaudePluginThePinAndWhatInstallsFromIt(t *testing.T)
 			if got.Status != StatusMissing || !strings.Contains(got.Detail, testCase.want) {
 				t.Errorf("claude-code state = %+v, want missing saying %q", got, testCase.want)
 			}
-			if name == "all three at once" && strings.Count(got.Detail, "; ") != 2 {
-				t.Errorf("claude-code detail %q, want the plugin, the pin and node named at once", got.Detail)
+			if name == "both at once" && !strings.HasSuffix(got.Detail, "; node is not on PATH") {
+				t.Errorf("claude-code detail %q, want the pin and node named at once", got.Detail)
 			}
 			if err == nil || !strings.Contains(err.Error(), "capability claude-code is missing: ") {
 				t.Errorf("CheckImage = %v, want it to name claude-code", err)

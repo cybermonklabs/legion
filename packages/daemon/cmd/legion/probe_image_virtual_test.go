@@ -154,7 +154,7 @@ func TestProbeImageRequiresVwsdForVirtualWorkspaces(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(bootprobe.ImageProbeRunVariable, bootprobe.ImageProbeRunBoot)
-			img := inImage(t, thisBinarysContract, imageOmp(t))
+			img := inImage(t, imageOmp(t))
 			img.install(t, "jj", "#!/bin/sh\nprintf '%s\\n' '--working-copy <WORKING_COPY>'\n")
 			img.install(t, "git", "#!/bin/sh\nexit 97\n")
 
@@ -188,7 +188,7 @@ func TestProbeImageRequiresVwsdForVirtualWorkspaces(t *testing.T) {
 				if !strings.Contains(stdout.String(), "probe-image: OK") {
 					t.Fatalf("probe-image stdout %q, want a success line", stdout.String())
 				}
-				if marked := strings.Contains(stdout.String(), " vwsd=runnable daemon-api-version="); marked != tc.virtual {
+				if marked := strings.HasSuffix(stdout.String(), " vwsd=runnable\n"); marked != tc.virtual {
 					t.Fatalf("probe-image stdout %q, want vwsd=runnable on the success line: %t", stdout.String(), tc.virtual)
 				}
 				return

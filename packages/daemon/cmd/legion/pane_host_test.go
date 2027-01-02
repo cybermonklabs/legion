@@ -1104,14 +1104,9 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		t.Parallel()
 		row := paneDir(t, under, "gate", 0o777)
 		home := paneDir(t, row, "home", 0o755)
-		profile := filepath.Join(home, ".omp", "profiles", "gate")
-		writePluginManifest(t, filepath.Join(profile, "plugins", "node_modules", "@sjawhar", "pi-legion", "package.json"),
-			`{"name":"@sjawhar/pi-legion","version":"1.57.0","legion":{"daemonApiVersion":`+strconv.Itoa(theGatesContract)+`}}`)
-		writePluginManifest(t, filepath.Join(profile, "plugins", "node_modules", "@sjawhar", "pi-envoy", "package.json"),
-			`{"name":"@sjawhar/pi-envoy","version":"1.57.0"}`)
 		loaded := filepath.Join(row, "loaded")
 		omp := filepath.Join(paneDir(t, row, "bin", 0o755), "omp")
-		if err := execfile.Write(omp, []byte(answersTheLoadProbe(loaded)), 0o755); err != nil {
+		if err := execfile.Write(omp, []byte(answersTheLaunchProbe(loaded)), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		asked := paneuser.GateRequest{
@@ -1130,8 +1125,8 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			return err
 		}
 
-		want := "pi-legion 1.57.0 is installed but not loaded by omp (disabled or unregistered): run OMP_PROFILE=gate omp plugin list"
-		if err := gate(); err == nil || err.Error() != want {
+		want := fmt.Sprintf("the OMP launch command %q loaded no extension that --extension names", shellprefix.Word(omp))
+		if err := gate(); err == nil || !strings.HasPrefix(err.Error(), want) {
 			t.Fatalf("the gate as the pane user = %v, want the refusal %q", err, want)
 		}
 
@@ -1139,9 +1134,9 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := gate(); err != nil {
-			t.Fatalf("the gate as the pane user refused a loaded plugin of its contract: %v", err)
+			t.Fatalf("the gate as the pane user refused an Oh My Pi that loads its probe: %v", err)
 		}
-		passed := "boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy"
+		passed := "boot gate: Oh My Pi starts, and finds each skill and task agent that the prompts of the roles name"
 		if logged := kept.messages(); !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, passed) }) {
 			t.Errorf("the act logged %q, want the gate's own pass line (%q) among them", logged, passed)
 		}
@@ -1307,36 +1302,9 @@ const (
 	carriedFolder  = "--legion-workspaces-acme-widgets-legion-43--"
 )
 
-const theGatesContract = 3
-
-func writePluginManifest(t *testing.T, path, body string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(body+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func answersTheLoadProbe(loaded string) string {
+func answersTheLaunchProbe(loaded string) string {
 	return `#!/bin/sh
-root="$HOME/.omp"
-[ -n "${OMP_PROFILE:-}" ] && root="$root/profiles/$OMP_PROFILE"
-if [ ! -e ` + shellprefix.Literal(loaded) + ` ]; then
-  echo LEGION_PLUGIN_LOADED=no >&2
-  exit 0
-fi
-legion=$(cd "$root/plugins/node_modules/@sjawhar/pi-legion" && pwd -P)
-envoy=$(cd "$root/plugins/node_modules/@sjawhar/pi-envoy" && pwd -P)
-{
-  echo "LEGION_PLUGIN_LOADED=yes"
-  echo "LEGION_PLUGIN_LOADED_FROM=file://$legion/dist/legion.js?mtime=1"
-  echo "LEGION_PLUGIN_ENVOY_INTERFACE=1"
-  echo "LEGION_ENVOY_INTERFACE=1"
-  echo "LEGION_ENVOY_LOADED_FROM=file://$envoy/dist/envoy.js?mtime=1"
-} >&2
-exit 0
+[ ! -e ` + shellprefix.Literal(loaded) + ` ] || echo LEGION_LAUNCH_PROBE=loaded >&2
 `
 }
 
