@@ -156,15 +156,14 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		t.Fatal("the saved failure did not move to the rank durable")
 	}
 	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target.sequence != int64(issueSent.Sequence) {
-		t.Fatalf("target = %s, %v; want %d, the last message on the Dispatch filters: the GitHub, wake and stored notice messages and the other project's private one after it (through %d) are on none of them",
-			target, err, issueSent.Sequence, foreignSent.Sequence)
+	if err != nil || target.sequence != int64(foreignSent.Sequence) {
+		t.Fatalf("Dispatch cut = %s, %v; want the committed boundary through %d", target, err, foreignSent.Sequence)
 	}
 	if _, err := stream.Consumer(ctx, githubConsumerName(spec.Project)); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		t.Fatalf("the new daemon opened the retired GitHub intake lane: %v", err)
 	}
-	if position, err := consumers.ReconcilePosition(ctx, NoBarrier()); err != nil || position.Idle {
-		t.Fatalf("Dispatch position = %+v, %v, want pending backlog", position, err)
+	if position, err := consumers.ReconcilePosition(ctx, target); err != nil || position.Reached(target) {
+		t.Fatalf("Dispatch position = %+v, %v, want the cut held by pending backlog", position, err)
 	}
 	waiting := 0
 	for _, lag := range consumers.Lag(ctx) {
@@ -206,8 +205,8 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		}
 		want[kind]--
 	}
-	if pos, err := consumers.ReconcilePosition(ctx, NoBarrier()); err != nil || !pos.Idle {
-		t.Fatalf("idle Dispatch read = %+v, %v", pos, err)
+	if pos, err := consumers.ReconcilePosition(ctx, target); err != nil || !pos.Reached(target) {
+		t.Fatalf("Dispatch position = %+v, %v, want the cut reached without applying any foreign message", pos, err)
 	}
 	stop()
 	select {

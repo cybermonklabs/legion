@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Startup and repository recovery no longer ask JetStream to find the last message on each
+  Dispatch filter. The daemon takes one committed boundary and still waits for its own readers
+  to handle matching messages through that boundary before it admits held issues.
+time: 2027-01-02T12:51:07Z
+custom:
+  Issue: dispatch-recovery-stream-cut

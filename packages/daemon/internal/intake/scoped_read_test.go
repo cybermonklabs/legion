@@ -109,7 +109,7 @@ func TestScopedReadConfirmsAbsenceAtTheStreamLeader(t *testing.T) {
 	}
 }
 
-func TestScopedReadFindsTheLastMessageOnItsFilterAtTheStreamLeader(t *testing.T) {
+func TestSharedReadFindsTheLastMessageOnItsFilterAtTheStreamLeader(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	cluster := testnatsinprocess.StartCluster(t, 3)
@@ -130,14 +130,98 @@ func TestScopedReadFindsTheLastMessageOnItsFilterAtTheStreamLeader(t *testing.T)
 		Config: jetstream.ConsumerConfig{FilterSubject: "notifications.dispatch.issue.>"},
 	}
 	var reads scopedReads
-	if last, err := reads.lastStored(ctx, js, info); err != nil || last != 0 {
+	if last, err := reads.lastStoredOnFilters(ctx, js, info, true); err != nil || last != 0 {
 		t.Fatalf("the last message of a filter with none stored = %d, %v; want none", last, err)
 	}
 	publish(t, js, "notifications.dispatch.issue.ACME-1.issue.updated", []byte("the project's own issue"))
 	last := publish(t, js, "notifications.dispatch.issue.PEER-2.issue.updated", []byte("another project's public issue"))
 	publish(t, js, "private.PEER.notifications.dispatch.issue.PEER-3.issue.updated", []byte("another project's private issue"))
 	publish(t, js, "notifications.github.acme.widget.pr.42", []byte("another family's message"))
-	if got, err := reads.lastStored(ctx, js, info); err != nil || got != last.Sequence {
+	if got, err := reads.lastStoredOnFilters(ctx, js, info, true); err != nil || got != last.Sequence {
 		t.Fatalf("the filter's last message = %d, %v; want %d: the later messages are on other filters", got, err, last.Sequence)
 	}
+}
+
+func TestScopedDispatchCutDoesNotWaitForAnotherMatch(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.Scoped = true
+	cluster := testnatsinprocess.StartCluster(t, 3)
+	conn, err := nats.Connect(cluster.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{
+		Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"},
+		Replicas: 3, Storage: jetstream.FileStorage,
+	})
+	const issue = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
+	consumers := &Consumers{spec: spec, js: js}
+	for _, row := range []struct{ name, filter string }{
+		{dispatchConsumerName(spec.Project), "notifications.dispatch.issue.>"},
+		{"legion-go-CAPTURE-private-dispatch", "private.CAPTURE.notifications.dispatch.issue.>"},
+		{"legion-go-CAPTURE-private-project", "private.CAPTURE.notifications.dispatch.project.CAPTURE.project.updated"},
+	} {
+		durable, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
+			Durable: row.name, FilterSubject: row.filter, AckPolicy: jetstream.AckExplicitPolicy,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		consumers.lanes = append(consumers.lanes, intakeLane{consumer: durable, progress: newConsumerProgress(row.name), dispatch: true})
+	}
+	decoy := func() *jetstream.PubAck {
+		return publish(t, js, "private.PEER.notifications.dispatch.issue.PEER-3.issue.updated", []byte(`{}`))
+	}
+	reconcile := func(want *jetstream.PubAck, reached bool) RecoveryBarrier {
+		t.Helper()
+		target, position, err := consumers.ReconcileDispatch(ctx)
+		if err != nil || target.sequence != int64(want.Sequence) || position.Reached(target) != reached {
+			t.Fatalf("after publish %d: cut sequence %d, position %+v, error %v; want cut %d and reached %t",
+				want.Sequence, target.sequence, position, err, want.Sequence, reached)
+		}
+		if target.String() != "stream cut" || target.LogValue().String() != "stream cut" {
+			t.Fatal("formatting the barrier exposes its shared stream sequence")
+		}
+		return target
+	}
+	reconcile(decoy(), true)
+	sent := publish(t, js, issue, []byte(`{}`))
+	open := consumers.lanes[0].consumer
+	msg, err := open.Next(jetstream.FetchContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := msg.Metadata()
+	if err != nil || meta.Sequence.Stream != sent.Sequence {
+		t.Fatalf("in-flight delivery = %+v, %v; want %d", meta, err, sent.Sequence)
+	}
+	cut := reconcile(decoy(), false)
+	publish(t, js, "private.CAPTURE."+issue, []byte(`{}`))
+	foreign := decoy()
+	if err := msg.DoubleAck(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if position, err := consumers.DispatchPosition(ctx, cut); err != nil || !position.Reached(cut) {
+		t.Fatalf("a post-cut delivery holds the earlier cut: position %+v, error %v", position, err)
+	}
+	reconcile(foreign, false)
+	private, err := consumers.lanes[1].consumer.Next(jetstream.FetchContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := private.DoubleAck(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(foreign, true)
+	if err := stream.DeleteMsg(ctx, foreign.Sequence); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(foreign, true)
 }

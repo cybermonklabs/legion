@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,11 +21,14 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -410,6 +414,103 @@ func TestABootedDaemonTakesTheScopedIntakeAcrossAReconnect(t *testing.T) {
 				t.Errorf("the hub refused the daemon:\n%s", strings.Join(refused, "\n"))
 			}
 		})
+	}
+}
+
+func TestAScopedBootKeepsAdmissionHeldAfterARefusedRepositoryCut(t *testing.T) {
+	t.Parallel()
+	r, hub := newScopedBusRig(t, "-")
+	const stream = "ENVOY_NOTIFICATIONS"
+	const creates = "$JS.API.CONSUMER.CREATE." + stream + "."
+	project := r.cfg.Project
+	lane := consumernames.DaemonConsumerName(project, consumernames.DaemonPrivateProject)
+	cut := creates + lane + "-probe-leader.private." + project + ".notifications.dispatch.project." + project + ".project.updated"
+	upstream, err := url.Parse(hub.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := testnats.NewRefusingProxy(t, upstream.Host, cut)
+	r.cfg.NatsURLs = []string{"nats://" + proxy.Addr}
+
+	ctx := testwait.Context(t)
+	conn := r.js.Conn()
+	watch, err := conn.SubscribeSync(creates + ">")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = watch.Unsubscribe() })
+	if err := conn.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	key := r.key(1)
+	r.board.show(key, "todo")
+	r.board.sequence(key, "A1", 1)
+	r.board.feed(key, 1)
+	r.boot(func(o *overrides) {
+		o.readRetry = &bootprobe.Retry{Initial: 500 * time.Millisecond, Max: 2 * time.Second}
+	})
+	testwait.Eventually(t, "the recovery of the boot's owed repository to fail on its refused cut", func() bool {
+		return slices.ContainsFunc(r.lines(notRecovered+"; recovering them again", map[string]any{
+			"repositories": []string{liveRepo},
+		}), func(line map[string]any) bool {
+			cause, _ := line["error"].(string)
+			return strings.Contains(cause, "read the committed stream cut with the stream leader")
+		})
+	})
+	if calls := proxy.Refused(cut); calls == 0 {
+		t.Fatal("the failed recovery never sent the cut that the proxy refuses")
+	}
+	if slices.Contains(slotHolders(t, r.st.Pool()), key) {
+		t.Fatalf("%s was admitted after the repository's notification cut failed", key)
+	}
+	ack, err := r.js.Publish(ctx, "private.PEER.notifications.dispatch.issue.PEER-1.issue.updated", []byte(`{}`))
+	if err != nil || ack.Stream != stream || ack.Sequence == 0 {
+		t.Fatalf("the stream did not acknowledge an independent publish while recovery was blocked: ack %+v, error %v", ack, err)
+	}
+	proxy.Allow(cut)
+	testwait.Eventually(t, key+" to hold a slot after the repository recovers", func() bool {
+		return slices.Contains(slotHolders(t, r.st.Pool()), key)
+	})
+	testwait.Eventually(t, "the daemon to serve ready after recovery", func() bool {
+		status, _ := r.d.request(http.MethodGet, "/readyz", nil, false)
+		return status == http.StatusOK
+	})
+	if err := conn.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pending, _, err := watch.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seenDurable, seenCut := false, false
+	for range pending {
+		msg, err := watch.NextMsgWithContext(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name, _, _ := strings.Cut(strings.TrimPrefix(msg.Subject, creates), ".")
+		seenDurable = seenDurable || name == lane
+		if !strings.HasSuffix(name, "-probe-leader") {
+			continue
+		}
+		var request struct {
+			Config jetstream.ConsumerConfig `json:"config"`
+		}
+		if err := json.Unmarshal(msg.Data, &request); err != nil {
+			t.Fatal(err)
+		}
+		if request.Config.DeliverPolicy == jetstream.DeliverLastPolicy {
+			t.Errorf("scoped boot recovery searched retained notifications through %s", name)
+		}
+		if msg.Subject == cut && request.Config.DeliverPolicy == jetstream.DeliverNewPolicy {
+			seenCut = true
+		}
+	}
+	if !seenDurable {
+		t.Fatal("the notification watcher saw no request to open the private-project consumer at boot")
+	}
+	if !seenCut {
+		t.Fatal("boot recovery admitted the issue without asking the stream leader for a new-delivery boundary")
 	}
 }
 

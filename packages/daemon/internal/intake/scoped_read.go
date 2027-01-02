@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -131,11 +132,29 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 	return meta.Sequence.Stream, nil
 }
 
-func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {
-	if info == nil || info.Name == "" || info.Stream == "" || info.Config.FilterSubject == "" || len(info.Config.FilterSubjects) != 0 {
-		return 0, errors.New("a scoped last-message read needs a named consumer with one FilterSubject")
+func (p *scopedReads) streamCut(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (int64, error) {
+	if info == nil || info.Name == "" || info.Stream == "" || info.Config.FilterSubject == "" ||
+		strings.ContainsAny(info.Config.FilterSubject, "*>") || len(info.Config.FilterSubjects) != 0 {
+		return 0, errors.New("a Dispatch stream cut needs a named consumer with one exact filter")
 	}
-	return p.lastStoredOnFilters(ctx, js, info, false)
+	ctx, cancel := context.WithTimeout(ctx, scopedProbeReadBound)
+	defer cancel()
+	name := info.Name + "-probe"
+	slot := p.slot(name)
+	select {
+	case slot <- struct{}{}:
+		defer func() { <-slot }()
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	answer, err := leaderProbe(ctx, js, info, name+"-leader", jetstream.DeliverNewPolicy, 0)
+	if err != nil {
+		return 0, fmt.Errorf("read the committed stream cut with the stream leader: %w", err)
+	}
+	if answer.AckFloor.Consumer != 0 || answer.AckFloor.Stream != answer.Delivered.Stream || answer.AckFloor.Stream > math.MaxInt64 {
+		return 0, errors.New("the stream leader did not confirm the initial stream cut")
+	}
+	return int64(answer.AckFloor.Stream), nil
 }
 
 func (p *scopedReads) lastStoredOnFilters(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, confirmEmpty bool) (uint64, error) {

@@ -62,6 +62,11 @@ func repositoryRigJS(t *testing.T, installs *installations, opts ...func(*workfl
 
 func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*workflowRuntime)) (*workflowRuntime, *repositoryDispatch, *installations, jetstream.Stream, jetstream.JetStream) {
 	t.Helper()
+	return bootingRepositoryRigWithIntake(t, installs, false, opts...)
+}
+
+func bootingRepositoryRigWithIntake(t *testing.T, installs *installations, scoped bool, opts ...func(*workflowRuntime)) (*workflowRuntime, *repositoryDispatch, *installations, jetstream.Stream, jetstream.JetStream) {
+	t.Helper()
 	ctx := context.Background()
 	conn := testnats.Connect(t, workflowNATS(t))
 	js, err := jetstream.New(conn)
@@ -71,6 +76,13 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if scoped {
+		cfg := stream.CachedInfo().Config
+		cfg.Subjects = append(cfg.Subjects, "private.*.notifications.>")
+		if stream, err = js.UpdateStream(ctx, cfg); err != nil {
+			t.Fatal(err)
+		}
 	}
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@main", "zeta/tools": "zeta/tools@main", "orbit/gadgets": "orbit/gadgets@main"})
 	client := &repositoryDispatch{outboxDispatch: outboxDispatch{t: t}}
@@ -108,7 +120,7 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{Project: "LEGION", Logger: quietLogger(),
+	if w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{Project: "LEGION", Logger: quietLogger(), Scoped: scoped,
 		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond, PrepareRepository: w.prepareRepository,
 		ReadDispatchEvent: w.dispatch.IssueEvent, ReadDispatchProjectEvent: w.dispatch.ProjectEvent}); err != nil {
 		t.Fatal(err)
@@ -905,10 +917,21 @@ func TestARecoveryWhoseListingFailsIsTriedAgain(t *testing.T) {
 
 func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 	t.Parallel()
+	testRecoveryWhileTheConsumerIsBehind(t, false)
+}
+
+func TestAScopedRecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
+	t.Parallel()
+	testRecoveryWhileTheConsumerIsBehind(t, true)
+}
+
+func testRecoveryWhileTheConsumerIsBehind(t *testing.T, scoped bool) {
+	t.Helper()
 	ctx := context.Background()
 	installs := &installations{}
 	installs.setFailing(errors.New("GitHub answered 502"), "implement zeta/tools")
-	w, client, installs, _, js := repositoryRigJS(t, installs, quickInstallReads)
+	w, client, installs, _, js := bootingRepositoryRigWithIntake(t, installs, scoped, quickInstallReads)
+	startRefresher(t, w)
 	engine, admission := rigHandlers(w)
 	w.bootID, w.holdPollInterval = "behind-boot", 10*time.Millisecond
 	startFixtureRankReader(t, w)
@@ -918,6 +941,11 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 	if _, err := js.Publish(ctx, "notifications.dispatch.issue."+unrelated+".issue.updated",
 		client.events.shelve(t, retainedIssueEnvelope(t, unrelated, 1499, 1, "backlog", map[string]string{"kind": "user", "id": "a-person"}, &repo))); err != nil {
 		t.Fatal(err)
+	}
+	if scoped {
+		if _, err := js.Publish(ctx, "private.PEER.notifications.dispatch.issue.PEER-1.issue.updated", []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	deliver(t, w, client, issue(first, "zeta/tools", "todo", true, "", 1))
 	serveAndRecover(t, w, installs)

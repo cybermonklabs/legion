@@ -84,6 +84,13 @@ go_library(
     ],
 )
 
+_DISPATCH_RECOVERY = [
+    "TestAReadThatSeesTwoConsumersGivesNoTargetAndNoPosition",
+    "TestScopedDaemonIntakePreservesBacklogAndReadsNoStreamInfo",
+    "TestScopedDispatchCutDoesNotWaitForAnotherMatch",
+    "TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo",
+]
+
 _INTAKE_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:files_fixtures_checks_settlement_any",
     "//packages/contracts:files_fixtures_github_envelopes_any",
@@ -210,7 +217,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(CHECK_STATES_TESTS + _SOURCE_WALK + _PARENT_CHANGE_HINT),
+        anchored(CHECK_STATES_TESTS + _SOURCE_WALK + _PARENT_CHANGE_HINT + _DISPATCH_RECOVERY),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/intake/intake_test.tsv",
     data = _INTAKE_TEST_DATA,  # keep
@@ -339,6 +346,20 @@ go_test_part(
     env = {},
     services = [],
     tags = [],
+)
+
+# keep
+go_test_part(
+    name = "intake_dispatch_recovery_test",
+    size = "small",
+    of = "intake_test",
+    args = [
+        "-test.run",
+        anchored(_DISPATCH_RECOVERY),
+        "-test.v",
+    ],
+    deadline = 120,
+    shared = True,
 )
 
 # keep

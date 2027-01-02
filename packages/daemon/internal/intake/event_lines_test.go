@@ -101,7 +101,7 @@ func TestAScopedIntakeWritesOneLineForAnEventItSkipsAndForAPrivateOne(t *testing
 
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAScopedReadWritesALineForEachAnswerThatItsProbesNameIsTaken(t *testing.T) {
-	const logical, filter = "legion-go-CAPTURE-dispatch", "notifications.dispatch.issue.>"
+	const logical, filter = "legion-go-CAPTURE-private-wake", "private.CAPTURE.notifications.legion.wake"
 	for _, row := range []struct {
 		caller, probe string
 		read          func(context.Context, jetstream.JetStream, *jetstream.ConsumerInfo) (uint64, error)
@@ -110,15 +110,16 @@ func TestAScopedReadWritesALineForEachAnswerThatItsProbesNameIsTaken(t *testing.
 			return new(scopedReads).firstStoredAfter(ctx, js, info, 0)
 		}},
 		{"leaderProbe", logical + "-probe-leader", func(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {
-			return new(scopedReads).lastStored(ctx, js, info)
+			cut, err := new(scopedReads).streamCut(ctx, js, info)
+			return uint64(cut), err
 		}},
 	} {
 		t.Run(row.caller, func(t *testing.T) {
 			lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
 			ctx := testwait.Context(t)
 			js := testnats.JetStream(t)
-			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
-			stored := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", []byte("the filter's one message"))
+			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"private.*.notifications.legion.wake"}})
+			stored := publish(t, js, filter, []byte("the filter's one message"))
 			if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
 				Name: row.probe, Description: "an earlier probe", FilterSubject: filter,
 				AckPolicy: jetstream.AckNonePolicy, InactiveThreshold: time.Minute,
