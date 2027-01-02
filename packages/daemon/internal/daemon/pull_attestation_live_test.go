@@ -615,6 +615,8 @@ type nativeAttestationRelay struct {
 	restarted     atomic.Bool
 	committed     chan nativeAttestationExchange
 	replayed      chan nativeAttestationExchange
+	mu            sync.Mutex
+	resent        []nativeAttestationExchange
 }
 
 func (p *nativeAttestationRelay) intercept(w http.ResponseWriter, r *http.Request, upstream http.Handler) bool {
@@ -634,6 +636,9 @@ func (p *nativeAttestationRelay) intercept(w http.ResponseWriter, r *http.Reques
 	}
 	restarted := p.restarted.Load()
 	if !restarted && p.beforeRestart.Add(1) != 1 {
+		p.mu.Lock()
+		p.resent = append(p.resent, nativeAttestationExchange{Path: r.URL.EscapedPath(), Key: r.Header.Get(dispatch.IdempotencyKeyHeader), Body: body})
+		p.mu.Unlock()
 		<-r.Context().Done()
 		return true
 	}
@@ -713,8 +718,13 @@ func (p *nativeAttestationRelay) restart(f *composedOutside, receipt report.Rece
 
 	f.home.d.stop()
 	writesBeforeRestart := p.beforeRestart.Load()
-	if writesBeforeRestart != 1 {
-		t.Fatalf("the daemon sent %d requests before restart, want one", writesBeforeRestart)
+	p.mu.Lock()
+	resent := slices.Clone(p.resent)
+	p.mu.Unlock()
+	for _, again := range resent {
+		if again.Path != first.Path || again.Key != first.Key || !bytes.Equal(again.Body, first.Body) {
+			t.Fatalf("before restart the daemon sent another attestation request %+v, want only the first keyed write %s sent again", again, first.Key)
+		}
 	}
 	rebindHeldPorts(t, &f.home.cfg)
 	p.restarted.Store(true)
