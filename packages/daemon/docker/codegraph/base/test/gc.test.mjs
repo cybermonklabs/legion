@@ -1,13 +1,14 @@
 // gc of the pod store (R5): its rules on stored bases, the store setting, and the loop's pass.
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { loopPass } from "../lib/gc.mjs";
 import { collectRepository, storeRoot } from "../lib/podstore.mjs";
-import { ID, REPO } from "./flow-helpers.mjs";
+import { ENGINE, ID, REPO } from "./flow-helpers.mjs";
 import { env, run, tmpdir } from "./helpers.mjs";
-import { ENGINE2, fakeBase, gen, generationsIn, holdBase } from "./store-helpers.mjs";
+import { ENGINE2, fakeBase, gen, generationsIn, holdBase, lockStore } from "./store-helpers.mjs";
 
 test("gc keeps the newest base of each engine and each held base, and deletes the others; a withdrawn base is never the newest", async () => {
   const store = path.join(tmpdir("cgb-rules."), "store");
@@ -92,4 +93,42 @@ test("a loop pass runs each hook before gc, and a failing hook stops neither the
   ]);
   assert.equal(result.deleted, 1);
   assert.deepEqual(generationsIn(store), [newer], "gc ran after the hooks");
+});
+
+test("a repository whose gc pass fails is reported, and the pass goes on to the repositories after it", async () => {
+  const e = env({ CODEGRAPH_BASES_STORE_LOCK_WAIT_SECONDS: "1" });
+  const store = e.CODEGRAPH_BASES_STORE;
+  // FIRST comes ahead of REPO in the pass; a process holds FIRST's store lock, so its pass cannot take it.
+  const FIRST = "github.com/aaaa/first";
+  const firstBases = path.join(store, ENGINE, ...FIRST.split("/"), "7", "bases", gen(9));
+  fs.mkdirSync(firstBases, { recursive: true });
+  fs.writeFileSync(path.join(firstBases, "codegraph.db"), "");
+  fs.writeFileSync(
+    path.join(firstBases, "entry.json"),
+    JSON.stringify({ entry: { generation: gen(9) } })
+  );
+  const unused = fakeBase(store, gen(1), 1);
+  const newer = fakeBase(store, gen(2), 2);
+  const locker = await lockStore(store, FIRST, 7);
+  try {
+    const result = run(["gc"], e);
+    assert.equal(
+      result.code,
+      1,
+      `gc reports the failed repository: ${result.stdout}${result.stderr}`
+    );
+    assert.equal(result.json?.state, "partial", result.stdout);
+    assert.deepEqual(
+      result.json.failed.map((f) => [f.repo, f.repositoryId]),
+      [[FIRST, 7]]
+    );
+    assert.deepEqual(
+      generationsIn(store),
+      [newer],
+      `REPO's pass ran after FIRST's failed: ${unused} is gone`
+    );
+  } finally {
+    locker.child.kill("SIGTERM");
+    await locker.ended;
+  }
 });

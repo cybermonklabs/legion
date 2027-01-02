@@ -184,6 +184,25 @@ export async function holdBase(store, generation, engine = ENGINE1) {
   return { child, ended };
 }
 
+// A process that holds a repository's store lock until it ends, as a stuck holder does. Returns { child, ended }.
+export async function lockStore(store, repo, repositoryId) {
+  const code = `
+    const { lockFile } = await import(${JSON.stringify(HOLDS)});
+    const { storeLockPath } = await import(${JSON.stringify(PODSTORE)});
+    globalThis.lock = await lockFile(storeLockPath(${JSON.stringify(store)}, ${JSON.stringify(repo)}, ${repositoryId}), {});
+    process.stdout.write("locked\\n");
+    setInterval(() => {}, 1000);`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", code], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const ended = new Promise((resolve) => child.on("close", resolve));
+  await new Promise((resolve, reject) => {
+    child.stdout.on("data", (d) => String(d).includes("locked") && resolve());
+    child.on("close", () => reject(new Error("the locker ended before it took the lock")));
+  });
+  return { child, ended };
+}
+
 // Puts the published base of generation into store as a pod step's download leaves it (verified bytes, mode 0400 and
 // the record of the index entry and bucket it came from), in this process: a faster seed than a pod step.
 export async function seedDirect(e, generation, store, extra = {}, bucket = "west") {

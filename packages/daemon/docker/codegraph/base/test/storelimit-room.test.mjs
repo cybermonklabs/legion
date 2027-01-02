@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { HISTORY, publish } from "./flow-helpers.mjs";
 import { checkoutAt, env, repo, run, tmpdir } from "./helpers.mjs";
-import { generationsIn, MiB, pad, seedDirect, storeBytes } from "./store-helpers.mjs";
+import { generationsIn, MiB, newest, pad, seedDirect, storeBytes } from "./store-helpers.mjs";
 
 function built(e, dir, extra, commit) {
   const result = publish({ ...e, ...extra }, dir, commit);
@@ -71,13 +71,45 @@ test("R7's free-space test comes after gc: the bytes of an unused base make room
     "CONTROL: with 5 MiB free after gc, C does not fit, and the cached N is used"
   );
 
+  // C's download writes 20 MiB (its raw copy in the store and one in the checkout): it fits only once gc deletes U.
   const store = await seeded("room");
   const result = run(["prepare", checkoutAt(dir, commits[3])], {
     ...e,
     CODEGRAPH_BASES_STORE: store,
-    CODEGRAPH_BASES_TEST_VOLUME_BYTES: String(storeBytes(store) + 5 * MiB),
+    CODEGRAPH_BASES_TEST_VOLUME_BYTES: String(storeBytes(store) + 11 * MiB),
   });
-  assert.equal(result.code, 0, `5 MiB free, and 10 more once gc deletes U: ${result.stdout}`);
+  assert.equal(result.code, 0, `11 MiB free, and 10 more once gc deletes U: ${result.stdout}`);
   assert.deepEqual([result.json.generation, result.json.source], [C, "bucket"]);
   assert.ok(!generationsIn(store).includes(U), "gc deleted the unused base");
+});
+
+test("R7's free-space test counts both raw copies of a download: room for one copy and the reserve is disk-low", async () => {
+  const reserve = MiB;
+  const e = env({ CODEGRAPH_BASES_GC_LOOP: "off", CODEGRAPH_BASES_RESERVE_BYTES: String(reserve) });
+  const { dir, commits } = repo(HISTORY);
+  const C = built(e, dir, {}, commits[0]);
+  const raw = await pad(e, C, 10 * MiB);
+  const compressed = (await newest(e)).database.size;
+  assert.ok(compressed < raw, `CONTROL: the compressed object (${compressed}) is smaller than raw (${raw})`);
+  // R7: the raw bytes that the step writes (once into the store, once into the checkout) plus the reserve.
+  const stepBytes = 2 * raw + reserve;
+  const oneCopy = storeOf("one-copy");
+  const short = run(["prepare", checkoutAt(dir, commits[1])], {
+    ...e,
+    CODEGRAPH_BASES_STORE: oneCopy,
+    CODEGRAPH_BASES_TEST_VOLUME_BYTES: String(raw + reserve + MiB / 2),
+  });
+  assert.equal(short.code, 4, `room for one raw copy and the reserve only: ${short.stdout}`);
+  assert.equal(short.json.state, "disk-low");
+  assert.equal(short.json.needBytes, stepBytes, "disk-low names the bytes the step writes");
+  assert.deepEqual(generationsIn(oneCopy), [], "nothing downloaded");
+
+  const both = storeOf("both-copies");
+  const result = run(["prepare", checkoutAt(dir, commits[1])], {
+    ...e,
+    CODEGRAPH_BASES_STORE: both,
+    CODEGRAPH_BASES_TEST_VOLUME_BYTES: String(stepBytes + MiB / 2),
+  });
+  assert.equal(result.code, 0, `room for both copies and the reserve: ${result.stdout}`);
+  assert.deepEqual([result.json.generation, result.json.source], [C, "bucket"]);
 });

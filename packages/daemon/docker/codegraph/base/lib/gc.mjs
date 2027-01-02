@@ -13,8 +13,9 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { engineRoot, readEngine } from "./engine.mjs";
 import { isHeld, processAlive, procStat } from "./holds.mjs";
-import { collectRepository, storeRepositories, storeRoot } from "./podstore.mjs";
+import { collectRepository, storeRepositories, storeRoot, storeState } from "./podstore.mjs";
 
 export const INTERVAL_MS = 30 * 60 * 1000;
 const SLICE_MS = 5000;
@@ -40,15 +41,38 @@ export function withdrawalMarks(_env) {
   return () => false;
 }
 
-// One gc pass over every repository of the store at root.
-export async function collectStore(root, { isWithdrawn } = {}) {
+// gc's own engine (spec v46 R5's exception): the engine of the pod's CodeGraph under this environment, as the pod step
+// reads it. null when it cannot be read; gc then applies R5 alone.
+function ownEngine(env) {
+  try {
+    return readEngine(engineRoot(env), env).hash;
+  } catch {
+    return null;
+  }
+}
+
+function lockWaitSeconds(env) {
+  return Number(env?.CODEGRAPH_BASES_STORE_LOCK_WAIT_SECONDS) || undefined;
+}
+
+// One gc pass over every repository of the store at root. A repository whose pass fails (its lock, the filesystem) is
+// listed in failed, and the pass goes on to the next one. engineHash: gc's own engine.
+export async function collectStore(root, { isWithdrawn, waitSeconds, engineHash } = {}) {
   const repositories = [];
+  const failed = [];
   for (const { repo, repositoryId } of storeRepositories(root))
-    repositories.push(await collectRepository(root, repo, repositoryId, { isWithdrawn }));
+    try {
+      repositories.push(
+        await collectRepository(root, repo, repositoryId, { isWithdrawn, waitSeconds, engineHash })
+      );
+    } catch (error) {
+      failed.push({ repo, repositoryId, error: String(error?.message ?? error) });
+    }
   return {
-    state: "ok",
+    state: failed.length > 0 ? "partial" : "ok",
     store: root,
     repositories,
+    failed,
     deleted: repositories.reduce((n, r) => n + r.deleted.length, 0),
     stagingDeleted: repositories.reduce((n, r) => n + r.stagingDeleted, 0),
   };
@@ -69,7 +93,14 @@ export async function loopPass({
       hookResults.push({ ok: false, error: String(error?.message ?? error) });
     }
   }
-  return { ...(await collectStore(root, { isWithdrawn })), hooks: hookResults };
+  return {
+    ...(await collectStore(root, {
+      isWithdrawn,
+      waitSeconds: lockWaitSeconds(env),
+      engineHash: ownEngine(env),
+    })),
+    hooks: hookResults,
+  };
 }
 
 function readState(root) {
@@ -154,6 +185,7 @@ async function runLoop(env) {
           kept: r.kept,
         })),
         hooks: result.hooks,
+        failed: result.failed,
       };
       state.lastError = null;
     } catch (error) {
@@ -175,9 +207,22 @@ async function runLoop(env) {
 export async function main(args, env) {
   const [command, ...rest] = args;
   if (command === "gc") {
-    const result = await collectStore(storeRoot(env), { isWithdrawn: withdrawalMarks(env) });
+    const result = await collectStore(storeRoot(env), {
+      isWithdrawn: withdrawalMarks(env),
+      waitSeconds: lockWaitSeconds(env),
+      engineHash: ownEngine(env),
+    });
     process.stdout.write(`${JSON.stringify(result)}\n`);
-    return 0;
+    return result.failed.length > 0 ? 1 : 0;
+  }
+  if (command === "store-state") {
+    // One JSON line whatever the flags; --json names that form for the census scripts.
+    const result = await storeState(storeRoot(env), {
+      isWithdrawn: withdrawalMarks(env),
+      waitSeconds: lockWaitSeconds(env),
+    });
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    return { ok: 0, partial: 1 }[result.state] ?? 3;
   }
   if (rest.includes("--run")) return runLoop(env);
   if (rest.includes("--ensure")) {
