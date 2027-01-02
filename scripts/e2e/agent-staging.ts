@@ -1029,11 +1029,12 @@ function programsIn(processes: Process[]) {
     return {
       role: known.role,
       agent,
-      program: claude
-        ? "claude-code"
-        : omp.length > 0
-          ? "omp"
-          : [...new Set(tops.map(({ name }) => name))].sort().join(", "),
+      program:
+        claude && program.some(({ name }) => name === "claude")
+          ? "claude-code"
+          : omp.length > 0
+            ? "omp"
+            : [...new Set(tops.map(({ name }) => name))].sort().join(", "),
       pids: program.map(({ pid }) => pid),
       generation: known.generation,
       processes: own.length,
@@ -1876,15 +1877,28 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
 }
 
 type Comment = {
-  issue_key: string;
   created_at: string;
   body: string;
-  deliveries: { attempt: number; state: string; error?: string | null }[];
+  reply_to: string | null;
+  mentions: { target: string }[];
+  deliveries: {
+    attempt: number;
+    session_id: string | null;
+    state: string;
+    error?: string | null;
+  }[];
 };
-function commentsIn(page: { items: Comment[]; total: number }, issue: string) {
-  if (page.total > page.items.length) throw new Error("the agent has more comments than one page");
+function commentsIn(page: { items: Comment[]; total: number }, session: string) {
+  if (page.total > page.items.length) throw new Error("the issue has more comments than one page");
   return page.items
-    .filter((comment) => comment.issue_key === issue)
+    .map((comment) => ({
+      ...comment,
+      named: comment.mentions.some(({ target }) => target === `session:${session}`),
+      deliveries: comment.deliveries.filter(({ session_id: to }) => to === session),
+    }))
+    .filter(
+      ({ reply_to: to, named, deliveries }) => to === null && (named || deliveries.length > 0)
+    )
     .map(({ created_at: at, body: text, deliveries }) => {
       const last = deliveries.toSorted((a, b) => a.attempt - b.attempt).at(-1);
       return { at, text, state: last?.state ?? null, error: last?.error ?? null };
@@ -1893,8 +1907,8 @@ function commentsIn(page: { items: Comment[]; total: number }, issue: string) {
 async function commentsOf(issue: string, role: string) {
   const session = await holderOf(issue, role);
   if (!session) throw new Error(`there is no session of the ${role}`);
-  const path = `/api/v2/agents/${encodeURIComponent(session)}/comments?limit=200`;
-  return commentsIn(JSON.parse(await dispatch("api", "--path", path)), issue);
+  const path = `/api/v2/issues/${issue}/comments?limit=200`;
+  return commentsIn(JSON.parse(await dispatch("api", "--path", path)), session);
 }
 
 async function holderOf(issue: string, role: string): Promise<string | undefined> {
@@ -2280,24 +2294,35 @@ async function selfTest() {
     payload: '{"reason":"no final answer yet"}',
     dedupe_key: "k-copy",
   });
-  const written = { issue_key: "T-1", created_at: "t", body: "b" };
-  const failed = { attempt: 1, state: "failed", error: "no" };
+  const mine = { session_id: "s" };
+  const written = {
+    created_at: "t",
+    body: "b",
+    reply_to: null,
+    mentions: [{ target: "session:s" }],
+  };
+  const failed = { ...mine, attempt: 1, state: "failed", error: "no" };
   same(
     "the comments to an agent",
     commentsIn(
       {
         items: [
-          { ...written, deliveries: [{ attempt: 2, state: "sent", error: null }, failed] },
+          { ...written, deliveries: [{ ...mine, attempt: 2, state: "sent", error: null }, failed] },
           { ...written, deliveries: [] },
-          { ...written, issue_key: "T-2", deliveries: [failed] },
+          { ...written, deliveries: [{ ...failed, session_id: "other" }] },
+          { ...written, mentions: [{ target: "role:r" }], deliveries: [failed] },
+          { ...written, mentions: [{ target: "session:other" }], deliveries: [] },
+          { ...written, reply_to: "first", deliveries: [failed] },
         ],
-        total: 3,
+        total: 6,
       },
-      "T-1"
+      "s"
     ),
     [
       { at: "t", text: "b", state: "sent", error: null },
       { at: "t", text: "b", state: null, error: null },
+      { at: "t", text: "b", state: null, error: null },
+      { at: "t", text: "b", state: "failed", error: "no" },
     ]
   );
   const pod1 = { from: "pod-1", own: true };
@@ -2791,8 +2816,10 @@ async function selfTest() {
       pidsOf(...underLegion),
       programsIn(underLegion)[0].program,
       programsIn([tree(6, 1, "claude")])[0].program,
+      programsIn([tree(5, 1, "node"), tree(6, 5, "claude")])[0].program,
+      programsIn([tree(8, 1, "envoy-agent"), tree(9, 1, "agent-secrets")])[0].program,
     ],
-    [[[5, 6]], [[6]], [[8, 9]], "omp", "claude-code"]
+    [[[5, 6]], [[6]], [[8, 9]], "omp", "claude-code", "claude-code", "agent-secrets"]
   );
 
   const launched = (...launches: Workflow["attempts"][number]["launches"]): Workflow => ({
