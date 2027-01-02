@@ -385,6 +385,26 @@ func TestARoomIsChargedForPartsThatSendersKeep(t *testing.T) {
 	}
 }
 
+func TestACatchUpChargesItsRoomForPartsThatSendersKeep(t *testing.T) {
+	t.Parallel()
+	full, page := openFullRoom(t, 100, 100)
+	waitForLandedAppends(t, full.service, full.room)
+	service, live := openInAnotherProcess(t, full.sizeRoom)
+	full.saveStart(t, page)
+	if _, err := service.catchUpRoom(context.Background(), service.store.Pool, full.room, live); err != nil {
+		t.Fatal(err)
+	}
+	if text := markdownIn(live); !strings.Contains(text, "nEarlier.") {
+		t.Fatalf("the other process reads %q, want the saved start", text)
+	}
+	if stored := storedLogOf(t, service, full.room); stored.owed == (owedCost{}) {
+		t.Fatal("the document stores no part that its sender keeps")
+	}
+	if charge, want := chargeBesideItsRendering(service, full.room), openDocumentCharge(t, service, full.room)-blocksCharge(live); charge != want {
+		t.Fatalf("the room that caught up is charged %d, want %d", charge, want)
+	}
+}
+
 func TestARetryOfTheWaitingMessagesIsGivenOncePerState(t *testing.T) {
 	t.Parallel()
 	admission := &schemaAdmission{}

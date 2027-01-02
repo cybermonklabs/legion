@@ -34,6 +34,7 @@ type messageAccounting struct {
 	waiting      []*waitingMessage
 	judged       *messageSize
 	shown        int
+	uncovered    uncoveredText
 	origin       any
 	pageApplies  *sync.Map
 	checked      bool
@@ -328,7 +329,8 @@ func (r *roomRendering) judgeMessages(view *crdt.ApplyView) error {
 				most.hidden, most.repeated = max(most.hidden, message.size.hidden), max(most.repeated, message.size.repeated)
 			}
 		}
-		if r.textBytes()+measured.visible > pmdoc.MaxDocumentBytes || most.with(measured).overflows() {
+		uncovered := &r.messages.uncovered
+		if uncovered.unread || r.textBytes()+measured.visible+uncovered.total() > pmdoc.MaxDocumentBytes || most.with(measured).overflows() {
 			return holdMessages(waiting)
 		}
 		r.acceptLanding(messages, landing)
