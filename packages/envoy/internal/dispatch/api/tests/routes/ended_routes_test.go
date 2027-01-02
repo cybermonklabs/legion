@@ -140,7 +140,11 @@ func TestAnOperationOfAModuleCanEndAtOneVersion(t *testing.T) {
 	rig := testserver.NewOperationRig(t)
 	paints := routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
 		operation.Policy.Ended = routing.EndedV1
-	}), testserver.Paints, routing.Hooks{})
+	}), testserver.Paints, routing.Hooks{
+		Project: func(context.Context, routing.PathValues) (string, bool, error) {
+			return apitest.BrokerTestProject, false, nil
+		},
+	})
 	composition := app.Build(append(app.Modules(), apptest.Serving("scratch", paints)), rig.Deps())
 	mux := http.NewServeMux()
 	testcleanup.Add(t, composition.Mount(mux, t.Context()).Wait)
