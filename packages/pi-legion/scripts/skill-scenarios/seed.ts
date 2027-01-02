@@ -620,7 +620,7 @@ async function capture(file: string, runDir: string): Promise<void> {
   const reader = { as: "agent" } as const;
   const events = await getIssueEvents(issue, { limit: EVENT_PAGE }, reader);
   for (let page = events; page.length === EVENT_PAGE; ) {
-    page = await getIssueEvents(issue, { after: page.at(-1)?.seq, limit: EVENT_PAGE }, reader);
+    page = await getIssueEvents(issue, { after: `${page.at(-1)?.seq}`, limit: EVENT_PAGE }, reader);
     events.push(...page);
   }
   const records = {

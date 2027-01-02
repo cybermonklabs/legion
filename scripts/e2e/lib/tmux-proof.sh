@@ -339,7 +339,8 @@ start_proof_relay() {
 dispatch_events() {
   local key=$1 after=0 page all='[]' count
   while :; do
-    page=$(dispatch_get "issues/$key/events?after=$after&limit=200") || return 1
+    page=$(dispatch_get_v2 "issues/$key/events?after=$after&limit=200") || return 1
+    page=$(jq -ce .items <<<"$page") || return 1
     all=$(jq -c --argjson page "$page" '. + $page' <<<"$all")
     count=$(jq 'length' <<<"$page")
     [ "$count" -ge 200 ] || break

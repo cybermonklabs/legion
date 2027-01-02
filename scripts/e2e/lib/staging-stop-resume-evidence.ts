@@ -246,9 +246,9 @@ function assertLaunch(launch: Launch, issue: string, imageDigest: string) {
 }
 
 function eventSeenAt(event: DispatchEvent, pages: TimedEventPage[]) {
-  const page = pages.find((page) => page.response.body.includes(event));
+  const page = pages.find((page) => page.response.body.items.includes(event));
   const capturedAt = time(page?.readAt ?? "");
-  const newest = page?.response.body.at(-1);
+  const newest = page?.response.body.items.at(-1);
   return newest && time(newest.created_at) <= capturedAt ? capturedAt : NaN;
 }
 
@@ -259,7 +259,7 @@ function readWorkflowCut(
   baseline: number,
   issue: string
 ) {
-  const events = pages.flatMap((page) => page.response.body);
+  const events = pages.flatMap((page) => page.response.body.items);
   const last = events.findLast((event) => time(event.created_at) <= capturedAt);
   requireFact(
     Number.isFinite(capturedAt) &&

@@ -113,7 +113,7 @@ async function expectReadAtItsRow(
       (each) => each.thread_id
     );
   await expect.poll(unread, { message: "the seed leaves the thread unread" }).toEqual([post]);
-  const [head] = await getIssueEvents(key, { limit: 1, order: "desc" });
+  const [head] = await getIssueEvents(key, { limit: 1, sort: "-seq" });
   if (head === undefined) throw new Error("the seed wrote no event");
 
   await page.clock.install();
@@ -273,7 +273,7 @@ for (const device of DEVICES) {
       await thoughts(key, 30);
       const empty = await newIssue("An empty tree with a thread outside it");
       await createComment(empty, { body: "Nobody placed this one." }, { login: "bob" });
-      const [head] = await getIssueEvents(key, { limit: 1, order: "desc" });
+      const [head] = await getIssueEvents(key, { limit: 1, sort: "-seq" });
       if (head === undefined) throw new Error("the seed wrote no event");
       const before = await readThrough(key);
       expect(before, "the seed leaves the issue unread").toBeLessThan(head.seq);

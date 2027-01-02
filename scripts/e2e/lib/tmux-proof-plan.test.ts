@@ -122,3 +122,35 @@ for (const [status, issueReads, why] of [
     );
   });
 }
+
+const fullPage = Array.from({ length: 200 }, (_, index) => ({ seq: index + 1 }));
+
+function dispatchEvents(second: unknown) {
+  return bash(
+    `set -euo pipefail
+dispatch_get_v2() {
+  case "$1" in
+    "issues/MT1-4/events?after=0&limit=200") printf '%s' "$FIRST" ;;
+    "issues/MT1-4/events?after=200&limit=200") printf '%s' "$SECOND" ;;
+    *) echo "stub dispatch_get_v2: unexpected call: $*" >&2; return 64 ;;
+  esac
+}
+${functions("dispatch_events")}
+dispatch_events MT1-4`,
+    [],
+    { FIRST: JSON.stringify({ items: fullPage, total: 201 }), SECOND: JSON.stringify(second) }
+  );
+}
+
+test("the events of an issue are the items of every page", () => {
+  const read = dispatchEvents({ items: [{ seq: 201 }], total: 201 });
+  expect(read.err).toBe("");
+  expect(read.status).toBe(0);
+  expect(JSON.parse(read.out)).toEqual([...fullPage, { seq: 201 }]);
+});
+
+test("an answer that holds no items fails the read of the events", () => {
+  const read = dispatchEvents({ error: "no" });
+  expect(read.status).not.toBe(0);
+  expect(read.out).toBe("");
+});

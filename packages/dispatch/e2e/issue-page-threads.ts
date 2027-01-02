@@ -1045,7 +1045,7 @@ export async function markReads(key: string, reader: string = READER): Promise<M
   const [replies, state, events] = await Promise.all([
     listMyReplies({ issue: key, state: "unread" }),
     getMyState(reader),
-    getIssueEvents(key, { limit: 200, order: "desc" }),
+    getIssueEvents(key, { limit: 200, sort: "-seq" }),
   ]);
   return {
     events,
