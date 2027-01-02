@@ -124,9 +124,8 @@ func (f *answersFixture) askNamed(t *testing.T, question string) *fixtureAsk {
 }
 
 // retract writes a retraction of ask's answer as a document's settlement left one before it
-// retracted only an open ask: the row resolved with no answer, as the asks table holds a resolved
-// row (asks_answer_state_check), and an ask.resolved event in settlement's name delivered to
-// topics, the ask's followers as the follower route reaches them.
+// retracted only an open ask: the row resolved with no answer, and an ask.resolved event in
+// settlement's name delivered to topics, the ask's followers as the follower route reaches them.
 func (f *answersFixture) retract(ask *fixtureAsk, at time.Time, topics ...string) {
 	ask.State, ask.Answer = "resolved", nil
 	ask.Resolution = &model.AskResolution{Kind: "retracted", Reason: "removed from the document in version 3", Actor: settlement, At: at}

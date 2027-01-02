@@ -58,7 +58,7 @@ func TestTheCensusReadsAReadingInAnAnsweredAskAsTheAskBlocksChild(t *testing.T) 
 	requireReadingParent(t, database, copied, "g2", "a1")
 
 	report := apitest.RequireTheCensusAgreesOver(t, database, "over readings in an answered ask and in its copy",
-		"block", "reading_parent", "shaped", "ask_parent", "ask_anchor", "ask_answer")
+		"block", "reading_parent", "shaped", "ask_parent", "ask_anchor")
 	for _, kind := range report.Kinds {
 		if kind.Kind == "reading_parent" && kind.Rows != 2 {
 			t.Errorf("reading_parent read %d rows, want the two readings this test wrote", kind.Rows)
@@ -106,7 +106,7 @@ func TestTheCensusHoldsAnAgentWhoseOnlyActsAreADecisionAndAReading(t *testing.T)
 	if err := rig.Database.Pool.QueryRow(ctx, `
 		select (select count(*) from comments where author->>'id' in ($1, $2) or author->>'owner' = $2)
 		     + (select count(*) from asks where author->>'id' in ($1, $2) or author->>'owner' = $2)
-		     + (select count(*) from ask_followers where session_id = $1)
+		     + (select count(*) from ask_follows where session_id = $1)
 	`, apitest.BrokerTestSession, apitest.BrokerTestPerson).Scan(&otherActs); err != nil {
 		t.Fatalf("count the other acts of the agent and its person: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
 		t.Helper()
 		var answered, node bool
 		if err := database.Pool.QueryRow(ctx, `
-			select coalesce((select answer->>'user' = 'bob' from asks where id = $1::uuid), false),
+			select coalesce((select answer->>'user' = 'bob' from ask_answers where ask_id = $1::uuid), false),
 			       exists (select 1 from graph_nodes where kind = $2 and id = 'bob' and state = $3)
 		`, askID, graphstore.KindPerson, graphstore.StateLive).Scan(&answered, &node); err != nil {
 			t.Fatalf("%s: read bob's answer and node: %v", what, err)
@@ -139,12 +139,12 @@ func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
 		if !node {
 			t.Fatalf("%s: bob holds no live node, so this test proves nothing of his", what)
 		}
-		t.Logf("%s: the asks row names bob's answer %t, and bob's node is live", what, answered)
+		t.Logf("%s: the graph holds bob's answer %t, and bob's node is live", what, answered)
 	}
 
 	apitest.AnswerDecisionBlock(t, handler, askID, "bob", []string{"REST"}, "Plain HTTP for now.", nil)
 	bobNamed("after bob's answer")
-	apitest.RequireTheCensusAgreesOver(t, database, "after bob's answer", graphstore.KindPerson, "ask_answer")
+	apitest.RequireTheCensusAgreesOver(t, database, "after bob's answer", graphstore.KindPerson)
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -162,22 +162,19 @@ func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
 	bobNamed("after the reopen")
 	report := apitest.RequireTheCensusAgreesOver(t, database, "after the reopen", graphstore.KindPerson)
 	for _, kind := range report.Kinds {
-		switch {
-		case kind.Kind == graphstore.KindPerson && kind.Rows != 2:
+		if kind.Kind == graphstore.KindPerson && kind.Rows != 2 {
 			t.Errorf("after the reopen the person kind reads %d rows, want alice, who asked, and bob, whose answer the reopen took off", kind.Rows)
-		case kind.Kind == "ask_answer" && (kind.Rows != 0 || kind.Nodes != 0):
-			t.Errorf("after the reopen ask_answer reads %d rows and %d nodes, want none: the reopen took the answer off both", kind.Rows, kind.Nodes)
 		}
 	}
 }
 
-func TestTheCensusReadsAFollowWhoseRowNamesNoNode(t *testing.T) {
+func TestTheCensusReadsAFollowThatHasNoRow(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "FOLLOW", "An issue", "# Spec\n").Key
 	ask := testserver.OpenAskAs(t, handler, issue, "ses_follows", "Who follows?")
-	if tag, err := database.Pool.Exec(t.Context(), `update ask_followers set node_kind = null, node_address = null where ask_id = $1::uuid`, ask); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("take the node from the follower's row: %d rows, %v", tag.RowsAffected(), err)
+	if rows := apitest.CountRows(t, database, `select count(*) from ask_followers where ask_id = $1::uuid`, ask); rows != 0 {
+		t.Fatalf("the follower has %d rows, want none, so this test proves nothing", rows)
 	}
 	report, err := graphcensus.StoreCensus(t.Context(), database.Pool.Config().ConnString())
 	if err != nil {

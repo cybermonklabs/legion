@@ -104,7 +104,7 @@ const keywordItemsQuery = `
 	union all
 	select 'message', m.id::text, m.body, m.search::text, m.issue_key, null, null from messages m
 	union all
-	select 'ask', k.id::text, k.question || ' ' || ask_search_suffix(k.options, k.answer), k.search::text,
+	select 'ask', k.id::text, k.question || ' ' || ask_search_suffix(k.options, (select held.answer from ask_answers held where held.ask_id = k.id)), k.search::text,
 	       k.issue_key, null, null
 	  from asks k`
 

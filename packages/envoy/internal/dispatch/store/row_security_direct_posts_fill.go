@@ -113,7 +113,7 @@ func (l RowSecurityList) stepsBeforeDirectPosts() []string {
 	l.holdDependents(reached)
 	steps := []string{directPostBroadcastsStep, directPostRequestKeysStep}
 	for _, name := range slices.Sorted(maps.Keys(reached)) {
-		if l[name].installed() && name != filledLast {
+		if l[name].installed() && !l[name].Leaving && name != filledLast {
 			steps = append(steps, withErrorSteps(name)...)
 		}
 	}

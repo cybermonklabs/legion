@@ -174,7 +174,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 			`where kind = 'message' and item_id = '` + closureMessage + `'`, alpha, widened, []any{closureRequest, closureMessage}},
 		{"going_events", "live and captured frame", `insert into going_events (request_id, sequence, name, data)
 			values ($1::uuid, 1, 'item', jsonb_build_object('kind', 'message', 'id', $2::text))`,
-			`where name = 'item' and data ->> 'id' = '` + closureMessage + `'`, alpha, widened, []any{closureRequest, closureMessage}},
+			`where name = 'item' and data ->> 'id' = '` + closureMessage + `'`, alpha, alpha, []any{closureRequest, closureMessage}},
 	}
 	for index, kind := range []string{"message", "message_block"} {
 		id := closureMessage
@@ -273,7 +273,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		t.Fatal(err)
 	}
 	wantUpdated := slices.DeleteFunc(append(slices.Clone(names), "going_requests"), func(name string) bool {
-		return slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys"}, name)
+		return RowSecurityClasses[name].Leaving || slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys"}, name)
 	})
 	slices.Sort(wantUpdated)
 	slices.Sort(updated)

@@ -475,8 +475,8 @@ func planCommentChangedForRun(ctx context.Context, tx pgx.Tx, comment model.Comm
 	if store.RunOf(ctx) == "" {
 		return graphstore.Uncaused{}, nil
 	}
-	stored, project, parties, err := graphstore.CommentScopeOf(ctx, tx, comment.ID, comment.IssueKey, comment.ArtifactID)
-	if err != nil || !stored {
+	project, parties, err := graphstore.ScopeOf(ctx, tx, comment.IssueKey, comment.ArtifactID)
+	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
 	return graphstore.PlanChangedForRun(ctx, at, by, func() (graphstore.Node, error) {

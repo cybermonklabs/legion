@@ -311,7 +311,7 @@ var bootRepairTakeovers = []struct {
 		},
 		triggers: `create trigger repair_count after update of state on asks for each row execute function record_boot_repair_update('id');`,
 		lock:     `select pg_backend_pid() from asks where issue_key = 'REL-2' for no key update`,
-		done:     `select count(*) from asks where state = 'resolved' and resolution->>'kind' = 'withdrawn' and resolution->'actor'->>'id' = 'alice'`,
+		done:     `select count(*) from asks a join ask_answers v on v.ask_id = a.id where a.state = 'resolved' and v.resolution->>'kind' = 'withdrawn' and v.resolution->'actor'->>'id' = 'alice'`,
 	},
 	{
 		name: "parent-status-repair-once-ready", first: 1, rule: "REL", writer: issuekit.IssuePatchApplicationName,

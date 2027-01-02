@@ -577,7 +577,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobTableSizes, check: (*workerAloneRig).checkTableSizes},
 	{job: jobAccessLosses, seed: (*workerAloneRig).seedAccessLoss, check: (*workerAloneRig).checkAccessLoss},
 	{job: jobIssueAskRepair, wait: 2 * time.Second, after: (*workerAloneRig).seedAsk, check: workerAloneSQL(`select exists (
-		select from asks where issue_key = 'ACME-3' and state = 'resolved' and resolution->>'kind' = 'withdrawn')`)},
+		select from asks a join ask_answers v on v.ask_id = a.id where a.issue_key = 'ACME-3' and a.state = 'resolved' and v.resolution->>'kind' = 'withdrawn')`)},
 	{job: jobGitHubReadsCopy, seed: (*workerAloneRig).seedGitHubReads, check: (*workerAloneRig).checkGitHubReads},
 	{job: jobWebhookRedelivery, wait: 2 * time.Second, seed: (*workerAloneRig).seedRedelivery, check: (*workerAloneRig).checkRedelivery},
 	{job: jobCIReconcile, wait: 2 * time.Second, seed: (*workerAloneRig).seedCI, check: (*workerAloneRig).checkCI},

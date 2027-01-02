@@ -273,12 +273,12 @@ func TestAnAnswersTimeIsItsEventsCreatedAtAndTheTimeItsRowStores(t *testing.T) {
 		}
 	}
 	var stored time.Time
-	if err := database.Pool.QueryRow(t.Context(), `select (answer->>'at')::timestamptz from asks where id = $1`, ask.ID).
+	if err := database.Pool.QueryRow(t.Context(), `select (answer->>'at')::timestamptz from ask_answers where ask_id = $1`, ask.ID).
 		Scan(&stored); err != nil {
 		t.Fatalf("read the stored answer's time: %v", err)
 	}
 	if !changed.Answer.At.Equal(stored) {
-		t.Errorf("the change answered at %s, and the ask's row stores its answer at %s",
+		t.Errorf("the change answered at %s, and the graph holds the answer at %s",
 			changed.Answer.At.Format(time.RFC3339Nano), stored.Format(time.RFC3339Nano))
 	}
 }

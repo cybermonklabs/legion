@@ -36,7 +36,7 @@ var reportTables = []string{
 	"issue_component_members", "priority_nodes", "priority_tuples",
 	"architecture_snapshots", "components", "component_depends",
 	"artifacts", "artifact_versions", "document_blocks", "document_block_texts",
-	"document_block_versions", "document_indexed_versions", "asks", "ask_followers", "ask_blocks",
+	"document_block_versions", "document_indexed_versions", "asks", "ask_blocks",
 	"ask_block_texts", "ask_block_state", "ask_block_refs", "comments",
 	"comment_blocks", "comment_block_texts", "comment_block_state", "messages", "message_blocks",
 	"message_block_state", "refs", "block_refs", "comment_block_refs", "message_block_refs",

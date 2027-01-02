@@ -32,6 +32,7 @@ func unplacedRows(request, run string) []string {
 // TestNobodyReadsARowOfTheCommandBarThatNobodyCanPlace stores such rows before their tables have keys, which the key fill
 // gives them, and after. Every row then has its keys. While no project is private a full member reads them all, and beside a
 // private project nobody reads one, not even the person who asked. A run itself has its sources, so it isn't closed.
+// The fill passes by a table that leaves. Its rows live an hour, so those from before are deleted here.
 func TestNobodyReadsARowOfTheCommandBarThatNobodyCanPlace(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -49,6 +50,11 @@ func TestNobodyReadsARowOfTheCommandBarThatNobodyCanPlace(t *testing.T) {
 	if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, fills); err != nil {
 		t.Fatal(err)
 	}
+	for _, table := range goingTables {
+		if RowSecurityClasses[table].Leaving {
+			changeRow(t, database, `delete from `+table)
+		}
+	}
 	later := []string{`alter table going_requests disable trigger item_guard_insert`, `alter table going_runs disable trigger item_guard_insert`}
 	for _, statement := range append(later, unplacedRows("9d000000-0000-4000-8000-000000000003", "9d000000-0000-4000-8000-000000000004")...) {
 		changeRow(t, database, statement)
@@ -60,7 +66,10 @@ func TestNobodyReadsARowOfTheCommandBarThatNobodyCanPlace(t *testing.T) {
 		if without := countRowSecurityRows(t, database, table, RowSecurityClasses.unfilledRow(table, "t")); without != 0 {
 			t.Errorf("%d rows of %s have no keys, want none", without, table)
 		}
-		if table != "going_runs" {
+		switch {
+		case RowSecurityClasses[table].Leaving:
+			closed[table] = 1
+		case table != "going_runs":
 			closed[table] = 2
 		}
 	}

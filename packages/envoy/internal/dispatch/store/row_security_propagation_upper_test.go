@@ -61,7 +61,7 @@ func TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *te
 				  if current_setting('propagation_test.gate', true) = 'on' then perform pg_advisory_xact_lock(9701); end if;
 				  return null;
 				end $$;
-				create trigger zzz_propagation_upper_gate after update on going_events for each row execute function propagation_upper_gate()`)
+				create trigger zzz_propagation_upper_gate after update on going_requests for each row execute function propagation_upper_gate()`)
 			gate, gatePID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
 			if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(9701)`); err != nil {
 				t.Fatal(err)
@@ -81,7 +81,7 @@ func TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *te
 			}
 			firstAnswered := startRowSecurityStatement(t, ctx, first, firstSQL, firstArg)
 			if err, early := awaitBlockedBy(t, database, gatePID, firstPID, firstAnswered); early {
-				t.Fatalf("the first writer did not stop after writing the event: %v", err)
+				t.Fatalf("the first writer did not stop after writing the request: %v", err)
 			}
 			secondAnswered := startRowSecurityStatement(t, ctx, second, secondSQL, secondArg)
 			if err, early := awaitBlockedBy(t, database, firstPID, secondPID, secondAnswered); early {
@@ -90,7 +90,7 @@ func TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *te
 			if err := gate.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
-			firstErr := finishPropagationRequest(t, first, firstAnswered, "the first writer after its event is free")
+			firstErr := finishPropagationRequest(t, first, firstAnswered, "the first writer after its request is free")
 			secondErr := finishPropagationRequest(t, second, secondAnswered, "the second writer after the first ends")
 			if firstErr != nil || secondErr != nil {
 				t.Fatalf("a message's late copy and its request's retained protection cannot both commit: first %v; second %v", firstErr, secondErr)
@@ -98,7 +98,7 @@ func TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *te
 			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, orderedMessage), `{"project_key":"ALPHA", "target_project_keys":["BETA"]}`)
 			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from going_requests t where id = $1`, orderedRequest),
 				`{"project_key":"ALPHA", "target_project_keys":["ALPHA","BETA","GAMMA"]}`)
-			requireRowSecurityExpectedKeys(t, database, []string{"going_requests", "going_request_posts", "going_events", "going_request_sources"})
+			requireRowSecurityExpectedKeys(t, database, []string{"going_requests", "going_request_posts", "going_request_sources"})
 		})
 	}
 }

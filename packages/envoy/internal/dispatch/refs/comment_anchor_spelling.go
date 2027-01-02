@@ -21,13 +21,12 @@ type CommentAnchorSpelling struct {
 
 func RespellCommentAnchor(ctx context.Context, q store.Queryer, id string) (CommentAnchorSpelling, bool, error) {
 	write := CommentAnchorSpelling{id: id}
-	var named bool
 	var author []byte
 	var createdAt time.Time
 	var address string
 	var cause int64
 	switch err := q.QueryRow(ctx, `
-		select (c.anchor->>'artifact_id')::uuid::text, c.node_kind is not null,
+		select (c.anchor->>'artifact_id')::uuid::text,
 		       c.author, c.created_at, coalesce(anchor.ref_key, ''),
 		       coalesce((
 			select e.id from events e
@@ -39,13 +38,13 @@ func RespellCommentAnchor(ctx context.Context, q store.Queryer, id string) (Comm
 		       ), $2)
 		from comments c`+CommentStoreJoins+`
 		where c.id = $1::uuid and `+store.LegacyAnchorSpelling("c.anchor")+`
-	`, id, graphstore.NoEvent).Scan(&write.spelling, &named, &author, &createdAt, &address, &cause); {
+	`, id, graphstore.NoEvent).Scan(&write.spelling, &author, &createdAt, &address, &cause); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return CommentAnchorSpelling{}, false, nil
 	case err != nil:
 		return CommentAnchorSpelling{}, false, fmt.Errorf("read the anchor spelling of comment %s: %w", id, err)
 	}
-	if named && address != "" {
+	if address != "" {
 		var actor model.Actor
 		if err := json.Unmarshal(author, &actor); err != nil {
 			return CommentAnchorSpelling{}, false, fmt.Errorf("read the author of comment %s: %w", id, err)

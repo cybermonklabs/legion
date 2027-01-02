@@ -34,14 +34,11 @@ import (
 //   - an approval request renewed (asks.RenewApproval), once on a retry by a session that did not
 //     follow it, which follows it before the ask.follower_added it appends and moves the node
 //     onto that event, as the follower route does, once on a retry by a session that follows it
-//     already, which appends no event and states nothing of its follow, and once handing the
-//     request back, which follows after its event and states the node under it in the follow's
-//     own statement;
+//     already, which writes nothing, and once handing the request back, which follows after its
+//     event and then moves the node onto it;
 //   - a run of the command bar, its record (RecordGoingRequest) and one frame of it
-//     (appendGoingEvent), which takes no owner lock, and a frame of a run a pod of the release
-//     before recorded with no node, which writes that node from the run's row first
-//     (lockGoingRun, through graphstore.WriteRun), each in a transaction of its own that writes
-//     through graphstore.Write; and the sweep's end of a run an hour after it was asked
+//     (appendGoingEvent), which takes no owner lock, each in a transaction of its own; and the
+//     sweep's end of a run an hour after it was asked
 //     (goRunGone), which takes the frame's order and states the run's node gone through
 //     graphstore.WriteState before it deletes the run's rows;
 //   - an issue's own field write made for a run (writeIssue, the write core the PATCH and
@@ -95,7 +92,7 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 		rig.CommentCreate("createCommentFor on a project document", "/api/v1/artifacts/"+rig.Document+"/comments",
 			apitest.OwnerLockStep(store.ArtifactOwner(rig.Document))),
 		rig.MentionReply(), rig.RelayIntentSettle(),
-		rig.GoingRecord(), rig.GoingFrame(), rig.GoingFrameOfARunWithNoNode(), rig.GoingRunGone(),
+		rig.GoingRecord(), rig.GoingFrame(), rig.GoingRunGone(),
 		rig.IssuePatchForRun(), rig.AskEditForRun(), rig.CommentEditForRun(),
 		rig.MessageEditForRun(), rig.CommentDeleteForRun(), rig.MessageDeleteForRun(),
 		rig.AskFollow(), rig.AskCreate(), rig.ApprovalRetry(), rig.ApprovalFollowerRetry(), rig.ApprovalHandBack(),

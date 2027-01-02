@@ -152,7 +152,7 @@ func (l RowSecurityList) propagationSteps(parent string, installed []string) []p
 	}
 	var steps []propagationStep
 	for _, child := range slices.Sorted(maps.Keys(l)) {
-		if !slices.Contains(installed, child) {
+		if !slices.Contains(installed, child) || l[child].Leaving {
 			continue
 		}
 		edges := slices.DeleteFunc(l.passesTo(parent, child), func(edge RowSecurityParent) bool {

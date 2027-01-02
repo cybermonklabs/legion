@@ -77,11 +77,10 @@ type projection struct {
 	// is no difference.
 	pastBound string
 	// unmarked counts the rows of the kind's table that name no node and are no difference: an
-	// asks or ask_followers row a process of an earlier release wrote, which no arm of
-	// graph_edges answers. It is a full
-	// `select count(*)` of the rows of the kind's own population - an ask's
-	// anchor counts the unmarked asks that name a document to anchor to, and its answer those
-	// that hold one - so a kind whose every row is unmarked is no empty kind (KindReport.Empty).
+	// asks row a process of an earlier release wrote, which no arm of graph_edges answers. It is
+	// a full `select count(*)` of the rows of the kind's own population - an ask's anchor counts
+	// the unmarked asks that name a document to anchor to - so a kind whose every row is unmarked
+	// is no empty kind (KindReport.Empty).
 	// The row side reads marked rows alone, and the census reports the count as a class of its
 	// own. Empty for a kind whose row names no node only by a defect.
 	unmarked string
@@ -97,16 +96,15 @@ type projection struct {
 	// that ends its node.
 	rowOwed string
 	// emptyAgrees says a kind that holds no row, no present node and no unmarked row is no refusal:
-	// one of the tie kinds, a decision's, a reading's and an answered or
-	// followed ask's, which a deployment holds none of until an agent writes a decision or a
-	// person answers an ask. Every other kind is one every store holds rows of, and checking
-	// none of it refuses.
+	// one of the tie kinds, a decision's, a reading's and an ask's, which a deployment holds none
+	// of until an agent writes a decision or an ask names a document. Every other kind is one every
+	// store holds rows of, and checking none of it refuses.
 	emptyAgrees bool
 	// mayBeEmpty says a deployment can hold no row of this kind - no run of the command bar, no
 	// lens - so a census that checked zero rows of it proves nothing of it and refuses nothing for
-	// it either (Unpopulated leaves it out). The run and frame kinds, the visibility and state
-	// kinds of a run, a lens, a finding, a risk, a constraint and a lens kind, and the visibility
-	// and project kind of a document's blocks are such kinds.
+	// it either (Unpopulated leaves it out). The visibility and state kinds of a run, a lens, a
+	// finding, a risk, a constraint and a lens kind, and the visibility and project kind of a
+	// document's blocks are such kinds.
 	mayBeEmpty bool
 }
 
@@ -246,9 +244,8 @@ func (r *StoreReport) Unpopulated() []string {
 // unmarked row of it is a store nothing of that kind was written to yet, and is no refusal
 // (projection.emptyAgrees). A table of the earlier release whose rows no backfill has marked yet
 // is not that store: its kind checked no row while rows stand, and it refuses. A kind a
-// deployment may hold none of - a run and its frames, the visibility and state of a run, a
-// lens, a finding, a risk, a constraint and a lens kind, and the visibility and project of a
-// document's blocks - is the other: it
+// deployment may hold none of - the visibility and state of a run, a lens, a finding, a risk, a
+// constraint and a lens kind, and the visibility and project of a document's blocks - is the other: it
 // refuses nothing on zero rows alone (projection.mayBeEmpty); a driver over a corpus that holds
 // them still reads the count.
 //

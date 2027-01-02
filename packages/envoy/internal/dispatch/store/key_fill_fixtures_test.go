@@ -390,9 +390,6 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		}}}
 		fixture.cleanup = `delete from public.request_keys where idempotency_key like 'fill-step-%'`
 
-	case "going_events":
-		fixture.row = map[string]string{"request_id": keyFillSource("going_requests", "n"), "name": `'item'`, "data": `jsonb_build_object('kind', 'message', 'id', ` + keyFillSource("messages", "n") + `, 'text', ` + keyFillWords + `)`}
-		fixture.sources = 2
 	case "going_request_sources":
 		fixture.row = map[string]string{"request_id": keyFillSource("going_requests", "n"), "kind": `'message'`, "item_id": keyFillSource("messages", "n")}
 		fixture.sources = 2

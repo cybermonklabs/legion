@@ -613,6 +613,7 @@ var namesDirectPost = []struct{ name, table, where string }{
 // TestTheFillRepairsTheDirectPostsFromBefore: the stamps of the release before give a direct post no keys, and its
 // broadcast looks finished without the project of the agent. The fill had ended by then, or it had not begun. The controls
 // leave out one step of the direct posts and name the rows that keep their gap: the last step waits for the other two.
+// A row of a table that leaves keeps its gap in each case, as no step fills it.
 func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 	t.Parallel()
 	before := versionBeforeDirectPosts(t)
@@ -660,7 +661,7 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 						from public.`+row.table+` t where `+row.where).Scan(&held); err != nil {
 						t.Fatalf("read %s: %v", row.name, err)
 					}
-					if lacks := slices.Contains(state.lacks[without], row.name); held == lacks {
+					if lacks := RowSecurityClasses[row.table].Leaving || slices.Contains(state.lacks[without], row.name); held == lacks {
 						t.Errorf("%s has the private project %t, want %t", row.name, held, !lacks)
 					}
 				}
@@ -668,7 +669,7 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 					requireDirectPostsStep(t, database, "without "+without, without == "no step")
 				}
 				if without == "no step" {
-					requireRowSecurityExpectedKeys(t, database, []string{"broadcasts", "comment_deliveries", "comments", "delivery_intents", "events", "going_events", "going_request_posts", "going_requests", "post_body_history", "request_keys"})
+					requireRowSecurityExpectedKeys(t, database, []string{"broadcasts", "comment_deliveries", "comments", "delivery_intents", "events", "going_request_posts", "going_requests", "post_body_history", "request_keys"})
 					if written := passAgain(t, database, rowSecurityKeyFills()); written != 0 {
 						t.Errorf("a second pass over every step writes %d rows, want none", written)
 					}
