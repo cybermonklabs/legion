@@ -156,6 +156,18 @@ func snapshotVerifiedRootClose(snapshot dispatch.WorkflowSnapshot) *report.TaskL
 	return fact.Close
 }
 
+func clearOfRecordedRootClose(snapshot dispatch.WorkflowSnapshot, root record.Issue) *report.TaskLifecycleEventRef {
+	close := snapshotVerifiedRootClose(snapshot)
+	if !snapshot.Open || !root.VerifiedClosedRoot() || close == nil || close.Seq > root.LastDispatchSeq {
+		return nil
+	}
+	cleared := intake.TaskReadmissionFact(snapshot).CloseClear
+	if cleared == nil || cleared.Seq <= close.Seq {
+		return nil
+	}
+	return cleared
+}
+
 func snapshotPersonTodo(snapshot dispatch.WorkflowSnapshot) *report.TaskLifecycleEvent {
 	lifecycle := snapshot.Lifecycle
 	if lifecycle == nil || lifecycle.Last == nil || snapshot.Parent != nil || !snapshot.Open || !snapshot.Labeled ||
