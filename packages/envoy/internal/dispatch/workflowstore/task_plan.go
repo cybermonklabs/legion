@@ -618,7 +618,7 @@ func (w *TaskWorkflow) plannedContributors(task PlanTask, contributors map[strin
 		if contributors[input.TaskKey()] != nil || input.ChildIssue != "" || a != nil && a.Delivered {
 			return true
 		}
-		if a != nil && w.givesResult(a) {
+		if a != nil && a.PassStands {
 			if definition := w.TaskForAttempt(a); definition.ProducesWork() && !w.SeparatelyMerges(definition) {
 				for key, contributor := range w.MergeContributors(a) {
 					if contributors[key] == nil {
