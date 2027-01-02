@@ -207,7 +207,8 @@ func legionHeard(kind, name string, marks bool) (first uintptr) {
 		first = legionFirst(kind, name)
 	}
 	// A name that does not begin at the root means another file once the process has gone to another directory.
-	if (of < 0 || name[0] == '/' && (kind == "O" || kind == "S" || kind == "R" || kind == "I" || kind == "Q")) && legionKnown(legionKey(kind[0], name, 0), true) {
+	same := name[0] == '/' || atomic.Loaduintptr(&legionMoved) == 0
+	if (of < 0 || same && (kind == "O" || kind == "S" || kind == "R" || kind == "I" || kind == "Q")) && legionKnown(legionKey(kind[0], name, 0), true) {
 		return
 	}
 	legionSay(kind, name, of)
