@@ -34,7 +34,7 @@ type ChangeAnswer struct{ Body IssueChangeAnswer }
 
 type PatchIssueV2Input struct {
 	core.UpdateIssueInput `dispatch:"private"`
-	DesignGates           *[]IssueDesignGateInput `json:"design_gates,omitempty"`
+	DesignGates           *[]IssueDesignGateInput `json:"design_gates,omitempty" nullable:"true"`
 	DesignGatesOpen       json.RawMessage         `json:"design_gates_open,omitempty"`
 	IncludeChildren       *bool                   `json:"include_children,omitempty"`
 	UnlinkChildren        *bool                   `json:"unlink_children,omitempty"`
@@ -63,6 +63,9 @@ func (input *PatchIssueV2Input) ValidateJSONBody(body []byte) error {
 func (input *PatchIssueV2Input) FirstJSONFault(body []byte, decodeErr error) error {
 	return core.FirstDependencyFault(input.dependencyMembers(), body, decodeErr)
 }
+
+// UndecodedMembers are the objects that the members hold which the body keeps undecoded.
+func (PatchIssueV2Input) UndecodedMembers() []any { return []any{CheckInInput{}, MilestoneInput{}} }
 
 // TransformSchema states the members that the body keeps undecoded.
 func (PatchIssueV2Input) TransformSchema(r huma.Registry, schema *huma.Schema) *huma.Schema {

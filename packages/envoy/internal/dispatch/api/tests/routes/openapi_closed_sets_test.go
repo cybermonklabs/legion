@@ -117,7 +117,6 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 		"DecisionEntry.answer_state": nil,
 		"DecisionEntry.urgency":      nil,
 		"EditAskV2Input.urgency":     nil,
-		"PatchIssueV2Input.state":    nil,
 		"PatchIssueV2Input.status":   nil,
 	}
 
