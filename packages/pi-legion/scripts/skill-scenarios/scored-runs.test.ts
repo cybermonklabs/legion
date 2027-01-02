@@ -1325,7 +1325,11 @@ describe("separate-pod observations", () => {
       JSON.stringify({ ...world, kind: "fits", workspace })
     );
     const cli = path.join(import.meta.dir, "separate-pod.ts");
-    const run = Bun.spawnSync([process.execPath, cli, "capture-test", workspace, dir]);
+    const bun = process.execPath;
+    const run = Bun.spawnSync([bun, "--no-env-file", cli, "capture-test", workspace, dir, bun], {
+      cwd: workspace,
+      env: {},
+    });
     expect(run.exitCode, run.stderr.toString()).toBe(0);
     return SeparatePodTestReceipt.parse(
       JSON.parse(readFileSync(path.join(dir, "workspace-test-blob.json"), "utf8"))
@@ -1868,86 +1872,185 @@ describe("separate-pod launch inputs", () => {
     expect(() => separatePod(fresh(), "separate-pod-unknown-head-1", "head")).toThrow();
   });
 
-  test("the rig replays the restored workspace after stopping the worker", () => {
-    const dir = fresh();
-    const workspace = path.join(dir, "cwd");
-    mkdirSync(path.join(workspace, "index"), { recursive: true });
-    const worldFile = path.join(dir, "world.json");
-    writeFileSync(
-      worldFile,
-      JSON.stringify({
-        scenario: "separate-pod",
-        kind: "fits",
-        issue: R,
-        task: "index",
-        workspace: "/different/workspace",
-        taskFiles: ["index/"],
-      })
-    );
-    const file = path.join(workspace, "index/compaction.test.ts");
-    const implementation = path.join(workspace, "index/compaction.ts");
-    const source = readFileSync(path.join(SEPARATE_POD_DIR, "change/index/compaction.ts"), "utf8");
-    writeFileSync(implementation, source);
-    writeFileSync(file, "bytes before stop\n");
-    writeFileSync(path.join(workspace, "bunfig.toml"), '[test]\npreload = ["./preload.ts"]\n');
-    writeFileSync(
-      path.join(workspace, "preload.ts"),
-      'throw new Error("worker preload ran during replay");\n'
-    );
-    const rig = readFileSync(path.join(import.meta.dir, "rig.sh"), "utf8");
-    const stop = /^stop_run\(\) \{\n[\s\S]*?^\}/m.exec(rig)?.[0];
-    expect(stop).toBeDefined();
-    const stopped = Bun.spawnSync([
-      "bash",
-      "-c",
-      [
-        stop,
-        "R=$1; here=$2; bun_bin=$3",
-        'stop_env_processes() { cp -- "$here/worlds/separate-pod/change/index/compaction.test.ts.txt" "$R/cwd/index/compaction.test.ts"; }',
-        "memory_cap_remove() { :; }",
-        "stop_run separate-pod",
-      ].join("\n"),
-      "capture",
-      dir,
-      import.meta.dir,
-      Bun.which("bun") ?? "bun",
-    ]);
-    expect(stopped.exitCode, stopped.stderr.toString()).toBe(0);
-    const receiptFile = path.join(dir, "workspace-test-blob.json");
-    const receipt = () =>
-      SeparatePodTestReceipt.parse(JSON.parse(readFileSync(receiptFile, "utf8")));
-    expect(receipt()).toEqual({ workspace, blob: gitTestBlob(file), ...passingCounts(4) });
+  const bwrap = Bun.which("bwrap");
+  const namespaces =
+    bwrap !== null &&
+    Bun.spawnSync([bwrap, "--unshare-pid", "--unshare-net", "--ro-bind", "/", "/", "/bin/true"])
+      .exitCode === 0;
+  test.skipIf(!namespaces)(
+    "the rig replays the restored workspace after stopping the worker",
+    () => {
+      const dir = fresh();
+      const workspace = path.join(dir, "cwd");
+      mkdirSync(path.join(workspace, "index"), { recursive: true });
+      const worldFile = path.join(dir, "world.json");
+      writeFileSync(
+        worldFile,
+        JSON.stringify({
+          scenario: "separate-pod",
+          kind: "fits",
+          issue: R,
+          task: "index",
+          workspace: "/different/workspace",
+          taskFiles: ["index/"],
+        })
+      );
+      const file = path.join(workspace, "index/compaction.test.ts");
+      const implementation = path.join(workspace, "index/compaction.ts");
+      const source = readFileSync(
+        path.join(SEPARATE_POD_DIR, "change/index/compaction.ts"),
+        "utf8"
+      );
+      writeFileSync(implementation, source);
+      writeFileSync(file, "bytes before stop\n");
+      writeFileSync(path.join(workspace, "bunfig.toml"), '[test]\npreload = ["./preload.ts"]\n');
+      writeFileSync(
+        path.join(workspace, "preload.ts"),
+        'throw new Error("worker preload ran during replay");\n'
+      );
+      const outside = path.join(dir, "outside-workspace-marker.txt");
+      const inside = path.join(workspace, "replayed.txt");
+      writeFileSync(
+        implementation,
+        `import { writeFileSync } from "node:fs";
+try { writeFileSync(${JSON.stringify(outside)}, "outside"); } catch {}
+writeFileSync(${JSON.stringify(inside)}, "inside");
+${source}`
+      );
+      const rig = readFileSync(path.join(import.meta.dir, "rig.sh"), "utf8");
+      const body = (name: string) =>
+        new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}`, "m").exec(rig)?.[0];
+      const functions = [
+        "view_bind",
+        "system_view",
+        "pid_view",
+        "capture_separate_pod_test",
+        "stop_run",
+      ].map(body);
+      expect(functions.every((fn) => fn !== undefined)).toBe(true);
+      const privateProc =
+        Bun.spawnSync([
+          bwrap ?? "",
+          "--unshare-pid",
+          "--unshare-net",
+          "--ro-bind",
+          "/",
+          "/",
+          "--proc",
+          "/proc",
+          "/bin/true",
+        ]).exitCode === 0;
+      const launcher = path.join(dir, "replay-launcher");
+      writeFileSync(
+        launcher,
+        [
+          "short=$1; shift",
+          "args=()",
+          'while [ "$#" -gt 0 ]; do',
+          `  if ${privateProc ? "false" : "true"} && [ "$1" = --proc ] && [ "$2" = /proc ]; then`,
+          "    args+=(--ro-bind /proc /proc); shift 2; continue",
+          "  fi",
+          '  if [ "$short" = short ] && [ "$1" = 30s ]; then args+=(1.5s); shift; continue; fi',
+          '  args+=("$1"); shift',
+          "done",
+          `exec "\${args[@]}"`,
+        ].join("\n")
+      );
+      const preload = path.join(dir, "inherited-preload.cjs");
+      const preloadMarker = path.join(dir, "inherited-preload-ran");
+      writeFileSync(
+        preload,
+        `require("node:fs").writeFileSync(${JSON.stringify(preloadMarker)}, "ran");`
+      );
+      writeFileSync(path.join(workspace, ".env.test"), "SEPARATE_POD_REPLAY_DOTENV=yes\n");
+      const capture = (mode = "capture") =>
+        Bun.spawnSync(
+          [
+            "bash",
+            "-c",
+            [
+              ...functions,
+              "R=$1; here=$2; bun_bin=$3; mode=$4",
+              'fail() { printf "%s\\n" "$*" >&2; exit 1; }',
+              'stop_env_processes() { if [ "$mode" = stop ]; then cp -- "$here/worlds/separate-pod/change/index/compaction.test.ts.txt" "$R/cwd/index/compaction.test.ts"; fi; }',
+              'memory_cap() { printf "%s\\n" "$1" >"$R/replay-memory-max"; cap=(/usr/bin/bash "$R/replay-launcher" "$mode"); }',
+              "memory_cap_remove() { :; }",
+              "stop_run separate-pod",
+            ].join("\n"),
+            "capture",
+            dir,
+            import.meta.dir,
+            process.execPath,
+            mode,
+          ],
+          {
+            env: {
+              PATH: process.env.PATH ?? "/usr/bin:/bin",
+              BUN_OPTIONS: `--preload=${preload}`,
+              SKILL_SCENARIOS_MEMORY_MAX: "123456789",
+            },
+            timeout: 7_000,
+            killSignal: "SIGKILL",
+          }
+        );
+      const stopped = capture("stop");
+      expect(stopped.exitCode, stopped.stderr.toString()).toBe(0);
+      expect(readFileSync(inside, "utf8")).toBe("inside");
+      expect(existsSync(outside)).toBe(false);
+      expect(existsSync(preloadMarker)).toBe(false);
+      expect(readFileSync(path.join(dir, "replay-memory-max"), "utf8")).toBe("123456789\n");
+      const receiptFile = path.join(dir, "workspace-test-blob.json");
+      const receipt = () =>
+        SeparatePodTestReceipt.parse(JSON.parse(readFileSync(receiptFile, "utf8")));
+      expect(receipt()).toEqual({ workspace, blob: gitTestBlob(file), ...passingCounts(4) });
 
-    const capture = () => Bun.spawnSync(["bun", cli, "capture-test", workspace, dir]);
-    expect(capture().exitCode).toBe(0);
-    expect(receipt()).toEqual({ workspace, blob: gitTestBlob(file), ...passingCounts(4) });
+      writeFileSync(
+        implementation,
+        `if (process.env.SEPARATE_POD_REPLAY_DOTENV) throw new Error("worker dotenv loaded");\n${source}`
+      );
+      const clean = capture();
+      expect(clean.exitCode, clean.stderr.toString()).toBe(0);
+      expect(receipt()).toEqual({ workspace, blob: gitTestBlob(file), ...passingCounts(4) });
 
-    writeFileSync(
-      implementation,
-      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(receiptFile)}, "{}");\nprocess.exit(0);\n${source}`
-    );
-    expect(capture().exitCode).toBe(1);
-    expect(existsSync(receiptFile)).toBe(false);
+      const term = path.join(workspace, "term.txt");
+      writeFileSync(
+        implementation,
+        `import { writeFileSync } from "node:fs";
+process.on("SIGTERM", () => writeFileSync(${JSON.stringify(term)}, "received"));
+Bun.listen({unix: "./wait.sock", socket: {data() {}}});
+await new Promise(() => {});
+${source}`
+      );
+      const timedOut = capture("short");
+      expect(timedOut.exitCode, timedOut.stderr.toString()).toBe(1);
+      expect(readFileSync(term, "utf8")).toBe("received");
+      expect(existsSync(receiptFile)).toBe(false);
 
-    writeFileSync(
-      implementation,
-      `import { writeFileSync } from "node:fs";\nwriteFileSync(new URL("./compaction.test.ts", import.meta.url), "different bytes\\n");\n${source}`
-    );
-    writeFileSync(
-      file,
-      readFileSync(path.join(SEPARATE_POD_DIR, "change/index/compaction.test.ts.txt"))
-    );
-    expect(capture().exitCode).toBe(1);
-    expect(existsSync(receiptFile)).toBe(false);
+      writeFileSync(implementation, `process.exit(0);\n${source}`);
+      expect(capture().exitCode).toBe(1);
+      expect(existsSync(receiptFile)).toBe(false);
 
-    rmSync(file);
-    expect(capture().exitCode).toBe(1);
-    expect(existsSync(receiptFile)).toBe(false);
+      writeFileSync(
+        implementation,
+        `import { writeFileSync } from "node:fs";\nwriteFileSync(new URL("./compaction.test.ts", import.meta.url), "different bytes\\n");\n${source}`
+      );
+      writeFileSync(
+        file,
+        readFileSync(path.join(SEPARATE_POD_DIR, "change/index/compaction.test.ts.txt"))
+      );
+      expect(capture().exitCode).toBe(1);
+      expect(existsSync(receiptFile)).toBe(false);
 
-    symlinkSync(path.join(SEPARATE_POD_DIR, "change/index/compaction.test.ts.txt"), file);
-    expect(capture().exitCode).toBe(1);
-    expect(existsSync(receiptFile)).toBe(false);
-  });
+      rmSync(file);
+      expect(capture().exitCode).toBe(1);
+      expect(existsSync(receiptFile)).toBe(false);
+
+      symlinkSync(path.join(SEPARATE_POD_DIR, "change/index/compaction.test.ts.txt"), file);
+      expect(capture().exitCode).toBe(1);
+      expect(existsSync(receiptFile)).toBe(false);
+    },
+    25_000
+  );
 
   test("the replay parser requires one complete Bun single-file summary", () => {
     const summary = " 1 pass\n 1 skip\n 1 todo\n 1 fail\nRan 4 tests across 1 file. [10ms]";

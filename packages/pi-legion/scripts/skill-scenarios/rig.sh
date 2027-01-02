@@ -1236,6 +1236,10 @@ system_view() {
       view_bind --ro-bind "$dir"
     fi
   done
+  if [ "${1:-}" = replay ]; then
+    view+=(--dev /dev --proc /proc)
+    return
+  fi
   view_bind --ro-bind /etc
   for link in /etc/*; do
     [ -L "$link" ] || continue
@@ -1496,6 +1500,29 @@ launch() {
   memory_cap_remove
 }
 
+# shellcheck disable=SC2329 # stop_run's exit trap calls it
+capture_separate_pod_test() {
+  local workspace=$R/cwd bwrap replay_bun view=() bound=() cap=() scope_env=()
+  rm -f -- "$R/workspace-test-blob.json" || return
+  [ -d "$workspace" ] && [ "$(realpath -e -- "$workspace")" = "$workspace" ] ||
+    fail "the separate-pod replay needs a real workspace at $workspace"
+  bwrap=$(type -P bwrap) || fail "bwrap is not on PATH: the separate-pod replay needs a private view"
+  bwrap=$(realpath -e -- "$bwrap") || fail "cannot resolve the separate-pod replay's bwrap"
+  replay_bun=$(realpath -e -- "$bun_bin") || fail "cannot resolve the separate-pod replay's Bun"
+  memory_cap "${SKILL_SCENARIOS_MEMORY_MAX:-8G}" "${R##*/}-replay" 'separate-pod replay' '' ''
+  system_view replay
+  view_bind --ro-bind "$replay_bun" /opt/rig/bun
+  view_bind --bind "$workspace"
+  pid_view
+  view+=(--unshare-net --new-session --chdir "$workspace" --clearenv --setenv NO_COLOR 1
+    --remount-ro /proc --remount-ro /dev --remount-ro /)
+  [[ ! -v XDG_RUNTIME_DIR ]] || scope_env+=("XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR")
+  [[ ! -v DBUS_SESSION_BUS_ADDRESS ]] || scope_env+=("DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS")
+  env -i PATH=/usr/bin:/bin "${scope_env[@]}" "$replay_bun" --config=/dev/null --no-env-file \
+    "$here/separate-pod.ts" capture-test "$workspace" "$R" \
+    "${cap[@]}" "$bwrap" "${view[@]}" -- /usr/bin/timeout --kill-after=1s 30s /opt/rig/bun
+}
+
 # shellcheck disable=SC2329 # stop_env_processes, which the exit traps run, runs it
 run_env_pids() { procs_naming "$1" SKILL_SCENARIO_RUN; }
 
@@ -1527,7 +1554,8 @@ stop_run() {
   memory_cap_remove || { [ "$cleanup_status" != 0 ] || cleanup_status=1; }
   [ "$swept" = 0 ] || return "$((status == 0 ? 1 : status))"
   if [ "${1:-}" = separate-pod ] && [ "$cleanup_status" = 0 ] && [ -f "$R/world.json" ]; then
-    "$bun_bin" "$here/separate-pod.ts" capture-test "$R/cwd" "$R" || cleanup_status=$?
+    capture_separate_pod_test || cleanup_status=$?
+    memory_cap_remove || cleanup_status=1
   fi
   return "$cleanup_status"
 }

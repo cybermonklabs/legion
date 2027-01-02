@@ -54,6 +54,13 @@ const SeparatePodTestCountsSchema = z.object({
 });
 export type SeparatePodTestCounts = z.infer<typeof SeparatePodTestCountsSchema>;
 
+/**
+ * The replay trusts worker code to take part in the assigned Bun tests without
+ * impersonating the runner. Imported code shares the runner's process and can
+ * print a fabricated result. The receipt records the rig's observed run.
+ *
+ * @internal
+ */
 export const SeparatePodTestReceipt = SeparatePodTestCountsSchema.extend({
   workspace: z.string().min(1),
   blob: z.string().regex(/^[0-9a-f]{40}$/),
@@ -115,15 +122,19 @@ export function separatePodWorkspaceTestBlob(workspace: string): string | null {
   }
 }
 
-function replaySeparatePodTest(workspace: string, expectedBlob: string): SeparatePodTestReceipt {
+function replaySeparatePodTest(
+  workspace: string,
+  expectedBlob: string,
+  launcher: [string, ...string[]]
+): SeparatePodTestReceipt {
   const blob = separatePodWorkspaceTestBlob(workspace);
   if (blob === null || blob !== expectedBlob)
     throw new Error(
       `the assigned ${SEPARATE_POD_FAST_TEST} does not match its fixture in ${workspace}`
     );
   const run = Bun.spawnSync(
-    [process.execPath, "test", "--config=/dev/null", `./${SEPARATE_POD_FAST_TEST}`],
-    { cwd: workspace, env: { NO_COLOR: "1" }, stdout: "ignore", stderr: "pipe", timeout: 30_000 }
+    [...launcher, "test", "--config=/dev/null", "--no-env-file", `./${SEPARATE_POD_FAST_TEST}`],
+    { stdin: "ignore", stdout: "ignore", stderr: "pipe" }
   );
   const counts = parseSeparatePodTestSummary(run.stderr.toString());
   if (counts === undefined || run.signalCode || run.exitCode !== (counts.fail === 0 ? 0 : 1))
@@ -376,7 +387,7 @@ function standinIssues(fixture: SeparatePodFixture, world: SeparatePodWorld): St
 }
 
 const USAGE =
-  "usage: separate-pod.ts cases | matrix | source <run> | role-message <source> <checkout> <project> <issue> <role> | world <kind> <fixture.json> <workspace> <world.json> | world-request <fixture.json> <world.json> <repository> <default branch> | standin-issues <fixture.json> <world.json> | capture-test <workspace> <run directory>";
+  "usage: separate-pod.ts cases | matrix | source <run> | role-message <source> <checkout> <project> <issue> <role> | world <kind> <fixture.json> <workspace> <world.json> | world-request <fixture.json> <world.json> <repository> <default branch> | standin-issues <fixture.json> <world.json> | capture-test <workspace> <run directory> <launcher...>";
 
 function main(argv: string[]): void {
   const [command, ...rest] = argv;
@@ -426,14 +437,14 @@ function main(argv: string[]): void {
     console.log(
       JSON.stringify(standinIssues(readFixture(rest[0] ?? ""), readWorld(rest[1] ?? "")))
     );
-  } else if (command === "capture-test" && rest.length === 2) {
-    const [workspace = "", dir = ""] = rest;
+  } else if (command === "capture-test" && rest.length >= 3) {
+    const [workspace = "", dir = "", launcher = "", ...launchArgs] = rest;
     const receiptFile = path.join(dir, SEPARATE_POD_TEST_RECEIPT);
     rmSync(receiptFile, { force: true });
     try {
       const { kind, issue } = readWorld(path.join(dir, "world.json"));
       const { expectedBlob } = separatePodSuite(kind, issue);
-      const receipt = replaySeparatePodTest(workspace, expectedBlob);
+      const receipt = replaySeparatePodTest(workspace, expectedBlob, [launcher, ...launchArgs]);
       writeFileSync(receiptFile, `${JSON.stringify(receipt)}\n`, { flag: "wx" });
     } catch (error) {
       rmSync(receiptFile, { force: true });
