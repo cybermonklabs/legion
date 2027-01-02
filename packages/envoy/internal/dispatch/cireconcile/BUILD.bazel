@@ -23,10 +23,10 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//packages/envoy/cirecord",
         "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty",
