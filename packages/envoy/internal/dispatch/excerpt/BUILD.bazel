@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "excerpt",
+    srcs = [
+        "characters.go",
+        "display_places.go",
+        "fragment.go",
+        "headline_tags.go",
+        "nohooks.go",
+        "parts_headline.go",
+        "testhooks.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/excerpt",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/text"],
+)
+
+go_test(
+    name = "excerpt_test",
+    size = "small",
+    srcs = [
+        "fragment_test.go",
+        "headline_tags_test.go",
+        "parts_headline_test.go",
+    ],
+    embed = [":excerpt"],
+)

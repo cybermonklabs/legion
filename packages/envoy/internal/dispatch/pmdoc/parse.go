@@ -355,13 +355,6 @@ const (
 	dropLeadingMark
 )
 
-func PieceMarkdown(piece string) string {
-	if strings.HasPrefix(piece, text.ByteOrderMark) {
-		return "\n" + piece
-	}
-	return piece
-}
-
 func parseMarkdown(
 	reader markdownReader, markdown string, at origin, leading leadingMark, readFrontmatter bool, within string, budget *WriteBudget,
 	read func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets),

@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
@@ -163,24 +162,22 @@ func displayChildren(body []byte, root ast.Node, context parser.Context, mode Di
 
 var errUnreadableForDisplay = fmt.Errorf("%w: the display read cannot hold this block at a document's level", ErrSchema)
 
-type textRange struct{ start, stop int }
-
 func displaySpans(body []byte, root ast.Node) []textRange {
 	var spans []textRange
 	for block := root.FirstChild(); block != nil; block = block.NextSibling() {
 		start := sourceStart(block)
-		if start < 0 || (len(spans) > 0 && start <= spans[len(spans)-1].start) {
+		if start < 0 || (len(spans) > 0 && start <= spans[len(spans)-1].Start) {
 			continue
 		}
 		if len(spans) > 0 {
-			spans[len(spans)-1].stop = start
+			spans[len(spans)-1].Stop = start
 		}
-		spans = append(spans, textRange{start: start, stop: len(body)})
+		spans = append(spans, textRange{Start: start, Stop: len(body)})
 	}
 	if len(spans) == 0 {
-		return []textRange{{start: 0, stop: len(body)}}
+		return []textRange{{Start: 0, Stop: len(body)}}
 	}
-	spans[0].start = 0
+	spans[0].Start = 0
 	return spans
 }
 
@@ -188,7 +185,7 @@ func displayBlockByBlock(body []byte, spans []textRange, mode DisplayMode, visit
 	budget := NewWriteBudget()
 	children := make([]*Node, 0, len(spans))
 	for _, span := range spans {
-		children = append(children, displaySpanNodes(body[span.start:span.stop], span.start, budget, mode, visit)...)
+		children = append(children, displaySpanNodes(body[span.Start:span.Stop], span.Start, budget, mode, visit)...)
 	}
 	return children
 }
@@ -601,10 +598,6 @@ func displayDirectiveName(rest string) (string, string, bool) {
 		return "", "", false
 	}
 	return rest[:end], rest[end:], true
-}
-
-func directivePunctuation(char rune) bool {
-	return unicode.IsPunct(char) || unicode.IsSymbol(char)
 }
 
 func displayDirectiveLabel(rest string) (string, bool) {

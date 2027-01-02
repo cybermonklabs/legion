@@ -6,5 +6,5 @@ depends_on:
   dispatch-lib: build
   dispatch-text: build
   proof-editor: build
-paths: [packages/envoy/internal/dispatch/pmdoc]
+paths: [packages/envoy/internal/dispatch/excerpt, packages/envoy/internal/dispatch/pmdoc]
 ---

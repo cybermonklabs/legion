@@ -2,7 +2,11 @@
 
 package pmdoc
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"github.com/sjawhar/envoy/internal/dispatch/excerpt"
+)
 
 var parseWork atomic.Uint64
 var renderWork atomic.Uint64
@@ -38,7 +42,7 @@ var findWork atomic.Uint64
 // comment opener or closer through its match or to the end if there is none, and so does
 // headlineTagReader's search for the `-->` that ends a comment (commentCloser). Coverage does not
 // count the bytes of these scans.
-func ScanWork() uint64 { return scanWork.Load() }
+func ScanWork() uint64 { return scanWork.Load() + excerpt.ScanWork() }
 
 func countParseWork(bytes int) { parseWork.Add(uint64(bytes)) }
 

@@ -6,12 +6,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/excerpt"
 	"github.com/sjawhar/envoy/internal/dispatch/text/fencecases"
 )
 
 const fenceCaseAsk = ":::ask{#q1}"
 
-var fenceCasePadding = strings.Repeat("padding ", SearchSnippetWords+1) + "\n\n"
+var fenceCasePadding = strings.Repeat("padding ", excerpt.SearchSnippetWords+1) + "\n\n"
 
 func TestQuestionBlocksAndSearchSnippetsReadTheFenceCases(t *testing.T) {
 	t.Parallel()

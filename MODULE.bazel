@@ -616,6 +616,7 @@ change_base(
         "packages/envoy/internal/cputest/",
         "packages/envoy/internal/dispatch/blockwire/",
         "packages/envoy/internal/dispatch/bytelru/",
+        "packages/envoy/internal/dispatch/excerpt/",
         "packages/envoy/internal/dispatch/memorybudget/",
         "packages/envoy/internal/dispatch/pmdoc/",
         "packages/envoy/internal/dispatch/text/",

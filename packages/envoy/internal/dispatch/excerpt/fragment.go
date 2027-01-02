@@ -1,4 +1,5 @@
-package pmdoc
+// Package excerpt cuts the excerpt of a search hit out of the text that holds the hit.
+package excerpt
 
 import (
 	"regexp"
@@ -23,26 +24,20 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 
 type SearchCut struct {
 	Markdown  string
-	pieces    []sourcePiece
+	pieces    []Piece
 	placement headlineSetBack
 	from, to  int
 	placed    bool
 }
 
-func (cut SearchCut) sourcePieces() []sourcePiece {
+func (cut SearchCut) SourcePieces() []Piece {
 	if cut.pieces != nil || !cut.placed {
 		return cut.pieces
 	}
 	return cut.placement.pieces(nil, 0, cut.from, cut.to)
 }
 
-func SearchSnippet(headline, source, start, stop string, mode DisplayMode) SearchCut {
-	return searchSnippet(headline, source, start, stop, func(markdown string) displayPlaces {
-		return readDisplayPlaces(markdown, mode, start, stop)
-	})
-}
-
-func searchSnippet(headline, source, start, stop string, read func(markdown string) displayPlaces) SearchCut {
+func SearchSnippet(headline, source, start, stop string, read func(markdown string) Places) SearchCut {
 	plain := strings.NewReplacer(start, "", stop, "").Replace(headline)
 	var tags []headlineTag
 	if strings.IndexByte(source, '<') >= 0 {
@@ -73,8 +68,8 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 		if balanced == headline || marksFewer(balanced, headline, start, stop) {
 			return SearchCut{Markdown: headline}
 		}
-		if drawn := read(balanced); drawn.drawsCode() || drawn.marks < marks {
-			if held := read(headline); drawn.marks < held.marks || held.drawsOutside(drawn, kept, takenFrom(kept, len(headline))) {
+		if drawn := read(balanced); drawn.drawsCode() || drawn.Marks < marks {
+			if held := read(headline); drawn.Marks < held.Marks || held.drawsOutside(drawn, kept, takenFrom(kept, len(headline))) {
 				return SearchCut{Markdown: headline}
 			}
 		}
@@ -86,7 +81,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 	}
 	code := text.CodeRanges(source)
 	var whole string
-	var held displayPlaces
+	var held Places
 	readWhole := func() {
 		if whole == "" {
 			whole = source[:at] + headline + source[end:]
@@ -94,8 +89,8 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 		}
 	}
 	var answer string
-	var pieces []sourcePiece
-	var taken []textRange
+	var pieces []Piece
+	var taken []Range
 	var from, to int
 	if block, ok := codeBlockHolding(code, at); ok {
 		from, to = snippetLineStart(source, at), snippetLineEnd(source, end)
@@ -107,7 +102,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 					openerEnd++
 				}
 				fence = source[block.Start : openerEnd+1]
-				pieces = appendPiece(pieces, 0, len(fence), block.Start)
+				pieces = AppendPiece(pieces, 0, len(fence), block.Start)
 			}
 		}
 		answer, pieces = fence+source[from:at]+headline+source[end:to], setBack.pieces(pieces, len(fence), from, to)
@@ -125,16 +120,16 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 	}
 	answer, pieces = pieceSpelled(answer, pieces)
 	drawn := read(answer)
-	if !drawn.drawsCode() && drawn.marks >= marks {
+	if !drawn.drawsCode() && drawn.Marks >= marks {
 		return SearchCut{Markdown: answer, pieces: pieces}
 	}
 	readWhole()
-	if drawn.marks >= held.marks && !held.drawsOutside(drawn, pieces, taken) {
+	if drawn.Marks >= held.Marks && !held.drawsOutside(drawn, pieces, taken) {
 		return SearchCut{Markdown: answer, pieces: pieces}
 	}
 	if from, to = held.run(source, from, to); from > 0 || to < len(source) {
 		run, runPieces := pieceSpelled(source[from:at]+headline+source[end:to], setBack.pieces(nil, 0, from, to))
-		if ran := read(run); ran.marks >= held.marks && !held.drawsOutside(ran, runPieces, nil) {
+		if ran := read(run); ran.Marks >= held.Marks && !held.drawsOutside(ran, runPieces, nil) {
 			return SearchCut{Markdown: run, pieces: runPieces}
 		}
 	}
@@ -146,11 +141,11 @@ type headlineSetBack struct {
 	at, end               int
 }
 
-func (setBack headlineSetBack) pieces(pieces []sourcePiece, offset, from, to int) []sourcePiece {
-	pieces = appendPiece(pieces, offset, offset+setBack.at-from, from)
+func (setBack headlineSetBack) pieces(pieces []Piece, offset, from, to int) []Piece {
+	pieces = AppendPiece(pieces, offset, offset+setBack.at-from, from)
 	pieces = appendUnmarkedPieces(pieces, offset+setBack.at-from, setBack.headline, setBack.at, setBack.start, setBack.stop)
 	offset += setBack.at - from + len(setBack.headline)
-	return appendPiece(pieces, offset, offset+to-setBack.end, setBack.end)
+	return AppendPiece(pieces, offset, offset+to-setBack.end, setBack.end)
 }
 
 func widenSnippet(source string, from, to int, code []text.CodeRange, tags []headlineTag) (int, int) {
@@ -224,7 +219,7 @@ func snippetLineEnd(source string, offset int) int {
 func countWords(text string) int {
 	words, inWord := 0, false
 	for _, char := range text {
-		if literalEnd(char) {
+		if LiteralEnd(char) {
 			inWord = false
 			continue
 		}
@@ -236,8 +231,8 @@ func countWords(text string) int {
 	return words
 }
 
-func balanceCutMarkdown(fragment string) (string, []sourcePiece) {
-	kept := appendPiece(nil, 0, len(fragment), 0)
+func balanceCutMarkdown(fragment string) (string, []Piece) {
+	kept := AppendPiece(nil, 0, len(fragment), 0)
 	text := fragment
 	for _, link := range [...]*regexp.Regexp{cutOpenLinkDestination, cutOpenLinkText, cutClosedLinkTail} {
 		var mended [2]cutRemoval
@@ -309,27 +304,27 @@ func marksFewer(balanced, cut, start, stop string) bool {
 	return false
 }
 
-func takenOut(pieces []sourcePiece, removals []cutRemoval) []sourcePiece {
+func takenOut(pieces []Piece, removals []cutRemoval) []Piece {
 	if !slices.ContainsFunc(removals, func(removal cutRemoval) bool { return removal.start < removal.stop }) {
 		return pieces
 	}
-	kept := make([]sourcePiece, 0, len(pieces)+len(removals))
+	kept := make([]Piece, 0, len(pieces)+len(removals))
 	written, next := 0, 0
 	for _, piece := range pieces {
-		for from := piece.from; from < piece.to; {
+		for from := piece.From; from < piece.To; {
 			for next < len(removals) && removals[next].stop <= from {
 				next++
 			}
-			to := piece.to
+			to := piece.To
 			if next < len(removals) && removals[next].start < to {
 				to = max(removals[next].start, from)
 			}
-			kept = appendPiece(kept, written, written+to-from, piece.at+from-piece.from)
+			kept = AppendPiece(kept, written, written+to-from, piece.At+from-piece.From)
 			written += to - from
-			if to == piece.to {
+			if to == piece.To {
 				break
 			}
-			from = min(removals[next].stop, piece.to)
+			from = min(removals[next].stop, piece.To)
 		}
 	}
 	return kept
@@ -363,7 +358,7 @@ func mendCutLink(text string, link *regexp.Regexp) (string, [2]cutRemoval) {
 		}
 	}
 	for _, at := range syntax[:2] {
-		if at >= 0 && escapedByBackslashes(text, at) {
+		if at >= 0 && EscapedByBackslashes(text, at) {
 			return text, unmended
 		}
 	}
@@ -510,7 +505,7 @@ func cutDelimiterRuns(text string, spans []cutSpan) []cutDelimiterRun {
 			end++
 		}
 		index = end
-		if escapedByBackslashes(text, start) {
+		if EscapedByBackslashes(text, start) {
 			start++
 		}
 		if start == end {
@@ -592,7 +587,7 @@ func cutBacktickRuns(text string) []cutBacktickRun {
 			at++
 		}
 		open := start
-		if escapedByBackslashes(text, start) {
+		if EscapedByBackslashes(text, start) {
 			open++
 		}
 		runs = append(runs, cutBacktickRun{start: start, open: open, stop: at, closer: -1})
@@ -646,7 +641,7 @@ func lastBacktickRun(text string, spans []cutSpan) (start, stop int, code bool) 
 	for start > 0 && text[start-1] == '`' {
 		start--
 	}
-	if !code && escapedByBackslashes(text, start) {
+	if !code && EscapedByBackslashes(text, start) {
 		start++
 	}
 	if start == stop {
@@ -657,14 +652,14 @@ func lastBacktickRun(text string, spans []cutSpan) (start, stop int, code bool) 
 
 func proseFollows(text string) bool {
 	for index, char := range text {
-		if !literalEnd(char) {
+		if !LiteralEnd(char) {
 			continue
 		}
 		rest := text[index+utf8.RuneLen(char):]
 		word := 0
 		for word < len(rest) {
 			next, size := utf8.DecodeRuneInString(rest[word:])
-			if literalEnd(next) {
+			if LiteralEnd(next) {
 				break
 			}
 			word += size
@@ -674,7 +669,7 @@ func proseFollows(text string) bool {
 		}
 		_, size := utf8.DecodeRuneInString(rest[word:])
 		if tail := rest[word+size:]; tail != "" {
-			if next, _ := utf8.DecodeRuneInString(tail); !literalEnd(next) {
+			if next, _ := utf8.DecodeRuneInString(tail); !LiteralEnd(next) {
 				return true
 			}
 		}
@@ -708,9 +703,9 @@ func classifyAt(text string, index int) fragmentGroup {
 
 func classifyFragmentCharacter(char rune) fragmentGroup {
 	switch {
-	case literalEnd(char):
+	case LiteralEnd(char):
 		return fragmentSpace
-	case directivePunctuation(char):
+	case DirectivePunctuation(char):
 		return fragmentPunctuation
 	default:
 		return fragmentWord
@@ -720,7 +715,7 @@ func classifyFragmentCharacter(char rune) fragmentGroup {
 func CodeSpans(text string) [][2]int {
 	var spans [][2]int
 	for index := 0; index < len(text); {
-		if text[index] != '`' || escapedByBackslashes(text, index) {
+		if text[index] != '`' || EscapedByBackslashes(text, index) {
 			index++
 			continue
 		}
@@ -754,7 +749,7 @@ func WithoutBacktickEscapes(text string) string {
 	var unescaped strings.Builder
 	unescaped.Grow(len(text))
 	for index := range len(text) {
-		if text[index] == '\\' && index+1 < len(text) && text[index+1] == '`' && escapedByBackslashes(text, index+1) {
+		if text[index] == '\\' && index+1 < len(text) && text[index+1] == '`' && EscapedByBackslashes(text, index+1) {
 			continue
 		}
 		unescaped.WriteByte(text[index])

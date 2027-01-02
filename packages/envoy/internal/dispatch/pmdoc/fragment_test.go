@@ -6,132 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/excerpt"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
-
-func balanced(t *testing.T, fragment, want string) {
-	t.Helper()
-	got, kept := balanceCutMarkdown(fragment)
-	if got != want {
-		t.Errorf("balanceCutMarkdown(%q) = %q, want %q", fragment, got, want)
-	}
-	written, read := 0, 0
-	for _, piece := range kept {
-		stop := piece.at + piece.to - piece.from
-		if piece.from != written || piece.to > len(got) || piece.at < read || stop > len(fragment) ||
-			got[piece.from:piece.to] != fragment[piece.at:stop] {
-			t.Fatalf("balanceCutMarkdown(%q) = %q keeps the pieces %+v, which are not the bytes it kept", fragment, got, kept)
-		}
-		written, read = piece.to, stop
-	}
-	if written != len(got) {
-		t.Errorf("balanceCutMarkdown(%q) = %q keeps the pieces %+v, which leave out its bytes from %d on", fragment, got, kept, written)
-	}
-}
-
-func TestASnippetCutAfterABoldSpanOpenedLosesOnlyTheDelimiterTheCutLeftOpen(t *testing.T) {
-	t.Parallel()
-	balanced(t, "twenty anchor** after the mark twentyone", "twenty anchor after the mark twentyone")
-	balanced(t,
-		"stop the deploy before the cut and report back** eleven",
-		"stop the deploy before the cut and report back eleven",
-	)
-	balanced(t, "check this thing* before you report back", "check this thing before you report back")
-	balanced(t, "Please check *this thing before you report", "Please check this thing before you report")
-}
-
-func TestADelimiterCommonMarkReadsAsLiteralStays(t *testing.T) {
-	t.Parallel()
-	balanced(t, "Use ** for bold", "Use ** for bold")
-	balanced(t, "press the ` key then", "press the ` key then")
-	balanced(t, "2 * 3 is 6", "2 * 3 is 6")
-	balanced(t, "snake_case and __init__", "snake_case and __init__")
-}
-
-func TestATildeRunPairsOnlyWithACloserItsOwnLength(t *testing.T) {
-	t.Parallel()
-	balanced(t, "keep ~~a~ here", "keep a here")
-	balanced(t, "x ~~~a~~ y", "x ~~~a y")
-	balanced(t, "a ~~struck~~ and ~one~ here", "a ~~struck~~ and ~one~ here")
-	balanced(t, "report ~~struck text the cut", "report struck text the cut")
-}
-
-func TestDelimitersInsideACodeSpanAreNeverCounted(t *testing.T) {
-	t.Parallel()
-	balanced(t, "`code with ** inside` and **bold**", "`code with ** inside` and **bold**")
-	balanced(t, "call `f(**kwargs)` with", "call `f(**kwargs)` with")
-	balanced(t, "``a ` tick`` stays", "``a ` tick`` stays")
-}
-
-func TestASnippetCutInsideALinkKeepsTheLinksWords(t *testing.T) {
-	t.Parallel()
-	balanced(t, "read it and [link", "read it and link")
-	balanced(t, "read [the docs](https://example.com/do", "read the docs")
-	balanced(t, "docs](https://example.com/docs) and then", "docs and then")
-}
-
-func TestACutLinkMendThatWouldJoinTwoRunsOfBackticksIsNoMend(t *testing.T) {
-	t.Parallel()
-	balanced(t, "`x`](y)`z` w", "`x`](y)`z` w")
-	balanced(t, "`a`[`b`](c", "`a`[`b`](c")
-}
-
-func TestACutLinkMendTakesNoBracketABackslashEscapes(t *testing.T) {
-	t.Parallel()
-	balanced(t, "alpha \\[ and beta", "alpha \\[ and beta")
-	balanced(t, "alpha \\](https://x.io) and beta", "alpha \\](https://x.io) and beta")
-	balanced(t, "alpha \\\\[ and beta", "alpha \\\\ and beta")
-}
-
-func TestABalancedFragmentIsLeftExactlyAsItIs(t *testing.T) {
-	t.Parallel()
-	whole := "**Bold** then `code` and [a link](https://example.com) and ~~old~~ __u__ *i* _j_"
-	balanced(t, whole, whole)
-	balanced(t, "", "")
-}
-
-func TestAFragmentCutInsideACodeSpanDropsTheOpenBacktick(t *testing.T) {
-	t.Parallel()
-	balanced(t, "Before the cut `dispatch-deploy.y", "Before the cut dispatch-deploy.y")
-}
-
-func TestALeftoverStaysWhereTakingItOutWouldJoinTwoRunsOfBackticks(t *testing.T) {
-	t.Parallel()
-	balanced(t, "see `x`*``y`` z", "see `x`*``y`` z")
-	balanced(t, "see `x`*_``y`` z", "see `x`_``y`` z")
-}
-
-func TestALeftoverGoesWithTheRunOfBackticksTheCutOpened(t *testing.T) {
-	t.Parallel()
-	balanced(t, "see `x`**``y-z", "see `x`y-z")
-	balanced(t, "see `x`*``y", "see `x`y")
-	balanced(t, "`a`*`", "`a`")
-	balanced(t, "see `x`*` y", "see `x` y")
-}
-
-func TestACutReadsABackslashBeforeABacktickAsCommonMarkDoes(t *testing.T) {
-	t.Parallel()
-	balanced(t, "\\`a **b` c", "\\`a b c")
-	balanced(t, "\\`a **b` c d", "\\`a b` c d")
-	balanced(t, "\\\\`a **b` c", "\\\\`a **b` c")
-	balanced(t, "\\``a **b` c", "\\``a **b` c")
-	balanced(t, "\\```a`` **b``` c", "\\```a`` b c")
-	balanced(t, "`a\\` **b c", "`a\\` b c")
-	balanced(t, "foo \\`bar", "foo \\`bar")
-	balanced(t, "x \\``dispatch-deploy.y", "x \\`dispatch-deploy.y")
-	balanced(t, "x ` tick then a\\`` end", "x ` tick then a\\`` end")
-}
-
-func TestACutReadsABackslashBeforeADelimiterAsCommonMarkDoes(t *testing.T) {
-	t.Parallel()
-	balanced(t, "a\\*`b` c", "a\\*`b` c")
-	balanced(t, "x\\*\\`y` z", "x\\*\\`y z")
-	balanced(t, "x\\*\\`y` z w", "x\\*\\`y` z w")
-	balanced(t, "\\**a* b", "\\**a* b")
-	balanced(t, "a\\_`b` c", "a\\_`b` c")
-	balanced(t, "\\~~~a~~ b", "\\~~~a~~ b")
-	balanced(t, "a\\\\*b c", "a\\\\b c")
-}
 
 const (
 	snippetStart = "\uE000"
@@ -684,7 +561,10 @@ func TestASearchSnippetPutsInFrontOnlyAFenceLineTheDisplayReadOpens(t *testing.T
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if _, ok := codeBlockHolding(text.CodeRanges(test.source), strings.Index(test.source, plain)); !ok {
+			at := strings.Index(test.source, plain)
+			if !slices.ContainsFunc(text.CodeRanges(test.source), func(code text.CodeRange) bool {
+				return code.Block && code.Start <= at && at < code.End
+			}) {
 				t.Fatalf("text.CodeRanges reads the match of %q in no code block", test.source)
 			}
 			got := SearchSnippet(headline, test.source, snippetStart, snippetStop, DisplayLatest).Markdown
@@ -697,42 +577,6 @@ func TestASearchSnippetPutsInFrontOnlyAFenceLineTheDisplayReadOpens(t *testing.T
 					t.Errorf("SearchSnippet(%q, %q) = %q, which draws %q as code where its source draws only %q",
 						headline, test.source, got, code, held)
 				}
-			}
-		})
-	}
-}
-
-func TestACheckOfASnippetFailsACodeTextItJoinsAcrossCodeItsSourceDraws(t *testing.T) {
-	t.Parallel()
-	marked := snippetStart + "zqai" + snippetStop
-	var words strings.Builder
-	for index := 1; index <= 25; index++ {
-		fmt.Fprintf(&words, " w%d", index)
-	}
-	around := func(block string) string { return "Before" + words.String() + "\n\n" + block + "\n\nAfter." }
-	plain, headline := "last zqai"+words.String(), "last "+marked+words.String()
-	for _, test := range []struct{ name, source, opener string }{
-		{"lines ending in line feeds", around("    ```\n    middle\n    " + plain), "    ```\n"},
-		{"a lone carriage return before the match's line", around("    ```\n    middle\r    " + plain), "    ```\n"},
-		{"a quote", around(">\t   ~~~\n>\t      middle\r>\t      " + plain + "\n>\t~~~"), ">\t   ~~~\n"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			at := strings.Index(test.source, plain)
-			end := at + len(plain)
-			from, to := snippetLineStart(test.source, at), snippetLineEnd(test.source, end)
-			setBack := headlineSetBack{headline: headline, start: snippetStart, stop: snippetStop, at: at, end: end}
-			held := readDisplayPlaces(test.source[:at]+headline+test.source[end:], DisplayLatest, snippetStart, snippetStop).
-				in(setBack.pieces(nil, 0, 0, len(test.source)))
-			cut := test.source[from:at] + headline + test.source[end:to]
-			joined := test.opener + cut
-			pieces := setBack.pieces(appendPiece(nil, 0, len(test.opener), strings.Index(test.source, test.opener)), len(test.opener), from, to)
-			if !held.drawsOutside(readDisplayPlaces(joined, DisplayLatest, snippetStart, snippetStop), pieces, nil) {
-				t.Errorf("the check passes %q, which draws %q as code where its source %q draws %q",
-					joined, codeTextsDrawn(joined), test.source, codeTextsDrawn(test.source))
-			}
-			if held.drawsOutside(readDisplayPlaces(cut, DisplayLatest, snippetStart, snippetStop), setBack.pieces(nil, 0, from, to), nil) {
-				t.Errorf("the check fails %q, which draws %q as code where its source %q draws %q",
-					cut, codeTextsDrawn(cut), test.source, codeTextsDrawn(test.source))
 			}
 		})
 	}
@@ -826,12 +670,12 @@ func TestASearchSnippetReadsAHitThreeTimesAtMost(t *testing.T) {
 	for _, test := range hits {
 		t.Run(test.name, func(t *testing.T) {
 			reads := 0
-			got := searchSnippet(test.headline, test.source, snippetStart, snippetStop, func(markdown string) displayPlaces {
+			got := excerpt.SearchSnippet(test.headline, test.source, snippetStart, snippetStop, func(markdown string) displayPlaces {
 				reads++
 				return readDisplayPlaces(markdown, test.mode, snippetStart, snippetStop)
 			})
 			if want := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, test.mode).Markdown; got.Markdown != want {
-				t.Fatalf("searchSnippet answered %q where SearchSnippet answers %q", got.Markdown, want)
+				t.Fatalf("excerpt.SearchSnippet answered %q where SearchSnippet answers %q", got.Markdown, want)
 			}
 			requireSearchCutPieces(t, got, test.source)
 			if reads != test.reads {
@@ -1016,7 +860,7 @@ func TestDisplayPlacesCountTheByteOrderMark(t *testing.T) {
 	shifted := func(ranges []textRange) []textRange {
 		moved := make([]textRange, len(ranges))
 		for index, each := range ranges {
-			moved[index] = textRange{each.start + 3, each.stop + 3}
+			moved[index] = textRange{Start: each.Start + 3, Stop: each.Stop + 3}
 		}
 		return moved
 	}
@@ -1036,23 +880,23 @@ func TestDisplayPlacesCountTheByteOrderMark(t *testing.T) {
 				name       string
 				got, plain []textRange
 			}{
-				{"code", places.code, plain.code},
-				{"skipped", places.skipped, plain.skipped},
-				{"fences", places.fences, plain.fences},
-				{"blocks", places.blocks, plain.blocks},
+				{"code", places.Code, plain.Code},
+				{"skipped", places.Skipped, plain.Skipped},
+				{"fences", places.Fences, plain.Fences},
+				{"blocks", places.Blocks, plain.Blocks},
 			} {
 				if want := shifted(field.plain); !slices.Equal(field.got, want) {
 					t.Errorf("the %s of %q are %v, want %v, the text's without the mark three bytes on", field.name, markdown, field.got, want)
 				}
 			}
-			if len(places.code) == 0 || len(places.fences) == 0 || len(places.blocks) == 0 {
-				t.Fatalf("the read of %q draws code %v and fences %v in blocks %v, so the row holds nothing to place", markdown, places.code, places.fences, places.blocks)
+			if len(places.Code) == 0 || len(places.Fences) == 0 || len(places.Blocks) == 0 {
+				t.Fatalf("the read of %q draws code %v and fences %v in blocks %v, so the row holds nothing to place", markdown, places.Code, places.Fences, places.Blocks)
 			}
-			if first, last := places.blocks[0], places.blocks[len(places.blocks)-1]; first.start != 3 || last.stop != len(markdown) {
-				t.Errorf("the blocks of %q run from %d to %d, want from 3, past the mark, to %d", markdown, first.start, last.stop, len(markdown))
+			if first, last := places.Blocks[0], places.Blocks[len(places.Blocks)-1]; first.Start != 3 || last.Stop != len(markdown) {
+				t.Errorf("the blocks of %q run from %d to %d, want from 3, past the mark, to %d", markdown, first.Start, last.Stop, len(markdown))
 			}
-			if places.marks != plain.marks {
-				t.Errorf("the tree of %q marks %d matches, want %d, as without the mark", markdown, places.marks, plain.marks)
+			if places.Marks != plain.Marks {
+				t.Errorf("the tree of %q marks %d matches, want %d, as without the mark", markdown, places.Marks, plain.Marks)
 			}
 		})
 	}

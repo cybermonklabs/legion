@@ -110,6 +110,13 @@ func WithoutLeadingMark(text string) (rest string, mark int) {
 	return rest, mark
 }
 
+func PieceMarkdown(piece string) string {
+	if strings.HasPrefix(piece, ByteOrderMark) {
+		return "\n" + piece
+	}
+	return piece
+}
+
 func CodeRanges(body string) []CodeRange {
 	return codeRanges(body)
 }
@@ -691,7 +698,7 @@ func footnoteDefinition(body string, from, end int) (int, bool) {
 }
 
 func isASCIIPunctuation(char byte) bool {
-	return char > ' ' && char < 0x7f && !isASCIIAlphanumeric(char)
+	return char > ' ' && char < 0x7f && !IsASCIIAlphanumeric(char)
 }
 
 //carry:part code_spans.go
@@ -703,12 +710,12 @@ type quotedLine struct {
 
 //carry:part code_spans.go
 
-func isASCIILetter(char byte) bool {
+func IsASCIILetter(char byte) bool {
 	return char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
 }
 
-func isASCIIAlphanumeric(char byte) bool {
-	return isASCIILetter(char) || IsDigitByte(char)
+func IsASCIIAlphanumeric(char byte) bool {
+	return IsASCIILetter(char) || IsDigitByte(char)
 }
 
 func lineBounds(body string, offset int) (end, next int) {

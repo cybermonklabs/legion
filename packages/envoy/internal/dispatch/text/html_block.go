@@ -58,7 +58,7 @@ func OpensHTMLBlock(line string, inParagraph bool) HTMLBlockKind {
 	case strings.HasPrefix(line, "<![CDATA["):
 		return htmlCDATA
 	case line[1] == '!':
-		if len(line) > 2 && isASCIILetter(line[2]) {
+		if len(line) > 2 && IsASCIILetter(line[2]) {
 			return htmlDeclaration
 		}
 		return NoHTMLBlock
