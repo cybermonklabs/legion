@@ -1,5 +1,6 @@
 """Build the hooked race-test executables from declared Go sources."""
 
+load("//bazel/go:build_inputs.bzl", "go_build_manifests_attr", "go_build_tar_inputs")
 load("//bazel/go:module_seed.bzl", "GO_ENVIRONMENT", "ZIG_ENVIRONMENT")
 
 _BUILD = """
@@ -44,11 +45,7 @@ _MEMORY = {
 
 def _binaries(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
-    for file in ctx.files.srcs:
-        if not file.is_source:
-            fail("%s: %s is built by another target, and the action copies source files by their paths from the root" % (ctx.label, file.short_path))
-    listing = ctx.actions.declare_file(ctx.label.name + ".files")
-    ctx.actions.write(listing, "".join([file.path + "\n" for file in ctx.files.srcs]))
+    sources = go_build_tar_inputs(ctx, ctx.files.srcs, ctx.attr._manifests)
     out = ctx.actions.declare_directory(ctx.label.name)
     ctx.actions.run_shell(
         command = _BUILD,
@@ -57,7 +54,7 @@ def _binaries(ctx):
             ctx.file._jq.path,
             ctx.file._cc.path,
             ctx.file._zig.path,
-            listing.path,
+            sources.listing.path,
             out.path,
             ctx.file._proxy.path,
             ctx.attr.module,
@@ -68,7 +65,7 @@ def _binaries(ctx):
             ctx.file._zig_cache.path,
         ] + ctx.attr.packages,
         inputs = depset(
-            [sdk.go, sdk.root_file, sdk.package_list, listing, ctx.file.seed, ctx.file._proxy, ctx.file._jq, ctx.file._cc, ctx.file._zig, ctx.file._zig_cache] + ctx.files.srcs + ctx.files._patch_runtime + ctx.files._zig_lib,
+            [sdk.go, sdk.root_file, sdk.package_list, sources.listing, ctx.file.seed, ctx.file._proxy, ctx.file._jq, ctx.file._cc, ctx.file._zig, ctx.file._zig_cache] + sources.files + ctx.files._patch_runtime + ctx.files._zig_lib,
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         tools = [ctx.executable._seedcache],
@@ -96,6 +93,7 @@ forced_order_binaries = rule(
         "server": attr.string(doc = "The nats-server version to hook, in place of the one the module links."),
         "_cc": attr.label(default = "//bazel/tools:zig-cc.sh", allow_single_file = True, cfg = "exec"),
         "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
+        "_manifests": go_build_manifests_attr(),
         "_patch": attr.label(default = "@patch//:patch", allow_single_file = True, cfg = "exec"),
         "_patch_runtime": attr.label(default = "@patch//:files", cfg = "exec"),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),

@@ -485,6 +485,15 @@ forced_order_binaries(
 )
 
 # keep
+go_build_inputs_test(
+    name = "forced_order_linked_binaries_inputs_test",
+    size = "small",
+    mnemonic = "ForcedOrderBinaries",
+    target_under_test = ":forced_order_linked_binaries",
+    whole_workspace = True,
+)
+
+# keep
 forced_order_binaries(
     name = "forced_order_dispatch_binaries",
     testonly = True,
@@ -765,6 +774,15 @@ go_build_inputs_test(
     size = "small",
     mnemonic = "GoModuleSeed",
     target_under_test = ":lastseqfault_seed",
+    whole_workspace = True,
+)
+
+# keep
+go_build_inputs_test(
+    name = "lastseqfault_binaries_inputs_test",
+    size = "small",
+    mnemonic = "HookedTestBinaries",
+    target_under_test = ":lastseqfault_binaries",
     whole_workspace = True,
 )
 

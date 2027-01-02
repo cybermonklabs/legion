@@ -1,5 +1,6 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/go:build_inputs_test.bzl", "go_build_inputs_test")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_case_cap")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
@@ -300,6 +301,15 @@ repository_parsers(
         "//packages/envoy:pi_legion_parser_go_srcs",
     ],
     seed = "//packages/envoy:pi_legion_parser_seed",
+)
+
+# keep
+go_build_inputs_test(
+    name = "repository_parsers_inputs_test",
+    size = "small",
+    mnemonic = "RepositoryParsers",
+    target_under_test = ":repository_parsers",
+    whole_workspace = True,
 )
 
 filegroup(
