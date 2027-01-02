@@ -51,9 +51,15 @@ export interface IssueFrameProps {
   readonly route: IssueRoute;
 }
 
+export interface IssueLoadingProps {
+  readonly contents: boolean;
+  readonly part?: "body" | "head";
+}
+
 export interface PageFrame {
   readonly Decisions?: ComponentType<DecisionsPartsSourceProps>;
   readonly Frame: ComponentType<IssueFrameProps>;
+  readonly Loading?: ComponentType<IssueLoadingProps>;
   readonly OverPanels?: ComponentType<IssueOverPanelsProps>;
   readonly TabRow: ComponentType<IssueTabRowProps>;
   readonly body?: {

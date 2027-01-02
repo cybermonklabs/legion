@@ -21,7 +21,8 @@ import { OFF_THE_ROW, type TabDefinition, Tabs, TabWords } from "./Tabs";
 
 const MENU_BUTTON = "[data-tabs-menu]";
 const FEWEST_IN_A_ROW = 2;
-const ALONE = "h-auto! min-w-0 max-w-full shrink! text-left whitespace-normal! wrap-anywhere";
+const ALONE =
+  "h-auto! min-h-9 min-w-0 max-w-full shrink! text-left whitespace-normal! wrap-anywhere md:min-h-7";
 
 export function FittingTabs<Id extends string>({
   activeTab,

@@ -24,6 +24,7 @@ import { useNearCards } from "../../lib/near-cards";
 import { mayChangeAnswer } from "../ask-body/answer-change";
 import { whatScrollsAt } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
+import { CONTENTS_BESIDE } from "../issue-page/frame-places";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { KEY_REPORTS } from "../issue-page/page-structure";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
@@ -134,7 +135,7 @@ interface TreeTabProps {
 
 const CONTENTS_BY_THE_FRAME = {
   above: "@min-[57.5rem]/tab:hidden max-[1024px]:hidden!",
-  beside: "w-[clamp(280px,calc(25cqw+26px),420px)] @min-[57.5rem]/tab:block",
+  beside: CONTENTS_BESIDE,
 };
 const CONTENTS_BY_THE_TAB = {
   above: "@min-[600px]/tab:hidden",

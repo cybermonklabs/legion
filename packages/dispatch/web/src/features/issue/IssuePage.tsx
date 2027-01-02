@@ -112,10 +112,13 @@ export function IssuePage({ opened, ...frame }: PageFrame): ReactNode {
   }
   if (route.kind === "steps" && new URLSearchParams(search).has("task")) {
     return (
-      <Navigate
-        replace
-        to={{ hash, pathname: buildIssuePath({ key: route.key, kind: "plan" }), search }}
-      />
+      <section {...frame.root}>
+        {frame.Loading === undefined ? null : <frame.Loading contents={false} />}
+        <Navigate
+          replace
+          to={{ hash, pathname: buildIssuePath({ key: route.key, kind: "plan" }), search }}
+        />
+      </section>
     );
   }
   return (
@@ -331,6 +334,7 @@ function useBodyUnderDetails(address: IssueRoute, detailsHoldHistory: boolean): 
 function IssueDetail({
   Decisions,
   Frame,
+  Loading,
   OverPanels,
   TabRow,
   body,
@@ -491,7 +495,7 @@ function IssueDetail({
   );
 
   const fills = activeTab === "threads";
-  const framed = (children: ReactNode, head?: IssueHead) => (
+  const framed = (children: ReactNode, head?: IssueHead, waiting?: ReactNode) => (
     <WholeIssueRead.Provider value={whole}>
       <section className={fills ? "flex min-h-0 flex-1 flex-col" : undefined} ref={page} {...root}>
         <FocusedNodeProvider>
@@ -502,6 +506,7 @@ function IssueDetail({
           >
             <div className="contents" ref={holdOver} />
             <Frame beside={beside} head={head} over={over} route={route} />
+            {waiting}
             <div className={`flex min-w-0 ${fills ? "min-h-0 flex-1" : "items-start"}`}>
               <div
                 className={`min-w-0 flex-1 ${inset} ${fills ? "flex min-h-0 flex-col" : (body?.className ?? "")}`}
@@ -537,7 +542,13 @@ function IssueDetail({
     );
   }
   if (issue.isPending || state.isPending || landing?.kind === "pending" || waitsOnThreads) {
-    return framed(<LoadingLine>Loading issue…</LoadingLine>);
+    if (Loading === undefined) return framed(<LoadingLine>Loading issue…</LoadingLine>);
+    const contents = activeTab === "conversation" && conversationTree !== false;
+    return framed(
+      <Loading contents={contents} part="body" />,
+      undefined,
+      <Loading contents={contents} part="head" />
+    );
   }
   if (issue.data === undefined) {
     return framed(

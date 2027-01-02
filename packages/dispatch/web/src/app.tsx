@@ -265,9 +265,9 @@ function PageFallback(): ReactNode {
   );
 }
 
-function IssueFrameFallback(): ReactNode {
+function IssueFrameFallback({ contents }: { contents: boolean }): ReactNode {
   usePageReadsPending(true);
-  return <IssuePageFrame />;
+  return <IssuePageFrame contents={contents} />;
 }
 
 function ShellMessagePage({ children, title }: { children?: ReactNode; title: string }): ReactNode {
@@ -1074,7 +1074,17 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             {issueFrame ? <IssueLoadingStatus /> : null}
             <ErrorBoundary region="this page" resetKey={location.pathname}>
-              <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <PageFallback />}>
+              <Suspense
+                fallback={
+                  issueFrame ? (
+                    <IssueFrameFallback
+                      contents={issueRoute.kind === "conversation" && conversationHere.tree}
+                    />
+                  ) : (
+                    <PageFallback />
+                  )
+                }
+              >
                 <PageDrawings
                   drawerDeparture={drawerDeparture}
                   navigationTrigger={pageMenuButton}
