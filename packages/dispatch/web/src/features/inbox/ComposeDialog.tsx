@@ -35,7 +35,7 @@ import {
   useComposeAdditionalSends,
   useHeldSends,
 } from "../conversation/held-sends";
-import type { HostDraft } from "../conversation/MentionComposer";
+import type { HostDraft } from "../conversation/hosted-draft";
 import {
   type Address,
   commandWithoutTextRefusal,
