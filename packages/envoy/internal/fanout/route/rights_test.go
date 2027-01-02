@@ -208,9 +208,6 @@ func TestSlackAndProjectMailWaitForTheListOfPrivateProjects(t *testing.T) {
 		{"Slack for a limited member with an unread list", slackEvent, "slack", visible.ListUnread, limitedTo, 0, 0},
 		{"project mail without synced", issueOfACME, "agent", visible.ListPartial, "full", 0, 1},
 		{"project mail with an unread list", issueOfACME, "agent", visible.ListUnread, "full", 0, 1},
-		{"project mail of a public project that the rights do not name", issueOfACME, "agent", visible.ListWhole, "full", 1, 0},
-		{"the same for a limited member", issueOfACME, "agent", visible.ListWhole, limitedTo, 0, 0},
-		{"project mail of a limited member's own project", "notifications.dispatch.issue.BETA.BETA-1.issue.updated", "agent", visible.ListWhole, limitedTo, 1, 0},
 		{"GitHub for a limited member", "notifications.github.acme.widgets.push", "github", visible.ListWhole, limitedTo, 0, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -220,6 +217,30 @@ func TestSlackAndProjectMailWaitForTheListOfPrivateProjects(t *testing.T) {
 			v := w.apply(w.message(row.subject, envelope(row.subject, "source", row.source)))
 			if len(v.Copies) != row.copied || len(v.Behind) != row.behind {
 				t.Errorf("%s: %d copies and %d behind, want %d and %d (%+v)", row.name, len(v.Copies), len(v.Behind), row.copied, row.behind, v)
+			}
+		})
+	}
+}
+
+func TestALimitedMemberGetsOnlyTheRoleMessagesOfItsOwnProjects(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project, context string
+		copied                 int
+	}{
+		{"a public project that the rights do not name", "ACME", "full", 1},
+		{"the same for a limited member", "ACME", limitedTo, 0},
+		{"a limited member's own project", "BETA", limitedTo, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, withList(privates))
+			w.entry(entryText{Session: "ses_a", Kind: EntryList, Context: row.context, Projects: []string{"BETA"}})
+			topic := contracts.RoleSubject(row.project, "lead")
+			m := w.message(agentA, envelope(topic, "role", "lead", "source_session", "ses_x"))
+			m.First = topic
+			if v := w.apply(m); len(v.Copies) != row.copied {
+				t.Errorf("a role's message of %s: %d copies, want %d (%+v)", row.name, len(v.Copies), row.copied, v)
 			}
 		})
 	}

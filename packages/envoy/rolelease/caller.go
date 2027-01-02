@@ -121,9 +121,9 @@ func (c Caller) seesSession(h Holder, public Public) Answer {
 	switch {
 	case c.SeesAll, h.Session == c.Session && c.Session != "":
 		return Yes
-	case !h.Sees.Known:
+	case c.Limited, !h.Sees.Known:
 		return No
-	case len(h.Sees.Projects) == 0 && !c.Ceiling.Known && !c.Limited:
+	case len(h.Sees.Projects) == 0 && !c.Ceiling.Known:
 		return Yes
 	}
 	seen := No
