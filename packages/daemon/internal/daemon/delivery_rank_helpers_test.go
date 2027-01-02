@@ -177,8 +177,13 @@ func (d *repositoryDispatch) DeliveryRank(_ context.Context, project string, ret
 
 func drainFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client dispatch.Client, handlers ...intake.Handler) {
 	t.Helper()
-	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
 	settleOwedPasses(t, pool, handlers...)
+	answerFixtureRank(t, pool, a, client, handlers...)
+}
+
+func answerFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client dispatch.Client, handlers ...intake.Handler) {
+	t.Helper()
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
 	if err := testrank.Answer(ctx, pool, a, func(ctx context.Context, ask intake.RankAsk) (*record.RankDecision, error) {
 		requestedAt := time.Now()
 		answer, err := client.DeliveryRank(ctx, ask.Project, ask.Returned, ask.Starting, ask.Holding, ask.Waiting)

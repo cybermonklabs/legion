@@ -99,6 +99,7 @@ type operation struct {
 	rankedStarting    []string
 	rankNeedsTaskRead bool
 	unadopted         []string
+	parentsRead       map[string]bool
 }
 
 func (a *Admission) UseStalledTreeNotice(bound time.Duration) {
@@ -655,6 +656,10 @@ func (a *operation) issuePass(ctx context.Context, tx pgx.Tx, reparents bool) er
 		a.oweWritten(ctx)
 		return nil
 	}
+	if len(a.parentsRead) != 0 {
+		_, _, err := a.promote(ctx, tx)
+		return err
+	}
 	return a.promoteWritten(ctx, tx)
 }
 
@@ -701,29 +706,32 @@ func passFact(fact intake.Fact) bool {
 	return false
 }
 
-func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[string]intake.AncestryRead) error {
+func (a *operation) applyReread(ctx context.Context, tx pgx.Tx, reread map[string]intake.AncestryRead) error {
+	if len(reread) > 0 && a.parentsRead == nil {
+		a.parentsRead = make(map[string]bool, len(reread))
+	}
 	for _, key := range slices.Sorted(maps.Keys(reread)) {
 		read := reread[key]
 		stored, err := a.store.Issue(ctx, tx, key)
 		if err != nil {
 			return fmt.Errorf("read admission issue %s: %w", key, err)
 		}
-		if stored == nil || stored.Status != "todo" || stored.StoppedBy != "" ||
-			!claim.IsTreeRoot(stored.Key, stored.Tree) || read.Seq < stored.LastDispatchSeq {
+		if stored == nil || stored.Status != "todo" || !stored.HandedOver || stored.StoppedBy != "" ||
+			!claim.IsTreeRoot(stored.Key, stored.Tree) {
 			continue
 		}
-		if err := a.store.PutDispatchIssue(ctx, tx, record.DispatchReading{
-			Key: key, Project: stored.Project, Seq: read.Seq, Parent: record.Carry(read.Parent),
-		}); err != nil {
-			return err
+		a.parentsRead[key] = false
+		if len(read.Parents) == 0 || read.Seq < stored.LastDispatchSeq {
+			continue
 		}
-		seq, err := a.store.DispatchParentSeq(ctx, tx, key)
+		current, err := a.store.PutDispatchParentReads(ctx, tx, read.Parents)
 		if err != nil {
 			return err
 		}
-		if seq > read.Seq {
+		if !current {
 			continue
 		}
+		a.parentsRead[key] = true
 		ancestry, err := a.engine.Ancestry(ctx, tx, *stored, read.Chain)
 		if err != nil {
 			return fmt.Errorf("read whether %s ran as a tree of its own: %w", key, err)
@@ -1481,6 +1489,14 @@ func (a *Admission) summaryOutdated(summary intake.DispatchIssue, applied int64)
 // sequence the listing recorded.
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
 	if stored.Outdates(record.EventSeq, observation.Seq) && !workflow.DispatchResumeAtListedSeq(ctx, stored.Key, observation.Seq) {
+		if move := observation.TodoMove(); !observation.Listed && observation.HandedOver &&
+			stored.Status == "todo" && stored.DispatchStatus == "todo" && stored.StoppedBy == "" &&
+			claim.IsTreeRoot(stored.Key, stored.Tree) && move > stored.TodoMoveSeq && move <= observation.Seq {
+			stored.TodoMoveSeq = move
+			if err := a.engine.WriteIssue(ctx, tx, stored); err != nil {
+				return err
+			}
+		}
 		if !workflow.DispatchEventFirstInFact(ctx, stored.Key, observation.Seq) {
 			return nil
 		}

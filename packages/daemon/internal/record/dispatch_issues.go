@@ -272,6 +272,26 @@ func (s *Postgres) DispatchParentSeq(ctx context.Context, tx pgx.Tx, key string)
 	return seq, nil
 }
 
+func (s *Postgres) PutDispatchParentReads(ctx context.Context, tx pgx.Tx, reads []DispatchReading) (bool, error) {
+	keys, revisions := make([]string, len(reads)), make([]int64, len(reads))
+	for i, read := range reads {
+		keys[i], revisions[i] = read.Key, read.Seq
+	}
+	var current bool
+	err := tx.QueryRow(ctx, `select not exists (
+		select 1 from unnest($1::text[], $2::bigint[]) observed(key, seq)
+		join dispatch_issues held on held.key = observed.key
+		where held.parent_seq > observed.seq
+	)`, keys, revisions).Scan(&current)
+	if err != nil {
+		return false, fmt.Errorf("compare the Dispatch parent readings to their recorded revisions: %w", err)
+	}
+	if !current {
+		return false, nil
+	}
+	return true, s.PutDispatchIssues(ctx, tx, reads)
+}
+
 func (s *Postgres) DispatchIssuesApplied(ctx context.Context, tx pgx.Tx, keys []string) (map[string]int64, error) {
 	rows, err := tx.Query(ctx, `select key, applied_seq from dispatch_issues where key = any($1::text[])`, keys)
 	if err != nil {

@@ -40,23 +40,38 @@ type DispatchReport struct {
 func (f DispatchReport) namedIssue() (string, bool) { return f.Issue, true }
 
 type AncestryRead struct {
-	Seq    int64
-	Parent string
-	Chain  []string
+	Seq     int64
+	Parent  string
+	Chain   []string
+	Parents []record.DispatchReading
 }
 
 // KeepNewerParent preserves the recorded parent without consuming the other fields of a Dispatch fact.
 func (f DispatchIssue) KeepNewerParent(ctx context.Context, tx pgx.Tx, records record.Store, stored record.Issue) (DispatchIssue, error) {
 	parent := ParentKey(stored.Parent)
-	if f.Seq == 0 || f.Parent == parent && slices.Equal(f.Ancestry, stored.Ancestry) {
+	if f.Seq == 0 {
 		return f, nil
 	}
-	seq, err := records.DispatchParentSeq(ctx, tx, stored.Key)
-	if seq > f.Seq {
-		f.Parent, f.ParentKnown, f.Ancestry = parent, true, stored.Ancestry
-		f.Ancestors, f.AncestorsKnown = nil, false
+	current := true
+	if len(f.AncestryReads) != 0 {
+		var err error
+		current, err = records.PutDispatchParentReads(ctx, tx, f.AncestryReads)
+		if err != nil {
+			return f, err
+		}
 	}
-	return f, err
+	if current && f.Parent == parent && slices.Equal(f.Ancestry, stored.Ancestry) {
+		return f, nil
+	}
+	if current {
+		seq, err := records.DispatchParentSeq(ctx, tx, stored.Key)
+		if err != nil || seq <= f.Seq {
+			return f, err
+		}
+	}
+	f.Parent, f.ParentKnown, f.Ancestry = parent, true, stored.Ancestry
+	f.Ancestors, f.AncestorsKnown = nil, false
+	return f, nil
 }
 
 type DispatchIssue struct {
@@ -113,7 +128,8 @@ type DispatchIssue struct {
 
 	PreparedAgainst string
 
-	Ancestry []string
+	Ancestry      []string
+	AncestryReads []record.DispatchReading
 
 	Reread map[string]AncestryRead
 
@@ -1955,6 +1971,7 @@ func deliveredInPlace(view DispatchIssue) (Fact, bool, int64, error) {
 	}
 	delivered := *view.Delivered
 	delivered.Ancestry, delivered.Reread, delivered.PreparedAgainst = view.Ancestry, view.Reread, view.PreparedAgainst
+	delivered.AncestryReads = view.AncestryReads
 	if strings.EqualFold(delivered.ResolvedRepo, view.ResolvedRepo) {
 		delivered.RepositoryRead, delivered.RepositoryRefusal, delivered.RepositoryRefusalKind =
 			view.RepositoryRead, view.RepositoryRefusal, view.RepositoryRefusalKind

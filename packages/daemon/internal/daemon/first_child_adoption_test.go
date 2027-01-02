@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -26,15 +27,13 @@ func TestAFirstChildRecordingAdoptsAQueuedRootWhoseAncestryHasNotChanged(t *test
 	w.engine, w.admission = line.engine, line.admit
 	w.handlers = []intake.Handler{w.engine, w.admission}
 	line.client.issues[child] = shownUnder(child, "backlog", tree, true)
+	line.client.issues[root] = observedUnder(root, "todo", child, 1, true)
 
 	event := intake.DispatchIssue{Key: child, Seq: 1, Type: "issue.updated", Status: "backlog", Title: child,
 		Parent: tree, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"}
 	before, err := w.prepareRepository(ctx, event)
 	if err != nil {
 		t.Fatalf("prepare the backlog event: %v", err)
-	}
-	if len(before.Reread) != 0 {
-		t.Fatalf("backlog preparation = %#v, want no Reread for the unchanged queued-root chain", before)
 	}
 	if result, err := intake.ApplyFact(ctx, w.pool, "dispatch", "first-child-backlog", before, w.handlers...); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the backlog event = %#v, %v", result, err)
@@ -54,8 +53,8 @@ func TestAFirstChildRecordingAdoptsAQueuedRootWhoseAncestryHasNotChanged(t *test
 	if err != nil {
 		t.Fatalf("prepare the first todo event: %v", err)
 	}
-	if prepared.Parent != tree || !slices.Equal(prepared.Ancestry, []string{tree}) || len(prepared.Reread) != 0 {
-		t.Fatalf("todo preparation = %#v, want the same parent and ancestry with no Reread", prepared)
+	if prepared.Parent != tree || !slices.Equal(prepared.Ancestry, []string{tree}) {
+		t.Fatalf("todo preparation = %#v, want the same parent and ancestry", prepared)
 	}
 	if result, err := intake.ApplyFact(ctx, w.pool, "dispatch", "first-child-todo", prepared, w.handlers...); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the first todo event = %#v, %v", result, err)
@@ -113,6 +112,67 @@ func TestAFirstChildRecordingCannotAdoptAQueuedRootThatMovedAway(t *testing.T) {
 	line.deliver(event)
 	if got := readIssue(t, line.pool, root); got == nil || got.Tree != tree || got.Generation != queued.Generation+1 || intake.ParentKey(got.Parent) != current {
 		t.Fatalf("after recording and replaying the current parent %s = %+v, want one adoption through %s into %s", root, got, current, tree)
+	}
+}
+
+func TestAQueuedRootsUnreadChainPreventsAdoptionUntilItsOwedRead(t *testing.T) {
+	t.Parallel()
+	for _, path := range []struct {
+		name  string
+		typed bool
+	}{
+		{name: "delivered Dispatch fact"},
+		{name: "configured admission reconciliation", typed: true},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			const tree, former, current, bridge, root = "LEGION-168", "LEGION-169", "LEGION-170", "LEGION-171", "LEGION-214"
+			queued := recordedOn(root, root, "todo")
+			queued.Phase, queued.DispatchStatus, queued.Rank, queued.LastDispatchSeq = phase.Admitted, "todo", "B", 2
+			queued.Parent, queued.Ancestry = record.ParentOf(former), []string{former, tree}
+			line := newAncestryLine(t, tree, queued)
+			w := line.w
+			w.dispatchProject, w.engine, w.admission = "LEGION", line.engine, line.admit
+			w.handlers = admit.Handlers(line.records, w.dispatchProject, w.engine, w.admission)
+			line.client.issues[former] = observedUnder(former, "todo", tree, 4, true)
+			line.client.issues[current] = observedUnder(current, "backlog", bridge, 3, false)
+			line.client.issues[bridge] = observedUnder(bridge, "backlog", tree, 3, false)
+			line.client.issues[root] = observedUnder(root, "todo", current, 5, true)
+			line.client.failing = bridge
+			if path.typed {
+				w.taskIssues = &taskIssueQueue{}
+				line.admit.UseTaskAdmission(func(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+					issue, err := line.client.IssueRow(ctx, key)
+					return dispatch.WorkflowSnapshot{Issue: key, Project: w.dispatchProject, Revision: issue.LastSeq,
+						Open: issue.Status != record.DoneStatus, Status: issue.Status, Labeled: issue.HandedOver}, err
+				}, nil)
+				shown := line.client.issues[former]
+				if err := w.reconcileReadTaskAdmission(t.Context(), []dispatch.IssueSummary{summaryOf(shown)},
+					map[string]dispatch.Issue{former: shown}, false, nil); err != nil {
+					t.Fatalf("reconcile the first recording of %s: %v", former, err)
+				}
+				applyOwed(t, w, "while the chain cannot be read")
+			} else {
+				line.applyEvent(intake.DispatchIssue{Key: former, Seq: 4, Type: "issue.updated", Status: "todo", Title: former,
+					Parent: tree, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"})
+			}
+			if got := readIssue(t, line.pool, former); got == nil || got.Tree != tree {
+				t.Fatalf("first recording of %s = %+v, want it in %s", former, got, tree)
+			}
+			if slotted, got := line.slotted(root); slotted || got == nil || got.Tree != root || got.Generation != 1 {
+				t.Fatalf("with an unread chain %s has slot=%v issue=%+v, want no slot or adoption", root, slotted, got)
+			}
+			if owed, paid, _ := w.admission.OwedPasses(); owed <= paid {
+				t.Fatalf("with an unread chain %s owes %d passes and paid %d, want a pass still owed", root, owed, paid)
+			}
+
+			line.client.failing = ""
+			applyOwed(t, w, "after the chain can be read")
+			if slotted, got := line.slotted(root); slotted || got == nil || got.Tree != root || got.Generation != 1 ||
+				intake.ParentKey(got.Parent) != current || !slices.Equal(got.Ancestry, []string{current, bridge, tree}) || got.LastDispatchSeq != 2 {
+				t.Fatalf("without another event %s has slot=%v issue=%+v, want the current chain through %s without adoption or lifecycle advance", root, slotted, got, current)
+			}
+		})
 	}
 }
 

@@ -388,6 +388,13 @@ func newAncestryLine(t *testing.T, tree string, recorded ...record.Issue) *ances
 
 func (l *ancestryLine) deliver(event intake.DispatchIssue) intake.DispatchIssue {
 	l.t.Helper()
+	prepared := l.applyEvent(event)
+	drainFixtureRank(l.t, l.pool, l.admit, l.client, l.engine, l.admit)
+	return prepared
+}
+
+func (l *ancestryLine) applyEvent(event intake.DispatchIssue) intake.DispatchIssue {
+	l.t.Helper()
 	prepared, err := l.w.prepareRepository(context.Background(), event)
 	if err != nil {
 		l.t.Fatalf("prepare the event of %s: %v", event.Key, err)
@@ -395,7 +402,6 @@ func (l *ancestryLine) deliver(event intake.DispatchIssue) intake.DispatchIssue 
 	if _, err := intake.ApplyFact(context.Background(), l.pool, "dispatch", fmt.Sprintf("%s-%d", event.Key, event.Seq), prepared, l.engine, l.admit); err != nil {
 		l.t.Fatalf("apply the event of %s: %v", event.Key, err)
 	}
-	drainFixtureRank(l.t, l.pool, l.admit, l.client, l.engine, l.admit)
 	return prepared
 }
 
@@ -486,8 +492,9 @@ func TestARereadSkipsARootWhoseChainItCannotRead(t *testing.T) {
 	}
 
 	line.client.failing = stuckParent
-	line.client.issues[shared] = shownUnder(shared, "backlog", "", false)
-	line.deliver(intake.DispatchIssue{Key: shared, Seq: 3, Type: "issue.updated", Status: "backlog", Title: shared, Rank: "B", ResolvedRepo: "acme/widgets"})
+	line.client.issues[shared] = observedUnder(shared, "backlog", "", 3, false)
+	line.applyEvent(intake.DispatchIssue{Key: shared, Seq: 3, Type: "issue.updated", Status: "backlog", Title: shared, Rank: "B", ResolvedRepo: "acme/widgets"})
+	answerFixtureRank(t, line.pool, line.admit, line.client, line.engine, line.admit)
 	if slotted, issue := line.slotted(moved); !slotted || slices.Contains(issue.Ancestry, tree) {
 		t.Fatalf("%s slotted %v, recorded %#v once %s left the tree of %s; want it in the free slot", moved, slotted, issue, shared, tree)
 	}
@@ -646,7 +653,7 @@ func TestAStaleEventOfAMovedAncestorBringsBackNoAncestryHold(t *testing.T) {
 		t.Fatalf("%s recorded %#v; want it held under %s", child, issue, tree)
 	}
 
-	line.client.issues[member] = shownUnder(member, "backlog", "", false)
+	line.client.issues[member] = observedUnder(member, "backlog", "", 5, false)
 	line.deliver(intake.DispatchIssue{Key: member, Seq: 5, Type: "issue.updated", Status: "backlog", Title: member, Rank: "A", ResolvedRepo: "acme/widgets"})
 	if _, issue := line.slotted(child); slices.Contains(issue.Ancestry, tree) || !line.waiting(child) {
 		t.Fatalf("%s recorded %#v once %s left the tree of %s; want it waiting under no live root", child, issue, member, tree)
@@ -677,7 +684,13 @@ func TestAnAncestorsEventRereadsAQueuedRootsCurrentDispatchParent(t *testing.T) 
 
 	oldRead := intake.DispatchIssue{Key: oldParent, Seq: 3, Type: "issue.updated", Status: "backlog", Title: oldParent,
 		Parent: tree, Rank: "B", ResolvedRepo: "acme/widgets",
-		Reread: map[string]intake.AncestryRead{child: {Seq: 1, Chain: []string{newParent}}}}
+		Reread: map[string]intake.AncestryRead{child: {
+			Seq: 1, Parent: newParent, Chain: []string{newParent},
+			Parents: []record.DispatchReading{
+				{Key: child, Project: "LEGION", Seq: 1, Parent: record.Carry(newParent)},
+				{Key: newParent, Project: "LEGION", Seq: 1, Parent: record.Carry("")},
+			},
+		}}}
 	if _, err := intake.ApplyFact(t.Context(), line.pool, "dispatch", "older-root-read", oldRead, line.engine, line.admit); err != nil {
 		t.Fatalf("apply the old ancestry read: %v", err)
 	}
@@ -686,15 +699,16 @@ func TestAnAncestorsEventRereadsAQueuedRootsCurrentDispatchParent(t *testing.T) 
 	}
 
 	line.client.issues[child] = observedUnder(child, "todo", newParent, 3, true)
-	line.client.issues[oldParent] = shownUnder(oldParent, "backlog", intermediate, false)
+	line.client.issues[oldParent] = observedUnder(oldParent, "backlog", intermediate, 4, false)
 	event := intake.DispatchIssue{Key: oldParent, Seq: 4, Type: "issue.updated", Status: "backlog",
 		Title: oldParent, Parent: intermediate, Rank: "B", ResolvedRepo: "acme/widgets"}
 	line.deliver(event)
 	line.deliver(event)
 
 	slotted, issue := line.slotted(child)
-	if issue == nil || !slices.Equal(issue.Ancestry, []string{newParent}) || !slotted && !line.waiting(child) {
-		t.Fatalf("after the old ancestor's event and replay, %s has slot=%v issue=%+v; want only current parent %s and no hold under %s",
+	if issue == nil || intake.ParentKey(issue.Parent) != newParent ||
+		slotted && len(issue.Ancestry) != 0 || !slotted && (!slices.Equal(issue.Ancestry, []string{newParent}) || !line.waiting(child)) {
+		t.Fatalf("after the old ancestor's event and replay, %s has slot=%v issue=%+v; want current parent %s and admission without the former hold under %s",
 			child, slotted, issue, newParent, tree)
 	}
 	var revision int64
@@ -732,7 +746,7 @@ func TestAQueuedRootsNewestParentReadSurvivesBothApplyOrders(t *testing.T) {
 			ctx := t.Context()
 			applyLifecycle := func() {
 				t.Helper()
-				line.deliver(intake.DispatchIssue{Key: root, Seq: 3, Type: "issue.updated", Status: "todo",
+				line.applyEvent(intake.DispatchIssue{Key: root, Seq: 3, Type: "issue.updated", Status: "todo",
 					Title: "Returned to todo", Parent: original, Rank: "B", HandedOver: true,
 					StatusChanged: true, ResolvedRepo: "acme/widgets"})
 			}
@@ -769,12 +783,10 @@ func TestAQueuedRootsNewestParentReadSurvivesBothApplyOrders(t *testing.T) {
 				intake.ParentKey(got.Parent) != want || !slices.Equal(got.Ancestry, []string{want, tree}) || got.LastDispatchSeq != lifeSeq {
 				t.Fatalf("after both reads %s has slot=%v issue=%+v, want parent %s and lifecycle sequence %d", root, slotted, got, want, lifeSeq)
 			}
-			if !tc.lifecycleFirst {
-				applyLifecycle()
-			}
-			if got := readIssue(t, line.pool, root); got == nil || got.Tree != root || got.Generation != 1 ||
-				got.LastDispatchSeq != 3 || got.TodoMoveSeq != 3 || got.Title != "Returned to todo" || intake.ParentKey(got.Parent) != want {
-				t.Fatalf("after the todo move %s = %+v, want the move at sequence 3 and the parent %s from revision 5", root, got, want)
+			if tc.lifecycleFirst {
+				if got := readIssue(t, line.pool, root); got == nil || got.LastDispatchSeq != 3 || got.TodoMoveSeq != 3 {
+					t.Fatalf("after the todo move %s = %+v, want the move recorded at sequence 3", root, got)
+				}
 			}
 
 			snapshot := intake.DispatchIssue{Key: root, Seq: 4, Listed: true, Status: "todo", Title: "Snapshot title",
@@ -785,10 +797,67 @@ func TestAQueuedRootsNewestParentReadSurvivesBothApplyOrders(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("reconcile the older full snapshot: %v", err)
 			}
+			if !tc.lifecycleFirst {
+				applyLifecycle()
+			}
 			if slotted, got := line.slotted(root); slotted || got == nil || got.Tree != root || got.Generation != 1 ||
 				got.LastDispatchSeq != 4 || got.TodoMoveSeq != 3 || got.Title != "Snapshot title" ||
 				intake.ParentKey(got.Parent) != want || !slices.Equal(got.Ancestry, []string{want, tree}) {
 				t.Fatalf("after the older full snapshot %s has slot=%v issue=%+v, want its title and sequence but parent %s", root, slotted, got, want)
+			}
+		})
+	}
+}
+
+func TestAQueuedRootsChainDoesNotRegressAtTheSameRootRevision(t *testing.T) {
+	t.Parallel()
+	for _, newestFirst := range []bool{false, true} {
+		t.Run(fmt.Sprint(newestFirst), func(t *testing.T) {
+			t.Parallel()
+			const tree, parent, former, current, root = "LEGION-168", "LEGION-169", "LEGION-170", "LEGION-171", "LEGION-214"
+			line := newAncestryLine(t, tree)
+			line.client.issues[parent] = observedUnder(parent, "backlog", tree, 1, false)
+			line.client.issues[former] = observedUnder(former, "backlog", tree, 1, false)
+			line.client.issues[current] = observedUnder(current, "backlog", tree, 1, false)
+			line.queue(root, parent)
+			ctx := t.Context()
+			prepare := func(ancestor string, seq int64) intake.DispatchIssue {
+				t.Helper()
+				line.client.issues[parent] = observedUnder(parent, "backlog", ancestor, seq, false)
+				fact, err := line.w.prepareRepository(ctx, intake.DispatchIssue{Key: parent, Seq: seq, Type: "issue.updated",
+					Status: "backlog", Title: parent, Parent: ancestor, Rank: "B", ResolvedRepo: "acme/widgets"})
+				if err != nil {
+					t.Fatalf("prepare the event of the parent at %d: %v", seq, err)
+				}
+				return fact
+			}
+			older := prepare(former, 4)
+			listing, err := line.w.prepareListed(ctx, map[string]*record.Issue{root: readIssue(t, line.pool, root)},
+				make(ancestry), intake.DispatchIssue{Key: root, Seq: 2, Listed: true,
+					Status: "todo", Title: "Listed root", Parent: parent, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"}, false)
+			if err != nil {
+				t.Fatalf("prepare the listing against the older chain: %v", err)
+			}
+			pair := []intake.DispatchIssue{older, prepare(current, 5)}
+			if newestFirst {
+				slices.Reverse(pair)
+			}
+			for _, fact := range pair {
+				if _, err := intake.ApplyFact(ctx, line.pool, "dispatch", fmt.Sprintf("ancestor-%d", fact.Seq),
+					fact, line.engine, line.admit); err != nil {
+					t.Fatalf("apply the event of the parent at %d: %v", fact.Seq, err)
+				}
+			}
+			if err := store.Transact(ctx, line.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := line.admit.Reconcile(ctx, tx, []intake.DispatchIssue{listing}, intake.NoBarrier(), intake.DispatchConsumerPosition{Idle: true})
+				return err
+			}); err != nil {
+				t.Fatalf("reconcile the listing prepared before the newer ancestor: %v", err)
+			}
+			if slotted, got := line.slotted(root); slotted || got == nil || got.Tree != root ||
+				intake.ParentKey(got.Parent) != parent || !slices.Equal(got.Ancestry, []string{parent, current, tree}) || got.LastDispatchSeq != 2 {
+				t.Fatalf("%s after both ancestor reads has slot=%v issue=%+v, want the newest chain through %s and no lifecycle advance",
+					root, slotted, got, current)
 			}
 		})
 	}

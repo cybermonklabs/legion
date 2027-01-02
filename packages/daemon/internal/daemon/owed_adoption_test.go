@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -30,8 +31,12 @@ const queuedUnderATree = "CAPTURE-7"
 
 func runtimeThatLeavesAQueuedRoot(t *testing.T) (*workflowRuntime, *leavesOnce) {
 	t.Helper()
-	w, _, _ := writeBoard(t, "in_progress", 1, nil, nil)
+	w, client, _ := writeBoard(t, "in_progress", 1, nil, nil)
 	under := writeRoot
+	client.issues = map[string]dispatch.Issue{
+		writeRoot:        observedUnder(writeRoot, "in_progress", "", 1, true),
+		queuedUnderATree: observedUnder(queuedUnderATree, "todo", under, 1, true),
+	}
 	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: queuedUnderATree, Tree: queuedUnderATree, Parent: &under, Project: "CAPTURE", Title: queuedUnderATree,
 		Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})

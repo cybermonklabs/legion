@@ -189,23 +189,33 @@ func (w *workflowRuntime) applyAdmissionFact(ctx context.Context, source, eventI
 }
 
 func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Context, error) {
-	if w.taskIssues == nil {
+	if w.taskIssues == nil && w.dispatch == nil {
 		return ctx, nil
 	}
+	var queued []record.Issue
 	keys, err := store.ReadOnly(ctx, w.pool, "read the issues of the owed admission pass", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		live, err := w.records.LiveIssues(ctx, tx, w.dispatchProject)
 		if err != nil {
 			return nil, err
 		}
+		var keys map[string]struct{}
+		if w.taskIssues != nil {
+			keys = make(map[string]struct{}, len(live))
+		}
+		for _, issue := range live {
+			if w.taskIssues != nil && !record.OutOfWorkflow(issue.Status) {
+				keys[issue.Key] = struct{}{}
+			}
+			if issue.Status == "todo" && issue.HandedOver && issue.StoppedBy == "" && issue.Key == issue.Tree && issue.Parent != nil {
+				queued = append(queued, issue)
+			}
+		}
+		if w.taskIssues == nil {
+			return nil, nil
+		}
 		listed, err := w.records.DispatchIssues(ctx, tx, w.dispatchProject)
 		if err != nil {
 			return nil, err
-		}
-		keys := make(map[string]struct{}, len(live))
-		for _, issue := range live {
-			if !record.OutOfWorkflow(issue.Status) {
-				keys[issue.Key] = struct{}{}
-			}
 		}
 		for _, row := range listed {
 			fact := intake.DispatchIssue{
@@ -219,6 +229,9 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 	})
 	if err != nil {
 		return ctx, err
+	}
+	if w.dispatch != nil {
+		ctx = admit.WithQueuedRootReads(ctx, w.readQueuedRootParents(ctx, make(ancestry), queued))
 	}
 	return w.admission.ReadTaskAdmission(ctx, keys), nil
 }

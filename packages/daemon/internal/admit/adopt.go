@@ -17,7 +17,19 @@ type adoption struct {
 	child         intake.AdoptedChild
 }
 
+type queuedRootReadsKey struct{}
+
+// WithQueuedRootReads carries Dispatch's current queued-root ancestry into the admission transaction.
+func WithQueuedRootReads(ctx context.Context, reads map[string]intake.AncestryRead) context.Context {
+	return context.WithValue(ctx, queuedRootReadsKey{}, reads)
+}
+
 func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHolds bool) (passRead, error) {
+	prepared, readPass := ctx.Value(queuedRootReadsKey{}).(map[string]intake.AncestryRead)
+	if err := a.applyReread(ctx, tx, prepared); err != nil {
+		return passRead{}, err
+	}
+	retrying := a.leftUnadopted()
 	take := a.standingRead
 	for {
 		read, err := take(ctx, tx)
@@ -30,10 +42,16 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 		for _, issue := range issues {
 			recorded[issue.Key] = issue
 		}
+		a.unadopted = nil
 		var queued []record.Issue
 		var unread []string
 		for _, issue := range issues {
-			if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Status != "todo" || issue.Parent == nil {
+			if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Status != "todo" || !issue.HandedOver || issue.StoppedBy != "" || issue.Parent == nil {
+				continue
+			}
+			if taken, tried := a.parentsRead[issue.Key]; !taken &&
+				(tried || readPass || a.taskAdmission != nil || slices.Contains(retrying, issue.Key)) {
+				a.unadopted = append(a.unadopted, issue.Key)
 				continue
 			}
 			queued = append(queued, issue)
@@ -48,7 +66,6 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 		for _, parent := range parents {
 			recorded[parent.Key] = parent
 		}
-		a.unadopted = nil
 		var candidates []adoption
 		for _, issue := range queued {
 			parent, ok := recorded[*issue.Parent]
@@ -60,6 +77,9 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 				continue
 			}
 			if _, ok := live[target.Key]; !ok {
+				continue
+			}
+			if a.parentsRead[issue.Key] && !slices.Contains(issue.Ancestry, target.Key) {
 				continue
 			}
 			locked, err := a.store.LockCurrentIssue(ctx, tx, issue)
