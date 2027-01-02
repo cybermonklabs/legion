@@ -9,32 +9,38 @@ import * as Y from "yjs";
 import { withDomWindow } from "./dom-window";
 
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
-  name: string;
   exports: Record<string, unknown>;
 };
 
-const REQUIRED_ENTRIES = [
-  ".",
-  "./display",
-  "./headless",
-  "./document-json",
-  "./mermaid",
-  "./mermaid-render",
-  "./reading",
-  "./raw-html",
-  "./block-nesting",
-  "./style.css",
-  "./roots",
-  "./sync-wire",
-  "./testing",
-  "./transport",
-  "./textarea-history",
-  "./pending-store",
-  "./pending-rows",
-  "./indexed-db",
-  "./editing-session",
-  "./unload-fallback",
-];
+const ENTRIES: Readonly<Record<string, () => string>> = {
+  ".": () => import.meta.resolve("@legion/proof-editor"),
+  "./display": () => import.meta.resolve("@legion/proof-editor/display"),
+  "./fold-anchor": () => import.meta.resolve("@legion/proof-editor/fold-anchor"),
+  "./headless": () => import.meta.resolve("@legion/proof-editor/headless"),
+  "./document-json": () => import.meta.resolve("@legion/proof-editor/document-json"),
+  "./mermaid": () => import.meta.resolve("@legion/proof-editor/mermaid"),
+  "./mermaid-render": () => import.meta.resolve("@legion/proof-editor/mermaid-render"),
+  "./reading": () => import.meta.resolve("@legion/proof-editor/reading"),
+  "./reference-titles": () => import.meta.resolve("@legion/proof-editor/reference-titles"),
+  "./raw-html": () => import.meta.resolve("@legion/proof-editor/raw-html"),
+  "./roots": () => import.meta.resolve("@legion/proof-editor/roots"),
+  "./sync-wire": () => import.meta.resolve("@legion/proof-editor/sync-wire"),
+  "./testing": () => import.meta.resolve("@legion/proof-editor/testing"),
+  "./pending-store": () => import.meta.resolve("@legion/proof-editor/pending-store"),
+  "./pending-rows": () => import.meta.resolve("@legion/proof-editor/pending-rows"),
+  "./indexed-db": () => import.meta.resolve("@legion/proof-editor/indexed-db"),
+  "./transport": () => import.meta.resolve("@legion/proof-editor/transport"),
+  "./editing-session": () => import.meta.resolve("@legion/proof-editor/editing-session"),
+  "./unload-fallback": () => import.meta.resolve("@legion/proof-editor/unload-fallback"),
+  "./block-nesting": () => import.meta.resolve("@legion/proof-editor/block-nesting"),
+  "./list-tab-exit": () => import.meta.resolve("@legion/proof-editor/list-tab-exit"),
+  "./markdown-directives": () => import.meta.resolve("@legion/proof-editor/markdown-directives"),
+  "./task-check-outside-item": () =>
+    import.meta.resolve("@legion/proof-editor/task-check-outside-item"),
+  "./task-form-comment": () => import.meta.resolve("@legion/proof-editor/task-form-comment"),
+  "./textarea-history": () => import.meta.resolve("@legion/proof-editor/textarea-history"),
+  "./style.css": () => import.meta.resolve("@legion/proof-editor/style.css"),
+};
 
 async function withEditorTrap<T>(
   window: Window,
@@ -78,20 +84,17 @@ const CHANGED = "dispatch-change-block";
 const REMOVED = "dispatch-change-removed";
 const REMOVED_WORDS = "dispatch-change-removed-words";
 
-test("package.json exports every required and existing entry and each resolves", () => {
-  const keys = Object.keys(manifest.exports);
-  expect(REQUIRED_ENTRIES.filter((key) => !keys.includes(key))).toEqual([]);
+test("package.json exports the written entries, no other, and each resolves to a file", () => {
+  expect(Object.keys(manifest.exports).sort()).toEqual(Object.keys(ENTRIES).sort());
   const unresolved: string[] = [];
-  for (const key of keys) {
-    const specifier = key === "." ? manifest.name : `${manifest.name}/${key.slice("./".length)}`;
+  for (const [key, resolve] of Object.entries(ENTRIES)) {
     try {
-      const resolved = fileURLToPath(import.meta.resolve(specifier));
-      if (!existsSync(resolved)) unresolved.push(`${specifier} -> ${resolved}, which is missing`);
+      const resolved = fileURLToPath(resolve());
+      if (!existsSync(resolved)) unresolved.push(`${key} -> ${resolved}, which is missing`);
     } catch (error) {
-      unresolved.push(`${specifier}: ${String(error)}`);
+      unresolved.push(`${key}: ${String(error)}`);
     }
   }
-  console.log(`package.json exports ${keys.length} entries: ${keys.join(", ")}`);
   expect(unresolved).toEqual([]);
 });
 
