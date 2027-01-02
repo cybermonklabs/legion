@@ -1,0 +1,59 @@
+{
+  "id": "20270102180000-dispatch-core-server-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/core/server.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/core/acting_person.go",
+    "packages/envoy/internal/dispatch/api/core/caller_identity.go",
+    "packages/envoy/internal/dispatch/api/core/json_bodies.go",
+    "packages/envoy/internal/dispatch/api/core/limited_tokens.go",
+    "packages/envoy/internal/dispatch/api/core/meaning_slots.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/api/core/server.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/api/core/server.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/core/server.go",
+    "packages/envoy/internal/dispatch/api/core/BUILD.bazel",
+    "packages/envoy/scripts/approve/dispatch-without-approve-only-refusal.patch",
+    "scripts/e2e/testdata/issue-create-clients-read-only.patch",
+    "scripts/e2e/testdata/issue-create-clients-mint-authority.patch",
+    "docs/deployment.md",
+    "scripts/e2e/docs/multi-repo-acceptance.md",
+    "scripts/e2e/docs/results-many-heads.md"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/core/server.go",
+    "packages/envoy/internal/dispatch/api/core/acting_person.go",
+    "packages/envoy/internal/dispatch/api/core/caller_identity.go",
+    "packages/envoy/internal/dispatch/api/core/json_bodies.go",
+    "packages/envoy/internal/dispatch/api/core/limited_tokens.go",
+    "packages/envoy/internal/dispatch/api/core/meaning_slots.go",
+    "packages/envoy/internal/dispatch/api/core/BUILD.bazel",
+    "packages/envoy/scripts/approve/dispatch-without-approve-only-refusal.patch",
+    "scripts/e2e/testdata/issue-create-clients-read-only.patch",
+    "scripts/e2e/testdata/issue-create-clients-mint-authority.patch",
+    "docs/deployment.md",
+    "scripts/e2e/docs/multi-repo-acceptance.md",
+    "scripts/e2e/docs/results-many-heads.md"
+  ],
+  "patches": ["diffs/build.diff", "diffs/references.diff"],
+  "patches_base": "0de8e106de33de62ef9f0553b319a40d671ce323"
+}

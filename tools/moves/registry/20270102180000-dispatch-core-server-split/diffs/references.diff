@@ -1,0 +1,84 @@
+diff --git a/docs/deployment.md b/docs/deployment.md
+index e24596bf8b6c59bb9abd1972d0cee2fcc120e115..2c90d9f39de5b5016fe2824a62fa96c26a5ad3a6 100644
+--- a/docs/deployment.md
++++ b/docs/deployment.md
+@@ -1351,7 +1351,7 @@ When `dispatch_token_file` holds one of the deployment's shared agent tokens
+ (`DISPATCH_AGENT_TOKEN`), Dispatch matches the bearer against them (`MatchesSharedAgentToken`,
+ `packages/envoy/internal/dispatch/auth/agent_token.go`) and reads no person, no service and no
+ project from it. Whatever the bearer, the acting session is the one the request body names
+-(`BearerSessionActor`, `packages/envoy/internal/dispatch/api/core/server.go`). Dispatch takes any other
++(`BearerSessionActor`, `packages/envoy/internal/dispatch/api/core/caller_identity.go`). Dispatch takes any other
+ bearer as a service token or a personal token (`OptionalActor`, the same file), and every Claude
+ Code pane's session then carries that token's service or owner as well. A personal token acts for its owner,
+ so Dispatch refuses it the routes only the daemon writes (a step record, its rating, its
+diff --git a/packages/envoy/scripts/approve/dispatch-without-approve-only-refusal.patch b/packages/envoy/scripts/approve/dispatch-without-approve-only-refusal.patch
+index ba577b8e90f3d851326825deb54d669eaf4f13b1..9c7554f56c9e833648bca8155a85a12d01add861 100644
+--- a/packages/envoy/scripts/approve/dispatch-without-approve-only-refusal.patch
++++ b/packages/envoy/scripts/approve/dispatch-without-approve-only-refusal.patch
+@@ -1,6 +1,6 @@
+---- a/packages/envoy/internal/dispatch/api/core/server.go
+-+++ b/packages/envoy/internal/dispatch/api/core/server.go
+-@@ -1259,7 +1259,7 @@
++--- a/packages/envoy/internal/dispatch/api/core/limited_tokens.go
+++++ b/packages/envoy/internal/dispatch/api/core/limited_tokens.go
++@@ -150,7 +150,7 @@
+  	if !facts.resultsScope && credential.ResultsOnly {
+  		return &apicode.Refused{Code: apicode.ResultsOnlyToken, Message: messages.results}
+  	}
+diff --git a/scripts/e2e/docs/multi-repo-acceptance.md b/scripts/e2e/docs/multi-repo-acceptance.md
+index c78d98a0ba3ba118052925e4b2b46cb5bffb1e16..aafc337b4d165790c1307096c9125148c39d8df6 100644
+--- a/scripts/e2e/docs/multi-repo-acceptance.md
++++ b/scripts/e2e/docs/multi-repo-acceptance.md
+@@ -134,7 +134,7 @@ Each item below names an observation, then what it judges; an item that names no
+ 
+   `.issues | has(<KEY>)` is `false` (refusing outright, never vacuously passing, when `.issues` is not even an object), Dispatch's own `.resolved_repo` is still `null`, and the **latest** repository note among the comments, and the messages of a daemon before comments, claiming the daemon's actor (`{kind:"session", id:"legion-daemon:<PROJECT>"}`) is the exact no-repository admission refusal, word for word, with the daemon's outbox marker
+   — `"Legion did not admit this issue: its repository resolves to none. Set its repository (the issue header's Repository picker, or dispatch issue-update --repo owner/name), or the default repository of project <PROJECT>, in Dispatch, and move it to todo again.\n\n<!-- legion-outbox:<id> -->"` (`RefuseRecording` in `packages/daemon/internal/workflow/repository.go`, and `messageSeparator`, `messageMarkerOpen` and `messageMarkerClose` in `packages/daemon/internal/record/outbox_messages.go`).
+-  Dispatch takes a bearer session's actor id from the request body (`packages/envoy/internal/dispatch/api/core/server.go`, `BearerSessionActor`), so the note shows what Dispatch holds, never who posted it;
++  Dispatch takes a bearer session's actor id from the request body (`packages/envoy/internal/dispatch/api/core/caller_identity.go`, `BearerSessionActor`), so the note shows what Dispatch holds, never who posted it;
+   what shows the daemon declined the issue is its own state read.
+   A post its author deleted reads with `deleted_at` set and no body (dispatch://INFRA-1523), and is no note ([`lib/multi-repo-none-note.jq`](../lib/multi-repo-none-note.jq)).
+ 
+diff --git a/scripts/e2e/docs/results-many-heads.md b/scripts/e2e/docs/results-many-heads.md
+index f1315eddb0c93b26b3cff7ca36ca3b051b2521db..5143036469f761fc7fb5ed54ef91eca1691593e2 100644
+--- a/scripts/e2e/docs/results-many-heads.md
++++ b/scripts/e2e/docs/results-many-heads.md
+@@ -250,7 +250,7 @@ Cell 8 is no case of its own: a run that reports every cell and exits 0 reached
+   both head reads exit 0 under 60 s, and each invocation's independently correlated consumed answer and printed text equal the oracle's; any difference, missing receipt or uncorrelated response fails the cell.
+   The fake cannot tell which read made a request, so the cell records the fetches and the requests of the two reads together, the baseline's beside the head's, claims no count for either read alone, and gates nothing on them
+ 
+-- 7, credentials (`c7-base`, `c7-head`) — the person mints a personal token of scope `person`, a read-only one and one it revokes at once; then each class `PresentedCredential` (`packages/envoy/internal/dispatch/api/core/server.go`) resolves without a broker or an OIDC issuer reads the issue's results through the proxy, the read-only token's read first, with the rows of `pull_request_heads`, `branch_commits` and `events` counted on both sides of it
++- 7, credentials (`c7-base`, `c7-head`) — the person mints a personal token of scope `person`, a read-only one and one it revokes at once; then each class `PresentedCredential` (`packages/envoy/internal/dispatch/api/core/caller_identity.go`) resolves without a broker or an OIDC issuer reads the issue's results through the proxy, the read-only token's read first, with the rows of `pull_request_heads`, `branch_commits` and `events` counted on both sides of it
+ 
+   the head answers each row as the base does (`credentialProblems`): the sign-in cookie 200, no credential 401, a Basic header and an empty bearer 401, the shared agent token 200, the personal token 200, the read-only token 200 with the three counts unchanged and 403 `READ_ONLY_TOKEN` on a write route, a revoked token, an unknown bearer and a JWT-shaped bearer 401, and a `DPoP` presentation with no broker 401 `UNAUTHORIZED`
+ 
+diff --git a/scripts/e2e/testdata/issue-create-clients-mint-authority.patch b/scripts/e2e/testdata/issue-create-clients-mint-authority.patch
+index 37f4821bc3bcf0fbccb8ac942b6b5a5d526b5e1c..ba16f70c291db3118f1f45cbe93698737b6112fc 100644
+--- a/scripts/e2e/testdata/issue-create-clients-mint-authority.patch
++++ b/scripts/e2e/testdata/issue-create-clients-mint-authority.patch
+@@ -9,9 +9,9 @@
+  			s.WriteHandlerError(w, r, refusal)
+  			return
+  		}
+---- a/packages/envoy/internal/dispatch/api/core/server.go
+-+++ b/packages/envoy/internal/dispatch/api/core/server.go
+-@@ -1411,7 +1411,7 @@
++--- a/packages/envoy/internal/dispatch/api/core/acting_person.go
+++++ b/packages/envoy/internal/dispatch/api/core/acting_person.go
++@@ -80,7 +80,7 @@
+  	if !ok {
+  		return model.Actor{}, ErrNoAdmittedCaller
+  	}
+diff --git a/scripts/e2e/testdata/issue-create-clients-read-only.patch b/scripts/e2e/testdata/issue-create-clients-read-only.patch
+index 9d32255256ada3cf737ee51048f923b9b89fc2f5..794fbfefc145990291f35a7d7acd563c124dfbd6 100644
+--- a/scripts/e2e/testdata/issue-create-clients-read-only.patch
++++ b/scripts/e2e/testdata/issue-create-clients-read-only.patch
+@@ -1,6 +1,6 @@
+---- a/packages/envoy/internal/dispatch/api/core/server.go
+-+++ b/packages/envoy/internal/dispatch/api/core/server.go
+-@@ -1274,9 +1274,6 @@
++--- a/packages/envoy/internal/dispatch/api/core/limited_tokens.go
+++++ b/packages/envoy/internal/dispatch/api/core/limited_tokens.go
++@@ -165,9 +165,6 @@
+  	if facts.refusesACut && !credential.Cut.IsZero() {
+  		return &apicode.Refused{Code: apicode.AsOfTokenNotServed, Message: "this token reads Dispatch as of " + CutText(credential.Cut) + "; " + facts.name + " holds no past answer"}
+  	}
