@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -110,7 +111,7 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 		read(nil)
 		return oauthwire.Introspection{}, time.Time{}, nil
 	}
-	answer, person, elsewhere, err := introspectionAnswer(request, reader, p.exchange.SessionMoveLegacyAccount)
+	answer, elsewhere, err := introspectionAnswer(request, reader, p.exchange.SessionMoveLegacyAccount)
 	unread := err
 	if elsewhere != nil {
 		elsewhere.log(1)
@@ -129,7 +130,7 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 		}
 		answer.SessionHeldByAnother = p.heldByAnother(held, answer, request.GetSession().GetUsername())
 	}
-	answer, err = p.withHold(ctx, answer, person)
+	answer, err = p.withHold(ctx, answer)
 	return answer, request.GetRequestedAt(), err
 }
 
@@ -187,8 +188,8 @@ func unreadBindingCause(bad *oauthwire.ClaimsError) string {
 }
 
 // introspectionAnswer constructs the scalar answer from a validated access request, before
-// applying the person's hold or counting validity, and answers the person the hold gate is asked
-// about beside it: the answer's person or, for a machine login's own token, which names none, the
+// applying the person's hold or counting validity. Its HoldPerson is the person the hold gate is
+// asked about: the answer's person or, for a machine login's own token, which names none, the
 // login's operator (oauthwire.Claims.Operator), or, for a machine's token traded under a person's
 // session name by the enrolled-key rule, which names none either, that person
 // (oauthwire.Claims.HeldFor). Batch introspection uses the same mapping. The
@@ -199,14 +200,14 @@ func unreadBindingCause(bad *oauthwire.ClaimsError) string {
 // live before any of that, and the refusal is answered beside it for the caller to log
 // (boundElsewhere). A prior registration is answered only on an attested pod's person token,
 // and only while it still names legacyAccount, BROKER_LEGACY_SESSION_MOVE_ACCOUNT.
-func introspectionAnswer(request oauth2.Requester, reader identity.Account, legacyAccount string) (oauthwire.Introspection, string, *boundElsewhere, error) {
+func introspectionAnswer(request oauth2.Requester, reader identity.Account, legacyAccount string) (oauthwire.Introspection, *boundElsewhere, error) {
 	answer := oauthwire.Introspection{Active: true, Scope: strings.Join(request.GetGrantedScopes(), " ")}
 	if client := request.GetClient(); client != nil {
 		answer.ClientID = client.GetID()
 	}
 	session, ok := request.GetSession().(*oauthstore.ExchangeSession)
 	if !ok || session.DefaultSession == nil {
-		return answer, "", nil, nil
+		return answer, nil, nil
 	}
 	claims, err := session.Claims()
 	var malformed *oauthwire.ClaimsError
@@ -216,7 +217,7 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account, lega
 		if unreadBinding {
 			refused.malformed = unreadBindingCause(malformed)
 		}
-		return oauthwire.Introspection{}, "", refused, nil
+		return oauthwire.Introspection{}, refused, nil
 	}
 	answer.Thumbprint = session.GetDPoPJWKThumbprint()
 	if expires := session.GetExpiresAt(oauth2.AccessToken); !expires.IsZero() {
@@ -224,9 +225,9 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account, lega
 	}
 	if err != nil {
 		if malformed != nil {
-			return oauthwire.Introspection{}, "", nil, fmt.Errorf("%w: %s: %w", ErrStoredClaimMalformed, malformedClaimOwner(claims), err)
+			return oauthwire.Introspection{}, nil, fmt.Errorf("%w: %s: %w", ErrStoredClaimMalformed, malformedClaimOwner(claims), err)
 		}
-		return oauthwire.Introspection{}, "", nil, fmt.Errorf("oauth: the token's claims: %w", err)
+		return oauthwire.Introspection{}, nil, fmt.Errorf("oauth: the token's claims: %w", err)
 	}
 	if claims.ProjectScope == oauthwire.ProjectScopeDelegated {
 		answer.Subject = session.GetSubject()
@@ -264,33 +265,25 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account, lega
 	if authority, err := oauthwire.Authority(claims, request.GetGrantedScopes()); err == nil {
 		answer.Authority = authority
 	}
-	person := answer.Person
-	if person == "" {
-		person = claims.Operator
-	}
-	if person == "" {
-		person = claims.HeldFor
-	}
-	answer.HoldPerson = person
+	answer.HoldPerson = cmp.Or(answer.Person, claims.Operator, claims.HeldFor)
 	if claims.Projects == nil {
 		if oauthwire.BaseProjectScope(answer.ProjectScope) == oauthwire.ProjectScopeNamed {
-			return oauthwire.Introspection{}, "", nil, nil
+			return oauthwire.Introspection{}, nil, nil
 		}
-		return answer, person, nil, nil
+		return answer, nil, nil
 	}
 	if len(claims.Projects) > 0 {
 		answer.Projects = claims.Projects
 	}
-	return answer, person, nil, nil
+	return answer, nil, nil
 }
 
-// withHold is answer with the hold gate's Verdict on person, the person introspectionAnswer
-// answered beside it, mapped onto it (HoldAnswer).
-func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection, person string) (oauthwire.Introspection, error) {
-	if person == "" {
+// withHold is answer with the hold gate's Verdict on its HoldPerson mapped onto it (HoldAnswer).
+func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection) (oauthwire.Introspection, error) {
+	if answer.HoldPerson == "" {
 		return answer, nil
 	}
-	return HoldAnswer(answer, p.exchange.Hold.Decide(ctx, person))
+	return HoldAnswer(answer, p.exchange.Hold.Decide(ctx, answer.HoldPerson))
 }
 
 func HoldAnswer(answer oauthwire.Introspection, v hold.Verdict) (oauthwire.Introspection, error) {

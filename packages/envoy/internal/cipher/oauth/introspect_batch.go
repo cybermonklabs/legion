@@ -68,7 +68,6 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 	if err != nil {
 		return nil, err
 	}
-	people := make([]string, len(tokens))
 	slot := make([]int, len(tokens))
 	personIndex := make(map[string]int)
 	var distinct []string
@@ -93,7 +92,7 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 		}
 		request := oauth2.NewAccessRequest(row.Request.GetSession())
 		request.Merge(row.Request)
-		answer, person, refused, err := introspectionAnswer(request, reader, p.exchange.SessionMoveLegacyAccount)
+		answer, refused, err := introspectionAnswer(request, reader, p.exchange.SessionMoveLegacyAccount)
 		if refused != nil {
 			if elsewhere == nil {
 				elsewhere = refused
@@ -108,8 +107,7 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 			principals[at] = request.GetSession().GetUsername()
 			sessions = append(sessions, answer.Session)
 		}
-		people[at] = person
-		if person != "" {
+		if person := answer.HoldPerson; person != "" {
 			canonical := record.CanonicalLogin(person)
 			index, found := personIndex[canonical]
 			if !found {
@@ -144,9 +142,9 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 	}
 	_ = deciding.Wait()
 	for i := range results {
-		if people[i] != "" {
+		if person := results[i].Answer.HoldPerson; person != "" {
 			verdict := verdicts[slot[i]]
-			verdict.Person = people[i]
+			verdict.Person = person
 			results[i].Answer, results[i].Err = HoldAnswer(results[i].Answer, verdict)
 		}
 	}

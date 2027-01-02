@@ -84,7 +84,7 @@ func TestIntrospectionAnswerMapsEveryMalformedClaim(t *testing.T) {
 			req := oauth2.NewAccessRequest(session)
 			req.Client = &oauth2.DefaultClient{ID: oauthwire.ExchangeClientID}
 
-			_, _, _, err := introspectionAnswer(req, identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-dispatch"}, "")
+			_, _, err := introspectionAnswer(req, identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-dispatch"}, "")
 			if !errors.Is(err, ErrStoredClaimMalformed) {
 				t.Fatalf("introspectionAnswer(%s) err = %v, want ErrStoredClaimMalformed", tc.name, err)
 			}
@@ -118,7 +118,7 @@ func TestABindingClaimThatDoesNotReadIsNotLiveToAListedCaller(t *testing.T) {
 		session.Extra = extra
 		req := oauth2.NewAccessRequest(session)
 		req.Client = &oauth2.DefaultClient{ID: oauthwire.ExchangeClientID}
-		got, _, elsewhere, err := introspectionAnswer(req, reader, "")
+		got, elsewhere, err := introspectionAnswer(req, reader, "")
 		return got, elsewhere, err
 	}
 	answer := func(introspectors any, reader identity.Account) (oauthwire.Introspection, *boundElsewhere, error) {
@@ -182,7 +182,7 @@ func TestIntrospectionAnswersAPriorRegistrationOnlyOnAnAttestedPodWhileItsAccoun
 			session.SetClaims(row.claims)
 			req := oauth2.NewAccessRequest(session)
 			req.Client = &oauth2.DefaultClient{ID: oauthwire.ExchangeClientID}
-			got, _, _, err := introspectionAnswer(req, reader, row.account)
+			got, _, err := introspectionAnswer(req, reader, row.account)
 			if err != nil || !got.Active {
 				t.Fatalf("introspectionAnswer = %+v, %v; want a live answer", got, err)
 			}

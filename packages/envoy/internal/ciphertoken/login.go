@@ -16,9 +16,7 @@ import (
 // LoginIntrospectPath is the broker's route for the login of the hub.
 const LoginIntrospectPath = "/v1/nats/login/introspect"
 
-// loginTravel is what LoginReader keeps of its time for the way to the broker and back: the broker's clock for
-// a question starts later than the login's.
-const loginTravel = 100 * time.Millisecond
+const loginRoundTrip = 100 * time.Millisecond
 
 var (
 	// ErrNoLoginRoute is a broker that does not have the route of the login of the hub.
@@ -86,11 +84,11 @@ func (r *LoginReader) Read(ctx context.Context, token string) (answer Introspect
 	if deadline, bounded := ctx.Deadline(); bounded {
 		left = deadline.Sub(r.clock.Now())
 	}
-	left = min(left-loginTravel, oauthwire.MaxLoginLeft)
+	left = min(left-loginRoundTrip, oauthwire.MaxLoginLeft)
 	if left < time.Millisecond {
 		return Introspection{}, "", fmt.Errorf("%w: no time is left to ask it", ErrBrokerUnreachable)
 	}
-	asking, cancel := r.clock.WithTimeout(ctx, left+loginTravel)
+	asking, cancel := r.clock.WithTimeout(ctx, left+loginRoundTrip)
 	defer cancel()
 	question, err := r.question(asking, account, LoginIntrospectPath, url.Values{
 		"token": {token}, oauthwire.FormLeft: {strconv.FormatInt(left.Milliseconds(), 10)},
@@ -107,16 +105,13 @@ func (r *LoginReader) Read(ctx context.Context, token string) (answer Introspect
 		_ = json.Unmarshal(body, &refusal)
 		return Introspection{}, "", &BrokerRefusal{Status: status, Code: refusal.Code, Message: refusal.Error}
 	}
-	var read struct {
-		Introspection
-		Login *oauthwire.LoginFacts `json:"login"`
-	}
+	var read oauthwire.LoginIntrospection
 	if err := json.Unmarshal(body, &read); err != nil {
 		return Introspection{}, "", fmt.Errorf("%w: decode the broker's answer: %w", ErrBrokerUnreachable, err)
 	}
-	if read.Login == nil {
+	var has struct{ Login *struct{} }
+	if _ = json.Unmarshal(body, &has); has.Login == nil {
 		return Introspection{}, "", fmt.Errorf("%w: its answer has no member login, so it is not the answer to the login of the hub", ErrBrokerUnreachable)
 	}
-	facts := oauthwire.LoginIntrospection{Introspection: read.Introspection, Login: *read.Login}
-	return facts.Answer(), facts.Login.Database, nil
+	return read.Answer(), read.Login.Database, nil
 }
