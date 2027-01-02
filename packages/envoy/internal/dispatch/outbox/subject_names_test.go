@@ -72,7 +72,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 				pendingEvent: pendingEvent{event: model.Event{ID: 7, Type: "comment.created", Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment}}}},
 				outcome:      outcome{reached: []string{node.form}},
 			}
-			write := deliveredGraph([]*batchEvent{event}, nil, at)
+			write := deliveredGraph([]*batchEvent{event}, nil, at).without(nil)
 			want := []graphstore.Tuple{deliveredTo(graphstore.KindComment, comment, node.kind, node.id, at, 7)}
 			if !slices.Equal(write.tuples, want) {
 				t.Errorf("a batch that reached %s states %+v, want %+v", node.form, write.tuples, want)

@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -126,30 +128,46 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		}
 	})
 
-	t.Run("a record of a copy that cannot be kept again", func(t *testing.T) {
-		ctx := context.Background()
-		rig := newRoleRig(t)
-		const role = "expiry-takeover-cannot-keep"
-		rig.silent(t, contracts.RoleTopicPrefix+role)
-		event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-		deps := rig.withIssueMessages(t, rig.publisherOn(failingKeeps{Client: rig.client, role: role, err: envoybustest.ErrRefused}))
-		armed := armTakeover(t, rig.database, &deps)
-		outbox := holding(t, deps)
-		owedExpiry(t, rig.database, event.ID, role, 1, 999991, nil)
+	for _, row := range []struct{ name, role, lastTry string }{
+		{"a record of a copy that cannot be kept again", "expiry-takeover-cannot-keep", ""},
+		{"a record of a copy past its limit", "expiry-takeover-past-limit", "listener_unavailable"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := context.Background()
+			logs := &storetest.LockedLog{}
+			logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+			rig := newRoleRig(t)
+			rig.silent(t, contracts.RoleTopicPrefix+row.role)
+			event := rig.routedEvent(t, "T-1", row.role, model.Actor{Kind: "user", ID: "alice"})
+			deps := rig.withIssueMessages(t, rig.publisherOn(failingKeeps{Client: rig.client, role: row.role, err: envoybustest.ErrRefused}))
+			armed := armTakeover(t, rig.database, &deps)
+			outbox := holding(t, deps)
+			owedExpiry(t, rig.database, event.ID, row.role, 1, 999991, nil)
+			if row.lastTry != "" {
+				if _, err := rig.database.Pool.Exec(ctx, `
+					update outbox_role_copy_expiries set first_tried_at = now() - interval '73 hours', last_try_reason = $2 where event_id = $1
+				`, event.ID, row.lastTry); err != nil {
+					t.Fatalf("put the copy past its limit: %v", err)
+				}
+			}
 
-		armed.Store(true)
-		outbox.passKeptExpiries(ctx, unfenced{})
+			armed.Store(true)
+			outbox.passKeptExpiries(ctx, unfenced{})
 
-		if armed.Load() {
-			t.Fatal("the pass never reached a holder transaction's first read")
-		}
-		if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].settled {
-			t.Fatalf("event %d's expiries are %+v after the takeover, want its one row unsettled", event.ID, rows)
-		}
-		if comments := undeliveredCount(t, rig.database, event.ID); comments != 0 {
-			t.Fatalf("event %d has %d undelivered comments after the takeover, want none", event.ID, comments)
-		}
-	})
+			if armed.Load() {
+				t.Fatal("the pass never reached a holder transaction's first read")
+			}
+			if rows := expiryRows(t, rig.database, event.ID, row.role); len(rows) != 1 || rows[0].settled {
+				t.Fatalf("event %d's expiries are %+v after the takeover, want its one row unsettled", event.ID, rows)
+			}
+			if comments := undeliveredCount(t, rig.database, event.ID); comments != 0 {
+				t.Fatalf("event %d has %d undelivered comments after the takeover, want none", event.ID, comments)
+			}
+			if line := logs.Lines("a copy that cannot be kept again is left to the hold's next pass"); line == "" || !strings.Contains(line, row.lastTry) {
+				t.Errorf("the log says %q, want the copy that is left, with the reason of its last try %q", line, row.lastTry)
+			}
+		})
+	}
 }
 
 //nolint:paralleltest // this row observes the record and renewal backends' locks.

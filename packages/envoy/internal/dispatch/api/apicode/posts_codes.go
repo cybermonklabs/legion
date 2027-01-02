@@ -78,6 +78,10 @@ var (
 )
 
 var (
+	RoleHolderSuperseded = both("ROLE_HOLDER_SUPERSEDED", http.StatusConflict, "A later claim of the role has acted for it, and this session does not hold the role now, so its answer is not the role's. Nothing is written.")
+)
+
+var (
 	RouteChanged = both("ROUTE_CHANGED", http.StatusConflict, "The issue's delivery route changed while the comment was being written; post it again.")
 )
 

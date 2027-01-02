@@ -37,8 +37,8 @@ type RoleServiceAnswer struct {
 // RoleService owns a connection that asks the role service, and knows whether the answers can arrive on
 // it. Its methods may be called at once from many goroutines.
 type RoleService struct {
-	requester     *bus.EndpointRequester
-	subject, read string
+	requester              *bus.EndpointRequester
+	subject, read, holders string
 }
 
 // RoleServiceOption changes what ConnectRoleService opens.
@@ -87,7 +87,7 @@ const (
 // unanswered. It blocks for up to 5 seconds where the server takes the first connection and holds its
 // handshake.
 func ConnectRoleService(name string, urls []string, environment func(string) (string, bool), inboxPrefix, subject string, options ...RoleServiceOption) (*RoleService, error) {
-	read, err := bus.RoleReadEndpoint(subject)
+	read, holders, err := bus.RoleReadEndpoints(subject)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +107,7 @@ func ConnectRoleService(name string, urls []string, environment func(string) (st
 	if err != nil {
 		return nil, err
 	}
-	return &RoleService{requester: requester, subject: subject, read: read}, nil
+	return &RoleService{requester: requester, subject: subject, read: read, holders: holders}, nil
 }
 
 // Request publishes body at most once and returns the first answer. It reads neither body. It waits
@@ -146,6 +146,12 @@ func (s *RoleService) Request(ctx context.Context, body []byte, limitPassed func
 // another one. Read's errors are those of Request, and a repeat is always safe.
 func (s *RoleService) Read(ctx context.Context, authority string, body []byte) (RoleServiceAnswer, error) {
 	return s.ask(ctx, s.read, map[string][]string{rolecaller.AuthorityHeader: {authority}}, body, nil)
+}
+
+// Holders asks for one page of every role with its holder (native.RoleHoldersRequest). authority and its
+// errors are those of Read, and a repeat is always safe.
+func (s *RoleService) Holders(ctx context.Context, authority string, body []byte) (RoleServiceAnswer, error) {
+	return s.ask(ctx, s.holders, map[string][]string{rolecaller.AuthorityHeader: {authority}}, body, nil)
 }
 
 func (s *RoleService) ask(ctx context.Context, subject string, header map[string][]string, body []byte, limitPassed func() bool) (RoleServiceAnswer, error) {

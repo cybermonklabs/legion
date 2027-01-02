@@ -3,6 +3,7 @@
 package rest_test
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -165,6 +167,25 @@ func TestASideQuestionThatNobodyTakesEndsOnceWithItsWait(t *testing.T) {
 		t.Fatalf("settle the question that a dead process left: %v", err)
 	}
 	rig.requireEnd(t, left, [2]string{"its wait ended", rig.firstTry()}, [2]string{"its wait ended", "not known"})
+}
+
+func TestASideQuestionWhoseWaitEndsDuringAClaimEndsWithIt(t *testing.T) {
+	t.Parallel()
+	rig := newSideQuestionRig(t, func(int64, listenerwire.SendsResolveRequest) (string, error) { return "", errEnvoyAway })
+	id := rig.define(t, rig.ask())
+	holder, err := rig.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the hold of the question: %v", err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	apitest.HoldRow(t, t.Context(), holder, `select from definitions where id = $1::uuid for update`, id)
+	rig.moveTo(t, time.Second)
+	storetest.WaitForLockWaiters(t, holder, 1)
+	rig.clock.Set(rig.start.Add(core.SideQuestionWaitForTest))
+	if err := holder.Commit(t.Context()); err != nil {
+		t.Fatalf("let go of the question: %v", err)
+	}
+	rig.requireEnd(t, id, [2]string{"its wait ended", rig.firstTry()})
 }
 
 func TestAPrivateSideQuestionEndsForASessionWithoutTheProject(t *testing.T) {

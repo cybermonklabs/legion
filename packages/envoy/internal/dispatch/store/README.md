@@ -2308,9 +2308,11 @@ Each write of them takes its locks in this order, and skips those that it does n
 
 3. the attempt, and several attempts in the order of post, target and number
 
-4. the attempt's row in `delivery_intents`, or the notice in `kept_delivery_expiries`
+4. the role's row in `role_epochs`, and several roles in the order of their keys (`rolefence.Raise`)
 
-5. the publisher hold's row in `duty_holds`
+5. the attempt's row in `delivery_intents`, or the notice in `kept_delivery_expiries`
+
+6. the publisher hold's row in `duty_holds`
 
 The post comes before the attempt because a Stop of a session locks its posts first (`lockWithdrawnPosts`).
 
@@ -2320,6 +2322,8 @@ The post comes before the attempt because a Stop of a session locks its posts fi
 - Take the lock in a statement of its own, such as `lockIntentAttemptTx` and `LockRoleAttempts` do.
   A statement that waits for a row reads that row anew and every other row as it was before the wait, so a lock inside the write would judge what the holder left by the old rows.
   In the opening of a write that takes its turn, `LockRows` only tries the lock and the opening runs again, so the end of a kept copy holds no issue while it waits for an attempt.
+
+- The record of a batch of events (`recordBatch`) starts at the roles, and so takes no attempt, post or issue after them.
 
 - A statement that writes attempts of several issues holds the lock of each issue, or writes one attempt for each commit, as the renewal of claims does (`renewPendingIntentClaims`).
   At the commit, each change of an attempt writes its issue's row of `comment_watermarks` (`comment_deliveries_watermark`), in an order that the order of the attempts does not decide.

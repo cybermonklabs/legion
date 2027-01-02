@@ -104,12 +104,27 @@ func NewRoleClients(caller RoleCaller, service interface {
 	return sender, reader
 }
 
+// RoleSendID is the publication id of the number-th send of one message to role. Envoy drops a repeat under an id
+// that it stored, and repeats its refusal of one, so a send that has to count anew takes the next number. It fails
+// where role is no name of a role.
+func RoleSendID(dedupeKey, role string, number int) (string, error) {
+	if number <= 1 {
+		return dedupeKey, nil
+	}
+	claim, err := contracts.RoleClaimOf(role)
+	if err != nil {
+		return "", err
+	}
+	return envoybus.KeptAttemptMsgID(dedupeKey, claim.Key, number), nil
+}
+
 // Send makes one try, as rolesend.Sender says. A request that is too large for the service or for the
-// connection, or that the service's contract cannot hold, never leaves and is refused as TooLarge.
+// connection, or that the service's contract cannot hold, never leaves and is refused as TooLarge with
+// NeverLeft.
 func (s *RoleSender) Send(ctx context.Context, request rolesend.Request) rolesend.Answer {
 	body, fits := s.encode(request)
 	if !fits {
-		return rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}
+		return tooLargeToLeave
 	}
 	message := roleMessage{role: request.Role, publicationID: request.PublicationID}
 	if err := s.takePlace(ctx); err != nil {
@@ -129,7 +144,7 @@ func (s *RoleSender) Send(ctx context.Context, request rolesend.Request) rolesen
 	case errors.Is(err, envoybus.ErrLimitPassed):
 		return rolesend.Answer{Outcome: rolesend.NotSent}
 	case errors.Is(err, envoybus.ErrTooLarge):
-		return rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}
+		return tooLargeToLeave
 	case errors.Is(err, envoybus.ErrRefused), errors.Is(err, envoybus.ErrNobodyListens),
 		errors.Is(err, envoybus.ErrReconnecting), errors.Is(err, envoybus.ErrClosed):
 		return s.unanswered(ctx, message, err, rolesend.Answer{Outcome: rolesend.Unavailable})
@@ -138,7 +153,10 @@ func (s *RoleSender) Send(ctx context.Context, request rolesend.Request) rolesen
 	}
 }
 
-var maybeStored = rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
+var (
+	maybeStored     = rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
+	tooLargeToLeave = rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge, NeverLeft: true}
+)
 
 func (s *RoleSender) encode(request rolesend.Request) (body []byte, fits bool) {
 	claim, err := contracts.RoleClaimOf(request.Role)
@@ -226,7 +244,7 @@ func readRoleAnswer(reply envoybus.RoleServiceAnswer) (answer rolesend.Answer, w
 	}
 	answer = rolesend.Answer{Outcome: rolesend.Unavailable, EventID: sent.EventID, Reason: sent.Reason}
 	if sent.Holder != nil {
-		answer.Holder = sent.Holder.Session
+		answer.Holder, answer.HolderEpoch = sent.Holder.Session, sent.Holder.HolderEpoch
 	}
 	switch sent.Outcome {
 	case native.RoleSendOutcomeDelivered:

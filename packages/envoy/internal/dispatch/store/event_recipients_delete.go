@@ -23,7 +23,9 @@ const newestEventBeforeSQL = `select id from events where created_at < $1 order 
 
 var (
 	deleteUnlistedRowsSQL = unlistedRowsDeletion(`r.addressee_kind <> 'role' and not r.person_words and e.published_at is not null`)
-	deleteRoleRowsSQL     = unlistedRowsDeletion(`r.addressee_kind = 'role' and e.published_at < $1`)
+	deleteRoleRowsSQL     = unlistedRowsDeletion(`r.addressee_kind = 'role' and e.published_at < $1 and not exists (
+		select from outbox_role_copy_expiries x
+		 where x.event_id = r.event_id and x.role = r.addressee and (x.settled_at is null or x.settled_at >= $1))`)
 )
 
 // DeleteUnlistedRecipients deletes, unlistedRecipientsBatch rows a statement, the marks
@@ -42,9 +44,10 @@ var (
 // issue is in progress: after the pass its answer looks the recipients up, as for an event with no
 // mark.
 // An event still unpublished keeps its rows and its mark, which its publish reads. A role's row also
-// waits until roleCopyKept and before have both passed since its event was published: it holds when the
-// copy was first tried and whether it may have arrived, which the outbox reads at the first expiry notice
-// of a copy that no session took. So each pass reads the role rows of that time again. Each
+// waits until roleCopyKept and before have both passed since its event was published, and since the event
+// was last kept again for the role: it holds when the copy was first tried, whether it may have arrived,
+// and the newest publication id that a copy took, which the outbox reads at the expiry notice of a copy
+// that no session took. So each pass reads the role rows of that time again. Each
 // statement reads events no newer than newestEventBeforeSQL's, and the pass goes on until a statement
 // deletes fewer than its batch or stop answers true before the next one. The next pass goes on from
 // there.

@@ -216,7 +216,7 @@ func TestTheRolesAnAnswerNamesAreRolesItsEventAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the graph facts of the answer: %v", err)
 	}
-	write := deliveredGraph(answered, reads, time.Now())
+	write := deliveredGraph(answered, reads, time.Now()).without(nil)
 	for _, node := range []graphstore.Node{
 		{Type: graphstore.TypeRole, ID: "answer-reviewer"},
 		{Type: graphstore.TypePage, ID: graphstore.RolePageID("answer-reviewer")},

@@ -379,6 +379,10 @@ func (r standInRoles) Read(context.Context, string, []byte) (envoybus.RoleServic
 	return envoybus.RoleServiceAnswer{Body: body}, err
 }
 
+func (standInRoles) Holders(context.Context, string, []byte) (envoybus.RoleServiceAnswer, error) {
+	return envoybus.RoleServiceAnswer{}, errors.New("one role is looked up in the list of all")
+}
+
 func TestDirectReadsTheHolderOfARoleAtTheRoleService(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2027, time.January, 1, 12, 0, 0, 0, time.UTC)

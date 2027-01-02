@@ -39,6 +39,7 @@ const (
 	stoppedDelivered orderTry = "delivered, stopped before the record"
 	stoppedKept      orderTry = "kept, stopped before the record"
 	stoppedNothing   orderTry = "took nothing, stopped before the record"
+	tryUnread        orderTry = "delivered to a, which has not read it"
 
 	thenStays    orderThen = "a stays"
 	thenLeaves   orderThen = "a leaves"
@@ -52,6 +53,7 @@ const (
 	nextTry       orderNext = "tried again"
 	nextNothing   orderNext = "tried again, which takes nothing"
 	nextAnswered  orderNext = "tried again, and f replies before the answer"
+	nextUnread    orderNext = "tried again, and a, which was handed it, gives the role to f with the post unread once all is done"
 	nextTurn      orderNext = "the setting turns"
 	nextTurnEmpty orderNext = "a try that takes nothing, then the setting turns"
 	nextRetry     orderNext = "a person's Retry"
@@ -259,6 +261,9 @@ var namedOrders = []order{
 	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: tryVanished, then: thenBack, next: nextTry},
 	{reader: aFollows, copies: copiesSecond, read: readsNoAnswer, try: tryVanished, then: thenBack, next: nextTry},
 	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: stoppedNothing, then: thenBack, next: nextRetry},
+	{reader: aFollows, copies: copiesLast, read: readsNoAnswer, try: tryVanished, then: thenStays, next: nextUnread},
+	{reader: aFollows, copies: copiesLast, read: readsHolder, try: tryNothing, then: thenStays, next: nextUnread},
+	{reader: aFollows, copies: copiesLast, read: readsHolder, try: tryUnread, then: thenGives, next: nextTry},
 }
 
 // everyOrder is every order of part, those of namedOrders last, and how many each row of impossibleOrders leaves
@@ -327,7 +332,7 @@ var orderLimits = []struct {
 		}
 		return o.turns() && !o.answerLost() && strings.Contains(wrong, "and 0 comments tell of it")
 	}},
-	{"a mention that is kept for its role and the copy for the issue's role are two messages, and a session that holds both roles is shown both", halfCounts{besideRoute: {19, 34}, besideRouteLost: {5, 18}, beforeRoute: {17, 32}, beforeRouteLost: {5, 18}, endedRoute: {17, 32}, endedRouteLost: {5, 18}}, func(o order, wrong string) bool {
+	{"a mention that is kept for its role and the copy for the issue's role are two messages, and a session that holds both roles is shown both", halfCounts{besideRoute: {19, 34}, besideRouteLost: {5, 26}, beforeRoute: {17, 32}, beforeRouteLost: {5, 26}, endedRoute: {17, 32}, endedRouteLost: {5, 26}}, func(o order, wrong string) bool {
 		kept := o.try == tryKept || o.try == stoppedKept || o.fromListener && o.read == readsNobody ||
 			o.then == thenAway && (o.try == tryNothing || o.try == stoppedBefore)
 		return kept && o.reader == aHoldsRoute && shownBoth(wrong)
@@ -348,7 +353,7 @@ var orderLimits = []struct {
 	{"where Dispatch's own read found nobody before a send whose answer nobody knows, the mention was most likely kept, so each copy goes under a key of its own, and a session that has the mention after all is shown the comment again", halfCounts{besideFollowerLost: {0, 55}, besideRouteLost: {0, 16}, beforeFollowerLost: {0, 57}, beforeRouteLost: {0, 18}, endedFollowerLost: {0, 57}, endedRouteLost: {0, 18}}, func(o order, wrong string) bool {
 		return !o.fromListener && o.answerLost() && o.read == readsNobody && (shownBoth(wrong) || wrong == "f is shown the comment again as a copy")
 	}},
-	{"a kept mention holds back the copy of that session alone which held the role at the send, by Dispatch's own read, so another one that the mention comes to is shown both", halfCounts{besideFollower: {0, 20}, besideFollowerLost: {0, 11}, beforeFollower: {4, 18}, beforeFollowerLost: {4, 11}, beforeRoute: {4, 6}, beforeRouteLost: {4, 0}, endedFollower: {5, 18}, endedFollowerLost: {4, 11}, endedRoute: {4, 6}, endedRouteLost: {4, 0}}, func(o order, wrong string) bool {
+	{"a kept mention holds back the copy of that session alone which held the role at the send, by Dispatch's own read, so another one that the mention comes to is shown both", halfCounts{besideFollower: {0, 20}, besideFollowerLost: {0, 15}, beforeFollower: {4, 18}, beforeFollowerLost: {4, 15}, beforeRoute: {4, 6}, beforeRouteLost: {4, 0}, endedFollower: {5, 18}, endedFollowerLost: {4, 15}, endedRoute: {4, 6}, endedRouteLost: {4, 0}}, func(o order, wrong string) bool {
 		kept := o.try == tryKept || o.try == stoppedKept || o.fromListener && o.read == readsNobody
 		later := slices.Contains([]orderThen{thenGives, thenReplaced, thenReturned}, o.then)
 		return kept && later && wrong == "f is shown the comment again as a copy" ||
@@ -375,6 +380,17 @@ var orderLimits = []struct {
 	}},
 	{"after an answer that nobody knows a person's Retry goes in the place of that try, which is sent again where the Retry fails, so a copy that goes meanwhile goes under a key of its own, and the session that has the mention already is shown the comment again", halfCounts{besideFollowerLost: {9, 4}, besideRouteLost: {4, 2}, beforeFollowerLost: {9, 4}, beforeRouteLost: {4, 2}, endedFollowerLost: {9, 4}, endedRouteLost: {4, 2}}, func(o order, wrong string) bool {
 		return !o.fromListener && o.answerLost() && o.next == nextRetry && wrong == "a is shown the comment again as a copy"
+	}},
+	{"after an answer that nobody knows, a next try that another session was handed can still come to a third one, where that session gives the role up with the mention unread, so each copy goes under a key of its own, and the session that has the mention already is shown the comment again", halfCounts{besideFollowerLost: {20, 19}, besideRouteLost: {12, 11}, beforeFollowerLost: {20, 19}, beforeRouteLost: {12, 11}, endedFollowerLost: {20, 19}, endedRouteLost: {12, 11}}, func(o order, wrong string) bool {
+		handedOn := slices.Contains([]orderThen{thenGives, thenReplaced, thenReads}, o.then) &&
+			slices.Contains([]orderNext{nextTry, nextNothing, nextReply, nextLateReply}, o.next)
+		return !o.fromListener && o.answerLost() && handedOn && wrong == "a is shown the comment again as a copy"
+	}},
+	{"the known end 4, \"the copy is missed\": the session that Dispatch's attempt names gets no copy, so where it gives the role up with the mention unread, the next holder gets the mention and the named session nothing", halfCounts{endedFollower: {2, 0}, endedFollowerLost: {0, 1}}, func(o order, wrong string) bool {
+		return (o.next == nextUnread || o.try == tryUnread) && wrong == "a misses the comment"
+	}},
+	{"the known end 1, a request that a session can see twice: it takes the role after another session was handed the mention and gave the role up without reading it, before this session's own copy went", halfCounts{endedFollower: {1, 0}}, func(o order, wrong string) bool {
+		return o.try == tryUnread && o.then == thenGives && wrong == "f is shown the comment again as a copy"
 	}},
 }
 
@@ -545,7 +561,7 @@ func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswe
 	playEveryOrder(t, endedRouteLost, readNone)
 }
 
-var ordersPlayed = halfCounts{ofMessages: {612, 596}, besideFollower: {232, 238}, besideFollowerLost: {379, 358}, besideRoute: {232, 238}, besideRouteLost: {379, 358}, beforeFollower: {283, 285}, beforeFollowerLost: {383, 360}, beforeRoute: {283, 285}, beforeRouteLost: {379, 358}, endedFollower: {284, 285}, endedFollowerLost: {380, 358}, endedRoute: {283, 285}, endedRouteLost: {379, 358}}
+var ordersPlayed = halfCounts{ofMessages: {612, 596}, besideFollower: {232, 238}, besideFollowerLost: {379, 358}, besideRoute: {232, 238}, besideRouteLost: {379, 358}, beforeFollower: {283, 285}, beforeFollowerLost: {383, 360}, beforeRoute: {283, 285}, beforeRouteLost: {379, 358}, endedFollower: {286, 285}, endedFollowerLost: {380, 359}, endedRoute: {283, 285}, endedRouteLost: {379, 358}}
 
 // playEveryOrder plays the orders of a half of part side by side in a few worlds, with the comment's recipients
 // recorded by its write. It fails where another number of orders ran, or where a reason leaves out or a limit

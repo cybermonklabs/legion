@@ -100,6 +100,10 @@ func (s *silentRoleService) Read(context.Context, string, []byte) (envoybus.Role
 	return envoybus.RoleServiceAnswer{}, envoybus.ErrNobodyListens
 }
 
+func (*silentRoleService) Holders(context.Context, string, []byte) (envoybus.RoleServiceAnswer, error) {
+	return envoybus.RoleServiceAnswer{}, envoybus.ErrNobodyListens
+}
+
 // The role has a live holder in the listener's buckets, so an outbox that read it there would send.
 func TestAnEventThatOnlyReadsItsHolderTellsTheRoleServicesOutage(t *testing.T) {
 	t.Parallel()

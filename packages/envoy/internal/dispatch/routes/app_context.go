@@ -107,6 +107,7 @@ type AppContextOptions struct {
 	EnvoyGoogleAudience      string
 	EnvoyCallDeadline        clock.Deadline
 	EnvoyDirectory           func(*envoy.Client) envoy.Directory
+	RoleHolders              *envoy.RoleReader
 	Docs                     docs.API
 	RewriteDefine            *core.RewriteDefine
 	AskCompare               *core.AskCompare
@@ -215,6 +216,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
 		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
 		EnvoyDirectory:           opts.EnvoyDirectory,
+		RoleHolders:              opts.RoleHolders,
 		Docs:                     opts.Docs,
 		RewriteDefine:            opts.RewriteDefine,
 		AskCompare:               opts.AskCompare,

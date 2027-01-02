@@ -142,7 +142,8 @@ func replacedErrorRefusal(code apicode.Code, reported *string) error {
 	return core.Errorf(code, "error holds the words Dispatch writes for an attempt that a Retry in another mode replaced; say in other words why this attempt failed")
 }
 
-const AnsweredAttemptSelect = `select ` + inboxsql.CommentDeliveryColumns + `
+// AnsweredAttemptSelect reads the attempt $3 of the comment $1 for the target $2, as AnsweredAttempt scans it.
+const AnsweredAttemptSelect = `select ` + inboxsql.CommentDeliveryColumns + `, coalesce(holder_epoch, 0)
 	from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3`
 
 // ErrAttemptMissing answers an attempt that the comment does not have, and one that the caller may not learn of (ShowsAttempt).
@@ -157,15 +158,19 @@ func ShowsAttempt(ctx context.Context, q core.Queryer, attempt model.CommentDeli
 	return err == nil, err
 }
 
-func AnsweredAttempt(ctx context.Context, q core.Queryer, statement, commentID, target string, number int) (model.CommentDelivery, error) {
+// AnsweredAttempt reads an attempt by statement, and the epoch under which the session that it names holds the
+// target's role. The epoch is 0 where the attempt is for no role, names nobody or went out through the listener.
+func AnsweredAttempt(
+	ctx context.Context, q core.Queryer, statement, commentID, target string, number int,
+) (attempt model.CommentDelivery, holderEpoch uint64, err error) {
 	if !core.FitsIntegerColumn(number) {
-		return model.CommentDelivery{}, ErrAttemptMissing
+		return model.CommentDelivery{}, 0, ErrAttemptMissing
 	}
-	attempt, err := conversationkit.ScanCommentDelivery(q.QueryRow(ctx, statement, commentID, target, number))
+	attempt, err = conversationkit.ScanCommentDelivery(q.QueryRow(ctx, statement, commentID, target, number), &holderEpoch)
 	if core.Unaddressed(err) {
-		return model.CommentDelivery{}, ErrAttemptMissing
+		return model.CommentDelivery{}, 0, ErrAttemptMissing
 	}
-	return attempt, err
+	return attempt, holderEpoch, err
 }
 
 func CommandOutcomeRefusal(outcome bool, comment model.Comment, attempt model.CommentDelivery, actor model.Actor) error {
@@ -210,10 +215,22 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, followUpErr)
 		return
 	}
-	var roleReply core.RoleHolderReply
-	var err error
-	if core.FitsIntegerColumn(input.Attempt) {
-		roleReply, err = s.roleHolderReplyOf(r, actor, r.PathValue("id"), `
+	by, err := s.commentReplier(r, actor, input)
+	if err == nil {
+		err = s.answerForRole(r.Context(), actor, by, func(by roleReplier) string {
+			return s.answerCommentAttempt(w, r, input, actor, followUp, by)
+		})
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+	}
+}
+
+func (s *Server) commentReplier(r *http.Request, actor model.Actor, input CommentReplyInput) (roleReplier, error) {
+	if !core.FitsIntegerColumn(input.Attempt) {
+		return roleReplier{}, nil
+	}
+	reply, err := s.roleHolderReplyOf(r, actor, r.PathValue("id"), `
 		select m.target, d.session_id
 		from comment_mentions m
 		left join comment_deliveries d on d.comment_id = m.comment_id and d.target = m.target and d.attempt = $3
@@ -221,17 +238,16 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		order by m.target
 		limit 1
 	`, input.Target, input.Attempt)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
-
-	kept, err := s.KeptMentionReplier(r.Context(), r.PathValue("id"), input.Attempt, input.Target)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return roleReplier{}, err
 	}
+	kept, err := s.KeptMentionReplier(r.Context(), r.PathValue("id"), input.Attempt, input.Target)
+	return roleReplier{reply: reply, kept: kept}, err
+}
+
+func (s *Server) answerCommentAttempt(
+	w http.ResponseWriter, r *http.Request, input CommentReplyInput, actor model.Actor, followUp bool, by roleReplier,
+) (unsettled string) {
 	tx, comment, lock, err := s.beginStoredCommentWrite(r.Context(), r.PathValue("id"), nil)
 	if err != nil {
 		if core.Unaddressed(err) {
@@ -245,7 +261,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := DeletedPostReplyRefusal(r.Context(), tx, comment, input, actor, roleReply); err != nil {
+	if err := DeletedPostReplyRefusal(r.Context(), tx, comment, input, actor, by.reply); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -266,18 +282,30 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	attempt, err := AnsweredAttempt(r.Context(), tx, AnsweredAttemptSelect+" for update", comment.ID, target, input.Attempt)
+	attempt, storedEpoch, err := AnsweredAttempt(r.Context(), tx, AnsweredAttemptSelect+" for update", comment.ID, target, input.Attempt)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if s.throughRoleService(attempt.Target, false) && by.lostItsName(core.Deref(attempt.SessionID), actor.ID) {
+		return routeRole(attempt.Target)
+	}
+	epoch, takesKept := by.epochFor(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID, storedEpoch)
+	epoch = s.heldEpoch(attempt.Target, epoch)
+	if unsettled, err = s.raiseRole(r.Context(), tx, attempt.Target, epoch); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if unsettled != "" {
+		return
+	}
 	pinnedKept := false
-	if kept.Takes(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID) {
+	if takesKept {
 		pinned, err := conversationkit.ScanCommentDelivery(tx.QueryRow(r.Context(), `
-			update comment_deliveries set session_id = $4
+			update comment_deliveries set session_id = $4, holder_epoch = nullif($5::bigint, 0)
 			where comment_id = $1 and target = $2 and attempt = $3 and session_id is null and state = 'queued'
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, actor.ID,
+			comment.ID, attempt.Target, input.Attempt, actor.ID, epoch,
 		))
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			s.WriteHandlerError(w, r, err)
@@ -292,7 +320,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !AttemptIsFor(core.Deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.Allows(attempt.Target) {
+	if !AttemptIsFor(core.Deref(attempt.SessionID), actor.ID) && !intentNamesActor && !by.reply.Allows(attempt.Target) {
 		dropDirectRefusal(r.Context(), comment)
 		shown, err := ShowsAttempt(r.Context(), tx, attempt)
 		if err == nil && !shown {
@@ -309,6 +337,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		attempt.SessionID = &actor.ID
 	}
 	session := s.answeredBy(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID)
+	sessionEpoch := epochBeside(session, actor.ID, epoch, storedEpoch)
 	if err := CommandOutcomeRefusal(input.CommandOutcome != nil, comment, attempt, actor); err != nil {
 		if core.Deref(attempt.SessionID) != actor.ID {
 			dropDirectRefusal(r.Context(), comment)
@@ -392,10 +421,10 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		updated, err := conversationkit.ScanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries
-			set state = 'failed', error = $4, error_author = $5, session_id = nullif($6, '')
+			set state = 'failed', error = $4, error_author = $5, session_id = nullif($6, ''), holder_epoch = nullif($7::bigint, 0)
 			where comment_id = $1 and target = $2 and attempt = $3
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, *input.Error, errorAuthor, session,
+			comment.ID, attempt.Target, input.Attempt, *input.Error, errorAuthor, session, sessionEpoch,
 		))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -469,9 +498,9 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	if followsUp == nil {
 		if _, err := tx.Exec(r.Context(), `
 			update comment_deliveries set reply_id = $4, state = 'sent', error = null, session_id = nullif($5, ''),
-			    claimed_at = case when $6 then null else claimed_at end
+			    claimed_at = case when $6 then null else claimed_at end, holder_epoch = nullif($7::bigint, 0)
 			where comment_id = $1 and target = $2 and attempt = $3
-		`, comment.ID, attempt.Target, input.Attempt, reply.ID, session, receipted); err != nil {
+		`, comment.ID, attempt.Target, input.Attempt, reply.ID, session, receipted, sessionEpoch); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -559,6 +588,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	conversationkit.Of(s.Server).StoreBodyDisplayTrees(r.Context(), reply.ID, reply.Body)
 	reply.AnswerTarget = &attempt.Target
 	conversationkit.AnswerPost(w, r, http.StatusCreated, core.CommentWriteResponse{ShapedComment: texttrees.NewShapedComment(reply, texttrees.Wanted(r)), AskWaitingOn: waitingOn})
+	return ""
 }
 
 func (s *Server) followUpOf(

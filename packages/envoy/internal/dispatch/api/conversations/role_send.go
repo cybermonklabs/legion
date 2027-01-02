@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -67,6 +68,9 @@ func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome
 		s.Log().Warn("dispatch: a message is too large for the role service, so it goes out again with the payload left out",
 			"role", role, "idempotency_key", d.idempotencyKey)
 		request.Envelope.Payload = model.StandInFrame(request.Envelope.Payload)
+		if next, err := dispatchenvoy.RoleSendID(envelope.DedupeKey, role, 2); err == nil && !answer.NeverLeft {
+			request.PublicationID = next
+		}
 		sentAt = time.Now()
 		answer = s.Deps.RoleSender.Send(ctx, request)
 	}
@@ -104,6 +108,13 @@ func (outcome SendOutcome) answerLost() bool {
 
 func (outcome SendOutcome) takenByRoleService() bool {
 	return outcome.answer != nil && outcome.failure == ""
+}
+
+func (outcome SendOutcome) reachedEpoch() uint64 {
+	if outcome.answer == nil || outcome.reached == "" {
+		return 0
+	}
+	return outcome.answer.HolderEpoch
 }
 
 func (outcome SendOutcome) told(kept string) rolesend.Account {

@@ -18,13 +18,30 @@ import (
 // nobody's act, as the schema seed's writer is the seed (migration 20261109051232).
 var graphWriter = model.Actor{Kind: "system", ID: "dispatch-outbox"}
 
-// graphWrite is what a record states about the store. batched are the deliveries that rest on a fast
+// graphRows is what a record states about the store. batched are the deliveries that rest on a fast
 // batch's answer, which the record states only as it takes that answer (recordBatch).
-type graphWrite struct {
+type graphRows struct {
 	nodes   []graphstore.Node
 	tuples  []graphstore.Tuple
 	batched []graphstore.Tuple
 	claims  []graphstore.Claim
+}
+
+type graphWrite struct {
+	epochs []roleEpoch
+	build  func(superseded map[string]struct{}) graphRows
+}
+
+type roleEpoch struct {
+	role  string
+	epoch uint64
+}
+
+func (w graphWrite) without(superseded map[string]struct{}) graphRows {
+	if w.build == nil {
+		return graphRows{}
+	}
+	return w.build(superseded)
 }
 
 // resolvedRole is a role of a batch as its resolution left it: the event that first routed to it
@@ -37,8 +54,65 @@ type graphWrite struct {
 type resolvedRole struct {
 	event      int64
 	holder     string
+	epoch      uint64
 	resolved   bool
 	resolvedAt time.Time
+}
+
+func (r resolvedRole) follows(known resolvedRole) bool {
+	if r.epoch != 0 && known.epoch != 0 && r.epoch != known.epoch {
+		return r.epoch > known.epoch
+	}
+	return r.resolvedAt.After(known.resolvedAt)
+}
+
+type resolvedRoles struct {
+	named map[string]resolvedRole
+	order []string
+}
+
+func rolesOf(events []*batchEvent) resolvedRoles {
+	roles := resolvedRoles{named: map[string]resolvedRole{}}
+	for _, event := range events {
+		for _, dest := range event.destinationsOf {
+			if dest.role == "" || dest.forward == nil {
+				continue
+			}
+			resolution := resolvedHolder(dest.forward)
+			known, held := roles.named[dest.role]
+			switch {
+			case !held:
+				resolution.event = event.event.ID
+				roles.named[dest.role] = resolution
+				roles.order = append(roles.order, dest.role)
+			case resolution.resolved && resolution.follows(known):
+				resolution.event = known.event
+				roles.named[dest.role] = resolution
+			}
+		}
+	}
+	// After every destination, so that a role a destination resolved keeps its resolution and a
+	// role only an event's payload names is written unresolved.
+	for _, event := range events {
+		for _, role := range addressedRoles(event.event) {
+			if _, held := roles.named[role]; held {
+				continue
+			}
+			roles.named[role] = resolvedRole{event: event.event.ID}
+			roles.order = append(roles.order, role)
+		}
+	}
+	return roles
+}
+
+func (r resolvedRoles) epochs() []roleEpoch {
+	var epochs []roleEpoch
+	for _, role := range r.order {
+		if epoch := r.named[role].epoch; epoch != 0 {
+			epochs = append(epochs, roleEpoch{role: role, epoch: epoch})
+		}
+	}
+	return epochs
 }
 
 // deliveredGraph is what the settled events of one record state about the people and agents of
@@ -108,11 +182,16 @@ type resolvedRole struct {
 // its owner's sends are answered, and owners publish independently, so the order records land in
 // is neither the order of their events nor the order their resolutions were made in.
 func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graphWrite {
-	roles := map[string]resolvedRole{}
-	var roleOrder []string
+	roles := rolesOf(events)
+	return graphWrite{epochs: roles.epochs(), build: func(superseded map[string]struct{}) graphRows {
+		return deliveredRows(events, roles, superseded, reads, at)
+	}}
+}
+
+func deliveredRows(events []*batchEvent, roles resolvedRoles, superseded map[string]struct{}, reads *graphReads, at time.Time) graphRows {
 	sessions := map[string]int64{}
 	var sessionOrder []string
-	var write graphWrite
+	var write graphRows
 	stated := map[deliveredMention]struct{}{}
 	recordSession := func(id string, event int64) {
 		if id == "" {
@@ -125,21 +204,6 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 	}
 	for _, event := range events {
 		cause := event.event.ID
-		for _, dest := range event.destinationsOf {
-			if dest.role == "" || dest.forward == nil {
-				continue
-			}
-			holder, at, resolved := resolvedHolder(dest.forward)
-			known, held := roles[dest.role]
-			switch {
-			case !held:
-				roles[dest.role] = resolvedRole{event: cause, holder: holder, resolved: resolved, resolvedAt: at}
-				roleOrder = append(roleOrder, dest.role)
-			case resolved && at.After(known.resolvedAt):
-				known.holder, known.resolved, known.resolvedAt = holder, true, at
-				roles[dest.role] = known
-			}
-		}
 		kind, id, delivers := deliveredItem(event.event)
 		for _, subject := range event.outcome.reached {
 			toKind, toID, ok := nodeOfSubject(subject)
@@ -167,22 +231,11 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 			}
 		}
 	}
-	// After every destination, so that a role a destination resolved keeps its resolution and a
-	// role only an event's payload names is written unresolved.
-	for _, event := range events {
-		for _, role := range addressedRoles(event.event) {
-			if _, held := roles[role]; held {
-				continue
-			}
-			roles[role] = resolvedRole{event: event.event.ID}
-			roleOrder = append(roleOrder, role)
-		}
-	}
 	held := map[string]struct{}{}
-	for _, role := range roleOrder {
-		claim := roles[role]
+	for _, role := range roles.order {
+		claim := roles.named[role]
 		write.nodes, write.claims = graphstore.RoleFacts(write.nodes, write.claims, role, graphWriter, at, claim.event)
-		if !claim.resolved {
+		if _, former := superseded[role]; former || !claim.resolved {
 			continue
 		}
 		toKind := ""
@@ -250,16 +303,16 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 // read that failed (heldStateUnresolved) reached none, and the store is told nothing rather than that
 // the role is unclaimed; a holder that is not answering holds its claim still, which is the holder the
 // forward carries.
-func resolvedHolder(forward *roleForward) (string, time.Time, bool) {
+func resolvedHolder(forward *roleForward) resolvedRole {
 	if forward.heldState == heldStateUnresolved {
-		return "", forward.resolvedAt, false
+		return resolvedRole{resolvedAt: forward.resolvedAt}
 	}
 	if forward.service != nil {
 		if answered := forward.service.answered.Load(); answered != nil && answered.Holder != "" {
-			return answered.Holder, answered.at, true
+			return resolvedRole{holder: answered.Holder, epoch: answered.HolderEpoch, resolved: true, resolvedAt: answered.at}
 		}
 	}
-	return forward.holder, forward.resolvedAt, true
+	return resolvedRole{holder: forward.holder, epoch: forward.holderEpoch, resolved: true, resolvedAt: forward.resolvedAt}
 }
 
 // addressedRoles are the roles an event addresses by its payload, whether or not the batch routes

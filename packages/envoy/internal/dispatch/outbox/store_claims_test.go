@@ -34,12 +34,14 @@ func TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld(t *testing.T) {
 	resolved := fixtureTime
 	record := func(event int64, holder, parent string, at time.Time) {
 		t.Helper()
-		claims := graphWrite{claims: []graphstore.Claim{
-			{
-				FromKind: graphstore.KindRole, FromID: role, Kind: graphstore.LinkHeldBy,
-				ToKind: graphstore.KindSession, ToID: holder, At: at, Who: graphWriter, SourceEvent: event,
-			},
-			partOf(graphstore.KindSession, first, graphstore.KindRole, parent, at, event),
+		claims := graphWrite{build: func(map[string]struct{}) graphRows {
+			return graphRows{claims: []graphstore.Claim{
+				{
+					FromKind: graphstore.KindRole, FromID: role, Kind: graphstore.LinkHeldBy,
+					ToKind: graphstore.KindSession, ToID: holder, At: at, Who: graphWriter, SourceEvent: event,
+				},
+				partOf(graphstore.KindSession, first, graphstore.KindRole, parent, at, event),
+			}}
 		}}
 		if _, _, err := recordBatch(ctx, deps, []outcome{{id: event, state: released}}, uuid.New(), claims); err != nil {
 			t.Fatalf("record event %d: %v", event, err)

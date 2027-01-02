@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -25,11 +26,17 @@ func TestTheRoutePatternsReadARouteAsParseRouteDoes(t *testing.T) {
 		"session:a b", "session:a/b", "session:%", "role:.*", "session:abc\tdef",
 		"session:abc\n", "role:abc\n", "\nrole:abc", "session:abc ", " session:abc",
 		"session:é", "role:é", "role:\u017fx", "session:\u212a", "role:ab\u0301",
+		"role:legion-tt-tt-1-reviewer", "role:TT.legion-tt-tt-1-reviewer", "role:_.reviewer",
 	}
 	for _, route := range routes {
 		var want []routeReading
 		if parsed, err := model.ParseRoute(route); err == nil {
 			want = []routeReading{{parsed.Kind, parsed.ID}}
+			if parsed.Kind == model.RecipientKindRole {
+				if claim, err := contracts.RoleClaimOf(parsed.ID); err != nil || claim.Key != parsed.ID {
+					t.Errorf("the role of the route %q has the claim's key %q (%v), want its own name", route, claim.Key, err)
+				}
+			}
 		}
 		var args []any
 		bind := func(value any) string {

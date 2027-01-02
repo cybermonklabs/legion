@@ -360,8 +360,8 @@ func commentsShadow(cut string) string {
 // created_at. An attempt no event at the cut dates holds a state the records cannot give (reason
 // E): its state is the empty string and every column a send or a Retry writes is its default
 // (delivery the empty string; session_id, envelope_id, error, resolve_error, reply_id and
-// requested_by null; duplicate false). claimed_at is a sender's lease, which no record dates; it is
-// null.
+// requested_by null; duplicate false). claimed_at is a sender's lease and holder_epoch the fence of a
+// role's holder, which no record dates; both are null.
 //   - accepted_at and accepted_as: the row's when the take is at or before the cut. The take writes
 //     accepted_at as its transaction's now(), the time its comment.accepted takes.
 //   - withdrawn_at: the row's from the transaction that recorded the withdrawal onward, whose
@@ -404,7 +404,8 @@ func commentDeliveriesShadow(cut string) string {
 		case when (r.id is not null or y.id is not null) and d.command_outcome_at <= ` + cut + `
 			then d.command_outcome_at end as command_outcome_at,
 		d.queues_unknown_session as queues_unknown_session,
-		d.owner, d.parties
+		d.owner, d.parties,
+		null::bigint as holder_epoch
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (

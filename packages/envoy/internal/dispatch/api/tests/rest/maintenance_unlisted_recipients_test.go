@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The cutoff uses the process clock. The margin exceeds call-start delay but stays below
-// an hour, so omitting either cutoff term deletes the inside event.
+// The cutoffs use the process clock. The margin exceeds call-start delay but stays below
+// an hour, so omitting a cutoff term deletes a row that the pass keeps.
 func TestTheMaintenancePassDeletesUnlistedRecipientsOnlyPastTheReplayWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -39,39 +39,40 @@ func TestTheMaintenancePassDeletesUnlistedRecipientsOnlyPastTheReplayWindow(t *t
 		}
 		if _, err := database.Pool.Exec(ctx, `
 			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
-			values ($1, 'session', 'session-reader', 'route', 1, false, true, $2)
+			values ($1, 'session', 'session-reader', 'route', 1, false, true, $2), ($1, 'role', 'reviewer', 'route', 2, false, true, $2)
 		`, id, createdAt); err != nil {
-			t.Fatalf("write the session's row of event %d: %v", id, err)
+			t.Fatalf("write the rows of event %d: %v", id, err)
 		}
 		return id
 	}
 	now := time.Now()
 	// Event ids must follow creation order: newestEventBeforeSQL uses an id cutoff.
+	over := published(now.Add(-window - contracts.DeliveryDuplicateWindow - margin))
 	past := published(now.Add(-window - margin))
 	inside := published(now.Add(-window + margin))
 
 	usecases.DeleteUnlistedRecipientsForTest(ctx, database.Pool)
 
 	for _, event := range []struct {
-		what string
-		id   int64
-		kept bool
+		what                           string
+		id                             int64
+		wantMarks, wantRows, wantRoles int
 	}{
-		{"the event created " + margin.String() + " inside the window", inside, true},
-		{"the event created " + margin.String() + " past the window", past, false},
+		{"the event created " + margin.String() + " inside the window", inside, 1, 1, 1},
+		{"the event created " + margin.String() + " past the window", past, 0, 0, 1},
+		{"the event created " + margin.String() + " past the window and the role service's keep", over, 0, 0, 0},
 	} {
-		var marks, rows int
+		var marks, rows, roles int
 		if err := database.Pool.QueryRow(ctx, `
 			select (select count(*) from event_recipients_written where event_id = $1),
-			       (select count(*) from event_recipients where event_id = $1)
-		`, event.id).Scan(&marks, &rows); err != nil {
+			       (select count(*) from event_recipients where event_id = $1 and addressee_kind = 'session'),
+			       (select count(*) from event_recipients where event_id = $1 and addressee_kind = 'role')
+		`, event.id).Scan(&marks, &rows, &roles); err != nil {
 			t.Fatalf("read the mark and the rows of %s: %v", event.what, err)
 		}
-		switch {
-		case event.kept && (marks != 1 || rows != 1):
-			t.Errorf("%s holds %d marks and %d rows; want its mark and its session's row kept, which a replay of its write reads", event.what, marks, rows)
-		case !event.kept && (marks != 0 || rows != 0):
-			t.Errorf("%s holds %d marks and %d rows; want its mark and its session's row deleted, which no reader lists any more", event.what, marks, rows)
+		if marks != event.wantMarks || rows != event.wantRows || roles != event.wantRoles {
+			t.Errorf("%s holds %d marks, %d rows of its session and %d of its role, want %d, %d and %d",
+				event.what, marks, rows, roles, event.wantMarks, event.wantRows, event.wantRoles)
 		}
 	}
 }

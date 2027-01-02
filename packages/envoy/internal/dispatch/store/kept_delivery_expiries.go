@@ -45,14 +45,36 @@ func RecordKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliver
 	return err
 }
 
+// RecordFinalDeliveryEnd records that Envoy's role service ended a message for good, with its word for how. It writes
+// behind the locks of the attempts, as RecordKeptDeliveryExpiry does.
+func RecordFinalDeliveryEnd(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryExpiry, reason string) error {
+	if err := LockRoleAttempts(ctx, tx, expiry.PostID, expiry.Role); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `
+		insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, final_reason)
+		values ($1, $2, $3, $4, $5)
+		on conflict (envelope_id, role, post_kind, post_id) do update
+		set final_reason = coalesce(kept_delivery_expiries.final_reason, excluded.final_reason)
+	`, expiry.EnvelopeID, expiry.Role, expiry.PostKind, expiry.PostID, reason)
+	return err
+}
+
+// KeptDeliveryEnd is how a kept copy ended. FinalReason is Envoy's word for a message that its role
+// service ended for good, and empty for every other end.
+type KeptDeliveryEnd struct {
+	ForwardUnconfirmed bool
+	FinalReason        string
+}
+
 // ReadKeptDeliveryExpiry reads the end whichever kind it was recorded under. The release before
 // records a message's, and this one may settle the same send as its comment's.
-func ReadKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryExpiry) (forwardUnconfirmed, found bool, err error) {
+func ReadKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryExpiry) (end KeptDeliveryEnd, found bool, err error) {
 	err = tx.QueryRow(ctx, `
-		select coalesce(bool_or(forward_unconfirmed), false), count(*) > 0 from kept_delivery_expiries
+		select coalesce(bool_or(forward_unconfirmed), false), coalesce(min(final_reason), ''), count(*) > 0 from kept_delivery_expiries
 		where envelope_id = $1 and role = $2 and post_id = $3
-	`, expiry.EnvelopeID, expiry.Role, expiry.PostID).Scan(&forwardUnconfirmed, &found)
-	return forwardUnconfirmed, found, err
+	`, expiry.EnvelopeID, expiry.Role, expiry.PostID).Scan(&end.ForwardUnconfirmed, &end.FinalReason, &found)
+	return end, found, err
 }
 
 func PruneKeptDeliveryExpiries(ctx context.Context, pool *Pool, hold string, holder uuid.UUID) (int64, error) {

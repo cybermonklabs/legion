@@ -68,6 +68,9 @@ var (
 	// ReplyNotTheRecipient is a delivery reply from a cookie caller, from a session the attempt is
 	// not for, or naming neither or both of body and error.
 	ReplyNotTheRecipient = Condition{"reply from a caller that may not answer the attempt"}
+	// RoleHolderFollowed is a delivery reply for a role after a later claim of it has acted, from a session
+	// that does not hold the role now.
+	RoleHolderFollowed = shared("reply for a role that a later claim of it has acted for", RoleHolderSuperseded)
 	// AcceptNotTheRecipient is a delivery accept from a cookie caller or from a session the attempt
 	// is not for.
 	AcceptNotTheRecipient = Condition{"accept from a caller that may not take the attempt"}

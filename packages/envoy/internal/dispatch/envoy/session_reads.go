@@ -171,7 +171,14 @@ func (c *Client) listSessions(ctx context.Context, ids []string) ([]listenerwire
 // having no holder: that holder is read through the session route, which answers an unresponsive
 // record like any other, so the delivery still resolves to it and its frame is stored until it
 // answers again (lapsedRoleHolder).
+//
+// A client with WithRoleReader reads who holds the role there, with the errors of RoleReader.Holder.
 func (c *Client) Role(ctx context.Context, role string) (Session, error) {
+	if c.roles != nil {
+		return c.roles.role(ctx, role, func(ctx context.Context, held RoleHolder) (Session, error) {
+			return c.Session(ctx, held.SessionID)
+		})
+	}
 	call := c.newCall(http.MethodGet, "/v1/roles/"+url.PathEscape(role))
 	answer, err := call.listener().Role(ctx, role)
 	refusal, err := call.outcome(err)

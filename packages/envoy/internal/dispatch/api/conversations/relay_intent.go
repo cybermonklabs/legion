@@ -461,6 +461,8 @@ type RelaySettle struct {
 type listenerAnswered struct {
 	sessionID    *string
 	resolveError *string
+	epoch        uint64
+	raises       bool
 }
 
 type settledAttempt struct {
@@ -643,15 +645,19 @@ func keptDeliveryExpired(
 	if role == "" || in.envelopeID == nil || !sent && in.attemptState != model.DeliveryStateQueued {
 		return in, nil
 	}
-	forwardUnconfirmed, found, err := store.ReadKeptDeliveryExpiry(ctx, tx,
+	end, found, err := store.ReadKeptDeliveryExpiry(ctx, tx,
 		store.KeptDeliveryExpiry{EnvelopeID: *in.envelopeID, Role: role, PostKind: post.Kind, PostID: post.ID})
 	if err != nil || !found {
 		return in, err
 	}
 	in.intentState, in.attemptState, in.envelopeID = model.IntentFailed, model.DeliveryStateFailed, nil
-	kept, end := rolesend.EarlierCause(intent), rolesend.KeptEnd{Sent: sent, ForwardUnconfirmed: forwardUnconfirmed}
-	in.failure = new(cmp.Or(rolesend.LastingCause(kept), end.Failure()))
-	in.undelivered = new(end.Tell(kept))
+	kept := rolesend.EarlierCause(intent)
+	known := rolesend.KeptEnd{Sent: sent, ForwardUnconfirmed: end.ForwardUnconfirmed, FinalReason: end.FinalReason}
+	in.failure, in.undelivered = new(known.Failure()), new(known.Tell(kept))
+	if end.FinalReason != "" {
+		return in, nil
+	}
+	in.failure = new(cmp.Or(rolesend.LastingCause(kept), *in.failure))
 	return in, nil
 }
 

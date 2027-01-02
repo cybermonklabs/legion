@@ -111,7 +111,7 @@ func TestEachUndeliveredEndWaitsForTheOwnerOfItsCommentHoldingNoTransactionID(t 
 			event := rig.event(t)
 			rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
 			return endWindow{
-				database: rig.database, issue: relayIssue,
+				database: rig.database, issue: servedIssue,
 				pass: func(ctx context.Context) bool {
 					rig.outbox.scan(ctx, unfenced{})
 					return false

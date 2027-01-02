@@ -63,11 +63,16 @@ type Answer struct {
 	// EventID is the event id of the stored message, for Delivered and Stored. It can be that of an
 	// earlier try, and an expiry notice names this one and not the envelope's.
 	EventID string
-	// Holder is the session that has the message, or empty where Envoy does not name it.
-	Holder string
+	// Holder is the session that has the message, or empty where Envoy does not name it. HolderEpoch is
+	// the epoch under which it holds the role, 0 where Envoy gives none.
+	Holder      string
+	HolderEpoch uint64
 	// Reason is Envoy's own word for Refused, Unavailable or EndedByEnvoy, or the word that
 	// StatusAnswer gives a bare 400, or empty where there is none.
 	Reason string
+	// NeverLeft says that Dispatch itself refused the message as TooLarge. Envoy then knows nothing of its
+	// PublicationID, while it repeats a refusal of its own to each later send under the same one.
+	NeverLeft bool
 }
 
 // StatusAnswer is the answer of a try that the role service answered with an HTTP status in place of
@@ -309,13 +314,19 @@ func TellExpiry(kept string, forwardUnconfirmed bool) Account {
 // KeptEnd is the end of a copy that Envoy kept for the role and then dropped, as an attempt of the post that the
 // copy carried tells it. Sent says that Envoy had sent the post to the role's holder before it kept it, so that
 // session may have read it, though no read was recorded. ForwardUnconfirmed is that of TellExpiry, and changes
-// nothing where Sent is true: its words would hide that a session was sent the post.
+// nothing where Sent is true: its words would hide that a session was sent the post. FinalReason is the word with
+// which Envoy's role service ended the message for good, and is empty for an end that is not final. A final end
+// has the words of an EndedByEnvoy answer, whatever the tries before it left.
 type KeptEnd struct {
 	Sent, ForwardUnconfirmed bool
+	FinalReason              string
 }
 
 // Failure is the text that the attempt keeps, unless an earlier try left a cause that lasts (LastingCause).
 func (e KeptEnd) Failure() string {
+	if e.FinalReason != "" {
+		return e.Tell("").Failure
+	}
 	if e.Sent {
 		return UnreadCause
 	}
@@ -324,10 +335,32 @@ func (e KeptEnd) Failure() string {
 
 // Tell is what the comment tells, for the Failure that was kept of the tries before, or none.
 func (e KeptEnd) Tell(kept string) Account {
+	if e.FinalReason != "" {
+		return TellAnswer("", Answer{Outcome: EndedByEnvoy, Reason: e.FinalReason})
+	}
 	if e.Sent {
 		return Tell(kept, UnreadCause)
 	}
 	return TellExpiry(kept, e.ForwardUnconfirmed)
+}
+
+// MayHaveArrivedSQL is whether text, the cause that an attempt or its intent keeps, says that a try may have
+// arrived. It asks for PossiblyDeliveredWords, which more texts hold than PossiblyDeliveredCauses lists.
+func MayHaveArrivedSQL(text string) string {
+	return `coalesce(` + text + ` like '%` + PossiblyDeliveredWords + `%', false)`
+}
+
+// OpenIntentTrySQL is whether EarlierCause answers UnconfirmedCause for the pending delivery_intents row named
+// row though it keeps no cause: a send may have begun, and nothing was recorded after it.
+func OpenIntentTrySQL(row string) string {
+	return `(` + row + `.state = 'pending' and ` + row + `.first_tried_at is not null and ` + row + `.last_error is null)`
+}
+
+// CopyTryReasonSQL is EarlierCause for the copy of an event whose row, of event_recipients or of
+// outbox_role_copy_expiries, is named row: the reason of its last try, and MaybeStored for one that is still
+// open, since nothing was recorded after that one began.
+func CopyTryReasonSQL(row string) string {
+	return `(case when ` + row + `.open_try_at is null then ` + row + `.last_try_reason else '` + MaybeStored + `' end)`
 }
 
 // EarlierCause is what is known of the tries before this one of intent, which is for a role. A tried one with no

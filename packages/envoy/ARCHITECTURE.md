@@ -1404,7 +1404,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A session's row of a person's words that is older than the first trigger can have no `comment_id`, which no reader needs yet.
 
 - Each statement of the Go code that writes an attempt's row in the queue (`delivery_intents`), or the notice that its kept copy ran out (`kept_delivery_expiries`), locks the attempt (`comment_deliveries`) first.
-  The whole order is the issue or document, the post, the attempt, the row in the queue, the publisher hold; `internal/dispatch/store/README.md` ("The locks of a delivery attempt") says how a write takes it.
+  The whole order is the issue or document, the post, the attempt, the role's row in `role_epochs`, the row in the queue, the publisher hold; `internal/dispatch/store/README.md` ("The locks of a delivery attempt") says how a write takes it.
   So a relay, a Stop and the end of a kept copy wait for one another in one direction, and a trigger can carry a write of the queue to its attempt without a deadlock.
 
 - `internal/dispatch/graphstore` declares each kind of link and each type of node that Dispatch's Go code writes to the graph (`kinds.go`), and its writing functions take nothing else.
@@ -2240,9 +2240,10 @@ The six share one module, which pins their dependency versions, and one image; t
   For an attempt with no `team_seq`, which an earlier build made, a workflow import stored, or whose team issue was closed at its start, every such close counts, whatever its number.
 
 - `envoybus.RoleService` is Dispatch's client of Envoy's role service, on a NATS connection of its own.
-  A process with the `worker` role opens it at `DISPATCH_ROLE_DELIVERY=service`, which is off by default: that role runs the outbox, and every role send leaves from there.
-  At `DISPATCH_SESSION_DELIVERY=envoy` a process with the `api` role opens it too, and both read there who holds a role: a listener names no holder to Dispatch of a role that the role service serves.
-  It takes the `send` and `read` endpoints alone, refuses any other subject before it connects, and reads neither body.
+  A process with the `worker` or the `api` role opens it at `DISPATCH_ROLE_DELIVERY=service`, which is off by default: `worker` runs the outbox, and every role send leaves from there.
+  Both read there who holds a role, since a listener names no holder to Dispatch of a role that the role service serves.
+  At `listener` such a process opens it before it serves, for one question alone: whether the listener still serves every role (`requireListenerServesAll` in `cmd/dispatch`).
+  It takes the `send`, `read` and `holders` endpoints alone, refuses any other subject before it connects, and reads no body.
   The role service answers under Dispatch's own reply prefix alone, so the client refuses an empty prefix.
   NATS acknowledges no subscription, so under a refused reply right a request would arrive and its answer never would.
   The client therefore probes the prefix on each new connection before a request goes out, and fails each request while the server refuses the probe.
@@ -2272,7 +2273,8 @@ The six share one module, which pins their dependency versions, and one image; t
   `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its two tables hold each of its calls whose answers differ.
   Besides, `Session` and `SessionsByID` leave out the roles, and `SessionIncludingStopped` leaves out the roles, the directory and where the session runs.
   No caller acts on one of these differences.
-  `Role`, which that test does not ask, differs where `Direct` asks the role service: for a holder that is gone, `Client` says that nobody holds the role, and `Direct` gives that session in the state `gone`, since its claim stands and a post that waits for the role can still come to it.
+  `Role`, which that test does not ask, is the same read in both: at `DISPATCH_ROLE_DELIVERY=listener` `Direct` asks the listener through `Client`, and at `service` both ask the role service.
+  There a holder that is gone is that session in the state `gone`, since its claim stands and a post that waits for the role can still come to it, where the listener says that nobody holds the role.
   It asks the endpoint, which probes the session, about each single session that its presence does not call live: a listener writes the presence record of each session that registers with it, so with no listener there every session at work would read as unresponsive, and Dispatch takes the claims of a session that is unresponsive for long.
   Its two lists, `Sessions` and `SessionsByID`, take the presence records as they are and do not probe these sessions.
   The endpoint that `Sessions` asks for the roles names every registered session once, and probes each one that has no registration.
@@ -3124,7 +3126,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A refusal ends only with a new life: a server that withdraws the grant also drops nats.go's own reply subscriptions, which only a new life sends again.
   So once a probe shows that the grant admits the inbox again, the type ends the connection and connects again.
   It also does so about every 30 seconds while a refusal lasts, because a server that signs clients in through a callout fixes their rights at the sign-in: there a probe stays refused after the grant has the inbox, until the next sign-in.
-  Where `DISPATCH_ROLE_DELIVERY` is `service` and `DISPATCH_SESSION_DELIVERY` is `envoy`, the outbox and the API ask the role service who holds a role, on that service's own connection: while it is silent, what goes to a role waits, and the publisher hold does not change.
+  Where `DISPATCH_ROLE_DELIVERY` is `service`, the outbox and the API ask the role service who holds a role, on that service's own connection: while it is silent, what goes to a role waits, and the publisher hold does not change.
 
 - Every send on the outbox's reply path asks its fence, `Connected()`, immediately before its write, and the fence is open only while the subscription is `ReplyConfirmed` in a life still current, so a grant withdrawn during a scan stops that scan's later sends, and after a reconnect nothing goes until the new life is confirmed.
   Of the outbox's readings, the gating probes, `/healthz` and `/readyz`, use `Status()` alone to decide readiness.

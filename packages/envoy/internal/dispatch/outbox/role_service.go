@@ -10,8 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 )
@@ -34,7 +34,7 @@ func throughRoleService(event model.Event, role string, forward *roleForward) *r
 		return forward
 	}
 	second, _ := model.SecondIssue(event)
-	return &roleForward{holder: forward.holder, resolvedAt: forward.resolvedAt, service: &serviceSend{
+	return &roleForward{holder: forward.holder, holderEpoch: forward.holderEpoch, resolvedAt: forward.resolvedAt, service: &serviceSend{
 		role: role, connectedOnly: feed, projects: rolesend.Projects(event.Project, second),
 	}}
 }
@@ -43,13 +43,9 @@ func (f *roleForward) sendThroughRoleService(ctx context.Context, deps Deps, ite
 	send := f.service
 	send.answered.Store(nil)
 	item.MentionDedupeKeys = f.settledKeys
-	publicationID := item.DedupeKey
-	if f.keepAttempt > 1 {
-		claim, err := contracts.RoleClaimOf(send.role)
-		if err != nil {
-			return failedAnswer(err)
-		}
-		publicationID = envoybus.KeptAttemptMsgID(item.DedupeKey, claim.Key, f.keepAttempt)
+	publicationID, err := dispatchenvoy.RoleSendID(item.DedupeKey, send.role, f.keepAttempt)
+	if err != nil {
+		return failedAnswer(err)
 	}
 	answer := make(chan error, 1)
 	go func() {
@@ -81,6 +77,19 @@ func (f *roleForward) storedByRoleService() bool {
 	return answered != nil && answered.Outcome == rolesend.Stored
 }
 
+func (f *roleForward) handedOver() bool { return f.keptFor == "" && !f.storedByRoleService() }
+
+func (f *roleForward) deliveredEpoch() uint64 {
+	if f.service == nil {
+		return 0
+	}
+	answered := f.service.answered.Load()
+	if answered == nil || answered.Outcome != rolesend.Delivered {
+		return 0
+	}
+	return answered.HolderEpoch
+}
+
 func (f *roleForward) answerLost() bool {
 	if f == nil || f.service == nil {
 		return false
@@ -102,7 +111,7 @@ func (d Deps) atService() bool { return d.RoleSender != nil || d.RolesAtService 
 
 var errKeepHeldBack = errors.New("an earlier copy for the role was not taken")
 
-func (f *roleForward) keepAgainInTurn(ctx context.Context, deps Deps, held expiredCopy, item contracts.Envelope, after <-chan bool, attrs []any) (answer <-chan error, passed <-chan bool) {
+func (f *roleForward) keepAgainInTurn(ctx context.Context, deps Deps, held expiredCopy, item contracts.Envelope, after <-chan bool) (answer <-chan error, passed <-chan bool) {
 	answered, pass := make(chan error, 1), make(chan bool, 1)
 	send := func(item contracts.Envelope) error {
 		if held.pastRoleLimit(deps.now()) {
@@ -117,15 +126,12 @@ func (f *roleForward) keepAgainInTurn(ctx context.Context, deps Deps, held expir
 			return
 		}
 		err := send(item)
-		if _, final := endedForGood(err); errors.Is(err, errSendRefused) && !final {
-			judgeSend(ctx, deps, err, "expired copy", attrs...)
-			err = send(standInEnvelope(item))
-			if ended, ok := errors.AsType[roleSendEnded](err); ok {
-				ended.forStandIn = true
-				err = ended
-			}
+		if ended, ok := errors.AsType[roleSendEnded](err); ok && held.payloadLeftOut {
+			ended.forStandIn = true
+			err = ended
 		}
-		pass <- err == nil || errors.Is(err, errSendRefused) || errors.Is(err, errPastRoleLimit)
+		_, final := endedForGood(err)
+		pass <- err == nil || final || errors.Is(err, errPastRoleLimit)
 		answered <- err
 	}()
 	return answered, pass

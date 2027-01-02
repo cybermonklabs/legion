@@ -25,5 +25,8 @@ func postsTestInput(options postsTestOptions) conversations.PostsDepsInput {
 	case agentPublisher == nil:
 		agentPublisher = conversations.NewAgentPublishRecorder()
 	}
-	return conversations.PostsDepsInput{AgentPublisher: agentPublisher, SessionCopyForm: options.SessionCopyForm, RoleSender: options.RoleSender, RolesAtService: options.RolesAtService}
+	return conversations.PostsDepsInput{
+		AgentPublisher: agentPublisher, SessionCopyForm: options.SessionCopyForm,
+		RoleSender: options.RoleSender, RolesAtService: options.RolesAtService,
+	}
 }
