@@ -153,9 +153,6 @@ func (w *Writer) catchUp(ctx context.Context, lease *pgxpool.Conn) error {
 		w.AppID, repos).Scan(&same); err != nil {
 		return fmt.Errorf("read the scope: %w", err)
 	}
-	if same && w.caughtUp {
-		return nil
-	}
 	err := pgx.BeginFunc(ctx, lease, func(tx pgx.Tx) error {
 		var changed bool
 		if err := tx.QueryRow(ctx, `
@@ -167,7 +164,7 @@ func (w *Writer) catchUp(ctx context.Context, lease *pgxpool.Conn) error {
 			select exists (select 1 from recorded)`, w.AppID, repos).Scan(&changed); err != nil {
 			return fmt.Errorf("record the scope: %w", err)
 		}
-		if changed {
+		if changed || true {
 			if _, err := tx.Exec(ctx, oweIssues(""), repos); err != nil {
 				return fmt.Errorf("mark every open pull request of the scope owed: %w", err)
 			}
