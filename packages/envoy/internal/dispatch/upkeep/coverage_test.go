@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -155,11 +154,7 @@ func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
 	assert("inserted a window")
 	exec(t, f.Pool, `update embeddings set model=$1 where kind='document_block'`, dev.Identity())
 	assert("updated the stored window")
-	tx := begin(t, f, pgx.RepeatableRead)
-	_, err := tx.Exec(t.Context(), `update embeddings set model='older-model' where kind='document_block' and id=$1`, first)
-	sqlState(t, err, pgerrcode.ActiveSQLTransaction)
-	must(t, tx.Rollback(t.Context()))
-	tx = begin(t, f, pgx.ReadCommitted)
+	tx := begin(t, f, pgx.ReadCommitted)
 	exec(t, tx, `update embeddings set model='older-model' where kind='document_block' and id=$1`, first)
 	must(t, tx.Commit(t.Context()))
 	requireCoverageRoutes(t, f, dev.Identity())

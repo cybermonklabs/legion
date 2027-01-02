@@ -42,9 +42,12 @@ func TestBesideTheKeptTriggersEachWriteIsAppliedOnce(t *testing.T) {
 	union all select 'result', count(*) from check_results
 	union all select 'handoff', count(*) from handoffs
 	union all select 'component', count(*) from components`
-	if difference := number(t, f, `select count(*) from (`+keptCounts+`) k full join (`+source+`) s using (kind)
-		where coalesce(k.items, 0) <> coalesce(s.items, 0)`); difference != 0 {
-		t.Fatalf("kept counts differ from their source in %d kinds", difference)
+	var differences []string
+	must(t, f.Pool.QueryRow(t.Context(), `select coalesce(array_agg(format('%s: %s kept, %s stored', kind, coalesce(k.items, 0), coalesce(s.items, 0))), '{}')
+		from (`+keptCounts+`) k full join (`+source+`) s using (kind)
+		where coalesce(k.items, 0) <> coalesce(s.items, 0)`).Scan(&differences))
+	if len(differences) != 0 {
+		t.Fatalf("kept counts differ from their source: %q", differences)
 	}
 }
 
