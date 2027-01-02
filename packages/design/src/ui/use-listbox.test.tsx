@@ -71,6 +71,39 @@ test("the arrows mark the rows in turn, go round at both ends and show each row 
   expect(says("Shown")).toBe("Banana,Cherry,Apple,Cherry");
 });
 
+test("a row that a key or a search marks is shown after it is drawn, and a refresh shows none", () => {
+  const shown: string[] = [];
+  function OneRow({ options }: { options: readonly string[] }) {
+    const list = useListbox({
+      labelOf: (option) => option,
+      normalize: (words) => words.toLowerCase(),
+      onMark: (row) => shown.push(document.getElementById(row) === null ? `no ${row}` : row),
+      onPick: () => {},
+      options,
+    });
+    return (
+      <>
+        <input
+          aria-label="Words"
+          onChange={(event) => list.search(event.target.value)}
+          onKeyDown={(event) => list.keys(event)}
+          value={list.query}
+        />
+        <p id={list.active}>{list.active}</p>
+      </>
+    );
+  }
+  const view = render(<OneRow options={FRUIT} />);
+  press("ArrowDown");
+  expect(shown.splice(0)).toEqual(["Banana"]);
+  view.rerender(<OneRow options={["Cherry", "Date"]} />);
+  expect(shown.splice(0)).toEqual([]);
+  type("da");
+  expect(shown.splice(0)).toEqual(["Date"]);
+  press("ArrowDown");
+  expect(shown.splice(0), "a key that leaves the mark where it is").toEqual(["Date"]);
+});
+
 test("with no row marked, ArrowDown marks the first and ArrowUp the last, and Enter is left to the caller", () => {
   render(<Fruit />);
   fireEvent.click(screen.getByRole("button", { name: "Unmark" }));

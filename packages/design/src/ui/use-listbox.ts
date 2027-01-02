@@ -119,18 +119,21 @@ export function useListbox({
   const visible = options.filter((option) => matches(labelOf(option)));
   const extra = extraRow?.(words);
   const rows = extra === undefined ? visible : [...visible, extra];
+  const asked = useRef(false);
   const list = useListboxRows({
-    onMark,
+    onMark: (row) => {
+      if (row === list.active) onMark?.(row);
+      else asked.current = true;
+    },
     onPick,
     rowOf: (marked) => rows.find((row) => normalize(row) === normalize(marked)),
     rows,
     startOn,
     waits: true,
   });
-  const typed = useRef(false);
   useLayoutEffect(() => {
-    if (!typed.current) return;
-    typed.current = false;
+    if (!asked.current) return;
+    asked.current = false;
     if (list.active !== undefined) onMark?.(list.active);
   });
   return {
@@ -140,7 +143,7 @@ export function useListbox({
     query,
     rows,
     search: (text) => {
-      typed.current = true;
+      asked.current = true;
       setQuery(text);
       list.setActive(undefined);
     },
