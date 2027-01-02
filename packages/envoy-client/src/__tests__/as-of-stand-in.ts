@@ -75,7 +75,7 @@ const ANSWERS_ROUTES = [
   "/api/v1/issues/{key}/results",
   "/api/v1/search",
   "/api/v1/search/results",
-  "/api/v1/agents/{session_id}/answers",
+  "/api/v2/agents/{session_id}/answers",
   "/api/v1/asks/open",
   "/api/v2/me/inbox",
 ];
@@ -481,12 +481,15 @@ function answers(when: When): Answered {
   return {
     body: {
       session_id: SESSION,
-      since: iso(when.ms - 72 * HOUR),
-      total: 2,
+      from: iso(when.ms - 72 * HOUR),
+      to: null,
       items: [
         answered,
         sessionMessage("m-old", when.ms - 80 * HOUR, "The words of 80 hours before."),
       ],
+      total: 2,
+      limit: 200,
+      offset: 0,
     },
     absent: ["/items/*/ask/question"],
   };
@@ -662,7 +665,7 @@ function answerFor(
     case "GET /api/v1/search":
     case "GET /api/v1/search/results":
       return searchResults(when);
-    case "GET /api/v1/agents/{session_id}/answers":
+    case "GET /api/v2/agents/{session_id}/answers":
       return answers(when);
     case "GET /api/v1/asks/open":
       return openAsks(when);
@@ -782,9 +785,9 @@ export function startAsOfStandIn(name: string): AsOfStandIn {
       const answered =
         acknowledged &&
         options.omitSessionAnswers === true &&
-        route === "GET /api/v1/agents/{session_id}/answers"
+        route === "GET /api/v2/agents/{session_id}/answers"
           ? {
-              body: { session_id: SESSION, since: iso(when.ms - 72 * HOUR) },
+              body: { session_id: SESSION, from: iso(when.ms - 72 * HOUR) },
               absent: ["/items", "/total"],
             }
           : answerFor(route, params, url.searchParams, when);

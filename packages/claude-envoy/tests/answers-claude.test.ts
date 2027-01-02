@@ -319,12 +319,15 @@ function serveStandin(session: string): Standin {
       if (standin.reference !== undefined) return standin.reference.respond(request)
       if (url.pathname.endsWith("/answers")) {
         standin.answers.push({ index, path: url.pathname })
-        const items = url.pathname === `/api/v1/agents/${session}/answers` ? standin.list : []
+        const items = url.pathname === `/api/v2/agents/${session}/answers` ? standin.list : []
         return Response.json({
           session_id: session,
-          since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
-          total: items.length,
+          from: new Date(Date.now() - 72 * 3_600_000).toISOString(),
+          to: null,
           items,
+          total: items.length,
+          limit: 200,
+          offset: 0,
         })
       }
       if (url.pathname === "/api/v1/asks/open") {
@@ -596,7 +599,7 @@ test.skipIf(skipped)(
     const turn = turnOf(setup.standin.messages, "Turn one.")
     expect(carries(turn, rendered(items))).toBe(true)
     expect(setup.standin.answers.map((read) => read.path)).toEqual([
-      `/api/v1/agents/${setup.session}/answers`,
+      `/api/v2/agents/${setup.session}/answers`,
     ])
   },
   WAIT_MS * 2,
@@ -675,7 +678,7 @@ test.skipIf(skipped)(
     expect(switchedAt).toBeGreaterThan(0)
     const subagentReads = setup.standin.answers.slice(switchedAt)
     expect(subagentReads.map((read) => read.path)).toEqual([
-      `/api/v1/agents/${setup.session}/answers`,
+      `/api/v2/agents/${setup.session}/answers`,
     ])
     expect(subagentReads[0]?.index ?? Number.POSITIVE_INFINITY).toBeLessThan(subagent.index)
   },

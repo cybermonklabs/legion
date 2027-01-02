@@ -257,7 +257,7 @@ export class Relay {
   async commandOutcome(session: string, messageId: string): Promise<string | undefined> {
     const { items } = await this.get(
       this.rig.dispatch,
-      `/api/v1/agents/${session}/answers?command_outcomes=true`,
+      `/api/v2/agents/${session}/answers?command_outcomes=true&limit=200`,
       true
     );
     const item = items.find(({ id }: Json) => id === messageId);

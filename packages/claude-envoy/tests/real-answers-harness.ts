@@ -370,18 +370,23 @@ export function referenceRoutes(
       const body = raw === "" ? {} : (JSON.parse(raw) as Record<string, unknown>)
       requests.push({ index: requests.length + 1, path: url.pathname, query: url.search, body })
       recordReferenceEvidence("dispatch", { kind: "request", ...requests.at(-1) })
-      if (/\/api\/v1\/agents\/[^/]+\/answers$/.test(url.pathname)) {
+      const answers = /\/api\/(v1|v2)\/agents\/[^/]+\/answers$/.exec(url.pathname)
+      if (answers !== null) {
         if (state.unavailable) return new Response("read unavailable", { status: 503 })
-        const answer = {
+        const from =
+          state.since ??
+          new Date(
+            (state.asOf === undefined ? Date.now() : Date.parse(state.asOf)) - 72 * HOUR,
+          ).toISOString()
+        const list = {
           session_id: session(),
-          since:
-            state.since ??
-            new Date(
-              (state.asOf === undefined ? Date.now() : Date.parse(state.asOf)) - 72 * HOUR,
-            ).toISOString(),
-          total: state.total ?? state.items.length,
           items: state.items,
+          total: state.total ?? state.items.length,
         }
+        const answer =
+          answers[1] === "v2"
+            ? { ...list, from, to: null, limit: 200, offset: 0 }
+            : { ...list, since: from }
         recordReferenceEvidence("dispatch", { kind: "raw-answer", asOf: state.asOf, body: answer })
         return Response.json(answer, {
           headers: state.asOf === undefined ? {} : { "Dispatch-As-Of": state.asOf },

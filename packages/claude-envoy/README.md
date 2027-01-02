@@ -48,7 +48,7 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   `SessionStart` events and at each `SubagentStart`, `dist/session-hook.js answers`, a third hook of
   its own, puts what people wrote to the session in the last 72 hours (answers to its asks, replies
   to its comments, comments on documents it wrote, messages to it) into the
-  context, read from `GET /api/v1/agents/{session_id}/answers` for the hook input's `session_id`,
+  context, read from `GET /api/v2/agents/{session_id}/answers` for the hook input's `session_id`,
   which at `SubagentStart` is the parent's.
   The list stays under 8,000 characters.
   The hook prints within 800 ms of its start, Bun's start-up included, or 150 ms after its own code begins when the start-up alone

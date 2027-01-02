@@ -1388,7 +1388,7 @@ describe("the dispatch CLI", () => {
         `This Dispatch (http://127.0.0.1:${server.port}) has no answers route yet: its build is older than the answers route.\n`
       );
       expect(requests.map((request) => request.path)).toEqual(
-        Array(4).fill("/api/v1/agents/ses-1/answers")
+        Array(4).fill("/api/v2/agents/ses-1/answers")
       );
     },
     TEST_MAIN_GUARD_MS

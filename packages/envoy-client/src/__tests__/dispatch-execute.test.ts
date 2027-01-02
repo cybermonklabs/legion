@@ -3837,7 +3837,15 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      return response({ session_id: "session-1", since, total: 10, items });
+      return response({
+        session_id: "session-1",
+        from: since,
+        to: null,
+        items,
+        total: 10,
+        limit: 200,
+        offset: 0,
+      });
     };
 
     const result = await executeDispatchTool({
@@ -3852,7 +3860,9 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(requests).toEqual(["/api/v1/agents/session-1/answers?command_outcomes=true"]);
+    expect(requests).toEqual([
+      "/api/v2/agents/session-1/answers?command_outcomes=true&limit=200&offset=0",
+    ]);
     expect(result.text).toBe(renderSessionAnswersList(items, { now: Date.now() }));
     expect(result.text.length).toBeGreaterThan(10_000);
     expect(result.text.split("\n")[0]).toBe(

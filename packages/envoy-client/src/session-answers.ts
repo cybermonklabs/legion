@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { actorActText, type SessionAnswer } from "@legion/contracts";
+import { actorActText } from "@legion/contracts";
+import type { SessionAnswer } from "@legion/contracts/dispatch-api-v2";
 import { urlForText } from "@legion/contracts/log-text";
 import { deletedMark, editedMark } from "./actor-text";
 import { dispatchWordsText, QUESTION_HEAD, textHead } from "./ask-answer";
@@ -287,8 +288,8 @@ export function sessionAnswersWereLeftOut(
     response !== null &&
     "session_id" in response &&
     typeof response.session_id === "string" &&
-    "since" in response &&
-    typeof response.since === "string" &&
+    "from" in response &&
+    typeof response.from === "string" &&
     !("items" in response) &&
     !("total" in response)
   );
@@ -663,10 +664,9 @@ export async function readSessionAnswers(
       const response = await client.sessionAnswers(
         session,
         {
-          ...(atCut ? {} : { since: new Date(now() - SESSION_ANSWERS_WINDOW_MS).toISOString() }),
+          ...(atCut ? {} : { from: new Date(now() - SESSION_ANSWERS_WINDOW_MS).toISOString() }),
           maxChars: SESSION_ANSWERS_MAX_CHARS,
           commandOutcomes: true,
-          targetedComments: true,
         },
         cut
       );

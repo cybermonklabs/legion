@@ -36,12 +36,12 @@ export async function answersCommand(
   if (cut !== undefined && sessionAnswersWereLeftOut(response, cut)) {
     return {
       text: `People's answers for this session were ${leftOutWords(cut.asOf)}.`,
-      details: { session: sessionId, since: response.since },
+      details: { session: sessionId, since: response.from },
     };
   }
   return {
     text: renderSessionAnswersList(response.items ?? [], readTime(cut)),
-    details: { session: sessionId, since: response.since, total: response.total },
+    details: { session: sessionId, since: response.from, total: response.total },
   };
 }
 

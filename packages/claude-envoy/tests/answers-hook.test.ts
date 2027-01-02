@@ -89,7 +89,7 @@ test("puts the list into context at every SessionStart source and at SubagentSta
   expect(dispatch.requests.length).toBeGreaterThanOrEqual(1)
   expect(dispatch.requests.length).toBeLessThanOrEqual(6)
   for (const request of dispatch.requests) {
-    expect(request).toBe(`Bearer ${DISPATCH_TOKEN} /api/v1/agents/${SESSION}/answers`)
+    expect(request).toBe(`Bearer ${DISPATCH_TOKEN} /api/v2/agents/${SESSION}/answers`)
   }
   if (outcomes.includes("fresh")) {
     const file = join(state, "sessions", SESSION, "answers.json")
@@ -304,7 +304,7 @@ test("a refresher that met a Dispatch with no answers route hands the hook its n
   expect(carried).toMatchObject({ exitCode: 0, stdout: "", stderr: noRouteLine(dispatch.base) })
   expect(starting.exitCode).toBe(0)
   expect(starting.stdout).not.toContain("answers route")
-  expect(dispatch.requests).toContain(`Bearer ${COMMAND_TOKEN} /api/v1/agents/${SESSION}/answers`)
+  expect(dispatch.requests).toContain(`Bearer ${COMMAND_TOKEN} /api/v2/agents/${SESSION}/answers`)
 })
 
 test("a quick `!` token command runs outside the hook and gives the bearer, and the next hook carries the list its refresher read", async () => {
@@ -323,7 +323,7 @@ test("a quick `!` token command runs outside the hook and gives the bearer, and 
   allowedOutcome(contextOf(quick, "SessionStart"), items, refresherMissed(quick))
   expectWithinDeadline(quick)
   await refresherFinished(state, quickSince)
-  expect(dispatch.requests).toEqual([`Bearer ${COMMAND_TOKEN} /api/v1/agents/${SESSION}/answers`])
+  expect(dispatch.requests).toEqual([`Bearer ${COMMAND_TOKEN} /api/v2/agents/${SESSION}/answers`])
   const next = await runHook(env, sessionStart("clear", home))
   expect(contextOf(next, "SessionStart")).toContain("Token from a command.")
 })
@@ -369,7 +369,7 @@ test("a slow `!` token command cannot hold the hook, and its refresher still rea
   const behind = await leftBehindStarted(left)
   await writeFile(gate, "")
   await refresherFinished(state, slowSince)
-  expect(dispatch.requests).toEqual([`Bearer late /api/v1/agents/${SESSION}/answers`])
+  expect(dispatch.requests).toEqual([`Bearer late /api/v2/agents/${SESSION}/answers`])
   await processEnded(behind)
   expect(await readdir(tmp)).toEqual([])
 })
@@ -403,7 +403,7 @@ test("a token command slower than the hook's deadline finishes and cleans up aft
   await refresherFinished(state, firstSince)
   expect(await readdir(tmp)).toEqual([])
   await processEnded(behind)
-  expect(dispatch.requests).toEqual([`Bearer ${DISPATCH_TOKEN} /api/v1/agents/${SESSION}/answers`])
+  expect(dispatch.requests).toEqual([`Bearer ${DISPATCH_TOKEN} /api/v2/agents/${SESSION}/answers`])
 
   await rm(gate)
   const second = await runHook(env, sessionStart("resume", home))
@@ -432,7 +432,7 @@ test("with a slow token command, a list read from another Dispatch than envoy.js
   const first = await runHook(env, sessionStart("startup", home))
   allowedOutcome(contextOf(first, "SessionStart"), beforeItems, refresherMissed(first))
   await refresherFinished(state, firstSince)
-  expect(before.requests).toEqual([`Bearer ${BEFORE_TOKEN} /api/v1/agents/${SESSION}/answers`])
+  expect(before.requests).toEqual([`Bearer ${BEFORE_TOKEN} /api/v2/agents/${SESSION}/answers`])
   const cache = JSON.parse(await readFile(join(state, "sessions", SESSION, "answers.json"), "utf8"))
   expect(cache.dispatch_url).toBe(before.base)
 
@@ -500,7 +500,7 @@ test("a refresher started for the Dispatch envoy.json named before never hands i
     "SessionStart",
   )
 
-  expect(before.requests).toEqual([`Bearer ${BEFORE_TOKEN} /api/v1/agents/${SESSION}/answers`])
+  expect(before.requests).toEqual([`Bearer ${BEFORE_TOKEN} /api/v2/agents/${SESSION}/answers`])
   expect(context).not.toContain("Read from the Dispatch before.")
   expect(context).toBe(
     sessionAnswersFailureLine(
@@ -545,7 +545,7 @@ test("a refresher started after one read the Dispatch envoy.json named before re
   )
   await writeFile(gate, "")
   await refreshersEnded()
-  expect(now.requests).toEqual([`Bearer now-token /api/v1/agents/${SESSION}/answers`])
+  expect(now.requests).toEqual([`Bearer now-token /api/v2/agents/${SESSION}/answers`])
   expect(before.requests).toEqual([])
 })
 
@@ -681,7 +681,7 @@ test("a list read for the Dispatch envoy.json names stands in even when a refres
   const firstSince = Date.now()
   await runHook(env, sessionStart("startup", home))
   await refresherFinished(state, firstSince)
-  expect(dispatch.requests).toEqual([`Bearer ${sameToken} /api/v1/agents/${SESSION}/answers`])
+  expect(dispatch.requests).toEqual([`Bearer ${sameToken} /api/v2/agents/${SESSION}/answers`])
 
   await refresherOutcome(state, null, sessionAnswersFailureLine("envoy.json: invalid JSON"))
   const gate = join(home, "gate")
@@ -782,7 +782,7 @@ test("a hook whose start-up took past 800 ms still gives Dispatch its least wait
   const outcome = allowedOutcome(contextOf(run, "SessionStart"), items, READ_MISSED_LEAST_WAIT)
   expect(run.timing.began).toBeGreaterThanOrEqual(820)
   expectWithinDeadline(run)
-  const read = `Bearer ${DISPATCH_TOKEN} /api/v1/agents/${SESSION}/answers`
+  const read = `Bearer ${DISPATCH_TOKEN} /api/v2/agents/${SESSION}/answers`
   if (outcome === "fresh") expect(dispatch.requests).toEqual([read])
   else expect(dispatch.requests.filter((request) => request !== read)).toEqual([])
 })
@@ -822,6 +822,8 @@ for (const host of ["claude", "codex"] as const) {
     }
     const items = [
       targetedMessage("waiting"),
+      targetedMessage("waiting-comment", { kind: "comment" }),
+      targetedMessage("taken-comment", { kind: "comment" }),
       targetedMessage("legacy"),
       targetedMessage("marker"),
       targetedMessage("notice", { command_outcome: "not_known" }),
@@ -847,13 +849,16 @@ for (const host of ["claude", "codex"] as const) {
     )
     await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: "marker" })
     await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: "ended" })
-    const allowed = items.filter((item) => item.id !== "waiting" && item.id !== "notice")
+    await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: "taken-comment" })
+    const untaken = new Set(["waiting", "waiting-comment", "notice"])
+    const allowed = items.filter((item) => !untaken.has(item.id))
     const before = await runHook(env, sessionStart("resume", home), { host })
     expect(allowedOutcome(contextOf(before, "SessionStart"), allowed, READ_MISSED)).not.toBe(
       "failure",
     )
     expectWithinDeadline(before)
     await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: "waiting" })
+    await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: "waiting-comment" })
     const after = await runHook(
       env,
       {

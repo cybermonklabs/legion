@@ -277,7 +277,7 @@ async function startSharedAppServer(
           : Response.json({ error: "unauthorized" }, { status: 401 })
       }
       if (podSession !== undefined && proved && request.method === "GET") {
-        const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname)
+        const answers = /^\/api\/v2\/agents\/([^/]+)\/answers$/.exec(url.pathname)
         if (
           answers?.[1] === podSession ||
           (url.pathname === "/api/v1/asks/open" &&

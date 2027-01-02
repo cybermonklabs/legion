@@ -624,15 +624,10 @@ export function listAgentMessages(sessionID: string, options: ApiOptions = {}) {
   );
 }
 
-export type SessionAnswersRead = Exclude<
-  Result<"/api/v1/agents/{session_id}/answers", "get">,
-  { changed: unknown }
->;
-
 export function listSessionAnswers(sessionID: string, options: ApiOptions = {}) {
-  return getAnswering<SessionAnswersRead, "/api/v1/agents/{session_id}/answers">(
-    "/api/v1/agents/{session_id}/answers",
-    { params: { session_id: sessionID } },
+  return get(
+    "/api/v2/agents/{session_id}/answers",
+    { params: { session_id: sessionID }, query: { limit: 200 } },
     options
   );
 }

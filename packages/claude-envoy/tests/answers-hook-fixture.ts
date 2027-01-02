@@ -146,7 +146,7 @@ export function standinDispatch(): {
     fetch: (request) => {
       const url = new URL(request.url)
       state.requests.push(`${request.headers.get("authorization")} ${url.pathname}`)
-      if (url.pathname !== `/api/v1/agents/${SESSION}/answers`) {
+      if (url.pathname !== `/api/v2/agents/${SESSION}/answers`) {
         return new Response("not found", { status: 404 })
       }
       const { route } = state
@@ -170,9 +170,12 @@ export function standinDispatch(): {
       }
       return Response.json({
         session_id: SESSION,
-        since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
-        total: route.items.length,
+        from: new Date(Date.now() - 72 * 3_600_000).toISOString(),
+        to: null,
         items: route.items,
+        total: route.items.length,
+        limit: 200,
+        offset: 0,
       })
     },
   })

@@ -249,7 +249,15 @@ function answerFor(
       });
     }
     if (rest === "answers") {
-      return response({ session_id: SESSION, since: AT, total: 0, items: [] });
+      return response({
+        session_id: SESSION,
+        from: AT,
+        to: null,
+        items: [],
+        total: 0,
+        limit: 200,
+        offset: 0,
+      });
     }
     if (segments[1] === "v2" && rest === "messages" && method === "POST") {
       return response(

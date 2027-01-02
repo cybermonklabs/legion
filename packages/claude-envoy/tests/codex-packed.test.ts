@@ -126,24 +126,27 @@ test("the packed bin/dispatch runs the bundled CLI, as the installed plugin's an
 test.each([
   { path: "native", other: "relay", says: "native" },
   { path: "relay", other: "native", says: "legacy" },
-] as const)("the packed channel server dials only the $path server where its token says so", async (row) => {
-  const installed = join(scratch, `channel-${row.path}`)
-  await mkdir(installed)
-  await ran(["tar", "-xzpf", tarball, "-C", installed, "--strip-components=1"], scratch)
-  const native = new FakeNatsServer({ nonce: crypto.randomUUID() })
-  try {
-    const run = openConversation(THREAD, { signsIn: true, brokerSays: row.says })
-    await run.start(run.rollout({ made: 1 }), {
-      entry: join(installed, "dist", "envoy-channel.js"),
-      env: { ENVOY_NATIVE_NATS_URL: native.url },
-    })
-    const dials = { native: () => native.connects, relay: run.hubTokens }
-    await run.until("the dial", () => dials[row.path]().length > 0)
-    expect(dials[row.other]()).toEqual([])
-  } finally {
-    native.stopNow()
-  }
-})
+] as const)(
+  "the packed channel server dials only the $path server where its token says so",
+  async (row) => {
+    const installed = join(scratch, `channel-${row.path}`)
+    await mkdir(installed)
+    await ran(["tar", "-xzpf", tarball, "-C", installed, "--strip-components=1"], scratch)
+    const native = new FakeNatsServer({ nonce: crypto.randomUUID() })
+    try {
+      const run = openConversation(THREAD, { signsIn: true, brokerSays: row.says })
+      await run.start(run.rollout({ made: 1 }), {
+        entry: join(installed, "dist", "envoy-channel.js"),
+        env: { ENVOY_NATIVE_NATS_URL: native.url },
+      })
+      const dials = { native: () => native.connects, relay: run.hubTokens }
+      await run.until("the dial", () => dials[row.path]().length > 0)
+      expect(dials[row.other]()).toEqual([])
+    } finally {
+      native.stopNow()
+    }
+  },
+)
 
 function openAsk(id: string, ageSeconds: number, asOf: string): OpenAsk {
   return {
@@ -205,12 +208,15 @@ function serveDispatch(
       if (url.pathname === "/api/v1/asks/open") {
         return Response.json(snapshot)
       }
-      if (url.pathname === `/api/v1/agents/${snapshot.session_id}/answers`) {
+      if (url.pathname === `/api/v2/agents/${snapshot.session_id}/answers`) {
         return Response.json({
           session_id: snapshot.session_id,
-          since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
-          total: 0,
+          from: new Date(Date.now() - 72 * 3_600_000).toISOString(),
+          to: null,
           items: [],
+          total: 0,
+          limit: 200,
+          offset: 0,
         })
       }
       return new Response("not found", { status: 404 })
@@ -433,7 +439,7 @@ appendFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(1)) 
       .find(({ command }) => command.endsWith(" answers --host codex"))
     if (answersEntry === undefined) throw new Error("expected an answers command in SessionStart")
     const config = join(xdgConfigHome, "legion", "envoy.json")
-    const answersPath = `/api/v1/agents/${codexSession}/answers`
+    const answersPath = `/api/v2/agents/${codexSession}/answers`
     await writeFile(join(checkout, ".env"), `DISPATCH_URL=${claudeStandin.base}\n`)
     await writeFile(
       config,

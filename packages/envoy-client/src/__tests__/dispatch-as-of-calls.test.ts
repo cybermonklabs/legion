@@ -508,7 +508,7 @@ const TABLE: readonly TableRow[] = [
     calledBy: ["search: a query"],
   },
   {
-    routes: ["GET /api/v1/agents/{session_id}/answers"],
+    routes: ["GET /api/v2/agents/{session_id}/answers"],
     kind: "answers",
     calledBy: ["answers: this session's answers"],
   },
@@ -869,8 +869,16 @@ function answerFor(
     case "GET /api/v1/search":
     case "GET /api/v1/search/results":
       return Response.json(fakeSearchResponse([]));
-    case "GET /api/v1/agents/{session_id}/answers":
-      return Response.json({ session_id: params["session_id"], since: AT, total: 0, items: [] });
+    case "GET /api/v2/agents/{session_id}/answers":
+      return Response.json({
+        session_id: params["session_id"],
+        from: AT,
+        to: null,
+        items: [],
+        total: 0,
+        limit: 200,
+        offset: 0,
+      });
     case "GET /api/v1/asks/open":
       return Response.json(OPEN_ASKS);
     case "GET /api/v2/me/inbox":

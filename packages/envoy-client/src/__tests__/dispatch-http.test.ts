@@ -35,6 +35,7 @@ import {
   DispatchWriteLandedError,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
+  listMoved,
   type SearchOptions,
   writeOutcomeUnknown,
 } from "../dispatch-http";
@@ -535,8 +536,61 @@ describe("DispatchClient", () => {
     });
   });
 
-  test("reads a session's answers with optional command outcomes, since, max_chars and an abort signal", async () => {
-    const body = { session_id: "session-1", since: "2026-10-24T00:00:00Z", total: 0, items: [] };
+  const SESSION_ANSWERS = "GET /api/v2/agents/{session_id}/answers";
+  const ANSWERS_FROM = "2026-10-24T00:00:00Z";
+
+  const sessionAnswersBody = (members: Record<string, unknown> = {}) =>
+    routeAnswer(SESSION_ANSWERS, {
+      session_id: "session-1",
+      from: ANSWERS_FROM,
+      to: null,
+      items: [],
+      total: 0,
+      limit: 200,
+      offset: 0,
+      ...members,
+    });
+
+  const answerItem = (index: number) => ({
+    kind: index % 2 === 0 ? "message" : "comment",
+    relation: "sent_you_a_message",
+    id: `item-${index}`,
+    at: new Date(Date.parse("2026-10-26T00:00:00Z") - index * 1_000).toISOString(),
+    author: { kind: "user", id: "ana@example.com" },
+    text: `words ${index}`,
+    owner: null,
+    ref: null,
+    href: "/agents/session-1/live",
+  });
+
+  function answersOf(listed: (request: number) => readonly ReturnType<typeof answerItem>[]) {
+    const queries: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const { pathname, search, searchParams } = new URL(String(input));
+      expect(pathname).toBe("/api/v2/agents/session-1/answers");
+      const items = listed(queries.length);
+      queries.push(search);
+      const limit = Number(searchParams.get("limit"));
+      const offset = Number(searchParams.get("offset"));
+      return jsonResponse(
+        sessionAnswersBody({
+          items: items.slice(offset, offset + limit),
+          total: items.length,
+          limit,
+          offset,
+        })
+      );
+    }) as typeof fetch;
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    return { client, queries };
+  }
+
+  test("reads a session's answers with optional command outcomes, from, max_chars and an abort signal", async () => {
+    const body = sessionAnswersBody();
     const { fetchImpl, requests } = fakeFetch([jsonResponse(body), jsonResponse(body)]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -547,7 +601,7 @@ describe("DispatchClient", () => {
 
     await expect(
       client.sessionAnswers("session-1", {
-        since: "2026-10-24T00:00:00Z",
+        from: ANSWERS_FROM,
         maxChars: 8000,
         commandOutcomes: true,
         signal: controller.signal,
@@ -558,8 +612,8 @@ describe("DispatchClient", () => {
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/agents/session-1/answers?since=2026-10-24T00%3A00%3A00Z&max_chars=8000&command_outcomes=true",
-      "/api/v1/agents/session-1/answers",
+      "/api/v2/agents/session-1/answers?from=2026-10-24T00%3A00%3A00Z&max_chars=8000&command_outcomes=true&limit=200&offset=0",
+      "/api/v2/agents/session-1/answers?limit=200&offset=0",
     ]);
     const signal = requests[0]?.init.signal;
     expect(signal?.aborted).toBe(false);
@@ -568,26 +622,58 @@ describe("DispatchClient", () => {
     expect(requests[1]?.init.signal?.aborted).toBe(false);
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("asks for the session's targeted comments with `targeted_comments`, beside `command_outcomes`", async () => {
-    const body = { session_id: "session-1", since: "2026-10-24T00:00:00Z", total: 0, items: [] };
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(body), jsonResponse(body)]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl
-    );
+  test("reads every answer of a session past one page, in order, from the instant the first page names", async () => {
+    const items = Array.from({ length: 450 }, (_, index) => answerItem(index));
+    const { client, queries } = answersOf(() => items);
 
-    await client.sessionAnswers("session-1", { commandOutcomes: true, targetedComments: true });
-    await client.sessionAnswers("session-1", { targetedComments: false });
+    const answer = await client.sessionAnswers("session-1", { commandOutcomes: true });
 
-    expect(requests.map((request) => [...new URL(request.url).searchParams])).toEqual([
-      [
-        ["command_outcomes", "true"],
-        ["targeted_comments", "true"],
-      ],
-      [["targeted_comments", "false"]],
+    expect(answer.items).toEqual(items as never);
+    expect(answer.total).toBe(450);
+    const later = `from=${encodeURIComponent(ANSWERS_FROM)}&command_outcomes=true&limit=200`;
+    expect(queries).toEqual([
+      "?command_outcomes=true&limit=200&offset=0",
+      `?${later}&offset=199`,
+      `?${later}&offset=398`,
     ]);
+  });
+
+  test("reads a session's answers again when one arrives between two pages", async () => {
+    const before = Array.from({ length: 205 }, (_, index) => answerItem(index + 1));
+    const after = [answerItem(0), ...before];
+    const { client, queries } = answersOf((request) => (request === 0 ? before : after));
+
+    const answer = await client.sessionAnswers("session-1");
+
+    expect(answer.items).toEqual(after as never);
+    expect(answer.total).toBe(206);
+    expect(queries.map((query) => new URLSearchParams(query).get("offset"))).toEqual([
+      "0",
+      "199",
+      "0",
+      "199",
+    ]);
+  });
+
+  test("says that a session's answers changed during each of three readings", async () => {
+    const all = Array.from({ length: 220 }, (_, index) => answerItem(index));
+    const { client, queries } = answersOf((request) => all.slice(10 - request));
+
+    await expect(client.sessionAnswers("session-1")).rejects.toThrow(
+      listMoved(["api", "v2", "agents", "session-1", "answers"])
+    );
+    expect(queries).toHaveLength(6);
+  });
+
+  test("reads one page of a session's answers under max_chars, with the count of the whole window", async () => {
+    const items = Array.from({ length: 205 }, (_, index) => answerItem(index));
+    const { client, queries } = answersOf(() => items);
+
+    const answer = await client.sessionAnswers("session-1", { maxChars: 100_000 });
+
+    expect(answer.items).toEqual(items.slice(0, 200) as never);
+    expect(answer.total).toBe(205);
+    expect(queries).toEqual(["?max_chars=100000&limit=200&offset=0"]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -3692,7 +3778,7 @@ describe("a path value that is empty", () => {
         () => client.retractResult("..", { actor, reason: "Wrong commit." }),
         '/api/v2/results/{".."}/state',
       ],
-      [() => client.sessionAnswers(" \t"), '/api/v1/agents/{" \\t"}/answers'],
+      [() => client.sessionAnswers(" \t"), '/api/v2/agents/{" \\t"}/answers'],
     ] as const) {
       const refusal = await call().then(
         () => undefined,
@@ -3721,8 +3807,8 @@ describe("a path value that is empty", () => {
         () => client.retractResult("../", { actor, reason: "Wrong commit." }),
         '/api/v2/results/{"../"}/state',
       ],
-      [() => client.sessionAnswers(".//"), '/api/v1/agents/{".//"}/answers'],
-      [() => client.sessionAnswers("\u0085"), '/api/v1/agents/{"\u0085"}/answers'],
+      [() => client.sessionAnswers(".//"), '/api/v2/agents/{".//"}/answers'],
+      [() => client.sessionAnswers("\u0085"), '/api/v2/agents/{"\u0085"}/answers'],
     ] as const) {
       const refusal = await call().then(
         () => undefined,

@@ -172,14 +172,17 @@ async function runSession(
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
     if (url.pathname === "/api/v1/asks/open") return new Response("unavailable", { status: 503 });
-    const session = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname)?.[1];
+    const session = /^\/api\/v2\/agents\/([^/]+)\/answers$/.exec(url.pathname)?.[1];
     if (session !== undefined) {
       answerReads.push(decodeURIComponent(session));
       return Response.json({
         session_id: decodeURIComponent(session),
-        since: new Date(Date.now() - 72 * 60 * MINUTE).toISOString(),
-        total: items.length,
+        from: new Date(Date.now() - 72 * 60 * MINUTE).toISOString(),
+        to: null,
         items,
+        total: items.length,
+        limit: 200,
+        offset: 0,
       });
     }
     const id = typeof body.session_id === "string" ? body.session_id : "";

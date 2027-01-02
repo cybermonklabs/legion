@@ -168,9 +168,12 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
         if (url.pathname.endsWith("/answers")) {
           return Response.json({
             session_id: session,
-            since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
-            total: 0,
+            from: new Date(Date.now() - 72 * 3_600_000).toISOString(),
+            to: null,
             items: [],
+            total: 0,
+            limit: 200,
+            offset: 0,
           })
         }
         return new Response("not found", { status: 404 })

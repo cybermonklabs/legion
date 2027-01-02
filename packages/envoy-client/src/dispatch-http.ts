@@ -77,7 +77,6 @@ import type {
   RequestKeyReceived,
   SearchResponse,
   SearchResultKind,
-  SessionAnswersResponse,
   SpecCheckResult,
   SpecCheckResultInput,
   SpecFormRead,
@@ -174,6 +173,8 @@ import {
   type ReferenceSummaryV2,
   type ResolveAskStateInput,
   type SchemaRead,
+  type SessionAnswer,
+  type SessionAnswersV2,
   type SessionCheckInsView,
   type StepTask,
   type VerifiedCloseRecord,
@@ -728,6 +729,9 @@ async function readProjectDocumentPages(
   }
   return documents;
 }
+
+type SessionAnswersList = Pick<SessionAnswersV2, "session_id" | "from"> &
+  Partial<Pick<SessionAnswersV2, "items" | "total">>;
 
 export interface AsOfRead {
   readonly asOf?: string | undefined;
@@ -2404,32 +2408,41 @@ export class DispatchClient {
   async sessionAnswers(
     sessionID: string,
     options: {
-      readonly since?: string;
+      readonly from?: string;
       readonly maxChars?: number;
       readonly commandOutcomes?: boolean;
-      readonly targetedComments?: boolean;
       readonly signal?: AbortSignal;
     } = {},
     read: AsOfRead = {}
-  ): Promise<
-    Omit<SessionAnswersResponse, "items" | "total"> &
-      Partial<Pick<SessionAnswersResponse, "items" | "total">>
-  > {
-    return this.#read(
-      ["api", "v1", "agents", sessionID, "answers"],
-      {
-        ...(options.since === undefined ? {} : { since: options.since }),
-        ...(options.maxChars === undefined ? {} : { max_chars: options.maxChars }),
-        ...(options.commandOutcomes === undefined
-          ? {}
-          : { command_outcomes: options.commandOutcomes }),
-        ...(options.targetedComments === undefined
-          ? {}
-          : { targeted_comments: options.targetedComments }),
+  ): Promise<SessionAnswersList> {
+    const path = ["api", "v2", "agents", sessionID, "answers"];
+    const readPage = (page: { readonly limit: number; readonly offset: number }, from?: string) =>
+      this.#read<SessionAnswersList>(
+        path,
+        {
+          ...(from === undefined ? {} : { from }),
+          ...(options.maxChars === undefined ? {} : { max_chars: options.maxChars }),
+          ...(options.commandOutcomes === undefined
+            ? {}
+            : { command_outcomes: options.commandOutcomes }),
+          ...page,
+        },
+        read,
+        options.signal
+      );
+    const first = await readPage({ limit: LIST_PAGE, offset: 0 }, options.from);
+    if (options.maxChars !== undefined || first.items === undefined) return first;
+    let unread: SessionAnswersList | undefined = first;
+    const items = await everyRow<SessionAnswer>(
+      async (page) => {
+        const answer = unread ?? (await readPage(page, first.from));
+        unread = undefined;
+        return answer as ListPage<SessionAnswer>;
       },
-      read,
-      options.signal
+      ({ kind, id }) => `${kind}/${id}`,
+      listMoved(path)
     );
+    return { ...first, items, total: items.length };
   }
 
   async agentStates(sessions: readonly string[]): Promise<readonly AgentStateRow[]> {
