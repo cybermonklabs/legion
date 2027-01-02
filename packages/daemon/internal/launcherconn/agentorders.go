@@ -71,6 +71,26 @@ func (a Agents) AgentTaskWaits(ctx context.Context, token claim.Token, podUID st
 	return nil
 }
 
+// AgentAdmission reads the turn admission of that run from its launcher, which says what the agent still has to
+// do. It changes nothing.
+func (a Agents) AgentAdmission(ctx context.Context, token claim.Token, podUID string, generation uint64) (shimwire.LauncherAdmissionStatus, error) {
+	session, _, err := a.launchers.orderSession(token, podUID, generation, shimwire.LauncherOrderAdmission)
+	if err != nil {
+		return shimwire.LauncherAdmissionStatus{}, err
+	}
+	frame := shimwire.LauncherAdmission{ID: rand.Text(), Generation: generation, Op: shimwire.AdmissionOpStatus}
+	answer, err := giveOrder[shimwire.LauncherAdmissionAnswer](ctx, a.launchers, session, frame, frame.ID, cancelBound)
+	switch {
+	case err != nil:
+		return shimwire.LauncherAdmissionStatus{}, err
+	case answer.Error != nil:
+		return shimwire.LauncherAdmissionStatus{}, answer.Error
+	case answer.Unsupported:
+		return shimwire.LauncherAdmissionStatus{}, fmt.Errorf("the launcher has no agent run for generation %d", generation)
+	}
+	return *answer.Status, nil
+}
+
 func (d *Launchers) orderSession(token claim.Token, podUID string, generation uint64, order string) (*Session, string, error) {
 	session := d.agentSession(token, podUID, generation)
 	if session == nil {

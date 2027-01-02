@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    When an issue closes while its retro still works, its pod now closes soon after the retro ends, also when the
+    agent runs through the launcher (`acp_roles`). The daemon asks the launcher whether the agent still works, and
+    no longer waits for an activity report that such an agent never sends.
+time: 2027-01-02T13:08:58Z
+custom:
+    Issue: INFRA-8609
