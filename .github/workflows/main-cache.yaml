@@ -710,7 +710,7 @@ jobs:
           cp -- "$RUNNER_TEMP/selection/parts/$PART.txt" "$RUNNER_TEMP/affected-targets.txt"
           cat "$RUNNER_TEMP/selection/run.env" >> "$GITHUB_ENV"
           printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          case $PART in runner-bound-*) printf 'LEGION_TEST_SIZES=small,medium,large,enormous\n' >> "$GITHUB_ENV" ;; esac
+          printf 'LEGION_TEST_SIZES=small,medium,large,enormous\n' >> "$GITHUB_ENV"
 
       - uses: ./.github/actions/setup-bazel
         with:
@@ -936,8 +936,8 @@ jobs:
                 --build_event_json_file="$BEP_DIR/bep.json" \
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
               # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
-              # the complete selection above.
-              if [[ $status == 4 && -z ${LEGION_PACKAGE_TESTS:-} && -z ${LEGION_TEST_SIZES:-} ]]; then status=0; fi
+              # the complete selection above. Main cache's runner-bound parts hold nothing but tests.
+              if [[ $status == 4 && -z ${LEGION_PACKAGE_TESTS:-} && ${LEGION_REPORT_SUFFIX:-} != -runner-bound-* ]]; then status=0; fi
             fi
             # Saved now, because a build that fills the disk leaves a later step no room to write it.
             recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
