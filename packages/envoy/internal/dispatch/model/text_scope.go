@@ -2,6 +2,8 @@ package model
 
 import (
 	"encoding/json"
+
+	"github.com/danielgtaylor/huma/v2"
 )
 
 // TextScope is the document one read named for the `#id`s of one comment's, ask's or message's
@@ -55,6 +57,11 @@ func (s *TextScope) UnmarshalJSON(data []byte) error {
 // document's id or null. Absence is the member's json tag's to say.
 func (TextScope) JSONSchemaBytes() ([]byte, error) {
 	return []byte(`{"type":["string","null"]}`), nil
+}
+
+// Schema is the schema of the member in the document of a Huma operation.
+func (TextScope) Schema(huma.Registry) *huma.Schema {
+	return &huma.Schema{Type: huma.TypeString, Nullable: true}
 }
 
 // NamedDocument is the question_document member of a read shape that carries the text of a
