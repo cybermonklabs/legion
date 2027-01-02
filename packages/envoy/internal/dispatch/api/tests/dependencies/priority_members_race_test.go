@@ -94,6 +94,31 @@ func holdRecompute(t *testing.T, database *store.Store, issue string) holder {
 	return hold(t, database, statement(`select pg_advisory_xact_lock(hashtext('stop-recompute'), hashtext($1))`, issue))
 }
 
+func stopCommits(t *testing.T, database *store.Store) {
+	t.Helper()
+	apitest.SeedExec(t, database, "the stop of a commit whose other triggers ran", `
+		create table ending_commits (issue_key text);
+		create function note_commit() returns trigger language plpgsql security definer as $$
+		begin
+			insert into ending_commits values (new.issue_key);
+			return null;
+		end $$;
+		create function stop_commit() returns trigger language plpgsql as $$
+		begin
+			perform pg_advisory_xact_lock_shared(hashtext('stop-commit'), hashtext(new.issue_key));
+			return null;
+		end $$;
+		create constraint trigger note_commit after insert on events deferrable initially deferred
+			for each row when (new.issue_key is not null) execute function note_commit();
+		create constraint trigger stop_commit after insert on ending_commits deferrable initially deferred
+			for each row execute function stop_commit();`)
+}
+
+func holdCommit(t *testing.T, database *store.Store, issue string) holder {
+	t.Helper()
+	return hold(t, database, statement(`select pg_advisory_xact_lock(hashtext('stop-commit'), hashtext($1))`, issue))
+}
+
 func commitOnTheMarkAlone(t *testing.T, database *store.Store) {
 	t.Helper()
 	apitest.SeedExec(t, database, "commits that try no tree lock", `
@@ -384,6 +409,7 @@ func deadlocks(t *testing.T, database *store.Store) (count int) {
 func TestAMarkedRecomputeRefusesAStatusOrEventWriterBeforeCopyingItsFields(t *testing.T) {
 	apitest.ExpectConflict(t)
 	rig := newDependencyRig(t)
+	stopCommits(t, rig.Database)
 	status := patching("v1", "below", map[string]any{"status": "in_progress"})
 	comment := requesting(http.MethodPost, "v1", "below", "/comments", func(dependencyRoles) map[string]any { return map[string]any{"body": "An event."} })
 	priority := apitest.CreateTestPriority(t, rig.Handler, map[string]any{"title": "A stated priority"}, "alice").ID
@@ -410,12 +436,14 @@ func TestAMarkedRecomputeRefusesAStatusOrEventWriterBeforeCopyingItsFields(t *te
 			}
 			below.plant("below", "between")
 			graph, events, ended := rig.graph(t), projectEvents(t, roles), deadlocks(t, rig.Database)
-			field := start(t, rig.Handler, row.field(below), appendsEvent)
-			field.arrives(t)
+			held := holdCommit(t, rig.Database, below.key("below"))
+			field := start(t, rig.Handler, row.field(below), nil)
+			field.waitsBehind(t, rig.Database, held)
 			refused := start(t, rig.Handler, row.marked(roles), nil).answers(t)
 			if rig.graph(t) != graph || projectEvents(t, roles) != events {
 				t.Error("the refused write left a change")
 			}
+			held.release(t)
 			if answer := field.answers(t); answer.Code/100 != 2 {
 				t.Errorf("the writer of the field answered %d %s", answer.Code, answer.Body)
 			}
