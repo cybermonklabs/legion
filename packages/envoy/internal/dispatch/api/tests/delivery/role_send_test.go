@@ -321,7 +321,10 @@ const (
 
 func TestTheCommentOnAnUndeliveredPostNamesNoAgent(t *testing.T) {
 	t.Parallel()
-	const notStored = "envoy listener: listener returned 504: role " + servedRole + ": event e was not stored for its holder " + roleHolder + " within 5s (delivery_failed)"
+	const (
+		notStored = "envoy listener: listener returned 504: role " + servedRole + ": event e was not stored for its holder " + roleHolder + " within 5s (delivery_failed)"
+		lacksMode = "the agent that holds this role does not take this kind of message (`forbidden_mode`)"
+	)
 	atListener := func(capability string) func(t *testing.T) *roleSendRig {
 		return func(t *testing.T) *roleSendRig {
 			listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
@@ -344,8 +347,8 @@ func TestTheCommentOnAnUndeliveredPostNamesNoAgent(t *testing.T) {
 			rig.reads.set(holds(roleHolder, "aside"))
 			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.ForbiddenMode})
 			return rig
-		}, rolesend.Words(rolesend.ForbiddenMode)},
-		{"the listener's holder lacks the mode after a try that was cut off", "1 minute", "", atListener("aside"), rolesend.Words(rolesend.ForbiddenMode)},
+		}, lacksMode},
+		{"the listener's holder lacks the mode after a try that was cut off", "1 minute", "", atListener("aside"), lacksMode},
 		{"the limit passes after an answer that names the holder", "73 hours", notStored, atListener("steer"), toTheLog},
 	} {
 		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
