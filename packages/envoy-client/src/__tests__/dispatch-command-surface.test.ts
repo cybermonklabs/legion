@@ -184,8 +184,6 @@ function answerFor(
           },
         })
       );
-    case "GET /api/v1/references":
-      return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
     case "GET /api/v2/references":
       return response({ node: { kind: "issue", id: ISSUE }, items: [], total: 0 });
     case "GET /api/v2/me/inbox":
@@ -224,6 +222,10 @@ function answerFor(
       due_date: null,
       due_date_by: null,
       due_date_set_at: null,
+      expected_at: "2030-04-05T12:00:00Z",
+      expected_first_at: "2030-04-05T12:00:00Z",
+      expected_set_at: AT,
+      expected_set_by: actor,
       updated_at: AT,
       updated_by: actor,
     };
