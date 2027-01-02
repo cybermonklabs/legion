@@ -23,6 +23,7 @@ go_library(
         "module_identity.go",
         "module_issues.go",
         "module_legion.go",
+        "module_one_project.go",
         "module_platform.go",
         "module_posts.go",
         "module_priorities.go",
