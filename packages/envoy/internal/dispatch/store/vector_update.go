@@ -6,6 +6,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
+const vectorUpdateVersion = 20261220063613
+
 const vectorUpdate = `
 do $$
 declare
@@ -40,7 +42,7 @@ $$;
 func withVectorUpdate(migrations []pgmigrate.Migration) []pgmigrate.Migration {
 	updated := slices.Clone(migrations)
 	for i, migration := range updated {
-		if migration.Baseline != nil {
+		if migration.Baseline != nil && slices.ContainsFunc(migration.Baseline.Covers, func(c pgmigrate.Covered) bool { return c.Version == vectorUpdateVersion }) {
 			updated[i].SQL += vectorUpdate
 		}
 	}
