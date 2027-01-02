@@ -2,7 +2,10 @@
 
 package store
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // TestAnEditionThatIsCopiedBeforeItsTextHasKeysTakesThemInTheKeyFill: the copy of text_editions and the key
 // fill run beside each other, so the copy can reach a text first. Its edition then has no keys, and nobody
@@ -35,5 +38,33 @@ func TestAnEditionThatIsCopiedBeforeItsTextHasKeysTakesThemInTheKeyFill(t *testi
 		if got, want := keysHeldIn(t, database, "text_editions", "comment_id = $1::uuid", id), keysHeldIn(t, database, "comments", "id = $1::uuid", id); got != want {
 			t.Errorf("the edition of the comment %s holds %s, want the comment's %s", id, got, want)
 		}
+	}
+}
+
+func TestTheKeyFillWaitsWhereTheKeysOfTheEditionsComeAfterItsStart(t *testing.T) {
+	t.Parallel()
+	before := migrationBefore(t, 20270101220101)
+	begun := time.Date(2027, 1, 2, 14, 0, 0, 0, time.UTC)
+	for name, fill := range map[string]struct {
+		started, done *time.Time
+		waits         bool
+	}{
+		"not begun":                           {},
+		"with a table that a migration ended": {started: &begun, done: &begun},
+		"under way":                           {started: &begun, waits: true},
+		"ended":                               {started: &begun, done: new(begun.Add(time.Hour)), waits: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := openMigratedTestStore(t, before)
+			changeRow(t, database, unpauseKeyFill)
+			changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) values ('comments', $1, $2)
+				on conflict (table_name) do update set started_at = excluded.started_at, done_at = excluded.done_at`, fill.started, fill.done)
+			migrateAbove(t, database, before, 20270101220101)
+			requireKeyFillPaused(t, database, "after the migration", fill.waits)
+			if open := countRowSecurityRows(t, database, "key_fills", "t.table_name = 'text_editions' and t.started_at is null and t.done_at is null"); open != 1 {
+				t.Errorf("key_fills holds %d unfinished rows of text_editions, want 1", open)
+			}
+		})
 	}
 }
