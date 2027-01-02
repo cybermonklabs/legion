@@ -2315,7 +2315,7 @@ func (r *stepModelsLive) readSteps(issue *stepModelsIssue, before func()) {
 			issue.readErr = fmt.Errorf("it holds %d records of the plan's tasks, want %d", len(issue.lines), want)
 			return false
 		}
-		for _, line := range printed.lines {
+		for _, line := range issue.lines {
 			if line.ended == "running" {
 				issue.readErr = fmt.Errorf("the record %q is still running", line.text)
 				return false

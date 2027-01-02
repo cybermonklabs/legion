@@ -503,12 +503,6 @@ The six share one module, which pins their dependency versions, and one image; t
   A fixture can select one semantic access-lifecycle clock across those owners without moving proof time, unrelated grant lifetimes, database maintenance or I/O cancellation.
   Existing policy, acting-machine admission and subject-token bounds remain separate and apply before the token is stored.
   A listener fixture advances its selected lifecycle clock only between completed signed calls and socket checks, with instance-qualified observations; an abandoned check makes further advancement unsafe.
-  The ordinary Linux grade reader admits an installation from the installer's authenticated request and the exact GitHub facts it reads through the broker's own App installation, and keeps that App's credential on the broker side.
-  Its other evidence is its own PostgreSQL records: admissions, retirements, observations, the producers they verified, and the writer's import receipts.
-  It reserves each forwarded GitHub read, each roster tip read, each admission read and each artifact download before sending it.
-  It binds each read and continuation to the current installation and the durable observation.
-  The broker mints the scoped credential before it reserves a forward.
-  The initial quota check supplies the rate window before the broker can reserve a read.
 
 - `envoy-admin` reports session mail, asks the read service to give handled mail again or to repair a wrong place, and moves a session to the native path and back.
   For session mail it reaches no store and changes no rights: the read service answers, and the hub's grant for the operator bounds what it may ask.
@@ -1600,7 +1594,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A settlement writes a version only after an update that changed content, so a wrong "no change" leaves text that no version holds; a wrong "change" costs one comparison of two texts.
   Where a person made such a "change", the next version names the people who then had the document open for writing in that process: where the update puts in text or a block, or changed the text of that process's own document.
   An update that waited for a missing edit was measured on no document, so it names them also where it sets a mark or takes out more than the values that it sets can replace.
-  An update that only sets attributes, as a page does by itself for a heading's id or a list item's label, names nobody.
+  An update that only sets attributes, as a page does by itself for a heading's id, names nobody.
 
 - Both builds in a roll must support the room bus, the room state row and its owner fence.
   The rollback floor in `docs/site/src/content/docs/dispatch/server/processes.md` keeps out a release that lacks one of them.
@@ -1683,7 +1677,6 @@ The six share one module, which pins their dependency versions, and one image; t
   In every other case it names the same path under `/api/v2` where a route serves it, unless a word stands where the route takes the id of an issue, a project, an artifact, an ask, a comment or a message, and otherwise the list alone.
   It also gives the shell command that installs the newest `dispatch` into a new directory under `/tmp` and leaves the installed plugin as it is, because a session keeps the `dispatch` command it started with long after a deploy.
   For this answer and that of an ended `/api/v2` route, a request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
-  `routes.AwaitedAPIV1Routes` names the addresses that a released client calls before their route is deployed: they keep the `404` on which that client tries again.
 
 - `/api/internal` holds the calls that only Dispatch's own programs make, such as the Legion daemon, the plugins' `legion` tool and the web page.
   An internal address is a second address of a row (`RouteRow.Internal`), or the only one of a row whose `Versions` is `OnlyInternal`, and never a copy of a row.
@@ -2183,7 +2176,7 @@ The six share one module, which pins their dependency versions, and one image; t
   NATS refuses a send by its subject and names no request, so a refusal that can be another request's reads as one that the service can have taken.
 
 - `envoybus.DispatchSessions` asks the listeners' endpoints for Dispatch and reads who is present, on a NATS connection of its own.
-  No Dispatch process opens this client or `envoybus.Publisher` yet.
+  A process with the `api` or the `worker` role opens this client and `envoybus.Publisher` at `DISPATCH_SESSION_DELIVERY=envoy`, which is off by default: `api` reads sessions for its pages and sends the first try of a side question, and `worker` sends every message.
   It shares the role client's connection handling, reply probe and request (`internal/bus.EndpointRequester`), so both fail each request while the server refuses the reply prefix.
   Each operation ends at its caller's deadline or after five seconds, whichever comes first, and a read of named sessions has that one limit for all its groups.
   A failed read is an error and never an empty answer, and a resolve that went out without a readable answer says that the endpoint may have acted.
@@ -2196,8 +2189,7 @@ The six share one module, which pins their dependency versions, and one image; t
   It refuses a copy of Dispatch's that leaves less than 8 KiB of the server's max payload free, as the listener's send route does.
   It learns that limit from its first connection, so a publish waits for the connection before it measures the copy.
 
-- `envoy.Direct` (`internal/dispatch/envoy`) is the `envoy.Directory` that reads sessions and ends follows through `envoybus.DispatchSessions`, where `envoy.Client` reads the listener's routes.
-  No Dispatch process builds one yet, so only a build with the tag `testhooks` has it.
+- `envoy.Direct` (`internal/dispatch/envoy`) is the `envoy.Directory` that reads sessions, ends follows and sends to one session through `envoybus.DispatchSessions` and `envoybus.Publisher`, where `envoy.Client` uses the listener's routes.
   `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its two tables hold each call whose answers differ.
   Besides, `Session` and `SessionsByID` leave out the roles, and `SessionIncludingStopped` leaves out the roles, the directory and where the session runs.
   No caller acts on one of these differences.
@@ -2815,6 +2807,7 @@ The six share one module, which pins their dependency versions, and one image; t
   One function chooses the stored subject and envelope topic for every writer (`contracts.DispatchSessionCopyNames`).
   Dispatch's outbox, role forwards and queued messages call it through `subjectnames.SessionCopyForm`, and the listener calls it through `placeSessionCopy` for each send.
   Dispatch's Envoy client applies `SendProject` to each send, so an event with no project names `_` while the form is on and every send leaves the project out while it is off.
+  `envoy.Direct` stores each send on the form, whatever the setting says.
   The project is the event's own, never the session's.
   The copy's message id and its order stay those of the session's agent subject, so a copy sent again after the switch turned either way is stored once.
   A session whose id the form cannot name keeps its agent subject, with a WARN line that names the event.
@@ -4256,6 +4249,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A page's events come from one snapshot, with which event opened a question and whether a post was edited or deleted.
   Other statements read whom `thread_logins` may name, the events that the server reads, which events the reader may see and what the events name.
   A reader who sees every row gets the events as the relay and the log have them, with no statement on the request pool.
+  What the events name is still cut to what that reader sees when they go out, because an access change can come before its notice.
+  So the view reads whether a project is private and who is a limited member (`access.ReadRestrictions`), and reads its reader again only where one of the two can hide a row from them.
+  All views of a process share that read (`core.LaterRead`): a view that asks while it runs waits for the next one, so no answer is older than its question, and at most one runs and one more waits, however many pages are open.
+  For every reader, the events that wait for a view go out as one page, which takes these reads once.
   On the system pool an event without an answer ends the view.
   The replay and the catch-up take the positions of their events, and the events that change access, as the server, so a hidden event leaves no gap and a hidden newest event costs a reader none of the older ones.
   The view keeps a few more answers of the server, because the policies would turn them round or take them from a reader who gets them:
@@ -4816,11 +4813,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The two audit drills keep the delete of `audit/drill`, a stream that cannot exist.
 
 - A clustered hub with a login level takes a sign-in answer only from an auth service that offers this level, because nats-server lets the login user subscribe with that level's queue alone.
+  With `loginJudge` it also lets that user subscribe with the judge's queue, where a second program hears each sign-in; nothing but that program's own code keeps it from answering.
   A level changes only when a server starts, never by a reload: a reload that takes a queue away does not tell the other servers, and two of them can then pass a sign-in request back and forth without end.
   So the level also stands in the hub's `auth_callout` block, a change of which nats-server refuses to reload.
 
 - The auth service asks a hub for the queue of each level that it offers, right after each connection and in one round trip, because a sign-in fails that no auth service takes in time.
   It asks for a queue that no level uses too: only a hub without a level accepts that one, and there the service answers at level 0.
+  A hub without a level that has `loginJudge` refuses it, and there too the service answers at level 0, in the queue `envoy-auth`.
   Such a hub gives a sign-in request to each queue that stands, so the service leaves every other queue before it says that it is ready.
   Silence is no refusal, so a hub that is down stops no rollout for longer than 10 seconds.
 
@@ -6078,10 +6077,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The broker's half takes with it what the ended pod or account was given: its machine logins with their tokens, and each enrollment of the pod or each session that the account's logins enrolled.
   The end is stored first, and waits for no lock that a request can hold: the ended one can keep its own row busy, and a renewal that waits for that row has the lock of the end already.
   From then on a new request of the ended one is refused right after it has asked, and holds the lock of the end no longer than that.
-  So what follows waits only for requests that were let in before, which get nothing, and for whoever else holds one of the rows: a pod that an ended account started can keep the row of its login busy.
+  So what follows waits only for requests that were let in before, and for whoever else holds one of the rows: a pod that an ended account started can keep the row of its login busy.
   An account's end is stored twice in a row: a session that is let in beside the first time can look younger than that, and is older than the second.
-  Each request of an enrollment asks for the end too (`enroll.EndTakes`): where its key is checked, and again after the lock under which it gets a grant or a secret, so one that was under way gets nothing either.
-  A registration of a pane or of a pod asks again right before it commits (`serviceends.RefuseEnded`), since the key that it stores goes on without who stored it.
+  Each request of an enrollment asks for the end too (`enroll.EndTakes`): where its key is checked, and again after the lock under which it gets a grant or a secret.
+  What passed that last question just before the end can still be answered: a secret is released at most 5 seconds after the checks began, and no grant made so lives on once the call for the end has answered 200.
+  An enrollment and a registration of a pane or of a pod ask again right before they commit (`serviceends.RefuseEnded`), since what they store goes on without who stored it.
   A call through the airlock goes by a password alone, so the read of its grant asks for the end as well: at the start of each call, and at each look at an open one.
   A session of an account is asked about by when it was enrolled, since the time of its login moves on with each new token.
   The clean-up begins with what waits for nobody (`cutOff`): it lets the lease of each enrollment run out (`LeaseCut`), except where somebody holds its row, and deletes the airlock passwords of its grants, since a session that enrolls again takes its grants over with them.

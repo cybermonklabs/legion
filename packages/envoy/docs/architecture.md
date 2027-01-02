@@ -545,7 +545,7 @@ A request with `read_only` never has that reason, since it hands nothing off.
 A read of a stopped move answers `still_registered` where the route answers its 409 `still_registered`, and `not_found` where the route answers a 404.
 A read of a session says `from_record` where the session has no registration and its known-session record answers for it, as the route does.
 `sessions_roles` also lists, in `unregistered`, each session that runs with no registration, which has no presence record: `GET /v1/sessions` lists the same ones as `unresponsive`.
-Where the bucket `envoy_known_sessions` is missing nobody knows these sessions, so `sessions_roles` answers `unavailable` with the reason `failed` and names the bucket.
+Where the bucket `envoy_known_sessions` is missing nobody knows these sessions, so `sessions_roles` answers `unavailable` with the reason `failed` and names the bucket, while `GET /v1/sessions` answers `200` without them.
 Its pods share the queue group `envoy-dispatch-endpoints`, and `dispatch_endpoints` in `/healthz` says whether a pod serves them.
 `envoy_dispatch_endpoint_requests_total` counts the requests by `endpoint` and `outcome`, and `envoy_dispatch_endpoint_duration_seconds` measures the time to each answer; `/metrics` serves both whatever the setting.
 At a stop the pod ends its subscriptions first, and answers `busy` to a request that it can no longer serve.
@@ -598,7 +598,7 @@ completes; every row that read removes for lack of evidence reports a lapse too,
 for its local deadline. That deadline bounds the cache, not a session's life: state is computed
 from the record's `UpdatedAt`, and an entry the cache no longer holds is read through to the bucket,
 where a record the bucket does not hold is `gone` and nothing else.
-A list read answers `503` with `Retry-After: 5` and `{"error":"envoy: the agent list is refilling; try again in a moment","code":"refilling"}` while a copy it reads cannot be served, the sessions, the interests or, with `include=unresponsive`, the known sessions: before that copy's first complete read, and once it has not followed its bucket (a read under way, an ended watcher, a recreated bucket, a lost NATS connection) for longer than 2 minutes, or half the bucket's `MaxAge` when that is shorter. A list from such a copy could be missing a live agent that a caller would take for absent. With `include=unresponsive`, a registered session needs no known-session record, so a caller to whom every project is shown still gets it while that copy alone refills. A caller from whom a project can be hidden gets the `503` for every such list, and one look at the copy decides it for the whole request, so no answer tells it of a session it may not see. A caller from the edge gets no unregistered session at any time, so its list is served. The `envoy_active_sessions` and `envoy_active_interests` gauges have no sample then; `0` is only ever a complete empty copy.
+A list read answers `503` with `Retry-After: 5` and `{"error":"envoy: the agent list is refilling; try again in a moment","code":"refilling"}` while a copy it reads cannot be served, the sessions, the interests or, with `include=unresponsive`, the known sessions: before that copy's first complete read, and once it has not followed its bucket (a read under way, an ended watcher, a recreated bucket, a lost NATS connection) for longer than 2 minutes, or half the bucket's `MaxAge` when that is shorter. A list from such a copy could be missing a live agent that a caller would take for absent. With `include=unresponsive`, a registered session needs no known-session record, so a caller to whom every project is shown still gets it while that copy alone refills. Where the bucket of the known sessions is missing or was never opened, the list answers `200` without the sessions that only a record names. A caller from whom a project can be hidden gets the `503` for every such list, and one look at the copy decides it for the whole request, so no answer tells it of a session it may not see. A caller from the edge gets no unregistered session at any time, so its list is served. The `envoy_active_sessions` and `envoy_active_interests` gauges have no sample then; `0` is only ever a complete empty copy.
 Every `/v1` request with a body must set `Content-Type: application/json` (parameters such as
 `charset=utf-8` are accepted). The listener returns a JSON 415 error otherwise. Webhook routes
 retain their signature and content handling. Every route that reads a body reads it to a limit,
@@ -4229,10 +4229,10 @@ A copy with no keep time of its own, stored more than two hours before the walk 
 A copy Dispatch's outbox kept gets no dead letter at all: whatever its age, and inside its hour when the role's live holder does not take its delivery mode, or its next copy is too large for the bus, the walk tells Dispatch with an expiry notice instead (below).
 Nor does a copy of a role publish that names a Dispatch post and that the publish route kept: at the same ends, the walk stores the same expiry notice for Dispatch, naming the post.
 An expired one counts under `kept_by="listener"`.
-While a lane holds a copy the listener kept that still waits for the role's holder, with at least twenty minutes of its keep window left, and no live session holds the role, each sweep raises the role's wake report again, on `notifications.legion.wake` and on the wake subject of the project the role's token names ("Wake subjects" below), at most once for a role in each five-minute interval on each subject across every listener.
+While a lane holds a copy the listener kept that still waits for the role's holder, with at least twenty minutes of its keep window left, and no live session holds the role, each sweep raises the role's wake report again, on the wake subjects of the project the role's token names ("Wake subjects" below), at most once for a role in each five-minute interval on each subject across every listener.
 A copy that the next walk ends whoever holds the role wakes nobody: one that a walk claimed for its dead letter or its expiry notice and did not confirm, or one that the source check refuses (`keptCopyWakesItsRole`).
 A copy claimed for a forward still waits, since nobody knows that the holder got it.
-A sweep's report the bus refuses before it sends anything, while the deployed stream does not capture one of its wake subjects, as a read of its subjects made for the publish confirms (`bus.ErrSubjectNotDeployed`), is logged and not sent again by that sweep, and so is a report the stream did not store both copies of.
+A sweep's report the bus refuses before it sends anything, while the deployed stream does not capture one of its wake subjects, as a read of its subjects made for the publish confirms (`bus.ErrSubjectNotDeployed`), is logged and not sent again by that sweep, and so is a report of which the stream did not store each copy that is due.
 The next sweep raises it again while the two conditions above hold, and meets a copy already stored as a duplicate (`publishSweptRoleWake`).
 `GET /v1/roles/<role>`
 still answers 404 for an unheld or lapsed role: only the publish route gained the kept answer, and
@@ -5468,6 +5468,7 @@ An expiry notice ends each attempt without a reply that holds the envelope of th
 There the role's holder was sent the post and gave the role up before it read it, and the listener moved the post to the role's kept lane.
 That session can have the post, and no read was recorded, so the comment says just that, also where the notice carries `forward_unconfirmed` (`rolesend.KeptEnd`).
 The relay does the same where it records the send only after the notice was read (`keptDeliveryExpired`).
+At `DISPATCH_ROLE_DELIVERY=listener` the listener gives no such notice for a post that was sent to a holder, because that send names the role and not the post: the attempt stays `sent`.
 Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
 Dispatch does not know, whatever the last answer was.
 So the intent of a role's post
@@ -5568,6 +5569,21 @@ No message of that send was stored.
 The role service keeps its own `too_large` under the message's id for a role that it serves itself, and answers a repeat under that id with it.
 So a post or an event's copy goes once more with its payload left out, under the same id, and only the answer to that copy counts.
 An event of the controller feed goes to a running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
+
+At `DISPATCH_SESSION_DELIVERY=envoy`, `dispatchenvoy.Direct` stands where the listener's `Client` stands at `listener`, and no other code of Dispatch asks for the setting but the outbox's question about a private copy.
+`Direct` sends a message to a session in two steps: it asks the endpoint `sends_resolve`, which wakes the session or hands the message to its Legion daemon, and then stores the message itself.
+So a message that the endpoint handed off is not stored, and one whose ask may have acted is tried again under the same key.
+It stores the envelope that the listener's route would build, under the same publication id, so a message that is tried at each value has one copy for its session (`envoybus.SessionSendMsgID`).
+A hand-off to a Legion daemon takes that id only at the route, so a message can be handed off once at each value, and the daemon takes it once, by the envelope's dedupe key.
+A message that the endpoint refuses as a request goes once more with its payload left out, and the refusal of that copy ends it: the endpoint gives a message that is too large no code of its own.
+A send for a role stays the listener's route's, since that route alone keeps it, or hands it on where the holder has changed.
+
+The stream gives a session whatever lies on its subject, so an item of a private project is judged before it is stored.
+A direct message names its project to `sends_resolve`, which answers `outside_projects` for a session without it.
+The outbox's own copies to a claimant, an author and a follower need no wake, so the outbox asks about them alone, and only where the event's project is private when the batch reads it (`PrivateCopyRefusal`).
+It asks on a goroutine of its own for each copy, so a slow answer holds back that copy's chain and no other.
+A session that may not have the copy, or that Envoy does not know, stands in `refused_destinations`; an ask without an answer fails the copy, and the event is tried again.
+A private message to a session that Envoy does not know is the exception: it is queued on the stream, and the listener judges it when it hands it over.
 
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
 role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a
@@ -5732,16 +5748,16 @@ confirms (`bus.ErrSubjectNotDeployed`). Below the handler's last try the
 message is sent back to be decided again; at that try it is acknowledged with that ERROR line and
 WARN `listener ended a message whose last try failed`, and on a core delivery, which nothing
 delivers again, it ends with the ERROR line alone. A
-message no daemon took gets one wake report, on `notifications.legion.wake` and on the wake subject
-of the project the session's Legion agent registry entry names ("Wake subjects" below), keyed on
+message no daemon took gets one wake report, on the wake subjects of the project the session's
+Legion agent registry entry names ("Wake subjects" below), keyed on
 the message's dedupe key (`agentWakeID`), as the send route's report of the same message is, so
 the stream keeps one agent wake of the message on each subject whichever listeners decide it. Its
 project comes from
 the offer's read of the entry, or, where the offer made none, from one read within 2 s
 (`legionRegistryReadBound`), which can add 2 s to that delivery. The listener waits up to 2 s for
-the stream to store each copy. A report whose copies are both stored, or were stored already under
+the stream to store each copy. A report whose due copies are all stored, or were stored already under
 its key, logs INFO `listener agent wake reported`, counts `wake_reported`, and the message is
-acknowledged. A report the stream did not store both copies of sends the message back for the
+acknowledged. A report of which the stream did not store each due copy sends the message back for the
 same wait, and at the handler's last try the listener logs WARN `listener agent wake
 not stored` and acknowledges the message. A read of the record that does not answer is neither a
 record nor the lack of one: the message is sent back for the wait, the listener logs WARN
@@ -5810,6 +5826,7 @@ An exception's first try runs where the report is made.
 The wakes and `listener_ready` have theirs in the background, at most 64 at once (`wakeReportsInFlight`): one past them is kept untried, as one whose first try failed.
 A report whose first try failed logs WARN `listener report kept: NATS has not taken it yet, and it is tried until NATS does`, and one loop tries every kept report again: 250 ms after the first of them was kept, then after waits that double up to 15 s.
 A failed try ends that pass for the reports of the same path, JetStream or core NATS, and puts its report last, so one report that NATS cannot take yet holds back no other for long.
+A wake that waits for the list of private projects ("Wake subjects" below) ends no pass, since its failed try says nothing of NATS.
 
 No time limit ends a kept report.
 It ends in one of three ways:
@@ -5882,11 +5899,24 @@ it creates on the stream itself, `legion-go-<P>-kept`, filtered on
 
 ### Wake subjects
 
-The listener reports each wake of a released Legion pod on the shared wake subject, `notifications.legion.wake` (`bus.LegionWakeTopic`), which every Legion daemon reads.
+The listener reports each wake of a released Legion pod of a public project on the shared wake subject, `notifications.legion.wake` (`bus.LegionWakeTopic`), which every Legion daemon reads.
 Except under `ENVOY_LISTENER_ROLE=host`, it stores each report of a known project on that project's wake subject too, `notifications.legion.<project token>.wake`.
 The host listener shares its publishing grant with sessions and stores only the shared copy, so a refusal on the project subject cannot make it redeliver work it already woke.
-The shared copy goes first, with the report's key as its logical publication id and dedupe key.
-When the listener stores a project copy, it goes second, with logical publication id `<key>:<project subject>` (`bus.ForwardMsgID`).
+
+The wake of a private project, by its session's entry or by its role, goes on that project's own subject alone, `notifications.legion.<project token>.wake` (`wakeStore.subjects`).
+The grant of a listener with `ENVOY_LISTENER_ROLE=host` refuses that subject, so a wake that its routes report is given up with an ERROR line and counted as `refused`, and one of a stored message is not stored and ends with that message's last try.
+While any project is private or the listener holds no list, a wake names its topic only where that is a topic of the wake's own project or of a project that the list shows as public (`wakeStore.shownTopic`).
+So the wake of a public project's session that follows a private project's issue goes on both subjects without its topic, and so does one for a topic that tells no project, such as a GitHub repository's.
+The daemon resumes the session without the topic too.
+While the listener holds no list of private projects that it may act on, it stores a wake that names a project on the project's own subject and counts it as not stored, since it cannot tell whether the shared copy is due.
+A kept report is tried again until the listener can tell, or stops.
+The wake of a stored message is tried again at each later delivery of that message, and after the last one it stays on the project's own subject alone.
+The sweep's role wake has one try, and the next sweep raises it again.
+A listener that connects as a static NATS user reads no project as private, so it stores every wake as one of a public project.
+
+The event id and the dedupe key of a report are the hash of its key (`id.Keyed`), since a key can name another project's issue, role or repository.
+The shared copy goes first, with that hash as its logical publication id.
+When the listener stores a project copy, it goes second, with logical publication id `<hash>:<project subject>` (`bus.ForwardMsgID`).
 The bus derives each stored `Nats-Msg-Id` from that copy's operation kind and logical id when the key is configured, and otherwise uses its clear logical id.
 The two copies are one envelope but for its topic, which names the subject that stores the copy, so both carry one event id.
 Where the stream answers that it already held the shared copy, the project copy is the copy the stream holds, read by the sequence its answer names (`STREAM.MSG.GET`, which the listener's grant holds), so the copies match also where two listeners raced to store one keyed report.
@@ -5904,7 +5934,7 @@ Where neither read the entry, the wake makes one read within `legionRegistryRead
 The send route makes that read off its answer, so the read delays no answer.
 Each listener reads a followed-topic wake's session entry at most once in each five-minute interval (`followedWakeMemo.project`), within the same 2 s bound.
 
-A wake of no project the listener knows goes on `notifications.legion.wake` alone, and the listener counts it on `envoy_listener_wakes_without_project_total{kind,cause}`.
+A wake of no project the listener knows goes on `notifications.legion.wake` alone, except one whose role names a private project, and the listener counts it on `envoy_listener_wakes_without_project_total{kind,cause}`.
 The cause is `not_a_legion_role` for a role wake whose role names no Legion project, `no_entry` for an agent or followed-topic wake of a session the registry holds no entry for, and `unread` for one whose entry the listener could not read: a read that failed or ran past its bound, a registry that is not open, or an entry that does not decode or names no project token.
 Each listener counts each wake it decides, whether or not its publish then succeeds, so one message that the send route and two durables judge counts three times.
 The listener declares at its start, at 0, the five series that can occur (`wakesWithoutProjectSeries`): `role_message` with `not_a_legion_role`, and `agent_message` and `followed_topic` each with `no_entry` and with `unread`.
@@ -5918,19 +5948,20 @@ So the send route and the durable of every listener that decides one message sto
 The route derives the base from the request envelope at each answer that reports a wake: a stored send, a repeat, `404`, the delivery-mode `403`, connected-only `409` and a failed publish.
 A repeat reads no stored copy for its wake key; `requestRecord.held` identifies only the copy returned in its answer.
 The key is never the message's own stream message id (`bus.ForwardMsgID`): the wake subjects and the agent subjects are one stream, which would drop the wake as a duplicate of the message.
-The event id of every report is made of its key (`id.Keyed`).
 
 Every wake subject that the listener reports on is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
-The stream also takes a private project's wake subject, `private.<KEY>.notifications.legion.wake` (`bus.PrivateLegionWakeSubjects`), where the role service alone publishes: it stores the wake of a private project's role there, and on no other subject.
+The stream also takes a private project's wake subject, `private.<KEY>.notifications.legion.wake` (`bus.PrivateLegionWakeSubjects`), where the role service and the fan-out publish, and no listener does: each stores the wake of a private project there, and on no other subject.
 No session follows it, since a registration stores no topic outside `notifications.` (`sessionFilter`), and the durable acknowledges a message on it unread, without a delivery or a wake (`durableEndsUnread`).
 Each Legion daemon reads the shared subject, its project's public subject, `notifications.legion.<project token>.wake`, and its project's private one, `private.<KEY>.notifications.legion.wake`, each through a durable of its own.
 It applies a wake once by its event id, whichever of them it reads the wake on.
-A daemon that reads `notifications.legion.wake` alone gets every wake that a listener reports too.
+A daemon that reads `notifications.legion.wake` alone gets every wake of a public project that a listener reports too.
+Of a private project it gets only the wake of a session whose registry entry is missing or cannot be read.
+The listener knows no project for that wake, so it goes on the shared subject, and it names the session's id and no topic of a private project.
 The publish route refuses every wake subject to its callers (`bus.IsLegionWakeSubject`, "Listener API" above).
 
 ### Followed-topic wakes
 
-A shared listener also publishes a `followed_topic` report for a gone session that follows the message's subject, on `notifications.legion.wake` and on the wake subject of the project the session's Legion agent registry entry names ("Wake subjects" above); under `ENVOY_LISTENER_ROLE=host` it stores the shared copy alone.
+A shared listener also publishes a `followed_topic` report for a gone session that follows the message's subject, on the wake subjects of the project the session's Legion agent registry entry names ("Wake subjects" above).
 It finds both gone sessions whose interest rows still name this listener and sessions whose rows the reaper has stopped.
 A session's own publishes and messages on private stream subjects raise no followed-topic wake.
 Edge listeners raise none, and earlier listener releases do not report this wake.
