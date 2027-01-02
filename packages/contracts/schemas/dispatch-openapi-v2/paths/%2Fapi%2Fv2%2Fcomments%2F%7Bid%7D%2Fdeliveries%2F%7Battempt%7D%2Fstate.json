@@ -1,0 +1,265 @@
+{
+  "put": {
+    "description": "The attempt's session records that it took a direct post as its user's own turn, under a bearer credential, the session naming itself in actor, with the plugin's timing fields envoy_stored_at and plugin_receipt_to_accept_ms where it has them, and first_handling, the token of the listener's record of the attempt's first handoff to the session: a cookie caller and another session's attempt are 403 ACCEPT_FORBIDDEN, and 503 ENVOY_UNAVAILABLE where the Envoy listener does not say whether that session replaced the post's. One compare-and-set: only a post of a direct conversation written to that session itself, its one mention session:\u003cid\u003e, on no issue and no document, neither a broadcast's copy nor in a copy's thread (409 ACCEPT_NOT_DIRECT), that a person wrote (409 ACCEPT_NOT_WRITTEN_BY_PERSON) themselves, not an agent for them (409 ACCEPT_WRITTEN_BY_AGENT), sent as a Send or an Aside (409 ACCEPT_NOT_ASIDE_OR_STEER); only the post's latest attempt to that session (409 ACCEPT_SUPERSEDED), when no attempt of it was accepted before (409 ACCEPT_ALREADY_ACCEPTED), which a person requested (409 ACCEPT_NOT_REQUESTED_BY_PERSON), that person being the post's author (409 ACCEPT_NOT_REQUESTED_BY_AUTHOR), which did not fail (409 ACCEPT_FAILED). Dispatch takes a qualifying attempt within one minute of the delivery request. For an older attempt, first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this session, and that handoff must have occurred within the past minute. The header Prefer: wait=N says that the session still waits N whole seconds for the answer. Dispatch then waits for that record until one second before that time ends, counted from the request's arrival, and accepts nothing by the record after it. Connected-only deliveries (connected_only) and model or thinking switches expire one minute after the delivery request. Dispatch refuses an older attempt without eligible proof (409 ACCEPT_STALE). An attempt a Stop of the session withdrew that passes every check above is 409 ACCEPT_WITHDRAWN. A session that reports the post as saved says that its conversation already has it: the same checks hold, but no time limit, and first_handling is not read. Answers the attempt with accepted_at and accepted_as and the post's stored body under comment_id, and appends comment.accepted. A repeat of a take under its Idempotency-Key gets the first answer; one under another key answers 409 ACCEPT_ALREADY_ACCEPTED until the plugins read already_accepted. An attempt the post does not have is 404 DELIVERY_NOT_FOUND. A process of a build that has no such route answers it as no route.",
+    "operationId": "putApiV2CommentsByIdDeliveriesByAttemptState",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "attempt",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "Send once as a bare key or an RFC 9651 String. Quoted and bare spellings name the same logical key; replies echo this request's spelling. With invocation headers it is a step key, separate from plain keys. Required with invocation headers; otherwise optional.",
+        "schema": {
+          "pattern": "^[ \\t]*(?:[A-Za-z0-9._:-]{1,128}|\"[A-Za-z0-9._:-]{1,128}\")[ \\t]*$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Id",
+        "in": "header",
+        "description": "Opaque, case-sensitive invocation id in the key alphabet. Send once together with Dispatch-Invocation-Digest and a valid Idempotency-Key. Omit both invocation headers for a plain keyed write.",
+        "schema": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Digest",
+        "in": "header",
+        "description": "The caller's SHA-256 of the invocation's inputs: exactly 64 ASCII hexadecimal digits, compared byte-for-byte including case. Send once together with Dispatch-Invocation-Id and a valid Idempotency-Key. A different digest for the same live invocation is 422 KEY_REUSED and runs nothing.",
+        "schema": {
+          "maxLength": 64,
+          "pattern": "^[0-9A-Fa-f]{64}$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "discriminator": {
+              "mapping": {
+                "accepted": "#/components/schemas/AcceptDeliveryStateInput",
+                "saved": "#/components/schemas/AcceptDeliveryStateInput"
+              },
+              "propertyName": "state"
+            },
+            "oneOf": [
+              {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/AcceptDeliveryStateInput"
+                  },
+                  {
+                    "properties": {
+                      "state": {
+                        "enum": [
+                          "accepted",
+                          "saved"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/AcceptedCommentDelivery"
+            }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "bearer",
+    "x-refusal-codes": {
+      "ACCEPT_ALREADY_ACCEPTED": 409,
+      "ACCEPT_FAILED": 409,
+      "ACCEPT_FORBIDDEN": 403,
+      "ACCEPT_NOT_ASIDE_OR_STEER": 409,
+      "ACCEPT_NOT_DIRECT": 409,
+      "ACCEPT_NOT_REQUESTED_BY_AUTHOR": 409,
+      "ACCEPT_NOT_REQUESTED_BY_PERSON": 409,
+      "ACCEPT_NOT_WRITTEN_BY_PERSON": 409,
+      "ACCEPT_STALE": 409,
+      "ACCEPT_SUPERSEDED": 409,
+      "ACCEPT_WITHDRAWN": 409,
+      "ACCEPT_WRITTEN_BY_AGENT": 409,
+      "ACTOR_KIND": 400,
+      "ACTOR_SESSION_MISMATCH": 403,
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "COMMENT_NOT_FOUND": 404,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "DELIVERY_NOT_FOUND": 404,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "EDIT_QUEUE_FULL": 429,
+      "ENVOY_UNAVAILABLE": 503,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "ID_AMBIGUOUS": 409,
+      "INTERNAL": 500,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
+      "STATE_INVALID": 400,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
+    },
+    "x-write-scope": "session"
+  }
+}

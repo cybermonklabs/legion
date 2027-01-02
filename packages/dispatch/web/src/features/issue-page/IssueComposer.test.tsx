@@ -2,10 +2,10 @@ import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn } from
 import type {
   Actor,
   Agent,
+  CommentDelivery,
   CommentWithTrees,
   IssueAskRow,
   IssueDetails,
-  MessageRead,
 } from "@legion/contracts";
 import type { CollaboratorV2 } from "@legion/contracts/dispatch-api-v2";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
@@ -19,7 +19,6 @@ import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correctio
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lostThenRefused } from "../../__tests__/late-endings";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { untilUploadRefused, uploadLostThenRefused } from "../../__tests__/refused-before-key";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import { issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
@@ -29,6 +28,7 @@ import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { issueDocumentCommentKey } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -36,6 +36,7 @@ import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
 import { refPickerFakeClockTest, settleRefPickerSearch } from "../refs/ref-picker-fixture";
+import { quoteInto } from "../threads/quote-reply";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import {
   ALICE,
@@ -57,7 +58,6 @@ import {
   KEY,
   keptLines,
   keptReplyLine,
-  messageNode,
   node,
   outline,
   outlineRewritten,
@@ -496,7 +496,7 @@ const REWRITTEN_AGAIN = "The page draws **a single** box, at the foot.";
 
 function messageOutline(): TreeNode {
   const root = outline();
-  return { ...root, children: [...root.children, messageNode("message-1", BOB, "A message")] };
+  return { ...root, children: [...root.children, commentNode("message-1", BOB, "A message")] };
 }
 
 function goneLead(kind: keyof typeof COMPOSER_ANSWER_WORDS.gone_reply.before, author: string) {
@@ -516,8 +516,8 @@ const GONE_TARGETS = [
   {
     drawn: messageOutline,
     gone: () => outlineWithout("message-1", messageOutline()),
-    kept: keptReplyLine("bob", "message"),
-    lead: goneLead("message", "bob"),
+    kept: keptReplyLine("bob", "comment"),
+    lead: goneLead("comment", "bob"),
     name: "a reply kept for a message a read then deletes",
     row: "message-1",
   },
@@ -641,10 +641,10 @@ test("a statement draft that goes takes its kept line with it while drafts kept 
   await page.press(user, "spec#b-r1", "r");
   await waitFor(() => expect(page.writer().statement?.row).toBe("spec#b-r1"));
   expect({ aimed, back: { field: writeField().value, kept: keptLines() } }).toEqual({
-    aimed: [KEPT_FOR_STATEMENT, keptReplyLine("bob", "message"), KEPT_FOR_STATEMENT],
+    aimed: [KEPT_FOR_STATEMENT, keptReplyLine("bob", "comment"), KEPT_FOR_STATEMENT],
     back: {
       field: "On the first statement",
-      kept: [keptReplyLine("bob", "message"), KEPT_FOR_STATEMENT],
+      kept: [keptReplyLine("bob", "comment"), KEPT_FOR_STATEMENT],
     },
   });
 });
@@ -655,6 +655,12 @@ function plannerOutline(): TreeNode {
     ...root,
     children: [...root.children, commentNode("comment-3", PLANNER, "The relay is fixed")],
   };
+}
+
+function plannerThread(): CommentWithTrees {
+  return commentRecord("message-1", BOB, "A message", {
+    mentions: [{ delivery: "steer", session_id: PLANNER.id, target: `session:${PLANNER.id}` }],
+  });
 }
 
 function renderWithPlannerComment() {
@@ -688,6 +694,138 @@ test("a Reply on a person's comment after one on an agent's takes the agent's me
   expect(input).toEqual({ body: "Thanks", reply_to: "comment-1" });
   expect(draft).toBe("");
 });
+
+test("a Reply in the thread of an old message whose mention only an edit gave names nobody", async () => {
+  const user = userEvent.setup();
+  const createComment = stub(
+    spyOn(api, "createComment").mockResolvedValue(commentRecord("comment-9", ALICE, "Thanks"))
+  );
+  reads.comments.push(
+    commentRecord("comment-3", ALICE, "Run the relay checks", {
+      moved: true,
+      mentions: [
+        {
+          added_at: "2026-10-12T00:30:00Z",
+          delivery: "steer",
+          session_id: "later",
+          target: "session:later",
+        },
+      ],
+    })
+  );
+  const root = outline();
+  const page = renderPage(
+    {},
+    {
+      ...root,
+      children: [...root.children, commentNode("comment-3", ALICE, "Run the relay checks")],
+    }
+  );
+  await page.press(user, "comment-3", "r");
+  await waitFor(() => expect(writeField()).toHaveFocus());
+  await user.keyboard("Thanks{Enter}");
+  await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+  expect(createComment.mock.calls[0]?.slice(0, 2)).toEqual([
+    KEY,
+    { body: "Thanks", reply_to: "comment-3" },
+  ]);
+});
+
+test("a reply into an agent thread that begins with /btw goes as BTW to the mention the root was written with", async () => {
+  const user = userEvent.setup();
+  const target = `session:${PLANNER.id}`;
+  const createComment = stub(
+    spyOn(api, "createComment").mockResolvedValue(commentRecord("comment-9", ALICE, "Ship it."))
+  );
+  reads.comments.push(
+    commentRecord("comment-3", ALICE, "Run the relay checks", {
+      addressed_to: target,
+      moved: true,
+      mentions: [
+        { delivery: "steer", session_id: PLANNER.id, target },
+        {
+          added_at: "2026-10-12T00:30:00Z",
+          delivery: "steer",
+          session_id: "later",
+          target: "session:later",
+        },
+      ],
+    })
+  );
+  const root = outline();
+  const page = renderPage(
+    {},
+    {
+      ...root,
+      children: [...root.children, commentNode("comment-3", ALICE, "Run the relay checks")],
+    }
+  );
+  await page.press(user, "comment-3", "r");
+  await waitFor(() => expect(writeField()).toHaveFocus());
+  expect(writeField().value, "the line wrote the root's mention in front of the words").toBe("");
+  await user.keyboard("/btw Ship it.{Enter}");
+  await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+  const [key, input] = createComment.mock.calls[0] ?? [];
+  expect(key).toBe(KEY);
+  expect(input).toEqual({
+    body: "Ship it.",
+    delivery: "btw",
+    mentions: [{ target }],
+    reply_to: "comment-3",
+  });
+});
+
+// If this test fails because it is brittle, delete it.
+test.each([
+  ["btw", ["aside", "btw", "steer"], "btw"],
+  ["aside", ["aside", "btw", "steer"], "aside"],
+  ["steer", ["aside", "btw"], "btw"],
+] as const)(
+  "a plain reply on the issue page after a %s to a session taking %j goes as %s",
+  async (last, capabilities, delivery) => {
+    const user = userEvent.setup();
+    const target = `session:${PLANNER.id}`;
+    const createComment = stub(
+      spyOn(api, "createComment").mockResolvedValue(commentRecord("comment-9", ALICE, "Ship it."))
+    );
+    reads.comments.push(
+      commentRecord("comment-3", ALICE, "Run the relay checks", {
+        addressed_to: target,
+        mentions: [{ delivery: "aside", session_id: PLANNER.id, target }],
+      }),
+      commentRecord("comment-4", ALICE, "The slow ones too", {
+        deliveries: [
+          {
+            created_at: "2026-10-12T01:00:00Z",
+            delivery: last,
+            session_id: PLANNER.id,
+            target,
+          } as CommentDelivery,
+        ],
+        reply_to: "comment-3",
+      })
+    );
+    const root = outline();
+    const page = renderPage(
+      {},
+      {
+        ...root,
+        children: [...root.children, commentNode("comment-3", ALICE, "Run the relay checks")],
+      }
+    );
+    await listen(page.client, [plannerAgent({ capabilities: [...capabilities] })]);
+    await page.press(user, "comment-3", "r");
+    await waitFor(() => expect(writeField()).toHaveFocus());
+    await user.keyboard("Ship it.{Enter}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.[1]).toEqual({
+      body: "Ship it.",
+      delivery,
+      mentions: [{ target }],
+      reply_to: "comment-3",
+    });
+  }
+);
 
 test("ending a reply to an agent's comment takes the agent's mention out of the box", async () => {
   const user = userEvent.setup();
@@ -1157,6 +1295,54 @@ test("the writer's answer, its change and an option's press open nothing in the 
   }
 });
 
+test.each([
+  [
+    "a reply",
+    (writer: OutlineWriter) => writer.replyTo(BOBS_COMMENT),
+    undefined,
+    replyingTo("bob", "comment"),
+  ],
+  [
+    "an edit",
+    (writer: OutlineWriter) => writer.edit("comment-2", "My own words"),
+    undefined,
+    targetNamed(CONTROL_LABELS.editing, READER, "comment"),
+  ],
+  [
+    "an answer",
+    (writer: OutlineWriter) => writer.answerNode(askNode("ask-1", "open")),
+    "ask-1",
+    null,
+  ],
+  [
+    "a change of answer",
+    (writer: OutlineWriter) => writer.changeAnswer(askNode("ask-2", "answered")),
+    "ask-2",
+    null,
+  ],
+  [
+    "an option",
+    (writer: OutlineWriter) => writer.pick(askNode("ask-1", "open"), "Yes"),
+    "ask-1",
+    null,
+  ],
+] as const)(
+  "%s started while a quote of a document is open takes the quote's place in the box",
+  async (_start, press, askId, target) => {
+    const page = renderPage();
+    act(() => quoteInto(issueDocumentCommentKey(KEY, true), ["Quoted words"]));
+    await waitFor(() => expect(writeField().value).toBe("> Quoted words\n\n"));
+    expect(page.writer().documentQuote.active).toBe(true);
+
+    await act(async () => press(page.writer()));
+
+    expect(page.writer().documentQuote.active).toBe(false);
+    expect(page.writer().answer?.askId).toBe(askId);
+    await waitFor(() => expect(targetWords()).toBe(target));
+    expect(writeField().value).toBe("");
+  }
+);
+
 test("an edit saves the comment's words", async () => {
   const user = userEvent.setup();
   const saveCommentBody = stub(
@@ -1387,26 +1573,26 @@ for (const [write, aim, words] of [
     "a reply to bob's message in a thread aimed at the planner",
     async (page, user) => {
       act(() => {
-        page.client.setQueryData(["issue-messages", KEY], [plannerThread()]);
+        page.client.setQueryData(["comments", KEY], [...reads.comments, plannerThread()]);
       });
       await page.press(user, "message-1", "r");
-      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "message")));
+      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "comment")));
     },
-    "not told",
+    "kept",
   ],
   [
     "a reply to bob's message in a thread aimed at nobody",
     async (page, user) => {
       act(() => {
         page.client.setQueryData(
-          ["issue-messages", KEY],
-          [{ ...plannerThread(), message: { ...plannerThread().message, target: null } }]
+          ["comments", KEY],
+          [...reads.comments, { ...plannerThread(), mentions: [] }]
         );
       });
       await page.press(user, "message-1", "r");
-      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "message")));
+      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "comment")));
     },
-    "not told",
+    "kept",
   ],
   [
     "a question",
@@ -1993,7 +2179,7 @@ test("the target line names the entry by its author and its kind, and draws none
   const page = renderPage({}, messageOutline());
   for (const { author, kind, row, words } of [
     { author: "bob", kind: "comment", row: "comment-1", words: "Earlier words" },
-    { author: "bob", kind: "message", row: "message-1", words: "A message" },
+    { author: "bob", kind: "comment", row: "message-1", words: "A message" },
     { author: "carol", kind: "ask", row: "ask-1", words: "Question ask-1?" },
   ] as const) {
     await page.press(user, row, "r");
@@ -2204,25 +2390,6 @@ const UNTITLED_TESTER: CollaboratorV2 = {
   reasons: [],
   session_id: "untitled-tester",
 };
-
-function plannerThread(): MessageRead {
-  return {
-    message: {
-      ...messageCorrectionFields(),
-      author: BOB,
-      body: "A message",
-      broadcast_id: null,
-      created_at: "2026-11-05T00:00:00Z",
-      deliveries: [],
-      id: "message-1",
-      in_reply_to: null,
-      issue_key: KEY,
-      reply_block: null,
-      target: `session:${PLANNER.id}`,
-    },
-    replies: [],
-  };
-}
 
 const JUST_NOW = "just now";
 

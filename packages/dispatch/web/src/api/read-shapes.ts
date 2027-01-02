@@ -1,4 +1,4 @@
-import type { Artifact } from "@legion/contracts";
+import type { Artifact, CommentWithTrees } from "@legion/contracts";
 import type {
   ArtifactV2,
   CollaboratorV2,
@@ -10,6 +10,14 @@ import type {
 export type DispatchUser = Pick<SignedInUserV2, "login">;
 
 export type ShownArtifact = Artifact | ArtifactV2;
+
+/** A post of an agent's conversation, which the routes of either API version answer. */
+export type AgentComment = CommentWithTrees & { send_request_key?: string };
+
+export type AgentCommentRow = AgentComment & {
+  replies: AgentComment[] | null;
+  unread: boolean;
+};
 
 export interface ProjectDefaultAssignee {
   readonly assignee: string;

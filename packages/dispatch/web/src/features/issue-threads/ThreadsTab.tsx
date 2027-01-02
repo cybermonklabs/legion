@@ -633,7 +633,7 @@ function ThreadsOfIssue({
     opened?.kind === "missing" && record !== undefined ? rowsSeen.current.get(record) : undefined;
   const { hold: holdWithdrawn, withdrawn } = useWithdrawnItems({
     idOf: threadsRowId,
-    itemQuery: threadsItemQuery(issueKey),
+    itemQuery: threadsItemQuery,
     lists: issueThreadLists(issueKey),
   });
   const closedOf = (row: ThreadsRow) =>

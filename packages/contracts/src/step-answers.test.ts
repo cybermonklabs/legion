@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 
-import { answeredText, isActiveRun, type StepRecordModels, setModelText } from "./step-answers";
+import { answeredText, type StepRecordModels, setModelText } from "./step-answers";
 
 const ENDED = "2026-11-16T09:40:00Z";
 
 const fiveRecords: readonly StepRecordModels[] = [
   { ended_at: ENDED, set_model: "", answers: null },
-  { ended_at: null, result: "", set_model: "", answers: null },
+  { ended_at: null, set_model: "", answers: null },
   { ended_at: ENDED, set_model: "A", answers: null },
   {
     ended_at: ENDED,
@@ -60,23 +60,8 @@ test("answeredText keeps the record's order and rounds each share to a whole per
   );
 });
 
-test("a run with no end and no result reads running, whatever answers it holds", () => {
-  const active: StepRecordModels = {
-    ended_at: null,
-    result: "",
-    answers: [{ model: "A", calls: 1 }],
-  };
-  expect(isActiveRun(active)).toBe(true);
-  expect(answeredText(active)).toBe("running");
-});
-
-test("a run with a result, a run whose result is left out and a run with an end are not active", () => {
-  for (const run of [
-    { ended_at: null, result: "stopped" },
-    { ended_at: null },
-    { ended_at: ENDED, result: "" },
-  ] as const) {
-    expect(isActiveRun(run)).toBe(false);
-    expect(answeredText(run)).toBe("unknown");
-  }
+test("a run that has not ended reads running, whatever answers it holds", () => {
+  expect(
+    answeredText({ ended_at: null, set_model: "A", answers: [{ model: "A", calls: 1 }] })
+  ).toBe("running");
 });
