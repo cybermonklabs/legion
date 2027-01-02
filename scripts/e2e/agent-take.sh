@@ -83,6 +83,21 @@ within() {
 }
 # keep NAME: saves JSON from standard input as $dir/NAME.json, and fails on no JSON, null or false.
 keep() { jq -e . >"$dir/$1.json.new" && mv "$dir/$1.json.new" "$dir/$1.json"; }
+# maybe NAME COMMAND...: saves the JSON that COMMAND prints as $dir/NAME.json, or null when COMMAND fails; its errors go
+# to $dir/NAME.err.
+maybe() {
+  local name=$1
+  shift
+  if "$@" 2>"$dir/$name.err" | jq -e . >"$dir/$name.json.new" 2>>"$dir/$name.err"; then
+    mv "$dir/$name.json.new" "$dir/$name.json"
+  else
+    echo null >"$dir/$name.json"
+  fi
+}
+# published_of: the messages that the copy's Envoy door passed on and that name the team or the source.
+published_of() {
+  { st team read "$team" published && st source read "$source" published; } | jq -es 'add | unique_by([.to, .key])'
+}
 
 end_run() {
   local status=$?
@@ -328,9 +343,10 @@ count() {
   st source read "$source" work | keep "$name-source" || unknown "the source's workflow cannot be read ($name)"
   st team read "$team" agents | keep "$name-agents" || unknown "the team's agents cannot be read ($name)"
   st team read "$team" claims | keep "$name-claims" || unknown "the team's claims cannot be read ($name)"
-  { st team read "$team" published && st source read "$source" published; } | jq -es 'add | unique_by([.to, .key])' |
-    keep "$name-published" || unknown "the daemon's messages cannot be read ($name)"
-  st team read "$team" conversation architect | keep "$name-talk" || unknown "the architect's conversation cannot be read ($name)"
+  # The messages: what the Envoy door of the copy passed on, and the architect's conversation. Either reading can be
+  # missing (agent-staging.ts reads only the conversations of Claude Code), and then it counts as null, not as zero.
+  maybe "$name-published" published_of
+  maybe "$name-talk" st team read "$team" conversation architect
   jq -Rc --arg since "$since" --arg prefix "/api/v2/issues/$source/tasks/" '
     fromjson? | select(.message == "dispatch: request" and .method == "POST" and (.path | startswith($prefix)) and .time[0:19] >= $since[0:19]) |
     {time, write: (.route | split("/{task}/")[1]), status, caller}' "$dispatch_log" | jq -s . |
@@ -367,8 +383,8 @@ count() {
       closes: done("release/close"),
       opens: done("release/open"),
       queued: $daemon[0].queued,
-      sent: ([$published[0][] | select((.status // 999) < 300 and (tostring | contains($said)))] | length),
-      heard: ([$talk[0][] | select(.kind == "message" and ((.text // "") | contains($said)))] | length),
+      sent: (if $published[0] == null then null else [$published[0][] | select((.status // 999) < 300 and (tostring | contains($said)))] | length end),
+      heard: (if $talk[0] == null then null else [$talk[0][] | select(.kind == "message" and ((.text // "") | contains($said)))] | length end),
       processes: ($programs[$slot].count // 0),
       pids: ($programs[$slot].pids // []),
       listed: ([$agents[0][] | select(.agent == $slot and (.pids | length) > 0)] | length),
@@ -393,8 +409,8 @@ else
       jq -e --arg task "$task" 'any(.tasks[]; .key == $task and .ready and .closed_at == null and (.attempt // "") == "")' "$dir/source-now.json" >/dev/null
   }
   heard() {
-    st team read "$team" conversation architect >"$dir/architect-now.json" 2>/dev/null &&
-      jq -e --arg said "$told_text" 'any(.[]; .kind == "message" and (.text // "" | contains($said)))' "$dir/architect-now.json" >/dev/null
+    { st team read "$team" published; st source read "$source" published; st team read "$team" conversation architect; } 2>/dev/null |
+      jq -se --arg said "$told_text" 'any(.[] | .[]?; tostring | contains($said))' >/dev/null
   }
   within 900 "the task is open again" gave_back || say "the task is not open again after 900 seconds"
   within 600 "the architect heard it" heard || say "the architect's conversation has no such message after 600 seconds"
@@ -446,7 +462,8 @@ else
     elif [$f, $l] | any(.launches != 0 or .processes != 0) then "FAIL the daemon launched the task that it could not start: \($all)"
     elif $f.grants != 1 or $f.released != 1 then "FAIL the daemon did not record one release of the attempt: \($all)"
     elif $f.closes != 1 or $f.opens != 1 then "FAIL Dispatch did not get one release close and one release open: \($all)"
-    elif $f.sent != 1 or $f.heard != 1 or $f.queued != 0 then "FAIL the architect was not told exactly once: \($all)"
+    elif $f.sent == null and $f.heard == null then "UNKNOWN neither the Envoy messages nor the architect'"'"'s conversation can be read: \($all)"
+    elif ($f.sent != null and $f.sent != 1) or ($f.heard != null and $f.heard != 1) or $f.queued != 0 then "FAIL the architect was not told exactly once: \($all)"
     elif ($f | counted) != ($l | counted) then "FAIL the restart and the second delivery changed the counts: \($all)"
     else "PASS the task went back open once and the architect heard it once, also after a restart and a second delivery: \($all)" end')
 fi
