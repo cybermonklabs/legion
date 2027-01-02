@@ -70,11 +70,12 @@ func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 		},
 		{
 			function:  "check_scope_owe_document_role",
-			statement: `update artifacts set role = null where id = 'd0000000-0000-4000-8000-000000000001'`,
+			statement: `update artifacts set role = 'plan' where id = 'd0000000-0000-4000-8000-000000000001'`,
 			want:      "HIDDEN-1",
 		},
 		{
 			function:  "check_scope_owe_document_retirement",
+			seed:      `update artifacts set role = null where id = 'd0000000-0000-4000-8000-000000000001'`,
 			statement: `insert into artifact_retirements (artifact_id) values ('d0000000-0000-4000-8000-000000000001')`,
 			want:      "HIDDEN-1",
 		},

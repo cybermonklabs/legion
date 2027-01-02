@@ -3,16 +3,15 @@
 package checks_test
 
 import (
-	"errors"
 	"maps"
 	"net/http"
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const documentRoleNotes = "# Notes\n\n" + "A note on the change.\n"
@@ -23,8 +22,8 @@ func requireDocumentRoleSet(t *testing.T, rig *testserver.CheckStatesRig, step, 
 	var checks []string
 	err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(check_artifact_id::text, ''), checks from check_state_sets
 		where issue_key = $1 and repo = $2 and head_sha = $3`, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1).Scan(&held, &checks)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("%s: read the checks at %.7s: %v", step, apitest.EachHeadH1, err)
+	if err != nil {
+		t.Fatalf("%s: read the set of checks at %.7s: %v", step, apitest.EachHeadH1, err)
 	}
 	if held != artifact || !slices.Equal(checks, want) {
 		t.Fatalf("%s: the checks at %.7s are %v of document %q, want %v of document %q", step, apitest.EachHeadH1, checks, held, want, artifact)
@@ -153,6 +152,76 @@ func TestARetirementThatChangesNoVerificationDocumentMarksNone(t *testing.T) {
 	rig.Exec(t, `insert into artifact_retirements (artifact_id) values ($1)`, rig.Verification)
 	requireDocumentRoleMarks(t, rig, "a write of the Verification document's retirement's row-security keys alone", false,
 		documentRoleWrite(t, rig, `update artifact_retirements set project_key = project_key, owner = owner, parties = parties where artifact_id = $1`, rig.Verification))
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARetirementBesideARoleWriteInFlightLeavesAMarkOfItsOwn(t *testing.T) {
+	t.Parallel()
+	for _, retirement := range []struct{ name, before, write string }{
+		{"the retirement of verification.md", "", `insert into artifact_retirements (artifact_id) values ($1)`},
+		{"the end of the retirement of verification.md", `insert into artifact_retirements (artifact_id) values ($1)`,
+			`delete from artifact_retirements where artifact_id = $1`},
+	} {
+		t.Run(retirement.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
+			rig.Exec(t, `update artifacts set role = 'plan' where id = $1`, rig.Verification)
+			if retirement.before != "" {
+				rig.Exec(t, retirement.before, rig.Verification)
+			}
+			role, err := rig.Database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the role write: %v", err)
+			}
+			defer role.Rollback(ctx)
+			if _, err := role.Exec(ctx, `update artifacts set role = null where id = $1`, rig.Verification); err != nil {
+				t.Fatalf("clear the role of verification.md: %v", err)
+			}
+			retire, err := rig.Database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin %s: %v", retirement.name, err)
+			}
+			defer retire.Rollback(ctx)
+			pid := retire.Conn().PgConn().PID()
+			written := make(chan error, 1)
+			go func() {
+				_, err := retire.Exec(ctx, retirement.write, rig.Verification)
+				written <- err
+			}()
+			var writeErr error
+			ended := testwait.Until(t, retirement.name+" to queue behind the role write in flight, or to end", func() (bool, bool) {
+				select {
+				case writeErr = <-written:
+					return true, true
+				default:
+				}
+				queued, err := storetest.QueuedBehind(ctx, role, pid)
+				if err != nil {
+					writeErr = err
+					return true, true
+				}
+				return false, queued
+			})
+			if err := role.Commit(ctx); err != nil {
+				t.Fatalf("commit the role write: %v", err)
+			}
+			if !ended {
+				writeErr = <-written
+			}
+			if writeErr != nil {
+				t.Fatalf("%s: %v", retirement.name, writeErr)
+			}
+			marks, _ := documentRoleScopeMarks(t, rig)
+			if err := retire.Commit(ctx); err != nil {
+				t.Fatalf("commit %s: %v", retirement.name, err)
+			}
+			if after, _ := documentRoleScopeMarks(t, rig); after <= marks {
+				t.Errorf("%s, which committed after a role write in flight left verification.md no role, left %d check scope marks of %s, from %d, want a mark of its own",
+					retirement.name, after, rig.Issue, marks)
+			}
+		})
+	}
 }
 
 // The removal route removes an empty document that plays no role: where an older build left the
