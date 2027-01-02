@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"testing"
@@ -157,6 +158,74 @@ func TestTheV2DocumentListsTellAStandingFileNameFromARetiredSlug(t *testing.T) {
 			t.Fatalf("give the standing document the retired one's file name: %v", err)
 		}
 		requireListed("replaced", byName, []string{replacement.ID}, "")
+	}
+}
+
+func TestAnIssuesListAnswersTheDocumentsOfSeveralSlugsInOneRead(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateReferenceAPIProject(t, handler, "RDS")
+	issue := apitest.CreateSpecIssue(t, handler, "RDS", "The spec.\n")
+	ids := map[string]string{"spec": issue.PrimaryArtifactID}
+	slugs := map[string]string{"spec": "spec"}
+	for _, name := range []string{"notes.md", "plan.md", "twin-a.md", "twin-b.md", "left.md", "retired.md"} {
+		document := testserver.UploadIssueDocument(t, handler, issue.Key, name, "The document "+name+".\n")
+		ids[name], slugs[name] = document.ID, document.Slug
+	}
+	testserver.SettlePendingDocuments(t, database, served)
+	if _, err := database.Pool.Exec(t.Context(), `update artifacts set name = 'twin.md' where id = any($1::uuid[])`,
+		[]string{ids["twin-a.md"], ids["twin-b.md"]}); err != nil {
+		t.Fatalf("give two documents one file name: %v", err)
+	}
+	apitest.RetireTestDocument(t, database, ids["retired.md"])
+	other := apitest.CreateSpecIssue(t, handler, "RDS", "Another issue's spec.\n")
+
+	list := "/api/v2/issues/" + issue.Key + "/artifacts?"
+	for _, read := range []struct {
+		what  string
+		slugs []string
+		want  []string
+	}{
+		{"two slugs", []string{slugs["plan.md"], "spec"}, []string{"spec", "plan.md"}},
+		{"a slug and a file name", []string{slugs["notes.md"], "plan.md"}, []string{"notes.md", "plan.md"}},
+		{"a slug that nothing has", []string{slugs["notes.md"], "no-such-document"}, []string{"notes.md"}},
+		{"no slug that anything has", []string{"no-such-document", "nor-this"}, nil},
+		{"two documents of one file name", []string{"twin.md", "spec"}, []string{"spec", "twin-a.md", "twin-b.md"}},
+		{"one document by its slug and its file name", []string{slugs["notes.md"], "notes.md"}, []string{"notes.md"}},
+		{"a retired document by its slug", []string{slugs["retired.md"], "spec"}, []string{"spec", "retired.md"}},
+		{"a retired document by its file name", []string{"retired.md", "spec"}, []string{"spec"}},
+		{"an empty slug beside one", []string{"", "spec"}, []string{"spec"}},
+	} {
+		target := list + url.Values{"slug": read.slugs}.Encode()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: GET %s: %d %s", read.what, target, response.Code, response.Body.String())
+		}
+		page := apitest.DecodeBody[core.PageForTest[model.Artifact]](t, response)
+		var got, want []string
+		for _, row := range page.Items {
+			got = append(got, row.ID)
+		}
+		for _, name := range read.want {
+			want = append(want, ids[name])
+		}
+		if !slices.Equal(got, want) || page.Total != len(want) {
+			t.Errorf("%s: GET %s lists %v of %d, want %v; the other issue's spec is %s", read.what, target, got, page.Total, want, other.PrimaryArtifactID)
+		}
+	}
+
+	most := slices.Repeat([]string{"spec"}, contracts.ReferenceTargetsMax)
+	for _, read := range []struct {
+		slugs  []string
+		status int
+		code   string
+	}{{most, http.StatusOK, ""}, {append(slices.Clone(most), "spec"), http.StatusBadRequest, "CAP_EXCEEDED"}} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, list+url.Values{"slug": read.slugs}.Encode(), nil, "alice")
+		if code := apitest.DecodeBody[struct {
+			Code string `json:"code"`
+		}](t, response).Code; response.Code != read.status || code != read.code {
+			t.Errorf("a list of %d slugs answers %d %q, want %d %q", len(read.slugs), response.Code, code, read.status, read.code)
+		}
 	}
 }
 
