@@ -1,5 +1,5 @@
 Fault: the second member of released-and-closed hits its real Go test deadline after the first member passes
-Expect: TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive/closed-root-child \(//scripts:parent_waits_released_and_closed_test\): timed out
+Expect: TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive/closed-root-child \(//scripts:parent_waits_released_and_closed_test\): timed out after released-child passed
 diff --git a/scripts/e2e/parent-waits.sh b/scripts/e2e/parent-waits.sh
 --- a/scripts/e2e/parent-waits.sh
 +++ b/scripts/e2e/parent-waits.sh
