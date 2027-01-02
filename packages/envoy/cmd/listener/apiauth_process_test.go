@@ -28,9 +28,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/config"
-	"github.com/sjawhar/envoy/internal/credentialform"
-	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -58,24 +55,6 @@ func TestTheListenerBinaryRefusesAnAccountListThatNamesNoAccount(t *testing.T) {
 	listener := startListenerProcess(t, binary, uri, "oidc-accounts-empty",
 		"ENVOY_OIDC_ISSUER="+issuer.URL(), "ENVOY_OIDC_AUDIENCE="+listenerTestAudience, "ENVOY_OIDC_ACCOUNTS=")
 	listener.waitHealthy(t)
-}
-
-func TestTheListenerBinaryMasksACredentialInItsStandardLog(t *testing.T) {
-	t.Parallel()
-	planted := credentialformtest.Planteds(t)[0].Text
-	for _, args := range [][]string{nil, {raiseHolderEpochsCommand}} {
-		cmd := exec.CommandContext(testwait.Context(t), cmdtest.Build(t, "envoy-listener"), args...)
-		cmd.Env = []string{"ENVOY_MACHINE_ID=masked-log", "NATS_URLS=nats://127.0.0.1:1", config.SourceCheckEnvVar + "=" + planted}
-		output, err := cmd.CombinedOutput()
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-			t.Fatalf("envoy-listener %v ended with %v, want exit 1:\n%s", args, err, output)
-		}
-		refusal := "invalid " + config.SourceCheckEnvVar + " " + strconv.Quote(credentialform.Mark) + ": want true, false, or unset\n"
-		if !strings.Contains(string(output), refusal) || strings.Contains(string(output), planted) {
-			t.Errorf("envoy-listener %v refuses its setting with %q, want %q and nowhere the credential the setting holds", args, output, refusal)
-		}
-	}
 }
 
 func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.T) {

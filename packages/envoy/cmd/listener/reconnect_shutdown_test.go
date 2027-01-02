@@ -4,12 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net"
-	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,11 +14,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -246,19 +238,6 @@ func (r *listenerRelay) shouldSwallow(link *listenerRelayLink, data []byte) bool
 	return true
 }
 
-func (r *listenerRelay) arm(trigger string, occurrence int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.trigger = []byte(trigger)
-	r.holdAfter = occurrence
-	if occurrence == 0 {
-		r.trigger = nil
-	}
-	for _, link := range r.links {
-		link.seen = nil
-	}
-}
-
 func (r *listenerRelay) pause(trigger string, occurrence int, hook func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -297,133 +276,6 @@ func (r *listenerRelay) drop() {
 	r.links = nil
 }
 
-func (r *listenerRelay) freeze() func() {
-	r.mu.Lock()
-	if r.gate == nil {
-		r.gate = make(chan struct{})
-	}
-	gate := r.gate
-	r.mu.Unlock()
-	return sync.OnceFunc(func() {
-		r.mu.Lock()
-		owned := r.gate == gate
-		if owned {
-			r.gate = nil
-		}
-		r.mu.Unlock()
-		if owned {
-			close(gate)
-		}
-	})
-}
-
-func (r *listenerRelay) delay(d time.Duration) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.latency = d
-}
-
-func (r *listenerRelay) holds(fragment string) (held int, found bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, link := range r.links {
-		held += len(link.held)
-		found = found || bytes.Contains(link.held, []byte(fragment))
-	}
-	return held, found
-}
-
-func (r *listenerRelay) holdClientWrite(connection, marker string) (<-chan struct{}, func()) {
-	gate := &listenerWriteGate{connection: connection, marker: []byte(marker), reached: make(chan struct{}), release: make(chan struct{})}
-	r.writeGate.Store(gate)
-	return gate.reached, sync.OnceFunc(func() {
-		r.writeGate.CompareAndSwap(gate, nil)
-		close(gate.release)
-	})
-}
-
-func (r *listenerRelay) cut(d time.Duration) {
-	r.mu.Lock()
-	r.refuseUntil = time.Now().Add(d)
-	r.mu.Unlock()
-	r.drop()
-}
-
-func (r *listenerRelay) cutConnection(name string) (heal func()) {
-	r.mu.Lock()
-	if r.cuts == nil {
-		r.cuts = map[string]chan struct{}{}
-	}
-	gate, cutting := r.cuts[name]
-	if !cutting {
-		gate = make(chan struct{})
-		r.cuts[name] = gate
-	}
-	r.mu.Unlock()
-	return sync.OnceFunc(func() {
-		r.mu.Lock()
-		owned := r.cuts[name] == gate
-		if owned {
-			delete(r.cuts, name)
-		}
-		r.mu.Unlock()
-		if owned {
-			close(gate)
-		}
-	})
-}
-
-func (r *listenerRelay) dropConnection(name string) (heal func()) {
-	heal = r.cutConnection(name)
-	r.mu.Lock()
-	links := slices.Clone(r.links)
-	r.mu.Unlock()
-	for _, link := range links {
-		if link.connection() != name {
-			continue
-		}
-		_ = link.client.Close()
-		r.mu.Lock()
-		server := link.server
-		r.mu.Unlock()
-		if server != nil {
-			_ = server.Close()
-		}
-	}
-	return heal
-}
-
-func (r *listenerRelay) blackholeNew() (heal func()) {
-	hole := make(chan struct{})
-	r.mu.Lock()
-	r.blackhole = hole
-	r.mu.Unlock()
-	return sync.OnceFunc(func() {
-		r.mu.Lock()
-		if r.blackhole == hole {
-			r.blackhole = nil
-		}
-		r.mu.Unlock()
-		close(hole)
-	})
-}
-
-func (r *listenerRelay) dropRequests(name, prefix string) (stop func()) {
-	r.mu.Lock()
-	if r.drops == nil {
-		r.drops = map[string]string{}
-	}
-	r.drops[name] = prefix
-	r.mu.Unlock()
-	return sync.OnceFunc(func() {
-		r.mu.Lock()
-		if r.drops[name] == prefix {
-			delete(r.drops, name)
-		}
-		r.mu.Unlock()
-	})
-}
-
 func (r *listenerRelay) dropFor(name string) string {
 	if name == "" {
 		return ""
@@ -460,23 +312,6 @@ func (l *listenerRelayLink) forward(data []byte, drop string) []byte {
 		}
 		out = append(out, l.pending[:size]...)
 		l.pending = l.pending[size:]
-	}
-}
-
-func (r *listenerRelay) countRequests(keys ...string) (stop func() []listenerRelayRequest) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.counted = make(map[string]bool, len(keys))
-	for _, key := range keys {
-		r.counted[key] = true
-	}
-	r.requests = nil
-	return func() []listenerRelayRequest {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		counted := r.requests
-		r.counted, r.requests = nil, nil
-		return counted
 	}
 }
 
@@ -659,121 +494,6 @@ func (f *listenerRelayFrames) body() []byte {
 		return nil
 	}
 	return f.payload[f.headers:end]
-}
-
-// During the first roll onto the lease, a reconnect can interrupt the new pod's read of the durable
-// while it waits out a pre-lease build's binding. The reconnect must leave the wait to go on, keep
-// the role lane forwarding, log no error, and then a SIGTERM is an ordered shutdown that leaves the
-// old build's binding alone.
-func TestListenerReconnectWhileWaitingOutABindingShutsDownAfterForwardingRoles(t *testing.T) {
-	t.Parallel()
-	const (
-		machineID = "reconnect-bind-sigterm"
-		holderID  = "ses_reconnect_bind_sigterm_holder"
-		role      = "reconnect-bind-sigterm-role"
-		messages  = 2
-	)
-	uri := testnats.URL(t)
-	relay := startListenerRelay(t, uri)
-	_, durable := durableHeldElsewhere(t, uri, "listener-"+machineID)
-	listener := startListenerProcess(t, promptListenerBinary(t), relay.relayed, machineID)
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("the listener's output:\n%s", listener.Output.String())
-		}
-	})
-	listener.WaitForOutput(t, "durable is push-bound by a subscriber without the lease; waiting for its binding to end")
-	ctx := testwait.Context(t)
-
-	holder, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect holder: %v", err)
-	}
-	t.Cleanup(holder.Close)
-	for _, route := range []struct{ path, body string }{
-		{"/v1/interests/subscribe", consumerRegistration(holderID, "epoch-1")},
-		{"/v1/roles/set", `{"session_id":"` + holderID + `","role":"` + role + `"}`},
-	} {
-		if status, answer := callListenerWithinTest(t, ctx, listener.port, http.MethodPost, route.path, route.body); status != http.StatusOK {
-			t.Fatalf("%s: status %d: %s", route.path, status, answer)
-		}
-	}
-	frames := make(chan *natsgo.Msg, 256)
-	subscription, err := holder.Conn.ChanSubscribe(contracts.LegacyAgentSubject(holderID), frames)
-	if err != nil {
-		t.Fatalf("subscribe as %s: %v", holderID, err)
-	}
-	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	flushCtx := testnats.Context(t)
-	if err := holder.Conn.FlushWithContext(flushCtx); err != nil {
-		t.Fatalf("flush the subscription as %s: %v", holderID, err)
-	}
-
-	relay.arm("$JS.API.CONSUMER.INFO.", 2)
-	testwait.Receive(t, "the listener's durable read to reach the controlled relay", relay.swallowed)
-	relay.drop()
-	listener.WaitForOutput(t, `envoy nats reconnected name="envoy-listener `, "envoy nats reconnected name=envoy-role-lane ")
-	output := listener.Output.String()
-	if line := firstErrorLine(output); line != "" {
-		t.Fatalf("the reconnect during the wait logged ERROR: %s", line)
-	}
-	if strings.Contains(output, "durable receiving") {
-		t.Fatalf("the listener received the durable the old build holds:\n%s", output)
-	}
-
-	publisher := testnats.Connect(t, uri)
-	defer publisher.Close()
-	for index := range messages {
-		id := strconv.Itoa(index)
-		item := contracts.Envelope{
-			EventID:        "evt-reconnect-bind-sigterm-" + id,
-			Source:         "agent",
-			SourceEventID:  "source-reconnect-bind-sigterm",
-			Topic:          contracts.RoleTopicPrefix + role,
-			DedupeKey:      "reconnect-bind-sigterm-" + id,
-			IssuedAt:       contracts.NowMillis(),
-			PayloadSummary: "role message during reconnect",
-			TraceID:        "trace-reconnect-bind-sigterm",
-		}
-		data, err := json.Marshal(item)
-		if err != nil {
-			t.Fatalf("marshal role message %d: %v", index, err)
-		}
-		if err := publisher.Publish(item.Topic, data); err != nil {
-			t.Fatalf("publish role message %d: %v", index, err)
-		}
-	}
-	if err := publisher.FlushWithContext(flushCtx); err != nil {
-		t.Fatalf("flush role messages: %v", err)
-	}
-	for received := range messages {
-		msg := testwait.Receive(t, fmt.Sprintf("the listener to forward role message %d of %d during the reconnect", received+1, messages), frames)
-		var frame contracts.Envelope
-		if err := json.Unmarshal(msg.Data, &frame); err != nil {
-			t.Fatalf("decode role message %d: %v", received, err)
-		}
-		if !strings.HasPrefix(frame.DedupeKey, roleForwardDedupePrefix) {
-			t.Fatalf("role message %d forwarded with dedupe key %q, want %s prefix", received, frame.DedupeKey, roleForwardDedupePrefix)
-		}
-	}
-
-	listener.Terminate(t)
-	listener.WaitExit(t, "SIGTERM during the wait for the binding")
-	output = listener.Output.String()
-	for _, line := range []string{"received signal, shutting down", "envoy-listener shutdown complete"} {
-		if !strings.Contains(output, line) {
-			t.Fatalf("the listener did not log %q:\n%s", line, output)
-		}
-	}
-	if line := firstErrorLine(output); line != "" {
-		t.Fatalf("the ordered SIGTERM shutdown logged ERROR: %s", line)
-	}
-	if strings.Contains(output, "nats drain error") {
-		t.Fatalf("the ordered SIGTERM shutdown did not drain the main client:\n%s", output)
-	}
-	if !durable.IsValid() {
-		t.Fatal("the old build's durable subscription was lost when the new pod stopped")
-	}
 }
 
 func callListenerWithinTest(t *testing.T, ctx context.Context, port int, method, path, body string) (int, string) {

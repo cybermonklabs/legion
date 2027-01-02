@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,59 +10,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/legionagents"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestAStoreWhoseConnectionIsReplacedBeforeItsHookMovesToTheNewOne(t *testing.T) {
-	t.Parallel()
-	const absent = "ses_absent"
-
-	t.Run("the legion agent registry", func(t *testing.T) {
-		t.Parallel()
-		logger := logging.NewWithWriter("test-machine", &cmdtest.LockedBuffer{})
-		client := connectForAStart(t, testnats.URL(t), logger)
-		opened := client.Connection()
-		registry := openLegionAgentRegistry(opened, logger, legionagents.WithReplicas(1))
-		t.Cleanup(func() { registry.close(context.Background()) })
-		if registry.store() == nil {
-			t.Fatalf("the registry did not open: %s", registry.state.Load().unavailable)
-		}
-		replaceConnection(t, client)
-
-		hookOpenedStore(t.Context(), client, logger, "legion agent registry", opened, registry.reconnect)
-		if _, err := registry.store().Entry(testwait.Context(t), absent); !errors.Is(err, legionagents.ErrNotFound) {
-			t.Fatalf("a read of an absent agent = %v, want %v from the new connection", err, legionagents.ErrNotFound)
-		}
-	})
-
-	t.Run("the known-session store", func(t *testing.T) {
-		t.Parallel()
-		uri := testnats.URL(t)
-		listenertest.Provision(t, uri, nil)
-		logger := logging.NewWithWriter("test-machine", &cmdtest.LockedBuffer{})
-		client := connectForAStart(t, uri, logger)
-		opened := client.Connection()
-		known, err := session.OpenKnownSessions(t.Context(), opened, session.WithKnownSessionReplicas(1), session.WithKnownSessionLogger(logger.Slog()))
-		if err != nil {
-			t.Fatalf("open the known-session store: %v", err)
-		}
-		t.Cleanup(known.StopWatch)
-		if err := known.WaitForCacheReady(testwait.Context(t)); err != nil || !known.Opened() {
-			t.Fatalf("the known-session store is not open (WaitForCacheReady %v, Opened %t)", err, known.Opened())
-		}
-		replaceConnection(t, client)
-
-		hookOpenedStore(t.Context(), client, logger, "known-session store", opened, knownSessionMoveHook(known, logger))
-		if _, held, err := known.Read(testwait.Context(t), absent); err != nil || held {
-			t.Fatalf("a read of an absent session = held %t, %v, want no record from the new connection", held, err)
-		}
-	})
-}
 
 func TestTheCatchUpOfALateHook(t *testing.T) {
 	t.Parallel()

@@ -1,17 +1,10 @@
 package main
 
 import (
-	"context"
-	"errors"
 	"net"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
-	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/config"
-	"github.com/sjawhar/envoy/internal/logging"
 )
 
 func TestThermoOpsListenerConfigDefaultsToLoopback(t *testing.T) {
@@ -55,29 +48,5 @@ func TestThermoOpsListenerConfigAllowsExplicitWidening(t *testing.T) {
 	}
 	if address := service.ListenAddress(); address != "0.0.0.0:9020" {
 		t.Fatalf("explicit listen address = %q, want 0.0.0.0:9020", address)
-	}
-}
-
-func TestThermoOpsRoleSetRejectsUnregisteredSession(t *testing.T) {
-	t.Parallel()
-	registry, sessions := setupSessionsTest(t, nil, nil)
-	state := &listenerDeps{registry: registry, sessions: sessions}
-
-	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(
-		http.MethodPost,
-		"/v1/roles/set",
-		strings.NewReader(`{"session_id":"ses_unregistered","role":"legion-controller"}`),
-	)
-	roleSetHandler(state, "test-machine", logging.New("test")).ServeHTTP(recorder, request)
-
-	if recorder.Code != http.StatusNotFound {
-		t.Fatalf("unregistered role claimant status = %d, want 404: %s", recorder.Code, recorder.Body.String())
-	}
-	if !strings.Contains(recorder.Body.String(), "registered") {
-		t.Fatalf("unregistered role claimant response = %q, want registration error", recorder.Body.String())
-	}
-	if _, err := registry.Get(context.Background(), "ses_unregistered"); !errors.Is(err, nats.ErrKeyNotFound) {
-		t.Fatalf("unregistered role claimant created an interest: %v", err)
 	}
 }

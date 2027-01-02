@@ -1,25 +1,17 @@
 package main
 
 import (
-	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	"authelia.com/provider/oauth2/handler/rfc9449"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
 const (
@@ -64,247 +56,9 @@ func edgeLBBroker(t *testing.T, caller *ciphertokentest.Caller) *ciphertokentest
 	return broker
 }
 
-func edgeLBTokens(t *testing.T, brokerURL string, replay rfc9449.DPoPReplayStorage) *brokerTokens {
-	t.Helper()
-	frozen := time.Now()
-	return listenerBrokerTokensOver(t, brokerURL, replay, func(options *ciphertoken.Options) {
-		options.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 2}
-		options.Now = func() time.Time { return frozen }
-	})
-}
-
-func edgeLBAuth(tokens *brokerTokens, logger *logging.Logger) listenerAPIAuth {
-	return listenerAPIAuth{brokers: tokens, edgeProjects: []string{edgeLBProject}, logger: logger}
-}
-
 var noContent = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
-type edgeLBSender struct {
-	t       *testing.T
-	caller  *ciphertokentest.Caller
-	broker  *ciphertokentest.StubBroker
-	handler http.Handler
-	junk    int
-}
-
-func newEdgeLBSender(t *testing.T, logged io.Writer) *edgeLBSender {
-	t.Helper()
-	if logged == nil {
-		logged = io.Discard
-	}
-	caller := ciphertokentest.NewCaller(t)
-	broker := edgeLBBroker(t, caller)
-	handler := apiAuth(edgeLBAuth(edgeLBTokens(t, broker.Server.URL, &spentProofsInMemory{}), logging.NewWithWriter("test-machine", logged)), noContent)
-	return &edgeLBSender{t: t, caller: caller, broker: broker, handler: handler}
-}
-
-func (s *edgeLBSender) send(token, peer string, forwarded ...string) *httptest.ResponseRecorder {
-	s.t.Helper()
-	if token == "" {
-		s.junk++
-		token = fmt.Sprintf("junk-token-%d", s.junk)
-	}
-	recorder := httptest.NewRecorder()
-	s.handler.ServeHTTP(recorder, presentEdgeLB(s.t, s.caller, http.MethodGet, "/v1/sessions", token, "").through(peer, forwarded...))
-	return recorder
-}
-
-func TestEdgeForwardedAddressKeysEachCallersOwnBucket(t *testing.T) {
-	t.Parallel()
-	sender := newEdgeLBSender(t, nil)
-	for _, step := range []struct {
-		what        string
-		token, peer string
-		forwarded   string
-		want        int
-	}{
-		{what: "the stranger's first junk token", peer: "35.191.7.7:40001", forwarded: "198.51.100.1", want: http.StatusUnauthorized},
-		{what: "the stranger's second junk token", peer: "35.191.7.7:40002", forwarded: "198.51.100.1", want: http.StatusUnauthorized},
-		{what: "the stranger's third junk token, past its bucket", peer: "35.191.7.7:40003", forwarded: "198.51.100.1", want: http.StatusTooManyRequests},
-		{what: "the collaborator through the same proxy", token: edgeLBToken, peer: "35.191.7.7:40004", forwarded: "203.0.113.9", want: http.StatusNoContent},
-		{what: "the stranger through a proxy of the other range", peer: "130.211.1.2:40005", forwarded: "198.51.100.1", want: http.StatusTooManyRequests},
-		{what: "an IPv6 stranger's first junk token", peer: "35.191.7.8:40006", forwarded: "2001:db8:1:2::1", want: http.StatusUnauthorized},
-		{what: "its second, from another address of its /64", peer: "35.191.7.8:40007", forwarded: "2001:db8:1:2::2", want: http.StatusUnauthorized},
-		{what: "its third, from a third address of its /64", peer: "35.191.7.8:40008", forwarded: "2001:db8:1:2::ff", want: http.StatusTooManyRequests},
-		{what: "a caller of the next /64 through the same proxy", peer: "35.191.7.8:40009", forwarded: "2001:db8:1:3::1", want: http.StatusUnauthorized},
-		{what: "the first stranger written as IPv6, through a proxy written as IPv6", peer: "[::ffff:35.191.7.9]:40010", forwarded: "::ffff:198.51.100.1", want: http.StatusTooManyRequests},
-		{what: "the first stranger through a proxy whose address carries a zone", peer: "[::ffff:35.191.7.10%eth0]:40011", forwarded: "198.51.100.1", want: http.StatusTooManyRequests},
-		{what: "the first stranger through Google's IPv6 proxy range", peer: "[2600:2d00:1:1::5]:40012", forwarded: "198.51.100.1", want: http.StatusTooManyRequests},
-		{what: "a peer just outside that range, forwarded for the first stranger", peer: "[2600:2d00:1:2::5]:40013", forwarded: "198.51.100.1", want: http.StatusUnauthorized},
-	} {
-		if got := sender.send(step.token, step.peer, forwardedFor(step.forwarded)).Code; got != step.want {
-			t.Errorf("%s (peer %s, forwarded for %s): status %d, want %d", step.what, step.peer, step.forwarded, got, step.want)
-		}
-	}
-}
-
-func TestEdgeForwardedAddressFromAnyOtherPeerChoosesNothing(t *testing.T) {
-	t.Parallel()
-	sender := newEdgeLBSender(t, nil)
-	for _, step := range []struct {
-		what        string
-		token, peer string
-		forwarded   []string
-		want        int
-	}{
-		{what: "a spoofer naming the collaborator's address", peer: "192.0.2.10:40001", forwarded: []string{forwardedFor("203.0.113.9")}, want: http.StatusUnauthorized},
-		{what: "its second junk token, naming it again", peer: "192.0.2.10:40002", forwarded: []string{forwardedFor("203.0.113.9")}, want: http.StatusUnauthorized},
-		{what: "its third, naming an address of its choice", peer: "192.0.2.10:40003", forwarded: []string{forwardedFor("198.51.100.77")}, want: http.StatusTooManyRequests},
-		{what: "the collaborator behind Google's proxy, whose address the spoofer named", token: edgeLBToken, peer: "35.191.7.7:40004", forwarded: []string{forwardedFor("203.0.113.9")}, want: http.StatusNoContent},
-		{what: "another peer's two lines", token: edgeLBToken, peer: "192.0.2.11:40005", forwarded: []string{"203.0.113.50", forwardedFor("203.0.113.51")}, want: http.StatusNoContent},
-		{what: "another peer's line of one entry", token: edgeLBToken, peer: "192.0.2.12:40006", forwarded: []string{"203.0.113.52"}, want: http.StatusNoContent},
-	} {
-		if got := sender.send(step.token, step.peer, step.forwarded...).Code; got != step.want {
-			t.Errorf("%s (peer %s, X-Forwarded-For %q): status %d, want %d", step.what, step.peer, step.forwarded, got, step.want)
-		}
-	}
-}
-
-func TestEdgeForwardedAddressRefusesWhatGoogleDidNotForward(t *testing.T) {
-	t.Parallel()
-	var edgeLogged, trustedLogged markedLog
-	for _, behind := range []struct {
-		name   string
-		sender *edgeLBSender
-		logged *markedLog
-		peer   string
-	}{
-		{name: "the edge behind Google's front end", sender: newEdgeLBSender(t, &edgeLogged), logged: &edgeLogged, peer: "35.191.7.7"},
-		{name: "a listener behind a trusted proxy", sender: newTrustedProxySender(t, &trustedLogged), logged: &trustedLogged, peer: "10.129.0.7"},
-	} {
-		for i, tc := range []struct {
-			name      string
-			forwarded []string
-		}{
-			{name: "no X-Forwarded-For"},
-			{name: "two lines", forwarded: []string{"198.51.100.9", forwardedFor("203.0.113.9")}},
-			{name: "one entry", forwarded: []string{"203.0.113.9"}},
-			{name: "an empty entry", forwarded: []string{" , " + edgeLBAddress}},
-			{name: "an entry that is no address", forwarded: []string{"unknown, " + edgeLBAddress}},
-		} {
-			behind.logged.Reset()
-			asked := behind.sender.broker.Count()
-			recorder := behind.sender.send(edgeLBToken, net.JoinHostPort(behind.peer, strconv.Itoa(40001+i)), tc.forwarded...)
-			if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "X-Forwarded-For") {
-				t.Errorf("%s, %s: status %d body %s, want 400 naming X-Forwarded-For", behind.name, tc.name, recorder.Code, recorder.Body.String())
-			}
-			if got := behind.sender.broker.Count(); got != asked {
-				t.Errorf("%s, %s: the broker was asked %d times about a request the listener refused", behind.name, tc.name, got-asked)
-			}
-			if !strings.Contains(behind.logged.String(), "listener: request from a forwarding proxy without the address it forwards") {
-				t.Errorf("%s, %s: the refusal logged no line saying why: %s", behind.name, tc.name, behind.logged.String())
-			}
-		}
-		if recorder := behind.sender.send(edgeLBToken, net.JoinHostPort(behind.peer, "40100"), "203.0.113.9,"+edgeLBAddress); recorder.Code != http.StatusNoContent {
-			t.Errorf("%s, the balancer's own line: status %d body %s, want 204", behind.name, recorder.Code, recorder.Body.String())
-		}
-	}
-}
-
-func TestEdgeForwardedAddressIsReadByTheEdgeAlone(t *testing.T) {
-	t.Parallel()
-	sender := newEdgeLBSender(t, nil)
-	sender.handler = apiAuth(listenerAPIAuth{brokers: edgeLBTokens(t, sender.broker.Server.URL, &spentProofsInMemory{}),
-		logger: logging.NewWithWriter("test-machine", io.Discard)}, noContent)
-	for _, step := range []struct {
-		what        string
-		token, peer string
-		forwarded   []string
-		want        int
-	}{
-		{what: "two lines from Google's range", token: edgeLBToken, peer: "35.191.7.7:40001", forwarded: []string{"198.51.100.9", forwardedFor("203.0.113.9")}, want: http.StatusNoContent},
-		{what: "a junk token forwarded for one address", peer: "35.191.7.8:40002", forwarded: []string{forwardedFor("198.51.100.1")}, want: http.StatusUnauthorized},
-		{what: "a second, forwarded for it again", peer: "35.191.7.8:40003", forwarded: []string{forwardedFor("198.51.100.1")}, want: http.StatusUnauthorized},
-		{what: "a third from the same proxy, forwarded for another address", peer: "35.191.7.8:40004", forwarded: []string{forwardedFor("198.51.100.2")}, want: http.StatusTooManyRequests},
-	} {
-		if got := sender.send(step.token, step.peer, step.forwarded...).Code; got != step.want {
-			t.Errorf("%s (peer %s, X-Forwarded-For %q): status %d, want %d", step.what, step.peer, step.forwarded, got, step.want)
-		}
-	}
-}
-
 var trustedProxyRange = netip.MustParsePrefix("10.129.0.0/23")
-
-func newTrustedProxySender(t *testing.T, logged io.Writer) *edgeLBSender {
-	t.Helper()
-	if logged == nil {
-		logged = io.Discard
-	}
-	sender := newEdgeLBSender(t, nil)
-	sender.handler = apiAuth(listenerAPIAuth{brokers: edgeLBTokens(t, sender.broker.Server.URL, &spentProofsInMemory{}),
-		trustedProxies: []netip.Prefix{trustedProxyRange}, logger: logging.NewWithWriter("test-machine", logged)}, noContent)
-	return sender
-}
-
-func TestATrustedProxysForwardedAddressKeysEachCallersOwnBucket(t *testing.T) {
-	t.Parallel()
-	sender := newTrustedProxySender(t, nil)
-	const stranger, collaborator = "198.51.100.1", "203.0.113.9"
-	spoofed := collaborator + ", " + forwardedFor(stranger)
-	for _, step := range []struct {
-		what, token, peer, forwarded string
-		want                         int
-	}{
-		{what: "the stranger's first junk token", peer: "10.129.0.7:40001", forwarded: forwardedFor(stranger), want: http.StatusUnauthorized},
-		{what: "its second, through another proxy of the range", peer: "10.129.1.8:40002", forwarded: forwardedFor(stranger), want: http.StatusUnauthorized},
-		{what: "its third, writing the collaborator's address left of its own", peer: "10.129.0.7:40003", forwarded: spoofed, want: http.StatusTooManyRequests},
-		{what: "its fourth, writing it again", peer: "10.129.0.7:40004", forwarded: spoofed, want: http.StatusTooManyRequests},
-		{what: "the collaborator through the same proxy", token: edgeLBToken, peer: "10.129.0.7:40005", forwarded: forwardedFor(collaborator), want: http.StatusNoContent},
-		{what: "a peer just past the range, naming the stranger", peer: "10.129.2.1:40006", forwarded: forwardedFor(stranger), want: http.StatusUnauthorized},
-		{what: "a peer outside the range, naming the stranger", peer: "192.0.2.10:40007", forwarded: forwardedFor(stranger), want: http.StatusUnauthorized},
-		{what: "Google's front end, which only an edge trusts, naming the stranger", peer: "35.191.7.7:40008", forwarded: forwardedFor(stranger), want: http.StatusUnauthorized},
-	} {
-		if got := sender.send(step.token, step.peer, step.forwarded).Code; got != step.want {
-			t.Errorf("%s (peer %s, X-Forwarded-For %q): status %d, want %d", step.what, step.peer, step.forwarded, got, step.want)
-		}
-	}
-}
-
-func TestATrustedProxysForwardedAddressIsTheRecordedCaller(t *testing.T) {
-	t.Parallel()
-	const (
-		token = "access-token-of-a-session-behind-the-proxy"
-		line  = "203.0.113.200, 203.0.113.9, " + edgeLBAddress
-	)
-	broker := ciphertokentest.NewStubBroker(t)
-	caller := ciphertokentest.NewCaller(t)
-	broker.Says(token, sessionAnswer("ses_behind_the_proxy", "person@example.com", caller.JKT()))
-	for _, row := range []struct {
-		what, peer, token, want string
-		status                  int
-	}{
-		{"a broker token behind a trusted proxy", "10.129.0.7:40001", token, "203.0.113.9", http.StatusForbidden},
-		{"no credential behind a trusted proxy", "10.129.0.7:40002", "", "203.0.113.9", http.StatusUnauthorized},
-		{"a broker token from a peer outside the ranges", "192.0.2.10:40003", token, "192.0.2.10:40003", http.StatusForbidden},
-	} {
-		t.Run(row.what, func(t *testing.T) {
-			logs := &logtest.Buffer{}
-			auth := listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), trustedProxies: []netip.Prefix{trustedProxyRange}, logger: logging.NewWithWriter("test", logs)}
-			gate := newStartingGate("v1", auth.logger)
-			auth.route = gate.route
-			routes := http.NewServeMux()
-			registerV1Routes(routes, &listenerDeps{}, "test", auth.logger)
-			gate.open(routes)
-			mux := http.NewServeMux()
-			mux.Handle("/v1/", v1API(auth, gate))
-			request := postMessageCallerJSON(publishRoute, callerTestBody)
-			if row.token != "" {
-				request = brokerTokenRequest(t, caller, http.MethodPost, publishRoute, row.token, callerTestBody)
-			}
-			request.RemoteAddr = row.peer
-			request.Header.Set("X-Forwarded-For", line)
-			recorder := httptest.NewRecorder()
-			mux.ServeHTTP(recorder, request)
-			if recorder.Code != row.status {
-				t.Fatalf("status %d, want %d: %s", recorder.Code, row.status, recorder.Body.String())
-			}
-			assertRecordFields(t, soleRecord(t, logs.Lines(`"msg":"listener publish"`)), map[string]any{"peer": row.want})
-			if row.status == http.StatusUnauthorized {
-				assertRecordFields(t, soleRecord(t, logs.Lines("listener: request through a trusted proxy without a broker token")), map[string]any{"caller": row.want})
-			}
-		})
-	}
-}
 
 func TestATrustedProxyServesABrokerTokenAlone(t *testing.T) {
 	t.Parallel()

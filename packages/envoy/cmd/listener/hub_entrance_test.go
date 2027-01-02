@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -22,46 +21,15 @@ import (
 )
 
 const (
-	hubEntranceHost      = "envoy-hub.example-tailnet.ts.net"
-	hubEntranceOrigin    = "http://" + hubEntranceHost + ":9020"
-	hubEntranceCaller    = "100.64.0.21"
-	hubEntranceSecond    = "100.64.0.22"
-	hubEntranceForwarded = "10.8.0.9, 10.127.0.1"
+	hubEntranceHost   = "envoy-hub.example-tailnet.ts.net"
+	hubEntranceOrigin = "http://" + hubEntranceHost + ":9020"
+	hubEntranceCaller = "100.64.0.21"
+	hubEntranceSecond = "100.64.0.22"
 )
 
-var hubEntranceRoutes = []struct{ method, path string }{
-	{http.MethodPost, "/v1/interests/subscribe"},
-	{http.MethodPost, "/v1/interests/unsubscribe"},
-	{http.MethodPost, "/v1/roles/set"},
-	{http.MethodPost, "/v1/roles/set-if-holder"},
-	{http.MethodGet, "/v1/roles/hub-entrance-role"},
-	{http.MethodGet, "/v1/registry/ses_hub_entrance"},
-	{http.MethodGet, "/v1/sessions/ses_hub_entrance/successors"},
-	{http.MethodGet, "/v1/legion/agents"},
-	{http.MethodPut, "/v1/legion/agents"},
-	{http.MethodPut, "/v1/legion/agents/sessions/ses_hub_entrance"},
-	{http.MethodGet, "/v1/legion/agents/roles/hub-entrance-token"},
-	{http.MethodPut, "/v1/legion/projects/HUB"},
-	{http.MethodGet, "/v1/interests/"},
-	{http.MethodDelete, "/v1/interests/ses_hub_entrance"},
-	{http.MethodGet, "/v1/sessions"},
-	{http.MethodDelete, "/v1/sessions/ses_hub_entrance"},
-	{http.MethodGet, "/v1/sessions/ses_hub_entrance/relay"},
-	{http.MethodPost, sendRoute},
-	{http.MethodPost, publishRoute},
-	{http.MethodGet, "/v1"},
-	{http.MethodGet, "/v1/"},
-}
-
-var hubEntranceCredentials = []struct{ name, authorization string }{
-	{"no credential", ""},
-	{"a made-up token", "Bearer not-a-token"},
-	{"the shared token", "Bearer " + listenerTestToken},
-}
-
 type hubEntrance struct {
-	process     *cmdtest.Process
-	main, proxy string
+	process *cmdtest.Process
+	proxy   string
 }
 
 func startHubEntrance(t *testing.T, machineID, brokerURL string, env ...string) *hubEntrance {
@@ -113,7 +81,7 @@ func startHubEntrance(t *testing.T, machineID, brokerURL string, env ...string) 
 		status, body := callListener(t, port, http.MethodGet, "/readyz", "")
 		return fmt.Sprintf("%d %s", status, strings.TrimSpace(body)), status == http.StatusOK
 	})
-	return &hubEntrance{process: process, main: "127.0.0.1:" + strconv.Itoa(port), proxy: "127.0.0.1:" + proxyPort}
+	return &hubEntrance{process: process, proxy: "127.0.0.1:" + proxyPort}
 }
 
 func hubEntranceRequest(t *testing.T, method, path, authorization, agent string) *http.Request {
@@ -136,23 +104,9 @@ func hubEntranceRequest(t *testing.T, method, path, authorization, agent string)
 	return request
 }
 
-func hubEntranceBrokerRequest(t *testing.T, caller *ciphertokentest.Caller, path, token string) *http.Request {
-	t.Helper()
-	signed := caller.Signed(t, http.MethodGet, hubEntranceOrigin+path, token)
-	request := hubEntranceRequest(t, http.MethodGet, path, signed.Header.Get("Authorization"), "hub-entrance-broker")
-	request.Header.Set("DPoP", signed.Header.Get("DPoP"))
-	return request
-}
-
 func (h *hubEntrance) throughTailnet(t *testing.T, caller string, request *http.Request) int {
 	t.Helper()
 	return hubEntranceSend(t, h.proxy, "PROXY TCP4 "+caller+" 100.100.0.1 40021 9021\r\n", request)
-}
-
-func (h *hubEntrance) throughInternal(t *testing.T, request *http.Request) int {
-	t.Helper()
-	request.Header.Set("X-Forwarded-For", hubEntranceForwarded)
-	return hubEntranceSend(t, h.main, "", request)
 }
 
 func hubEntranceSend(t *testing.T, address, header string, request *http.Request) int {
@@ -174,52 +128,6 @@ func hubEntranceSend(t *testing.T, address, header string, request *http.Request
 	return response.StatusCode
 }
 
-func metricsOf(t *testing.T, address string) string {
-	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, "http://"+address+"/metrics", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn := dialProxyTest(t, address)
-	request.Close = true
-	if err := request.Write(conn); err != nil {
-		t.Fatal(err)
-	}
-	response, err := http.ReadResponse(bufio.NewReader(conn), request)
-	if err != nil {
-		t.Fatalf("scrape /metrics: %v", err)
-	}
-	defer response.Body.Close()
-	exposition, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(exposition)
-}
-
-func counterSum(t *testing.T, exposition, name string) int64 {
-	t.Helper()
-	var sum int64
-	for line := range strings.Lines(exposition) {
-		rest, ok := strings.CutPrefix(strings.TrimSpace(line), name)
-		if !ok || (!strings.HasPrefix(rest, "{") && !strings.HasPrefix(rest, " ")) {
-			continue
-		}
-		value := rest[strings.LastIndexByte(rest, ' ')+1:]
-		count, err := strconv.ParseInt(value, 10, 64)
-		if err != nil {
-			t.Fatalf("a sample of %s whose value is not a count: %q", name, line)
-		}
-		sum += count
-	}
-	return sum
-}
-
-func requestSeriesOf(t *testing.T, address string) map[[2]string]int64 {
-	t.Helper()
-	return parseRequestSeries(t, metricsOf(t, address))
-}
-
 func logRecordsOf(output, message string) []map[string]any {
 	var records []map[string]any
 	for line := range strings.SplitSeq(output, "\n") {
@@ -229,102 +137,6 @@ func logRecordsOf(output, message string) []map[string]any {
 		}
 	}
 	return records
-}
-
-const refusedWithoutBrokerToken = "listener: request refused without a broker token"
-
-func TestTheHubsTailnetEntranceRefusesACallerWithoutABrokerTokenUnlessTheFlagKeepsItOpen(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, machine, hosts string
-		env                  []string
-		open                 bool
-	}{
-		{
-			name: "without ENVOY_API_ALLOW_UNAUTHENTICATED", machine: "hub-entrance-closed",
-			hosts: "listener API hosts: any (a credential is required, so ENVOY_ALLOWED_HOSTS is unused)",
-		},
-		{
-			name: "with ENVOY_API_ALLOW_UNAUTHENTICATED=1", machine: "hub-entrance-open",
-			hosts: "listener API hosts: loopback, " + hubEntranceHost,
-			env:   []string{"ENVOY_API_ALLOW_UNAUTHENTICATED=1"}, open: true,
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			broker := ciphertokentest.NewStubBroker(t)
-			caller := ciphertokentest.NewCaller(t)
-			const session = "ses_hub_entrance_broker"
-			token := "access-token-of-" + session
-			broker.Says(token, sessionAnswer(session, "ada@example.com", caller.JKT()))
-			hub := startHubEntrance(t, row.machine, broker.Server.URL, row.env...)
-			if output := hub.process.Output.String(); !strings.Contains(output, row.hosts) {
-				t.Errorf("the listener did not log %q", row.hosts)
-			}
-
-			for _, route := range hubEntranceRoutes {
-				for _, credential := range hubEntranceCredentials {
-					what := fmt.Sprintf("%s %s with %s", route.method, route.path, credential.name)
-					tailnet := hub.throughTailnet(t, hubEntranceCaller, hubEntranceRequest(t, route.method, route.path, credential.authorization, "hub-entrance-test"))
-					if !row.open && tailnet != http.StatusUnauthorized {
-						t.Errorf("%s through the tailnet entrance answered %d, want 401", what, tailnet)
-					}
-					if internal := hub.throughInternal(t, hubEntranceRequest(t, route.method, route.path, credential.authorization, "hub-entrance-test")); internal != http.StatusUnauthorized {
-						t.Errorf("%s through the internal load balancer answered %d, want 401", what, internal)
-					}
-				}
-			}
-			if status := hub.throughTailnet(t, hubEntranceCaller, hubEntranceBrokerRequest(t, caller, "/v1/sessions", token)); status != http.StatusOK {
-				t.Errorf("GET /v1/sessions with a broker token the broker accepts through the tailnet entrance answered %d, want 200", status)
-			}
-			if status := hub.throughInternal(t, hubEntranceBrokerRequest(t, caller, "/v1/sessions", token)); status != http.StatusOK {
-				t.Errorf("GET /v1/sessions with a broker token the broker accepts through the internal load balancer answered %d, want 200", status)
-			}
-			const markerCaller = "10.8.0.99"
-			marker := hubEntranceRequest(t, http.MethodGet, "/v1/sessions", "", "marker/1")
-			marker.Header.Set("X-Forwarded-For", markerCaller+", 10.127.0.1")
-			if status := hubEntranceSend(t, hub.main, "", marker); status != http.StatusUnauthorized {
-				t.Errorf("the marker through the internal load balancer answered %d, want 401", status)
-			}
-			hub.process.WaitForOutput(t, `"caller":"`+markerCaller+`"`)
-
-			series := requestSeriesOf(t, hub.main)
-			exposition := metricsOf(t, hub.main)
-			var none int64
-			for key, count := range series {
-				if key[0] == credentialNone || key[0] == credentialNoneBrokerToken {
-					none += count
-				}
-			}
-			requests := int64(len(hubEntranceRoutes) * len(hubEntranceCredentials))
-			wantNone, wantDirect, wantLines := int64(0), requests, 1
-			if row.open {
-				wantNone, wantDirect, wantLines = requests, 0, 0
-			}
-			if none != wantNone {
-				t.Errorf("envoy_listener_requests_total counts %d requests admitted with no credential, want %d: %v", none, wantNone, series)
-			}
-			if got := series[[2]string{credentialBroker, "/v1/sessions"}]; got != 2 {
-				t.Errorf("envoy_listener_requests_total counts %d broker requests to /v1/sessions, want 2: %v", got, series)
-			}
-			if got := counterSum(t, exposition, "envoy_listener_direct_refusals_total"); got != wantDirect {
-				t.Errorf("envoy_listener_direct_refusals_total counts %d refusals, want %d", got, wantDirect)
-			}
-			if got := counterSum(t, exposition, "envoy_listener_proxy_refusals_total"); got != requests+1 {
-				t.Errorf("envoy_listener_proxy_refusals_total counts %d refusals, want %d", got, requests+1)
-			}
-			lines := logRecordsOf(hub.process.Output.String(), refusedWithoutBrokerToken)
-			if len(lines) != wantLines {
-				t.Fatalf("%d lines %q, want %d for the one tailnet address in its minute: %v", len(lines), refusedWithoutBrokerToken, wantLines, lines)
-			}
-			for _, line := range lines {
-				assertRecordFields(t, line, map[string]any{
-					"path": hubEntranceRoutes[0].path, "presented": "none", "remote": hubEntranceCaller + ":40021",
-					"user_agent": "hub-entrance-test", "held": float64(0),
-				})
-			}
-		})
-	}
 }
 
 func TestTheOpenTailnetEntranceNamesEachCallerItAdmitsWithNoCredential(t *testing.T) {

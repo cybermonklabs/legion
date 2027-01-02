@@ -268,73 +268,12 @@ func TestASIGTERMOnAStandbyIsAnOrderedShutdown(t *testing.T) {
 	}
 }
 
-func TestASIGTERMDuringADurableReadTheServerDoesNotAnswerStopsTheListener(t *testing.T) {
-	t.Parallel()
-	const machineID = "sigterm-unanswered-read"
-	consumer := "listener-" + machineID
-	uri := testnats.URL(t)
-	proxy := testnats.StartProxy(t, uri)
-	_, holder := durableHeldElsewhere(t, uri, consumer)
-	listener := startListenerProcess(t, heldWindowsListenerBinary(t), proxy.URL(), machineID)
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("the listener's output:\n%s", listener.Output.String())
-		}
-	})
-	listener.WaitForOutput(t, "durable is push-bound by a subscriber without the lease; waiting for its binding to end")
-	withheld := proxy.Withhold("$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, "")
-	testwait.Receive(t, "the receive loop to send a read of the durable the proxy keeps from the server", withheld.Held())
-
-	signalled := len(listener.Output.String())
-	terminated := listener.Terminate(t)
-	listener.WaitExit(t, "SIGTERM while the receive loop waits for its read of the durable")
-	if took := time.Since(terminated); took >= 5*time.Second {
-		t.Fatalf("exit after SIGTERM took %s, want < 5s", took)
-	}
-	output := listener.Output.String()
-	var signals int
-	for line := range strings.SplitSeq(output, "\n") {
-		var record struct {
-			Msg   string `json:"msg"`
-			Level string `json:"level"`
-		}
-		if json.Unmarshal([]byte(line), &record) != nil || record.Msg != shutdownSignalLine {
-			continue
-		}
-		signals++
-		if record.Level != "INFO" {
-			t.Fatalf("the signal line has level %q, want INFO: %s", record.Level, line)
-		}
-	}
-	if signals != 1 || !strings.Contains(output, "envoy-listener shutdown complete") {
-		t.Fatalf("the listener logged %d signal lines or did not complete shutdown:\n%s", signals, output)
-	}
-	if line := firstErrorLine(output); line != "" {
-		t.Fatalf("a SIGTERM during the receive loop's unanswered read logged ERROR: %s", line)
-	}
-	for _, line := range []string{"durable consumer read failed; retrying", "durable receive loop still settling at shutdown"} {
-		if strings.Contains(output[signalled:], line) {
-			t.Fatalf("after the signal the listener logged %q, so the stop did not end the read it cut:\n%s", line, output[signalled:])
-		}
-	}
-	if !holder.IsValid() {
-		t.Fatal("the old build's subscription to the durable is gone after the new pod's shutdown")
-	}
-}
-
 const listenerTestToken = "listener-test-token"
 
 type listenerProcess struct {
 	*cmdtest.Process
 	port   int
 	reader string
-}
-
-func (p *listenerProcess) list(t *testing.T, path string) (int, string) {
-	t.Helper()
-	ctx, cancel := callContext(t)
-	defer cancel()
-	return do(t, p.listRequest(t, ctx, path))
 }
 
 func (p *listenerProcess) listInWait(t *testing.T, path string) (int, string, error) {

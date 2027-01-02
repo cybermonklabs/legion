@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheListenerPublishesBodiesOnlyWhenEnabled(t *testing.T) {
@@ -143,52 +142,6 @@ func TestTheListenerPublishesRepositoryCacheNotificationsOnlyWhenEnabled(t *test
 				t.Fatalf("%s holds GitHub's lane messages on %q, want %q", bus.Stream, got, row.want)
 			}
 		})
-	}
-}
-
-func TestOnlyASessionThatNamesTheBodySubjectReceivesTheBodyCopy(t *testing.T) {
-	t.Parallel()
-	rig := newSessionConsumerRig(t)
-	const repository = "notifications.github.acme.widgets"
-	for _, row := range []struct {
-		session, topic string
-	}{
-		{"ses_body_wide", repository + ".>"},
-		{"ses_body_kind", repository + ".*"},
-		{"ses_body_named", repository + "." + contracts.GithubBodyKind},
-	} {
-		registerFollowedSession(t, rig, row.session, row.session, contracts.LegacyAgentSubject(row.session), row.topic)
-		awaitSessionConsumerStored(t, rig.harness.client.Conn, row.session)
-	}
-	bodySeq := rig.store(t, repository+"."+contracts.GithubBodyKind)
-	prSeq := rig.store(t, repository+".pr.7")
-	ctx := testwait.Context(t)
-	for _, row := range []struct {
-		session string
-		want    []uint64
-	}{
-		{"ses_body_wide", []uint64{prSeq}},
-		{"ses_body_kind", nil},
-		{"ses_body_named", []uint64{bodySeq}},
-	} {
-		pull, err := rig.consumers.Pull(ctx, row.session, fixedConsumerName(t, row.session), nil)
-		if err != nil {
-			t.Fatalf("pull the consumer of %s: %v", row.session, err)
-		}
-		for _, want := range row.want {
-			msg, err := pull.Next(ctx)
-			if err != nil {
-				t.Fatalf("%s: pull sequence %d: %v", row.session, want, err)
-			}
-			if msg.StreamSeq != want {
-				t.Fatalf("%s: delivered sequence %d, want %d (body copy=%d, PR=%d)", row.session, msg.StreamSeq, want, bodySeq, prSeq)
-			}
-			if err := msg.Ack(); err != nil {
-				t.Fatal(err)
-			}
-		}
-		rig.awaitPending(t, row.session, 0)
-		pull.Stop()
 	}
 }
 

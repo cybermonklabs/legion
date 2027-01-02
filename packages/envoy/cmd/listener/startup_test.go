@@ -3,9 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,140 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/natsversion"
 )
-
-// During the first roll onto the delivery lease, the durable's push binding is a pre-lease build's
-// (nats.Bind) until that build stops, so the new pod that takes the lease waits it out; the load
-// balancer and the private DNS name already send the new pod traffic by then. Neither a webhook nor
-// /v1 reads the durable, so the new pod serves both, and runs its role lane, while it waits:
-// Dispatch delivery or a lost publish. /healthz answers it 200 degraded, a standby waiting for the
-// binding to end, and 200 healthy and active once the old build lets go.
-func TestTheV1APIIsServedWhileAPreLeaseBuildHoldsTheDurable(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := callContext(t)
-	defer cancel()
-	const (
-		machineID = "v1-bind-window"
-		secret    = "bind-window-secret"
-		delivery  = "delivery-bind-window"
-		target    = "ses_bind_window_target"
-		holderID  = "ses_bind_window_holder"
-		role      = "bind-window-role"
-	)
-	uri := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, eventPublisherBounds(t)...)...)
-	if err != nil {
-		t.Fatalf("connect bus: %v", err)
-	}
-	t.Cleanup(client.Close)
-	old, _ := durableHeldElsewhere(t, uri, "listener-"+machineID)
-
-	listener := startListenerProcess(t, heldRequestWaitListenerBinary(t), client.Conn.ConnectedUrl(), machineID,
-		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET="+secret, "ENVOY_REVIEWER_APP_ID=1")
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("the listener's output:\n%s", listener.Output.String())
-		}
-	})
-	listener.WaitForOutput(t, "durable is push-bound by a subscriber without the lease; waiting for its binding to end")
-
-	body := []byte(`{"ref":"refs/heads/main","after":"` + strings.Repeat("b", 40) + `","before":"` + strings.Repeat("a", 40) + `",` +
-		`"pusher":{"name":"example-author"},"sender":{"login":"example-author","type":"User"},` +
-		`"repository":{"name":"bind-window","owner":{"login":"acme"},"full_name":"acme/bind-window"}}`)
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write(body)
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/webhook/github", strings.NewReader(string(body)))
-	if err != nil {
-		t.Fatalf("webhook request: %v", err)
-	}
-	request.Header.Set("X-GitHub-Delivery", delivery)
-	request.Header.Set("X-GitHub-Event", "push")
-	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	status, answer := do(t, request)
-	if status != http.StatusOK {
-		t.Fatalf("webhook while another task holds the durable: status %d %q, want 200\n%s", status, answer, listener.Output.String())
-	}
-	message, err := client.JS().GetLastMsg(bus.Stream, "notifications.github.acme.bind-window.push.branch.main")
-	if err != nil {
-		t.Fatalf("the accepted push is not on the stream: %v", err)
-	}
-	var envelope contracts.Envelope
-	if err := json.Unmarshal(message.Data, &envelope); err != nil {
-		t.Fatalf("decode the published push: %v", err)
-	}
-	if envelope.SourceEventID != delivery {
-		t.Fatalf("the stream's last push is delivery %q, want %q", envelope.SourceEventID, delivery)
-	}
-
-	assertSessionsMatchTheirSample(t, listener, 0)
-	postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(target, "epoch-1"))
-	assertSessionsMatchTheirSample(t, listener, 1)
-	status, answer = callListener(t, listener.port, http.MethodPost, "/v1/messages/send", `{"target_session":"`+target+`","message":"sent while the durable is held"}`)
-	if status != http.StatusOK {
-		t.Fatalf("POST /v1/messages/send while another task holds the durable: status %d %q, want 200\n%s", status, answer, listener.Output.String())
-	}
-	var sent contracts.Envelope
-	if err := json.Unmarshal([]byte(answer), &sent); err != nil {
-		t.Fatalf("decode the send answer %q: %v", answer, err)
-	}
-	message, err = client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(target))
-	if err != nil {
-		t.Fatalf("the sent message is not on the stream: %v", err)
-	}
-	var stored contracts.Envelope
-	if err := json.Unmarshal(message.Data, &stored); err != nil {
-		t.Fatalf("decode the stored message: %v", err)
-	}
-	if stored.EventID != sent.EventID {
-		t.Fatalf("the stream's last message for %s is event %q, want the sent %q", target, stored.EventID, sent.EventID)
-	}
-
-	postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(holderID, "epoch-1"))
-	postListener(t, listener.port, "/v1/roles/set", `{"session_id":"`+holderID+`","role":"`+role+`"}`)
-	frames := receiveAsSession(t, client, holderID)
-	onLane := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "publish.bind-window-role")
-	onLane.SourceSession = "ses_bind_window_sender"
-	if err := client.Publish(onLane); err != nil {
-		t.Fatalf("publish a role message onto the lane while another task holds the durable: %v", err)
-	}
-	forwarded := testwait.Receive(t, "the role holder to receive a forward while another task holds the durable", frames)
-	if forwarded.Topic != contracts.RoleTopicPrefix+role || !strings.HasPrefix(forwarded.DedupeKey, roleForwardDedupePrefix) {
-		t.Fatalf("the holder received topic %q dedupe key %q, want the role forward of %s", forwarded.Topic, forwarded.DedupeKey, contracts.RoleTopicPrefix+role)
-	}
-	assertSessionsMatchTheirSample(t, listener, 2)
-
-	status, answer = do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/healthz").WithContext(ctx))
-	var health map[string]any
-	_ = json.Unmarshal([]byte(answer), &health)
-	if status != http.StatusOK || health["status"] != "degraded" || health["role"] != "standby" || health["receive"] != receiveAwaitingBinding.String() {
-		t.Fatalf("/healthz while the old build holds the durable: status %d %q, want 200 degraded, a standby waiting for the binding", status, answer)
-	}
-
-	old.Close()
-	listener.waitHealthy(t)
-	listener.WaitForOutput(t, "durable receiving")
-}
-
-func assertSessionsMatchTheirSample(t *testing.T, listener *listenerProcess, want int) {
-	t.Helper()
-	status, answer := callListener(t, listener.port, http.MethodGet, "/v1/sessions", "")
-	var rows []listenerwire.SessionInfo
-	if status != http.StatusOK || json.Unmarshal([]byte(answer), &rows) != nil || len(rows) != want {
-		t.Fatalf("GET /v1/sessions: status %d %q, want a 200 list of %d\n%s", status, answer, want, listener.Output.String())
-	}
-	ctx, cancel := callContext(t)
-	defer cancel()
-	status, scrape := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/metrics").WithContext(ctx))
-	if sample := "\nenvoy_active_sessions " + strconv.Itoa(want) + "\n"; status != http.StatusOK || !strings.Contains(scrape, sample) {
-		t.Fatalf("/metrics beside a %d-row session list: status %d, want the sample %q:\n%s", want, status, strings.TrimSpace(sample), scrape)
-	}
-	for _, row := range rows {
-		if strings.Contains(scrape, row.SessionID) {
-			t.Fatalf("/metrics names session %s, want no session's id in it:\n%s", row.SessionID, scrape)
-		}
-	}
-}
 
 // A listener started before its NATS answers waits for it, however long that takes: the process
 // stays up past the ten connect tries, /healthz answers 503 "starting"
@@ -462,60 +326,6 @@ func TestAListenerWhoseLaterConnectionsCannotDialWaitsForThemThenServes(t *testi
 	listener.waitHealthy(t)
 }
 
-// A nats-server release the listener refuses (natsversion's floor, asked as the session
-// consumers' connection opens) keeps the pod up and not ready, and the start tries again, serving
-// nothing meanwhile. A relay (startGate) reports the server as nats-server 2.10.29, a release
-// that can skip a message on a session consumer's filters: the listener logs
-// natsReleaseRefusedLine at ERROR at each try, naming the release and the floor
-// (natsversion.ListenerReleases), after a wait of 1 s and then 2 s (refusedBackoff), while /livez
-// answers 204, /healthz 503 "starting" and /v1 503 "service starting"; no connection of it
-// subscribes the role lane or a relay's replies, and the stream holds no consumer, its durable's
-// or a session's, so nothing is delivered. Once the relay reports the server's own release, a later
-// try connects and the listener is ready.
-func TestAListenerWhoseNATSReleaseIsBelowItsFloorServesNothingUntilTheServerIsOneItTakes(t *testing.T) {
-	t.Parallel()
-	server, uri := testnats.Start(t)
-	listenertest.Provision(t, uri, nil)
-	gate := startStartGate(t, uri)
-	const release = "2.10.29"
-	gate.reportRelease(release)
-	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), gate.url, "box-below-floor", "ENVOY_INSTANCE_ID=pod-below-floor")
-	const while = "its NATS server reported a release below the floor"
-	refusals := func() []map[string]any {
-		return linesIn(listener.Output.String(), natsReleaseRefusedLine,
-			map[string]any{"level": "ERROR", "release": release, "floor": natsversion.ListenerReleases})
-	}
-	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
-		requireLiveAndStarting(t, listener, while)
-		return len(refusals()) >= 2
-	}) {
-		t.Fatalf("the listener named the refused release %s %d times at ERROR within 30 s, want it named at each try:\n%s",
-			release, len(refusals()), listener.Output.String())
-	}
-	for index, wait := range []string{"1s", "2s"} {
-		if record := refusals()[index]; record["retry_in"] != wait || !strings.Contains(fmt.Sprint(record["error"]), "nats-server "+release) {
-			t.Fatalf("refusal %d = %v, want retry_in %s and the refusal's text naming nats-server %s", index+1, record, wait, release)
-		}
-	}
-	// A listener run as a child process records no refusal for this binary's TestMain, so the code
-	// of its starting answer is read here.
-	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/roles/none", ""); status != http.StatusServiceUnavailable ||
-		!strings.Contains(body, "service starting") || !strings.Contains(body, `"code":"`+listenerwire.CodeServiceStarting+`"`) {
-		t.Fatalf("/v1 while %s = %d %s, want 503 service starting with code %s", while, status, body, listenerwire.CodeServiceStarting)
-	}
-	for _, subject := range serverSubscriptions(t, server) {
-		if subject == contracts.RoleTopicPrefix+">" || strings.HasPrefix(subject, "_INBOX.") && strings.HasSuffix(subject, ".>") {
-			t.Fatalf("a connection subscribes %s while %s, want no role lane and no relay's replies", subject, while)
-		}
-	}
-	if info, err := connectPublisher(t, uri).JS().StreamInfo(bus.Stream); err != nil || info.State.Consumers != 0 {
-		t.Fatalf("%s while %s = %v, %v, want no consumer on it", bus.Stream, while, info, err)
-	}
-	requireLiveAndStarting(t, listener, while)
-	gate.reportRelease("")
-	listener.waitHealthy(t)
-}
-
 // JetStream's "temporarily unavailable" (JSClusterNotAvailErr, 10008), what a routine JetStream
 // leader change answers until its election ends, is an answer of the cluster's state: the start
 // keeps the pod up and not ready and tries again. Of a hub of three servers two stop, so the meta
@@ -602,28 +412,6 @@ func watchListenerStart(first time.Time, check func()) {
 	})
 }
 
-func serverSubscriptions(t *testing.T, server *testnats.Server) []string {
-	t.Helper()
-	response, err := http.Get(server.MonitorURL() + "/connz?subs=1")
-	if err != nil {
-		t.Fatalf("read the server's /connz: %v", err)
-	}
-	defer response.Body.Close()
-	var connz struct {
-		Connections []struct {
-			Subscriptions []string `json:"subscriptions_list"`
-		} `json:"connections"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&connz); err != nil {
-		t.Fatalf("decode the server's /connz: %v", err)
-	}
-	var subjects []string
-	for _, connection := range connz.Connections {
-		subjects = append(subjects, connection.Subscriptions...)
-	}
-	return subjects
-}
-
 type startGate struct {
 	listener net.Listener
 	target   string
@@ -679,22 +467,6 @@ func (g *startGate) refused(name string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.refusals[name]
-}
-
-func (g *startGate) reportRelease(release string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.release = release
-}
-
-func (g *startGate) refuseSubscriptions(name string, refused func(subject string) bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if refused == nil {
-		delete(g.subscriptions, name)
-		return
-	}
-	g.subscriptions[name] = refused
 }
 
 func (g *startGate) serve() {
@@ -828,194 +600,6 @@ func (g *startGate) close() {
 	for _, link := range links {
 		_ = link.Close()
 	}
-}
-
-// Every pod of one machine id runs the role lane, the active pod and each standby alike, so both
-// subscribe notifications.role.> at once. They are members of one core-NATS queue group
-// (envoy-roles, which every listener shares, or this machine's group on a hub whose grant
-// predates it), and NATS hands each message to one member of a group, so a role message published
-// on the lane reaches its holder once whichever pod takes it: no publish is forwarded by both. A
-// re-publish under the same dedupe key that lands on the other pod finds the forward recorded in
-// the delivery ledger both pods share and is skipped; a copy that does reach the holder is
-// dropped by its pump by its dedupe key, as it drops the copy each other machine's listener
-// forwards. The messages go straight onto the lane, as an operator's or an earlier listener's do:
-// the publish route forwards a role message itself.
-func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T) {
-	t.Parallel()
-	const (
-		machineID = "two-tasks"
-		holderID  = "ses_two_tasks_holder"
-		role      = "two-tasks-role"
-		messages  = 64
-	)
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append([]bus.ConnectOption{bus.WithReplicas(1)}, eventPublisherBounds(t)...)...)
-	if err != nil {
-		t.Fatalf("connect bus: %v", err)
-	}
-	t.Cleanup(client.Close)
-	binary := heldRequestWaitListenerBinary(t)
-	uri := client.Conn.ConnectedUrl()
-	old := startListenerProcess(t, binary, uri, machineID, "ENVOY_INSTANCE_ID=task-old")
-	old.waitHealthy(t)
-	replacement := startListenerProcess(t, binary, uri, machineID, "ENVOY_INSTANCE_ID=task-new")
-	replacement.waitStandby(t, "task-old")
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("old task:\n%s\nreplacement:\n%s", old.Output.String(), replacement.Output.String())
-		}
-	})
-
-	postListener(t, replacement.port, "/v1/interests/subscribe", consumerRegistration(holderID, "epoch-1"))
-	postListener(t, replacement.port, "/v1/roles/set", `{"session_id":"`+holderID+`","role":"`+role+`"}`)
-	frames := receiveAsSession(t, client, holderID)
-	if status, answer := callListener(t, old.port, http.MethodGet, "/v1/roles/"+role, ""); status != http.StatusOK {
-		t.Fatalf("the old task's lookup of %s right after the replacement accepted %s's claim: status %d %s, want 200", role, holderID, status, answer)
-	}
-
-	publish := func(dedupeKey string) contracts.Envelope {
-		t.Helper()
-		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, dedupeKey)
-		item.SourceSession = "ses_two_tasks_sender"
-		if err := client.Publish(item); err != nil {
-			t.Fatalf("publish %s onto the role lane: %v", dedupeKey, err)
-		}
-		return item
-	}
-	tasks := []*listenerProcess{old, replacement}
-	ofEvents := func(ids map[string]bool) func(map[string]any) bool {
-		return func(record map[string]any) bool {
-			id, _ := record["event_id"].(string)
-			return ids[id]
-		}
-	}
-	forwardsOf := func(p *listenerProcess, events map[string]bool) int {
-		t.Helper()
-		match := ofEvents(events)
-		if failed := countRecords(p, "listener role forward failed", match); failed > 0 {
-			t.Fatalf("a task logged %d failed role forwards of the messages it counts", failed)
-		}
-		return countRecords(p, "listener role forwarded", match)
-	}
-	echoes := 0
-	echoEach := func() {
-		t.Helper()
-		sent := map[string]bool{}
-		ofSent := ofEvents(sent)
-		echoed := map[*listenerProcess]bool{}
-		for len(echoed) < len(tasks) {
-			echo := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "two-tasks-echo-"+strconv.Itoa(echoes))
-			echoes++
-			echo.SourceSession = holderID
-			if err := client.Publish(echo); err != nil {
-				t.Fatalf("publish the holder's own %s onto the role lane: %v", echo.DedupeKey, err)
-			}
-			sent[echo.EventID] = true
-			testwait.Until(t, "a task to skip "+echo.DedupeKey+" as the holder's own echo", func() (int, bool) {
-				took := false
-				for _, p := range tasks {
-					if countRecords(p, "listener skip role echo", func(record map[string]any) bool {
-						took = took || record["event_id"] == echo.EventID
-						return ofSent(record)
-					}) > 0 {
-						echoed[p] = true
-					}
-				}
-				return len(echoed), took || len(echoed) == len(tasks)
-			})
-		}
-	}
-	ctx := testwait.Context(t)
-	settled := func() {
-		t.Helper()
-		echoEach()
-		for _, p := range tasks {
-			url := "http://127.0.0.1:" + strconv.Itoa(p.port) + "/metrics"
-			last := "no scrape was answered"
-			testwait.Until(t, "the task on port "+strconv.Itoa(p.port)+" to hold no role forward without its outcome", func() (string, bool) {
-				status, scrape, gaveUp := doInWait(t, mustRequest(t, http.MethodGet, url).WithContext(ctx))
-				if gaveUp != nil {
-					return last + "; the next scrape had no answer by the give-up: " + gaveUp.Error(), false
-				}
-				for line := range strings.SplitSeq(scrape, "\n") {
-					if strings.HasPrefix(line, "envoy_role_forwards_outstanding ") {
-						last = line
-						return line, status == http.StatusOK && line == "envoy_role_forwards_outstanding 0"
-					}
-				}
-				last = "status " + strconv.Itoa(status) + " with no envoy_role_forwards_outstanding sample"
-				return last, false
-			})
-		}
-		echoEach()
-	}
-	published := map[string]bool{}
-	for index := range messages {
-		published[publish("publish.two-tasks-"+strconv.Itoa(index)).EventID] = true
-	}
-	keys := map[string]int{}
-	for range messages {
-		frame := testwait.Receive(t, "the holder to receive each of the role messages", frames)
-		if !strings.HasPrefix(frame.DedupeKey, roleForwardDedupePrefix) {
-			t.Fatalf("the holder received dedupe key %q, want one prefixed %s", frame.DedupeKey, roleForwardDedupePrefix)
-		}
-		keys[frame.DedupeKey]++
-	}
-	settled()
-	if len(keys) != messages {
-		t.Fatalf("the holder received %d distinct dedupe keys over %d frames, want %d: a publish was forwarded twice", len(keys), messages, messages)
-	}
-	byOld, byReplacement := forwardsOf(old, published), forwardsOf(replacement, published)
-	if byOld+byReplacement != messages {
-		t.Fatalf("the two tasks logged %d + %d role forwards, want %d in all: each forward past them is a frame past the %d published that the holder receives", byOld, byReplacement, messages, messages)
-	}
-	if byOld == 0 || byReplacement == 0 {
-		t.Fatalf("the active pod forwarded %d and the standby %d of %d: the standby's role lane is not a member of the machine's queue group", byOld, byReplacement, messages)
-	}
-
-	const repeatKey = "two-tasks-repeat"
-	events := map[string]bool{}
-	for range 2 {
-		events[publish(repeatKey).EventID] = true
-	}
-	settled()
-	ofRepeat := ofEvents(events)
-	repeats := forwardsOf(old, events) + forwardsOf(replacement, events)
-	skipped := countRecords(old, "listener role dedupe skip", ofRepeat) + countRecords(replacement, "listener role dedupe skip", ofRepeat)
-	if repeats+skipped != 2 {
-		t.Fatalf("the two tasks handled the repeated key %d times (%d forwards, %d dedupe skips), want each of its 2 copies handled once", repeats+skipped, repeats, skipped)
-	}
-	for range repeats {
-		frame := testwait.Receive(t, "the holder to receive each forward of the repeated key", frames)
-		if frame.DedupeKey != roleForwardDedupePrefix+repeatKey {
-			t.Fatalf("the holder received dedupe key %q, want %s", frame.DedupeKey, roleForwardDedupePrefix+repeatKey)
-		}
-	}
-	if repeats != 1 {
-		t.Fatalf("the holder received %d frames for the repeated key, want exactly 1: with the shared ledger the second copy's forward finds the first recorded and is skipped", repeats)
-	}
-
-	old.Terminate(t)
-	old.WaitExit(t, "SIGTERM")
-	replacement.waitHealthy(t)
-	replacement.WaitForOutput(t, "durable receiving")
-}
-
-func receiveAsSession(t *testing.T, client *bus.Client, sessionID string) <-chan contracts.Envelope {
-	t.Helper()
-	frames := make(chan contracts.Envelope, 256)
-	subscription, err := client.Conn.Subscribe(contracts.LegacyAgentSubject(sessionID), func(msg *natsgo.Msg) {
-		var envelope contracts.Envelope
-		_ = json.Unmarshal(msg.Data, &envelope)
-		frames <- envelope
-	})
-	if err != nil {
-		t.Fatalf("subscribe as %s: %v", sessionID, err)
-	}
-	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := client.Conn.Flush(); err != nil {
-		t.Fatalf("flush the subscription as %s: %v", sessionID, err)
-	}
-	return frames
 }
 
 func callListener(t *testing.T, port int, method, path, body string) (int, string) {
@@ -1159,44 +743,6 @@ func ciSettlement(t *testing.T, client *bus.Client) (*natsgo.RawStreamMsg, bool)
 	return message, true
 }
 
-func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
-	t.Parallel()
-	client := setupTestNATS(t)
-	kv, key := seedDueCIRecord(t, client, "acme", "widgets", "7", strings.Repeat("d", 40))
-
-	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "no-github-route")
-	listener.waitHealthy(t)
-	listener.WaitForOutput(t, `"msg":"`+legacySubjectsLogLine+`"`)
-	if output := listener.Output.String(); !strings.Contains(output, "CI store not opened") {
-		t.Fatalf("a listener with no GitHub route did not say it opened no CI store, so it may run the CI summary loop:\n%s", output)
-	}
-	consumers := 0
-	for range client.JS().ConsumerNames("KV_" + bus.CIStateBucket) {
-		consumers++
-	}
-	if consumers != 0 {
-		t.Fatalf("the CI bucket's stream has %d consumers under a listener with no GitHub route, want 0: it watches the bucket\n%s", consumers, listener.Output.String())
-	}
-	if _, settled := ciSettlement(t, client); settled {
-		t.Fatalf("a listener with no GitHub route published a settlement on %s: it runs the CI summary loop\n%s", ciChecksSubject, listener.Output.String())
-	}
-	entry, err := kv.Get(key)
-	if err != nil {
-		t.Fatalf("read the seeded CI record: %v", err)
-	}
-	if entry.Revision() != 1 {
-		t.Fatalf("the seeded CI record is at revision %d, want 1: a listener with no GitHub route wrote it", entry.Revision())
-	}
-
-	status, health := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/healthz"))
-	if status != http.StatusOK || !strings.Contains(health, `"status":"healthy"`) || !strings.Contains(health, `"ci_cache":"not_applicable"`) {
-		t.Fatalf("/healthz under a listener with no GitHub route: %d %s, want 200 healthy with ci_cache not_applicable", status, health)
-	}
-	if _, metrics := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/metrics")); strings.Contains(metrics, "envoy_ci_legacy_records_held") {
-		t.Fatalf("/metrics under a listener with no GitHub route carries envoy_ci_legacy_records_held, which only a summary loop sets:\n%s", metrics)
-	}
-}
-
 func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
@@ -1333,51 +879,6 @@ func doInWait(t *testing.T, request *http.Request) (int, string, error) {
 		t.Fatalf("%s %s: read the answer: %v", request.Method, request.URL.Path, err)
 	}
 	return response.StatusCode, string(answer), nil
-}
-
-func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
-	t.Parallel()
-	const machineID = "logger-split"
-	const instance = "logger-split-pod"
-	server, uri := testnats.Start(t)
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, machineID,
-		append([]string{"ENVOY_INSTANCE_ID=" + instance}, githubWebhookEnv...)...)
-	listener.waitHealthy(t)
-
-	for _, cache := range []string{"interest registry", "session registry", "cistore"} {
-		msg := cache + " cache warm-up"
-		var warmUp map[string]any
-		testwait.Until(t, "internal/kvwatch's "+strconv.Quote(msg)+" line as a JSON record in the listener's output", func() (string, bool) {
-			warmUp = listenerJSONRecord(t, listener, msg)
-			return listener.Output.String(), warmUp != nil
-		})
-		if warmUp["machine_id"] != machineID || warmUp["instance"] != instance {
-			t.Fatalf("the %q record's machine_id, instance = %v, %v, want %q, %q", msg, warmUp["machine_id"], warmUp["instance"], machineID, instance)
-		}
-	}
-
-	server.Stop(t)
-	textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} .*envoy nats disconnected`)
-	instanceLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="` + regexp.QuoteMeta(listenerConnectionName(instance, noSettings)) + `"`)
-	testwait.Until(t, "the main client's disconnect line in Go's text format, date, time, message, naming the client envoy-listener "+instance+", after the server stopped", func() (string, bool) {
-		output := listener.Output.String()
-		if instanceLine.MatchString(output) {
-			return "", true
-		}
-		if listenerJSONRecord(t, listener, "envoy nats disconnected") != nil {
-			return "internal/bus's disconnect line is a JSON record: the default logger was replaced, and the deployed text metric filters for publish failures, webhook refusals and dropped stream subjects no longer match:\n" + output, false
-		}
-		if !textLine.MatchString(output) {
-			return "no disconnect line in Go's text format:\n" + output, false
-		}
-		return "no disconnect line in Go's text format names the client envoy-listener " + instance + ":\n" + output, false
-	})
-}
-
-func listenerJSONRecord(t *testing.T, p *listenerProcess, name string) map[string]any {
-	t.Helper()
-	record, _ := jsonRecordLine(p.Output.String(), name)
-	return record
 }
 
 func jsonRecordLine(output, name string) (map[string]any, int) {

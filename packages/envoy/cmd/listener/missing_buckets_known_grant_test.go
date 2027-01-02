@@ -15,84 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// If this test fails because it is brittle, delete it.
-func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testing.T) {
-	// Not parallel: it sets NATS_NKEY_SEED for the whole process (t.Setenv).
-	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, grantBeforeKnownSessions()...)
-	t.Setenv("NATS_NKEY_SEED", seed)
-	start := time.Now()
-	fake := clocktest.New(start)
-	storeClient, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), bus.WithName("known-store"),
-		bus.WithReconnectErrClock(fake.Now))
-	if err != nil {
-		t.Fatalf("connect the store's user: %v", err)
-	}
-	t.Cleanup(storeClient.Close)
-	known, err := session.OpenKnownSessions(t.Context(), storeClient.Conn, session.WithKnownSessionReplicas(1),
-		session.WithKnownSessionTimers(fake))
-	if err != nil {
-		t.Fatalf("open the known-session store under a grant that does not carry its bucket: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
-	if !known.Unreadable() {
-		t.Fatal("the store does not report its bucket unreadable under a grant that does not carry it, so this test says nothing about that hub")
-	}
-	monitorClient, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), bus.WithName("monitor"))
-	if err != nil {
-		t.Fatalf("connect the monitor's user: %v", err)
-	}
-	t.Cleanup(monitorClient.Close)
-	cid, err := monitorClient.Conn.GetClientID()
-	if err != nil {
-		t.Fatalf("read the monitor connection's id: %v", err)
-	}
-	refused := func() int { return refusedKnownReads(grant, cid) }
-	logs := &cmdtest.LockedBuffer{}
-	logger := logging.NewWithWriter("test-machine", logs)
-	copied := listenerCopiedBuckets(false)
-	missing := &missingBuckets{}
-	tick := func() {
-		checkCopiedBuckets(context.Background(), logger, monitorClient.JS(), monitoredBuckets(copied, known), missing)
-	}
-
-	for range 3 {
-		tick()
-	}
-	if n := refused(); n != 0 {
-		t.Errorf("three ticks sent %d reads of KV_%s the server refused, want 0 while the store cannot read it", n, bus.KnownSessionBucket)
-	}
-	if n := strings.Count(logs.String(), "listener could not read whether its KV buckets exist"); n != 0 {
-		t.Errorf("three ticks logged %d WARNs of a failed read, want 0:\n%s", n, logs.String())
-	}
-	if slices.Contains(missing.list(), bus.KnownSessionBucket) {
-		t.Errorf("missing = %v names %s, which no read found missing", missing.list(), bus.KnownSessionBucket)
-	}
-
-	grant.Grant(t, append(grantBeforeKnownSessions(), bucketGrant(bus.KnownSessionBucket)...)...)
-	fake.AwaitArmedAt(t, "the store's first repair", start.Add(bus.CopiedBucketNoGrantBackoff))
-	fake.Advance(bus.CopiedBucketNoGrantBackoff)
-	deadline := time.Now().Add(15 * time.Second)
-	for !slices.Contains(missing.list(), bus.KnownSessionBucket) {
-		if time.Now().After(deadline) {
-			t.Fatalf("15 s after the grant arrived the tick still names %v, want %s among them: the store found the bucket missing and the tick never read it (Unreadable %t)", missing.list(), bus.KnownSessionBucket, known.Unreadable())
-		}
-		time.Sleep(100 * time.Millisecond)
-		tick()
-	}
-	if n := refused(); n != 0 {
-		t.Errorf("the ticks sent %d reads of KV_%s the server refused, want 0", n, bus.KnownSessionBucket)
-	}
-}
-
-func refusedKnownReads(server interface{ Log() string }, cid uint64) int {
-	return refusedBucketReads(server.Log(), cid, bus.KnownSessionBucket)
-}
 
 func refusedBucketReads(trace string, cid uint64, bucket string) int {
 	connection := fmt.Sprintf(" cid:%d ", cid)

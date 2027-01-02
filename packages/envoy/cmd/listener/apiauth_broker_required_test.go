@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,56 +10,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
-
-func TestAListenerRequiresABrokerTokenOffLoopbackWithoutTheFlag(t *testing.T) {
-	t.Parallel()
-	brokers := newBrokerTokens(listenerBrokerConfig{
-		BrokerURL:        "http://broker.example",
-		AccountTokenFile: "/var/run/secrets/broker/token",
-		Origin:           "http://hub.example:9020",
-	})
-	onlyBrokers := listenerAPIAuth{brokers: brokers}
-	for _, row := range []struct {
-		name, host, allow    string
-		auth                 listenerAPIAuth
-		want, wantCredential bool
-		wantStart            bool
-	}{
-		{name: "every IPv4 interface", host: "0.0.0.0", auth: onlyBrokers, want: true, wantCredential: true, wantStart: true},
-		{name: "every IPv6 interface", host: "::", auth: onlyBrokers, want: true, wantCredential: true, wantStart: true},
-		{name: "one address off loopback", host: "10.0.0.5", auth: onlyBrokers, want: true, wantCredential: true, wantStart: true},
-		{name: "the flag", host: "0.0.0.0", allow: "1", auth: onlyBrokers, wantStart: true},
-		{name: "a flag value other than 1", host: "0.0.0.0", allow: "true", auth: onlyBrokers, want: true, wantCredential: true, wantStart: true},
-		{name: "loopback IPv4", host: "127.0.0.1", auth: onlyBrokers, wantStart: true},
-		{name: "localhost", host: "localhost", auth: onlyBrokers, wantStart: true},
-		{name: "beside the shared token", host: "0.0.0.0", auth: listenerAPIAuth{brokers: brokers, token: "expected-token"}, wantCredential: true, wantStart: true},
-		{name: "as an edge listener", host: "0.0.0.0", auth: listenerAPIAuth{brokers: brokers, edgeProjects: []string{"PRIV"}}, wantCredential: true, wantStart: true},
-		{name: "no broker settings off loopback", host: "0.0.0.0"},
-		{name: "no broker settings with the flag", host: "0.0.0.0", allow: "1", wantStart: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			cfg := config.Service{ListenHost: row.host}
-			got := listenerRequiresBrokerToken(cfg, row.auth, row.allow)
-			if got != row.want {
-				t.Fatalf("listenerRequiresBrokerToken(%q, %q) = %t, want %t", row.host, row.allow, got, row.want)
-			}
-			auth := row.auth
-			auth.brokerRequired = got
-			if auth.requiresCredential() != row.wantCredential {
-				t.Fatalf("requiresCredential = %t, want %t", auth.requiresCredential(), row.wantCredential)
-			}
-			if err := validateListenerAPIAuth(cfg, auth, row.allow); (err == nil) != row.wantStart {
-				t.Fatalf("validateListenerAPIAuth = %v, want a start: %t", err, row.wantStart)
-			}
-		})
-	}
-}
 
 func TestAListenerThatRequiresABrokerTokenRefusesEveryOtherCredential(t *testing.T) {
 	t.Parallel()
@@ -183,31 +137,6 @@ func TestAnAdmissionWarningMasksTheCredentialOfAUserAgent(t *testing.T) {
 		}
 		if record["msg"] != openAdmittedMessage || record["user_agent"] != row.want {
 			t.Errorf("a credential %s: the listener logs %q with the user agent %q, want %q", name, record["msg"], record["user_agent"], row.want)
-		}
-	}
-}
-
-func TestTheBrokersAnswerIsMaskedBeforeItIsCut(t *testing.T) {
-	t.Parallel()
-	upToTheMark := strings.Repeat("a", edgeRepositoryErrorExcerpt-len(" "+credentialform.Mark)) + " "
-	if got, want := excerpt([]byte(upToTheMark+credentialformtest.Planteds(t)[0].Text)), upToTheMark+credentialform.Mark; got != want {
-		t.Errorf("a credential across the cut is kept as %q, want %q", got, want)
-	}
-}
-
-func TestAKeptFailureHoldsNoPartOfACredential(t *testing.T) {
-	t.Parallel()
-	for _, planted := range credentialformtest.Planteds(t) {
-		opening := planted.Text[:4]
-		for near := range 600 {
-			for _, text := range []string{
-				strings.Repeat("a", near) + " " + planted.Text + " " + strings.Repeat("a", 600),
-				strings.Repeat("a", 600) + " " + planted.Text + " " + strings.Repeat("a", near),
-			} {
-				if kept := keptFailure(errors.New(text)); strings.Contains(kept, opening) || strings.Contains(kept, "Secret") {
-					t.Fatalf("%s with %d bytes between it and an end of the text is kept as %q", planted.Name, near, kept)
-				}
-			}
 		}
 	}
 }

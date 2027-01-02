@@ -65,17 +65,6 @@ func publish(t *testing.T, client *bus.Client, item contracts.Envelope) {
 	}
 }
 
-func awaitDurableState(t *testing.T, client *bus.Client, durable string, pending int, floor uint64) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the durable %s to hold %d pending ack with everything through %d acked", durable, pending, floor), func() (string, bool) {
-		info, err := client.JS().ConsumerInfo(bus.Stream, durable)
-		if err != nil {
-			t.Fatalf("read the durable %s: %v", durable, err)
-		}
-		return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == pending && info.AckFloor.Stream >= floor
-	})
-}
-
 func awaitSessionConsumerStored(t *testing.T, conn *natsgo.Conn, sessionID string) {
 	t.Helper()
 	testnats.AwaitConsumerStored(t, conn, bus.Stream, fixedConsumerName(t, sessionID))
@@ -124,14 +113,6 @@ func (p *listenerProcess) awaitSessionMachine(t *testing.T, sessionID, machineID
 		last = fmt.Sprintf("%d %s", status, body)
 		return last, false
 	})
-}
-
-func onStillClock(d *listenerDeps, still *clocktest.Fake) *listenerDeps {
-	d.clock = still
-	if d.consumers != nil {
-		d.consumers.clock = still
-	}
-	return d
 }
 
 const clientResendPause = contracts.ListenerCallRetryDelay
