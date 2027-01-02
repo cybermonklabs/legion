@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -423,6 +425,40 @@ func TestAKeptRefusalSaysThatANewTryIsANewMove(t *testing.T) {
 			answeredExactly(t, "a move that was refused before", rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), pathMove), status, "",
 				`{"error":"`+code+`",`+message+`,"path":"legacy"}`)
 		})
+	}
+}
+
+//nolint:paralleltest // logtest.SetDefault captures every line that the route writes to the process-wide logger.
+func TestTheLogSaysWhoGaveAPathANewLink(t *testing.T) {
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	store := servingPaths()
+	moved := store.change
+	store.change = func(asked sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
+		if asked.From == "any" {
+			return sessionpath.Changed{Path: "native", Link: pathLink}, nil, nil
+		}
+		return moved(asked)
+	}
+	rig := newPathRig(t, store, nil)
+	for _, caller := range []string{pathMoverAccount, holdOperatorAccount} {
+		seen := len(capture.Records())
+		for _, body := range []string{pathMove, pathNewLink} {
+			if got := rig.call(t, http.MethodPut, pathRoute, rig.token(t, caller), body); got.status != http.StatusOK {
+				t.Fatalf("%s by %s = %d %s, want 200", body, caller, got.status, got.body)
+			}
+		}
+		var lines []map[string]any
+		for _, record := range capture.Records()[seen:] {
+			if record.Message == "login: a session's path got a new link" {
+				fields := map[string]any{}
+				record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.Any(); return true })
+				lines = append(lines, fields)
+			}
+		}
+		if want := []map[string]any{{"session": pathSession, "by": caller}}; !reflect.DeepEqual(lines, want) {
+			t.Errorf("after a move and a new link by %s the log has %v, want %v", caller, lines, want)
+		}
 	}
 }
 

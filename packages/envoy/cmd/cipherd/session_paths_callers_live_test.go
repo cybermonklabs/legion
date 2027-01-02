@@ -63,13 +63,8 @@ func TestTheMoveToolGivesAPathANewLinkWithItsOwnToken(t *testing.T) {
 		t.Errorf("after the refusals the path is %v, want %v", now, before)
 	}
 
-	present := pathAsked{From: "any", To: "legacy", After: link}
-	status, answer := s.askAs(t, s.brokers[0], s.platformToken(t, pathMover), p.name, present)
-	before["link"] = answer["link"]
-	if now := s.readPath(t, s.brokers[1], p.name); status != http.StatusOK || answer["link"] == link || !reflect.DeepEqual(now, before) {
-		t.Fatalf("the move tool's request for a new link = %d %v, and then the path is %v, want %v", status, answer, now, before)
-	}
-	if status, answer := s.askAs(t, s.brokers[0], s.platformToken(t, pathMover), p.name, present); status != http.StatusConflict || answer["error"] != "other_path" {
+	s.giveNewLinkAs(t, s.brokers[0], s.platformToken(t, pathMover), p.name)
+	if status, answer := s.askAs(t, s.brokers[0], s.platformToken(t, pathMover), p.name, pathAsked{From: "any", To: "legacy", After: link}); status != http.StatusConflict || answer["error"] != "other_path" {
 		t.Errorf("the same request again = %d %v, want 409 other_path", status, answer)
 	}
 	p.requireAdmittedOn(t, "legacy")

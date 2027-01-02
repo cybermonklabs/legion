@@ -1212,9 +1212,12 @@ request shows the `link` of the change that it repeats, never the present one.
 **Give a session's path a new link** when the record of its move is lost and a new record is to be
 written. The operator and the tool that moves sessions can each ask for it. From then on each older request
 for the session is late, also one whose `transfer` nobody knows any more. So no move of the session may be
-running: it would get `other_path`, and it could not go on under its `transfer`. The session's token stays
-good. Where the cut is on, a connection that is signed in ends within 10 seconds, and the session signs in
-again with the same token. Elsewhere it notices nothing.
+running. One that has made no change yet gets `other_path` and can't go on under its `transfer`. One that
+has made its change goes on, but its way back is refused. The session's token stays good. Where the cut is
+on, a connection that is signed in ends within 10 seconds, and the session signs in again with the same
+token. Elsewhere it notices nothing. The session's list of changes does not show a new link, so the broker
+writes `login: a session's path got a new link` to its log, with the `session`, and the account that asked
+as `by`.
 
 1. Read `path` and `link` with `GET /v1/nats/sessions/{session}/path`. A session whose `path` is `none`
    has no link, and each request to move it is refused with `no_path`.
