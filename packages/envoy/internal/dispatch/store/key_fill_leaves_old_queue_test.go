@@ -129,7 +129,7 @@ func TestTheOldQueueTablesLeaveTheKeyFillFunctions(t *testing.T) {
 	t.Parallel()
 	db := openTestStore(t)
 	rows, err := db.Pool.Query(t.Context(), `select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-		where n.nspname = 'public' and p.prosrc ~ 'delivery_intents|kept_delivery_expiries' order by p.proname collate "C"`)
+		where n.nspname = 'public' and p.prosrc ~ '\m(delivery_intents|kept_delivery_expiries)\M' order by p.proname collate "C"`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestTheOldQueueTablesLeaveTheKeyFillFunctions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"attempt_to_delivery_intents", "attempt_to_kept_delivery_expiries"}
+	want := []string{"attempt_to_delivery_intents", "attempt_to_kept_delivery_expiries", "delivery_intents_row_security_stamp", "kept_delivery_expiries_row_security_stamp"}
 	if !slices.Equal(named, want) {
 		t.Errorf("the functions that name one of %v are %q, want %q", oldQueueTables, named, want)
 	}
