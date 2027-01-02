@@ -36,8 +36,6 @@ export class Lacking extends Error {
   }
 }
 
-export class NoRuleYet extends Error {}
-
 export type Rule<C extends Change> = (run: Run, change: C) => Step;
 
 export function invalidOp(field: string, reason = "", cause?: Cause): EditRefused {
@@ -78,7 +76,7 @@ export class Run {
   guard: Guard = {};
   read: readonly ProseMirrorNode[] | undefined;
   labels: readonly string[] = [];
-  deferred: string | undefined;
+  deferred: (() => void) | undefined;
   #doc: ProseMirrorNode;
   #seats: Seats;
   readonly #startSeats: Seats;

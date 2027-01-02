@@ -1,7 +1,8 @@
 import type { SourceBlock } from "@legion/contracts/dispatch-editor-text";
 import { Fragment, type Mark, type Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { withoutUnwrittenMarks } from "../read-back.js";
-import { footnotesFor, notADocument, refusedIn, spend } from "./fragment.js";
+import type { Reading } from "../server-text.js";
+import { footnotesFor, notADocument, type Refuse, refusedIn, spend } from "./fragment.js";
 import { spaceAtTheEnd, spaceAtTheStart, trimmed } from "./matches.js";
 import type { AgentChange } from "./messages.js";
 import { quoted } from "./quoted.js";
@@ -152,7 +153,7 @@ function withoutTheMarker(
   );
 }
 
-export function opensTheDocument(run: Run, { start, from }: FoundQuote): boolean {
+export function opensTheDocument(run: Run, { start, from }: Pick<FoundQuote, "start" | "from">): boolean {
   return from === 1 && run.doc.resolve(start).depth === 1 && run.pathTo(0)[0] === 0;
 }
 
@@ -203,6 +204,32 @@ function htmlLine(run: Run, markdown: string, footnotes: readonly string[]): Nod
 
 function isLine([first, ...others]: Nodes): boolean {
   return first === undefined || (others.length === 0 && first.type.name === "paragraph");
+}
+
+export interface Words {
+  readonly markdown: string;
+  readonly place: "opening" | "inside";
+  readonly footnotes: readonly string[];
+  readonly edges: Edges;
+}
+
+interface WordsRead {
+  readonly reading: Reading;
+  readonly line?: Nodes;
+}
+
+export function readWords(
+  run: Run,
+  { markdown, place, footnotes, edges }: Words,
+  refuse: Refuse
+): WordsRead {
+  const piece = { markdown, place, footnotes };
+  const [reading] = run.text.readPieces([{ ...piece, source: "sent" }]);
+  if (refusedIn(reading) === undefined && !isLine(reading.blocks)) return { reading };
+  const { blocks, links } = spend(run, piece, reading, refuse);
+  const line = (blocks[0]?.children ?? []).map(withoutUnwrittenMarks);
+  const written = links ? edgeSpaceOf(reading, markdown) : markdown;
+  return { reading, line: continued(run, line, written, edges) };
 }
 
 export function readNewText(

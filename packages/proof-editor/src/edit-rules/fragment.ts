@@ -27,16 +27,20 @@ type Answered = Exclude<Reading, { kind: "refused" }>;
 interface Where {
   readonly parent?: string;
   readonly opensDocument: boolean;
+  readonly footnotes?: readonly string[];
 }
 
 const NOT_A_DOCUMENT = "markdown is not a Proof document";
 
-export function notADocument(field: string, { wraps, message }: Cause): EditRefused {
-  if (wraps === "document too large to store") {
-    return new EditRefused({ kind: "error", wraps, message });
+export function notADocument(field: string | undefined, refusal: Cause): EditRefused {
+  if (refusal.wraps === "document too large to store") {
+    return new EditRefused({ kind: "error", ...refusal });
   }
-  const reason = `${NOT_A_DOCUMENT}: ${message}`;
-  return invalidOp(field, reason, { wraps: NOT_A_DOCUMENT, message: reason });
+  const message = `${NOT_A_DOCUMENT}: ${refusal.message}`;
+  const cause = { wraps: NOT_A_DOCUMENT, message };
+  return field === undefined
+    ? new EditRefused({ kind: "error", ...cause })
+    : invalidOp(field, message, cause);
 }
 
 export function repeatedId(id: string): string {
@@ -47,7 +51,7 @@ export function footnotesFor(run: Run): readonly string[] {
   return [...footnotesOf(run, run.doc), ...run.labels];
 }
 
-type Refuse = (refusal: Cause, refused: Partial<TextRefusal>) => Error;
+export type Refuse = (refusal: Cause, refused: Partial<TextRefusal>) => Error;
 
 export function refusedIn(reading: Reading): TextRefusal | undefined {
   return "refused" in reading ? reading.refused : undefined;
@@ -70,10 +74,11 @@ export function spend(run: Run, piece: SentPiece, reading: Reading, refuse: Refu
 
 export function readSent(
   run: Run,
-  given: Pick<SentPiece, "markdown" | "place">,
+  { markdown, place, footnotes = footnotesFor(run) }: Omit<SentPiece, "footnotes"> &
+    Pick<Where, "footnotes">,
   refuse: Refuse
 ): Answered {
-  const piece = { ...given, footnotes: footnotesFor(run) };
+  const piece = { markdown, place, footnotes };
   const [reading] = run.text.readPieces([{ ...piece, source: "sent" }]);
   return spend(run, piece, reading, refuse);
 }
@@ -158,12 +163,12 @@ interface ReadFragment {
 export function readFragment(
   run: Run,
   markdown: string,
-  { parent, opensDocument }: Where,
-  field = "markdown"
+  { parent, opensDocument, footnotes }: Where,
+  field: string | undefined
 ): ReadFragment {
   const reading = readSent(
     run,
-    { markdown, place: opensDocument ? "opening" : "inside" },
+    { markdown, place: opensDocument ? "opening" : "inside", ...(footnotes && { footnotes }) },
     (refusal) => notADocument(field, refusal)
   );
   const { blocks, broken } =

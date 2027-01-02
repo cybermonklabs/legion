@@ -1,15 +1,17 @@
 import { Fragment, type Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { BLOCK_ID_ATTR, blockIdOf } from "../editor/schema/block-ids.js";
-import { withId } from "./copies.js";
+import { withChildren, withId } from "./copies.js";
 import type { Range } from "./matches.js";
-import type { FoundQuote } from "./quotes.js";
-import { idsIn, LISTS, withInstead } from "./removal.js";
+import type { Cause } from "./messages.js";
+import { idsIn, LISTS } from "./removal.js";
 import type { Run } from "./run.js";
-import { type outsideSchema, shapeRefusal, typedBlockOf } from "./shape.js";
+import { shapeRefusal, typedBlockOf } from "./shape.js";
 
 type Nodes = readonly ProseMirrorNode[];
 
 const HOLDS_ANY_BLOCK: ReadonlySet<string> = new Set(["doc", "blockquote", "footnote_definition"]);
+
+const ROWS: ReadonlySet<string> = new Set(["table_header_row", "table_row"]);
 
 interface Around {
   readonly before: Nodes;
@@ -17,14 +19,24 @@ interface Around {
 }
 
 interface Placed {
+  readonly is: "placed";
   readonly next: ProseMirrorNode;
   readonly joined: boolean;
+  readonly shortened: ReadonlySet<ProseMirrorNode>;
 }
 
-export type Placing =
-  | { readonly is: "placed"; readonly next: ProseMirrorNode; readonly written: Nodes }
+export type Unplaced =
   | { readonly is: "no room" }
-  | { readonly is: "misshapen"; readonly refusal: ReturnType<typeof outsideSchema> };
+  | { readonly is: "misshapen"; readonly refusal: Cause };
+
+export type Placing =
+  | {
+      readonly is: "placed";
+      readonly next: ProseMirrorNode;
+      readonly written: Nodes;
+      readonly shortened: ReadonlySet<ProseMirrorNode>;
+    }
+  | Unplaced;
 
 export function rewrites(blocks: Nodes, { type, attrs }: ProseMirrorNode): boolean {
   let times = 0;
@@ -59,7 +71,7 @@ function itemsOf(written: Nodes, item: ProseMirrorNode | undefined, itemStands: 
 function fitted(
   parent: ProseMirrorNode,
   written: Nodes,
-  { before }: Around,
+  ahead: Nodes,
   item: ProseMirrorNode | undefined
 ): Nodes | undefined {
   const { name } = parent.type;
@@ -67,78 +79,108 @@ function fitted(
   if (LISTS.has(name)) {
     if (written.length === 1 && written[0].type === parent.type) return written[0].children;
     const id = item && blockIdOf(item);
-    return itemsOf(written, item, id ? before.some((node) => idsIn(node).includes(id)) : false);
+    return itemsOf(written, item, id ? ahead.some((node) => idsIn(node).includes(id)) : false);
   }
   if (name === "list_item") {
-    const hasText = opensWithText(before) || (before.length === 0 && opensWithText(written));
-    return hasText ? written : [emptyParagraph(parent), ...written];
+    const needsNone = written.length === 0 || opensWithText(ahead) || opensWithText(written);
+    return needsNone ? written : [emptyParagraph(parent), ...written];
   }
   return typedBlockOf(parent.type) && !rewrites(written, parent) ? written : undefined;
 }
 
-function cutTo(parent: ProseMirrorNode, children: Nodes): Nodes {
-  if (children.length === 0) return [];
-  const lacksText = parent.type.name === "list_item" && !opensWithText(children);
-  const held = lacksText ? [emptyParagraph(parent), ...children] : [...children];
-  return [parent.copy(Fragment.fromArray(held))];
+export class Remains {
+  readonly shortened = new Set<ProseMirrorNode>();
+
+  kept(holder: ProseMirrorNode, remaining: ProseMirrorNode): ProseMirrorNode {
+    if (ROWS.has(holder.type.name) && remaining.childCount < holder.childCount) {
+      this.shortened.add(remaining);
+    }
+    return remaining;
+  }
+
+  of(holder: ProseMirrorNode, children: Nodes): Nodes {
+    const { name, schema } = holder.type;
+    if (children.length === 0 && name !== "table_header_row") return [];
+    const lacking: ProseMirrorNode[] = [];
+    if (name === "list_item" && !opensWithText(children)) lacking.push(emptyParagraph(holder));
+    if (name === "table" && children[0].type.name !== "table_header_row") {
+      lacking.push(this.kept(holder.child(0), schema.nodes.table_header_row.create()));
+    }
+    return [this.kept(holder, holder.copy(Fragment.fromArray([...lacking, ...children])))];
+  }
 }
 
-function climbed(
-  run: Run,
-  { from }: FoundQuote,
+export function climbed(
+  doc: ProseMirrorNode,
+  { from, to }: Range,
   written: Nodes,
   halves: Around
-): Placed | Exclude<Placing, { is: "placed" }> {
-  const $from = run.doc.resolve(from);
-  const ancestors = Array.from({ length: $from.depth }, (_, above) => $from.depth - 1 - above);
-  const item = ancestors
-    .map((depth) => $from.node(depth))
-    .find((node) => node.type.name === "list_item");
-  let around = halves;
-  for (const depth of ancestors) {
-    const parent = $from.node(depth);
-    const index = $from.index(depth);
-    around = {
-      before: [...parent.children.slice(0, index), ...around.before],
-      after: [...around.after, ...parent.children.slice(index + 1)],
-    };
-    const blocks = fitted(parent, written, around, item);
-    if (blocks !== undefined) {
-      const held = [...around.before, ...blocks, ...around.after];
-      const candidate = parent.copy(Fragment.fromArray(held));
-      if (shapeRefusal(parent, candidate) === undefined) {
-        const next = depth === 0 ? candidate : withInstead(run, $from.before(depth), [candidate]);
-        const refusal = shapeRefusal(run.doc, next);
-        if (refusal !== undefined) return { is: "misshapen", refusal };
-        return { next, joined: blocks === written[0].children };
-      }
+): Placed | Unplaced {
+  const $from = doc.resolve(from);
+  const $to = doc.resolve(to);
+  const shared = Math.min($from.sharedDepth(to), $from.depth - 1);
+  const above = Array.from({ length: $from.depth }, (_, index) => $from.node(-1 - index));
+  const item = above.find((node) => node.type.name === "list_item");
+  const remains = new Remains();
+  let { before, after } = halves;
+  for (let depth = Math.max($from.depth, $to.depth) - 1; depth >= 0; depth--) {
+    if (depth < $from.depth) {
+      before = [...$from.node(depth).children.slice(0, $from.index(depth)), ...before];
+      before = remains.of($from.node(depth), before);
     }
-    around = { before: cutTo(parent, around.before), after: cutTo(parent, around.after) };
+    if (depth < $to.depth) {
+      after = [...after, ...$to.node(depth).children.slice($to.index(depth) + 1)];
+      after = remains.of($to.node(depth), after);
+    }
+    if (depth > shared) continue;
+    const parent = $from.node(depth);
+    const ahead = before[0]?.children ?? [];
+    const blocks = fitted(parent, written, ahead, item);
+    if (blocks === undefined) continue;
+    const held = [...ahead, ...blocks, ...(after[0]?.children ?? [])];
+    if (depth === 0 && held.length === 0) held.push(emptyParagraph(doc));
+    const candidate = parent.copy(Fragment.fromArray(held));
+    if (shapeRefusal(parent, candidate) !== undefined) continue;
+    const next =
+      depth === 0
+        ? candidate
+        : withChildren(doc, depth === 1 ? undefined : $from.before(depth - 1), (children) => [
+            ...children.slice(0, $from.index(depth - 1)),
+            candidate,
+            ...children.slice($from.index(depth - 1) + 1),
+          ]);
+    const refusal = shapeRefusal(doc, next);
+    if (refusal !== undefined) return { is: "misshapen", refusal };
+    const isJoined = blocks === written[0]?.children;
+    return { is: "placed", next, joined: isJoined, shortened: remains.shortened };
   }
   return { is: "no room" };
 }
 
-export function placeBlocks(run: Run, found: FoundQuote, removed: Range, blocks: Nodes): Placing {
-  const { block, start, from, to } = found;
-  const end = start + block.content.size;
+export function placeBlocks(run: Run, match: Range, removed: Range, blocks: Nodes): Placing {
+  const $from = run.doc.resolve(match.from);
+  const $to = run.doc.resolve(match.to);
+  const { parent: first } = $from;
+  const { parent: last } = $to;
+  const isOne = $from.sameParent($to);
   const halvesBeside = (cut: Range): Around => ({
-    before: from > start ? [block.cut(0, cut.from - start)] : [],
-    after: to < end ? [block.cut(cut.to - start)] : [],
+    before: $from.parentOffset > 0 ? [first.cut(0, cut.from - $from.start())] : [],
+    after: $to.parentOffset < last.content.size ? [last.cut(cut.to - $to.start())] : [],
   });
-  const placed = climbed(run, found, blocks, halvesBeside(found));
-  if ("is" in placed) return placed;
-  if (placed.joined) return { is: "placed", next: placed.next, written: blocks };
+  const placed = climbed(run.doc, match, blocks, halvesBeside(match));
+  if (placed.is !== "placed") return placed;
+  if (placed.joined) return { ...placed, written: blocks };
   const { before, after } = halvesBeside(removed);
-  const id = blockIdOf(block);
-  const isFree =
-    before.length === 0 && after.length === 0 && !blocks.flatMap(idsIn).includes(id ?? "");
-  const takesId = id !== null && isFree && block.type.name === "paragraph" && opensWithText(blocks);
+  const id = blockIdOf(first);
+  const isSplit = isOne && before.length > 0 && after.length > 0;
+  const isGone = before.length === 0 && (!isOne || after.length === 0);
+  const isFree = isGone && !blocks.flatMap(idsIn).includes(id ?? "");
+  const takesId = id !== null && isFree && first.type.name === "paragraph" && opensWithText(blocks);
   const written = takesId ? [withId(blocks[0], id), ...blocks.slice(1)] : blocks;
-  const isSplit = id !== null && before.length > 0;
   const halves = {
     before,
-    after: isSplit ? after.map((half) => withId(half, run.freshId())) : after,
+    after: isSplit && id !== null ? after.map((half) => withId(half, run.freshId())) : after,
   };
-  const settled = climbed(run, found, written, halves);
-  return "is" in settled ? settled : { is: "placed", next: settled.next, written };
+  const settled = climbed(run.doc, match, written, halves);
+  return settled.is === "placed" ? { ...settled, written } : settled;
 }

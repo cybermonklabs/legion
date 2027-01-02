@@ -77,18 +77,34 @@ export interface CoveringMarks {
   readonly written: readonly Mark[];
 }
 
-export function marksKept(place: Textblock, match: Range, spelled: Spelling): CoveringMarks {
-  const [first, ...others] = inlineIn(place, match).filter((run) => run.isText);
-  const covering = (first?.marks ?? []).filter((mark) =>
-    others.every((run) => mark.isInSet(run.marks))
-  );
+function onEach(runs: readonly ProseMirrorNode[]): readonly Mark[] {
+  const [first, ...others] = runs;
+  return (first?.marks ?? []).filter((mark) => others.every((run) => mark.isInSet(run.marks)));
+}
+
+export function textblocksIn(doc: ProseMirrorNode, { from, to }: Range): readonly Textblock[] {
+  const found: Textblock[] = [];
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (node.isTextblock) found.push({ block: node, start: pos + 1 });
+    return !node.isTextblock;
+  });
+  return found;
+}
+
+export function marksKept(
+  places: readonly Textblock[],
+  match: Range,
+  spelled: Spelling = [],
+  isAnchored: (run: ProseMirrorNode) => boolean = () => true
+): CoveringMarks {
+  const runs = places.flatMap((place) => inlineIn(place, match)).filter((run) => run.isText);
   const isReplaced = (link: Mark) => {
-    const spans = spansOver(place, match).filter(({ mark }) => mark.eq(link));
+    const spans = places.flatMap((place) => spansOver(place, match)).filter(({ mark }) => mark.eq(link));
     return spans.every((span) => covers(match, span) && writtenAsItsText(span));
   };
   return {
-    anchors: covering.filter(({ type }) => ANCHORS.has(type.name)),
-    written: covering.filter(
+    anchors: onEach(runs.filter(isAnchored)).filter(({ type }) => ANCHORS.has(type.name)),
+    written: onEach(runs).filter(
       (mark) =>
         WRITTEN.has(mark.type.name) &&
         !spellsMark(spelled, mark.type.name, match) &&

@@ -123,19 +123,30 @@ export function refersAhead({ doc, labels }: Run, written: Nodes): boolean {
   return labels.some((label) => referred.has(labelKey(label)) && !defined.has(labelKey(label)));
 }
 
+export function misreadSince(
+  run: Run,
+  before: ProseMirrorNode,
+  aside: ReadonlySet<string> = new Set()
+): string | undefined {
+  if (changesReadAlike(run, before, aside)) return undefined;
+  if (!run.whole) throw new Lacking({ is: "document" });
+  return newMisread(run, before, aside);
+}
+
 export function refuseMisread(
   run: Run,
   before: ProseMirrorNode,
   { field, inAnItem = false }: { readonly field: string; readonly inAnItem?: boolean }
 ): void {
-  const aside = inAnItem ? SPREAD : new Set<string>();
-  if (changesReadAlike(run, before, aside)) return;
-  if (!run.whole) throw new Lacking({ is: "document" });
-  const reason = newMisread(run, before, aside);
+  const reason = misreadSince(run, before, inAnItem ? SPREAD : undefined);
   if (reason === undefined) return;
   throw invalidOp(
     field,
     outsideSchema(`the markdown the document would be stored as reads back otherwise (${reason})`)
       .message
   );
+}
+
+export function readAtTheEnd(run: Run, field: string): void {
+  run.deferred = () => refuseMisread(run, run.start, { field, inAnItem: true });
 }

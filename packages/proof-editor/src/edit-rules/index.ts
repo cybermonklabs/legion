@@ -1,5 +1,6 @@
 import { lineFeedText } from "../line-feeds.js";
 import type { ServerText } from "../server-text.js";
+import { acceptSuggestion } from "./accept.js";
 import { deleteChange } from "./delete.js";
 import { insertBlocks } from "./insert.js";
 import type {
@@ -14,10 +15,9 @@ import type {
 import { moveBlock } from "./move.js";
 import { quoted } from "./quoted.js";
 import { findBlocks } from "./quotes.js";
-import { refuseMisread } from "./read-back.js";
 import { replaceText } from "./replace.js";
 import { retypeBlock } from "./retype.js";
-import { EditRefused, invalidOp, Lacking, NoRuleYet, type Rule, Run } from "./run.js";
+import { EditRefused, invalidOp, Lacking, type Rule, Run } from "./run.js";
 import { readSentTexts } from "./sent-texts.js";
 import { settle } from "./settle.js";
 import { rejectInsertion } from "./suggestion.js";
@@ -57,8 +57,7 @@ function refuseInto({ op, after, before, into }: AgentChange): void {
 
 function applied(run: Run, change: Change): Step {
   if ("at" in change) {
-    if (change.op === "reject") return rejectInsertion(run, change);
-    throw new NoRuleYet(change.op);
+    return change.op === "reject" ? rejectInsertion(run, change) : acceptSuggestion(run, change);
   }
   refuseInto(change);
   if (Object.hasOwn(RULES, change.op)) return RULES[change.op](run, change);
@@ -67,14 +66,14 @@ function applied(run: Run, change: Change): Step {
 
 function answeredOnce(run: Run): SettledAnswer | RefusedAnswer {
   const steps: Step[] = [];
-  let deferred: { readonly change: number; readonly field: string } | undefined;
+  let deferred: { readonly change: number; readonly read: () => void } | undefined;
   try {
     readSentTexts(run);
     for (const change of run.request.changes) {
       run.begin();
       steps.push(applied(run, change));
       if (run.deferred !== undefined) {
-        deferred ??= { change: steps.length - 1, field: run.deferred };
+        deferred ??= { change: steps.length - 1, read: run.deferred };
       }
     }
   } catch (error) {
@@ -86,7 +85,7 @@ function answeredOnce(run: Run): SettledAnswer | RefusedAnswer {
   }
   if (deferred !== undefined) {
     try {
-      refuseMisread(run, run.start, { field: deferred.field, inAnItem: true });
+      deferred.read();
     } catch (error) {
       if (!(error instanceof EditRefused)) throw error;
       return { is: "refused", steps, refused: { change: deferred.change, refusal: error.refusal } };

@@ -19,7 +19,7 @@ import {
 import { type Placing, placeBlocks, rewrites } from "./placing.js";
 import { quoted } from "./quoted.js";
 import { blockIdAround, type FoundQuote, findQuote } from "./quotes.js";
-import { refersAhead, refuseMisread } from "./read-back.js";
+import { readAtTheEnd, refersAhead, refuseMisread } from "./read-back.js";
 import { idsIn, withInstead } from "./removal.js";
 import { EditRefused, invalidOp, type Rule, type Run } from "./run.js";
 import { shapeRefusal, typedBlockOf } from "./shape.js";
@@ -32,7 +32,7 @@ const MARKDOWN_SPACE = " \t\n";
 const COUNTS = ["two", "three", "four", "five", "six", "seven", "eight", "nine"];
 const BLOCK_HTML = "outside Proof schema: block HTML is not accepted by Proof";
 
-function marked(line: Nodes, { anchors, written }: CoveringMarks): Nodes {
+export function marked(line: Nodes, { anchors, written }: CoveringMarks): Nodes {
   return line.map((node) => {
     if (!node.isText) return node;
     const types = new Set(node.marks.map(({ type }) => type));
@@ -53,7 +53,7 @@ function withSpaceBeside({ block, start, from, to }: FoundQuote): Range {
 function writtenOver(run: Run, change: AgentChange, found: FoundQuote): WrittenOver {
   const spent = { ...run.spent };
   try {
-    const marks = marksKept(found, found, found.spelled);
+    const marks = marksKept([found], found, found.spelled);
     const { line } = readNewText(run, change, found, marks.written);
     return line === undefined
       ? { first: [], last: [], empty: false, blocksOver: withSpaceBeside(found) }
@@ -66,7 +66,7 @@ function writtenOver(run: Run, change: AgentChange, found: FoundQuote): WrittenO
   }
 }
 
-function blockNames(blocks: Nodes): string {
+export function blockNames(blocks: Nodes): string {
   const types = blocks.map(({ type }) => type.name);
   const starts = [...types.keys()].filter((at) => types[at] !== types[at - 1]);
   const names = starts.map((at, index) => {
@@ -102,9 +102,9 @@ function refuseUnreadable(run: Run, next: ProseMirrorNode, found: FoundQuote, wo
   const { before, after } = changedBlocks(run, next, found);
   const pipes = codePipeProblem([before], after, { opening: FIELD, value: words });
   if (pipes !== undefined) throw invalidOp(FIELD, pipes);
-  const held = readAlone(run, run.doc, before);
+  const held = [readAlone(run, run.doc, before)];
   const read = after.map((block) => readAlone(run, next, block));
-  const unreadable = brokenBy((each) => each.unreadable, held, read);
+  const unreadable = brokenBy((each) => each.unreadable, held, read)?.reason;
   if (unreadable?.startsWith(BLOCK_HTML)) {
     throw invalidOp(
       FIELD,
@@ -117,7 +117,7 @@ function refuseUnreadable(run: Run, next: ProseMirrorNode, found: FoundQuote, wo
       `with ${quoted(words)} leaves markdown the document cannot read back where it lands (${unreadable}); write it inside a line of text, or insert the block you mean as its own block`
     );
   }
-  const reshaped = brokenBy((each) => each.reshaped, held, read);
+  const reshaped = brokenBy((each) => each.reshaped, held, read)?.reason;
   if (reshaped === undefined) return;
   throw invalidOp(
     FIELD,
@@ -129,9 +129,9 @@ function refuseReshaping(run: Run, next: ProseMirrorNode, found: FoundQuote, wor
   const { before, after } = changedBlocks(run, next, found);
   const reshaped = brokenBy(
     (each) => each.reshaped,
-    readAlone(run, run.doc, before),
+    [readAlone(run, run.doc, before)],
     after.map((block) => readAlone(run, next, block))
-  );
+  )?.reason;
   if (reshaped === undefined) return;
   const holder = holderOf(run, found)?.type.name ?? "block";
   throw invalidOp(
@@ -175,7 +175,7 @@ function replaceCode(
 ): Step {
   const text = withoutDroppedSpace(find, words, matchedText(found));
   const line = text === "" ? [] : [run.schema.text(text)];
-  const next = withLine(run, found, marked(line, marksKept(found, found, found.spelled)));
+  const next = withLine(run, found, marked(line, marksKept([found], found, found.spelled)));
   refuseReshaping(run, next, found, words);
   return run.step(next);
 }
@@ -198,7 +198,7 @@ function replaceLine(
   refuseUnreadable(run, next, found, words);
   const step = run.step(next);
   const written = run.schema.nodes.paragraph.create(null, [...line]);
-  if (refersAhead(run, [written])) run.deferred = FIELD;
+  if (refersAhead(run, [written])) readAtTheEnd(run, FIELD);
   return step;
 }
 
@@ -230,6 +230,17 @@ function withAnchors(blocks: Nodes, { anchors }: CoveringMarks, opening: string)
 
 function timesIn(doc: ProseMirrorNode, id: string): number {
   return idsIn(doc).filter((each) => each === id).length;
+}
+
+export function idRepeated(
+  run: Run,
+  next: ProseMirrorNode,
+  ids: readonly string[]
+): string | undefined {
+  return ids.find((id) => {
+    const added = timesIn(next, id) - timesIn(run.doc, id);
+    return added > 1 || (added > 0 && run.holds(id));
+  });
 }
 
 function standsIn(next: ProseMirrorNode, holder: ProseMirrorNode, written: Nodes): boolean {
@@ -295,15 +306,12 @@ function replaceByBlocks(
     );
   }
   const next = ticked(run, spliced, found, checked);
-  const repeated = read.ids.find((id) => {
-    const added = timesIn(next, id) - timesIn(run.doc, id);
-    return added > 1 || (added > 0 && run.holds(id));
-  });
+  const repeated = idRepeated(run, next, read.ids);
   if (repeated !== undefined) throw invalidOp(FIELD, repeatedId(repeated));
   refuseUnreadable(run, next, found, words);
   const before = run.doc;
   const step = run.step(next);
-  if (refersAhead(run, written)) run.deferred = FIELD;
+  if (refersAhead(run, written)) readAtTheEnd(run, FIELD);
   else refuseMisread(run, before, { field: FIELD, inAnItem: true });
   return step;
 }
@@ -331,7 +339,7 @@ export const replaceText: Rule<AgentChange> = (run, change) => {
   if (!isInATypedBlock) run.guard = guard;
   requireWholeBlockAt(run, run.doc.resolve(start).before(1));
   if (block.type.name === "code_block") return replaceCode(run, change, found);
-  const marks = marksKept(found, found, found.spelled);
+  const marks = marksKept([found], found, found.spelled);
   const words = readNewText(run, change, found, marks.written);
   const rewritten = isInATypedBlock && rewrittenBlock(run, found, words.blocks ?? []);
   run.guard = { ...guard, ...(rewritten && { rewrites: rewritten }) };

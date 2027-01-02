@@ -1,5 +1,6 @@
 import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { Transform } from "@milkdown/prose/transform";
+import type { Range } from "./matches.js";
 import type { Cause } from "./messages.js";
 import { paddingRefusal } from "./reader-refusals.js";
 import type { Run } from "./run.js";
@@ -7,6 +8,19 @@ import type { Run } from "./run.js";
 interface HeldTable {
   readonly node: ProseMirrorNode;
   readonly pos: number;
+}
+
+function holderAt(doc: ProseMirrorNode, pos: number, type: string): number | undefined {
+  const $pos = doc.resolve(pos);
+  for (let depth = $pos.depth; depth > 0; depth--) {
+    if ($pos.node(depth).type.name === type) return $pos.before(depth);
+  }
+  return undefined;
+}
+
+export function joinsTwo(doc: ProseMirrorNode, { from, to }: Range, type: string): boolean {
+  const [one, other] = [holderAt(doc, from, type), holderAt(doc, to, type)];
+  return one !== undefined && other !== undefined && one !== other;
 }
 
 function tablesIn(doc: ProseMirrorNode, first: number, last: number): readonly HeldTable[] {

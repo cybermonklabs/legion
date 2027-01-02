@@ -350,6 +350,8 @@ func (r editorRun) refusedRead(change int, read []json.RawMessage, tree *pmdoc.N
 		return invalidMarkdownOp("with", uploadRefusal(refused)), nil
 	case op == "retype":
 		return invalidSchemaOp("attributes", refused), nil
+	case op == "accept":
+		return uploadRefusal(refused), nil
 	default:
 		return nil, fmt.Errorf("a %q reads no text", op)
 	}

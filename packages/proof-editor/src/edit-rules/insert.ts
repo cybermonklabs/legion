@@ -16,7 +16,7 @@ import { readFragment, readSent, repeatedId } from "./fragment.js";
 import type { AgentChange, Cause, Step } from "./messages.js";
 import { quoted } from "./quoted.js";
 import { blockNotFound } from "./quotes.js";
-import { refersAhead, refuseMisread } from "./read-back.js";
+import { readAtTheEnd, refersAhead, refuseMisread } from "./read-back.js";
 import { isBodyRow } from "./reader-refusals.js";
 import { idsIn, LISTS } from "./removal.js";
 import { EditRefused, type HeldBlock, invalidOp, type Run } from "./run.js";
@@ -64,7 +64,7 @@ function landed(run: Run, { next, written, holder, field = FIELD }: Landing): St
   const before = run.doc;
   const step = run.step(next);
   for (const id of written.flatMap(idsIn)) run.wrote.add(id);
-  if (refersAhead(run, written)) run.deferred = field;
+  if (refersAhead(run, written)) readAtTheEnd(run, field);
   else refuseMisread(run, before, { field, inAnItem: holder?.type.name === "list_item" });
   return step;
 }
@@ -192,7 +192,7 @@ function insertBeside(run: Run, anchor: Anchor, markdown: string): Step {
     run.childCount(undefined) === 1 && isEmptyParagraph(run.doc.firstChild);
   const parent = holder && typedBlockOf(holder.node.type) && holder.node.type.name;
   const opensDocument = replacesEverything || opensTheDocument(run, boundary);
-  const { blocks, ids } = readFragment(run, markdown, { parent, opensDocument });
+  const { blocks, ids } = readFragment(run, markdown, { parent, opensDocument }, FIELD);
   const allLists = blocks.length > 0 && blocks.every(({ type }) => LISTS.has(type.name));
   if (!anchor.edge && allLists) {
     boundary = listBoundary(run, anchor);
@@ -245,7 +245,12 @@ function insertInto(run: Run, change: AgentChange, id: string, markdown: string)
     );
   }
   requireWholeBlockAt(run, held.pos);
-  const { blocks, ids } = readFragment(run, markdown, { parent: type.name, opensDocument: false });
+  const { blocks, ids } = readFragment(
+    run,
+    markdown,
+    { parent: type.name, opensDocument: false },
+    FIELD
+  );
   const next = withChildren(run.doc, held.pos, (children) => [...children, ...blocks]);
   const filled = next.nodeAt(held.pos) as ProseMirrorNode;
   unfit(shapeRefusal(held.node, filled));

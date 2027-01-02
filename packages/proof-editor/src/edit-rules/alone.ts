@@ -35,12 +35,21 @@ export function readAlone(run: Run, doc: ProseMirrorNode, block: ProseMirrorNode
   return { ...(reshaped !== undefined && { reshaped }) };
 }
 
+export interface Broken {
+  readonly at: number;
+  readonly reason: string;
+}
+
 export function brokenBy(
   judge: Judge,
-  before: ReadAlone,
+  before: readonly ReadAlone[],
   after: readonly ReadAlone[]
-): string | undefined {
-  const held = judge(before);
-  if (held !== undefined) return before.pads ? held : undefined;
-  return after.map(judge).find((reason) => reason !== undefined);
+): Broken | undefined {
+  const brokenIn = (blocks: readonly ReadAlone[]) => {
+    const at = blocks.findIndex((read) => judge(read) !== undefined);
+    return at === -1 ? undefined : { at, reason: judge(blocks[at]) as string };
+  };
+  const held = brokenIn(before);
+  if (held === undefined) return brokenIn(after);
+  return before[held.at].pads ? { at: 0, reason: held.reason } : undefined;
 }
