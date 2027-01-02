@@ -128,6 +128,7 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 	existing, err := previousNames(files)
 	if err != nil {
 		problems = append(problems, err)
+		existing = map[string]bool{}
 	}
 	var found []daemonString
 	sources, err := daemonSources(previous)
