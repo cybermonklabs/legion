@@ -123,17 +123,16 @@ func (g *GateReader) ordinaryBoundPullCheck(ctx context.Context, c boundPullChec
 
 func (g *GateReader) staleBoundPullCheck(ctx context.Context, issue string, c boundPullCheck, plan *workflowstore.Plan,
 	prior *workflowstore.TaskAttempt) (moved bool, err error) {
-	tx, err := g.S.Begin(ctx)
+	tx, err := g.S.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := delivery.LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{c.pull}); err != nil {
+			return err
+		}
+		return store.LockOwners(ctx, tx, store.IssueOwner(issue))
+	})
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	if err := delivery.LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{c.pull}); err != nil {
-		return false, err
-	}
-	if err := store.LockOwners(ctx, tx, store.IssueOwner(issue)); err != nil {
-		return false, err
-	}
 	stored, err := scanBoundPullCheck(tx.QueryRow(ctx, boundPullChecks+` and h.repo = $2 and h.number = $3`, issue, c.pull.Repository, c.pull.Number))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, nil
