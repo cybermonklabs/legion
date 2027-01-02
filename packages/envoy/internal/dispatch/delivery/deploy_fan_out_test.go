@@ -531,14 +531,37 @@ func TestAnOlderDeployThatAnIssueHeardDoesNotHideTheFirstThatHoldsItsNewestMerge
 		if got := fanOutOf(t, ctx, pool, "renderer", 1)[issue]; got != 1 {
 			t.Fatalf("with its result, %s heard the deploy from before its merge %d times, want 1", issue, got)
 		}
-		if _, err := pool.Exec(ctx, `insert into check_result_retractions (result_id, reason, actor)
-			select id, 'the deploy does not hold the merge', actor from check_results where issue_key = $1`, issue); err != nil {
-			t.Fatal(err)
-		}
+		retractResults(t, ctx, pool, issue)
 		if got := fanOutOf(t, ctx, pool, "renderer", 2)[issue]; got != 1 {
 			t.Errorf("%s heard the first deploy that holds its merge %d times, want 1", issue, got)
 		}
 	})
+	t.Run("the issue heard a deploy at a merge that is stored with no time", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		issue := seedLiveCheck(t, ctx, pool, 1, "renderer")
+		seedVerification(t, ctx, pool, issue, checkText(waitsForRenderer))
+		seedMerge(t, ctx, pool, "acme/widgets", 1, mergedAt(1), nil)
+		seedMerge(t, ctx, pool, "acme/widgets", 2, mergedAt(2), &issue)
+		if _, err := pool.Exec(ctx, `update pull_request_heads set merged_at = null where number = 1`); err != nil {
+			t.Fatal(err)
+		}
+		if got := fanOutOf(t, ctx, pool, "renderer", 1)[issue]; got != 1 {
+			t.Fatalf("with its result, %s heard the deploy at the merge with no time %d times, want 1", issue, got)
+		}
+		retractResults(t, ctx, pool, issue)
+		if got := fanOutOf(t, ctx, pool, "renderer", 2)[issue]; got != 1 {
+			t.Errorf("%s heard the first deploy that holds its merge %d times, want 1", issue, got)
+		}
+	})
+}
+
+func retractResults(t *testing.T, ctx context.Context, pool *store.Pool, issue string) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `insert into check_result_retractions (result_id, reason, actor)
+		select id, 'the deploy does not hold the merge', actor from check_results where issue_key = $1`, issue); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestAWaitingIssueHearsOneDeployOfAMergeThatGitHubsClockPutsAheadOfTheDatabase(t *testing.T) {
@@ -601,6 +624,7 @@ func TestAPassTellsAFewWaitingIssuesAndThePassesAfterItTellTheRest(t *testing.T)
 			t.Fatal(err)
 		}
 	}
+	late := ""
 	for index, want := range []int{deployFanOutWaiting, 2 * deployFanOutWaiting, waiting, waiting} {
 		if _, err := FanOutDeploys(ctx, pool, events.NewBroker()); err != nil {
 			t.Fatal(err)
@@ -624,11 +648,41 @@ func TestAPassTellsAFewWaitingIssuesAndThePassesAfterItTellTheRest(t *testing.T)
 		if index == 0 {
 			recordLiveResult(t, ctx, pool, issues[deployFanOutWaiting-1], answered)
 			recordLiveResult(t, ctx, pool, issues[deployFanOutWaiting], answered)
-			seedLiveCheck(t, ctx, pool, 3000, "renderer")
+			late = seedLiveCheck(t, ctx, pool, 3000, "renderer")
+		} else if got[late] != 1 {
+			t.Fatalf("after pass %d, %s, which was created with a result after the first pass, heard the deploy %d times, want once", index+1, late, got[late])
 		}
 	}
 	if owesDeploys(t, ctx, pool) {
 		t.Fatal("a deploy still owes events after every waiting issue heard it")
+	}
+}
+
+func TestAnIssueThatGetsItsFirstResultAfterThePassThatToldItHearsTheDeployOnce(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issues := make([]string, deployFanOutWaiting+1)
+	for number := range issues {
+		issues[number] = seedWaitingIssue(t, ctx, pool, 1000+number, 1+number, checkText(waitsForRenderer))
+	}
+	retracted := seedLiveCheck(t, ctx, pool, 2000, "renderer")
+	retractResults(t, ctx, pool, retracted)
+	seedMerge(t, ctx, pool, "acme/widgets", 100, mergedAt(100), nil)
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 100)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FanOutDeploys(ctx, pool, events.NewBroker()); err != nil {
+		t.Fatal(err)
+	}
+	recordLiveResult(t, ctx, pool, issues[0], retracted)
+	if _, err := FanOutDeploys(ctx, pool, events.NewBroker()); err != nil {
+		t.Fatal(err)
+	}
+	got := deployEventsOf(t, ctx, pool)
+	for _, issue := range issues {
+		if got[issue] != 1 {
+			t.Errorf("%s heard the deploy %d times, want once", issue, got[issue])
+		}
 	}
 }
 

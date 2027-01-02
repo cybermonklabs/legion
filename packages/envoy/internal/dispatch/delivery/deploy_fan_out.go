@@ -197,6 +197,8 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker, p
 				_, err = tx.Exec(ctx, `update deploys set fan_out_cursor = `+allResultsTold+` where id = $1`, deploy.ID)
 			case noStoredMerge, toldWaiting:
 				_, err = tx.Exec(ctx, `update deploys set fanned_out_at = now(), fan_out_cursor = null where id = $1`, deploy.ID)
+			default:
+				err = fmt.Errorf("the fan-out of deploy %d has no write for stage %d", deploy.ID, step.stage)
 			}
 			return err
 		},
@@ -303,7 +305,7 @@ func waitingIssues(ctx context.Context, q store.Queryer, deploy model.Deploy, me
 		), subjects as materialized (
 			select named.key, named.project_key, named.document
 			from named left join heard on heard.key = named.key
-			where heard.key is null or heard.merged_at < named.merged_at
+			where heard.merged_at is null or heard.merged_at < named.merged_at
 		), `+refs.IssueRepoTerms+`
 		select i.key, i.document
 		from subjects i `+refs.IssueRepoJoin+`
