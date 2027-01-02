@@ -10,7 +10,6 @@ import type {
   IssueClaim,
   IssueComponents,
   IssueCoverage,
-  IssueDetails,
   IssueProgress,
   IssueReferencesAnswer,
   IssueRouteStatus,
@@ -28,6 +27,7 @@ import {
 } from "@legion/contracts";
 import type {
   AgentStateRow,
+  IssueReachV2,
   IssueReadV2,
   ReferenceDirectionV2,
   ReferenceSummaryV2,
@@ -40,6 +40,7 @@ import {
   type DispatchClient,
   type IssueCheckIn,
   type IssueCheckInRead,
+  type IssueWith,
 } from "../dispatch-http";
 import { dispatchIssueRef } from "../dispatch-owner";
 import { messageFor } from "../errors";
@@ -124,7 +125,7 @@ export function claimText(
       : " · unresponsive";
   const marker =
     holding === "unknown"
-      ? " · liveness unknown"
+      ? ` · liveness unknown${agents?.absenceUnknown ? " (Envoy can't tell right now whether it is running, so no other agent can take the claim; try again in a few minutes)" : ""}`
       : holding === "lapsed"
         ? " · not running"
         : holding === "unresponsive"
@@ -140,8 +141,11 @@ function holderLiveness(
 ): ClaimHolderLiveness {
   if (claim.actor.kind !== "session") return read;
   const row = agents?.liveness.get(claim.actor.id);
+  const holderState = read.holder_state ?? row?.holder_state;
+  // Dispatch gives the claim to nobody while it cannot tell that a holder ended, so neither an old
+  // state nor the minute reckoned from an old last_seen may call the claim takeable.
+  if (agents?.absenceUnknown && holderState !== "live") return { holder_state: "unknown" };
   if (row === undefined) return read;
-  const holderState = read.holder_state ?? row.holder_state;
   const lastSeen = read.last_seen ?? row.last_seen;
   const takeableAt = read.takeable_at ?? row.takeable_at;
   return {
@@ -154,6 +158,7 @@ function holderLiveness(
 export interface LiveAgents {
   readonly titles: ReadonlyMap<string, string>;
   readonly liveness: ReadonlyMap<string, ClaimHolderLiveness>;
+  readonly absenceUnknown: boolean;
 }
 
 export async function liveAgents(
@@ -169,10 +174,11 @@ export async function liveAgents(
     return undefined;
   }
   try {
-    const agents = await client.agentStates(sessions);
+    const { absenceUnknown, rows } = await client.agentStates(sessions);
     return {
-      titles: new Map(agents.map((agent) => [agent.session_id, agent.title])),
-      liveness: new Map(agents.map((agent) => [agent.session_id, agentLiveness(agent)])),
+      titles: new Map(rows.map((agent) => [agent.session_id, agent.title])),
+      liveness: new Map(rows.map((agent) => [agent.session_id, agentLiveness(agent)])),
+      absenceUnknown,
     };
   } catch {
     return undefined;
@@ -191,7 +197,15 @@ export function sessionsOf(actors: readonly (Actor | null | undefined)[]): reado
 }
 
 export type RoutedIssue = Pick<Issue, "route"> &
-  Partial<Pick<IssueDetails, "route_status" | "route_holder" | "route_status_reason">>;
+  Partial<Pick<IssueReachV2, "route_status" | "route_holder" | "route_status_reason">>;
+
+interface Reaching {
+  readonly reach?: IssueReachV2;
+}
+
+export function routeOf({ route, reach }: Pick<Issue, "route"> & Reaching): RoutedIssue {
+  return { route, ...reach };
+}
 
 function isRouteStatus(value: string): value is IssueRouteStatus {
   return ISSUE_ROUTE_STATUSES.some((status) => status === value);
@@ -236,7 +250,9 @@ export function routeText(
     unknown:
       issue.route_status_reason === "refilling"
         ? " (the Envoy listener's agent list is refilling, so whether it reaches anyone is unknown; try again in a moment)"
-        : " (the Envoy listener did not answer, so whether it reaches anyone is unknown)",
+        : issue.route_status_reason === "absence_unknown"
+          ? " (Envoy can't tell right now which agents are running, so whether it reaches anyone is unknown; try again in a few minutes)"
+          : " (the Envoy listener did not answer, so whether it reaches anyone is unknown)",
   };
   const status = issue.route_status;
   return issue.route + (status != null && isRouteStatus(status) ? reach[status] : "");
@@ -572,7 +588,7 @@ function checkInSection(read: CheckInRead): string[] {
 }
 
 export function issueSummary(
-  issue: IssueDetails,
+  issue: IssueWith<"artifacts" | "open_asks" | "progress"> & Reaching,
   events: readonly DispatchEvent[],
   references: IssueReferencesRead,
   inside: readonly string[],
@@ -606,13 +622,13 @@ export function issueSummary(
     `Link: ${linkFor(`/issues/${encodeURIComponent(issue.key)}`, linkBase)}`,
     `Status: ${issue.status}`,
     `Assignee: ${issue.assignee ?? "unassigned"}`,
-    `Claimed by: ${issue.claim === null ? "nobody" : claimText(issue.claim, agents, { read: issue, asOf })}`,
+    `Claimed by: ${issue.claim === null ? "nobody" : claimText(issue.claim, agents, { read: issue.reach ?? {}, asOf })}`,
     ...(priority === undefined ? [] : [`Priority: ${priority}`]),
     `Labels: ${labels.length === 0 ? "none" : labels.join(", ")}`,
     ...legionLines(legion, labels),
     componentsLine(issue.components, asOf),
     advancesLine(issue),
-    `Route: ${routeText(issue, { titles: agents?.titles, asOf })}`,
+    `Route: ${routeText(routeOf(issue), { titles: agents?.titles, asOf })}`,
     repositoryLine(issue),
     dueDateLine(issue),
     `Progress: ${progressText(issue.progress, ", ") || "none"}`,
@@ -648,7 +664,7 @@ export function issueSummary(
   ].join("\n");
 }
 
-export function logSummary(issue: IssueDetails, events: readonly DispatchEvent[]): string {
+export function logSummary(issue: IssueWith, events: readonly DispatchEvent[]): string {
   return [
     `Key: ${issue.key}`,
     "Events:",
@@ -778,7 +794,7 @@ function eventLine(event: DispatchEvent): string {
   return `- #${event.seq} ${event.type}${ref === undefined ? "" : ` ${ref}`}${under === undefined ? "" : ` under ${under}`} · ${eventActorText(event.actor)} · ${event.created_at}${head === undefined || head === "" ? "" : ` · ${head}`}`;
 }
 
-export function childrenSummary(issue: IssueDetails): string {
+export function childrenSummary(issue: IssueWith<"children">): string {
   return [
     `Key: ${issue.key}`,
     "Children:",

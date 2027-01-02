@@ -12,6 +12,7 @@ TestComposedBlockerDeliveryCutover	bazel	//packages/daemon/internal/daemon:compo
 TestComposedOutsideGrantDeliversVerifiedClose	unrun	it skips unless a composed workflow driver supplies the real services, and scripts/e2e/composed-workflows.sh does not select it
 TestComposedOutsideScopedWakeReachesWorkerReceipt	unrun	it skips unless a composed workflow driver supplies the real services, and scripts/e2e/composed-workflows.sh does not select it
 TestComposedWorkerRuntimeProvesOnlyTheStoppedGeneration	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestComposedWorkflowReturnLifecycleLive	unrun	it uses the composed workflow harness, and scripts/e2e/composed-workflows.sh does not select it
 TestComposedWorkflowsLive	bazel	//scripts:composed_workflows_test
 TestComposedWorkflowsLive/child-wait-defaults	bazel	//packages/daemon/internal/daemon:composed_child_wait_defaults_test
 TestComposedWorkflowsLive/nested-join	bazel	//packages/daemon/internal/daemon:composed_nested_join_test

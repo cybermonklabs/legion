@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -220,5 +221,91 @@ func TestTheMeaningGraphVacuumPausesAsAnAutovacuumDoes(t *testing.T) {
 	})
 	if delay != automatic || limit != own {
 		t.Errorf("the step's VACUUMs pause %q at a cost of %q, want an autovacuum's %s and %s", delay, limit, automatic, own)
+	}
+}
+
+// TestAVacuumOfThePassGivesWayToAMigration: a migration that needs the lock of a heap ends the pass's
+// VACUUM of it, and the next pass vacuums the heap. The VACUUM has the heap's lock and waits for the lock
+// of one of its indexes, which another session holds, so it cannot end by itself.
+func TestAVacuumOfThePassGivesWayToAMigration(t *testing.T) {
+	t.Parallel()
+	for _, heap := range []struct{ what, name, message string }{
+		{"a partition of meaning_vectors", "meaning_vectors_p_way", "dispatch: meaning graph vacuum"},
+		{"another heap", "freeze_gives_way", "dispatch: HNSW freeze"},
+	} {
+		t.Run(heap.what, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			db := storetest.Open(t)
+			fixture := newWornPartitions(t, db)
+			if strings.HasPrefix(heap.name, "meaning_vectors_") {
+				fixture.make(heap.name, 20)
+			} else {
+				fixture.exec(`create table public.` + heap.name + ` (embedding public.vector(3))`)
+				fixture.exec(`insert into public.` + heap.name + ` select array[i, 1, 1]::public.vector(3) from generate_series(1, 20) i`)
+				fixture.exec(`create index on public.` + heap.name + ` using hnsw (embedding public.vector_l2_ops)`)
+			}
+			pass := func() (ended <-chan string) {
+				outcomes := make(chan string, 1)
+				go func() {
+					var output logtest.Buffer
+					w := Worker{Pool: db.Pool, Threshold: 1, LockWait: time.Hour, Logger: slog.New(slog.NewTextHandler(&output, nil))}
+					w.Pass(ctx)
+					var found []string
+					for _, line := range dispatchlog.ServerLinesEitherForm(output.String()) {
+						if table, _ := line.Field("table"); line.Message == heap.message && table == "public."+heap.name {
+							outcome, _ := line.Field("outcome")
+							found = append(found, outcome)
+						}
+					}
+					outcomes <- strings.Join(found, " ")
+				}()
+				return outcomes
+			}
+			holder, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(ctx) }()
+			if err := storetest.LetSitIdle(ctx, holder); err != nil {
+				t.Fatal(err)
+			}
+			var index string
+			if err := holder.QueryRow(ctx, `select min(indexrelid::regclass::text) from pg_index where indrelid = $1::text::regclass`, "public."+heap.name).Scan(&index); err != nil {
+				t.Fatal(err)
+			}
+			// It changes nothing, and has the index's lock alone until the transaction ends.
+			if _, err := holder.Exec(ctx, `alter index `+index+` set tablespace pg_default`); err != nil {
+				t.Fatal(err)
+			}
+			ended := pass()
+			testwait.UntilBeforeAnswer(t, "the VACUUM to wait for the index", "the pass", ended, func() (waits, holds bool) {
+				if err := db.Pool.QueryRow(ctx, `select exists (select from pg_locks w join pg_locks h using (pid)
+					where w.relation = $1::text::regclass and not w.granted and h.relation = $2::text::regclass and h.granted)`,
+					index, "public."+heap.name).Scan(&waits); err != nil {
+					t.Fatal(err)
+				}
+				return waits, waits
+			})
+
+			migration := pgmigrate.Migration{Version: 29991231000999, Name: "29991231000999_gives_way.up.sql",
+				SQL: `comment on table public.` + heap.name + ` is 'the migration went on'`}
+			applied, err := db.MigrateLoaded(ctx, func() ([]pgmigrate.Migration, error) {
+				set, err := store.EmbeddedMigrations()
+				return append(set, migration), err
+			}, pgmigrate.Through(math.MaxInt))
+			if err != nil || !slices.Equal(applied, []int{migration.Version}) {
+				t.Fatalf("beside the VACUUM the run applied %v (%v), want the migration", applied, err)
+			}
+			if got := testwait.Receive(t, "the pass whose VACUUM gave way", ended); got != "gave_way" {
+				t.Fatalf("the pass logged the outcomes %q, want gave_way", got)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := testwait.Receive(t, "the next pass", pass()); got != "done" {
+				t.Fatalf("the next pass logged the outcomes %q, want done", got)
+			}
+		})
 	}
 }

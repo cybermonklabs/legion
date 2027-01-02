@@ -259,6 +259,7 @@ func TestTheSessionFunctionsAnswerForTheViewerOfTheTransaction(t *testing.T) {
 			`set local session_replication_role = replica`,
 			`insert into agent_sessions (id, project_key, placed_by_broker, person, owner, parties) values
 				('carols', null, null, 'carol', 'session:carols', '{person:carol}'), ('hidden', 'SEEDB', true, 'erin', null, null), ('open', 'SEEDA', true, 'erin', null, null)`,
+			`insert into session_owners (session_id, login) values ('carols', 'carol')`,
 			`insert into session_titles (session_id, title, titled_at, project_key, owner, parties) values
 				('carols', 'Her own', now(), null, 'session:carols', '{person:carol}'), ('hidden', 'A secret', now(), 'SEEDB', null, null), ('open', 'A plan', now(), 'SEEDA', null, null)`,
 		} {

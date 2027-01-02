@@ -70,7 +70,12 @@ type Model struct {
 	ToolChanges bool
 }
 
-const EffortThinkingOff = "thinking-off"
+const (
+	EffortThinkingOff = "thinking-off"
+	// EffortUnset sends no field for effort or thinking, so the model thinks as it does by default.
+	// An empty effort does not: it still asks an Anthropic model for adaptive thinking.
+	EffortUnset = "unset"
+)
 
 func (m Model) validate() error {
 	switch {
@@ -122,6 +127,7 @@ type Block struct {
 	MediaType, Data           string
 	Content                   []Block
 	Phase                     string
+	Pieces                    []string
 }
 
 type Message struct {
@@ -179,11 +185,13 @@ type Usage struct {
 	ReasoningReported                               bool
 	CostUSD                                         float64
 	Metered                                         bool
+	Estimated                                       bool
 }
 
 type Step struct {
 	Blocks     []Block
 	Native     []json.RawMessage
+	Wire       []json.RawMessage
 	Usage      Usage
 	Finish     string
 	Model      string

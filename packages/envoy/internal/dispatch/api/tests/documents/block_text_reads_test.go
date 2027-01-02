@@ -153,8 +153,8 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 	if err != nil {
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
-	search := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: textsWords, Limit: searchkit.SearchDefaultLimitForTest, Who: caller.Recorded(), Viewer: viewer})
-	present := searchkit.SearchKindsStatementsForTest(searchkit.SearchKindsForTest(0))
+	search := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: textsWords, Limit: searchkit.SearchDefaultLimit, Who: caller.Recorded(), Viewer: viewer})
+	present := searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0))
 	hit := func(row map[string]any) string {
 		if fmt.Sprint(row["id"]) != document.ID {
 			return ""

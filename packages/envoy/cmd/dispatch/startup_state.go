@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/acpview"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -86,6 +87,7 @@ type startupState struct {
 	outboxRoundTrips   *outbox.RoundTrips
 	presence           *streamPresence
 	agentStream        agentstream.Source
+	agentRelay         acpview.Dial
 	agentPublisher     core.AgentPublisher
 	natsAccess         natsAccesses
 	envoyDirectory     func(*dispatchenvoy.Client) dispatchenvoy.Directory

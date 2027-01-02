@@ -159,7 +159,7 @@ func (s *Server) addListedIssueFields(ctx context.Context, tx pgx.Tx, items []is
 		}
 		for index := range items {
 			if first, seen := read[items[index].Key]; seen {
-				items[index].Steps, items[index].StepCount = &first.records, &first.runs
+				items[index].Steps, items[index].StepCount = &first.Records, &first.Runs
 			}
 		}
 	}

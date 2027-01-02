@@ -516,34 +516,47 @@ test("the author can edit a comment and an edited comment carries its marker", a
   }
 });
 
-test("Resolve is held while a write on its card is out: it keeps the focus, says it is busy and sends nothing", async () => {
-  const user = userEvent.setup();
-  const actions: string[] = [];
-  const onAction = (_id: string, action: string) => actions.push(action);
-  const held = renderCard(undefined, { onAction, pendingAction: true });
-  try {
-    const resolve = screen.getByRole("button", { name: "Resolve" });
-    expect(resolve).toHaveAttribute("aria-disabled", "true");
-    expect(resolve).toHaveAttribute("aria-busy", "true");
-    act(() => resolve.focus());
-    await user.keyboard("{Enter}");
-    await user.click(resolve);
-    expect(resolve).toHaveFocus();
-    expect(actions).toEqual([]);
-  } finally {
-    held.unmount();
-  }
+for (const [name, action] of [
+  ["Resolve", "resolve"],
+  ["Reopen", "reopen"],
+] as const) {
+  test(`${name} is held while a write on its card is out: it keeps the focus, says it is busy and sends nothing`, async () => {
+    const user = userEvent.setup();
+    const actions: string[] = [];
+    const onAction = (_id: string, sent: string) => actions.push(sent);
+    const resolved = action === "reopen";
+    const shown = thread({
+      resolved,
+      root: {
+        comment: comment("root-1", "Root comment", "2026-09-10T00:00:00Z", { resolved }),
+        kind: "comment",
+      },
+    });
+    const held = renderCard(shown, { onAction, pendingAction: true });
+    try {
+      const button = screen.getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAttribute("aria-busy", "true");
+      act(() => button.focus());
+      await user.keyboard("{Enter}");
+      await user.click(button);
+      expect(button).toHaveFocus();
+      expect(actions).toEqual([]);
+    } finally {
+      held.unmount();
+    }
 
-  const idle = renderCard(undefined, { onAction });
-  try {
-    const resolve = screen.getByRole("button", { name: "Resolve" });
-    expect(resolve).not.toHaveAttribute("aria-disabled");
-    await user.click(resolve);
-    expect(actions).toEqual(["resolve"]);
-  } finally {
-    idle.unmount();
-  }
-});
+    const idle = renderCard(shown, { onAction });
+    try {
+      const button = screen.getByRole("button", { name });
+      expect(button).not.toHaveAttribute("aria-disabled");
+      await user.click(button);
+      expect(actions).toEqual([action]);
+    } finally {
+      idle.unmount();
+    }
+  });
+}
 
 test("an expanded text thread can keep its posts visible with Reply closed", async () => {
   const user = userEvent.setup();

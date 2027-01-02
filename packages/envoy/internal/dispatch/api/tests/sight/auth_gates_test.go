@@ -53,7 +53,7 @@ var whatIsNoGate = map[string][]string{
 		"refs.readLinkRows", "refs.ReferencedByCount", "searchkit.readBM25As", "searchkit.countMatched", "searchkit.querySearchPage", "searchkit.(*Server).openPageItems",
 	},
 	"it shares its round trip with the content that the handler reads": {"asks.(*Reads).ReadWith", "asks.(*Reads).InRead", "issues.(*Server).commitRunReport", "going.(*PlanBackend).visibleTitles"},
-	"its answer is the same for every caller":                          {"conversationkit.(*Server).DescribeAsk", "core.(*Server).ReadLegionIssue", "issuekit.(*Server).PrepareIssueWrite", "documentkit.(*Server).LockUploadDestination", "conversationkit.ReadNewComment", "core.readLegionBoardSetting", "asking.(*Asks).StartRun", "conversationkit.askServer.HoldAsk"},
+	"its answer is the same for every caller":                          {"conversationkit.(*Server).DescribeAsk", "core.(*Server).ReadLegionIssue", "issuekit.(*issueWrite).planLocks", "documentkit.(*Server).LockUploadDestination", "conversationkit.ReadNewComment", "core.readLegionBoardSetting", "asking.(*Asks).StartRun", "conversationkit.askServer.HoldAsk"},
 	"it asks who may make one change to a record":                      {"issuekit.readIssuePriorityStanding"},
 	"it writes what the request asked for":                             {"writequeue.(*Writes).CommitReading"},
 	"it reads the grant a run stored, not the request's credential":    {"going.(*Server).goingGrantCallerChecked"},
@@ -74,7 +74,7 @@ var whatIsNoGate = map[string][]string{
 //
 // A gate that only another route reaches, whose words are not here, or that another service answers
 // (TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime) can still be missed. TestV2RouteTour sends
-// a request to every /api/v2 route but those marked OfINFRA979, and finds the untimed gates whose
+// a request to every /api/v2 route but those marked Undecoded, and finds the untimed gates whose
 // statement answers only yes or no.
 //
 // A row fails too where its answer starts while the request's timer is open, since an answer can wait
@@ -355,8 +355,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's search of issues for one exact key", Gate: "searchkit.(*Server).readIssueKey", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/search?kind=issue&q="+own.Issue, nil)},
 		{What: "a person's record of the search hit they opened", Gate: "refs.TargetNodes", Status: http.StatusCreated, Send: asPerson(http.MethodPost, "/api/v2/search-records/"+searched+"/opened-hits",
 			map[string]any{"kind": "document", "id": own.Document, "rank": 1})},
-		{What: "a person's read of the roster", Gate: "core.(*Server).addOwnedPodSessions", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/agents", nil)},
-		{What: "a person's read of the pods of a session they see and of one their pod runs", Gate: "core.(*Server).addOwnedPodSessions", Status: http.StatusOK,
+		{What: "a person's read of the roster", Gate: "core.(*Server).ownPodSessions", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/agents", nil)},
+		{What: "a person's read of the pods of a session they see and of one their pod runs", Gate: "core.(*Server).ownPodSessions", Status: http.StatusOK,
 			Send: asPerson(http.MethodGet, "/api/v2/agents/pods?id=ses-seen&id=ses-of-a-pod", nil)},
 		{What: "a person's read of the roster, where an agent's role names a hidden project", Gate: "access.(*Server).withoutHiddenRoles", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/agents", nil)},
 		{What: "a person's read of that agent's state", Gate: "access.(*Server).withoutHiddenRoles", Status: http.StatusOK,

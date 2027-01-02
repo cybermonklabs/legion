@@ -35,6 +35,8 @@
 //packages/envoy/cmd/listener:listener_event_lines_test	-	-	moved from //packages/envoy/cmd/listener:listener_test_shard_21
 //packages/envoy/cmd/listener:listener_expiry_runs_test	-	-	moved from //packages/envoy/cmd/listener:listener_test_shard_22
 //packages/envoy/infra/eventstore:eventstore_clickhouselive_test	TestABackupRestoresIntoANewStoreOfTwoReplicas	180	no repair named yet
+//packages/envoy/internal/dispatch/api/tests/closes:closes_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_3
+//packages/envoy/internal/dispatch/api/tests/requests:requests_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_3
 //packages/envoy/internal/dispatch/api/tests/sight:access_cases_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/access:access_cases_test
 //packages/envoy/internal/dispatch/api/tests/access:access_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test
 //packages/envoy/internal/dispatch/api/tests/sight:sight_test	TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne	300	moved from //packages/envoy/internal/dispatch/api/tests/access:access_test TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne
@@ -68,8 +70,6 @@
 //packages/envoy/internal/dispatch/api/tests/issuestate:dispatch_cli_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:dispatch_cli_test
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_5
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	TestAnAgentsReopenOfAClosedChildIsRefused	300	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test TestAnAgentsReopenOfAClosedChildIsRefused
-//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_3	-	-	moved from //packages/envoy/loadtest:loadtest_copy_metadata_test
-//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_4	-	-	moved from //packages/envoy/loadtest:loadtest_pg_wire_test
 //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_board_telemetry_containers_test
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_21
 //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_3
@@ -88,9 +88,6 @@
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestV2RouteTour	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestV2RouteTour
 //packages/envoy/internal/dispatch/api/tests/routes:routes_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_27
-//packages/envoy/internal/dispatch/api/tests/routes:routes_test	TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter	300	moved from //packages/envoy/internal/dispatch/api:api_test TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter
-//packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_3	-	-	moved from //packages/envoy/internal/dispatch/api/tests/going:no_database_test
-//packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_4	-	-	moved from //packages/envoy/internal/dispatch/api/tests/documents:no_database_test
 //packages/envoy/internal/dispatch/api/tests/search:search_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_29
 //packages/envoy/internal/dispatch/api/tests/search:search_test	TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce	300	moved from //packages/envoy/internal/dispatch/api:api_test TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_3	-	-	moved from //packages/envoy/internal/dispatch/api/tests/search:no_database_test
