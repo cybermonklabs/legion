@@ -92,14 +92,30 @@ func ruledEvent(event model.Event) recipients.Event {
 	}
 }
 
+func (d Deps) recipientsOf(event *batchEvent) []eventRecipient {
+	rows := d.lookupPathRecipients(event)
+	for _, tried := range d.roleTries(event) {
+		index := slices.IndexFunc(rows, func(row eventRecipient) bool {
+			return row.Kind == tried.Kind && row.Addressee == tried.Addressee
+		})
+		if index < 0 {
+			rows = append(rows, tried)
+			continue
+		}
+		rows[index].try = tried.try
+	}
+	return rows
+}
+
 // lookupPathRecipients is the rows of event_recipients that the record of an event with no mark
-// adds, one for each destination of its list with a reason that the event reached: one an earlier
+// adds for its list's destinations with a reason: one for each role, whether the event reached it or
+// not, and one for each session that the event reached: one an earlier
 // batch reached (pendingEvent.destinations, its published_destinations) or this batch did
-// (outcome.reached, which settleEvent set). A row
-// records a copy that reached its addressee, so a session's full read lists the event from the
+// (outcome.reached, which settleEvent set). A session's row
+// records a copy that reached it, so its full read lists the event from the
 // row's write. Evidence from a fast batch alone needs the batch's live take; a persisted or
 // single-acknowledged subject of the same addressee does not.
-// A send that failed, was held back or waits on a mention writes no row of its addressee until
+// A send that failed, was held back or waits on a mention writes no row of its session until
 // a later batch reaches it, and a destination NATS refused for good never does.
 //
 // A session past native.NativeSessionIDMaxBytes, Envoy's bound on a session id, gets no row, so
@@ -110,23 +126,18 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 	if event.marked {
 		return nil
 	}
-	alone := event.outcome.reached
-	if len(event.outcome.batched) != 0 {
-		alone = slices.DeleteFunc(slices.Clone(alone), func(subject string) bool {
-			return slices.Contains(event.outcome.batched, subject)
-		})
-	}
+	reachedByBatchAlone := event.reachedByBatchAlone()
 	var rows []eventRecipient
 	for index, dest := range event.destinationsOf {
 		if dest.intent != nil || dest.reason == "" {
 			continue
 		}
 		recorded := reachedAddressee(event.destinations, dest)
-		if !recorded && !reachedAddressee(event.outcome.reached, dest) {
+		if dest.role == "" && !recorded && !reachedAddressee(event.outcome.reached, dest) {
 			continue
 		}
 		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread,
-			Place: index + 1, Batched: !recorded && !reachedAddressee(alone, dest)}
+			Place: index + 1, Batched: reachedByBatchAlone(dest)}
 		if dest.role == "" {
 			session, ok := subjectnames.AgentSession(dest.subject)
 			if !ok {
@@ -144,6 +155,20 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// reachedByBatchAlone returns the function that reports whether only the fast batch reached a
+// destination of e. Call it for the event, not once for each recipient: it goes through the event's
+// subjects, and the whole batch waits for the event's rows.
+func (e *batchEvent) reachedByBatchAlone() func(dest destination) bool {
+	batched := make(map[string]bool, len(e.outcome.batched))
+	for _, subject := range e.outcome.batched {
+		batched[subject] = true
+	}
+	outside := slices.DeleteFunc(slices.Clone(e.outcome.reached), func(subject string) bool { return batched[subject] })
+	return func(dest destination) bool {
+		return reachedAddressee(e.outcome.batched, dest) && !reachedAddressee(e.destinations, dest) && !reachedAddressee(outside, dest)
+	}
 }
 
 // reachedAddressee reports whether subjects hold a form of dest's own subject (subjectnames.OldForm)
@@ -164,29 +189,44 @@ func reachedAddressee(subjects []string, dest destination) bool {
 	})
 }
 
-// unrecordedRole is a role's subject that a batch reached and its record leaves out of
-// published_destinations, with why the event goes to the role.
-type unrecordedRole struct {
-	subject, reason string
+func insertRecipientRows(rowsOfEvents string) string {
+	return `insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
+		select e.id, r.kind, r.addressee, r.reason, r.place, ` + model.PersonWordsSQL("e") + `, false, e.created_at, r.follows_thread
+		from ` + rowsOfEvents + `
+		order by e.id, r.kind, r.addressee
+		on conflict (event_id, addressee_kind, md5(addressee)) do nothing`
 }
 
-// unrecordedRoles is each role subject this batch reached that model.MaxRoleSubjectBytes keeps out
-// of the event's published_destinations, as that constant's doc says.
-func unrecordedRoles(event *batchEvent) []unrecordedRole {
+type unrecordedCopy struct {
+	kind, subject, reason, copied string
+}
+
+func unrecordedCopies(event *batchEvent) []unrecordedCopy {
 	if !model.PersonWordsEvent(event.event.Actor.Kind, event.event.Type) {
 		return nil
 	}
-	var roles []unrecordedRole
+	var copies []unrecordedCopy
 	for _, dest := range event.destinationsOf {
-		if dest.role != "" && len(dest.subject) > model.MaxRoleSubjectBytes && slices.Contains(event.outcome.reached, dest.subject) {
-			roles = append(roles, unrecordedRole{subject: dest.subject, reason: dest.reason})
+		if len(dest.subject) <= model.MaxRecordedSubjectBytes || !slices.Contains(event.outcome.reached, dest.subject) {
+			continue
 		}
+		left := unrecordedCopy{kind: model.RecipientKindSession, subject: dest.subject, reason: dest.reason, copied: "sent"}
+		if dest.role != "" {
+			left.kind = model.RecipientKindRole
+		}
+		if dest.forward != nil && dest.forward.skip != "" {
+			left.copied = "not sent: " + dest.forward.skip
+		} else if dest.forward != nil && (dest.forward.keptFor != "" || dest.forward.storedByRoleService()) {
+			left.copied = "kept for the role's next holder"
+		}
+		copies = append(copies, left)
 	}
-	return roles
+	return copies
 }
 
 // Role rows name roles, not holders; resolveRoleHolders chooses the holder at delivery.
-func (d *destinations) addRecipients(rows []eventRecipient) {
+func (d *destinations) addRecipients(event model.Event, rows []eventRecipient) {
+	comment, _ := commentOf(event)
 	for _, row := range rows {
 		label, id := recipientLabels[row.Reason], row.Addressee
 		if (row.Kind == model.RecipientKindRole && row.Reason != model.RecipientReasonController) || row.Reason == model.RecipientReasonRoute {
@@ -200,6 +240,9 @@ func (d *destinations) addRecipients(rows []eventRecipient) {
 		}
 		if len(d.list) > added {
 			d.list[added].followsThread = row.Follows
+			if row.Undecided && comment.ID != "" {
+				d.list[added].undecided, d.list[added].postIntentComment = true, comment.ID
+			}
 		}
 	}
 }
@@ -214,6 +257,7 @@ var recipientLabels = map[string]string{
 	model.RecipientReasonAnswerParty:      "publish answer party route to",
 	model.RecipientReasonPreviousClaimant: "publish claim change to",
 	model.RecipientReasonController:       "controller feed",
+	model.RecipientReasonCheckInChange:    "publish check-in change to",
 }
 
 type recipientFilter struct {

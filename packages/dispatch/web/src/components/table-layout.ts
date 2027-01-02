@@ -30,9 +30,12 @@ const EDGE_ROOM = 20;
 
 const PHONE_BOX_BELOW = 640;
 
+const PINNED_DIVIDER = 1;
+
+const FITTED_AT_LEAST = 72;
+
 export interface ColumnFit {
   readonly most?: number;
-  readonly phoneOnly?: boolean;
 }
 
 export interface LayoutColumns extends StoredColumns {
@@ -44,7 +47,7 @@ export interface LayoutColumns extends StoredColumns {
   readonly trailing?: number;
   readonly fits?: Readonly<Partial<Record<string, ColumnFit>>>;
   readonly yields?: Readonly<Partial<Record<string, number>>>;
-  readonly wholeHeaders?: readonly string[];
+  readonly phoneLead?: readonly string[];
 }
 
 export interface TableLayoutModel {
@@ -106,12 +109,10 @@ function cellNeeds(cells: readonly { readonly cell: Element; readonly narrowest:
   });
   const needs = copies.map(({ cell, line, narrowest }): CellNeed => {
     const style = getComputedStyle(cell);
-    const edges = [
-      style.paddingLeft,
-      style.paddingRight,
-      style.borderLeftWidth,
-      style.borderRightWidth,
-    ].reduce((sum, value) => sum + (Number.parseFloat(value) || 0), 0);
+    const edges = [style.paddingLeft, style.paddingRight, style.borderLeftWidth].reduce(
+      (sum, value) => sum + (Number.parseFloat(value) || 0),
+      0
+    );
     const oneLine = line.getBoundingClientRect().width + edges;
     return {
       line: oneLine,
@@ -133,11 +134,22 @@ export function reorder(current: readonly string[], dragged: string, before: str
   return next;
 }
 
-export function useTableLayout(layoutKey: string, columns: LayoutColumns): TableLayoutModel {
+export function useTableLayout(
+  layoutKey: string,
+  columns: LayoutColumns,
+  keptInSight?: RefObject<string | null>
+): TableLayoutModel {
   const saved = useMemo(() => readLayout(layoutKey, columns), [layoutKey, columns]);
   const [sizing, setSizing] = useState<ColumnSizingState>(saved.sizing);
   const [order, setOrder] = useState<ColumnOrderState>(saved.order);
   const [visibility, setVisibility] = useState<VisibilityState>(saved.visibility);
+  const [heldKey, setHeldKey] = useState(layoutKey);
+  if (heldKey !== layoutKey) {
+    setHeldKey(layoutKey);
+    setSizing(saved.sizing);
+    setOrder(saved.order);
+    setVisibility(saved.visibility);
+  }
   const [boxWidth, setBoxWidth] = useState(1000);
   const [boxEdge, setBoxEdge] = useState(0);
   const [boxHeight, setBoxHeight] = useState(400);
@@ -165,29 +177,42 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
   }, [layoutKey, sizing, order, visibility]);
 
   const responsive = useMemo(() => {
-    const { fills, ids, minimums = {}, pins, sizes = {}, trailing = 0, yields = {} } = columns;
+    const {
+      fills,
+      fits = {},
+      ids,
+      minimums = {},
+      pins,
+      sizes = {},
+      trailing = 0,
+      yields = {},
+    } = columns;
     const { fitted, headerFloors } = measured;
+    const heading = (id: string, divided?: string) =>
+      (headerFloors[id] ?? 0) + (id === divided ? PINNED_DIVIDER : 0);
+    const least = (id: string, divided?: string) =>
+      Math.max(minimums[id] ?? 0, heading(id, divided));
     const widths: ColumnSizingState = Object.fromEntries(
       ids.flatMap((id): [string, number][] => {
-        const fit = columns.fits?.[id]?.phoneOnly === true ? undefined : fitted[id]?.width;
+        const fit = fitted[id]?.width;
         const width = sizing[id] ?? fit ?? sizes[id];
         return width === undefined ? [] : [[id, Math.max(minimums[id] ?? 0, fit ?? 0, width)]];
       })
     );
-    const others = () =>
-      ids.reduce(
-        (sum, id) => (id === fills || visibility[id] === false ? sum : sum + (widths[id] ?? 0)),
-        trailing
-      );
+    const others = (fittedAtLeast = 0) =>
+      ids.reduce((sum, id) => {
+        if (id === fills || visibility[id] === false) return sum;
+        return sum + Math.max(widths[id] ?? 0, fits[id] === undefined ? 0 : fittedAtLeast);
+      }, trailing);
     const desktop =
       boxWidth >= PHONE_BOX_BELOW ||
-      (fills !== undefined && others() + (minimums[fills] ?? 0) + EDGE_ROOM <= boxWidth);
-    if (desktop)
-      for (const [id, floor] of Object.entries(headerFloors)) {
-        const width = widths[id];
-        if (width !== undefined && width < floor) widths[id] = floor;
-      }
-    const fill = () => {
+      (fills !== undefined &&
+        others(FITTED_AT_LEAST) + (minimums[fills] ?? 0) + EDGE_ROOM <= boxWidth);
+    if (!desktop)
+      for (const [id, width] of Object.entries(pins?.phone.widths ?? {}))
+        widths[id] = Math.max(width, fitted[id]?.width ?? 0);
+    for (const [id, width] of Object.entries(widths)) widths[id] = Math.max(width, heading(id));
+    const fill = (divided?: string) => {
       if (fills === undefined || sizing[fills] !== undefined) return;
       const room = () => Math.floor(boxWidth - boxEdge) - others();
       for (const [id, leaving = 0] of Object.entries(yields)) {
@@ -200,14 +225,9 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
           sizing[id] !== undefined
         )
           continue;
-        widths[id] = Math.max(
-          minimums[id] ?? 0,
-          fitted[id]?.narrowest ?? 0,
-          headerFloors[id] ?? 0,
-          width - short
-        );
+        widths[id] = Math.max(least(id), fitted[id]?.narrowest ?? 0, width - short);
       }
-      widths[fills] = Math.max(minimums[fills] ?? 0, room());
+      widths[fills] = Math.max(least(fills, divided), room());
     };
     if (pins === undefined) {
       if (desktop) fill();
@@ -216,16 +236,26 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     const { flexible, phone, wide } = pins;
     const covered = (pinned: readonly string[]) =>
       pinned.reduce((sum, id) => sum + (widths[id] ?? 0), 0);
+    const divide = (pinned: readonly string[]) => {
+      const last = pinned.filter((id) => visibility[id] !== false).at(-1);
+      const width = last === undefined ? undefined : widths[last];
+      if (last !== undefined && width !== undefined)
+        widths[last] = Math.max(
+          width,
+          heading(last, last),
+          (fitted[last]?.width ?? 0) + PINNED_DIVIDER
+        );
+      return last;
+    };
     const flexibleWidth = widths[flexible];
     if (!desktop) {
-      for (const [id, width] of Object.entries(phone.widths)) {
-        widths[id] = Math.max(width, fitted[id]?.width ?? 0);
-      }
+      const divided = divide(phone.columns);
       const room = Math.min(boxWidth * phone.share, Math.floor(boxWidth - boxEdge));
       const spare = room - covered(phone.columns.filter((id) => id !== flexible));
       if (flexibleWidth !== undefined)
         widths[flexible] = Math.max(
           phone.flexibleMin,
+          heading(flexible, divided),
           fills === undefined || sizing[flexible] !== undefined
             ? Math.min(flexibleWidth, spare)
             : spare
@@ -236,11 +266,11 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     const pinned = [...wide.columns];
     if (flexibleWidth !== undefined)
       widths[flexible] = Math.max(
-        minimums[flexible] ?? 0,
+        least(flexible),
         flexibleWidth - Math.max(0, covered(pinned) - budget)
       );
     while (pinned.length > 1 && covered(pinned) > budget) pinned.pop();
-    fill();
+    fill(divide(pinned));
     return { sizing: widths, pinned, compact: false };
   }, [boxEdge, boxWidth, columns, measured, sizing, visibility]);
 
@@ -270,10 +300,18 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     const box = scrollRef.current;
     if (!box) return;
     const height = boxHeightNow(box);
+    const key = keptInSight?.current;
+    const kept =
+      key == null || height >= box.getBoundingClientRect().height
+        ? null
+        : box.querySelector(`[${rowAttribute}="${CSS.escape(key)}"]`)?.getBoundingClientRect();
+    const foot = () => box.getBoundingClientRect().top + box.clientTop + box.clientHeight;
+    const inSight = kept != null && kept.top < foot();
     if (box.style.maxHeight !== "") box.style.maxHeight = `${height}px`;
     else if (box.style.height !== "") box.style.height = `${height}px`;
+    if (inSight) box.scrollTop += Math.max(0, kept.bottom - foot());
     setBoxHeight(height);
-  }, [boxHeightNow]);
+  }, [boxHeightNow, keptInSight, rowAttribute]);
   const measure = useCallback(() => {
     const box = scrollRef.current;
     if (!box) return;
@@ -301,22 +339,21 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
   }, [above, box, fitHeight, measure]);
 
   const fit = useCallback((): Measured | undefined => {
-    const { fits, wholeHeaders } = columns;
+    const { fits } = columns;
     const box = scrollRef.current;
-    if ((fits === undefined && wholeHeaders === undefined) || box === null) return undefined;
+    if (box === null) return undefined;
     const fitsColumn = (id: string) => fits?.[id] !== undefined;
-    const keepsHeader = (id: string) => wholeHeaders?.includes(id) === true;
     const { headers, rows } = needs.current;
     const held = pageRows.current;
     if (held !== undefined) for (const row of rows.keys()) if (!held.has(row)) rows.delete(row);
-    const shown = [...box.querySelectorAll<HTMLTableCellElement>("thead th[data-column]")].filter(
-      (header) =>
-        fitsColumn(header.dataset.column ?? "") || keepsHeader(header.dataset.column ?? "")
-    );
+    const shown = [...box.querySelectorAll<HTMLTableCellElement>("thead th[data-column]")];
     if (shown.length === 0 || shown.every((header) => header.offsetWidth === 0)) return undefined;
     const windowWidth = window.innerWidth;
     readWidth.current = windowWidth;
-    const drawnRows = [...box.querySelectorAll<HTMLTableRowElement>(`tr[${rowAttribute}]`)];
+    const drawnRows =
+      fits === undefined
+        ? []
+        : [...box.querySelectorAll<HTMLTableRowElement>(`tr[${rowAttribute}]`)];
     const unread: { cell: Element; narrowest: boolean; keep: (need: CellNeed) => void }[] = [];
     for (const header of shown) {
       const id = header.dataset.column ?? "";
@@ -325,7 +362,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       if (headerRead?.markup !== markup || headerRead.windowWidth !== windowWidth)
         unread.push({
           cell: header,
-          narrowest: keepsHeader(id),
+          narrowest: true,
           keep: (need) => headers.set(id, { markup, need, windowWidth }),
         });
       if (!fitsColumn(id)) continue;
@@ -356,9 +393,8 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     return {
       fitted: Object.fromEntries(
         ids.filter(fitsColumn).map((id) => {
-          const own = headers.get(id)?.need.line ?? 0;
-          let line = own;
-          let narrowest = own;
+          let line = 0;
+          let narrowest = 0;
           for (const cells of rows.values()) {
             const need = cells.get(id)?.need;
             if (need === undefined) continue;
@@ -373,7 +409,10 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
         })
       ),
       headerFloors: Object.fromEntries(
-        ids.filter(keepsHeader).map((id) => [id, Math.ceil(headers.get(id)?.need.narrowest ?? 0)])
+        ids.map((id) => {
+          const need = headers.get(id)?.need;
+          return [id, Math.ceil((fitsColumn(id) ? need?.line : need?.narrowest) ?? 0)];
+        })
       ),
     };
   }, [columns, rowAttribute]);
@@ -402,7 +441,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     [fit, keepFit]
   );
   useLayoutEffect(() => {
-    if ((columns.fits === undefined && columns.wholeHeaders === undefined) || box === null) return;
+    if (box === null) return;
     keepFit(fit());
     const refit = () => {
       if (window.innerWidth !== readWidth.current) keepFit(fit());
@@ -419,7 +458,8 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       const next = fit();
       if (next !== undefined) flushSync(() => keepFit(next));
     });
-    observer.observe(box, {
+    const watched = columns.fits === undefined ? box.querySelector("thead") : box;
+    observer.observe(watched ?? box, {
       attributeFilter: ["class"],
       characterData: true,
       childList: true,
@@ -432,7 +472,19 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       observer.disconnect();
       drawn.current = null;
     };
-  }, [box, columns.fits, columns.wholeHeaders, fit, keepFit]);
+  }, [box, columns.fits, fit, keepFit]);
+
+  const { ids, phoneLead } = columns;
+  const ledOrder = useMemo(
+    () =>
+      phoneLead === undefined || !responsive.compact
+        ? order
+        : [
+            ...phoneLead,
+            ...(order.length > 0 ? order : ids).filter((id) => !phoneLead.includes(id)),
+          ],
+    [ids, order, phoneLead, responsive.compact]
+  );
 
   return {
     attachAbove,
@@ -440,7 +492,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     boxHeight,
     boxWidth,
     fitHeight,
-    order,
+    order: ledOrder,
     pagerRef,
     responsive,
     scrollRef,

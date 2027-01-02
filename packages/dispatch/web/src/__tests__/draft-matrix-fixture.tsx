@@ -7,6 +7,7 @@ import { type ReactNode, useEffect } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
+import { userStateQuery } from "../api/queries";
 import { DispatchQueryClient } from "../api/query-client";
 import type {
   Actor,
@@ -37,7 +38,7 @@ import { buildIssuePath } from "../features/refs/page-routes";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
-import { writesOf } from "../features/writes/write-store";
+import { writesOf } from "../features/writes/useWrites";
 import { SAME_KEY_CHANGE_NOTE, SEND_KIND_WORDS } from "../features/writes/write-words";
 import { commentDeliveryFields, commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
@@ -285,6 +286,7 @@ export function tab(
   issueArtifacts: ReadonlyMap<string, Artifact> = new Map(),
   focusItemId?: string
 ): ReactNode {
+  queryClient.setQueryData(userStateQuery().queryKey, state);
   return (
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <KeymapProvider>

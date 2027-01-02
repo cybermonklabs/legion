@@ -10,8 +10,8 @@ import type { Highlight } from "../doc/highlight";
 import { type DocumentToolbar, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
 import { ItemMatchList } from "../issue/ItemMatchList";
 import type { MarginOwner } from "../margin/useMarginItems";
+import { useWholeRouteRead } from "../refs/reference-queries";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { useWholeRouteRead } from "../refs/reference-target";
 import type { DispatchReferenceRoute } from "../refs/routes";
 
 interface SelectedItem {
@@ -54,7 +54,9 @@ function useSelectedItem(owner: MarginOwner, item: SelectedItem | undefined): Se
 export function ArtifactDocument({
   artifact,
   askId,
+  closeComparison,
   commentId,
+  factsInHeader,
   firstTextTiming,
   onEditorHandle,
   onFirstText,
@@ -70,7 +72,9 @@ export function ArtifactDocument({
 }: {
   artifact: Artifact;
   askId?: string;
+  closeComparison?: ProofDocumentProps["closeComparison"];
   commentId?: string;
+  factsInHeader?: boolean;
   firstTextTiming?: ProofDocumentProps["firstTextTiming"];
   onEditorHandle?: ProofDocumentProps["onEditorHandle"];
   onFirstText?: ProofDocumentProps["onFirstText"];
@@ -154,12 +158,14 @@ export function ArtifactDocument({
       {landing.rewrite === undefined ? null : <AddressRedirect to={landing.rewrite} />}
       <ProofDocument
         artifact={artifact}
+        closeComparison={closeComparison}
+        factsInHeader={factsInHeader}
         firstTextTiming={firstTextTiming}
         onEditorHandle={onEditorHandle}
         onFirstText={onFirstText}
         highlight={highlight}
         highlightTerm={highlightTerm}
-        insertMenus
+        insertions="menus"
         isClosed={isClosed}
         onToolbarChange={onToolbarChange}
         owner={owner}

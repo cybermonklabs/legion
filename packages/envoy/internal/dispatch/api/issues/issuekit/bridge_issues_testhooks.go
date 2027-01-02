@@ -32,8 +32,6 @@ func GithubExternalLinkLockKeyForTest(v *githubExternalLink) string { return v.l
 
 var GithubLinkFormsForTest = githubLinkForms
 
-var HoldClosedIssueForTest = holdClosedIssue
-
 const IssueAdvancesColumnsForTest = IssueAdvancesColumns
 
 var IssueAdvancesTermsAtCutForTest = issueAdvancesTermsAtCut
@@ -65,8 +63,6 @@ type JudgementFieldsForTest struct {
 
 type JudgementForTest = Judgement
 
-var LabelKeyForTest = LabelKey
-
 func NewHolderLivenessForTest(f core.HolderLivenessFieldsForTest) *HolderLiveness {
 	return &HolderLiveness{fetched: f.Fetched, holder: f.Holder}
 }
@@ -79,13 +75,13 @@ func NewPersonRuleForTest(f core.PersonRuleFieldsForTest) *PersonRule {
 	return &PersonRule{Forcible: f.Forcible, Override: f.Override}
 }
 
-var NormalizeLabelsForTest = NormalizeLabels
-
 var ParkPlansStopForTest = ParkPlansStop
 
-var ParseIssueDueDateForTest = parseIssueDueDate
+var ParseIssueDueDateForTest = ParseIssueDueDate
 
 type PersonRuleForTest = PersonRule
+
+const ParentKeyReadForTest = parentKeyRead
 
 const PrioritiesLiveAtCutTermForTest = PrioritiesLiveAtCutTerm
 
@@ -95,7 +91,7 @@ var ProgressScanResolveForTest = (*ProgressScan).Resolve
 
 var ProgressScanTargetsForTest = (*ProgressScan).Targets
 
-const RepoLabelPrefixForTest = RepoLabelPrefix
+const RepoLabelPrefixForTest = core.RepoLabelPrefix
 
 var ResolveIssueWaitsForTest = resolveIssueWaits
 

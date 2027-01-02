@@ -217,7 +217,7 @@ func prepareTheTreeReadOnEveryIdleConnection(t *testing.T, database *store.Store
 			t.Fatalf("take an idle connection: %v", err)
 		}
 		defer func() { _ = tx.Rollback(t.Context()) }()
-		if _, err := texttrees.ReadKeysOn(t.Context(), tx, []texttrees.Key{{Mode: pmdoc.DisplayLatest}}); err != nil {
+		if _, err := texttrees.ReadKeysOn(t.Context(), tx, pmdoc.ServedSchema(), []texttrees.Key{{Mode: pmdoc.DisplayLatest}}); err != nil {
 			t.Fatalf("prepare the read of the display trees: %v", err)
 		}
 	}
@@ -243,18 +243,21 @@ func TestAPastTimeSearchWhoseStagesUsedItsDeadlineAnswersItsPage(t *testing.T) {
 
 type pageStatementKey struct{}
 
-type pageEndsPastTheDeadline struct {
-	armed atomic.Bool
-	ahead atomic.Int64
-}
-
-func (p *pageEndsPastTheDeadline) now() time.Time {
-	return time.Now().Add(time.Duration(p.ahead.Load()))
-}
+type pageEndsPastTheDeadline struct{ runningClock }
 
 func (p *pageEndsPastTheDeadline) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	return context.WithValue(ctx, pageStatementKey{}, p.armed.Load() && strings.Contains(data.SQL, searchkit.SearchHeadlineSelectSQLForTest))
 }
+
+func (*pageEndsPastTheDeadline) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (p *pageEndsPastTheDeadline) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	p.TraceQueryEnd(p.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: data.SQL}), conn, pgx.TraceQueryEndData{CommandTag: data.CommandTag, Err: data.Err})
+}
+
+func (*pageEndsPastTheDeadline) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (p *pageEndsPastTheDeadline) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	if page, _ := ctx.Value(pageStatementKey{}).(bool); page && data.Err == nil {
@@ -314,7 +317,8 @@ func (p *readBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.Tra
 	return context.WithValue(ctx, batchTimeoutKey{}, new(time.Duration))
 }
 
-func (p *readBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+func (p *readBounds) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	p.pageEndsPastTheDeadline.TraceBatchQuery(ctx, conn, data)
 	timeout, _ := ctx.Value(batchTimeoutKey{}).(*time.Duration)
 	if timeout == nil {
 		return

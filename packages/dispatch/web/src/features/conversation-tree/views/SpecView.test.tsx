@@ -3,8 +3,9 @@ import { waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { answerRowId, rowIdOf } from "../assemble";
+import { answerRowId } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
+import { rowIdOf } from "../row-id";
 import { answered, READER, treeNode } from "../tree-fixtures";
 import {
   drawView,
@@ -54,7 +55,7 @@ test("a requirement's words are drawn whole, every paragraph and the last senten
   }
 });
 
-test("beside a requirement stand the person's words that caused it, with a link that opens their place", async () => {
+test("beside a requirement stand the person's words that caused it under the question they answer, each with a link that opens its own place", async () => {
   const view = drawView("spec");
   try {
     const source = view.part("data-view-source", VIEW_ROWS.answer1);
@@ -65,12 +66,13 @@ test("beside a requirement stand the person's words that caused it, with a link 
     expect(words(view.part("data-view-source", VIEW_ROWS.post))).toContain(
       "A check that nobody can make fail is worth nothing to me."
     );
-    const link = source.querySelector<HTMLAnchorElement>(
-      `a[data-view-open="${VIEW_ROWS.answer1}"]`
-    );
-    if (link === null) throw new Error("the source has no link to its place");
-    await userEvent.setup().click(link);
-    expect(view.opened).toEqual([VIEW_ROWS.answer1]);
+    const user = userEvent.setup();
+    for (const id of [VIEW_ROWS.q1, VIEW_ROWS.answer1]) {
+      const link = source.querySelector<HTMLAnchorElement>(`a[data-view-open="${id}"]`);
+      if (link === null) throw new Error(`the source has no link to ${id}`);
+      await user.click(link);
+    }
+    expect(view.opened).toEqual([VIEW_ROWS.q1, VIEW_ROWS.answer1]);
   } finally {
     view.unmount();
   }

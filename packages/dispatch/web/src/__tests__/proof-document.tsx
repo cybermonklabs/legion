@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
 import type { ComponentProps, ReactNode } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { BrowserRouter, useLocation } from "react-router-dom";
 
 import { api } from "../api/client";
 import type {
@@ -17,9 +17,15 @@ import type {
 import type { ComposerAnchor } from "../features/conversation/composer-model";
 import { type DocumentToolbar, ProofDocument } from "../features/doc/ProofDocument";
 import { DocumentRuntime } from "../features/doc/runtime";
-import { MarginProvider, useMargin, useMarginHover } from "../features/margin/margin-context";
+import {
+  type DocumentCompose,
+  MarginProvider,
+  useMargin,
+  useMarginHover,
+} from "../features/margin/margin-context";
 import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
 import { RefPreviewHost } from "../features/refs/RefPreview";
+import { documentReadHandler } from "./document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "./document-runtime";
 import { onRealTurns } from "./fake-clock";
 
@@ -91,9 +97,10 @@ export function documentSurfaceHandlers({
 }: {
   asks?: () => IssueAskRow[];
 } = {}): RequestHandler[] {
+  const recordOf = (id: string) => (id === artifact.id ? artifact : undefined);
   return [
-    artifactRecordHandler((id) => (id === artifact.id ? artifact : undefined)),
-    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
+    artifactRecordHandler(recordOf),
+    documentReadHandler(recordOf),
     http.get("/api/v2/dashboard-builds", () =>
       Response.json({ items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2)
     ),
@@ -142,7 +149,7 @@ interface ProbedMargin {
   composes: ReadonlyMap<
     string,
     {
-      open: { anchor: ComposerAnchor; kind: "ask" | "comment" | "suggestion" } | undefined;
+      open: DocumentCompose["open"];
       seq: number;
     }
   >;
@@ -217,7 +224,7 @@ export function renderProofDocument({
       version?: number;
     } = {}
   ) => (
-    <MemoryRouter>
+    <BrowserRouter>
       <QueryClientProvider client={queryClient}>
         <DocumentRuntime.Provider value={fake.runtime}>
           <MarginProvider>
@@ -246,7 +253,7 @@ export function renderProofDocument({
           </MarginProvider>
         </DocumentRuntime.Provider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </BrowserRouter>
   );
   const cachedText = queryClient.getQueryData<Partial<ArtifactText>>([
     "artifact",

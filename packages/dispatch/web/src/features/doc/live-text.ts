@@ -3,9 +3,10 @@ import { useEffect, useRef } from "react";
 
 import { api } from "../../api/client";
 import { newVersionTargets } from "../../api/event-refresh";
-import { readOut } from "../../api/query-client";
+import { readOut, signedInLogin } from "../../api/query-client";
 import { type RefreshTarget, refreshQueries } from "../../api/query-refresh";
-import type { Artifact, ArtifactText, AuthenticatedUser } from "../../api/types";
+import { sameRead } from "../../api/read-purpose";
+import type { ArtifactText, ShownArtifact } from "../../api/types";
 import { useReadAgainOnFocus } from "../../hooks/useReadAgainOnFocus";
 
 export const liveTextQueryOptions = (artifactId: string) =>
@@ -14,18 +15,32 @@ export const liveTextQueryOptions = (artifactId: string) =>
     queryFn: () => api.getArtifactText(artifactId),
   });
 
+export function versionRead(artifactId: string, version: number | undefined, enabled: boolean) {
+  return queryOptions({
+    enabled: enabled && version !== undefined,
+    queryFn: () => {
+      if (version === undefined) {
+        throw new Error("A version read needs the version to read.");
+      }
+      return api.getArtifactVersion(artifactId, version);
+    },
+    queryKey: ["artifact", artifactId, "version", version],
+  });
+}
+
 export async function readLiveTextAnew(
   queryClient: QueryClient,
   artifactId: string
 ): Promise<ArtifactText> {
+  const same = sameRead();
   const options = liveTextQueryOptions(artifactId);
   await readOut(queryClient, options.queryKey)?.catch(() => undefined);
-  return queryClient.fetchQuery({ ...options, staleTime: 0 });
+  return same(() => queryClient.fetchQuery({ ...options, staleTime: 0 }));
 }
 
-export function refreshReadsBesideText(queryClient: QueryClient, artifact: Artifact): void {
+export function refreshReadsBesideText(queryClient: QueryClient, artifact: ShownArtifact): void {
   const text = hashKey(liveTextQueryOptions(artifact.id).queryKey);
-  const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
+  const viewer = signedInLogin(queryClient);
   refreshQueries(
     queryClient,
     newVersionTargets(artifact, viewer).map(
@@ -44,7 +59,7 @@ export function useTextAgainOnFocus({
   failed,
   watches,
 }: {
-  readonly artifact: Artifact | undefined;
+  readonly artifact: ShownArtifact | undefined;
   readonly artifactId: string;
   readonly failed: boolean;
   readonly watches: boolean;

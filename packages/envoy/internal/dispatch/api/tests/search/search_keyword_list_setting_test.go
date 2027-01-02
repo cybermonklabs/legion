@@ -33,7 +33,7 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 	reads, keywordPages, meaningPages := sha256.New(), sha256.New(), sha256.New()
 	engine := sha256.Sum256([]byte(searchkit.SearchEngineReadingForTest))
 	sent := 0
-	for kinds := searchkit.SearchKinds(0); kinds < searchkit.SearchNoKindForTest; kinds++ {
+	for kinds := searchkit.SearchKinds(0); kinds < searchkit.SearchNoKind; kinds++ {
 		left := len(searchkit.SearchIndexedKinds) - bits.OnesCount64(uint64(kinds))
 		for _, set := range missing {
 			if set != 0 && left != 1 && left != len(searchkit.SearchIndexedKinds) {
@@ -56,9 +56,9 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 	}
 	for _, group := range []struct{ name, got, want string }{
 		{"reading of the search's words", hex.EncodeToString(engine[:]), "62f66402972ea1d70bc61ded485a316036fb3d95f292dc5b4b39b984a73dc096"},
-		{"keyword reads and counts", hex.EncodeToString(reads.Sum(nil)), "e21d3996b54238e4361ec9e3226819452ec71d9c516f7ee985bdfe1492eb7ac7"},
-		{"keyword pages", hex.EncodeToString(keywordPages.Sum(nil)), "62710975074a9a4388c5050f07f6583e53b5a8a9650e6efa36a715025dde8e72"},
-		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "5189becfb362e03eaf141b2d5f652747bd243ba51e58e443dda6b20195aae4e7"},
+		{"keyword reads and counts", hex.EncodeToString(reads.Sum(nil)), "449911621cf2493e427f85a39be0e658e70aafc4158ddb27a22b64ab98950f11"},
+		{"keyword pages", hex.EncodeToString(keywordPages.Sum(nil)), "2e04f05d1345f1a387fb4c08d217307ab7c47da07880df42a7c809d7900c99a6"},
+		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "c3079533b6ded23f4387b6c755930be9325727167470a2cce954850f256309c4"},
 	} {
 		if group.got != group.want {
 			t.Errorf("the %s hash to %s, want %s", group.name, group.got, group.want)
@@ -80,14 +80,14 @@ var searchRowsRead = regexp.MustCompile(`websearch_to_tsquery|from search_items 
 func TestTheRouteSendsNoStatementOfTheOneListWithAListForEachKind(t *testing.T) {
 	t.Parallel()
 	known := map[string]bool{searchkit.SearchEngineReadingForTest: true}
-	for kinds := searchkit.SearchKinds(0); kinds < searchkit.SearchNoKindForTest; kinds++ {
+	for kinds := searchkit.SearchKinds(0); kinds < searchkit.SearchNoKind; kinds++ {
 		read, keyword, meaning := searchkit.SearchStatementTextsForTest(kinds, 0, false, kindLists)
 		for _, text := range slices.Concat(read, keyword, meaning) {
 			known[text] = true
 		}
 		known[searchkit.SearchBM25AuthorCountForTest(searchkit.SearchStatementsBm25CountForTest(searchkit.SearchKindsStatementsForTest(kinds)))] = true
 	}
-	for _, lists := range []core.SearchKeywordListsForTest{kindLists, oneList} {
+	for _, lists := range []searchkit.SearchKeywordLists{kindLists, oneList} {
 		recorder := &storetest.StatementRecorder{}
 		options := serverOnLists(lists)
 		options.Tracer, options.Embedder = recorder, &apitest.FakeEmbedder{}
@@ -153,7 +153,7 @@ func TestTheOneListWaitsForTheFillOfTheStoredTerms(t *testing.T) {
 		}
 		api.ServerDetachedForTest(served).Wait()
 		record := oneSearchRecord(t, database, "id = $1::uuid", apitest.SearchIDOf(t, state.name, response))
-		read := slices.IndexFunc(record.Steps, func(step searchkit.SearchStepForTest) bool { return step.Name == searchkit.SearchStepBM25ReadForTest })
+		read := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepBM25ReadForTest })
 		if read < 0 || record.Steps[read].Path != state.path {
 			t.Errorf("%s: the record's steps are %+v, want %s on %s", state.name, record.Steps, searchkit.SearchStepBM25ReadForTest, state.path)
 		}
@@ -168,14 +168,14 @@ func TestAServerWithoutTheIndexOverEveryKindReadsAsWithoutTheSetting(t *testing.
 	_, _, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(oneList))
 	for name, state := range map[string]struct {
 		read store.SearchRead
-		want core.SearchKeywordListsForTest
+		want searchkit.SearchKeywordLists
 	}{
 		"every index":              {store.SearchRead{}, oneList},
 		"no pg_textsearch":         {store.SearchRead{Builtin: true}, kindLists},
 		"no index over every kind": {store.SearchRead{Missing: missingSearchIndex(t, searchkit.SearchBM25IndexForTest)}, kindLists},
 		"no index of the comments": {store.SearchRead{Missing: missingSearchIndex(t, searchkit.SearchBM25KindIndexForTest("comment"))}, oneList},
 	} {
-		if got := searchkit.ServerSearchKeywordListsForTest(served.Server, t.Context(), state.read, searchkit.SearchParametersForTest{}); got != state.want {
+		if got := searchkit.ServerSearchKeywordListsForTest(served.Server, t.Context(), state.read); got != state.want {
 			t.Errorf("%s: the server ranks by the lists %d, want %d", name, got, state.want)
 		}
 	}

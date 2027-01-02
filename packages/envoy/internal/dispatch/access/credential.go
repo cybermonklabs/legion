@@ -12,13 +12,13 @@ import (
 // reader as restricted before it. Listed is the credential's list of projects, and Restricted whether its list
 // narrows every project it reaches or only the private ones (CredentialCovers): a restricted
 // member's list narrows every one, and so does a results token's one project, the project of the CI
-// run it was minted for (api's withinProjectScope). Lost is whether it listed projects and may reach
+// run it was minted for (api's WithinProjectScope). Lost is whether it listed projects and may reach
 // none of them any more.
 //
-// Unseen is whether the person the credential acts for does not see the project it lists, so its
-// list lets it reach no private project. It is false for a credential of no person. For the two that
-// write by their list whoever their entry's person is (WritesByItsListAlone), the request holds the
-// project they list as seen (api's HoldListed), which leaves it false where the request holds one.
+// Unseen is whether the credential's reader does not see the project it lists, so its list lets it
+// reach no private project. It is false for a credential of no person, and for a results token, which
+// writes for the project it lists whoever its entry's person is. A Legion daemon's own token sees the
+// project it lists (DaemonProject).
 type Credential struct {
 	Listed     []string
 	Restricted bool
@@ -26,20 +26,15 @@ type Credential struct {
 	Lost       bool
 }
 
-// WritesByItsListAlone reports whether token writes for the project it lists and not for the person
-// its entry names: a CI run's results token and a Legion daemon's own token.
-func WritesByItsListAlone(token *model.Credential) bool {
-	return token != nil && (token.ResultsOnly || token.Holds(model.ScopeLegionStatus))
-}
-
-// CredentialOf is the credential of token, which lists the one project listed, for a person who
-// reads what viewer does.
-func CredentialOf(token *model.Credential, viewer model.Viewer, listed string) Credential {
-	return Credential{
-		Listed:     []string{listed},
-		Restricted: viewer.Restricted,
-		Unseen:     !WritesByItsListAlone(token) && !viewer.Reads(listed),
+// DaemonProject is the project of a Legion daemon's own token, and whether token is one: the
+// secrets broker proved its session, model.ScopeLegionStatus is its only scope, and it lists one
+// project. The token acts for that project and not for the person its entry names, so the project
+// counts as seen in every read and every write (VisibleProjectsSQL), and no other private one does.
+func DaemonProject(token *model.Credential) (string, bool) {
+	if token == nil || token.Session == "" || len(token.Projects) != 1 || !slices.Equal(token.Scopes, []string{model.ScopeLegionStatus}) {
+		return "", false
 	}
+	return token.Projects[0], true
 }
 
 // CredentialCovers is the one statement of what a credential's list decides (R3): whether cred's
@@ -62,7 +57,7 @@ func CredentialOf(token *model.Credential, viewer model.Viewer, listed string) C
 // VisibleProjectsSQL has its SQL twin for reads, which TestTheListRuleIsOneInGoAndSQL holds equal
 // to it over every combination. Each check in internal/dispatch/api builds the credential with its
 // list and Restricted, its person's member kind from the request's read of what it sees (api's
-// listedCredential; withinProjectScope also reads a results token as restricted), and asks it of
+// ListedCredential; withinProjectScope also reads a results token as restricted), and asks it of
 // the project each write names with that project's visibility, which each check reads in the
 // statement or the transaction that reads the project, before the write. The project check of a
 // retraction asks it once more, for the check's issue, before any other layer reads the request
@@ -70,7 +65,7 @@ func CredentialOf(token *model.Credential, viewer model.Viewer, listed string) C
 // under its planner's owner locks (api's planStatusChangeUnderLocks). seenBy calls it the same way
 // to leave out of an answer each issue that the caller cannot see: the issues of a 409
 // PARENT_STATUS_CONFLICT (seenConflictIssues) and the children of a 409 FOREIGN_CHILD_OPEN.
-// seesAnswerProject calls it, through listedCredential, for the checks a result's check value
+// SeesAnswerProject calls it, through ListedCredential, for the checks a result's check value
 // matches (resolveCheck) and for a result's check when the server retries or writes it.
 func CredentialCovers(cred Credential, project string, private bool) bool {
 	listed := slices.Contains(cred.Listed, project) && !(private && cred.Unseen)

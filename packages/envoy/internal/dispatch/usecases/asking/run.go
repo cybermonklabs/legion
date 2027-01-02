@@ -41,9 +41,10 @@ type RunRequested struct {
 	Project string
 	// Rewrite is the state of the ask's newest run: of Run, or of the one that goes on where Run is
 	// nil.
-	Rewrite model.TextRewrite
-	Run     *Run
-	Events  []model.Event
+	Rewrite     model.TextRewrite
+	Run         *Run
+	Events      []model.Event
+	CommittedAt time.Time
 }
 
 // StartRun starts a run on an open question, unless one goes on.
@@ -87,6 +88,11 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 		return requested, apicode.Refuse(apicode.AskNotOpen, "only an open question is rewritten")
 	}
 	run := Run{Rewriting: asks.Rewriting{AskID: ask.ID, Run: uuid.NewString()}, By: who, Viewer: asked.Viewer, Instructions: asked.Instructions}
+	// The lookup comes after the row's lock, so it reads a side question whose store holds the row
+	// once that store has committed (asks.LockRewrite).
+	if err := asks.LockRewrite(ctx, tx, ask.ID); err != nil {
+		return requested, err
+	}
 	if run.Waiting, err = a.Reads.In(tx).WaitingQuestionUnchecked(ctx, ask.ID); err != nil {
 		return requested, err
 	}
@@ -113,31 +119,32 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 	if err := tx.Commit(ctx); err != nil {
 		return requested, err
 	}
+	requested.CommittedAt = a.Events.CommitReturned()
 	requested.Rewrite, requested.Run, requested.Events = rewrite, &run, []model.Event{event}
 	return requested, nil
 }
 
 // FailRun ends a run that rewords nothing, for a reason that its person reads. It changes nothing
 // where another run took its place.
-func (a *Asks) FailRun(ctx context.Context, run Run, reason string, who model.Actor) ([]model.Event, error) {
+func (a *Asks) FailRun(ctx context.Context, run Run, reason string, who model.Actor) ([]model.Event, time.Time, error) {
 	tx, err := a.Server.BeginInTurn(ctx, func(ctx context.Context, tx store.Tx) error {
 		_, err := a.Server.HoldAsk(ctx, tx, run.AskID, ToFollow)
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
 	facts, err := asks.FactsUnchecked(ctx, tx, run.AskID)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	original, finishedAt, err := run.Fail(ctx, tx, reason)
 	if errors.Is(err, asks.ErrNone) {
-		return nil, nil
+		return nil, time.Time{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	scope := ""
 	if facts.Scope != nil {
@@ -147,9 +154,12 @@ func (a *Asks) FailRun(ctx context.Context, run Run, reason string, who model.Ac
 		State: model.RewriteFailed, By: model.RewriteByPerson, At: finishedAt.UTC(), Original: original, Reason: reason, Instructions: run.Instructions,
 	}, scope))
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	return []model.Event{event}, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return nil, time.Time{}, err
+	}
+	return []model.Event{event}, a.Events.CommitReturned(), nil
 }
 
 func runEvent(

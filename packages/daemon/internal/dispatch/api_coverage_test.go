@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/roundtrip"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -253,6 +255,7 @@ func readRefusalCodes(t *testing.T) map[string][]string {
 
 var callsUnderV1 = map[string][]string{
 	"PutDesignGates": {dispatch.IssueNotFound, "NOT_FOUND"},
+	"IssueStepEnds":  nil,
 }
 
 const directRepliesPath = "/api/v2/comments/{id}/direct-replies"
@@ -289,11 +292,11 @@ func TestEachCallUnderV1StillGoesThere(t *testing.T) {
 	for _, name := range slices.Sorted(maps.Keys(callsUnderV1)) {
 		t.Run(name, func(t *testing.T) {
 			var sent []string
-			client := dispatch.New("http://dispatch", 1, roundTripper(func(r *http.Request) *http.Response {
+			client := dispatch.New("http://dispatch", 1, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				sent = append(sent, r.URL.Path)
 				w := httptest.NewRecorder()
 				http.NotFound(w, r)
-				return w.Result()
+				return w.Result(), nil
 			}))
 			call := reflect.ValueOf(client).MethodByName(name)
 			args := []reflect.Value{reflect.ValueOf(t.Context())}
@@ -331,9 +334,8 @@ func filled(t reflect.Type) reflect.Value {
 }
 
 var pathsOutsideTheClient = map[string]string{
-	"cmd/legion/rank_readers.go /api/v2/legion/admission-blocks":                "legion rank-readers reads the admission blocks with an HTTP client of its own",
-	"internal/daemon/daemon_credentials.go /api/v2/me":                          "the text of a fault names the route of Whoami",
-	"internal/daemon/task_launch_brief.go /api/v2/issues/{}/runs/{}/reports/{}": "an agent reads the receipt that its brief names",
+	"cmd/legion/rank_readers.go /api/v2/legion/admission-blocks": "legion rank-readers reads the admission blocks with an HTTP client of its own",
+	"internal/daemon/daemon_credentials.go /api/v2/me":           "the text of a fault names the route of Whoami",
 }
 
 var dispatchPath = regexp.MustCompile("/api/v[12]/[^\\s\"'`?,;)]*")

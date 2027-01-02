@@ -1,8 +1,9 @@
-import { apiErrorMessage, type WriteRequest } from "../../api/client";
+import type { WriteRequest } from "../../api/client";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
-import { type AssembledTree, isProposalKind, isRemoved, rowIdOf, type TreeRow } from "./assemble";
+import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry, LINE_PREFIX, ROW_LINE_PREFIX, rowLineKey } from "./kept-lines";
+import { rowIdOf } from "./row-id";
 
 export type LineKind = "post" | "question" | "requirement" | "check";
 
@@ -273,10 +274,6 @@ export function withoutRested(lines: readonly Line[]): readonly Line[] {
 
 export function saysNeedsFailsWhen(line: Line): boolean {
   return line.tried === true && needsFailsWhen(line);
-}
-
-export function refusalWords(error: unknown, fallback: string): string {
-  return apiErrorMessage(error, fallback).replace(/^op \d+ \([a-z]+\): /u, "");
 }
 
 export function onlyAKind(text: string): boolean {

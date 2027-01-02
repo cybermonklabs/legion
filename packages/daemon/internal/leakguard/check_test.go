@@ -188,6 +188,17 @@ func TestThePrivateCopyIsMadeUnderTheRolesOwnDirectory(t *testing.T) {
 	}
 }
 
+func TestAGuardToldNoCopyBaseCopiesUnderTheRolesPrivateDirectoryOrElseTmp(t *testing.T) {
+	t.Parallel()
+	if g := New(Options{}); g.privateBase != PrivateCopyBase || g.privateFallback != "/tmp" {
+		t.Fatalf("a guard told no copy base copies under %q or else %q, want %s or else /tmp, never the caller's TMPDIR", g.privateBase, g.privateFallback, PrivateCopyBase)
+	}
+	own := t.TempDir()
+	if g := New(Options{PrivateCopyBase: own}); g.privateBase != own || g.privateFallback != own {
+		t.Fatalf("a guard told the copy base %s copies under %q or else %q, want only %s", own, g.privateBase, g.privateFallback, own)
+	}
+}
+
 //nolint:paralleltest // syscall.Umask in its umask row, which takes the owner's read off every file the process and its children make while it is set.
 func TestACopyFileIsWrittenOnlyWhereNothingIsAndOfItsModeExactly(t *testing.T) {
 	held := aHeldCheck()
@@ -334,35 +345,29 @@ func stopsAfterItsInput(pids string) string {
 	return "cat >/dev/null\nsleep 86400 &\necho $! >" + shQuote(pids) + "\nwait\n"
 }
 
-func stoppedPush(t *testing.T, ctx context.Context, onceSleeping func()) (*SetupFailure, time.Duration, string, time.Time) {
+func stoppedText(t *testing.T, ctx context.Context, onceSleeping func()) (*SetupFailure, time.Duration, string, time.Time) {
 	t.Helper()
 	pids := filepath.Join(t.TempDir(), "sleep")
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), stopsAfterItsInput(pids)), Public)
-	req := PushRequest{
-		Dir:     t.TempDir(),
-		Remote:  "origin",
-		URL:     "https://github.com/invented-org/invented-repo.git",
-		Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: noSHA, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
-	}
 	ctx, cancel := context.WithCancel(ctx)
-	pushed := make(chan struct{})
+	checked := make(chan struct{})
 	t.Cleanup(func() {
 		cancel()
-		testwait.Receive(t, "the stopped push to return during cleanup", pushed)
+		testwait.Receive(t, "the stopped text check to return during cleanup", checked)
 	})
 	var err error
 	var took time.Duration
 	var began time.Time
 	go func() {
-		defer close(pushed)
+		defer close(checked)
 		began = time.Now()
-		err = guard.Push(ctx, req)
+		err = guard.Text(ctx, TextRequest{Text: "the checked text\n"})
 		took = time.Since(began)
 	}()
 	testwait.Until(t, "the stand-in check to write its sleep's pid before its stop", func() (bool, bool) {
 		select {
-		case <-pushed:
-			t.Fatalf("the push answered before the stand-in check wrote its sleep's pid: %v", err)
+		case <-checked:
+			t.Fatalf("the text check answered before the stand-in check wrote its sleep's pid: %v", err)
 		default:
 		}
 		text, err := os.ReadFile(pids)
@@ -373,7 +378,7 @@ func stoppedPush(t *testing.T, ctx context.Context, onceSleeping func()) (*Setup
 		return written, written
 	})
 	onceSleeping()
-	testwait.Receive(t, "the push whose shared check never answers", pushed)
+	testwait.Receive(t, "the text check whose shared check never answers", checked)
 	failed := setupFailure(t, err)
 	sleepEnded(t, pids)
 	return failed, took, pids, began
@@ -448,9 +453,9 @@ func TestASharedCheckStoppedByItsBoundNamesTheCheckItsTimeAndItsBound(t *testing
 	t.Parallel()
 	ctx, pass, cancel := testwait.StandInDeadline(testwait.Context(t))
 	t.Cleanup(cancel)
-	failed, _, pids, began := stoppedPush(t, ctx, func() { pass(nil) })
+	failed, _, pids, began := stoppedText(t, ctx, func() { pass(nil) })
 	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		t.Fatalf("the push answered %q: the caller's deadline did not stop the check", failed.Error())
+		t.Fatalf("the text check answered %q: the caller's deadline did not stop the check", failed.Error())
 	}
 	deadline, _ := ctx.Deadline()
 	stoppedByItsBound(t, failed, deadline.Sub(began))
@@ -473,13 +478,13 @@ func TestASharedCheckKilledByACancelSaysSoWithItsTime(t *testing.T) {
 	const after = 2 * time.Second
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	failed, took, _, _ := stoppedPush(t, ctx, func() {
+	failed, took, _, _ := stoppedText(t, ctx, func() {
 		time.Sleep(after)
 		cancel()
 	})
 	stoppedByACancel(t, failed, after)
 	if ran, _, _ := sharedStop(t, failed); ran > asSaid(t, took) {
-		t.Errorf("the setup failure says %q: a run of %s, want one no longer than the push's own %s", failed.Error(), spoken(ran), took.Round(time.Millisecond))
+		t.Errorf("the setup failure says %q: a run of %s, want one no longer than the text check's own %s", failed.Error(), spoken(ran), took.Round(time.Millisecond))
 	}
 	if failed.Err != nil {
 		t.Errorf("the setup failure carries %q beneath it, want the stop said once", failed.Err)
@@ -490,12 +495,7 @@ func TestASharedCheckASignalEndedKeepsWhatItPrinted(t *testing.T) {
 	t.Parallel()
 	killsItself := "cat >/dev/null\necho 'LEAK CHECK ERROR: out of memory reading the history' >&2\nkill -KILL $$\n"
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), killsItself), Public)
-	err := guard.Push(bound(t), PushRequest{
-		Dir:     t.TempDir(),
-		Remote:  "origin",
-		URL:     "https://github.com/invented-org/invented-repo.git",
-		Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: noSHA, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
-	})
+	err := guard.Text(bound(t), TextRequest{Text: "the checked text\n"})
 	failed := setupFailure(t, err)
 	says(t, failed, "the shared public leak check could not be run")
 	if want := "signal: killed\nLEAK CHECK ERROR: out of memory reading the history"; failed.Err == nil || failed.Err.Error() != want {
@@ -527,7 +527,6 @@ func TestAReadASignalEndedKeepsWhatItPrinted(t *testing.T) {
 		{"the GraphQL read", "gh", toStderr, nil, func(g *Guard) error { _, err := g.graphQLVisibility(bound(t), slug); return err }},
 		{"the curl read", "curl", toStderr, []string{"GH_TOKEN=" + theToken}, func(g *Guard) error { _, err := g.curlVisibility(bound(t), slug); return err }},
 		{"the read with no credential", "git", toStderr, nil, func(g *Guard) error { _, err := g.lsRemote(bound(t), githubOrigin, slug); return err }},
-		{"a git read of a push's records", "git", "echo '+the pushed line'\n" + toStderr, nil, func(g *Guard) error { _, err := g.git(bound(t), t.TempDir(), "rev-list", "HEAD"); return err }},
 		{"the token read", "gh", "echo 'password=" + theToken + "'\n" + toStderr, nil, func(g *Guard) error { _, err := g.ghToken(bound(t), slug, TokenOf(g.base())); return err }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -562,7 +561,6 @@ func TestEveryReadOfTheGuardAnswersFromItsStandardOutputAlone(t *testing.T) {
 		"> User-Agent: GitHub CLI 2.98.0",
 		"* Request took 12.3ms",
 	)
-	commit := strings.Repeat("a", 40)
 	for _, row := range []struct {
 		name, program, stdout, stderr string
 		env                           []string
@@ -606,15 +604,6 @@ func TestEveryReadOfTheGuardAnswersFromItsStandardOutputAlone(t *testing.T) {
 			stderr:  diagnostics,
 			read: func(g *Guard) (string, error) {
 				return g.ghToken(bound(t), slug, TokenOf(g.base()))
-			},
-		},
-		{
-			name:    "a git read of a push's records",
-			program: "git",
-			stdout:  "printf '%s\\n' " + shQuote(commit) + "\n",
-			stderr:  diagnostics,
-			read: func(g *Guard) (string, error) {
-				return g.git(bound(t), t.TempDir(), "rev-parse", "HEAD")
 			},
 		},
 	} {

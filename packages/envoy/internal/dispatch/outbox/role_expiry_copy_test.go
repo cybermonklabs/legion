@@ -139,6 +139,45 @@ func TestANoticeOfACopyTheStreamNoLongerHoldsKeepsItsEventAgain(t *testing.T) {
 	}
 }
 
+func TestAnExpiredCopyOfAnEventWithAnUnreadablePayloadIsKeptAgain(t *testing.T) {
+	for _, written := range []struct {
+		name   string
+		marked bool
+	}{
+		{"a marked event", true},
+		{"an event with no mark", false},
+	} {
+		t.Run(written.name, func(t *testing.T) {
+			ctx := context.Background()
+			rig := newRoleRig(t)
+			if !written.marked {
+				rig.broker.LeaveRecipients()
+			}
+			const role = "expiry-copy-unreadable"
+			rig.silent(t, contracts.RoleTopicPrefix+role)
+			event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+			outbox.scan(ctx, unfenced{})
+			kept := keptLane(t, rig.client, role)
+			if len(kept) != 1 {
+				t.Fatalf("role %s's kept lane holds %d copies of the event that goes to it, want one", role, len(kept))
+			}
+			makePayloadUnreadable(t, rig.database, event.ID)
+			expire(t, rig.client, role, kept[0])
+
+			outbox.passKeptExpiries(ctx, unfenced{})
+
+			if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
+				t.Fatalf("event %d's expiries are %+v, want its one row settled kept", event.ID, rows)
+			}
+			key := fmt.Sprintf("dispatch-%d", event.ID)
+			if lane := keptLane(t, rig.client, role); len(lane) != 2 || lane[1].MsgID != envoybustest.KeptAttemptMsgID(key, role, 2) {
+				t.Fatalf("role %s's kept lane holds %d copies (last id %q), want the scan's and the event's second keep", role, len(lane), lastMsgID(lane))
+			}
+		})
+	}
+}
+
 func TestAnExpiredCopyWhoseSequenceHoldsAnotherCopyKeepsItsOwnEventAgain(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -244,7 +283,7 @@ func TestAStreamWithNoIdentityHasNoNoticeRead(t *testing.T) {
 func lanesReadThrough(t *testing.T, rig *roleRig) (*envoybustest.UnreadableReads, Deps) {
 	t.Helper()
 	reads := envoybustest.StartUnreadableReads(t, rig.url)
-	client, err := envoybustest.Connect([]string{reads.URL()})
+	client, err := envoybustest.Connect([]string{reads.URL()}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's lane reader through the relay: %v", err)
 	}
@@ -305,7 +344,7 @@ func newRoleRigOfItsOwnServer(t *testing.T) (*testnats.Server, *roleRig) {
 	t.Helper()
 	server, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -401,7 +440,7 @@ func TestALookupOfAnExpiredCopyNeverSearchesTheStream(t *testing.T) {
 		}
 		return ack.Sequence
 	}
-	const elsewhere = "notifications.dispatch.issue.T-1.message.created"
+	const elsewhere = "notifications.dispatch.issue.TT.T-1.message.created"
 	aged := publish(elsewhere)
 	other := publish(elsewhere)
 	hole := publish(elsewhere)

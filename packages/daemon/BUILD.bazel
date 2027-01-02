@@ -102,6 +102,74 @@ tool_harness_test(
     tools = ["pyyaml"],
 )
 
+# keep
+harness_test(
+    name = "codegraph_build_lock_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/daemon/docker/codegraph",
+        "codegraph_build_lock_test.TheImagesCodegraph",
+    ],
+    data = [
+        "docker/codegraph/codegraph-build-lock.py",
+        "docker/codegraph/codegraph-launcher.sh",
+        "docker/codegraph/codegraph_build_lock_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
+    name = "codegraph_build_lock_command_line_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/daemon/docker/codegraph",
+        "codegraph_build_lock_test.TheImagesCodegraphReadsItsCommandLine",
+    ],
+    data = [
+        "docker/codegraph/codegraph-build-lock.py",
+        "docker/codegraph/codegraph-launcher.sh",
+        "docker/codegraph/codegraph_build_lock_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
+    name = "codegraph_build_lock_cli_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/daemon/docker/codegraph",
+        "codegraph_build_lock_test.TheImagesCodegraphsCLI",
+    ],
+    data = [
+        "docker/codegraph/codegraph-build-lock.py",
+        "docker/codegraph/codegraph-launcher.sh",
+        "docker/codegraph/codegraph_build_lock_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
+    name = "codegraph_build_lock_replaced_file_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/daemon/docker/codegraph",
+        "codegraph_build_lock_test.TheImagesCodegraphOnAReplacedLockFile",
+    ],
+    data = [
+        "docker/codegraph/codegraph-build-lock.py",
+        "docker/codegraph/codegraph-launcher.sh",
+        "docker/codegraph/codegraph_build_lock_test.py",
+    ],
+    tags = ["block-network"],
+)
+
 harness_test(
     name = "worker_notice_sources_test",
     size = "small",

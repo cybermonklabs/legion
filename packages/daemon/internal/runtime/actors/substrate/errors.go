@@ -3,7 +3,8 @@ package substrate
 import "errors"
 
 var (
-	// ErrExists is CreateActor's answer when the name already holds an actor (gRPC ALREADY_EXISTS).
+	// ErrExists is CreateActor's answer when Agent Substrate reaches the insert of the actor and finds
+	// the name taken (gRPC ALREADY_EXISTS). Other refusals can come before that check; see Client.
 	ErrExists = errors.New("the actor already exists")
 	// ErrGone means Agent Substrate holds no actor of that name (gRPC NOT_FOUND).
 	ErrGone = errors.New("the actor is not there")

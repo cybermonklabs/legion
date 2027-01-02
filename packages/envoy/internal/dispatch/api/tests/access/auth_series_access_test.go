@@ -18,10 +18,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type refusingGrants struct {
@@ -54,30 +55,52 @@ func (r refusedGrants) Scan(...any) error {
 	return errGrantsRefused
 }
 
-// A read of a caller's grants (access.Resolve) is timed by the context it is given, and a read that
+// A read of a caller's grants (access.Resolve), or of what a viewer gained or lost since an event
+// (access.GainedBetween, access.LossesSince), is timed by the context it is given, and a read that
 // fails is timed as one that answers. Two reads of 2 s each run in one request whose timer is open:
 // one under a context that dropped the timer, as a socket's checks and an agent's run do
 // (withoutAuthTime), and one under the request's own. The request spends 2 s.
 //
-// Controls: a hook that holds the timer it was installed with spends 4 s; Resolve that calls no hook
+// Controls: a hook that holds the timer it was installed with spends 4 s; a read that calls no hook
 // spends none.
 func TestAReadOfACallersGrantsIsTimedByTheContextItIsGiven(t *testing.T) {
 	t.Parallel()
-	registry := metrics.New()
-	served := testserver.DirectServer(core.Deps{})
-	(*api.ServerAuthSecondsForTest(served)) = requestkit.RegisterAuthSecondsForTest(registry)
-	testwait.Bubble(t, func(t testing.TB) {
-		api.ServerTimeAuthForTest(served, func(_ http.ResponseWriter, r *http.Request) {
-			core.AuthTimeNameForTest(core.AuthTimeOfForTest(r.Context()), core.CredentialSharedTokenForTest, nil, r)
-			for _, ctx := range []context.Context{core.WithoutAuthTimeForTest(r.Context()), r.Context()} {
-				if _, err := access.Resolve(ctx, refusingGrants{t: t}, model.Actor{Kind: "user", ID: "alice", Credential: core.PersonCredentialForTest}); !errors.Is(err, errGrantsRefused) {
-					t.Fatalf("the grants' read answered %v, want the store's refusal of it", err)
-				}
+	for _, row := range []struct {
+		name string
+		read func(ctx context.Context, q store.Queryer) error
+	}{
+		{"the grants", func(ctx context.Context, q store.Queryer) error {
+			_, err := access.Resolve(ctx, q, model.Actor{Kind: "user", ID: "alice", Credential: core.PersonCredentialForTest})
+			return err
+		}},
+		{"what the viewer gained", func(ctx context.Context, q store.Queryer) error {
+			_, err := access.GainedBetween(ctx, q, model.Viewer{Person: "alice", Open: true}, 1, 2)
+			return err
+		}},
+		{"what the viewer lost", func(ctx context.Context, q store.Queryer) error {
+			_, err := access.LossesSince(ctx, q, model.Viewer{Person: "alice", Open: true, AnyPrivate: true}, 1)
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			registry := metrics.New()
+			served := testserver.DirectServer(core.Deps{})
+			(*api.ServerAuthSecondsForTest(served)) = requestkit.RegisterAuthSecondsForTest(registry)
+			testwait.Bubble(t, func(t testing.TB) {
+				api.ServerTimeAuthForTest(served, func(_ http.ResponseWriter, r *http.Request) {
+					core.AuthTimeNameForTest(core.AuthTimeOfForTest(r.Context()), core.CredentialSharedTokenForTest, nil, r)
+					for _, ctx := range []context.Context{core.WithoutAuthTimeForTest(r.Context()), r.Context()} {
+						if err := row.read(ctx, refusingGrants{t: t}); !errors.Is(err, errGrantsRefused) {
+							t.Fatalf("the read of %s answered %v, want the store's refusal of it", row.name, err)
+						}
+					}
+				})(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, apitest.WhoamiTarget, nil))
+			})
+			if spent := testserver.AuthSum(t, registry, core.AuthSharedTokenForTest); spent != 2 {
+				t.Errorf("the request was observed with %v s, want 2, its own read's", spent)
 			}
-		})(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, apitest.WhoamiTarget, nil))
-	})
-	if spent := testserver.AuthSum(t, registry, core.AuthSharedTokenForTest); spent != 2 {
-		t.Errorf("the request was observed with %v s, want 2, its own read's", spent)
+		})
 	}
 }
 
@@ -90,7 +113,7 @@ func TestAReadOfACallersGrantsIsTimedByTheContextItIsGiven(t *testing.T) {
 //
 // Controls, each a planted edit: access.Resolve without its hook fails the three viewer rows;
 // callerReadsRoom without its span fails the room row; the live socket observing before its viewer
-// read (liveSocketViewer), or the document socket before its gate, fails that socket's access rows;
+// read (liveSocketViewer), or the document socket before its own (documentSocketViewer), fails that socket's access rows;
 // TimeAuth holding a span open over its handler fails the route's other row; a socket observed only
 // as it ends, with no observeAndClearAuthTime before it is served, fails its other row's count.
 func TestAnObservedAuthTimeHoldsTheAccessReadsAndNoOther(t *testing.T) {
@@ -488,7 +511,7 @@ func TestABrokerWritersFreshAuthorityIsInItsRequestsObservedAuthTime(t *testing.
 	let := func() { once.Do(func() { close(release) }) }
 	defer let()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Metrics: registry}, func(options *ciphertoken.Options) {
-		options.HTTP = &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		options.HTTP = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			if holding.Load() && r.URL.Path == ciphertoken.IntrospectPath {
 				close(asked)
 				select {
@@ -510,7 +533,7 @@ func TestABrokerWritersFreshAuthorityIsInItsRequestsObservedAuthTime(t *testing.
 	}
 	handler := api.ServerTimeAuthForTest(rig.Served, func(w http.ResponseWriter, r *http.Request) {
 		core.AuthTimeNameForTest(core.AuthTimeOfForTest(r.Context()), core.CredentialBrokerTokenForTest, nil, r)
-		if err := api.ServerRecheckBrokerWriterForTest(rig.Served, r, rig.Database.Pool, prior); err != nil {
+		if err := api.ServerRecheckBrokerWriterForTest(rig.Served, r, prior); err != nil {
 			api.ServerWriteHandlerErrorForTest(rig.Served, w, r, err)
 			return
 		}

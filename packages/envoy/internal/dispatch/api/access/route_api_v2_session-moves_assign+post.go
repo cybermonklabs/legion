@@ -5,12 +5,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/session-moves/assign", Caller: core.CallerRule{Kind: core.CallerSessionMoveConsumerForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodPost, Pattern: "/session-moves/assign", Caller: routing.Caller{Kind: routing.CallerSessionMoveConsumer}, Versions: routing.OnlyV2,
+		Sight:      routing.SightOpenOnly,
+		OwnerRules: []ownerrule.Rule{store.OwnerManagesSessionMoves},
 		Description: "Record the next Sandbox for a session. The token's service-account subject and issuer must match " +
 			"an entry in DISPATCH_SESSION_MOVE_CONSUMERS. Use the generation from the watch record, not the request time. " +
 			"A different Sandbox requires a strictly later generation. For a regular move without a reservation or " +
@@ -23,10 +27,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A legacy receipt includes both Sandbox UIDs and the generation, with prior_registration only for a " +
 			"keyed legacy service. " +
 			"An exact retry of the current legacy assignment returns the stored receipt without reading Envoy.",
-		Handler: (&Server{Server: s}).assignSessionMove, Resource: "assign", Kind: core.KindCollectionForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: sessionMoveAssignInput{}},
+		Handler: (&Server{Server: s}).assignSessionMove, Resource: "assign", Kind: routing.KindCollection,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: sessionMoveAssignInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: sessionMoveAssigned{}},
-		Scope: core.ScopeSessionForAPI, NoRequestKey: true, NoSession: true,
+		Scope: routing.ScopeSession, NoRequestKey: true, NoSession: true,
 		NoCommand: "program-only:session-watch",
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.AskInvalidRefusal, sessionMoveConsumerRefusal, sessionMoveAssignedRefusal,
@@ -40,6 +44,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.SessionMoveLegacyRegistrationConflict, Code: apicode.NotAuthor},
 			{Condition: apicode.SessionMoveLegacyBoxReserved, Code: apicode.AlreadyActioned},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

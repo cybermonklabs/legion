@@ -20,7 +20,7 @@ import (
 type checksVersion struct {
 	artifact string
 	version  int
-	approved bool
+	approved int
 	edit     string
 }
 
@@ -28,7 +28,7 @@ func namesCICheck(check displaymodel.CheckBlock) bool {
 	return docs.CarriesCICheck(docs.CheckAttributesOfBlock(check))
 }
 
-const verificationInput = inboxsql.VerificationInputVersion + `, approved.version is not null,
+const verificationInput = inboxsql.VerificationInputVersion + `, coalesce(approved.version, 0),
 	case when approved.version is null then coalesce((
 		select u.version::text || ':' || u.xmin::text from doc_updates u
 		where u.artifact_id = a.id order by u.version desc limit 1), '') else '' end`
@@ -62,31 +62,25 @@ func (c *checkStatesSettler) checksOffCI(ctx context.Context, issue string, read
 	if slices.ContainsFunc(checks, namesCICheck) {
 		return nil
 	}
-	off, err := c.standsOffCI(ctx, issue, read)
-	if err != nil && ctx.Err() == nil {
-		slog.Warn("dispatch: read whether an issue's checks rest on CI; its next CI fact settles it", "issue", issue, "error", err)
+	if read.artifact == "" || read.approved != 0 {
+		return &read
 	}
-	if !off {
+	if read.version == 0 {
+		return nil
+	}
+	stored, err := checkkit.ApprovedCheckBlocks(ctx, c.pool, read.artifact, read.version, "", nil)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("dispatch: read whether an issue's checks rest on CI; its next CI fact settles it", "issue", issue, "error", err)
+		}
+		return nil
+	}
+	if slices.ContainsFunc(stored, func(check displaymodel.CheckBlock) bool {
+		return check.When == docs.CheckWhenBeforeMerge && namesCICheck(check)
+	}) {
 		return nil
 	}
 	return &read
-}
-
-func (c *checkStatesSettler) standsOffCI(ctx context.Context, issue string, read checksVersion) (bool, error) {
-	versions, err := c.checksVersions(ctx, []string{issue})
-	if again, held := versions[issue]; err != nil || !held || again != read {
-		return false, err
-	}
-	if read.approved || read.artifact == "" {
-		return true, nil
-	}
-	if read.version == 0 {
-		return false, nil
-	}
-	checks, err := checkkit.ApprovedCheckBlocks(ctx, c.pool, read.artifact, read.version, "", nil)
-	return err == nil && !slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
-		return check.When == docs.CheckWhenBeforeMerge && namesCICheck(check)
-	}), err
 }
 
 func (c *checkStatesSettler) dropCIMarks(ctx context.Context) error {
@@ -118,20 +112,20 @@ func (c *checkStatesSettler) dropCIMarks(ctx context.Context) error {
 		return err
 	}
 	var drop []int64
+	issues := 0
 	for issue, at := range versions {
 		if at == c.offCI[issue] {
 			drop = append(drop, owed[issue]...)
+			issues++
 		}
 	}
 	if len(drop) == 0 {
 		return nil
 	}
-	var issues, dropped int
-	if err := c.pool.QueryRow(ctx, `
-		with gone as (delete from check_states_owed where id = any($1) returning issue_key)
-		select count(distinct issue_key), count(*) from gone`, drop).Scan(&issues, &dropped); err != nil {
+	dropped, err := c.pool.Exec(ctx, deleteCheckStateMarks, drop)
+	if err != nil {
 		return fmt.Errorf("delete %d marks of CI facts that no check rests on: %w", len(drop), err)
 	}
-	slog.Info("dispatch: check states rest on no CI, marks dropped", "issues", issues, "marks", dropped)
+	slog.Info("dispatch: check states rest on no CI, marks dropped", "issues", issues, "marks", dropped.RowsAffected())
 	return nil
 }

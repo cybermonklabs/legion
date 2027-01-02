@@ -18,6 +18,8 @@ import {
   userHeaders,
 } from "./api";
 import { openBearerContext } from "./bearer-browser";
+import { expectView } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { sessionIds } from "./session-ids";
 import { openSignOut } from "./shell";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
@@ -1149,7 +1151,9 @@ test("tree-no-settle: a reader whose credential may write but not settle sees ea
     for (const name of ["Accept", "Edit", "Reject"]) {
       await expect(page.getByRole("button", { exact: true, name })).toHaveCount(0);
     }
-    await expect(rowOf(page, seeded.first).getByText("proposed", { exact: true })).toBeVisible();
+    await expect(
+      rowOf(page, seeded.first).locator("[data-tree-label] [data-node-state]")
+    ).toHaveText("Proposed");
   });
 });
 
@@ -1377,6 +1381,66 @@ test("tree-beside: a reply to a post saved with no other key stands at the post'
   expect(await drawnOrder(page), "nothing moved on the reload").toEqual(both);
   await expect(rowOf(page, first)).toHaveAttribute("aria-level", level ?? "");
   await expect(rowOf(page, second)).toHaveAttribute("aria-level", String(Number(level) + 1));
+});
+
+// SLOW(>=2s): a seeded post, a reply written with r and stored through the page, and its read.
+test("tree-reply-key: r on a post writes a new row one level under it, whose field takes r as a letter, and the row is stored under that post", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  await createProject({ key: PROJECT, name: "Ordered log" });
+  const issue = await createIssue({ project: PROJECT, title: "Reply with r" });
+  const postId = await postAtTop(issue.key, "A post to reply to.");
+  await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
+  const post = rowOf(page, postId);
+  await expect(post).toBeVisible();
+  const level = Number(await post.getAttribute("aria-level"));
+  const line = page.locator("[data-tree-line]");
+
+  await post.focus();
+  await page.keyboard.press("r");
+  await expect(line).toHaveCount(1);
+  await expect(line).toHaveAttribute("data-tree-parent", postId);
+  await expect(line).toHaveAttribute("aria-level", String(level + 1));
+  const words = "r: a reply written under the post.";
+  await page.keyboard.type(words);
+  await expect(line.getByRole("textbox")).toHaveValue(words);
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => {
+      const node = (await readTree(issue.key)).nodes.find(
+        (each) => each.kind === "comment" && each.text === words
+      );
+      return node?.parent?.id;
+    })
+    .toBe(postId.replace(/^comment\//, ""));
+  await expect(line).toHaveCount(0);
+});
+
+// SLOW(>=2s): a seeded post and two loads of its page, each with a chord pressed on its row.
+test("tree-row-chords: on a focused row, the page's t s opens the Spec tab, and the application's g i goes to the Inbox", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESK);
+  await createProject({ key: PROJECT, name: "Ordered log" });
+  const issue = await createIssue({ project: PROJECT, title: "Chords from a row" });
+  const postId = await postAtTop(issue.key, "A post to press chords on.");
+  const address = `/issues/${issue.key}/conversation?conversation=tree`;
+  const post = rowOf(page, postId);
+  const path = () => new URL(page.url()).pathname;
+
+  await page.goto(address);
+  await post.focus();
+  await expect(post).toBeFocused();
+  await pressChord(page, "t", "s");
+  await expectView(page, "Spec");
+  await expect.poll(path).toBe(`/issues/${issue.key}/spec`);
+
+  await page.goto(address);
+  await post.focus();
+  await expect(post).toBeFocused();
+  await pressChord(page, "g", "i");
+  await expect.poll(path).toBe("/");
 });
 interface ReadAnswer {
   readonly selected: readonly string[];

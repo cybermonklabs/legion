@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -55,17 +56,22 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 		name            string
 		read            func(path string) *httptest.ResponseRecorder
 		private, public core.NewIssueSettings
+		closed          string
 	}{
-		{"a person on the project", asPerson(apitest.SightControl), named, named},
-		{"a person off the project", asPerson(apitest.SightOutsider), withheld, named},
-		{"an administrator off the project", asPerson(administrator), withheld, named},
-		{"a limited member of another project", asPerson(apitest.SightRestricted), withheld, withheld},
-		{"an agent whose token does not list the project", asAgentOf(apitest.SightControl), withheld, named},
+		{"a person on the project", asPerson(apitest.SightControl), named, named, ""},
+		{"a person off the project", asPerson(apitest.SightOutsider), withheld, named, ""},
+		{"an administrator off the project", asPerson(administrator), withheld, named, ""},
+		{"a limited member of another project", asPerson(apitest.SightRestricted), withheld, withheld, "/api/v1/settings/new-issue"},
+		{"an agent whose token does not list the project", asAgentOf(apitest.SightControl), withheld, named, ""},
 	}
 	paths := []string{"/api/v1/settings/new-issue", "/api/v2/settings/new-issue"}
 	for _, reader := range readers {
 		for _, path := range paths {
 			answer := reader.read(path)
+			if path == reader.closed {
+				apitest.WantAccess(t, reader.name+" reads "+path, answer, http.StatusForbidden, apicode.RestrictedMember)
+				continue
+			}
 			apitest.RequireTaken(t, reader.name+" reads "+path, answer, http.StatusOK)
 			if got := apitest.DecodeBody[core.NewIssueSettings](t, answer); got != reader.private {
 				t.Errorf("beside a private project %s reads %+v at %s, want %+v", reader.name, got, path, reader.private)
@@ -85,6 +91,10 @@ func TestNewIssueSettingsNameASessionOnlyToWhoeverSeesIt(t *testing.T) {
 		}
 		for _, path := range paths {
 			answer := reader.read(path)
+			if path == reader.closed {
+				apitest.WantAccess(t, "with every project public "+reader.name+" reads "+path, answer, http.StatusForbidden, apicode.RestrictedMember)
+				continue
+			}
 			if answer.Code != http.StatusOK || answer.Body.String() != string(want)+"\n" {
 				t.Errorf("with every project public %s reads %d %q at %s, want %q", reader.name, answer.Code, answer.Body, path, want)
 			}
@@ -143,6 +153,30 @@ func TestASaveKeepsTheNewIssueSessionItsWriterCannotSee(t *testing.T) {
 	if got := apitest.DecodeBody[core.NewIssueSettings](t, apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, apitest.SightControl)); got != (core.NewIssueSettings{Label: "public"}) {
 		t.Errorf("a save with no session stored %+v with every project public, want the session cleared", got)
 	}
+}
+
+func TestALimitedMemberReadsANewIssueSessionOnlyWithALoginOfItThatNamesAProjectTheySee(t *testing.T) {
+	t.Parallel()
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), nil)
+	const path, session = "/api/v2/settings/new-issue", "session-of-SEEN-0001"
+	apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
+	apitest.RequireTaken(t, "name SEEN's session", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPut, path,
+		map[string]any{"label": "intake", "session": session}, apitest.SightControl), http.StatusOK)
+	require := func(when, login string, want core.NewIssueSettings) {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, login)
+		apitest.RequireTaken(t, "read as "+login, answer, http.StatusOK)
+		if got := apitest.DecodeBody[core.NewIssueSettings](t, answer); got != want {
+			t.Errorf("%s: %s reads %+v, want %+v", when, login, got, want)
+		}
+	}
+	named := core.NewIssueSettings{Label: "intake", Session: session}
+	require("with no login of the session", apitest.SightRestricted, core.NewIssueSettings{Label: "intake"})
+	require("with no login of the session", apitest.SightControl, named)
+	apitest.SeedExec(t, f.Rig.Database, "use the session with a login that names SEEN",
+		`insert into agent_sessions (id, person, target_project_keys) values ($1, $2, array[$3::text])`, session, apitest.SightControl, apitest.SightSeen)
+	require("with a login that names SEEN", apitest.SightRestricted, named)
+	require("with a login that names SEEN", apitest.SightControl, named)
 }
 
 func TestNewIssueSettingsReachTheirRowOnlyUnderTheirOwnerRules(t *testing.T) {

@@ -184,12 +184,8 @@ func newDrainRig(t *testing.T, issues int) *drainRig {
 	for n := 1; n <= issues; n++ {
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 1000+n, fmt.Sprintf("%040x", 0xabc000+n), "open", fmt.Sprintf("ACME-%d", n))
 	}
-	backfill, err := store.MigrationText(20261206090025)
-	if err != nil {
-		t.Fatalf("read the backfill migration: %v", err)
-	}
 	rig.Exec(t, `delete from check_states_owed`)
-	rig.Exec(t, backfill)
+	rig.Exec(t, `select check_states_owe(key) from issues where project_key = 'ACME' order by key`)
 	rows, err := rig.Database.Pool.Query(context.Background(), `select issue_key from check_states_owed order by id`)
 	if err != nil {
 		t.Fatalf("read the backfill's marks: %v", err)

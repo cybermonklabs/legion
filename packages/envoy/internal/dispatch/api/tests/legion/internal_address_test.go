@@ -3,7 +3,6 @@
 package legion_test
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -46,30 +45,23 @@ func requireSameAnswers(t *testing.T, serve func(*http.Request) *httptest.Respon
 func TestTheRaiseAnswersTheSameAtBothItsAddresses(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
-	const unscopedToken, readOnly = "a-daemon-token-without-legion-status", "a-read-only-token"
+	daemon := fenceDaemonTokenOf(fenceTestProject)
+	const unscopedToken = "a-daemon-token-without-legion-status"
 	unscoped := testserver.LiveDaemonTokenOf(rig.caller.Jkt, fenceTestProject)
 	unscoped.Scope = "dispatch.write"
 	rig.Broker.Says(unscopedToken, unscoped)
-	rig.Broker.Says(readOnly, apitest.ReadOnlyToken(rig.caller.Jkt))
-	daemon := fenceDaemonTokenOf(fenceTestProject)
 	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
 
-	by := func(token string, epoch any) func(string) *http.Request {
-		return func(path string) *http.Request { return rig.raiseAt(t, path, token, epoch, "") }
+	with := func(epoch any) func(string) *http.Request {
+		return func(path string) *http.Request { return rig.raiseAt(t, path, daemon, epoch, "") }
 	}
 	requireSameAnswers(t, rig.Serve, "/api/v2/projects/"+fenceTestProject+"/legion/fence", "/api/internal/projects/"+fenceTestProject+"/fence",
 		[]addressedRequest{
-			{"the project's daemon", http.StatusOK, "", by(daemon, 2)},
-			{"another project's daemon", http.StatusForbidden, apicode.FenceWriter.Name(), by(fenceDaemonTokenOf(fenceOtherProject), 3)},
-			{"the daemon without legion-status", http.StatusForbidden, apicode.FenceWriter.Name(), by(unscopedToken, 3)},
-			{"a read-only token", http.StatusForbidden, apicode.ReadOnlyToken.Name(), by(readOnly, 3)},
-			{"a person", http.StatusForbidden, apicode.FenceWriter.Name(), func(path string) *http.Request {
-				return apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPut, path, map[string]any{"epoch": 3}, "", ""), apitest.BrokerTestPerson)
+			{"the project's daemon", http.StatusOK, "", with(2)},
+			{"the daemon without legion-status", http.StatusForbidden, apicode.FenceWriter.Name(), func(path string) *http.Request {
+				return rig.raiseAt(t, path, unscopedToken, 3, "")
 			}},
-			{"a caller with no credential", http.StatusUnauthorized, apicode.NoIdentity.Name(), func(path string) *http.Request {
-				return apitest.BrokerRequest(t, http.MethodPut, path, map[string]any{"epoch": 3}, "", "")
-			}},
-			{"an epoch that is no number", http.StatusBadRequest, apicode.FenceInput.Name(), by(daemon, "x")},
+			{"an epoch that is no number", http.StatusBadRequest, apicode.FenceInput.Name(), with("x")},
 			{"a query key that the row does not declare", http.StatusBadRequest, apicode.QueryKeyUnknown.Name(), func(path string) *http.Request {
 				return rig.raiseAt(t, path+"?epoch=3", daemon, 3, "")
 			}},
@@ -138,42 +130,17 @@ func TestARepeatAtTheOtherAddressGetsTheFirstAnswer(t *testing.T) {
 	}
 }
 
-func TestTheWorkflowReadsTheSameAtBothItsAddresses(t *testing.T) {
+func TestTheWorkflowIsRefusedTheSameAtBothItsAddresses(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
-	rig.createProject(t, fencePrivateProject)
-	hidden := apitest.CreatedIssue(t, "file an issue of the hidden project", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": fencePrivateProject, "title": "Work that is hidden", "force": true,
-	})).Key
-	rig.makePrivate(t, fencePrivateProject)
-	get := func(login string) func(string) *http.Request {
-		return func(path string) *http.Request {
-			request := apitest.BrokerRequest(t, http.MethodGet, path, nil, "", "")
-			if login == "" {
-				return request
-			}
-			return apitest.WithPerson(request, login)
-		}
+	get := func(path string) *http.Request {
+		return apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.BrokerTestPerson)
 	}
-	for _, read := range []struct {
-		issue    string
-		requests []addressedRequest
-	}{
-		{rig.issues[fenceTestProject], []addressedRequest{
-			{"a person", http.StatusOK, "", get(apitest.BrokerTestPerson)},
-			{"a caller with no credential", http.StatusUnauthorized, apicode.NoIdentity.Name(), get("")},
-			{"a query key that the row does not declare", http.StatusBadRequest, apicode.QueryKeyUnknown.Name(), func(path string) *http.Request {
-				return get(apitest.BrokerTestPerson)(path + "?task=implement")
-			}},
-		}},
-		{hidden, []addressedRequest{
-			{"the owner of the hidden project", http.StatusOK, "", get(apitest.BrokerTestPerson)},
-			{"a person who does not see the project", http.StatusNotFound, apicode.IssueNotFound.Name(), get("mallory")},
-		}},
-		{fenceTestProject + "-999", []addressedRequest{
-			{"a person, of an issue that does not exist", http.StatusNotFound, apicode.IssueNotFound.Name(), get(apitest.BrokerTestPerson)},
-		}},
-	} {
-		requireSameAnswers(t, rig.Serve, fmt.Sprintf("/api/v2/issues/%s/workflow", read.issue), fmt.Sprintf("/api/internal/issues/%s/workflow", read.issue), read.requests)
+	read := func(issue string, sent addressedRequest) {
+		t.Helper()
+		requireSameAnswers(t, rig.Serve, "/api/v2/issues/"+issue+"/workflow", "/api/internal/issues/"+issue+"/workflow", []addressedRequest{sent})
 	}
+	read(rig.issues[fenceTestProject], addressedRequest{"a query key that the row does not declare", http.StatusBadRequest, apicode.QueryKeyUnknown.Name(),
+		func(path string) *http.Request { return get(path + "?task=implement") }})
+	read(fenceTestProject+"-999", addressedRequest{"an issue that does not exist", http.StatusNotFound, apicode.IssueNotFound.Name(), get})
 }

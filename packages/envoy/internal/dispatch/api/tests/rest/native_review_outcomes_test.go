@@ -89,13 +89,13 @@ func TestNativeRejectionOfMergedWorkRecordsOneDefectAndNeverReopensIt(t *testing
 		Commit: apitest.TaskWorkflowHead, Body: "{}", FailedTasks: []string{"join"}}
 	notAttested := rejection
 	notAttested.FailedTasks = []string{"dependent"}
-	apitest.AssertRankRouteRefusal(t, f.Submit(t, review, binding, reviewer, notAttested), http.StatusBadRequest, "RUN_REPORT_INPUT")
+	apitest.RequireRefused(t, f.Submit(t, review, binding, reviewer, notAttested), http.StatusBadRequest, "RUN_REPORT_INPUT")
 	otherHead := rejection
 	otherHead.Commit = apitest.LifecycleNextHead
-	apitest.AssertRankRouteRefusal(t, f.Submit(t, review, binding, reviewer, otherHead), http.StatusBadRequest, "RUN_REPORT_INPUT")
+	apitest.RequireRefused(t, f.Submit(t, review, binding, reviewer, otherHead), http.StatusBadRequest, "RUN_REPORT_INPUT")
 	withoutCommit := rejection
 	withoutCommit.Commit = ""
-	apitest.AssertRankRouteRefusal(t, f.Submit(t, review, binding, reviewer, withoutCommit), http.StatusBadRequest, "RUN_REPORT_INPUT")
+	apitest.RequireRefused(t, f.Submit(t, review, binding, reviewer, withoutCommit), http.StatusBadRequest, "RUN_REPORT_INPUT")
 	apitest.WantStatus(t, "refuse the author's rejection through the reviewer's launch",
 		f.Submit(t, review, binding, joiner, rejection), http.StatusForbidden)
 	requireDefects("the refused rejections", nil)
@@ -118,10 +118,10 @@ func TestNativeRejectionOfMergedWorkRecordsOneDefectAndNeverReopensIt(t *testing
 	}
 	changed := rejection
 	changed.Summary = "Another account of the same rejection"
-	apitest.AssertRankRouteRefusal(t, f.Submit(t, review, binding, reviewer, changed), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	apitest.RequireRefused(t, f.Submit(t, review, binding, reviewer, changed), http.StatusConflict, "RUN_REPORT_CONFLICT")
 	requireDefects("a changed repeat", want)
 
-	apitest.AssertRankRouteRefusal(t, f.Submit(t, dependent, dependentBinding, dependentWorker, rejection),
+	apitest.RequireRefused(t, f.Submit(t, dependent, dependentBinding, dependentWorker, rejection),
 		http.StatusBadRequest, "RUN_REPORT_INPUT")
 	requireDefects("the dependent's rejection naming the merged work", want)
 	own := f.ReportFor(t, dependent, dependentBinding, dependentWorker, report.Facts{

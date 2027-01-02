@@ -6,6 +6,7 @@ depends_on:
   dispatch-duty: build
   dispatch-lib: build
   dispatch-store: build
+  dispatch-text: build
   envoy: build
   weborigin: build
 paths:

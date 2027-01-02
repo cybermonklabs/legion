@@ -52,7 +52,7 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
       ? {}
       : {
           warnings: [
-            `dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on ${issue}. Record results without --role: a later release refuses it.`,
+            `dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on ${issue}. Record results without --role.`,
           ],
         };
   const carriedFrom = optionalString(args, "carried_from");
@@ -182,7 +182,7 @@ export async function resultsCommand(
   );
   await Promise.all(
     [...owners].map(async (owner) => {
-      const issue = await client.getIssue(owner);
+      const issue = await client.getIssue(owner, []);
       if (issue.resolved_repo != null) repositories[owner] = issue.resolved_repo;
     })
   );

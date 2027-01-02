@@ -1,0 +1,5 @@
+kind: Added
+custom:
+  Issue: INFRA-9410
+body: |
+  The architect gets one notice when a task of its plan ends: done, cancelled or stopped, also after its root is done. The notice ends only when a session of the role takes it or the role's store keeps it; every other outcome keeps it queued for the next session that holds the architect role, whichever branch of delivery gave it up. Each attempt asks the listener again rather than reuse an earlier answer. A closing issue gives the notice a chance to publish before it ends the architect's session: the first attempt that ends without delivering it (no session took it, the outbox finished it, or the listener refused it for good), or a bound past its first attempt whatever the failure, frees the close it holds and posts the end on the issue once, and an attempt that the outbox retries frees nothing before the bound; from then on later notices to the architect do not wait behind it. A child that is reopened and closed again is a second end, named by the child and Dispatch's `child_closed_seq` on the task slot: deploy Dispatch before the daemon, or a second closure of the same child is not told.

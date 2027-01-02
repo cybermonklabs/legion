@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -162,8 +163,18 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 				"--commit", h.pulls[0].Head, "--run", runtimeGroupCheckRun, "--negative-control", negativeControl)
 		}
 	}
-	h := startMergeBotRuntime(t, "land", scenario)
-	s := h.awaitStaging("the merge train's completed decision", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
+	// A passed GitHub staging lands in land mode (#18897). The green row proves the build-service
+	// landing, so its GitHub staging tests the group in stage mode, and land mode starts with the
+	// build service.
+	mode := "land"
+	if !red {
+		mode = "stage"
+	}
+	h := startMergeBotRuntime(t, mode, scenario)
+	s := h.awaitStaging("the merge train's decision", func(s mergebot.Staging) bool { return s.Verdict != "" })
+	if red {
+		h.assert("failed-group-decision", runtimeGroupCheckProof, []string{"agent-pass-for-red-group"}, s.Verdict == mergebot.StagingUnknown, s)
+	}
 	h.mu.Lock()
 	pull := h.pulls[0]
 	h.mu.Unlock()
@@ -179,8 +190,20 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 
 	at := pull.Head
 	if !red {
-		h.assert("green-group-merges", runtimeGroupCheckProof, nil, s.Verdict == mergebot.StagingPassed && pull.Merged && pull.MergeCommit != "",
-			fmt.Sprintf("run %d %s=%s; staging=%s; merged=%t", s.Pushes[0].Run, job, conclusion, s.Verdict, pull.Merged))
+		if err := h.process.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		h.process.WaitExit(t, "switching from the GitHub staging in stage mode to the build-service tester in land mode")
+		h.mode = "land"
+		h.scenario.BuildService = true
+		h.startServer()
+		buildStaging := h.acceptBuildPassForLanding()
+		landed := h.awaitLanded(buildStaging)
+		h.mu.Lock()
+		pull = h.pulls[0]
+		h.mu.Unlock()
+		h.assert("green-group-merges", runtimeGroupCheckProof, nil, s.Verdict == mergebot.StagingPassed && len(landed) == 1 && pull.Merged && pull.MergeCommit != "",
+			fmt.Sprintf("run %d %s=%s; staging=%s; landed=%+v; merged=%t", s.Pushes[0].Run, job, conclusion, s.Verdict, landed, pull.Merged))
 		at = pull.MergeCommit
 	}
 	read := h.cli("results", "--issue", "ACME-1", "--at", at, "--json")
@@ -221,9 +244,8 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 				check.Results[0].ID != "" && check.Results[0].BlockID == runtimeGroupCheck &&
 				check.Results[0].Commit == pull.Head && check.Results[0].Verdict == "pass" && check.Results[0].Run == runtimeGroupCheckRun &&
 				check.Results[0].Session == runtimeResultSession, read)
-		h.assert("failed-group-does-not-merge", runtimeGroupCheckProof, []string{"agent-pass-for-red-group"},
+		h.assert("failed-group-does-not-merge", runtimeGroupCheckProof, nil,
 			!pull.Merged, fmt.Sprintf("run %d %s=%s; staging=%s; merged=%t", s.Pushes[0].Run, job, conclusion, s.Verdict, pull.Merged))
-		h.assert("failed-group-decision", runtimeGroupCheckProof, nil, s.Verdict == mergebot.StagingUnknown, s)
 		return
 	}
 	h.assert("green-group-leaves-dispatch-check-unsatisfied", runtimeGroupCheckProof, []string{"green-group-for-agent-result"},

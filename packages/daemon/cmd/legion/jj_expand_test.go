@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-const rolePushPodRefusalPrefix = "LEAK CHECK SETUP ERROR: the push: "
+const rolePushPodRefusalPrefix = "legion jj wrapper: refusing the push: "
 
 func (f *rolePushFixture) configure(toml string) {
 	f.t.Helper()

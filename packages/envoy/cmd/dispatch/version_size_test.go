@@ -1,4 +1,4 @@
-//go:build versionmeasure
+//go:build versionmeasure && testhooks
 
 package main
 
@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -21,164 +20,197 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	versionSizeBytesEnv = "VERSION_SIZE_BYTES"
-	versionSizeEditsEnv = "VERSION_SIZE_EDITS"
-	versionSizeRunEnv   = "VERSION_SIZE_RUN"
-)
+const versionSizeBytesEnv = "VERSION_SIZE_BYTES"
 
 var (
 	versionTextRelations  = []string{"artifact_versions", "artifact_version_forms", "artifact_version_pass_owed", "artifact_version_pass_sweep"}
 	versionOtherRelations = []string{"text_trees", "document_block_texts", "search_text_versions", "document_search"}
 )
 
-const versionSizePoll = 200 * time.Millisecond
+const (
+	largeDocumentBytes = 1_000_000
+	smallDocumentBytes = 4_000
+	smallEdits         = 100
+	largeEdits         = 10
+	equalVersions      = 300
+)
 
-const versionWritesSettle = 11 * time.Second
-
-// TestHundredSmallEditsAddATenthOfTheVersionTextBytes measures what small edits of a large
-// document add to the storage of version text and to each other table a version writes. It starts
-// this commit's server, makes an issue whose primary document holds VERSION_SIZE_BYTES (default
-// 1,000,000) bytes of generated prose, and uploads VERSION_SIZE_EDITS (default 100) versions of it,
-// each naming its base and replacing one six-letter word with another. After the seed and after
-// each upload it waits until every deferred writer has processed the newest version and vacuums
-// each measured relation. Each measure first runs VACUUM FULL on each measured relation, so a size
-// counts the rows a relation holds and their indexes, not the free space the order of the writes
-// left. It logs one `version size:` line for each relation and each column sum before the uploads
-// and after them, and what the uploads added: the bytes of the version text storage, the vectors
-// and each other relation, and the rows inserted, updated and deleted in each other relation,
-// which VACUUM FULL would otherwise hide.
-//
-// Its subtests assert that a save of unchanged text stores no second body, and that a run of
-// VERSION_SIZE_RUN (default 300) versions of equal text stores one body, whose middle version reads
-// back through artifact_version_text in one step past the run.
-//
-// This test runs in an external build Job with the versionmeasure build tag. The Bazel vet targets
-// type-check this file with nogo, but no Bazel target runs it: the measurement exceeds the 60-second
-// case cap. Run it by name from packages/envoy:
-//
-//	go test $(scripts/nats-server-stamp.sh) -tags versionmeasure,testhooks -count=1 -timeout 90m -run '^<name>$' ./cmd/dispatch
-//
-// with DISPATCH_TEST_DATABASE_URL naming a test PostgreSQL 18 server whose library holds pgvector
-// and pg_textsearch.
-func TestHundredSmallEditsAddATenthOfTheVersionTextBytes(t *testing.T) {
+func TestASaveAfterEdits1To10OfALargeDocumentStoresNoSecondBody(t *testing.T) {
 	t.Parallel()
-	size := versionSizeKnob(t, versionSizeBytesEnv, 1_000_000, 1_000)
-	edits := versionSizeKnob(t, versionSizeEditsEnv, 100, 1)
-	run := versionSizeKnob(t, versionSizeRunEnv, 300, 4)
-	database := storetest.Open(t)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
-		"DISPATCH_TEST_VERSION_PASS_INTERVAL": "200ms",
-		"DISPATCH_TEXT_TREE_FILL":             "off",
-	}})
-	process.waitHealthy(t)
-	rig := newVersionSizeRig(t, database, process)
-	process.createProject(t, "SIZE", "Version size")
+	saveAfterLargeEditsStoresNoSecondBody(t, 0)
+}
 
+func TestASaveAfterEdits11To20OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+	t.Parallel()
+	saveAfterLargeEditsStoresNoSecondBody(t, 10)
+}
+
+func TestASaveAfterEdits21To30OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+	t.Parallel()
+	saveAfterLargeEditsStoresNoSecondBody(t, 20)
+}
+
+func TestASaveAfterEdits31To40OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+	t.Parallel()
+	saveAfterLargeEditsStoresNoSecondBody(t, 30)
+}
+
+func TestASaveAfterEdits41To50OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+	t.Parallel()
+	saveAfterLargeEditsStoresNoSecondBody(t, 40)
+}
+
+func TestASaveAfterEdits51To60OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+	t.Parallel()
+	saveAfterLargeEditsStoresNoSecondBody(t, 50)
+}
+
+func TestASaveAfterEdits61To70OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+	t.Parallel()
+	saveAfterLargeEditsStoresNoSecondBody(t, 60)
+}
+
+func TestASaveAfterEdits71To80OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+	t.Parallel()
+	saveAfterLargeEditsStoresNoSecondBody(t, 70)
+}
+
+func TestASaveAfterEdits81To90OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+	t.Parallel()
+	saveAfterLargeEditsStoresNoSecondBody(t, 80)
+}
+
+func TestASaveAfterEdits91To100OfALargeDocumentStoresNoSecondBody(t *testing.T) {
+	t.Parallel()
+	saveAfterLargeEditsStoresNoSecondBody(t, 90)
+}
+
+func TestASaveAfter100EditsOfASmallDocumentStoresNoSecondBody(t *testing.T) {
+	t.Parallel()
+	rig := newVersionSizeRig(t)
+	spec := rig.createIssue(t, versionSizeProse(1, versionSizeKnob(t, versionSizeBytesEnv, smallDocumentBytes, 1_000)))
+	rig.await(t, spec, 1)
+	saveAfterEditsStoresNoSecondBody(t, rig, spec, 1, 0, smallEdits)
+}
+
+// saveAfterLargeEditsStoresNoSecondBody edits a small document before it grows, so that the versions
+// of the large one pass the steps that a chain of deltas may take (versions/plan.go) after few edits.
+func saveAfterLargeEditsStoresNoSecondBody(t *testing.T, from int) {
+	t.Helper()
+	rig := newVersionSizeRig(t)
+	spec := rig.createIssue(t, versionSizeProse(1, smallDocumentBytes))
+	rig.await(t, spec, 1)
+	newest := rig.edit(t, spec, 1, from, from+largeEdits)
 	began := time.Now()
-	prose := versionSizeProse(1, size)
-	key, spec := process.createIssueIn(t, "SIZE", "One document near the size limit", prose)
-	if spec == "" {
-		t.Fatalf("the issue %s answered no primary document", key)
-	}
-	rig.issue = key
-	rig.settle(t, spec, 1)
-	t.Logf("the seed of %d bytes of prose, stored as %d bytes, and its writers took %v",
-		len(prose), len(rig.text(t, spec).Markdown), time.Since(began).Round(time.Millisecond))
+	rig.uploadNext(t, spec, versionSizeProse(1, largeDocumentBytes), rig.text(t, spec).Token, newest)
+	newest++
+	rig.await(t, spec, newest)
+	t.Logf("version %d, of %d bytes, and its writers took %v", newest, len(rig.text(t, spec).Markdown), time.Since(began).Round(time.Millisecond))
+	saveAfterEditsStoresNoSecondBody(t, rig, spec, newest, from, from+largeEdits)
+}
+
+// The ten TestASaveAfterEdits… tests share the 100 places in a document of 1,000,000 bytes at which
+// an edit replaces one six-letter word with another: each makes 10 of the edits, on a server and a
+// database of its own. TestASaveAfter100EditsOfASmallDocumentStoresNoSecondBody makes all 100, one
+// after the other, in one document of VERSION_SIZE_BYTES bytes (default 4,000). Each then saves the
+// unchanged text, and fails when that save stores a second body, when an upload or the save writes
+// another version than the next one, or when a deferred writer does not process a version.
+//
+// Each logs what these edits and that save added to the storage of version text and to each other
+// table a version writes: one `version size:` line for each relation and each column sum before the
+// edits and after the save, the bytes added, and the rows inserted, updated and deleted, which
+// VACUUM FULL would otherwise hide. A size counts the rows a relation holds and their indexes: each
+// measure first runs VACUUM FULL. The stop before it can cut off the keyword fill while that narrows
+// the replaced versions, so the figures of search_text_versions differ from run to run. No line
+// fails on a size.
+func saveAfterEditsStoresNoSecondBody(t *testing.T, rig *versionSizeRig, spec string, newest, from, to int) {
+	t.Helper()
 	before := rig.measure(t, "before")
+	rig.start(t)
 
-	began = time.Now()
-	for edit := range edits {
-		current := rig.text(t, spec)
-		edited := sixLetterEdit(t, current.Markdown, edit, edits)
-		if _, number := rig.upload(t, "spec.md", edited, current.Token); number != edit+2 {
-			t.Fatalf("upload %d of the primary document wrote version %d, want %d", edit+1, number, edit+2)
-		}
-		rig.settle(t, spec, edit+2)
+	newest = rig.edit(t, spec, newest, from, to)
+	whole := rig.wholeRows(t, spec)
+	t.Logf("version size: after the primary document's %d versions, %d hold markdown", newest, whole)
+
+	if number := rig.nameVersion(t, spec); number != newest+1 {
+		t.Fatalf("the named save of the primary document wrote version %d, want %d", number, newest+1)
 	}
-	took := time.Since(began)
-	t.Logf("%d uploads and their writers took %v, %v each", edits, took.Round(time.Millisecond), (took / time.Duration(edits)).Round(time.Millisecond))
-	after := rig.measure(t, "after")
-	rig.compare(t, before, after)
-	t.Logf("version size: after the primary document's %d versions, %d hold markdown", edits+1, rig.wholeRows(t, spec))
+	rig.await(t, spec, newest+1)
+	if saved := rig.wholeRows(t, spec); saved > whole {
+		t.Errorf("a named save of version %d's unchanged text left %d of the primary document's versions holding markdown, where %d did before it: the save stored a second body",
+			newest, saved, whole)
+	} else {
+		t.Logf("a named save of version %d's unchanged text left %d versions holding markdown, as before it", newest, saved)
+	}
+	rig.compare(t, before, rig.measure(t, "after"))
+}
 
-	t.Run("an unchanged save stores no second body", func(t *testing.T) {
-		newest := edits + 1
-		whole := rig.wholeRows(t, spec)
-		if number := rig.nameVersion(t, spec); number != newest+1 {
-			t.Fatalf("the named save of the primary document wrote version %d, want %d", number, newest+1)
+// TestARunOf300EqualVersionsStoresOneBody: the middle version of the run also reads back through
+// artifact_version_text in one step past the run.
+func TestARunOf300EqualVersionsStoresOneBody(t *testing.T) {
+	t.Parallel()
+	rig := newVersionSizeRig(t)
+	rig.createIssue(t, versionSizeProse(1, 1_000))
+	began := time.Now()
+	document, first := rig.upload(t, "run.md", versionSizeProse(2, 2_000), "")
+	_, second := rig.upload(t, "run.md", versionSizeProse(3, 2_000), rig.text(t, document).Token)
+	if first != 1 || second != 2 {
+		t.Fatalf("the run's document's two uploads wrote versions %d and %d, want 1 and 2", first, second)
+	}
+	equal := rig.text(t, document)
+	if equal.Unsettled || equal.Version != second {
+		t.Fatalf("the run's document reads back as version %d (unsettled %v) after its upload of version %d", equal.Version, equal.Unsettled, second)
+	}
+	top := second + equalVersions - 1
+	for want := second + 1; want <= top; want++ {
+		if number := rig.nameVersion(t, document); number != want {
+			t.Fatalf("named save %d of the run's document wrote version %d, want %d", want-second, number, want)
 		}
-		rig.await(t, spec, newest+1)
-		if saved := rig.wholeRows(t, spec); saved > whole {
-			t.Errorf("a named save of version %d's unchanged text left %d of the primary document's versions holding markdown, where %d did before it: the save stored a second body",
-				newest, saved, whole)
-		} else {
-			t.Logf("a named save of version %d's unchanged text left %d versions holding markdown, as before it", newest, saved)
-		}
-	})
+	}
+	_, newest := rig.upload(t, "run.md", versionSizeProse(4, 2_000), rig.text(t, document).Token)
+	if newest != top+1 {
+		t.Fatalf("the upload after the run wrote version %d, want %d", newest, top+1)
+	}
+	rig.await(t, document, newest)
+	t.Logf("the run's %d writes and their writers took %v", equalVersions+2, time.Since(began).Round(time.Millisecond))
 
-	t.Run("a run of 300 equal versions stores one body", func(t *testing.T) {
-		began := time.Now()
-		document, first := rig.upload(t, "run.md", versionSizeProse(2, 2_000), "")
-		_, second := rig.upload(t, "run.md", versionSizeProse(3, 2_000), rig.text(t, document).Token)
-		if first != 1 || second != 2 {
-			t.Fatalf("the run's document's two uploads wrote versions %d and %d, want 1 and 2", first, second)
-		}
-		equal := rig.text(t, document)
-		if equal.Unsettled || equal.Version != second {
-			t.Fatalf("the run's document reads back as version %d (unsettled %v) after its upload of version %d", equal.Version, equal.Unsettled, second)
-		}
-		top := second + run - 1
-		for want := second + 1; want <= top; want++ {
-			if number := rig.nameVersion(t, document); number != want {
-				t.Fatalf("named save %d of the run's document wrote version %d, want %d", want-second, number, want)
-			}
-		}
-		_, newest := rig.upload(t, "run.md", versionSizeProse(4, 2_000), rig.text(t, document).Token)
-		if newest != top+1 {
-			t.Fatalf("the upload after the run wrote version %d, want %d", newest, top+1)
-		}
-		rig.await(t, document, newest)
-		t.Logf("the run's %d writes and their writers took %v", run+2, time.Since(began).Round(time.Millisecond))
+	ctx := t.Context()
+	holding, err := versionNumbers(ctx, rig.database, `
+		select number from artifact_versions
+		where artifact_id = $1::uuid and number between $2 and $3 and markdown is not null
+		order by number`, document, second, top-1)
+	if err != nil {
+		t.Fatalf("read which versions of the run hold markdown: %v", err)
+	}
+	if len(holding) > 0 {
+		t.Fatalf("%d of the run's versions below its highest, %d, hold markdown, want none: %s", len(holding), top, abbreviatedNumbers(holding))
+	}
+	malformed, err := versionNumbers(ctx, rig.database, `
+		select v.number from artifact_versions v
+		left join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1::uuid and v.number between $2 and $3
+		  and (f.delta is distinct from jsonb_build_array(jsonb_build_array(0, f.text_length)) or f.delta_base is distinct from $4)
+		order by v.number`, document, second, top-1, top)
+	if err != nil {
+		t.Fatalf("read the form rows of the run's versions: %v", err)
+	}
+	if len(malformed) > 0 {
+		t.Errorf("%d of the run's versions below its highest have no form row whose delta is [[0, text_length]] and whose delta_base is the run's highest version, %d: %s",
+			len(malformed), top, abbreviatedNumbers(malformed))
+	}
 
-		ctx := t.Context()
-		holding, err := versionNumbers(ctx, database, `
-			select number from artifact_versions
-			where artifact_id = $1::uuid and number between $2 and $3 and markdown is not null
-			order by number`, document, second, top-1)
-		if err != nil {
-			t.Fatalf("read which versions of the run hold markdown: %v", err)
-		}
-		if len(holding) > 0 {
-			t.Fatalf("%d of the run's versions below its highest, %d, hold markdown, want none: %s", len(holding), top, abbreviatedNumbers(holding))
-		}
-		malformed, err := versionNumbers(ctx, database, `
-			select v.number from artifact_versions v
-			left join artifact_version_forms f on f.version_id = v.id
-			where v.artifact_id = $1::uuid and v.number between $2 and $3
-			  and (f.delta is distinct from jsonb_build_array(jsonb_build_array(0, f.text_length)) or f.delta_base is distinct from $4)
-			order by v.number`, document, second, top-1, top)
-		if err != nil {
-			t.Fatalf("read the form rows of the run's versions: %v", err)
-		}
-		if len(malformed) > 0 {
-			t.Errorf("%d of the run's versions below its highest have no form row whose delta is [[0, text_length]] and whose delta_base is the run's highest version, %d: %s",
-				len(malformed), top, abbreviatedNumbers(malformed))
-		}
-
-		middle := second + (run-1)/2
-		read, elapsed, err := readThroughBrokenMembers(ctx, database, document, middle, top)
-		if err != nil {
-			t.Fatalf("read version %d of the run through artifact_version_text with the deltas of versions %d to %d broken: %v", middle, middle+1, top-1, err)
-		}
-		if read != equal.Markdown {
-			t.Errorf("version %d of the run, read through artifact_version_text with the deltas of versions %d to %d broken, holds %d bytes that differ from the run's text of %d bytes",
-				middle, middle+1, top-1, len(read), len(equal.Markdown))
-		} else {
-			t.Logf("version %d of the run reads back as the run's text through artifact_version_text in %v, with the deltas of versions %d to %d broken",
-				middle, elapsed.Round(time.Microsecond), middle+1, top-1)
-		}
-	})
+	middle := second + (equalVersions-1)/2
+	read, elapsed, err := readThroughBrokenMembers(ctx, rig.database, document, middle, top)
+	if err != nil {
+		t.Fatalf("read version %d of the run through artifact_version_text with the deltas of versions %d to %d broken: %v", middle, middle+1, top-1, err)
+	}
+	if read != equal.Markdown {
+		t.Errorf("version %d of the run, read through artifact_version_text with the deltas of versions %d to %d broken, holds %d bytes that differ from the run's text of %d bytes",
+			middle, middle+1, top-1, len(read), len(equal.Markdown))
+	} else {
+		t.Logf("version %d of the run reads back as the run's text through artifact_version_text in %v, with the deltas of versions %d to %d broken",
+			middle, elapsed.Round(time.Microsecond), middle+1, top-1)
+	}
 }
 
 func versionSizeKnob(t *testing.T, name string, value, least int) int {
@@ -202,9 +234,11 @@ type versionSizeRig struct {
 	exists    map[string]bool
 }
 
-func newVersionSizeRig(t *testing.T, database *store.Store, process *dispatchProcess) *versionSizeRig {
+func newVersionSizeRig(t *testing.T) *versionSizeRig {
 	t.Helper()
-	rig := &versionSizeRig{database: database, process: process, exists: map[string]bool{}}
+	database := storetest.Open(t)
+	rig := &versionSizeRig{database: database, exists: map[string]bool{}}
+	rig.start(t)
 	for _, relation := range append(append([]string{}, versionTextRelations...), versionOtherRelations...) {
 		var exists bool
 		if err := database.Pool.QueryRow(t.Context(), `select to_regclass('public.' || $1) is not null`, relation).Scan(&exists); err != nil {
@@ -215,7 +249,79 @@ func newVersionSizeRig(t *testing.T, database *store.Store, process *dispatchPro
 			rig.exists[relation] = true
 		}
 	}
+	rig.process.createProject(t, "SIZE", "Version size")
 	return rig
+}
+
+func (r *versionSizeRig) start(t *testing.T) {
+	t.Helper()
+	r.process = startDispatchProcessWith(t, r.database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+		"DISPATCH_TEST_VERSION_PASS_INTERVAL": "200ms",
+		"DISPATCH_TEXT_TREE_FILL":             "off",
+		blockIndexWakeSetting:                 "1",
+	}})
+	r.process.waitHealthy(t)
+}
+
+// eventually waits almost to the end of the test binary's time: testwait.Until gives up at three
+// quarters of it, before the last edits of a large document.
+func eventually(t *testing.T, what string, read func() (string, bool)) {
+	t.Helper()
+	var reading string
+	var done bool
+	defer func() {
+		if !done {
+			t.Logf("the last reading of the wait for %s: %s", what, reading)
+		}
+	}()
+	testwait.Eventually(t, what, func() bool {
+		reading, done = read()
+		return done
+	})
+}
+
+// stop ends the server and waits for the end of its sessions: a session's counts are in
+// pg_stat_user_tables once it has ended.
+func (r *versionSizeRig) stop(t *testing.T) {
+	t.Helper()
+	roles := logLine("dispatch: roles")
+	r.process.awaitLoggedLine(t, roles)
+	server, _ := r.process.linesMatching(roles)[0].Attrs["process"].(string)
+	if server == "" {
+		t.Fatal("the running server's roles line has no process id")
+	}
+	sessions := func() int {
+		var count int
+		if err := r.database.Pool.QueryRow(t.Context(), `
+			select count(*) from pg_stat_activity
+			where datname = current_database() and right(application_name, 36) = $1`, server).Scan(&count); err != nil {
+			t.Fatalf("count the sessions of the server %s: %v", server, err)
+		}
+		return count
+	}
+	if sessions() == 0 {
+		t.Fatalf("no session carries the process id of the running server, %s, so the test cannot see its sessions end", server)
+	}
+	r.process.Terminate(t)
+	eventually(t, "the server to exit after SIGTERM and its sessions to end", func() (string, bool) {
+		select {
+		case <-r.process.Exited:
+			count := sessions()
+			return fmt.Sprintf("it exited, and %d of its sessions stand", count), count == 0
+		default:
+			return "it runs", false
+		}
+	})
+}
+
+func (r *versionSizeRig) createIssue(t *testing.T, prose string) string {
+	t.Helper()
+	key, spec := r.process.createIssueIn(t, "SIZE", "One document", prose)
+	if spec == "" {
+		t.Fatalf("the issue %s answered no primary document", key)
+	}
+	r.issue = key
+	return spec
 }
 
 type versionText struct {
@@ -255,6 +361,29 @@ func (r *versionSizeRig) upload(t *testing.T, name, content, base string) (strin
 	return uploaded.Artifact.ID, uploaded.Version.Number
 }
 
+// edit makes the edits from to to-1 of smallEdits, one version each after newest, and answers the
+// newest version.
+func (r *versionSizeRig) edit(t *testing.T, spec string, newest, from, to int) int {
+	t.Helper()
+	began := time.Now()
+	for edit := from; edit < to; edit++ {
+		current := r.text(t, spec)
+		r.uploadNext(t, spec, sixLetterEdit(t, current.Markdown, edit, smallEdits), current.Token, newest)
+		newest++
+		r.settle(t, spec, newest)
+	}
+	took := time.Since(began)
+	t.Logf("%d uploads and their writers but the keyword fill took %v, %v each", to-from, took.Round(time.Millisecond), (took / time.Duration(to-from)).Round(time.Millisecond))
+	return newest
+}
+
+func (r *versionSizeRig) uploadNext(t *testing.T, spec, content, base string, newest int) {
+	t.Helper()
+	if document, number := r.upload(t, "spec.md", content, base); document != spec || number != newest+1 {
+		t.Fatalf("the upload after version %d of the primary document %s wrote version %d of %s, want version %d of the same document", newest, spec, number, document, newest+1)
+	}
+}
+
 func (r *versionSizeRig) nameVersion(t *testing.T, artifactID string) int {
 	t.Helper()
 	answer := r.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/versions", `{"summary":"version size"}`, http.StatusCreated)
@@ -267,26 +396,40 @@ func (r *versionSizeRig) nameVersion(t *testing.T, artifactID string) int {
 	return named.Number
 }
 
+// await waits until every deferred writer has processed version number of the artifact.
 func (r *versionSizeRig) await(t *testing.T, artifactID string, number int) {
 	t.Helper()
-	ctx := t.Context()
+	r.awaitVersion(t, artifactID, number)
 	var event int64
-	if err := r.database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&event); err != nil {
+	if err := r.database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&event); err != nil {
 		t.Fatalf("read the newest event: %v", err)
 	}
-	pass := r.exists["artifact_version_pass_owed"]
-	what := fmt.Sprintf("the deferred writers to process version %d of %s and event %d (the keyword fill's cursor, the block index's version, document_search's number, and the version pass's owed mark and sweep)",
-		number, artifactID, event)
-	testwait.UntilPolling(t, versionSizePoll, what, func() (string, bool) {
+	eventually(t, fmt.Sprintf("the keyword fill's cursor to reach event %d", event), func() (string, bool) {
 		cursor := textversionstest.Cursor(t, r.database)
+		return fmt.Sprintf("cursor %d", cursor), cursor >= event
+	})
+}
+
+func (r *versionSizeRig) awaitVersion(t *testing.T, artifactID string, number int) {
+	t.Helper()
+	ctx := t.Context()
+	pass := r.exists["artifact_version_pass_owed"]
+	what := fmt.Sprintf("the deferred writers to process version %d of %s (the block index's version, document_search's number, and the version pass's owed mark and sweep)",
+		number, artifactID)
+	eventually(t, what, func() (string, bool) {
 		var blocks, search int
 		if err := r.database.Pool.QueryRow(ctx, `
 			select coalesce((select version from document_block_versions where artifact_id = $1::uuid), 0),
 			       coalesce((select number from document_search where artifact_id = $1::uuid), 0)`, artifactID).Scan(&blocks, &search); err != nil {
 			t.Fatalf("read the block index's version and document_search's number of %s: %v", artifactID, err)
 		}
-		reading := fmt.Sprintf("keyword fill cursor %d, block index at version %d, document_search at version %d", cursor, blocks, search)
-		done := cursor >= event && blocks == number && search == number
+		reading := fmt.Sprintf("block index at version %d, document_search at version %d", blocks, search)
+		if blocks != number {
+			if _, err := r.database.Pool.Exec(ctx, `select pg_notify($1, '')`, blockIndexTestWakeChannel); err != nil {
+				t.Fatalf("wake the block index's pass: %v", err)
+			}
+		}
+		done := blocks == number && search == number
 		if pass {
 			var owed, swept bool
 			if err := r.database.Pool.QueryRow(ctx, `
@@ -301,9 +444,12 @@ func (r *versionSizeRig) await(t *testing.T, artifactID string, number int) {
 	})
 }
 
+// settle leaves the keyword fill at work beside the next write. The fill takes the versions in the
+// order of their events, so the await after the last write covers each of them.
 func (r *versionSizeRig) settle(t *testing.T, artifactID string, number int) {
 	t.Helper()
-	r.await(t, artifactID, number)
+	storetest.MakeVersionWords(t, r.database)
+	r.awaitVersion(t, artifactID, number)
 	if _, err := r.database.Pool.Exec(t.Context(), "vacuum "+strings.Join(r.relations, ", ")); err != nil {
 		t.Fatalf("vacuum %s: %v", strings.Join(r.relations, ", "), err)
 	}
@@ -322,6 +468,7 @@ type versionWrites struct {
 func (r *versionSizeRig) measure(t *testing.T, when string) versionSizes {
 	t.Helper()
 	ctx := t.Context()
+	r.stop(t)
 	if _, err := r.database.Pool.Exec(ctx, "vacuum full "+strings.Join(r.relations, ", ")); err != nil {
 		t.Fatalf("vacuum full %s: %v", strings.Join(r.relations, ", "), err)
 	}
@@ -361,35 +508,23 @@ func (r *versionSizeRig) measure(t *testing.T, when string) versionSizes {
 func (r *versionSizeRig) writes(t *testing.T) map[string]versionWrites {
 	t.Helper()
 	ctx := t.Context()
-	read := func() map[string]versionWrites {
-		if _, err := r.database.Pool.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
-			t.Fatalf("flush the test connection's statistics: %v", err)
+	counts := map[string]versionWrites{}
+	for _, relation := range versionOtherRelations {
+		if !r.exists[relation] {
+			continue
 		}
-		counts := map[string]versionWrites{}
-		for _, relation := range versionOtherRelations {
-			if !r.exists[relation] {
-				continue
-			}
-			var w versionWrites
-			if err := r.database.Pool.QueryRow(ctx, `
-				with measured (relation) as (select to_regclass('public.' || $1))
-				select coalesce(sum(s.n_tup_ins), 0)::bigint, coalesce(sum(s.n_tup_upd), 0)::bigint, coalesce(sum(s.n_tup_del), 0)::bigint
-				  from pg_stat_user_tables s
-				 where s.relid in (select tree.relid from measured, pg_partition_tree(measured.relation) tree
-				                   union select relation from measured)`, relation).Scan(&w.inserted, &w.updated, &w.deleted); err != nil {
-				t.Fatalf("read the rows written to %s: %v", relation, err)
-			}
-			counts[relation] = w
+		var w versionWrites
+		if err := r.database.Pool.QueryRow(ctx, `
+			with measured (relation) as (select to_regclass('public.' || $1))
+			select coalesce(sum(s.n_tup_ins), 0)::bigint, coalesce(sum(s.n_tup_upd), 0)::bigint, coalesce(sum(s.n_tup_del), 0)::bigint
+			  from pg_stat_user_tables s
+			 where s.relid in (select tree.relid from measured, pg_partition_tree(measured.relation) tree
+			                   union select relation from measured)`, relation).Scan(&w.inserted, &w.updated, &w.deleted); err != nil {
+			t.Fatalf("read the rows written to %s: %v", relation, err)
 		}
-		return counts
+		counts[relation] = w
 	}
-	last, since := read(), time.Now()
-	return testwait.UntilPolling(t, time.Second, "the rows-written counters of "+strings.Join(versionOtherRelations, ", ")+" to stand", func() (map[string]versionWrites, bool) {
-		if counts := read(); !maps.Equal(counts, last) {
-			last, since = counts, time.Now()
-		}
-		return last, time.Since(since) >= versionWritesSettle
-	})
+	return counts
 }
 
 func (r *versionSizeRig) compare(t *testing.T, before, after versionSizes) {

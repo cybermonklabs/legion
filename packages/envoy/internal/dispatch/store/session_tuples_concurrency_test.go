@@ -226,22 +226,16 @@ func TestSessionTuplesProof05StepWaitsForChange(t *testing.T) {
 	requireSessionTupleProject(t, database, "step-waits", "BETA")
 }
 
+// A step waits for a lock for a quarter of deadlock_timeout, so 8 s give the graph write 2 s to queue behind the step.
 func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 	database := openSessionTuplesStoreWithDeadlockTimeout(t, "8s")
 	ctx := testwait.Context(t)
 	sessionTupleSeed(t, database, "circle", 201, 0, 0)
 	sessionTupleUse(t, database, "circle", "ALPHA")
 	sessionTupleNode(t, database, "session", "circle-source")
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `insert into graph_tuples(from_kind,from_id,kind,to_kind,to_id,at,who,source_event)
+	withoutTriggers(t, ctx, database,
+		`insert into graph_tuples(from_kind,from_id,kind,to_kind,to_id,at,who,source_event)
 			values('session','circle-source','aaa','session','circle',now(),'{"kind":"user","id":"carol"}',0)`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
 	var seq int64
 	if err := database.Pool.QueryRow(ctx, `select seq from graph_tuples where from_id='circle-source'`).Scan(&seq); err != nil {
 		t.Fatal(err)
@@ -262,8 +256,8 @@ func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 		t.Fatalf("step did not hold tuple before its source read: %+v", result)
 	}
 	written := startRowSecurityStatement(t, ctx, writer, `update graph_tuples set source_event=source_event where seq=$1`, seq)
-	if err, early := awaitBlockedBy(t, database, stepPID, writerPID, written); early {
-		t.Fatalf("graph write did not wait for step's tuple: %v", err)
+	if result, early := awaitBlockedBy(t, database, stepPID, writerPID, step); early {
+		t.Fatalf("step gave way before the graph write waited for its tuple: %+v", result)
 	}
 	if err := gate.Rollback(ctx); err != nil {
 		t.Fatal(err)

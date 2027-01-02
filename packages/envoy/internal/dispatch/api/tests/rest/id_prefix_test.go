@@ -205,7 +205,7 @@ func TestAnIDPrefixNamesOneItemOnEveryOwnerFreeRoute(t *testing.T) {
 					t.Fatalf("%s (%s): status=%d body=%s, want %d",
 						unresolved.name, unresolved.value, answer.Code, answer.Body.String(), unresolved.status)
 				}
-				if code := apitest.DecodeBody[apitest.RefusedAnswer](t, answer).Code; code != unresolved.code {
+				if code := apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code; code != unresolved.code {
 					t.Fatalf("%s (%s): code=%q, want %q", unresolved.name, unresolved.value, code, unresolved.code)
 				}
 			}
@@ -299,8 +299,8 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 			paths: []string{
 				"/api/v1/asks/a0000002",
 				"/api/v1/asks/a0000002/followers",
-				"/api/v1/asks/a0000002/rewrites/stream",
 				"/api/v2/asks/a0000002",
+				"/api/v2/asks/a0000002/rewrite",
 				"/api/v2/asks/a0000002/rewrites/stream",
 				"/api/v1/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/ask/a0000002"),
 				"/api/v2/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/ask/a0000002"),
@@ -527,7 +527,7 @@ func TestAWriteRouteThatParsesNoIDActsOnTheResolvedItem(t *testing.T) {
 
 // TestAProjectScopedTokenResolvesAnotherProjectsAskByAPrefix: the project check runs behind the
 // prefix layer, so it judges the item the prefix named, and a credential scoped to one project
-// writes another project's ask as a credential that names no project does (INFRA-4799). It
+// writes another project's ask as a credential that names no project does. It
 // resolves one ask of another project by its whole id and another by its prefix, and each
 // request reaches the handler, which answers 200 with the ask the path named, resolved.
 func TestAProjectScopedTokenResolvesAnotherProjectsAskByAPrefix(t *testing.T) {
@@ -574,7 +574,7 @@ func TestADirectMessagePrefixKeepsTheConversationGuard(t *testing.T) {
 	for _, spelling := range []struct{ name, written string }{{"the whole id", apitest.ChosenID("e0000001", 1)}, {"its prefix", "e0000001"}} {
 		name, written := spelling.name, spelling.written
 		refused := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v1/messages/"+written+"?session=s2", nil)
-		if refused.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusedAnswer](t, refused).Code != "THREAD_FORBIDDEN" {
+		if refused.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code != "THREAD_FORBIDDEN" {
 			t.Fatalf("s2 reading s1's conversation by %s: status=%d body=%s, want 403 THREAD_FORBIDDEN",
 				name, refused.Code, refused.Body.String())
 		}
@@ -824,14 +824,14 @@ func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 	`, direct, apitest.IdPrefixAuthor)
 	missing := apitest.DispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/references/questions?kind=message&id=be000001", nil, "alice")
-	if missing.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusedAnswer](t, missing).Code != "NOT_FOUND" {
+	if missing.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, missing).Code != "NOT_FOUND" {
 		t.Fatalf("a source whose text belongs to no document: status=%d body=%s, want 404 NOT_FOUND",
 			missing.Code, missing.Body.String())
 	}
 
 	wrongKind := apitest.DispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/references/questions?kind=issue&id="+issue.PrimaryArtifactID, nil, "alice")
-	if wrongKind.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusedAnswer](t, wrongKind).Code != "INVALID_KIND" {
+	if wrongKind.Code != http.StatusBadRequest || apitest.DecodeBody[apitest.RefusalAnswer](t, wrongKind).Code != "INVALID_KIND" {
 		t.Fatalf("a kind that is no reference source: status=%d body=%s, want 400 INVALID_KIND",
 			wrongKind.Code, wrongKind.Body.String())
 	}
@@ -900,7 +900,7 @@ func TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID(t *testing.T)
 	const unknown = "00000000-0000-4000-8000-000000000000"
 	for _, written := range []string{unknown, "urn:uuid:" + unknown, "{" + unknown + "}"} {
 		missing := questions("ask", written)
-		if missing.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusedAnswer](t, missing).Code != "NOT_FOUND" {
+		if missing.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, missing).Code != "NOT_FOUND" {
 			t.Fatalf("an ask nothing carries, written %q: status=%d body=%s, want 404 NOT_FOUND",
 				written, missing.Code, missing.Body.String())
 		}

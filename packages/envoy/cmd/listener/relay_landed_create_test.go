@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -51,7 +52,7 @@ func newLandedCreateRig(t *testing.T, mode consumernames.Mode) (*landedCreateRig
 	hold := testnats.StartReplyHold(t, url)
 	r := &landedCreateRig{admin: testnats.Connect(t, url), hold: hold, calls: heldBoundsToTheGiveUp(t), stall: startSubjectStallRelay(t, hold.URL()), reads: startSubjectStallRelay(t, url), agent: contracts.LegacyAgentSubject(landedCreateSession)}
 	if mode == consumernames.ModeFresh {
-		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), r.admin, bus.ConnRequester{Conn: r.admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), r.admin, bustest.ConnRequester{Conn: r.admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 			t.Fatalf("create the selection bucket: %v", err)
 		}
 	}
@@ -92,7 +93,7 @@ func (r *landedCreateRig) info(t *testing.T) *jetstream.ConsumerInfo {
 
 func (r *landedCreateRig) pullNow(t *testing.T) *bus.SessionPull {
 	t.Helper()
-	pull, err := r.deps.consumers.consumers.Pull(testwait.Context(t), landedCreateSession, r.info(t).Name)
+	pull, err := r.deps.consumers.consumers.Pull(testwait.Context(t), landedCreateSession, r.info(t).Name, nil)
 	if err != nil {
 		t.Fatalf("pull the session's consumer: %v", err)
 	}
@@ -100,6 +101,12 @@ func (r *landedCreateRig) pullNow(t *testing.T) *bus.SessionPull {
 }
 
 func (r *landedCreateRig) takeHeld(t *testing.T, pull *bus.SessionPull) {
+	t.Helper()
+	r.takeUnanswered(t, pull)
+	r.leavesRequest(t)
+}
+
+func (r *landedCreateRig) takeUnanswered(t *testing.T, pull *bus.SessionPull) {
 	t.Helper()
 	if _, err := pull.Next(testwait.Context(t)); err != nil {
 		t.Fatalf("take a message with no answer: %v", err)
@@ -109,7 +116,6 @@ func (r *landedCreateRig) takeHeld(t *testing.T, pull *bus.SessionPull) {
 		info := r.info(t)
 		return fmt.Sprintf("%d messages, %d requests", info.NumAckPending, info.NumWaiting), info.NumAckPending == 1 && info.NumWaiting == 0
 	})
-	r.leavesRequest(t)
 }
 
 func (r *landedCreateRig) leavesRequest(t *testing.T) {

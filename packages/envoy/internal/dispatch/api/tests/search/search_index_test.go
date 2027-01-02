@@ -43,7 +43,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	const prepared = "meaning_value_aware_cache"
-	if _, err := store.ConnForTest(tx).Prepare(ctx, prepared, searchkit.SearchStatementsMeaningScopedForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKindsForTest(0)))); err != nil {
+	if _, err := store.ConnForTest(tx).Prepare(ctx, prepared, searchkit.SearchStatementsMeaningScopedForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0)))); err != nil {
 		t.Fatal(err)
 	}
 	vector := embed.Literal(apitest.QueryVector())
@@ -78,7 +78,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	if restored != "force_generic_plan" {
 		t.Fatalf("pooled plan policy = %q, want its original force_generic_plan", restored)
 	}
-	keyword, err := api.ServerBeginKeywordReadForTest(testserver.DirectServer(deps), ctx, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer}), 15*time.Second)
+	keyword, err := api.ServerBeginKeywordReadForTest(testserver.DirectServer(deps), ctx, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}), 15*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ select origin.text, $3::timestamptz from q cross join r cross join txt cross joi
 	}
 }
 
-func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database *store.Store, write func()) {
+func withEmbeddingsGraphsBuiltAfter(t testing.TB, ctx context.Context, database *store.Store, write func()) {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `
 		select c.relname, pg_get_indexdef(c.oid)

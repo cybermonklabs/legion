@@ -58,6 +58,85 @@ func TestMailCore_LO3_ALiveCopyOfAnotherLogStartsASignIn(t *testing.T) {
 	w.hasGiven(nameOf(41))
 }
 
+func TestMailCore_LO3_ALogThatWasLeftCountsAgainOnceAnAnswerNamesIt(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		names     func(w *coreCase, page func(seq uint64, log string))
+		signsIn   bool
+		isPresent bool
+	}{
+		"the page names the present log": {func(_ *coreCase, page func(uint64, string)) { page(42, logTwo) }, false, false},
+		"the page names the left log":    {func(_ *coreCase, page func(uint64, string)) { page(42, logOne) }, true, false},
+		"a heartbeat names the present log": {func(w *coreCase, _ func(uint64, string)) {
+			w.beat(native.SessionListBase{LogID: logTwo, ListSeq: 80, Write: callID(80)}, w.now, true, false)
+		}, false, false},
+		"a heartbeat names the left log": {func(w *coreCase, _ func(uint64, string)) {
+			w.beat(listAt(101), w.now, true, false)
+		}, true, false},
+		"a list is answered while the page is on its way": {func(w *coreCase, page func(uint64, string)) {
+			w.follows(topicB)
+			r := coreList(native.SessionListStatusStored, 81)
+			r.List.LogID, r.List.Topics = logTwo, []string{topicA, topicB}
+			w.answer(r)
+			page(42, logOne)
+		}, false, false},
+		"the page names the left log, and no copy of it has come": {func(_ *coreCase, page func(uint64, string)) { page(43, logOne) }, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := signedCoreAt(t, 40)
+			page := func(seq uint64, log string) {
+				p := pageOf(seq, seq)
+				p.LogID, p.Copies[0].LogID, p.Through[me] = log, log, spot{Seq: seq, LogID: log, LogSeq: 100 * seq}
+				w.page(p)
+			}
+			comes := func(seq uint64, log string) {
+				l, whole := coreLive(seq, listNumber{log, 100})
+				w.c.live(l, whole, w.now)
+				w.pump()
+			}
+			comes(41, logTwo)
+			r := coreList(native.SessionListStatusStored, 80)
+			r.List.LogID = logTwo
+			w.answer(r)
+			page(41, logTwo)
+			lists, reads := len(w.lists), len(w.reads)
+			if run.isPresent {
+				comes(43, logTwo)
+			} else {
+				comes(42, logOne)
+			}
+			if len(w.lists) != lists || len(w.reads) != reads+1 {
+				t.Fatalf("after the copy %+v and %+v go, want one read alone", w.lists[lists:], w.reads[reads:])
+			}
+			run.names(w, page)
+			signIns := 0
+			for _, q := range w.lists[lists:] {
+				if q.Start && q.Base == nil {
+					signIns++
+				}
+			}
+			if want := map[bool]int{true: 1}[run.signsIn]; signIns != want {
+				t.Fatalf("%d sign-ins without a base go among %+v, want %d", signIns, w.lists[lists:], want)
+			}
+			if !run.signsIn {
+				return
+			}
+			w.answer(coreList(native.SessionListStatusStored, 105))
+			page(42, logOne)
+			w.handles(nameOf(41))
+			w.handles(nameOf(42))
+			reads = len(w.reads)
+			l, whole := coreLive(43, listNumber{logOne, 105})
+			w.c.live(l, whole, w.now)
+			w.pump()
+			if len(w.reads) != reads || !slices.ContainsFunc(w.given, func(i boxItem) bool { return i.key == nameOf(43) }) {
+				t.Fatalf("after the sign-in %+v goes for the next live copy and the host has %+v, want the copy without a read", w.reads[reads:], w.given)
+			}
+		})
+	}
+}
+
 func TestMailCore_LO3_WhatSaysNothingOfTheLogStartsNoSignIn(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
@@ -282,7 +361,7 @@ func TestMailCore_FO24_NoConnectionEndsAPauseAfterChanged(t *testing.T) {
 			}
 			w.list = nil
 			w.c.disconnect()
-			w.c.connect(run.context, []string{"P", "Q"}, run.isRenewed, w.now)
+			w.c.connect(run.context, holding([]string{"P", "Q"}), run.isRenewed, w.now)
 			w.pump()
 			if waits := w.list == nil; waits != run.waits {
 				t.Fatalf("on the new connection %+v goes, want the list to wait %t", w.list, run.waits)
@@ -296,7 +375,7 @@ func TestMailCore_RI1_ATokenThatNobodyAskedForBringsNoList(t *testing.T) {
 	w := signedCore(t)
 	w.list = nil
 	w.c.disconnect()
-	w.c.connect("ours", []string{"P", "Q"}, true, w.now)
+	w.c.connect("ours", holding([]string{"P", "Q"}), true, w.now)
 	w.pump()
 	if w.list != nil {
 		t.Fatalf("under the same rights %+v goes for a token that nobody asked for", w.list)

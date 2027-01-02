@@ -34,9 +34,10 @@ type Stores struct {
 // Bucket holds one record for each key. The leader of its stream answers each read.
 //
 // Read finds no record only if the leader's index names none: a record that is there and cannot be read is an
-// error. Write lands only if the key is still as a read saw it, and Delete leaves a newer value; each is false
-// if there is one. Their error says nothing about whether they landed. Keys can name a key under which Read
-// finds no record.
+// error, and it is rolelease.ErrUnreadable while no value of the key that the store keeps can be read. Write
+// lands only if the key is still as a read saw it, and Delete leaves a newer value; each is false if there is
+// one. Their error says nothing about whether they landed. Keys can name a key under which Read finds no
+// record.
 type Bucket interface {
 	Read(ctx context.Context, key string) (Record, error)
 	Write(ctx context.Context, key string, value []byte, read uint64) (bool, error)
@@ -85,12 +86,13 @@ type Groups struct {
 }
 
 // Group is the record of one group. From is the side that a group in SideMoving leaves, SideMissing for a
-// group that does not move.
+// group that does not move. Number is higher at each write of the record.
 type Group struct {
 	Side         Side
 	From         Side
 	LeasesLostAt time.Time
 	RestoredAt   time.Time
+	Number       uint64
 }
 
 // Presence says when a process of a session was last seen. Known lists the processes that have a record, and

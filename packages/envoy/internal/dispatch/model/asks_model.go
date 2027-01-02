@@ -4,6 +4,16 @@ import (
 	"time"
 )
 
+// AskStateOpen is the state of an ask that waits for its answer.
+const AskStateOpen = "open"
+
+// AskRowOpenOf is the test that an ask, read from `asks` under the name ask, is open by its row
+// alone. It stands here, below `asks`, because the graph and the reads at a past time ask it too.
+func AskRowOpenOf(ask string) string { return ask + `.state = '` + AskStateOpen + `'` }
+
+// AskRowNotOpenOf is the opposite test.
+func AskRowNotOpenOf(ask string) string { return ask + `.state <> '` + AskStateOpen + `'` }
+
 type RelatedAsk struct {
 	State string `json:"state" closedset:"ask_state,v1"`
 }
@@ -98,6 +108,15 @@ const (
 	// RewriteFailed is a person's Rewrite that failed or was not applied; the text is as it was.
 	RewriteFailed = "failed"
 )
+
+// TextWording is a text's wording in its kind's fields: an issue's title and spec (Body), an
+// ask's question (Body), options and choice, and any other kind's body.
+type TextWording struct {
+	Title    string      `json:"title,omitempty"`
+	Body     string      `json:"body"`
+	Options  []AskOption `json:"options,omitempty"`
+	Multiple bool        `json:"multiple,omitempty"`
+}
 
 // TextRewrite is what the read of an ask carries as `rewrite` where a rewrite of it runs, was
 // written or failed: its state (RewriteRewriting, RewriteRewritten,

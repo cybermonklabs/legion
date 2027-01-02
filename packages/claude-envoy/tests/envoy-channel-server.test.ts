@@ -378,7 +378,7 @@ async function queueRunsDry(channel: ChannelSession, recordsClosed: boolean): Pr
     },
     openDelivery,
   )
-  if (recordsClosed) await expect(quiet).rejects.toThrow("aborted")
+  if (recordsClosed) await expect(quiet).rejects.toMatchObject({ name: "AbortError" })
   else await quiet
 }
 
@@ -1652,6 +1652,68 @@ it.each(CUT_READS)(
     expect(read?.message?.notes).toEqual(notes)
   },
 )
+
+for (const host of ["Claude Code", "Codex"] as const) {
+  it(`a small copy of a suggestion tells a ${host} session that the text is missing, whether or not its body is read`, async () => {
+    const leftOut = `suggestion; read the comment whole with GET /api/v1/comments/${DIRECT_POST}`
+    const small = { body: "", body_truncated: true, payload_omitted: true, left_out: leftOut }
+    const mention = JSON.parse(
+      personPostFrame({
+        session: "ses_claude",
+        eventId: "evt-suggestion",
+        body: "",
+        postId: DIRECT_POST,
+        owner: { direct_session_id: null, issue_key: "CORE-1", artifact_id: null },
+      }),
+    )
+    const frame = JSON.parse(mention.payload)
+    Object.assign(frame.event.payload, small)
+    const subject = "notifications.dispatch.issue.CORE-1.comment"
+    for (const stored of ["Say this instead.", undefined]) {
+      const cards: string[] = []
+      const fetchImpl = async () =>
+        stored === undefined
+          ? Response.json({ code: "INTERNAL", error: "down" }, { status: 500 })
+          : Response.json({ comment: { id: DIRECT_POST, body: stored }, replies: [] })
+      const delivery = createChannelDelivery({
+        dispatch: async () =>
+          new DispatchClient(
+            "https://dispatch.example",
+            bearerCredential("token"),
+            fetchImpl as unknown as typeof fetch,
+          ),
+        identity: new SessionIdentity("ses_claude", "/tmp"),
+        notifier:
+          host === "Codex"
+            ? codexCardNotifier(async ({ content }) => void cards.push(content))
+            : { notification: async ({ content }) => void cards.push(content) },
+        reply: async () => undefined,
+        stderr: () => undefined,
+      })
+
+      await delivery.enqueue(
+        {
+          subject: directSubject,
+          raw: JSON.stringify({ ...mention, payload: JSON.stringify(frame) }),
+        },
+        openDelivery,
+      )
+      await delivery.enqueue(
+        {
+          subject,
+          raw: commentEventRaw("comment.created", "evt-event", { ...small, id: DIRECT_POST }),
+        },
+        openDelivery,
+      )
+
+      expect(cards).toHaveLength(2)
+      for (const card of cards) {
+        expect(card).toContain(`left_out: ${leftOut}`)
+        expect(card.includes(`body: ${stored}`)).toBe(stored !== undefined)
+      }
+    }
+  })
+}
 
 it("a Codex status line reaches the thread's inbox as a status line", async () => {
   const inbox: CodexInboxItem[] = []

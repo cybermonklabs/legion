@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -16,11 +15,12 @@ const (
 	GitHubAuthorityKindAuthorization            = "github_app_authorization"
 )
 
-var githubAuthorityActions = map[string][]string{
-	GitHubAuthorityKindRepository:               {"created", "deleted", "renamed", "transferred", "publicized", "privatized", "archived", "unarchived"},
-	GitHubAuthorityKindInstallationRepositories: {"removed"},
-	GitHubAuthorityKindInstallation:             {"deleted", "suspend"},
-	GitHubAuthorityKindAuthorization:            {"revoked"},
+var githubAuthorityActions = map[string]map[string]bool{
+	GitHubAuthorityKindRepository: {"created": false, "deleted": false, "renamed": false, "transferred": false,
+		"publicized": false, "privatized": false, "archived": false, "unarchived": false},
+	GitHubAuthorityKindInstallationRepositories: {"removed": false, "added": true},
+	GitHubAuthorityKindInstallation:             {"deleted": false, "suspend": false, "created": true, "new_permissions_accepted": true, "unsuspend": true},
+	GitHubAuthorityKindAuthorization:            {"revoked": false},
 }
 
 func IsGitHubAuthorityKind(kind string) bool {
@@ -28,19 +28,33 @@ func IsGitHubAuthorityKind(kind string) bool {
 	return known
 }
 
+// GitHubAuthorityEvent is a decoded authority envelope. RepositoryIDs are the repositories that
+// the delivery lists; an installation delivery that lists none (GitHub's suspend and unsuspend
+// examples list none) names only its installation. EveryRepository is true where the list was
+// past one envelope field, and then the event names every repository of the installation.
 type GitHubAuthorityEvent struct {
-	Kind            string
-	Action          string
-	Delivery        string
-	RepositoryIDs   []int64
-	EveryRepository bool
-	InstallationID  int64
-	GitHubUserID    int64
+	Kind              string
+	Action            string
+	Delivery          string
+	RepositoryIDs     []int64
+	AddedRepositories []string
+	EveryRepository   bool
+	InstallationID    int64
+	Account           string
+	GitHubUserID      int64
+}
+
+// Grants reports whether the event gives the App authority rather than ending or changing it: an
+// installation created, its new permissions accepted or its suspension lifted, or repositories
+// added to an installation (repositories_added). The listener publishes these actions as it
+// publishes the others, and a reader that ends authority ends none on them.
+func (e GitHubAuthorityEvent) Grants() bool {
+	return githubAuthorityActions[e.Kind][e.Action]
 }
 
 func githubAuthorityPayload(event, repo string, body map[string]any) map[string]string {
 	action := stringValue(body["action"])
-	if !slices.Contains(githubAuthorityActions[event], action) {
+	if _, published := githubAuthorityActions[event][action]; !published {
 		return nil
 	}
 	data := map[string]string{"kind": event, "action": action, "installation_id": githubAuthorityID(nested(body, "installation", "id"))}
@@ -60,6 +74,9 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 		listed := "repositories"
 		if event == GitHubAuthorityKindInstallationRepositories {
 			listed = "repositories_removed"
+			if action == "added" {
+				listed = "repositories_added"
+			}
 		}
 		repositories := sliceValue(body[listed])
 		var ids strings.Builder
@@ -86,6 +103,9 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 		if data["repositories_truncated"] == "" {
 			data["repository_ids"] = ids.String()
 		}
+		if event == GitHubAuthorityKindInstallationRepositories && action == "added" {
+			data["added_repositories"] = githubAddedRepositories(body, data["installation_id"])
+		}
 	case GitHubAuthorityKindAuthorization:
 		id := githubAuthorityID(nested(body, "sender", "id"))
 		if id == "" {
@@ -95,6 +115,30 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 		data["sender"] = nestedString(body, "sender", "login")
 	}
 	return data
+}
+
+func githubAddedRepositories(body map[string]any, installationID string) string {
+	var names strings.Builder
+	for _, repository := range sliceValue(body["repositories_added"]) {
+		name := nestedString(mapValue(repository), "full_name")
+		owner, repo, found := strings.Cut(name, "/")
+		if !found || owner == "" || repo == "" || strings.ContainsAny(repo, "/") || strings.ContainsAny(name, ", \t\r\n") {
+			continue
+		}
+		size := names.Len() + len(name)
+		if names.Len() > 0 {
+			size++
+		}
+		if size > maxEnvelopeBodyRunes {
+			log.Printf("github installation_repositories added exceeded the named repository field bound installation_id=%s", installationID)
+			break
+		}
+		if names.Len() > 0 {
+			names.WriteByte(',')
+		}
+		names.WriteString(name)
+	}
+	return names.String()
 }
 
 func githubAuthorityID(value any) string {
@@ -170,6 +214,18 @@ func DecodeGitHubAuthorityEvent(item Envelope) (GitHubAuthorityEvent, bool, erro
 		}
 		event.RepositoryIDs = []int64{repository}
 	case GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories:
+		if event.Account, err = read("account"); err != nil {
+			return GitHubAuthorityEvent{}, false, err
+		}
+		if kind == GitHubAuthorityKindInstallationRepositories && event.Action == "added" {
+			listed, err := read("added_repositories")
+			if err != nil {
+				return GitHubAuthorityEvent{}, false, err
+			}
+			if listed != "" {
+				event.AddedRepositories = strings.Split(listed, ",")
+			}
+		}
 		truncated, err := read("repositories_truncated")
 		if err != nil {
 			return GitHubAuthorityEvent{}, false, err

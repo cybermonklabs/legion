@@ -8,10 +8,10 @@
 # must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone/containment
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
-@@ -209,7 +209,7 @@
+@@ -214,7 +214,7 @@
  
  func catchupResponse(c CatchupStorageCall) Response {
- 	if c.Response == topology.ResponseStream {
+ 	if c.Response == ResponseStream {
 -		return streamedResponse
 +		return Response{}
  	}

@@ -55,7 +55,7 @@ func loadBoardIssues(t *testing.T, issues map[string]apitest.StoredIssueMeta, qu
 // TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds q=, roots=, open_asks=, unread=,
 // claim=takeable, claim=unclaimed and roots=, claim=unclaimed and unread= together to the access
 // rule on both /api/v2 issue-list routes, in both sorts and beside ancestor=, over
-// issuelistseed.AccessTree with the board's asks and read marks (issuelistseed.WriteBoard), one
+// issuelistseed.AccessTree with the board's rows (issuelistseed.WriteBoard), one
 // claiming session the listener lists and one issue a person claims: as PB's member and as the
 // outsider PB is hidden from, every page joined is exactly the oracle's issues of the projects the
 // reader may read, with the oracle's count as total, and the first page with continuation=true keeps
@@ -232,18 +232,19 @@ func keysOnlyIn(a, b map[string]bool) []string {
 	return out
 }
 
-// TestACreatedIssueHoldsItsCreatedEvent: each create route inserts the issue at last_seq 0 and
-// appends issue.created in the create's own transaction, and the append sets last_seq to the
-// event's seq, so a created issue commits at last_seq 1 or more, equal to its newest event's seq,
-// and outside issues_never_appended, whose row the insert's trigger writes and the append's
-// trigger deletes before the commit. unread=true leaves that table's keys out (issueBoardIndexArmsV2),
-// so an issue a create left there would read as unread to no one.
+// TestACreatedIssueHoldsItsCreatedEvent: a create inserts the issue at last_seq 0 and appends
+// issue.created in the create's own transaction, and the append sets last_seq to the event's seq, so
+// a created issue commits at last_seq 1 or more, equal to its newest event's seq, and outside
+// issues_never_appended, whose row the insert's trigger writes and the append's trigger deletes
+// before the commit. unread=true leaves that table's keys out (issueBoardIndexArmsV2), so an issue a
+// create left there would read as unread to no one. Every issue here is created through /api/v2: the
+// create routes of both versions run CreateIssueFrom.
 func TestACreatedIssueHoldsItsCreatedEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "BOARD")
-	root := testserver.CreateProjectIssue(t, handler, "BOARD", "Created through /api/v1", "")
-	apitest.CreateAtCutIssue(t, handler, "BOARD", "A child created through /api/v1", map[string]any{"parent": root})
+	root := testserver.CreateProjectIssue(t, handler, "BOARD", "An issue with no parent", "")
+	apitest.CreateAtCutIssue(t, handler, "BOARD", "A child of the first issue", map[string]any{"parent": root})
 	if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]string{"project": "BOARD", "title": "Created through /api/v2"}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("POST /api/v2/issues: status=%d body=%s", created.Code, created.Body.String())
 	}

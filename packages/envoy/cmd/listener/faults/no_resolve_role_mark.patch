@@ -1,11 +1,11 @@
 --- a/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
 +++ b/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
-@@ -139,8 +139,6 @@
+@@ -144,8 +144,6 @@
  		return "", nil, d.refusedSend(err)
  	}
  	switch {
 -	case request.Envelope.Role != "":
 -		return "", nil, errBadEndpointRequest("envelope.role is refused: no send for a role goes through this endpoint")
- 	case contracts.TakeoverTarget(request.SessionID):
- 		return "", nil, errBadEndpointRequest("session_id is reserved for the listener's takeover copies")
  	case !natsgrant.SessionToken(request.SessionID):
+ 		return unknown()
+ 	}

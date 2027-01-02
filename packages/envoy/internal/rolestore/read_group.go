@@ -27,6 +27,27 @@ var (
 	ErrGroupsDenied = errors.New("the hub refuses the right to read the records of the groups of roles")
 )
 
+var errAnswered = errors.New("the hub has answered")
+
+func afterAnAnswer(err error) error {
+	return fmt.Errorf("%w for this store, and then: %w", errAnswered, err)
+}
+
+// Silent says whether err, the Why of one store or the error of HasOtherStores, holds no word of the hub at all
+// (bus.ErrUnanswered), or only its word that JetStream has no meta leader (error 10008). Every other error is a sign,
+// also one that this package does not know and that of a reader without any connection. So is a silence that came after
+// an answer: no responders, a refusal, a server that is not the stream's leader, the answer to another question, or a
+// store that exists and did not give its record.
+func Silent(err error) bool {
+	if errors.Is(err, errAnswered) || errors.Is(err, bus.ErrStreamAnswered) {
+		return false
+	}
+	if code, answered := bus.APIErrorCode(err); answered {
+		return code == int(nats.JSErrCodeJetStreamNotAvailable)
+	}
+	return errors.Is(err, bus.ErrUnanswered)
+}
+
 // GroupRead is what both stores say of a group. AskedAt is a moment before the first of them was asked.
 //
 // Stop says why nobody serves the group, and the Side is empty then. Whoever asks about a role of it hears that he can
@@ -45,11 +66,11 @@ type GroupRead struct {
 }
 
 // GroupStoreRead is what one store said of a group. Number is that of a good record. Why says why there is none,
-// and is nil for roles.GroupAbsent. An empty store is roles.GroupOlder once this process has read a record. A
-// store that says roles.GroupUnread does not exist where bus.BucketMissing(Why) holds, is refused by the hub
-// where Why wraps bus.ErrPublishDenied, and waits for whoever installs it where Why wraps ErrGroupsUnwritten.
-// Else it gave no answer that can count. Where another read of this process found a newer record meanwhile, a store
-// that has an older one, or none, says that one here.
+// and is nil for roles.GroupAbsent. Beside a good record it is nil or wraps ErrGroupCovered. An empty store is
+// roles.GroupOlder once this process has read a record. A store that says roles.GroupUnread does not exist where
+// bus.BucketMissing(Why) holds, is refused by the hub where Why wraps bus.ErrPublishDenied, and waits for whoever
+// installs it where Why wraps ErrGroupsUnwritten. Else it gave no answer that can count. Where another read of this
+// process found a newer record meanwhile, a store that has an older one, or none, says that one here.
 type GroupStoreRead struct {
 	Said   roles.GroupSaid
 	Number uint64
@@ -102,7 +123,7 @@ func (r *GroupReader) ReadGroup(ctx context.Context, key string) (GroupRead, err
 func (s storedGroup) told() GroupStoreRead {
 	told := GroupStoreRead{Said: s.Said, Why: s.why}
 	if s.Said == roles.GroupGood {
-		told.Number = s.Group.Number
+		told.Number, told.Why = s.Group.Number, s.covered
 	}
 	return told
 }
@@ -128,8 +149,28 @@ func lasts(stored storedGroup) bool {
 func (r *GroupReader) groupsOn(conn *nats.Conn) groups {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	before := r.groups.stores
 	if r.on != conn || r.groups.seen == nil {
 		r.on, r.groups = conn, looksAt(conn, r.seen, nil, slog.New(slog.DiscardHandler))
 	}
+	if r.groups.stores != before && conn != nil {
+		asksFirst(conn, r.groups)
+	}
 	return r.groups
+}
+
+func asksFirst(conn *nats.Conn, g groups) {
+	for _, store := range g.stores {
+		open := store.open
+		store.open = func(ctx context.Context) (*Bucket, error) {
+			if err := askForStores(ctx, conn, []string{"KV_" + store.name})[0]; err != nil {
+				return nil, fmt.Errorf("open bucket %s: %w", store.name, err)
+			}
+			bucket, err := open(ctx)
+			if err != nil {
+				err = afterAnAnswer(err)
+			}
+			return bucket, err
+		}
+	}
 }

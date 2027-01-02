@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -310,7 +310,7 @@ func beforeArmsAnswer(t *testing.T, target, body string) (lines, items []string)
 	var capped bool
 	var degraded string
 	if strings.HasPrefix(target, "/api/v2/") {
-		var page apiMoveSearch.SearchResultsV2ForTest
+		var page apisearch.SearchResultsV2ForTest
 		if err := json.Unmarshal([]byte(body), &page); err != nil {
 			t.Fatalf("decode the answer of %s: %v", target, err)
 		}
@@ -367,6 +367,23 @@ func beforeArmsQuery[T any](t *testing.T, database *store.Store, what, statement
 	return answer
 }
 
+func beforeArmsCounted(t *testing.T, database *store.Store, what string, sent []forcedWalkSent, arguments []any) []any {
+	t.Helper()
+	for _, count := range sent {
+		if !strings.HasPrefix(count.sql, bm25CountSQLStart) {
+			continue
+		}
+		last := len(arguments) - 1
+		if _, number := arguments[last].(int64); !number {
+			t.Fatalf("%s bound %T as its page's last argument, want the number of matches", what, arguments[last])
+		}
+		arguments[last] = beforeArmsQuery(t, database, what+"'s count", count.sql, forcedWalkArgs(count.args), nil, func(rows pgx.Rows) (int64, error) {
+			return pgx.CollectExactlyOneRow(rows, pgx.RowTo[int64])
+		})
+	}
+	return arguments
+}
+
 func beforeArmsRequireSame(t *testing.T, what string, got, want []string) {
 	t.Helper()
 	if !slices.Equal(got, want) {
@@ -415,9 +432,9 @@ func (f beforeArmsForm) words(t *testing.T) string {
 }
 
 func beforeArmsForms() []beforeArmsForm {
-	query := fmt.Sprintf("q=%s&limit=%d", beforeArmsWord, apiMoveSearch.SearchMaxLimitForTest)
+	query := fmt.Sprintf("q=%s&limit=%d", beforeArmsWord, apisearch.SearchMaxLimitForTest)
 	v1, v2 := "/api/v1/search/results?"+query, "/api/v2/search-results?"+query
-	named := fmt.Sprintf("/api/v1/search/results?q=%s+%s-7&limit=%d", beforeArmsWord, beforeArmsLarge, apiMoveSearch.SearchMaxLimitForTest)
+	named := fmt.Sprintf("/api/v1/search/results?q=%s+%s-7&limit=%d", beforeArmsWord, beforeArmsLarge, apisearch.SearchMaxLimitForTest)
 	large, small := "&project="+beforeArmsLarge, "&project="+beforeArmsSmall
 	from := "&from=" + url.QueryEscape(beforeArmsBase.Format(time.RFC3339))
 	window := from + "&to=" + url.QueryEscape(beforeArmsBase.Add(110*time.Minute+30*time.Second).Format(time.RFC3339))
@@ -442,7 +459,7 @@ func beforeArmsForms() []beforeArmsForm {
 		{"every project at a past time, by one author", v1 + "&author=alice", "past every all whole", searchkit.SearchShapeMeaningAsOfForTest, true, true},
 		{"one project at a past time, by one author", v1 + "&author=alice" + large, "past scoped all whole", searchkit.SearchShapeMeaningAsOfScopedForTest, true, true},
 	}
-	for index, kind := range searchkit.SearchIndexedKindsForTest {
+	for index, kind := range searchkit.SearchIndexedKinds {
 		arm, only := searchkit.SearchMeaningUnindexedKindsForTest&(1<<index) == 0, v1+"&kind="+kind
 		forms = append(forms,
 			beforeArmsForm{"every project, " + kind + " alone", only, "every " + kind, searchkit.SearchShapeMeaningEveryForTest, false, arm},
@@ -494,10 +511,10 @@ func requireMainsSearches(t *testing.T, past bool) {
 				}
 				body, sent := mode.send(t, http.MethodGet, target, nil, walkTwinReader)
 				got, _ := beforeArmsAnswer(t, target, body)
-				arguments := beforeArmsBound(statement, forcedWalkArgs(beforeArmsSent(t, form.name, sent, beforeArmsPage).args))
+				arguments := beforeArmsBound(statement, beforeArmsCounted(t, database, form.name, sent, forcedWalkArgs(beforeArmsSent(t, form.name, sent, beforeArmsPage).args)))
 				read := func(settings []string) []string {
 					found := beforeArmsQuery(t, database, form.name, statement, arguments, settings, func(rows pgx.Rows) (displaymodel.SearchResponse, error) {
-						return searchkit.ScanSearchRowsForTest(rows, form.words(t), apiMoveSearch.SearchMaxLimitForTest, 0, false)
+						return searchkit.ScanSearchRowsForTest(rows, form.words(t), apisearch.SearchMaxLimitForTest, 0, false)
 					})
 					return beforeArmsLines(found.Results, found.Total, found.Reachable, found.TotalCapped)
 				}
@@ -659,7 +676,7 @@ func TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow(t *testing.T) {
 		}
 		cut := beforeArmsCut(t, database, mode.served)
 		for _, kind := range []string{"issue", "ask", "message"} {
-			present := fmt.Sprintf("/api/v1/search/results?q=%s&kind=%s&limit=%d", beforeArmsWord, kind, apiMoveSearch.SearchMaxLimitForTest)
+			present := fmt.Sprintf("/api/v1/search/results?q=%s&kind=%s&limit=%d", beforeArmsWord, kind, apisearch.SearchMaxLimitForTest)
 			for _, search := range []struct {
 				name, target string
 				whole        bool
@@ -785,9 +802,7 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 			response := get(t, token, path)
 			found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 			api.ServerDetachedForTest(rig.Served).Wait()
-			if shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape; strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != arms {
-				t.Fatalf("GET %s ran as %q, want the arms over meaning_vectors run: %t", path, shape, arms)
-			}
+			requireVectorArms(t, path, oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape, arms)
 			return response, found
 		}
 		const results = "/api/v1/search/results?q="
@@ -814,7 +829,10 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 			requireSnippet("the search by meaning alone", hit.Snippet, string(hit.SnippetTree))
 		}
 
-		response = get(t, token, "/api/v1/projects/"+apitest.BrokerTestProject+"/related?title="+query)
+		request := rig.Caller.Presenting(t, http.MethodPost, "/api/v2/projects/"+apitest.BrokerTestProject+"/related-searches", token, map[string]any{"title": query})
+		request.Header.Set("Dispatch-Trees", "1")
+		response = rig.Serve(request)
+		apitest.RequireTaken(t, "the related check", response, http.StatusOK)
 		related := apitest.DecodeBody[displaymodel.Suggestions](t, response)
 		at := slices.IndexFunc(related.Related, func(item displaymodel.WriteSuggestion) bool {
 			return item.Kind == "document" && item.ID == plan.ID

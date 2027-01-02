@@ -48,6 +48,10 @@ import (
 // is whether the issue is open and the reader's credential would be admitted by a write of the
 // issue's project; MaySettle is MayWrite and the credential holds approve. Both are absent on
 // every other read.
+//
+// IndexOwed names the documents of the page whose newest text the block index does not hold yet: the
+// blocks of each, their order and their counts are of an earlier version. It is absent where none is,
+// and on a read of the exchange.
 type IssueTreeRead struct {
 	Issue          string                  `json:"issue"`
 	View           string                  `json:"view,omitempty" enum:"plan,conversation"`
@@ -61,6 +65,7 @@ type IssueTreeRead struct {
 	CommentsBefore *string                 `json:"comments_before"`
 	MayWrite       *bool                   `json:"may_write,omitempty"`
 	MaySettle      *bool                   `json:"may_settle,omitempty"`
+	IndexOwed      *IndexOwed              `json:"index_owed,omitempty"`
 }
 
 // IssueTreeDocuments is an issue's role documents by artifact id, each null where the issue holds
@@ -276,12 +281,13 @@ type IssueTreeAnswer struct {
 // IssueTreeResolution is the close of an ask that no answer ended: the kind of close its writer
 // chose (resolved, retracted or declined), the reason they gave, who wrote it and when. An ask
 // carries it in place of an answer, and an ask that is neither answered nor closed carries
-// neither.
+// neither. Under `Dispatch-Trees: 1`, ReasonTree holds the reason's display tree.
 type IssueTreeResolution struct {
-	Kind   string      `json:"kind"`
-	Reason string      `json:"reason"`
-	By     model.Actor `json:"by"`
-	At     time.Time   `json:"at"`
+	Kind       string      `json:"kind"`
+	Reason     string      `json:"reason"`
+	ReasonTree DisplayTree `json:"reason_tree,omitempty"`
+	By         model.Actor `json:"by"`
+	At         time.Time   `json:"at"`
 }
 
 // IssueTreeParent is the node a node of a tree read stands under, named so a page can draw it in
@@ -307,10 +313,12 @@ type IssueTreeTuple struct {
 }
 
 // IssueTreeDocument is where a node of a document stands: the document's artifact id and slug,
-// and the node's position in the list GET /api/v1/artifacts/{id}/blocks answers for it.
+// and a position that rises from each block of the document to the next. It has gaps and is no index.
 type IssueTreeDocument struct {
 	ArtifactID string `json:"artifact_id"`
 	Slug       string `json:"slug"`
 	Position   int    `json:"position"`
 	Version    int    `json:"version,omitempty"`
+	// TextVersion is the version of the document that the node's text is of.
+	TextVersion int `json:"-"`
 }

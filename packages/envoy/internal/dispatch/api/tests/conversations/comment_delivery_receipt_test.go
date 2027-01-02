@@ -387,6 +387,11 @@ func TestASettledDeliveryStatesTheSessionNodeUnderItsReceipt(t *testing.T) {
 		}
 		receipt := settleReceipt(t, database, "message.delivery", "message_id", message.ID)
 		requireSessionStatedUnder(t, database, targeted, receipt)
+		var named, own string
+		if err := database.Pool.QueryRow(t.Context(), `select e.payload ->> 'target', m.target from events e join messages m on m.id::text = e.payload ->> 'message_id' where e.id = $1`,
+			receipt).Scan(&named, &own); err != nil || named != own {
+			t.Errorf("the receipt names the target %q (%v), want the message's own %q: the key fill finds the author of an error by it", named, err, own)
+		}
 	})
 }
 
@@ -452,7 +457,7 @@ func TestTheReceiptOfAReplyStaysTheOnlyOneWhenAnEarlierReleaseSettlesItsSend(t *
 			t.Parallel()
 			var handler http.Handler
 			var database *store.Store
-			var settled atomic.Int32
+			settled := make(chan struct{}, 2)
 			listener := newAnsweringListener(t, func(postID, target string, attempt int) {
 				if code := replyTo(t, handler, post.kind, postID, target, attempt); code != http.StatusCreated {
 					t.Errorf("reply from inside the send: status=%d, want 201", code)
@@ -464,13 +469,14 @@ func TestTheReceiptOfAReplyStaysTheOnlyOneWhenAnEarlierReleaseSettlesItsSend(t *
 				if writesReceipt {
 					t.Errorf("the earlier release finds its claim on the answered attempt, so it writes a second receipt")
 				}
-				settled.Add(1)
+				settled <- struct{}{}
 			})
 			handler, database = testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 			id := postTo(t, handler, post.kind, "Answered before the send returned")
+			testwait.Receive(t, "the earlier release to settle the send", settled)
 			intents := testserver.AwaitIntentsSettled(t, database, id)
-			if settled.Load() != 1 || len(intents) != 1 || intents[0].State != model.IntentSent {
-				t.Fatalf("the earlier release settled %d sends and the intents read %+v, want one intent, sent", settled.Load(), intents)
+			if len(settled) != 0 || len(intents) != 1 || intents[0].State != model.IntentSent {
+				t.Fatalf("the earlier release settled %d sends and the intents read %+v, want one intent, sent", 1+len(settled), intents)
 			}
 			if receipts := sentReceipts(t, database, post.kind, id); receipts != 1 {
 				t.Errorf("the answered attempt has %d receipts, want the reply's one", receipts)

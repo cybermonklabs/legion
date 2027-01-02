@@ -13,6 +13,7 @@ import {
   type DrawVisibility,
   type ElementPaint,
   elementDraw,
+  MARGIN_OR_PHONE_THREAD,
   untilBound,
   visible,
 } from "./browser-timing-draws";
@@ -23,6 +24,7 @@ import {
   type SendTiming,
 } from "./browser-timing-live";
 import { DISPATCH_TURN_PREFIX, dispatchId } from "./dispatch-turn-id";
+import { isPlainClick } from "./plain-click";
 import { rumMark, rumTracking, setRumUser, startRumView } from "./rum";
 import {
   type AnsweredRequest,
@@ -118,12 +120,7 @@ function acceptPresses(entries: PerformanceEntry[]): void {
 
 function trackRoutePress(event: Event): void {
   if (!rumTracking() || !event.isTrusted) return;
-  if (
-    event instanceof MouseEvent &&
-    (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0)
-  ) {
-    return;
-  }
+  if (event instanceof MouseEvent && !isPlainClick(event)) return;
   holdRoutePress({ at: event.timeStamp, path: location.pathname });
 }
 
@@ -310,12 +307,17 @@ type NamedWritePress = PressState &
     | {
         readonly name: typeof TIMING_MARK.askAnswer;
         readonly answerId: string;
+        readonly panelId: string;
         readonly previousAnswerAt: string | undefined;
       }
   );
 export type NamedPress = NamedInboxPress | NamedWritePress;
 
-const CONVERSATION_PANEL = "#issue-conversation-panel";
+/** The issue page's panels an ask's answer form stands in: the conversation, and each document
+ *  drawn from it in a tab of its own. */
+const ANSWER_PANELS = ["conversation", "spec", "verification", "decisions", "plan"]
+  .map((tab) => `#main-content #issue-${tab}-panel`)
+  .join(", ");
 
 export function beginNamedPress(
   name: NamedPressName,
@@ -342,13 +344,12 @@ export function beginNamedPress(
   if (name !== TIMING_MARK.askAnswer) return { ...press, name };
 
   const form =
-    event.target instanceof Element
-      ? event.target.closest(`#main-content ${CONVERSATION_PANEL} [data-ask-answer-form]`)
-      : null;
+    event.target instanceof Element ? event.target.closest("[data-ask-answer-form]") : null;
+  const panelId = form?.closest(ANSWER_PANELS)?.id;
   const answerId = form?.getAttribute("data-ask-answer-form");
-  if (!isSavedWriteId(answerId)) return;
+  if (panelId === undefined || !isSavedWriteId(answerId)) return;
   const previousAnswerAt = form?.getAttribute("data-ask-answer-at") ?? undefined;
-  return { ...press, answerId, name, previousAnswerAt };
+  return { ...press, answerId, name, panelId, previousAnswerAt };
 }
 
 function pressInTime(press: NamedPress, at = performance.now()): boolean {
@@ -678,8 +679,8 @@ function describeSavedRow(press: NamedWritePress, main: Element): SavedRowTarget
       };
     }
     case TIMING_MARK.askAnswer: {
-      const root = main.querySelector(CONVERSATION_PANEL);
-      if (root === null) return;
+      const root = document.getElementById(press.panelId);
+      if (root === null || !main.contains(root)) return;
       const rows = `[data-ask-answer-result="${press.answerId}"]`;
       return {
         previousKey: press.previousAnswerAt,
@@ -691,7 +692,7 @@ function describeSavedRow(press: NamedWritePress, main: Element): SavedRowTarget
     }
     case TIMING_MARK.issueComment: {
       const margin =
-        press.target instanceof Element ? press.target.closest("[data-margin-sheet]") : null;
+        press.target instanceof Element ? press.target.closest(MARGIN_OR_PHONE_THREAD) : null;
       return {
         narrowedResults: (key) => `[data-issue-comment-result="${key}"]`,
         results: COMMENT_ROW,

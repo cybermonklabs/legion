@@ -3,6 +3,8 @@
 package conversations_test
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -13,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -202,7 +206,7 @@ func TestCommentPartySetRefusals(t *testing.T) {
 func TestCommentBodyRoleTokensAreTheRouteRoleTokens(t *testing.T) {
 	t.Parallel()
 	for _, token := range []string{"reviewer", "rev-2", "r", "9", "Reviewer", "sre_oncall", "rev.2", ""} {
-		found := text.Extract("Waiting on dispatch://role/"+token+" today.", text.Origins{})
+		found := text.Refs(text.ExtractAt("Waiting on dispatch://role/"+token+" today.", text.Origins{}))
 		named := len(found) == 1 && found[0].Kind == "role" && found[0].ID == token
 		_, err := model.ParseRoute("role:" + token)
 		if named != (err == nil) {
@@ -315,6 +319,92 @@ func TestCommentBodyMentionOutsideCodeStillDelivers(t *testing.T) {
 	}
 	if len(sends()) != 1 {
 		t.Fatalf("sends = %#v, want one", sends())
+	}
+}
+
+func TestQuotedBodyPartiesRemainCitations(t *testing.T) {
+	t.Parallel()
+	body := "> [Earlier reader](dispatch://agent/s1)\n" +
+		"continued without a marker to dispatch://role/earlier\n\n" +
+		"- > Nested citation to dispatch://role/witness\n\n" +
+		"Please reply, [current reviewer](dispatch://role/reviewer)."
+	parties, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, pmdoc.ReadBodyPartyReferences(body, text.Origins{}))
+	if err != nil || !parties.Named || !slices.Equal(parties.Targets, []string{"role:reviewer"}) {
+		t.Fatalf("quoted citation produced unexpected recipients: %+v, %v", parties, err)
+	}
+	indexed := text.Indexed(pmdoc.ReadBodyReferences(body, text.Origins{}))
+	if len(indexed) != 4 || indexed[0].Kind != "session" || indexed[0].ID != "s1" {
+		t.Fatalf("the quoted agent citation is missing from the references: %+v", indexed)
+	}
+	parties, err = conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, pmdoc.ReadBodyPartyReferences("> dispatch://agent/s1", text.Origins{}))
+	if err != nil || parties.Named || len(parties.Targets) != 0 {
+		t.Fatalf("a comment containing only a quoted address: %+v, %v", parties, err)
+	}
+}
+
+func TestQuotedBodyPartiesInDelimitedPreambleAreNotRecipients(t *testing.T) {
+	t.Parallel()
+	const body = "---\n> Earlier witness: dispatch://agent/s1\n---\n\nPlease reply, dispatch://agent/s2."
+	parties, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, pmdoc.ReadBodyPartyReferences(body, text.Origins{}))
+	if err != nil || !slices.Equal(parties.Targets, []string{"session:s2"}) {
+		t.Fatalf("preamble citation produced unexpected recipients: %+v, %v", parties, err)
+	}
+	indexed := text.Indexed(pmdoc.ReadBodyReferences(body, text.Origins{}))
+	if len(indexed) != 2 || indexed[0].ID != "s1" {
+		t.Fatalf("the preamble citation is missing from the references: %+v", indexed)
+	}
+}
+
+func TestQuotedTableOverflowNamesNobody(t *testing.T) {
+	t.Parallel()
+	const body = "> | Witness |\n> | --- |\n> | earlier | dispatch://agent/s1 |\n\nPlease reply, dispatch://agent/s2."
+	parties, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, pmdoc.ReadBodyPartyReferences(body, text.Origins{}))
+	if err != nil || !slices.Equal(parties.Targets, []string{"session:s2"}) {
+		t.Fatalf("quoted excess table cell produced unexpected recipients: %+v, %v", parties, err)
+	}
+}
+
+func TestBodyPartyRangesKeepAuthoredTableAndListRecipients(t *testing.T) {
+	t.Parallel()
+	const body = "| Current reader |\n| --- |\n| dispatch://role/reviewer | dispatch://role/discarded |\n\n" +
+		"- Also ask dispatch://role/owner"
+	parties, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, pmdoc.ReadBodyPartyReferences(body, text.Origins{}))
+	if err != nil || !slices.Equal(parties.Targets, []string{"role:reviewer", "role:owner"}) {
+		t.Fatalf("table and list recipients: %+v, %v", parties, err)
+	}
+}
+
+func TestBodyPartyRangesExcludeFootnoteDefinitions(t *testing.T) {
+	t.Parallel()
+	const body = "Please ask dispatch://role/reviewer.[^x]\n\n[^x]: dispatch://role/footnote"
+	parties, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, pmdoc.ReadBodyPartyReferences(body, text.Origins{}))
+	if err != nil || !slices.Equal(parties.Targets, []string{"role:reviewer"}) {
+		t.Fatalf("footnote definition produced unexpected recipients: %+v, %v", parties, err)
+	}
+}
+
+func TestOverBudgetBodyCannotInferRecipients(t *testing.T) {
+	t.Parallel()
+	block := strings.TrimSpace(strings.Repeat("a  \n", 6_000))
+	body := "Please ask dispatch://agent/s1.\n\n" + strings.Join([]string{block, block, block}, "\n\n")
+	if _, err := pmdoc.Parse(body); !errors.Is(err, pmdoc.ErrTooManyElements) {
+		t.Fatalf("fixture must exceed the parse element limit: %v", err)
+	}
+	if err := itemblocks.Check("body", body); err != nil {
+		t.Fatalf("fixture must fit the comment write limits: %v", err)
+	}
+	references := pmdoc.ReadBodyPartyReferences(body, text.Origins{})
+	parties, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, references)
+	if err != nil || parties.Named || len(parties.Targets) != 0 {
+		t.Fatalf("an over-budget body nominated recipients: %+v, %v", parties, err)
+	}
+	var explicit core.CommentInputForTest
+	if err := json.Unmarshal([]byte(`{"mentions":[{"target":"session:s2"}]}`), &explicit); err != nil {
+		t.Fatal(err)
+	}
+	parties, err = conversationkit.CommentPartiesOfForTest(explicit, references)
+	if err != nil || !slices.Equal(parties.Targets, []string{"session:s2"}) {
+		t.Fatalf("explicit recipient was lost: %+v, %v", parties, err)
 	}
 }
 

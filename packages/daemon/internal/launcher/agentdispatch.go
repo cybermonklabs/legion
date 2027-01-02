@@ -26,17 +26,19 @@ const (
 	startWaitsForReports = 20 * time.Second
 )
 
-// dispatchLogin is what the launcher needs beside the key of a run to send the reports of that run. It lies beside
+// dispatchLogin is what the launcher needs beside the key of a run to send what that run saved. It lies beside
 // the key, in memory, so a launcher that started again needs no order of the daemon. Made is from before the key
-// was made: a report that was saved before belongs to an earlier run.
+// was made: what was saved before belongs to an earlier run.
 type dispatchLogin struct {
 	Dispatch     string    `json:"dispatch_url"`
 	AgentSecrets string    `json:"agent_secrets_url"`
 	Made         time.Time `json:"made"`
 }
 
-// dispatchLogin gives the login of the role's last run. In a pod that has had no run each saved report is of an
-// earlier one, so the login is one that is made now. The login of a tmux pane is older than each report.
+func (m *manager) inPane() bool { return m.cfg.PaneDispatch != nil }
+
+// dispatchLogin gives the login of the role's last run. In a pod that has had no run each saved request is of an
+// earlier one, so the login is one that is made now. The login of a tmux pane is older than each request.
 func (m *manager) dispatchLogin() (login dispatchLogin, err error) {
 	if m.cfg.PaneDispatch != nil {
 		return login, nil
@@ -53,10 +55,22 @@ func (m *manager) dispatchLogin() (login dispatchLogin, err error) {
 
 type agentDispatch struct{ m *manager }
 
-func (d agentDispatch) Send(ctx context.Context, key string, report launcherwire.SavedReport) (status int, body string, err error) {
+func (d agentDispatch) Send(ctx context.Context, key string, request launcherwire.SavedRequest) (status int, body string, err error) {
 	ctx, done := context.WithTimeout(ctx, reportSendBound)
 	defer done()
-	answer, err := d.m.sendReport(ctx, key, report)
+	var session string
+	var send func(to *dispatch.HTTPClient) (dispatch.ReportAnswer, error)
+	switch saved := request.(type) {
+	case launcherwire.SavedReport:
+		session, send = saved.Session, func(to *dispatch.HTTPClient) (dispatch.ReportAnswer, error) {
+			return to.SubmitRunReportBody(ctx, saved.Issue, saved.Attempt, key, []byte(saved.Body))
+		}
+	case launcherwire.SavedWait:
+		session, send = saved.Session, func(to *dispatch.HTTPClient) (dispatch.ReportAnswer, error) {
+			return to.DeclareTaskWaitBody(ctx, saved.Issue, key, []byte(saved.Body))
+		}
+	}
+	answer, err := d.m.sendAs(ctx, session, send)
 	d.m.mu.Lock()
 	defer d.m.mu.Unlock()
 	if d.m.reportTries == nil {
@@ -70,13 +84,13 @@ func (d agentDispatch) Send(ctx context.Context, key string, report launcherwire
 	return answer.Status, string(answer.Body), err
 }
 
-func (m *manager) sendReport(ctx context.Context, key string, report launcherwire.SavedReport) (dispatch.ReportAnswer, error) {
+func (m *manager) sendAs(ctx context.Context, session string, send func(to *dispatch.HTTPClient) (dispatch.ReportAnswer, error)) (dispatch.ReportAnswer, error) {
 	if m.cfg.PaneDispatch != nil {
 		to, err := m.cfg.PaneDispatch()
 		if err != nil {
 			return dispatch.ReportAnswer{}, fmt.Errorf("log in to Dispatch: %w", err)
 		}
-		return submitReport(ctx, to, key, report)
+		return decided(send(to))
 	}
 	login, err := m.dispatchLogin()
 	if err != nil {
@@ -93,8 +107,8 @@ func (m *manager) sendReport(ctx context.Context, key string, report launcherwir
 		return dispatch.ReportAnswer{}, unreadKey(err)
 	}
 	client, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New(login.AgentSecrets), Key: key256, Subject: cipherclient.NewProjectedToken(podTokenFileOf(m.cfg)),
-		Session: report.Session, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: m.agentLog(),
+		BrokerURL: cipheraddr.New(login.AgentSecrets), Key: key256, Subject: cipherclient.NewProjectedToken(exchangeTokenFileOf(m.cfg)),
+		Session: session, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: m.agentLog(),
 	})
 	if err != nil {
 		return dispatch.ReportAnswer{}, err
@@ -102,7 +116,7 @@ func (m *manager) sendReport(ctx context.Context, key string, report launcherwir
 	if _, err := client.Token(ctx); err != nil {
 		return dispatch.ReportAnswer{}, refusedLogin(err)
 	}
-	return submitReport(ctx, dispatch.New(login.Dispatch, m.cfg.DispatchContract, cipherclient.NewTokenTransport(client, nil)), key, report)
+	return decided(send(dispatch.New(login.Dispatch, m.cfg.DispatchContract, cipherclient.NewTokenTransport(client, nil))))
 }
 
 // unreadKey says that a run without a key has no login. A key that cannot be read only now is still there.
@@ -113,8 +127,7 @@ func unreadKey(err error) error {
 	return fmt.Errorf("%w: %w", agentrun.ErrNoLogin, err)
 }
 
-func submitReport(ctx context.Context, to *dispatch.HTTPClient, key string, report launcherwire.SavedReport) (dispatch.ReportAnswer, error) {
-	answer, err := to.SubmitRunReportBody(ctx, report.Issue, report.Attempt, key, []byte(report.Body))
+func decided(answer dispatch.ReportAnswer, err error) (dispatch.ReportAnswer, error) {
 	if err != nil {
 		return dispatch.ReportAnswer{}, err
 	}
@@ -138,11 +151,18 @@ func refusedLogin(err error) error {
 // comes from Dispatch itself, and not from a proxy before it.
 func undecidedAnswer(answer dispatch.ReportAnswer) error {
 	var said struct {
-		Code string `json:"code"`
+		Code  string `json:"code"`
+		Error string `json:"error"`
 	}
 	_ = json.Unmarshal(answer.Body, &said)
 	verdict := dispatch.KeyedVerdict(answer.Status, said.Code, answer.Echoed, answer.Replayed)
-	why := fmt.Errorf("Dispatch answered %d %s", answer.Status, said.Code)
+	why := fmt.Errorf("Dispatch answered %d", answer.Status)
+	if said.Code != "" {
+		why = fmt.Errorf("%w %s", why, said.Code)
+	}
+	if said.Error != "" {
+		why = fmt.Errorf("%w: %s", why, said.Error)
+	}
 	switch {
 	case said.Code == dispatch.IdempotencyKeyInFlight, answer.Status == http.StatusUnauthorized,
 		answer.Status == http.StatusRequestTimeout, answer.Status == http.StatusTooManyRequests:
@@ -194,13 +214,20 @@ func (m *manager) undecidedReport() (why string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, report := range reports {
-		if failure := m.reportTries[report.Key]; failure == nil {
+		switch failure := m.reportTries[report.Key]; {
+		case !m.unanswered(report):
+		case failure == nil:
 			return fmt.Sprintf("the report %s of the run before has not been sent yet", report.Key)
-		} else if !errors.Is(failure, agentrun.ErrNotYet) {
+		default:
 			return fmt.Sprintf("the report %s of the run before has no answer of Dispatch yet: %v", report.Key, failure)
 		}
 	}
 	return ""
+}
+
+// unanswered is called with mu held. An answer that can still change is an answer.
+func (m *manager) unanswered(report launcherwire.SavedReport) bool {
+	return !errors.Is(m.reportTries[report.Key], agentrun.ErrNotYet)
 }
 
 // waitForReports waits until Dispatch has answered each report of the run before, because the next run gets a key

@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/fanout/slice/proof.go b/packages/envoy/internal/fanout/slice/proof.go
+--- a/packages/envoy/internal/fanout/slice/proof.go
++++ b/packages/envoy/internal/fanout/slice/proof.go
+@@ -344,10 +344,7 @@
+ 	found := c.finds(s, o)
+ 	switch found {
+ 	case hidden:
+-		if !c.tellMissing(s, o) {
+-			return given
+-		}
+-		return c.finds(s, o)
++		return given
+ 	case contradicted:
+ 		c.compareSources(s, o)
+ 	case unproved:

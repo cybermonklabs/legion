@@ -73,6 +73,9 @@ func TestARelayListTheDropCutOffListsAgainAndTheRelayKeepsItsConsumer(t *testing
 		t.Fatalf("start the session relays: %v", err)
 	}
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
+	relays.eventsMu.Lock()
+	relays.term = endlessTerm()
+	relays.eventsMu.Unlock()
 	const sessionID = "ses_relay_lost_list"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	name, _ := bus.SessionConsumerName(sessionID)

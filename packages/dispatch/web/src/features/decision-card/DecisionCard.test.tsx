@@ -3,9 +3,9 @@ import { act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { precedes } from "../../__tests__/document-order";
 import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { lateEndings } from "../../__tests__/late-endings";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import {
   answerStoppedRolePicker,
@@ -437,35 +437,57 @@ test.each(PALETTES)("a held Enter on Change is one press, in the %s palette", as
   }
 });
 
-test("Send change is refused with its reason while the box is blank: Tab passes it, and a press sends nothing", async () => {
+test.each(["main", "page"] as const)(
+  "Send change is refused with its reason while the box is blank: Tab passes it, and a press sends nothing, in the %s palette",
+  async (palette) => {
+    const user = userEvent.setup();
+    const change = mock(() => {});
+    const { card, view } = drawCard(WHOLE, { change: { ...CHANGE, change }, palette });
+    try {
+      await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
+      const send = within(card).getByRole<HTMLButtonElement>("button", {
+        name: DECISION_ACT_WORDS.send_change,
+      });
+      const box = within(card).getByRole("textbox", { name: DECISION_ACT_WORDS.your_change });
+      expect(heldNotDisabled(send, "Send change")).toBe(true);
+      expect(send).toHaveAccessibleDescription(DECISION_ACT_WORDS.change_blank);
+      expect(send).toHaveAttribute("title", DECISION_ACT_WORDS.change_blank);
+      await user.click(send);
+      await user.type(box, "   ");
+      await user.click(send);
+      expect(send).toHaveFocus();
+      expect(change).not.toHaveBeenCalled();
+      await user.click(box);
+      await user.tab();
+      expect(within(card).getByRole("button", { name: DECISION_ACT_WORDS.cancel })).toHaveFocus();
+
+      await user.type(box, "Use a queue.");
+      await user.tab();
+      expect(send).toHaveFocus();
+      expect(heldNotDisabled(send, "Send change")).toBe(false);
+      expect(send).not.toHaveAccessibleDescription();
+      await user.click(send);
+      expect(change).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test.each([
+  ["main", null],
+  ["page", "page"],
+] as const)("the card's buttons in the %s palette have the mark %p", async (palette, mark) => {
   const user = userEvent.setup();
-  const change = mock(() => {});
-  const { card, view } = drawCard(WHOLE, { change: { ...CHANGE, change } });
+  const { card, view } = drawCard(WHOLE, { change: CHANGE, keep: KEEP, palette });
   try {
     await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
-    const send = within(card).getByRole<HTMLButtonElement>("button", {
-      name: DECISION_ACT_WORDS.send_change,
-    });
-    const box = within(card).getByRole("textbox", { name: DECISION_ACT_WORDS.your_change });
-    expect(heldNotDisabled(send, "Send change")).toBe(true);
-    expect(send).toHaveAccessibleDescription(DECISION_ACT_WORDS.change_blank);
-    expect(send).toHaveAttribute("title", DECISION_ACT_WORDS.change_blank);
-    await user.click(send);
-    await user.type(box, "   ");
-    await user.click(send);
-    expect(send).toHaveFocus();
-    expect(change).not.toHaveBeenCalled();
-    await user.click(box);
-    await user.tab();
-    expect(within(card).getByRole("button", { name: DECISION_ACT_WORDS.cancel })).toHaveFocus();
-
-    await user.type(box, "Use a queue.");
-    await user.tab();
-    expect(send).toHaveFocus();
-    expect(heldNotDisabled(send, "Send change")).toBe(false);
-    expect(send).not.toHaveAccessibleDescription();
-    await user.click(send);
-    expect(change).toHaveBeenCalledTimes(1);
+    const { cancel, change, keep, send_change } = DECISION_ACT_WORDS;
+    expect(
+      within(card)
+        .getAllByRole("button")
+        .map((button) => [button.textContent, button.getAttribute("data-palette")])
+    ).toEqual([keep, change, send_change, cancel].map((name) => [name, mark]));
   } finally {
     view.unmount();
   }
@@ -560,28 +582,34 @@ test("a kept Change's Discard hands the focus on at its press", async () => {
   }
 });
 
-test("a write the reader stopped draws the words the tab drew on main", async () => {
-  const user = userEvent.setup();
-  const stopped = new SendStoppedError();
-  const { card, view } = drawCard(WHOLE, {
-    change: { ...CHANGE, error: stopped },
-    keep: { ...KEEP, error: stopped },
-  });
-  try {
-    expect(within(card).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the Keep of “Store notices in a table”", "made", {
-        anew: "Pressing Keep again sends a new Keep.",
-      })
-    );
-    await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
-    const form = within(card).getByRole("form");
-    expect(within(form).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("your change", "posted", { anew: "Send posts it again as a new comment." })
-    );
-  } finally {
-    view.unmount();
+test.each(lateEndings)(
+  "a Keep and a change %s each say they may have been made",
+  async (_ending, { stopped }) => {
+    const user = userEvent.setup();
+    const { card, view } = drawCard(WHOLE, {
+      change: { ...CHANGE, error: stopped },
+      keep: { ...KEEP, error: stopped },
+    });
+    try {
+      expect(within(card).getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the Keep of “Store notices in a table”", "made", {
+          anew: "Pressing Keep again sends a new Keep.",
+          stopped,
+        })
+      );
+      await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
+      const form = within(card).getByRole("form");
+      expect(within(form).getByRole("alert").textContent).toBe(
+        stoppedWriteNote("your change", "posted", {
+          anew: "Send posts it again as a new comment.",
+          stopped,
+        })
+      );
+    } finally {
+      view.unmount();
+    }
   }
-});
+);
 
 test("the Change box says a mention of the issue's stopped role waits for its next session", async () => {
   const restore = answerStoppedRolePicker();

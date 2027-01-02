@@ -489,6 +489,7 @@ func TestThePageAndCountOfMyAnswersReadTheIndexAloneForAReaderWhoMayNotReadEvery
 		"body": "Hidden reply", "ask_id": apitest.CreateAnswerListAsk(t, f.handler, hidden, "Hidden question").ID,
 	}, "alice")
 	apitest.SeedExec(t, f.database, "a private project", `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`)
+	apitest.VacuumUntilAllVisible(t, f.database, "person_answers")
 	for _, route := range []string{"/api/v1/me/answers", "/api/v2/me/answers"} {
 		listed := apitest.DispatchRequest(t, f.handler, http.MethodGet, route+"?limit=10", nil, "alice")
 		apitest.RequireTaken(t, "GET "+route, listed, http.StatusOK)
@@ -612,7 +613,7 @@ func TestMyAnswersV2TakesTheHistoryFilters(t *testing.T) {
 		"?through_token=yes", "?project=", "?project=TEST&project=%20", "?root=", "?root=%20", "?token_name=", "?token_name=%20",
 	} {
 		response := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/me/answers"+query, nil, "alice")
-		if code := apitest.DecodeBody[apitest.ApiErrorBody](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
 			t.Errorf("%s: %d %s, want 400 INVALID_QUERY", query, response.Code, response.Body)
 		}
 	}

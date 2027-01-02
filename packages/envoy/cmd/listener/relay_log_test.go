@@ -173,7 +173,7 @@ func TestAGainDuringAPassStartsEachRelayAsTheGains(t *testing.T) {
 		holder.started(serverNow(t, rig.harness.client))
 		holder.acquire().bound("own-deliver-subject")
 
-		gainInPass(t, rig, gate, func() { rig.relays.setOwned(true) })
+		gainInPass(t, rig, gate, func() { rig.relays.setOwned(endlessTerm()) })
 
 		for _, sessionID := range sessions {
 			start := awaitRelayRecords(t, lines, relayEventStart, map[string]any{"session_id": sessionID}, 1)[0]
@@ -227,7 +227,7 @@ type interleavedSession struct {
 func interleavedRelayRecords(t *testing.T) {
 	rig := newOutcomeRig(t)
 	log, lines := withRelayLog(t, rig)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	client := rig.harness.client
 	sessions := []string{"ses_log_interleaved_one", "ses_log_interleaved_two"}
 	held := map[string]*interleavedSession{}
@@ -337,7 +337,7 @@ func interleavedRelayRecords(t *testing.T) {
 		})
 	}
 
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	awaitCounts(t, rig.met, outcomeCounts{openReceiptsTotalMetric: 2, openReceiptsMetric: 0})
 	for _, sessionID := range sessions {
 		s := held[sessionID]
@@ -401,7 +401,7 @@ func relayCauseRecords(t *testing.T) {
 	holder.started(serverNow(t, client))
 	holder.acquire().bound("own-deliver-subject")
 	bind := holder.evidence()
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	start := awaitRelayRecords(t, lines, relayEventStart, map[string]any{"session_id": gained}, 1)[0]
 	requireRecordIdentity(t, log, start)
 	if start["cause"] != string(relayStartBinding) || start["bind_id"] != bind.bindID || start["move_counted"] != true ||
@@ -496,7 +496,7 @@ func TestARelayThatHasNotStartedItsConsumerRecordsItsReplacementsAndItsEnd(t *te
 	returnsWithNoConsumer := func(t *testing.T, rig *outcomeRig, sessionID string) (runID string) {
 		t.Helper()
 		deleteConsumer(t, rig, sessionID)
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 		rig.awaitRelay(t, sessionID, "have a run", func(relayView) bool { return true })
 		run := rig.ownerOf(t, sessionID)
 		outlastMissingConsumer(t, rig.fake, rig.fake.Now())
@@ -506,7 +506,7 @@ func TestARelayThatHasNotStartedItsConsumerRecordsItsReplacementsAndItsEnd(t *te
 	}
 	losesTheBinding := func(t *testing.T, rig *outcomeRig, sessionID string) {
 		t.Helper()
-		rig.relays.setOwned(false)
+		rig.relays.clearOwned(nil)
 		testwait.Eventually(t, "the relay of "+sessionID+" to end", func() bool { return len(rig.relayIDs(sessionID)) == 0 })
 	}
 	for _, row := range []struct {
@@ -521,7 +521,7 @@ func TestARelayThatHasNotStartedItsConsumerRecordsItsReplacementsAndItsEnd(t *te
 				locks, held := &rig.deps.consumers.locks, make(chan struct{})
 				rig.deps.consumers.afterStoredRowRead = sync.OnceFunc(func() { locks.mu.Lock(); close(held) })
 				release := sync.OnceFunc(locks.mu.Unlock)
-				rig.relays.setOwned(true)
+				rig.relays.setOwned(endlessTerm())
 				testwait.Receive(t, "the first run to read the session's topics under its lock", held)
 				t.Cleanup(release)
 				first := rig.awaitRelay(t, sessionID, "record its start", func(view relayView) bool { return view.restarted && view.started })
@@ -562,7 +562,7 @@ func TestARelayThatHasNotStartedItsConsumerRecordsItsReplacementsAndItsEnd(t *te
 				for range cap(c.rig.relays.restarts) {
 					c.rig.relays.restarts <- struct{}{}
 				}
-				c.rig.relays.setOwned(true)
+				c.rig.relays.setOwned(endlessTerm())
 				only := c.rig.awaitRelay(t, c.sessionID, "have a run", func(relayView) bool { return true })
 				unstarted(t, c.rig, c.sessionID)
 				return []string{only.owner}
@@ -624,7 +624,7 @@ func relayEndRecords(t *testing.T) {
 			}
 			log, lines := withRelayLog(t, c.rig)
 			c.gate = newLoopGate(t, c.rig.relays)
-			c.rig.relays.setOwned(true)
+			c.rig.relays.setOwned(endlessTerm())
 			c.standIn, c.open = c.rig.openReceipt(t, c.sessionID)
 			before, _ := c.rig.relayOf(c.sessionID)
 			run := c.rig.runOf(t, c.open)
@@ -664,7 +664,7 @@ func pullEndForgetRecord(t *testing.T) {
 	consumerRig := newSessionConsumerRigWithConnections(t, client, url, proxy.URL(), nil, []bus.ConnectOption{bus.WithPromptReconnect()})
 	rig := outcomeRigOver(startUnownedRelayRig(t, consumerRig, url, nil))
 	log, lines := withRelayLog(t, rig)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_log_pull_end"
 	_, open := rig.openReceipt(t, sessionID)
 	view, _ := rig.relayOf(sessionID)
@@ -683,7 +683,7 @@ func returningRecord(t *testing.T) {
 	rig := newOutcomeRig(t)
 	log, lines := withRelayLog(t, rig)
 	gate := newLoopGate(t, rig.relays)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_log_returning"
 	rig.openReceipt(t, sessionID)
 	view, _ := rig.relayOf(sessionID)
@@ -750,7 +750,7 @@ func startReceiverForBindLog(t *testing.T, client *bus.Client, consumer string, 
 		refused:   func(err error) { t.Errorf("the receiver refused %s: %v", consumer, err) },
 		logger:    logging.NewWithWriter("test", logs),
 		timing:    testReceiveTiming(),
-	})
+	}, nil)
 	receiver.Start(nil)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -847,7 +847,7 @@ func TestAReboundDeliveryWaitsForItsBindEvidence(t *testing.T) {
 	awaitReceiving(t, receiver, "the receiver to bind before the rebind")
 	requireBindForwarding(t, client, received, "before rebind")
 	first := holder.evidence()
-	if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+	if err := deleteStoredConsumer(t, client.Conn, consumer); err != nil {
 		t.Fatalf("delete the durable before rebind: %v", err)
 	}
 	gate.armed.Store(true)
@@ -1026,7 +1026,7 @@ func TestEachSuccessfulBindWritesOneRecordOfItsJudgment(t *testing.T) {
 		awaitReceiving(t, receiver, "the receiver's first bind")
 		first := awaitDurableInfo(t, client, consumer, true)
 		requireBindForwarding(t, client, received, "before the rebuild")
-		if err := client.JS().DeleteConsumer(bus.Stream, consumer, natsgo.Context(testwait.Context(t))); err != nil {
+		if err := deleteStoredConsumer(t, client.Conn, consumer); err != nil {
 			t.Fatalf("delete the durable: %v", err)
 		}
 		from := serverNow(t, client)
@@ -1089,7 +1089,7 @@ func TestAGainStartKeepsItsBindAfterTheProcessRebinds(t *testing.T) {
 
 	holder.acquire().bound("own-deliver-subject")
 	first := holder.evidence()
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	held := testwait.Receive(t, "the first gain's start of "+sessionID+" to reach its record's hold", reached)
 	if held.BindID != first.bindID {
 		t.Fatalf("the held start names bind %s, want the first bind %s", held.BindID, first.bindID)
@@ -1098,18 +1098,18 @@ func TestAGainStartKeepsItsBindAfterTheProcessRebinds(t *testing.T) {
 	if starts := relayRecordsIn(lines.String(), relayEventStart, nil); len(starts) != 0 {
 		t.Fatalf("a held start wrote %v", starts)
 	}
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	if binds := relayRecordsIn(lines.String(), relayEventBind, nil); len(binds) != 1 {
 		t.Fatalf("an unchanged ownership notice wrote bind records: %v", binds)
 	}
 
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	const independentSession = "ses_log_gain_start_independent"
 	standIn := startSessionStandIn(t, rig.url, independentSession, answerDone)
 	rig.register(t, independentSession)
 	holder.acquire().bound("own-deliver-subject")
 	second := holder.evidence()
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	independent := awaitRelayRecords(t, lines, relayEventStart, map[string]any{"session_id": independentSession}, 1)[0]
 	if independent["bind_id"] != second.bindID || independent["move_counted"] != false ||
 		independent["move_kind"] != relayMoveNone || independent["cause"] != string(relayStartBinding) {
@@ -1172,7 +1172,7 @@ func TestNoRelayRecordIsWrittenWhenTheSettingIsOff(t *testing.T) {
 	holder.log = log
 	holder.started(serverNow(t, rig.harness.client))
 	holder.acquire().bound("own-deliver-subject")
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_log_off"
 	standIn, open := rig.openReceipt(t, sessionID)
 	view, _ := rig.relayOf(sessionID)
@@ -1188,7 +1188,7 @@ func TestNoRelayRecordIsWrittenWhenTheSettingIsOff(t *testing.T) {
 		now, _ := rig.relayOf(sessionID)
 		return now.owner, now.owner != "" && now.owner != view.owner
 	})
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	awaitCounts(t, rig.met, outcomeCounts{openReceiptsTotalMetric: 2})
 	for name, logs := range map[string]string{"the writer's": off.String(), "the listener's": rig.harness.logs.String()} {
 		if records := linesIn(logs, relayLogRecord, nil); len(records) != 0 {

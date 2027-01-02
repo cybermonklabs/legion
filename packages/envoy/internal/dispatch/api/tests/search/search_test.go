@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -395,7 +395,7 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatchOnTheOneKeywordList(t *testi
 	t.Parallel()
 	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
 		options.SearchOneKeywordList = true
-		searchPagesTheFusedOrderAndCountsEveryMatch(t, options, core.SearchKeywordListRows)
+		searchPagesTheFusedOrderAndCountsEveryMatch(t, options, searchkit.SearchKeywordListRows)
 	})
 }
 
@@ -474,7 +474,7 @@ func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, co
 	}
 	nodes := make([]graphstore.Uncaused, len(ids))
 	for index, id := range ids {
-		if nodes[index], err = conversationkit.PlanMessageNodeForTest(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
+		if nodes[index], err = conversationkit.PlanMessageNode(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
 			t.Fatalf("plan the node of message %s: %v", id, err)
 		}
 	}
@@ -776,7 +776,7 @@ func TestSearchRefusesAProjectThatIsNotAKey(t *testing.T) {
 			Code  string `json:"code"`
 			Error string `json:"error"`
 		}](t, response)
-		if response.Code != http.StatusBadRequest || body.Code != "INVALID_PROJECT" || body.Error != core.ProjectKeyProblemForTest("project", strings.TrimSpace(project)) {
+		if response.Code != http.StatusBadRequest || body.Code != "INVALID_PROJECT" || body.Error != core.ProjectKeyProblem("project", strings.TrimSpace(project)) {
 			t.Fatalf("project %q: status=%d refusal=%+v, want 400 INVALID_PROJECT", project, response.Code, body)
 		}
 	}
@@ -816,7 +816,7 @@ func TestFirstTermSkipsOperators(t *testing.T) {
 	}
 	for query, want := range cases {
 		t.Run(query, func(t *testing.T) {
-			if got := apiMoveSearch.FirstTermForTest(query); got != want {
+			if got := apisearch.FirstTermForTest(query); got != want {
 				t.Fatalf("firstTerm(%q) = %q, want %q", query, got, want)
 			}
 		})

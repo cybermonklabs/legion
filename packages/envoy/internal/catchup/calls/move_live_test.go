@@ -100,10 +100,30 @@ func TestAnOldTopicWithoutRoomIsRefused(t *testing.T) {
 	require.Equal(t, first.List.Topics, again.List.Topics)
 }
 
-func TestOnlyTheFirstListNeedsTheRecordOfTheMove(t *testing.T) {
+func TestTheLargestListOfAMoveIsTakenWhole(t *testing.T) {
 	r := startRig(t)
-	const session = "ses_a"
-	readable := movedHere(7, 0, otherTopic)
+	const session, last = "ses_a", "notifications.dispatch.issue.BETA-7."
+	topics := []string{ownTopic}
+	for _, topic := range wideTopics(400) {
+		if native.ListedTopicsSize(append(topics, topic, last+"x")) > native.ListedTopicsMaxBytes {
+			break
+		}
+		topics = append(topics, topic)
+	}
+	topics = append(topics, last+"x")
+	topics[len(topics)-1] += strings.Repeat("x", native.ListedTopicsMaxBytes-native.ListedTopicsSize(topics))
+	require.Equal(t, native.ListedTopicsMaxBytes, native.ListedTopicsSize(topics))
+	r.moved(session, movedHere(7, 0, topics...))
+	none := r.ask(session, native.SessionListStatusNoList, startOn(nil))
+	first := r.ask(session, native.SessionListStatusStored, wholeAfter(none, nil, ownTopic))
+	require.Empty(t, first.Refused)
+	require.Equal(t, topics, append(first.List.Topics, first.Later.Topics...))
+}
+
+func TestAStartWithoutTheWordOfItsMoveNeedsTheRecord(t *testing.T) {
+	r := startRig(t)
+	const session, never = "ses_a", "ses_b"
+	readable := movedHere(7, 0, otherTopic, publicTopic)
 	arrives := func(base *native.SessionListBase) native.SessionListRequest {
 		request := startOn(base)
 		request.PathChange = new(uint64(7))
@@ -125,7 +145,10 @@ func TestOnlyTheFirstListNeedsTheRecordOfTheMove(t *testing.T) {
 	first := r.ask(session, native.SessionListStatusStored, whole)
 	require.Equal(t, []string{otherTopic}, first.Added)
 	r.spoilsTheMove(session)
-	later := r.ask(session, native.SessionListStatusStored, arrives(&first.List.SessionListBase))
+	r.refuses(session, arrives(&first.List.SessionListBase))
+	known := arrives(&first.List.SessionListBase)
+	known.PathChangeSaved = savedWord(7, logIdentity)
+	later := r.ask(session, native.SessionListStatusStored, known)
 	require.Empty(t, later.Added)
 	require.Empty(t, later.PathChangeSaved)
 	require.Equal(t, uint64(7), later.List.CameBy)
@@ -135,8 +158,19 @@ func TestOnlyTheFirstListNeedsTheRecordOfTheMove(t *testing.T) {
 	r.moved(session, readable)
 	told := r.ask(session, native.SessionListStatusStored, arrives(&changed.List.SessionListBase))
 	require.Equal(t, []string{otherTopic}, told.Added)
+	require.Equal(t, []string{publicTopic}, told.Later.Topics)
 	require.Equal(t, savedWord(7, logIdentity), told.PathChangeSaved)
+
+	r.spoilsTheMove(never)
+	stands := r.signIn(never, ownTopic)
+	r.ask(never, native.SessionListStatusStored, startOn(&stands.SessionListBase))
 	require.Empty(t, r.found, "a record that could not be read is not one that is lost")
+}
+
+func sinceTheDraw(move native.Transfer) native.Transfer {
+	move.OpenedAt = testwait.Now().Add(time.Hour).UTC()
+	move.Change.At = move.OpenedAt.Add(time.Minute)
+	return move
 }
 
 func TestTheFirstListAfterAMoveSetsThePlaceFirst(t *testing.T) {
@@ -144,7 +178,7 @@ func TestTheFirstListAfterAMoveSetsThePlaceFirst(t *testing.T) {
 	const session = "ses_a"
 	r.fill(3)
 	start := r.lastNumber()
-	r.moved(session, movedHere(7, start, otherTopic))
+	r.moved(session, sinceTheDraw(movedHere(7, start, otherTopic)))
 	r.putRow(session, copied(5, 3))
 	r.changeRecord(session, func(record *stores.Session) {
 		record.Place, record.PlaceSetFor = stores.CopyPosition{Seq: 2, LogSeq: 1}, 3
@@ -162,6 +196,7 @@ func TestTheFirstListAfterAMoveSetsThePlaceFirst(t *testing.T) {
 	require.Equal(t, uint64(5), placed.Place.Seq, "the mail of the earlier stay went out on the old path")
 	require.Equal(t, start, placed.Place.LogSeq)
 	require.Equal(t, uint64(7), placed.PlaceSetFor)
+	require.Zero(t, placed.MoveLost, "the record of the move names no loss")
 	require.True(t, placed.FirstListOpen)
 
 	r.putRow(session, copied(9, 7))
@@ -224,10 +259,11 @@ func TestAMoveOfAnUnknownStartBringsItsGap(t *testing.T) {
 	r := startRig(t)
 	elsewhere := movedHere(7, 3)
 	elsewhere.Change.Start.Log = "log-b"
-	require.Equal(t, mailrules.LogPosition{LogID: logIdentity, LogSeq: 3}, r.firstListAfter("ses_a", atUnknownPlace(movedHere(7, 3))))
+	require.Equal(t, mailrules.LogPosition{LogID: logIdentity, LogSeq: 3}, r.firstListAfter("ses_a", sinceTheDraw(atUnknownPlace(movedHere(7, 3)))))
 	require.Equal(t, mailrules.LogPosition{LogID: "log-b." + lossValue, LogSeq: 3}, r.firstListAfter("ses_b", elsewhere))
 	require.Len(t, r.gaps("ses_a"), 1)
 	require.Len(t, r.gaps("ses_b"), 1)
+	require.Nil(t, r.record("ses_a").MaybeUpTo, "nobody else has read this mailbox")
 }
 
 func TestOnlyALossSinceTheMoveBringsAGap(t *testing.T) {
@@ -235,11 +271,8 @@ func TestOnlyALossSinceTheMoveBringsAGap(t *testing.T) {
 	r.fill(3)
 	start, before := r.lastNumber(), strings.Repeat("9", 32)
 	r.loses(native.FanoutLossStoreLog, native.FanoutLoss{Value: lossValue, Before: before, Through: start, At: 1, StreamID: "log-a"})
-	later := movedHere(7, start)
-	later.OpenedAt = testwait.Now().Add(time.Hour).UTC()
-	later.Change.At = later.OpenedAt.Add(time.Minute)
 	require.Equal(t, mailrules.LogPosition{LogID: "log-a." + before, LogSeq: start}, r.firstListAfter("ses_a", movedHere(7, start)))
-	require.Equal(t, mailrules.LogPosition{LogID: logIdentity, LogSeq: start}, r.firstListAfter("ses_b", later))
+	require.Equal(t, mailrules.LogPosition{LogID: logIdentity, LogSeq: start}, r.firstListAfter("ses_b", sinceTheDraw(movedHere(7, start))))
 	require.Len(t, r.gaps("ses_a"), 1)
 	require.Empty(t, r.gaps("ses_b"))
 }

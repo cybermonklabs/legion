@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
@@ -24,15 +25,15 @@ const guardedText, guardedSince = "# A document that a guarded write names\n\nIt
 
 func (g *guarding) alice(t *testing.T, method, target string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return mustGuard(t, method+" "+target, apitest.DispatchRequest(t, g.w.handler, method, target, body, "alice"))
+	return mustGuard(t, method+" "+target, apitest.DispatchRequest(t, g.w.Handler, method, target, body, "alice"))
 }
 
-func (g *guarding) caller(t *testing.T, send callerSend) *httptest.ResponseRecorder {
+func (g *guarding) caller(t *testing.T, send callerfixture.CallerSend) *httptest.ResponseRecorder {
 	t.Helper()
-	selected, _ := g.w.forCaller(t, g.mount, g.as)
+	selected, _ := g.w.ForCaller(t, g.mount, g.as)
 	response := httptest.NewRecorder()
-	selected.handler.ServeHTTP(response, g.as.present(t, selected, send.rekeyed(), g.built.target))
-	return mustGuard(t, send.method+" "+send.target, response)
+	selected.Handler.ServeHTTP(response, g.as.Present(t, selected, callerSendRekeyed(send), g.built.Target))
+	return mustGuard(t, send.Method+" "+send.Target, response)
 }
 
 func mustGuard(t *testing.T, sent string, response *httptest.ResponseRecorder) *httptest.ResponseRecorder {
@@ -45,19 +46,19 @@ func mustGuard(t *testing.T, sent string, response *httptest.ResponseRecorder) *
 
 func (g *guarding) changes(t *testing.T, change func(generate.Template) generate.Template) {
 	t.Helper()
-	changed := change(sideBySideTemplate(t, g.built.send))
-	g.built.send.header, g.built.send.raw, g.built.send.contentType, g.built.send.body = changed.Header, changed.Body, changed.Type, nil
+	changed := change(sideBySideTemplate(t, g.built.Send))
+	g.built.Send.Header, g.built.Send.Raw, g.built.Send.ContentType, g.built.Send.Body = changed.Header, changed.Body, changed.Type, nil
 }
 
 func guardedDocument(t *testing.T, g *guarding) {
 	t.Helper()
-	owner := g.w.artifactOwner(t, g.mount, g.built)
+	owner := callerWorldArtifactOwner(g.w, t, g.mount, g.built)
 	if owner == "" {
-		t.Fatalf("%s: %s", g.built.send.target, noDocument)
+		t.Fatalf("%s: %s", g.built.Send.Target, noDocument)
 	}
 	named, document := besideDocument(t, g.mount, g.built, g.alice(t, http.MethodPost, owner+"/artifacts",
 		map[string]string{"name": "guarded-" + uuid.NewString()[:8] + ".md", "content": guardedText}))
-	testserver.AwaitSettled(t, g.w.database, document.ID)
+	testserver.AwaitSettled(t, g.w.Database, document.ID)
 	g.built, g.record = named, document.ID
 }
 
@@ -77,8 +78,8 @@ type guardedUploadAnswer struct {
 
 func guardedUpload(t *testing.T, g *guarding) {
 	t.Helper()
-	g.record = apitest.DecodeBody[guardedUploadAnswer](t, g.caller(t, g.built.send)).Artifact.ID
-	testserver.AwaitSettled(t, g.w.database, g.record)
+	g.record = apitest.DecodeBody[guardedUploadAnswer](t, g.caller(t, g.built.Send)).Artifact.ID
+	testserver.AwaitSettled(t, g.w.Database, g.record)
 	g.changes(t, func(valid generate.Template) generate.Template {
 		return valid.WithText("# Design\n\nThe text of the guarded write.\n")
 	})
@@ -91,7 +92,7 @@ func guardedRebuild(t *testing.T, g *guarding) {
 	g.last = func(t *testing.T) {
 		t.Helper()
 		g.w.Set(t, sidebyside.State{Evicted: g.record})
-		apitest.BreakHistory(t, g.w.database, g.record)
+		apitest.BreakHistory(t, g.w.Database, g.record)
 	}
 }
 
@@ -100,16 +101,16 @@ func guardedBlockAsk(t *testing.T, g *guarding) {
 	key := g.issueOfAsk(t)
 	g.record = apitest.DecodeBody[guardedUploadAnswer](t, g.alice(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
 		map[string]string{"name": "asking-" + uuid.NewString()[:8] + ".md", "content": apitest.TourQuestionBlock})).Artifact.ID
-	testserver.AwaitSettled(t, g.w.database, g.record)
+	testserver.AwaitSettled(t, g.w.Database, g.record)
 	block, _, _ := strings.Cut(strings.TrimPrefix(apitest.TourQuestionBlock, ":::ask{#"), "}")
-	asked := apitest.OutsideAskOfBlock(t, apitest.OutsideAsksOf(t, g.w.handler, key, "all"), block).ID
+	asked := apitest.OutsideAskOfBlock(t, apitest.OutsideAsksOf(t, g.w.Handler, key, "all"), block).ID
 	g.built = renamed(t, g.mount, g.built, func(named map[string]string) { named["id"] = asked })
 }
 
 func (g *guarding) issueOfAsk(t *testing.T) string {
 	t.Helper()
-	id := g.mount.pathValues(g.built.send.target)["id"]
-	keys := g.w.strings(t, `select issue_key from asks where id::text = $1 and issue_key is not null`, id)
+	id := g.mount.PathValues(g.built.Send.Target)["id"]
+	keys := g.w.Strings(t, `select issue_key from asks where id::text = $1 and issue_key is not null`, id)
 	if len(keys) != 1 {
 		t.Fatalf("the ask %s is no issue's", id)
 	}
@@ -122,7 +123,7 @@ func guardedAsk(t *testing.T, g *guarding) {
 	g.record = testserver.IdOf(t, "ask that a guarded write answers", g.alice(t, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{"question": "Which way does alice go?"}))
 	g.built = renamed(t, g.mount, g.built, func(named map[string]string) { named["id"] = g.record })
 	g.body = map[string]any{"text": "That way.", "expected_edited_at": nil}
-	if g.mount.method == http.MethodPut {
+	if g.mount.Method == http.MethodPut {
 		g.body["state"] = "answered"
 	}
 }
@@ -155,7 +156,7 @@ func answerTimeRead(t *testing.T, g *guarding) map[string]any {
 
 func guardedIssue(t *testing.T, g *guarding) {
 	t.Helper()
-	g.record = g.mount.pathValues(g.built.send.target)["key"]
+	g.record = g.mount.PathValues(g.built.Send.Target)["key"]
 }
 
 func retitle(t *testing.T, g *guarding, issue string) {
@@ -172,7 +173,7 @@ func (g *guarding) member(t *testing.T, name string) string {
 	t.Helper()
 	named, _ := g.members(t)[name].(string)
 	if named == "" {
-		t.Fatalf("%s %s names no %s", g.built.send.method, g.built.send.target, name)
+		t.Fatalf("%s %s names no %s", g.built.Send.Method, g.built.Send.Target, name)
 	}
 	return named
 }
@@ -180,8 +181,8 @@ func (g *guarding) member(t *testing.T, name string) string {
 func (g *guarding) members(t *testing.T) map[string]any {
 	t.Helper()
 	var body map[string]any
-	if err := json.Unmarshal(sideBySideTemplate(t, g.built.send).Body, &body); err != nil {
-		t.Fatalf("read the body of %s %s: %v", g.built.send.method, g.built.send.target, err)
+	if err := json.Unmarshal(sideBySideTemplate(t, g.built.Send).Body, &body); err != nil {
+		t.Fatalf("read the body of %s %s: %v", g.built.Send.Method, g.built.Send.Target, err)
 	}
 	return body
 }
@@ -208,13 +209,13 @@ func lengthenedSince(t *testing.T, g *guarding) {
 	t.Helper()
 	g.alice(t, http.MethodPost, "/api/v1/artifacts/"+g.record+"/edits",
 		map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "A line since it was read."}}})
-	testserver.AwaitSettled(t, g.w.database, g.record)
+	testserver.AwaitSettled(t, g.w.Database, g.record)
 }
 
 func guardedAssignment(t *testing.T, g *guarding) {
 	t.Helper()
 	g.record = "session-guarded-" + uuid.NewString()
-	apitest.SeedExec(t, g.w.database, "the assignment that a guarded one follows", `
+	apitest.SeedExec(t, g.w.Database, "the assignment that a guarded one follows", `
 		insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at, consumed_at, generation)
 		values ($1, 'alice', 'box', $2::uuid, $3, $3, $3)`, g.record, uuid.NewString(), time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC))
 	g.body = map[string]any{"session_id": g.record, "person": "alice", "sandbox_uid": uuid.NewString()}
@@ -227,7 +228,7 @@ func readsIssue(t *testing.T, g *guarding) model.Issue {
 
 func guardedComment(t *testing.T, g *guarding) {
 	t.Helper()
-	g.record = g.mount.pathValues(g.built.send.target)["id"]
+	g.record = g.mount.PathValues(g.built.Send.Target)["id"]
 }
 
 func commentedSince(t *testing.T, g *guarding) {
@@ -256,14 +257,14 @@ func documentTokenRead(t *testing.T, g *guarding) map[string]any {
 
 func uploadTokenRead(t *testing.T, g *guarding) map[string]any {
 	t.Helper()
-	if kinds := g.w.strings(t, `select kind from artifacts where id = $1::uuid`, g.record); slices.Equal(kinds, []string{"doc"}) {
+	if kinds := g.w.Strings(t, `select kind from artifacts where id = $1::uuid`, g.record); slices.Equal(kinds, []string{"doc"}) {
 		return documentTokenRead(t, g)
 	}
 	versions := apitest.DecodeBody[struct {
 		Items []struct {
 			Token string `json:"token"`
 		} `json:"items"`
-	}](t, g.caller(t, callerSend{method: http.MethodGet, target: "/api/v2/artifacts/" + g.record + "/versions?sort=-number&limit=1"})).Items
+	}](t, g.caller(t, callerfixture.CallerSend{Method: http.MethodGet, Target: "/api/v2/artifacts/" + g.record + "/versions?sort=-number&limit=1"})).Items
 	if len(versions) != 1 || versions[0].Token == "" {
 		t.Fatalf("the newest version of the file %s names no token: %+v", g.record, versions)
 	}
@@ -291,9 +292,9 @@ func editedSince(t *testing.T, g *guarding) {
 
 func uploadedSince(t *testing.T, g *guarding) {
 	t.Helper()
-	later := sideBySideTemplate(t, g.built.send).WithText("# Design\n\nThe text of another upload, since it was read.\n")
-	sent := g.built.send
-	sent.raw, sent.contentType, sent.body = later.Body, later.Type, nil
+	later := sideBySideTemplate(t, g.built.Send).WithText("# Design\n\nThe text of another upload, since it was read.\n").WithMembers(uploadTokenRead(t, g))
+	sent := g.built.Send
+	sent.Raw, sent.ContentType, sent.Body = later.Body, later.Type, nil
 	g.caller(t, sent)
 }
 
@@ -307,8 +308,8 @@ func deletedOnce(ready func(t *testing.T, g *guarding)) func(t *testing.T, g *gu
 
 func deletedSince(t *testing.T, g *guarding) {
 	t.Helper()
-	apitest.MarkDeleted(t, g.w.database, g.record, 1)
-	apitest.UnmarkDeleted(t, g.w.database, g.record)
+	apitest.MarkDeleted(t, g.w.Database, g.record, 1)
+	apitest.UnmarkDeleted(t, g.w.Database, g.record)
 }
 
 func deleteCountRead(t *testing.T, g *guarding) map[string]any {
@@ -320,10 +321,15 @@ func deleteCountRead(t *testing.T, g *guarding) map[string]any {
 	return map[string]any{"delete_count": count}
 }
 
+func uploadDeleteCountRead(t *testing.T, g *guarding) map[string]any {
+	t.Helper()
+	return apitest.WithFields(uploadTokenRead(t, g), deleteCountRead(t, g))
+}
+
 func publishController(t *testing.T, g *guarding, revision int) {
 	t.Helper()
-	g.caller(t, callerSend{method: http.MethodPut, target: "/api/v2/projects/" + g.record + "/controller",
-		body: map[string]any{"session": g.w.session, "status_session": g.w.session, "revision": revision}})
+	g.caller(t, callerfixture.CallerSend{Method: http.MethodPut, Target: "/api/v2/projects/" + g.record + "/controller",
+		Body: map[string]any{"session": g.w.Session, "status_session": g.w.Session, "revision": revision}})
 }
 
 func revisionOf(t *testing.T, response *httptest.ResponseRecorder) map[string]any {

@@ -56,10 +56,10 @@ func newSessionConsumerSweep(edge *edgeGrant, delivery *sessionDelivery, session
 
 func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *sessionDelivery, deps *listenerDeps, sweep *sessionConsumerSweep, interval, phase time.Duration) <-chan struct{} {
 	if sweep == nil {
-		return startSweep(ctx, clk, interval, phase, func(ctx context.Context) { delivery.retryFailedDeletes(ctx, deps) })
+		return startSweep(ctx, clk, interval, phase, func(ctx context.Context) { delivery.retryFailedDeletes(ctx, deps, nil) })
 	}
 	return startSweep(ctx, clk, interval, phase, func(ctx context.Context) {
-		delivery.retryFailedDeletes(ctx, deps)
+		delivery.retryFailedDeletes(ctx, deps, sweep.relays.termContext)
 		sweep.pass(ctx)
 	})
 }
@@ -203,7 +203,7 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		if fromTerm {
 			info = nil
 		}
-		switch s.delivery.tryDelete(ctx, s.deps, sessionID, info) {
+		switch s.delivery.tryDelete(ctx, s.deps, sessionID, info, s.relays.termContext) {
 		case consumerDeleted:
 			deleted++
 		case consumerFailed:
@@ -247,10 +247,15 @@ func (s *sessionConsumerSweep) cleanRetired(ctx context.Context, sets map[string
 		if len(set) < 2 {
 			continue
 		}
+		termCtx, stop, current := s.relays.termContext(ctx)
+		if !current {
+			break
+		}
 		limit--
-		callCtx, cancel := context.WithTimeout(ctx, sessionConsumerCallTimeout)
+		callCtx, cancel := context.WithTimeout(termCtx, sessionConsumerCallTimeout)
 		n, err := s.delivery.consumers.CleanRetired(callCtx, sessionID)
 		cancel()
+		stop()
 		if err != nil {
 			s.logger.Warn("session consumer sweep could not delete a session's retired consumers",
 				slog.String("session_id", sessionID), slog.String("error", err.Error()))

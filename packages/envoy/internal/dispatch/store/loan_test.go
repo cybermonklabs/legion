@@ -231,8 +231,8 @@ var waysBackAsNew = map[string]struct {
 	"FreeLockAsNew": {`select pg_advisory_lock(7304)`, func(ctx context.Context, conn *pgxpool.Conn) error {
 		return store.FreeLockAsNew(ctx, conn, `select pg_advisory_unlock($1)`, 7304)
 	}},
-	"FreeUnlockAsNew": {`select pg_advisory_lock(` + strconv.FormatInt(advisorystore.DecisionStepKey, 10) + `)`, func(ctx context.Context, conn *pgxpool.Conn) error {
-		return store.FreeUnlockAsNew(ctx, conn, advisorystore.LockDecisionStep(advisorystore.Exclusive).Unlock())
+	"FreeUnlockAsNew": {`select pg_advisory_lock(` + strconv.FormatInt(advisorystore.FilesBackfillKey, 10) + `)`, func(ctx context.Context, conn *pgxpool.Conn) error {
+		return store.FreeUnlockAsNew(ctx, conn, advisorystore.LockFilesBackfill().Unlock())
 	}},
 }
 
@@ -353,7 +353,7 @@ func TestAnAcquireBoundPassesOverALentConnection(t *testing.T) {
 		if err := pool.AcquireFunc(ctx, func(*pgxpool.Conn) error { return first.Rollback(ctx) }); err != nil {
 			t.Fatal(err)
 		}
-		tx, err := pool.BeginTxWithAcquireBound(ctx, ctx, pgx.TxOptions{})
+		tx, err := pool.BeginTx(store.WithAcquireBound(ctx, ctx), pgx.TxOptions{})
 		if err != nil {
 			t.Fatalf("a begin beside an idle connection: %v", err)
 		}
@@ -364,7 +364,7 @@ func TestAnAcquireBoundPassesOverALentConnection(t *testing.T) {
 	t.Run("to none", func(t *testing.T) {
 		pool := poolOf(t, 1)
 		lendAll(t, pool)()
-		if _, err := pool.BeginTxWithAcquireBound(ctx, ctx, pgx.TxOptions{}); !errors.Is(err, store.ErrAcquireWait) {
+		if _, err := pool.BeginTx(store.WithAcquireBound(ctx, ctx), pgx.TxOptions{}); !errors.Is(err, store.ErrAcquireWait) {
 			t.Errorf("a begin that needs a new connection: %v, want ErrAcquireWait", err)
 		}
 	})

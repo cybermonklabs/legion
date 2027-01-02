@@ -159,20 +159,12 @@ export function ComboboxTextarea({ ref, className, onKeyDown, ...props }: Combob
   );
 }
 
-export type ComboboxTriggerProps = Omit<BaseCombobox.Trigger.Props, "className"> & {
+export type ComboboxTriggerProps = Omit<BaseCombobox.Trigger.Props, "className" | "render"> & {
   className?: string;
+  render: NonNullable<BaseCombobox.Trigger.Props["render"]>;
 };
-export function ComboboxTrigger({ className, render, ...props }: ComboboxTriggerProps) {
-  const palette = usePaletteMark();
-  return (
-    <BaseCombobox.Trigger
-      {...props}
-      {...(render ? undefined : palette)}
-      data-design-focus=""
-      render={render}
-      className={render ? className : `${buttonLook("secondary", false)} ${className ?? ""}`}
-    />
-  );
+export function ComboboxTrigger(props: ComboboxTriggerProps) {
+  return <BaseCombobox.Trigger {...props} data-design-focus="" />;
 }
 
 export type ComboboxPopupProps = Omit<

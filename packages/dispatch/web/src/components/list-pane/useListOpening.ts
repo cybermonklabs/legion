@@ -1,32 +1,33 @@
 import type { RefObject } from "react";
 import type { PaneSelection } from "./pane-selection";
 import { useAnswerFocusAcrossInboxSplit, useReadingViewLanding } from "./ReadingView";
+import type { ListRow } from "./selection-place";
 import { type InboxMode, useSearchFocusAcrossLayouts } from "./useInboxLayout";
 
-export function useListOpening({
+export function useListOpening<Row extends ListRow>({
   bulkBarRef,
   bulkBarShown,
   columns,
+  onOpen,
   paneRef,
   paneScroller,
   paneSelection,
   phonePage,
   phoneSearching,
-  searchRef,
+  searchField,
   setPhoneSearching,
-  setRowLeft,
 }: {
   bulkBarRef: RefObject<HTMLElement | null>;
   bulkBarShown: boolean;
   columns: boolean;
+  onOpen: () => void;
   paneRef: RefObject<HTMLDivElement | null>;
   paneScroller: () => HTMLElement | null;
-  paneSelection: PaneSelection;
+  paneSelection: PaneSelection<Row>;
   phonePage: boolean;
   phoneSearching: boolean;
-  searchRef: RefObject<HTMLInputElement | null>;
+  searchField: () => HTMLElement | null;
   setPhoneSearching: (open: boolean) => void;
-  setRowLeft: (left: boolean) => void;
 }) {
   const mode: InboxMode = columns
     ? "columns"
@@ -39,7 +40,7 @@ export function useListOpening({
   useAnswerFocusAcrossInboxSplit(columns, paneSelection.paneId, paneRef);
   useSearchFocusAcrossLayouts(
     phonePage,
-    searchRef,
+    searchField,
     phoneSearching,
     setPhoneSearching,
     phoneReading ? paneScroller : phonePage && bulkBarShown ? () => bulkBarRef.current : undefined
@@ -50,7 +51,7 @@ export function useListOpening({
   const landOnRow = useReadingViewLanding({
     columns,
     open: (id) => {
-      setRowLeft(false);
+      onOpen();
       paneSelection.open(id);
     },
     openId: paneSelection.paneId,

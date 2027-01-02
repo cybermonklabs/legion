@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestAKeyFillRechecksItsPlaceAfterTryingFirstUses(t *testing.T) {
@@ -20,7 +21,9 @@ func TestAKeyFillRechecksItsPlaceAfterTryingFirstUses(t *testing.T) {
 		{"new pass in same block", `update key_fills set filled=1 where table_name='first_use_progress'`, 0},
 	} {
 		t.Run(advance.name, func(t *testing.T) {
-			database := openTestStore(t)
+			database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+				config.ConnConfig.RuntimeParams["deadlock_timeout"] = "4s"
+			})
 			ctx := t.Context()
 			changeRow(t, database, `create table first_use_progress(id int); insert into first_use_progress values(1);
 				insert into key_fills(table_name) values('first_use_progress')`)

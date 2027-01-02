@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -24,9 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/stretchr/testify/require"
 )
 
@@ -36,19 +40,23 @@ const (
 	natsVar     = "BESIDE_TEST_NATS"
 	dispatchVar = "BESIDE_TEST_DISPATCH"
 	stateVar    = "BESIDE_TEST_STATE"
+	agentVar    = "BESIDE_TEST_AGENT"
+	roleVar     = "BESIDE_TEST_ROLE"
+	viewedVar   = "BESIDE_TEST_VIEWED"
 )
 
 // TestMain runs the program instead of the tests in a process that a test started for it.
 func TestMain(m *testing.M) {
+	firstTurnWait = 10 * time.Second
 	if os.Getenv(socketVar) != "" {
-		err := Run(context.Background(), Settings{
-			Socket: os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
-			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test",
+		os.Exit(Main(context.Background(), Settings{
+			Resumed: os.Getenv(legionacp.ResumedVariable) == "1",
+			Viewed:  os.Getenv(viewedVar) == "1",
+			Socket:  os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
+			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), AgentSocket: os.Getenv(agentVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test", Role: os.Getenv(roleVar),
 			Login: func(string) (http.RoundTripper, []bus.DialOption, error) { return bearer{}, nil, nil },
 			Log:   slog.New(slog.NewTextHandler(os.Stderr, nil)),
-		})
-		fmt.Fprintln(os.Stderr, "the program ended:", err)
-		os.Exit(1)
+		}))
 	}
 	os.Exit(listenerservertest.Main(m))
 }
@@ -63,13 +71,18 @@ func (bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 
 type pod struct {
 	*hub
-	server   *listenerservertest.Server
-	wire     *testnats.Proxy
-	dispatch *httptest.Server
-	socket   string
-	state    string
-	program  *cmdtest.Process
-	sent     []string
+	server      *listenerservertest.Server
+	listener    string
+	resumed     bool
+	viewed      bool
+	wire        *testnats.Proxy
+	dispatch    *httptest.Server
+	socket      string
+	state       string
+	role        string
+	agentSocket string
+	program     *cmdtest.Process
+	sent        []string
 }
 
 func startPod(t *testing.T, dispatch http.Handler) *pod {
@@ -81,18 +94,61 @@ func startPod(t *testing.T, dispatch http.Handler) *pod {
 
 func newPod(t *testing.T, dispatch http.Handler, change func(*hub)) *pod {
 	t.Helper()
-	p := &pod{hub: startHub(t), server: listenerservertest.Start(t), dispatch: httptest.NewServer(dispatch)}
+	return newPodAs(t, "", dispatch, change)
+}
+
+func newPodAs(t *testing.T, role string, dispatch http.Handler, change func(*hub)) *pod {
+	t.Helper()
+	server := listenerservertest.Start(t)
+	return newPodAt(t, server, server.URL, role, dispatch, change)
+}
+
+func newPodAt(t *testing.T, server *listenerservertest.Server, listener, role string, dispatch http.Handler, change func(*hub)) *pod {
+	t.Helper()
+	p := &pod{hub: startHub(t), role: role, server: server, listener: listener, dispatch: httptest.NewServer(dispatch)}
 	t.Cleanup(p.dispatch.Close)
 	p.wire = testnats.StartProxy(t, p.server.NATSURL())
 	change(p.hub)
-	p.socket, p.state = p.listen(), t.TempDir()
+	p.socket, p.state, p.agentSocket = p.listen(), t.TempDir(), testtmp.Socket(t, "agent")
 	p.startProgram(t)
 	return p
 }
 
+// In a cluster the NATS server of a pod is on another machine. bus refuses the whole list for one such
+// name, unless it is told that it may go there.
+func TestTheProgramGoesToAServerOnAnotherMachine(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	registers := make(chan struct{}, 1)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		select {
+		case registers <- struct{}{}:
+		default:
+		}
+	}))
+	t.Cleanup(listener.Close)
+	settings := Settings{
+		Socket: startHub(t).listen(), ListenerURL: listener.URL, NATSURLs: []string{url, "nats://nats.invalid:4222"}, StateDir: t.TempDir(),
+		Title: "INFRA-12 implementer", Dir: "/work", Version: "test", Log: slog.New(slog.DiscardHandler),
+		Login: func(string) (http.RoundTripper, []bus.DialOption, error) { return bearer{}, nil, nil },
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	ended := make(chan error, 1)
+	go func() { ended <- Run(ctx, settings) }()
+	select {
+	case <-registers:
+		stop()
+		require.ErrorIs(t, <-ended, context.Canceled)
+	case err := <-ended:
+		t.Fatalf("the program ended: %v", err)
+	}
+}
+
 func (p *pod) another(t *testing.T, session string) *pod {
 	t.Helper()
-	q := &pod{hub: startHub(t), server: p.server, dispatch: p.dispatch, wire: p.wire, state: t.TempDir()}
+	q := &pod{hub: startHub(t), server: p.server, listener: p.listener, dispatch: p.dispatch, wire: p.wire, state: t.TempDir()}
 	q.session = session
 	q.socket = q.listen()
 	q.startProgram(t)
@@ -104,7 +160,13 @@ func (p *pod) startProgram(t *testing.T) {
 	self, err := os.Executable()
 	require.NoError(t, err)
 	cmd := exec.Command(self)
-	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.server.URL, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state)
+	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.listener, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state, agentVar+"="+p.agentSocket, roleVar+"="+p.role)
+	if p.resumed {
+		cmd.Env = append(cmd.Env, legionacp.ResumedVariable+"=1")
+	}
+	if p.viewed {
+		cmd.Env = append(cmd.Env, viewedVar+"=1")
+	}
 	p.program = cmdtest.Start(t, "the program", cmd)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -311,9 +373,9 @@ func TestADroppedMessageWaitsForTheNextTurnAlsoAfterARestartOfThePod(t *testing.
 			p.killProgram(t)
 			p.stop()
 			p.start()
-			before := p.registered(t).ClientInstanceID
+			before := p.registered(t).LastSeen
 			p.startProgram(t)
-			testwait.Eventually(t, "the new program to be registered", func() bool { return p.registered(t).ClientInstanceID != before })
+			testwait.Eventually(t, "the new program to be registered", func() bool { return p.registered(t).LastSeen > before })
 			testwait.Span(t, 2*time.Second, "the message comes again within a second of the registration, and nothing says that it starts no turn")
 			p.mu.Lock()
 			turns := p.turns
@@ -526,7 +588,10 @@ func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
 	defer p.mu.Unlock()
 	require.Equal(t, "d1", p.waiting[0])
 	require.Equal(t, "person:ana@example.com", p.writers["d1"])
-	require.Equal(t, []acp.ContentBlock{acp.TextBlock(text), acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(picture)), "image/png")}, p.blocks["d1"])
+	require.Equal(t, []acp.ContentBlock{
+		acp.TextBlock(text), acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(picture)), "image/png"),
+		acp.TextBlock("(A picture could not be loaded: dispatch://INFRA-12/artifact/gone@v1)"),
+	}, p.blocks["d1"])
 	require.Equal(t, "agent:session-2", p.writers[p.waiting[1]])
 	require.Contains(t, p.hub.texts[p.waiting[1]], "from: session-2")
 }
@@ -556,4 +621,39 @@ func TestAPersonsMessageToTheSessionThatThisOneReplaced(t *testing.T) {
 	require.Equal(t, []string{"d1"}, p.waiting)
 	require.Equal(t, "person:ana@example.com", p.writers["d1"])
 	require.Equal(t, "Please start.", p.hub.texts["d1"])
+}
+
+func TestTheAgentReadsThatAMessageHasMorePicturesThanItSees(t *testing.T) {
+	l := &link{Settings: Settings{DispatchURL: "http://dispatch.test", Log: slog.New(slog.DiscardHandler)}, http: &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("\x89PNG\r\n\x1a\nthe rest")), Request: r}, nil
+	})}}
+	one := "![a](dispatch://INFRA-1/artifact/a@v1) "
+	require.Len(t, l.pictures(t.Context(), strings.Repeat(one, 8)), 8)
+	blocks := l.pictures(t.Context(), strings.Repeat(one, 9))
+	require.Len(t, blocks, 9)
+	require.NotNil(t, blocks[7].Image)
+	require.Equal(t, acp.TextBlock("(Only the first 8 pictures were loaded. The links of the others are in the text.)"), blocks[8])
+}
+
+func TestThePicturesOfOneMessageHaveOneLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const picture = "\x89PNG\r\n\x1a\nthe rest"
+		slow := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+			select {
+			case <-time.After(20 * time.Second):
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(picture)), Request: r}, nil
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		})
+		l := &link{Settings: Settings{DispatchURL: "http://dispatch.test", Log: slog.New(slog.DiscardHandler)}, http: &http.Client{Transport: slow, Timeout: callTimeout}}
+		began := time.Now()
+		blocks := l.pictures(t.Context(), "![a](dispatch://INFRA-1/artifact/a@v1) ![b](dispatch://agent/session-1/artifact/b@v2) ![c](dispatch://INFRA/artifact/c@v3)")
+		require.Equal(t, 30*time.Second, time.Since(began))
+		require.Equal(t, []acp.ContentBlock{
+			acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(picture)), "image/png"),
+			acp.TextBlock("(A picture could not be loaded: dispatch://agent/session-1/artifact/b@v2)"),
+			acp.TextBlock("(A picture could not be loaded: dispatch://INFRA/artifact/c@v3)"),
+		}, blocks)
+	})
 }

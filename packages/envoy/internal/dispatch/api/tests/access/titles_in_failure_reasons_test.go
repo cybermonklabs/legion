@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -140,7 +141,9 @@ func newReasonWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*reas
 		w.SightFixture = f
 		apitest.SeedExec(t, rig.Database, "place the agents", `insert into session_projects (session_id, project_key) values ($1, $4), ($2, $5), ($3, $5)`,
 			reasonOpenAgent, reasonOtherAgent, own, apitest.SightSeen, apitest.SightHidden)
-		apitest.SeedExec(t, rig.Database, "tie the open agent to a person", `insert into session_owners (session_id, login) values ($1, $2)`, reasonOpenAgent, apitest.SightOutsider)
+		apitest.SeedExec(t, rig.Database, "the open agent is the limited member's own", `insert into agent_sessions (id, person) values ($1, $2)
+			on conflict (id) do update set person = excluded.person`, reasonOpenAgent, apitest.SightRestricted)
+		apitest.SeedExec(t, rig.Database, "the limited member signed in to the open agent", `insert into session_owners (session_id, login) values ($1, $2)`, reasonOpenAgent, apitest.SightRestricted)
 		for _, person := range []string{apitest.SightControl, apitest.SightOutsider} {
 			testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "")
 		}
@@ -267,13 +270,23 @@ func reasonShown(told bool) string {
 	return reasonHidden
 }
 
-func reasonsOnComment(told bool) []string {
-	return []string{
+func reasonsOnFailedMentions(told bool) []string {
+	failed := []string{
 		reasonLine("session:"+apitest.SightHiddenSession, apitest.SightHiddenSession, "failed", reasonShown(told), reasonShown(told)),
-		reasonLine(reasonRole, nil, "failed", nil, reasonShown(told)),
 		reasonLine("session:"+reasonOpenAgent, reasonOpenAgent, "failed", reasonOpenText, nil),
 		reasonLine("role:reviewer", nil, "failed", "", nil),
 	}
+	if told {
+		return append(failed, reasonLine(reasonRole, nil, "failed", nil, reasonText))
+	}
+	return failed
+}
+
+func reasonsOnComment(told bool) []string {
+	if told {
+		return reasonsOnFailedMentions(true)
+	}
+	return append(reasonsOnFailedMentions(false), reasonLine(reasonRole, nil, "queued", nil, nil))
 }
 
 func reasonsOnRetriedMessage(told bool) []string {
@@ -281,7 +294,10 @@ func reasonsOnRetriedMessage(told bool) []string {
 }
 
 func reasonsOnRetriedRoleMessage(told bool) []string {
-	return []string{reasonLine(nil, "", "failed", reasonShown(told), nil)}
+	if told {
+		return []string{reasonLine(nil, "", "failed", reasonText, nil)}
+	}
+	return []string{reasonLine(nil, "", "queued", nil, nil)}
 }
 
 func reasonsOnMessage(told bool) []string {
@@ -289,7 +305,14 @@ func reasonsOnMessage(told bool) []string {
 }
 
 func reasonsOnRoleMessage(told bool) []string {
-	return append(reasonsOnMessage(told), reasonLine(nil, "", "failed", reasonShown(told), nil))
+	if told {
+		return append(reasonsOnMessage(true), reasonsOnRetriedRoleMessage(true)...)
+	}
+	return reasonsOnRetriedRoleMessage(false)
+}
+
+func reasonsOnMessagesOfAnAgent(told bool) []string {
+	return append(reasonsOnRoleMessage(told), reasonsOnMessage(told)...)
 }
 
 func reasonsOnRetriedComment(told bool) []string {
@@ -332,7 +355,7 @@ func requireReasons(t *testing.T, what string, response *httptest.ResponseRecord
 		t.Errorf("%s: %d %s, want an answer", what, response.Code, response.Body)
 		return
 	}
-	want = slices.Sorted(slices.Values(want))
+	want = slices.Compact(slices.Sorted(slices.Values(want)))
 	if got := reasonsIn(t, response.Body.Bytes()); !slices.Equal(got, want) {
 		t.Errorf("%s shows the deliveries\n%s\nwant\n%s", what, strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -396,9 +419,9 @@ func (r *reasonRows) retry(route, post, session string, reasons reasonsOf, reade
 
 func (r *reasonRows) check(t *testing.T, version2 bool) {
 	t.Helper()
-	for _, route := range api.ServerRoutesForTest(r.Rig.Served) {
+	for _, route := range core.RoutesAndEntries(apptest.Table(api.ServerDepsForTest(r.Rig.Served).TestHooks.Enabled)) {
 		name := route.Method + " " + route.Pattern
-		if strings.HasPrefix(route.Pattern, "/api/v2/") == version2 && api.AnswersDeliveriesForTest(route) &&
+		if !route.AtSecondAddress() && strings.HasPrefix(route.Pattern, "/api/v2/") == version2 && api.AnswersDeliveriesForTest(route) &&
 			!slices.ContainsFunc(r.rows, func(row reasonRow) bool { return row.route == name }) {
 			t.Errorf("no row reads the deliveries that %s answers", name)
 		}
@@ -446,23 +469,17 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 		return id
 	}
 
-	r.read(at+"/agents/{session_id}/messages", people, at+"/agents/"+reasonOpenAgent+"/messages", reasonsOnRoleMessage)
+	r.read(at+"/agents/{session_id}/messages", people, at+"/agents/"+reasonOpenAgent+"/messages", reasonsOnMessagesOfAnAgent)
 	r.read(at+"/artifacts/{id}/comments", everyone, at+"/artifacts/"+w.Seen.Document+"/comments", reasonsOnComment)
 	r.read(at+"/comments/{id}", everyone, at+"/comments/"+w.Seen.Comment, reasonsOnComment)
 	r.read(at+"/issues/{key}/comments", everyone, at+"/issues/"+w.Seen.Issue+"/comments", reasonsOnComment)
 	r.read(at+"/issues/{key}/decisions", everyone, at+"/issues/"+w.Seen.Issue+"/decisions", func(bool) []string { return nil })
 	r.read(at+"/issues/{key}/messages", everyone, at+"/issues/"+w.Seen.Issue+"/messages", reasonsOnRoleMessage)
 	r.read(at+"/messages/{id}", everyone, at+"/messages/"+w.Seen.Message, reasonsOnRoleMessage)
-	r.write("GET "+at+"/broadcasts/{id}", people, func(t *testing.T, reader reasonReader) string {
-		id := w.posted(t, reader, at+"/broadcasts", reasonBroadcast, "")
-		w.plantOnBroadcast(t, id)
-		return id
-	}, nil, reasonsOnMessage)
 
 	r.create("POST "+at+"/agents/{session_id}/messages", people, to("/agents/"+reasonOpenAgent+"/messages"),
 		map[string]any{"body": "And after that?", "delivery": "btw"}, w.plantOnMessage, reasonsOnMessage)
 	r.create("POST "+at+"/artifacts/{id}/comments", everyone, to("/artifacts/"+w.Seen.Document+"/comments"), note, w.plantOnComment, reasonsOnComment)
-	r.create("POST "+at+"/broadcasts", people, to("/broadcasts"), reasonBroadcast, w.plantOnBroadcast, reasonsOnMessage)
 	r.create("POST "+at+"/issues/{key}/comments", everyone, to("/issues/"+w.SeenWaiting+"/comments"), note, w.plantOnComment, reasonsOnComment)
 	r.create("POST "+at+"/issues/{key}/messages", everyone, to("/issues/"+w.SeenWaiting+"/messages"), note, w.plantOnRoleMessage, reasonsOnRoleMessage)
 
@@ -594,7 +611,13 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 		r.read("/api/v2/issues/{key}/comment-threads", everyone, issue+"/comment-threads", reasonsOnComment)
 		r.read("/api/v2/issues/{key}/message-threads", everyone, issue+"/message-threads", reasonsOnRoleMessage)
 		r.read("/api/v2/issues/{key}/asks", everyone, issue+"/asks?include=thread", reasonsOnComment)
-		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree?view=conversation", reasonsOnComment)
+		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree?view=conversation", reasonsOnFailedMentions)
+		r.write("GET /api/v2/broadcasts/{id}", people, func(t *testing.T, reader reasonReader) string {
+			id := r.posted(t, reader, "/api/v2/broadcasts", reasonBroadcast, "")
+			r.plantOnBroadcast(t, id)
+			return id
+		}, nil, reasonsOnMessage)
+		r.create("POST /api/v2/broadcasts", people, func(*testing.T) string { return "/api/v2/broadcasts" }, reasonBroadcast, r.plantOnBroadcast, reasonsOnMessage)
 		r.read("/api/v2/me/inbox", people, "/api/v2/me/inbox", reasonsOnComment)
 		r.read("/api/v2/reference-reads", everyone,
 			"/api/v2/reference-reads?"+url.Values{"read": {"/api/v1/comments/" + r.Seen.Comment}}.Encode(), reasonsOnComment)
@@ -677,10 +700,10 @@ func TestAFailedDeliverysReasonIsJudgedByNoStatementWhileNothingIsPrivate(t *tes
 			}
 		}
 	})
-	for _, path := range paths {
-		more := added(path)
-		if !slices.Equal(more, []string{access.RosterSessionsSQL}) {
-			t.Errorf("GET %s while a project is private sends %q more, want the read of the agents alone", path, more)
+	for index, path := range paths {
+		more, want := added(path), [][]string{{access.RosterSessionsSQL}, {}}[index]
+		if !slices.Equal(more, want) {
+			t.Errorf("GET %s while a project is private sends %q more, want %q: the agents of a post to the project's role are not asked for", path, more, want)
 		}
 		if strings.Contains(reads[path], reasonTitle) {
 			t.Errorf("GET %s by an outsider: %s, want no title", path, reads[path])
@@ -801,9 +824,9 @@ func (f *lateFault) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pg
 
 func TestAReasonThatCannotBeJudgedIsHidden(t *testing.T) {
 	t.Parallel()
-	for _, unread := range []struct{ name, statement string }{
-		{"the agents that the reader sees", access.RosterSessionsSQL},
-		{"the target of a message", "select id::text, coalesce(target, '') from messages where id = any("},
+	for _, unread := range []struct{ name, statement, instead string }{
+		{"the agents that the reader sees", access.RosterSessionsSQL, reasonHidden},
+		{"the target of a message", "select id::text, coalesce(target, '') from messages where id = any(", `"state":"queued"`},
 	} {
 		t.Run(unread.name, func(t *testing.T) {
 			t.Parallel()
@@ -829,7 +852,7 @@ func TestAReasonThatCannotBeJudgedIsHidden(t *testing.T) {
 					answer := row.answer(t, reader)
 					refusedClaim := strings.HasSuffix(row.route, "/claim")
 					if fault.Failed.Load() == failed || answer.Code >= http.StatusInternalServerError || strings.Contains(answer.Body.String(), reasonTitle) ||
-						refusedClaim != (answer.Code == http.StatusConflict) || !refusedClaim && !strings.Contains(answer.Body.String(), reasonHidden) {
+						refusedClaim != (answer.Code == http.StatusConflict) || !refusedClaim && !strings.Contains(answer.Body.String(), unread.instead) {
 						t.Errorf("%s by %s while %s cannot be read: %d %s, want its answer without the title", row.route, reader.name, unread.name, answer.Code, answer.Body)
 					}
 				}

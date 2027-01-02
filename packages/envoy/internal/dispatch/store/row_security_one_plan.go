@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -18,6 +20,23 @@ const (
 // PostgreSQL keeps the one plan until a table is analyzed. Made on a table of a few rows it would read the whole table, also
 // when the table has grown, so the function also searches an index where there is one.
 const onePlanSettings = " " + planOnceSetting + " " + searchIndexSetting
+
+// GeneratorMarks says how the newest files render a table's stamp. A registry that renders an older file has them unset.
+type GeneratorMarks struct {
+	ParentGuard    bool
+	onePlan        bool
+	primaryKeyRead bool
+}
+
+func init() {
+	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
+		table := RowSecurityClasses[name]
+		table.ParentGuard = true
+		RowSecurityClasses[name] = table
+	}
+	markOnePlan(RowSecurityClasses, true)
+	markPrimaryKeyRead(RowSecurityClasses)
+}
 
 // firstOnePlanFunctions is the list of 20261231060000_one_plan alone. A deployed database does not run that file again, so a
 // later function stands in onePlanFunctions and not here.
@@ -155,7 +174,63 @@ var firstOnePlanFunctions = []string{
 //
 // Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
 // fire, and a trigger of others would keep a plan made under it.
-var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{})
+var onePlanFunctions = slices.Concat(slices.DeleteFunc(slices.Clone(firstOnePlanFunctions), func(function string) bool {
+	return function == "answer_agreements_row_security_stamp()"
+}), []string{"agreements_row_security_stamp()", "check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
+	"comments_direct_row_security_stamp()"})
+
+// tableOfStamp is the table whose rows a stamp gives their keys. A table of which only some rows have a writer has two stamps.
+func tableOfStamp(function string) (name string, found bool) {
+	name, found = strings.CutSuffix(function, "_row_security_stamp()")
+	return strings.TrimSuffix(name, "_"+directStamp), found
+}
+
+func stampTables(functions []string) []string {
+	var tables []string
+	for _, function := range functions {
+		if name, found := tableOfStamp(function); found {
+			tables = append(tables, name)
+		}
+	}
+	return tables
+}
+
+func markOnePlan(classes RowSecurityList, marked bool) {
+	for _, name := range stampTables(onePlanFunctions) {
+		table := classes[name]
+		table.onePlan = marked
+		classes[name] = table
+	}
+}
+
+const olderThanPrimaryKeyRead = "check_result_supersessions"
+
+func markPrimaryKeyRead(classes RowSecurityList) {
+	for _, name := range stampTables(onePlanFunctions) {
+		table := classes[name]
+		table.primaryKeyRead = name != olderThanPrimaryKeyRead
+		classes[name] = table
+	}
+}
+
+func beforePrimaryKeyRead(source RowSecurityList) RowSecurityList {
+	classes := maps.Clone(source)
+	for name, table := range classes {
+		table.primaryKeyRead = false
+		classes[name] = table
+	}
+	return classes
+}
+
+func (t RowSecurityTable) planSettings() string {
+	switch {
+	case t.onePlan:
+		return onePlanSettings
+	case t.GenericPlanStamp:
+		return " " + planOnceSetting
+	}
+	return ""
+}
 
 // plannedOnceBefore are the functions whose first file has them plan once already.
 var plannedOnceBefore = []string{"comments_row_security_stamp()", "embeddings_row_security_stamp()", "events_row_security_stamp()"}
@@ -178,37 +253,10 @@ const onePlanHead = `-- 20261231060000_one_plan.up.sql: the functions that give 
 const onePlanDownHead = `-- Takes the settings away. The stamps of comments, embeddings and events had the first one before and keep it.
 `
 
-func stampTables(functions []string) []string {
-	var tables []string
-	for _, function := range functions {
-		if name, found := strings.CutSuffix(function, "_row_security_stamp()"); found {
-			tables = append(tables, name)
-		}
-	}
-	return tables
-}
-
-func markOnePlan(classes RowSecurityList, marked bool) {
-	for _, name := range stampTables(onePlanFunctions) {
-		table := classes[name]
-		table.onePlan = marked
-		classes[name] = table
-	}
-}
-
-func markPrimaryKeyRead(classes RowSecurityList, marked bool) {
-	for _, name := range stampTables(firstOnePlanFunctions) {
-		table := classes[name]
-		table.primaryKeyRead = marked
-		classes[name] = table
-	}
-}
-
 // beforeOnePlan is the registry that renders the files older than 20261231060000_one_plan.
 func beforeOnePlan(source RowSecurityList) RowSecurityList {
-	classes := maps.Clone(source)
+	classes := beforeUnseenReaders(beforePrimaryKeyRead(source))
 	markOnePlan(classes, false)
-	markPrimaryKeyRead(classes, false)
 	return classes
 }
 
@@ -267,9 +315,9 @@ func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
 
 func primaryKeyReadStatements(down bool) (string, error) {
 	tables := stampTables(firstOnePlanFunctions)
-	classes := maps.Clone(RowSecurityClasses)
+	classes, installedClasses := beforeAgreements(beforeUnseenReaders(beforeDirectPosts(RowSecurityClasses))), contentInstalledRegistry()
 	for _, name := range tables {
-		installed, found := contentInstalledRegistry[name]
+		installed, found := installedClasses[name]
 		if !found {
 			return "", fmt.Errorf("row security: no installed class for %s", name)
 		}
@@ -277,14 +325,15 @@ func primaryKeyReadStatements(down bool) (string, error) {
 		table.OneArtifactSearch = installed.OneArtifactSearch
 		classes[name] = table
 	}
+	predecessor := beforePrimaryKeyRead(classes)
 	const end = "\n$$;\n"
 	var sql strings.Builder
 	for _, name := range tables {
-		before, err := classes.renderStampSQL(name, false)
+		before, err := predecessor.stampSQL(name)
 		if err != nil {
 			return "", err
 		}
-		after, err := classes.renderStampSQL(name, true)
+		after, err := classes.stampSQL(name)
 		if err != nil {
 			return "", err
 		}

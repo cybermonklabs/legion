@@ -9,6 +9,7 @@
  * so a recording of the Inbox's reads answers it
  */
 
+import { setDefaultFont } from "./default-font";
 import { designFindings, expectDesignAudits } from "./design-audits";
 import { expectTimeout } from "./expect-timeout";
 import { nextFrames } from "./frames";
@@ -31,6 +32,7 @@ import {
 } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH, holdReadMarks } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
+import { NAVIGATION } from "./page-column";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledValue, settlesWithin } from "./settled";
 import { stubbed } from "./stub/stub-test";
@@ -126,7 +128,7 @@ async function layoutNow(page: Page): Promise<string> {
 async function expectSidebar(page: Page, width: number): Promise<void> {
   await openInbox(page, width, LAYOUT_ITEMS);
   const at = `at ${width}x${HEIGHT}`;
-  const navigation = page.locator('aside[aria-label="Navigation"]');
+  const navigation = page.locator(NAVIGATION);
   const menu = page.getByRole("button", { name: "Open navigation" });
   if (width >= COMPACT_VIEWPORT_WIDTH) {
     await expect
@@ -1204,6 +1206,36 @@ async function auditsOnPhone(page: Page): Promise<void> {
   await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's phone bar");
 }
 
+// The bar's controls grow with the browser's text size: at 32 px none is lower than its line of text.
+// A last step of a recorded row below, on the page that row left open.
+async function barHoldsLargeText(page: Page, widths: readonly number[]): Promise<void> {
+  const controls = page
+    .locator('.bar-control, [data-control="control-row"] :is(button, a[href])')
+    .filter({ visible: true });
+  const low = () =>
+    controls.evaluateAll((drawn) =>
+      drawn
+        .map((control) => ({
+          high: Math.round(control.getBoundingClientRect().height),
+          line: Math.round(
+            Number.parseFloat(
+              getComputedStyle(control.querySelector("input") ?? control).lineHeight
+            )
+          ),
+          name: control.getAttribute("aria-label") ?? control.textContent,
+        }))
+        .filter(({ high, line }) => !(high >= line))
+    );
+  await setDefaultFont(page, 32);
+  for (const width of widths) {
+    await page.setViewportSize({ height: HEIGHT, width });
+    await expect(controls.first(), `the bar at ${width} px`).toBeVisible();
+    await expect
+      .poll(low, { message: `bar controls lower than their text at ${width} px` })
+      .toEqual([]);
+  }
+}
+
 // SLOW(>=2s): the layout at 337 widths, five sidebar loads, divider drags at the split and docked
 // widths, and a selected item widened from the phone layout.
 test("with a mouse: the Inbox switches layouts once and keeps both columns usable @pr", async ({
@@ -1230,6 +1262,8 @@ test("with a mouse: the Inbox passes design audits and leaves no empty band @pr"
   await restoreDraggedListWidth(page);
   await test.step("c-no-empty-band: no empty band wider than 64 px from the split width to 2560 px, whichever item is open", () =>
     noEmptyBand(page, scene, testInfo));
+  await test.step("with 32 px text each control of the Inbox's bar is as high as its line of text, beside the pane", () =>
+    barHoldsLargeText(page, [1440, SPLIT_WIDTH]));
 });
 
 // SLOW(>=2s): two middle-width windows, six heading loads, the question card at seven widths and
@@ -1291,4 +1325,6 @@ test("on a phone: card widths and design audits at 390 px @phone @phone-only @pr
     row10Card(page, scene, cards));
   await test.step("row 7: the Inbox head and layouts pass the design audits with a finger at 390 px", () =>
     auditsOnPhone(page));
+  await test.step("with 32 px text each control of the Inbox's bar is as high as its line of text, on the phone", () =>
+    barHoldsLargeText(page, [390]));
 });

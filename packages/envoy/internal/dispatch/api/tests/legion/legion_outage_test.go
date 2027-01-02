@@ -4,16 +4,18 @@ package legion_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -55,7 +58,7 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	})
 	t.Run("daemon session on a person-scoped token", func(t *testing.T) {
 		token := testserver.LiveDaemonToken(caller.Jkt)
-		token.ProjectScope, token.Projects = ciphertoken.ProjectScopePerson, nil
+		token.ProjectScope, token.Projects = cipheroauth.ProjectScopePerson, nil
 		rig.Broker.Says("person", token)
 		response := rig.Serve(caller.Presenting(t, http.MethodPost, path, "person", body))
 		apitest.RequireRefused(t, response, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
@@ -203,65 +206,149 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	}
 }
 
+func TestAStaleDismissalAndAJoinOfItsOpenOutageAreBothStored(t *testing.T) {
+	t.Parallel()
+	r := testserver.NewOutageRig(t)
+	(*api.ServerInboxStatementBoundForTest(r.Served)) = apitest.PastTheRun
+	outage := apitest.DecodeBody[core.LegionOutageRecordForTest](t, apitest.WantStatus(t, "the first join",
+		r.Send(t, "o-1", apitest.OutageJoin(1, 11, "A/x", "launch refused: no pod")), http.StatusOK)).Issue
+	earlier := testserver.SeedProject(t, r.BrokerTokenRig, "AAA", "Locked before the outage's project")
+	paths := []string{"/api/v1/issues/" + earlier.Issue + "/comments", "/api/v1/issues/" + outage + "/comments"}
+	threads, rows := make([]string, len(paths)), make([]string, len(paths))
+	for i, path := range paths {
+		threads[i] = apitest.SeedUnreadThread(t, r.Handler, path, "Does the pod start?")
+		rows[i] = inbox.InboxDismissReplyPrefixForTest + threads[i]
+	}
+	stale := testserver.DismissBody(t, r.Database, apitest.BrokerTestPerson, rows)
+	for i, path := range paths {
+		apitest.SessionComment(t, r.Handler, path, map[string]any{"body": "It does now.", "reply_to": threads[i]})
+	}
+	testserver.AwaitSettledDocuments(t, r.Database)
+
+	held := apitest.BeginGateHold(t, r.Database, "the owner lock of AAA")
+	if err := store.LockOwner(t.Context(), held.Tx, store.ProjectOwner(earlier.Key)); err != nil {
+		t.Fatalf("hold the owner lock of AAA: %v", err)
+	}
+	dismissal := apitest.StartRequest(func() *httptest.ResponseRecorder {
+		return apitest.PostInboxDismiss(t, r.Handler, apitest.BrokerTestPerson, stale)
+	})
+	storetest.WaitForLockWaiters(t, held.Tx, 1)
+	join := apitest.StartRequest(func() *httptest.ResponseRecorder {
+		return r.Send(t, "o-2", apitest.OutageJoin(1, 12, "B/y", "no start error is recorded"))
+	})
+	storetest.WaitForLockWaiters(t, held.Tx, 2)
+	held.Release()
+	testwait.Receive(t, "the stale dismissal to answer once AAA was released", dismissal.Done)
+	testwait.Receive(t, "the join to answer once AAA was released", join.Done)
+
+	if dismissal.Response.Code != http.StatusOK || join.Response.Code != http.StatusOK {
+		t.Fatalf("the stale dismissal answered %d %q and the join %d %q, want 200 from both",
+			dismissal.Response.Code, dismissal.Response.Body.String(), join.Response.Code, join.Response.Body.String())
+	}
+	if dismissed := apitest.DismissedBy(t, dismissal.Response); dismissed != 0 {
+		t.Errorf("the stale dismissal dismissed %d threads, want none", dismissed)
+	}
+	if got := apitest.CountRows(t, r.Database, "select count(*) from comments where issue_key=$1 and body like '%no start error is recorded%'", outage); got != 1 {
+		t.Errorf("the outage holds %d comments of the join, want 1", got)
+	}
+	if got := apitest.CountRows(t, r.Database, "select count(*) from core_outage_effects where project=$1 and item=1 and effect=12", apitest.BrokerTestProject); got != 1 {
+		t.Errorf("the join recorded %d effects, want 1", got)
+	}
+}
+
+func TestAnEndAndAJoinOfOneOpenOutageAreBothStored(t *testing.T) {
+	t.Parallel()
+	r := testserver.NewOutageRig(t)
+	outage := apitest.DecodeBody[core.LegionOutageRecordForTest](t, apitest.WantStatus(t, "the first join",
+		r.Send(t, "o-1", apitest.OutageJoin(1, 11, "A/x", "launch refused: no pod")), http.StatusOK)).Issue
+	testserver.AwaitSettledDocuments(t, r.Database)
+
+	held := apitest.BeginGateHold(t, r.Database, "the owner lock of the outage's project")
+	if err := store.LockOwner(t.Context(), held.Tx, store.ProjectOwner(apitest.BrokerTestProject)); err != nil {
+		t.Fatalf("hold the owner lock of %s: %v", apitest.BrokerTestProject, err)
+	}
+	end := apitest.StartRequest(func() *httptest.ResponseRecorder {
+		return r.Send(t, "o-end", map[string]any{"action": "end", "item": 1, "effect": 13})
+	})
+	storetest.WaitForLockWaiters(t, held.Tx, 1)
+	join := apitest.StartRequest(func() *httptest.ResponseRecorder {
+		return r.Send(t, "o-2", apitest.OutageJoin(1, 12, "B/y", "no start error is recorded"))
+	})
+	storetest.WaitForLockWaiters(t, held.Tx, 2)
+	held.Release()
+	testwait.Receive(t, "the end to answer once the project was released", end.Done)
+	testwait.Receive(t, "the join to answer once the project was released", join.Done)
+
+	if end.Response.Code != http.StatusOK || join.Response.Code != http.StatusOK {
+		t.Fatalf("the end answered %d %q and the join %d %q, want 200 from both",
+			end.Response.Code, end.Response.Body.String(), join.Response.Code, join.Response.Body.String())
+	}
+	if got := apitest.CountRows(t, r.Database, "select count(*) from core_outage_items where project=$1 and item=1 and ended", apitest.BrokerTestProject); got != 1 {
+		t.Errorf("%d items are ended, want the outage's one", got)
+	}
+	if got := apitest.CountRows(t, r.Database, "select count(*) from events where issue_key=$1 and type='issue.closed'", outage); got != 1 {
+		t.Errorf("the outage's issue closed %d times, want once", got)
+	}
+	for effect, operation := range map[int]string{12: "join", 13: "end"} {
+		if got := apitest.CountRows(t, r.Database, "select count(*) from core_outage_effects where project=$1 and item=1 and effect=$2 and operation=$3", apitest.BrokerTestProject, effect, operation); got != 1 {
+			t.Errorf("effect %d is recorded %d times as the %s, want once", effect, got, operation)
+		}
+	}
+}
+
 // An outage end takes its issue's owner lock before its project's, in the order of every issue
-// write. A status change of the outage's issue between two open statuses takes the issue's lock and
-// then the project's. Held after its issue lock until the end's write transaction waits for that
-// lock, it goes on: both requests answer 200, where an end that took the project first would close
-// a cycle with it, which Postgres ends as a deadlock (40P01, a 500). The issue's document settles
-// first, and the waiter is the end's write transaction (it holds the deployment's issue-dependency
-// lock, which a settlement does not take), so no other waiter on the status change stands in for it.
+// write. Here a transaction holds the issue's lock, as another process's status change does, until
+// the end's write waits for it; that transaction then takes the project's lock, which an end holding
+// the project would deny it. The waiter is the end's write, and no settlement of the issue's
+// document: it holds the deployment's issue-dependency lock.
 func TestAnOutageEndLocksItsIssueBeforeItsProject(t *testing.T) {
 	t.Parallel()
 	r := testserver.NewOutageRig(t)
 	opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, apitest.WantStatus(t, "the join",
 		r.Send(t, "lock-order-join", apitest.OutageJoin(1, 21, "A/x", "launch refused")), http.StatusOK))
-	path := "/api/v1/issues/" + opened.Issue
-	apitest.WantStatus(t, "open the outage's issue", r.AsPerson(t, http.MethodPatch, path, map[string]any{"status": "todo"}), http.StatusOK)
 	apitest.AwaitNoSettlementOwed(t, r.Database)
-	reached, resume := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(resume) })
-	t.Cleanup(release)
-	var hold sync.Once
-	(*api.ServerAfterIssueLoadForTest(r.Served)) = func(_ context.Context, key string) {
-		if key == opened.Issue {
-			hold.Do(func() {
-				close(reached)
-				<-resume
-			})
-		}
+	held, err := r.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the issue's lock: %v", err)
 	}
-	moved := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		moved <- r.AsPerson(t, http.MethodPatch, path, map[string]any{"status": "in_progress"})
-	}()
-	testwait.Receive(t, "the status change holds the issue's lock", reached)
-	holder := testserver.ReadIssueOwnerLockHolder(t, r.Database, opened.Issue)
-	if holder == nil || holder.State != "idle in transaction" {
-		t.Fatalf("the holder of %s's owner lock is %v, want the held status change", opened.Issue, holder)
+	testcleanup.Add(t, func() { _ = held.Rollback(context.Background()) })
+	if err := store.LockOwner(t.Context(), held, store.IssueOwner(opened.Issue)); err != nil {
+		t.Fatalf("hold the owner lock of %s: %v", opened.Issue, err)
 	}
 	ended := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		ended <- r.Send(t, "lock-order-end", map[string]any{"action": "end", "item": 1, "effect": 22})
 	}()
-	apitest.WaitForLockWait(t, r.Database, "%owner_lock%", ended)
-	testwait.Until(t, fmt.Sprintf("the end's write transaction to wait on the status change (pid %d) for an owner lock", holder.Pid), func() (int, bool) {
+	testwait.Until(t, "the end's write to wait for its issue's owner lock (the writes that wait)", func() (int, bool) {
+		select {
+		case early := <-ended:
+			t.Fatalf("the end answered %d %s while another transaction held %s", early.Code, early.Body, opened.Issue)
+		default:
+		}
 		var writes int
 		if err := r.Database.Pool.QueryRow(t.Context(), `
 			select count(*) from pg_stat_activity a
 			 where a.datname = current_database() and a.query like '%owner_lock%' and $1::int = any(pg_blocking_pids(a.pid))
 			   and exists (select from pg_locks l where l.pid = a.pid and l.locktype = 'advisory' and l.granted
 			     and l.classid = (hashtext('dispatch-issue-dependencies-deployment')::bigint & 4294967295)::oid
-			     and l.objid = 0 and l.objsubid = 2)`, holder.Pid).Scan(&writes); err != nil {
-			t.Fatalf("read the write transactions the status change blocks: %v", err)
+			     and l.objid = 0 and l.objsubid = 2)`, int(store.ConnForTest(held).PgConn().PID())).Scan(&writes); err != nil {
+			t.Fatalf("read the writes that wait for %s: %v", opened.Issue, err)
 		}
 		return writes, writes == 1
 	})
-	release()
-	apitest.WantStatus(t, "the status change", apitest.AwaitAnswer(t, moved, "the status change"), http.StatusOK)
+	if _, err := held.Exec(t.Context(), `set local lock_timeout = '2s'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.LockOwner(t.Context(), held, store.ProjectOwner(apitest.BrokerTestProject)); err != nil {
+		t.Errorf("the end holds the owner lock of %s while it waits for %s's: %v", apitest.BrokerTestProject, opened.Issue, err)
+	}
+	if err := held.Rollback(t.Context()); err != nil {
+		t.Fatalf("let the locks go: %v", err)
+	}
 	apitest.WantStatus(t, "the outage end", apitest.AwaitAnswer(t, ended, "the outage end"), http.StatusOK)
 	var status string
 	if err := r.Database.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, opened.Issue).Scan(&status); err != nil || status != "done" {
-		t.Errorf("the outage's issue is %q (%v) after both writes, want done", status, err)
+		t.Errorf("the outage's issue is %q (%v) after its end, want done", status, err)
 	}
 }
 
@@ -346,29 +433,23 @@ func TestAnOutageJoinLocksItsIssueBeforeItsProject(t *testing.T) {
 }
 
 // A private project's daemon opens the project's outage although the token's person is not on the
-// project's list: the token names the project, so the project check takes the write by its list
-// (R-35), and the issue create the join runs holds the issue's project to the viewer the sight gate
-// made for that write (viewerFrom), which sees the project the token lists, not to the person's own.
-func TestAPrivateProjectsDaemonOpensItsOutageByItsList(t *testing.T) {
+// project's list: the token acts for the project and sees it, in the project check and in the issue
+// create that the join runs.
+func TestAPrivateProjectsDaemonOpensItsOutageForAPersonWhoDoesNotSeeIt(t *testing.T) {
 	t.Parallel()
 	r := testserver.NewOutageRig(t)
 	const owner = "outage-owner"
 	apitest.SeedPeople(t, r.Database, owner)
-	tx, err := r.Database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
 	by := model.Actor{Kind: "user", ID: owner}
-	if _, _, err := access.SetOwner(t.Context(), tx, r.Deps.Events, apitest.BrokerTestProject, owner, by); err != nil {
-		t.Fatalf("give %s to %s: %v", apitest.BrokerTestProject, owner, err)
-	}
-	if _, _, err := access.SetVisibility(t.Context(), tx, r.Deps.Events, apitest.BrokerTestProject, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", apitest.BrokerTestProject, err)
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	apitest.AccessWrite(t, r.Database, "make the project private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(t.Context(), tx, r.Deps.Events, apitest.BrokerTestProject, owner, by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(t.Context(), tx, r.Deps.Events, apitest.BrokerTestProject, model.ProjectPrivate, by); err != nil {
+			return err
+		}
+		return nil
+	})
 	joined := r.Send(t, "private-join", apitest.OutageJoin(1, 21, "A/x", "launch refused: no pod"))
 	if joined.Code != http.StatusOK {
 		t.Fatalf("the daemon's join on private %s, its person %s not listed: %d %s, want 200", apitest.BrokerTestProject, apitest.BrokerTestPerson, joined.Code, joined.Body.String())

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/proof.go b/packages/envoy/internal/fanout/slice/proof.go
+--- a/packages/envoy/internal/fanout/slice/proof.go
++++ b/packages/envoy/internal/fanout/slice/proof.go
+@@ -140,7 +140,7 @@
+ 		switch {
+ 		case n.at == at && (n.gap || n.change == c.Change):
+ 			return given
+-		case n.at != at && !n.earlier:
++		case n.at != at:
+ 			return contradicted
+ 		}
+ 	}

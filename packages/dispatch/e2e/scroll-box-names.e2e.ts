@@ -46,11 +46,13 @@ const SWEEP_SIZES = [
   { height: 844, width: 390 },
 ] as const;
 
+const SWEEP_PARTS = 4;
+
 for (const size of SWEEP_SIZES) {
-  for (const part of [0, 1]) {
-    const routes = scannedRoutes.filter((_route, at) => at % 2 === part);
-    // SLOW(>=2s): the review corpus seeded once, then half the scanned pages loaded, drawn and swept
-    test(`on each page at ${size.width} px wide, part ${part + 1} of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox`, async ({
+  for (let part = 0; part < SWEEP_PARTS; part += 1) {
+    const routes = scannedRoutes.filter((_route, at) => at % SWEEP_PARTS === part);
+    // SLOW(>=2s): the review corpus seeded once, then a quarter of the scanned pages loaded, drawn and swept
+    test(`on each page at ${size.width} px wide, part ${part + 1} of ${SWEEP_PARTS}, every box that scrolls, found by computed style, has a name or no Tab stop @firefox`, async ({
       browser,
     }) => {
       test.setTimeout(600_000);

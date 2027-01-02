@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -53,6 +54,8 @@ type workflowRuntime struct {
 	architectStarts                                         sync.Map
 	admissionWaits                                          sync.Map
 	stopReleases                                            sync.Map
+	lostRetros                                              sync.Map
+	waitingRetros                                           sync.Map
 	engine                                                  *workflow.Engine
 	virtualWorkspaceOf                                      func(runtime.Locator) (bool, error)
 	admission                                               *admit.Admission
@@ -83,11 +86,13 @@ type workflowRuntime struct {
 	projectID                                               string
 	dispatchProject                                         string
 	agentRuns                                               *taskwayRuns
-	agentProgramRole                                        func(claim.Role) bool
+	agentProgramOf                                          func(claim.Role) string
 	custodyRefusals                                         taskCustodyRefusals
 	taskEnds                                                *taskEnds
 	unprovedEnds                                            sync.Map
+	taskEndsRead                                            sync.Map
 	formerWaits                                             sync.Map
+	podRounds                                               sync.Map
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs
@@ -98,11 +103,15 @@ type workflowRuntime struct {
 	outboxWake                                              atomic.Pointer[outbox]
 	overSupervisor                                          atomic.Pointer[supervisor]
 	gatewayClassLane                                        atomic.Pointer[outbox]
+	taskNotices                                             atomic.Pointer[taskwayNotices]
 	stopGatewayClassLane                                    func()
 	stopLaunchMarks                                         func()
 	catchUps                                                *catchUpPacing
 	totalsClock                                             supervise.Clock
 	totalsRead                                              func(agents []claim.Token, reads workflow.FactReads)
+	modelTotalsDiscovering                                  sync.Map
+	modelTotalsStreams                                      sync.Map
+	modelTotalsJoined                                       func(claim.Token)
 	finalsWaitBegan                                         func(agents []claim.Token)
 	taskConfirmedApplied                                    func(token claim.Token, delivery string, err error)
 	beforeAdmissionMove                                     func(ctx context.Context, issue, operation string) error
@@ -125,18 +134,22 @@ type workflowRuntime struct {
 	idleTick                                                time.Duration
 	releaseMark                                             *projectRelease
 	releaseStopped                                          *releaseStoppedClaims
+	closedTaskReleases                                      closedTaskReleases
 	now                                                     func() time.Time
 	lingerWake                                              *lingerWake
 	rankWake                                                chan struct{}
 	rankClock                                               legionclock.Clock
 	owedPasses                                              *owedPassTimer
+	retainedRelist                                          *retainedRelist
 	owedRest                                                time.Duration
+	orderReadLimit                                          time.Duration
 	outboxSweep                                             time.Duration
 	holdWarnAfter, holdWarnEvery                            time.Duration
 	reconnectPollInterval, reconnectWarnEvery               time.Duration
 	githubAPI                                               string
 	defaultBranches                                         *defaultBranches
 	roleFiles                                               *repositoryRoles
+	cacheNotes                                              atomic.Pointer[runtime.RepositoryCacheNotifier]
 	repositories                                            *repositories
 	installs                                                appauth.Installations
 	followMu                                                sync.Mutex
@@ -312,8 +325,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.RereadIssue = w.wakeIssueReconcile
 	engineCfg.StepAgent = w.stepAgent
-	engineCfg.ReadTotals = w.readTotals
-	engineCfg.FinalWriteStarted = w.finalWriteStarted
+	engineCfg.ReadTotals = w.collectFactTotals
+	engineCfg.FinalWriteCovers = w.finalWriteCovers
 	if pacer != nil {
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}
@@ -330,8 +343,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.admission.UseLingerWake(w.lingerWake.arm)
 	w.owedPasses = newOwedPassTimer()
 	w.admission.UseOwedPassTimer(w.owedPasses)
+	w.retainedRelist = newRetainedRelist()
+	w.admission.UseRetainedListingDrop(w.retainedRelist.dropped)
 	w.useRankWake()
-	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}), reviewAppLogin
+	w.handlers, w.reviewAppLogin = append(handlers, storedNotices{w}, workflowReportWake{w}, noticeEvents{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
 		return nil, err
@@ -426,6 +441,20 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 			"issues", refused)
 	}
 	return nil
+}
+
+const (
+	owedPassOrderLimit = 4 * time.Second
+	listingOrderLimit  = time.Second
+)
+
+func (w *workflowRuntime) readOrderForPass(ctx context.Context, limit time.Duration) {
+	limit = cmp.Or(w.orderReadLimit, limit)
+	read, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	if err := w.readRankOrder(read); err != nil && ctx.Err() == nil {
+		w.log.Warn("could not read Dispatch's committed order before an admission pass, so the pass goes by the order the daemon has", "limit", limit, "error", err)
+	}
 }
 
 func (w *workflowRuntime) readRankOrder(ctx context.Context) error {

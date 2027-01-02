@@ -2,19 +2,21 @@ package store
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
 // TurnLoad is what a write loads into memory before its transaction (Pool.BeginInTurnLoading). Owner
-// is the owner whose turn the write needs, and Key names what it loads. Needed tells whether the write
-// has anything to load once it may go, and Load loads it.
+// is the owner whose turn the write needs, Key names what it loads, and Load loads it. Forget, where it
+// is set, drops what was loaded once the write has ended: pgx keeps the context of a connection's last
+// statement, and with it all that the context carries, for as long as the connection is idle.
 type TurnLoad struct {
 	Owner  Owner
 	Key    string
-	Needed func() bool
 	Load   func(ctx context.Context) error
+	Forget func()
 }
 
 // BeginInTurnLoading is BeginInTurn for a write that loads something first, with no transaction and no
@@ -26,7 +28,12 @@ type TurnLoad struct {
 // later write of the owner that needs none of their documents. A load is no wait: no limit ends it, and
 // it counts toward none. Its error ends the write.
 func (p *Pool) BeginInTurnLoading(ctx context.Context, load TurnLoad, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
-	return p.beginInTurn(ctx, turnWriter{load: &load, opening: opening})
+	return p.beginInTurn(ctx, turnWriter{load: &load, opening: func(ctx context.Context, tx pgx.Tx) error {
+		if err := ClaimDocument(tx, load.Owner, load.Key); err != nil {
+			return err
+		}
+		return opening(ctx, tx)
+	}})
 }
 
 func (w *turnWriter) loadFirst(ctx context.Context) error {
@@ -39,9 +46,6 @@ func (w *turnWriter) loadFirst(ctx context.Context) error {
 			return err
 		}
 	}
-	if !w.load.Needed() {
-		return nil
-	}
 	w.queue.startLoad(w.turn)
 	began := time.Now()
 	defer func() {
@@ -49,6 +53,12 @@ func (w *turnWriter) loadFirst(ctx context.Context) error {
 		w.queue.giveBack(w.turn)
 	}()
 	return w.load.Load(ctx)
+}
+
+func (w *turnWriter) forgetLoad() {
+	if w.load != nil && w.load.Forget != nil {
+		w.load.Forget()
+	}
 }
 
 func (q *turnQueue) learnLoad(t *turn, load *TurnLoad) {
@@ -104,24 +114,63 @@ func (q *turnQueue) leaveOwners(t *turn) {
 // try on: with a call for each, it would not have asked yet for those after the first busy one, and
 // later writes of them would go first.
 func ClaimDocument(tx pgx.Tx, owner Owner, documents ...string) error {
+	return ClaimDocumentsOf(tx, OwnerDocuments{Owner: owner, Documents: documents})
+}
+
+// OwnerDocuments names documents of one owner for ClaimDocumentsOf.
+type OwnerDocuments struct {
+	Owner     Owner
+	Documents []string
+}
+
+// ClaimDocumentsOf is ClaimDocument for a write that changes documents of several owners.
+func ClaimDocumentsOf(tx pgx.Tx, owners ...OwnerDocuments) error {
+	var locks []turnLock
+	for _, of := range owners {
+		for _, document := range of.Documents {
+			locks = append(locks, turnLock{owner: of.Owner, load: document})
+		}
+	}
 	turn := openingTurn(tx)
 	switch {
 	case turn == nil:
 		return nil
 	case turn.busy:
 		return errTurnBusy
-	case len(documents) == 0:
+	case len(locks) == 0:
 		return nil
-	}
-	locks := make([]turnLock, len(documents))
-	for index, document := range documents {
-		locks[index] = turnLock{owner: owner, load: document}
 	}
 	if !turn.writer.queue.claim(turn.writer.turn, locks, turnExclusive, false, turn.reached) {
 		turn.busy = true
 		return errTurnBusy
 	}
 	return nil
+}
+
+// ClaimNewOwner claims the owner that a write creates, in the opening of the write's transaction
+// (Pool.BeginInTurn) and in this process's memory alone. The write holds what gives the new item its
+// key, so nobody else has the owner's lock, and the write takes it later without a wait. Each try of
+// the opening claims it anew: the key can change between two tries, and a write that took the lock
+// first in its next try would do so without what gives the key. Outside an opening it does nothing.
+func ClaimNewOwner(tx pgx.Tx, owner Owner) {
+	if turn := openingTurn(tx); turn != nil {
+		turn.writer.queue.claimNew(turn.writer.turn, turnLock{owner: owner})
+	}
+}
+
+func (q *turnQueue) claimNew(t *turn, lock turnLock) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.learn(t, lock, turnExclusive, turnAsk{rank: turnRanks[lock.owner.Kind], listed: true})
+	t.claims[lock], t.created = turnExclusive, lock
+}
+
+func (q *turnQueue) forgetNew(t *turn) {
+	if t.created != (turnLock{}) {
+		t.order = slices.DeleteFunc(t.order, func(lock turnLock) bool { return lock == t.created })
+		q.leave(t, []turnLock{t.created})
+		t.created = turnLock{}
+	}
 }
 
 // LeaveOwners gives back each lock of the turn of tx's write but the documents that it claimed

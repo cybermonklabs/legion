@@ -35,12 +35,23 @@ func (s *Server) FetchHolderLiveness(ctx context.Context, q core.Queryer, holder
 	}
 	if err != nil {
 		if errors.Is(err, envoy.ErrUnavailable) {
-			s.Log().Warn("dispatch: the Envoy listener did not say whether a claim's holder is still working",
-				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
-			return HolderLiveness{}, core.Errorf(apicode.EnvoyUnavailable,
+			refusal := core.Errorf(apicode.EnvoyUnavailable,
 				"the Envoy listener did not say whether %s is still working", s.ClaimHolderFor(ctx, q, viewer, holder.Actor, ""))
+			return HolderLiveness{}, core.DependencyRefusal(ctx, err, refusal, func() {
+				s.Log().Warn("dispatch: the Envoy listener did not say whether a claim's holder is still working",
+					append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
+			})
 		}
 		return HolderLiveness{}, err
+	}
+	if !viewer.Open {
+		_, named, err := s.ListenerVisibleSessions(ctx, q, []string{holder.Actor.ID}, viewer)
+		if err != nil {
+			return HolderLiveness{}, err
+		}
+		if named[holder.Actor.ID] {
+			return HolderLiveness{fetched: true}, nil
+		}
 	}
 	return HolderLiveness{fetched: true, holder: &session}, nil
 }
@@ -53,6 +64,21 @@ type PersonRule struct {
 type Judgement struct {
 	Holder *model.IssueClaim `json:"-" dispatch:"private"`
 	Live   HolderLiveness    `json:"-" dispatch:"private"`
+}
+
+type heldJudgementKey struct{}
+
+// WithHeldJudgement returns a context under which a claim write does not ask the listener whether the
+// holder still works, because its caller has a transaction open and asked before it. judged is the answer
+// to that question, and is zero where the caller had no question.
+func WithHeldJudgement(ctx context.Context, judged Judgement) context.Context {
+	return context.WithValue(ctx, heldJudgementKey{}, judged)
+}
+
+// HeldJudgement is the judgement that WithHeldJudgement gave ctx, if it did.
+func HeldJudgement(ctx context.Context) (Judgement, bool) {
+	judged, held := ctx.Value(heldJudgementKey{}).(Judgement)
+	return judged, held
 }
 
 func ClaimBlockedBy(
@@ -87,11 +113,13 @@ func ClaimBlockedBy(
 	}
 }
 
+// SameHolder is whether left and right are one claim: the same actor, who took it at the same time. An
+// answer about the holder of one says nothing about a claim that the same session made anew.
 func SameHolder(left, right *model.IssueClaim) bool {
 	if left == nil || right == nil {
 		return left == right
 	}
-	return left.Actor.SameAs(right.Actor)
+	return left.Actor.SameAs(right.Actor) && left.At.Equal(right.At)
 }
 
 const issueClaimedNow = "greatest(updated_at, now())"
@@ -118,8 +146,8 @@ func IssueClaimStatement(key string, holder *model.Actor, at time.Time) (string,
 		` where key = $1 returning updated_at`, args, nil
 }
 
-func writeIssueClaim(ctx context.Context, tx pgx.Tx, key string, holder *model.Actor) error {
-	sql, args, err := IssueClaimStatement(key, holder, time.Time{})
+func clearIssueClaim(ctx context.Context, tx pgx.Tx, key string) error {
+	sql, args, err := IssueClaimStatement(key, nil, time.Time{})
 	if err != nil {
 		return err
 	}

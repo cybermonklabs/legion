@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -88,13 +88,13 @@ func (r gateRig) counted(err error) (gateRig, *countedEvidence, *logtest.Buffer)
 	logs := &logtest.Buffer{}
 	deps := (*api.ServerDepsForTest(r.served))
 	deps.CIEvidence, deps.Logger = evidence, slog.New(slog.NewJSONHandler(logs, nil))
-	r.gate = apiMoveDelivery.NewGateReader(deps, nil)
+	r.gate = apidelivery.NewGateReader(deps, nil)
 	return r, evidence, logs
 }
 
 func (r gateRig) gateCheckAt(t *testing.T, head, blockID string) displaymodel.CheckBlock {
 	t.Helper()
-	body, _, err := api.ServerReadIssueChecksForTest(api.GateReaderSForTest(r.gate), t.Context(), r.issue, head, false, apiMoveDelivery.NewCIGateForTest(r.repo, 70), nil)
+	body, _, err := api.ServerReadIssueChecksForTest(api.GateReaderSForTest(r.gate), t.Context(), r.issue, head, apidelivery.NewCIGateForTest(r.repo, 70))
 	if err != nil {
 		t.Fatalf("the gate's read of %s at %s: %v", r.issue, head, err)
 	}
@@ -207,7 +207,7 @@ func TestTheGateReadsTheRecordByTheOneSelection(t *testing.T) {
 			}
 			var causes []string
 			for _, logged := range logtest.JSONLines(t, written) {
-				if logged["msg"] == unreadLine && logged["head"] == apitest.HeadCommit && logged["check"] == "c1" && logged["read"] == apiMoveDelivery.GateReadAtHeadForTest {
+				if logged["msg"] == unreadLine && logged["head"] == apitest.HeadCommit && logged["check"] == "c1" && logged["read"] == apidelivery.GateReadAtHeadForTest {
 					causes = append(causes, fmt.Sprint(logged["cause"]))
 				}
 			}
@@ -332,7 +332,7 @@ func TestTheGateAnswersALaterFailedReadWithAnErrorAlone(t *testing.T) {
 
 // TestTheGateAnswersAFailedReadOfTheStoredHeadsWithAnErrorAlone: the gate places the checks of
 // the asked pull request from its stored head among the issue's attributed heads (storedGateHead).
-// A failed read of those heads (GateReader.faults) answers that error and nothing else, as the
+// A failed read of those heads (gateReaderTestHooks.faults) answers that error and nothing else, as the
 // failed carry of the owner's acceptance does (TestTheGateAnswersALaterFailedReadWithAnErrorAlone).
 func TestTheGateAnswersAFailedReadOfTheStoredHeadsWithAnErrorAlone(t *testing.T) {
 	t.Parallel()
@@ -341,7 +341,7 @@ func TestTheGateAnswersAFailedReadOfTheStoredHeadsWithAnErrorAlone(t *testing.T)
 		t.Fatalf("without a failed read the gate answers %+v (%v); want a read", got, err)
 	}
 	planted := errors.New("the stored heads read failed")
-	(*apiMoveDelivery.GateReaderFaultsForTest(r.gate)) = map[string]error{"stored heads": planted}
+	(*apidelivery.GateReaderFaultsForTest(r.gate)) = map[string]error{"stored heads": planted}
 	got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70)
 	if want := (mergebot.IssueResults{}); !errors.Is(err, planted) || !reflect.DeepEqual(got, want) {
 		t.Errorf("with the stored heads read failed the gate answers %+v (%v); want the planted error with %+v", got, err, want)
@@ -350,7 +350,7 @@ func TestTheGateAnswersAFailedReadOfTheStoredHeadsWithAnErrorAlone(t *testing.T)
 
 // TestTheGateReadsFormerHeadsOnlyForAWaiver: the gate reads the pull request's former heads
 // (pullHeadsOf) only where it would waive a check (NoBranchNoResult). With that read failed
-// (GateReader.faults), a read where k1 passes at the head still answers with nothing failing, and
+// (gateReaderTestHooks.faults), a read where k1 passes at the head still answers with nothing failing, and
 // a read where k1 has no result at the head answers the planted error and nothing else, so the bot
 // waives nothing.
 func TestTheGateReadsFormerHeadsOnlyForAWaiver(t *testing.T) {
@@ -358,7 +358,7 @@ func TestTheGateReadsFormerHeadsOnlyForAWaiver(t *testing.T) {
 	planted := errors.New("the former heads read failed")
 	passing := newGateRig(t, gateCheck)
 	passing.Pass(t, "k1", apitest.HeadCommit)
-	(*apiMoveDelivery.GateReaderFaultsForTest(passing.gate)) = map[string]error{"former heads": planted}
+	(*apidelivery.GateReaderFaultsForTest(passing.gate)) = map[string]error{"former heads": planted}
 	if got, err := passing.gate.ResultsAt(t.Context(), passing.issue, apitest.HeadCommit, passing.repo, passing.base, 70); err != nil || !got.Read || len(got.Failing) != 0 {
 		t.Fatalf("with k1 passing at the head the gate answers %+v (%v); want a read with nothing failing", got, err)
 	}
@@ -366,7 +366,7 @@ func TestTheGateReadsFormerHeadsOnlyForAWaiver(t *testing.T) {
 	if got, err := waived.gate.ResultsAt(t.Context(), waived.issue, apitest.HeadCommit, waived.repo, waived.base, 70); err != nil || !slices.Equal(got.NoBranchNoResult, []string{"k1"}) {
 		t.Fatalf("without a failed read the gate answers %+v (%v); want k1 waived", got, err)
 	}
-	(*apiMoveDelivery.GateReaderFaultsForTest(waived.gate)) = map[string]error{"former heads": planted}
+	(*apidelivery.GateReaderFaultsForTest(waived.gate)) = map[string]error{"former heads": planted}
 	got, err := waived.gate.ResultsAt(t.Context(), waived.issue, apitest.HeadCommit, waived.repo, waived.base, 70)
 	if want := (mergebot.IssueResults{}); !errors.Is(err, planted) || !reflect.DeepEqual(got, want) {
 		t.Errorf("with the former heads read failed the gate answers %+v (%v); want the planted error with %+v", got, err, want)
@@ -448,7 +448,7 @@ func (r gateRig) countedListener(err error) (gateRig, *countedRecords, *logtest.
 	logs := &logtest.Buffer{}
 	deps := (*api.ServerDepsForTest(r.served))
 	deps.CIRecords, deps.Logger = records, slog.New(slog.NewJSONHandler(logs, nil))
-	r.gate = apiMoveDelivery.NewGateReader(deps, nil)
+	r.gate = apidelivery.NewGateReader(deps, nil)
 	return r, records, logs
 }
 
@@ -456,7 +456,7 @@ func (r gateRig) Logged() (gateRig, *logtest.Buffer) {
 	logs := &logtest.Buffer{}
 	deps := (*api.ServerDepsForTest(r.served))
 	deps.Logger = slog.New(slog.NewJSONHandler(logs, nil))
-	r.gate = apiMoveDelivery.NewGateReader(deps, nil)
+	r.gate = apidelivery.NewGateReader(deps, nil)
 	return r, logs
 }
 
@@ -580,7 +580,7 @@ func TestTheGateReadsTheRecordByTheOneSelectionInLegacyMode(t *testing.T) {
 			}
 			var causes []string
 			for _, logged := range logtest.JSONLines(t, written) {
-				if logged["msg"] == unreadLine && logged["head"] == apitest.HeadCommit && logged["check"] == "c1" && logged["read"] == apiMoveDelivery.GateReadAtHeadForTest {
+				if logged["msg"] == unreadLine && logged["head"] == apitest.HeadCommit && logged["check"] == "c1" && logged["read"] == apidelivery.GateReadAtHeadForTest {
 					causes = append(causes, fmt.Sprint(logged["cause"]))
 				}
 			}

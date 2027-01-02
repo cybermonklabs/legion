@@ -118,6 +118,71 @@ bun_test(
     ],
 )
 
+bun_test(
+    name = "bun_test_tmux_proof_github",
+    size = "small",
+    srcs = ["tmux-proof-github.test.ts"],
+    bun_args = ["scripts/e2e/lib/tmux-proof-github.test.ts"],
+    data = [
+        "rig.sh",
+        "script-functions.ts",
+        "tmux-proof.sh",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
+bun_test(
+    name = "bun_test_tmux_proof_plan",
+    size = "small",
+    srcs = ["tmux-proof-plan.test.ts"],
+    bun_args = ["scripts/e2e/lib/tmux-proof-plan.test.ts"],
+    data = [
+        "script-functions.ts",
+        "tmux-proof.sh",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
+bun_test(
+    name = "bun_test_tmux_proof_review_setting",
+    size = "small",
+    srcs = ["tmux-proof-review-setting.test.ts"],
+    bun_args = ["scripts/e2e/lib/tmux-proof-review-setting.test.ts"],
+    data = [
+        "script-functions.ts",
+        "tmux-proof.sh",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
+bun_test(
+    name = "bun_test_tmux_proof_tree_close",
+    size = "small",
+    srcs = ["tmux-proof-tree-close.test.ts"],
+    bun_args = ["scripts/e2e/lib/tmux-proof-tree-close.test.ts"],
+    data = [
+        "script-functions.ts",
+        "tmux-proof.sh",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
 tool_harness_test(
     name = "loopback_dsn_test",
     size = "small",
@@ -149,6 +214,20 @@ harness_test(
     data = [
         "driver-junit.py",
         "driver_junit_test.py",
+    ],
+)
+
+harness_test(
+    name = "sign_in_waves_judge_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "sign_in_waves_judge_test",
+    ],
+    data = [
+        "sign-in-waves-judge.py",
+        "sign_in_waves_judge_test.py",
     ],
 )
 
@@ -208,6 +287,17 @@ harness_test(
 )
 
 bun_test(
+    name = "bun_test_agent_run",
+    size = "small",
+    srcs = ["agent-run.test.ts"],
+    bun_args = ["scripts/e2e/lib/agent-run.test.ts"],
+    data = ["agent-run.sh"],
+    directory = "",
+    script = None,
+    tools = ["jq"],
+)
+
+bun_test(
     name = "bun_test_dispatch_log",
     size = "small",
     srcs = ["dispatch-log.test.ts"],
@@ -243,6 +333,20 @@ bun_test(
     ],
     directory = "",
     install = False,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_dispatch_thread_pages",
+    size = "small",
+    srcs = ["dispatch-thread-pages.test.ts"],
+    bun_args = ["scripts/e2e/lib/dispatch-thread-pages.test.ts"],
+    data = [
+        "dispatch-thread-pages.ts",
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
     script = None,
 )
 
@@ -290,6 +394,75 @@ bun_test(
     bun_args = ["scripts/e2e/lib/github-relay.test.ts"],
     data = [
         "github-relay.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_leftovers",
+    size = "small",
+    srcs = ["leftovers.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/leftovers.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_rig_containers",
+    size = "small",
+    srcs = ["rig-containers.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/rig-containers.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/envoy/internal/testnats:nats.go",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_rig_docker",
+    size = "small",
+    srcs = ["rig-docker.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/rig-docker.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e_files",
+    ],
+    directory = "",
+    script = None,
+    tools = ["loopback_libpq"],
+)
+
+bun_test(
+    name = "bun_test_rig_services",
+    size = "small",
+    srcs = ["rig-services.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/rig-services.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/envoy/internal/testnats:nats.go",
         "//packages/test-fixtures:srcs",
     ],
     directory = "",
@@ -399,6 +572,23 @@ _CHECKOUT_ROWS = "every start of an e2e script keeps its secrets out of its argu
 ]
 
 bun_test(
+    name = "bun_test_single_node_docker",
+    size = "small",
+    srcs = ["single-node-docker.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/single-node-docker.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_worker_tar",
     size = "small",
     srcs = ["worker-tar.test.ts"],
@@ -442,6 +632,7 @@ tool_harness_test(
         "git",
         "jq",
         "pyyaml",
+        "tar",
     ],
 )
 
@@ -559,6 +750,20 @@ filegroup(
     ],
     visibility = [
         "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+filegroup(
+    name = "bounded_docker_runner",
+    srcs = [
+        "docker-call.py",
+        "docker-call.sh",
+        "docker-path/docker",
+        "docker-path/docker-compose",
+    ],
+    visibility = [
+        "//packages/pi-legion:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -716,6 +921,11 @@ filegroup(
     name = "reads_judge_policy",
     testonly = True,
     srcs = [
+        "anthropic-key.sh",
+        "docker-call.py",
+        "docker-call.sh",
+        "docker-path/docker",
+        "docker-path/docker-compose",
         "install-key-file-model-route.sh",
         "loopback-dsn.sh",
         "model-endpoint.sh",

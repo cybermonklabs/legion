@@ -1,11 +1,4 @@
-import {
-  Icon,
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-} from "@legion/design/ui";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@legion/design/ui";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { ApiError, api, apiErrorMessage, isNotOfferedYet } from "../../api/client";
@@ -56,7 +49,6 @@ function MemberKind({
     >
       <SelectTrigger aria-disabled={held || undefined} aria-label={label} sizing="content">
         <SelectValue />
-        <Icon name="chevron-down" />
       </SelectTrigger>
       <SelectPopup align="start" aria-label={label}>
         <SelectItem value="full">{MEMBER_KINDS.full}</SelectItem>
@@ -120,6 +112,7 @@ export function MembersSection(): ReactNode {
       </h2>
       {unread === undefined ? null : (
         <QueryError
+          error={members.error}
           message={unread}
           onRetry={() => members.refetch()}
           retrying={members.isFetching}

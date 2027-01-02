@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -424,15 +425,17 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read role %s's drain cursor: %v", role, err)
 	}
-	if want := (bus.KeptRoleCursor{ForwardUnconfirmed: first}); stored.Sequence == 0 || stored.Cursor != want {
+	if want := (bus.KeptRoleCursor{ForwardUnconfirmed: first}); stored.Sequence == 0 || !reflect.DeepEqual(stored.Cursor, want) {
 		t.Fatalf("role %s's drain cursor is %+v at %d; want %+v: its first walk's claim released with no copy passed, and the first copy named as one whose forward may have reached the holder, since the forward's error does not say that nothing was stored",
 			role, stored.Cursor, stored.Sequence, want)
 	}
 }
 
 func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
-	if walk, walked := walkKeptRoles(ctx, cfg, sweep); walk != nil {
-		sweepWalkedRoles(ctx, cfg, sweep, walk, walked)
+	pass := *sweep
+	if walk, walked := walkKeptRoles(ctx, cfg, &pass); walk != nil {
+		sweepWalkedRoles(ctx, cfg, &pass, walk, walked)
+		*sweep = pass
 	}
 }
 
@@ -448,6 +451,14 @@ func sweepOnce(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
 func sweepAgain(t *testing.T, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
 	t.Helper()
 	sweepPassEnded(testwait.Context(t), cfg, sweep)
+}
+
+func sweepUntil(t *testing.T, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep, what string, done func() bool) {
+	t.Helper()
+	testwait.Eventually(t, what, func() bool {
+		sweepAgain(t, cfg, sweep)
+		return done()
+	})
 }
 
 func sweepPassEnded(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {

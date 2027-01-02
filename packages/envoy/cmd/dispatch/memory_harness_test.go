@@ -182,7 +182,7 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 		Dir:        ".",
 		SigningKey: memoryTestSigningKey,
 		Env:        environment,
-		Without:    append(hookSettingNames(), "DISPATCH_TEST_HOOKS"),
+		Without:    hookSettingNames(),
 		BeforeStart: func(command *exec.Cmd, port int) {
 			server.base = "http://127.0.0.1:" + strconv.Itoa(port)
 			h.drainBeforeStart(t, server.base)
@@ -279,20 +279,20 @@ func (h *memoryHarness) readOwed(t *testing.T) owedBeforeStart {
 
 func (h *memoryHarness) drainBeforeStart(t *testing.T, origin string) {
 	t.Helper()
-	documents, items, itemBlocks, texts := h.drainOwed(t, origin, nil)
+	documents, items, itemBlocks, texts := h.drainOwed(t, origin)
 	t.Logf("block index before start (%s): indexed %d documents, %d items, %d item blocks, %d texts; owed %d",
 		t.Name(), documents, items, itemBlocks, texts, 0)
 }
 
-func (h *memoryHarness) drainAfterSnapshotBuild(t *testing.T, origin string, documentIndexSlot chan struct{}) {
+func (h *memoryHarness) drainAfterSnapshotBuild(t *testing.T, origin string) {
 	t.Helper()
 	began := time.Now()
-	documents, items, itemBlocks, texts := h.drainOwed(t, origin, documentIndexSlot)
+	documents, items, itemBlocks, texts := h.drainOwed(t, origin)
 	t.Logf("block index after a snapshot build (%s): indexed %d documents, %d items, %d item blocks, %d texts in %s",
 		t.Name(), documents, items, itemBlocks, texts, time.Since(began))
 }
 
-func (h *memoryHarness) drainOwed(t *testing.T, origin string, documentIndexSlot chan struct{}) (documents, items, itemBlocks, texts int) {
+func (h *memoryHarness) drainOwed(t *testing.T, origin string) (documents, items, itemBlocks, texts int) {
 	t.Helper()
 	owed := h.readOwed(t)
 	if owed.settlements+owed.documents+owed.items+owed.itemBlocks+owed.texts == 0 {
@@ -308,10 +308,7 @@ func (h *memoryHarness) drainOwed(t *testing.T, origin string, documentIndexSlot
 		h.settleOwed(t, service)
 	}
 	if owed.documents+owed.items+owed.itemBlocks+owed.texts > 0 {
-		if owed.documents == 0 {
-			documentIndexSlot = nil
-		}
-		documents, items, itemBlocks, texts = h.writeOwedBlockIndex(t, service, documentIndexSlot)
+		documents, items, itemBlocks, texts = h.writeOwedBlockIndex(t, service)
 	}
 	left := h.readOwed(t)
 	remaining := left.settlements + left.documents + left.items + left.itemBlocks + left.texts
@@ -381,19 +378,9 @@ func (h *memoryHarness) pendingSettlements(t *testing.T) []string {
 	return pending
 }
 
-func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service, documentIndexSlot chan struct{}) (documents, items, itemBlocks, texts int) {
+func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service) (documents, items, itemBlocks, texts int) {
 	t.Helper()
 	reading := testwait.ReadingContext(t)
-	if documentIndexSlot != nil {
-		queued := time.Now()
-		testwait.Receive(t, "the owed document block index slot", documentIndexSlot)
-		began := time.Now()
-		defer func() {
-			t.Logf("owed document block index ended after %s", time.Since(began))
-			documentIndexSlot <- struct{}{}
-		}()
-		t.Logf("owed document block index started after %s waiting for the slot", began.Sub(queued))
-	}
 	var cursors docs.BlockIndexCursors
 	liveAheadTicks := 0
 	owed := lazyText(func() string {
@@ -648,7 +635,7 @@ func (p *memoryServer) tryPeakAboveIdle(during func() error) (int64, error) {
 	written := p.output.Len()
 	operationErr := during()
 	peak, err := p.tryResident("VmHWM")
-	return peak - p.idle, errors.Join(operationErr, err, noBlockIndexPass(p.outputFrom(written), opened))
+	return peak - p.idle, errors.Join(operationErr, err, noPassIn(p.outputFrom(written), opened))
 }
 
 func (p *memoryServer) refuseWriter() error {
@@ -658,17 +645,17 @@ func (p *memoryServer) refuseWriter() error {
 	return fmt.Errorf("%s opens a measured window on a server started with startWriter, which runs at Go's default GOGC and takes no reading: start a measured server with start", p.testName)
 }
 
-func noBlockIndexPass(window string, opened time.Time) error {
-	if line, found := blockIndexPassIn(window, opened); found {
-		return fmt.Errorf("the server indexed blocks inside the measured window, so what it measured is that pass's memory: %s", line)
+func noPassIn(window string, opened time.Time) error {
+	if line, found := passIn(window, opened); found {
+		return fmt.Errorf("the server ran a pass of the block index or of the object nodes inside the measured window, so what it measured is that pass's memory: %s", line)
 	}
 	return nil
 }
 
-func blockIndexPassIn(window string, opened time.Time) (string, bool) {
+func passIn(window string, opened time.Time) (string, bool) {
 	since := opened.Truncate(time.Millisecond)
 	for _, line := range dispatchlog.EmbeddedServerLines(window) {
-		if !strings.HasPrefix(line.Message, "dispatch: block index") {
+		if !strings.HasPrefix(line.Message, "dispatch: block index") && line.Message != "dispatch: object pass" {
 			continue
 		}
 		if stamp, err := parseLineTime(line); err == nil && stamp.Before(since) {
@@ -679,8 +666,8 @@ func blockIndexPassIn(window string, opened time.Time) (string, bool) {
 	return "", false
 }
 
-func (p *memoryServer) holdBlockIndexLease() (func() error, error) {
-	return tryHoldBlockIndexLease(p.waitCtx, p.testName, p.database.Pool, p.outputTail)
+func (p *memoryServer) holdPassLeases() (func() error, error) {
+	return tryHoldPassLeases(p.waitCtx, p.testName, p.database.Pool, p.outputTail)
 }
 
 func reportMemoryWindowError(t *testing.T, name string, err error) {

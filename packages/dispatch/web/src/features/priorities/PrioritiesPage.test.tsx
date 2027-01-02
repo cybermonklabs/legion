@@ -33,7 +33,7 @@ import { issuePageOf } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { PrioritiesPage } from "./PrioritiesPage";
 
 beforeAll(async () => {
@@ -287,7 +287,6 @@ const R6_COLUMNS = ["Key", "Title", "Status", "Claimed by", "Updated", "Project"
 const OTHER_COLUMNS = [
   "Priority",
   "Queue",
-  "Epic",
   "Assignee",
   "Created by",
   "Labels",
@@ -891,13 +890,13 @@ test("a row's chevron says whether the row is open, and keeps the focus as it op
   await screen.findByRole("row", { name: "#1 Legion works reliably first" });
   const chevron = screen.getByRole("button", { name: "Open #1 Legion works reliably first" });
   expect(chevron).toHaveAttribute("aria-expanded", "false");
-  expect(chevron.querySelector("[data-icon]")).toHaveAttribute("data-icon", "chevron-right");
+  expect(chevron.querySelector("[data-icon]")).toHaveAttribute("data-icon", "triangle-right");
 
   await user.click(chevron);
   await editors.named("Description of #1");
   expect(chevron).toHaveAccessibleName("Close #1 Legion works reliably first");
   expect(chevron).toHaveAttribute("aria-expanded", "true");
-  expect(chevron.querySelector("[data-icon]")).toHaveAttribute("data-icon", "chevron-down");
+  expect(chevron.querySelector("[data-icon]")).toHaveAttribute("data-icon", "triangle-down");
   expect(chevron).toHaveFocus();
 
   await user.keyboard("{Enter}");
@@ -1399,8 +1398,16 @@ test("a grouped table counts each group in the plural its rows are called by", a
     await user.click(
       within(screen.getByRole("region", { name: region })).getByRole("button", { name: "View" })
     );
+    const menu = within(screen.getByRole("dialog", { name: "View" }));
+    if (region === "Priorities") {
+      await user.click(menu.getByRole("radio", { name: column }));
+      return;
+    }
+    await user.click(menu.getByRole("button", { name: "Group by" }));
     await user.click(
-      within(screen.getByRole("dialog", { name: "View" })).getByRole("radio", { name: column })
+      within(screen.getByRole("listbox", { name: "Group by options" })).getByRole("option", {
+        name: column,
+      })
     );
   };
   await groupBy("Priorities", "Owner");

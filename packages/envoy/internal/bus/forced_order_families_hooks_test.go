@@ -60,7 +60,7 @@ func TestForcedOrderAPausedCreatorThatFinishesAfterAnotherProcessRegisteredCreat
 func aPausedCreator(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
 	ctx := testwait.Context(t)
-	spy := r.spy()
+	mark := r.Hooks.Mark()
 	id := "ses_forced_paused_creator"
 	agent := contracts.LegacyAgentSubject(id)
 	seqs := r.publish(t, agent, forcedMessages)
@@ -91,7 +91,7 @@ func aPausedCreator(t *testing.T, topo forcedTopology) {
 	err := testwait.Receive(t, "the paused creator to answer once released", first)
 	t.Logf("the paused creator answered %v once released", err)
 	forcedCleanup(t, other, id)
-	creates, _ := spy.settled(t, r.consumers.client.Connection(), other.client.Connection())
+	creates, _ := r.requestsAfter(t, mark, r.consumers.client.Connection(), other.client.Connection())
 	if twice := createdTwice(creates); twice != "" {
 		t.Fatalf("%s was sent to the server's create twice: %v", twice, creates)
 	}

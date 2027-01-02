@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // SendsResolveForm is a request of the resolve endpoint in the one form that its read_only names.
@@ -27,7 +28,7 @@ func DecodeSendsResolveForm(raw []byte) (SendsResolveForm, error) {
 	case ResolveReadSend:
 		read, err := DecodeSendsResolveReadRequest(raw)
 		return SendsResolveForm{Read: &read}, err
-	case ResolveReadLiveMove, ResolveReadStoppedMove:
+	case ResolveReadLiveMove, ResolveReadStoppedMove, ResolveReadStoppedMoveRegistration:
 		move, err := DecodeSendsResolveMoveRequest(raw)
 		return SendsResolveForm{Move: &move}, err
 	}
@@ -36,11 +37,12 @@ func DecodeSendsResolveForm(raw []byte) (SendsResolveForm, error) {
 }
 
 // DispatchRequestNames is what a request to an endpoint for Dispatch names, each part empty where the
-// body holds none that reads.
+// body holds none that reads. Acts is whether it asks the resolve endpoint to act.
 type DispatchRequestNames struct {
 	RequestID string
 	SessionID string
 	Asker     string
+	Acts      bool
 }
 
 // ReadDispatchRequestNames reads the names of any body, so that a request which its endpoint refuses,
@@ -50,9 +52,10 @@ func ReadDispatchRequestNames(raw []byte) DispatchRequestNames {
 		RequestID any `json:"request_id"`
 		SessionID any `json:"session_id"`
 		Asker     any `json:"asker"`
+		ReadOnly  any `json:"read_only"`
 	}
 	_ = json.Unmarshal(raw, &body)
-	var names DispatchRequestNames
+	names := DispatchRequestNames{Acts: body.ReadOnly == false}
 	if id, _ := body.RequestID.(string); dispatchRequestIDPattern.MatchString(id) {
 		names.RequestID = id
 	}
@@ -63,6 +66,10 @@ func ReadDispatchRequestNames(raw []byte) DispatchRequestNames {
 	}
 	return names
 }
+
+// NoLoginForPost is the reason of a send to a session of which no login gives it the post. The listener and Dispatch both
+// answer it in these words.
+const NoLoginForPost = "not sent: no login of this session names a project that gives it this post"
 
 type bodyKind uint8
 
@@ -182,6 +189,12 @@ func (s bodyShape) checkFields(at string, fields map[string]json.RawMessage) err
 		if !known {
 			if s.closed {
 				return fmt.Errorf("%s has an unknown field %q", at, key)
+			}
+			// encoding/json reads a name without regard to case, so this value would take the checked one's place.
+			for name := range s.fields {
+				if strings.EqualFold(name, key) {
+					return fmt.Errorf("%s has a field %q, which reads as %s", at, key, name)
+				}
 			}
 			continue
 		}

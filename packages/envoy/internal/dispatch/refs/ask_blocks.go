@@ -208,6 +208,14 @@ func (t AskText) PartLinks(part itemblocks.Block) string {
 	return ""
 }
 
+func (t AskText) partLinks(parts []itemblocks.Block) []string {
+	texts := make([]string, len(parts))
+	for index, part := range parts {
+		texts[index] = t.PartLinks(part)
+	}
+	return texts
+}
+
 // Before is what the ask's refs rows read of previous, the question an edit replaced: the same
 // rule over that text, so an edit of an ask a block holds moves the head of no edge, both texts
 // being empty (EditedTargets).
@@ -234,10 +242,7 @@ func (t AskText) Before(previous string) string {
 // pairs the links of the answer's written words. The part rows, their ids, texts and hashes are
 // the same either way (AskParts).
 func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, answered *Reader) []blockPair {
-	texts := make([]string, len(parts))
-	for index, part := range parts {
-		texts[index] = indexed.PartLinks(part)
-	}
+	texts := indexed.partLinks(parts)
 	r.readIssuesAhead(texts)
 	var pairs []blockPair
 	for index, part := range parts {
@@ -409,12 +414,7 @@ func askLinkTexts(ctx context.Context, q store.Queryer, askID string) ([]string,
 	if err != nil || !found {
 		return nil, err
 	}
-	indexed := AskIndexedText(read.ask, read.held)
-	var texts []string
-	for _, part := range AskParts(read.ask) {
-		texts = append(texts, indexed.PartLinks(part))
-	}
-	return texts, nil
+	return AskIndexedText(read.ask, read.held).partLinks(AskParts(read.ask)), nil
 }
 
 // planAskIfOwed is PlanItemIfOwed for an ask: it plans the index of the ask's parts when they
@@ -488,16 +488,16 @@ func asksCitingTheDocument(param, seen string) string {
 	ask := `'` + string(ItemAsk) + `', r.ask_id::text, max(r.created_at), max(r.source_seq), `
 	visibleAsk := gatedKind(string(ItemAsk), `r.ask_id::text`, seen)
 	return `select r.kind, ` + ask + `null::text, null::text
-		from ` + itemBlockLinks(ItemAsk) + `
-		where ` + itemBlockCurrent + ` and ` + visibleAsk + ` and r.to_kind = 'artifact' and r.to_id = ` + param + `
+		from ask_block_refs r
+		where ` + visibleAsk + ` and r.to_kind = 'artifact' and r.to_id = ` + param + `
 		group by r.kind, r.ask_id
 		union all
 		select r.kind, ` + ask + `r.to_id, null::text
 		from ` + documentBlockIDs(param) + ` k (node_id)
 		cross join lateral (
 			select r.kind, r.ask_id, r.created_at, r.source_seq, r.to_id
-			from ` + itemBlockLinks(ItemAsk) + `
-			where ` + itemBlockCurrent + ` and ` + visibleAsk + ` and r.to_kind = 'block' and r.to_id = k.node_id
+			from ask_block_refs r
+			where ` + visibleAsk + ` and r.to_kind = 'block' and r.to_id = k.node_id
 		) r
 		where ` + gatedKind("block", "k.node_id", seen) + `
 		group by r.kind, r.ask_id, r.to_id`

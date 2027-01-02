@@ -12,6 +12,7 @@ go_library(
         "hold.go",
         "lines.go",
         "stop.go",
+        "testlog.go",
     ],
     importpath = "github.com/sjawhar/envoy/eventline",
     visibility = ["//visibility:public"],

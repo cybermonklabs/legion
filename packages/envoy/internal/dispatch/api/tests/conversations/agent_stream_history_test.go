@@ -68,9 +68,9 @@ func (s *historyTestSource) History(ctx context.Context, sessionID, before strin
 	return s.history(ctx, sessionID, before)
 }
 
-func (s *historyTestSource) Interrupt(send, reply context.Context, sessionID, turnID string) (agentstream.Frame, error) {
+func (s *historyTestSource) Interrupt(send, reply context.Context, sessionID, turnID, writer string) (agentstream.Frame, error) {
 	if s.interrupt == nil {
-		return s.Memory.Interrupt(send, reply, sessionID, turnID)
+		return s.Memory.Interrupt(send, reply, sessionID, turnID, writer)
 	}
 	return s.interrupt(turnID)
 }

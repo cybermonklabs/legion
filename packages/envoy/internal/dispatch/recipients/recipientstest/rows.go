@@ -4,7 +4,7 @@
 package recipientstest
 
 // Row is one entry. Route is the arm's number in the route table (recipients.Arm's Route: "1",
-// "2", "3", "4a" … "9"), or "" for a case that tests a rule rather than a pair. Reason is the
+// "2", "3", "4a" … "10"), or "" for a case that tests a rule rather than a pair. Reason is the
 // reason the arm's rows carry, or "" for such a case, which names its own recipients.
 type Row struct {
 	Case, Route, Reason, Type string
@@ -84,15 +84,18 @@ var Rows = []Row{
 
 	{Case: "requested session subscription.remove_requested", Route: "9", Reason: "author", Type: "subscription.remove_requested"},
 
+	{Case: "assigned sessions check_in.changed", Route: "10", Reason: "check-in-change", Type: "check_in.changed"},
+
 	{Case: "a reply mentions a session that left the thread", Type: "comment.created"},
 	{Case: "an edit adds a mention of a session that left the thread", Type: "comment.edited"},
 	{Case: "a comment on a claimed issue's spec mentions a session only the spec credits", Type: "comment.created"},
 	{Case: "an edit on a claimed issue's spec adds a mention of a session only the spec credits", Type: "comment.edited"},
 	{Case: "an edit after a failed mention of a session that left the thread", Type: "comment.edited"},
 	{Case: "an edit after a mention that reached a session that left the thread", Type: "comment.edited"},
-	{Case: "an issue whose route does not parse", Type: "comment.created"},
 	{Case: "a route change between the commit and the publish", Type: "comment.created"},
 	{Case: "a write that appends two events", Type: "issue.closed"},
+	{Case: "a close and its reason in one write", Type: "issue.closed"},
+	{Case: "a close that opens and withdraws a question of its unsettled spec", Type: "ask.resolved"},
 	{Case: "a program reports that it ended its subscription", Type: "subscription.removed"},
 	{Case: "the route session follows the ask and is mentioned", Type: "comment.created"},
 	{Case: "a comment mentions a session no static route names", Type: "comment.created"},

@@ -19,6 +19,7 @@ go_test(
     srcs = ["docspeer_test.go"],
     embed = [":docspeer"],
     deps = [
+        "@com_github_gorilla_websocket//:websocket",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",

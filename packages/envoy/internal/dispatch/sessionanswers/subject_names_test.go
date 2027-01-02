@@ -76,7 +76,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 				t.Errorf("the answers read of %s lists %+v (%v), want none: the copy under %s is %s's", joined, others, err, form, session)
 			}
 
-			rows, err := f.database.Pool.Query(t.Context(), answerswindow.SessionsQuery, f.now.Add(-answerswindow.Length))
+			rows, err := f.database.Pool.Query(t.Context(), answerswindow.SessionsQuery("event_delivery"), f.now.Add(-answerswindow.Length))
 			if err != nil {
 				t.Fatalf("read the answers window's sessions: %v", err)
 			}
@@ -106,13 +106,13 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			for index := range forms {
 				late[index] = f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The flaky test is fixed.", at: f.now.Add(-30 * time.Minute)})
 				f.commentCreated(late[index])
-				f.exec(`update events set published_at = null, published_destinations = '{}' where type = 'comment.created' and payload->>'id' = $1`, late[index].ID)
+				f.exec(`update event_delivery_state set published_at = null, published_destinations = '{}' where id in (select id from events where type = 'comment.created' and payload->>'id' = $1)`, late[index].ID)
 			}
 			f.send()
 			cursor := f.position(t)
 			wanted := make([]model.SessionAnswerRef, 0, 2*len(forms))
 			for index, form := range forms {
-				f.exec(`update events set published_at = clock_timestamp() - interval '2 seconds', published_destinations = array[$2, $3] where type = 'comment.created' and payload->>'id' = $1`,
+				f.exec(`update event_delivery_state set published_at = clock_timestamp() - interval '2 seconds', published_destinations = array[$2, $3] where id in (select id from events where type = 'comment.created' and payload->>'id' = $1)`,
 					late[index].ID, late[index].owner.topicStem+"comment.created", form)
 				next := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Take the next flaky test.", at: f.now.Add(-20 * time.Minute)})
 				f.commentCreated(next, form)
