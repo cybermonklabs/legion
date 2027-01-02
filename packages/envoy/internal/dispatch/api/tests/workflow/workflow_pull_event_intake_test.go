@@ -294,7 +294,7 @@ func TestExistingPullLaunchRequiresItsSignedObservation(t *testing.T) {
 					t.Fatal("the replacement server did not replay the exact report receipt")
 				}
 				submission.Summary = "Different report under the original key"
-				send(restarted, http.StatusConflict)
+				apitest.RequireRefused(t, send(restarted, http.StatusUnprocessableEntity), http.StatusUnprocessableEntity, "KEY_REUSED")
 				if got := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports
 					where issue_key = $1 and run_id = $2 and launch = 1`, rig.Issue.Key, attempt); got != 1 {
 					t.Fatalf("the worker's launch has %d reports after replay and conflict, want one", got)

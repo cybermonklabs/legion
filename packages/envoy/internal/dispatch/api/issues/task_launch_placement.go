@@ -173,7 +173,7 @@ func assignedTaskPullIdentity(ctx context.Context, tx pgx.Tx, issue, project str
 	return workflowstore.ReportPullIdentity{}, conflictingReportPull(&pull, "Dispatch has not recorded the assigned pull in the project's repository")
 }
 
-func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, project string, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
+func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
 	input report.Binding, turn workflowstore.LaunchTurn, opening *report.ResultPullRequest, defaultHead taskLaunchHead, pullHead taskPullHeadReader) (*report.Placement, error) {
 	capabilityRepository, err := taskLaunchCapabilityRepository(workflow, a, "")
 	if err != nil {
@@ -259,7 +259,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, project string, workflo
 			saved.Placement.RepositoryID > 0 && saved.Placement.PullID > 0 {
 			assigned.RepositoryID, assigned.PullID = saved.Placement.RepositoryID, saved.Placement.PullID
 		} else if requiresSignedAssignment {
-			identity, err := assignedTaskPullIdentity(ctx, tx, workflow.Issue, project, *assigned)
+			identity, err := assignedTaskPullIdentity(ctx, tx, workflow.Issue, workflow.Project, *assigned)
 			if err != nil {
 				return nil, err
 			}
