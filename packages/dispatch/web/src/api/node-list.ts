@@ -30,7 +30,7 @@ export const BY_ADDRESS = { include: ["made_by"], limit: NODE_ADDRESSES_MAX } as
 
 export const decisionsOf = (issue: string, view: "spec-marks" | undefined) => ({
   issue,
-  kind: "decision",
+  kind: "decision" as const,
   limit: NODE_PAGE_MAX,
   view,
 });
