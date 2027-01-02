@@ -144,16 +144,33 @@ func LoadForUpdate(ctx context.Context, tx pgx.Tx, id string) (Row, error) {
 	return r, nil
 }
 
+// Reach renders the condition that what the person of login writes about a thing of project reaches session. Each argument is
+// an SQL expression.
+type Reach func(login, session, project string) string
+
 // Reassign moves the check-in of issueKey to the session next where it names the session previous
 // and is not removed, at a takeover of the issue's claim. It keeps the anchor, so the next due time
 // stays, and it starts the assignment of next, so no reminder before the takeover counts toward a
-// silence. It answers one claim_takeover change where it moved the check-in.
-func Reassign(ctx context.Context, tx pgx.Tx, issueKey, previous, next string, now time.Time) ([]model.CheckInChangedPayload, error) {
-	changes, err := changedRows(ctx, tx, `update public.check_ins set session_id = $3, session_since = clock_timestamp(), updated_at = $4
-			where issue_key = $1 and session_id = $2 and state <> 'removed'`,
+// silence. It answers one claim_takeover change where it moved the check-in. Where what the
+// check-in's owner writes on the issue does not reach next, it
+// removes the check-in instead and answers one removed change.
+func Reassign(ctx context.Context, tx pgx.Tx, reaches Reach, issueKey, previous, next string, now time.Time) ([]model.CheckInChangedPayload, error) {
+	changes, err := changedRows(ctx, tx, `with named as (
+				select ci.id as check_in, `+reaches("ci.owner_login", "$3", "i.project_key")+` as moves `+RowFrom+`
+				where ci.issue_key = $1 and ci.session_id = $2 and ci.state <> 'removed')
+			update public.check_ins ci set updated_at = $4,
+				session_id = case when named.moves then $3 else ci.session_id end,
+				session_since = case when named.moves then clock_timestamp() else ci.session_since end,
+				state = case when named.moves then ci.state else 'removed' end
+			from named where ci.id = named.check_in`,
 		model.CheckInChangeClaimTakeover, previous, issueKey, previous, next, now)
 	if err != nil {
 		return nil, fmt.Errorf("move the check-ins of %s from %s to %s: %w", issueKey, previous, next, err)
+	}
+	for index := range changes {
+		if changes[index].State == model.CheckInStateRemoved {
+			changes[index].Change, changes[index].PreviousSessionID = model.CheckInChangeRemoved, ""
+		}
 	}
 	return changes, nil
 }

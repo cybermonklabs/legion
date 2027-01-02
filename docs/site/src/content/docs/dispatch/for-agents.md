@@ -763,6 +763,7 @@ A person turns on, changes, pauses, moves and removes a check-in with `PATCH /ap
   `thread_id` is a comment of the issue, and the check-in takes the thread of that comment.
   Add `prompt` (1 to 4000 characters) or `interval_hours` (1, 2, 4, 12 or 24) to replace the default prompt or the default interval of 2 hours.
   The person who turns it on is its owner.
+  A limited member can name only an agent of theirs of which a login named the issue's project: any other session is one that Dispatch does not know (`400 INVALID_INPUT`).
 - To change it, send only the members to change: `session_id`, `prompt` or `interval_hours`.
 - To pause or resume it, send `"state": "paused"` or `"state": "active"`.
   A resume starts a new interval from now.
