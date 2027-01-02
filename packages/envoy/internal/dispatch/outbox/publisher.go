@@ -1431,9 +1431,10 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows, recipientBatched, closing,
 		recipientTries, recipientTryReasons, rolesend.MaybeStored, recipientTryUnknown, deps.triesOpenedAt, accounted, recipientHanded}
 	var recordedWarnings, leftOpen []int64
-	record := func(q recordQueryer) error {
-		arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
-			graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
+	record := func(q recordQueryer, superseded map[string]struct{}) error {
+		rows := reached.without(superseded)
+		arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, rows.nodes, rows.tuples, rows.claims,
+			graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: rows.batched})
 		if err != nil {
 			return err
 		}
@@ -1532,7 +1533,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		})
 		return q.SendBatch(ctx, batch).Close()
 	}
-	if err := deps.lanes.statement(func() error { return inRaisedEpochs(ctx, deps.Store, &reached, record) }); err != nil {
+	if err := deps.lanes.statement(func() error { return inRaisedEpochs(ctx, deps.Store, reached.epochs, record) }); err != nil {
 		return false, recordedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	deps.EventsPublished.Add(int64(len(events.closed.ids)))
@@ -1552,39 +1553,43 @@ type recordQueryer interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }
 
-func inRaisedEpochs(ctx context.Context, database *store.Store, reached *graphWrite, record func(recordQueryer) error) error {
-	if len(reached.epochs) == 0 {
-		return record(database.Pool)
+func inRaisedEpochs(
+	ctx context.Context, database *store.Store, epochs []roleEpoch, record func(q recordQueryer, superseded map[string]struct{}) error,
+) error {
+	if len(epochs) == 0 {
+		return record(database.Pool, nil)
 	}
 	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if err := raiseEpochs(ctx, tx, reached); err != nil {
-			return err
-		}
-		return record(tx)
-	})
-}
-
-func raiseEpochs(ctx context.Context, tx pgx.Tx, reached *graphWrite) error {
-	keys := make(map[string]string, len(reached.epochs))
-	for _, held := range reached.epochs {
-		claim, err := contracts.RoleClaimOf(held.role)
+		superseded, err := raiseEpochs(ctx, tx, epochs)
 		if err != nil {
 			return err
 		}
+		return record(tx, superseded)
+	})
+}
+
+func raiseEpochs(ctx context.Context, tx pgx.Tx, epochs []roleEpoch) (superseded map[string]struct{}, err error) {
+	keys := make(map[string]string, len(epochs))
+	for _, held := range epochs {
+		claim, err := contracts.RoleClaimOf(held.role)
+		if err != nil {
+			return nil, err
+		}
 		keys[held.role] = claim.Key
 	}
-	slices.SortFunc(reached.epochs, func(a, b roleEpoch) int {
+	slices.SortFunc(epochs, func(a, b roleEpoch) int {
 		return cmp.Or(cmp.Compare(keys[a.role], keys[b.role]), cmp.Compare(b.epoch, a.epoch))
 	})
-	for _, held := range reached.epochs {
+	superseded = map[string]struct{}{}
+	for _, held := range epochs {
 		switch err := rolefence.Raise(ctx, tx, held.role, held.epoch); {
 		case errors.Is(err, rolefence.ErrSuperseded):
-			reached.dropHolder(held.role)
+			superseded[held.role] = struct{}{}
 		case err != nil:
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return superseded, nil
 }
 
 // resolveDestinations gives every event of a batch that has an owner and can be read its envelope

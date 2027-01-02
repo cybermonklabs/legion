@@ -27,8 +27,9 @@
 // read holds a copy back. The controller feed alone waits for a running controller.
 //
 // A copy that the service delivered raises the epoch of its role in the transaction of its record
-// (raiseEpochs). Where a later holder of the role has already acted, the event has still reached the
-// role, and the graph is not told that the former holder holds it.
+// (raiseEpochs). Where no holder took the copy, the record states the holder that was read before the send,
+// and raises the role to the epoch of that read. Where a later holder of the role has already acted, the
+// event has still reached the role, and the graph is not told that the former holder holds it.
 //
 // A copy that the service did not take is a wait of its own event (roleServiceWait), and never an
 // error of the bus: bus.ErrUnavailable says that the bus is away, and stops the batch. A copy that is

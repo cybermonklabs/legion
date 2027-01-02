@@ -97,6 +97,7 @@ type DepsInput struct {
 	PushEndpointOrigins []string
 	EnvoyURL            string
 	EnvoyDirectory      func(*envoy.Client) envoy.Directory
+	RoleHolders         *envoy.RoleReader
 	AgentRelay          acpview.Dial
 	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
 	// none.
@@ -289,6 +290,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		RewriteDefine:            input.RewriteDefine,
 		AskCompare:               input.AskCompare,
 		Envoy:                    directory,
+		RoleHolders:              input.RoleHolders,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		GithubDeps:               gitHub,

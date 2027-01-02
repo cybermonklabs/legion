@@ -13,9 +13,10 @@ import (
 )
 
 type RoleHolderReply struct {
-	route string
-	named bool
-	epoch uint64
+	route      string
+	named      bool
+	ownAttempt bool
+	epoch      uint64
 }
 
 // HeldRole is the verdict on a session that is live and holds route's role under epoch.
@@ -38,6 +39,9 @@ func (r RoleHolderReply) Route() string {
 // Epoch is the one under which the session holds the role, and 0 where it holds none or nobody told its epoch.
 func (r RoleHolderReply) Epoch() uint64 { return r.epoch }
 
+// OwnAttempt is whether the attempt named the session, so that nobody asked who holds the role.
+func (r RoleHolderReply) OwnAttempt() bool { return r.ownAttempt }
+
 func (s *Server) CallerPrincipal(r *http.Request) (string, error) {
 	actor, resolved, err := s.BrokerCredentialActor(r)
 	if err != nil {
@@ -51,8 +55,11 @@ func (s *Server) CallerPrincipal(r *http.Request) (string, error) {
 
 func (s *Server) LookUpRoleHolderReply(ctx context.Context, route string, attemptSession *string, actor model.Actor, actsFor string) (RoleHolderReply, error) {
 	verdict := RoleHolderReply{route: route}
+	if verdict.ownAttempt = attemptSession != nil && *attemptSession == actor.ID; verdict.ownAttempt {
+		return verdict, nil
+	}
 	parsed, err := model.ParseRoute(route)
-	if err != nil || s.Deps.Envoy == nil || (attemptSession != nil && *attemptSession == actor.ID) {
+	if err != nil || s.Deps.Envoy == nil {
 		return verdict, nil
 	}
 	switch parsed.Kind {

@@ -104,6 +104,20 @@ func NewRoleClients(caller RoleCaller, service interface {
 	return sender, reader
 }
 
+// RoleSendID is the publication id of the number-th send of one message to role. Envoy drops a repeat under an id
+// that it stored, and repeats its refusal of one, so a send that has to count anew takes the next number. It fails
+// where role is no name of a role.
+func RoleSendID(dedupeKey, role string, number int) (string, error) {
+	if number <= 1 {
+		return dedupeKey, nil
+	}
+	claim, err := contracts.RoleClaimOf(role)
+	if err != nil {
+		return "", err
+	}
+	return envoybus.KeptAttemptMsgID(dedupeKey, claim.Key, number), nil
+}
+
 // Send makes one try, as rolesend.Sender says. A request that is too large for the service or for the
 // connection, or that the service's contract cannot hold, never leaves and is refused as TooLarge with
 // NeverLeft.

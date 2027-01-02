@@ -5603,13 +5603,15 @@ Such a role goes to the session that held it in the last stored list (`route_ros
 Each new holder of a role gets a higher epoch, and so does each new process of one holder.
 Dispatch stores the epoch beside the session of each attempt for a role (`holder_epoch`), and for each role the highest epoch that has acted (`role_epochs`).
 A reply to a message for the role, a send that ends `delivered` and the record of an event's copy each raise it in their own transaction (`internal/dispatch/rolefence`), whose lock on the role's row puts two of them in order.
+Where no holder took the event's copy, its record names the holder that was read before the send, and raises the role to the epoch of that read.
 An effect with a lower epoch is a former holder's, and does not count as the role's:
 
 - Its reply, or its report that it cannot do the work, is refused with `409 ROLE_HOLDER_SUPERSEDED`, and nothing is written.
 - Its copy has still arrived, so the send ends. The attempt names no session, and the graph no holder.
 
 A holder that has started again has an old epoch on its older messages.
-So before the reply route refuses an epoch that Dispatch stored, it asks the role service: the session that still holds the role answers under its present epoch, and where the role service gives no answer the reply gets `503 ENVOY_UNAVAILABLE`.
+So before the reply route refuses an epoch that Dispatch stored, it asks the role service: the session that still holds the role answers under its present epoch. It asks too where the attempt named the session as the reply came in and names it no more.
+Where the role service gives no answer, or a later claim acts once more while the reply is recorded, the reply gets `503 ENVOY_UNAVAILABLE` and can be sent again.
 An attempt that a build without epochs wrote has none, and is judged without one.
 
 An event's role-recipient row records when its first try began, the reason of the last one that ended nothing, and a try that is still open.

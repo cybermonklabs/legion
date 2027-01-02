@@ -315,33 +315,35 @@ func TestARoleMessageEndsAfterItsLimit(t *testing.T) {
 
 	t.Run("a Retry of the comment's mention is on its way to the role's holder", func(t *testing.T) {
 		t.Parallel()
-		const holder, past = "s-holder", 73 * time.Hour
-		rig := newTriedRig(t, true)
-		rig.exec(t, `update issues set route = $1 where key = $2`, "role:"+rig.route, servedIssue)
-		rig.claim(t, rig.route, "s-former", roleresolution.SessionEntry{SelfSubscribed: true})
-		rig.fail(t)
-		rig.listener.answer(holder, answersModeRefused)
-		comment := createdID(t, "the comment", dispatchAs(t, rig.handler, "POST", "/api/v1/issues/"+servedIssue+"/comments",
-			map[string]any{"body": "For the session.", "mentions": []map[string]any{{"target": "session:" + holder}}}))
-		event := model.Event{ID: eventOfPost(t, rig.database, "comment.created", comment), Type: "comment.created"}
-		first := rig.now()
-		rig.pass(t)
-		rig.pass(t)
-		if len(rig.asked(fmt.Sprint(event.ID))) == 0 {
-			t.Fatal("the role's copy was not tried before the Retry")
-		}
+		atBothValues(t, func(t *testing.T, service bool) {
+			const holder, past = "s-holder", 73 * time.Hour
+			rig := newTriedRig(t, service)
+			rig.exec(t, `update issues set route = $1 where key = $2`, "role:"+rig.route, servedIssue)
+			rig.claimRegisteredAt(t, rig.route, "s-former", 2*roleresolution.GoneHorizon)
+			rig.fail(t)
+			rig.listener.answer(holder, answersModeRefused)
+			comment := createdID(t, "the comment", dispatchAs(t, rig.handler, "POST", "/api/v1/issues/"+servedIssue+"/comments",
+				map[string]any{"body": "For the session.", "mentions": []map[string]any{{"target": "session:" + holder}}}))
+			event := model.Event{ID: eventOfPost(t, rig.database, "comment.created", comment), Type: "comment.created"}
+			first := rig.now()
+			rig.pass(t)
+			rig.pass(t)
+			if rig.sends() == 0 {
+				t.Fatal("the role's copy was not tried before the Retry")
+			}
 
-		rig.take(t)
-		rig.listener.answer(holder, answersOutage)
-		createdAttempt(t, "the Retry", dispatchAs(t, rig.handler, "POST", "/api/v1/comments/"+comment+"/deliveries",
-			map[string]any{"target": "session:" + holder, "delivery": "steer"}))
-		rig.pass(t)
-		if publishedAt(t, rig.database, event.ID) != nil {
-			t.Fatal("the role's copy did not wait for the Retry to the role's holder")
-		}
-		rig.exec(t, `update event_recipients set first_tried_at = first_tried_at - $2::interval where event_id = $1`, event.ID, past)
-		rig.comments = len(undeliveredComments(t, rig.database))
-		rig.requireEventTold(t, event, first.Add(-past), notDelivered, rig.failureWords())
+			rig.take(t)
+			rig.listener.answer(holder, answersOutage)
+			createdAttempt(t, "the Retry", dispatchAs(t, rig.handler, "POST", "/api/v1/comments/"+comment+"/deliveries",
+				map[string]any{"target": "session:" + holder, "delivery": "steer"}))
+			rig.pass(t)
+			if publishedAt(t, rig.database, event.ID) != nil {
+				t.Fatal("the role's copy did not wait for the Retry to the role's holder")
+			}
+			rig.exec(t, `update event_recipients set first_tried_at = first_tried_at - $2::interval where event_id = $1`, event.ID, past)
+			rig.comments = len(undeliveredComments(t, rig.database))
+			rig.requireEventTold(t, event, first.Add(-past), notDelivered, rig.failureWords())
+		})
 	})
 
 	t.Run("a controller feed at listener", func(t *testing.T) {

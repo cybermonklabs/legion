@@ -456,6 +456,7 @@ go_test(
         "role_expiry_kept_end_test.go",
         "role_expiry_terminal_test.go",
         "role_expiry_test.go",
+        "role_fence_test.go",
         "role_forward_late_test.go",
         "role_full_service_test.go",
         "role_holders_test.go",

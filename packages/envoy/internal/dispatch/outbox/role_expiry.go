@@ -674,10 +674,10 @@ func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, rec
 	numbers := make([]int64, 0, len(records))
 	refused := make([]bool, 0, len(records))
 	tooLarge := make([]bool, 0, len(records))
-	var taken graphWrite
+	var epochs []roleEpoch
 	for _, record := range records {
 		if record.epoch != 0 {
-			taken.epochs = append(taken.epochs, roleEpoch{role: record.held.role, epoch: record.epoch})
+			epochs = append(epochs, roleEpoch{role: record.held.role, epoch: record.epoch})
 		}
 		eventIDs = append(eventIDs, record.held.eventID)
 		roles = append(roles, record.held.role)
@@ -709,7 +709,7 @@ func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, rec
 		}
 	}
 	var holds bool
-	err := inRaisedEpochs(ctx, deps.Store, &taken, func(q recordQueryer) error {
+	err := inRaisedEpochs(ctx, deps.Store, epochs, func(q recordQueryer, _ map[string]struct{}) error {
 		return q.QueryRow(ctx, expiryRecordQuery,
 			eventIDs, roles, attempts, claims, outcomes, retryAfter, counted, instance, publisherHold, tryReasons,
 			missed, ends, numbers, refused, tooLarge, newIDEvery).Scan(&holds)

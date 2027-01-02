@@ -75,6 +75,10 @@ func (by roleReplier) epochFor(target, attemptSession, state, session string, st
 	return by.reply.Epoch(), false
 }
 
+func (by roleReplier) lostItsName(attemptSession, session string) bool {
+	return by.reply.OwnAttempt() && !AttemptIsFor(attemptSession, session)
+}
+
 func epochBeside(session, replier string, epoch, stored uint64) uint64 {
 	if session == replier && epoch != 0 {
 		return epoch
@@ -82,7 +86,7 @@ func epochBeside(session, replier string, epoch, stored uint64) uint64 {
 	return stored
 }
 
-func (s *Server) answerForRole(ctx context.Context, actor model.Actor, by roleReplier, answer func(by roleReplier) (superseded string)) error {
+func (s *Server) answerForRole(ctx context.Context, actor model.Actor, by roleReplier, answer func(by roleReplier) (unsettled string)) error {
 	role := answer(by)
 	if role == "" {
 		return nil
@@ -90,10 +94,9 @@ func (s *Server) answerForRole(ctx context.Context, actor model.Actor, by roleRe
 	route := "role:" + role
 	holder, err := s.Deps.Envoy.Role(ctx, role)
 	switch {
-	case errors.Is(err, dispatchenvoy.ErrNoRoleHolder):
-	case err != nil:
+	case err != nil && !errors.Is(err, dispatchenvoy.ErrNoRoleHolder):
 		return s.RoleHolderUnread(ctx, route, err)
-	case holder.SessionID == actor.ID && holder.State == dispatchenvoy.StateLive:
+	case err == nil && holder.SessionID == actor.ID && holder.State == dispatchenvoy.StateLive:
 		if answer(roleReplier{
 			reply: core.HeldRole(route, holder.HolderEpoch),
 			kept:  KeptRoleReplier{target: route, holder: actor.ID, epoch: holder.HolderEpoch},
@@ -101,9 +104,13 @@ func (s *Server) answerForRole(ctx context.Context, actor model.Actor, by roleRe
 		}) == "" {
 			return nil
 		}
+		return core.Errorf(apicode.EnvoyUnavailable,
+			"a later claim of %s acted for it while Dispatch recorded this answer, so Dispatch cannot tell whether this session still holds it; send the answer again", route)
+	case by.reply.OwnAttempt() && answer(roleReplier{}) == "":
+		return nil
 	}
 	return core.Errorf(apicode.RoleHolderSuperseded,
-		"another session has held %s and acted for it since this session did, so this answer is not the role's", route)
+		"a later claim of %s has acted for it, and this session does not hold it now, so this answer is not the role's", route)
 }
 
 func (s *Server) heldEpoch(target string, epoch uint64) uint64 {

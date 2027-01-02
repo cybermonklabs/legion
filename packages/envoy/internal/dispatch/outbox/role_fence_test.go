@@ -1,10 +1,9 @@
-package rolefence_test
+package outbox
 
 import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 
@@ -16,11 +15,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func TestMain(m *testing.M) {
-	os.Exit(storetest.Main(m))
-}
-
-func begin(t *testing.T, database *store.Store) pgx.Tx {
+func beginEffect(t *testing.T, database *store.Store) pgx.Tx {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -30,23 +25,23 @@ func begin(t *testing.T, database *store.Store) pgx.Tx {
 	return tx
 }
 
-func commit(t *testing.T, tx pgx.Tx) {
+func commitEffect(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatalf("commit the effect: %v", err)
 	}
 }
 
-func raise(t *testing.T, database *store.Store, role string, epoch uint64) error {
+func raiseOnce(t *testing.T, database *store.Store, role string, epoch uint64) error {
 	t.Helper()
-	tx := begin(t, database)
+	tx := beginEffect(t, database)
 	if err := rolefence.Raise(t.Context(), tx, role, epoch); err != nil {
 		if rollback := tx.Rollback(t.Context()); rollback != nil {
 			t.Fatalf("roll the effect back: %v", rollback)
 		}
 		return err
 	}
-	commit(t, tx)
+	commitEffect(t, tx)
 	return nil
 }
 
@@ -68,13 +63,6 @@ func storedEpochs(t *testing.T, database *store.Store) map[string]uint64 {
 	return epochs
 }
 
-func requireEpoch(t *testing.T, database *store.Store, role string, want uint64) {
-	t.Helper()
-	if got := storedEpochs(t, database)[role]; got != want {
-		t.Errorf("the stored epoch of %s is %d, want %d", role, got, want)
-	}
-}
-
 func TestRaiseKeepsTheHighestEpoch(t *testing.T) {
 	t.Parallel()
 
@@ -93,11 +81,11 @@ func TestRaiseKeepsTheHighestEpoch(t *testing.T) {
 			{"a lower one", 6, true, 7},
 			{"the highest again", 7, false, 7},
 		} {
-			err := raise(t, database, "reviewer", step.epoch)
+			err := raiseOnce(t, database, "reviewer", step.epoch)
 			if superseded := errors.Is(err, rolefence.ErrSuperseded); superseded != step.superseded || (err != nil && !superseded) {
 				t.Errorf("%s, %d, answers %v, want it superseded: %t", step.what, step.epoch, err, step.superseded)
 			}
-			requireEpoch(t, database, "reviewer", step.stored)
+			requireRoleEpoch(t, database, "reviewer", step.stored)
 		}
 	})
 
@@ -115,10 +103,10 @@ func TestRaiseKeepsTheHighestEpoch(t *testing.T) {
 		t.Run(second.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
-			if err := raise(t, database, "reviewer", 7); err != nil {
+			if err := raiseOnce(t, database, "reviewer", 7); err != nil {
 				t.Fatalf("raise the role before the two effects: %v", err)
 			}
-			first, other := begin(t, database), begin(t, database)
+			first, other := beginEffect(t, database), beginEffect(t, database)
 			if err := rolefence.Raise(t.Context(), first, "reviewer", 9); err != nil {
 				t.Fatalf("the first effect: %v", err)
 			}
@@ -136,16 +124,16 @@ func TestRaiseKeepsTheHighestEpoch(t *testing.T) {
 					t.Fatalf("roll the first effect back: %v", err)
 				}
 			} else {
-				commit(t, first)
+				commitEffect(t, first)
 			}
 			err := <-answered
 			if superseded := errors.Is(err, rolefence.ErrSuperseded); superseded != second.superseded || (err != nil && !superseded) {
 				t.Errorf("the second effect answers %v, want it superseded: %t", err, second.superseded)
 			}
 			if err == nil {
-				commit(t, other)
+				commitEffect(t, other)
 			}
-			requireEpoch(t, database, "reviewer", second.stored)
+			requireRoleEpoch(t, database, "reviewer", second.stored)
 		})
 	}
 
@@ -157,25 +145,25 @@ func TestRaiseKeepsTheHighestEpoch(t *testing.T) {
 			fmt.Fprintf(&name, "%x", sha256.Sum256([]byte{byte(index)}))
 		}
 		role := name.String()[:native.RoleMaxBytes]
-		if err := raise(t, database, role, 7); err != nil {
+		if err := raiseOnce(t, database, role, 7); err != nil {
 			t.Fatalf("raise a role whose name has %d bytes: %v", len(role), err)
 		}
-		if err := raise(t, database, role, 6); !errors.Is(err, rolefence.ErrSuperseded) {
+		if err := raiseOnce(t, database, role, 6); !errors.Is(err, rolefence.ErrSuperseded) {
 			t.Errorf("a lower epoch answers %v, want it superseded", err)
 		}
-		requireEpoch(t, database, role, 7)
+		requireRoleEpoch(t, database, role, 7)
 	})
 
 	t.Run("two forms of one role's name", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
-		if err := raise(t, database, "_.reviewer", 7); err != nil {
+		if err := raiseOnce(t, database, "_.reviewer", 7); err != nil {
 			t.Fatalf("raise the role under its form with a project: %v", err)
 		}
-		if err := raise(t, database, "reviewer", 6); !errors.Is(err, rolefence.ErrSuperseded) {
+		if err := raiseOnce(t, database, "reviewer", 6); !errors.Is(err, rolefence.ErrSuperseded) {
 			t.Errorf("a lower epoch under the role's other form answers %v, want it superseded", err)
 		}
-		if err := raise(t, database, "INFRA.reviewer", 6); err != nil {
+		if err := raiseOnce(t, database, "INFRA.reviewer", 6); err != nil {
 			t.Errorf("a lower epoch for the role of that name in a project answers %v, want it stored: it is another role", err)
 		}
 		if got := storedEpochs(t, database); len(got) != 2 || got["reviewer"] != 7 || got["INFRA.reviewer"] != 6 {

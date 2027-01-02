@@ -173,11 +173,7 @@ func readExpiryNotice(ctx context.Context, reader KeptLaneReader, stored bus.Sto
 		read.refusal = fmt.Errorf("its role %q is no role name", notice.Role)
 	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
 		read.refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.Subject, notice.Role)
-	case notice.FinalReason != "":
-		if own := events.EnvelopeEventID(read.eventID); notice.CopyKind() == bus.KeptCopyOutbox && notice.DedupeKey != own {
-			read.refusal = fmt.Errorf("its dedupe key %q is not that of its event, %q", notice.DedupeKey, own)
-		}
-	default:
+	case notice.FinalReason == "":
 		reason, err := noticedCopy(ctx, reader, stored, notice)
 		if err != nil {
 			return expiryNotice{}, err
@@ -216,8 +212,14 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 				if err != nil {
 					return holderWrite{}, err
 				}
+				known, err := keyOfEventsCopy(ctx, tx, eventID, notice)
+				if err != nil {
+					return holderWrite{}, err
+				}
 				if !routed {
 					refusal = fmt.Errorf("event %d was never routed to role %s", eventID, notice.Role)
+				} else if !known {
+					refusal = fmt.Errorf("its dedupe key %q is that of no copy of event %d for role %s", notice.DedupeKey, eventID, notice.Role)
 				} else if written.commitComment, err = recordExpiry(ctx, deps, tx, eventID, notice, eventType == model.ControllerFeedEventType); err != nil {
 					return holderWrite{}, err
 				}
@@ -446,6 +448,16 @@ func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uin
 
 func copyOfEvent(item contracts.Envelope, key string, want bus.KeptCopyKind, sourceEventID, dedupeKey string) bool {
 	return bus.ClassifyKeptCopy(item) == want && item.SourceEventID == sourceEventID && key == dedupeKey
+}
+
+func keyOfEventsCopy(ctx context.Context, tx pgx.Tx, eventID int64, notice bus.KeptCopyExpiry) (known bool, err error) {
+	if notice.FinalReason == "" || notice.DedupeKey == events.EnvelopeEventID(eventID) {
+		return true, nil
+	}
+	err = tx.QueryRow(ctx, `
+		select exists (select 1 from outbox_role_copy_expiries where event_id = $1 and role = $2 and dedupe_key = $3)
+	`, eventID, notice.Role, notice.DedupeKey).Scan(&known)
+	return known, err
 }
 
 func routedEventToRole(ctx context.Context, tx pgx.Tx, eventID int64, role string) (eventType string, routed bool, err error) {

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleresolution"
@@ -182,6 +184,101 @@ func TestALateAnswerNamesNoFormerHolder(t *testing.T) {
 		requireRoleOfSession(t, rig.database, former, "")
 		requireRoleEpoch(t, rig.database, movedRole, 6)
 	})
+}
+
+func TestAReadOfAHolderCountsAsItsEpoch(t *testing.T) {
+	t.Parallel()
+	const role, holder = "read-role", "ses_read_holder"
+	for _, row := range []struct {
+		name          string
+		before, after uint64
+		holds         string
+	}{
+		{"the present holder", 5, 7, holder},
+		{"a former holder", 9, 9, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoleRig(t)
+			raiseRole(t, rig.database, role, row.before)
+			deps := rig.deps()
+			deps.RoleSender = sendsRoles(func(rolesend.Request) rolesend.Answer {
+				return rolesend.Answer{Outcome: rolesend.Stored, EventID: "stored"}
+			})
+			deps.roleHolder = func(context.Context, string) (roleresolution.Resolution, error) {
+				return roleresolution.Resolution{State: roleresolution.Live, Holder: holder, HolderEpoch: 7}, nil
+			}
+			event := eventForRoles(t, rig, role)
+			holding(t, deps).scan(t.Context(), unfenced{})
+
+			if publishedAt(t, rig.database, event.ID) == nil {
+				t.Error("the event is still owed, want it settled")
+			}
+			if got := currentHolder(t, rig.database, role); got != row.holds {
+				t.Errorf("%s is held by %q, want %q", role, got, row.holds)
+			}
+			requireRoleOfSession(t, rig.database, holder, map[bool]string{true: role}[row.holds != ""])
+			requireRoleEpoch(t, rig.database, role, row.after)
+		})
+	}
+}
+
+func sentForRole(event int64, role string, answer rolesend.Answer) *batchEvent {
+	forward := &roleForward{resolvedAt: fixtureTime, service: &serviceSend{role: role}}
+	forward.service.answered.Store(&serviceAnswer{Answer: answer, at: fixtureTime})
+	return &batchEvent{
+		pendingEvent:   pendingEvent{event: model.Event{ID: event}},
+		destinationsOf: []destination{{subject: subjectnamestest.RoleTopic(role), role: role, forward: forward}},
+	}
+}
+
+func TestTheFormerHolderOfARoleKeepsItsOwnPlace(t *testing.T) {
+	t.Parallel()
+	const movedRole, steadyRole, former = "moved-role", "steady-role", "ses_former"
+	mentioned := model.CommentDeliveryEvent.New(model.Event{IssueKey: new("T-1")}, graphWriter, model.CommentDeliveryEventPayload{
+		CommentID: "0b6c7d2e-5a1f-4c3b-9d8e-7f6a5b4c3d2e", Target: "session:" + former, State: model.DeliveryStateSent, Attempt: 1, SessionID: new(former),
+	})
+	mentioned.ID = 9480011
+	for _, row := range []struct {
+		name              string
+		beside            *batchEvent
+		partOf, pageOwner string
+	}{
+		{"it holds another role", sentForRole(9480011, steadyRole, deliveredAt(former, 9)), steadyRole, ""},
+		{"a mention reached it", &batchEvent{pendingEvent: pendingEvent{event: mentioned}}, "", former},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			deps := Deps{Store: database}
+			deps.lanes = newLanes(func() {})
+			raiseRole(t, database, movedRole, 6)
+			batch := []*batchEvent{sentForRole(9480010, movedRole, deliveredAt(former, 5)), row.beside}
+			reads, err := readGraphFacts(t.Context(), deps, batch)
+			if err != nil {
+				t.Fatalf("read the graph facts of the batch: %v", err)
+			}
+			if _, _, err := recordBatch(t.Context(), deps, []outcome{{id: 9480010, state: released}, {id: 9480011, state: released}},
+				uuid.New(), deliveredGraph(batch, reads, fixtureTime)); err != nil {
+				t.Fatalf("record the batch: %v", err)
+			}
+			if holder := currentHolder(t, database, movedRole); holder != "" {
+				t.Errorf("%s is held by %q, want nobody", movedRole, holder)
+			}
+			requireRoleOfSession(t, database, former, row.partOf)
+			pages, err := graphstore.CurrentOut(t.Context(), database.Pool, graphstore.KindPage, graphstore.SessionPageID(former), []string{graphstore.TuplePartOf})
+			if err != nil {
+				t.Fatalf("read whose page the session's is: %v", err)
+			}
+			owner := ""
+			if len(pages) != 0 {
+				owner = pages[0].ToID
+			}
+			if owner != row.pageOwner {
+				t.Errorf("the page of %s is part of %q, want %q", former, owner, row.pageOwner)
+			}
+		})
+	}
 }
 
 func TestABatchRaisesItsRolesInTheOrderOfTheirKeys(t *testing.T) {

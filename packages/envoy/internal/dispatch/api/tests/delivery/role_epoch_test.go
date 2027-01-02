@@ -184,6 +184,63 @@ func TestARoleReplyRaisesTheEpoch(t *testing.T) {
 				})
 			}
 
+			for _, now := range []struct {
+				holder string
+				status int
+				code   string
+			}{
+				{formerHolder, http.StatusCreated, ""},
+				{laterHolder, http.StatusForbidden, "REPLY_FORBIDDEN"},
+			} {
+				run("a late answer takes the name off the attempt, and "+now.holder+" holds the role now", func(t *testing.T) {
+					rig.reads.setAt(holds(formerHolder, "steer"), 5)
+					rig.sender.tell(unavailable, rolesend.Answer{Outcome: rolesend.Delivered, Holder: formerHolder, HolderEpoch: 5})
+					post := rig.seed(t, kind)
+					requireRelayed(t, rig.server, post.ID)
+					if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStatePending || got.session != formerHolder {
+						t.Fatalf("the attempt is %+v, want it pending and naming the holder that was read", got)
+					}
+					rig.acts(t, now.holder, 7)
+					hold, err := rig.database.Pool.Begin(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer hold.Rollback(context.Background())
+					if _, err := rig.server.LockIssue(t.Context(), hold, rig.issue); err != nil {
+						t.Fatalf("hold the issue: %v", err)
+					}
+					relayed := make(chan error, 1)
+					intent := testserver.IntentOfPost(t, rig.database, post.ID)
+					go func() {
+						_, err := api.ServerBackgroundForTest(rig.server).RelayIntent(context.WithoutCancel(t.Context()), intent, nil, model.Fence{})
+						relayed <- err
+					}()
+					storetest.WaitForLockWaiters(t, hold, 1)
+					answered := make(chan *httptest.ResponseRecorder, 1)
+					go func() { answered <- rig.reply(t, post, formerHolder, 1, map[string]any{"body": "Done."}) }()
+					apitest.AwaitMarkTurnPlaces(t, rig.database, hold, 1, 1, answered)
+					if err := hold.Rollback(t.Context()); err != nil {
+						t.Fatalf("let the issue go: %v", err)
+					}
+					if err := testwait.Receive(t, "the late answer to be recorded", relayed); err != nil {
+						t.Fatalf("relay the %s again: %v", kind, err)
+					}
+					requireAnswer(t, "the answer of the session that the attempt named", testwait.Receive(t, "the reply to end", answered), now.status, now.code)
+					rig.requireEpoch(t, 7)
+				})
+			}
+
+			run("a later claim acts twice while the holder answers", func(t *testing.T) {
+				post := rig.deliver(t, kind, formerHolder, 5)
+				rig.acts(t, laterHolder, 8)
+				rig.reads.setAt(holds(formerHolder, "steer"), 7)
+				requireAnswer(t, "the answer of a session whose claim was read before the last one", rig.reply(t, post, formerHolder, 1, map[string]any{"body": "Done."}), http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE")
+				rig.requireEpoch(t, 8)
+				rig.reads.setAt(holds(formerHolder, "steer"), 9)
+				requireAnswer(t, "the same answer again", rig.reply(t, post, formerHolder, 1, map[string]any{"body": "Done."}), http.StatusCreated, "")
+				rig.requireEpoch(t, 9)
+			})
+
 			run("nobody can say who holds the role", func(t *testing.T) {
 				post := rig.deliver(t, kind, formerHolder, 5)
 				rig.acts(t, laterHolder, 6)

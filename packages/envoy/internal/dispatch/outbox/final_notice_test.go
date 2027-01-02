@@ -202,6 +202,27 @@ func TestAFinalNoticeEndsACopyOfTheService(t *testing.T) {
 		}
 	})
 
+	t.Run("a takeover's copy that was kept again", func(t *testing.T) {
+		t.Parallel()
+		rig := newRig(t)
+		rig.told.tell(answers["stored for nobody"])
+		event := rig.event(t)
+		rig.pass(t)
+		taken := rig.asked(fmt.Sprint(event.ID))[0].Envelope
+		taken.DedupeKey = envoybustest.TakenFrameDedupeKey(taken.DedupeKey, "dispatch", 7)
+		if err := rig.client.PublishStoredAs(t.Context(), envoybustest.KeptRoleSubject(rig.route), taken, "takeover-of-"+taken.DedupeKey); err != nil {
+			t.Fatalf("store the takeover's copy: %v", err)
+		}
+		expire(t, rig.client, rig.route, keptLane(t, rig.client, rig.route)[0])
+		rig.outbox.passKeptExpiries(t.Context(), unfenced{})
+		asked := rig.asked(fmt.Sprint(event.ID))
+		if len(asked) != 2 || asked[1].Envelope.DedupeKey != taken.DedupeKey {
+			t.Fatalf("the event was asked for as %+v, want its own copy and the takeover's, kept again", asked)
+		}
+		rig.notify(t, finalNoticeOf(t, asked[1], "expired"))
+		rig.requireEventTold(t, event, rig.now(), ofEvent["expired"]...)
+	})
+
 	t.Run("a notice of no copy of Dispatch's", func(t *testing.T) {
 		t.Parallel()
 		rig := newRig(t)

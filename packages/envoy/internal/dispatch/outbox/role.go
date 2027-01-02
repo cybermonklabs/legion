@@ -71,6 +71,7 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 type roleForward struct {
 	project     string
 	holder      string
+	holderEpoch uint64
 	keptFor     string
 	skip        string
 	err         error
@@ -132,6 +133,7 @@ func eventRoleForward(deps Deps, event *batchEvent, role string, result roleReso
 		if result.resolution.State == roleresolution.Unclaimed && roleresolution.Valid(role) {
 			forward.skip = ""
 		}
+		forward.holderEpoch = result.resolution.HolderEpoch
 		return throughRoleService(event.event, role, forward)
 	}
 	return forward

@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -67,8 +68,8 @@ func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome
 		s.Log().Warn("dispatch: a message is too large for the role service, so it goes out again with the payload left out",
 			"role", role, "idempotency_key", d.idempotencyKey)
 		request.Envelope.Payload = model.StandInFrame(request.Envelope.Payload)
-		if !answer.NeverLeft {
-			request.PublicationID = repeatedPublicationID(envelope.DedupeKey, role)
+		if next, err := dispatchenvoy.RoleSendID(envelope.DedupeKey, role, 2); err == nil && !answer.NeverLeft {
+			request.PublicationID = next
 		}
 		sentAt = time.Now()
 		answer = s.Deps.RoleSender.Send(ctx, request)
@@ -86,14 +87,6 @@ func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome
 		outcome.failure = rolesend.TellAnswer("", answer).Failure
 	}
 	return outcome
-}
-
-func repeatedPublicationID(dedupeKey, role string) string {
-	claim, err := contracts.RoleClaimOf(role)
-	if err != nil {
-		return dedupeKey
-	}
-	return envoybus.KeptAttemptMsgID(dedupeKey, claim.Key, 2)
 }
 
 func rolePostEnvelope(d resolvedDelivery, role string) contracts.Envelope {

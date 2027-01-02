@@ -78,7 +78,7 @@ var (
 )
 
 var (
-	RoleHolderSuperseded = both("ROLE_HOLDER_SUPERSEDED", http.StatusConflict, "Another session has taken over the role and acted for it, so this session's answer is not the role's. Nothing is written.")
+	RoleHolderSuperseded = both("ROLE_HOLDER_SUPERSEDED", http.StatusConflict, "A later claim of the role has acted for it, and this session does not hold the role now, so its answer is not the role's. Nothing is written.")
 )
 
 var (

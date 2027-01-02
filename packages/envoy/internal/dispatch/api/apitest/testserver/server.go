@@ -205,6 +205,7 @@ type TestServerOptions struct {
 	IdentityCacheOff       bool
 	EnvoyURL               string
 	EnvoyDirectory         func(*envoy.Client) envoy.Directory
+	RoleHolders            *envoy.RoleReader
 	EnvoyTimeout           time.Duration
 	Logger                 *slog.Logger
 	Files                  files.Store
@@ -408,6 +409,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
 		EnvoyDirectory:         options.EnvoyDirectory,
+		RoleHolders:            options.RoleHolders,
 		EnvoyTimeout:           options.EnvoyTimeout,
 		EnvoyAccountTokenFile:  apitest.TestEnvoyAccountTokenFile(t, options.EnvoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.TakeoverWindow, apitest.TestTakeoverWindow),

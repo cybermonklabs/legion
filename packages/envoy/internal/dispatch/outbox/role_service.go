@@ -10,8 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 )
@@ -34,7 +34,7 @@ func throughRoleService(event model.Event, role string, forward *roleForward) *r
 		return forward
 	}
 	second, _ := model.SecondIssue(event)
-	return &roleForward{holder: forward.holder, resolvedAt: forward.resolvedAt, service: &serviceSend{
+	return &roleForward{holder: forward.holder, holderEpoch: forward.holderEpoch, resolvedAt: forward.resolvedAt, service: &serviceSend{
 		role: role, connectedOnly: feed, projects: rolesend.Projects(event.Project, second),
 	}}
 }
@@ -43,13 +43,9 @@ func (f *roleForward) sendThroughRoleService(ctx context.Context, deps Deps, ite
 	send := f.service
 	send.answered.Store(nil)
 	item.MentionDedupeKeys = f.settledKeys
-	publicationID := item.DedupeKey
-	if f.keepAttempt > 1 {
-		claim, err := contracts.RoleClaimOf(send.role)
-		if err != nil {
-			return failedAnswer(err)
-		}
-		publicationID = envoybus.KeptAttemptMsgID(item.DedupeKey, claim.Key, f.keepAttempt)
+	publicationID, err := dispatchenvoy.RoleSendID(item.DedupeKey, send.role, f.keepAttempt)
+	if err != nil {
+		return failedAnswer(err)
 	}
 	answer := make(chan error, 1)
 	go func() {

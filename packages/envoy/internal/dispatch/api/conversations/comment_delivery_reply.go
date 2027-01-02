@@ -247,7 +247,7 @@ func (s *Server) commentReplier(r *http.Request, actor model.Actor, input Commen
 
 func (s *Server) answerCommentAttempt(
 	w http.ResponseWriter, r *http.Request, input CommentReplyInput, actor model.Actor, followUp bool, by roleReplier,
-) (superseded string) {
+) (unsettled string) {
 	tx, comment, lock, err := s.beginStoredCommentWrite(r.Context(), r.PathValue("id"), nil)
 	if err != nil {
 		if core.Unaddressed(err) {
@@ -287,13 +287,16 @@ func (s *Server) answerCommentAttempt(
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if s.throughRoleService(attempt.Target, false) && by.lostItsName(core.Deref(attempt.SessionID), actor.ID) {
+		return routeRole(attempt.Target)
+	}
 	epoch, takesKept := by.epochFor(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID, storedEpoch)
 	epoch = s.heldEpoch(attempt.Target, epoch)
-	if superseded, err = s.raiseRole(r.Context(), tx, attempt.Target, epoch); err != nil {
+	if unsettled, err = s.raiseRole(r.Context(), tx, attempt.Target, epoch); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if superseded != "" {
+	if unsettled != "" {
 		return
 	}
 	pinnedKept := false
