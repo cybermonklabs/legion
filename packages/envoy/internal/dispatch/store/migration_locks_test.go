@@ -145,6 +145,35 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"events": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 		},
 		"20270101230813_drop_event_delivery_rollout": {},
+		"20270102051855_graph_tuples_moved_links_in": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
+	}
+
+	wantAboveAccessRead["20261230200008_comments_broadcast_id_fkey"] = map[string][]string{
+		"broadcasts": {"ShareRowExclusiveLock"},
+		"comments":   {"ShareRowExclusiveLock"},
+	}
+	wantAboveAccessRead["20261230200016_comments_moved"] = map[string][]string{
+		"comments": {"AccessExclusiveLock"},
+	}
+	wantAboveAccessRead["20261230200017_comments_answer_target"] = map[string][]string{
+		"comments": {"AccessExclusiveLock"},
+	}
+	wantAboveAccessRead["20270101182000_comment_note"] = map[string][]string{
+		"comments": {"AccessExclusiveLock", "ShareUpdateExclusiveLock"},
+	}
+	wantAboveAccessRead["20261230200104_message_bridge"] = map[string][]string{
+		"ask_rewrites":                {"ShareRowExclusiveLock"},
+		"comment_deliveries":          {"ShareRowExclusiveLock"},
+		"comments":                    {"ShareRowExclusiveLock"},
+		"going_request_posts":         {"ShareRowExclusiveLock"},
+		"item_person_mentions":        {"ShareRowExclusiveLock"},
+		"message_deliveries":          {"ShareRowExclusiveLock"},
+		"message_send_request_keys":   {"ShareRowExclusiveLock"},
+		"messages":                    {"ShareRowExclusiveLock"},
+		"post_body_history":           {"ShareRowExclusiveLock"},
+		"user_agent_thread_dismissed": {"ShareRowExclusiveLock"},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

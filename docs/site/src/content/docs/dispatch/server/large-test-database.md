@@ -8,6 +8,7 @@ Do not start a server to migrate the measurement database: its text tree fill ca
 For comparisons across commits, migrate with the build being measured and pass `--no-migrate` to the seed, which needs the schema of its own build or of a later one and refuses an older one.
 Fill both databases with the seed of the older of the two builds.
 Keep the profile, the scale and the seed's build the same for before-and-after measurements: the fixed random seed and base time make the generated corpus comparable.
+A post of an issue thread is an issue comment, a root or a reply in its root's thread, so the seed writes no message.
 The seed's Legion counts follow production's for each issue that Legion worked, so that the largest project's admission page at `--scale 1` is at least as large as production INFRA's was.
 
 ```sh
@@ -88,6 +89,8 @@ Check the response bodies of the same requests, except the four Inbox reads and 
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
 go test $(packages/envoy/scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
 ```
+
+To refresh the baseline after a change that moves an answer on purpose, run the check from `packages/envoy/internal/dispatch/api` with `-args -expert-press-update <head>`: it rewrites in `testdata/expert_press_baseline.json` only the cases whose bytes differ, recording `<head>` for each, and its diff is what to read before keeping it.
 
 For the negative control, add `-args -expert-press-drop-claimant`.
 The browser ask read must fail the byte comparison because the control removes its `claimant` field.
