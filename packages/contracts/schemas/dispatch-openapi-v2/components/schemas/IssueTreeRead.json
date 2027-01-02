@@ -44,6 +44,9 @@
     "may_write": {
       "type": "boolean"
     },
+    "may_write_criteria": {
+      "type": "boolean"
+    },
     "nodes": {
       "items": {
         "$ref": "#/components/schemas/IssueTreeNode"
