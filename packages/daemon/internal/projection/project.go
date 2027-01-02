@@ -222,6 +222,14 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 		phases := rows.phases[issue.Key]
 		issueRuns := runsByIssue[issue.Key]
 		for _, run := range issueRuns {
+			if rows.imported[issue.Key] && run.Wait != nil {
+				var receipt record.RunWait
+				if err := in.Tx.QueryRow(ctx, `select run->'declared_wait' from task_workflow_imports i
+					cross join lateral jsonb_array_elements(i.legacy->'runs') as legacy(run)
+					where i.issue = $1 and run->'declared_wait'->>'id' = $2`, issue.Key, run.Wait.ID).Scan(&receipt); err == nil {
+					run.Wait = &receipt
+				}
+			}
 			if run.Wait == nil || run.Wait.EndedAt != nil {
 				continue
 			}
