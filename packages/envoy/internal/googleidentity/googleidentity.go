@@ -37,9 +37,17 @@ var dial = (&net.Dialer{}).DialContext
 
 var expiryClock clock.Clock = clock.Real()
 
+<<<<<<< HEAD
 // TokenWithEnv reads the identity token from the metadata host that getenv gives for
 // MetadataHostVar. Each program passes its own settings reader; the envoy program passes the
 // clikit accessor.
+=======
+func Token(ctx context.Context, audience string) (string, error) {
+	return TokenWithEnv(ctx, audience, os.Getenv)
+}
+
+// TokenWithEnv reads the identity token from the metadata host selected by getenv.
+>>>>>>> b79892a6e63e4e59d184ec3ba02194f9eebe43dd
 func TokenWithEnv(ctx context.Context, audience string, getenv func(string) string) (string, error) {
 	host := metadataHost(getenv)
 	callURL := metadataURL(host, identityPath) + "?audience=" + url.QueryEscape(audience) + "&format=full"
@@ -110,7 +118,20 @@ func ProbeWithEnv(ctx context.Context, getenv func(string) string) (string, erro
 	return ProbeOnWithEnv(ctx, clock.Real(), getenv)
 }
 
+<<<<<<< HEAD
 func ProbeOnWithEnv(ctx context.Context, clk clock.Clock, getenv func(string) string) (string, error) {
+=======
+// ProbeWithEnv reads the default service account from the metadata host selected by getenv.
+func ProbeWithEnv(ctx context.Context, getenv func(string) string) (string, error) {
+	return probe(ctx, clock.Real(), getenv)
+}
+
+func ProbeOn(ctx context.Context, clk clock.Clock) (string, error) {
+	return probe(ctx, clk, os.Getenv)
+}
+
+func probe(ctx context.Context, clk clock.Clock, getenv func(string) string) (string, error) {
+>>>>>>> b79892a6e63e4e59d184ec3ba02194f9eebe43dd
 	host := metadataHost(getenv)
 	callURL, at := metadataURL(host, emailPath), server(host)
 	probeCtx, cancel := clk.WithTimeout(ctx, probeTimeout)
@@ -161,7 +182,11 @@ type metadataTokenSource struct {
 }
 
 func (s metadataTokenSource) Token() (*oauth2.Token, error) {
+<<<<<<< HEAD
 	host := metadataHost(s.getenv)
+=======
+	host := metadataHost(os.Getenv)
+>>>>>>> b79892a6e63e4e59d184ec3ba02194f9eebe43dd
 	callURL, at := metadataURL(host, tokenPath), server(host)
 	ctx, cancel := s.clk.WithTimeout(context.Background(), tokenTimeout)
 	defer cancel()

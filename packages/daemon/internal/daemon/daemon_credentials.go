@@ -251,7 +251,7 @@ func renewBrokerCredential(ctx context.Context, client *cipherclient.Client, hel
 
 func daemonBrokerClient(cfg config.Config, why string, getenv func(string) string, log *slog.Logger) (*cipherclient.Client, cipheraddr.Address, error) {
 	RecordBrokerTLSTimeouts(tlsTimeouts)
-	identity, err := cipherclient.MachineIdentity(getenv)
+	identity, err := cipherclient.OwnKeyIdentity(getenv, "the Legion daemon's own broker credential")
 	if err != nil {
 		return nil, cipheraddr.Address{}, fmt.Errorf("%s, so the daemon trades its own pod identity for its broker credential: %w", why, err)
 	}
@@ -264,7 +264,7 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 		return nil, cipheraddr.Address{}, fmt.Errorf("%s, so the daemon trades its own pod identity for its broker credential, and %s names no secrets broker to trade it at",
 			why, cipherclient.BrokerURLVar)
 	}
-	key, err := cipherclient.MachineKey(getenv)
+	key, err := cipherclient.OwnKeyMachineKey(getenv, "the Legion daemon's own broker credential")
 	if err != nil {
 		return nil, cipheraddr.Address{}, fmt.Errorf("%s: the key the daemon's trade proves: %w", why, err)
 	}

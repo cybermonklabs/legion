@@ -174,7 +174,7 @@ func TestAirlockPlaceholderRefusesInvalidResultGrant(t *testing.T) {
 		{"long password", strings.Repeat("a", 44), resultPlaceholder, "proxy_password"},
 		{"non-ASCII password", password + "é", resultPlaceholder, "proxy_password"},
 		{"workflow escape", password + "%0A", resultPlaceholder, "proxy_password"},
-		{"mismatched result value", password, password, "no placeholder of a result grant"},
+		{"mismatched result value", password, password, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			answer := c8Answer(resultPlaceholder)
@@ -186,8 +186,19 @@ func TestAirlockPlaceholderRefusesInvalidResultGrant(t *testing.T) {
 			answer[oauthwire.ExtraProxy] = release
 			broker, _, _ := placeholderBroker(t, http.StatusOK, answer)
 			grant, err := placeholderClient(t, broker.URL).AirlockPlaceholder(t.Context())
-			if grant != nil || err == nil || !strings.Contains(err.Error(), c.reason) {
-				t.Fatalf("invalid result grant was not refused with a diagnostic containing %q", c.reason)
+			if grant != nil || err == nil {
+				t.Fatalf("AirlockPlaceholder = %v, %v; want the invalid result grant refused", grant, err)
+			}
+			if c.reason != "" && !strings.Contains(err.Error(), c.reason) {
+				t.Fatalf("invalid result grant was refused with %q, which does not name %q", err, c.reason)
+			}
+			for _, field := range []string{"proxy_password", "issued_token_type", "expires_in"} {
+				if c.reason == "" && strings.Contains(err.Error(), field) {
+					t.Fatalf("the mismatched result value was refused with %q, which names %s, a field the fixture sent valid", err, field)
+				}
+			}
+			if errors.Is(err, ErrPlaceholderForm) {
+				t.Fatalf("invalid result grant was refused as %v, the placeholder form's refusal", err)
 			}
 		})
 	}

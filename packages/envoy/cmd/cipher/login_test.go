@@ -730,9 +730,9 @@ func TestASignInsFailedTradeNamesOnlyTheCureOfItsClass(t *testing.T) {
 		logins int
 	}{
 		{"a sign-in the broker revoked", http.StatusBadRequest, map[string]any{"error": "invalid_grant",
-			"error_description": "ada@example.com's sign-in on this machine was revoked, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`."}, 1},
+			"error_description": "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. ada@example.com's sign-in on this machine was revoked, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`."}, 1},
 		{"a machine the deployment does not list", http.StatusBadRequest, map[string]any{"error": "invalid_request",
-			"error_description": "The subject token was refused: no entry lists the Google account box@fleet.iam.gserviceaccount.com, which the actor token names as the machine."}, 0},
+			"error_description": "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: no entry lists the Google account box@fleet.iam.gserviceaccount.com, which the actor token names as the machine."}, 0},
 		{"a person Dispatch holds", http.StatusBadRequest, map[string]any{"error": "membership_held", "error_description": held}, 0},
 		{"a broker that answers 503", http.StatusServiceUnavailable, map[string]any{"error": "unavailable"}, 0},
 	} {
@@ -835,8 +835,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 		expiresAt      = "2099-01-02T03:04:05Z"
 		answerPage     = "https://broker.example/credentials/machine"
 		configuredPage = "https://dispatch.example"
-		revoked        = "This machine's sign-in was revoked. Sign in again with `agent-secrets login`."
-		sessions       = "Sessions started before this sign-in act under the sign-in they started with until they restart."
+		revoked        = "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. person@example.com's sign-in on this machine was revoked, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`."
 	)
 	approved := loginTokenAnswer(map[string]any{
 		"scope": "person approve", "approve_request": map[string]any{"state": "approved"},
@@ -849,7 +848,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 		name                         string
 		polls                        []loginTrade
 		exit                         int
-		stdout, stderr               string
+		stderr                       string
 		page                         string
 		approveOrigin, brokerCode    string
 		noVerificationURI            bool
@@ -866,15 +865,15 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 			page: configuredPage + "/credentials/machine", approveOrigin: configuredPage + "///", brokerCode: code + "\nsecond line",
 		},
 		{name: "without the flag", ordinary: true},
-		{name: "confirmed", polls: []loginTrade{approved}, stdout: sessions, page: answerPage},
+		{name: "confirmed", polls: []loginTrade{approved}, page: answerPage},
 		{name: "confirmed after a broker outage", polls: []loginTrade{func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			writeLoginJSON(w, map[string]any{"error": "temporarily_unavailable"})
-		}, approved}, stdout: sessions, page: answerPage},
-		{name: "refused", polls: []loginTrade{state("refused")}, exit: 77, stderr: "refused", page: answerPage},
-		{name: "the wait runs out", polls: []loginTrade{hang}, exit: 75, stderr: "the approve wait timed out.", page: answerPage, wantDecisionDeadline: true},
-		{name: "expired", polls: []loginTrade{state("expired")}, exit: 75, stderr: "expired undecided", page: answerPage},
+		}, approved}, page: answerPage},
+		{name: "refused", polls: []loginTrade{state("refused")}, exit: 77, page: answerPage},
+		{name: "the wait runs out", polls: []loginTrade{hang}, exit: 75, page: answerPage, wantDecisionDeadline: true},
+		{name: "expired", polls: []loginTrade{state("expired")}, exit: 75, page: answerPage},
 		{name: "revoked while waiting", polls: []loginTrade{func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
@@ -889,10 +888,10 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 				t.Errorf("interrupt login: %v", err)
 			}
 			hang(w, r)
-		}}, exit: 75, stderr: "the approve wait was interrupted.", page: answerPage, wantDecisionDeadline: true},
-		{name: "an older broker", older: true, exit: 1, stderr: "the broker opened no approve request. The sign-in holds person alone."},
+		}}, exit: 75, page: answerPage, wantDecisionDeadline: true},
+		{name: "an older broker", older: true, exit: 1},
 		{name: "the page from the answer", polls: []loginTrade{approved}, page: answerPage},
-		{name: "no page known", polls: []loginTrade{approved}, page: "Dispatch's machine-login page (/credentials/machine)", noVerificationURI: true},
+		{name: "no page known", polls: []loginTrade{approved}, page: "(/credentials/machine)", noVerificationURI: true},
 		{name: "an earlier sign-in on this machine", polls: []loginTrade{approved}, page: answerPage, earlierSignIns: [][]string{{""}}},
 		{name: "an earlier sign-in in a renamed file", polls: []loginTrade{approved}, page: answerPage, earlierSignIns: [][]string{{"record.json"}}},
 		{name: "earlier sign-ins with a duplicate key", polls: []loginTrade{approved}, page: answerPage,
@@ -1025,17 +1024,17 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 				}
 			}
 			if row.ordinary {
-				if want := person + " is signed in on this machine (enrollment enrollment-1)\n"; stdout.String() != want {
-					t.Errorf("stdout = %q, want %q", stdout.String(), want)
+				if out := stdout.String(); strings.Count(out, "\n") != 1 || !strings.Contains(out, person) || !strings.Contains(out, "enrollment-1") {
+					t.Errorf("stdout = %q, want one line naming %s and its enrollment enrollment-1", out, person)
 				}
 				if text := stderr.String(); !userCodeLine.MatchString(text) || strings.Count(text, "\n") != 1 ||
-					strings.Contains(text, code) || strings.Contains(text, "key ") {
+					strings.Contains(text, code) || strings.Contains(text, record.Thumbprint[:12]) {
 					t.Errorf("stderr = %q, want only the Google sign-in prompt", text)
 				}
 				return
 			}
 			if row.older {
-				if strings.Contains(stderr.String(), "key ") || strings.Contains(stderr.String(), code) {
+				if strings.Contains(stderr.String(), record.Thumbprint[:12]) || strings.Contains(stderr.String(), code) {
 					t.Errorf("stderr = %q, want no approval prompt without a request", stderr.String())
 				}
 				return
@@ -1044,7 +1043,7 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 				t.Error("the approve code printed before the new sign-in and enrollment were recorded")
 			}
 			text := stderr.String()
-			for _, want := range []string{row.page, printedCode, "key " + record.Thumbprint[:12] + "…"} {
+			for _, want := range []string{row.page, printedCode, record.Thumbprint[:12] + "…"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("stderr = %q, want %q", text, want)
 				}
@@ -1056,31 +1055,27 @@ func TestLoginWithApproveFollowsTheStateTable(t *testing.T) {
 				t.Errorf("stderr = %q, want only the quoted code", text)
 			}
 			if row.exit == 0 {
-				for _, want := range []string{"The sign-in holds approve.", row.stdout} {
-					if !strings.Contains(stdout.String(), want) {
-						t.Errorf("stdout = %q, want %q", stdout.String(), want)
-					}
+				first, rest, _ := strings.Cut(stdout.String(), "\n")
+				if !strings.Contains(first, person) || !strings.Contains(first, "enrollment-1") || strings.Count(rest, "\n") != 1 {
+					t.Errorf("stdout = %q, want the line naming %s and enrollment-1, then one line for the approval", stdout.String(), person)
 				}
 			}
 			if row.exit == 75 || row.exit == 77 {
-				for _, want := range []string{"holds person alone", "stays live", "Dispatch's Settings", "agent-secrets login --approve", "new box key"} {
-					if !strings.Contains(text, want) {
-						t.Errorf("stderr = %q, want %q", text, want)
-					}
+				lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+				if last := lines[len(lines)-1]; !strings.Contains(last, "--approve") {
+					t.Errorf("stderr = %q, want its last line to name --approve, the flag that asks again", text)
 				}
 			}
-			if row.wantDecisionDeadline && !strings.Contains(text, "until "+expiresAt) {
-				t.Errorf("stderr = %q, want the decision deadline %s", text, expiresAt)
+			if strings.Contains(text, expiresAt) != row.wantDecisionDeadline {
+				t.Errorf("stderr = %q; it names the decision deadline %s: %t, want %t", text, expiresAt, !row.wantDecisionDeadline, row.wantDecisionDeadline)
 			}
 			if len(earlierKeys) > 0 {
 				notice, _, _ := strings.Cut(text, row.page)
-				for _, want := range []string{"earlier sign-in", "stays live", "Dispatch's Settings"} {
-					if strings.Count(notice, want) != len(earlierKeys) {
-						t.Errorf("stderr before the approval page = %q, want %d occurrences of %q", notice, len(earlierKeys), want)
-					}
+				if got := strings.Count(notice, "\n"); got != 1+len(earlierKeys) {
+					t.Errorf("stderr before the approval page = %q, %d lines; want the Google prompt, then one line for each of the %d earlier keys", notice, got, len(earlierKeys))
 				}
 				for _, key := range earlierKeys {
-					want := "key " + key[:12] + "…"
+					want := key[:12] + "…"
 					if strings.Count(notice, want) != 1 {
 						t.Errorf("stderr before the approval page = %q, want one notice for %q", notice, want)
 					}

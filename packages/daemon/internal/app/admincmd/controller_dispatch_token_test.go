@@ -154,7 +154,7 @@ func TestAnOperatorsWrittenTokenDoesNotShadowTheControllersBrokerRoute(t *testin
 func TestABrokerThatRefusesThisMachineRefusesTheStartBeforeTheMint(t *testing.T) {
 	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
-	c.provesAnIdentity(legiontest.NewStubBroker(t, "the fleet is listed with no session of its own, so the request names one"))
+	c.provesAnIdentity(legiontest.NewStubBroker(t, legiontest.SessionRequiredRefusal))
 
 	c.refused("is listed with no session of its own")
 	c.wantNoSecretRequest()
@@ -181,9 +181,9 @@ func TestControllerStartPrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 		{"a user name and password, the broker mints", withUser, "", 0, "is this machine's own: ", 1, false},
 		{"a query and a fragment, the broker mints", withQuery, "", 0, "is this machine's own: ", 1, false},
 		{"all four, the broker refuses", func(stub string) string { return withQuery(withUser(stub)) },
-			"the fleet is listed with no session of its own", 1, "cannot be minted at ", 1, false},
+			legiontest.SessionRequiredRefusal, 1, "cannot be minted at ", 1, false},
 		{"none, the broker refuses", func(stub string) string { return stub },
-			"the fleet is listed with no session of its own", 1, "cannot be minted at ", 1, true},
+			legiontest.SessionRequiredRefusal, 1, "cannot be minted at ", 1, true},
 		{"all four, no broker answers", func(string) string { return withQuery(withUser("http://127.0.0.1:1")) },
 			"", 1, "cannot be minted at ", 0, false},
 		{"none, the broker mints", func(stub string) string { return stub }, "", 0, "is this machine's own: ", 1, false},

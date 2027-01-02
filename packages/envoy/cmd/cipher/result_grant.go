@@ -63,7 +63,7 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "agent-secrets result-grant: %s\n", redact.OneLine(err.Error()))
 		return exitUsageError
 	}
-	source, err := cipherclient.MachineIdentity(os.Getenv)
+	source, err := cipherclient.OwnKeyIdentity(os.Getenv, "agent-secrets result-grant")
 	if err != nil || source == nil {
 		fmt.Fprintln(stderr, "agent-secrets result-grant: a GitHub workflow identity is required")
 		return exitUsageError

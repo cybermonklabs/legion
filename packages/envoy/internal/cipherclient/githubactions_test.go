@@ -19,6 +19,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/roundtrip"
 )
@@ -275,7 +276,7 @@ func TestGitHubActionsIdentityRefusalNamesItsStatusAndNothingItWasSent(t *testin
 	if err == nil {
 		t.Fatal("Token answered with no GitHub to ask")
 	}
-	namesAll(t, "the failed request", err.Error(), ActionsIDTokenRequestURLVar, "connection refused")
+	namesAll(t, "the failed request", err.Error(), ActionsIDTokenRequestURLVar, redact.ClassRefused)
 	holdsNoSecret(t, "the failed request", err.Error())
 }
 
@@ -366,22 +367,36 @@ func TestGitHubActionsIdentityRefusesAPlainHTTPRequestURLOffLoopback(t *testing.
 func TestGitHubActionsIdentityRefusesAnAnswerWithNoValue(t *testing.T) {
 	t.Parallel()
 	fixture := readActionsFixture(t)
-	for _, row := range []struct{ name, body, says string }{
+	said := map[string]string{}
+	for _, row := range []struct{ name, body, fault string }{
 		{"no value", `{}`, "no value"},
 		{"an empty value", `{"value":""}`, "no value"},
-		{"no JSON", printedSecret, "not the JSON"},
+		{"no JSON", printedSecret, "not JSON"},
+		{"control: a value", `{"value":"job.oidc.token"}`, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			github := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", fixture.Answer.ContentType)
 				_, _ = w.Write([]byte(row.body))
 			})
-			_, _, err := actionsIdentity(t, fixture, github+"/idtoken?"+actionsQuery(fixture).Encode(), actionsRequestToken).Token(context.Background())
+			token, _, err := actionsIdentity(t, fixture, github+"/idtoken?"+actionsQuery(fixture).Encode(), actionsRequestToken).Token(context.Background())
+			if row.fault == "" {
+				if err != nil || token != "job.oidc.token" {
+					t.Fatalf("control: Token = %q, %v; want the answer's value", token, err)
+				}
+				return
+			}
 			if err == nil {
 				t.Fatalf("Token took %s for a token", row.body)
 			}
-			namesAll(t, "the refusal", err.Error(), ActionsIDTokenRequestURLVar, row.says)
+			namesAll(t, "the refusal", err.Error(), ActionsIDTokenRequestURLVar)
 			holdsNoSecret(t, "the refusal", err.Error())
+			for fault, before := range said {
+				if (fault == row.fault) != (before == err.Error()) {
+					t.Errorf("the refusal for %s is %q, and for %s %q; want one refusal per fault", row.fault, err, fault, before)
+				}
+			}
+			said[row.fault] = err.Error()
 		})
 	}
 }
