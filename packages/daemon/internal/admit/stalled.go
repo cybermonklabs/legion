@@ -89,9 +89,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, judged *pas
 		if err != nil {
 			return err
 		}
-		if !marked {
-			continue
-		}
+		_ = marked // control (7): the once-per-stall guard is bypassed, so every pass queues the notice again
 		notice, err := a.stalledTreeNoticeFor(ctx, tx, root.Key, measure, members[root.Key])
 		if err != nil {
 			return err
