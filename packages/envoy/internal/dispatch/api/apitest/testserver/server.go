@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -456,7 +457,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	register := options.Register
 	if register == nil {
-		register = api.RegisterForTest
+		register = app.MountForTest
 	}
 	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
 	failOnConflict(t, served)
@@ -511,7 +512,7 @@ func WaitBackgroundOf(t testing.TB, served *api.ServerForTest) {
 // the test's context, and waits out its background work at the test's end (waitBackgroundOf).
 func RegisterJoined(t testing.TB, mux api.RouteMux, deps core.Deps) {
 	t.Helper()
-	served := api.RegisterForTest(mux, t.Context(), deps)
+	served := app.MountForTest(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
 }
 
