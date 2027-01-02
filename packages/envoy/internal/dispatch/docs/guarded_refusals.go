@@ -35,9 +35,9 @@ func (e repeatedEdit) holds(other repeatedEdit) bool {
 	return ranges && deletes
 }
 
-type editClock struct {
+type editClock[E comparable] struct {
 	clock uint64
-	edit  int
+	edit  E
 }
 
 func clockFrom(held []guardedRange, client crdt.ClientID, clock uint64) (uint64, bool) {
@@ -57,7 +57,7 @@ func itemsBesideWaiting(repeats repeatedEdit, holds crdt.StateVector, waiting []
 		}
 		return math.MaxUint64
 	}
-	starts := make(map[crdt.ClientID][]editClock)
+	starts := make(map[crdt.ClientID][]editClock[int])
 	var undecided []int
 	for edit, other := range waiting {
 		if !repeats.holds(other) {
@@ -65,7 +65,7 @@ func itemsBesideWaiting(repeats repeatedEdit, holds crdt.StateVector, waiting []
 			continue
 		}
 		for _, span := range other.ranges {
-			starts[span.client] = append(starts[span.client], editClock{clock: span.clock, edit: edit})
+			starts[span.client] = append(starts[span.client], editClock[int]{clock: span.clock, edit: edit})
 		}
 	}
 	rise := func(client crdt.ClientID) {
@@ -77,7 +77,7 @@ func itemsBesideWaiting(repeats repeatedEdit, holds crdt.StateVector, waiting []
 		starts[client] = left
 	}
 	for client, of := range starts {
-		slices.SortFunc(of, func(a, b editClock) int { return cmp.Compare(a.clock, b.clock) })
+		slices.SortFunc(of, func(a, b editClock[int]) int { return cmp.Compare(a.clock, b.clock) })
 		rise(client)
 	}
 	decided := make([]bool, len(waiting))
@@ -116,38 +116,46 @@ func fallenWith(from map[crdt.ClientID]uint64, edits [][]guardedRange, stands fu
 	if !falls {
 		return nil
 	}
-	ends := make(map[crdt.ClientID][]editClock)
+	ends := make(map[crdt.ClientID][]editClock[int])
 	for edit, ranges := range edits {
 		for _, span := range ranges {
-			ends[span.client] = append(ends[span.client], editClock{clock: span.clock + span.length, edit: edit})
+			ends[span.client] = append(ends[span.client], editClock[int]{clock: span.clock + span.length, edit: edit})
 		}
 	}
-	for _, of := range ends {
-		slices.SortFunc(of, func(a, b editClock) int { return cmp.Compare(b.clock, a.clock) })
-	}
-	decided := make([]bool, len(edits))
+	return fallenAmong(from, func(client crdt.ClientID) []editClock[int] { return ends[client] }, func(edit int) []guardedRange { return edits[edit] }, stands)
+}
+
+func fallenAmong[E comparable](from map[crdt.ClientID]uint64, endsOf func(client crdt.ClientID) []editClock[E], rangesOf func(edit E) []guardedRange, stands func(edit E) bool) (fallen []E) {
+	ends := make(map[crdt.ClientID][]editClock[E])
+	decided := make(map[E]struct{})
 	lowered := slices.Collect(maps.Keys(from))
 	for len(lowered) > 0 {
 		client := lowered[len(lowered)-1]
 		lowered = lowered[:len(lowered)-1]
-		for len(ends[client]) > 0 && ends[client][0].clock > from[client] {
-			edit := ends[client][0].edit
-			ends[client] = ends[client][1:]
-			if decided[edit] {
+		left, read := ends[client]
+		if !read {
+			left = endsOf(client)
+			slices.SortFunc(left, func(a, b editClock[E]) int { return cmp.Compare(b.clock, a.clock) })
+		}
+		for len(left) > 0 && left[0].clock > from[client] {
+			edit := left[0].edit
+			left = left[1:]
+			if _, known := decided[edit]; known {
 				continue
 			}
-			decided[edit] = true
+			decided[edit] = struct{}{}
 			if stands(edit) {
 				continue
 			}
 			fallen = append(fallen, edit)
-			for _, id := range firstClocks(edits[edit]) {
+			for _, id := range firstClocks(rangesOf(edit)) {
 				if before, refused := from[id.Client]; !refused || id.Clock < before {
 					from[id.Client] = id.Clock
 					lowered = append(lowered, id.Client)
 				}
 			}
 		}
+		ends[client] = left
 	}
 	return fallen
 }
@@ -249,8 +257,12 @@ func (d *refusalDecision) noteWaiting(waiting, fallen []*waitingMessage) {
 }
 
 func storedEdits(ctx context.Context, q store.Queryer, room string) (*crdt.IDSet, error) {
+	cuts, err := readGuardedCuts(ctx, q, room, math.MaxInt64)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := q.Query(ctx, `
-		select stored.update, `+rowMarkersSQL+`
+		select stored.version, stored.update
 		from doc_updates stored
 		where stored.artifact_id = $1
 		  and stored.version <= coalesce((select ceiling from doc_checkpoints where artifact_id = $1), stored.version)
@@ -261,11 +273,12 @@ func storedEdits(ctx context.Context, q store.Queryer, room string) (*crdt.IDSet
 	defer rows.Close()
 	held := crdt.NewIDSet()
 	for rows.Next() {
-		var update, markers []byte
-		if err := rows.Scan(&update, &markers); err != nil {
+		var version int64
+		var update []byte
+		if err := rows.Scan(&version, &update); err != nil {
 			return nil, fmt.Errorf("read the edits that the document holds: %w", err)
 		}
-		kept, _, err := splitGuardedBlob(update, markers)
+		kept, _, err := cuts.split(version, update)
 		if err != nil {
 			return nil, fmt.Errorf("read the edits that the document holds: %w", err)
 		}
@@ -273,7 +286,9 @@ func storedEdits(ctx context.Context, q store.Queryer, room string) (*crdt.IDSet
 		if err != nil {
 			return nil, fmt.Errorf("read the edits that the document holds: %w", err)
 		}
-		held = crdt.MergeIDSets(held, content.Inserts)
+		for _, span := range guardedRangesOf(content.Inserts) {
+			held.Add(span.client, span.clock, span.length)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the edits that the document holds: %w", err)
@@ -515,8 +530,8 @@ func storedRefusals(ctx context.Context, q store.Queryer, room string, from map[
 
 func refusedRanges(from map[crdt.ClientID]uint64) []guardedRange {
 	ranges := make([]guardedRange, 0, len(from))
-	for client, clock := range from {
-		ranges = append(ranges, guardedRange{client: client, clock: clock, length: yjsClockEnd - clock})
+	for _, client := range slices.Sorted(maps.Keys(from)) {
+		ranges = append(ranges, guardedRange{client: client, clock: from[client], length: yjsClockEnd - from[client]})
 	}
 	return ranges
 }

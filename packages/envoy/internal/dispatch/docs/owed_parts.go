@@ -342,19 +342,20 @@ func (r *roomRendering) refusedBy(items []crdt.ID, message *waitingMessage) []*w
 		lowerRefusedClocks(from, firstClocks(message.ranges))
 		refused = append(refused, message)
 	}
-	edits := make([][]guardedRange, len(r.messages.waiting))
-	for index, other := range r.messages.waiting {
-		if other != message {
-			edits[index] = other.ranges
-		}
-	}
 	ordered := inOrder(items)
-	for _, index := range fallenWith(from, edits, func(index int) bool {
-		return !r.messages.waiting[index].unfinished() && holdsAny(ordered, edits[index])
-	}) {
-		refused = append(refused, r.messages.waiting[index])
-	}
-	return refused
+	return append(refused, fallenAmong(from, func(client crdt.ClientID) []editClock[*waitingMessage] {
+		var ends []editClock[*waitingMessage]
+		for _, other := range r.messages.of(client) {
+			for _, span := range other.ranges {
+				if other != message && span.client == client {
+					ends = append(ends, editClock[*waitingMessage]{clock: span.clock + span.length, edit: other})
+				}
+			}
+		}
+		return ends
+	}, func(other *waitingMessage) []guardedRange { return other.ranges }, func(other *waitingMessage) bool {
+		return !other.unfinished() && holdsAny(ordered, other.ranges)
+	})...)
 }
 
 func (r *roomRendering) waitingEdits() []repeatedEdit {
@@ -378,7 +379,7 @@ func (s *Service) refuseMessages(room string, judge *roomRendering, messages []*
 			decision.rest = append(decision.rest, message.ranges...)
 		}
 	}
-	decision.noteWaiting(judge.messages.waiting, messages)
+	decision.noteWaiting(judge.messages.ofAny(refusedClocks(decision.items)), messages)
 	judge.messages.mu.Unlock()
 	write := judge.instance.beginRefusal(slices.Concat(decision.items, rest))
 	judge.knowRefused(decision.items, decision.cause)
