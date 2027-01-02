@@ -43,7 +43,7 @@ func TestTheBrokersAccountReadsThePersonAnswer(t *testing.T) {
 				"DISPATCH_SIGNIN_CLIENT_SECRET":       cookieClientSecret,
 				"DISPATCH_SIGNIN_GROUP":               cookieGroup,
 				"DISPATCH_INSECURE_COOKIE":            "1",
-				"DISPATCH_OIDC_ISSUER":                cluster.URL(),
+				"DISPATCH_OIDC_ISSUER":                issuer.URL(),
 				"DISPATCH_OIDC_AUDIENCE":              audience,
 				"DISPATCH_ACCESS_ACCOUNTS":            broker,
 				"DISPATCH_PROJECT_REPOSITORY_READERS": row.reader,
