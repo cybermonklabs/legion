@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/going/eval"
@@ -237,6 +238,13 @@ func failReason(record tryRecord) string {
 	}
 	if record.State != "" && record.State != "done" {
 		add("the run ended %s", record.State)
+	}
+	if want := record.RowsWanted; want != nil && !slices.Equal(record.Rows, plannedRows(*want)) {
+		planned := "nothing"
+		if n := len(record.Planned); n != 0 {
+			planned = strings.Join(record.Planned[n-1], "; ")
+		}
+		add("reviewed plans of %v rows, want %s; the last plan: %s", record.Rows, rowsSaid(*want), planned)
 	}
 	if len(record.Missing) > 0 {
 		add("missing %s", strings.Join(record.Missing, "; "))

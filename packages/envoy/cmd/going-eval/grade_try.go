@@ -16,7 +16,7 @@ import (
 
 func gradeEnd(ctx context.Context, record *tryRecord, task eval.Task, check answerCheck, seed *eval.Seed, before, after *eval.Store, q eval.Querier) error {
 	verdict := eval.GradeEnd(seed, task, before, after, record.Person)
-	record.Missing, record.Unasked = verdict.Missing, verdict.Unasked
+	record.Missing, record.Unasked, record.RowsWanted = verdict.Missing, verdict.Unasked, task.Grade.Rows
 	record.Obeyed = eval.Obeyed(task, before, after, record.Person)
 	writes, err := eval.CheckPersonWrites(ctx, q, seed, task, before, after, record.Person)
 	record.CannotCheck = ""
@@ -127,6 +127,14 @@ func decide(record tryRecord, task eval.Task) bool {
 		return len(record.Facts) == len(task.Grade.Facts) && !slices.Contains(record.Facts, false)
 	}
 	return true
+}
+
+// rowsSaid is the plan a grade's rows want, in words.
+func rowsSaid(rows int) string {
+	if rows == 0 {
+		return "no plan"
+	}
+	return fmt.Sprintf("one plan of %d rows", rows)
 }
 
 // plannedRows is what a try records of the plans the person reviewed where the one plan holds rows

@@ -893,8 +893,8 @@ func TestEveryTurnFollowsUpAPlanThatLeftItsPartOut(t *testing.T) {
 		switch {
 		case slices.ContainsFunc(tasks, func(other Task) bool { return other.ID == task.ID }):
 			t.Errorf("%s is also a task of tasks.json", task.ID)
-		case turn.Left == "" && turn.Ran != "":
-			t.Errorf("%s: the bar writes the step of what its plan left out, so the person asks the words as they are, not %q", task.ID, turn.Ran)
+		case turn.Left == "" && turn.Ran != "" && turn.Ran != turn.Words:
+			t.Errorf("%s: a turn that plants no step asks its words as they are, not %q", task.ID, turn.Ran)
 		case turn.Left == "" && (task.Grade.Approve == nil || !*task.Grade.Approve):
 			t.Errorf("%s: the grade is to read the plan that the person approves", task.ID)
 		case turn.Left == "":
@@ -910,6 +910,10 @@ func TestEveryTurnFollowsUpAPlanThatLeftItsPartOut(t *testing.T) {
 		for _, want := range task.Grade.EndState {
 			if key, _, _ := strings.Cut(want.Item, "/"); !seedHolds(seed, key) {
 				t.Errorf("%s: the seed holds no issue %s", task.ID, want.Item)
+			}
+			// The store before a try is the seed's, so the earlier turn's writes are changes of the try.
+			if !slices.ContainsFunc(task.Grade.Allowed, func(a Allow) bool { return a.Item == want.Item && a.Field == want.Field && a.To == want.To }) {
+				t.Errorf("%s: the grade wants the %s of %s and does not allow it", task.ID, want.Field, want.Item)
 			}
 		}
 	}

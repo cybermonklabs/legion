@@ -132,6 +132,9 @@ func TestThePersonApprovesEveryWaitingRowOfThePlanItWasShown(t *testing.T) {
 	if len(d.Reviews) != 1 || !strings.HasPrefix(d.Reviews[0], "approve plan 1") {
 		t.Errorf("the reviews recorded are %v", d.Reviews)
 	}
+	if len(d.Planned) != 1 || len(d.Planned[0]) != 3 || !strings.HasPrefix(d.Planned[0][2], "row 2  done") {
+		t.Errorf("the rows recorded are %q, want the 3 rows of the one plan", d.Planned)
+	}
 }
 
 func TestAPersonWhoLeavesThePlanWaitingReviewsNothingAndReadsNoEvents(t *testing.T) {
@@ -139,7 +142,7 @@ func TestAPersonWhoLeavesThePlanWaitingReviewsNothingAndReadsNoEvents(t *testing
 	request := asked(false)
 	request.leave = true
 	d := p.drive(t.Context(), request)
-	if d.Error != "" || d.State != "waiting" || len(d.Rows) != 1 || d.Rows[0] != 3 {
+	if d.Error != "" || d.State != "waiting" || len(d.Rows) != 1 || d.Rows[0] != 3 || len(d.Planned) != 1 || len(d.Planned[0]) != 3 {
 		t.Fatalf("drove %+v, want a waiting run whose one plan has 3 rows", d)
 	}
 	if reviews := f.bodies["PUT /api/v2/going-runs/run-1/plan-review"]; len(reviews) != 0 {

@@ -27,8 +27,14 @@ type tryRecord struct {
 	Blocks      []json.RawMessage `json:"blocks,omitempty"`
 	Reviews     []string          `json:"reviews,omitempty"`
 	Rows        []int             `json:"rows,omitempty"`
+	RowsWanted  *int              `json:"rows_wanted,omitempty"`
+	Planned     [][]string        `json:"planned,omitempty"`
 	Earlier     string            `json:"earlier,omitempty"`
-	Outcome     string            `json:"outcome,omitempty"`
+	// EarlierPlanned is the plan of the earlier turn, and EarlierLeft the lines in which the bar told
+	// the person what it left out, as the follow-up's run found them.
+	EarlierPlanned []string `json:"earlier_planned,omitempty"`
+	EarlierLeft    []string `json:"earlier_left,omitempty"`
+	Outcome        string   `json:"outcome,omitempty"`
 
 	Missing       []string `json:"missing,omitempty"`
 	Unasked       []string `json:"unasked,omitempty"`
