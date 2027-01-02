@@ -213,6 +213,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   So the launcher saves in that file, before each message goes to Oh My Pi, a digest of the text that Oh My Pi should keep, and the length of its own note in it.
   Only where Oh My Pi sends exactly that text again do the clients see its writer, and then they get the note and the message apart.
   Where that file does not tell, the clients see no writer, and never a guessed one.
+
 - After a new start each line of the saved conversation has the time at which it was saved (`legionacp.KeyAt`), and a line whose time nobody knows has none.
   Oh My Pi gives that time itself, in the version that names the launcher's ID of each message.
   Claude Code and Codex leave it out, but write it into their own files of the conversation, each row with the ID under which the adapter sends the line again.
