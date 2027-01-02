@@ -71,7 +71,7 @@ func TestParentApprovalPinsTheChildVersionsWithoutAnAsk(t *testing.T) {
 	if draft.Artifact.ID != verification.Artifact.ID || draft.Version.Number != 3 {
 		t.Fatalf("later draft = %s v%d, want %s v3", draft.Artifact.ID, draft.Version.Number, verification.Artifact.ID)
 	}
-	document := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/artifacts/"+draft.Artifact.ID, nil, "alice")
+	document := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/artifacts/"+draft.Artifact.ID, nil, "alice")
 	apitest.RequireTaken(t, "read the drafted document", document, http.StatusOK)
 	approval := apitest.DecodeBody[documentkit.ArtifactRead](t, document).Approval
 	if approval == nil || approval.State != "stale" || approval.LatestVersion != 3 || approval.Version == nil || *approval.Version != 2 {
