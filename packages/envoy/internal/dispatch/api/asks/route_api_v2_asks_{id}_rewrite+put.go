@@ -49,7 +49,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: askroutes.AskRewriteAnswer{}},
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: askroutes.AskRewriteInput{}, Optional: true},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathAsk,
-		Going: goingapi.Declared{LeftOut: "it asks a model to rewrite an ask"},
+		Going: goingapi.Declared{Row: "Rewrite for its reader", Leaves: goingapi.LeavesSent, Example: "rewrite that question so that its reader understands it"},
 		IDs:   v2AskIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, rewriteModelRefusal,

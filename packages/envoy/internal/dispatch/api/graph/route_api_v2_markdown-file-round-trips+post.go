@@ -34,6 +34,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.MarkdownWriteRefusals(core.UndeclaredKeyRefusal,
 			apicode.Refusal{Condition: apicode.RoundTripTextHoldsNUL, Code: apicode.NULCharacter},
 			apicode.Refusal{Condition: apicode.RoundTripFileNotUTF8, Code: apicode.InvalidUTF8}),
-		Going: goingapi.Declared{LeftOut: "it renders the markdown file its body holds and changes nothing"},
+		Going: goingapi.Declared{LeftOut: "POST /api/v2/markdown-round-trips makes the same check of a file, and one act takes one name"},
 	}
 })

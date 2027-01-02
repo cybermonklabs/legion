@@ -889,9 +889,10 @@ func TestTheBarWritesAnIssuesStatusOnlyByTheChangeItCanUndo(t *testing.T) {
 }
 
 // TestTheGoingCatalogueOffersNoWriteOfARouteThatStoresNothing: a POST that computes an answer and
-// stores nothing changes nothing a person could approve, and the page's own record of a search hit
-// it opened is the page's to make, so the catalogue offers neither as a row of a plan. The walk
-// fails when no served route stores nothing, since it then checks nothing.
+// stores nothing changes nothing a person could approve, so the catalogue offers it only as a read
+// the bar may run at once, and the page's own record of a search hit it opened is the page's to
+// make, so the catalogue offers it not at all. The walk fails when the catalogue offers no such
+// route as a read, since it then checks nothing.
 func TestTheGoingCatalogueOffersNoWriteOfARouteThatStoresNothing(t *testing.T) {
 	t.Parallel()
 	served := servedV2Routes()
@@ -899,22 +900,24 @@ func TestTheGoingCatalogueOffersNoWriteOfARouteThatStoresNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%s: %v", goingCatalogueFor, err)
 	}
-	mounts := catalogue.Mounts()
-	walked := 0
+	read := 0
 	for at := range served {
 		route := &served[at]
 		if route.Method == http.MethodGet || !core.ApiRouteStoresNothingForTest(route) {
 			continue
 		}
-		walked++
-		if mounts[[2]string{route.Method, route.Pattern}] {
+		operation, offered := catalogue.Named(route.Method + " " + route.Pattern)
+		switch {
+		case offered && operation.Writes():
 			t.Errorf("the catalogue offers %s %s as a write, which stores nothing", route.Method, route.Pattern)
+		case offered:
+			read++
 		}
 	}
-	if walked == 0 {
-		t.Fatal("no served route stores nothing, so the walk checked nothing")
+	if read == 0 {
+		t.Fatal("the catalogue offers no route that stores nothing as a read, so the walk checked nothing")
 	}
-	if opened := [2]string{http.MethodPost, "/api/v2/search-records/{id}/opened-hits"}; mounts[opened] {
-		t.Errorf("the catalogue offers %s %s, the page's own record of a search hit it opened", opened[0], opened[1])
+	if _, offered := catalogue.Named("POST /api/v2/search-records/{id}/opened-hits"); offered {
+		t.Errorf("the catalogue offers POST /api/v2/search-records/{id}/opened-hits, the page's own record of a search hit it opened")
 	}
 }

@@ -376,8 +376,9 @@ type Parameter struct {
 // Operation is one thing the command bar may do: a whole route, or one arm of a route whose body
 // member picks what it does. Picks are the body members the arm, or the route's declaration, fixes,
 // which the person never chooses, each held as a JSON decoding of it holds it (a number as a
-// json.Number). Body is the JSON Schema of the request body, which may name a definition of the
-// catalogue, and Answer that of a read's answer. Keyed says the route keeps its
+// json.Number). Computes says the route computes its answer and stores nothing, so that a call of
+// it is a read whatever its method. Body is the JSON Schema of the request body, which may name a
+// definition of the catalogue, and Answer that of a read's answer. Keyed says the route keeps its
 // answer under an Idempotency-Key, so a request repeated under the key it was first sent with
 // replays that answer rather than writing again; a route that chooses per request whether it keys
 // counts as unkeyed. Records, Prefix, Fills, Choices, People, Label, Content, Of, Noun, Row, Heading,
@@ -398,6 +399,7 @@ type Operation struct {
 	Answer        json.RawMessage
 	Keyed         bool
 	Picks         map[string]any
+	Computes      bool
 	Needs         []string
 	Own           Own
 	Auto          bool
@@ -453,7 +455,7 @@ func (o Operation) Waits() string {
 
 // Writes says whether carrying the operation out changes a record, so that it becomes a row the
 // person approves rather than a read the bar may run at once.
-func (o Operation) Writes() bool { return o.Method != http.MethodGet }
+func (o Operation) Writes() bool { return o.Method != http.MethodGet && !o.Computes }
 
 // Makes says whether the write makes the record its path names, under the new id the bar fills in
 // as the last value of that path (New), so that no record stands at its path before it.
@@ -528,6 +530,9 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 			return Catalogue{}, fmt.Errorf("%s names the records it lists by %q and %q: a read that lists records names both a path that ends in a placeholder and a noun", operation.Name, operation.Of, operation.Noun)
 		case len(operation.Content) != 0 && operation.Of == "":
 			return Catalogue{}, fmt.Errorf("%s names the own words of the records it lists, and no path that names one of them (Of)", operation.Name)
+		case operation.Computes && (operation.Of != "" || operation.Noun != ""),
+			operation.Since.Kept() && !strings.HasPrefix(operation.Since.Read, http.MethodGet+" "):
+			return Catalogue{}, fmt.Errorf("%s computes an answer and lists records by it, or names a Since read that is no GET: a record the bar reads again is read by a GET", operation.Name)
 		case operation.After != "" && (operation.Of == "" || !slices.ContainsFunc(operation.Query, func(parameter Parameter) bool { return parameter.Name == operation.After }) ||
 			!slices.ContainsFunc(operation.Query, func(parameter Parameter) bool { return parameter.Name == "sort" })):
 			return Catalogue{}, fmt.Errorf("%s pages above a record by %q, and it lists no records by Of or takes no such query key beside sort", operation.Name, operation.After)

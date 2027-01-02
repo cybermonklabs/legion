@@ -88,6 +88,7 @@ type field struct {
 	required bool
 	options  map[string]string
 	values   map[string]any
+	list     bool
 }
 
 type filler struct {
@@ -402,7 +403,13 @@ func (f *filler) bodyFields(schema map[string]any) []field {
 		if _, picked := f.operation.Picks[name]; picked || !isSchema {
 			continue
 		}
-		fields = append(fields, f.field(name, member, false, required[name]))
+		items, listed := f.resolved(member)["items"].(map[string]any)
+		if listed = listed && f.read; listed {
+			member = items
+		}
+		made := f.field(name, member, false, required[name])
+		made.list = listed
+		fields = append(fields, made)
 	}
 	return fields
 }
@@ -795,7 +802,7 @@ func (f *filler) offerValues(field *field) error {
 		}
 	case fillWords:
 		field.options, field.values = map[string]string{}, map[string]any{}
-		for value, meaning := range f.wordsSaid(field.schema) {
+		for value, meaning := range f.wordsSaid(field.schema, !field.list) {
 			field.options[value] = meaning
 			field.values[value] = value
 		}
@@ -955,7 +962,14 @@ func (f *filler) fieldQuestions(field field) map[string]agentloop.Question {
 		questions[id] = choice(options, "%sThe assistant is to make this call: %s Which of these does `request` give as its %s `%s`%s, exactly?",
 			askedOn, write, field.words(), field.name, detail)
 	case fillWords:
-		if len(field.options) == 0 {
+		if len(field.options) == 0 || field.list && f.keysAlone(field) {
+			break
+		}
+		if field.list {
+			for value, meaning := range field.options {
+				questions[id+":"+value] = noul("%sThe assistant is to make this call: %s Is this one of the values that `request` gives its %s `%s`%s, exactly? %s",
+					askedOn, write, field.words(), field.name, detail, meaning)
+			}
 			break
 		}
 		options := with(maps.Clone(field.options), none, "None of these: `request` means no value of it.")
@@ -1444,6 +1458,9 @@ func firstText(item map[string]any, keys []string) string {
 
 func (f *filler) settleField(field field, found answers) error {
 	id := "value:" + field.key()
+	if field.list {
+		return f.settleList(field, found)
+	}
 	switch field.kind {
 	case fillRecord:
 		return nil
@@ -1468,6 +1485,33 @@ func (f *filler) settleField(field field, found answers) error {
 		return nil
 	}
 	return askError{question: f.fieldAsk(field)}
+}
+
+func (f *filler) settleList(field field, found answers) error {
+	var chosen []any
+	alone := f.keysAlone(field)
+	for _, value := range slices.Sorted(maps.Keys(field.options)) {
+		if alone || found.yes("value:"+field.key()+":"+value) {
+			chosen = append(chosen, field.values[value])
+		}
+	}
+	switch {
+	case len(chosen) != 0:
+		f.put(field, chosen)
+	case field.required:
+		return askError{question: f.fieldAsk(field)}
+	}
+	return nil
+}
+
+func (f *filler) keysAlone(field field) bool {
+	keys := issueKeys(f.said)
+	for value := range field.options {
+		if !slices.Contains(keys, value) {
+			return false
+		}
+	}
+	return true
 }
 
 func (f *filler) byDefault(field field) bool {

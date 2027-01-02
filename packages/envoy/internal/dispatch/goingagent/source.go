@@ -120,20 +120,9 @@ func readFailed(path string, answer agentwire.CallAnswer) *agentwire.Error {
 
 func readCall(path string) (json.RawMessage, *agentwire.Error) {
 	refused := &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: fmt.Sprintf("%q is no read of this server", path)}
-	asked, err := url.Parse(path)
-	if err != nil || !strings.HasPrefix(asked.Path, "/api/") || asked.Host != "" || asked.Scheme != "" || asked.Fragment != "" {
-		return nil, refused
-	}
-	values, err := url.ParseQuery(asked.RawQuery)
+	call, err := goingapi.ReadCall(path)
 	if err != nil {
 		return nil, refused
-	}
-	call := goingapi.Call{Method: http.MethodGet, Path: asked.EscapedPath()}
-	for key, sent := range values {
-		if call.Query == nil {
-			call.Query = map[string]goingapi.QueryValues{}
-		}
-		call.Query[key] = sent
 	}
 	raw, err := call.Raw()
 	if err != nil {

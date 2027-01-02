@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -76,7 +77,9 @@ func ParseCall(raw json.RawMessage) (Call, error) {
 func (c Call) Raw() (json.RawMessage, error) { return json.Marshal(c) }
 
 // Target is the path the call sends, with the operation's default query and the call's own, each
-// key kept only where the operation's route declares it, and each value of a key sent in order.
+// key kept only where the operation's route declares it, and each value of a key sent in order. The
+// target of an operation that Computes is also its method before the path and its body after it,
+// each after a space, as ReadAddress reads them back.
 func (c Call) Target(operation Operation) string {
 	values := url.Values{}
 	takes := func(key string) bool {
@@ -92,10 +95,61 @@ func (c Call) Target(operation Operation) string {
 			values[key] = slices.Clone(sent)
 		}
 	}
-	if len(values) == 0 {
-		return c.Path
+	target := c.Path
+	if len(values) != 0 {
+		target += "?" + values.Encode()
 	}
-	return c.Path + "?" + values.Encode()
+	if !operation.Computes {
+		return target
+	}
+	sent := c.Body
+	if sent == nil {
+		sent = map[string]any{}
+	}
+	body, _ := json.Marshal(sent)
+	return operation.Method + " " + target + " " + string(body)
+}
+
+// ReadAddress is the method, the path with its query, and the JSON body of a read's target
+// (Target): a GET of the whole target, with no body, where the target names no method.
+func ReadAddress(target string) (method, address, body string) {
+	method, rest, computes := strings.Cut(target, " ")
+	if !computes {
+		return http.MethodGet, target, ""
+	}
+	address, body, _ = strings.Cut(rest, " ")
+	return method, address, body
+}
+
+// ReadCall is the call that a read's target names, refused where its address is no path of this
+// server's API or its body is no JSON object.
+func ReadCall(target string) (Call, error) {
+	method, address, body := ReadAddress(target)
+	refused := fmt.Errorf("%q is no read of this server", target)
+	call := Call{Method: method}
+	asked, err := url.Parse(address)
+	if err != nil || !strings.HasPrefix(asked.Path, "/api/") || asked.Host != "" || asked.Scheme != "" || asked.Fragment != "" {
+		return Call{}, refused
+	}
+	values, err := url.ParseQuery(asked.RawQuery)
+	if err != nil {
+		return Call{}, refused
+	}
+	if body != "" {
+		decoder := json.NewDecoder(strings.NewReader(body))
+		decoder.UseNumber()
+		if decoder.Decode(&call.Body) != nil || call.Body == nil {
+			return Call{}, refused
+		}
+	}
+	call.Path = asked.EscapedPath()
+	for key, sent := range values {
+		if call.Query == nil {
+			call.Query = map[string]QueryValues{}
+		}
+		call.Query[key] = sent
+	}
+	return call, nil
 }
 
 // Resolve matches the call to the catalogue's operation, and checks its query and its body against
@@ -117,7 +171,7 @@ func (c Catalogue) Resolve(call Call) (Operation, map[string]string, error) {
 			return Operation{}, nil, fmt.Errorf("%s takes one value of the query key %q, and the call sends it %d times", operation.Name, key, len(sent))
 		}
 	}
-	if !operation.Writes() {
+	if operation.Method == http.MethodGet {
 		if len(call.Body) != 0 {
 			return Operation{}, nil, fmt.Errorf("%s is a read and takes no body", operation.Name)
 		}

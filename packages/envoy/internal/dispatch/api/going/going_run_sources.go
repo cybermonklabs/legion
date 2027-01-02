@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -504,13 +505,14 @@ func (a *AgentListener) readSources(ctx context.Context, reader model.Actor, bef
 	if answer.Status/100 != 2 {
 		return read, nil, nil
 	}
-	pattern := a.readPattern(ctx, path)
+	pattern := Of(a.S).readPattern(ctx, path)
+	_, address, _ := goingapi.ReadAddress(path)
 	rows := a.S.GoingReadSources[pattern]
-	everyProject := read.readFrom(a.S.GoingReadSources, pattern, path, answer.Body)
+	everyProject := read.readFrom(a.S.GoingReadSources, pattern, address, answer.Body)
 	if rows.Own {
 		read.add(sourceOwn, cmp.Or(before.Person, "nobody"))
 	}
-	asked, err := url.Parse(path)
+	asked, err := url.Parse(address)
 	if err != nil {
 		return read, nil, nil
 	}
