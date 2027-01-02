@@ -195,16 +195,41 @@ var MyCheckInRows = `
 	  and ($2::text = '' or u.issue_key = $2::text)
 	  and ($3::uuid is null or u.artifact_id = $3::uuid)`
 
-// PageCheckIns reads each thread's check-in that is not removed ($1, uuid[]). It reads the
-// state as checkins.ScanRow expects, then the newest report's body where the viewer ($2) can
-// see it. The thread comes last, as the key the read files it under.
+// A comment may use a plain or emphasized colon label, or an ATX heading.
+const reportPartLabel = `(?:finished|doing|blocked(?:[[:blank:]]+[^:\r\n]+)?|from[[:blank:]]+you|tasks|task[[:blank:]]+[^:\r\n]+)`
+
+const reportPartHeading = `(?:^|[\r\n])(?:` +
+	`[[:blank:]]*` + reportPartLabel + `[[:blank:]]*:|` +
+	`(?:[[:blank:]]{0,3}#{1,6}[[:blank:]]+|[[:blank:]]*)(\*\*|__|\*|_)[[:blank:]]*` + reportPartLabel +
+	`[[:blank:]]*(?::[[:blank:]]*\1(?![*_])|\1(?![*_])[[:blank:]]*:)|` +
+	`[[:blank:]]{0,3}#{1,6}[[:blank:]]+` + reportPartLabel +
+	`(?:[[:blank:]]*:|(?:[[:blank:]]+#+)?[[:blank:]]*(?:[\r\n]|$)))`
+
+// PageCheckIns reads the standing and report candidates of each thread's live check-in
+// ($1, uuid[]). The viewer ($2) and acting credential ($3) decide sight. It keeps the newest
+// recorded report and the eight latest unmarked comments with a form heading, ordered by post time
+// and id. If the unmarked candidates all fail the parser and there is no recorded report, the flag is false.
+// The thread key comes last.
 var PageCheckIns = `
 	select ` + checkins.RowColumns + `, ` + checkins.SilentSinceSQL + `,
-	       (select case when ` + access.ProjectClause("c.project_key", "$2") + ` then c.body end
-		from public.comments c
-		where c.check_in_id = ci.id and c.deleted_at is null
-		order by c.check_in_due_at desc
-		limit 1) as report_body,
+	       array(
+		with candidates as materialized (
+			select c.id, c.body, c.created_at, c.check_in_id is not null as recorded
+			from public.comments c
+			where (c.id = ci.thread_id or c.reply_to = ci.thread_id) and c.deleted_at is null
+			  and c.author->>'kind' <> 'user'
+			  and (c.check_in_id is not null or c.body ~* '` + reportPartHeading + `')
+			  and ` + access.ProjectClause("c.project_key", "$2") + `
+			  and ` + refs.VisibleKind("comment", "c.id::text", "$3") + `
+		)
+		select jsonb_build_object('body', c.body, 'recorded', c.recorded)
+		from (
+			(select * from candidates where recorded order by created_at desc, id desc limit 1)
+			union all
+			(select * from candidates where not recorded order by created_at desc, id desc limit 8)
+		) c
+		order by c.created_at desc, c.id desc
+	       ) as report_candidates,
 	       ci.thread_id::text as thread_key
 	` + checkins.RowFrom + `
 	where ci.thread_id = any($1) and ci.state <> 'removed'`

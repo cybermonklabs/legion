@@ -83,20 +83,6 @@ func Empty(text string) bool {
 	return emptyWords[bare(text)]
 }
 
-// NeedsReader reports whether any From you item asks the reader to act now.
-func (r Report) NeedsReader() bool {
-	for _, item := range r.FromYou {
-		first := Field(item)
-		if end := strings.IndexAny(first, ".!?;:"); end >= 0 {
-			first = first[:end]
-		}
-		if !Empty(item) && bare(first) != "nothing now" {
-			return true
-		}
-	}
-	return false
-}
-
 func bare(text string) string {
 	var b strings.Builder
 	gap := false

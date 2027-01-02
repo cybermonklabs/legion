@@ -23,10 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -515,13 +515,25 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	}
 	var second pgx.Batch
 	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
-	gates, titles := queueMyReplyPageDetails(ctx, &second, rows, answered, showGates, s.Deps.Origins, s.CheckInClock().Now(), string(visibility))
+	gates, sessions := queueMyReplyPageDetails(ctx, &second, rows, answered, showGates, s.Deps.Origins)
+	forms := queueMyReplyCheckIns(&second, rows, s.CheckInClock().Now(), string(visibility), caller)
+	titles := delivery.QueueSessionTitles(&second, sessions)
 	var labels map[string][]string
 	if read.issueLabels {
 		labels = queueIssueLabels(&second, rows)
 	}
 	if err := s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
 		return myRepliesRows{}, fmt.Errorf("read my replies' page details: %w", err)
+	}
+	flags, err := inbox.CheckInReaderFlags(ctx, tx, forms, string(visibility), caller, s.Deps.Origins)
+	if err != nil {
+		return myRepliesRows{}, err
+	}
+	for i := range rows {
+		if rows[i].CheckIn != nil {
+			fromYou := flags[rows[i].ThreadID]
+			rows[i].CheckIn.FromYou = &fromYou
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return myRepliesRows{}, fmt.Errorf("read my replies: %w", err)
@@ -764,7 +776,7 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 	return row, answerWrite, nil
 }
 
-func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymodel.MyReplyRow, answered map[string]struct{}, showGates bool, origins text.Origins, now time.Time, visibility string) (map[string][]displaymodel.ApprovalGateLine, map[string]string) {
+func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymodel.MyReplyRow, answered map[string]struct{}, showGates bool, origins text.Origins) (map[string][]displaymodel.ApprovalGateLine, []string) {
 	var issueKeys, sessions []string
 	for index := range page {
 		row := &page[index]
@@ -780,8 +792,7 @@ func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymo
 	if len(issueKeys) != 0 {
 		gates = documentkit.QueueApprovalGates(ctx, b, issueKeys)
 	}
-	queueMyReplyCheckIns(b, page, now, visibility)
-	return gates, delivery.QueueSessionTitles(b, sessions)
+	return gates, sessions
 }
 
 func queueMyReplyAnswers(b *pgx.Batch, page []displaymodel.MyReplyRow, answered map[string]struct{}, origins text.Origins) {
@@ -813,7 +824,7 @@ func queueMyReplyAnswers(b *pgx.Batch, page []displaymodel.MyReplyRow, answered 
 	})
 }
 
-func queueMyReplyCheckIns(b *pgx.Batch, page []displaymodel.MyReplyRow, now time.Time, visibility string) {
+func queueMyReplyCheckIns(b *pgx.Batch, page []displaymodel.MyReplyRow, now time.Time, visibility string, who model.Actor) map[string][]inbox.CheckInForm {
 	var ids []string
 	rowOf := make(map[string]*displaymodel.MyReplyRow)
 	for index := range page {
@@ -825,17 +836,20 @@ func queueMyReplyCheckIns(b *pgx.Batch, page []displaymodel.MyReplyRow, now time
 		rowOf[row.ThreadID] = row
 	}
 	if len(ids) == 0 {
-		return
+		return nil
 	}
-	b.Queue(inboxsql.PageCheckIns, ids, visibility).Query(func(rows pgx.Rows) error {
+	forms := make(map[string][]inbox.CheckInForm)
+	b.Queue(inboxsql.PageCheckIns, ids, visibility, refs.VisibilityArg(who)).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var thread string
-			mark, err := checkInRowMark(rows, now, &thread)
+			var candidates []inbox.CheckInForm
+			mark, err := checkInRowMark(rows, now, &candidates, &thread)
 			if err != nil {
 				return err
 			}
 			if row := rowOf[thread]; row != nil {
 				row.CheckIn = mark
+				forms[thread] = candidates
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -843,23 +857,18 @@ func queueMyReplyCheckIns(b *pgx.Batch, page []displaymodel.MyReplyRow, now time
 		}
 		return nil
 	})
+	return forms
 }
 
 func checkInRowMark(row pgx.Row, now time.Time, extra ...any) (*displaymodel.CheckInRowMark, error) {
 	var silent *time.Time
-	var reportBody *string
-	read, err := checkins.ScanRow(row, append([]any{&silent, &reportBody}, extra...)...)
+	read, err := checkins.ScanRow(row, append([]any{&silent}, extra...)...)
 	if err != nil {
 		return nil, fmt.Errorf("read a thread's check-in: %w", err)
 	}
 	mark, next := checkins.Judge(read, silent, now)
-	fromYou := false
-	if reportBody != nil {
-		report, err := checkinreport.Parse(*reportBody)
-		fromYou = err == nil && report.NeedsReader()
-	}
 	return &displaymodel.CheckInRowMark{
-		ID: read.ID, State: read.State, NextDueAt: next, Mark: mark, FromYou: &fromYou,
+		ID: read.ID, State: read.State, NextDueAt: next, Mark: mark,
 	}, nil
 }
 

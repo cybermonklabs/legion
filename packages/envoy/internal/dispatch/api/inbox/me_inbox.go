@@ -129,6 +129,7 @@ func (s *Server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 	}
 	core.NoteReadShape(ctx, shape)
 	request.Schema = pmdoc.ServedSchema()
+	request.Origins = s.Deps.Origins
 	page, err := inbox.Read(ctx, s.Deps.Store.Pool, request)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -504,9 +505,10 @@ func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow,
 			return nil, nil, err
 		}
 		if row.CheckIn.Held() {
-			if thread.CheckIn, err = checkInRowMark(row.CheckIn, checkInNow, nil); err != nil {
+			if thread.CheckIn, err = checkInRowMark(row.CheckIn, checkInNow, nil, nil); err != nil {
 				return nil, nil, err
 			}
+			thread.CheckIn.FromYou = &row.FromYou
 		}
 		if answerWrite && row.Answer.Held() {
 			ask, err := scanMyReplyAnswer(row.Answer)
