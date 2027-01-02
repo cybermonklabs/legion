@@ -13,6 +13,7 @@ import (
 
 const (
 	filePiecesFreshGap  = 250 * time.Millisecond
+	filePiecesFreshRest = 3
 	filePiecesPauseLook = 30 * time.Second
 	filePiecesLeftEvery = time.Minute
 )
@@ -20,9 +21,11 @@ const (
 // RunFilePieces writes the pieces by which the list of long files finds a file, in two lanes until ctx ends, whatever
 // store.FileSearch says. The boot starts it in every process whose roles include worker.
 //
-// The fresh lane writes the files whose text has come since migration 20270102041116, without a pause, so a new file is
+// The fresh lane writes the files whose text has come since migration 20270102041116, the newest first, so a new file is
 // found within seconds also while the fill runs: it runs on each signal of owed, a wake on store.FilePiecesOwedChannel,
-// and when a claim or a backoff ends. With nothing owed it holds no timer and sends no statement.
+// and when a rest, a claim or a backoff ends. With nothing owed it holds no timer and sends no statement. After each file
+// it rests three times as long as the file took. Without that rest, many long files that come at once can hold up other
+// uploads' way into the search table past their bound of two seconds, and the pieces have no such bound.
 //
 // The fill lane writes the files stored before, the newest first, until none is left. The fill lanes of all processes take
 // turns at the pace that an operator sets (store.RunFilePiecesFillTurn). A lane that finds the fill paused looks again
@@ -56,19 +59,25 @@ func (w *filePiecesWriter) loop(lane string, wake <-chan struct{}, gap time.Dura
 }
 
 func (w *filePiecesWriter) fresh(owed <-chan struct{}) duty.WokenLoop {
+	var rested time.Time
 	return w.loop("fresh", owed, filePiecesFreshGap, func(ctx context.Context) (time.Time, error) {
 		for {
 			wait, owes, err := w.database.FreshFilePiecesDue(ctx)
 			if err != nil || !owes {
 				return time.Time{}, err
 			}
-			next := w.clock.Now().Add(wait)
+			began := w.clock.Now()
 			if wait > 0 {
-				return next, nil
+				return began.Add(wait), nil
+			}
+			if began.Before(rested) {
+				return rested, nil
 			}
 			if claimed, err := w.database.WriteFreshFilePieces(ctx); err != nil || !claimed {
-				return next, err
+				return began, err
 			}
+			ended := w.clock.Now()
+			rested = ended.Add(filePiecesFreshRest * ended.Sub(began))
 		}
 	})
 }

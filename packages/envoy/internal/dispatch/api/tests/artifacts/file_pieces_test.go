@@ -106,6 +106,44 @@ func TestTheFreshPiecesLaneRestsUntilAFileOwesItsPieces(t *testing.T) {
 	}
 }
 
+// TestTheFreshPiecesLaneRestsThreeTimesAsLongAsAFileTook: of two files that wait, the lane writes the newest at once and
+// the other only when its rest has passed, also when a further file wakes it before. Each reading of the clock takes a
+// second here, so each file takes one.
+func TestTheFreshPiecesLaneRestsThreeTimesAsLongAsAFileTook(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := testserver.FileIssue(t, handler)
+	upload := func(name string) string {
+		t.Helper()
+		id, _ := testserver.UploadFileVersion(t, handler, issue, name, "text/plain", longFile)
+		return id
+	}
+	fake := clocktest.New(fileTextClockStart)
+	fresh, _ := documents.FilePiecesLanesForTest(database, clocktest.WithNow(fake, func() time.Time {
+		fake.Advance(time.Second)
+		return fake.Now()
+	}))
+	older, newer := upload("older.log"), upload("newer.log")
+	next := fresh.Pass(t.Context())
+	if !hasPieces(t, database, newer, 1) || hasPieces(t, database, older, 1) {
+		t.Fatal("the lane did not write the newest file, and that one alone, before its first rest")
+	}
+	requireNextIn(t, "the lane, a second after its file,", fake, next, 2*time.Second, 2*time.Second)
+	newest := upload("newest.log")
+	if again := fresh.Pass(t.Context()); !again.Equal(next) || hasPieces(t, database, newest, 1) {
+		t.Errorf("a file that comes in the rest makes the lane run again at %v, want it to wait until %v", again, next)
+	}
+	fake.Set(next)
+	fresh.Pass(t.Context())
+	if !hasPieces(t, database, newest, 1) || hasPieces(t, database, older, 1) {
+		t.Error("the lane did not write the newest file, and that one alone, once its rest had passed")
+	}
+	fake.Advance(time.Minute)
+	if next := fresh.Pass(t.Context()); !next.IsZero() || !hasPieces(t, database, older, 1) {
+		t.Errorf("with its last file written the lane asks to run again at %v, want never", next)
+	}
+}
+
 // TestTheFillOfThePiecesSaysHowItGoes: the fill's lane goes on with what the operator sets, without a restart: it looks
 // at a pause every 30 s and rests between two files. It logs each change once: that it is paused, that it began, that it
 // waits for a read replica and that it is done, and every minute how many files are left.
