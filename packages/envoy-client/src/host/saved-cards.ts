@@ -2,10 +2,13 @@ import { renderInbound } from "../delivery";
 import { messageFor } from "../errors";
 import type { NativeClock } from "../native/clock";
 import { type HandledIdentity, isSameMessage } from "./identity";
-import { bound, createDeliveryCoordinator, type StoreHold } from "./record-delivery";
-import type { DurableEffect, RecordView } from "./records";
+import { bound, createDeliveryCoordinator, type StoreHold, savesOnce } from "./record-delivery";
+import { type DurableEffect, hostRecord, type RecordView } from "./records";
+import { type Notice, PATH_LOSS } from "./records-native";
 import { inConversation, refusedFor, type SavedCard, savedCardOf } from "./saved-card";
 import {
+  effectOf,
+  lineIdentityIn,
   NeverShownError,
   type OpenRecord,
   type Placed,
@@ -26,6 +29,7 @@ export interface SavedCardsSetup {
 
 export interface SavedCards {
   show(): void;
+  showLosses(): void;
   untilEnded(identity: HandledIdentity): Promise<void> | undefined;
   close(): Promise<void>;
 }
@@ -72,6 +76,9 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
       },
       async () => undefined
     );
+    return inLine(placed);
+  };
+  const inLine = (placed: Placed<DurableEffect>) => {
     waiting.add(placed);
     const effect = placed.effect.then(inConversation).catch((error: unknown) => {
       if (error instanceof NeverShownError) return refusedFor(error.message);
@@ -91,6 +98,29 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
     await bound(effect, signal);
   };
   const mayShow = Promise.withResolvers<void>();
+  const showLoss = async ({ id, text }: Notice): Promise<void> => {
+    const { binding, hold, records } = await setup.mail();
+    const identity = lineIdentityIn(binding.sessionId)(id);
+    const { effect } = createDeliveryCoordinator({ records, now, hold }).deliver({
+      binding,
+      identity,
+      signal,
+      effect: () => inLine(harness.note({ identity, text })),
+    });
+    const shown = { noticeId: id, effect: effectOf(await bound(effect, signal)) };
+    const saved = [hostRecord(binding, "notice-shown", shown, now(), crypto.randomUUID())];
+    await hold.ask(savesOnce(records, binding, saved), (work) => bound(work, signal));
+  };
+  const losses = new Set<string>();
+  const listLosses = async (): Promise<void> => {
+    for (const notice of (await setup.view()).native.notices.values()) {
+      if (!notice.id.startsWith(PATH_LOSS) || losses.has(notice.id)) continue;
+      losses.add(notice.id);
+      bound(mayShow.promise, signal)
+        .then(() => untilDone(() => showLoss(notice)))
+        .catch(failed);
+    }
+  };
   const ends = new Map<HandledIdentity, Promise<void>>();
   const list = async (): Promise<void> => {
     for (const saved of (await setup.view()).owed) {
@@ -117,6 +147,7 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
 
   return {
     show: () => mayShow.resolve(),
+    showLosses: () => void untilDone(listLosses).catch(failed),
     untilEnded: (identity) => (isListed ? endOf(identity) : listed.then(() => endOf(identity))),
     async close() {
       closing.abort(new DOMException("the session left the relay", "AbortError"));
