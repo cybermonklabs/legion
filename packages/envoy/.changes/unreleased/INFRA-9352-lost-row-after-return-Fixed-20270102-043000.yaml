@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A session that came back from the native path keeps what it follows when its interest row is lost.
+  Before, its next unsubscribe, a start of a listener or a repair of its consumer stored an empty row
+  in place of the lost one. The listener then took the session to follow nothing, and messages on its
+  topics passed it by with no line in the log and no count. Now the listener leaves the lost row
+  alone and holds the consumer's filter until the session registers again, as it does for every other
+  session. Where an older build dropped the row's note of the return, the topics that the session
+  followed since are kept too.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-9352
