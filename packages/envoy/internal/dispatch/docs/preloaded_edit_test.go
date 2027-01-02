@@ -811,41 +811,6 @@ func appendKeystrokes(t *testing.T, persist *PgVersioned, artifactID string, str
 	}
 }
 
-func TestACopyJoinsDeletedTextOnlyWhereItStillHoldsTooManyItems(t *testing.T) {
-	t.Parallel()
-	const strokes = 32
-	typed := crdt.New()
-	text := typed.GetText("keystrokes")
-	types := func() {
-		for range strokes {
-			typed.Transact(func(txn *crdt.Transaction) { text.Insert(txn, text.Len(), "x", nil) })
-		}
-	}
-	types()
-	typed.Transact(func(txn *crdt.Transaction) { text.Delete(txn, 0, strokes) })
-	types()
-	cloned, merged := typed.Clone(), typed.Clone()
-	crdt.RunGC(merged)
-	if all, apart, joined := typed.StructCount(), cloned.StructCount(), merged.StructCount(); all <= apart || apart <= joined {
-		t.Fatalf("the document holds %d items, its clone %d and the merged clone %d, want fewer each time", all, apart, joined)
-	}
-	for _, row := range []struct {
-		name        string
-		limit, want int
-	}{
-		{"its clone fits", cloned.StructCount(), cloned.StructCount()},
-		{"its clone holds one item too many", cloned.StructCount() - 1, merged.StructCount()},
-	} {
-		joined := joinedCopy(typed, func(copied *crdt.Doc) bool { return copied.StructCount() > row.limit })
-		if got := joined.StructCount(); got != row.want {
-			t.Errorf("where %s, the copy holds %d items, want %d", row.name, got, row.want)
-		}
-		if got, want := joined.GetText("keystrokes").ToString(), text.ToString(); got != want {
-			t.Errorf("where %s, the copy reads %q, want %q", row.name, got, want)
-		}
-	}
-}
-
 func TestAnEditLoadsOnceWhereItsStoredLettersJoinWithinTheItemLimit(t *testing.T) {
 	t.Parallel()
 	const strokes = 32

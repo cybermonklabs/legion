@@ -1946,7 +1946,7 @@ func TestAGuardedLandingIsJudgedAgainstTheCountsTheDurableRowsBeforeItLeft(t *te
 	changed := setTaskSize("zero", float64(45))(t, writer)
 	setBack := setTaskSize("zero", float64(0))(t, writer)
 	scratch := copyPageDocument(t, seed, 862)
-	if err := restoreGuardedScratch(scratch, guardedPart{update: setBack}); err != nil {
+	if err := restoreGuardedScratch(scratch, guardedPart{updates: [][]byte{setBack}}); err != nil {
 		t.Fatal(err)
 	}
 	if scratch.PendingStats().Guarded == 0 {
@@ -1979,7 +1979,7 @@ func TestAScratchKeepsOneIndexOfHeldCountsAcrossRestores(t *testing.T) {
 	again := setTaskSize("zero", float64(0))(t, copyPageDocument(t, seed, 873))
 
 	scratch := copyPageDocument(t, seed, 874)
-	if err := restoreGuardedScratch(scratch, guardedPart{update: texts}); err != nil {
+	if err := restoreGuardedScratch(scratch, guardedPart{updates: [][]byte{texts}}); err != nil {
 		t.Fatalf("the first restore, of a part that writes no size: %v", err)
 	}
 	for _, row := range [][]byte{toForty, backToZero} {
@@ -1992,7 +1992,7 @@ func TestAScratchKeepsOneIndexOfHeldCountsAcrossRestores(t *testing.T) {
 		t.Fatalf("after the durable rows zero holds size %v (%t), want 0", size, held)
 	}
 	before := crdt.EncodeStateAsUpdateV1(scratch, nil)
-	if err := restoreGuardedScratch(scratch, guardedPart{update: again}); err != nil {
+	if err := restoreGuardedScratch(scratch, guardedPart{updates: [][]byte{again}}); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(before, crdt.EncodeStateAsUpdateV1(scratch, nil)) {

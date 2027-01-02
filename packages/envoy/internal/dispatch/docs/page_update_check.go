@@ -378,7 +378,7 @@ func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 }
 
 func (s *Service) applyStoredGuarded(live *crdt.Doc, guarded guardedPart) error {
-	if len(guarded.update) == 0 && len(guarded.messages) == 0 {
+	if len(guarded.updates) == 0 && len(guarded.messages) == 0 {
 		return nil
 	}
 	if rendering := s.renderingOf(live); rendering != nil {
@@ -387,10 +387,10 @@ func (s *Service) applyStoredGuarded(live *crdt.Doc, guarded guardedPart) error 
 			rendering.replayInStages(live)
 		}
 	}
-	if err := restoreHeldDeletions(live, guarded.messages); err != nil || len(guarded.update) == 0 {
+	if err := restoreHeldDeletions(live, guarded.messages); err != nil {
 		return err
 	}
-	return live.ApplyGuardedUpdateV1(guarded.update)
+	return applyGuardedUpdates(live, guarded.updates)
 }
 
 func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, answer error) error {
@@ -819,8 +819,8 @@ func restoreGuardedScratch(doc *crdt.Doc, guarded guardedPart) error {
 	doc.SetApplyBudget(text.splitBudget(nil))
 	doc.SetApplyCheck(landedRootsCheck(doc, pageUpdateCheck(insertedMembershipCheck(fragment, holds, nil, text), text)))
 	text.awaitMessages(guarded.messages)
-	if err := restoreHeldDeletions(doc, guarded.messages); err != nil || len(guarded.update) == 0 {
+	if err := restoreHeldDeletions(doc, guarded.messages); err != nil {
 		return err
 	}
-	return doc.ApplyGuardedUpdateV1(guarded.update)
+	return applyGuardedUpdates(doc, guarded.updates)
 }
