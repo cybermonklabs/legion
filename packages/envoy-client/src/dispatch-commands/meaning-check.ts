@@ -3,7 +3,7 @@ import type { DispatchClient } from "../dispatch-http";
 import { askOnceWithin, type CommandContext, defined } from "./context";
 
 const MEANING_TIMED_OUT = "meaning search did not answer within ";
-const MEANING_CHECK_DEADLINE_MS = 5_000;
+export const MEANING_CHECK_DEADLINE_MS = 5_000;
 
 type CheckedText = Pick<RelatedCheckInput, "title" | "text">;
 

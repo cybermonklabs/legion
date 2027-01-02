@@ -64,7 +64,6 @@ export interface ExecuteDispatchToolInput {
   readonly fetchImpl?: typeof fetch;
   readonly writeRetry?: DispatchWriteRetry;
   readonly sleep?: Sleep;
-  readonly now?: () => number;
   readonly userAgent?: string;
   readonly onRunWait?: (wait: DispatchRunWait) => void;
   readonly onWritten?: (line: string) => void;
@@ -75,7 +74,6 @@ export interface ExecuteDispatchToolInput {
 
 export interface DispatchText {
   readonly text: string;
-  readonly closing?: string;
   readonly stored?: { readonly start: number; readonly end: number };
 }
 
@@ -99,6 +97,7 @@ export function withLineAbove<T extends DispatchText>(line: string, result: T): 
 }
 
 export interface DispatchToolResult extends DispatchText {
+  readonly closing?: string;
   readonly details: Record<string, unknown>;
   readonly body?: Uint8Array;
   readonly images?: readonly ToolImage[];

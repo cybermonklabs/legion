@@ -1,5 +1,7 @@
 export const ESCAPED = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu;
 
+const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/u;
+
 const JSON_ESCAPED = /[\u007f-\u009f\p{Cf}\p{Zl}\p{Zp}]/gu;
 
 const SHORT_ESCAPES: Readonly<Partial<Record<string, string>>> = {
@@ -30,6 +32,10 @@ export function printable(text: string): string {
 
 export function printableLine(text: string): string {
   return printable(text).replace(/^(\s*):(?=:)/u, "$1\\x3a");
+}
+
+export function printableLines(text: string): string[] {
+  return text.split(LINE_BREAK).map((line) => line.split("\t").map(printable).join("\t"));
 }
 
 export function printableStrings<T>(value: T): T {

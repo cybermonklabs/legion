@@ -50,7 +50,7 @@ import {
   type ToolArguments,
 } from "./context";
 import { anchor, resolveArtifact } from "./document-targets";
-import { comparedByMeaning } from "./meaning-check";
+import { comparedByMeaning, MEANING_CHECK_DEADLINE_MS } from "./meaning-check";
 import { refuseUnplacedAsk } from "./older-server";
 import { askId, normalizeUUID, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import { formatOpenAsksSummary, waitsOnPerson } from "./render-item";
@@ -316,7 +316,10 @@ async function previousAnswers(
   }
 }
 
-const MEANING_CHECK_STARTS_WITHIN_MS = 11_000;
+const ASK_ENDS_WITHIN_MS = 17_000;
+const READS_AFTER_MEANING_CHECK_MS = 1_000;
+const MEANING_CHECK_STARTS_WITHIN_MS =
+  ASK_ENDS_WITHIN_MS - MEANING_CHECK_DEADLINE_MS - READS_AFTER_MEANING_CHECK_MS;
 
 export async function askCommand(context: CommandContext): Promise<DispatchToolResult> {
   const {
@@ -366,7 +369,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const target: AskOwner =
     resolved?.owner.kind === "project"
       ? { kind: "document", id: resolved.artifact.id }
-      : { kind: "issue", issue: await client.resolveIssue(issue()) };
+      : { kind: "issue", issue: issue() };
   let compared: SaidOfComparison;
   let notMade: string | undefined;
   if (optionalBoolean(args, "force") === true) {
@@ -429,7 +432,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     {
       text: [
         askedLine,
-        ...notComparedLines(ask, compared, notMade),
+        ...notComparedLines(ask, notMade),
         ...checkLines,
         DECISION_SUPPORT_LINE,
         ...declinedLines,

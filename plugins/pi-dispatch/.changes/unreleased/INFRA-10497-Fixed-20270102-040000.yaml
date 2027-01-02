@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `dispatch read --view conversation` prints a control character of a writer's text in the form that
+  a refusal of `dispatch ask` uses: `\x1b` for an escape, and `\n` or `\t` in a text that stands on one
+  line. Where a refusal of `dispatch ask` is too long to print whole, the file with its full text holds
+  the earlier questions alone, and the closing lines, which say how to ask again, are printed after the
+  file's path.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10497
