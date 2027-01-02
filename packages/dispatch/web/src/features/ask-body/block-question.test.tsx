@@ -455,6 +455,30 @@ test("a held question locks its options at their height once the card is there, 
   }
 });
 
+test("options that come while the question is held are locked at their height, and let go when the hold ends", () => {
+  const page = placementPage();
+  const root = document.createElement("div");
+  const optionBox = document.createElement("div");
+  optionBox.innerHTML = `<fieldset><input data-ask-option="" type="radio"></fieldset>`;
+  optionBox.getBoundingClientRect = () => new DOMRect(0, 0, 320, 48);
+  document.body.append(root);
+  const held = { ...page.settled, original: { body: AGENT_WORDS, options: OPTIONS }, root };
+  const placement = place(held);
+  try {
+    root.append(optionBox);
+    placement.rerender({ ...held });
+    expect(optionBox.style.height).toBe("48px");
+    expect(optionBox.style.overflow).toBe("clip");
+    placement.rerender({ ...page.settled, root });
+    expect(optionBox.style.height).toBe("");
+    expect(optionBox.style.overflow).toBe("");
+  } finally {
+    placement.unmount();
+    root.remove();
+    page.frame.remove();
+  }
+});
+
 function PlacedQuestion(input: PlacementInput): React.ReactNode {
   const { handBack, onSavedRendered, ref, savedQuestion, showSaved, wording } =
     useBlockQuestionPlacement(input);

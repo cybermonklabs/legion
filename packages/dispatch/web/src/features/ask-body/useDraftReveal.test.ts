@@ -40,6 +40,18 @@ test("the previous hand-back cannot clear a new draft", () => {
   expect(hook.result.current).toEqual({ markdown: "Hold the release", revealing: true });
 });
 
+test("newer saved words that come while the first ones are held stay for their own full time", () => {
+  jest.useFakeTimers();
+  const hook = reveal({ frame: "Ship the rele", holds: true, settled: undefined });
+  act(() => hook.rerender({ frame: undefined, holds: true, settled: "Ship the release" }));
+  act(() => jest.advanceTimersByTime(400));
+  act(() => hook.rerender({ frame: undefined, holds: true, settled: "Hold the release" }));
+  act(() => jest.advanceTimersByTime(449));
+  expect(hook.result.current.markdown).toBe("Hold the release");
+  act(() => jest.advanceTimersByTime(1));
+  expect(hook.result.current.markdown).toBeUndefined();
+});
+
 test("a question inside a document holds nothing: the words end with the stream", () => {
   jest.useFakeTimers();
   const hook = reveal({ frame: "Ship the rele", holds: false, settled: undefined });

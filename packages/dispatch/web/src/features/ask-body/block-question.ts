@@ -277,6 +277,15 @@ function resizeToward(
   progress.step = step;
 }
 
+function lockHeight(element: HTMLElement): () => void {
+  element.style.height = `${element.getBoundingClientRect().height}px`;
+  element.style.overflow = "clip";
+  return () => {
+    element.style.removeProperty("height");
+    element.style.removeProperty("overflow");
+  };
+}
+
 function settleReturnedHeight(
   element: HTMLElement,
   height: number,
@@ -585,16 +594,10 @@ export function useBlockQuestionPlacement({
 
   const locksOptions = (holding || staging) && !paintSaved;
   useLayoutEffect(() => {
-    const locked = locksOptions ? (optionFieldset(root)?.parentElement ?? null) : null;
-    if (locked === null) return undefined;
+    if (!locksOptions || optionBox === null) return undefined;
     optionProgress.current.step = 0;
-    locked.style.height = `${locked.getBoundingClientRect().height}px`;
-    locked.style.overflow = "clip";
-    return () => {
-      locked.style.removeProperty("height");
-      locked.style.removeProperty("overflow");
-    };
-  }, [locksOptions, root]);
+    return lockHeight(optionBox);
+  }, [locksOptions, optionBox]);
 
   useLayoutEffect(() => {
     if (!handedBack || hasBox || locksOptions || frame === null) return undefined;
