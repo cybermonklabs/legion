@@ -2,6 +2,7 @@ package itemblocks
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -25,6 +26,7 @@ func TestPlaceFindsTheBlocksABodyWasStoredWith(t *testing.T) {
 		{"a definition before the first block", "[1]: /u\n\nSee [a][1].\n| a |\n|---|", []string{"See [a][1].", "| a |\n|---|"}, nil},
 		{"a definition on the line above the first block", "[1]: /u\n  \"title\"\nSee [a][1].\n| a |\n|---|", []string{"See [a][1].", "| a |\n|---|"}, nil},
 		{"definitions in two paragraphs", "[1]: /u\n\n[2]: /v\n\nSee.", []string{"See."}, nil},
+		{"many definitions", strings.Repeat("[1]: /u\n", 20_000) + "\nSee.", []string{"See."}, nil},
 		{"nothing but a definition", "[1]: /u\n", nil, nil},
 		{"the same text two times", "a\n\na\n\na", []string{"a", "a", "a"}, nil},
 		{"line feeds stored from a body of carriage returns", "- a\r\n- b\r\n\r\nLast.\r\n", []string{"- a\n- b", "Last."}, []string{"- a\r\n- b", "Last."}},
@@ -42,7 +44,7 @@ func TestPlaceFindsTheBlocksABodyWasStoredWith(t *testing.T) {
 			texts = append(texts, test.body[span.From:span.To])
 		}
 		if !ok || !slices.Equal(texts, want) {
-			t.Errorf("%s: Place(%q) = %q, %v, want %q", test.name, test.body, texts, ok, want)
+			t.Errorf("%s: Place(%.99q) = %q, %v, want %q", test.name, test.body, texts, ok, want)
 		}
 	}
 }
@@ -57,9 +59,10 @@ func TestPlaceRefusesBlocksThatAreNotTheBodys(t *testing.T) {
 		{"a block too many", "First.", []string{"First.", "Second."}},
 		{"another order", "First.\n\nSecond.", []string{"Second.", "First."}},
 		{"no block of a body that has one", "First.", nil},
+		{"another text under many definitions", strings.Repeat("[1]:\n/u\n", 20_000) + "\nSee.", []string{"Another."}},
 	} {
 		if spans, ok := Place(test.body, hashesOf(test.stored...)); ok {
-			t.Errorf("%s: Place(%q) = %v, want no answer", test.name, test.body, spans)
+			t.Errorf("%s: Place(%.99q) = %v, want no answer", test.name, test.body, spans)
 		}
 	}
 	if spans, ok := Place("First.", []string{"no hash"}); ok {
