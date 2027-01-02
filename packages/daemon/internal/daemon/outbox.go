@@ -202,16 +202,9 @@ func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic,
 	if selected != nil {
 		row.TaskCheckFailure = selected
 	}
-	var key string
-	if row.TaskCheckFailure != nil && (row.FirstPublish == nil ||
-		row.FirstPublish.TaskNoticeTarget.Session == "" && target.Session != "") {
-		key = taskCheckFailureSendKey(row, target.Session, row.Refusals)
-	} else {
-		var err error
-		key, err = r.sendKey(ctx, row)
-		if err != nil {
-			return notify.Published{}, err
-		}
+	key, err := r.sendKeyTo(ctx, row, target)
+	if err != nil {
+		return notify.Published{}, err
 	}
 	if row.FirstPublish == nil || row.FirstPublish.TaskNoticeTarget.Session == "" {
 		if err := r.heldBack(ctx, topic, key); err != nil {
@@ -236,6 +229,24 @@ func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic,
 		}
 	}
 	return published, err
+}
+
+// sendKeyTo is the key a send of row to target goes out under. A CI notice takes its key at its
+// first send, from the session it goes to. When that session ends after a send that may have
+// reached the role (its answer was lost, or the reported producer ended), the notice that moves on
+// to the next session keeps that send's key, the check's earlier key: the role's store may hold the
+// copy for the role's next holder, and it answers a repeat under one key by what that holder has,
+// so the next session is told once. After a definite refusal nothing was stored, and the notice
+// goes out under a key of the next session.
+func (r *outbox) sendKeyTo(ctx context.Context, row record.OutboxRow, target record.TaskNoticeTarget) (string, error) {
+	check := row.TaskCheckFailure
+	if check == nil || row.FirstPublish != nil && (row.FirstPublish.TaskNoticeTarget.Session != "" || target.Session == "") {
+		return r.sendKey(ctx, row)
+	}
+	if check.EarlierKey != "" {
+		return check.EarlierKey, nil
+	}
+	return taskCheckFailureSendKey(row, target.Session, row.Refusals), nil
 }
 
 type undecidedTaskNoticeSend struct{ error }
@@ -3180,6 +3191,13 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		released := *first
 		released.TaskNoticeTarget = record.TaskNoticeTarget{}
 		row.FirstPublish = &released
+		if row.TaskCheckFailure != nil && first.DedupeKey != "" {
+			// As record.ReleaseTaskNoticeTarget wrote it: the next send keeps the key of the send that may
+			// have reached the role.
+			kept := *row.TaskCheckFailure
+			kept.EarlierKey = first.DedupeKey
+			row.TaskCheckFailure, check = &kept, &kept
+		}
 	}
 	var launch store.SavedTaskLaunch
 	var selected *record.TaskCheckFailure
@@ -3345,7 +3363,7 @@ func (r *outbox) releaseReportedTaskNotice(ctx context.Context, row record.Outbo
 		if err != nil || !ended {
 			return err
 		}
-		if err := record.ClearFirstTaskNoticePublish(ctx, tx, row); err != nil {
+		if err := record.ReleaseFirstTaskNoticePublish(ctx, tx, row); err != nil {
 			return err
 		}
 		released = true
@@ -3441,7 +3459,7 @@ func releaseTaskNoticeTarget(ctx context.Context, tx pgx.Tx, row record.OutboxRo
 	if err != nil || !released {
 		return false, err
 	}
-	return true, record.ClearTaskNoticeTarget(ctx, tx, row)
+	return true, record.ReleaseTaskNoticeTarget(ctx, tx, row)
 }
 
 func (r *outbox) currentTaskCheckFailure(ctx context.Context, row record.OutboxRow, role string, check record.TaskCheckFailure) (dispatch.WorkflowSnapshot, dispatch.WorkflowPull, error) {

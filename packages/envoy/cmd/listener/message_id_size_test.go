@@ -811,7 +811,9 @@ func TestATimedKeyedTakeoverPreservesADistinctKeepKeyAcrossHolders(t *testing.T)
 	original, frame, valid = bus.KeptFrameOriginal(stored, secondCopy, role)
 	wantNotice.Sequence = second.Sequence
 	headerValues = raw.Header.Values(bus.KeptKeepKeyHeader)
-	if !valid || original != strings.TrimPrefix(forwarded.DedupeKey, contracts.RoleForwardDedupePrefix) || frame != next.Sequence ||
+	// Each takeover's copy names the key that the message first went out under, not the key of the forward it
+	// copies, so the second takeover names the first copy's original key too.
+	if !valid || original != key || frame != next.Sequence ||
 		stored.Sequence != second.Sequence || len(headerValues) != 1 || headerValues[0] != keepKey ||
 		stored.Keep.Key != keepKey || stored.Keep.For != 30*time.Minute ||
 		!stored.Keep.Since.Equal(started) || keptCopyExpiry(role, stored, secondCopy, dropped, false) != wantNotice {

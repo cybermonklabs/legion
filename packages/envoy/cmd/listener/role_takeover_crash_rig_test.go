@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,6 +47,7 @@ type crashRigSettings struct {
 	keptScanMax int
 	routeClock  clock.Clock
 	connect     []bus.ConnectOption
+	ledger      func(dedupe.Ledger) dedupe.Ledger
 }
 
 type crashRigOption func(*crashRigSettings)
@@ -60,6 +62,12 @@ func crashRouteClock(c clock.Clock) crashRigOption {
 
 func crashConnect(options ...bus.ConnectOption) crashRigOption {
 	return func(s *crashRigSettings) { s.connect = options }
+}
+
+// crashLedger wraps the rig's delivery ledger before the rig gives its configuration to any lane. Each lane copies the
+// configuration, so a ledger set on the rig later is not the one that a lane started before then asks.
+func crashLedger(wrap func(dedupe.Ledger) dedupe.Ledger) crashRigOption {
+	return func(s *crashRigSettings) { s.ledger = wrap }
 }
 
 func newCrashRig(t *testing.T, options ...crashRigOption) *crashRig {
@@ -89,6 +97,9 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	cfg.now = rig.clock.Now
 	cfg.keptScanMax = settings.keptScanMax
 	holdDeliveryBounds(cfg)
+	if settings.ledger != nil {
+		cfg.ledger = settings.ledger(cfg.ledger)
+	}
 	forward := cfg.forwardRole
 	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {

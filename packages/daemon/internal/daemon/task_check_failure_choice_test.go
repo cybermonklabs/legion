@@ -63,6 +63,10 @@ type ciFailureChoiceCase struct {
 	reportedProducer                                                 string
 }
 
+// ciFailureUnreadSuccessor is the reported-producer case whose producer ends with the first send
+// still unread.
+const ciFailureUnreadSuccessor = "successor holds the reported role after an accepted reply was lost, unread"
+
 func TestACIFailureChoosesTheNamedCheckerBeforeItsFirstSend(t *testing.T) {
 	t.Run("vacant generic role", func(t *testing.T) { testCIFailureChoice(t, ciFailureChoiceCase{vacant: true}) })
 	t.Run("occupied generic role", func(t *testing.T) { testCIFailureChoice(t, ciFailureChoiceCase{}) })
@@ -121,7 +125,8 @@ func TestACIFailureReachesTheRoleOfAReportedProducerOnlyWhileItCanReceive(t *tes
 }
 
 func TestACIFailureRetriesASavedReportedProducer(t *testing.T) {
-	for _, state := range []string{"request never arrived", "accepted reply lost", "execution end not recorded", "successor holds the reported role"} {
+	for _, state := range []string{"request never arrived", "accepted reply lost", "execution end not recorded", "successor holds the reported role",
+		ciFailureUnreadSuccessor} {
 		t.Run(state, func(t *testing.T) {
 			testCIFailureChoice(t, ciFailureChoiceCase{reportedProducer: state})
 		})
@@ -130,14 +135,16 @@ func TestACIFailureRetriesASavedReportedProducer(t *testing.T) {
 
 func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 	for _, tc := range []struct {
-		name                                string
-		successor, fallback, lost, accepted bool
+		name                                        string
+		successor, fallback, lost, accepted, unread bool
 	}{
 		{name: "the same worker reclaims the named role"},
 		{name: "the next worker claims the named role", successor: true},
 		{name: "the architect reclaims the fallback role", fallback: true},
 		{name: "the same worker reclaims a role vacated before its first send", lost: true},
 		{name: "the worker reclaims the role after an accepted reply was lost", lost: true, accepted: true},
+		{name: "the next worker claims the role after the worker read a send whose accepted reply was lost", successor: true, lost: true, accepted: true},
+		{name: "the next worker claims the role after the worker left unread a send whose accepted reply was lost", successor: true, lost: true, accepted: true, unread: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -221,7 +228,25 @@ func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 					t.Fatalf("release %s: %+v (%v)", role, answer, err)
 				}
 			}
-			var firstKey, firstMessage string
+			readRoleMail := func(reader string, holderEpoch uint64) native.RoleCatchupAnswer {
+				t.Helper()
+				request, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{
+					HeldRole: native.HeldRole{Role: string(role), Project: project, HolderEpoch: holderEpoch},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				page, err := native.DecodeRoleCatchupAnswer(live.calls(t, reader, native.RoleCallVerbCatchup, request))
+				if err != nil || page.Result != native.RoleCatchupResultPage || page.More {
+					t.Fatalf("%s reads the mailbox of %s: %+v, %v", reader, role, page, err)
+				}
+				return page
+			}
+			// The first worker's launch ends after a send whose reply was lost, and the next worker takes
+			// the role and the task. The first worker read that send, or left it unread in the role's mailbox.
+			moved := tc.successor && tc.accepted
+			readByFirst := moved && !tc.unread
+			var firstKey, firstMessage, firstCopy string
 			var firstPayload any
 			first.notices = ciRolePublisher{pub, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 				if topic != notify.RoleTopicPrefix+string(role) || firstKey != "" {
@@ -255,24 +280,46 @@ func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 					count = 1
 				}
 				live.wantStored(t, "before the vacancy", summary, 0, count)
-				release()
-				now = now.Add(time.Hour)
-				after := reopen()
-				var replayed bool
-				after.notices = ciRolePublisher{pub, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
-					if key != firstKey {
-						t.Fatalf("retry after no answer used key %q, want %q", key, firstKey)
+				if readByFirst {
+					// The worker reads the copy and gives its receipt before it lets the role go, so the
+					// role service records the first key as read, and the role's mailbox keeps nothing
+					// for the next worker.
+					page := readRoleMail(session, epoch)
+					if len(page.Copies) != 1 || !strings.Contains(page.Copies[0].Body, summary) {
+						t.Fatalf("%s reads %+v, want the one copy of the notice", session, page.Copies)
 					}
-					replayed = true
-					return pub.Publish(ctx, topic, message, payload, key)
-				}}
-				row = claimedRow(t, after, id)
-				answer = after.execute(ctx, row)
-				after.settle(ctx, row, answer)
-				if !replayed {
-					t.Fatalf("replayed the key at vacancy=%t, answer=%v", replayed, answer)
+					firstCopy = page.Copies[0].Copy
+					request, err := native.EncodeRoleReceiptRequest(native.RoleReceiptRequest{
+						HeldRole: native.HeldRole{Role: string(role), Project: project, HolderEpoch: epoch}, Copy: firstCopy, Seq: page.Copies[0].Seq,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if done, err := native.DecodeRoleEndAnswer(live.calls(t, session, native.RoleCallVerbReceipt, request)); err != nil || done.Result != native.RoleEndResultDone {
+						t.Fatalf("the receipt of %s for copy %s = %+v, %v; want it done", session, firstCopy, done, err)
+					}
+					live.wantStored(t, "after the worker's receipt", summary, 0, 0)
 				}
-				t.Logf("replayed %q at vacancy, native mailbox copies=%d, answer=%v", firstKey, count, answer)
+				release()
+				if !moved {
+					now = now.Add(time.Hour)
+					after := reopen()
+					var replayed bool
+					after.notices = ciRolePublisher{pub, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+						if key != firstKey {
+							t.Fatalf("retry after no answer used key %q, want %q", key, firstKey)
+						}
+						replayed = true
+						return pub.Publish(ctx, topic, message, payload, key)
+					}}
+					row = claimedRow(t, after, id)
+					answer = after.execute(ctx, row)
+					after.settle(ctx, row, answer)
+					if !replayed {
+						t.Fatalf("replayed the key at vacancy=%t, answer=%v", replayed, answer)
+					}
+					t.Logf("replayed %q at vacancy, native mailbox copies=%d, answer=%v", firstKey, count, answer)
+				}
 			}
 			if !tc.accepted {
 				if !errors.Is(answer, notify.ErrPublishRefused) || !errors.Is(answer, notify.ErrNoHolder) {
@@ -281,10 +328,18 @@ func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 				live.wantStored(t, "while the role is vacant", summary, 0, 0)
 			}
 			recipient := session
+			var recipientEpoch uint64
 			if tc.successor {
-				recipient, _ = live.claims(t, string(role))
+				recipient, recipientEpoch = live.claims(t, string(role))
 				if err := st.EndUnstartedTaskLaunch(ctx, launch); err != nil {
 					t.Fatal(err)
+				}
+				if moved {
+					// The worker's process ended, so the notice whose reply was lost leaves its launch.
+					tag, err := st.Pool().Exec(ctx, `update task_agent_launches set execution_ended_at = now() where binding_id = $1::uuid`, launch.BindingID)
+					if err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("record the end of the first worker's process: %v (%v)", tag, err)
+					}
 				}
 				nextID := launch.TaskLaunch
 				nextID.Launch++
@@ -318,6 +373,36 @@ func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 				base, counted := strings.CutSuffix(retryKey, ":r1")
 				if !counted || (base != firstKey) != tc.successor || holder != recipient {
 					t.Errorf("the retry must count the refusal, use the key for its session, and reach %s", recipient)
+				}
+			}
+			if moved {
+				// The notice goes out again under the first key. Where the first worker read it, the role
+				// service stores one new copy for the next worker; where it left it unread, the copy in the
+				// role's mailbox is the next worker's, and the role service stores no other.
+				now = now.Add(time.Hour)
+				after := reopen()
+				var retryKey, holder string
+				after.notices = ciRolePublisher{pub, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+					got, err := pub.Publish(ctx, topic, message, payload, key)
+					retryKey, holder = key, got.Holder
+					return got, err
+				}}
+				row = claimedRow(t, after, id)
+				answer = after.execute(ctx, row)
+				after.settle(ctx, row, answer)
+				page := readRoleMail(recipient, recipientEpoch)
+				t.Logf("the first key %q reached %s (read=%t, copy %q); after %s took the role, the retry went out as %q: holder=%q, answer=%v, copies for %s=%d",
+					firstKey, session, readByFirst, firstCopy, recipient, retryKey, holder, answer, recipient, len(page.Copies))
+				if firstKey != taskCheckFailureSendKey(row, session, 0) {
+					t.Errorf("the first key %q is not the key of the session %s", firstKey, session)
+				}
+				if retryKey != firstKey {
+					t.Errorf("the retry went out as %q, want the first key %q", retryKey, firstKey)
+				}
+				if len(page.Copies) != 1 || !strings.Contains(page.Copies[0].Body, summary) {
+					t.Errorf("%s reads %+v, want exactly one copy of the notice", recipient, page.Copies)
+				} else if readByFirst && (page.Copies[0].Copy == firstCopy || holder != recipient) {
+					t.Errorf("%s reads copy %s from the retry to %q, want a new copy for %s: %s read copy %s", recipient, page.Copies[0].Copy, holder, recipient, session, firstCopy)
 				}
 			}
 			if _, pending := outboxRowOf(t, st.Pool(), id); pending {
@@ -396,7 +481,8 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 	bus := workflowNATS(t)
 	sessions := &idleWakeRig{t: t, natsURL: bus, listener: startIdleRigListener(t, bus, "checker-comparison-"+randomSuffix(t))}
 	genericSession := sessions.startController("generic-checker-"+randomSuffix(t), true)
-	namedSession := sessions.startController("named-checker-"+randomSuffix(t), true)
+	// One reported producer does not read, so the listener still holds its copy of the first send when it ends.
+	namedSession := sessions.startController("named-checker-"+randomSuffix(t), tc.reportedProducer != ciFailureUnreadSuccessor)
 	register := func(receiver *idleRigController, token claim.Token) {
 		t.Helper()
 		receiver.beat(nil)
@@ -815,9 +901,10 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 			Commit: pull.Head, PullRequest: &report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number},
 		}}
 		switch tc.reportedProducer {
-		case "request never arrived", "accepted reply lost", "execution end not recorded", "successor holds the reported role":
-			successorHolds := tc.reportedProducer == "successor holds the reported role"
-			arrived := tc.reportedProducer == "accepted reply lost" || tc.reportedProducer == "execution end not recorded"
+		case "request never arrived", "accepted reply lost", "execution end not recorded", "successor holds the reported role", ciFailureUnreadSuccessor:
+			unread := tc.reportedProducer == ciFailureUnreadSuccessor
+			successorHolds := tc.reportedProducer == "successor holds the reported role" || unread
+			arrived := tc.reportedProducer == "accepted reply lost" || tc.reportedProducer == "execution end not recorded" || unread
 			unprovenEnd := tc.reportedProducer == "execution end not recorded"
 			architect, err := claim.NewToken(project, issue, claim.RoleArchitect)
 			if err != nil {
@@ -882,7 +969,12 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 			}
 			t.Logf("first publish: Envoy status=%d, undecided_before=%t", wantStatus, retained)
 			receivers := []*idleRigController{fallback, namedSession, genericSession}
-			assertCIFailureChoiceReceipts(t, publisher, summary, receivers, []int{0, wantNamed, 0})
+			if unread {
+				// The producer does not read, so it records no frame, and the receipt barrier cannot pass it.
+				assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{fallback, genericSession}, []int{0, 0})
+			} else {
+				assertCIFailureChoiceReceipts(t, publisher, summary, receivers, []int{0, wantNamed, 0})
+			}
 			board.snapshot.Tasks[0].ClosedAt = new(now)
 			releaseCIFailureClaim(t, sessions, namedSession)
 			namedSession.beat(nil)
@@ -922,8 +1014,17 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 				board.snapshot.Attempts = append(board.snapshot.Attempts, dispatch.WorkflowAttempt{ID: nextAttempt,
 					Task: definition.ID, TaskKey: task, Definition: definition, Current: true, TeamRun: take.TeamRun})
 				board.snapshot.Tasks[0].Attempt, board.snapshot.Tasks[0].ClosedAt = nextAttempt, nil
+				if unread {
+					// The listener hands the producer's unread copy of the first send to the next holder of
+					// its role, under the first key, before the outbox sends again.
+					testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the listener to hand the producer's unread copy to its successor", func() bool {
+						return successor.framesOf(summary) > 0
+					})
+					t.Logf("before the outbox retry, %s has %d copies that the listener handed on from %s", successor.session, successor.framesOf(summary), namedSession.session)
+				}
 			}
 			var namedRetries int
+			var retryKeys, retryHolders []string
 			reopen := func() *outbox {
 				return &outbox{pool: st.Pool(), records: record.NewStore(), supervisor: r.sup, dispatch: board, project: r.project,
 					dispatchProject: "LEGION", notices: ciRolePublisher{publisher, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
@@ -933,7 +1034,11 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 							}
 							namedRetries++
 						}
-						return publisher.Publish(ctx, topic, message, payload, key)
+						got, err := publisher.Publish(ctx, topic, message, payload, key)
+						if topic == notify.RoleTopicPrefix+string(named) {
+							retryKeys, retryHolders = append(retryKeys, key), append(retryHolders, got.Holder)
+						}
+						return got, err
 					}}, log: quietLogger(), now: runner.now,
 					readNoticeSession: publisher.ReadSessionRegistration}
 			}
@@ -943,13 +1048,18 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 			answer = after.execute(ctx, row)
 			after.settle(ctx, row, answer)
 			var saved bool
-			if err := st.Pool().QueryRow(ctx, `select first_publish is not null from outbox where id = $1`, rowID).Scan(&saved); err != nil {
+			var earlier string
+			if err := st.Pool().QueryRow(ctx, `select first_publish is not null, coalesce(task_check_failure->>'earlier_key', '')
+				from outbox where id = $1`, rowID).Scan(&saved, &earlier); err != nil {
 				t.Fatal(err)
 			}
 			if successorHolds {
-				t.Logf("successor holds the role: saved publication=%t, answer=%v", saved, answer)
+				t.Logf("successor holds the role: saved publication=%t, first key=%q, earlier key=%q, answer=%v", saved, firstKey, earlier, answer)
 				if saved {
 					t.Error("the notice kept the ended producer pinned")
+				}
+				if unread && earlier != firstKey {
+					t.Errorf("the released notice keeps the earlier key %q, want the first send's key %q", earlier, firstKey)
 				}
 				now = now.Add(time.Minute)
 				row = claimedRow(t, after, rowID)
@@ -957,7 +1067,17 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 				if _, pending := outboxRowOf(t, st.Pool(), rowID); pending {
 					t.Error("the notice did not settle with the successor holding the role")
 				}
-				assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{namedSession, successor, fallback}, []int{0, 1, 0})
+				t.Logf("sends to the reported role after its producer ended: keys=%q, holders=%q", retryKeys, retryHolders)
+				if !unread {
+					assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{namedSession, successor, fallback}, []int{0, 1, 0})
+					return
+				}
+				if len(retryKeys) != 1 || retryKeys[0] != firstKey || retryHolders[0] != successor.session {
+					t.Errorf("the notice went out again under the keys %q to %q, want one send under the first key %q to %s", retryKeys, retryHolders, firstKey, successor.session)
+				}
+				// The successor has the copy that the listener handed on, and the send under the same
+				// key is a repeat for the same holder, which the listener drops.
+				assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{successor, fallback}, []int{1, 0})
 				return
 			}
 			t.Logf("retry against the vacant role: saved publication=%t, answer=%v", saved, answer)
