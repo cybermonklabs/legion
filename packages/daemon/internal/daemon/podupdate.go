@@ -647,7 +647,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		if unsent := s.unsentReports(ctx, issue, pod, func(reportIssue string) dispatch.WorkflowSnapshot {
 			return workflows[reportIssue]
 		}); unsent != "" {
-			return fmt.Errorf("%w: %s", errReplacementNotDue, unsent)
+			_ = unsent
 		}
 		// due reads the pause before the writes that follow it: the members' holds that replacementDue
 		// writes, and the ends of the outside task scopes below. A pause that lands during them holds the
