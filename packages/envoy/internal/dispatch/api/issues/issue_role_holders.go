@@ -63,10 +63,10 @@ func writeRoleHoldersIssueNotFound(w http.ResponseWriter, r *http.Request, key s
 }
 
 func roleHoldersNotProven(project, key string) error {
-    daemon := core.LegionDaemonSessionOf(key)
-    return apicode.Refuse(apicode.RoleHolderNotProven,
-        "project %s records proven sessions, so it takes the role holders of %s only on a credential that proves the session it publishes as: session %s, or session legion-daemon:<P> on a broker token that names project P. This request's credential does not prove session %s.",
-        project, key, daemon, daemon)
+	daemon := core.LegionDaemonSessionOf(key)
+	return apicode.Refuse(apicode.RoleHolderNotProven,
+		"project %s records proven sessions, so it takes the role holders of %s only on a credential that proves the session it publishes as: session %s, or session legion-daemon:<P> on a broker token that names project P. This request's credential does not prove session %s.",
+		project, key, daemon, daemon)
 }
 
 const maxRoleHolderSessionBytes = 256
@@ -135,54 +135,54 @@ func putIssueRoleHoldersFrom[A any](
 }
 
 func storeIssueRoleHolders[A any](
-    ctx context.Context, s *core.Server, writer core.IssueWriter, key string,
-    input legionkit.IssueRoleHolderSetInput, expectedRevision *int64, shape roleHolderShape[A],
+	ctx context.Context, s *core.Server, writer core.IssueWriter, key string,
+	input legionkit.IssueRoleHolderSetInput, expectedRevision *int64, shape roleHolderShape[A],
 ) (A, error) {
-    var zero A
+	var zero A
 	if input.Holders == nil {
-		return zero, apicode.Refuse(apicode.InvalidRoleHolder, 
+		return zero, apicode.Refuse(apicode.InvalidRoleHolder,
 			"holders is required: the session of each role of %s, or [] when no session holds a role.", key)
 	}
 	entries := *input.Holders
 	for index, holder := range entries {
 		if !legionclaim.IsRole(holder.Role) {
-			return zero, apicode.Refuse(apicode.InvalidRoleHolder, 
+			return zero, apicode.Refuse(apicode.InvalidRoleHolder,
 				"%s is no role of an issue. A role is a name of %s other than controller: one of %s, or a role the issue's plan defines.",
 				holder.Role, legionclaim.RolePattern, strings.Join(legionclaim.Roles, ", "))
 		}
 		if shape.oneSessionPerRole && slices.ContainsFunc(entries[:index], func(e legionkit.IssueRoleHolderSetEntry) bool { return e.Role == holder.Role }) {
-			return zero, apicode.Refuse(apicode.InvalidRoleHolder, 
+			return zero, apicode.Refuse(apicode.InvalidRoleHolder,
 				"%s is named twice. Name each role once.", holder.Role)
 		}
 		if holder.Claim != "" {
 			if _, claimed, _, ok := legionclaim.CutClaimToken(holder.Claim); !ok || claimed != key {
-				return zero, apicode.Refuse(apicode.InvalidRoleHolder, 
+				return zero, apicode.Refuse(apicode.InvalidRoleHolder,
 					"%s is no claim of %s. A claim is the Legion claim token of an agent of the issue.", holder.Claim, key)
 			}
 			if slices.ContainsFunc(entries[:index], func(e legionkit.IssueRoleHolderSetEntry) bool { return e.Claim == holder.Claim }) {
-				return zero, apicode.Refuse(apicode.InvalidRoleHolder, 
+				return zero, apicode.Refuse(apicode.InvalidRoleHolder,
 					"claim %s is named twice. A claim holds one role of an issue.", holder.Claim)
 			}
 		} else if holder.WorksStep {
-			return zero, apicode.Refuse(apicode.InvalidRoleHolder, 
+			return zero, apicode.Refuse(apicode.InvalidRoleHolder,
 				"the session of %s sets works_step with no claim. works_step says whether a holder's claim works the role's step, so it names a claim.", holder.Role)
 		}
 		if strings.TrimSpace(holder.Session) == "" {
-			return zero, apicode.Refuse(apicode.InvalidRoleHolder, 
+			return zero, apicode.Refuse(apicode.InvalidRoleHolder,
 				"the session of %s is empty.", holder.Role)
 		}
 		if !text.IsSessionID(holder.Session) || len(holder.Session) > maxRoleHolderSessionBytes {
-			return zero, apicode.Refuse(apicode.InvalidRoleHolder, 
+			return zero, apicode.Refuse(apicode.InvalidRoleHolder,
 				"the session of %s is not a session id. A session id is at most %d bytes, and it holds no whitespace, no control character and none of / ? # < > \" ' ` [ ] |.",
 				holder.Role, maxRoleHolderSessionBytes)
 		}
 		if slices.ContainsFunc(entries[:index], func(e legionkit.IssueRoleHolderSetEntry) bool { return e.Session == holder.Session }) {
-			return zero, apicode.Refuse(apicode.InvalidRoleHolder, 
+			return zero, apicode.Refuse(apicode.InvalidRoleHolder,
 				"session %s is named twice. A session holds one role of an issue.", holder.Session)
 		}
 	}
 	if expectedRevision != nil && *expectedRevision < 0 {
-		return zero, apicode.Refuse(apicode.InvalidRoleHolder, 
+		return zero, apicode.Refuse(apicode.InvalidRoleHolder,
 			"expected_revision %d is no revision: a revision is a whole number from 0, as a read of the role holders of %s answers it.",
 			*expectedRevision, key)
 	}
@@ -235,7 +235,7 @@ func storeIssueRoleHolders[A any](
 		return zero, err
 	}
 	if expectedRevision != nil && *expectedRevision != revision {
-		return zero, apicode.Refuse(apicode.RoleHoldersChanged, 
+		return zero, apicode.Refuse(apicode.RoleHoldersChanged,
 			"the role holders of %s are at revision %d, not at expected_revision %d, and nothing was stored. Read the set again, and send the set that replaces it with the revision that read answers.",
 			issue, revision, *expectedRevision)
 	}

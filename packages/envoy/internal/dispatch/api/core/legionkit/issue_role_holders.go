@@ -25,8 +25,8 @@ type IssueRoleHolderSetEntry = wire.IssueRoleHolderSetEntry
 type IssueRoleHolderSetRecord = wire.IssueRoleHolderSetRecord
 
 type IssueRoleHolderSet struct {
-    Issue string `json:"issue"`
-    Holders []IssueRoleHolderSetRecord `json:"holders"`
+	Issue   string                     `json:"issue"`
+	Holders []IssueRoleHolderSetRecord `json:"holders"`
 }
 
 type IssueRoleHolderSetInput struct {
