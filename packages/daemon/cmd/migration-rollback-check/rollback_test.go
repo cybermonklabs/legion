@@ -2942,8 +2942,9 @@ func TestTheReplayReadsTheColumnsOfEachUntouchedTemplateAsQuotedNames(t *testing
 // sequence, a materialized view, a composite type, a partitioned table and its partition, and a
 // foreign table. The file gets each live column of each table, partitioned and foreign tables too, as
 // its quoted schema, table and column, each relation of any kind as its quoted schema and name, and
-// nothing else, each line ending in a newline, since the replay refuses a file whose last line has
-// none.
+// nothing else: no relation of information_schema or of a schema whose name starts with pg_, such as
+// pg_catalog or pg_toast, which holds the TOAST table of kept. Each line ends in a newline, since the
+// replay refuses a file whose last line has none.
 func TestTheReadColumnsHookWritesEachLiveColumnAndEachRelation(t *testing.T) {
 	t.Parallel()
 	testdb.RequireUnderBazel(t)
