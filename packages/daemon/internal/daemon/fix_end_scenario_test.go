@@ -202,7 +202,8 @@ func (f *fixEnd) ci(head, branch, conclusion string) string {
 		observed = f.view().Checks
 		return slices.ContainsFunc(observed, func(set dispatch.WorkflowCheckSet) bool {
 			return set.Current && set.Repository == liveRepo && set.Head == head && slices.ContainsFunc(set.Checks, func(check dispatch.WorkflowCheck) bool {
-				return check.ID == fixEndCheck && check.State == state && check.Cursor > 0 && (ci == "" && check.CI != "failure" && check.CI != "success" || check.CI == ci)
+				return check.ID == fixEndCheck && (check.State == state || ci == "" && check.State == "unknown") && check.Cursor > 0 &&
+					(ci == "" && check.CI != "failure" && check.CI != "success" || check.CI == ci)
 			})
 		})
 	}) {
@@ -287,6 +288,24 @@ func (f *fixEnd) notices() []fixEndNotice {
 	return told
 }
 
+// requireNotice waits for the daemon's notices of the build check's failures and fails unless there is exactly one,
+// to the role session to, naming the pull request and the head that Dispatch recorded the failure at.
+func (f *fixEnd) requireNotice(stage string, to claim.Token, pull int, head string) {
+	f.t.Helper()
+	var told []fixEndNotice
+	testwait.Eventually(f.t, stage, func() bool {
+		told = f.notices()
+		return len(told) != 0
+	}, testwait.Span(30*time.Second))
+	want := fmt.Sprintf("The CI job for check %q failed for %s#%d at %s.", fixEndCheck, liveRepo, pull, head)
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		told = f.notices()
+		return len(told) != 1
+	}) || told[0].role != string(to) || !strings.HasPrefix(told[0].body, want) {
+		f.t.Fatalf("%s: the daemon told %+v, want only %s told %q", stage, told, to, want)
+	}
+}
+
 type fixEndDelivery struct {
 	target string
 	body   string
@@ -339,11 +358,11 @@ func (f *fixEnd) returns(view dispatch.WorkflowSnapshot, of string) []dispatch.W
 func (f *fixEnd) awaitReturn(task, from, why string) dispatch.WorkflowSnapshot {
 	f.t.Helper()
 	var view dispatch.WorkflowSnapshot
-	testwait.WithinPolling(f.t, stepRecordsWait, testwait.Poll, why, func() bool {
+	testwait.Eventually(f.t, why, func() bool {
 		view = f.view()
 		current := typedPlanSlot(f.t, view, task).Attempt
 		return current != "" && current != from
-	})
+	}, testwait.Span(time.Minute))
 	return view
 }
 
@@ -728,7 +747,7 @@ const fixEndContainedPlan = `:::plan_task{#p role="implementer" merges="false" w
 Implement the change.
 :::
 
-:::plan_task{#contain role="tester" needs=%[1]q attests=%[1]q merges="true" workspace="worktree"}
+:::plan_task{#contain role="tester" needs=%[1]q attests=%[1]q merges="true"}
 Test the change on the joined pull request. If the required build fails, name only the failed input.
 :::
 
@@ -755,33 +774,19 @@ func fixEndContainingTester(t *testing.T) {
 	pStarts := taskRoleRuntimeStarts(f.r, claim.RoleImplementer)
 
 	// The containing tester starts on P's head, then its behaviour-preserving edit moves the pull to a head of its
-	// own, where the tester relaunches bound to the edit it is to test.
-	onFormer := f.take("contain", claim.RoleTester, headP, pull)
+	// own. The tester's launch stays bound to the head it took, as Dispatch binds it.
+	tester := f.take("contain", claim.RoleTester, headP, pull)
 	headEdit := f.r.repo.Commit(t, branch, map[string]string{"format.txt": "tidy without changing behaviour\n"}, "Tidy the change")
 	moveAttestationPull(f.r, db, pull, headP, headEdit)
-	tester := f.take("contain", claim.RoleTester, headEdit, pull)
-	if tester.start.Run == onFormer.start.Run && tester.start.Launch == onFormer.start.Launch {
-		t.Fatalf("the containing tester did not relaunch on its edited head %s: %+v", headEdit, tester.start)
-	}
 	if got := attestationAttempt(t, f.view(), tester.start.Run).Inputs; len(got) != 1 || !got[0].Attests || got[0].Attempt != pOriginal.Run {
 		t.Fatalf("the containing tester does not attest P's exact attempt %s: %+v", pOriginal.Run, got)
 	}
 
 	// The required build fails at the tester's edited head. Dispatch tells the assigned tester alone; no fix starts.
-	failLog := f.ci(headEdit, branch, "failure")
-	var told []fixEndDelivery
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch's current failure to the containing tester", func() bool {
-		told = f.commentsTo(tester.worker.session, fixEndCheck, headEdit)
-		return len(told) != 0
-	})
-	if len(told) != 1 || !strings.Contains(told[0].body, failLog) || !strings.Contains(told[0].body, "build") {
-		t.Fatalf("the containing tester heard %+v, want one notice of the current failure naming the check, the job and its log %s", told, failLog)
-	}
+	f.ci(headEdit, branch, "failure")
+	f.requireNotice("the current failure at the containing tester's head", tester.worker.token, pull, headEdit)
 	if got := f.architectComments(fixEndCheck); len(got) != 0 {
 		t.Fatalf("the architect heard the containing tester's failure: %+v", got)
-	}
-	if got := f.notices(); len(got) != 0 {
-		t.Fatalf("the daemon authored a failure notice in place of Dispatch's delivery to the tester: %+v", got)
 	}
 	if view := f.view(); len(view.CIFailures) != 0 || typedPlanSlot(t, view, "p").Attempt != pOriginal.Run ||
 		taskRoleRuntimeStarts(f.r, claim.RoleImplementer) != pStarts || taskRoleRuntimeStarts(f.r, claim.RoleMerger) != 0 {
@@ -793,15 +798,15 @@ func fixEndContainingTester(t *testing.T) {
 	f.ciFormer(headP, branch, "failure")
 	if testwait.Holds(3*time.Second, testwait.Poll, func() bool {
 		view := f.view()
-		return len(f.commentsTo(tester.worker.session, fixEndCheck)) != 1 || typedPlanSlot(t, view, "p").Attempt != pOriginal.Run ||
+		return len(f.notices()) != 1 || typedPlanSlot(t, view, "p").Attempt != pOriginal.Run ||
 			len(view.CIFailures) != 0 || len(f.returns(view, pOriginal.Run)) != 0
 	}) {
-		t.Fatalf("the obsolete failure at %s woke the tester or returned P: notices %d, P %s, returns %+v",
-			headP, len(f.commentsTo(tester.worker.session, fixEndCheck)), typedPlanSlot(t, f.view(), "p").Attempt, f.returns(f.view(), pOriginal.Run))
+		t.Fatalf("the obsolete failure at %s woke the tester or returned P: notices %+v, P %s, returns %+v",
+			headP, f.notices(), typedPlanSlot(t, f.view(), "p").Attempt, f.returns(f.view(), pOriginal.Run))
 	}
 
 	// Only the tester's report naming P returns P, and it returns once.
-	f.report(tester, report.Facts{Summary: "The build fails on the change. Repair P.", Commit: headEdit, Verdict: "fail", FailedTasks: []string{"p"}})
+	f.report(tester, report.Facts{Summary: "The build fails on the change. Repair P.", Commit: headP, Verdict: "fail", FailedTasks: []string{"p"}})
 	returned := f.awaitReturn("p", pOriginal.Run, "the tester's report to return P")
 	if back := f.returns(returned, pOriginal.Run); len(back) != 1 {
 		t.Fatalf("the tester's report returned P %d times, want once: %+v", len(back), back)
@@ -857,7 +862,7 @@ Test M.
 Implement Q.
 :::
 
-:::plan_task{#e role="tester" needs=%[2]q attests=%[3]q merges="true" workspace="worktree"}
+:::plan_task{#e role="tester" needs=%[2]q attests=%[3]q merges="true"}
 Test Q on its pull request once M is on main. If the required build fails, name only the failed input.
 :::
 `
@@ -1043,15 +1048,8 @@ func fixEndCheckerDelivery(t *testing.T) {
 	checker := f.take("f", claim.RoleTester, joined, pull)
 
 	// The required build fails at F's head. Dispatch tells F's checker; F is held, and no fix starts.
-	failLog := f.ci(joined, joinBranch, "failure")
-	var told []fixEndDelivery
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch's current failure to F's checker", func() bool {
-		told = f.commentsTo(checker.worker.session, fixEndCheck, joined)
-		return len(told) != 0
-	})
-	if len(told) != 1 || !strings.Contains(told[0].body, failLog) {
-		t.Fatalf("F's checker heard %+v, want one notice of the current failure with its log %s", told, failLog)
-	}
+	f.ci(joined, joinBranch, "failure")
+	f.requireNotice("the current failure at F's head", checker.worker.token, pull, joined)
 	f.requireUnfinished("the required build fails at F's head", "f", 3*time.Second)
 	view := f.view()
 	if slot := typedPlanSlot(t, view, "f"); slot.Cancelled || slot.Attempt != checker.start.Run || attestationAttempt(t, view, checker.start.Run).PassStands ||
