@@ -3762,10 +3762,10 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
   const wake_at = new Date().toISOString();
   const input = { op: "declare_wait", ask_id, ask_revision: 8, wait_id, wake_at };
   const { ops, routes } = runtime({ ...implementer, role: "architect" });
-  const puts: unknown[] = [];
+  const sent: unknown[] = [];
   const answer = keyedLayer(async (url: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(url)).pathname;
-    puts.push([init?.method, path, JSON.parse(String(init?.body))]);
+    sent.push([init?.method, path, JSON.parse(String(init?.body))]);
     return Response.json({
       id: wait_id,
       ask_id,
@@ -3773,7 +3773,7 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
       deadline: wake_at,
       declared: { event_id: 19 },
       answered: { event_id: 17 },
-      ...(JSON.parse(String(init?.body)).state === "ended"
+      ...(path.endsWith("/end")
         ? { acknowledged_event_id: 20, disposition: "received" }
         : {}),
     });
@@ -3785,9 +3785,9 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
   await executePhaseOp(session, input);
   await executePhaseOp(session, { op: "acknowledge_wait", wait_id, answer_event_id: 17 });
   const path = `/api/internal/issues/${implementer.issue}/waits/${wait_id}`;
-  expect(puts).toEqual([
-    ["PUT", path, { state: "declared", ask_id, ask_revision: 8, deadline: wake_at }],
-    ["PUT", path, { state: "ended", answer_event_id: 17, disposition: "received" }],
+  expect(sent).toEqual([
+    ["PUT", path, { ask_id, ask_revision: 8, deadline: wake_at }],
+    ["POST", `${path}/end`, { answer_event_id: 17, disposition: "received" }],
   ]);
   expect(routes).toEqual([]);
 });

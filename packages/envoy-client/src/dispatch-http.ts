@@ -3258,12 +3258,12 @@ export class DispatchClient {
     signal?: AbortSignal
   ): Promise<WorkflowWait> {
     const path = ["api", "internal", "issues", issue, "waits", id];
-    const state = "disposition" in input ? "ended" : "declared";
+    const isEnd = "disposition" in input;
     const wait = await this.#write<WorkflowWait>(
-      "PUT",
-      path,
+      isEnd ? "POST" : "PUT",
+      isEnd ? [...path, "end"] : path,
       WRITE_ROWS.writePersonWait,
-      { state, ...input },
+      input,
       { signal }
     );
     if (
