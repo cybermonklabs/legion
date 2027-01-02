@@ -1,0 +1,9 @@
+//:gazelle_test
+//packages/envoy/checks/dead-code:deadcode_test
+//packages/envoy/checks/dead-code:unused_test
+//packages/envoy/internal/dispatch/api/tests/routes:no_database_test
+//packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_2
+//packages/envoy/internal/dispatch/platform/routing:routing_test
+//packages/envoy:go_vet_darwin
+//packages/envoy:go_vet_linux
