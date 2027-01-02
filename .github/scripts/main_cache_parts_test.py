@@ -478,7 +478,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
         cls.tree = shared / "tree"
         origin = shared / "origin"
         subprocess.run(["git", "init", "-q", "-b", "main", origin], check=True)
-        for path in ("lint", "packages/daemon", ".github/scripts"):
+        for path in ("lint", "packages/daemon", ".github/scripts", "bazel"):
             (origin / path).mkdir(parents=True)
         for path in ("BUILD.bazel", "lint/BUILD.bazel", "packages/daemon/BUILD.bazel"):
             (origin / path).touch()
@@ -486,6 +486,8 @@ class MainCacheWorkflowTest(unittest.TestCase):
                      "ci-failed-targets.py", "ci-oom-kills.sh", "ci-collect-test-reports.py"):
             (origin / ".github/scripts" / name).write_bytes(SCRIPT.with_name(name).read_bytes())
             (origin / ".github/scripts" / name).chmod(0o755)
+        for name in ("main_run.py", "main-run-exceptions.tsv"):
+            (origin / "bazel" / name).write_bytes((SCRIPT.absolute().parents[2] / "bazel" / name).read_bytes())
         identity = {f"GIT_{who}_{what}": "test" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
         cls.environment = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", **identity)
         cls.commits = []

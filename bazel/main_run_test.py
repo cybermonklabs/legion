@@ -10,11 +10,16 @@ import main_run
 from bazel_patterns import RuleGraph
 
 
+def rule(name, kind="sh_test", tags=(), needs=(), **runs):
+    """//pkg:<name>, where runs gives the one target that an attribute names."""
+    return json.dumps({"type": "RULE", "rule": {"name": f"//pkg:{name}", "ruleClass": kind, "attribute": [
+        {"name": "tags", "stringListValue": list(tags)}, {"name": "target_compatible_with", "stringListValue": list(needs)},
+        *({"name": attribute, "stringValue": f"//pkg:{target}"} for attribute, target in runs.items())]}})
+
+
 def graph(**tests):
     """//pkg:<name> for each test, from its tags and its target_compatible_with."""
-    return RuleGraph(json.dumps({"type": "RULE", "rule": {"name": f"//pkg:{name}", "ruleClass": "sh_test", "attribute": [
-        {"name": "tags", "stringListValue": tags}, {"name": "target_compatible_with", "stringListValue": needs}]}})
-        for name, (tags, needs) in tests.items())
+    return RuleGraph(rule(name, tags=tags, needs=needs) for name, (tags, needs) in tests.items())
 
 
 class MainRunTest(unittest.TestCase):
@@ -42,7 +47,33 @@ class MainRunTest(unittest.TestCase):
                     self.assertTrue(problem.startswith(f"{name}: the run of main leaves this test out: {why}."), problem)
 
     def test_a_test_that_another_test_runs_needs_no_row(self):
-        self.assertEqual([], self.check(inner=(["ci-inner", "manual"], []), service=(["ci-service-inner", "manual"], [])))
+        self.assertEqual([], self.check(inner=(["ci-inner", "manual"], [])))
+        inner = rule("inner", tags=["ci-service-inner", "manual"])
+        service = rule("service", "service_test_binary", ["ci-service-inner"], test="inner")
+        for name, rules in (("a service test", [inner, rule("public", "service_test", test="inner")]),
+                            ("a timed service test", [inner, service, rule("public", "timed_service_test", service="service")])):
+            with self.subTest(name):
+                self.assertEqual([], main_run.check(RuleGraph(rules)))
+
+    def test_a_service_inner_that_no_test_runs_through_a_wrapper_is_refused(self):
+        inner = rule("inner", tags=["ci-service-inner", "manual"])
+        service = rule("service", "service_test_binary", ["ci-service-inner"], test="inner")
+        for name, rules, want in (
+            ("no wrapper", [inner], ["inner"]),
+            ("a test that holds it in its data", [inner, rule("public", data="inner")], ["inner"]),
+            ("a wrapper that nothing runs", [inner, service], ["inner", "service"]),
+            ("a wrapper that is no test", [inner, rule("service", "service_test_binary", test="inner")], ["inner"]),
+            ("a program", [rule("inner", "sh_binary", ["ci-service-inner"])], ["inner"]),
+        ):
+            with self.subTest(name):
+                self.assertEqual([f"//pkg:{target}: it has the tag ci-service-inner, but no service wrapper that a test runs "
+                                  "names it, so nothing runs it: name it in one, or drop the tag" for target in want],
+                                 main_run.check(RuleGraph(rules)))
+
+    def test_a_service_wrapper_that_main_leaves_out_needs_a_row(self):
+        found = main_run.check(RuleGraph([rule("inner", tags=["ci-service-inner", "manual"]),
+                                          rule("public", "service_test", ["manual"], test="inner")]))
+        self.assertEqual(["//pkg:public"], [problem.split(": ")[0] for problem in found])
 
     def test_a_row_of_a_test_that_main_runs_or_that_is_gone_is_refused(self):
         found = self.check("//pkg:plain\tslow\n//pkg:gone\tslow\n", plain=([], []))

@@ -24,7 +24,17 @@ exports_files(
 
 exports_files(
     [
+        "main-run-exceptions.tsv",
         "main_run.py",
+    ],
+    visibility = [
+        "//:__pkg__",
+        "//bazel/casecap:__pkg__",
+    ],
+)
+
+exports_files(
+    [
         "size_ratchet.py",
         "slow_tests.py",
         "test-inventory.sh",
