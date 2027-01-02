@@ -73,8 +73,9 @@ func (a *operation) projectCheckedPromotions(ctx context.Context, issues []recor
 	for i, issue := range issues {
 		reservation, held := pending[issue.Key]
 		revision, read := checked[reservation.ID], readings[issue.Key]
-		if !held || !inFlightStatus(issue.Status) || issue.LastDispatchSeq > read.revision ||
-			!committedMoveInFlight(reservation, revision, read) {
+		if !held || !reservation.MoveToActive || revision <= 0 || issue.LastDispatchSeq > revision ||
+			issue.Status != "in_progress" || read.err != nil || read.revision != revision ||
+			read.status != "in_progress" || !read.canResumeInSlot {
 			continue
 		}
 		if moved == nil {
@@ -85,10 +86,6 @@ func (a *operation) projectCheckedPromotions(ctx context.Context, issues []recor
 		projected[i].Status = "todo"
 	}
 	return projected, moved
-}
-
-func committedMoveInFlight(r record.SlotReservation, revision int64, read taskAdmissionRead) bool {
-	return r.MoveToActive && revision > 0 && read.err == nil && read.revision >= revision && read.canResumeInSlot
 }
 
 type slotReservations map[string]record.SlotReservation
@@ -139,8 +136,7 @@ func (a *operation) settleSlotReservations(ctx context.Context, tx pgx.Tx) (slot
 		}
 		revision, known := checked[r.ID]
 		observed := readings[key]
-		newer := observed.err == nil && observed.revision > revision && !committedMoveInFlight(r, revision, observed)
-		if known && (revision == 0 || r.LocalRevision > revision || newer) {
+		if known && (revision == 0 || r.LocalRevision > revision || observed.err == nil && observed.revision > revision) {
 			if err := a.store.ReleaseAdmissionReservation(ctx, tx, r); err != nil {
 				return nil, nil, err
 			}
