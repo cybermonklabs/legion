@@ -426,7 +426,7 @@ func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T)
 			}
 			next := decoded.(record.Notice).CatchUp
 			mustName(t, "the catch-up of the next ready", next.Decided, sentence, asks(9))
-			if next.Kept == nil || next.Kept.KeptApproval != pair {
+			if next.Kept == nil || withoutAnswer(next.Kept.KeptApproval) != pair {
 				t.Fatalf("the catch-up of the next ready keeps %+v, want the pair as it was kept, %+v", next.Kept, pair)
 			}
 		})

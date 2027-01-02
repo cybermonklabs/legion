@@ -150,9 +150,9 @@ func (r *outbox) writeSettlement(ctx context.Context, root string, row int64, wr
 	return nil
 }
 
-func (r *outbox) toldKept(ctx context.Context, root, key string) error {
+func (r *outbox) toldKept(ctx context.Context, root, key, session string) error {
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.MarkKeptTold(ctx, tx, r.records, key)
+		return record.MarkKeptToldTo(ctx, tx, r.records, key, session)
 	}); err != nil {
 		return fmt.Errorf("record that the catch-up of %s told the decisions it named: %w", root, err)
 	}

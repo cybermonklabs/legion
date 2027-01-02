@@ -121,3 +121,25 @@ func TestTheReviewEventsKindAndCarryDecodeFromDispatchsPayload(t *testing.T) {
 		})
 	}
 }
+
+// A review names the approval request it answered in its payload's ask_id, and the fact keeps it, so the daemon can
+// record which answer gave an approval. A review given with no request open names none.
+func TestAReviewNamesTheApprovalRequestItAnswered(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("testdata/dispatch/artifact-approved.json")
+	if err != nil {
+		t.Fatalf("read the captured envelope: %v", err)
+	}
+	decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-4.artifact.approved", "CAPTURE", data, nil)
+	if err != nil {
+		t.Fatalf("decode the captured envelope: %v", err)
+	}
+	if fact, ok := decoded.Fact.(DispatchArtifact); !ok || fact.Ask != "37a5d440-6fe4-4900-b4a8-8829b4727035" {
+		t.Errorf("the captured approval decodes to %#v, want it to name the approval request 37a5d440-6fe4-4900-b4a8-8829b4727035", decoded.Fact)
+	}
+	person := readBackPair(t, "artifact-approved-person")
+	fact, _, err := DecodeDispatchEvent("ACME", person.key, person.event)
+	if artifact, ok := fact.(DispatchArtifact); err != nil || !ok || artifact.Ask != "" {
+		t.Errorf("the stored approval with a null ask_id decodes to %#v, %v; want it to name no approval request", fact, err)
+	}
+}
