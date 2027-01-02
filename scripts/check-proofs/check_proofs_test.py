@@ -225,13 +225,65 @@ class RunnerTest(unittest.TestCase):
 
     def test_control_crash_after_assertion_does_not_qualify(self):
         self.proof()
-        self.output("fault", "FAILED", FAIL + "panic: unexpected crash\n", 3)
+        for crash in ("panic: unexpected crash\n", "fatal error: unexpected fault\n",
+                      "signal: killed\n", "panic: test timed out after 1s\n"):
+            with self.subTest(crash):
+                self.output("fault", "FAILED", FAIL + crash, 3)
+                self.verify("CONTROL_CRASH")
+
+    def test_control_without_package_end_is_a_crash(self):
+        self.proof()
+        self.output("fault", "FAILED", FAIL.removesuffix("\x16FAIL\n"), 3)
         self.verify("CONTROL_CRASH")
 
     def test_control_log_is_not_an_assertion(self):
         self.proof()
         self.output("fault", "FAILED", FAIL.replace("\x0f", "").replace("\x0e", ""), 3)
-        self.verify("CONTROL_CRASH")
+        receipt = self.verify("CONTROL_NO_OWN_FAILURE")
+        self.assertIn("TestProof has no assertion of its own", receipt["detail"])
+        self.assertIsNone(receipt["faults"][0]["first_failing_line"])
+
+    def test_control_on_parent_reports_the_subtests_own_failure(self):
+        self.proof()
+        self.output("fault", "FAILED", GO_MESSAGES["real"], 3)
+        receipt = self.verify("CONTROL_NO_OWN_FAILURE")
+        self.assertIn("TestProof has no assertion of its own", receipt["detail"])
+        self.assertIn("TestProof/selected", receipt["detail"])
+        self.assertIn("proof_test.go:6: fixture rejected the planted fault", receipt["detail"])
+        self.assertIsNone(receipt["faults"][0]["first_failing_line"])
+
+    def test_control_on_parent_reports_a_failed_subtest_without_an_assertion(self):
+        self.proof()
+        self.output("fault", "FAILED", GO_MESSAGES["log"], 3)
+        receipt = self.verify("CONTROL_NO_OWN_FAILURE")
+        self.assertIn("TestProof/selected", receipt["detail"])
+        self.assertNotIn("proof_test.go:7", receipt["detail"])
+
+    def test_failed_command_receipt_keeps_only_the_redacted_log_end(self):
+        self.proof()
+        build_service = self.root / "build-service"
+        build_service.mkdir()
+        self.env["RUNNER_TEMP"] = str(self.root)
+        private_host, private_token = 'runner."example".internal', 'fixture-"token"'
+        (build_service / "redact").write_text(private_host + "\n")
+        (build_service / "token").write_text(private_token + "\n")
+        prefix = "".join(f"line {number}\n" for number in range(250))
+        diagnostics = f"host={private_host} token={private_token}\n"
+        self.output("fault", "FAILED", prefix + FAIL + diagnostics, 3)
+        receipt = self.verify()
+        self.assertNotIn("test_log_tail", receipt["commands"][0])
+        tail = receipt["commands"][1]["test_log_tail"]
+        self.assertEqual(len(tail.splitlines()), 200)
+        self.assertEqual(tail.splitlines()[0], "line 55")
+        self.assertTrue(tail.endswith("host=[redacted] token=[redacted]"))
+        self.assertIn(FAIL, tail)
+
+    def test_failed_command_receipt_bounds_long_log_lines(self):
+        self.proof()
+        self.output("fault", "FAILED", "λ" * 20_000 + "\n" + FAIL, 3)
+        tail = self.verify()["commands"][1]["test_log_tail"]
+        self.assertLessEqual(len(tail.encode("utf-8")), 16 * 1024)
+        self.assertTrue(tail.endswith(FAIL.rstrip("\n")))
 
     def test_control_failure_must_match_the_patch_expectation(self):
         self.proof()
@@ -276,12 +328,13 @@ class RunnerTest(unittest.TestCase):
                       receipt["commands"][1]["argv"])
 
     def test_control_cannot_borrow_another_subtests_assertion(self):
-        self.proof(subtests="fault")
-        base = "=== RUN   TestProof\n=== RUN   TestProof/fault\n--- PASS: TestProof (0.00s)\n    --- PASS: TestProof/fault (0.00s)\n"
-        other = "=== RUN   TestProof/other\n    graph_test.go:23: unrelated failure\n"
-        self.output("base", "PASSED", base + "PASS\n")
-        self.output("fault", "FAILED", base.replace("--- PASS", "--- FAIL") + other + "FAIL\n", 3)
-        self.verify("CONTROL_CRASH")
+        self.selected_proof()
+        log = (GO_HEAD + GO_SIBLING).replace(
+            "\x0f    proof_test.go:11: selected subtest failed for another reason\x0e\n", "")
+        self.output("fault", "FAILED", log, 3)
+        receipt = self.verify("CONTROL_NO_OWN_FAILURE")
+        self.assertNotIn("TestProof/sibling", receipt["detail"])
+        self.assertIsNone(receipt["faults"][0]["first_failing_line"])
 
     def expect(self, pattern):
         (self.repo / "change.patch").write_text(PATCH.replace(PATCH.splitlines()[1], f"Expect: {pattern}"))
@@ -305,8 +358,9 @@ class RunnerTest(unittest.TestCase):
 
     def test_control_refuses_text_outside_a_whole_message_of_the_case(self):
         self.selected_proof()
-        reasons = {"log": "CONTROL_CRASH", "stdout": "CONTROL_CRASH", "escapedlog": "CONTROL_CRASH",
-                   "unclosed": "CONTROL_CRASH", "sibling": "CONTROL_WRONG_FAILURE", "stdout-in-message": "CONTROL_CRASH"}
+        reasons = dict.fromkeys(("log", "stdout", "escapedlog", "unclosed", "stdout-in-message"),
+                                "CONTROL_NO_OWN_FAILURE")
+        reasons["sibling"] = "CONTROL_WRONG_FAILURE"
         for fixture, reason in reasons.items():
             with self.subTest(fixture):
                 self.output("fault", "FAILED", GO_MESSAGES[fixture], 3)

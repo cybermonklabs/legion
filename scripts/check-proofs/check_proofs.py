@@ -27,6 +27,8 @@ GO_CONTINUATION = " " * 8
 CRASH = re.compile(r"(?mi)^(?:panic:|fatal error:|runtime error:|signal:|SIG(?:SEGV|ABRT|KILL|BUS)\b|Test timed out\b|error:.*timed out\b)")
 BUN_ASSERTION = re.compile(r"\bAssertionError\b|^error: expect\(|\bExpected (?:number of calls|asymmetric matcher):|\bExpected:.*\bReceived:", re.M | re.S)
 ABSENCE = {"UNMAPPED", "ABSENT", "SKIPPED", "CACHED_RESULT", "CONTROL_NOT_APPLIED", "NOT_RUNNABLE_HERE", "CONTROLS_MISSING"}
+TEST_LOG_LINES = 200
+TEST_LOG_BYTES = 16 * 1024
 
 
 class Refusal(ValueError):
@@ -230,6 +232,7 @@ class TestRun:
     diagnostic: str | None
     cached_locally: list = field(default_factory=list)
     cached_remotely: list = field(default_factory=list)
+    test_log_tail: str | None = None
 
     @property
     def cached(self):
@@ -272,6 +275,10 @@ def read_attempts(events, target, go, code):
             log = reports.get("test.log", "")
             if observed.statuses[-1] == "FAILED":
                 observed.diagnostic = observed.diagnostic or target_failure_line(log)
+            if code and observed.statuses[-1] != "PASSED" and log:
+                lines = log.removesuffix("\n").rsplit("\n", TEST_LOG_LINES)[-TEST_LOG_LINES:]
+                tail = redact_output("\n".join(lines)).encode("utf-8")
+                observed.test_log_tail = tail[-TEST_LOG_BYTES:].decode("utf-8", errors="ignore")
             observed.crash |= bool(CRASH.search(log))
             if go:
                 reported, terminal = go_cases(log)
@@ -318,6 +325,8 @@ def run_bazel(row, directory, commands, test_flags=None):
                    cached_remotely=observed.cached_remotely)
     if run.returncode and not observed.cached:
         receipt["diagnostic"] = observed.diagnostic or "\n".join(run.stdout.splitlines()[-20:])
+        if observed.test_log_tail is not None:
+            receipt["test_log_tail"] = observed.test_log_tail
     return observed
 
 
@@ -342,11 +351,32 @@ def expected_cases(observed, names, control, expect=None):
         return None
     if "pass" in ends or observed.code == 0:
         return "CONTROL_STAYS_GREEN"
-    if "FAILED" not in observed.statuses or any(not observed.cases[name][1] for name in names):
+    if "FAILED" not in observed.statuses:
         return "CONTROL_CRASH"
+    if any(not observed.cases[name][1] for name in names):
+        return "CONTROL_NO_OWN_FAILURE"
     if expect is not None and any(not any(map(expect.search, observed.cases[name][1])) for name in names):
         return "CONTROL_WRONG_FAILURE"
     return None
+
+
+def no_own_failure_detail(observed, names, go):
+    details = []
+    for name in names:
+        if observed.cases[name][1]:
+            continue
+        detail = f"{name} has no assertion of its own."
+        if go:
+            failed = ((case, messages) for case, (end, messages) in observed.cases.items()
+                      if end == "fail" and case.startswith(f"{name}/"))
+            subtest = min(failed, key=lambda item: not item[1], default=None)
+            if subtest is not None:
+                case, messages = subtest
+                detail += f" {case} failed."
+                if messages:
+                    detail += f" {messages[0].splitlines()[0]}"
+        details.append(detail)
+    return " ".join(details)
 
 
 def expect_line(messages, expect):
@@ -442,6 +472,8 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
             detail = f"{row.target} {' '.join(names)} ({phase})"
             if reason == "TARGET_RED":
                 detail += f": {observation.diagnostic or 'Bazel exited ' + str(observation.code)}"
+            elif reason == "CONTROL_NO_OWN_FAILURE":
+                detail += f": {redact_output(no_own_failure_detail(observation, names, row.go))}"
             issues.append((reason, detail))
         return reason
 
