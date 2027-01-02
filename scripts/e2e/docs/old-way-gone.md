@@ -8,14 +8,19 @@ It reads one commit with `git` and one image with `crane`, and it changes nothin
 The script has one row for each part of Legion v1:
 
 - Legion's parts of the plugins for Oh My Pi, Claude Code and Codex.
+
 - The version checks between the daemon and these plugins.
   The one version number that the daemon still sends, `daemonApiVersion`, does not count.
+
 - The daemon's HTTP API for agents.
   Each route of `packages/daemon/internal/api` counts, except those of the controller, the operator and a health or state read, which the script lists in `KEPT`.
   So a new route for an agent counts too.
   `plans/register`, `tasks/take` and `roots/close` count by name as well, so the control must have them.
+
 - The protocol bridges for Claude Code and Codex.
+
 - The count of messages, the old connection to the agent, and the worker shim.
+
 - The setting `acp_roles`.
 
 Each row has names: files, words in files, files in the image, words in the image's program `legion`, and commands that this program must not know.
@@ -29,7 +34,9 @@ An image is a reference such as `ghcr.io/cybermonklabs/legion-worker:<version>`,
 The clone must hold both commits with their files: `git fetch origin <commit>` gets one that is missing.
 
 - PASS, exit 0: the control has every name, and the commit and the image have none.
+
 - FAIL, exit 1: some name is left, and the script prints each with the first three places.
+
 - UNKNOWN, exit 2: the control does not have one of the names, so the search uses a wrong name; or a tree, an image or a route list could not be read.
   Without an image the result is always UNKNOWN.
 
