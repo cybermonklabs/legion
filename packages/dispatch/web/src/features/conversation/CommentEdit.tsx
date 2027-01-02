@@ -124,9 +124,24 @@ export function useOpenEditor(
   return [open, setOpen];
 }
 
-export function EditButton({ id, onPress }: { id: string; onPress: () => void }): ReactNode {
+export function EditButton({
+  handOff,
+  id,
+  onPress,
+}: {
+  handOff: EditorHandOff;
+  id: string;
+  onPress: () => void;
+}): ReactNode {
   return (
-    <Button data-comment-edit={id} onClick={onPress} variant="link">
+    <Button
+      data-comment-edit={id}
+      onClick={() => {
+        handOff.opened.current = true;
+        onPress();
+      }}
+      variant="link"
+    >
       Edit
     </Button>
   );
@@ -135,10 +150,12 @@ export function EditButton({ id, onPress }: { id: string; onPress: () => void })
 export interface EditorHandOff {
   readonly closed: RefObject<boolean>;
   readonly left: RefCallback<HTMLElement>;
+  readonly opened: RefObject<boolean>;
 }
 
 export function useEditorHandOff(place: () => HTMLElement | null): EditorHandOff {
   const closed = useRef(false);
+  const opened = useRef(false);
   const left = useFocusHandOff((editor) => {
     const returned = place();
     if (returned === null) return undefined;
@@ -148,7 +165,13 @@ export function useEditorHandOff(place: () => HTMLElement | null): EditorHandOff
       ) ?? ownStopOf(returned)
     );
   }, closed);
-  return { closed, left };
+  return { closed, left, opened };
+}
+
+function takeOpened(handOff: EditorHandOff): boolean {
+  const pressed = handOff.opened.current;
+  handOff.opened.current = false;
+  return pressed;
 }
 
 export function CommentEditor({
@@ -172,6 +195,7 @@ export function CommentEditor({
 }): ReactNode {
   const composer = (
     <MentionComposer
+      autoFocus={handOff !== undefined}
       box={box}
       edit={{ body, id }}
       kind="comment"
@@ -180,10 +204,14 @@ export function CommentEditor({
         if (handOff !== undefined) handOff.closed.current = byReader;
         onLeave(byReader);
       }}
-      onSent={() => onLeave(false)}
+      onSent={() => {
+        if (handOff !== undefined) handOff.closed.current = true;
+        onLeave(false);
+      }}
       owner={owner}
       palette={palette}
       saveEdit={saveEdit}
+      takeAutoFocus={handOff === undefined ? undefined : () => takeOpened(handOff)}
     />
   );
   if (handOff === undefined) return composer;

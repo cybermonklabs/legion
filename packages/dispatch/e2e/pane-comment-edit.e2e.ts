@@ -133,6 +133,30 @@ for (const [width, height] of [
   }
 }
 
+for (const place of ["Inbox", "Threads tab"] as const) {
+  test(`in the ${place} at 1440 px, by keyboard alone, Enter on Edit puts the focus in the editor, and Save gives it back to Edit`, async ({
+    page,
+  }) => {
+    const seeded = await seed();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    if (place === "Inbox") await page.goto(INBOX);
+    const pane = await openPane(page, place, seeded);
+    await edit(pane, seeded.root).focus();
+    await page.keyboard.press("Enter");
+    await expect(editor(page)).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type(EDITED);
+    await page.keyboard.press("Tab");
+    await expect(
+      turn(pane, seeded.root).getByRole("button", { exact: true, name: "Save" })
+    ).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(editor(page)).toHaveCount(0);
+    await expect(turn(pane, seeded.root)).toContainText(EDITED);
+    await expect(edit(pane, seeded.root)).toBeFocused();
+  });
+}
+
 test("the words typed in an open edit in the Inbox's pane are kept when the window narrows from 1024 to 1023 px and widens again", async ({
   page,
 }) => {

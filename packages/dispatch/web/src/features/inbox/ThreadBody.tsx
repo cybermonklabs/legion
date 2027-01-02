@@ -378,7 +378,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
       >
         {edit.shown === "act" ? (
           <span className="mr-2 flex last:mr-0">
-            <TurnEditAct id={turn.id} />
+            <TurnEditAct handOff={edit.handOff} id={turn.id} />
           </span>
         ) : null}
         {actions}

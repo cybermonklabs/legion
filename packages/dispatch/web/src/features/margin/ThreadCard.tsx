@@ -498,7 +498,11 @@ export function ThreadCard({
       { author: comment.author, deleted: postDeletion(comment), id: comment.id },
       { closed: isClosed, saving: savingCommentEditId, viewer: viewerLogin }
     ) ? (
-      <EditButton id={comment.id} onPress={() => setEditingId(comment.id)} />
+      <EditButton
+        handOff={editorHandOff}
+        id={comment.id}
+        onPress={() => setEditingId(comment.id)}
+      />
     ) : null;
   const authorText = useCachedAgentText();
   const replyParent = reply?.post ?? root;

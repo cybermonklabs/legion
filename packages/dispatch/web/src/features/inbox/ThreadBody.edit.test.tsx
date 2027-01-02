@@ -344,6 +344,31 @@ test("Escape closes the pane's editor as in the margin: it asks to discard, and 
   expect(turnOf("comment-1").textContent).toContain("The retry budget is too small.");
 });
 
+test("by keyboard alone, Enter on the pane's Edit puts the focus in the editor, and Save gives it back to Edit", async () => {
+  const served = serve();
+  const user = userEvent.setup();
+  drawn(signedInAsReader(newQueryClient()), <Pane thread={RETRY} />);
+  const edit = await waitFor(() => {
+    const found = editOf("comment-1");
+    if (found === null) throw new Error("the turn comment-1 offers no Edit");
+    return found;
+  });
+  act(() => edit.focus());
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(document.activeElement).toBe(editorOf("comment-1")));
+  await user.keyboard("{Control>}a{/Control}");
+  await user.keyboard("Typed by keyboard alone");
+  await user.tab();
+  expect(document.activeElement).toBe(
+    within(turnOf("comment-1")).getByRole("button", { name: "Save" })
+  );
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(served.save).toHaveBeenCalled());
+  await waitFor(() => expect(editorOf("comment-1")).toBeNull());
+  await afterFrameAndTasks();
+  expect(document.activeElement).toBe(editOf("comment-1"));
+});
+
 test("a save Dispatch refuses keeps the pane's editor open with the words and says why", async () => {
   const served = serve();
   served.save.mockRejectedValue(REFUSAL);

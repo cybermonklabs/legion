@@ -98,10 +98,16 @@ export function useTurnEdit(
   return { handOff, shown: turn.deleted === null ? undefined : "kept" };
 }
 
-export function TurnEditAct({ id }: { readonly id: string }): ReactNode {
+export function TurnEditAct({
+  handOff,
+  id,
+}: {
+  readonly handOff: EditorHandOff;
+  readonly id: string;
+}): ReactNode {
   const edits = useContext(TurnEditsContext);
   if (edits === undefined) return null;
-  return <EditButton id={id} onPress={() => edits.open(id)} />;
+  return <EditButton handOff={handOff} id={id} onPress={() => edits.open(id)} />;
 }
 
 export function TurnEditor({
