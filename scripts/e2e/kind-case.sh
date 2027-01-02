@@ -178,6 +178,7 @@ fi
 note "the cluster"
 kind_sandbox_install_kind "$work"
 case $run in silent-node*) agents_node=own ;; *) agents_node= ;; esac
+case $run in *architect-fails) roles='architect implementer' ;; *) roles=implementer ;; esac
 kind_sandbox_create "kind-case-$$" "$work" "$work/storage" "$agents_node"
 kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
@@ -279,7 +280,7 @@ note "the pass-through"
 kind_k_within 60 -n legion create configmap agent-staging --from-file="$root/scripts/e2e/agent-staging.ts" >/dev/null
 # shellcheck disable=SC2034 # filled reads each of these by its name
 PODS_REACH=$reach LEGION_E2E_IMAGE=$worker PROJECT=$project PASS_THROUGH=$pass_through BROKER_URL=$kind_broker_url \
-  ACP_ROLES=${KIND_CASE_ACP_ROLES:-implementer} SANDBOX=$sandbox
+  ACP_ROLES=${roles/ /, } SANDBOX=$sandbox
 # shellcheck disable=SC2034
 LEAK_CHECK_REPOSITORY=$(grep -m1 '"leakCheck"' "$evidence/github.log" | jq -er .leakCheck.repository) &&
   LEAK_CHECK_SHA256=$(grep -m1 '"leakCheck"' "$evidence/github.log" | jq -er .leakCheck.manifest_sha256) ||
@@ -301,8 +302,8 @@ kind_k_within 60 -n legion create secret generic legion-daemon-files --from-file
 kind_k_within 60 -n legion create secret generic "legion-$token-providers" --from-file=SESSION_DSN="$work/session-dsn" >/dev/null
 filled "$root/scripts/e2e/kind-case/legion.yaml" >"$work/legion.yaml"
 case $program in
-  claude-code) printf 'worker_backends: {implementer: claude}\n' >>"$work/legion.yaml" ;;
-  codex) printf 'worker_backends: {implementer: codex}\n' >>"$work/legion.yaml" ;;
+  claude-code) printf 'worker_backends: {%s: claude}\n' "${roles/ /: claude, }" >>"$work/legion.yaml" ;;
+  codex) printf 'worker_backends: {%s: codex}\n' "${roles/ /: codex, }" >>"$work/legion.yaml" ;;
 esac
 if [ "$case" = hung-call ]; then
   printf 'tool_call_limit_seconds: 120\nmodel_call_limit_seconds: 240\nwait_call_limit_seconds: 480\n' >>"$work/legion.yaml"
