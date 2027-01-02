@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -53,13 +56,13 @@ func (s *Server) requireAuthoredCancellation(ctx context.Context, q core.Queryer
 	return nil
 }
 
-func (s *Server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, issue string, document workflowstore.PlanDocument, tasks []workflowstore.PlanTask) error {
+func (s *Server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, issue string, document workflowstore.PlanDocument, tasks []workflowstore.PlanTask) (bool, error) {
 	if document.ArtifactID == "" || document.Version == 0 {
-		return nil
+		return true, nil
 	}
 	ref, markdown, blocks, err := s.readPlanTaskBlocks(ctx, q, issue, document)
 	if err != nil {
-		return err
+		return false, err
 	}
 	byID := make(map[string]model.ArtifactBlock, len(blocks))
 	for _, block := range blocks {
@@ -70,7 +73,7 @@ func (s *Server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, iss
 	for i := range tasks {
 		block := byID[tasks[i].ID]
 		if block.BlockID == "" || tasks[i].BlockID != "" && tasks[i].BlockID != block.BlockID {
-			return core.Errorf(apicode.PlanInput, "task %s does not name its block in the selected plan document", tasks[i].ID)
+			return false, core.Errorf(apicode.PlanInput, "task %s does not name its block in the selected plan document", tasks[i].ID)
 		}
 		tasks[i].BlockID = block.BlockID
 		tasks[i].Workspace = nil
@@ -87,10 +90,198 @@ func (s *Server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, iss
 			}
 		}
 		if child != tasks[i].ChildIssue {
-			return core.Errorf(apicode.PlanInput, "task %s child_issue must match the selected plan document's issue", tasks[i].ID)
+			return false, core.Errorf(apicode.PlanInput, "task %s child_issue must match the selected plan document's issue", tasks[i].ID)
 		}
 	}
-	return bindPlanTaskBriefs(markdown, ref, blocks, byID, tasks)
+	if err := bindPlanTaskBriefs(markdown, ref, blocks, byID, tasks); err != nil {
+		return false, err
+	}
+	return sameTaskGraph(issue, ref, blocks, tasks), nil
+}
+
+type planGraphTask struct {
+	role           string
+	needs, attests []string
+	merges         *bool
+}
+
+func sameTaskGraph(issue, ref string, blocks []model.ArtifactBlock, tasks []workflowstore.PlanTask) bool {
+	graph, read := taskGraphOf(issue, ref, blocks)
+	if !read || len(graph) != len(tasks) {
+		return false
+	}
+	given := make(map[string]bool, len(tasks))
+	for _, task := range tasks {
+		want, held := graph[task.ID]
+		var needs []string
+		if task.Needs != nil {
+			needs = *task.Needs
+		}
+		if !held || given[task.ID] || task.Role != want.role || !sameWords(needs, want.needs) || !sameWords(task.Attests, want.attests) ||
+			(task.Merges == nil) != (want.merges == nil) || task.Merges != nil && *task.Merges != *want.merges {
+			return false
+		}
+		given[task.ID] = true
+	}
+	return true
+}
+
+func sameWords(given, want []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(given)), slices.Sorted(slices.Values(want)))
+}
+
+func taskGraphOf(issue, ref string, blocks []model.ArtifactBlock) (map[string]planGraphTask, bool) {
+	document := "dispatch://" + issue + "/artifact/" + strings.TrimPrefix(ref, issue+"/")
+	if ref == issue+"/spec" {
+		document = "dispatch://" + issue + "/spec"
+	}
+	held, named := make(map[string]bool, len(blocks)), make(map[string]bool, len(blocks))
+	attributesOf, parents := make(map[string]map[string]string), make(map[string]string)
+	var order []string
+	runnable := false
+	for _, block := range blocks {
+		held[block.ID] = true
+		if block.Type != "plan_task" && block.Type != "plan_role" {
+			continue
+		}
+		if block.ID == "" || named[block.ID] {
+			return nil, false
+		}
+		named[block.ID] = true
+		if block.Type == "plan_role" {
+			continue
+		}
+		attributes := make(map[string]string, len(block.Attributes))
+		for _, attribute := range block.Attributes {
+			attributes[attribute.Name] = attribute.Value
+		}
+		attributesOf[block.ID], order = attributes, append(order, block.ID)
+		_, role := attributes["role"]
+		runnable = runnable || role
+		switch words := strings.Fields(attributes["parent"]); {
+		case len(words) == 0:
+		case len(words) > 1 || !strings.HasPrefix(words[0], "dispatch://"):
+			return nil, false
+		case strings.HasPrefix(words[0], document+"#b-"):
+			if parents[block.ID] = documentBlockID(words[0]); parents[block.ID] == "" {
+				return nil, false
+			}
+		}
+	}
+	elements, placed := make(map[string]bool), make(map[string]bool)
+	var place func(id string, depth int) bool
+	place = func(id string, depth int) bool {
+		if placed[id] {
+			return true
+		}
+		if depth > len(order) {
+			return false
+		}
+		if upper, under := attributesOf[parents[id]]; under {
+			if !place(parents[id], depth+1) {
+				return false
+			}
+			elements[id] = elements[parents[id]] || upper["owner"] == ""
+		}
+		placed[id] = true
+		return true
+	}
+	graph := make(map[string]planGraphTask, len(order))
+	for _, id := range order {
+		if !place(id, 0) {
+			return nil, false
+		}
+	}
+	for _, id := range order {
+		attributes := attributesOf[id]
+		role, authored := attributes["role"]
+		if elements[id] {
+			if authored {
+				return nil, false
+			}
+			continue
+		}
+		if parent, under := parents[id]; under && !held[parent] {
+			return nil, false
+		}
+		steps, owner := strings.TrimSpace(attributes["steps"]) != "", attributes["owner"] != ""
+		switch {
+		case authored && (role == "" || steps || owner):
+			return nil, false
+		case !authored && runnable && len(strings.Fields(attributes["attests"])) > 0 && !steps && !owner:
+			role = "reviewer"
+		case !authored:
+			return nil, false
+		}
+		task := planGraphTask{role: role}
+		if merges, explicit := attributes["merges"]; explicit {
+			value, err := strconv.ParseBool(merges)
+			if err != nil {
+				return nil, false
+			}
+			task.merges = &value
+		}
+		graph[id] = task
+	}
+	local := func(word string) string {
+		if strings.HasPrefix(word, "dispatch://") && !strings.HasPrefix(word, document+"#b-") {
+			return ""
+		}
+		return documentBlockID(word)
+	}
+	otherIssue := func(word string) bool {
+		rest, address := strings.CutPrefix(word, "dispatch://")
+		key, _, _ := strings.Cut(rest, "#")
+		key, _, _ = strings.Cut(key, "/")
+		return address && key != issue && text.IsIssueKey(key)
+	}
+	resolve := func(words []string, needs bool) ([]string, bool) {
+		var resolved []string
+		seen := make(map[string]bool, len(words))
+		for _, word := range words {
+			id := local(word)
+			switch _, task := graph[id]; {
+			case needs && elements[id]:
+				continue
+			case needs && otherIssue(word):
+				id = word
+			case !task:
+				return nil, false
+			}
+			if !seen[id] {
+				seen[id] = true
+				resolved = append(resolved, id)
+			}
+		}
+		return resolved, true
+	}
+	for id, task := range graph {
+		var resolved, attested bool
+		task.needs, resolved = resolve(strings.Fields(attributesOf[id]["needs"]), true)
+		task.attests, attested = resolve(strings.Fields(attributesOf[id]["attests"]), false)
+		if !resolved || !attested {
+			return nil, false
+		}
+		graph[id] = task
+	}
+	return graph, true
+}
+
+func documentBlockID(reference string) string {
+	at := strings.LastIndex(reference, "#b-")
+	if at < 0 {
+		return reference
+	}
+	encoded := reference[at+len("#b-"):]
+	if unpinned, version, pinned := strings.Cut(encoded, "@"); pinned {
+		digits, numbered := strings.CutPrefix(version, "v")
+		if !numbered || digits == "" || digits[0] == '0' || strings.Trim(digits, "0123456789") != "" {
+			return ""
+		}
+		encoded = unpinned
+	}
+	id, _ := url.PathUnescape(encoded)
+	return id
 }
 
 func (s *Server) readPlanTaskBlocks(ctx context.Context, q core.Queryer, issue string, document workflowstore.PlanDocument) (string, string, []model.ArtifactBlock, error) {

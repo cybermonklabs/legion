@@ -138,9 +138,9 @@ func TestAuthoredCancellationReplaysAcrossDaemonRelayVersions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
 			testserver.ActivateTaskTeamIssue(t, rig)
-			const blocks = ":::plan_task{#keep role=\"implementer\"}\nKeep the work.\n:::\n\n" +
-				":::plan_task{#drop role=\"implementer\"}\nDrop the work.\n:::\n"
-			artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", blocks, blocks+"\nKeep the source text.\n")
+			const keepBlock = ":::plan_task{#keep role=\"implementer\" merges=\"false\"}\nKeep the work.\n:::\n"
+			const blocks = keepBlock + "\n" + ":::plan_task{#drop role=\"implementer\" merges=\"false\"}\nDrop the work.\n:::\n"
+			artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", blocks, keepBlock+"\nKeep the source text.\n")
 			path := "/plans/" + uuid.NewString()
 			keep, drop := apitest.GraphTask("keep"), apitest.GraphTask("drop")
 			apitest.WantStatus(t, "select the authored plan before custody",
