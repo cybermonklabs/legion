@@ -201,9 +201,6 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 	return l.finish(ctx, lastMerge)
 }
 
-// landingMembers is the staging's members less each one that left its landing alone at the head
-// that the staging holds: the others merge from the same staging commit, and no group tests
-// again (spec d-main-moves).
 func (l *landing) landingMembers(ctx context.Context) ([]Member, error) {
 	left, err := l.store.LandingDepartures(ctx, l.s.Repo, l.s.ID)
 	if err != nil {
@@ -472,7 +469,6 @@ func (l *landing) rollback(ctx context.Context, waiting bool, reason string) err
 			attempted[layer.Number] = true
 		}
 	}
-	// A member that left the landing got no success, and its departure comment tells why.
 	members, err := l.landingMembers(ctx)
 	if err != nil {
 		return err

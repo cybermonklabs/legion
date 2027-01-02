@@ -145,9 +145,10 @@ func (s *Store) RecordDirectMerge(ctx context.Context, id int64, commit string) 
 	return oneRow(tag, err, fmt.Sprintf("merge %d cannot record this direct reply", id))
 }
 
-// MarkStackCall marks merge id as a stack's merge-async call, right before the bot sends it. A
-// marked row with no recorded request is a call that GitHub may have taken; RecordMergeCallEnd
-// clears the mark.
+// MarkStackCall marks merge id as a stack's merge-async call: right before the bot sends it, and
+// again after GitHub refuses it, so a later step reads the row as a stack call. A marked row with no
+// recorded request and no refusal is a call that GitHub may have taken; RecordMergeCallEnd clears
+// the mark.
 func (s *Store) MarkStackCall(ctx context.Context, id int64) error {
 	tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_merges set stack_call=true
 		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`, id)
