@@ -31,8 +31,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// The lists of this file are registered with Huma alone, on a table of their own.
-
 type thing struct {
 	Name   string     `json:"name"`
 	Made   time.Time  `json:"made"`
@@ -83,7 +81,6 @@ func placeOf(order keyset.Order) func(thing) keyset.Place {
 	}
 }
 
-// things are the table and the list of it, with a fault that the tests must find or none.
 type things struct {
 	t        *testing.T
 	database *store.Store
@@ -172,8 +169,6 @@ func minute(number int) time.Time {
 
 const allNames = "defghijk"
 
-// seed writes eight rows, d to k, of which each value of made and of seen stands on two or more. Those
-// that ofBo names are bo's alone.
 func (list *things) seed(ofBo string) {
 	list.t.Helper()
 	list.exec(`delete from things`)
@@ -206,15 +201,12 @@ func (list *things) page(address, reader string) (page dispatchwire.List[thing])
 	return page
 }
 
-// walked is what the pages of a list held: the names in their order, of each page the number of its rows
-// and the total, and each address of a next page.
 type walked struct {
 	names         string
 	sizes, totals []int
 	nexts         []string
 }
 
-// walk follows next from address to the last page, as reader, and runs between once the second page is read.
 func (list *things) walk(address, reader string, between func()) (pages walked) {
 	list.t.Helper()
 	for {
@@ -238,7 +230,6 @@ func (list *things) walk(address, reader string, between func()) (pages walked) 
 
 func unchanged() {}
 
-// faults says which of the rows that stayed in the list the pages did not hold exactly once.
 func (pages walked) faults(stayed string) (faults []string) {
 	for _, name := range strings.Split(stayed, "") {
 		if count := strings.Count(pages.names, name); count != 1 {
@@ -258,8 +249,9 @@ func without(names, gone string) string {
 }
 
 // TestAListIsReadWholeByItsNextPages reads a list in each of several orders, one and three rows to a page,
-// by each page's next as it stands, while rows join and leave behind and before the reader's place. Each row
-// that is there from the first page to the last comes exactly once.
+// by each page's next as it stands, while rows join and leave behind and before the reader's place. Each value
+// of made and of seen stands on two rows or more. Each row that is there from the first page to the last comes
+// exactly once.
 func TestAListIsReadWholeByItsNextPages(t *testing.T) {
 	list := newThings(t, byName)
 	for _, order := range []keyset.Order{byName, byName.Reversed(), byMade, byMade.Reversed(), bySeen, bySeen.Reversed()} {
@@ -297,8 +289,6 @@ func TestAListIsReadWholeByItsNextPages(t *testing.T) {
 	}
 }
 
-// ownFaults reads the list, two rows to a page, as ada, in whose list the rows of ofBo are not, and says
-// what is wrong with what ada gets.
 func (list *things) ownFaults(ofBo string) []string {
 	list.t.Helper()
 	list.seed(ofBo)
@@ -335,10 +325,9 @@ func (list *things) ownFaults(ofBo string) []string {
 	return faults
 }
 
-// TestACallerReadsItsOwnRowsToTheLastPage reads a list as a caller in whose list some rows of the table are not:
-// one in the middle of a page, one at its end, each row of a page, and the last row. Each row of the list
-// comes once, each page but the last is full, each page counts the list, and each next page begins behind a
-// row of the list.
+// TestACallerReadsItsOwnRowsToTheLastPage reads a list as ada, in whose list bo's rows are not: one in the
+// middle of a page, one at its end, each row of a page, and the last row. Each row of the list comes once, each
+// page but the last is full, each page counts the list, and each next page begins behind a row of the list.
 func TestACallerReadsItsOwnRowsToTheLastPage(t *testing.T) {
 	list := newThings(t, byName)
 	for _, order := range []keyset.Order{byName, byMade} {
