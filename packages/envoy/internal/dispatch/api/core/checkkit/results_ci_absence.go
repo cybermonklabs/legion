@@ -162,7 +162,7 @@ func (s *Server) bridgeCIHeads(ctx context.Context, issue string, reader *Compar
 	if err != nil {
 		return nil, err
 	}
-	subjects, err := CheckStateSubjects(ctx, s.Deps.Store.Pool, attributed)
+	subjects, err := CheckStateSubjects(ctx, s.StoreOf(ctx).Pool, attributed)
 	if err != nil {
 		return nil, err
 	}

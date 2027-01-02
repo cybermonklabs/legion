@@ -25,14 +25,14 @@ func (s *Server) ResultsNow() time.Time {
 	return time.Now()
 }
 
-// branchWrite is what a writer's results read records a repository's default branch and GitHub id
-// through. The server holds the pool and the broker for the process; its Branches cache holds
-// neither.
-func (s *Server) BranchWrite() *delivery.BranchWrite {
+// BranchWrite is what a writer's results read records a repository's default branch and GitHub id
+// through: the store of its request (StoreOf) and the server's broker. The server's Branches cache
+// holds neither.
+func (s *Server) BranchWrite(ctx context.Context) *delivery.BranchWrite {
 	if s.Deps.Store == nil {
 		return nil
 	}
-	return &delivery.BranchWrite{Pool: s.Deps.Store.Pool, Broker: s.Deps.Events}
+	return &delivery.BranchWrite{Pool: s.StoreOf(ctx).Pool, Broker: s.Deps.Events}
 }
 
 func NewGitHubFacts() *core.GitHubFacts {
@@ -376,7 +376,7 @@ func (c *ComparisonReader) ownRepositoryID(ctx context.Context, issueKey string)
 	if memoized, held := c.repositoryIDs[issueKey]; held {
 		return memoized.id, memoized.read
 	}
-	id, err := delivery.IssueRepositoryID(ctx, c.server.Deps.Store.Pool, issueKey)
+	id, err := delivery.IssueRepositoryID(ctx, c.server.StoreOf(ctx).Pool, issueKey)
 	if err != nil {
 		slog.Warn("dispatch: read the GitHub repository id of a check's issue", append([]any{"issue", issueKey}, apirefusal.LogFields(err)...)...)
 	}
@@ -395,7 +395,7 @@ func (c *ComparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	if c.ReadOnly {
 		branch, read = c.server.Branches.ReadDefaultBranchOf(ctx, c.server.Deps.ResultsGitHubForAPI(), &c.Carried, repo, Of(c.server).ResultsNow())
 	} else {
-		branch, read = c.server.Branches.DefaultBranchOf(ctx, c.server.Deps.ResultsGitHubForAPI(), Of(c.server).BranchWrite(), repo, Of(c.server).ResultsNow())
+		branch, read = c.server.Branches.DefaultBranchOf(ctx, c.server.Deps.ResultsGitHubForAPI(), Of(c.server).BranchWrite(ctx), repo, Of(c.server).ResultsNow())
 	}
 	c.Defaults[repo] = core.DefaultBranchAnswer{Branch: branch, Read: read}
 	c.Used.Defaults[repo] = c.Defaults[repo]

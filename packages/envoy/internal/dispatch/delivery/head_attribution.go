@@ -259,6 +259,7 @@ func commitReadRefusedForGood(err error) bool {
 }
 
 func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, db store.Queryer, facts attributionFacts, headRepo string) (headAttributionResult, error) {
+	db = headsOwner{db}
 	attributed := headAttributionResult{
 		ownHead:  headInOwnRepository(facts.Repo, headRepo),
 		complete: headRepo != "",
@@ -415,7 +416,7 @@ func repositoryIDUnrecorded(ctx context.Context, db store.Queryer, repositoryID 
 		return false, nil
 	}
 	var recorded bool
-	if err := db.QueryRow(ctx, `select exists (select from project_repository_ids where repository_id = $1)`,
+	if err := (headsOwner{db}).QueryRow(ctx, `select exists (select from project_repository_ids where repository_id = $1)`,
 		repositoryID).Scan(&recorded); err != nil {
 		return false, fmt.Errorf("read whether a project recorded GitHub repository id %d: %w", repositoryID, err)
 	}

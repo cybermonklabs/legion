@@ -3,6 +3,8 @@ package delivery
 import (
 	"context"
 	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // CIWholeRead is one whole-read request: pull request Number of Repo, named in any case, at the
@@ -21,7 +23,7 @@ type CIWholeRead struct {
 // of a read that began before the request does not clear it (ClearCIWholeRead). The statement locks
 // the rows in one order, so two calls that name the same rows cannot deadlock. With no reads it
 // sends nothing.
-func RequestCIWholeReads(ctx context.Context, q dbWriter, reads []CIWholeRead) error {
+func RequestCIWholeReads(ctx context.Context, q store.Queryer, reads []CIWholeRead) error {
 	if len(reads) == 0 {
 		return nil
 	}
@@ -29,7 +31,7 @@ func RequestCIWholeReads(ctx context.Context, q dbWriter, reads []CIWholeRead) e
 	for i, read := range reads {
 		repos[i], numbers[i], shas[i] = read.Repo, int64(read.Number), read.SHA
 	}
-	if _, err := q.Exec(ctx, `
+	if err := (headsOwner{q}).exec(ctx, `
 		with v as (
 			select h.repo, h.number, asked.sha
 			from unnest($1::text[], $2::bigint[], $3::text[]) as asked(repo, number, sha)

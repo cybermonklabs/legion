@@ -48,7 +48,7 @@ func (c *ComparisonReader) readCommitPulls(ctx context.Context, repo, sha string
 	if c.ReadOnly {
 		read = c.server.Deps.Attributor.ReadCommitPulls
 	}
-	return read(ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), &c.Messages, repo, sha, now)
+	return read(ctx, c.server.StoreOf(ctx).Pool, c.server.Deps.ResultsGitHubForAPI(), &c.Messages, repo, sha, now)
 }
 
 func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha, issue string, claimed time.Time, read commitPullRead) commitDiscovery {
@@ -65,7 +65,7 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{failed: true}
 	}
-	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.Deps.Store.Pool, c.server.Deps.Events, pulls, c.storedPulls)
+	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.StoreOf(ctx).Pool, c.server.Deps.Events, pulls, c.storedPulls)
 	if storeErr != nil && ctx.Err() != nil {
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
@@ -114,7 +114,7 @@ func (c *ComparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string,
 		return false
 	}
 	if c.eventsArrive == nil {
-		arrive, err := delivery.PullRequestEventsArrive(ctx, c.server.Deps.Store.Pool)
+		arrive, err := delivery.PullRequestEventsArrive(ctx, c.server.StoreOf(ctx).Pool)
 		if err != nil {
 			slog.Warn("dispatch: read whether GitHub's pull request deliveries arrive", apirefusal.LogFields(err)...)
 			if ctx.Err() != nil {
@@ -135,7 +135,7 @@ func (c *ComparisonReader) recordAnswered(ctx, recordOn context.Context, repo, s
 		defer cancel()
 	}
 	c.recordedAnswer = true
-	if err := delivery.RecordCommitPullAnswered(recordOn, c.server.Deps.Store.Pool, repo, sha, notBefore, Of(c.server).ResultsNow(), c.nameMoved(repo)); err != nil {
+	if err := delivery.RecordCommitPullAnswered(recordOn, c.server.StoreOf(ctx).Pool, repo, sha, notBefore, Of(c.server).ResultsNow(), c.nameMoved(repo)); err != nil {
 		slog.Warn("dispatch: record for every process that a result commit's pull requests are stored",
 			append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 	}

@@ -89,7 +89,7 @@ func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, r
 	view.resultBases = at == NoCommitNamed && gate == nil && !view.ExcludeResults
 	body, reader, err := s.DiscoverIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view, nil)
 	if reader != nil {
-		if flushErr := delivery.RequestCIWholeReads(ctx, s.Deps.Store.Pool, reader.WholeReads); flushErr != nil {
+		if flushErr := delivery.RequestCIWholeReads(ctx, s.StoreOf(ctx).Pool, reader.WholeReads); flushErr != nil {
 			return IssueCheckResults{}, nil, flushErr
 		}
 	}

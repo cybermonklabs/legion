@@ -282,11 +282,13 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 			if err := duty.CheckFence(ctx, tx); err != nil {
 				return err
 			}
-			if claimed, err = claimEffect(ctx, tx, head.deliveryEffect()); err != nil || !claimed {
+			return store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) (err error) {
+				if claimed, err = claimEffect(ctx, tx, head.deliveryEffect()); err != nil || !claimed {
+					return err
+				}
+				written, err = upsertPullRequestHeadInTx(ctx, tx, broker, head)
 				return err
-			}
-			written, err = upsertPullRequestHeadInTx(ctx, tx, broker, head)
-			return err
+			})
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) error {
 			if !claimed {

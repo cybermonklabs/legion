@@ -554,7 +554,7 @@ func RepositoryIDHeld(ctx context.Context, q store.Queryer, issue string, reposi
 // the issue's pull requests by, and 0 where it recorded none or the issue resolves to none.
 func IssueRepositoryID(ctx context.Context, q store.Queryer, issue string) (int64, error) {
 	var id int64
-	err := q.QueryRow(ctx, `with recursive subjects as (select $1::text as key), `+refs.IssueRepoTerms+`
+	err := headsOwner{q}.QueryRow(ctx, `with recursive subjects as (select $1::text as key), `+refs.IssueRepoTerms+`
 		select coalesce((select b.repository_id from project_repository_ids b
 			where not `+refs.IssueRepoTooDeep+` and b.project = i.project_key and b.repo = lower(`+refs.IssueRepoResolved+`)), 0)
 		from issues i `+refs.IssueRepoJoin+` where i.key = $1`, issue).Scan(&id)

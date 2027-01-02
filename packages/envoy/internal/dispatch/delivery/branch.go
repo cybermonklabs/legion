@@ -63,8 +63,8 @@ type Branches struct {
 }
 
 // BranchWrite is what a writer's read records a repository's default branch and GitHub id
-// through. The server holds the pool and the broker for the process and passes them on each write;
-// Branches, which the server also holds for the process, keeps neither, so a read-only results
+// through. The server passes the pool of its request and the process's broker on each write;
+// Branches, which the server holds for the process, keeps neither, so a read-only results
 // read records nothing through it.
 type BranchWrite struct {
 	Pool   *store.Pool
@@ -417,7 +417,7 @@ func cannotSeeRepository(err error) bool {
 
 func readBranchCommit(ctx context.Context, q store.Queryer, repoFull, branch, sha string) (BranchCommit, bool, error) {
 	var answer BranchCommit
-	err := q.QueryRow(ctx, `
+	err := headsOwner{q}.QueryRow(ctx, `
 		select on_branch, checked_at from branch_commits
 		where repo = lower($1) and branch = $2 and sha = $3
 	`, repoFull, branch, sha).Scan(&answer.OnBranch, &answer.CheckedAt)
@@ -436,7 +436,9 @@ func recordBranchComparison(ctx context.Context, pool *store.Pool, repoFull, bra
 		return err
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	if err := writeBranchCommit(ctx, tx, repoFull, branch, sha, onBranch, now); err != nil {
+	if err := store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
+		return writeBranchCommit(ctx, tx, repoFull, branch, sha, onBranch, now)
+	}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

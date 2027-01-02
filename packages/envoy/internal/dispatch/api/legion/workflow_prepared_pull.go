@@ -295,7 +295,7 @@ func (basis preparedPullBasis) conflictsWithRecorded(pull preparedPullObservatio
 }
 
 func (s *Server) readPreparedPullEvidence(ctx context.Context, observed preparedPullObservation) (delivery.PullRequestHead, string) {
-	pull, err := s.Deps.Attributor.ReadOriginalTaskPull(ctx, s.Deps.Store.Pool, s.Deps.GitHub, observed.Repository, observed.Number, s.Clock().Now())
+	pull, err := s.Deps.Attributor.ReadOriginalTaskPull(ctx, s.StoreOf(ctx).Pool, s.Deps.GitHub, observed.Repository, observed.Number, s.Clock().Now())
 	if err != nil {
 		return delivery.PullRequestHead{}, "pull_unavailable"
 	}

@@ -888,7 +888,7 @@ func (s *Server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	if repo == nil || s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return
 	}
-	known, err := s.Deps.Attributor.HeadAttributedTo(ctx, s.Deps.Store.Pool, checkIssueKey, sha)
+	known, err := s.Deps.Attributor.HeadAttributedTo(ctx, s.StoreOf(ctx).Pool, checkIssueKey, sha)
 	if err != nil {
 		slog.Warn("dispatch: read the pull request heads of a recorded result", "issue", checkIssueKey, "error", err)
 		return
@@ -897,7 +897,7 @@ func (s *Server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 		return
 	}
 	if _, _, err := s.Deps.Attributor.ReadThroughCommitPulls(
-		ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), s.Deps.Events, *repo, sha, time.Now()); err != nil {
+		ctx, s.StoreOf(ctx).Pool, s.Deps.ResultsGitHubForAPI(), s.Deps.Events, *repo, sha, time.Now()); err != nil {
 		slog.Info("dispatch: GitHub named no pull request for a recorded result's commit",
 			append([]any{"repo", *repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 	}
