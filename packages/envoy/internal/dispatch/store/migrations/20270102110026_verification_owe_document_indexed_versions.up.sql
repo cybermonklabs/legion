@@ -13,7 +13,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_document_indexed_versions_insert after insert on document_indexed_versions
-  referencing new table as next_versions
-  for each statement execute function verification_owe_on_document_indexed_versions();
