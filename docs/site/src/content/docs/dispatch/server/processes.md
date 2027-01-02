@@ -18,10 +18,12 @@ Cross a stop-first migration, which the store's rules call stop-the-world, only 
 Before deploying this version, deploy `legion-envoy-v102.7.0` or a later release to every serving Dispatch process, with `DISPATCH_RECIPIENTS_AT_COMMIT` not set to `off`, and check each process's commit through `/healthz`.
 Then wait until step 6 of [the upgrade steps](/legion/dispatch/running-dispatch/#migrations) says to go on: what an older release wrote and has not sent yet would otherwise reach nobody.
 A process of a release before `legion-envoy-v102.0.0` can write no event beside this version, and the events of the other older ones reach nobody ([An event's static recipients](#two-builds-at-once)).
+A process of a release before `legion-envoy-v102.3.0` reads from `comment_thread_follows` who follows a comment's thread, and this version stores no row there, so that process misses each follow and leave that this version takes.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
 Do not roll Dispatch back past `legion-envoy-v102.7.0` (`7619cffb7ccf`), the deployment's rollback floor; fix forward instead.
 An older build writes events without their recipients, and nothing looks those up any more.
+A build before `legion-envoy-v102.3.0` also reads the follows of a comment's thread from `comment_thread_follows`, and this version stores them in `graph_tuples` alone.
 A build before `legion-envoy-v102.0.0` also reads or writes columns of `events` that this version has removed ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the deployment's dependency lock and its issue tree's lock as well as its owner lock: without the first a writer of an earlier build, and without the second one of its own build, can change the dependency graph while the priority write decides.
