@@ -27,9 +27,13 @@ body: |-
   (`DISPATCH_SERVER_URL`), at `/api/v2/verification?repo=<owner%2Fname>&number=<n>&revision=<r>`,
   beside the `dispatch verification` command that prints it; with no server URL it names the
   command alone. Neither names anything of an issue of a private project.
-  A mark of an issue also marks, in the same transaction, each issue whose decision reads it, and
-  theirs in turn: the issues it blocks, those whose newest plan names it as a child issue or a need,
-  and the owners of merged pull requests that landed through its pull requests.
+  A mark of an issue, a catch-up's mark included, also marks, in the same transaction, each issue
+  whose decision reads it, and theirs in turn: the issues it blocks, those whose newest plan names
+  it as a child issue or a need, and the owners of merged pull requests that landed through its pull
+  requests: the issues that read such a pull request as their own, through its head row, a task
+  binding, a link, or a task run's launch or report. A change to a head row on a merge-target chain
+  marks the owners of each merged pull request that landed through it, before and after, whichever
+  issue owns the row, or none.
 time: 2027-01-02T07:50:05Z
 custom:
   Issue: INFRA-4843
