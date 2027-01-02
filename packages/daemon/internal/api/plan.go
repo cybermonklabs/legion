@@ -277,6 +277,19 @@ type TaskStopRequest struct {
 }
 
 func (s *server) removedTaskStopRoute(w http.ResponseWriter, r *http.Request) {
+	var req TaskStopRequest
+	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+		return
+	}
+	if client, ok := s.dispatch.(dispatch.TaskWorkflowClient); ok {
+		if snapshot, err := client.WorkflowSnapshot(r.Context(), req.Issue); err == nil {
+			for _, slot := range snapshot.Tasks {
+				if slot.ID == req.Task {
+					_, _ = client.CloseTaskRelease(r.Context(), req.Issue, slot.Key, dispatch.TaskReleaseClose{TeamRun: slot.TeamRun, Attempt: slot.Attempt})
+				}
+			}
+		}
+	}
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "The stop_task operation is removed. "+
 		"To cancel a task in a task-form plan, remove it from the next plan version. The new version can have no tasks. "+
 		"Register the new version with the removed task's ID and the reason as a cancellation. "+
