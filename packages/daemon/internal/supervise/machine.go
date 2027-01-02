@@ -3850,7 +3850,7 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 	if m.previous == nil {
 		return nil
 	}
-	if err := m.deps.Runtime.Stop(ctx, *m.previous); err != nil {
+	if err := errors.New("the launcher's normal shutdown is unavailable"); err != nil {
 		m.stopUnconfirmed = true
 		return fmt.Errorf("stop the process %s let go before its relaunch: %w", m.previous.Incarnation, err)
 	}
@@ -4181,14 +4181,14 @@ func (m *Machine) logFarSideError(ctx context.Context, level slog.Level, msg str
 
 func (m *Machine) release(ctx context.Context) error {
 	defer m.stoppingProcess()()
-	if err := m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: m.claim.Locator}); err != nil {
+	if err := errors.New("the launcher's normal shutdown is unavailable"); err != nil {
 		return fmt.Errorf("release %s: %w", m.claim.Token, err)
 	}
 	return nil
 }
 
 func (m *Machine) stopProcess(ctx context.Context, cause string) error {
-	if err := m.deps.Runtime.Stop(ctx, *m.claim.Locator); err != nil {
+	if err := errors.New("the launcher's normal shutdown is unavailable"); err != nil {
 		return err
 	}
 	m.awaitRecord(m.letGo(ctx, cause))
