@@ -38,13 +38,10 @@ async function described(answer: Response): Promise<Record<string, unknown>> {
   const { text, record } = await answerBody(answer);
   return {
     status: answer.status,
-    code: record["code"] ?? null,
+    code: record.code ?? null,
     proxy_code: answer.headers.get("Cipher-Proxy-Code"),
     forwarded: answer.headers.get("Cipher-Proxy-Forwarded"),
-    error: (typeof record["error"] === "string" ? String(record["error"]) : text.trim()).slice(
-      0,
-      300
-    ),
+    error: (typeof record.error === "string" ? String(record.error) : text.trim()).slice(0, 300),
     body: record,
   };
 }
@@ -110,7 +107,7 @@ async function setup(): Promise<void> {
       spec: "# Approve check\n\nThe document a session approves through Cipher's proxy.\n",
     })
   );
-  const key = (issue.body as Record<string, unknown>)["key"];
+  const key = (issue.body as Record<string, unknown>).key;
   if (typeof key !== "string") fail(`the issue: ${JSON.stringify(issue)}`);
   const read = await described(await box("GET", `/api/v1/issues/${key}`));
   const issueBody = read.body as Record<string, unknown>;

@@ -245,7 +245,7 @@ func commandFailure(err error, writes []clikit.Step) error {
 		return err
 	}
 	p := failed.Problem
-	result := clikit.Problem{Type: p.Type, Title: p.Title, Status: p.Status, Detail: p.Detail, Code: p.Code, Applied: clikit.Applied(p.Applied), Hint: p.Hint, Problems: p.Problems}
+	result := clikit.Problem{Type: p.Type, Title: p.Title, Status: p.Status, Detail: p.Detail, Code: p.Code, Applied: clikit.Applied(p.Applied), Hint: p.Hint, Problems: p.Problems, Members: failed.Members()}
 	if result.Detail == "" {
 		result.Detail = p.Error
 	}
