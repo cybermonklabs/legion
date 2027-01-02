@@ -551,6 +551,11 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 		item.InReplyTo, item.Supersedes, item.Urgency, item.ExpectsReply = "an-earlier-event", "an-older-event", "high", contracts.ExpectsReplyOptional
 		first := rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).require(t, "the send", http.StatusOK)
 		rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).requireOwnRepeat(t, "the same send again", first.taken.EventID)
+		const elsewhere = "legion-infra-infra-42-reviewer"
+		rig.claimed(t, passHolder, elsewhere, "INFRA")
+		toAnother := item
+		toAnother.EventID, toAnother.Topic = id.New(), contracts.RoleTopicPrefix+elsewhere
+		rig.send(t, passOf(t, passSession(passSender, "INFRA"), toAnother)).requireKeyTaken(t, "the same words to another role under the id", item.PayloadSummary)
 		others := maps.Clone(otherWords)
 		others["the same words from a session's name"] = func(item *contracts.Envelope) { item.SourceSession = passOther }
 		for name, change := range others {
