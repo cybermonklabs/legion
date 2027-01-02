@@ -1,7 +1,6 @@
+import type { Ask, AskRead } from "@legion/contracts";
 import { Icon } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
-import type { Ask, AskRead } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { useTooltips } from "../../components/tooltips";
@@ -93,9 +92,7 @@ export function AskAsker({
       label={
         <>
           {children}
-          <span className={open ? "rotate-180" : undefined}>
-            <Icon name="chevron-down" />
-          </span>
+          <Icon name={open ? "chevron-up" : "chevron-down"} />
         </>
       }
       onOpenChange={onOpenChange}

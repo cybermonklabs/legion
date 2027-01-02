@@ -106,6 +106,7 @@ import {
   valueLabel,
   valuesOf,
 } from "./inbox-view";
+import { pressChord } from "./keyboard";
 import { modKey } from "./keyboard-palette";
 import { keptWrites } from "./keyed-writes";
 import { besideTouchTest, onHover, pressedOf44 } from "./mouse-beside-touch";
@@ -990,8 +991,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.keyboard.press("o");
   await expect(page, "the o key").toHaveURL(new RegExp(`/issues/${ledger.issueKey ?? ""}`));
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("i");
+  await pressChord(page, "g", "i");
   await expect(page, "the g i keys").toHaveURL(/\/\?sort=assignee&group=none$/);
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/?assignee=everyone&group=none");
@@ -1019,8 +1019,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("p");
+  await pressChord(page, "g", "p");
   await page.getByRole("combobox", { name: "Search" }).fill("Core");
   await expect(
     page.getByRole("dialog", { name: "Search" }).getByRole("group", { name: "Projects" })
@@ -1330,11 +1329,9 @@ test("k-keep: each page's own bindings still run", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("a");
+  await pressChord(page, "g", "a");
   await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
-  await page.keyboard.press("g");
-  await page.keyboard.press("i");
+  await pressChord(page, "g", "i");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   const selected = page.locator("[data-inbox-selected]");
   await expect(selected).toHaveCount(1);
@@ -1473,8 +1470,7 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("a");
+  await pressChord(page, "g", "a");
   await expect(
     page.getByRole("heading", { level: 1, name: "Agents" }),
     "the g a key opened no Agents page"
@@ -1765,8 +1761,7 @@ test("k-keep: an issue's Artifacts tab keeps its narrowing, its order, its count
     }
   }
   await page.locator("body").focus();
-  await page.keyboard.press("t");
-  await page.keyboard.press("a");
+  await pressChord(page, "t", "a");
   await expect(page, "the t a key").toHaveURL(new RegExp(`/issues/${issue.key}/artifacts$`));
   const main = page.getByTestId("main-content");
   const rows = main.locator('[data-testid^="artifact-"]');
@@ -1961,7 +1956,7 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
     [[`${await modKey(page)}+k`], "Escape"],
   ] as const) {
     await page.locator("body").focus();
-    for (const key of keys) await page.keyboard.press(key);
+    await pressChord(page, ...keys);
     await expect(bar, `the ${keys.join(" ")} key`).toBeVisible();
     await expect(box).toBeFocused();
     await page.keyboard.press(shut);
@@ -3149,7 +3144,7 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
     reads.path = `/api/v1/issues/${issue.key}/references`;
     await page.goto(`/issues/${issue.key}/artifacts`);
     await expect(
-      page.locator("summary").filter({ hasText: /^Referenced by \(1\)$/ })
+      page.getByRole("button", { exact: true, name: "Referenced by (1)" })
     ).toBeVisible();
     reads.mode = "fail";
     await createMessage(source.key, { body: `Also dispatch://${issue.key}.` });
@@ -3753,7 +3748,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
   let holding = true;
   const held: Route[] = [];
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -4431,7 +4426,7 @@ test("with the agent list refused, the project List's header filters draw each c
   let served = 0;
   let asked = 0;
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       asked += 1;
       if (refusing) {
@@ -4933,7 +4928,7 @@ test("with the agent list refused, the project List's header filters keep each c
   let holding = false;
   const held: Route[] = [];
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -5470,7 +5465,7 @@ test("with the agent list refilling from the start, the project List still says 
     status: 503,
   };
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);

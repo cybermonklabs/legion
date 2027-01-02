@@ -61,11 +61,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"seconds to answer. A failed fetch serves unknown for %d seconds before another fetch, unless the "+
 		"caller requests a filter that needs a listener answer. The status is live when a live session "+
 		"receives the route. route_holder names the session for live or holder_unresponsive. route_status is "+
-		"holder_unresponsive when the session that receives the route missed its heartbeats. It is no_holder "+
-		"when the route has no listed holder or one that the "+
-		"reader may not see. It is unknown if the listener gave no list, or if no live session receives the "+
-		"route while Dispatch cannot tell that a session stopped. It is null if the issue has no route. "+
-		"route_status_reason is refilling when the listener cannot yet provide its list. "+
+		"holder_unresponsive when the session that receives the route missed its heartbeats. It is unknown "+
+		"if the listener gave no list, or if the route shows the reader no live session while Dispatch cannot "+
+		"tell that a session stopped. Otherwise it is no_holder when the route has no listed holder or one that "+
+		"the reader may not see, or is a role of a project that the reader may not see. It is null if the issue "+
+		"has no route. route_status_reason is refilling when the listener cannot yet provide its list. "+
 		"It is unreachable when the listener is not configured, times out, or otherwise fails. It is "+
 		"absence_unknown when Dispatch has the list and cannot tell that a session stopped, because Envoy's "+
 		"read service is away or came back less than five minutes ago. The reason is "+

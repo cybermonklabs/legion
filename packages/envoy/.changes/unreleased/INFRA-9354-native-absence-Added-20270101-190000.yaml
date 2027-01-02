@@ -3,13 +3,14 @@ body: |-
   `DISPATCH_NATIVE_FOLLOWERS`, `off` by default, tells Dispatch that sessions can be on Envoy's native
   path, which no listener knows. At `on`, Dispatch frees no agent's claim because of an old or missing
   presence while Envoy's read service, which writes the presence of native sessions, is away, and for 5
-  minutes after it is back. Another agent's claim of such an issue then answers 503. `holder_state` and
-  `route_status` read `unknown` for a holder that is not live, with the `route_status_reason`
-  `absence_unknown`, and `GET /api/v2/agents` and `GET /api/v2/agents/states` say `absence_unknown: true`
-  beside their items. `GET /api/v2/agents?ids=` and the command bar's list of agents then give `unknown`,
-  and not `gone`, for a session that the list lacks. `on` needs `DISPATCH_SESSION_DELIVERY=envoy`: without
-  it the server, `config check` and `migrate` stop and name both settings. Turn it on only once fan-out
-  and the read service serve the stack. `gcp:Dispatch` sets it with the new input `nativeFollowers`.
+  minutes after it is back. Another agent's claim of such an issue then answers 503, or the 409 of a
+  running holder where that agent may not see the session. `holder_state` and `route_status` read
+  `unknown` for a holder that is not live, with the `route_status_reason` `absence_unknown`, and
+  `GET /api/v2/agents` and `GET /api/v2/agents/states` say `absence_unknown: true` beside their items.
+  `GET /api/v2/agents?ids=` and the command bar's list of agents then give `unknown`, and not `gone`, for
+  a session that the list lacks. `on` needs `DISPATCH_SESSION_DELIVERY=envoy`: without it the server,
+  `config check` and `migrate` stop and name both settings. Turn it on only once fan-out and the read
+  service serve the stack. `gcp:Dispatch` sets it with the new input `nativeFollowers`.
 time: 2027-01-01T19:00:00Z
 custom:
   Issue: INFRA-9354

@@ -243,8 +243,8 @@ const server = Bun.serve({
     }
     if (pathname === "/api/v1/issues/DSP-1/events") return Response.json([]);
     if (pathname === "/api/v1/issues/DSP-1/coverage") return Response.json({ gaps: [] });
-    if (pathname === "/api/v1/issues/DSP-1/references" || pathname === "/api/v1/references") {
-      return Response.json({ node: { kind: "issue", id: "DSP-1" }, edges: [], members: [] });
+    if (pathname === "/api/v2/references") {
+      return Response.json({ node: { kind: "issue", id: "DSP-1" }, items: [], total: 0 });
     }
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   }),
@@ -542,7 +542,7 @@ describe("dispatch priorities", () => {
 
     const line = stdout.split("\n").find((each) => each.startsWith("- DSP-9 "));
     expect(line).toContain(
-      ` · claimed by Running ses-holder since ${at} · liveness unknown (Envoy can't tell right now whether it is running, so no other agent can take the claim; try again in a few minutes) · `
+      ` · claimed by Running ses-holder since ${at} · liveness unknown (Envoy can't tell right now whether it is running, so the claim may not be free; try again in a few minutes) · `
     );
     expect(line).not.toContain("takeable at");
   });

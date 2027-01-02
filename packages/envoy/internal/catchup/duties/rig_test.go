@@ -124,6 +124,26 @@ func (h *hub) lose(t *testing.T, store, digit string) {
 	h.put(t, fanoutPrefix+key, body)
 }
 
+func (h *hub) renews(t *testing.T, digit string, at int64) {
+	t.Helper()
+	key, err := native.FanoutLossKey(native.FanoutLossStoreLog)
+	require.NoError(t, err)
+	body, err := native.FanoutLoss{Value: strings.Repeat(digit, 32), At: uint64(at), StreamID: "log-a"}.Encode()
+	require.NoError(t, err)
+	h.put(t, fanoutPrefix+key, body)
+}
+
+func (h *hub) recovers(t *testing.T, stream, identity string, at int64) {
+	t.Helper()
+	info, err := h.js.StreamInfo(stream)
+	require.NoError(t, err)
+	info.Config.Metadata = map[string]string{
+		bus.StreamIDMetadataKey: identity, "envoy_recovery.before": info.Config.Metadata[bus.StreamIDMetadataKey],
+		"envoy_recovery.through": "7", "envoy_recovery.at": time.UnixMilli(at).UTC().Format(time.RFC3339Nano),
+	}
+	testnats.UpdateStream(t, h.js, info.Config)
+}
+
 func logName(digit string) string { return "log-a." + strings.Repeat(digit, 32) }
 
 func placeSubject(t *testing.T, slice int) string {
