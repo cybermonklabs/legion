@@ -786,8 +786,10 @@ func TestTheReadOfASessionsCommentDeliveriesReadsItsWindowsRange(t *testing.T) {
 			from generate_series(1, 4000) n
 			returning id, direct_session_id, created_at
 		)
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
-		select id, 'session:' || direct_session_id, 1, 'btw', direct_session_id, 'sent', created_at
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at,
+			send_key, send_queued_at, send_tries, send_ended_at, send_outcome)
+		select id, 'session:' || direct_session_id, 1, 'btw', direct_session_id, 'sent', created_at,
+			id::text, created_at, 1, created_at, 'sent'
 		from posts
 	`); err != nil {
 		t.Fatalf("seed the deliveries: %v", err)

@@ -18,8 +18,8 @@ func TestPendingAnswersAtACutKeepTheirQueueTime(t *testing.T) {
 	f.messageCreated(post)
 	f.messageDelivery(post, answersReader, "steer", "pending", at)
 	f.intent("message", post.ID, target, answersReader, "direct", "steer", "pending", at, nil)
-	f.exec(`insert into message_deliveries (message_id, attempt, delivery, state, created_at)
-		values ($1, 2, 'btw', 'pending', $2)`, post.ID, cut.Add(-time.Second))
+	f.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
+		values ($1, 2, 'btw', $2, 'pending', $3)`, post.ID, answersReader, cut.Add(-time.Second))
 	f.exec(`insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason,
 		delivery, dedupe_id, created_at)
 		select 'message', $1::uuid, $2, 2, id, $3, 'direct', 'btw', $1::text || ':btw', $4
