@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -75,8 +76,9 @@ func TestAHandlersHeadersReachTheAnswerOfItsError(t *testing.T) {
 			request.Header.Set(identity.UserHeader, "alice")
 			answer := httptest.NewRecorder()
 			server.Mux.ServeHTTP(answer, request)
-			if answer.Code != sent.status || !startsAs(path, sent.status, answer.Body.String(), sent.body+"\n") {
-				t.Errorf("%s at /api/v%d answered %d %s, want %d %s", sent.name, version, answer.Code, answer.Body, sent.status, sent.body)
+			body := strings.Replace(sent.body, `{"code":"INVALID_QUERY",`, unfit(path, apicode.InvalidQuery), 1)
+			if answer.Code != sent.status || !startsAs(path, sent.status, answer.Body.String(), body+"\n") {
+				t.Errorf("%s at /api/v%d answered %d %s, want %d %s", sent.name, version, answer.Code, answer.Body, sent.status, body)
 			}
 			for name, want := range sent.header {
 				if got := answer.Header().Values(name); !slices.Equal(got, want) {

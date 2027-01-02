@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -78,7 +80,7 @@ func (rig *testModelRig) modelsSince(from int) []string {
 	return models
 }
 
-// Without the test hooks the header is refused on each of the two routes, before any call: a
+// Without the test hooks the header is refused on each route that asks the model, before any call: a
 // deployment's own model never answers a request that names another.
 func TestTheTestModelHeaderIsRefusedWithoutTheTestHooks(t *testing.T) {
 	t.Parallel()
@@ -90,15 +92,34 @@ func TestTheTestModelHeaderIsRefusedWithoutTheTestHooks(t *testing.T) {
 	}{
 		{http.MethodPost, "/api/v2/definitions", define},
 		{http.MethodPut, "/api/v2/asks/" + rig.ask + "/rewrite", nil},
+		{http.MethodPost, "/api/v2/asks/" + rig.ask + "/rewrites", nil},
+		{http.MethodPost, "/api/v2/asks/" + rig.ask + "/instructed-rewrites", nil},
 	} {
 		refused := wantModels(t, rig, 0, func() *httptest.ResponseRecorder {
 			return testModelRequest(t, rig.handler, route.method, route.target, route.body, "alice", testModelName)
 		}, http.StatusBadRequest)
-		apitest.WantCode(t, refused.response, "TEST_MODEL_REFUSED")
+		wantTestModelRefused(t, refused.response)
 	}
 	wantModels(t, rig, 0, func() *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/definitions", define, "alice")
 	}, http.StatusCreated, "chat reviewer")
+}
+
+func TestATestModelThatTheServerDoesNotListIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newTestModelRig(t, true)
+	refused := wantModels(t, rig, 0, func() *httptest.ResponseRecorder {
+		return testModelRequest(t, rig.handler, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": rig.ask, "words": []string{"node"}}, "alice", "candidate-y")
+	}, http.StatusBadRequest)
+	wantTestModelRefused(t, refused.response)
+}
+
+func wantTestModelRefused(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	refusal := apitest.DecodeBody[routing.InputRefusedBody](t, response)
+	if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_INPUT" || refusal.Input != "Dispatch-Test-Model" || !strings.Contains(refusal.Error, "the Dispatch-Test-Model header names ") {
+		t.Errorf("a test model that is not served: answered %d %s, want 400 INVALID_INPUT, and the header in the words and in input", response.Code, response.Body)
+	}
 }
 
 type seenRequest struct {

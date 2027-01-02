@@ -142,7 +142,7 @@ func TestWriteRendersEachVersionsPair(t *testing.T) {
 		{"internal", internal, answer{500, "INTERNAL"}, answer{500, "INTERNAL"}, ""},
 	}
 	for _, row := range rows {
-		for _, form := range []refusalform.Form{refusalform.V1, refusalform.V2, refusalform.V2Problem} {
+		for _, form := range []refusalform.Form{refusalform.V1, refusalform.V2, refusalform.V2Problem, refusalform.V2Cases} {
 			t.Run(fmt.Sprintf("%s under %s", row.kind, form), func(t *testing.T) {
 				records := recordLogs(t)
 				want := row.v1
@@ -152,7 +152,7 @@ func TestWriteRendersEachVersionsPair(t *testing.T) {
 				got := serve(func(w http.ResponseWriter, r *http.Request) {
 					apirefusal.Write(w, r, form, row.code, "m")
 				})
-				if form == refusalform.V2Problem {
+				if form.Problem() {
 					requireProblem(t, got, want.status, problemBody(t, want.name, http.StatusText(want.status), want.status, "m"))
 				} else {
 					requireAnswer(t, got, want.status, plainBody(want.name, "m"))
@@ -723,6 +723,9 @@ func TestVersionPairIsTheVersionsEntryOfACode(t *testing.T) {
 		{"a renamed code under v1", refusalform.V1, apicode.ParentCycle, "PARENT_INPUT", 409, true},
 		{"a renamed code under v2", refusalform.V2, apicode.ParentCycle, "ISSUE_CYCLE", 409, true},
 		{"a renamed code as a problem", refusalform.V2Problem, apicode.ParentCycle, "ISSUE_CYCLE", 409, true},
+		{"a code with a partner as a problem", refusalform.V2Problem, apicode.ThreadForbidden, "THREAD_FORBIDDEN", 403, true},
+		{"a code with a partner where the cases are followed", refusalform.V2Cases, apicode.ThreadForbidden, "COMMENT_NOT_FOUND", 404, true},
+		{"a code without a partner where the cases are followed", refusalform.V2Cases, apicode.ParentCycle, "ISSUE_CYCLE", 409, true},
 		{"a code of v2 alone under v1", refusalform.V1, apicode.NoRoute, "", 0, false},
 		{"a code of v1 alone under v2", refusalform.V2, apicode.APIV1Ended, "", 0, false},
 		{"a code whose status is the call's", refusalform.V2, apicode.AnswerNotKept, apicode.AnswerNotKept.Name(), 0, true},

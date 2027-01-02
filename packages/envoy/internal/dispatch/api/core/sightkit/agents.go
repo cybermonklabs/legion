@@ -59,10 +59,10 @@ func CheckAgentStatesQuery(query AgentStatesQuery) error {
 			"id or role is required: name each session a page draws in an id parameter of its own and each role in a "+
 				"role parameter of its own, 1 to %d values in all", contracts.KnownSessionsMax)
 	}
-	return CheckNamedAgents("id", query.ID, query.Role, apicode.InvalidQuery, apicode.InvalidQuery)
+	return CheckNamedAgents("id", query.ID, query.Role, apicode.InvalidQuery)
 }
 
-func CheckNamedAgents(idKey string, ids, roles []string, invalid, pastBound apicode.Code) error {
+func CheckNamedAgents(idKey string, ids, roles []string, pastBound apicode.Code) error {
 	if named := len(ids) + len(roles); named > contracts.KnownSessionsMax {
 		return wirekit.Errorf(pastBound,
 			"%s and role name at most %d values in all (%d named)", idKey, contracts.KnownSessionsMax, named)
@@ -74,7 +74,7 @@ func CheckNamedAgents(idKey string, ids, roles []string, invalid, pastBound apic
 		for _, value := range parameter.values {
 			switch {
 			case value == "":
-				return wirekit.Errorf(invalid, "%s holds an empty value", parameter.key)
+				return wirekit.InputErrorf(parameter.key, apicode.InvalidQuery, "%s holds an empty value", parameter.key)
 			case len(value) > KnownSessionIDMax:
 				return wirekit.Errorf(pastBound,
 					"%s names a value of %d bytes, and no reference in text names one longer than %d",

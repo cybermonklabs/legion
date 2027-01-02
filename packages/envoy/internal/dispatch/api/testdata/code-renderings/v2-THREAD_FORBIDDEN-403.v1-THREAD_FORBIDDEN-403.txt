@@ -1,3 +1,4 @@
 v1 v2 THREAD_FORBIDDEN 403, v1 THREAD_FORBIDDEN 403	403	application/json	{}	{"code":"THREAD_FORBIDDEN","error":"m"}
+v2 cases v2 THREAD_FORBIDDEN 403, v1 THREAD_FORBIDDEN 403	404	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#comment_not_found","title":"Not Found","status":404,"detail":"m","code":"COMMENT_NOT_FOUND","error":"m"}
 v2 problem v2 THREAD_FORBIDDEN 403, v1 THREAD_FORBIDDEN 403	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#thread_forbidden","title":"Forbidden","status":403,"detail":"m","code":"THREAD_FORBIDDEN","error":"m"}
 v2 v2 THREAD_FORBIDDEN 403, v1 THREAD_FORBIDDEN 403	403	application/json	{}	{"code":"THREAD_FORBIDDEN","error":"m"}

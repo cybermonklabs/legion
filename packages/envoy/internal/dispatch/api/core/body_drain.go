@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 func (s *Server) uploadRefusal(err error) error {
@@ -21,7 +20,7 @@ func (s *Server) uploadRefusal(err error) error {
 
 // UnreadableBody logs nothing for a body that the server refused: the refusal has its own line.
 func UnreadableBody(r *http.Request, err error) *apicode.Refused {
-	if RequestRefusalForm(r) != refusalform.V2Problem {
+	if !RequestRefusalForm(r).Problem() {
 		return Errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
 	}
 	if !BodyRefused(err) {

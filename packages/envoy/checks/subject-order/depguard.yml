@@ -30,7 +30,9 @@
 # below every other subject, so it has a rule of its own.
 # A subject's routes, such as asks/routes, stand above usecases and below app, so they have a rule of
 # their own too, and the rule of every other subject refuses them. The folder routes, which holds
-# the sign-in and GitHub pages and mounts every subject's routes, stands there with them.
+# the sign-in and GitHub pages and mounts every subject's routes, stands there with them. Its folder
+# routes/v2 does not: it holds the lists of the old routes of /api/v2, which api/core reads, so it
+# stands below api/core and has a strict rule of its own.
 # list-mode lax: a rule allows what it does not deny, so an allow line is an exception to its
 # deny list rather than a list of the only imports allowed.
 # Beside the order: the wire families import only the standard library and dispatchwire, never
@@ -2049,6 +2051,13 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "usecases may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit$", desc: "usecases may not reach a subject through api/search/searchkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "usecases may not reach a subject through api/usecases"}
+        routes-v2:
+          list-mode: strict
+          files:
+            - "**/internal/dispatch/routes/v2/**"
+          allow:
+            - "$gostd"
+            - "github.com/sjawhar/envoy/internal/dispatch/api/apicode$"
         routes:
           list-mode: lax
           files:

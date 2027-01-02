@@ -247,9 +247,9 @@ func TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn(t *testing.T) {
 	}
 
 	if refused := send("/api/v2/widget-marks/agent/session-someone-else"); refused.Code != http.StatusForbidden {
-		t.Errorf("an agent mark of another session: answered %d %s, want 403 SESSION_SCOPE", refused.Code, refused.Body.String())
-	} else if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refusal.Code != "SESSION_SCOPE" {
-		t.Errorf("an agent mark of another session: refused %s, want SESSION_SCOPE", refusal.Code)
+		t.Errorf("an agent mark of another session: answered %d %s, want 403 ACTOR_SESSION_MISMATCH", refused.Code, refused.Body.String())
+	} else if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refusal.Code != "ACTOR_SESSION_MISMATCH" {
+		t.Errorf("an agent mark of another session: refused %s, want ACTOR_SESSION_MISMATCH", refusal.Code)
 	}
 	if own := send("/api/v2/widget-marks/agent/" + apitest.BrokerTestSession); own.Code != http.StatusOK {
 		t.Errorf("an agent mark of the caller's own session: answered %d %s, want 200", own.Code, own.Body.String())
@@ -291,10 +291,10 @@ func TestTheV2AuthorityGateHoldsAPointerReceiversNamedSession(t *testing.T) {
 			}
 			refused := send("session-someone-else")
 			if refused.Code != http.StatusForbidden {
-				t.Fatalf("a write naming another session: answered %d %s, want 403 SESSION_SCOPE", refused.Code, refused.Body.String())
+				t.Fatalf("a write naming another session: answered %d %s, want 403 ACTOR_SESSION_MISMATCH", refused.Code, refused.Body.String())
 			}
-			if code, _ := testserver.RefusalOf(t, refused); code != "SESSION_SCOPE" {
-				t.Errorf("a write naming another session: refused %s, want SESSION_SCOPE", code)
+			if code, _ := testserver.RefusalOf(t, refused); code != "ACTOR_SESSION_MISMATCH" {
+				t.Errorf("a write naming another session: refused %s, want ACTOR_SESSION_MISMATCH", code)
 			}
 			if runs.Load() != 0 {
 				t.Fatal("the handler ran behind the session refusal")

@@ -148,7 +148,7 @@ func UploadKind(input documentkit.ArtifactUploadInput, target core.ArtifactTarge
 		}
 	}
 	if kind != "doc" {
-		if refusal := core.UnstorableText("file Content-Type", input.ContentType); refusal != nil {
+		if refusal := core.UnstorableText("file", "file Content-Type", input.ContentType); refusal != nil {
 			return "", "", refusal
 		}
 	}
