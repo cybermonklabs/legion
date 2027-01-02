@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "binding_id": {
+      "description": "The binding of the launch. checkout_mismatch needs it, and no other state takes it.",
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "retired",
+        "cancelled",
+        "checkout_mismatch",
+        "sealed"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "type": "object"
+}

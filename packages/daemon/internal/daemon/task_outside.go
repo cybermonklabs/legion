@@ -165,9 +165,9 @@ func currentOutsideTask(source dispatch.WorkflowSnapshot, slot dispatch.Workflow
 
 // releaseUnstartedOutsideTasks gives back each outside task whose one launch the team's stop ended
 // before it started. Dispatch takes the task back open in one write, so the source never sees a
-// stop. When Dispatch refuses because the state it holds differs, or does not run the hand back,
-// the daemon closes the task instead: a real stop, which the source's architect is told. The open
-// then follows once every launch of the release has its recorded end.
+// stop. When Dispatch refuses because the state it holds differs, the daemon closes the task
+// instead: a real stop, which the source's architect is told. The open then follows once every
+// launch of the release has its recorded end.
 func (w *workflowRuntime) releaseUnstartedOutsideTasks(ctx context.Context, client dispatch.TaskWorkflowClient, issue string, launches []store.SavedTaskLaunch) error {
 	for _, launch := range launches {
 		source := launch.Issue
@@ -243,15 +243,12 @@ func unstartedOutsideLaunch(snapshot dispatch.WorkflowSnapshot, stopped store.Sa
 // handBackUnstartedTask gives the source's task back open when the team's stop ended the one launch
 // it reserved before that launch started. Where Dispatch holds the launch, the daemon first records
 // its not-started end there. It reports whether Dispatch took the task back. After
-// TASK_HANDBACK_MISMATCH, from a Dispatch without the hand back, or for a launch with no local
-// not-started end, it closes the task instead and reports false. A Dispatch that predates the act
-// ignores the open's hand_back member and refuses the plain open it reads with RUN_REPORT_CONFLICT,
-// since the task is not closed under the daemon's release; one that runs the act never answers so
-// while the team holds the task. So that answer, too, closes the task, and one line in the log
-// names the case. A task its plan cancelled is no longer a task of the plan, and Dispatch answers
-// RUN_REPORT_NOT_FOUND. That error returns, and the caller skips it as a custody refusal: the
-// cancellation is the task's end, which the source's notice tells, and the next pass skips a
-// cancelled task, so the daemon neither closes it nor asks again.
+// TASK_HANDBACK_MISMATCH, or for a launch with no local not-started end, it closes the task instead
+// and reports false. Every other error returns, NO_ROUTE too: the close is a real stop, and the
+// hand back stays owed until Dispatch serves it. A task its plan cancelled is no longer a task of
+// the plan, and Dispatch answers RUN_REPORT_NOT_FOUND. That error returns, and the caller skips it
+// as a custody refusal: the cancellation is the task's end, which the source's notice tells, and
+// the next pass skips a cancelled task, so the daemon neither closes it nor asks again.
 func (w *workflowRuntime) handBackUnstartedTask(ctx context.Context, client dispatch.TaskWorkflowClient, slot dispatch.WorkflowTaskSlot,
 	stopped store.SavedTaskLaunch, registered bool, id string) (bool, error) {
 	source := stopped.Issue
@@ -269,19 +266,14 @@ func (w *workflowRuntime) handBackUnstartedTask(ctx context.Context, client disp
 		}
 	}
 	given, err := handback.HandBackTaskRelease(ctx, source, slot.Key, dispatch.TaskReleaseHandback{
-		TeamRun: stopped.TeamRun, Attempt: stopped.Attempt, Launch: stopped.Launch, BindingID: stopped.BindingID, ReleaseID: id,
+		TeamRun: stopped.TeamRun, Attempt: stopped.Attempt, Launch: int64(stopped.Launch), BindingID: stopped.BindingID, ReleaseID: id,
 	})
 	switch {
 	case err == nil && (given.ClosedAt != nil || given.ReleaseID != id):
 		return false, fmt.Errorf("Dispatch did not give back %s task %s under release %s", source, slot.Key, id)
 	case err == nil:
 		return true, nil
-	case dispatch.HandbackUnread(err):
-		if w.log != nil {
-			w.log.Warn("task hand back: Dispatch did not run the hand back and probably predates it; closing the task instead",
-				"issue", source, "task", slot.Key, "release", id)
-		}
-	case !dispatch.HandbackMismatch(err) && !dispatch.NoRoute(err):
+	case !dispatch.HandbackMismatch(err):
 		return false, err
 	}
 	// The close is a real stop, and the source's architect is told it.
