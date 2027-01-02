@@ -3,11 +3,8 @@
 package routes_test
 
 import (
-	"context"
 	"net/http"
-	"testing"
 
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -54,28 +51,6 @@ var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]
 		}
 	},
 })
-
-var _ = callerRequestChanges.Add("callerRequestChanges", map[string]func(callerRequest) callerRequest{
-	http.MethodPut + " /api/v2" + apiaccess.ProjectPrivacyAckPatternForTest: callerPrivacyReopened,
-})
-
-func callerPrivacyReopened(build callerRequest) callerRequest {
-	return func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
-		made := build(t, w, m)
-		return func(t *testing.T) callerBuilt {
-			built := made(t)
-			w.reopenPrivacyPreparation(t, built.target.project)
-			return built
-		}
-	}
-}
-
-func (w *callerWorld) reopenPrivacyPreparation(t *testing.T, project string) {
-	t.Helper()
-	if _, err := w.database.Pool.Exec(context.Background(), `delete from project_privacy_preparations where project_key = $1 and state = 'committed'`, project); err != nil {
-		t.Fatalf("take back each switch to private that closed the preparation of %s: %v", project, err)
-	}
-}
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/projects": {postCall: noObject},

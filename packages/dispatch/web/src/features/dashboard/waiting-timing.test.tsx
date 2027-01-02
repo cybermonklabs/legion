@@ -1,10 +1,20 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  Comment,
+  DecisionEntry,
+  HandoffSummary,
+  IssueAskRow,
+  IssueCoverage,
+  IssueDecisions,
+  IssueDetails,
+  LegionIssueResponse,
+  MyRepliesResponse,
+} from "@legion/contracts";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -20,17 +30,6 @@ import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { handoffsQuery, myRepliesKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Comment,
-  DecisionEntry,
-  HandoffSummary,
-  IssueAskRow,
-  IssueCoverage,
-  IssueDecisions,
-  IssueDetails,
-  LegionIssueResponse,
-  MyRepliesResponse,
-} from "../../api/types";
 import { ASK_HAND_ON_WORDS } from "../ask-body/ask-body-words";
 import { anchorQuote, decisionBlockId } from "../decision-card/change-anchor";
 import { decisionHeading } from "../issue/decision-heading";
@@ -318,13 +317,13 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
         .mockImplementation(async () => store.decisions)
     );
     void client.invalidateQueries({ queryKey: ["decisions", KEY] });
-    const item = screen.getByTestId(`dashboard-item-decision-${blockId}`);
+    const item = screen.getByTestId(`dashboard-item-decision-${decision.node.id}`);
     await userEvent.setup().click(within(item).getByRole("button", { name: "Keep" }));
     await act(async () => {
       read.resolve(stillWaiting);
     });
     await expectCount(before.length - 1);
-    expect(screen.queryByTestId(`dashboard-item-decision-${blockId}`)).toBeNull();
+    expect(screen.queryByTestId(`dashboard-item-decision-${decision.node.id}`)).toBeNull();
     expect(mismatches).toEqual([]);
   } finally {
     view.unmount();
@@ -957,7 +956,7 @@ test("a decision the next decisions read answers unchanged at another place keep
     words: "Chosen so a thread with two unread replies is one item.",
   });
   store.decisions = structuredClone({ ...store.decisions, entries: [...entries, gone] });
-  const testId = (entry: DecisionEntry) => `dashboard-item-decision-${decisionBlockId(entry)}`;
+  const testId = (entry: DecisionEntry) => `dashboard-item-decision-${entry.node.id}`;
   const oldWords = "Chosen so the first screen holds the newest five.";
   const newWords = "Chosen so the first screen holds the five newest items.";
   const unchangedWords = "Chosen so the count and the list agree.";

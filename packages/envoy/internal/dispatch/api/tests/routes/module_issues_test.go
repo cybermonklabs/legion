@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -41,7 +42,7 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"PUT /api/v2/issues/{key}/state": {postCall: postCall{succeeds: true, body: map[string]any{"state": "testing", "reason": "The change is ready to test."}}},
 	"POST /api/v2/issues/{key}/close": {
 		postCall: postCall{succeeds: true, askBlock: "every-create-close"},
-		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+		sendPrepared: func(t *testing.T, rig *locksteps.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
 			t.Helper()
 			parent := apitest.AsOfIssue(t, rig.Handler, map[string]any{
 				"project": fixture.project, "title": "The parent cancelling a pending decision", "labels": []string{"legion"},
@@ -130,12 +131,6 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	},
 })
 
-var _ = apitest.AppendRows(&callerDaemonMounts, "callerDaemonMounts", apitest.Itself, []string{
-	"POST /api/v2/issues/{key}/role-failures",
-	"PUT /api/v2/issues/{key}/role-holder-session-set",
-	"PUT /api/v2/issues/{key}/role-holder-set",
-})
-
 var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]func(project string) []settingsWrite{
 	"issues": func(project string) []settingsWrite {
 		actor := settingsActor()
@@ -145,10 +140,6 @@ var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]
 		}
 	},
 })
-
-var _ = callerWriteRows.Add("callerWriteRows",
-	callerPlainHook("POST /api/v1/settings/new-issue/_test", map[string]any{"label": "", "session": ""}),
-)
 
 func refusalTokenNamingSessionOfAnotherPerson(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	t.Helper()

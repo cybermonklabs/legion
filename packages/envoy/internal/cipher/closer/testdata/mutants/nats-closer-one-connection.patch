@@ -3,12 +3,12 @@
 # must fail: TestASessionBehindABrokenLinkIsCutWithinTenSeconds
 --- a/packages/envoy/internal/cipher/closer/closer.go
 +++ b/packages/envoy/internal/cipher/closer/closer.go
-@@ -128,7 +128,7 @@
- 		return
+@@ -157,7 +157,7 @@
  	}
  	name := conn.ConnectedServerName()
--	wanted := slices.Contains(c.o.Servers, name) && c.held[name] == nil
-+	wanted := slices.Contains(c.o.Servers, name) && len(c.held) == 0
- 	if wanted {
+ 	named := slices.Contains(c.o.Servers, name)
+-	kept := named && c.held[name] == nil
++	kept := named && len(c.held) == 0
+ 	if kept {
  		c.held[name] = conn
  	}

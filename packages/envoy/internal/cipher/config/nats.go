@@ -71,17 +71,53 @@ func parseNATSServerNames(raw string, services []NATSService) ([]string, error) 
 	case !cuts:
 		return nil, fmt.Errorf("%s is set and %s lists no %s entry: the cut of a connection whose right has ended needs both, so list the broker's own account in one or unset the names", NATSServerNamesVariable, NATSServicesVariable, NATSConnectionCut)
 	}
+	return splitServerNames(NATSServerNamesVariable, raw)
+}
+
+func splitServerNames(setting, raw string) ([]string, error) {
 	names := strings.Split(raw, ",")
 	for index := range names {
 		names[index] = strings.TrimSpace(names[index])
 		if names[index] == "" || strings.ContainsFunc(names[index], unicode.IsSpace) {
-			return nil, fmt.Errorf("%s entry %d is no server name: part the names by commas, each as the hub's server reports its server_name", NATSServerNamesVariable, index+1)
+			return nil, fmt.Errorf("%s entry %d is no server name: part the names by commas, each as the hub's server reports its server_name", setting, index+1)
 		}
 		if slices.Contains(names[:index], names[index]) {
-			return nil, fmt.Errorf("%s entry %d names a server that an earlier entry names", NATSServerNamesVariable, index+1)
+			return nil, fmt.Errorf("%s entry %d names a server that an earlier entry names", setting, index+1)
 		}
 	}
 	return names, nil
+}
+
+// NATSWakeReadersVariable names the wake readers that the wake-advisories subscriber's grant enrolls
+// (natsgrant.WakeAdvisories), separated by spaces.
+const NATSWakeReadersVariable = "BROKER_NATS_WAKE_READERS"
+
+// ParseNATSWakeReaders reads raw, the value of NATSWakeReadersVariable: the wake readers, separated by
+// spaces, each a wake reader of one of projects, the hub's Legion projects, or the session watch's
+// reader (natsgrant.WakeReaders), and none listed twice. While raw names no reader it refuses a
+// wake-advisories entry of services, whose grant would then enroll none. Like
+// NATSServerNamesVariable's, its refusals name an entry by its place and do not print it.
+func ParseNATSWakeReaders(raw string, projects []string, services []NATSService) ([]string, error) {
+	readers := strings.Fields(raw)
+	if len(readers) == 0 {
+		if index := slices.IndexFunc(services, func(entry NATSService) bool { return entry.Kind == NATSWakeAdvisories }); index >= 0 {
+			return nil, fmt.Errorf("%s lists the %s entry %q and %s is unset or empty: name the wake readers that its grant enrolls", NATSServicesVariable, NATSWakeAdvisories, services[index].Text, NATSWakeReadersVariable)
+		}
+		return nil, nil
+	}
+	enrollable, err := natsgrant.WakeReaders(projects)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", NATSWakeReadersVariable, err)
+	}
+	for index, reader := range readers {
+		if !slices.Contains(enrollable, reader) {
+			return nil, fmt.Errorf("%s entry %d is no wake reader of a project of BROKER_NATS_LEGION_PROJECTS and not the session watch's %s", NATSWakeReadersVariable, index+1, natsgrant.SessionWatchDurable)
+		}
+		if earlier := slices.Index(readers[:index], reader); earlier >= 0 {
+			return nil, fmt.Errorf("%s entry %d names the reader that entry %d names", NATSWakeReadersVariable, index+1, earlier+1)
+		}
+	}
+	return readers, nil
 }
 
 // NativeNATSURLsVariable names the new servers, a set of their own beside those of BROKER_NATS_URLS.
@@ -104,6 +140,34 @@ func parseNativeHubURLs(raw string, todays []string) ([]string, error) {
 		}
 	}
 	return urls, nil
+}
+
+// NativeNATSServerNamesVariable names every new server, as NATSServerNamesVariable names today's. While it is
+// unset and there are new servers, nobody asks them, so what today's answer finishes no cut.
+const NativeNATSServerNamesVariable = "BROKER_NATIVE_NATS_SERVER_NAMES"
+
+// parseNativeServerNames refuses a name that today's list holds too. An answer bears no more than the name of its
+// server, so one of today's servers would else answer for a new one that nobody heard.
+func parseNativeServerNames(raw string, urls, todays []string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	if urls == nil {
+		return nil, fmt.Errorf("%s is set, and %s is not: the names are those of the new servers, so name their address too or unset the names", NativeNATSServerNamesVariable, NativeNATSURLsVariable)
+	}
+	if todays == nil {
+		return nil, fmt.Errorf("%s is set, and %s is not: the broker cuts connections on both sets or on none, so name today's servers too or unset the names", NativeNATSServerNamesVariable, NATSServerNamesVariable)
+	}
+	names, err := splitServerNames(NativeNATSServerNamesVariable, raw)
+	if err != nil {
+		return nil, err
+	}
+	for index, name := range names {
+		if slices.Contains(todays, name) {
+			return nil, fmt.Errorf("%s entry %d is a name of %s too: each server of both sets needs a name of its own", NativeNATSServerNamesVariable, index+1, NATSServerNamesVariable)
+		}
+	}
+	return names, nil
 }
 
 func hubAddress(entry string) string {
@@ -136,6 +200,10 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	if err != nil {
 		return NATSCallout{}, err
 	}
+	pathsLetIn, err := loadNATSPathsLetIn(getenv)
+	if err != nil {
+		return NATSCallout{}, err
+	}
 	serverNames, err := parseNATSServerNames(getenv(NATSServerNamesVariable), services)
 	if err != nil {
 		return NATSCallout{}, err
@@ -154,11 +222,15 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		ServerNames:      serverNames,
 		ServiceTokenFile: tokenFile,
 		SessionPaths:     sessionPaths,
+		PathsLetIn:       pathsLetIn,
 	}
 	if settings.URLs, err = parseHubURLs("BROKER_NATS_URLS", getenv("BROKER_NATS_URLS"), "BROKER_NATS_SEED_FILE"); err != nil {
 		return NATSCallout{}, err
 	}
 	if settings.NativeURLs, err = parseNativeHubURLs(getenv(NativeNATSURLsVariable), settings.URLs); err != nil {
+		return NATSCallout{}, err
+	}
+	if settings.NativeServerNames, err = parseNativeServerNames(getenv(NativeNATSServerNamesVariable), settings.NativeURLs, serverNames); err != nil {
 		return NATSCallout{}, err
 	}
 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
@@ -172,6 +244,9 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	}
 	if settings.URLs == nil {
 		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")
+	}
+	if err := refuseNativeLetInNowhere(settings); err != nil {
+		return NATSCallout{}, err
 	}
 	list := func(raw string) []string {
 		return strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
@@ -206,6 +281,9 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 				}
 			}
 		}
+	}
+	if settings.WakeReaders, err = ParseNATSWakeReaders(getenv(NATSWakeReadersVariable), listedProjects, services); err != nil {
+		return NATSCallout{}, err
 	}
 	for _, file := range []struct {
 		setting, path string

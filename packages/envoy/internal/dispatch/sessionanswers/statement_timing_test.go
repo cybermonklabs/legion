@@ -14,9 +14,8 @@ import (
 // the seeded measurement database (benchtime), which DISPATCH_BENCH_DATABASE_URL names. CI never
 // sets that variable, so CI never runs a measurement.
 //
-// It is protocol 1: the two texts differ in SQL alone, and one schema runs both, since the schema
-// keeps events_person_words_destinations and events_person_words_with_declines, which main's text
-// reads, beside event_recipients_session, which the read reads, and the seed writes the rows of
+// It is protocol 1: the two texts differ in SQL alone, and one schema runs both: main's text reads
+// the destinations of event_delivery, the read reads event_recipients_session, and the seed writes the rows of
 // event_recipients beside its deliveries (cmd/dispatch-seed's writeDeliveries), as the catch-up
 // pass writes those of the events a build before it published. The test reads whichever database
 // DISPATCH_BENCH_DATABASE_URL names. There is one pair for each of the three sessions benchtime

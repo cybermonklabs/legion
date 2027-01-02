@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Earlier turns of an agent's conversation no longer reach a person whose login ended while the agent was still answering the request for them. Dispatch checks the login again after the agent's answer, and answers 401 if it has ended.
+time: 2026-12-30T08:24:48Z
+custom:
+  Issue: INFRA-8609

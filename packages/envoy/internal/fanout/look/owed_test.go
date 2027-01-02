@@ -20,8 +20,9 @@ func TestAnOwedPositionOfAnEarlierIdentityCountsOnlyWithinItsBoundAndResume(t *t
 		{"inside the bound and above resume", recovered, "stream1.loss1", 28, 20, 20},
 		{"inside the bound and at resume", recovered, "stream1.loss1", 20, 20, 20},
 		{"the present identity, above resume", recovered, "stream2.loss2", 80, 50, 80},
-		{"no loss value", recovered, "stream1", 10, 50, 50},
-		{"no identity before the present one", first, "stream1.loss2", 10, 50, 50},
+		{"no loss value", recovered, "stream1", 10, 50, 1},
+		{"no identity before the present one", first, "stream1.loss2", 10, 50, 1},
+		{"an identity from before the one before", recovered, "stream0.loss0", 10, 50, 1},
 	} {
 		if from := row.a.Owed(row.of, row.seq, row.resume); from != row.from {
 			t.Errorf("%s: number %d under %s is owed from %d, want %d", row.name, row.seq, row.of, from, row.from)

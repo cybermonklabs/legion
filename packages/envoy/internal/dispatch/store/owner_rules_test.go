@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -97,8 +99,8 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 			}
 			return refused
 		})
-		if err == nil || errors.Is(err, refused) || !strings.Contains(err.Error(), "give the transaction its role back") {
-			t.Errorf("AsOwner answered %v, want the lost role and not the operation's refusal", err)
+		if err == nil || errors.Is(err, refused) || !strings.Contains(err.Error(), "give the transaction its role back") || !strings.Contains(err.Error(), refused.Error()) {
+			t.Errorf("AsOwner answered %v, want the lost role, with the operation's refusal as text alone", err)
 		}
 	})
 	t.Run("a read of the pool under a rule that is not declared", func(t *testing.T) {

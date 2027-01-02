@@ -1,6 +1,7 @@
-load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/images:tags.bzl", "built_image_tag")
+load("//bazel/sh:biome_tree.bzl", "biome_tree_tests")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
@@ -27,6 +28,9 @@ delivery_rank_tests()
         allow_empty = True,
     )
 ]
+
+# keep
+biome_tree_tests()
 
 bun_script_test(
     name = "check_biome_design",
@@ -284,27 +288,41 @@ tool_harness_test(
 with_tools_test(
     name = "nats_callout_sessions_test",
     size = "medium",
-    args = ["scripts/e2e/nats-callout-sessions.sh"],
+    args = [
+        "$(rlocationpath @bun//:bun)",
+        "$(rlocationpath @bun_checkout//:install.tar)",
+        ".",
+        "--store-in-copy",
+        "--",
+        "bash",
+        "scripts/e2e/nats-callout-sessions.sh",
+        "--without-dispatch",
+    ],
     data = [
         "e2e/nats-callout-sessions.sh",
         "//:bazel_pins",
+        "//:bun_install_inputs",
+        "//:bun_install_key",
         "//packages/claude-envoy:callout_plugin",
-        "//packages/envoy:callout_binaries",
+        "//packages/envoy:callout_session_binaries",
         "//packages/envoy/scripts:callout_stack",
         "//packages/pi-envoy:callout_clients",
         "//scripts/e2e/lib:callout_helpers",
+        "@bun",
+        "@bun_checkout//:install.tar",
     ],
     deadline = 120,
-    env = {"LEGION_CALLOUT_BIN": "$(rlocationpath //packages/envoy:callout_binaries)"},
+    env = {
+        "BUN_RUNNER_BEFORE": "printf 'callout-runner %s workspace-ready\\n' \"${EPOCHREALTIME}\"",
+        "LEGION_CALLOUT_BIN": "$(rlocationpath //packages/envoy:callout_session_binaries)",
+    },
     services = ["postgres"],
-    test = "//bazel/sh:checkout.sh",
+    test = "//bazel/bun:runner.sh",
     tools = [
-        "bun",
-        "bun_checkout",
         "jq",
         "loopback_libpq",
         "postgresql",
-        "source_tree",
+        "tar",
     ],
 )
 
@@ -954,6 +972,37 @@ bun_script_test(
     ]),
     directory = "",
     tools = ["node"],
+)
+
+bun_script_test(
+    name = "typecheck_readers_test",
+    size = "small",
+    command = [
+        "bun",
+        "scripts/typecheck-readers.ts",
+        "--check",
+    ],
+    data = ["//:tree"],
+    directory = "",
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:4",
+        "resources:memory:3600",
+    ],
+    tools = ["node"],
+)
+
+bun_test(
+    name = "bun_test_typecheck_readers",
+    size = "small",
+    srcs = ["typecheck-readers.test.ts"],
+    bun_args = ["scripts/typecheck-readers.test.ts"],
+    data = [
+        "typecheck-readers.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
 )
 
 bun_test(

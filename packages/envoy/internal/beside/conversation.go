@@ -176,6 +176,18 @@ func (c *Conversation) TakeBack(id string) bool {
 	return true
 }
 
+// Forget offers a message no more, and answers whether it did: one that is on its way to the launcher stays. The
+// launcher can have the message already.
+func (c *Conversation) Forget(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.entry(id); e != nil && e.state == sending {
+		return false
+	}
+	c.open = slices.DeleteFunc(c.open, func(e *entry) bool { return e.ID == id })
+	return true
+}
+
 func (c *Conversation) entry(id string) *entry {
 	at := slices.IndexFunc(c.open, func(e *entry) bool { return e.ID == id })
 	if at < 0 {
@@ -338,6 +350,14 @@ func (c *Conversation) next() (*entry, <-chan struct{}, time.Duration) {
 }
 
 func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *acpclient.Session, e *entry) {
+	c.mu.Lock()
+	if c.entry(e.ID) != e {
+		c.mu.Unlock()
+		return
+	}
+	at := c.at
+	e.state, e.stops, e.dropped = sending, at.stops, false
+	c.mu.Unlock()
 	meta := map[string]any{legionacp.KeyDeliveryID: e.ID}
 	if e.Writer != "" {
 		meta[legionacp.KeyActingFor] = e.Writer
@@ -349,10 +369,6 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	if !conn.Agent().AgentCapabilities.PromptCapabilities.Image {
 		blocks = slices.DeleteFunc(slices.Clone(blocks), func(b acp.ContentBlock) bool { return b.Image != nil })
 	}
-	c.mu.Lock()
-	at := c.at
-	e.state, e.stops, e.dropped = sending, at.stops, false
-	c.mu.Unlock()
 	err := session.Steer(ctx, blocks, meta)
 	if errors.Is(err, acpclient.ErrIdle) && c.starts(e, at) {
 		err = c.prompt(ctx, session, e, blocks, meta, at)

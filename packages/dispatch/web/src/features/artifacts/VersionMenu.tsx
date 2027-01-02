@@ -1,9 +1,7 @@
+import type { Version } from "@legion/contracts";
 import { type ReactNode, useState } from "react";
-
-import type { Version } from "../../api/types";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { MultiSelect } from "../../components/MultiSelect";
-import { inputClasses } from "../../theme/shell-classes";
 
 const ALL_VERSIONS = "all";
 
@@ -18,7 +16,6 @@ export function VersionMenu({
   onOpenChange,
   onPick,
   open,
-  triggerClassName,
   value,
   versions,
 }: {
@@ -28,7 +25,6 @@ export function VersionMenu({
   readonly onOpenChange: (open: boolean) => void;
   readonly onPick: (version: number | undefined) => void;
   readonly open: boolean;
-  readonly triggerClassName: string;
   readonly value: number | undefined;
   readonly versions: readonly Version[];
 }): ReactNode {
@@ -83,7 +79,6 @@ export function VersionMenu({
         ...(hasMore ? [ALL_VERSIONS] : []),
       ]}
       searchLabel="Search versions"
-      triggerClassName={`min-h-11 min-w-0 rounded-md border px-2 py-2 text-left text-sm font-normal md:min-h-7 md:py-0.5 any-pointer-coarse:min-h-11 ${inputClasses(true)} ${triggerClassName}`}
       value={value === undefined ? "" : String(value)}
       wide
     />

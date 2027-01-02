@@ -936,9 +936,7 @@ func TestAMeaningGraphPassLetsTheOwedIndexBuildGoFirst(t *testing.T) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`); err != nil {
-		t.Fatal(err)
-	}
+	apitest.MarkMeaningVectorsFillDone(t, database)
 	for _, row := range []struct{ hours, graphs int }{{1, 0}, {7, 1}, {7, 2}} {
 		owedHoursAgo(t, database, 29991231000002, row.hours)
 		records := &logtest.Recorder{}
@@ -973,9 +971,7 @@ func meaningGraphsAwaited(t *testing.T, project string) (database *store.Store, 
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`); err != nil {
-		t.Fatal(err)
-	}
+	apitest.MarkMeaningVectorsFillDone(t, database)
 	for _, kind := range store.MeaningGraphKinds {
 		graphs = append(graphs, store.MeaningGraphName("meaning_vectors_p_"+strings.ToLower(project), kind.Key))
 	}

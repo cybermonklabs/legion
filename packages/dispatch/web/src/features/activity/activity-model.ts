@@ -1,10 +1,10 @@
+import type { Actor, DispatchEvent } from "@legion/contracts";
 import {
   DELETED_POST_DELIVERY_ERROR,
   isEventType,
   WITHHELD_EVENT_TYPE,
 } from "@legion/contracts/dispatch-api-constants";
-
-import type { Actor, DispatchEvent } from "../../api/types";
+import { statusText } from "../../lib/issue-status";
 import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delivery";
 import {
   blockInvalidDescription,
@@ -15,7 +15,6 @@ import {
   pullRequestCloseLine,
 } from "../issue/event-description";
 import { unsubscribeEventLine } from "../issue/unsubscribe-words";
-import { statusText } from "../project/board-model";
 import { type AgentPart, sessionPart } from "../refs/AgentName";
 import { sessionOfAddress } from "../refs/party-mention";
 import { textSourceOf } from "../refs/text-references";
@@ -459,6 +458,7 @@ function describe(
     case "check_in.reminded":
     case "step.recorded":
     case "plan.recorded":
+    case "milestone.recorded":
       return `recorded event ${event.type}`;
   }
 }

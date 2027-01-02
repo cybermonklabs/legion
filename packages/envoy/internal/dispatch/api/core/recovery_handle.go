@@ -19,7 +19,7 @@ const RecoveryPointAdmits = `request_keys.recovery->>'admission_issue'`
 
 type RecoveryPoint interface {
 	MessageRecovery | BroadcastRecovery | CommentRecovery | StatusChangeRecovery | IssueStateRecovery | UploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery |
-		NodeOperationsRecovery | AskRecovery
+		NodeOperationsRecovery | AskRecovery | InterruptRecovery
 }
 
 type RecoveryHandle[T RecoveryPoint] struct{}
@@ -137,7 +137,7 @@ func (handle RecoveryHandle[T]) Bind(ctx context.Context, tx pgx.Tx, point T) er
 	if err != nil || !keyed {
 		return err
 	}
-	tag, err := tx.Exec(ctx, requestKeyRecoveryUpdate, args...)
+	tag, err := tx.Exec(ctx, requestKeyRecoveryUpdate+RecoveryPointAbsent, args...)
 	if err != nil {
 		return fmt.Errorf("commit a recovery point: %w", err)
 	}
@@ -152,7 +152,7 @@ func (handle RecoveryHandle[T]) Queue(ctx context.Context, b *store.WriteBatch, 
 	if err != nil || !keyed {
 		return err
 	}
-	b.Queue("commit a recovery point", requestKeyRecoveryUpdate, args...).Exec(func(tag pgconn.CommandTag) error {
+	b.Queue("commit a recovery point", requestKeyRecoveryUpdate+RecoveryPointAbsent, args...).Exec(func(tag pgconn.CommandTag) error {
 		if tag.RowsAffected() == 0 {
 			return ErrRequestKeyTakenOver
 		}
@@ -160,11 +160,6 @@ func (handle RecoveryHandle[T]) Queue(ctx context.Context, b *store.WriteBatch, 
 	})
 	return nil
 }
-
-const requestKeyRecoveryUpdate = `
-	update request_keys set recovery = $4
-	where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and status is null and recovery is null
-`
 
 const RecoveryPointRead = `case when recovery ? '` + PointOutside + `' then null else recovery || coalesce((
 		select jsonb_build_object(
