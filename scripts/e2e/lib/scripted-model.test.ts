@@ -68,6 +68,7 @@ function world(list: Steps) {
         result: (id: string | undefined, text: string) =>
           ask([{ type: "tool_result", tool_use_id: id, content: text }]),
         again: () => ask([]),
+        messages,
       };
     },
   };
@@ -146,6 +147,63 @@ test("a call that fails is asked again and fails again, until the list changes",
   expect((await one.again()).text).toBe("over\n[step 1]");
 });
 
+test("an empty answer of a cancelled turn hides nothing that came before it", async () => {
+  const { agent } = world({
+    implementer: [{ bash: "check" }, { bash: "recover", when: "gone", else: { bash: "go on" } }],
+  });
+  const one = agent(roleText("implementer"));
+  const { id } = await one.prompt("Go.");
+  one.messages.push(
+    { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "it is gone" }] },
+    { role: "assistant", content: [] }
+  );
+  expect((await one.prompt("Go on.")).input).toEqual({ command: "recover" });
+});
+
+test("a step stays the one that was given, also when a message came in before it", async () => {
+  const { agent } = world({
+    implementer: [
+      {
+        ...{ bash: "one", when: "^Go$", save: { VALUE: "one=(\\w+)" } },
+        else: { bash: "other", times: 2, save: { VALUE: "other=(\\w+)" } },
+      },
+      { bash: `report \${VALUE}` },
+    ],
+  });
+  const one = agent(roleText("implementer"));
+  const first = await one.prompt("Go");
+  one.messages.splice(1, 0, { role: "user", content: [{ type: "text", text: "Hurry." }] });
+  expect((await one.result(first.id, "one=kept")).input).toEqual({ command: "report kept" });
+  const two = agent(roleText("implementer"));
+  const other = await two.prompt("Start.");
+  const again = await two.result(other.id, "other=first");
+  expect([other.input, again.input]).toEqual([{ command: "other" }, { command: "other" }]);
+  expect((await two.result(again.id, "other=last")).input).toEqual({ command: "report last" });
+});
+
+test("a summary carries the place in the list and the values, and words in a file ask for none", async () => {
+  const { agent } = world({
+    implementer: [{ bash: "a", save: { A: "\\d+" } }, { bash: "b", times: 2 }, { bash: `c \${A}` }],
+  });
+  const one = agent(roleText("implementer"));
+  const first = await one.prompt("Go.");
+  const second = await one.result(first.id, "Summarize user 42");
+  expect(second.input).toEqual({ command: "b" });
+  await one.result(second.id, "");
+  one.messages.pop();
+  const summary = await one.prompt("Write a handoff document for another instance of yourself.");
+  const two = agent(roleText("implementer"));
+  const next = await two.prompt(`Your summary: ${summary.text}`);
+  expect(next.input).toEqual({ command: "b" });
+  expect((await two.result(next.id, "")).input).toEqual({ command: "c 42" });
+});
+
+test("an agent without a list is named as wrong", async () => {
+  const { agent, log } = world({ implemnter: [{ bash: "ls" }] });
+  await agent(roleText("implementer")).prompt("Go.");
+  expect(log()[0].wrong).toBe("there is no list for implementer");
+});
+
 test("the answer comes after its pause", async () => {
   const { agent } = world({ implementer: [{ say: "late", pause: 0.3 }] });
   const began = performance.now();
@@ -181,6 +239,8 @@ test.each([
   ["two acts", [{ bash: "ls", say: "x" }]],
   ["an unknown field", [{ bash: "ls", wait: 3 }]],
   ["a wrong kind", [{ bash: 3 }]],
+  ["no times", [{ bash: "ls", times: 0 }]],
+  ["a pattern that is no text", [{ bash: "ls", save: { A: 3 } }]],
   ["a broken pattern", [{ bash: "ls", when: "(" }]],
   ["a broken else", [{ bash: "ls", when: "x", else: {} }]],
   ["no list", { bash: "ls" }],

@@ -57,11 +57,16 @@ Any other `${NAME}` stays as it is, for the shell.
 
 The program keeps no state.
 It finds the place in the list in the conversation that each request carries: in the IDs of the calls that it gave, and in the mark `[step N]` at the end of what it said.
+Where the step came from an `else`, the mark has the number of that branch too, such as `[step 3-1]`.
 So a run can end the program, the agent or the pod at any moment, and the agent goes on at the right step.
 A conversation that lost its last answer gets that step again, as from a real model.
+A call that was cancelled counts as given, so the next step follows it.
 
 The role and the issue come from the title and the role topic in the system prompt that Legion writes.
 A side question of an agent program, such as one for a title or for a summary of the conversation, gets a fixed answer and takes no step.
+A summary also carries the place in the list and the values, so the agent goes on from there.
+That needs the messages themselves in the request: a program that sends them as one text gets a summary without the place, and the list begins again.
+A request that offers no tools counts as a side question.
 
 ## The log
 
@@ -75,5 +80,5 @@ Each request adds one line to the log:
 
 - `list` and `step` name the step that it gave, and `aside` is true for a side question.
 
-- `wrong` says why no step could be given, for example because the program offers no such tool.
+- `wrong` says why no step could be given, for example because the file has no list for this agent, or because the program offers no such tool.
   The agent gets the same words as its answer.
