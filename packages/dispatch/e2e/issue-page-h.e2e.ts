@@ -62,6 +62,7 @@ import {
   phase,
   viewportAt,
 } from "./issue-page";
+import { DEFAULT_DRAWER_WIDTH, DOCKED_FROM, drawerPlace } from "./issue-page-drawer";
 import {
   asPlanner,
   CHANGES_REASON,
@@ -626,6 +627,13 @@ test("every property with a value is visible in Details at every width @phone", 
         ),
         `the repository's box does not suggest ${REPOSITORY} at ${width} px`
       ).toHaveCount(1);
+      if (width >= DOCKED_FROM) {
+        const place = await drawerPlace(page);
+        expect(
+          { docked: place.docked, width: place.width },
+          `Details is not docked at ${DEFAULT_DRAWER_WIDTH} px while its repository box is read at ${width} px`
+        ).toEqual({ docked: true, width: DEFAULT_DRAWER_WIDTH });
+      }
       const valueColumn = rowValue(detailsRow(page, PROPERTY_LABELS.repository));
       const [fieldBox, columnBox] = [
         await repositoryBox.boundingBox(),

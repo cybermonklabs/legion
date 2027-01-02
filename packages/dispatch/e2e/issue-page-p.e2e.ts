@@ -1227,7 +1227,7 @@ test("on a phone Open navigation is the shared quiet icon button, in the page's 
   });
 });
 
-test("the header's Details and the view row's Keys are shared buttons in the page's colours, and an empty Due date is set from its own group", async ({
+test("the header's Details, the view row's Keys and Details' Add are shared buttons in the page's colours, and an empty Due date is set from its own group", async ({
   browser,
 }) => {
   await phase(browser, seedHeader, async (page, seeded) => {
@@ -1247,6 +1247,14 @@ test("the header's Details and the view row's Keys are shared buttons in the pag
       await expectThePagesColours(
         filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }),
         colorScheme
+      );
+      await expectThePagesColours(
+        details(page).getByRole("button", {
+          exact: true,
+          name: `${CONTROL_LABELS.add} issues ${seeded.key} waits on`,
+        }),
+        colorScheme,
+        "text"
       );
     }
     const dueDate = detailsRow(page, PROPERTY_LABELS.due_date);
