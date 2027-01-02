@@ -330,3 +330,41 @@ fn a_digest_that_the_client_has_is_used_and_the_file_is_not_read() {
     let (_, seen) = run(&scratch.at, &settings, "cat in.txt > /dev/null");
     assert_eq!(asked(&all(&seen), &Ask::File("in.txt".to_owned())), Some(Got::Found(answer::digest(b"one"))));
 }
+
+/// The work can set its output so that a full pipe refuses more, and the recorder's program has the same pipe.
+#[test]
+fn a_late_reader_gets_all_that_the_program_says_and_its_exit_code() {
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::fd::AsRawFd;
+    let program = || std::process::Command::new(common::program(env!("CARGO_BIN_EXE_incremental-observe")));
+    let (mut from, mut to) = std::io::pipe().unwrap();
+    // SAFETY: the call changes the setting of this pipe alone.
+    assert_eq!(unsafe { libc::fcntl(to.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) }, 0);
+    let mut full = 0;
+    loop {
+        match to.write(&[b'.'; 4096]) {
+            Ok(more) => full += more,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+            Err(error) => panic!("{error}"),
+        }
+    }
+    let option = format!("--{}", "no".repeat(10_000));
+    let said = [vec!["probe"], vec!["run", &option]].map(|words| {
+        let mut late =
+            program().args(&words).stdout(to.try_clone().unwrap()).stderr(to.try_clone().unwrap()).spawn().unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        while late.try_wait().unwrap().is_none() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let at_once = program().args(&words).output().unwrap();
+        let all = [at_once.stdout, at_once.stderr].concat();
+        let mut got = vec![0; full + all.len()];
+        assert!(late.try_wait().unwrap().is_none(), "{words:?}: it ended before anybody read: {:?}", late.wait());
+        from.read_exact(&mut got).unwrap();
+        // So that the pipe is full for the next one.
+        to.write_all(&vec![b'.'; full]).unwrap();
+        assert_eq!(String::from_utf8_lossy(&got[full..]), String::from_utf8_lossy(&all), "{words:?}");
+        (late.wait().unwrap().code(), at_once.status.code())
+    });
+    assert_eq!(said, [(Some(0), Some(0)), (Some(64), Some(64))]);
+}
