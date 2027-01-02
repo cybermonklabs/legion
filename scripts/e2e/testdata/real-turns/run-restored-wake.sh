@@ -22,7 +22,7 @@ sha256sum "$settings"/* | tee "$evidence/settings-sha256.txt"
 cp "$settings/SOURCE" "$evidence/settings-source.txt"
 
 fixture=$(dirname "$(realpath "$0")")
-overlay=${WAKE_OVERLAY:-$fixture/../wake-task-graph-overlay-v3.tar.gz}
+overlay=${WAKE_OVERLAY:-$fixture/../wake-task-graph-overlay-v4.tar.gz}
 runtime_patch=${WAKE_RUNTIME_PATCH:-$fixture/../localruntime-process-start.patch}
 tar -xzf "$overlay"
 git apply "$runtime_patch"
