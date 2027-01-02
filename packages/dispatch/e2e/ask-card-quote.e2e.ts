@@ -5,6 +5,8 @@
 import { randomUUID } from "node:crypto";
 
 import type { AskOption } from "@legion/contracts";
+
+import { askRead } from "../web/src/api/ask-read";
 import { setLiveSessions, toggleAgentGroup } from "./agents";
 import {
   answerAsk,
@@ -687,7 +689,7 @@ async function deferAskQuote(
       }
       const response = await route.fetch();
       recoveryStatus = response.status();
-      recoveryBody = await response.json();
+      recoveryBody = askRead(await response.json());
       heldReads += 1;
       await recoveryReleased;
       await route.fulfill({ response });
@@ -800,9 +802,8 @@ async function deferAskQuote(
     recoveryBody,
     "SETUP: recovery must retain the answered ask and its actual reply"
   ).toMatchObject({
-    id: seed.askId,
+    ask: { id: seed.askId, state: "answered" },
     replies: [expect.objectContaining({ body: CACHED_REPLY })],
-    state: "answered",
   });
   await nextFrames(page);
   await frameAndTask(page);
