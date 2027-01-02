@@ -148,7 +148,7 @@ function isNotTheirSignIn(error: unknown): boolean {
   );
 }
 
-function refusedOutright(error: unknown): boolean {
+export function refusedOutright(error: unknown): boolean {
   return (
     error instanceof ApiError &&
     error.status >= 400 &&

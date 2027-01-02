@@ -68,6 +68,7 @@ go_library(
         "search_ranked_words.go",
         "search_reads.go",
         "search_record.go",
+        "search_references.go",
         "search_request.go",
         "search_rerank.go",
         "search_rerank_passage.go",
