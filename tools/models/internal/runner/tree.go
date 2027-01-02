@@ -60,15 +60,14 @@ func (s *session) linkLeanBuild(ctx context.Context, m manifest.Model, exe, tree
 	if info, err := os.Stat(source); err != nil || !info.IsDir() {
 		return errors.New("lake build did not produce .lake/build/cgo")
 	}
-	rel := filepath.Join(m.Dir, ".lake", "build", "cgo")
-	dest := filepath.Join(tree, rel)
-	if filepath.Clean(dest) != filepath.Clean(source) {
-		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-			return err
+	dest := filepath.Join(tree, m.Dir, ".lake", "build", "cgo")
+	if _, err := os.Lstat(dest); errors.Is(err, fs.ErrNotExist) {
+		if err := linkableCgo(source, dest); err != nil {
+			os.RemoveAll(dest)
+			return fmt.Errorf("hand Lake's cgo output to the Go link: %w", err)
 		}
-		if err := os.Symlink(source, dest); err != nil {
-			return err
-		}
+	} else if err != nil {
+		return err
 	}
 	hash := sha256.New()
 	add := func(path, name string) error {
@@ -120,8 +119,33 @@ func (s *session) linkLeanBuild(ctx context.Context, m manifest.Model, exe, tree
 			return err
 		}
 	}
+	libraries, err := filepath.Glob(filepath.Join(dest, "lib*.a"))
+	if err != nil {
+		return err
+	}
+	link := []string{cmp.Or(env["CGO_LDFLAGS"], "-O2 -g"), "-Wl,--start-group"}
+	for _, library := range libraries {
+		flag, err := cgoFlag(library)
+		if err != nil {
+			return err
+		}
+		link = append(link, flag)
+	}
+	env["CGO_LDFLAGS"] = strings.Join(append(link, "-Wl,--end-group"), " ")
 	env["CGO_CFLAGS"] = fmt.Sprintf("%s -DLEGION_LEAN_MODEL_BUILD=H%x", cmp.Or(env["CGO_CFLAGS"], "-O2 -g"), hash.Sum(nil))
 	return nil
+}
+
+func cgoFlag(arg string) (string, error) {
+	switch {
+	case !strings.ContainsAny(arg, " \t\n\r'\""):
+		return arg, nil
+	case !strings.Contains(arg, "'"):
+		return "'" + arg + "'", nil
+	case !strings.Contains(arg, `"`):
+		return `"` + arg + `"`, nil
+	}
+	return "", fmt.Errorf("the cgo argument %q holds both quote characters, which go cannot pass to the C toolchain", arg)
 }
 
 func (s *session) quintTree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {
@@ -175,18 +199,26 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 	if opts.test != nil {
 		test := *opts.test
 		modules := []string{test.Module}
-		if manifest.RegularFile(filepath.Join(s.Root, "tools/go.mod")) {
-			modules = append(modules, "tools")
-			paths = append(paths, "tools/go.mod", "tools/go.sum", "tools/models")
+		tools, err := manifest.ToolsModule(s.Root)
+		if err != nil {
+			return "", err
 		}
-		var err error
+		if tools != "" {
+			modules = append(modules, tools)
+			paths = append(paths, "tools/models")
+		}
 		workspace, err = manifest.Workspace(ctx, s.Root, modules...)
 		if err != nil {
 			return "", err
 		}
 		opts.workspace = &workspace
+		pins, err := workspace.ModulePins()
+		if err != nil {
+			return "", err
+		}
+		paths = append(paths, pins...)
 		for _, directory := range workspace.Directories[1:] {
-			if directory != "tools" || test.Module == "tools" {
+			if directory != "." && directory != tools {
 				paths = append(paths, directory)
 			}
 		}
@@ -198,7 +230,7 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 			}
 			paths = append(paths, inputs...)
 		}
-		paths = append(paths, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package, "testdata"))
+		paths = append(paths, filepath.Join(test.Module, test.Package, "testdata"))
 		paths = append(paths, s.inputs(model, "go-test-data")...)
 		packages, err := s.Packages(ctx, test)
 		if ctx.Err() != nil {
@@ -268,7 +300,7 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 }
 
 func (s *session) patchRemovals(ctx context.Context, tree, patch string) (map[string]bool, error) {
-	out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "--summary", "-p1", filepath.Join(s.Root, patch)}, Dir: tree, Env: s.env})
+	out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "--summary", "-p1", filepath.Join(s.Root, patch)}, Dir: tree, Env: s.env, Timeout: manifest.FaultPatchBound})
 	if out.Problem != "" {
 		return nil, errors.New(out.Problem)
 	}
@@ -348,7 +380,7 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 		return err
 	}
 	if opts.fault != "" {
-		out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env})
+		out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env, Timeout: manifest.FaultPatchBound})
 		if out.Problem != "" {
 			return errors.New(out.Problem)
 		}

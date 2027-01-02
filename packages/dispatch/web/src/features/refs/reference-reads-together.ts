@@ -17,6 +17,8 @@ import {
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
   retryAfterDelayMs,
 } from "../../api/client";
+import { type ReadContext, readContext, readingAs, sharedRead } from "../../api/read-purpose";
+import { buildIssuePath, parseIssuePath } from "./page-routes";
 
 type ReadSeveralPage = Awaited<ReturnType<typeof api.getReferenceReads>>;
 
@@ -37,6 +39,7 @@ interface Pending {
   enables: boolean;
   refresh: boolean;
   readonly waiting: Waiting[];
+  context: ReadContext;
 }
 
 function readLength(path: string): number {
@@ -101,7 +104,8 @@ export class ReadsTogether {
   #holds = 0;
   readonly #leads = new Map<string, number>();
   #pause: { count: number; timer: ReturnType<typeof setTimeout> } | undefined;
-  #interactive = false;
+  // How many open threads hold the interactive mode, which ends when the last one unmounts.
+  #interactive = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #refreshScheduled = false;
 
@@ -111,9 +115,11 @@ export class ReadsTogether {
 
   read(path: string, enables = false, refresh = false): Promise<unknown> {
     const { promise, reject, resolve } = Promise.withResolvers<unknown>();
+    const context = readContext();
     const pending = this.#pending.get(path);
     if (pending === undefined) {
       this.#pending.set(path, {
+        context,
         enables: enables || this.#leads.has(path),
         length: readLength(path),
         path,
@@ -121,6 +127,7 @@ export class ReadsTogether {
         waiting: [{ reject, resolve }],
       });
     } else {
+      pending.context = sharedRead([pending.context, context]);
       pending.refresh ||= refresh;
       pending.waiting.push({ reject, resolve });
     }
@@ -139,7 +146,7 @@ export class ReadsTogether {
   }
 
   pause(): () => void {
-    if (this.#interactive) return () => {};
+    if (this.#interactive > 0) return () => {};
     this.#pause ??= {
       count: 0,
       timer: setTimeout(() => {
@@ -157,14 +164,16 @@ export class ReadsTogether {
     });
   }
 
-  beginInteractiveReads(): void {
-    if (this.#interactive) return;
-    this.#interactive = true;
+  beginInteractiveReads(): () => void {
+    this.#interactive += 1;
     if (this.#pause !== undefined) {
       clearTimeout(this.#pause.timer);
       this.#pause = undefined;
     }
     this.#schedule();
+    return releasedOnce(() => {
+      this.#interactive -= 1;
+    });
   }
 
   hold(lead?: string): () => void {
@@ -224,7 +233,7 @@ export class ReadsTogether {
     ) {
       return;
     }
-    const held = this.#holds > 0 && !this.#closed && !this.#interactive;
+    const held = this.#holds > 0 && !this.#closed && this.#interactive === 0;
     const waiting = [...this.#pending.values()];
     const ordered = [
       ...waiting.filter((read) => read.enables),
@@ -249,7 +258,9 @@ export class ReadsTogether {
   async #answer(batch: readonly Pending[]): Promise<void> {
     let members: readonly ReadMember[];
     try {
-      members = (await this.#readSeveral(batch.map((read) => read.path))).items ?? [];
+      const paths = batch.map((read) => read.path);
+      const context = sharedRead(batch.map((read) => read.context));
+      members = (await readingAs(context, () => this.#readSeveral(paths))).items ?? [];
     } catch (error) {
       for (const read of batch) {
         for (const waiting of read.waiting) waiting.reject(error);
@@ -296,9 +307,16 @@ export function PageReadTogether({
   children: ReactNode;
   page: string;
 }): ReactNode {
-  const [current, setCurrent] = useState(() => ({ page, together: new ReadsTogether() }));
-  if (current.page !== page) {
-    setCurrent({ page, together: new ReadsTogether() });
+  // Every tab and record of one issue is one page: the margin beside them stays, so its readers
+  // keep the reads they gathered instead of drawing again for a new set.
+  const issue = parseIssuePath(page);
+  const opened = issue === undefined ? page : buildIssuePath({ key: issue.key, kind: "issue" });
+  const [current, setCurrent] = useState(() => ({
+    page: opened,
+    together: new ReadsTogether(),
+  }));
+  if (current.page !== opened) {
+    setCurrent({ page: opened, together: new ReadsTogether() });
   }
   const { together } = current;
   useEffect(() => {
@@ -357,10 +375,7 @@ export function ReadTogether({
     release.current = undefined;
   }, [together]);
   useLayoutEffect(() => {
-    if (interactive) {
-      together.beginInteractiveReads();
-      return;
-    }
+    if (interactive) return together.beginInteractiveReads();
     if (!waiting || mounted.current === together) return;
     const unpause = together.pause();
     release.current = unpause;
@@ -379,5 +394,13 @@ export function ReadTogether({
     ReadsTogetherContext.Provider,
     { value: together },
     createElement(FirstWaveMountedContext.Provider, { value: firstWaveMounted }, children)
+  );
+}
+
+export function IndependentReadTogether({ children }: { children: ReactNode }): ReactNode {
+  return createElement(
+    PageReadsTogetherContext.Provider,
+    { value: undefined },
+    createElement(ReadTogether, { children, waiting: false })
   );
 }

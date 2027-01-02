@@ -20,9 +20,26 @@ func roleInit(context.Context, RoleInitConfig) error { return errRoleNamespacesN
 
 func enterRoleUserNamespace(int) func(*syscall.SysProcAttr) { return func(*syscall.SysProcAttr) {} }
 
-func sweepUserNamespace(*os.File) error { return errRoleNamespacesNeedLinux }
+func waitForGroup(cmd *exec.Cmd) error {
+	err := cmd.Wait()
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil
+	}
+	return err
+}
+
+func (g *pidGuard) endNamespace(*os.File) error { return errRoleNamespacesNeedLinux }
+
+func (m *manager) endSpaces(...*roleSpace) error { return errRoleNamespacesNeedLinux }
 
 func endUnheldRoleInit(int) error { return errRoleNamespacesNeedLinux }
+
+var errAdoptionNeedsLinux = errors.New("--reap-orphans needs Linux, where a process can adopt the orphans of what it starts")
+
+func adoptOrphans() error { return errAdoptionNeedsLinux }
+
+func (g *pidGuard) endBelow(func() error) error { return errAdoptionNeedsLinux }
 
 func containDeletions(RoleCover, bool) error { return errRoleNamespacesNeedLinux }
 
@@ -32,6 +49,6 @@ func containWorkspaceRead(RoleCover, string, bool) (string, func(), error) {
 	return "", nil, errRoleNamespacesNeedLinux
 }
 
-func mountAdminDir(string) error { return errRoleNamespacesNeedLinux }
+func mountEmptyReadOnlyDir(string) error { return errRoleNamespacesNeedLinux }
 
 func nestedReadStarter(*exec.Cmd) (func(), error) { return nil, errRoleNamespacesNeedLinux }

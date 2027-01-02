@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-const pullRequestMovesOwedMigration = 20261222142001
-
 func recordedClient(t *testing.T, fake *fakeGitHub) (*githubapp.Client, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -211,35 +209,9 @@ func TestARowTheReleaseBeforeWritesUnderTheForkIsCheckedOnceAfterItsWrite(t *tes
 	}
 }
 
-func TestTheMigrationOwesTheMoveOfEachRowStoredBeforeIt(t *testing.T) {
+func TestTheOwedMovesMatchThePullRequestURLPattern(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	issue := seedHeadIssue(t, ctx, pool, 3)
-	for _, statement := range []string{
-		`drop table pull_request_moves_owed`,
-		`drop function pull_request_moves_owe() cascade`,
-		`drop function pull_request_heads_moves_to(text, integer, text, text)`,
-		fmt.Sprintf(`delete from schema_migrations where version = %d`, pullRequestMovesOwedMigration),
-	} {
-		if _, err := pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("put the database back to before migration %d (%s): %v", pullRequestMovesOwedMigration, statement, err)
-		}
-	}
-	readAt := time.Now().Add(-10 * time.Minute)
-	storeForkKeyedRow(t, ctx, pool, 51, parentURL(51), "open", issue, readAt)
-	storeForkKeyedRow(t, ctx, pool, 52, "https://github.com/elsewhere/widgets/pull/52", "merged", issue, readAt)
-	storeForkKeyedRow(t, ctx, pool, 53, forkURL(53), "open", issue, readAt)
-	storeForkKeyedRow(t, ctx, pool, 54, "https://github.com/ACME/Widgets/pull/54", "open", issue, readAt)
-	storeForkKeyedRow(t, ctx, pool, 55, "", "open", issue, readAt)
-	storeForkKeyedRow(t, ctx, pool, 56, parentURL(57), "open", issue, readAt)
-	storeParentRow(t, ctx, pool, 58, fmt.Sprintf("%040x", 58), issue, readAt)
-
-	if err := (&store.Store{Pool: pool}).Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	if got, want := owedMoves(t, ctx, pool), []string{forkRepo + "#51", forkRepo + "#52"}; !slices.Equal(got, want) {
-		t.Errorf("the migration owes the moves of %v, want %v", got, want)
-	}
 	var body string
 	if err := pool.QueryRow(ctx, `select prosrc from pg_proc where proname = 'pull_request_heads_moves_to'`).Scan(&body); err != nil {
 		t.Fatalf("read pull_request_heads_moves_to: %v", err)

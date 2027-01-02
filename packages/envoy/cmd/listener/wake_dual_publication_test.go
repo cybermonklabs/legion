@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -126,9 +127,7 @@ func dualRecordTargets(t *testing.T, ctx context.Context, conn *natsgo.Conn) {
 		return opened, opened
 	})
 	for _, sessionID := range []string{dualProjectSession, dualUnknownSession} {
-		if err := known.RecordWithin(ctx, session.KnownSession{SessionID: sessionID, Title: "a stopped session"}, nil); err != nil {
-			t.Fatalf("record %s as a known session: %v", sessionID, err)
-		}
+		recordKnown(t, known, session.KnownSession{SessionID: sessionID, Title: "a stopped session"})
 		testwait.Until(t, "the known-session store to hold the record of "+sessionID, func() (bool, bool) {
 			_, recorded := known.Get(sessionID)
 			return recorded, recorded
@@ -203,7 +202,7 @@ type dualMessage struct {
 }
 
 func (m dualMessage) key() string {
-	return "legion.wake.agent." + m.session + "." + m.item.DedupeKey
+	return id.Keyed("legion.wake.agent." + m.session + "." + bus.MsgIDKey(m.item).String())
 }
 
 func (l dualListener) send(t *testing.T, ctx context.Context, js natsgo.JetStreamContext, sessionID string) dualMessage {

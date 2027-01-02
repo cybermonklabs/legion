@@ -1,4 +1,0 @@
-exit 0
-invocation	go test	.github/workflows/w.yaml#skips / Test the skip counter	mod		go test -json -count=1 -timeout 1s ./internal/a/	1 test files in 1 packages	run by mod/scripts/skips.sh
-invocation	go test	.github/workflows/w.yaml#skips / Test the skip counter	mod		go test -json -count=1 -timeout 15m ./internal/b/	1 test files in 1 packages	run by mod/scripts/skips.sh
-not-followed	go test	.github/workflows/w.yaml#skips / Test the skip counter	mod		go test -json -count=1 -race '${skip}' -timeout '${timeout:-${GO_TEST_TIMEOUT:-15m}}' '$1'	selection not read: a package argument is a variable or a substitution	run by mod/scripts/skips.sh

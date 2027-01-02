@@ -112,15 +112,21 @@ type presentation struct {
 	err error
 }
 
+//nolint:paralleltest // it measures the ten-second wall-clock bound of a revocation, which the load of the package's parallel tests could push past.
 func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArriveAtOnce(t *testing.T) {
+	t.Parallel()
 	revokedTokenIsLastAcceptedWithinTenSeconds(t, 0)
 }
 
+//nolint:paralleltest // it measures the ten-second wall-clock bound of a revocation, which the load of the package's parallel tests could push past.
 func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArriveThreeSecondsLate(t *testing.T) {
+	t.Parallel()
 	revokedTokenIsLastAcceptedWithinTenSeconds(t, 3*time.Second)
 }
 
+//nolint:paralleltest // it measures the ten-second wall-clock bound of a revocation, which the load of the package's parallel tests could push past.
 func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArrive4900MillisecondsLate(t *testing.T) {
+	t.Parallel()
 	revokedTokenIsLastAcceptedWithinTenSeconds(t, 4900*time.Millisecond)
 }
 
@@ -261,6 +267,9 @@ func TestIntrospectionReadsThePrimaryIncludingHolds(t *testing.T) {
 		}
 	}
 	expect(b.URL, "first", "before any hold", false)
+	if err := b.access.AwaitKept(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 	expect(second, "second", "before any hold, from the standing the first kept", false)
 
 	b.dispatch.SetHeld(heldAda, true)

@@ -376,7 +376,7 @@ api() {
 
 capability="$(api "${base}/api/v1/going/capability" | tr -d '[:space:]')" ||
   refuse 'the capability route could not be read'
-want_capability='{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"}}'
+want_capability='{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"},"can_change":false}'
 [[ "$capability" == "$want_capability" ]] ||
   refuse "the capability route answered ${capability}, want ${want_capability}"
 printf 'going-smoke: capability %s\n' "$capability"
@@ -392,7 +392,7 @@ readonly question="What is the pager handover at the end of the night watch?"
 api -X POST "${base}/api/v1/projects" \
   -d "$(jq -nc --arg key "$project" '{key: $key, name: "Going smoke"}')" >/dev/null ||
   refuse "the project ${project} could not be seeded"
-issue="$(api -X POST "${base}/api/v1/issues" \
+issue="$(api -X POST "${base}/api/v2/issues" \
   -d "$(jq -nc --arg project "$project" --arg title "$title" --arg spec "$spec" \
     '{project: $project, title: $title, spec: $spec}')")" ||
   refuse "the issue of ${project} could not be seeded"
@@ -412,14 +412,14 @@ for _ in $(seq 1 100); do
 done
 [[ -n "$findable" ]] || refuse "the search of ${project} did not find ${issue_key} within 20 s of its POST"
 
-run="$(api -X POST "${base}/api/v1/going/requests" \
+run="$(api -X POST "${base}/api/v2/going-requests" \
   -d "$(jq -nc --arg words "$question" --arg project "$project" '{words: $words, project: $project}')")" ||
   refuse 'the question could not be asked'
 run_id="$(jq -er '.id' <<<"$run")" || refuse "the run answered no id: ${run}"
 printf 'going-smoke: run %s ends_at %s\n' "$run_id" "$(jq -er '.ends_at' <<<"$run")"
 
 if ! curl -fsS -N -H "X-Dispatch-User: ${person}" -H 'Accept: text/event-stream' \
-  "${base}/api/v1/going/requests/${run_id}/stream" | python3 "${workdir}/stream.py" "${workdir}/stream.json"; then
+  "${base}/api/v2/going-requests/${run_id}/stream" | python3 "${workdir}/stream.py" "${workdir}/stream.json"; then
   refuse "the stream of run ${run_id} could not be read"
 fi
 

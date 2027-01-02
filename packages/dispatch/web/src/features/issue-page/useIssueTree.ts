@@ -1,20 +1,22 @@
+import type { IssueDetails } from "@legion/contracts";
 import { hashKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
-
 import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
+  issueCommentsKey,
   issueCoverageQuery,
   issueResultsQuery,
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
+import { addAskedReference } from "../refs/asked-references";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
-import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { standsFailed } from "../refs/reference-target";
 import {
   buildIssueTree,
   type DocumentBlocks,
@@ -23,7 +25,7 @@ import {
   type TreeAsk,
   type TreeNode,
 } from "./issue-tree";
-import { addAskedReference, citedReferences } from "./row-references";
+import { citedReferences } from "./row-references";
 import { NO_TARGET_NAMING, targetNaming } from "./target-naming";
 import { askState } from "./tree-drafts";
 import {
@@ -42,7 +44,6 @@ export interface IssueTreeView {
     readonly asks: IssueTreeReads["asks"];
     readonly comments: IssueTreeReads["comments"];
     readonly held: boolean;
-    readonly messages: IssueTreeReads["messages"];
   };
   readonly readsSettled: boolean;
   readonly blocksHeld: boolean;
@@ -109,14 +110,8 @@ function useLastAnswered(refs: readonly string[], answered: boolean): readonly s
 
 export const issueCommentsQuery = (key: string) =>
   queryOptions({
-    queryKey: ["comments", key],
+    queryKey: issueCommentsKey(key),
     queryFn: () => api.listComments(key),
-  });
-
-export const issueMessagesQuery = (key: string) =>
-  queryOptions({
-    queryKey: ["issue-messages", key],
-    queryFn: () => api.listIssueMessages(key),
   });
 
 export function useIssueTree(issue: IssueDetails): IssueTreeView {
@@ -130,14 +125,13 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       held: boolean;
       pending: boolean;
     } => {
-      const [coverage, decisions, results, asks, comments, messages] = answers;
+      const [coverage, decisions, results, asks, comments] = answers;
       return {
         data: {
           asks: asks.data,
           comments: comments.data,
           coverage: coverage.data,
           decisions: decisions.data,
-          messages: messages.data,
           results: results.data,
         },
         failed: failedLines([
@@ -146,7 +140,6 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
           [results, SOURCE_LINES.results],
           [asks, SOURCE_LINES.asks],
           [comments, SOURCE_LINES.comments],
-          [messages, SOURCE_LINES.messages],
         ]),
         held: answers.every((answer) => answer.data !== undefined),
         pending: answers.some((answer) => answer.isPending),
@@ -158,7 +151,6 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       { ...issueResultsQuery(key), ...EVENT_FRESH },
       { ...issueAsksQuery(key), ...EVENT_FRESH },
       { ...issueCommentsQuery(key), ...EVENT_FRESH },
-      { ...issueMessagesQuery(key), ...EVENT_FRESH },
     ],
   });
   const who = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
@@ -311,9 +303,8 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       asks: own.data.asks,
       comments: own.data.comments,
       held: own.held,
-      messages: own.data.messages,
     }),
-    [own.data.asks, own.data.comments, own.data.messages, own.held]
+    [own.data.asks, own.data.comments, own.held]
   );
   const failed = useMemo(
     () =>

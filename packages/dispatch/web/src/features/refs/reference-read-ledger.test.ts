@@ -1,4 +1,13 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import type {
+  ArtifactText,
+  AskRead,
+  CommentRead,
+  DispatchEvent,
+  EventType,
+  GraphReferences,
+  IssueReferenceSummary,
+} from "@legion/contracts";
 import {
   type QueryClient,
   QueryClientProvider,
@@ -9,36 +18,17 @@ import {
 } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type {
-  ArtifactText,
-  AskRead,
-  CommentRead,
-  DispatchEvent,
-  EventType,
-  GraphReferences,
-  IssueReferenceSummary,
-  MessageRead,
-} from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
-import { refocus } from "../issue-page/window-focus-fixture";
+import { refocus, restoreWindowFocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import {
-  askQuery,
-  blockQuery,
-  commentQuery,
-  issueSummaryQuery,
-  prefetchReference,
-  referencesQuery,
-  useReferenceTarget,
-} from "./reference-target";
+import { blockQuery, issueSummaryQuery, referencesQuery } from "./reference-queries";
+import { askQuery, commentQuery, prefetchReference, useReferenceTarget } from "./reference-target";
 import { type DispatchReferenceRoute, parseNodeReference } from "./routes";
 
 beforeAll(async () => {
@@ -50,7 +40,7 @@ let restore = () => {};
 afterEach(() => {
   restore();
   restore = () => {};
-  setSystemTime();
+  restoreWindowFocus();
 });
 
 interface PageRead {
@@ -227,25 +217,6 @@ function commentReadOf(id: string): CommentRead {
   } as unknown as CommentRead;
 }
 
-function messageReadOf(key: string, id: string): MessageRead {
-  return {
-    message: {
-      author: { id: "bob", kind: "user" },
-      body: "Ship on Friday.",
-      broadcast_id: null,
-      created_at: "2026-11-30T00:00:00Z",
-      deliveries: [],
-      id,
-      in_reply_to: null,
-      issue_key: key,
-      reply_block: null,
-      target: null,
-      ...messageCorrectionFields(),
-    },
-    replies: [],
-  };
-}
-
 function stubReads(): string[] {
   const sent: string[] = [];
   const spies = [
@@ -267,10 +238,6 @@ function stubReads(): string[] {
       return answer === undefined
         ? Promise.reject(new Error(`no graph read of ${reference} in this page`))
         : Promise.resolve(answer);
-    }),
-    spyOn(api, "getMessage").mockImplementation((key, id) => {
-      sent.push(`message ${id}`);
-      return Promise.resolve(messageReadOf(key, id));
     }),
     spyOn(api, "getArtifactText").mockImplementation((id) => {
       sent.push(`text ${id}`);
@@ -343,6 +310,10 @@ const PAGE = {
 type ReadName = keyof typeof PAGE;
 
 const READ_NAMES = Object.keys(PAGE) as ReadName[];
+
+const EVERY_PANEL: Partial<Record<ReadName, number>> = Object.fromEntries(
+  READ_NAMES.filter((name) => name.endsWith("Panel")).map((name) => [name, 1])
+);
 
 function countByRead(sent: readonly string[]): Record<ReadName, number> {
   const counts = {} as Record<ReadName, number>;
@@ -583,32 +554,33 @@ const ROWS: Readonly<Record<string, Row>> = {
     }),
     reads: { specBlock: 1, specPanel: 1 },
   },
-  "access loss: a person taken off a project reads none of these reads, none of which is scoped by project":
+  "access loss: a person taken off a project reads every reference list, each of which may name what they lost":
     {
       event: event(
         "project.access_changed",
         { change: "person_removed", project: "CORE" },
         { issue_key: null, project: "CORE" }
       ),
-      reads: {},
+      reads: EVERY_PANEL,
     },
-  "access gain: a person given a project reads none of these reads, none of which is scoped by project":
+  "access gain: a person given a project reads every reference list, each of which may leave out what they gained":
     {
       event: event(
         "project.access_changed",
         { change: "person_added", project: "CORE" },
         { issue_key: null, project: "CORE" }
       ),
-      reads: {},
+      reads: EVERY_PANEL,
     },
-  "access: a change of a project's Slack channels moves what nobody may see, and reads nothing": {
-    event: event(
-      "project.access_changed",
-      { change: "slack_channels", project: "CORE" },
-      { issue_key: null, project: "CORE" }
-    ),
-    reads: {},
-  },
+  "access: a change of a project's Slack channels reads every reference list, as each other access change does":
+    {
+      event: event(
+        "project.access_changed",
+        { change: "slack_channels", project: "CORE" },
+        { issue_key: null, project: "CORE" }
+      ),
+      reads: EVERY_PANEL,
+    },
   "truncated: an event that cut issues reads every issue panel, and no summary": {
     event: commentWrite("comment.created", "comment-8", {
       references_changed_truncated: true,
@@ -694,7 +666,7 @@ const LINKS = [
   ["a block's read", "dispatch://CORE-1/spec#b-intro", "references dispatch://CORE-1/spec#b-intro"],
   ["an ask's read", "dispatch://CORE-1/ask/ask-1", "ask ask-1"],
   ["a comment's read", "dispatch://CORE-1/comment/comment-1", "comment comment-1"],
-  ["a message's read", "dispatch://CORE-1/message/m-1", "message m-1"],
+  ["a message's read", "dispatch://CORE-1/message/m-1", "comment m-1"],
 ] as const;
 
 test.each(LINKS)(

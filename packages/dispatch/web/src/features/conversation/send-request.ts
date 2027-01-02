@@ -1,38 +1,49 @@
-import type { CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
-
-import {
-  type AgentMessageSource,
-  type ArtifactOwner,
-  api,
-  commentBodyRequest,
-  isPreconditionFailed,
-  type WriteBounds,
-  type WriteMethod,
-  type WriteRequest,
-} from "../../api/client";
 import type {
   AnchorInput,
   AskOption,
   AskUrgency,
-  CreateAgentMessageInput,
   CreateCommentInput,
   DeliveryCapability,
-} from "../../api/types";
-import { newSendKey } from "../../lib/send-key";
-import { draftParties } from "../refs/party-references";
-import { ownWords } from "../threads/quote-reply";
+} from "@legion/contracts";
+import type { CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 import {
+  type AgentMessageSource,
+  type ArtifactOwner,
+  agentMessageRequest,
+  api,
+  commentBodyRequest,
+  isPreconditionFailed,
+  issueMessageRequest,
+  type WriteBounds,
+  type WriteMethod,
+  type WriteRequest,
+} from "../../api/client";
+import { ownWords } from "../../lib/own-words";
+import { newSendKey } from "../../lib/send-key";
+import { loadDraftParties, loadedDraftPartyReader } from "../refs/draft-party-reader";
+import { partyReferenceCandidates } from "../refs/party-references";
+import {
+  type Attempt,
   keyExpired,
   retriesUnderItsKey,
   SendExpiredError,
   SendStoppedError,
+  stoppedErrorFor,
+  stoppedNote,
   stoppedWriteNote,
-  unkeyedStoppedError,
+  type Unseen,
+  unseenUnderANewKey,
 } from "../writes/keyed-write";
 import { SAME_ADDRESS_SEND_WORDS, SEND_KIND_WORDS } from "../writes/write-words";
 import { type CarriedBlock, textareaValue } from "./block-spans";
 import type { SeededMention } from "./composer-draft";
-import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
+import {
+  type ComposerAnchor,
+  type ComposerKind,
+  type ComposerOwner,
+  type ReplyTarget,
+  sameAnchor,
+} from "./composer-model";
 import type { ComposerWords } from "./composer-words";
 import { ADDRESS_WORDS, DELIVERY_COMMANDS, MOVED_SEND_WORDS } from "./send-words";
 
@@ -77,15 +88,6 @@ export function sameStatement(
   return a?.artifact === b?.artifact && a?.quote === b?.quote;
 }
 
-export function sameAnchor(a: ComposerAnchor | undefined, b: ComposerAnchor | undefined): boolean {
-  if (a === undefined || b === undefined) return a === b;
-  return (
-    a.artifact === b.artifact &&
-    a.mark_id === b.mark_id &&
-    (a.mark_id !== undefined || (a.quote === b.quote && a.occurrence === b.occurrence))
-  );
-}
-
 export interface SentRequest {
   readonly anchor: ComposerAnchor | undefined;
   readonly ask: {
@@ -97,7 +99,9 @@ export interface SentRequest {
   readonly edit: SentEdit | undefined;
   readonly kind: ComposerKind;
   readonly owner: ComposerOwner;
+  readonly mentions?: readonly string[];
   readonly messageSource?: AgentMessageSource;
+  readonly messageRoute?: true;
   readonly plainDelivery: DeliveryCapability;
   readonly pickedDelivery?: DeliveryCapability;
   readonly replyTo: ReplyTarget | null;
@@ -128,8 +132,10 @@ export function sendMethod(request: SentRequest): WriteMethod {
 
 function parseDelivery(body: string): { body: string; delivery: DeliveryCapability } {
   for (const mode of ["btw", "aside"] as const) {
-    const command = `${DELIVERY_COMMANDS[mode]} `;
-    if (body.startsWith(command)) return { body: body.slice(command.length), delivery: mode };
+    const command = DELIVERY_COMMANDS[mode];
+    if (body.trimEnd() === command) return { body: "", delivery: mode };
+    if (body.startsWith(`${command} `))
+      return { body: body.slice(command.length + 1), delivery: mode };
   }
   return { body, delivery: "steer" };
 }
@@ -160,22 +166,35 @@ export function commandWithoutTextRefusal(
     : undefined;
 }
 
-export function agentMessage({
+function sessionWords({
   draft,
   pickedDelivery,
   plainDelivery,
   replyTo,
-}: Pick<
-  SentRequest,
-  "draft" | "pickedDelivery" | "plainDelivery" | "replyTo"
->): CreateAgentMessageInput {
-  const reply = replyTo === null ? {} : { in_reply_to: replyTo.id };
-  if (pickedDelivery !== undefined) return { body: draft.body, delivery: pickedDelivery, ...reply };
+}: Pick<SentRequest, "draft" | "pickedDelivery" | "plainDelivery" | "replyTo">): {
+  readonly body: string;
+  readonly delivery: DeliveryCapability;
+} {
+  if (pickedDelivery !== undefined) return { body: draft.body, delivery: pickedDelivery };
   const inheritedDelivery = replyTo?.thread?.delivery ?? plainDelivery;
   const plan = deliveryPlan(draft.body, inheritedDelivery);
-  return { body: plan.body, delivery: plan.delivery ?? inheritedDelivery, ...reply };
+  return { body: plan.body, delivery: plan.delivery ?? inheritedDelivery };
 }
 
+export interface DirectPost {
+  readonly body: string;
+  readonly delivery: DeliveryCapability;
+  readonly reply_to?: string;
+}
+
+export function directPost(
+  sent: Pick<SentRequest, "draft" | "pickedDelivery" | "plainDelivery" | "replyTo">
+): DirectPost {
+  return {
+    ...sessionWords(sent),
+    ...(sent.replyTo === null ? {} : { reply_to: sent.replyTo.id }),
+  };
+}
 function sameMessage(refused: SentRequest, next: Omit<SentRequest, "sendKey">): boolean {
   if (
     refused.owner.kind !== "session" ||
@@ -184,12 +203,12 @@ function sameMessage(refused: SentRequest, next: Omit<SentRequest, "sendKey">): 
   ) {
     return false;
   }
-  const before = agentMessage(refused);
-  const after = agentMessage(next);
+  const before = directPost(refused);
+  const after = directPost(next);
   return (
     before.body === after.body &&
     before.delivery === after.delivery &&
-    before.in_reply_to === after.in_reply_to
+    before.reply_to === after.reply_to
   );
 }
 
@@ -252,19 +271,23 @@ export function movedSendNote(stopped: CarriedAddress): string {
   const { anew, made, what } = MOVED_SEND_WORDS;
   return stoppedWriteNote(`${what(kind.noun)}${addressWords(stopped, "to")}`, made(kind.made), {
     anew,
+    stopped: new SendStoppedError(),
   });
 }
 
 export function sameAddressSendNote(request: SentRequest, refusal: Error): string {
-  const { expired, recovery, twice, underKey } = SAME_ADDRESS_SEND_WORDS;
+  const { anew, expired, recovery, twice, underKey } = SAME_ADDRESS_SEND_WORDS;
   const kind = sendKind(request);
   const { noun } = SEND_KIND_WORDS[kind];
   const place = request.owner.kind === "session" ? recovery.session : recovery.elsewhere;
-  const resend =
-    refusal instanceof SendExpiredError || keyExpired(request.sendKey, Date.now())
-      ? expired(noun)
-      : underKey(noun);
-  return `${resend} ${twice[kind]} ${recovery.before}${place}.`;
+  const spent = refusal instanceof SendExpiredError || keyExpired(request.sendKey, Date.now());
+  const resend = spent || !retriesUnderItsKey(refusal) ? anew(noun) : underKey(noun);
+  return `${spent ? `${expired} ` : ""}${resend} ${twice[kind]} ${recovery.before}${place}.`;
+}
+
+export function doubtedSendNote(refusal: Error, request: SentRequest): string | undefined {
+  const { made, what } = SEND_KIND_WORDS[sendKind(request)];
+  return stoppedNote({ error: refusal, method: sendMethod(request) }, what, made);
 }
 
 export class SendMovedError extends SendStoppedError {
@@ -283,8 +306,15 @@ export function unedited(refused: SentRequest, next: Omit<SentRequest, "sendKey"
     sameAddress(refused, next) &&
     refused.draft.body === next.draft.body &&
     refused.draft.replacement === next.draft.replacement &&
+    (refused.mentions ?? []).join("\n") === (next.mentions ?? []).join("\n") &&
     (next.kind !== "ask" || JSON.stringify(refused.ask) === JSON.stringify(next.ask))
   );
+}
+
+export interface RefusedRequest {
+  readonly refusal: Error;
+  readonly request: SentRequest;
+  readonly unseen: Unseen | undefined;
 }
 
 export function requestFor(
@@ -302,26 +332,59 @@ export function requestFor(
     return underItsKey ? refused : { ...refused, sendKey: newSendKey() };
   }
   if (underItsKey && sameMessage(refused, next)) {
-    return { ...next, messageSource: refused.messageSource, sendKey: refused.sendKey };
+    return {
+      ...next,
+      ...(refused.messageRoute === true ? { messageRoute: true } : {}),
+      messageSource: refused.messageSource,
+      sendKey: refused.sendKey,
+    };
   }
   return { ...next, sendKey: newSendKey() };
 }
 
-function attempt(
+export function resentUnseen(
+  { refusal, request: refused, unseen }: RefusedRequest,
+  next: SentRequest
+): Unseen | undefined {
+  if (refusal instanceof SendMovedError) return undefined;
+  if (next.sendKey === refused.sendKey) return unseen;
+  return unedited(refused, next) ? unseenUnderANewKey(refusal) : undefined;
+}
+
+function anchorInputOf(
+  anchor: SentRequest["anchor"],
+  statement: SentRequest["statement"]
+): AnchorInput | undefined {
+  if (anchor === undefined)
+    return statement === undefined
+      ? undefined
+      : { artifact: statement.artifact, quote: statement.quote };
+  if (anchor.block_range !== undefined)
+    return { artifact: anchor.artifact, block_range: anchor.block_range };
+  if (anchor.source_snapshot !== undefined)
+    return { artifact: anchor.artifact, source_snapshot: anchor.source_snapshot };
+  if (anchor.mark_id !== undefined) return { artifact: anchor.artifact, mark_id: anchor.mark_id };
+  return { artifact: anchor.artifact, occurrence: anchor.occurrence, quote: anchor.quote };
+}
+
+async function attempt(
   sent: SentRequest & { readonly owner: Exclude<ComposerOwner, { kind: "session" }> },
   bounds: WriteBounds
 ): Promise<unknown> {
-  const { anchor, ask, draft, kind, owner, pickedDelivery, plainDelivery, replyTo, statement } =
-    sent;
+  const {
+    anchor,
+    ask,
+    draft,
+    kind,
+    mentions = [],
+    owner,
+    pickedDelivery,
+    plainDelivery,
+    replyTo,
+    statement,
+  } = sent;
   const { body, replacement } = draft;
-  const selection: AnchorInput | undefined =
-    anchor === undefined
-      ? statement === undefined
-        ? undefined
-        : { artifact: statement.artifact, quote: statement.quote }
-      : anchor.mark_id === undefined
-        ? { artifact: anchor.artifact, occurrence: anchor.occurrence, quote: anchor.quote }
-        : { artifact: anchor.artifact, mark_id: anchor.mark_id };
+  const selection = anchorInputOf(anchor, statement);
   if (kind === "ask") {
     const input = {
       anchor: selection,
@@ -334,26 +397,19 @@ function attempt(
       ? api.createAsk(owner.issueKey, input, bounds)
       : api.createArtifactAsk(owner.artifactId, input, bounds);
   }
-  if (replyTo?.parentKind === "message" && owner.kind === "issue") {
-    const plan = deliveryPlan(body, replyTo.thread?.delivery);
-    return api.createMessage(
-      owner.issueKey,
-      {
-        body: plan.body,
-        in_reply_to: replyTo.id,
-        ...(replyTo.thread === undefined
-          ? {}
-          : { delivery: plan.delivery, target: replyTo.thread.target }),
-      },
-      bounds
-    );
-  }
-  const parties = draftParties(body);
+  const candidates = partyReferenceCandidates(body);
+  const reader =
+    candidates.length === 0 ? undefined : (loadedDraftPartyReader() ?? (await loadDraftParties()));
+  const thread = replyTo?.thread;
+  const targets = [...(thread === undefined ? [] : [thread.target]), ...mentions];
+  const addressed = targets.length > 0 || reader?.draftParties(body, candidates).named === true;
+  const plainMode = thread?.delivery ?? plainDelivery;
   const baseBody = kind === "suggestion" && body.trim() === "" ? "Suggested replacement." : body;
   const plan =
-    !parties.named || pickedDelivery === undefined
-      ? deliveryPlan(baseBody, parties.named ? plainDelivery : undefined)
+    !addressed || pickedDelivery === undefined
+      ? deliveryPlan(baseBody, addressed ? plainMode : undefined)
       : { body: baseBody, delivery: pickedDelivery };
+  const delivered = targets.length > 0 || reader?.draftParties(plan.body).named === true;
   const comment: CreateCommentInput = {
     body: plan.body,
     ...(replyTo === null
@@ -362,7 +418,8 @@ function attempt(
         ? { ask_id: replyTo.id }
         : { reply_to: replyTo.id }),
     ...(kind === "suggestion" ? { suggestion: { replace_with: replacement } } : {}),
-    ...(parties.named ? { delivery: plan.delivery ?? plainDelivery } : {}),
+    ...(targets.length === 0 ? {} : { mentions: targets.map((target) => ({ target })) }),
+    ...(delivered ? { delivery: plan.delivery ?? plainMode } : {}),
   };
   const input = replyTo === null ? { ...comment, anchor: selection } : comment;
   return owner.kind === "issue"
@@ -397,7 +454,7 @@ export function editAttempt(
   edit: GuardedEdit,
   request: WriteRequest,
   sent: Pick<SentRequest, "draft" | "trimsBody">
-): (bounds: WriteBounds) => Promise<unknown> {
+): Attempt<unknown> {
   return (bounds) =>
     edit.save(edit.id, async () => {
       try {
@@ -405,7 +462,7 @@ export function editAttempt(
       } catch (error) {
         if (!isPreconditionFailed(error)) throw error;
         const read = await api.getCommentBody(edit.id).catch(() => {
-          throw unkeyedStoppedError();
+          throw stoppedErrorFor(request);
         });
         if (readsAsSent(read.answer.body, sent)) return read.answer;
         throw error;
@@ -457,8 +514,27 @@ export function isSessionSend(sent: SentRequest): sent is SentRequest & {
   return sent.owner.kind === "session" && sent.edit === undefined && sent.kind !== "ask";
 }
 
-export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise<unknown> {
-  const { edit, messageSource, owner, replyTo } = sent;
+export function keptMessageRequest(sent: SentRequest): WriteRequest | undefined {
+  const { messageSource, owner, replyTo } = sent;
+  if (isSessionSend(sent)) {
+    return agentMessageRequest(
+      sent.owner.sessionId,
+      { ...sessionWords(sent), ...(replyTo === null ? {} : { in_reply_to: replyTo.id }) },
+      messageSource
+    );
+  }
+  if (replyTo?.parentKind !== "message" || owner.kind !== "issue") return undefined;
+  const { thread } = replyTo;
+  const plan = deliveryPlan(sent.draft.body, thread?.delivery);
+  return issueMessageRequest(owner.issueKey, {
+    body: plan.body,
+    in_reply_to: replyTo.id,
+    ...(thread === undefined ? {} : { delivery: plan.delivery, target: thread.target }),
+  });
+}
+
+export function sendAttempt(sent: SentRequest, carried: WriteMethod | null): Attempt<unknown> {
+  const { edit, messageSource, owner } = sent;
   if (edit !== undefined) {
     if (edit.olderBuild === true) {
       return () =>
@@ -468,16 +544,16 @@ export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise
     }
     return editAttempt(edit, commentEditRequest(edit, sentBody(sent)), sent);
   }
+  const kept =
+    sent.messageRoute === true && carried !== null ? keptMessageRequest(sent) : undefined;
+  if (kept !== undefined) return (bounds) => api.send(kept, bounds);
   if (isSessionSend(sent)) {
     const { sessionId } = sent.owner;
-    const message = agentMessage(sent);
-    return (bounds) => api.createAgentMessage(sessionId, message, bounds, messageSource);
+    const post = directPost(sent);
+    return (bounds) => api.createDirectPost(sessionId, post, bounds, messageSource);
   }
   if (owner.kind === "session") {
     return () => Promise.reject(new Error("The direct session channel does not support asks."));
-  }
-  if (replyTo?.parentKind === "message" && owner.kind === "artifact") {
-    return () => Promise.reject(new Error("Legacy message replies belong to an issue."));
   }
   return (bounds) => attempt({ ...sent, owner }, bounds);
 }

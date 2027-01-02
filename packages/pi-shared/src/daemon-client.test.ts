@@ -340,6 +340,7 @@ test("owed posts the claim's question and reads the daemon's answer through its 
   await expect(client.owed(question)).resolves.toEqual({
     owes: true,
     work: "the testing phase of LEGION-208",
+    workId: "phase:LEGION-208:1:tester:0:at:testing",
     architect: "legion-legion-legion-208-architect",
   });
   expect(requests).toEqual([
@@ -395,80 +396,67 @@ test("task posts the claim's question and reads the task the daemon records thro
   }
 
   await expect(client.task({ ...question, secret: "" })).rejects.toThrow();
+
+  const launch = {
+    bootToken: "boot-grant",
+    generation: 2,
+    deliveryId: "delivery-208",
+    taskLaunch: { issue: "LEGION-208", task: "work", attempt: "retained-attempt", launch: 1 },
+  };
+  const { fetch: permit } = daemon(() =>
+    Response.json({ task: "", deliveryId: launch.deliveryId })
+  );
+  const authorized = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: permit,
+  });
+  await expect(authorized.task(launch)).resolves.toEqual({
+    task: "",
+    deliveryId: launch.deliveryId,
+  });
+  const { fetch: wrong } = daemon(() =>
+    Response.json({ task: "", deliveryId: "another-delivery" })
+  );
+  const refused = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: wrong,
+  });
+  await expect(refused.task(launch)).rejects.toBeInstanceOf(LegionDaemonContractError);
   expect(requests).toHaveLength(1);
 });
 
-test("the release records are read by a POST carrying the claim's token and secret, and a list the daemon left out is refused", async () => {
-  const records = {
-    releases: [
-      {
-        id: 1,
-        issue: "LEGION-208",
-        generation: 2,
-        roles: ["implementer", "tester"],
-        at: "2026-11-01T12:10:00Z",
-        bundleBytes: 2048,
-      },
-    ],
-    resumes: [
-      {
-        id: 1,
-        release: 1,
-        issue: "LEGION-208",
-        role: "implementer",
-        kind: "task",
-        at: "2026-11-01T12:40:00Z",
-        podReadyAt: "2026-11-01T12:41:00Z",
-        firstTurnAt: "2026-11-01T12:42:00Z",
-        stuck: false,
-      },
-    ],
-    holds: [
-      {
-        id: 1,
-        issue: "LEGION-209",
-        reason: "background_work",
-        detail: "async-job",
-        firstAt: "2026-11-01T12:50:00Z",
-        at: "2026-11-01T13:00:00Z",
-        passes: 11,
-      },
-    ],
+test("a declared wait keeps the daemon's native task attempt and launch", async () => {
+  const request = {
+    ...READER,
+    sessionId: "ses_implementer_208",
+    waitingOn: "the build inputs",
+    wakeAt: "2026-12-01T17:05:00Z",
   };
-  const { fetch, requests } = daemon(() => Response.json(records));
-  const client = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: CONTRACT,
-    fetch,
-  });
-  const window = {
-    claimToken: "legion-legion-legion-208-implementer",
-    secret: CLAIM_SECRET,
-    since: "2026-11-01T12:00:00Z",
+  const wait = {
+    id: "b8281a16-a805-47bb-9f5d-7231b0998230",
+    issue: "LEGION-208",
+    claim: request.claimToken,
+    task: "default/implementer",
+    kind: "task",
+    waitingOn: request.waitingOn,
+    wakeAt: request.wakeAt,
   };
-
-  await expect(client.releaseRecords(window)).resolves.toEqual(records as never);
-  expect(requests).toEqual([
-    {
-      method: "POST",
-      url: "http://daemon.test/legion/v1/claims/release-records",
-      body: window,
-    },
-  ]);
-
-  const empty = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: CONTRACT,
-    fetch: daemon(() => Response.json({ releases: [], resumes: [], holds: [] })).fetch,
-  });
-  await expect(empty.releaseRecords(window)).resolves.toEqual({
-    releases: [],
-    resumes: [],
-    holds: [],
-  });
-  const partial = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: CONTRACT,
-    fetch: daemon(() => Response.json({ releases: [], resumes: [] })).fetch,
-  });
-  await expect(partial.releaseRecords(window)).rejects.toBeInstanceOf(LegionDaemonContractError);
+  const native = {
+    ...wait,
+    taskAttempt: "a588558f-d05e-494c-8a94-4e2af0de0cf7",
+    taskLaunch: 2,
+  };
+  for (const declared of [wait, native]) {
+    const { fetch, requests } = daemon(() => Response.json({ wait: declared }));
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch,
+    });
+    await expect(client.declareWait(request)).resolves.toEqual({ wait: declared });
+    expect(requests).toEqual([
+      { method: "POST", url: "http://daemon.test/legion/v1/claims/wait", body: request },
+    ]);
+  }
 });
 
 test("a ready carrying the capability report is the daemon's golden ReadyRequest, field for field", async () => {
@@ -609,26 +597,18 @@ test("posts every Stage 3 workflow request through its matching route", async ()
   type WorkflowClient = {
     readonly grant: (body: object) => Promise<unknown>;
     readonly handoffComplete: (body: object) => Promise<unknown>;
-    readonly issueStatus: (body: object) => Promise<unknown>;
     readonly freshSession: (body: object) => Promise<unknown>;
     readonly compact: (body: object) => Promise<unknown>;
     readonly stopAgent: (body: object) => Promise<unknown>;
     readonly retryAgent: (body: object) => Promise<unknown>;
-    readonly suspendAgent: (body: object) => Promise<unknown>;
-    readonly resumeAgent: (body: object) => Promise<unknown>;
     readonly issuePodUpdate: (body: object) => Promise<unknown>;
     readonly projectPause: (body: object) => Promise<unknown>;
     readonly projectResume: (body: object) => Promise<unknown>;
     readonly intakeReplay: (body: object) => Promise<unknown>;
     readonly intakeDiscard: (body: object) => Promise<unknown>;
-    readonly gateRegister: (body: object) => Promise<unknown>;
-    readonly waveRelease: (body: object) => Promise<unknown>;
     readonly phaseBackward: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
-    readonly childRerun: (body: object) => Promise<unknown>;
-    readonly reviewAssign: (body: object) => Promise<unknown>;
     readonly planRegister: (body: object) => Promise<unknown>;
-    readonly taskStop: (body: object) => Promise<unknown>;
   };
   const calls: ReadonlyArray<readonly [keyof WorkflowClient, string, object, string]> = [
     [
@@ -663,12 +643,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "handoff-complete.json",
     ],
     [
-      "issueStatus",
-      "/legion/v1/issues/status",
-      { grantId: "grant-208", issue: "LEGION-208", status: "todo", expectedSequence: 10 },
-      "issue-status.json",
-    ],
-    [
       "freshSession",
       "/legion/v1/claims/fresh-session",
       { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
@@ -691,18 +665,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/agents/retry",
       { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "agent-retry.json",
-    ],
-    [
-      "suspendAgent",
-      "/legion/v1/agents/suspend",
-      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
-      "agent-suspend.json",
-    ],
-    [
-      "resumeAgent",
-      "/legion/v1/agents/resume",
-      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
-      "agent-resume.json",
     ],
     [
       "issuePodUpdate",
@@ -735,38 +697,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "intake-discard.json",
     ],
     [
-      "gateRegister",
-      "/legion/v1/gates/register",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 7,
-      },
-      "gate-register.json",
-    ],
-    [
-      "gateRegister",
-      "/legion/v1/gates/register",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 4,
-        step: "spec",
-        basisArtifactId: "6f4a2c8e-1b3d-4f5a-8c7e-9d0b1a2c3e4f",
-        basisVersion: 3,
-        reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
-      },
-      "gate-register.json",
-    ],
-    [
-      "waveRelease",
-      "/legion/v1/waves/release",
-      { grantId: "grant-208", issues: ["LEGION-209"] },
-      "wave-release.json",
-    ],
-    [
       "phaseBackward",
       "/legion/v1/phase/backward",
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
@@ -779,24 +709,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "signoff.json",
     ],
     [
-      "childRerun",
-      "/legion/v1/children/rerun",
-      { grantId: "grant-208", issue: "LEGION-209" },
-      "child-rerun.json",
-    ],
-    [
-      "reviewAssign",
-      "/legion/v1/reviews/assign",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-209",
-        repo: "acme/widgets",
-        pullRequest: 42,
-        head: "51de000000000000000000000000000000000042",
-      },
-      "review-assign.json",
-    ],
-    [
       "planRegister",
       "/legion/v1/plans/register",
       {
@@ -806,12 +718,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
         version: 4,
       },
       "plan-register.json",
-    ],
-    [
-      "taskStop",
-      "/legion/v1/tasks/stop",
-      { grantId: "grant-208", issue: "LEGION-209", task: "a" },
-      "task-stop.json",
     ],
   ];
   const { fetch, requests } = daemon((url) => {
@@ -832,71 +738,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       body,
     });
   }
-});
-
-test("pod release confirmations keep validated records separate from the warning header without retry", async () => {
-  const records = daemonFixture("pod-release-confirmation.json");
-  const input = {
-    grantId: "grant-208",
-    issue: "LEGION-208",
-    podUid: "pod-a",
-    reason: "The person answered the ask and lets the workspace go.",
-    confirmedBy: "a person",
-    source: "dispatch://ACME-1115/ask/7",
-  };
-  for (const warning of [undefined, "A recorded pause stop covers pod-a. Preserve its work."]) {
-    const { fetch, requests } = daemon(() =>
-      Response.json(
-        { ...records, futureField: true },
-        {
-          headers:
-            warning === undefined ? {} : { [legionApi.LEGION_POD_RELEASE_WARNING_HEADER]: warning },
-        }
-      )
-    );
-    const client = createLegionDaemonClient("http://daemon.test", {
-      pluginContract: CONTRACT,
-      fetch,
-    });
-    await expect(client.podReleaseConfirmation(input)).resolves.toEqual({ records, warning });
-    expect(requests).toEqual([
-      {
-        method: "POST",
-        url: "http://daemon.test/legion/v1/issues/pod-release-confirmation",
-        body: input,
-      },
-    ]);
-  }
-
-  const headers = { [legionApi.LEGION_POD_RELEASE_WARNING_HEADER]: "Preserve its work." };
-  const malformed = daemon(() =>
-    Response.json({ ...records, confirmations: "not an array" }, { headers })
-  );
-  const client = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: CONTRACT,
-    fetch: malformed.fetch,
-  });
-  await expect(client.podReleaseConfirmation(input)).rejects.toBeInstanceOf(
-    LegionDaemonContractError
-  );
-  expect(malformed.requests).toHaveLength(1);
-
-  const refusing = daemon(() =>
-    Response.json(
-      { code: "POD_IN_TURN", error: "A role of LEGION-208 is in a turn. Nothing is recorded." },
-      { status: 409, headers }
-    )
-  );
-  const refused = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: CONTRACT,
-    fetch: refusing.fetch,
-  });
-  await expect(refused.podReleaseConfirmation(input)).rejects.toMatchObject({
-    status: 409,
-    code: "POD_IN_TURN",
-    detail: "A role of LEGION-208 is in a turn. Nothing is recorded.",
-  });
-  expect(refusing.requests).toHaveLength(1);
 });
 
 test("register_plan's answer keeps each task's needs and the tasks its version added", async () => {
@@ -931,33 +772,21 @@ test("register_plan's answer keeps each task's needs and the tasks its version a
 });
 
 test("a workflow refusal surfaces its stable code and message", async () => {
+  const detail = "LEGION-208 is in phase reviewing, not accepting; this sign-off changed nothing";
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
     fetch: daemon(() =>
-      Response.json(
-        { code: "GATE_UNAPPROVED", error: "the current spec version needs approval" },
-        { status: 409 }
-      )
+      Response.json({ code: "SIGNOFF_OUTSIDE_ACCEPTING", error: detail }, { status: 409 })
     ).fetch,
-  }) as unknown as {
-    readonly gateRegister?: (body: object) => Promise<unknown>;
-  };
+  });
 
-  expect(client.gateRegister, "gateRegister is available").toBeDefined();
-  if (client.gateRegister === undefined) return;
   const refused = await client
-    .gateRegister({
-      grantId: "grant-208",
-      issue: "LEGION-208",
-      artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-      version: 7,
-    })
+    .signOff({ grantId: "grant-208", issue: "LEGION-208" })
     .catch((error: unknown) => error);
   expect(refused).toMatchObject({
-    code: "GATE_UNAPPROVED",
-    detail: "the current spec version needs approval",
-    message:
-      "POST /legion/v1/gates/register failed with 409 GATE_UNAPPROVED: the current spec version needs approval",
+    code: "SIGNOFF_OUTSIDE_ACCEPTING",
+    detail,
+    message: `POST /legion/v1/signoff failed with 409 SIGNOFF_OUTSIDE_ACCEPTING: ${detail}`,
   });
 });
 
@@ -1070,7 +899,7 @@ test("a completion naming returnTo without the verdict fail is refused before it
 test("a refused pause and a refused resume surface the daemon's code and sentence from its goldens", async () => {
   const refusals = [
     ["projectPause", "project-pause-refused.json", "PROJECT_ALREADY_PAUSED"],
-    ["projectPause", "project-pause-unavailable.json", "PAUSE_UNAVAILABLE"],
+    ["projectPause", "project-pause-no-workflow.json", "PAUSE_UNAVAILABLE"],
     ["projectResume", "project-resume-refused.json", "PROJECT_NOT_PAUSED"],
   ] as const;
   for (const [operation, fixture, code] of refusals) {
@@ -1111,18 +940,6 @@ test("a give-up selection of both forms or neither, and a discard with no reason
   expect(() => client.intakeReplay(both as never)).toThrow();
   expect(() => client.intakeReplay({ grantId: "grant-208" } as never)).toThrow();
   expect(() => client.intakeDiscard({ grantId: "grant-208", giveUp: 41, reason: "" })).toThrow();
-  expect(requests).toEqual([]);
-});
-
-test("a status write with no expectedSequence, or one below 1, is refused before any request", () => {
-  const { fetch, requests } = daemon(() => Response.json(daemonFixture("issue-status.json")));
-  const client = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: CONTRACT,
-    fetch,
-  });
-  const write = { grantId: "grant-208", issue: "LEGION-208", status: "todo" } as const;
-  expect(() => client.issueStatus(write as never)).toThrow();
-  expect(() => client.issueStatus({ ...write, expectedSequence: 0 })).toThrow();
   expect(requests).toEqual([]);
 });
 
@@ -1267,7 +1084,7 @@ test("a 409 refusal keeps its stable code through a key no schema names", async 
 
 test("a refusal of a stale request is shown with its code and sentence after one request, and is never retried", async () => {
   type Refusable = Record<
-    "signOff" | "gateRegister" | "phaseBackward" | "rootClose",
+    "signOff" | "phaseBackward" | "rootClose",
     (body: object) => Promise<unknown>
   >;
   const rows: ReadonlyArray<{
@@ -1329,20 +1146,6 @@ test("a refusal of a stale request is shown with its code and sentence after one
       body: { grantId: "grant-208", issue: "LEGION-208", reason: "the work is done elsewhere" },
       sentence:
         "the close was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the root again before you close it. This close changed nothing.",
-    },
-    {
-      code: "GATE_STALE_GENERATION",
-      operation: "gateRegister",
-      retriedAs: "register_gate",
-      route: "/legion/v1/gates/register",
-      body: {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 7,
-      },
-      sentence:
-        "the registration was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Register the document again for the run that stands. This registration changed nothing.",
     },
   ];
 
@@ -1469,7 +1272,7 @@ test.each([
 test.each([408, 429, 500, 502, 503, 504])(
   "the daemon's own refusal answering %i with no code is its answer, handed back at once",
   async (status) => {
-    const sentence = "the daemon keeps no release records";
+    const sentence = "the daemon could not read the claim";
     let attempts = 0;
     const client = createLegionDaemonClient("http://daemon.test", {
       pluginContract: CONTRACT,
@@ -1806,7 +1609,7 @@ test("every request states this build's contract, a GET included", async () => {
   ]);
 });
 
-test("a record read encodes the claim query and omits it when no claim is given", async () => {
+test("a record read encodes the claim and requests the goal view when selected", async () => {
   const requests: string[] = [];
   const recording = (async (input) => {
     requests.push(input.toString());
@@ -1820,10 +1623,12 @@ test("a record read encodes the claim query and omits it when no claim is given"
 
   await client.record("LEGION/208", { reader: READER, claim });
   await client.record("LEGION/208", { reader: READER });
+  await client.record("LEGION/208", { reader: READER, view: "goal" });
 
   expect(requests).toEqual([
     `http://daemon.test/legion/v1/issues/LEGION%2F208/record?claim=${encodeURIComponent(claim)}`,
     "http://daemon.test/legion/v1/issues/LEGION%2F208/record",
+    "http://daemon.test/legion/v1/issues/LEGION%2F208/record?view=goal",
   ]);
 });
 

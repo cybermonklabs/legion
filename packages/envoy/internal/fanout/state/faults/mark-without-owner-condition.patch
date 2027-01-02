@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/fanout/state/state.go b/packages/envoy/internal/fanout/state/state.go
+--- a/packages/envoy/internal/fanout/state/state.go
++++ b/packages/envoy/internal/fanout/state/state.go
+@@ -179,7 +179,9 @@
+ 
+ func (s *State) header(w write) nats.Header {
+ 	header := nats.Header{jetstream.ExpectedLastSubjSeqHeader: {strconv.FormatUint(w.revision, 10)}}
+-	if w.condition != w.key {
++	if w.mark {
++		header = nats.Header{}
++	} else if w.condition != w.key {
+ 		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, s.subject(w.condition))
+ 	}
+ 	if w.life != "" {

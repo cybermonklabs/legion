@@ -9,11 +9,14 @@ import { leastAnswerFor } from "@legion/envoy-client/test/route-answers";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import {
   type ConnectionOptions,
-  ErrorCode,
+  errors,
   type NatsConnection,
-  NatsError,
-  connect as realConnect,
-} from "nats";
+  type Status,
+} from "@nats-io/nats-core";
+import { connect as realConnect } from "@nats-io/transport-node";
+import { fromEndedRow, rowCheck } from "./row-scope";
+
+export * from "./row-scope";
 
 type MessageHeaders = { readonly get: (name: string) => string };
 
@@ -90,33 +93,6 @@ Object.defineProperty(globalThis, "fetch", {
   },
 });
 
-const rowBody = new AsyncLocalStorage<number>();
-
-export let rowGeneration = 0;
-
-export function advanceRowGeneration(): void {
-  rowGeneration += 1;
-}
-
-export function rowCheck(): () => boolean {
-  const generation = rowBody.getStore() ?? rowGeneration;
-  return () => generation === rowGeneration;
-}
-
-export function stillOn(ownRow: () => boolean, what: string): void {
-  if (!ownRow()) throw new Error(`stopped ${what}: the row ended`);
-}
-
-export function fromEndedRow(): boolean {
-  return !rowCheck()();
-}
-
-export { rowBody as rowScope, rowGeneration as currentRow };
-
-export function inRow(body: () => Promise<unknown>): () => Promise<unknown> {
-  return () => rowBody.run(rowGeneration, body);
-}
-
 function relayControls(subject: string): SubscriptionControls | undefined {
   if (!relayCarries(subject)) return undefined;
   const AGENT_PREFIX = "notifications.agent.";
@@ -176,25 +152,28 @@ export const natsState = {
   presented: [] as string[],
   timeline: [] as string[],
   closedNames: [] as string[],
-  connections: [] as { readonly close: () => Promise<void> }[],
+  connections: [] as {
+    readonly close: () => Promise<void>;
+    readonly reconnect: () => Promise<void>;
+  }[],
   failConnects: 0,
-  failError: (): unknown => NatsError.errorForCode(ErrorCode.ConnectionRefused),
+  failError: (): unknown => new errors.ConnectionError("connection refused"),
   closeError: undefined as Error | undefined,
   connectionsClosed: false,
   realConnect: false,
   heldConnect: undefined as Promise<void> | undefined,
   drainHangs: false,
   drainStarted: false,
-  statusReaders: [] as ((status: { readonly type: string; readonly data: unknown }) => void)[],
+  statusReaders: [] as ((status: Status) => void)[],
   flushes: [] as string[][],
   heldFlush: undefined as Promise<void> | undefined,
   failFlushOnSubject: undefined as string | undefined,
   failFlushClosesConnection: false,
 };
 
-export function pushNatsStatus(type: string): void {
+export function pushNatsStatus(type: "reconnect" | "disconnect"): void {
   if (fromEndedRow()) return;
-  for (const read of natsState.statusReaders) read({ type, data: "" });
+  for (const read of natsState.statusReaders) read({ type, server: "stand-in" });
 }
 
 export const natsStandInConnect = async (options: {
@@ -215,7 +194,9 @@ export const natsStandInConnect = async (options: {
   if (!late) {
     if (natsState.failConnects > 0) {
       natsState.failConnects -= 1;
-      throw natsState.failError();
+      const failure = natsState.failError();
+      if (failure instanceof errors.AuthorizationError) connectWith("stand-in-nonce");
+      throw failure;
     }
     natsState.connectedNames.push(name);
     natsState.connects.push({ servers, authenticated: authenticator !== undefined });
@@ -256,9 +237,9 @@ export const natsStandInConnect = async (options: {
       }, 0);
     },
     status: () => {
-      const queued: { readonly type: string; readonly data: unknown }[] = [];
+      const queued: Status[] = [];
       let wake: (() => void) | undefined;
-      const reader = (status: { readonly type: string; readonly data: unknown }) => {
+      const reader = (status: Status) => {
         queued.push(status);
         wake?.();
         wake = undefined;
@@ -266,9 +247,7 @@ export const natsStandInConnect = async (options: {
       if (sameRow()) natsState.statusReaders.push(reader);
       return {
         [Symbol.asyncIterator]: () => ({
-          next: async (): Promise<
-            IteratorResult<{ readonly type: string; readonly data: unknown }>
-          > => {
+          next: async (): Promise<IteratorResult<Status>> => {
             for (;;) {
               if (closed) return { done: true, value: undefined };
               const status = queued.shift();
@@ -295,6 +274,7 @@ export const natsStandInConnect = async (options: {
         throw new Error(`FLUSH_FAILED ${failing}`);
       }
     },
+    stats: () => ({ inBytes: 0, outBytes: 0, inMsgs: 0, outMsgs: natsState.published.length }),
     publish: (subject: string, data?: Uint8Array) => {
       if (!sameRow()) return;
       natsState.published.push({ subject, data });
@@ -408,6 +388,22 @@ export function response(body: unknown): Response {
   });
 }
 
+const SESSION_CHECK_INS = /^\/api\/v2\/agents\/[^/]+\/check-ins$/;
+
+export function noCheckIns(url: URL): Response | undefined {
+  if (url.pathname === "/api/v2/issues" && url.searchParams.has("check_in")) {
+    return response({
+      items: [],
+      total: 0,
+      limit: Number(url.searchParams.get("limit")),
+      offset: Number(url.searchParams.get("offset")),
+    });
+  }
+  return SESSION_CHECK_INS.test(url.pathname)
+    ? response({ now: new Date().toISOString(), check_ins: [] })
+    : undefined;
+}
+
 export function busOutageAnswer(status: number): Response {
   return Response.json(
     { error: `${BUS_UNANSWERED_PREFIX}: bus: NATS is reconnecting` },
@@ -433,7 +429,7 @@ export function responseWithRegistration(
   const { url, method } = callOf(input, init);
   const path = url.pathname;
   const written =
-    (method === "POST" || method === "PATCH") && path.startsWith("/api/v1/")
+    (method === "POST" || method === "PATCH") && /^\/api\/v[12]\//.test(path)
       ? leastAnswerFor(method, path)
       : undefined;
   if (written !== undefined) {
@@ -442,7 +438,7 @@ export function responseWithRegistration(
       status: written.status,
     });
   }
-  if (path !== "/v1/interests/subscribe") return response(fallback);
+  if (path !== "/v1/interests/subscribe") return noCheckIns(url) ?? response(fallback);
   const body = JSON.parse(init?.body?.toString() ?? "{}") as {
     readonly session_id: string;
     readonly dir: string;
@@ -482,7 +478,7 @@ export function resetNatsStandIn(): void {
   relaySeq = 0;
   natsState.controlsByTopic.clear();
   natsState.failConnects = 0;
-  natsState.failError = () => NatsError.errorForCode(ErrorCode.ConnectionRefused);
+  natsState.failError = () => new errors.ConnectionError("connection refused");
   natsState.closeError = undefined;
   natsState.connectionsClosed = false;
   natsState.failSubscribes = 0;

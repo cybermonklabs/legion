@@ -7,12 +7,14 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing.T) {
@@ -23,23 +25,32 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	publisher := intakeTestClient(t)
 	const acknowledged, unacknowledged = 5, 4
 	durablePartWayThrough(t, ctx, publisher, acknowledged, unacknowledged)
-	floor, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	floor, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable's ack floor: %v", err)
 	}
 	start := floor.AckFloor.Stream + 1
-	holdName := intakeHoldName(bus.DispatchDeliveryDurable)
+	holdName := intakeHoldName(consumernames.DispatchDeliveryDurable)
 
-	gate := &heldTake{reached: make(chan struct{}), release: make(chan struct{})}
+	reached, resume := make(chan struct{}), make(chan struct{})
+	gate := storetest.NewStatementGate()
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.HasPrefix(data.SQL, holdTake) }, func(ctx context.Context, _ *pgx.Conn) {
+		close(reached)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	})
+	// Opened before the process, so that the process stops before these close.
+	leases := deliveryTestLeases(t, storetest.Traced(t, pool, gate, nil))
 	tries := newHoldTries()
 	standby := startIntakeProcessWith(t, pool, natsURL, nil, func(intake *Intake) {
 		tries.on(intake)
-		gate.DurableLeases = intake.leases
-		intake.leases = gate
+		intake.leases = leases
 	})
-	release := sync.OnceFunc(func() { close(gate.release) })
+	release := sync.OnceFunc(func() { close(resume) })
 	t.Cleanup(release)
-	testwait.Receive(t, "the standby's take of the hold, sent once its read found the hold free", gate.reached)
+	testwait.Receive(t, "the standby's take of the hold, held back once its read found the hold free", reached)
 	var absent bool
 	if err := pool.QueryRow(ctx, "select not exists (select 1 from duty_holds where name = $1)", holdName).Scan(&absent); err != nil || !absent {
 		t.Fatalf("the hold's row as the standby's take was sent: absent %t, error %v; want none, as the read before the take found", absent, err)
@@ -55,7 +66,7 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	if err := other.SetToken(ctx, intakeHoldToken{start: start}.String()); err != nil {
 		t.Fatalf("record the other process's take-over start: %v", err)
 	}
-	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.DispatchDeliveryDurable); err != nil {
+	if err := publisher.JS().DeleteConsumer(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable); err != nil {
 		t.Fatalf("delete the durable as the other process's take-over does: %v", err)
 	}
 	if err := other.Lapse(ctx); err != nil {
@@ -70,7 +81,7 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	if !tries.first(t, "the standby's try as its run started, whose take waited for the other process to stop") {
 		tries.untilDelivering(t, "the standby's tries after its first, until one delivers")
 	}
-	created, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	created, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable the standby created: %v", err)
 	}
@@ -79,26 +90,4 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 			created.Config.OptStartSeq, start, consumerState(publisher))
 	}
 	requireDeliveredFromTheFloor(t, publisher, standby, acknowledged, unacknowledged)
-}
-
-type heldTake struct {
-	DurableLeases
-	reached, release chan struct{}
-	once             sync.Once
-}
-
-func (h *heldTake) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
-	held := false
-	if strings.HasPrefix(sql, holdTake) {
-		h.once.Do(func() { held = true })
-	}
-	if held {
-		close(h.reached)
-		select {
-		case <-h.release:
-		case <-ctx.Done():
-			return pgconn.CommandTag{}, ctx.Err()
-		}
-	}
-	return h.DurableLeases.Exec(ctx, sql, arguments...)
 }

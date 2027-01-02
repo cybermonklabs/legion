@@ -48,6 +48,7 @@ func NewApprovalPage(t *testing.T, signIn approval.SignIn, publicURL string, st 
 	t.Helper()
 	cfg := approval.Config{
 		SignIn: signIn, PublicURL: publicURL, MachineLoginURL: MachineLoginURL, Store: st, Machine: m,
+		WaitArm: testwait.BoundArm(t),
 	}
 	for _, option := range options {
 		option(&cfg)
@@ -68,13 +69,6 @@ func Decide(t *testing.T, brokerURL string, issuer *oidctest.Issuer, login, reco
 	b := NewBrowser(t, brokerURL, http.DefaultTransport, issuer)
 	b.SignIn(t, recordID, Person(login))
 	b.Decide(t, recordID, approve)
-}
-
-func DecideRefused(t *testing.T, brokerURL string, issuer *oidctest.Issuer, login, recordID string, approve bool, code string) {
-	t.Helper()
-	b := NewBrowser(t, brokerURL, http.DefaultTransport, issuer)
-	b.SignIn(t, recordID, Person(login))
-	b.DecideRefused(t, recordID, approve, code)
 }
 
 type Response struct {
@@ -254,19 +248,6 @@ func (b *Browser) Page(t *testing.T, recordID string) Response {
 
 func (b *Browser) Decide(t *testing.T, recordID string, approve bool) {
 	t.Helper()
-	b.decide(t, recordID, approve, "")
-}
-
-func (b *Browser) DecideRefused(t *testing.T, recordID string, approve bool, code string) {
-	t.Helper()
-	if code == "" {
-		t.Fatal("DecideRefused needs the refusal's code; a decision whose redirect carries none is Decide's")
-	}
-	b.decide(t, recordID, approve, code)
-}
-
-func (b *Browser) decide(t *testing.T, recordID string, approve bool, refused string) {
-	t.Helper()
 	form := DecisionForm(t, b.Page(t, recordID).Body, recordID)
 	if form == nil {
 		t.Fatalf("the page for %s offers no decision", recordID)
@@ -277,9 +258,6 @@ func (b *Browser) decide(t *testing.T, recordID string, approve bool, refused st
 	}
 	res := b.FromPage(t, "/approve", Decision(form, value))
 	want := "/approve/" + recordID + "?decided=" + recordID
-	if refused != "" {
-		want += "&refused=" + recordID + ":" + refused
-	}
 	if res.Status != http.StatusSeeOther || res.Header.Get("Location") != want {
 		t.Fatalf("%s %s = %d to %q, want 303 to %s:\n%s", value, recordID, res.Status, res.Header.Get("Location"), want, res.Body)
 	}

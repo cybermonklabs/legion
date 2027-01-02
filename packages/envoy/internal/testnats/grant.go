@@ -32,6 +32,11 @@ type GrantRules struct {
 	Deny  []string `json:"deny,omitempty"`
 }
 
+// Config is g as the permissions of a user in a server's configuration.
+func (g Grant) Config() string {
+	return fmt.Sprintf("{ publish: %s, subscribe: %s }", grantRulesConfig(g.Publish), grantRulesConfig(g.Subscribe))
+}
+
 func ListenerGrant(t testing.TB, machineID string) Grant {
 	t.Helper()
 	return fixtureGrant(t, ListenerGrantFixture, listenerGrantFixture, machineID)
@@ -61,9 +66,12 @@ func fixtureGrant(t testing.TB, name string, data []byte, machineID string) Gran
 	return grant
 }
 
+// GrantedUser logs in with the nkey whose public half is Public, or with User and Password where it
+// names a User, as a service logs in through the auth service.
 type GrantedUser struct {
-	Public string
-	Grant  Grant
+	Public         string
+	User, Password string
+	Grant          Grant
 }
 
 const grantedAdmin = "admin"
@@ -75,7 +83,21 @@ type Granted struct {
 
 func StartGranted(t testing.TB, users ...GrantedUser) *Granted {
 	t.Helper()
-	server, uri := StartConfig(t, grantedConfig(users), []string{"-js"}, false)
+	return startGranted(t, grantedConfig(users), false)
+}
+
+// StartGrantedAnonymously starts a server that gives grant to a client with no credential. It waits a
+// minute for a client's login, so a test can hold a connection back between the two.
+func StartGrantedAnonymously(t testing.TB, grant Grant) *Granted {
+	t.Helper()
+	_, public := User(t)
+	return startGranted(t, fmt.Sprintf("jetstream {}\nno_auth_user: %q\nauthorization {\n  timeout: 60\n  users = [ %s ]\n}\n",
+		public, grantedEntries([]GrantedUser{{Public: public, Grant: grant}})), true)
+}
+
+func startGranted(t testing.TB, config string, anonymous bool) *Granted {
+	t.Helper()
+	server, uri := StartConfig(t, config, []string{"-js"}, anonymous)
 	admin, err := url.Parse(uri)
 	if err != nil {
 		t.Fatalf("parse the server's URL %s: %v", uri, err)
@@ -91,13 +113,18 @@ func (g *Granted) Regrant(t testing.TB, users ...GrantedUser) {
 	}
 }
 
-func grantedConfig(users []GrantedUser) string {
+func grantedConfig(users []GrantedUser) string { return nkeyConfig(grantedEntries(users)) }
+
+func grantedEntries(users []GrantedUser) string {
 	entries := []string{fmt.Sprintf("{ user: %q, password: %q }", grantedAdmin, grantedAdmin)}
 	for _, user := range users {
-		entries = append(entries, fmt.Sprintf("{ nkey: %q, permissions: { publish: %s, subscribe: %s } }",
-			user.Public, grantRulesConfig(user.Grant.Publish), grantRulesConfig(user.Grant.Subscribe)))
+		login := fmt.Sprintf("nkey: %q", user.Public)
+		if user.User != "" {
+			login = fmt.Sprintf("user: %q, password: %q", user.User, user.Password)
+		}
+		entries = append(entries, fmt.Sprintf("{ %s, permissions: %s }", login, user.Grant.Config()))
 	}
-	return nkeyConfig(strings.Join(entries, ", "))
+	return strings.Join(entries, ", ")
 }
 
 func grantRulesConfig(rules GrantRules) string {

@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 var ErrRefilling = errors.New("kvwatch: the cache has no complete read of its bucket recent enough to serve")
 
-var ErrNotFromLeader = errors.New("kvwatch: a copy other than the stream's leader answered the stream read")
+var ErrNotFromLeader = fmt.Errorf("kvwatch: %w", bus.ErrNotFromLeader)
 
 const defaultStaleBound = 2 * time.Minute
 
@@ -31,6 +33,34 @@ func (w *Watcher) servable() error {
 		return nil
 	}
 	return ErrRefilling
+}
+
+var ErrReadIncomplete = errors.New("kvwatch: no read of the bucket completed")
+
+func (w *Watcher) ReadErr() error {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	since := w.incompleteSince
+	if w.incompleteRuns == 0 {
+		since = w.waitSince
+	}
+	if since.IsZero() {
+		return nil
+	}
+	waiting := w.now().Sub(since)
+	if waiting < w.bound {
+		return nil
+	}
+	if w.incompleteRuns == 0 {
+		awaited := "the newest record of its keys"
+		if w.waitOwed {
+			awaited = "keys that its bucket holds and its consumer has not delivered"
+		}
+		return fmt.Errorf("%s (KV bucket %s): %w for %s, past the %s stale bound: the read is still waiting for %s",
+			w.name, w.bucket, ErrReadIncomplete, waiting.Round(time.Second), w.bound, awaited)
+	}
+	return fmt.Errorf("%s (KV bucket %s): %w for %s over %d reads, past the %s stale bound: %w",
+		w.name, w.bucket, ErrReadIncomplete, waiting.Round(time.Second), w.incompleteRuns, w.bound, w.incompleteErr)
 }
 
 func (w *Watcher) WaitComplete(ctx context.Context) error {
@@ -73,19 +103,30 @@ func (w *Watcher) Following() bool {
 	return w.following
 }
 
+// Unread returns the keys whose records the stream's leader listed and could not read when the cache was
+// last read whole, without those that the watch delivered since. The cache can lack their rows, so a key's
+// absence there does not show that the bucket lacks it.
+func (w *Watcher) Unread() []string {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.unreadKeys.list()
+}
+
+// Progress reports the leader's sampled state and how far the watch got before returning.
 type Progress struct {
 	CaughtUp bool
 	Applied  uint64
 	LastSeq  uint64
+	State    bus.StreamState
 }
 
 func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progress, error) {
-	state, err := w.KV().ReadStreamState(ctx)
+	state, err := w.KV().ReadLeadersState(ctx)
+	if errors.Is(err, bus.ErrNotFromLeader) {
+		return Progress{}, fmt.Errorf("read %s's stream: %w", w.bucket, ErrNotFromLeader)
+	}
 	if err != nil {
 		return Progress{}, err
-	}
-	if !state.FromLeader {
-		return Progress{}, fmt.Errorf("read %s's stream: %w", w.bucket, ErrNotFromLeader)
 	}
 	expired := bound <= 0
 	var passed <-chan struct{}
@@ -98,7 +139,7 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 	w.mu.Lock()
 	epoch := w.epoch
 	for {
-		progress := Progress{Applied: w.applied, LastSeq: state.LastSeq}
+		progress := Progress{Applied: w.applied, LastSeq: state.LastSeq, State: state}
 		switch {
 		case w.epoch != epoch || w.stream.IsZero() || !state.Created.Equal(w.stream):
 			w.mu.Unlock()

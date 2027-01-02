@@ -20,8 +20,16 @@ type LaunchKey struct {
 }
 
 type LaunchRead struct {
-	Totals shimwire.Totals `json:"totals"`
-	At     time.Time       `json:"at"`
+	Totals      shimwire.Totals `json:"totals"`
+	At          time.Time       `json:"at"`
+	StableSince time.Time       `json:"stableSince,omitzero"`
+}
+
+// FinalCovers reports whether a terminal read gives the totals at the boundary.
+// A later final requires observation of the same stream through that boundary.
+func (r LaunchRead) FinalCovers(boundary time.Time) bool {
+	return !r.At.IsZero() && (!r.At.After(boundary) ||
+		!r.StableSince.IsZero() && !r.StableSince.After(boundary))
 }
 
 type StartTotals struct {
@@ -148,7 +156,12 @@ func (s *Postgres) KeepLaunch(ctx context.Context, tx pgx.Tx, key LaunchKey, pro
 }
 
 func (s *Postgres) KeepRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRead) error {
-	return keepLaunchRead(ctx, tx, key, read, "", "newest", `on conflict (claim, generation) do update set newest = excluded.newest
+	return KeepLaunchRead(ctx, tx, key, read, "")
+}
+
+// KeepLaunchRead keeps a nonfinal sample and uses profile only when it creates the launch row.
+func KeepLaunchRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRead, profile string) error {
+	return keepLaunchRead(ctx, tx, key, read, profile, "newest", `on conflict (claim, generation) do update set newest = excluded.newest
 		where claim_launches.newest is null
 		or (claim_launches.newest->'totals'->>'read')::numeric < (excluded.newest->'totals'->>'read')::numeric`)
 }
@@ -174,20 +187,23 @@ func keepLaunchRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRe
 }
 
 func (s *Postgres) StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
-	rows, err := tx.Query(ctx, `select token from claims where issue = $1 and state <> 'retired'
-		union
-		select token from claims where tree = (select tree from issues where key = $1) and role = 'architect' and not retired
-		order by token`, issue)
+	rows, err := tx.Query(ctx, `select c.token, c.over from claims c where c.issue = $1 order by c.token`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the agents of the steps of %s: %w", issue, err)
 	}
-	tokens, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type agentRow struct {
+		Token string
+		Over  bool
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[agentRow])
 	if err != nil {
 		return nil, fmt.Errorf("read the agents of the steps of %s: %w", issue, err)
 	}
-	agents := make([]claim.Token, len(tokens))
-	for i, token := range tokens {
-		agents[i] = claim.Token(token)
+	agents := make([]claim.Token, 0, len(found))
+	for _, row := range found {
+		if !row.Over {
+			agents = append(agents, claim.Token(row.Token))
+		}
 	}
 	return agents, nil
 }

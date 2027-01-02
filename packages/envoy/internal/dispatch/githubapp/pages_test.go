@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-github/v93/github"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -51,16 +53,16 @@ func TestWorkflowPathReadsGitHubsPathAndPreservesErrors(t *testing.T) {
 			if got != row.want {
 				t.Errorf("WorkflowPath = %q, want %q", got, row.want)
 			}
-			switch row.name {
-			case "found":
+			switch {
+			case row.want != "":
 				if err != nil {
 					t.Errorf("WorkflowPath: %v", err)
 				}
-			case "limited":
+			case row.status == http.StatusTooManyRequests:
 				if limited, ok := AsRateLimit(err); !ok || limited.Status != row.status {
 					t.Errorf("WorkflowPath error = %v, want a GitHub rate limit", err)
 				}
-			case "no path":
+			case row.status == http.StatusOK:
 				if err == nil {
 					t.Error("WorkflowPath accepted a response without a path")
 				}
@@ -119,11 +121,57 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			items, err := c.ListInstallationRepositoriesByID(ctx, 7)
 			return len(items), err
 		}},
+		{"ReadInstallationRepositoriesByID", "/installation/repositories", `{"repositories":[{"full_name":"acme/one"}]}`, `{"repositories":[{"full_name":"acme/two"}]}`, func(c *Client) (int, error) {
+			items, err := c.ReadInstallationRepositoriesByID(ctx, 7)
+			return len(items), err
+		}},
+		{"check runs", commitPath + "/check-runs", string(recordedPageBody(t, "link-pages-1.txt")), string(recordedPageBody(t, "link-pages-2.txt")), func(c *Client) (int, error) {
+			items, err := c.CommitCheckRuns(ctx, "token", "acme", "widgets", "c0ffee", 100, nil)
+			return len(items), err
+		}},
+		{"ScanCommitCheckRuns", commitPath + "/check-runs", `{"check_runs":[{"id":1,"name":"one","status":"queued"}]}`, `{"check_runs":[{"id":2,"name":"two","status":"completed"}]}`, func(c *Client) (int, error) {
+			var items int
+			err := c.ScanCommitCheckRuns(ctx, "token", "acme", "widgets", "c0ffee", 100, func(page []github.CheckRun) {
+				items += len(page)
+			})
+			return items, err
+		}},
+		{"check suites", commitPath + "/check-suites", `{"check_suites":[{"id":1,"status":"completed"}]}`, `{"check_suites":[{"id":2,"status":"queued"}]}`, func(c *Client) (int, error) {
+			items, err := c.CommitCheckSuites(ctx, "token", "acme", "widgets", "c0ffee", 100, nil)
+			return len(items), err
+		}},
+		{"commit statuses", commitPath + "/status", `{"statuses":[{"id":1,"context":"one","state":"success"}]}`, `{"statuses":[{"id":2,"context":"two","state":"pending"}]}`, func(c *Client) (int, error) {
+			items, err := c.CommitStatuses(ctx, "token", "acme", "widgets", "c0ffee", 100, nil)
+			return len(items), err
+		}},
+		{"CommitStatusList", commitPath + "/statuses", `[{"id":1,"context":"one","state":"success"}]`, `[{"id":2,"context":"two","state":"pending"}]`, func(c *Client) (int, error) {
+			items, _, err := c.CommitStatusList(ctx, "token", "acme", "widgets", "c0ffee", nil, 10, nil)
+			return len(items), err
+		}},
+		{"ListSuiteCheckRuns", repoPath + "/check-suites/9001/check-runs", `{"total_count":2,"check_runs":[{"id":1}]}`, `{"total_count":2,"check_runs":[{"id":2}]}`, func(c *Client) (int, error) {
+			var items int
+			err := c.ListSuiteCheckRuns(ctx, "token", "acme", "widgets", 9001, 30, func(body []byte, status int, err error) (bool, error) {
+				if err != nil || status != http.StatusOK {
+					return false, fmt.Errorf("a page of the suite's runs answered %d: %v", status, err)
+				}
+				var page struct {
+					Runs []json.RawMessage `json:"check_runs"`
+				}
+				err = json.Unmarshal(body, &page)
+				items += len(page.Runs)
+				return false, err
+			})
+			return items, err
+		}},
+		{"workflow runs of a head commit", repoPath + "/actions/runs", `{"workflow_runs":[{"id":1,"check_suite_id":11,"event":"push"}]}`, `{"workflow_runs":[{"id":2,"check_suite_id":12,"event":"pull_request"}]}`, func(c *Client) (int, error) {
+			items, err := c.HeadWorkflowRuns(ctx, "token", "acme", "widgets", "c0ffee", 10, nil)
+			return len(items), err
+		}},
 		{"workflow runs", repoPath + "/actions/workflows/deploy.yml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
-			return c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, -1, nil, nil, actions)
+			return c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, 0, -1, nil, actions)
 		}},
 		{"workflow runs of one event", repoPath + "/actions/workflows/ci.yaml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
-			return c.ListWorkflowRuns(ctx, "acme", "widgets", "ci.yaml", "merge_group", now, now, -1, nil, nil, actions)
+			return c.ListWorkflowRuns(ctx, "acme", "widgets", "ci.yaml", "merge_group", now, now, 0, -1, nil, actions)
 		}},
 		{"workflow runs at a head", repoPath + "/actions/workflows/ci.yaml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
 			return countActionsItems(func(decode ActionsPageDecode) error {
@@ -189,8 +237,12 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			return len(messages), err
 		}},
 		{"pull request commits", repoPath + "/pulls/7/commits", `[{"commit":{"message":"one"}}]`, `[{"commit":{"message":"two"}}]`, func(c *Client) (int, error) {
-			items, _, err := c.PullRequestCommitMessages(ctx, "acme", "widgets", 7, 5, 16<<20, func() (string, error) { return "token", nil }, nil)
-			return len(items), err
+			list, err := c.PullRequestCommits(ctx, "acme", "widgets", 7, 5, 16<<20, func() (string, error) { return "token", nil }, nil)
+			return len(list.Messages), err
+		}},
+		{"compared commits", repoPath + "/compare/main...c0ffee", `{"commits":[{"commit":{"message":"one"}}]}`, `{"commits":[{"commit":{"message":"two"}}]}`, func(c *Client) (int, error) {
+			list, err := c.CompareCommits(ctx, "acme", "widgets", "main", "c0ffee", 5, 16<<20, func() (string, error) { return "token", nil }, nil)
+			return len(list.Messages), err
 		}},
 		{"branch rules", repoPath + "/rules/branches/main", `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"one"}]}}]`, `[{"type":"code_scanning","parameters":{"code_scanning_tools":[{"tool":"two"}]}}]`, func(c *Client) (int, error) {
 			result, err := c.BranchRuleChecks(ctx, "token", "acme", "widgets", "main", 10, "", nil, nil)
@@ -417,7 +469,7 @@ func TestAnActionsListingEndsAtGitHubsCountOrAnEmptyPage(t *testing.T) {
 	}{
 		{"workflow runs", repoPath + "/actions/workflows/deploy.yml/runs", false, func(c *Client) (int, error) {
 			return count(func(decode ActionsPageDecode) error {
-				_, err := c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, -1, nil, nil, decode)
+				_, err := c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, 0, -1, nil, decode)
 				return err
 			})
 		}},

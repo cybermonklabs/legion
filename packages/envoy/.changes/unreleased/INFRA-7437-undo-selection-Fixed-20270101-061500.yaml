@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  When you undo the deletion of a word and the space in front of it, or undo and redo typing over a
+  word, your next key no longer deletes what somebody else has typed right behind it since.
+time: 2027-01-01T06:15:00Z
+custom:
+  Issue: INFRA-7437

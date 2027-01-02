@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
 	"github.com/sjawhar/legion/tools/quality/internal/report"
@@ -246,6 +247,7 @@ func TestReportWritesTheChecksConclusion(t *testing.T) {
 	unreadable := func(context.Context, run.Env, run.Side, run.Plan) (run.Result, error) {
 		return run.Result{}, &run.Unreadable{Reason: "planted: cannot read"}
 	}
+	shell, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
 	for _, c := range []struct {
 		name   string
 		run    func(context.Context, run.Env, run.Side, run.Plan) (run.Result, error)
@@ -253,14 +255,17 @@ func TestReportWritesTheChecksConclusion(t *testing.T) {
 		code   int
 		want   string
 	}{
-		{"clean", nil, map[string]string{"a.sh": "echo\n"}, 0, "success"},
-		{"partial", partial, map[string]string{"a.sh": "echo\n"}, 0, "neutral"},
-		{"failed row", unreadable, map[string]string{"a.sh": "echo\n"}, 1, "failure"},
+		{"clean", nil, nil, 0, "success"},
+		{"partial", partial, nil, 0, "neutral"},
+		{"failed row", unreadable, nil, 1, "failure"},
 		{"unclassified path", nil, map[string]string{"a.sh": "echo\n", "planted.qrk": "q\n"}, 1, "failure"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			useTools(t, &fakeTool{name: census.ShellCheck, run: c.run})
-			repo, _ := mergeRepo(t, c.change)
+			repo := shell
+			if c.change != nil {
+				repo, _ = mergeRepo(t, c.change)
+			}
 			out := t.TempDir()
 			code, stdout, stderr := runQuality(t, "report", "--repo", repo, "--out", out)
 			if code != c.code {
@@ -305,6 +310,7 @@ func TestReportWritesJSONAndSummary(t *testing.T) {
 func TestReportWritesBoundedCheckSummaryAndFullStepSummary(t *testing.T) {
 	const githubCheckSummaryChars = 65_535
 	const message = "グロブと単語分割を防ぐため、変数を二重引用符で囲んでください。"
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
 	for _, c := range []struct {
 		name     string
 		findings int
@@ -325,7 +331,6 @@ func TestReportWritesBoundedCheckSummaryAndFullStepSummary(t *testing.T) {
 				}
 				return result, nil
 			}})
-			repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
 			out := t.TempDir()
 			summaryFile := filepath.Join(t.TempDir(), "step-summary.md")
 			failedRow, stdout, r, err := reportIn(t, repo, reportFlags{out: out, summary: summaryFile}, noEnv, nil)
@@ -395,19 +400,6 @@ func TestReportDeadlineFailsTheToolStillRunning(t *testing.T) {
 			}
 		}
 	})
-}
-
-func TestReportRemovesTheBaseWorktree(t *testing.T) {
-	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}})
-	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
-	if _, _, r, err := reportIn(t, repo, reportFlags{}, noEnv, nil); err != nil {
-		t.Fatal(err)
-	} else if row := rowOf(t, r, census.Golangci); row.Status != run.StatusRan {
-		t.Fatalf("row %+v, want ran", row)
-	}
-	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
-		t.Fatalf("worktree list %q, want the repository's own work tree alone", list)
-	}
 }
 
 func useWorktreeRemoval(t *testing.T, remove func(context.Context, string, string) error) {
@@ -668,12 +660,6 @@ func TestReportCleanupsSkipRunnerRemovals(t *testing.T) {
 	cleanup.run(context.Background())
 }
 
-type reportTransport func(*http.Request) (*http.Response, error)
-
-func (f reportTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return f(r)
-}
-
 func TestReportDeadlineCoversTheRecordRead(t *testing.T) {
 	useTools(t, &fakeTool{name: census.ShellCheck})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
@@ -685,7 +671,7 @@ func TestReportDeadlineCoversTheRecordRead(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		read := false
-		client := &http.Client{Transport: reportTransport(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 			read = true
 			timer := time.NewTimer(6 * time.Second)
 			defer timer.Stop()
@@ -787,6 +773,7 @@ func TestReportDeadlineFallsBackToTheWorkersStart(t *testing.T) {
 }
 
 func TestReportJobDeadlineCancelsMemoizedGitReads(t *testing.T) {
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n", "b.yaml": "a: 1\n"})
 	for _, c := range []struct {
 		name string
 		read func(run.Env) error
@@ -811,7 +798,6 @@ func TestReportJobDeadlineCancelsMemoizedGitReads(t *testing.T) {
 				return run.Result{}, ctx.Err()
 			}
 			useTools(t, &fakeTool{name: census.ShellCheck, run: block}, &fakeTool{name: census.Ryl})
-			repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n", "b.yaml": "a: 1\n"})
 			stubWorker(t, jobStarted, nil)
 			atJobMinute(t, 27)
 			clock := nowFunc

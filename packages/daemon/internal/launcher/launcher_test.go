@@ -2,11 +2,13 @@ package launcher
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -62,20 +64,24 @@ func TestLauncherChild(t *testing.T) {
 type rig struct {
 	t        *testing.T
 	listener *daemonEnd
+	ack      shimwire.LauncherHelloAck
 	private  string
 	cancel   context.CancelFunc
 	result   chan error
 	*roleConn
 	stderr *lockedBuffer
+	root   string
 }
 
 type roleConn struct {
-	t      *testing.T
-	conn   net.Conn
-	reader *bufio.Reader
-	writer *shimwire.Writer
-	hello  shimwire.LauncherHello
-	latest shimwire.LauncherState
+	t        *testing.T
+	conn     net.Conn
+	reader   *bufio.Reader
+	writer   *shimwire.Writer
+	hello    shimwire.LauncherHello
+	latest   shimwire.LauncherState
+	ordered  *orderedReader
+	rawTaken bool
 }
 
 type lockedBuffer = testlog.Buffer
@@ -92,12 +98,18 @@ func shortTempDir(t *testing.T) string {
 
 func newSessionRig(t *testing.T, cfg Config) *rig {
 	t.Helper()
+	return newSessionRigWith(t, cfg, shimwire.LauncherHelloAck{})
+}
+
+func newSessionRigWith(t *testing.T, cfg Config, ack shimwire.LauncherHelloAck) *rig {
+	t.Helper()
 	token := ownToken("launcher-token")
 	listener := listenForLauncher(t, token)
-	private := shortTempDir(t)
+	private := cmp.Or(cfg.PrivateDir, shortTempDir(t))
 	ctx, cancel := context.WithCancel(context.Background())
-	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &lockedBuffer{}}
+	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &lockedBuffer{}, ack: ack}
 	keepRigLog(t, g.stderr)
+	cfg = launcherFor(t, cfg)
 	cfg.Connect, cfg.Token, cfg.Sandbox = "tcp://"+listener.Addr().String(), token, "legion-legion-legion-208"
 	cfg.Role, cfg.PodUID, cfg.PrivateDir, cfg.Stderr = "tester", "pod-1", g.private, g.stderr
 	go func() {
@@ -124,6 +136,55 @@ func newSessionRig(t *testing.T, cfg Config) *rig {
 	})
 	g.accept()
 	return g
+}
+
+type fastRedialClock struct{}
+
+func (fastRedialClock) Now() time.Time { return time.Now() }
+func (fastRedialClock) After(time.Duration) <-chan time.Time {
+	return time.After(10 * time.Millisecond)
+}
+
+var launcherSeams = struct {
+	sync.Mutex
+	of map[string][]func(*Config)
+}{of: map[string][]func(*Config){}}
+
+func withLauncher(t *testing.T, set func(*Config)) {
+	t.Helper()
+	name := t.Name()
+	launcherSeams.Lock()
+	defer launcherSeams.Unlock()
+	if _, held := launcherSeams.of[name]; !held {
+		t.Cleanup(func() {
+			launcherSeams.Lock()
+			defer launcherSeams.Unlock()
+			delete(launcherSeams.of, name)
+		})
+	}
+	launcherSeams.of[name] = append(launcherSeams.of[name], set)
+}
+
+func launcherFor(t *testing.T, cfg Config) Config {
+	t.Helper()
+	if cfg.redialClock == nil {
+		cfg.redialClock = fastRedialClock{}
+	}
+	var changes []func(*Config)
+	launcherSeams.Lock()
+	name := ""
+	for _, part := range strings.Split(t.Name(), "/") {
+		if name != "" {
+			name += "/"
+		}
+		name += part
+		changes = append(changes, launcherSeams.of[name]...)
+	}
+	launcherSeams.Unlock()
+	for _, change := range changes {
+		change(&cfg)
+	}
+	return cfg
 }
 
 func killGroupLedBy(pid int) {
@@ -156,7 +217,7 @@ func (g *rig) accept() shimwire.LauncherState {
 		g.t.Fatalf("reconnect hello is launcher %s, want %s again", conn.hello.LauncherID, hello.LauncherID)
 	}
 	g.roleConn = conn
-	return conn.acknowledge()
+	return conn.acknowledgeWith(g.ack)
 }
 
 func (g *roleConn) acknowledge() shimwire.LauncherState {
@@ -176,6 +237,9 @@ func (g *roleConn) acknowledgeWith(ack shimwire.LauncherHelloAck) shimwire.Launc
 
 func (g *roleConn) next() shimwire.Frame {
 	g.t.Helper()
+	if g.ordered != nil {
+		return g.nextInOrder()
+	}
 	type read struct {
 		line []byte
 		err  error
@@ -327,6 +391,7 @@ func zombie(pid int) bool {
 
 func TestAGenerationsCredentialsLiveExactlyAsLongAsItsChild(t *testing.T) {
 	t.Parallel()
+	withLauncher(t, func(cfg *Config) { cfg.redialClock = nil })
 	g := newRig(t)
 	marker := filepath.Join(t.TempDir(), "marker")
 	files := map[string]string{"LEGION_BOOT_TOKEN": "boot-7", "ENVOY_TOKEN": "envoy-7"}
@@ -435,6 +500,39 @@ func TestWriteFilesRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 	}
 }
 
+func TestCredentialWriteFailureProvesTheGenerationStartedNoProcess(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	marker := filepath.Join(t.TempDir(), "marker")
+	const generation = 8
+	bad := g.childStart(generation, marker, map[string]string{strings.Repeat("x", 256): "value"})
+	refused := g.start(bad)
+	if refused.OK || refused.Disposition != shimwire.StartNotStarted || !strings.Contains(refused.Error, "write credential") {
+		t.Fatalf("Start = %+v, want a credential write refusal that proves no process started", refused)
+	}
+	if g.latest.Child != nil || g.latest.LastExit != nil {
+		t.Fatalf("launcher state = %+v, want no child or exit", g.latest)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused generation's marker exists or could not be checked: %v", err)
+	}
+
+	older := g.start(g.childStart(generation-1, marker, nil))
+	if older.OK || !strings.Contains(older.Error, "older than generation") {
+		t.Fatalf("the earlier generation's Start = %+v, want the scope to stay at generation %d", older, generation)
+	}
+	good := g.childStart(generation, marker, nil)
+	good.ID += "-retry"
+	if got := g.start(good); !got.OK || got.RunningGeneration != generation {
+		t.Fatalf("retry Start = %+v, want generation %d running", got, generation)
+	}
+	published(t, marker)
+	if got := g.start(bad); got.OK || got.Disposition != shimwire.StartMayHaveRun {
+		t.Fatalf("replayed refusal = %+v after generation %d ran, want it to carry no absence proof", got, generation)
+	}
+	g.stop(generation)
+}
+
 func TestStartsAreIdempotentAndRefusedBeforeWriting(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -473,6 +571,28 @@ func TestStartsAreIdempotentAndRefusedBeforeWriting(t *testing.T) {
 	}
 }
 
+func TestAStartReadAfterTheStopOfItsGenerationStartsNoChild(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	g.stop(4)
+	for _, generation := range []uint64{4, 3} {
+		marker := filepath.Join(t.TempDir(), "marker")
+		got := g.start(g.childStart(generation, marker, map[string]string{"ENVOY_TOKEN": "envoy"}))
+		if want := fmt.Sprintf("generation %d was stopped", generation); got.OK || got.Error != want {
+			t.Fatalf("start of generation %d after the stop of generation 4 = %#v, want the refusal %q", generation, got, want)
+		}
+		if _, err := os.Lstat(g.generationDir(generation)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the refused start of generation %d wrote its directory: %v", generation, err)
+		}
+	}
+	marker := filepath.Join(t.TempDir(), "marker")
+	if got := g.start(g.childStart(5, marker, map[string]string{"ENVOY_TOKEN": "envoy-5"})); !got.OK || got.RunningGeneration != 5 {
+		t.Fatalf("start of generation 5 after the stop of generation 4 = %#v, want it running", got)
+	}
+	published(t, marker)
+	g.stop(5)
+}
+
 func (g *rig) told(generation uint64, expansion string, env []string, resume string) string {
 	g.t.Helper()
 	told := filepath.Join(g.t.TempDir(), "told")
@@ -500,6 +620,7 @@ func (g *rig) told(generation uint64, expansion string, env []string, resume str
 }
 
 func TestRoleLaunchKeepsPodGitConfiguration(t *testing.T) {
+	// Not parallel: t.Setenv sets the pod git configuration the launcher's child inherits.
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "include.path")
 	include := filepath.Join(t.TempDir(), "route")
@@ -530,15 +651,25 @@ func newWorkspace(t *testing.T) string {
 	return dir
 }
 
+func fleetSocketHint(roles []string) string {
+	longest := ""
+	for _, role := range roles {
+		if len(role) > len(longest) {
+			longest = role
+		}
+	}
+	return filepath.Join("roles", longest, RolePrivateDir, shimwire.GenerationDir(999), agentSocketFile)
+}
+
 type fleet struct {
-	t                     *testing.T
-	listener              *daemonEnd
-	tokens                map[string]string
-	rolesDir, home, fixed string
-	cancel                context.CancelFunc
-	result                chan error
-	stderr                *lockedBuffer
-	conns                 map[string]*roleConn
+	t                           *testing.T
+	listener                    *daemonEnd
+	tokens                      map[string]string
+	rolesDir, home, fixed, temp string
+	cancel                      context.CancelFunc
+	result                      chan error
+	stderr                      *lockedBuffer
+	conns                       map[string]*roleConn
 }
 
 func newFleet(t *testing.T, grace time.Duration, roles ...string) *fleet {
@@ -562,10 +693,10 @@ func newFleetDialed(t *testing.T, grace time.Duration, roles ...string) *fleet {
 
 func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 	t.Helper()
-	scratch := namespaceScratch(t, "")
+	scratch := namespaceScratch(t, fleetSocketHint(roles))
 	f := &fleet{
 		t: t, rolesDir: filepath.Join(scratch, "roles"), home: filepath.Join(scratch, "home"),
-		fixed: filepath.Join(scratch, "fixed"), result: make(chan error, 1), stderr: &lockedBuffer{},
+		fixed: filepath.Join(scratch, "fixed"), temp: filepath.Join(scratch, "role-tmp"), result: make(chan error, 1), stderr: &lockedBuffer{},
 		conns: map[string]*roleConn{}, tokens: map[string]string{},
 	}
 	for _, dir := range []string{f.home, filepath.Join(scratch, "home-mounts")} {
@@ -586,12 +717,13 @@ func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 	if err := os.MkdirAll(filepath.Join(f.rolesDir, RoleHomesDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	useRoleLayout(t, f.home, filepath.Join(scratch, "home-mounts"), f.fixed)
+	useRoleLayout(t, f.home, filepath.Join(scratch, "home-mounts"), f.fixed, f.temp)
 	listener := listenForLauncher(t, tokens...)
 	f.listener = listener
 	ctx, cancel := context.WithCancel(context.Background())
 	f.cancel = cancel
 	cfg.Connect, cfg.Sandbox, cfg.PodUID = "tcp://"+listener.Addr().String(), "legion-legion-legion-208", "pod-1"
+	cfg = launcherFor(t, cfg)
 	cfg.RolesDir, cfg.Roles, cfg.Stdout, cfg.Stderr = f.rolesDir, roles, f.stderr, f.stderr
 	go func() {
 		err := Run(ctx, cfg)
@@ -644,7 +776,7 @@ func (f *fleet) role(name string) *roleConn {
 }
 
 func (f *fleet) roleTmp(role, name string) string {
-	return filepath.Join(f.rolesDir, RoleHomesDir, role, "tmp", name)
+	return filepath.Join(f.temp, role, "tmp", name)
 }
 
 func (g *roleConn) awaitExit(generation uint64) shimwire.LauncherExit {
@@ -655,24 +787,40 @@ func (g *roleConn) awaitExit(generation uint64) shimwire.LauncherExit {
 	return *g.latest.LastExit
 }
 
-func (f *fleet) waitForRoleFile(path string) string {
+func (f *fleet) waitForRoleFile(role string, generation uint64, path string) string {
 	f.t.Helper()
-	var said string
-	if !testwait.Holds(waitBound(f.t), testwait.Poll, func() bool {
-		body, err := os.ReadFile(path)
-		if err != nil || len(body) == 0 {
-			return false
-		}
-		said = string(body)
-		return true
-	}) {
-		f.t.Fatalf("%s was never written; the launcher's log: %s", path, f.stderr.String())
+	said, err := f.roleFileWithin(role, generation, path, waitBound(f.t))
+	if err != nil {
+		f.t.Fatalf("role %s: %v; the launcher's log: %s", role, err, f.stderr.String())
 	}
 	return said
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
+func (f *fleet) roleFileWithin(role string, generation uint64, path string, bound time.Duration) (string, error) {
+	f.t.Helper()
+	return f.untilRole(role, generation, bound, path, func() (string, bool) {
+		body, err := os.ReadFile(path)
+		return string(body), err == nil && len(body) > 0
+	})
+}
+
+func (f *fleet) untilRole(role string, generation uint64, bound time.Duration, marker string, read func() (string, bool)) (string, error) {
+	f.t.Helper()
+	states := f.role(role).inOrder()
+	return awaitMarker(bound, marker, read, func() (shimwire.LauncherExit, bool) { return states.exitOf(generation) })
+}
+
+func (f *fleet) roleFile(path string) string {
+	f.t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil || len(body) == 0 {
+		f.t.Fatalf("%s holds %q (%v); the launcher's log: %s", path, body, err, f.stderr.String())
+	}
+	return string(body)
+}
+
 func TestAMultiRoleLauncherConnectsOncePerRoleWithThatRolesToken(t *testing.T) {
+	t.Parallel()
 	f := newFleet(t, 2*time.Second, "tester", "reviewer")
 	for _, role := range []string{"tester", "reviewer"} {
 		hello := f.role(role).hello
@@ -695,8 +843,8 @@ func TestAMultiRoleLauncherConnectsOncePerRoleWithThatRolesToken(t *testing.T) {
 	f.role("reviewer").stop(1)
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
+	t.Parallel()
 	if hello := newRig(t).hello; !hello.ResumesBySession {
 		t.Errorf("the single role's hello = %#v, want it to say it resumes a session by its id", hello)
 	}
@@ -708,8 +856,8 @@ func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
+	t.Parallel()
 	if hello := newRig(t).hello; !hello.ActsAfterGiveUp {
 		t.Errorf("the single role's hello = %#v, want it to say its guard acts again after a give-up", hello)
 	}
@@ -721,24 +869,58 @@ func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
+func TestTheLauncherHelloSaysThatItTakesAStartThroughACP(t *testing.T) {
+	t.Parallel()
+	if hello := newRig(t).hello; !hello.SendsReports || !hello.DispatchTaskStart {
+		t.Errorf("the hello = %#v, want it to say that the launcher sends saved reports to Dispatch itself "+
+			"and that its image has dispatch task start, or the daemon gives it no start through ACP", hello)
+	}
+}
+
+func TestTheLauncherSaysThatItRunsEnvoysProgramOnlyWhenItCan(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	program, text := filepath.Join(dir, "envoy-agent"), filepath.Join(dir, "text")
+	for path, mode := range map[string]os.FileMode{program: 0o755, text: 0o644} {
+		if err := os.WriteFile(path, nil, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, program, roles string
+		want                 bool
+	}{
+		{name: "the program and a roles directory", program: program, roles: dir, want: true},
+		{name: "an image without the program", program: filepath.Join(dir, "missing"), roles: dir},
+		{name: "a file that nobody can run", program: text, roles: dir},
+		{name: "no roles directory, so the agent could pass as a person", program: program},
+	} {
+		m := &manager{cfg: Config{EnvoyProgram: tc.program, RolesDir: tc.roles}, role: "implementer"}
+		if got := m.runsEnvoyProgram(); got != tc.want {
+			t.Errorf("%s: the launcher says %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	f := newFleet(t, 10*time.Second, "tester", "reviewer")
 	const beating = `while :; do /bin/date +%s%N > /tmp/beat.tmp && /bin/mv /tmp/beat.tmp /tmp/beat; /bin/sleep 0.05; done`
 	for i, role := range []string{"tester", "reviewer"} {
+		f.role(role).readInOrder()
 		got := f.role(role).start(shimwire.LauncherStart{
 			ID: "start-" + role, Generation: uint64(i + 1), Argv: []string{"/bin/sh", "-c", beating},
 		})
 		if !got.OK {
 			t.Fatalf("start of %s = %#v; the launcher's log: %s", role, got, f.stderr.String())
 		}
-		f.waitForRoleFile(f.roleTmp(role, "beat"))
+		f.waitForRoleFile(role, uint64(i+1), f.roleTmp(role, "beat"))
 	}
 
 	f.role("tester").stop(1)
-	stopped := f.waitForRoleFile(f.roleTmp("tester", "beat"))
-	running := f.waitForRoleFile(f.roleTmp("reviewer", "beat"))
+	stopped := f.roleFile(f.roleTmp("tester", "beat"))
+	running := f.waitForRoleFile("reviewer", 2, f.roleTmp("reviewer", "beat"))
 	beatAt := func(beat string) int64 {
 		at, err := strconv.ParseInt(strings.TrimSpace(beat), 10, 64)
 		if err != nil {
@@ -748,20 +930,115 @@ func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 	}
 	since := beatAt(running)
 	var beat string
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
-		beat = f.waitForRoleFile(f.roleTmp("reviewer", "beat"))
-		return time.Duration(beatAt(beat)-since) >= 500*time.Millisecond
-	}) {
-		t.Fatalf("the tester's stop ended the reviewer's child too: its beat went from %s to %s and no further", running, beat)
+	if _, err := f.untilRole("reviewer", 2, waitBound(t), "a beat half a second after "+strings.TrimSpace(running), func() (string, bool) {
+		beat = f.roleFile(f.roleTmp("reviewer", "beat"))
+		return beat, time.Duration(beatAt(beat)-since) >= 500*time.Millisecond
+	}); err != nil {
+		t.Fatalf("the tester's stop ended the reviewer's child too: its beat went from %s to %s and no further: %v", running, beat, err)
 	}
-	if again := f.waitForRoleFile(f.roleTmp("tester", "beat")); again != stopped {
+	if again := f.roleFile(f.roleTmp("tester", "beat")); again != stopped {
 		t.Fatalf("the tester's processes outlived its stop: its beat moved from %s to %s while the reviewer's beats went on for half a second", stopped, again)
 	}
 	f.role("reviewer").stop(2)
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
+func TestCredentialReplayUpdatesOnlyTheRunningSlotsOwnFiles(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	f := newFleet(t, waitBound(t), "tester", "reviewer")
+	for _, role := range []string{"tester", "reviewer"} {
+		if err := os.WriteFile(filepath.Join(f.rolesDir, role, RoleGHDir, "hosts.yml"), []byte(role+"-first"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+		keys := filepath.Join(f.rolesDir, ".broker-keys", role)
+		if err := os.MkdirAll(keys, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range map[string]string{"key.pem": role + "-key\n", "enrollment": role + "-enrollment"} {
+			if err := os.WriteFile(filepath.Join(keys, name), []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	siblingKeys := filepath.Join(f.rolesDir, ".broker-keys", "reviewer")
+	siblingBefore := filesUnder(t, siblingKeys)
+	siblingGH := filepath.Join(f.rolesDir, "reviewer", RoleGHDir)
+	ghBefore := filesUnder(t, siblingGH)
+	siblingProjection := filepath.Join(f.rolesDir, RoleCredentialsDir, "reviewer", RoleLauncherDir, LauncherTokenFile)
+	if err := os.MkdirAll(filepath.Dir(siblingProjection), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(siblingProjection, []byte("reviewer-projected-token"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	tester := f.role("tester")
+	const probe = `
+set -eu
+read_files() {
+  cat "$1" || return
+  printf '\n'
+  cat "$5" "$6" || return
+  test ! -e "$2" && test ! -e "$3" && test ! -e "$4" && test ! -e "$7" && test ! -e "$8"
+}
+snapshot() {
+  dest="$1"
+  shift
+  if ! read_files "$@" > "$dest.tmp"; then
+    printf 'missing own files or visible sibling files' > "$dest.tmp"
+  fi
+  mv "$dest.tmp" "$dest"
+}
+snapshot /tmp/before "$@"
+while [ ! -e /tmp/refresh ]; do /bin/sleep 0.01; done
+snapshot /tmp/after "$@"
+`
+	start := shimwire.LauncherStart{ID: "start", Generation: 1, Argv: []string{
+		"/bin/sh", "-c", probe, "probe", filepath.Join(f.fixed, RoleGHDir, "hosts.yml"),
+		filepath.Join(f.rolesDir, "reviewer", RoleGHDir, "hosts.yml"),
+		filepath.Join(f.rolesDir, "reviewer", RoleLauncherDir, LauncherTokenFile),
+		siblingProjection,
+		filepath.Join(f.fixed, RoleAgentSecretsDir, "key.pem"),
+		filepath.Join(f.fixed, RoleAgentSecretsDir, "enrollment"),
+		filepath.Join(siblingKeys, "key.pem"),
+		filepath.Join(siblingKeys, "enrollment"),
+	}}
+	tester.readInOrder()
+	if got := tester.start(start); !got.OK {
+		t.Fatalf("start tester: %v", got.Error)
+	}
+	if got := f.waitForRoleFile("tester", 1, f.roleTmp("tester", "before")); got != "tester-first\ntester-key\ntester-enrollment" {
+		t.Fatalf("running tester read %q before refresh, want its first GitHub file, key and enrollment only", got)
+	}
+	tokenPath := filepath.Join(f.rolesDir, "tester", RoleLauncherDir, LauncherTokenFile)
+	tokenBefore, err := os.Stat(tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh := shimwire.Raw{Type: shimwire.TypeLauncherRefreshGitHub, JSON: []byte(
+		`{"type":"launcher_refresh_github","id":"refresh","role":"reviewer","gh":{"hosts.yml":"tester-second"}}`,
+	)}
+	if answer, ok := tester.answer(refresh).(shimwire.LauncherRefreshGitHubResult); !ok || !answer.OK || answer.ID != "refresh" {
+		t.Fatalf("refresh answer %+v, want the tester's launcher to acknowledge the update", answer)
+	}
+	if after, err := os.Stat(tokenPath); err != nil || !os.SameFile(tokenBefore, after) || !tokenBefore.ModTime().Equal(after.ModTime()) {
+		t.Errorf("the running slot's GitHub refresh rewrote its launcher token: %v", err)
+	}
+	if err := os.WriteFile(f.roleTmp("tester", "refresh"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ghAfter := filesUnder(t, siblingGH); !maps.Equal(ghBefore, ghAfter) {
+		t.Fatal("the tester's refresh changed the sibling's GitHub files")
+	}
+	if got := f.waitForRoleFile("tester", 1, f.roleTmp("tester", "after")); got != "tester-second\ntester-key\ntester-enrollment" {
+		t.Fatalf("the same running tester read %q after refresh, want its new GitHub file and unchanged keys only", got)
+	}
+	if siblingAfter := filesUnder(t, siblingKeys); !maps.Equal(siblingBefore, siblingAfter) {
+		t.Fatal("the sibling's broker key or enrollment changed after the tester refreshed")
+	}
+}
+
 func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	f := newFleet(t, 10*time.Second, "tester", "reviewer")
 	if got := f.role("tester").start(shimwire.LauncherStart{
@@ -782,8 +1059,8 @@ func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheContainersStopEndsEveryRoleWithinOneStopGrace(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	grace := waitBound(t)
 	giveUp := time.Now().Add(grace)
@@ -799,13 +1076,14 @@ while :; do /bin/sleep 600 & wait; done
 		}
 	})
 	for i, role := range roles {
+		f.role(role).readInOrder()
 		got := f.role(role).start(shimwire.LauncherStart{
 			ID: "start-" + role, Generation: uint64(i + 1), Argv: []string{"/bin/sh", "-c", handler},
 		})
 		if !got.OK {
 			t.Fatalf("start of %s = %#v; the launcher's log: %s", role, got, f.stderr.String())
 		}
-		f.waitForRoleFile(f.roleTmp(role, "ready"))
+		f.waitForRoleFile(role, uint64(i+1), f.roleTmp(role, "ready"))
 	}
 
 	f.cancel()
@@ -934,6 +1212,9 @@ func TestARoleInitThatFailsBeforeItsShimIsReportedAsASetupFailure(t *testing.T) 
 		want   shimwire.LauncherExit
 	}{
 		{"role-init failed setting up", RoleInitSetupFailedExit, "", shimwire.LauncherExit{Generation: 4, Code: shimwire.LauncherExitSetupFailed}},
+		{"role-init could not prepare the checkout", RoleInitMissingCheckoutExit, "", shimwire.LauncherExit{Generation: 4, Code: shimwire.LauncherExitMissingCheckout}},
+		{"the shim exited with the same code", 0, strconv.Itoa(RoleInitMissingCheckoutExit << 8),
+			shimwire.LauncherExit{Generation: 4, Code: RoleInitMissingCheckoutExit}},
 		{"role-init panicked after its shim started", 2, "", shimwire.LauncherExit{Generation: 4, Code: 2}},
 		{"the shim exited 1", 0, strconv.Itoa(1 << 8), shimwire.LauncherExit{Generation: 4, Code: 1}},
 	} {
@@ -1120,7 +1401,6 @@ func TestTheGuardsReapLeavesItsChildrenToTheirWaits(t *testing.T) {
 		pass func(guard *pidGuard) error
 	}{
 		{"the orphan reaper's pass", func(guard *pidGuard) error { return guard.reapOrphans() }},
-		{"the drain's pass", func(guard *pidGuard) error { _, err := guard.reap(); return err }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			guard := &pidGuard{}
@@ -1165,7 +1445,7 @@ func TestControllerDrainPIDOneHelper(t *testing.T) {
 		t.Fatal("the drain helper is not PID 1")
 	}
 	guard := &pidGuard{}
-	m := &manager{cfg: Config{StopGrace: time.Second}, guard: guard}
+	m := &manager{cfg: Config{ReapOrphans: true}, guard: guard, scope: 1}
 	reaping := false
 	held := exec.Command("/bin/sh", "-c", "exit 5")
 	if _, err := guard.start(held); err != nil {
@@ -1180,7 +1460,9 @@ func TestControllerDrainPIDOneHelper(t *testing.T) {
 	awaitZombie(t, held.Process.Pid)
 	awaitZombie(t, other.Process.Pid)
 	reaping = true
-	m.cleanExitedGeneration()
+	if err := m.endScope(1); err != nil {
+		t.Fatal(err)
+	}
 	if err := waitOther(); !reapedByAnother(err) {
 		t.Errorf("the unheld child's own wait answered %v, want ECHILD or ESRCH: the drain left it unreaped", err)
 	}
@@ -1450,6 +1732,95 @@ func TestAGenerationWhoseSessionDatabaseRefusesIsNotStarted(t *testing.T) {
 	if conn, err := net.Dial("unix", filepath.Join(dir, ompsessions.SocketName)); err == nil {
 		_ = conn.Close()
 		t.Fatal("something is still listening at the refused generation's session socket")
+	}
+}
+
+func TestStopCannotProveAnAmbiguousStartEndedUntilCleanupSucceeds(t *testing.T) {
+	t.Parallel()
+	m := &manager{role: "tester", namespaced: true, private: shortTempDir(t), guard: &pidGuard{},
+		requests: map[string]request{}, cfg: Config{SessionDatabase: testDatabase, StopGrace: time.Second, StateHome: t.TempDir()}}
+	dialer := &sessionDialer{addr: idleUpstream(t), check: func() error {
+		m.commandsLeft.Store(1)
+		return errors.New("the instance refused the login")
+	}}
+	m.cfg.SessionDialer = dialer.build
+	start := shimwire.LauncherStart{ID: "start-5", Generation: 5, Argv: []string{"/bin/true"}}
+	refused := m.start(t.Context(), start, startMark{})
+	if refused.OK || refused.Disposition != shimwire.StartMayHaveRun || !strings.Contains(refused.Error, errCommandLeft.Error()) {
+		t.Fatalf("Start = %+v, want refused with a command left in its scope", refused)
+	}
+
+	stop := shimwire.LauncherStop{ID: "first-proof", Generation: start.Generation, ProveScope: true, GraceMs: 1}
+	if result := m.stop(stop); result.OK || result.ScopeEnded || !strings.Contains(result.Error, errCommandLeft.Error()) {
+		t.Fatalf("Stop with a command left = %+v, want no scope proof", result)
+	}
+
+	m.commandsLeft.Store(0)
+	stop.ID = "second-proof"
+	if result := m.stop(stop); !result.OK || !result.ScopeEnded {
+		t.Fatalf("Stop after the command left = %+v, want scope proof", result)
+	}
+}
+
+func TestAResumeLookupFailureProvesTheAgentDidNotStart(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	marker := filepath.Join(t.TempDir(), "child")
+	command := g.childStart(5, marker, nil)
+	command.ResumeSession = "a73401a7-e801-46bd-b838-000000000001"
+	command.Argv = append(command.Argv, "--resume="+command.ResumeSession)
+	command.Env = append(command.Env, ompsessions.DSNFileVariable+"="+filepath.Join(t.TempDir(), "missing-dsn"))
+
+	got := g.start(command)
+	if got.OK || got.Session != shimwire.SessionStoreUnreachable || got.Disposition != shimwire.StartNotStarted {
+		t.Fatalf("start result = %+v, want a session store refusal proving no process started", got)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the child marker exists or could not be inspected: %v", err)
+	}
+	if _, err := os.Lstat(g.generationDir(5)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused generation's directory survived: %v", err)
+	}
+}
+
+func TestADirectoryThatCannotBeRemovedLeavesNoStartUndecided(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	dsn := filepath.Join(t.TempDir(), "dsn")
+	if err := syscall.Mkfifo(dsn, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "child")
+	command := g.childStart(5, marker, nil)
+	command.ResumeSession = "a73401a7-e801-46bd-b838-000000000001"
+	command.Argv = append(command.Argv, "--resume="+command.ResumeSession)
+	command.Env = append(command.Env, ompsessions.DSNFileVariable+"="+dsn)
+
+	away := g.private + ".away"
+	blocked := make(chan error, 1)
+	go func() {
+		asked, err := os.OpenFile(dsn, os.O_WRONLY, 0)
+		if err != nil {
+			blocked <- err
+			return
+		}
+		blocked <- errors.Join(os.Rename(g.private, away), os.WriteFile(g.private, nil, 0o600), asked.Close())
+	}()
+	got := g.start(command)
+	if err := testwait.Receive(t, "the private directory to be out of reach", blocked); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Remove(g.private), os.Rename(away, g.private)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(g.generationDir(5)); err != nil {
+		t.Fatalf("the generation's directory was removed (%v), so this proves nothing", err)
+	}
+	if got.OK || !strings.Contains(got.Error, g.private) || got.Disposition != shimwire.StartNotStarted {
+		t.Fatalf("start result = %+v, want a refusal that names the directory and proves no process started", got)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the child marker exists or could not be inspected: %v", err)
 	}
 }
 
@@ -1857,4 +2228,8 @@ func TestTheSessionConnectionFileIsTheAgentsSpellingAndCarriesNoPassword(t *test
 		t.Fatalf("the connection file signs in as %q, want %q", parsed.User.Username(), testDatabase.User)
 	}
 	g.stop(3)
+}
+
+func testDialTCP(ctx context.Context, address string) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, "tcp", address)
 }

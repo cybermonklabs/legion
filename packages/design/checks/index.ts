@@ -1,6 +1,4 @@
 export {
-  type BuiltColorValues,
-  builtColorValues,
   linkedStylesheets,
   rootTokenNames,
   type SchemeTokenNames,
@@ -16,13 +14,12 @@ export {
   readBuiltStyles,
   sourceTokenNames,
 } from "./classes-in-build-css";
+export { colorRoles, rolesReadIn } from "./color-roles";
 export {
   contrastPairKey,
   contrastRatio,
-  contrastRatioSrgb,
   type Oklch,
   oklchToSrgb8,
-  type Rgb8,
   type SwatchPair,
   scanTextOnBackground,
   type TextOnBackgroundFinding,
@@ -41,8 +38,7 @@ export {
   withoutComments,
 } from "./css-source";
 export { type DesignViolation, designRuleNames, designViolations } from "./design-rules";
-export { fontSha256 } from "./font-hash";
-export { type DefinitionMark, duplicateControlFiles, markScan } from "./one-definition";
+export { type DefinitionMark, markScan } from "./one-definition";
 export {
   COLOR_FAMILIES,
   collectTypeScriptSources,

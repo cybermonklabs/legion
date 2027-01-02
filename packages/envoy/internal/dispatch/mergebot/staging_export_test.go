@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// StagingStepForTest exercises one staging step without the outer outcome rate claim.
 func StagingStepForTest(ctx context.Context, b *Bot, repo string) { b.stageStep(ctx, repo) }
 
 func StagingEvaluationForTest(b *Bot, repo string, snapshot mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
@@ -23,13 +22,32 @@ func StagingEvaluationForTest(b *Bot, repo string, snapshot mergewindow.Snapshot
 
 func RecordGroupForTest(ctx context.Context, b *Bot, repo string) bool {
 	b.init()
-	return b.recordGroup(ctx, repo, b.latest[repo])
+	_, err := b.recordGroup(ctx, repo, b.latest[repo], groupWaits{})
+	return err == nil
 }
 
 func ExpireStagingRefusalLogForTest(b *Bot, repo, permission string) {
 	b.stagingLogs.mu.Lock()
 	defer b.stagingLogs.mu.Unlock()
 	b.stagingLogs.refused[repo+"\x00"+permission] = time.Now().Add(-time.Hour)
+}
+
+// RulesRetryAtForTest is the time the bot asks again for the rules of repo's default branch after
+// its last read of them failed, zero where none failed.
+func RulesRetryAtForTest(b *Bot, repo string) time.Time { return b.rulesFailures[repo].until }
+
+// A GitHub tester's push still unbound StagingStallAfter after its send stalls. A build tester
+// binds no GitHub run, so its sent push stays unbound while its build runs and must not stall.
+func TestStagingUnboundSendStallsOnlyAGitHubTester(t *testing.T) {
+	t.Parallel()
+	sent := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, tester := range []string{TesterGitHub, "", TesterBuild} {
+		s := Staging{SHA: "sha", Tester: tester, Pushes: []StagingPush{{N: 1, SentAt: sent}}}
+		got := stagingStallReason(s, sent.Add(StagingStallAfter))
+		if want := tester != TesterBuild; (got != "") != want {
+			t.Errorf("tester %q: stall reason %q at StagingStallAfter after an unbound send, want a stall %t", tester, got, want)
+		}
+	}
 }
 
 func TestMergeBotStagingSplitsAtTheNearestWholeUnitBoundary(t *testing.T) {
@@ -68,7 +86,6 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 	if got := strings.Count(logs.String(), "Contents: write"); got != 3 {
 		t.Fatalf("expired permission log = %d: %s", got, logs.String())
 	}
-	// Each permission keeps its own hour: a logged Contents refusal does not hide an Actions one.
 	for range 2 {
 		b.logTokenRefusal("acme/widgets", "Actions: write", errors.New("refused"))
 	}
@@ -77,23 +94,16 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 	}
 }
 
-// A run without ci-ok, or whose ci-ok did not run at the staging head, is incomplete: it cannot
-// reach cause-based landing. The run's own private-names decides nothing either way.
 func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *testing.T) {
 	t.Parallel()
 	for _, jobs := range [][]RunJob{
-		{{Name: PrivateNamesCheck, Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
+		{{Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
 		{{Name: CIOKCheck, HeadSHA: "other", Status: "completed", Conclusion: "failure"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
-		{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}, {Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}},
+		{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
 	} {
 		if got := judgeRun(jobs, "sha"); got != RunIncomplete {
 			t.Fatalf("missing mandatory work can reach cause-based landing: %s", got)
 		}
-	}
-	// The control: ci-ok at the head decides, and a failed private-names beside it does not.
-	if got := judgeRun([]RunJob{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
-		{Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}}, "sha"); got != RunGreen {
-		t.Fatalf("a green ci-ok beside a failed private-names = %s, want green", got)
 	}
 }
 
@@ -149,20 +159,23 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		jobs []RunJob
 		want RunState
 	}{
-		{"push run gates", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "success"), job("test-arm64 (1)", "success")}, RunGreen},
+		{"completed push jobs", []RunJob{job(CIOKCheck, "success"), job("test-arm64 (1)", "success")}, RunGreen},
 		{"ci-ok alone", []RunJob{job(CIOKCheck, "success")}, RunGreen},
+		{"failed job beside ci-ok", []RunJob{job(CIOKCheck, "success"), job("test-arm64 (1)", "failure")}, RunRed},
+		{"unfinished job beside ci-ok", []RunJob{job(CIOKCheck, "success"), {Name: "test-arm64 (1)", Status: "in_progress"}}, RunIncomplete},
+		{"failed ci-ok", []RunJob{job(CIOKCheck, "failure")}, RunRed},
 		{"one-job workflow passes", []RunJob{job("ci", "success")}, RunGreen},
 		{"one-job workflow fails", []RunJob{job("ci", "failure")}, RunRed},
-		{"one-job workflow skipped", []RunJob{job("ci", "skipped")}, RunIncomplete},
+		{"one-job workflow skipped", []RunJob{job(CICheck, "skipped")}, RunIncomplete},
+		{"one-job verdict at another head", []RunJob{{Name: CICheck, HeadSHA: "other", Status: "completed", Conclusion: "success"}}, RunIncomplete},
+		{"one-job verdict with no head", []RunJob{{Name: CICheck, Status: "completed", Conclusion: "success"}}, RunIncomplete},
 		{"ci from another workflow layout", []RunJob{job("ci", "success"), job("lint", "success")}, RunIncomplete},
 		{"legacy verdict cannot be replaced by ci", []RunJob{job(CIOKCheck, "skipped"), job("ci", "success")}, RunIncomplete},
-		{"failed private names", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "failure")}, RunGreen},
-		{"failed ci-ok", []RunJob{job(CIOKCheck, "failure"), job(PrivateNamesCheck, "success")}, RunRed},
 		{"wrong sole job cannot pass", []RunJob{job("ci (dispatch)", "success")}, RunIncomplete},
-		{"dispatch gates", []RunJob{job("ci-ok (dispatch)", "success"), job("private-names (dispatch)", "success")}, RunIncomplete},
-		{"push-mode gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success")}, RunIncomplete},
-		{"ci-ok at another head", []RunJob{at("other"), job(PrivateNamesCheck, "success")}, RunIncomplete},
-		{"ci-ok with no head", []RunJob{at(""), job(PrivateNamesCheck, "success")}, RunIncomplete},
+		{"dispatch verdict", []RunJob{job("ci-ok (dispatch)", "success")}, RunIncomplete},
+		{"push-mode verdict", []RunJob{job("ci-ok (staging)", "success")}, RunIncomplete},
+		{"ci-ok at another head", []RunJob{at("other")}, RunIncomplete},
+		{"ci-ok with no head", []RunJob{at("")}, RunIncomplete},
 		{"two ci-ok jobs", []RunJob{job(CIOKCheck, "success"), job(CIOKCheck, "success")}, RunIncomplete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -170,6 +183,92 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 				t.Fatalf("judgeRun = %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestStagingCIIndexAndVerdictWithPackageJobs(t *testing.T) {
+	t.Parallel()
+	ci := RunJob{Name: "ci", HeadSHA: "sha", Status: "completed", Conclusion: "success", Steps: 4}
+	prepare := RunJob{Name: "prepare-packages", HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}
+	part := RunJob{Name: "package-part", HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}
+	rollup := RunJob{Name: "ci-ok", HeadSHA: "sha", Status: "completed", Conclusion: "success"}
+	other := RunJob{Name: "lint", HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}
+	for _, test := range []struct {
+		name string
+		jobs []RunJob
+		want int
+	}{
+		{"sole ci", []RunJob{ci}, 0},
+		{"ci first", []RunJob{ci, prepare, part}, 0},
+		{"ci middle", []RunJob{part, ci, prepare}, 1},
+		{"ci last", []RunJob{prepare, part, ci}, 2},
+		{"no jobs", nil, -1},
+		{"no ci", []RunJob{prepare, part}, -1},
+		{"missing prepare", []RunJob{ci, part}, -1},
+		{"missing part", []RunJob{ci, prepare}, -1},
+		{"duplicate prepare", []RunJob{ci, prepare, prepare}, -1},
+		{"duplicate part", []RunJob{ci, part, part}, -1},
+		{"duplicate ci", []RunJob{ci, ci, part}, -1},
+		{"unknown skipped job", []RunJob{ci, other, part}, -1},
+		{"extra skipped job", []RunJob{ci, prepare, part, other}, -1},
+		{"mixed verdicts", []RunJob{ci, rollup}, -1},
+		{"rollup in place of ci", []RunJob{rollup, prepare, part}, -1},
+		{"extra rollup", []RunJob{ci, prepare, part, rollup}, -1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := StagingCIIndex(test.jobs); got != test.want {
+				t.Fatalf("StagingCIIndex = %d, want %d", got, test.want)
+			}
+			want := RunGreen
+			if test.want < 0 {
+				want = RunIncomplete
+			}
+			if got := judgeRun(test.jobs, "sha"); got != want {
+				t.Fatalf("judgeRun = %s, want %s", got, want)
+			}
+		})
+	}
+	for _, change := range []struct {
+		name string
+		edit func(*RunJob)
+	}{
+		{"unfinished", func(job *RunJob) { job.Status = "in_progress" }},
+		{"passed", func(job *RunJob) { job.Conclusion = "success" }},
+		{"neutral", func(job *RunJob) { job.Conclusion = "neutral" }},
+		{"failed", func(job *RunJob) { job.Conclusion = "failure" }},
+		{"no conclusion", func(job *RunJob) { job.Conclusion = "" }},
+		{"has steps", func(job *RunJob) { job.Steps = 1 }},
+		{"different head", func(job *RunJob) { job.HeadSHA = "other" }},
+		{"missing head", func(job *RunJob) { job.HeadSHA = "" }},
+	} {
+		for _, index := range []int{0, 2} {
+			jobs := []RunJob{prepare, ci, part}
+			t.Run(jobs[index].Name+"/"+change.name, func(t *testing.T) {
+				change.edit(&jobs[index])
+				if StagingCIIndex(jobs) != -1 || judgeRun(jobs, "sha") != RunIncomplete {
+					t.Fatalf("accepted malformed placeholder: %+v", jobs[index])
+				}
+			})
+		}
+	}
+	jobs := []RunJob{prepare, ci, part}
+	for index := range jobs {
+		jobs[index].HeadSHA = ""
+	}
+	if StagingCIIndex(jobs) != -1 {
+		t.Fatal("accepted three jobs without a head")
+	}
+	jobs = []RunJob{prepare, ci, part}
+	if judgeRun(jobs, "other") != RunIncomplete {
+		t.Fatal("accepted ci from a different staging head")
+	}
+	jobs[1].Conclusion = "failure"
+	if judgeRun(jobs, "sha") != RunRed {
+		t.Fatal("lost the ci failure")
+	}
+	jobs[1].Conclusion, jobs[1].Steps = "skipped", 0
+	if judgeRun(jobs, "sha") != RunIncomplete {
+		t.Fatal("accepted a skipped ci with skipped package jobs")
 	}
 }
 

@@ -22,16 +22,25 @@ def split_dsn(dsn):
     It splits as libpq does (fe-connect.c, conninfo_uri_parse_options): the credentials run to the
     first @ before the first /, and the password is what follows their first :, an empty one being
     none; a `password=` in the query string, its name percent-decoded, is a password too, is taken
-    out with its &, and the last one wins. Every other byte of the DSN is kept as it is. It refuses,
+    out with its &, and the last one wins. The raw spaces around a name or a password are dropped
+    before it is percent-decoded, as libpq 18 does and 17 does not. Every other byte of the DSN is
+    kept as it is. It refuses,
     with a `SystemExit` that names the fault and prints nothing of the DSN, what libpq refuses in a
-    password (a % that starts no %XX escape, and %00), a host whose [ has no ] or whose ] is
-    followed by anything but :, /, ? or ,, a raw @ in the hosts (the text past a password's raw @,
+    password (a % that starts no %XX escape, %00, or an interior raw space), an extra raw = in a
+    query password, an empty query parameter beside a removed password, a host whose [ has no ]
+    or whose ] is followed by anything but :, /, ? or ,, a raw @ in the hosts (the text past a password's raw @,
     which libpq would print in its host error), an @ between the first / and the ? (a password's
     raw /, which leaves libpq no credentials, so it reads the user as the host and the password's
-    head as the port, and prints that), and any DSN but a postgres:// or postgresql:// URL,
+    head as the port, and prints that), a raw ? in the user name, or one before the @ with a = or &
+    after it (a query password's raw @, which libpq reads as the end of the credentials, so the
+    password's tail becomes the host), an `sslpassword=` in the query string (libpq reads it from no
+    environment variable), a supplied password with any decoded `service` query key, a removal
+    that changes the authority, and any DSN but a postgres:// or postgresql:// URL,
     since a key=value string can hold a password this does not take out. The same rules are the
-    shell's packages/envoy/scripts/lib/pg-url.sh and the TypeScript packages/dispatch/e2e/pg-url.ts,
-    which change with this one.
+    TypeScript packages/dispatch/e2e/pg-url.ts, the Go packages/envoy/pgdsn's WithoutPassword and
+    the shell's packages/envoy/scripts/lib/pg-url.sh, which change with this one. Two rules
+    differ: the shell takes a raw ? in the user name, as psql does, and the TypeScript one refuses a
+    password that is not UTF-8.
     """
     scheme, separator, rest = dsn.partition("://")
     if not separator or scheme not in ("postgres", "postgresql"):
@@ -47,7 +56,11 @@ def split_dsn(dsn):
         credentials, _, location = rest.partition("@")
         user = credentials + "@"
         name, colon, given = credentials.partition(":")
+        if "?" in name or ("?" in credentials and re.search(r"[=&]", credentials.partition("?")[2])):
+            _refuse("a raw ? before @ makes the user information ambiguous; encode it as %3F")
         if colon and given:
+            if " " in given.strip(" "):
+                _refuse("its password holds an interior raw space; encode it as %20")
             password = _decode(given, "its password")
             user = name + "@"
 
@@ -79,16 +92,33 @@ def split_dsn(dsn):
     head = location[: len(location) - len(tail)]
     kept = []
     removed = False
+    service = False
     for param in tail[1:].split("&") if tail else []:
         key, equals, value = param.partition("=")
-        if equals and _valid(key) and urllib.parse.unquote(key) == "password":
+        name = urllib.parse.unquote(key.strip(" ")) if equals and _valid(key) else ""
+        if name == "sslpassword":
+            _refuse("sslpassword cannot be passed separately from the URL")
+        if name == "service":
+            service = True
+        if name == "password":
+            if "=" in value:
+                _refuse("its query string's password holds a raw =; encode it as %3D")
+            if " " in value.strip(" "):
+                _refuse("its query string's password holds an interior raw space; encode it as %20")
             password = _decode(value, "its query string's password")
             removed = True
         else:
             kept.append(param)
+    if password is not None and service:
+        _refuse("a URL password and a service cannot be used together")
     if removed:
+        if tail.startswith("?&") or "&&" in tail:
+            _refuse("its query string holds an empty parameter")
         tail = "?" + "&".join(kept) if kept else ""
-    return f"{scheme}://{user}{head}{tail}", password
+    bare = f"{user}{head}{tail}"
+    if not user and "@" in bare.partition("/")[0]:
+        _refuse("removing its password changes its authority")
+    return f"{scheme}://{bare}", password
 
 
 def _valid(text):
@@ -96,6 +126,7 @@ def _valid(text):
 
 
 def _decode(text, what):
+    text = text.strip(" ")
     if not _valid(text):
         _refuse(f"{what} holds a % that starts no %XX escape, or %00")
     return os.fsdecode(urllib.parse.unquote_to_bytes(text))
@@ -111,10 +142,13 @@ def run(dsn, *arguments, label="psql", limit=2000, tolerate=False):
     A non-zero return raises `SystemExit` reading "<label>: <stderr>", unless tolerate. label is
     what that line calls this call and limit bounds the stderr it quotes (None quotes all of it):
     both are the caller's, because these lines are the harness's own failure messages. A DSN with
-    no password reaches psql whole, and psql keeps the caller's own `PGPASSWORD`.
+    no password reaches psql whole, and psql keeps the caller's own `PGPASSWORD`. A URL password
+    with any exported `PGSERVICE` is refused because even an empty value selects a service.
     """
     url, password = split_dsn(dsn)
     env = None if password is None else {**os.environ, "PGPASSWORD": password}
+    if env is not None and "PGSERVICE" in env:
+        _refuse("a URL password and PGSERVICE cannot be used together")
     result = subprocess.run(
         ["psql", url, "-v", "ON_ERROR_STOP=1", *arguments], capture_output=True, text=True, env=env
     )

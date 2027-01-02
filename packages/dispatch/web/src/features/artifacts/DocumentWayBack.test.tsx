@@ -1,23 +1,26 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
+import type { Artifact, IssueDetails } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
-
+import { documentRow } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { tabComesBackTo } from "../../__tests__/held-press";
 import { details } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { Artifact, IssueDetails } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { ArtifactHeader } from "./ArtifactHeader";
 import { DeletedDocument } from "./DeletedDocument";
 
@@ -63,17 +66,23 @@ function toolbar(): DocumentToolbar {
   };
 }
 
-test("Name version says it is busy while the version is named", () => {
+function namingHeader() {
   const artifact = document({ primary: true });
   const client = new QueryClient();
-  const header = (isNamingVersion: boolean) => (
+  const requestNamedVersion = mock(() => {});
+  const header = (state: { isClosed?: boolean; isNamingVersion?: boolean }) => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <ArtifactHeader
           artifact={artifact}
           highlight={false}
+          isClosed={state.isClosed}
           showVersionPicker={false}
-          toolbar={{ ...toolbar(), isNamingVersion }}
+          toolbar={{
+            ...toolbar(),
+            isNamingVersion: state.isNamingVersion ?? false,
+            requestNamedVersion,
+          }}
           version={undefined}
         >
           {null}
@@ -81,13 +90,53 @@ test("Name version says it is busy while the version is named", () => {
       </MemoryRouter>
     </QueryClientProvider>
   );
-  const view = render(header(false));
+  return { header, requestNamedVersion };
+}
+
+test("Name version says it is busy while the version is named, and a press then asks for no other name", async () => {
+  const user = userEvent.setup();
+  const { header, requestNamedVersion } = namingHeader();
+  const view = render(header({}));
   try {
     const opener = screen.getByRole("button", { name: "Name version" });
-    view.rerender(header(true));
+    await user.click(opener);
+    expect(requestNamedVersion).toHaveBeenCalledTimes(1);
+
+    view.rerender(header({ isNamingVersion: true }));
     expect(opener.textContent).toBe("Naming…");
     expect(opener).toHaveAccessibleName("Naming…");
     expect(opener).toHaveAttribute("aria-disabled", "true");
+    expect(opener).toHaveFocus();
+    await user.click(opener);
+    await user.keyboard("{Enter}");
+    expect(requestNamedVersion).toHaveBeenCalledTimes(1);
+    expect(await tabComesBackTo(user, opener)).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on a closed issue Name version takes the focus and says why it is refused, and a press opens no dialog", async () => {
+  const user = userEvent.setup();
+  const { header, requestNamedVersion } = namingHeader();
+  const view = render(header({ isClosed: true }));
+  try {
+    const opener = screen.getByRole("button", { name: "Name version" });
+    act(() => opener.focus());
+    expect(opener).toHaveFocus();
+    expect(opener).toHaveAttribute("aria-disabled", "true");
+    expect(opener).toHaveAccessibleDescription(
+      "This issue is closed. Reopen it to name a version."
+    );
+    expect(opener).toHaveAttribute("title", "This issue is closed. Reopen it to name a version.");
+
+    await user.keyboard("{Enter}");
+    await user.click(opener);
+    expect(
+      requestNamedVersion,
+      "a refused press asked for the naming dialog"
+    ).not.toHaveBeenCalled();
+    expect(await tabComesBackTo(user, opener)).toBe(false);
   } finally {
     view.unmount();
   }
@@ -163,7 +212,7 @@ test("the correction sends the rename and shows the new title with no reload", a
   );
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) => {
     stored = { ...stored, name: input.name };
-    return Promise.resolve(stored);
+    return Promise.resolve(documentRow(stored));
   });
   const view = renderPage(documentPath);
 
@@ -221,7 +270,7 @@ test("correcting the title back to one a stopped correction carried goes under i
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
     Promise.resolve([stored])
   );
-  const answers = new Map<string, Artifact>();
+  const answers = new Map<string, ArtifactV2>();
   const held = heldAnswers();
   let answering = false;
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input, bounds) => {
@@ -229,13 +278,13 @@ test("correcting the title back to one a stopped correction carried goes under i
     let answer = answers.get(key);
     if (answer === undefined) {
       stored = { ...stored, name: input.name };
-      answer = stored;
+      answer = documentRow(stored);
       answers.set(key, answer);
     }
     return answering
       ? held.answer(() => answer)
       : Promise.reject(
-          new NetworkError("/api/v1/artifacts/artifact-1", new TypeError("Failed to fetch"))
+          new NetworkError("/api/v2/artifacts/artifact-1", new TypeError("Failed to fetch"))
         );
   });
   const view = renderPage(documentPath);
@@ -271,45 +320,49 @@ test("correcting the title back to one a stopped correction carried goes under i
   }
 });
 
-test("a stopped correction reads the document again, so the heading shows the title Dispatch holds", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  let stored = document();
-  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
-    Promise.resolve([stored])
-  );
-  const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) => {
-    stored = { ...stored, name: input.name };
-    return Promise.reject(
-      new NetworkError("/api/v1/artifacts/artifact-1", new TypeError("Failed to fetch"))
+test.each(lateEndings)(
+  "a correction %s reads the document again, so the heading shows the title Dispatch holds",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    let stored = document();
+    const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+      Promise.resolve([stored])
     );
-  });
-  const view = renderPage(documentPath);
-  view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) => {
+      stored = { ...stored, name: input.name };
+      return Promise.reject(
+        new NetworkError("/api/v2/artifacts/artifact-1", new TypeError("Failed to fetch"))
+      );
+    });
+    const view = renderPage(documentPath);
+    view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
-  try {
-    await screen.findByRole("heading", { name: "Lauch notes" });
-    await user.click(screen.getByRole("button", { name: "Correct title" }));
-    await saveTitle(user, "Launch notes");
-    await stopTheLateWrite(view.queryClient);
+    try {
+      await screen.findByRole("heading", { name: "Lauch notes" });
+      await user.click(screen.getByRole("button", { name: "Correct title" }));
+      await saveTitle(user, "Launch notes");
+      await end(view.queryClient, renameArtifact);
 
-    expect(stored.name).toBe("Launch notes");
-    expect(screen.getByRole("heading", { name: "Launch notes" })).not.toBeNull();
-    const said = screen
-      .getByRole("form", { name: "Correct title" })
-      .querySelector('[role="alert"]');
-    expect(said?.textContent).toBe(
-      "Dispatch has not confirmed the title “Launch notes”: it may have been saved. The heading " +
-        "reads the title again from Dispatch: where it does not show this one, Save sends it " +
-        "again as a new correction."
-    );
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    renameArtifact.mockRestore();
-    realClock();
+      expect(stored.name).toBe("Launch notes");
+      expect(screen.getByRole("heading", { name: "Launch notes" })).not.toBeNull();
+      const said = screen
+        .getByRole("form", { name: "Correct title" })
+        .querySelector('[role="alert"]');
+      expect(said?.textContent).toBe(
+        stoppedWriteNote("the title “Launch notes”", "saved", {
+          anew: "The heading reads the title again from Dispatch: where it does not show this one, Save sends it again as a new correction.",
+          stopped,
+        })
+      );
+    } finally {
+      view.unmount();
+      listArtifacts.mockRestore();
+      renameArtifact.mockRestore();
+      realClock();
+    }
   }
-});
+);
 
 test("a refused correction shows the server's own sentence", async () => {
   const user = userEvent.setup();
@@ -523,7 +576,7 @@ test("a refused delete shows the server's own sentence in the dialog and the doc
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
     expect(screen.getByRole("dialog", { name: "Delete Lauch notes?" })).toBe(dialog);
-    expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
+    expect(screen.getByRole("heading", { hidden: true, name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -546,7 +599,7 @@ test("a delete refused as deleted shows the server's words in the dialog", async
     const dialog = await deleteThrough(user);
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
-    expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
+    expect(screen.getByRole("heading", { hidden: true, name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -574,6 +627,11 @@ test("while the delete is out, the dialog stays open and its Delete is held", as
     const held = within(dialog).getByRole("button", { name: "Deleting…" });
     expect(held).toHaveAttribute("aria-disabled", "true");
     expect(held).not.toBeDisabled();
+    const opener = screen
+      .getAllByRole("button", { hidden: true, name: "Deleting…" })
+      .find((button) => !dialog.contains(button));
+    expect(opener).toHaveAttribute("aria-disabled", "true");
+    expect(opener).toHaveAttribute("aria-busy", "true");
     await user.click(held);
     expect(deleteArtifact).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("dialog", { name: "Delete Lauch notes?" })).toBe(dialog);
@@ -601,7 +659,7 @@ test("Delete after a stopped delete that landed takes the not-found as done", as
     if (!answering) {
       stored = [];
       return Promise.reject(
-        new NetworkError("/api/v1/artifacts/artifact-1", new TypeError("Failed to fetch"))
+        new NetworkError("/api/v2/artifacts/artifact-1", new TypeError("Failed to fetch"))
       );
     }
     if (stored.length === 0) {
@@ -729,7 +787,7 @@ test("a correction that lands with the focus still in its form gives the focus b
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) =>
     held.answer(() => {
       stored = { ...stored, name: input.name };
-      return stored;
+      return documentRow(stored);
     })
   );
   const view = renderPage(documentPath);
@@ -755,6 +813,45 @@ test("a correction that lands with the focus still in its form gives the focus b
   }
 });
 
+test("the title form's Cancel keeps the focus and closes nothing while the correction is out", async () => {
+  const user = userEvent.setup();
+  let stored = document();
+  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+    Promise.resolve([stored])
+  );
+  const held = heldAnswers();
+  const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) =>
+    held.answer(() => {
+      stored = { ...stored, name: input.name };
+      return documentRow(stored);
+    })
+  );
+  const view = renderPage(documentPath);
+
+  try {
+    await screen.findByRole("heading", { name: "Lauch notes" });
+    await user.click(screen.getByRole("button", { name: "Correct title" }));
+    await saveTitle(user, "Launch notes");
+    await waitFor(() => expect(renameArtifact).toHaveBeenCalledTimes(1));
+
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveAttribute("aria-disabled", "true");
+    await user.click(cancel);
+    await user.keyboard("{Enter}");
+    expect(cancel).toHaveFocus();
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Launch notes");
+
+    await held.give();
+    expect(await screen.findByRole("heading", { name: "Launch notes" })).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Correct title" })).toHaveFocus();
+    expect(renameArtifact).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    renameArtifact.mockRestore();
+  }
+});
+
 test("a correction that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();
   let stored: Artifact[] = [document(), releaseNotes];
@@ -766,7 +863,7 @@ test("a correction that lands after a live update took away the control the read
     held.answer(() => {
       const renamed = document({ name: input.name });
       stored = stored.map((each) => (each.id === renamed.id ? renamed : each));
-      return renamed;
+      return documentRow(renamed);
     })
   );
   const view = renderPage(documentPath);
@@ -814,12 +911,12 @@ test("after a stopped correction, the next document's page shows none of it and 
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((id, input) => {
     if (!answering) {
       return Promise.reject(
-        new NetworkError(`/api/v1/artifacts/${id}`, new TypeError("Failed to fetch"))
+        new NetworkError(`/api/v2/artifacts/${id}`, new TypeError("Failed to fetch"))
       );
     }
     stored = stored.map((each) => (each.id === id ? { ...each, name: input.name } : each));
     const renamed = stored.find((each) => each.id === id) ?? releaseNotes;
-    return held.answer(() => renamed);
+    return held.answer(() => documentRow(renamed));
   });
   const view = renderPage(documentPath);
   view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -866,41 +963,44 @@ test("after a stopped correction, the next document's page shows none of it and 
 });
 
 // If this test fails because it is brittle, delete it.
-test("a delete the reader stopped says Delete makes it again, not that it failed", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
-  const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
-    new NetworkError("/api/v1/artifacts/artifact-1", new TypeError("Failed to fetch"))
-  );
-  const view = renderPage(documentPath);
-  view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-
-  try {
-    await screen.findByRole("heading", { name: "Lauch notes" });
-    const dialog = await deleteThrough(user);
-    await stopTheLateWrite(view.queryClient);
-
-    expect(within(dialog).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the delete of “Lauch notes”", "made", {
-        again: "Delete",
-        method: "DELETE",
-        stopped: new SendStoppedError(),
-      })
+test.each(lateEndings)(
+  "a delete %s says Delete makes it again, not that it failed",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+    const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
+      new NetworkError("/api/v2/artifacts/artifact-1", new TypeError("Failed to fetch"))
     );
-    expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    deleteArtifact.mockRestore();
-    realClock();
+    const view = renderPage(documentPath);
+    view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+
+    try {
+      await screen.findByRole("heading", { name: "Lauch notes" });
+      const dialog = await deleteThrough(user);
+      await end(view.queryClient, deleteArtifact);
+
+      expect(within(dialog).getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the delete of “Lauch notes”", "made", {
+          again: "Delete",
+          method: "DELETE",
+          stopped,
+        })
+      );
+      expect(screen.getByRole("heading", { hidden: true, name: "Lauch notes" })).not.toBeNull();
+    } finally {
+      view.unmount();
+      listArtifacts.mockRestore();
+      deleteArtifact.mockRestore();
+      realClock();
+    }
   }
-});
+);
 
 test("a closed issue refuses the correction and the delete on the document's own page", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
-  const renameArtifact = spyOn(api, "renameArtifact").mockResolvedValue(document());
+  const renameArtifact = spyOn(api, "renameArtifact").mockResolvedValue(documentRow(document()));
   const deleteArtifact = spyOn(api, "deleteArtifact").mockResolvedValue(undefined);
   const view = renderPage(documentPath, true);
 

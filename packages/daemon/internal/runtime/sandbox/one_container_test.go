@@ -64,25 +64,16 @@ func TestAnIssuePodRunsEveryRoleInOneContainer(t *testing.T) {
 		byName[m.Name]++
 	}
 	for _, role := range claim.Roles {
-		dir := "/var/run/legion/roles/" + string(role)
-		for _, mount := range []struct {
-			path, volume string
-			readOnly     bool
-		}{
-			{dir + "/launcher", "launcher-" + string(role), true},
-			{dir + "/gh", "gh-" + string(role), true},
-			{dir + "/private", "private-" + string(role), false},
-			{dir + "/state", "state-" + string(role), false},
-			{dir + "/agent-secrets", "agent-secrets-key-" + string(role), false},
-		} {
-			if got, ok := byPath[mount.path]; !ok || got.Name != mount.volume || got.ReadOnly != mount.readOnly || got.SubPath != "" {
-				t.Errorf("the roles container mounts %+v at %s, want volume %s read-only %t", got, mount.path, mount.volume, mount.readOnly)
+		for path := range byPath {
+			if strings.HasPrefix(path, "/var/run/legion/roles/"+string(role)+"/") {
+				t.Errorf("the roles container has a Kubernetes mount under slot %s: %s", role, path)
 			}
 		}
 	}
 	for path, volume := range map[string]string{
 		"/var/run/legion/roles/.homes": "role-homes", TreeRoot: issueVolume,
 		"/var/run/legion/home/.config": configVolume, AgentSecretsTokenDir: agentSecretsTokenVolume,
+		"/var/run/legion/roles": roleRuntimeVolume, "/var/run/legion/roles/.credentials": roleSecretsVolume,
 	} {
 		if got, ok := byPath[path]; !ok || got.Name != volume {
 			t.Errorf("the roles container mounts %+v at %s, want volume %s", got, path, volume)
@@ -93,7 +84,7 @@ func TestAnIssuePodRunsEveryRoleInOneContainer(t *testing.T) {
 			t.Errorf("the roles container mounts %s at %s, under the home every role's namespace overlays: it belongs under %s", m.Name, m.MountPath, HomeMountsDir)
 		}
 	}
-	for _, inNamespace := range []string{LauncherDir, LauncherPrivateDir, StateDir, GHConfigDir, AgentSecretsKeyDir} {
+	for _, inNamespace := range []string{earlierLauncherDir, LauncherPrivateDir, StateDir, GHConfigDir, AgentSecretsKeyDir} {
 		if m := mountHolding(c, inNamespace); m != nil {
 			t.Errorf("the roles container mounts %s at %s, which only a role's namespace binds (role-init)", m.Name, m.MountPath)
 		}
@@ -160,7 +151,7 @@ func TestAnIssuePodServesItsOwnTestPostgres(t *testing.T) {
 		t.Errorf("the controller is told %s=%q, want nothing", launcher.TestPGVariable, value)
 	}
 	refused := CheckPod(Pod{Env: map[string]string{launcher.TestPGVariable: "postgres://x@127.0.0.1:5433/postgres"}}, claim.Roles, nil,
-		testOptions().Tools, []string{"ENVOY_TOKEN"}, nil, postgresStore, NoExchange)
+		testOptions().Tools, []string{"ENVOY_TOKEN"}, nil, postgresStore, NoExchange, false)
 	if refused == nil || !strings.Contains(refused.Error(), launcher.TestPGVariable) {
 		t.Errorf("CheckPod with %s in the pod env = %v, want it refused", launcher.TestPGVariable, refused)
 	}
@@ -169,8 +160,11 @@ func TestAnIssuePodServesItsOwnTestPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain := off.podTemplate(launchOf(t, off, rootSpec(t))).Spec
-	if slices.Contains(plain.Containers[0].Command, "--test-postgres") || mountHolding(plain.Containers[0], TestPGDir) != nil {
-		t.Errorf("a deployment that serves no test database renders %q and the mount %+v", plain.Containers[0].Command, mountHolding(plain.Containers[0], TestPGDir))
+	unused := plain.Containers[0]
+	if slices.Contains(unused.Command, "--test-postgres") || slices.ContainsFunc(unused.VolumeMounts, func(m corev1.VolumeMount) bool {
+		return m.Name == testPGVolume || m.MountPath == TestPGDir
+	}) {
+		t.Errorf("a deployment that serves no test database renders %q and mounts %+v", unused.Command, unused.VolumeMounts)
 	}
 	if value := envValue(off.mainEnvironment(launchOf(t, off, rootSpec(t))), launcher.TestPGVariable); value != "" {
 		t.Errorf("a deployment that serves no test database tells its roles %s=%q", launcher.TestPGVariable, value)
@@ -239,8 +233,8 @@ func TestTheRolesContainerEnvironmentNamesNoRole(t *testing.T) {
 			t.Fatalf("%s's launch gives the roles container no environment, want POD_UID from the downward API", spec.Role)
 		}
 		for _, v := range c.Env {
-			if v.ValueFrom == nil {
-				t.Errorf("%s's launch puts %s=%q in the roles container's own environment, want only kubelet-resolved values", spec.Role, v.Name, v.Value)
+			if v.ValueFrom == nil && v.Name != launcher.ProbeAddressVariable {
+				t.Errorf("%s's launch puts %s=%q in the roles container's own environment, want only kubelet-resolved values and the address of the probe", spec.Role, v.Name, v.Value)
 			}
 			for _, role := range claim.Roles {
 				if strings.Contains(v.String(), string(role)) {
@@ -278,12 +272,15 @@ func TestMicroVMLauncherReceivesOnlyOperatorMetadataInputs(t *testing.T) {
 		}
 	}
 	delete(opts.Pod.Env, "OPERATOR_SETTING")
-	if !maps.Equal(got, opts.Pod.Env) {
-		t.Errorf("launcher plain environment = %v, want only %v", got, opts.Pod.Env)
+	want := maps.Clone(opts.Pod.Env)
+	want[launcher.ProbeAddressVariable] = ":8170"
+	if !maps.Equal(got, want) {
+		t.Errorf("launcher plain environment = %v, want only %v", got, want)
 	}
 }
 
 func TestMicroVMLauncherDoesNotGiveASeparateControllerTheWorkerGoogleAccount(t *testing.T) {
+	t.Parallel()
 	const account = "guest-worker@example-project.iam.gserviceaccount.com"
 	for _, separate := range []bool{true, false} {
 		opts := goldenOptions()
@@ -329,7 +326,7 @@ func toEarlierLayout(p *corev1.Pod) {
 	for _, role := range claim.Roles {
 		containers = append(containers, corev1.Container{
 			Name: string(role), Image: testImage,
-			Command: []string{"/opt/legion/bin/legion", "launcher", connectFlag, testOptions().StreamURL, "--token-file", LauncherDir + "/" + LauncherTokenFile,
+			Command: []string{"/opt/legion/bin/legion", "launcher", connectFlag, testOptions().StreamURL, "--token-file", earlierLauncherDir + "/" + LauncherTokenFile,
 				"--sandbox", p.Name, "--role", string(role), "--private-dir", LauncherPrivateDir, "--stop-grace", "200ms"},
 		})
 	}
@@ -592,6 +589,35 @@ func TestARolesQuoteIsItsNewestLinesOfALogPastTheBound(t *testing.T) {
 	}
 	if strings.Contains(container, "secret") || strings.Contains(container, "tester:") {
 		t.Fatalf("the container's own lines carry a role's line: %.200q", container)
+	}
+}
+
+func TestARoleSetupFailureNamesTheStepThatItsRoleInitReports(t *testing.T) {
+	t.Parallel()
+	labels := claimLabels(claim.RoleTester)
+	name := SandboxName(workerToken)
+	status := corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
+		Name: workerContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+	}}}
+	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), podObject(name, recorded, sandboxUID, labels, status)}, withoutController())
+	const cause = "role-init: prepare the recorded review commits: fetch the absent review commits from origin: signal: terminated"
+	g.kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if action.GetSubresource() != "log" {
+			return false, nil, nil
+		}
+		return true, &k8sruntime.Unknown{Raw: []byte("tester: role-init: namespaces ready\ntester: " + cause + "\n")}, nil
+	})
+	g.reportLauncher(workerToken, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: shimwire.LauncherExitSetupFailed}})
+	obs, err := g.r.Probe(g.ctx, rolesLocator(workerToken, recorded))
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	lead, quote, found := strings.Cut(obs.Detail, "; last lines of tester:\n")
+	if obs.Kind != runtime.Gone || !found || !strings.Contains(quote, cause) {
+		t.Fatalf("%s %q, want Gone quoting the tester's last line %q", obs.Kind, obs.Detail, cause)
+	}
+	if !strings.HasSuffix(lead, "reports generation 1 failed to prepare the role before its agent started") || strings.Contains(lead, "namespace") {
+		t.Fatalf("the observation's own words are %q, want words that hold for every setup step and name none of them, as the quote names the step", lead)
 	}
 }
 
@@ -895,7 +921,7 @@ func TestCheckPodRefusesAMountARolesNamespaceHides(t *testing.T) {
 		"/var/run/legion/gh", "/var/run/legion/gh/x", "/var/run/legion/private", "/var/run/legion/state", "/var/run/legion/agent-secrets",
 		"/var/run/legion/home", "/var/run/legion/home/.config",
 	} {
-		if err := CheckPod(mountAt(path), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err == nil {
+		if err := CheckPod(mountAt(path), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange, false); err == nil {
 			t.Errorf("a mount at %s passed, want it refused", path)
 		}
 	}
@@ -903,7 +929,7 @@ func TestCheckPodRefusesAMountARolesNamespaceHides(t *testing.T) {
 		"/tmp/cache", "/var/tmp/cache", "/run/lock/operator", "/var/lock/operator", "/dev/shm/operator", "/run/shm/operator", "/home/legion/.cache/operator",
 		"/run/operator", "/var/run/operator",
 	} {
-		if err := CheckPod(mountAt(path), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err != nil {
+		if err := CheckPod(mountAt(path), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange, false); err != nil {
 			t.Errorf("a mount at %s was refused: %v; role-init carries it back", path, err)
 		}
 	}
@@ -921,12 +947,12 @@ func TestCheckPodRefusesAMountAtOrUnderARolesOwnDevices(t *testing.T) {
 		"/dev/pts": "/dev/pts", "/dev/pts/operator": "/dev/pts", "/dev/mqueue": "/dev/mqueue", "/dev/mqueue/x": "/dev/mqueue",
 		"/dev/ptmx": "/dev/ptmx", "/proc": "/proc", "/proc/sys": "/proc", "/proc/self/fd": "/proc",
 	} {
-		err := CheckPod(mountAt(path), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
+		err := CheckPod(mountAt(path), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange, false)
 		if err == nil || !strings.Contains(err.Error(), "overlaps "+device+", which every role's namespace in an issue pod replaces with a filesystem of its own") {
 			t.Errorf("a mount at %s = %v, want it refused naming %s", path, err, device)
 		}
 	}
-	if err := CheckPod(mountAt("/dev/operator"), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange); err != nil {
+	if err := CheckPod(mountAt("/dev/operator"), claim.Roles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange, false); err != nil {
 		t.Errorf("a mount at /dev/operator was refused: %v; role-init replaces nothing there", err)
 	}
 }

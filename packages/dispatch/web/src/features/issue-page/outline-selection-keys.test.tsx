@@ -1,22 +1,21 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { Artifact, Comment } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useCallback } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { newQueryClient, signedInAsReader } from "../../__tests__/draft-matrix-fixture";
 import { api } from "../../api/client";
-import type { Artifact, Comment } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap } from "../../hooks/keymap";
 import { KEY } from "../decision-card/decision-fixture";
 import { issueAsk, mockAskReads, selectWords, stateCardBox } from "../inbox/inbox-fixture";
 import { MarginSheet, type MarginSheetModel } from "../margin/MarginSheet";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
 import { node } from "./decisions-filter/decisions-fixtures";
 import { DocumentAdmissionProvider } from "./document-admission";
 import { DocumentStages } from "./document-stage";
@@ -252,9 +251,8 @@ function detailsModel(): MarginSheetModel {
       onEdit: async () => undefined,
       onEditingChange: () => {},
       onRetryAction: () => {},
-      onRetryAnsweredAsk: undefined,
-      onRetryComments: () => {},
-      onRetryIssue: () => {},
+      onRetryComments: async () => {},
+      onRetryIssue: async () => {},
       onToggleResolved: () => {},
       onToggleThread: () => {},
       onUnpin: () => {},
@@ -263,17 +261,19 @@ function detailsModel(): MarginSheetModel {
     composer: undefined,
     filter: { blockId: undefined, clear: () => {} },
     items: {
-      actionFailure: undefined,
+      actionFailures: new Map(),
+      answeredAsksFailure: undefined,
       answeredAsksPending: false,
       arriving: false,
-      commentsError: false,
+      commentsError: undefined,
       commentsFetching: false,
       commentsPending: false,
       decisions: [],
       foldedAskCount: 0,
       historicalAsks: [],
       isClosed: false,
-      issueError: false,
+      issueError: null,
+      issueFetching: false,
       issuePending: false,
       keptDrafts: [],
       marginRef: { current: null },
@@ -283,6 +283,7 @@ function detailsModel(): MarginSheetModel {
       owner: { key: KEY, kind: "issue" },
       pendingActionIds: new Set<string>(),
       pinned: [],
+      pinnedLoading: false,
       pinnedConversations: [],
       pinnedIds: [],
       resolvedThreads: [],
@@ -315,6 +316,7 @@ function detailsModel(): MarginSheetModel {
       closedByReader: () => false,
       closeThread: () => {},
       expanded: true,
+      reply: undefined,
       replySending: false,
       thread: undefined,
       toggle: () => {},
@@ -328,7 +330,7 @@ const HOLDS_NO_PANEL = () => {};
 function DetailsFill(): null {
   const fill = useCallback(
     (conversation: ReactNode) => (
-      <IssueMarginCards conversation={conversation} panelHost={HOLDS_NO_PANEL} />
+      <IssueMarginCards panelHost={HOLDS_NO_PANEL}>{conversation}</IssueMarginCards>
     ),
     []
   );

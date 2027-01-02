@@ -1,6 +1,10 @@
 {
   "additionalProperties": false,
   "properties": {
+    "addressed_to": {
+      "description": "The one session or role that the comment was sent to as a message is: one a message route wrote or carried, or a person's comment on an issue, with no ask and no anchor, whose request gave one entry in mentions and a delivery. A reply that names nobody goes there. Left out where there is none.",
+      "type": "string"
+    },
     "anchor": {
       "anyOf": [
         {
@@ -57,6 +61,12 @@
       ],
       "type": "object"
     },
+    "broadcast_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "created_at": {
       "format": "date-time",
       "type": "string"
@@ -87,6 +97,12 @@
         "null"
       ]
     },
+    "direct_session_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "edited_at": {
       "type": [
         "null",
@@ -102,20 +118,38 @@
         "string"
       ]
     },
+    "joined_thread": {
+      "description": "The first comment of a thread this write made the calling session follow, so a person's later replies there reach it: the new comment where it starts a thread, else the thread's first comment where the session had neither written in it nor followed it, or had left it since. Absent otherwise, on a reply to an ask, on the answer to a mention's delivery and for a person's write.",
+      "type": "string"
+    },
     "mentions": {
       "items": {
-        "$ref": "#/components/schemas/CommentMention"
+        "$ref": "#/components/schemas/CommentMentionRead"
       },
       "type": [
         "array",
         "null"
       ]
     },
+    "moved": {
+      "description": "True on a comment that was a message: a reply in its thread goes to the mentions it was written with, those with no added_at.",
+      "type": "boolean"
+    },
+    "note": {
+      "description": "True where an agent wrote this root for the issue's people. The server sets it, and no request can.",
+      "type": "boolean"
+    },
     "people": {
       "items": {
         "type": "string"
       },
       "type": "array"
+    },
+    "question_document": {
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "reply_block": {
       "anyOf": [
@@ -155,7 +189,7 @@
     "suggestion": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/Suggestion"
+          "$ref": "#/components/schemas/SuggestionWithTrees"
         },
         {
           "type": "null"
@@ -168,6 +202,10 @@
         "string"
       ]
     },
+    "under": {
+      "description": "The canonical dispatch:// address of the node of the issue's conversation tree the comment was written under; absent when the write named no under, and on a comment under an ask or a comment, which is the reply to it.",
+      "type": "string"
+    },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"
     }
@@ -176,6 +214,8 @@
     "id",
     "issue_key",
     "artifact_id",
+    "direct_session_id",
+    "broadcast_id",
     "author",
     "body",
     "anchor",

@@ -2,6 +2,7 @@
 import { NO_LIVE_SESSION } from "@legion/contracts";
 
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { KEYSTROKE_DEBOUNCE_MS } from "../web/src/features/search/useTieredSearch";
 
 import {
   type FakeSession,
@@ -24,6 +25,8 @@ import {
   retryCommentDelivery,
 } from "./api";
 import { barAction, documentEditor, selectEditorText } from "./editor";
+import { watchWrites } from "./keyed-writes";
+import { pauseClock } from "./page-clock";
 import { pickReference } from "./ref-picker";
 import { holdPosts, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Page, test } from "./test";
@@ -106,7 +109,14 @@ test("E1 and E2: explicit role mentions deliver once while /btw without a mentio
       body: "[@role-x](dispatch://role/role-x)",
       delivery: "btw",
     });
-    await expect.poll(() => getSentMessages()).toMatchObject([{ target_session: "planner" }]);
+    await expect
+      .poll(async () =>
+        (await getSentMessages()).map((sent) => {
+          const { delivery } = JSON.parse(String(sent.payload)) as { delivery: { mode: string } };
+          return { mode: delivery.mode, session: sent.target_session };
+        })
+      )
+      .toEqual([{ mode: "btw", session: "planner" }]);
 
     await page
       .getByRole("form", { name: "Comment composer" })
@@ -117,6 +127,120 @@ test("E1 and E2: explicit role mentions deliver once while /btw without a mentio
     await alice.close();
   }
 });
+
+for (const { bottom, name, thread, width } of [
+  { bottom: false, name: "the top-sticky desktop composer", thread: false, width: 1440 },
+  { bottom: false, name: "the top-sticky 720 px composer", thread: false, width: 720 },
+  { bottom: true, name: "the bottom-fixed phone composer", thread: false, width: 390 },
+  { bottom: true, name: "the bottom-fixed phone thread", thread: true, width: 390 },
+]) {
+  // SLOW(>=2s): warms a real reference pick before splitting a native press at its preview timer.
+  test(`a native Send press survives a delayed reference preview in ${name}`, async ({
+    browser,
+  }) => {
+    await setLiveSessions([planner]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Send under a reference preview" });
+    const parent = thread ? await createComment(issue.key, { body: "Earlier comment" }) : undefined;
+    const alice = await asUser(browser, "alice");
+
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 900, width });
+      await page.clock.install();
+      const posts = watchWrites(page, "POST", `/api/v1/issues/${issue.key}/comments`);
+      await page.goto(`/issues/${issue.key}/conversation`);
+      if (parent !== undefined) {
+        await page
+          .locator(`[data-turn="comment:${parent.id}"]`)
+          .getByRole("button", { exact: true, name: "Reply" })
+          .click();
+      }
+      const host = thread ? page.getByRole("dialog", { name: "Thread" }) : page;
+      const form = host.getByRole("form", { name: "Comment composer" });
+      await expect(form).toHaveCount(1);
+      const field = form.getByRole("textbox", { exact: true, name: "Comment" });
+      const send = form.getByRole("button", { exact: true, name: "Send" });
+      const previews = form.getByRole("region", { name: "References" });
+      const links = previews.getByRole("link");
+      await pickReference(field, "Heads up @", "role-x");
+      const body = await field.inputValue();
+      expect(body).toBe("Heads up [@role-x](dispatch://role/role-x)");
+      await expect(previews).toHaveCount(1);
+      await expect(links).toHaveText(["@role-x"]);
+      await field.press("Tab");
+      const firstTab = await (bottom ? links : send).evaluate(
+        (node) => node === document.activeElement
+      );
+      await page.keyboard.press("Tab");
+      const secondTab = await (bottom ? send : links).evaluate(
+        (node) => node === document.activeElement
+      );
+
+      await pauseClock(page);
+      await field.fill("No reference now");
+      await expect(previews).toHaveCount(1);
+      const beforeRemoval = await send.boundingBox();
+      await page.clock.runFor(KEYSTROKE_DEBOUNCE_MS);
+      await expect(previews).toHaveCount(0);
+      const afterRemoval = await send.boundingBox();
+      await expect(send).toBeEnabled();
+
+      await field.fill(body);
+      await expect(previews).toHaveCount(0);
+      const beforeAppearance = await send.boundingBox();
+      await page.clock.runFor(KEYSTROKE_DEBOUNCE_MS);
+      await expect(previews).toHaveCount(1);
+      await expect(links).toHaveText(["@role-x"]);
+      const afterAppearance = await send.boundingBox();
+      await field.fill("No reference now");
+      await page.clock.runFor(KEYSTROKE_DEBOUNCE_MS);
+      await expect(previews).toHaveCount(0);
+
+      await field.fill(body);
+      await page.clock.runFor(KEYSTROKE_DEBOUNCE_MS - 1);
+      await expect(previews).toHaveCount(0);
+      await expect(send).toBeEnabled();
+      const beforePress = await send.boundingBox();
+      if (beforePress === null) throw new Error("expected a visible Send before the native press");
+      await page.mouse.move(
+        beforePress.x + beforePress.width / 2,
+        beforePress.y + beforePress.height / 2
+      );
+      await page.mouse.down();
+      let duringPress: typeof beforePress | null;
+      try {
+        await page.clock.runFor(1);
+        await expect(previews).toHaveCount(0);
+        await expect(send).toBeEnabled();
+        duringPress = await send.boundingBox();
+        expect(posts).toHaveLength(0);
+      } finally {
+        await page.mouse.up();
+      }
+      await page.clock.resume();
+      expect(duringPress).toEqual(beforePress);
+      await expect.poll(() => posts.length).toBe(1);
+      await expect
+        .poll(async () =>
+          (await listComments(issue.key))
+            .filter((comment) => comment.body === body)
+            .map((comment) => ({ body: comment.body, reply_to: comment.reply_to }))
+        )
+        .toEqual([{ body, reply_to: parent?.id ?? null }]);
+      await expect.poll(() => getSentMessages()).toMatchObject([{ target_session: "planner" }]);
+      expect(posts).toHaveLength(1);
+      expect(firstTab, "the first Tab follows visual order").toBe(true);
+      expect(secondTab, "the second Tab follows visual order").toBe(true);
+      expect(beforeRemoval).not.toBeNull();
+      expect(afterRemoval).toEqual(beforeRemoval);
+      expect(beforeAppearance).not.toBeNull();
+      expect(afterAppearance).toEqual(beforeAppearance);
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 test("E2b: a project-document comment preserves the canonical mention and strips /aside", async ({
   browser,
@@ -453,9 +577,13 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
   await setSessionSendStatus("planner", 404);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Reply behavior" });
-  const parent = await createComment(issue.key, {
-    body: "Parent",
-    delivery: "steer",
+  const parent = await createComment(
+    issue.key,
+    { body: "Parent" },
+    { actor: { id: planner.session_id, kind: "session" }, as: "agent" }
+  );
+  const named = await createComment(issue.key, {
+    body: "Take a look",
     mentions: [{ target: "session:planner" }],
   });
   const alice = await asUser(browser, "alice");
@@ -463,11 +591,8 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
-    const card = page
-      .getByRole("list", { name: "Conversation turns" })
-      .locator(":scope > li")
-      .filter({ hasText: "Parent" });
-    await card.getByRole("button", { name: "Reply" }).click();
+    const turns = page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li");
+    await turns.filter({ hasText: "Parent" }).getByRole("button", { name: "Reply" }).click();
     const composer = page.getByRole("form", { name: "Comment composer" });
     await expect(composer.getByLabel("Comment")).toHaveValue(
       "[@Planner](dispatch://agent/planner) "
@@ -480,9 +605,12 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
     const retry = page.waitForResponse(
       (candidate) =>
         candidate.request().method() === "POST" &&
-        candidate.url().endsWith(`/api/v1/comments/${parent.id}/deliveries`)
+        candidate.url().endsWith(`/api/v1/comments/${named.id}/deliveries`)
     );
-    await card.getByRole("button", { name: "Retry" }).click();
+    await turns
+      .filter({ hasText: "Take a look" })
+      .getByRole("button", { exact: true, name: "Retry" })
+      .click();
     expect((await retry).request().postDataJSON()).toEqual({
       delivery: "steer",
       target: "session:planner",
@@ -492,37 +620,43 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
   }
 });
 
-test("a duplicated mention delivery says the listener already had it, and offers no safe retry", async ({
-  browser,
-}) => {
+test("a Retry of a delivered mention reaches the session again", async ({ browser }) => {
   await setLiveSessions([planner]);
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Duplicate mention" });
+  const issue = await createIssue({ project: "CORE", title: "Retried mention" });
   const comment = await createComment(issue.key, {
     body: "@Planner take a look",
     delivery: "steer",
     mentions: [{ target: "session:planner" }],
   });
+  const attempts = async () =>
+    (await listComments(issue.key))
+      .find(({ id }) => id === comment.id)
+      ?.deliveries?.map(({ attempt, duplicate, state }) => ({ attempt, duplicate, state }));
+  const first = { attempt: 1, duplicate: false, state: "sent" };
   await expect
-    .poll(
-      async () =>
-        (await listComments(issue.key))
-          .find(({ id }) => id === comment.id)
-          ?.deliveries?.map(({ attempt, duplicate, state }) => ({ attempt, duplicate, state })),
-      { message: "the mention's first attempt was not recorded sent", timeout: 0 }
-    )
-    .toEqual([{ attempt: 1, duplicate: false, state: "sent" }]);
+    .poll(attempts, { message: "the mention's first attempt was not recorded sent", timeout: 0 })
+    .toEqual([first]);
   await retryCommentDelivery(comment.id, { delivery: "steer", target: "session:planner" });
+  await expect
+    .poll(attempts, { message: "the Retry's attempt was not recorded sent", timeout: 0 })
+    .toEqual([first, { attempt: 2, duplicate: false, state: "sent" }]);
+  const key = `${comment.id}:session:planner:steer`;
+  await expect
+    .poll(() => getSentMessages())
+    .toMatchObject([
+      { idempotency_key: key, target_session: "planner" },
+      { idempotency_key: `${key}:2`, target_session: "planner" },
+    ]);
 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
     const deliveries = page.getByRole("list", { name: "Mention deliveries" });
-    await expect(deliveries).toContainText(
-      "Delivered by an earlier attempt, so not delivered again"
-    );
-    await expect(deliveries).not.toContainText("Retry won't deliver it twice");
+    await expect(deliveries.getByRole("listitem")).toHaveCount(2);
+    await expect(deliveries).toContainText("sent");
+    await expect(deliveries).not.toContainText("Already sent");
     await expect(deliveries.getByRole("button", { name: "Retry" })).toHaveCount(0);
   } finally {
     await alice.close();

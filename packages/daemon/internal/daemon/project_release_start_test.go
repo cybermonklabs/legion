@@ -11,9 +11,9 @@ import (
 
 type unansweredStart struct{ *releaseRecord }
 
-func (unansweredStart) StartProjectRelease(ctx context.Context, _ string, _ func() time.Time, _ time.Duration) (store.ProjectRelease, []store.TakenOverIdleRelease, []store.ProjectReleaseClaim, error) {
+func (unansweredStart) StartProjectRelease(ctx context.Context, _ string, _ func() time.Time, _ time.Duration) (store.ProjectRelease, []store.ProjectReleaseClaim, error) {
 	<-ctx.Done()
-	return store.ProjectRelease{}, nil, nil, ctx.Err()
+	return store.ProjectRelease{}, nil, ctx.Err()
 }
 
 func TestAProjectReleaseStartTheStoreDoesNotAnswerGivesUpAtItsOwnDeadline(t *testing.T) {
@@ -35,8 +35,5 @@ func TestAProjectReleaseStartTheStoreDoesNotAnswerGivesUpAtItsOwnDeadline(t *tes
 	}
 	if mark.held() {
 		t.Fatal("the start that answered an error left the mark held, which holds every start of the project until the next boot")
-	}
-	if round := r.AskRound(); round != "" {
-		t.Fatalf("the start that answered an error asks under %q, want no round", round)
 	}
 }

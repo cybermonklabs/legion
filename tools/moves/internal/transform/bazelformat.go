@@ -83,21 +83,32 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 	if err != nil {
 		return "", err
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
-	if err := r.CheckoutTree(ctx, after, scratch); err != nil {
+	defer func() { err = errors.Join(err, removeNested(scratch)) }()
+	checkout := filepath.Join(scratch, "checkout")
+	if err := os.Mkdir(checkout, 0o755); err != nil {
 		return "", err
 	}
+	if err := r.CheckoutTree(ctx, after, checkout); err != nil {
+		return "", err
+	}
+	outputBase := filepath.Join(scratch, "output-base")
 	started := false
+	bazel := func(ctx context.Context, args ...string) error {
+		started = true
+		_, err := tools.run(ctx, checkout, "bazel", nil, append([]string{"--output_base=" + outputBase}, args...)...)
+		return err
+	}
 	defer func() {
-		if started {
-			_, cleanErr := tools.run(context.WithoutCancel(ctx), scratch, "bazel", nil, "clean", "--expunge")
-			err = errors.Join(err, cleanErr)
+		if !started {
+			return
+		}
+		ctx := context.WithoutCancel(ctx)
+		if cleanErr := bazel(ctx, "clean", "--expunge"); cleanErr != nil {
+			err = errors.Join(err, cleanErr, bazel(ctx, "shutdown"))
 		}
 	}()
 	gazelle := func(dirs []string) error {
-		started = true
-		_, err := tools.run(ctx, scratch, "bazel", nil, append([]string{"run", "//:gazelle", "--"}, dirs...)...)
-		return err
+		return bazel(ctx, append([]string{"run", "//:gazelle", "--"}, dirs...)...)
 	}
 
 	var bazelOIDs []string
@@ -132,11 +143,11 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 		}
 	}
 	if len(removals) > 0 {
-		if _, err := tools.run(ctx, scratch, "buildozer", nil, append([]string{"remove visibility"}, removals...)...); err != nil {
+		if _, err := tools.run(ctx, checkout, "buildozer", nil, append([]string{"remove visibility"}, removals...)...); err != nil {
 			return "", err
 		}
 	}
-	if err := renameTargets(ctx, tools, scratch, m, names, afterEntries); err != nil {
+	if err := renameTargets(ctx, tools, checkout, m, names, afterEntries); err != nil {
 		return "", err
 	}
 	if len(update) > 0 {
@@ -145,7 +156,7 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 		}
 	}
 
-	current, err := scratchBazelFiles(scratch)
+	current, err := checkoutBazelFiles(checkout)
 	if err != nil {
 		return "", err
 	}
@@ -156,11 +167,11 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 	}
 	if len(formatFiles) > 0 {
 		files := slices.Sorted(maps.Keys(formatFiles))
-		if _, err := tools.run(ctx, scratch, "buildifier", nil, append([]string{"--"}, files...)...); err != nil {
+		if _, err := tools.run(ctx, checkout, "buildifier", nil, append([]string{"--"}, files...)...); err != nil {
 			return "", err
 		}
 		for _, p := range files {
-			if current[p], err = os.ReadFile(filepath.Join(scratch, filepath.FromSlash(p))); err != nil {
+			if current[p], err = os.ReadFile(filepath.Join(checkout, filepath.FromSlash(p))); err != nil {
 				return "", err
 			}
 		}
@@ -190,22 +201,20 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 	if err != nil {
 		return "", err
 	}
-	if err := compareFreshNames(ctx, tools, scratch, m, moved, current, gazelle); err != nil {
+	if err := compareFreshNames(ctx, tools, checkout, m, moved, current, gazelle); err != nil {
 		return "", err
 	}
 	return out, nil
 }
 
 func movedPackages(m manifest.Manifest, before, after []gitx.Entry) []movedPackage {
-	if m.Kind != manifest.FileRename {
-		return nil
-	}
 	var moved []movedPackage
-	for i, source := range m.Sources {
+	sources, destinations := m.Folders()
+	for i, source := range sources {
 		if !slices.ContainsFunc(before, func(e gitx.Entry) bool { return strings.HasPrefix(e.Path, source+"/") }) {
 			continue
 		}
-		destination := m.Destinations[i]
+		destination := destinations[i]
 		for _, e := range after {
 			if path.Base(e.Path) != buildFile {
 				continue
@@ -236,7 +245,7 @@ func keptVisibility(rl *build.Rule) bool {
 	return kept
 }
 
-func renameTargets(ctx context.Context, tools bazelTools, scratch string, m manifest.Manifest, names map[string]map[string]bool, entries []gitx.Entry) error {
+func renameTargets(ctx context.Context, tools bazelTools, checkout string, m manifest.Manifest, names map[string]map[string]bool, entries []gitx.Entry) error {
 	if len(m.BazelRenames) == 0 {
 		return nil
 	}
@@ -264,7 +273,7 @@ func renameTargets(ctx context.Context, tools bazelTools, scratch string, m mani
 			}
 		}
 	}
-	if _, err := tools.run(ctx, scratch, "buildozer", commands.Bytes(), "-f", "-"); err != nil {
+	if _, err := tools.run(ctx, checkout, "buildozer", commands.Bytes(), "-f", "-"); err != nil {
 		return err
 	}
 	labelFile := func(text string) bool {
@@ -275,7 +284,7 @@ func renameTargets(ctx context.Context, tools bazelTools, scratch string, m mani
 		if !bazelFile(e.Path) || e.Type != "blob" || e.Mode == "120000" {
 			continue
 		}
-		file := filepath.Join(scratch, filepath.FromSlash(e.Path))
+		file := filepath.Join(checkout, filepath.FromSlash(e.Path))
 		content, err := os.ReadFile(file)
 		if err != nil {
 			return err
@@ -291,14 +300,14 @@ func renameTargets(ctx context.Context, tools bazelTools, scratch string, m mani
 	return nil
 }
 
-func compareFreshNames(ctx context.Context, tools bazelTools, scratch string, m manifest.Manifest, moved []movedPackage, formatted map[string][]byte, gazelle func([]string) error) error {
+func compareFreshNames(ctx context.Context, tools bazelTools, checkout string, m manifest.Manifest, moved []movedPackage, formatted map[string][]byte, gazelle func([]string) error) error {
 	carried := map[string][]string{}
 	for _, p := range moved {
 		if path.Base(p.old) == path.Base(p.dir) || formatted[path.Join(p.dir, buildFile)] == nil {
 			continue
 		}
 		var err error
-		if carried[p.dir], err = goRules(ctx, tools, scratch, p.dir); err != nil {
+		if carried[p.dir], err = goRules(ctx, tools, checkout, p.dir); err != nil {
 			return err
 		}
 	}
@@ -307,7 +316,7 @@ func compareFreshNames(ctx context.Context, tools bazelTools, scratch string, m 
 	}
 	renamed := slices.Sorted(maps.Keys(carried))
 	for _, d := range renamed {
-		if err := os.Remove(filepath.Join(scratch, filepath.FromSlash(d), buildFile)); err != nil {
+		if err := os.Remove(filepath.Join(checkout, filepath.FromSlash(d), buildFile)); err != nil {
 			return err
 		}
 	}
@@ -315,26 +324,27 @@ func compareFreshNames(ctx context.Context, tools bazelTools, scratch string, m 
 		return err
 	}
 	for _, d := range renamed {
-		var fresh []string
-		if _, err := os.Stat(filepath.Join(scratch, filepath.FromSlash(d), buildFile)); err == nil {
-			if fresh, err = goRules(ctx, tools, scratch, d); err != nil {
-				return err
-			}
-		} else if !errors.Is(err, fs.ErrNotExist) {
+		fresh, err := goRules(ctx, tools, checkout, d)
+		if err != nil {
 			return err
 		}
 		if !slices.Equal(carried[d], fresh) {
 			return &refuse.Refusal{Kind: "bad-move-map", Subject: refuse.Path(d),
-				Reason: fmt.Sprintf("map %s moves a package to %s, whose last path element changes, and its BUILD.bazel holds the Go rules [%s] where native Gazelle writes [%s] for it fresh",
+				Reason: fmt.Sprintf("map %s moves a package to %s, whose last path element changes, and its BUILD.bazel holds the Go rules [%s] where native Gazelle writes [%s] for it fresh. Possible causes include a bazel_renames entry that is missing or wrong, and a carried Go rule that a fresh Gazelle run does not write; the two lists alone do not show which cause applies",
 					m.ID, refuse.Path(d), strings.Join(carried[d], ", "), strings.Join(fresh, ", ")),
-				Next: fmt.Sprintf("list in bazel_renames each target of %s whose name follows the old last path element, with the name Gazelle writes, and run the command again", refuse.Path(d))}
+				Next: fmt.Sprintf("if a bazel_renames entry is missing or wrong, list in bazel_renames each target of %s whose name follows the old last path element, with the name Gazelle writes, and run the command again; a rename may not repair a carried Go rule that a fresh Gazelle run does not write. There is no tested automatic recovery for a branch carried across a map that is already on main", refuse.Path(d))}
 		}
 	}
 	return nil
 }
 
-func goRules(ctx context.Context, tools bazelTools, scratch, d string) ([]string, error) {
-	printed, err := tools.run(ctx, scratch, "buildozer", nil, "print kind name", bazelLabel(d, "all"))
+func goRules(ctx context.Context, tools bazelTools, checkout, d string) ([]string, error) {
+	if _, err := os.Stat(filepath.Join(checkout, filepath.FromSlash(d), buildFile)); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	printed, err := tools.run(ctx, checkout, "buildozer", nil, "print kind name", bazelLabel(d, "all"))
 	if err != nil {
 		return nil, err
 	}
@@ -349,13 +359,13 @@ func goRules(ctx context.Context, tools bazelTools, scratch, d string) ([]string
 	return listed, nil
 }
 
-func scratchBazelFiles(scratch string) (map[string][]byte, error) {
+func checkoutBazelFiles(checkout string) (map[string][]byte, error) {
 	files := map[string][]byte{}
-	err := filepath.WalkDir(scratch, func(file string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(checkout, func(file string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() || !bazelFile(file) {
 			return err
 		}
-		rel, err := filepath.Rel(scratch, file)
+		rel, err := filepath.Rel(checkout, file)
 		if err != nil {
 			return err
 		}
@@ -421,4 +431,20 @@ func (t bazelTools) run(ctx context.Context, dir, name string, stdin []byte, arg
 		return nil, fmt.Errorf("bazel_format: %s %s, in a checkout of the transformed tree: %w\n%s", name, strings.Join(shown, " "), err, diagnostic)
 	}
 	return stdout.Bytes(), nil
+}
+
+func removeNested(dir string) error {
+	if os.RemoveAll(dir) == nil {
+		return nil
+	}
+	walked := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			err = os.Chmod(p, 0o755)
+		}
+		return err
+	})
+	if errors.Is(walked, fs.ErrNotExist) {
+		walked = nil
+	}
+	return errors.Join(walked, os.RemoveAll(dir))
 }

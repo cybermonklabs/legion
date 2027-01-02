@@ -1,11 +1,13 @@
+//go:build testhooks
+
 package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -17,19 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-func leaderEntry(t *testing.T, rig *privateRig, sessionID string) session.SessionEntry {
-	t.Helper()
-	entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), sessionID)
-	if err != nil || !found {
-		t.Fatalf("read %s's entry: found %t, %v", sessionID, found, err)
-	}
-	return entry
-}
 
 func TestARefusedRoleClaimLeavesTheSessionsCredential(t *testing.T) {
 	t.Parallel()
@@ -84,28 +79,26 @@ func TestAStoppedSessionIsJudgedByTheScopeOfItsLastBrokerClaim(t *testing.T) {
 	})
 }
 
-func TestATakeoverFaultNamesNoHolderTheCallerMayNotSee(t *testing.T) {
+func TestTheAnswerOfARoleClaimsUnwrittenRecordNamesNoSession(t *testing.T) {
 	t.Parallel()
-	refused := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("publish %s: %w", bus.TakeoverSubject("lead-reviewer", privOwner, "attempt1"), bus.ErrStreamFull)}
-	unanswered := takeoverUnrecordedError{previous: privOwner, err: errors.New("nothing answered the record's write")}
+	const role, claimant = "lead-reviewer", "ses_fault_claimant"
+	refused := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("publish %s: %w", bus.TakeoverSubject(role, privOwner, "attempt1"), bus.ErrStreamFull)}
+	unanswered := takeoverUnrecordedError{previous: privOwner, err: fmt.Errorf("publish %s: nothing answered", bus.TakeoverSubject(role, privOwner, "attempt2"))}
+	contended := fmt.Errorf("%w: role %s", store.ErrRoleClaimContended, role)
+	inRole := " (role " + role + ")"
 	for _, row := range []struct {
-		name   string
-		err    error
-		named  bool
-		names  bool
-		prefix bool
+		name string
+		text string
+		want string
 	}{
-		{"a refused record of a hidden holder", refused, false, false, false},
-		{"an unanswered record of a hidden holder", unanswered, false, false, true},
-		{"a refused record of a holder the caller sees (control)", refused, true, true, false},
-		{"a contended claim (control)", fmt.Errorf("claim: %w", errors.New("contended")), false, false, false},
+		{"a refused takeover record", takeoverRefusalText(refused, role), errTakeoverUnrecorded.Error() + inRole},
+		{"an unanswered takeover record", takeoverRefusalText(unanswered, role), busUnansweredPrefix + ": " + errTakeoverUnrecorded.Error() + inRole},
+		{"a contended claim (control)", takeoverRefusalText(contended, role), contended.Error()},
+		{"an unwritten handover record", handoverRefusalText(fmt.Errorf("%w: write %s", errHandoverUnrecorded, bus.HandoverSubject(role, privOwner, claimant)), role), errHandoverUnrecorded.Error() + inRole},
+		{"a handover whose principals could not be read", handoverRefusalText(fmt.Errorf("%w: read the principal %s last registered as", errHandoverUnjudged, privOwner), role), errHandoverUnjudged.Error() + inRole},
 	} {
-		text := takeoverRefusalText(row.err, row.named)
-		if got := strings.Contains(text, privOwner); got != row.names {
-			t.Errorf("%s: the answer %q names the holder: %t, want %t", row.name, text, got, row.names)
-		}
-		if got := strings.HasPrefix(text, busUnansweredPrefix); got != row.prefix {
-			t.Errorf("%s: the answer %q opens with the unanswered prefix: %t, want %t", row.name, text, got, row.prefix)
+		if row.text != row.want {
+			t.Errorf("%s: the answer reads %q, want %q", row.name, row.text, row.want)
 		}
 	}
 }
@@ -116,7 +109,7 @@ func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) 
 	const hidden, shown = "ses_handed_priv", "ses_handed_pub"
 	registerScoped(t, rig.deps.known, "named:PRIV:agent@example.com", []string{"PRIV"}, hidden)
 	registerScoped(t, rig.deps.known, "named:PUB:agent@example.com", []string{"PUB"}, shown)
-	send := &roleSend{d: rig.deps, ctx: t.Context(), private: &privateHold{named: []string{"INFRA"}, source: listedCopy("PRIV")}}
+	send := &roleSend{d: rig.deps, ctx: t.Context(), private: &privateHold{allowed: []string{"INFRA"}, source: listedCopy("PRIV")}}
 	if got := send.shownRecipient(hidden); got != "" {
 		t.Errorf("the hand-off to PRIV's session names recipient %q, want none", got)
 	}
@@ -126,6 +119,33 @@ func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) 
 	unheld := &roleSend{d: rig.deps, ctx: t.Context()}
 	if got := unheld.shownRecipient(hidden); got != hidden {
 		t.Errorf("control: a send the rule does not hold names recipient %q, want %s", got, hidden)
+	}
+}
+
+func TestARoleMessageTooLargeToHandOffNamesNoSessionThePrivateRuleHides(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const agent = "ses_handed_priv"
+	entry := legionAgentEntry(agent, "INFRA-204", "implementer")
+	withLegionAgent(t, rig.deps, entry)
+	registerScoped(t, rig.deps.known, "named:PRIV:agent@example.com", []string{"PRIV"}, agent)
+	rig.deps.handoff.client, rig.deps.delivery.logger = setupPublishTestClientOn(t, rig.url, bus.WithMaxPayloadCap(2048)), rig.harness.config.logger
+	rig.rebuildRoutes()
+	rig.makePrivate(t, "PRIV")
+	for _, caller := range []struct {
+		session, project string
+		names            bool
+	}{{"ses_handed_infra_caller", "INFRA", false}, {"ses_handed_priv_caller", "PRIV", true}} {
+		token := rig.namedToken(caller.session, caller.project)
+		requireStatus(t, rig.subscribe(t, token, caller.session), http.StatusOK, "the registration of "+caller.session)
+		body := fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":%q}`, contracts.RoleTopicPrefix+entry.RoleToken, caller.session, strings.Repeat("m", 4096))
+		answer := rig.call(t, http.MethodPost, token, "/v1/messages/publish", body)
+		if answer.Code != http.StatusRequestEntityTooLarge || strings.Contains(answer.Body.String(), agent) != caller.names {
+			t.Errorf("%s's role message answered %d %s; want 413, and the session named: %t", caller.session, answer.Code, answer.Body.String(), caller.names)
+		}
+	}
+	if lines := linesIn(rig.harness.logs.String(), "listener's legion hand-off of a role message failed; its answer names no session", map[string]any{"level": "WARN", "holder_session_id": agent}); len(lines) != 1 {
+		t.Errorf("the listener logged %v, want one WARN line naming %s, for the answer that hides it", lines, agent)
 	}
 }
 
@@ -183,25 +203,50 @@ func TestASuccessorReadNamesNoSuccessorItCouldNotCheck(t *testing.T) {
 			t.Errorf("the read of %s answered %d %s, want [%s]", start, code, body, successor)
 		}
 	})
-	t.Run("the shared bearer reads the cause", func(t *testing.T) {
+	t.Run("the shared bearer reads no unchecked successor", func(t *testing.T) {
 		t.Parallel()
 		rig := setUp(t, false)
 		answer := rig.callShared(t, http.MethodGet, "/v1/sessions/"+start+"/successors", "")
-		if answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), successor) {
-			t.Errorf("the shared bearer's read of %s answered %d %s, want the 503 naming the successor it could not check", start, answer.Code, answer.Body.String())
+		if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" || strings.Contains(answer.Body.String(), successor) {
+			t.Errorf("the shared bearer's read of %s answered %d %s Retry-After=%s, want the retryable 503 naming no successor", start, answer.Code, answer.Body.String(), answer.Header().Get("Retry-After"))
 		}
 	})
-	t.Run("a session id the bus refuses keeps its 400", func(t *testing.T) {
+	t.Run("Dispatch reads the cause (control)", func(t *testing.T) {
+		t.Parallel()
+		rig := setUp(t, false)
+		answer := rig.callDispatch(t, http.MethodGet, "/v1/sessions/"+start+"/successors", "")
+		if answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), successor) {
+			t.Errorf("Dispatch's read of %s answered %d %s, want the 503 naming the successor it could not check", start, answer.Code, answer.Body.String())
+		}
+	})
+	t.Run("an invalid session id follows the caller's visibility", func(t *testing.T) {
 		t.Parallel()
 		rig := setUp(t, true)
-		for name, call := range map[string]func(path string) int{
-			"the shared bearer": func(path string) int { return rig.callShared(t, http.MethodGet, path, "").Code },
-			"a token naming PRIV": func(path string) int {
-				return rig.call(t, http.MethodGet, rig.personToken(privIntruder, "INFRA", "PRIV"), path, "").Code
-			},
+		for _, caller := range []struct {
+			name   string
+			call   func(path string) *httptest.ResponseRecorder
+			status int
+		}{
+			{"the shared bearer", func(path string) *httptest.ResponseRecorder {
+				return rig.callShared(t, http.MethodGet, path, "")
+			}, http.StatusOK},
+			{"a token naming PRIV", func(path string) *httptest.ResponseRecorder {
+				return rig.call(t, http.MethodGet, rig.personToken(privIntruder, "INFRA", "PRIV"), path, "")
+			}, http.StatusBadRequest},
+			{"Dispatch", func(path string) *httptest.ResponseRecorder {
+				return rig.callDispatch(t, http.MethodGet, path, "")
+			}, http.StatusBadRequest},
 		} {
-			if code := call("/v1/sessions/ses:bad/successors"); code != http.StatusBadRequest {
-				t.Errorf("%s's read of ses:bad answered %d, want 400", name, code)
+			answer := caller.call("/v1/sessions/ses:bad/successors")
+			requireStatus(t, answer, caller.status, caller.name+"'s read of ses:bad")
+			if caller.status == http.StatusOK {
+				var read listenerwire.SessionSuccessors
+				if err := json.Unmarshal(answer.Body.Bytes(), &read); err != nil {
+					t.Fatalf("decode %s: %v", answer.Body.String(), err)
+				}
+				if read.SessionID != "ses:bad" || len(read.Successors) != 0 || read.Principal != "" || read.ReadPending {
+					t.Errorf("%s's read of ses:bad = %+v, want no successors or principal", caller.name, read)
+				}
 			}
 		}
 	})
@@ -238,7 +283,7 @@ func TestASuccessorsFailedVisibilityCheckNamesNoSuccessor(t *testing.T) {
 func TestPrivateFramesOfDispatchAnnouncementsAndListenerLanes(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}); err != nil {
+	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the registry's copy of the session", func() bool {
@@ -258,6 +303,45 @@ func TestPrivateFramesOfDispatchAnnouncementsAndListenerLanes(t *testing.T) {
 		return frame
 	}
 	dispatch := func(payload string) []byte { return dispatchOn(started, payload) }
+	producerFrame, err := os.ReadFile("../../../daemon/internal/intake/testdata/dispatch/server-started.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var producer contracts.Envelope
+	if err := json.Unmarshal(producerFrame, &producer); err != nil {
+		t.Fatal(err)
+	}
+	var producerFields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(producer.Payload), &producerFields); err != nil {
+		t.Fatal(err)
+	}
+	if producer.Topic != started || producer.Source != "dispatch" || len(producerFields) != 4 {
+		t.Fatalf("the producer fixture is not a four-field Dispatch announcement: %+v", producer)
+	}
+	for _, key := range []string{"emits", "emits_fields"} {
+		var entries []string
+		if err := json.Unmarshal(producerFields[key], &entries); err != nil || len(entries) == 0 {
+			t.Fatalf("the producer fixture's %s must be a nonempty list: %s (%v)", key, producerFields[key], err)
+		}
+	}
+	announcement := func(emits, emitsFields string) string {
+		fields := map[string]json.RawMessage{"commit": producerFields["commit"], "started_at": producerFields["started_at"]}
+		if emits != "" {
+			fields["emits"] = json.RawMessage(emits)
+		}
+		if emitsFields != "" {
+			fields["emits_fields"] = json.RawMessage(emitsFields)
+		}
+		payload, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(payload)
+	}
+	current := announcement(string(producerFields["emits"]), string(producerFields["emits_fields"]))
+	withMember := func(member string) []byte {
+		return dispatch(strings.TrimSuffix(current, "}") + "," + member + "}")
+	}
 	report := func(lane string) []byte {
 		frame, err := json.Marshal(map[string]any{"topic": bus.ExceptionTopicPrefix + lane, "source": "envoy"})
 		if err != nil {
@@ -266,14 +350,29 @@ func TestPrivateFramesOfDispatchAnnouncementsAndListenerLanes(t *testing.T) {
 		return frame
 	}
 	privLane, pubLane := contracts.RoleTopicPrefix+"PRIV.lead", contracts.RoleTopicPrefix+"PUB.lead"
-	for _, row := range []struct {
+	type row struct {
 		name    string
 		subject string
 		data    []byte
 		want    frameAction
 		reason  string
-	}{
+	}
+	rows := []row{
 		{"server.started", started, dispatch(`{"commit":"abc123","started_at":"2026-12-21T00:00:00Z"}`), framePass, ""},
+		{"the legacy fields retain arbitrary string contents", started, dispatch(`{"commit":"","started_at":"noon"}`), framePass, ""},
+		{"the current producer's four-field announcement", started, producerFrame, framePass, ""},
+		{"an escaped announcement key", started, dispatch(strings.Replace(current, `"emits":`, `"\u0065mits":`, 1)), framePass, ""},
+		{"an escaped emits_fields key", started, dispatch(strings.Replace(current, `"emits_fields":`, `"emits_field\u0073":`, 1)), framePass, ""},
+		{"future event and field names", started, dispatch(announcement(`["future.event"]`, `["future.event:future_field"]`)), framePass, ""},
+		{"nonempty emits strings need no event-name grammar", started, dispatch(announcement(`[" "]`, `[]`)), framePass, ""},
+		{"a field containing a character outside the contract's whitespace class", started, dispatch(announcement(`[]`, `["future.event:\u0085field"]`)), framePass, ""},
+		{"the current announcement on another stored subject", "notifications.dispatch.server.stopped", dispatch(current), frameDrop, withheldDispatchProjectUnread},
+		{"the current announcement with another envelope topic", started, dispatchOn("notifications.dispatch.server.stopped", current), frameDrop, withheldDispatchProjectUnread},
+		{"the current announcement on another subject and topic", "notifications.dispatch.server.stopped", dispatchOn("notifications.dispatch.server.stopped", current), frameDrop, withheldDispatchProjectUnread},
+		{"a missing commit", started, dispatch(`{"started_at":"2026-12-21T00:00:00Z","emits":[],"emits_fields":[]}`), frameDrop, withheldDispatchProjectUnread},
+		{"a commit that is no string", started, dispatch(`{"commit":1,"started_at":"2026-12-21T00:00:00Z","emits":[],"emits_fields":[]}`), frameDrop, withheldDispatchProjectUnread},
+		{"a null commit", started, dispatch(`{"commit":null,"started_at":"2026-12-21T00:00:00Z","emits":[],"emits_fields":[]}`), frameDrop, withheldDispatchProjectUnread},
+		{"a null started_at", started, dispatch(`{"commit":"abc123","started_at":null,"emits":[],"emits_fields":[]}`), frameDrop, withheldDispatchProjectUnread},
 		{"a payload naming PRIV beside the announcement's keys", started, dispatch(`{"project":"PRIV","commit":"abc123","started_at":"2026-12-21T00:00:00Z"}`), frameDrop, withheldDispatchProjectUnread},
 		{"a payload naming PRIV under PROJECT", started, dispatch(`{"PROJECT":"PRIV","commit":"abc123"}`), frameDrop, withheldDispatchProjectUnread},
 		{"a payload whose project is a number", started, dispatch(`{"project":123,"commit":"abc123"}`), frameDrop, withheldDispatchProjectUnread},
@@ -285,9 +384,63 @@ func TestPrivateFramesOfDispatchAnnouncementsAndListenerLanes(t *testing.T) {
 		{"a payload that is no JSON", started, dispatch(`not json`), frameDrop, withheldDispatchProjectUnread},
 		{"a report of a PRIV role lane", bus.ExceptionTopicPrefix + privLane, report(privLane), frameDrop, withheldPrivateProject},
 		{"a report of a PUB role lane (control)", bus.ExceptionTopicPrefix + pubLane, report(pubLane), framePass, ""},
+	}
+	for _, member := range []string{
+		`"project":"PRIV"`, `"issue_key":"PRIV-1"`, `"PROJECT":"PRIV"`, `"extra":true`,
+		`"detail":{"project":"PRIV"}`, `"emits_field":[]`, `"emitsFields":[]`,
 	} {
+		rows = append(rows, row{"an unknown member beside current fields: " + member, started, withMember(member), frameDrop, withheldDispatchProjectUnread})
+	}
+	for _, member := range []string{
+		`"commit":"other"`, `"started_at":"other"`, `"emits":[]`, `"emits_fields":[]`,
+		`"\u0063ommit":"other"`, `"COMMIT":"other"`, `"STARTED_AT":"other"`,
+		`"\u0065mits":[]`, `"EMITS":[]`, `"emit\u017f":[]`,
+		`"emits_field\u0073":[]`, `"EMITS_FIELDS":[]`, `"emits_field\u017f":[]`,
+	} {
+		rows = append(rows, row{"a colliding member beside current fields: " + member, started, withMember(member), frameDrop, withheldAmbiguousKey})
+	}
+	for _, member := range []string{`"__proto__":{"project":"PRIV"}`, `"__pro\u0074o__":{"project":"PRIV"}`} {
+		rows = append(rows, row{"a prototype member beside current fields: " + member, started, withMember(member), frameDrop, withheldPrototypeKey})
+	}
+	for _, key := range []string{"commit", "started_at", "emits", "emits_fields"} {
+		misspelt := strings.Replace(current, `"`+key+`":`, `"`+strings.ToUpper(key)+`":`, 1)
+		rows = append(rows, row{"a case-variant key without the exact " + key + " key", started, dispatch(misspelt), frameDrop, withheldDispatchProjectUnread})
+	}
+	listStates := []struct{ name, emits, fields string }{
+		{"omitted", "", ""},
+		{"null", "null", "null"},
+		{"empty", "[]", "[]"},
+		{"populated", string(producerFields["emits"]), string(producerFields["emits_fields"])},
+	}
+	for _, emits := range listStates {
+		for _, emitsFields := range listStates {
+			rows = append(rows, row{"emits " + emits.name + " and emits_fields " + emitsFields.name, started,
+				dispatch(announcement(emits.emits, emitsFields.fields)), framePass, ""})
+		}
+	}
+	for _, invalid := range []string{`"text"`, `{}`, `1`, `true`, `[null]`, `[""]`, `[1]`, `[true]`, `[{}]`, `[[]]`} {
+		rows = append(rows,
+			row{"invalid emits " + invalid, started, dispatch(announcement(invalid, string(producerFields["emits_fields"]))), frameDrop, withheldDispatchProjectUnread},
+			row{"invalid emits_fields " + invalid, started, dispatch(announcement(string(producerFields["emits"]), invalid)), frameDrop, withheldDispatchProjectUnread})
+	}
+	rows = append(rows,
+		row{"a null emits element after a string", started, dispatch(announcement(`["future.event",null]`, string(producerFields["emits_fields"]))), frameDrop, withheldDispatchProjectUnread},
+		row{"a null emits_fields element after a string", started, dispatch(announcement(string(producerFields["emits"]), `["future.event:field",null]`)), frameDrop, withheldDispatchProjectUnread})
+	malformedFields := []string{"field", "future.event:", ":field", ":", "future.event:field:extra"}
+	for _, whitespace := range "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff" {
+		malformedFields = append(malformedFields, "future."+string(whitespace)+"event:field", "future.event:"+string(whitespace)+"field")
+	}
+	for _, field := range malformedFields {
+		entries, err := json.Marshal([]string{field})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, row{fmt.Sprintf("a malformed emitted field %q", field), started,
+			dispatch(announcement(string(producerFields["emits"]), string(entries))), frameDrop, withheldDispatchProjectUnread})
+	}
+	for _, row := range rows {
 		got := (&sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV")}).privateWithholds(payloadSession, bus.SessionMessage{Subject: row.subject, Data: row.data})
-		if got.action != row.want || (row.want == frameDrop && got.reason != row.reason) {
+		if got.action != row.want || got.reason != row.reason {
 			t.Errorf("%s: action %d (%q), want %d (%q)", row.name, got.action, got.reason, row.want, row.reason)
 		}
 	}
@@ -298,13 +451,9 @@ func TestAFailedDeliveryReportOfAPrivateProjectIsNotFollowed(t *testing.T) {
 	rig := newPrivateRig(t)
 	rig.makePrivate(t, "PRIV")
 	token := rig.namedToken(privIntruder, "INFRA")
-	for _, topic := range []string{bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + "PRIV.lead", bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"} {
-		answer := rig.subscribe(t, token, privIntruder, topic)
-		requireStatus(t, answer, http.StatusForbidden, "the registration following "+topic)
-		if !strings.Contains(answer.Body.String(), edgeTopicNotInProject) {
-			t.Errorf("the registration following %s answered %s, want %s", topic, answer.Body.String(), edgeTopicNotInProject)
-		}
-	}
+	topic := bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + "PRIV.lead"
+	requireTopicRefusal(t, rig.subscribe(t, token, privIntruder, topic), refusal.TopicNotInProject.String(), topic)
+	requireStatus(t, rig.subscribe(t, token, privIntruder, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+">"), http.StatusOK, "the wildcard registration following role reports")
 	requireStatus(t, rig.subscribe(t, token, privIntruder, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+"PUB.lead"), http.StatusOK, "control: the registration following a PUB report")
 }
 
@@ -448,8 +597,8 @@ func TestADeniedFilterRepairAnswersTheRetryable503(t *testing.T) {
 	asking := consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.issue.PRIV.PRIV-2.comment.created")
 	refused := rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", asking)
 	requireStatus(t, refused, http.StatusServiceUnavailable, "the refused registration whose filter repair the grant denied")
-	if refused.Header().Get("Retry-After") != "1" || !strings.Contains(refused.Body.String(), registrationRepairFailed) || strings.Contains(refused.Body.String(), "Permissions Violation") {
-		t.Errorf("the denied repair answered %s (Retry-After %q), want %s with Retry-After 1 naming no cause", refused.Body.String(), refused.Header().Get("Retry-After"), registrationRepairFailed)
+	if refused.Header().Get("Retry-After") != "1" || !strings.Contains(refused.Body.String(), refusal.RegistrationRepairFailed.String()) || strings.Contains(refused.Body.String(), "Permissions Violation") {
+		t.Errorf("the denied repair answered %s (Retry-After %q), want %s with Retry-After 1 naming no cause", refused.Body.String(), refused.Header().Get("Retry-After"), refusal.RegistrationRepairFailed.String())
 	}
 	if !strings.Contains(logs.String(), "Permissions Violation") {
 		t.Errorf("the listener's log %q does not name the denial", logs.String())
@@ -462,4 +611,181 @@ func TestADeniedFilterRepairAnswersTheRetryable503(t *testing.T) {
 	if got := filters(); slices.Contains(got, stored) || !slices.Contains(got, public) {
 		t.Errorf("after the next refused registration the consumer filters %v, want %s gone and %s kept", got, stored, public)
 	}
+}
+
+func TestARefusedNarrowerRegistrationWithholdsTheProjectOnEveryListener(t *testing.T) {
+	t.Parallel()
+	stored := "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+	public := "notifications.dispatch.issue.PUB.PUB-1.comment.created"
+	for _, row := range []struct {
+		name            string
+		first, narrowed []string
+		recorded        bool
+		withheld        frameAction
+		hidden          bool
+	}{
+		{"a token naming part of the entry's projects", []string{"INFRA", "PRIV"}, []string{"INFRA"}, true, frameDrop, false},
+		{"a token naming none of the entry's projects", []string{"PRIV"}, []string{}, false, frameGiveBack, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const sessionID = "ses_refused_narrower"
+			rig := newPrivateRig(t)
+			rig.relays.clearOwned(nil)
+			_, held := heldMetrics(t, rig.sessionConsumerRig)
+			rig.makePrivate(t, "PRIV")
+			requireStatus(t, rig.subscribe(t, rig.personToken(sessionID, row.first...), sessionID, stored, public), http.StatusOK, "the registration of the token naming PRIV")
+			other, err := session.OpenSessionRegistry(t.Context(), rig.harness.client.Conn, session.WithSessionReplicas(1))
+			if err != nil {
+				t.Fatalf("open the other listener's session registry: %v", err)
+			}
+			t.Cleanup(other.StopWatch)
+			relay := &sessionRelays{sessions: other, delivery: &sessionDelivery{}, private: rig.private}
+			cached := func(want []string) {
+				t.Helper()
+				testwait.Until(t, fmt.Sprintf("the other listener's cache to hold %s's entry naming %v (the last read is the projects it holds)", sessionID, want), func() ([]string, bool) {
+					entry, err := other.Get(sessionID)
+					return entry.Projects, err == nil && slices.Equal(entry.Projects, want)
+				})
+			}
+			reader := rig.namedToken("ses_infra_reader", "INFRA")
+			shown := func() bool {
+				t.Helper()
+				return rig.call(t, http.MethodGet, reader, "/v1/registry/"+sessionID, "").Code != http.StatusNotFound
+			}
+			privateFrame, publicFrame := bus.SessionMessage{Subject: stored}, bus.SessionMessage{Subject: public}
+			cached(row.first)
+			if got := relay.privateWithholds(sessionID, privateFrame); got.action != framePass {
+				t.Fatalf("UNKNOWN: before the refusal the other listener's relay answers %v (%q) for a PRIV frame, not a pass, so the row tests nothing", got.action, got.reason)
+			}
+			if hidden := !shown(); hidden != row.hidden {
+				t.Fatalf("UNKNOWN: before the refusal a token naming INFRA alone is shown %s's entry: %t, not %t, so the row tests nothing of what it hides", sessionID, !hidden, !row.hidden)
+			}
+			before := leaderEntry(t, rig, sessionID)
+			kv, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := kv.Delete(sessionID); err != nil {
+				t.Fatalf("delete %s's interest row: %v", sessionID, err)
+			}
+			requireStatus(t, rig.subscribe(t, rig.namedToken(sessionID, "INFRA"), sessionID, "notifications.dispatch.issue.PRIV.PRIV-2.comment.created"), http.StatusForbidden,
+				"the registration of the token naming INFRA alone, asking for a PRIV topic")
+			if got := held(); got != 1 {
+				t.Fatalf("UNKNOWN: the refusal over the missing row leaves %d sessions held, not 1, so the hold the row is about is not there", got)
+			}
+			after := leaderEntry(t, rig, sessionID)
+			if !slices.Equal(after.Projects, row.narrowed) || after.CredentialRecorded() != row.recorded {
+				t.Fatalf("after the refusal %s's entry names %v, recorded %t; want %v, recorded %t: the projects the refused token names among those the entry named",
+					sessionID, after.Projects, after.CredentialRecorded(), row.narrowed, row.recorded)
+			}
+			if after.MachineID != before.MachineID || after.Delivery != before.Delivery || after.Epoch != before.Epoch || after.ConsumerStart != before.ConsumerStart ||
+				after.UpdatedAt != before.UpdatedAt || after.AdmissionToken != before.AdmissionToken || after.BrokerToken != before.BrokerToken {
+				t.Errorf("the refusal rewrote %s's entry from %+v to %+v, want its projects alone narrowed", sessionID, before, after)
+			}
+			cached(row.narrowed)
+			if got := relay.privateWithholds(sessionID, privateFrame); got.action != row.withheld {
+				t.Errorf("after the refusal the other listener's relay answers %v (%q) for a PRIV frame, want %v", got.action, got.reason, row.withheld)
+			}
+			if got := relay.privateWithholds(sessionID, publicFrame); got.action != framePass {
+				t.Errorf("after the refusal the other listener's relay answers %v (%q) for a public frame, want a pass", got.action, got.reason)
+			}
+			if row.hidden && shown() {
+				t.Errorf("after the refusal a token naming INFRA alone is shown %s's entry, which the first token's entry hid from it", sessionID)
+			}
+		})
+	}
+}
+
+func TestARefusalAnswersOnlyOnceItsNarrowingEnded(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_refusal_order"
+	stored := "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+	public := "notifications.dispatch.issue.PUB.PUB-1.comment.created"
+	asking := "notifications.dispatch.issue.PRIV.PRIV-2.comment.created"
+	rig := newPrivateRig(t)
+	rig.relays.clearOwned(nil)
+	logs := &logtest.Buffer{}
+	rig.harness.config.logger = logging.NewWithWriter("test", logs)
+	counted := countsRefusals(rig.deps)
+	rig.rebuildRoutes()
+	rig.makePrivate(t, "PRIV")
+	broad, narrow := rig.personToken(sessionID, "INFRA", "PRIV"), rig.namedToken(sessionID, "INFRA")
+	requireStatus(t, rig.subscribe(t, broad, sessionID, stored, public), http.StatusOK, "the registration of the token naming PRIV")
+	js := rig.harness.client.JS()
+	interests, err := js.KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := interests.Delete(sessionID); err != nil {
+		t.Fatalf("delete %s's interest row: %v", sessionID, err)
+	}
+	restore := limitMessageSize(t, rig.relayRig, "KV_"+bus.SessionBucket, 64)
+	refused := rig.subscribe(t, narrow, sessionID, asking)
+	restore()
+	requireStatus(t, refused, http.StatusServiceUnavailable, "the refusal whose narrowing the session bucket refused")
+	counted(t, refusal.RegistrationRepairFailed, 1)
+	if !strings.Contains(refused.Body.String(), refusal.RegistrationRepairFailed.String()) || !strings.Contains(logs.String(), `"step":"narrow the session's recorded projects"`) {
+		t.Errorf("the refusal whose narrowing failed answered %s, logging %s; want %s at the narrowing's step", refused.Body.String(), logs.String(), refusal.RegistrationRepairFailed.String())
+	}
+	if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA", "PRIV"}) {
+		t.Fatalf("UNKNOWN: the narrowing the bucket refused left %s's entry naming %v, not [INFRA PRIV], so the bucket took it", sessionID, got)
+	}
+	requireStatus(t, rig.subscribe(t, narrow, sessionID, asking), http.StatusForbidden, "the refusal once the bucket takes writes again")
+	if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA"}) {
+		t.Errorf("when the 403 came %s's entry named %v, want [INFRA]: the refusal answered before its narrowing ended", sessionID, got)
+	}
+	if !strings.Contains(logs.String(), `"narrowed_projects":["INFRA"]`) {
+		t.Errorf("the refusal's line names no narrowing to [INFRA]: %s", logs.String())
+	}
+	rig.harness.sessionClock.Advance(time.Millisecond)
+	requireStatus(t, rig.subscribe(t, broad, sessionID, stored, public), http.StatusOK, "the session's next registration, with the token naming PRIV")
+	if got := leaderEntry(t, rig, sessionID).Projects; !slices.Equal(got, []string{"INFRA", "PRIV"}) {
+		t.Errorf("after the session's next registration its entry names %v, want [INFRA PRIV], the registering token's", got)
+	}
+}
+
+func TestAFrameGivenBackAfterARefusalReachesTheSessionAtItsNextRegistration(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_refused_to_none"
+	stored := "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+	public := "notifications.dispatch.issue.PUB.PUB-1.comment.created"
+	rig := newPrivateRigWith(t, privateRigOptions{nakDelay: 10 * time.Millisecond})
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.makePrivate(t, "PRIV")
+	token := rig.personToken(sessionID, "PRIV")
+	requireStatus(t, rig.subscribe(t, token, sessionID, stored, public), http.StatusOK, "the registration of the token naming PRIV")
+	pulling, _ := rig.storeEvent(t, public)
+	requireFrames(t, standIn.receive(t, 1), pulling)
+	interests, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := interests.Delete(sessionID); err != nil {
+		t.Fatalf("delete %s's interest row: %v", sessionID, err)
+	}
+	requireStatus(t, rig.subscribe(t, rig.namedToken(sessionID, "INFRA"), sessionID, "notifications.dispatch.issue.PRIV.PRIV-2.comment.created"), http.StatusForbidden,
+		"the registration of the token naming INFRA alone, asking for a PRIV topic")
+	if entry := leaderEntry(t, rig, sessionID); len(entry.Projects) != 0 || entry.CredentialRecorded() {
+		t.Fatalf("UNKNOWN: after the refusal %s's entry names %v, recorded %t, not none unrecorded, so no frame is given back", sessionID, entry.Projects, entry.CredentialRecorded())
+	}
+	ctx := testwait.Context(t)
+	before, err := rig.deps.consumers.consumers.Info(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+	}
+	if before.Config.MaxDeliver != -1 {
+		t.Errorf("the session consumer limits deliveries to %d: a frame given back that often is dropped before the session's next registration", before.Config.MaxDeliver)
+	}
+	priv, _ := rig.storeEvent(t, stored)
+	testwait.Until(t, "the relay to give the PRIV frame back at least three times (the last read is the consumer's deliveries since it was stored)", func() (uint64, bool) {
+		info, err := rig.deps.consumers.consumers.Info(ctx, sessionID)
+		if err != nil {
+			return 0, false
+		}
+		delivered := info.Delivered.Consumer - before.Delivered.Consumer
+		return delivered, delivered >= 3 && info.NumAckPending == 1
+	})
+	requireStatus(t, rig.subscribe(t, token, sessionID, stored), http.StatusOK, "the session's next registration, with the token naming PRIV")
+	requireFrames(t, standIn.receive(t, 1), priv)
 }

@@ -94,45 +94,6 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 	}
 }
 
-func TestTheBootsResumeRaisesNoEntry(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := t.Context()
-	project, err := claim.ProjectToken("LEGION")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seedAt(t, pool, record.Issue{Key: entryIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: entryIssue,
-		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}, phase.Implementing)
-	seedSlot(t, pool, record.Slot{Issue: entryIssue, Index: 0})
-	seedEntryRow(t, pool, claim.RoleImplementer, "implement-claim")
-	token, err := claim.NewToken(project, entryIssue, claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, $2, 'LEGION-208', 'LEGION-208', 'implementer', 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
-		string(token), project); err != nil {
-		t.Fatalf("seed the suspended implementer: %v", err)
-	}
-	seedGivenEntry(t, pool, token, seededEntry)
-
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("apply the boot: %v", err)
-	}
-
-	starts := superviseRowsOf(t, pool, entryIssue, "start")
-	if len(starts) != 1 || !starts[0].ResumeTask {
-		t.Fatalf("the boot queued %+v, want the one resume start", starts)
-	}
-	if starts[0].Entry != seededEntry || !starts[0].ResendEntry {
-		t.Fatalf("the resume start is %+v, want the existing entry %d as its fence", starts[0], seededEntry)
-	}
-	assertEntryUntouched(t, pool, claim.RoleImplementer, "the resume")
-}
-
 func TestAnOperatorsRetryKeepsTheOpenEntrysWorkAndIdentity(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -205,7 +166,7 @@ func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 	copyLine, task, _ := strings.Cut(start.Task, "\n")
 	preparation, resume, _ := strings.Cut(task, "\n")
 	if start.Entry != seededEntry+1 || copyLine+"\n"+resume != want || !start.ResumeTask ||
-		!strings.Contains(preparation, "legion working-copy --branch legion/LEGION-208 --from <revision>") {
+		!strings.Contains(preparation, "\"$(which legion)\" working-copy --branch legion/LEGION-208 --from <revision>") {
 		t.Fatalf("the promotion's start = %+v, want entry %d with branch preparation and %q, marked as the phase's resume task",
 			start, seededEntry+1, want)
 	}
@@ -294,51 +255,6 @@ func TestTheWorkAnEntryNamesIsSentOnce(t *testing.T) {
 				t.Fatalf("after the send the merger's entry = entry %d, task %q, raised at %s; want the entry %d, task %q and moment %s it stood at: the send raises nothing",
 					run.Entry.Entry, run.Entry.Task, run.StartedAt, seededEntry, held, seededRaisedAt)
 			}
-		})
-	}
-}
-
-func TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) {
-	t.Parallel()
-	issue := record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: entryIssue, Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}
-	for _, tc := range []struct {
-		name   string
-		given  int64
-		want   string
-		entry  int64
-		resume bool
-	}{
-		{name: "behind the entry its run names", given: seededEntry - 1, want: seededEntryTask, entry: seededEntry},
-		{name: "level with the entry its run names", given: seededEntry, entry: seededEntry, resume: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedAt(t, pool, issue, issue.Phase)
-			seedSlot(t, pool, record.Slot{Issue: entryIssue, Index: 0})
-			token := seedPhaseWorker(t, pool, entryIssue, claim.RoleTester, "")
-			seedGivenEntry(t, pool, token, tc.given)
-			seedEntryRow(t, pool, claim.RoleTester, token)
-
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
-				intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {
-				t.Fatalf("apply the ready: %v", err)
-			}
-
-			starts := superviseRowsOf(t, pool, entryIssue, "start")
-			if len(starts) != 1 {
-				t.Fatalf("the ready queued %+v, want the one start it writes", starts)
-			}
-			start, want := starts[0], tc.want
-			if tc.resume {
-				want = phaseResumeTask(t, pool, engine, entryIssue)
-			}
-			if start.Task != want || start.Entry != tc.entry || start.ResumeTask != tc.resume || start.ResendEntry != tc.resume {
-				t.Fatalf("the ready of a claim given entry %d under a run at entry %d sent %q at entry %d, resume %t, resend %t; want %q at entry %d, resume and resend %t",
-					tc.given, seededEntry, start.Task, start.Entry, start.ResumeTask, start.ResendEntry, want, tc.entry, tc.resume)
-			}
-			assertEntryUntouched(t, pool, claim.RoleTester, "the ready")
 		})
 	}
 }

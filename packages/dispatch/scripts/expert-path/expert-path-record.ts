@@ -216,15 +216,44 @@ const CURRENT: RecordFormat = {
   deliverySplit: true,
 };
 
-const previousInboxOpen = {
-  ...currentRule("inbox-open"),
-  serverParts: Object.entries(PRESS_SERVER_PARTS["inbox-open"])
-    .filter(([route]) => route !== ROUTES.comment)
-    .map(([, part]) => part),
-};
+const MESSAGE_ROUTES = {
+  agent: "/api/v1/agents/{session_id}/messages",
+  issue: "/api/v1/issues/{key}/messages",
+  issueThread: "/api/v1/issues/{key}/messages/{id}",
+} as const;
+
+function messageSteps(...threadReads: readonly string[]) {
+  const reads = [
+    ROUTES.ask,
+    ROUTES.issueComments,
+    MESSAGE_ROUTES.issue,
+    ROUTES.artifactComments,
+    MESSAGE_ROUTES.agent,
+    ...threadReads,
+  ];
+  return {
+    "inbox-open": {
+      ...currentRule("inbox-open"),
+      serverParts: reads.map((route) => `Server GET ${route}`),
+    },
+    "live-send": {
+      ...currentRule("live-send"),
+      serverParts: [`Server POST ${MESSAGE_ROUTES.agent}`],
+    },
+  };
+}
+
 const BEFORE_FOCUSED_COMMENT: RecordFormat = {
   ...CURRENT,
-  steps: { ...CURRENT.steps, "inbox-open": previousInboxOpen },
+  steps: { ...CURRENT.steps, ...messageSteps() },
+};
+const BEFORE_FOCUSED_MESSAGE: RecordFormat = {
+  ...CURRENT,
+  steps: { ...CURRENT.steps, ...messageSteps(ROUTES.comment) },
+};
+const BEFORE_DIRECT_POSTS: RecordFormat = {
+  ...CURRENT,
+  steps: { ...CURRENT.steps, ...messageSteps(ROUTES.comment, MESSAGE_ROUTES.issueThread) },
 };
 
 function earlierPress(title: string, serverParts: readonly string[] = []): StepRule {
@@ -260,20 +289,21 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
     {
       steps: {
         ...SHARED_STEPS,
-        "inbox-open": previousInboxOpen,
+        ...messageSteps(),
         "issue-answer": earlierPress("Issue answer ask", currentRule("issue-a-answer").serverParts),
         "issue-comment": earlierPress(
           "Issue post comment",
           currentRule("issue-a-comment").serverParts
         ),
-        "live-send": currentRule("live-send"),
       },
       deliverySplit: true,
     },
   ],
   ["4", BEFORE_FOCUSED_COMMENT],
   ["5", BEFORE_FOCUSED_COMMENT],
-  ["6", CURRENT],
+  ["6", BEFORE_FOCUSED_MESSAGE],
+  ["7", BEFORE_DIRECT_POSTS],
+  ["8", CURRENT],
 ]);
 
 function partAllowed({ kind, serverParts, requestParts }: StepRule, part: string): boolean {
@@ -533,7 +563,7 @@ export function validateRows(
 }
 
 const FORMAT_PREFIX = "Timing report format:";
-const FORMAT = `${FORMAT_PREFIX} 6.`;
+const FORMAT = `${FORMAT_PREFIX} 8.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";

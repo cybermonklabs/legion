@@ -2,23 +2,26 @@ package shim
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
-	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -26,17 +29,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/redial"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/subreaper"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
-	backlogLimit     = 1000
-	reconnectBase    = 200 * time.Millisecond
-	reconnectCap     = 5 * time.Second
-	DefaultGrace     = 5 * time.Second
-	DefaultStopGrace = 10 * time.Second
+	backlogLimit  = 1000
+	reconnectBase = 200 * time.Millisecond
+	reconnectCap  = 5 * time.Second
+	// DefaultGrace is how long the wrapped process has between its SIGTERM and its SIGKILL. Oh My Pi
+	// ends on SIGTERM within its cleanup pass of 10 s, which waits up to 7 s for its queued session
+	// writes and then names what it could not store; the 2 s beyond let it end by itself in a loaded pod.
+	DefaultGrace     = 12 * time.Second
+	DefaultStopGrace = 20 * time.Second
 	DrainTimeout     = time.Second
 	MinWarmUpDrain   = 3 * time.Second
 	MinStopGrace     = DefaultGrace + DrainTimeout + MinWarmUpDrain
@@ -70,14 +78,18 @@ func (realClock) WithTimeout(ctx context.Context, d time.Duration) (context.Cont
 
 type Config struct {
 	Network, Address  string
+	StreamCAFile      string
 	BootToken         string
 	SessionEvidenceID string
+	ResumedSession    string
 	Argv              []string
 	Env               []string
 	ProviderEnv       []string
 	AgentSecrets      *AgentSecrets
 	WarmCodegraph     func(ctx context.Context, start procgroup.Starter, dir string, launched time.Time)
 	ReapOrphans       bool
+	TaskScope         bool
+	FreezeWriters     bool
 	LeakCheckDir      string
 	Log               io.Writer
 	Grace             time.Duration
@@ -86,7 +98,12 @@ type Config struct {
 }
 
 func Run(ctx context.Context, cfg Config) (int, error) {
-	s := &shim{cfg: cfg, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
+	dial, err := transport.NewDial(cfg.Network, cfg.StreamCAFile)
+	if err != nil {
+		return 1, err
+	}
+	s := &shim{cfg: cfg, dial: dial, clock: cfg.Clock, grace: cfg.Grace, stopGrace: cfg.StopGrace, childExited: make(chan struct{}), started: time.Now(), children: subreaper.NewGuard()}
+	s.totals.unavailable = shimwire.EnvValue(cfg.Env, runtime.CodexThreadFileVariable) != ""
 	if s.clock == nil {
 		s.clock = realClock{}
 	}
@@ -102,7 +119,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	}
 	s.log = log.New(out, "", 0)
 	s.out.log = s.log
-	if cfg.ReapOrphans {
+	if cfg.ReapOrphans || cfg.TaskScope || cfg.FreezeWriters {
 		stopReaping, err := s.children.Serve(func(format string, args ...any) { s.log.Printf("[worker-shim] "+format, args...) })
 		if err != nil {
 			return 1, err
@@ -133,6 +150,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 
 type shim struct {
 	cfg             Config
+	dial            transport.Dial
 	clock           Clock
 	grace           time.Duration
 	stopGrace       time.Duration
@@ -146,9 +164,14 @@ type shim struct {
 	cancelEvidence  context.CancelFunc
 	stateSizeLogged sync.Once
 
-	order sync.Mutex
+	order    sync.Mutex
+	turnEnds uint64
 
-	children *subreaper.Guard
+	children        *subreaper.Guard
+	freezeOnce      sync.Once
+	freezeErr       error
+	recordScopeEnds atomic.Bool
+	scopeExit       atomic.Pointer[scopeExit]
 
 	loop     context.Context
 	stop     context.CancelFunc
@@ -169,7 +192,8 @@ type shim struct {
 	terminating bool
 	childExited chan struct{}
 	thumbprint  string
-	renewing    bool
+	enrollment  string
+	endRenewal  context.CancelFunc
 
 	renewers sync.WaitGroup
 
@@ -182,6 +206,11 @@ type shim struct {
 	failed redial.Log
 
 	once sync.Once
+	code int
+	err  error
+}
+
+type scopeExit struct {
 	code int
 	err  error
 }
@@ -222,8 +251,7 @@ func (s *shim) connect() (acked bool, err error) {
 		s.finish(1, err)
 		return false, err
 	}
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(s.loop, s.cfg.Network, s.cfg.Address)
+	conn, err := s.dial(s.loop, s.cfg.Address)
 	if err != nil {
 		return false, err
 	}
@@ -231,16 +259,22 @@ func (s *shim) connect() (acked bool, err error) {
 	defer context.AfterFunc(s.loop, func() { _ = conn.Close() })()
 
 	w := shimwire.NewWriter(conn)
-	if err := w.WriteFrame(shimwire.Hello2{BootToken: s.cfg.BootToken, AgentSecrets: identity, ModelTotals: true}); err != nil {
+	if err := w.WriteFrame(shimwire.Hello2{BootToken: s.cfg.BootToken, AgentSecrets: identity, ModelTotals: !s.totals.unavailable, TurnEnds: true}); err != nil {
 		return false, fmt.Errorf("send hello: %w", err)
 	}
 	r := shimwire.NewReader(conn)
+	var ack shimwire.HelloAck
 	for {
 		line, err := r.ReadLine()
 		if err != nil {
 			return false, fmt.Errorf("stream closed before hello_ack: %w", err)
 		}
-		if frame, err := shimwire.Decode(line); err == nil && frame.FrameType() == shimwire.TypeHelloAck {
+		frame, err := shimwire.Decode(line)
+		if acked, ok := frame.(shimwire.HelloAck); err == nil && ok {
+			ack = acked
+			if ack.RecordTaskScopeEnd {
+				s.recordScopeEnds.Store(true)
+			}
 			break
 		}
 		s.log.Printf("[worker-shim] ignoring a frame received before hello_ack: %s", redact.Runes(string(line), 80))
@@ -253,12 +287,19 @@ func (s *shim) connect() (acked bool, err error) {
 		s.log.Printf("[worker-shim] daemon stream %s connected after %d %s since %s", s.cfg.Address, n, word, s.failed.Since().UTC().Format(time.RFC3339))
 	}
 	s.failed.Connected()
+	if s.totals.unavailable {
+		final := shimwire.ModelTotalsFinal{Totals: shimwire.Totals{Unavailable: true}}
+		if err := w.WriteFrame(final); err != nil {
+			return true, fmt.Errorf("send unavailable model totals: %w", err)
+		}
+	}
 	if !s.spawnOnce() {
 		<-s.loop.Done()
 		return true, nil
 	}
-	s.out.attach(conn, w)
+	s.out.attach(conn, w, ack.TurnEndAcks)
 	defer s.out.detach(conn)
+	s.sendTaskScopeEnd()
 	for {
 		line, err := r.ReadLine()
 		if err != nil {
@@ -269,10 +310,16 @@ func (s *shim) connect() (acked bool, err error) {
 }
 
 func (s *shim) fromDaemon(line []byte) {
+	if status := s.scopeExit.Load(); status != nil {
+		if string(line) == shimwire.TaskScopeRecordedJSON {
+			s.finish(status.code, status.err)
+		}
+		return
+	}
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		switch typ := frameType(line); typ {
-		case shimwire.TypeWorkspaceWork, shimwire.TypeReadUnpushed, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals:
+		case shimwire.TypeWorkspaceWork, shimwire.TypeReadUnpushed, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals, shimwire.TypeTurnEndAck:
 			s.log.Printf("[worker-shim] refusing a malformed %s frame: %v", typ, err)
 			return
 		}
@@ -298,6 +345,16 @@ func (s *shim) fromDaemon(line []byte) {
 	case shimwire.ModelTotals:
 		s.readTotals(f)
 		return
+	case shimwire.TurnEndAck:
+		s.out.acknowledged(f.TurnEnd)
+		return
+	case shimwire.Prompt:
+		if f.TaskLaunch != nil {
+			if err := s.checkTaskDelivery(f); err != nil {
+				s.toDaemon(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Error: err.Error()})
+				return
+			}
+		}
 	}
 	s.order.Lock()
 	forward, replies := s.dedupe.DaemonFrame(frame)
@@ -309,6 +366,22 @@ func (s *shim) fromDaemon(line []byte) {
 		s.toChild(line)
 	}
 }
+
+func (s *shim) checkTaskDelivery(prompt shimwire.Prompt) error {
+	generation, err := strconv.ParseUint(shimwire.EnvValue(s.cfg.Env, "LEGION_GENERATION"), 10, 64)
+	if err != nil {
+		return fmt.Errorf("the worker has no generation for its task delivery")
+	}
+	request := claim.TaskDeliveryRequest{
+		BootCaller: claim.BootCaller{BootToken: s.cfg.BootToken},
+		Generation: generation, DeliveryID: prompt.DeliveryID, TaskLaunch: *prompt.TaskLaunch,
+	}
+	ctx, cancel := s.clock.WithTimeout(s.commands, taskDeliveryCheckBound)
+	defer cancel()
+	return request.Check(ctx, http.DefaultClient, shimwire.EnvValue(s.cfg.Env, "LEGION_DAEMON_URL"))
+}
+
+const taskDeliveryCheckBound = 5 * time.Second
 
 func frameType(line []byte) string {
 	var head struct {
@@ -325,9 +398,24 @@ func (s *shim) toChild(line []byte) {
 }
 
 func (s *shim) toDaemon(frame shimwire.Frame) {
-	if line := s.encode(frame); line != nil {
-		s.out.send([][]byte{line})
+	if _, ended := frame.(shimwire.AgentEnd); ended {
+		s.endTurn()
+		return
 	}
+	line := s.encode(frame)
+	if line == nil {
+		return
+	}
+	if _, started := frame.(shimwire.AgentStart); started {
+		s.out.sendTurnStart([][]byte{line})
+		return
+	}
+	s.out.send([][]byte{line})
+}
+
+func (s *shim) endTurn(after ...[][]byte) {
+	s.turnEnds++
+	s.out.sendTurnEnd(s.turnEnds, s.encode(shimwire.AgentEnd{TurnEnd: s.turnEnds}), after...)
 }
 
 func (s *shim) encode(frame shimwire.Frame) []byte {
@@ -390,7 +478,7 @@ func (s *shim) spawnOnce() bool {
 		s.finish(1, errors.New("session evidence startup was cancelled before spawning the agent"))
 		return false
 	}
-	argv, session := agentSession(s.cfg.Argv, s.cfg.Env)
+	argv, session := agentSession(s.cfg.Argv, s.cfg.Env, s.cfg.ResumedSession)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = agentSessionEnv(shimwire.PreloadedAgentEnv(s.cfg.Env, s.cfg.ProviderEnv, os.Getpid()), session)
 	cmd.Env = shimwire.WithoutEnv(cmd.Env, shimwire.WarmCodegraphEnv)
@@ -430,8 +518,8 @@ func (s *shim) spawnOnce() bool {
 
 const sessionIDVariable = "LEGION_SESSION_ID"
 
-func agentSession(argv, env []string) ([]string, string) {
-	if id := sessionOf(argv); id != "" {
+func agentSession(argv, env []string, resumed string) ([]string, string) {
+	if id := cmp.Or(resumed, sessionOf(argv)); id != "" {
 		return argv, id
 	}
 	if rel, err := filepath.Rel(workspace.VirtualRoot, shimwire.EnvValue(env, "LEGION_WORKSPACE")); err != nil || !filepath.IsLocal(rel) {
@@ -554,6 +642,10 @@ func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, si
 				return
 			}
 		}
+		if f.Continues() {
+			s.log.Print("[worker-shim] the agent goes on after this agent_end, so it ends no turn")
+			return
+		}
 	case shimwire.Response:
 		if strings.HasPrefix(f.ID, ownPrefix) {
 			s.ownAnswer(f, size)
@@ -564,6 +656,8 @@ func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, si
 		return
 	case shimwire.Raw:
 		switch f.Type {
+		case shimwire.TaskScopeEndedFrame:
+			return
 		case "message_end":
 			s.totals.call(f.JSON)
 		case "ready":
@@ -575,13 +669,22 @@ func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, si
 	s.order.Lock()
 	owed := s.dedupe.AgentFrame(frame)
 	written := make([][][]byte, 0, 1+len(owed))
-	written = append(written, lines)
+	if _, ended := frame.(shimwire.AgentEnd); !ended {
+		written = append(written, lines)
+	}
 	for _, f := range owed {
 		if line := s.encode(f); line != nil {
 			written = append(written, [][]byte{line})
 		}
 	}
-	s.out.send(written...)
+	switch frame.(type) {
+	case shimwire.AgentStart:
+		s.out.sendTurnStart(written...)
+	case shimwire.AgentEnd:
+		s.endTurn(written...)
+	default:
+		s.out.send(written...)
+	}
 	s.order.Unlock()
 	if summary := summarize(frame); summary != "" {
 		s.log.Print(summary)
@@ -643,6 +746,7 @@ func (s *shim) drainWarmUp() {
 func (s *shim) reap(cmd *exec.Cmd, stdout *os.File, pumped <-chan struct{}) {
 	_ = cmd.Wait()
 	s.children.Done(cmd.Process.Pid)
+	freezeErr := s.freezeWriters()
 	close(s.childExited)
 	select {
 	case <-pumped:
@@ -654,18 +758,42 @@ func (s *shim) reap(cmd *exec.Cmd, stdout *os.File, pumped <-chan struct{}) {
 		_ = stdout.Close()
 		<-pumped
 	}
-	refused, final := s.totals.exit()
-	s.order.Lock()
-	for _, result := range refused {
-		s.toDaemon(result)
+	if !s.totals.unavailable {
+		refused, final := s.totals.exit()
+		s.order.Lock()
+		for _, result := range refused {
+			s.toDaemon(result)
+		}
+		s.toDaemon(final)
+		s.order.Unlock()
 	}
-	s.toDaemon(final)
-	s.order.Unlock()
-	if s.evidenceErr != nil {
-		s.finish(1, s.evidenceErr)
-		return
+	status := scopeExit{code: exitStatus(cmd.ProcessState)}
+	if err := errors.Join(s.evidenceErr, freezeErr); err != nil {
+		status = scopeExit{code: 1, err: err}
 	}
-	s.finish(exitStatus(cmd.ProcessState), nil)
+	if s.cfg.TaskScope {
+		s.stopWarm()
+		s.endCommands()
+		s.drainCommands()
+		s.drainWarmUp()
+		if err := s.children.EndScope(s.loop); err != nil {
+			s.finish(1, fmt.Errorf("end the task process scope: %w", err))
+			return
+		}
+		if s.recordScopeEnds.Load() {
+			s.scopeExit.Store(&status)
+			s.sendTaskScopeEnd()
+			return
+		}
+		s.toDaemon(shimwire.Raw{Type: shimwire.TaskScopeEndedFrame, JSON: []byte(shimwire.TaskScopeEndedJSON)})
+	}
+	s.finish(status.code, status.err)
+}
+
+func (s *shim) sendTaskScopeEnd() {
+	if s.scopeExit.Load() != nil {
+		s.toDaemon(shimwire.Raw{Type: shimwire.TaskScopeEndedFrame, JSON: []byte(shimwire.TaskScopeEndedJSON)})
+	}
 }
 
 func exitStatus(state *os.ProcessState) int {
@@ -701,9 +829,15 @@ func (s *shim) terminate(reason string) bool {
 	s.terminating = true
 	s.mu.Unlock()
 
-	s.log.Printf("[worker-shim] %s: sending SIGTERM to the wrapped process", reason)
 	s.stopWarm()
 	s.endCommands()
+	if s.freezes() {
+		s.log.Printf("[worker-shim] %s: stopping the worker's process tree", reason)
+		if s.freezeWriters() == nil {
+			return true
+		}
+	}
+	s.log.Printf("[worker-shim] %s: sending SIGTERM to the wrapped process", reason)
 	_ = child.Process.Signal(syscall.SIGTERM)
 	expired := s.clock.After(s.grace)
 	go func() {
@@ -715,6 +849,29 @@ func (s *shim) terminate(reason string) bool {
 		}
 	}()
 	return true
+}
+
+var writerFreeze = "on"
+
+const writerFreezeBound = 2 * time.Second
+
+func (s *shim) freezes() bool {
+	return s.cfg.FreezeWriters && writerFreeze != "omit"
+}
+
+func (s *shim) freezeWriters() error {
+	if !s.freezes() {
+		return nil
+	}
+	s.freezeOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), writerFreezeBound)
+		defer cancel()
+		if err := s.children.KillChildren(ctx); err != nil {
+			s.freezeErr = fmt.Errorf("stop the worker's writer processes: %w", err)
+			s.log.Printf("[worker-shim] %v", s.freezeErr)
+		}
+	})
+	return s.freezeErr
 }
 
 func (s *shim) finish(code int, err error) {

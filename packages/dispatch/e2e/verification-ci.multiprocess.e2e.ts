@@ -2,7 +2,7 @@
  *  fills from the real listener's copies of signed GitHub deliveries; where a result's commit
  *  stands is the server's comparison with the PR head
  *
- *  The Verification tab's rows of a check that names the CI run proving it (`ci_check`). Dispatch
+ *  The Verification view's rows of a check that names the CI run proving it (`ci_check`). Dispatch
  *  reads such a check only from its own CI record, and only its CI intake writes that record, from
  *  the copy of each GitHub CI delivery the Envoy listener publishes on the CI lane. So these rows
  *  run in the verified OIDC two-process profile with `DISPATCH_E2E_GITHUB_EVENTS=1`
@@ -25,6 +25,7 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 
 const repository = "acme/widgets";
+const repositoryId = 931000;
 const head = "2".repeat(40);
 
 const spec = `:::requirement{#r1}
@@ -44,7 +45,7 @@ async function feedHead(run: { conclusion: string; output: { title: string; summ
     repository: {
       default_branch: "main",
       full_name: repository,
-      id: 931000,
+      id: repositoryId,
       name,
       owner: { login: owner },
     },
@@ -153,6 +154,7 @@ Every check of the document is listed.
     [repository]: {
       commits: [head],
       contents: "read",
+      database_id: repositoryId,
       installation_id: 256,
       pull_requests: "read",
       pulls: { "7": { head_sha: head, state: "open", title: `${issue.key} the tab` } },
@@ -213,7 +215,7 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
   }
 });
 
-// SLOW(>=2s): the same seeding and the same one load of the tab as the row above, with the run
+// SLOW(>=2s): the same seeding and the same one load of the view as the row above, with the run
 test("a check with ci_check whose CI run was skipped says its run proved nothing", async ({
   browser,
 }) => {

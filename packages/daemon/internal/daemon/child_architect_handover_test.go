@@ -15,14 +15,13 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	rig := newChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 
-	rig.written("release", childAt("todo", 2))
+	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	rig.drain()
 	first := launchesSince(rig.rt, token, 0)
 	if len(first) != 1 || first[0].Method != "Spawn" {
 		t.Fatalf("the child's first phase start launched its architect %+v, want one spawn", first)
 	}
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
-	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
 	rig.drain()
 	before, started := machine.Claim(), readIssue(t, rig.pool, doorChild)
 	if before.Tree != doorRoot || before.Session != "ses-child-architect" {
@@ -32,7 +31,7 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	rig.apply("root-done", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done",
 		Title: "root", Rank: "U", HandedOver: true})
 	rig.drain()
-	if got := machine.Claim(); got.State != supervise.StateSuspended || got.Session != before.Session {
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != before.Session {
 		t.Fatalf("the child's architect while its tree lingers = %+v, want it suspended with its session", got)
 	}
 

@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   AskResolutionSchema,
@@ -9,16 +10,34 @@ import {
   issueClaimEventPayloadFields,
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import type { Page, Route } from "@playwright/test";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
 import {
-  pairField,
-  TREE_HOLDERS,
-  TREE_PAIR_KINDS,
-  TREE_PAIRS,
-} from "../../web/src/__tests__/tree-pairs";
+  mediaTypeOf,
+  type OpenApiDocument,
+  type OpenApiOperation,
+  type RouteTable,
+  readDocument,
+  routeOf,
+  routeTable,
+  schemaPointer,
+} from "../fake/contract";
 import { recordedOrigin } from "../stub/origin";
-import { bodyUnread, type Har, type HarEntry } from "../stub/recording";
+import {
+  bodyUnread,
+  type CapturedReads,
+  capturable,
+  capturedReads,
+  type Har,
+  type HarEntry,
+  normalise,
+  READS_ROUTE,
+  type ReplayedAnswer,
+  readAloneFromItsBatch,
+  recordedWrite,
+  retargeted,
+} from "../stub/recording";
 import {
   familyOf,
   recordingFamily,
@@ -26,78 +45,235 @@ import {
   recordingsUnder,
 } from "../stub/recordings";
 
-interface OpenApiDocument {
-  components?: { schemas?: Record<string, unknown> };
-  paths: Record<string, Record<string, OpenApiOperation | undefined> | undefined>;
+const SHARED_TREE_PAIRS: readonly string[] = [
+  "AcceptSuggestionResponse.body",
+  "AgentConversationMessage.body",
+  "ArchitectureComponentRead.prose",
+  "ArchitectureTreeNoneRead.reason",
+  "ArtifactApprovalWithTrees.reason",
+  "ArtifactReviewRead.reason",
+  "ArtifactVersionText.markdown",
+  "AskAnswerWithTrees.selected",
+  "AskAnswerWithTrees.text",
+  "AskEditPreviousWithTrees.question",
+  "AskOptionWithTrees.description",
+  "AskOptionWithTrees.label",
+  "AskResolutionWithTrees.reason",
+  "BlockPinRead.text",
+  "Candidate.first_line",
+  "CheckResult.observed",
+  "CommentWithTrees.body",
+  "CommentWriteResponse.body",
+  "ConstraintRead.measurement",
+  "ConstraintRead.reference",
+  "ConstraintRead.standard",
+  "ConstraintRead.taken_where",
+  "ConstraintRead.value",
+  "Decision.text",
+  "DecisionEntry.answer",
+  "DecisionEntry.selected",
+  "DecisionEntry.text",
+  "DecisionReading.text",
+  "EditedComment.body",
+  "GraphExcerpt.text",
+  "GraphExcerptWithTrees.text",
+  "GraphNodeRead.text",
+  "GraphNodeWithTrees.text",
+  "IssueMessageResponse.body",
+  "ItemBlock.text",
+  "LensFinding.text",
+  "LensFindingRead.text",
+  "LensRead.verdict",
+  "LensReadKind.words",
+  "MessageReplyResult.body",
+  "MessageWithTrees.body",
+  "MyAnswerReply.body",
+  "MyAnswerRow.question",
+  "MyReplyReply.first_line",
+  "MyReplyRow.subject",
+  "MyReviewRow.reason",
+  "PersonNode.title",
+  "PlanTaskWithTrees.role_prompt",
+  "PlanTaskWithTrees.text",
+  "Priority.description",
+  "PriorityAct.value",
+  "PriorityRow.description",
+  "ReferenceTarget.name",
+  "ReferenceTargetPin.text",
+  "ReplyBlockWithTrees.text",
+  "RequirementCoverage.text",
+  "RiskRead.early_warning",
+  "RiskRead.heading",
+  "RiskRead.prevention",
+  "RiskWritten.early_warning",
+  "RiskWritten.heading",
+  "RiskWritten.prevention",
+  "SearchResult.snippet",
+  "SessionAnswer.selected",
+  "SessionAnswer.text",
+  "SessionAnswerAsk.question",
+  "SuggestionWithTrees.replace_with",
+  "TextAsk.answer",
+  "TextAsk.selected",
+  "TextWordingWithTrees.body",
+  "WriteSuggestion.snippet",
+];
+
+const V1_ONLY_TREE_PAIRS: readonly string[] = [
+  "ArtifactText.markdown",
+  "AskMentionResponse.question",
+  "AskThreadRow.question",
+  "AskWithTrees.question",
+  "CheckBlock.text",
+  "CreatedAsk.question",
+  "InboxRow.question",
+  "IssueAskRow.question",
+  "IssueOpenAsk.question",
+  "OpenAsk.question",
+  "PostHistoryEntry.body",
+  "PremortemLens.verdict",
+  "PremortemRisk.early_warning",
+  "PremortemRisk.heading",
+  "PremortemRisk.prevention",
+  "ReferenceLink.name",
+  "ReferencedBy.excerpt",
+];
+
+const V2_ONLY_TREE_PAIRS: readonly string[] = [
+  "AgentComment.body",
+  "AgentCommentRow.body",
+  "AgentMessageV2.body",
+  "ArtifactReadV2.markdown",
+  "ArtifactReferenceV2.excerpt",
+  "ArtifactV2.markdown",
+  "AskEditV2.question",
+  "AskThreadV2.question",
+  "AskV2.question",
+  "AskWriteV2.question",
+  "AttemptPlanTaskWithTrees.role_prompt",
+  "AttemptPlanTaskWithTrees.text",
+  "BroadcastCreated.body",
+  "BroadcastRead.body",
+  "BroadcastSummary.body",
+  "CheckV2.text",
+  "CommentBodyBlockV2.text",
+  "CommentBodyV2.body",
+  "CommentReadV2.body",
+  "CommentThreadLogItemV2.body",
+  "CommentWriteResponseWithWriteAdvice.body",
+  "CreatedAskV2.question",
+  "CreatedAskV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
+  "GoingRequest.words",
+  "GoingRunWithPlan.words",
+  "IssueMessageResponseWithWriteAdvice.body",
+  "IssueTreeAnswer.selected",
+  "IssueTreeAnswer.text",
+  "IssueTreeNode.text",
+  "IssueTreeResolution.reason",
+  "IssueTreeSupersededAnswer.selected",
+  "IssueTreeSupersededAnswer.text",
+  "LensInvoked.verdict",
+  "LensKindRead.words",
+  "LensKindSourceRead.reference",
+  "LensKindSourceRead.standard",
+  "MeInboxAsk.question",
+  "MessageReadV2.body",
+  "MessageThreadLogItemV2.body",
+  "MessageThreadV2.body",
+  "MyThreadV2.subject",
+  "PostCorrectionV2.body",
+  "ReferenceRowV2.name",
+  "ReferenceSummaryRowV2.name",
+  "WorkflowAskRead.question",
+  "WorkflowIssueAskRead.question",
+];
+
+const TREE_PAIRS = {
+  dispatch: [...SHARED_TREE_PAIRS, ...V1_ONLY_TREE_PAIRS].sort(),
+  "dispatch-v2": [...SHARED_TREE_PAIRS, ...V2_ONLY_TREE_PAIRS].sort(),
+};
+
+const TREE_PAIR_KINDS: Readonly<Record<string, readonly string[]>> = {
+  "ReferenceTarget.name": [
+    "ask",
+    "comment",
+    "constraint",
+    "interaction",
+    "lens",
+    "lens_kind",
+    "message",
+    "result",
+    "risk",
+  ],
+};
+
+const TREE_HOLDERS: Readonly<Record<string, readonly string[]>> = {
+  answer: ["asks", "entries"],
+  description: ["options", "priorities"],
+  label: ["options"],
+  name: ["description_references", "linked_from", "links", "targets"],
+  reference: ["constraints", "sources"],
+  title: ["rows"],
+  value: ["constraints"],
+  verdict: ["lens", "lenses"],
+  words: ["kind"],
+};
+
+interface Contract extends RouteTable {
+  readonly id: keyof typeof TREE_PAIRS;
+  readonly prefix: string;
+  readonly document: OpenApiDocument;
+  readonly eventRefs: ReadonlySet<string>;
 }
 
-interface OpenApiOperation {
-  responses?: Record<string, { content?: Record<string, { schema?: unknown } | undefined> }>;
+function contractOf(id: Contract["id"], prefix: string, document: OpenApiDocument): Contract {
+  const routes = routeTable(document);
+  const eventRefs = new Set(
+    Object.entries(document.components?.schemas ?? {})
+      .filter(([, schema]) => carriesEventTrees(schema))
+      .map(([name]) => `#/components/schemas/${name}`)
+  );
+  return { document, eventRefs, id, prefix, routes };
 }
 
-const documentPath = fileURLToPath(
-  new URL("../../../contracts/schemas/dispatch-openapi.json", import.meta.url)
-);
-const document = JSON.parse(readFileSync(documentPath, "utf8")) as OpenApiDocument;
+const v1 = contractOf("dispatch", "/api/v1/", readDocument("dispatch-openapi.json"));
+const v2 = contractOf("dispatch-v2", "/api/v2/", readDocument("dispatch-openapi-v2.json"));
+const contracts: readonly Contract[] = [v1, v2];
+
+function contractFor(path: string): Contract | undefined {
+  return contracts.find(({ prefix }) => path.startsWith(prefix));
+}
 
 const recordings = recordingsDirectory();
 
 const files = recordingsUnder(recordings);
 
-const routeTable = Object.keys(document.paths).map((route) => ({
-  route,
-  segments: route.split("/"),
-}));
-
-function routeOf(path: string): string | undefined {
-  const wanted = path.split("/");
-  let best: string | undefined;
-  let bestLiterals = -1;
-  for (const { route, segments } of routeTable) {
-    if (segments.length !== wanted.length) continue;
-    let literals = 0;
-    let matches = true;
-    for (const [index, segment] of segments.entries()) {
-      if (segment.startsWith("{") && segment.endsWith("}")) continue;
-      if (segment !== wanted[index]) {
-        matches = false;
-        break;
-      }
-      literals += 1;
-    }
-    if (matches && literals > bestLiterals) {
-      best = route;
-      bestLiterals = literals;
-    }
-  }
-  return best;
-}
-
-function step(name: string): string {
-  return name.replaceAll("~", "~0").replaceAll("/", "~1");
-}
-
-function schemaPointer(root: string, route: string, method: string, code: string): string {
-  return (
-    `${root}#/paths/${step(route)}/${method}/responses/${step(code)}` +
-    `/content/${step("application/json")}/schema`
-  );
-}
-
-interface TreePair {
-  schema: string;
-  field: string;
+interface TreeChecks {
+  readonly demandsByContract: readonly {
+    readonly contract: Contract;
+    readonly pairs: readonly string[];
+  }[];
+  readonly fieldsByPair: ReadonlyMap<string, string>;
+  readonly storedTextFields: ReadonlySet<string>;
+  readonly withTrees: Ajv2020;
 }
 
 const TREED_WHERE: Readonly<Record<string, Record<string, unknown>>> = {
   "PriorityAct.value": { properties: { field: { const: "description" } }, required: ["field"] },
 };
 
-function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unknown {
+function demandingTrees(
+  node: unknown,
+  name: string,
+  demanded: Map<string, string>,
+  pairs: string[]
+): unknown {
   if (node === null || typeof node !== "object") return node;
-  if (Array.isArray(node)) return node.map((held) => demandingTrees(held, name, demanded));
+  if (Array.isArray(node)) return node.map((held) => demandingTrees(held, name, demanded, pairs));
   const copied: Record<string, unknown> = {};
-  for (const [key, held] of Object.entries(node)) copied[key] = demandingTrees(held, key, demanded);
+  for (const [key, held] of Object.entries(node)) {
+    copied[key] = demandingTrees(held, key, demanded, pairs);
+  }
   const properties = copied.properties;
   if (properties === null || typeof properties !== "object" || Array.isArray(properties)) {
     return copied;
@@ -110,9 +286,10 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
   for (const field of Object.keys(properties)) {
     const one = Object.hasOwn(properties, `${field}_tree`);
     if (!one && !Object.hasOwn(properties, `${field}_trees`)) continue;
-    demanded.push({ schema: name, field });
     const trees = one ? `${field}_tree` : `${field}_trees`;
     const pair = `${name}.${field}`;
+    demanded.set(pair, field);
+    pairs.push(pair);
     const kinds = Object.hasOwn(TREE_PAIR_KINDS, pair) ? TREE_PAIR_KINDS[pair] : undefined;
     const holdsText = {
       properties: {
@@ -145,14 +322,28 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
   return { ...copied, allOf: [...held, ...demands] };
 }
 
-const demandedPairs: TreePair[] = [];
+function treeChecksFor(active: readonly Contract[]): TreeChecks {
+  const fieldsByPair = new Map<string, string>();
+  const withTrees = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
+  const demandsByContract = active.map((contract) => {
+    const pairs: string[] = [];
+    const demanded = demandingTrees(contract.document, "", fieldsByPair, pairs);
+    withTrees.addSchema({ $id: `trees-${contract.id}`, ...(demanded as Record<string, unknown>) });
+    return { contract, pairs };
+  });
+  return {
+    demandsByContract,
+    fieldsByPair,
+    storedTextFields: new Set(fieldsByPair.values()),
+    withTrees,
+  };
+}
 
-const demandedDocument = demandingTrees(document, "", demandedPairs) as Record<string, unknown>;
-const withTrees = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
-withTrees.addSchema({ $id: "trees", ...demandedDocument });
-
+const treeChecks = treeChecksFor(contracts);
 const ajv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
-ajv.addSchema({ $id: "dispatch", ...document });
+for (const contract of contracts) {
+  ajv.addSchema({ $id: contract.id, ...contract.document });
+}
 
 interface ProxyContract {
   prefix: string;
@@ -294,8 +485,6 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
   ).toBe(true);
 }
 
-const storedTextFields = new Set(TREE_PAIRS.map(pairField));
-
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
 
 const checkStateReasons = new Set<string>(
@@ -326,13 +515,7 @@ function carriesEventTrees(schema: unknown): boolean {
   return Object.hasOwn(properties, "payload") && Object.hasOwn(properties, "trees");
 }
 
-const eventRefs = new Set(
-  Object.entries(document.components?.schemas ?? {})
-    .filter(([, schema]) => carriesEventTrees(schema))
-    .map(([name]) => `#/components/schemas/${name}`)
-);
-
-function isEventList(schema: unknown): boolean {
+function isEventList({ eventRefs }: Contract, schema: unknown): boolean {
   if (schema === null || typeof schema !== "object" || !("items" in schema)) return false;
   const items = schema.items;
   if (items === null || typeof items !== "object" || !("$ref" in items)) return false;
@@ -346,11 +529,17 @@ interface RecordedEvent {
   trees?: Record<string, unknown>;
 }
 
-function eventTextPaths(node: unknown, at: string, holder: string, found: string[]): string[] {
+function eventTextPaths(
+  node: unknown,
+  at: string,
+  holder: string,
+  found: string[],
+  storedTextFields: ReadonlySet<string>
+): string[] {
   if (node === null || typeof node !== "object") return found;
   if (Array.isArray(node)) {
     for (const [index, held] of node.entries()) {
-      eventTextPaths(held, `${at}.${index}`, holder, found);
+      eventTextPaths(held, `${at}.${index}`, holder, found, storedTextFields);
     }
     return found;
   }
@@ -361,7 +550,7 @@ function eventTextPaths(node: unknown, at: string, holder: string, found: string
     if (stored && typeof held === "string" && held !== "") {
       found.push(`${at}.${key}`);
     }
-    eventTextPaths(held, `${at}.${key}`, key, found);
+    eventTextPaths(held, `${at}.${key}`, key, found, storedTextFields);
   }
   return found;
 }
@@ -371,15 +560,44 @@ function holdsContent(tree: unknown): boolean {
   return Array.isArray(tree.content) && tree.content.length > 0;
 }
 
-function checkTrees(file: string): number {
+const treesAsked = { name: "dispatch-trees", value: "1" };
+
+function asksForTrees({ request }: HarEntry): boolean {
+  const first = request.headers.find(({ name }) => name.toLowerCase() === treesAsked.name);
+  return first?.value === treesAsked.value;
+}
+
+function mayAskForNoTrees({ request }: HarEntry): boolean {
+  const { pathname, searchParams } = new URL(request.url);
+  if (request.method !== "GET") return false;
+  const read = /^\/api\/v1\/issues\/[^/]+\/(coverage|results)$/.exec(pathname)?.[1];
+  if (read === "coverage") return true;
+  searchParams.sort();
+  return read === "results" && searchParams.toString() === "comparisons=none&results=standing";
+}
+
+function treeFields(node: unknown): string[] {
+  if (node === null || typeof node !== "object") return [];
+  if (Array.isArray(node)) return node.flatMap((held) => treeFields(held));
+  return Object.entries(node).flatMap(([key, held]) => [
+    ...(/(^|_)trees?$/.test(key) ? [key] : []),
+    ...treeFields(held),
+  ]);
+}
+
+function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
+  const { storedTextFields, withTrees } = checks;
   let events = 0;
   const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
   for (const entry of har.log.entries) {
     if (entry.response.status !== 200) continue;
-    const route = routeOf(new URL(entry.request.url).pathname);
-    if (route === undefined) continue;
+    const path = new URL(entry.request.url).pathname;
+    const contract = contractFor(path);
+    if (contract === undefined) continue;
     const method = entry.request.method.toLowerCase();
-    const declared = document.paths[route]?.[method]?.responses ?? {};
+    const route = routeOf(contract, path, method);
+    if (route === undefined) continue;
+    const declared = contract.document.paths[route]?.[method]?.responses ?? {};
     const code = declared["200"] === undefined ? "default" : "200";
     const schema = declared[code]?.content?.["application/json"]?.schema;
     const body = entry.response.content.text;
@@ -391,19 +609,28 @@ function checkTrees(file: string): number {
     ) {
       continue;
     }
-    const validate = withTrees.getSchema(schemaPointer("trees", route, method, code));
-    if (validate === undefined) continue;
-    const where = `${entry.request.method} ${new URL(entry.request.url).pathname} in ${file}`;
+    const where = `${entry.request.method} ${path} in ${file}`;
     const answered: unknown = JSON.parse(body);
+    if (!asksForTrees(entry) && mayAskForNoTrees(entry)) {
+      expect(
+        treeFields(answered),
+        `${where}: a read that asks for no display trees is answered with some`
+      ).toEqual([]);
+      continue;
+    }
+    const validate = withTrees.getSchema(
+      schemaPointer(`trees-${contract.id}`, route, method, code)
+    );
+    if (validate === undefined) continue;
     expect(
       validate(answered),
       `${where}: a stored text is answered without a display tree that draws it, so the row ` +
         `that reads it reads the browser's own parse - ${withTrees.errorsText(validate.errors)}`
     ).toBe(true);
-    if (!isEventList(schema)) continue;
+    if (!isEventList(contract, schema)) continue;
     for (const event of answered as RecordedEvent[]) {
       events += 1;
-      for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
+      for (const at of eventTextPaths(event.payload, "payload", "payload", [], storedTextFields)) {
         if (isReasonWord(event, at)) continue;
         expect(
           holdsContent(event.trees?.[at]),
@@ -414,6 +641,215 @@ function checkTrees(file: string): number {
     }
   }
   return events;
+}
+
+const MINTED_TOKEN = '"#/components/schemas/CreatedAgentToken"';
+
+function answersMintedToken(answer: unknown): boolean {
+  return JSON.stringify(answer ?? {}).includes(MINTED_TOKEN);
+}
+
+const SECRET_BODY_FIELDS: readonly string[] = ["auth", "code", "p256dh", "registration_proof"];
+
+function bodyFields(document: OpenApiDocument, node: unknown, seen = new Set<string>()): string[] {
+  if (node === null || typeof node !== "object") return [];
+  if (Array.isArray(node)) return node.flatMap((held) => bodyFields(document, held, seen));
+  const fields: string[] = [];
+  if ("$ref" in node && typeof node.$ref === "string" && !seen.has(node.$ref)) {
+    seen.add(node.$ref);
+    const named = document.components?.schemas?.[node.$ref.split("/").at(-1) ?? ""];
+    fields.push(...bodyFields(document, named, seen));
+  }
+  if ("properties" in node) fields.push(...Object.keys(node.properties ?? {}));
+  return [...fields, ...Object.values(node).flatMap((held) => bodyFields(document, held, seen))];
+}
+
+interface ContractRoute {
+  readonly document: OpenApiDocument;
+  readonly method: string;
+  readonly operation: OpenApiOperation | undefined;
+  readonly route: string;
+}
+
+function routesWhere(holds: (route: ContractRoute) => boolean): string[] {
+  return contracts
+    .flatMap(({ document }) =>
+      Object.entries(document.paths).flatMap(([route, operations]) =>
+        Object.entries(operations ?? {}).map(([method, operation]) => ({
+          document,
+          method: method.toUpperCase(),
+          operation,
+          route,
+        }))
+      )
+    )
+    .filter(holds)
+    .map(({ method, route }) => `${method} ${route}`)
+    .sort();
+}
+
+const onePath = (route: string) => route.replaceAll(/\{[^}]+\}/g, "one");
+
+const RUN_REPORT = "PUT /api/v2/issues/{key}/runs/{run}/reports";
+
+const RUM_FORWARD = "POST /api/v2/rum/forward";
+
+function secretRoutes(): string[] {
+  const named = routesWhere(
+    ({ document, operation }) =>
+      answersMintedToken(operation?.responses) ||
+      bodyFields(document, operation?.requestBody).some((field) =>
+        SECRET_BODY_FIELDS.includes(field)
+      )
+  );
+  return [...named, RUN_REPORT].sort();
+}
+
+function secretWrites(): { readonly method: string; readonly path: string }[] {
+  return [...secretRoutes(), RUM_FORWARD].map((route) => {
+    const [method = "", path = ""] = route.split(" ");
+    return { method, path: onePath(path) };
+  });
+}
+
+function checkContract(har: Har, file: string): void {
+  for (const entry of har.log.entries) {
+    const url = new URL(entry.request.url);
+    const where = `${entry.request.method} ${url.pathname} in ${file}`;
+    expect(url.origin, `${where}: a committed recording names the placeholder origin`).toBe(
+      recordedOrigin
+    );
+    if (url.pathname.startsWith(githubPrefix)) {
+      checkGithubRead(entry, url, where);
+      continue;
+    }
+    const contract = contractFor(url.pathname);
+    if (contract === undefined) {
+      expect(url.pathname, `${where}: no contract covers this route`).toBe("/auth/whoami");
+      continue;
+    }
+    expect(
+      capturable(entry.request.method, entry.request.url),
+      `${where}: the request or its answer carries a secret, and a recording is committed to a ` +
+        "public repository"
+    ).toBe(true);
+    const method = entry.request.method.toLowerCase();
+    const route = routeOf(contract, url.pathname, method) ?? routeOf(contract, url.pathname);
+    expect(route, `${where}: no route of the generated contract takes this path`).toBeDefined();
+    if (route === undefined) continue;
+    const operation = contract.document.paths[route]?.[method];
+    expect(operation, `${where}: the route declares no such method`).toBeDefined();
+    const status = String(entry.response.status);
+    const declared = operation?.responses ?? {};
+    const code = declared[status] === undefined ? "default" : status;
+    expect(
+      declared[code],
+      `${where}: the operation declares no ${status} and no default`
+    ).toBeDefined();
+    const content = declared[code]?.content ?? {};
+    const jsonTypes = Object.keys(content).filter((type) => content[type]?.schema !== undefined);
+    if (jsonTypes.length === 0) continue;
+    if (entry.response.status <= 0 || bodyUnread(entry)) continue;
+    const body = entry.response.content.text ?? "";
+    const mime = mediaTypeOf(entry.response.content.mimeType ?? "");
+    expect(
+      body.trim(),
+      `${where}: the contract declares a JSON answer and the recording holds an empty body`
+    ).not.toBe("");
+    expect(
+      jsonTypes,
+      `${where}: the contract declares ${jsonTypes.join(", ")} and the recording's is ${mime}`
+    ).toContain(mime);
+    const pointer = schemaPointer(contract.id, route, method, code, mime);
+    const validate = ajv.getSchema(pointer);
+    expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
+    if (validate === undefined) continue;
+    expect(
+      validate(JSON.parse(body)),
+      `${where}: the body fails the schema - ${ajv.errorsText(validate.errors)}`
+    ).toBe(true);
+  }
+}
+
+function answered(method: string, url: string, status: number, body: unknown): HarEntry {
+  const text = JSON.stringify(body);
+  return {
+    request: { headers: [], method, url },
+    response: {
+      content: { mimeType: "application/json", size: text.length, text },
+      headers: [],
+      status,
+    },
+  };
+}
+
+function recordedAnswer(path: string): Record<string, unknown> {
+  for (const file of files) {
+    const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
+    const entry = har.log.entries.find(({ request }) => request.url === `${recordedOrigin}${path}`);
+    if (entry?.response.content.text !== undefined) return JSON.parse(entry.response.content.text);
+  }
+  throw new Error(`no recording holds ${path}`);
+}
+
+function checkTreeAnswer(
+  directory: string,
+  path: string,
+  body: unknown,
+  checks: TreeChecks = treeChecks,
+  headers: HarEntry["request"]["headers"] = []
+): number {
+  const file = join(directory, "answer.har");
+  const entry = answered("GET", `${recordedOrigin}${path}`, 200, body);
+  const har: Har = { log: { entries: [{ ...entry, request: { ...entry.request, headers } }] } };
+  writeFileSync(file, JSON.stringify(har));
+  return checkTrees(relative(recordings, file), checks);
+}
+
+type Limits = Parameters<typeof capturedReads>[0];
+
+async function capturing(limits?: Limits, captured: CapturedReads = capturedReads(limits)) {
+  let handle: ((route: Route) => Promise<unknown>) | undefined;
+  const page = {
+    route: async (_url: unknown, handler: (route: Route) => Promise<unknown>) => {
+      handle = handler;
+    },
+  };
+  await captured.capture(page as unknown as Pick<Page, "route">);
+  const send = async (method: string, url: string, answer: unknown, answeredAt?: Promise<void>) => {
+    let outcome = "";
+    const route = {
+      abort: async () => {
+        outcome = "abort";
+      },
+      continue: async () => {
+        outcome = "continue";
+      },
+      fetch: async () => {
+        await answeredAt;
+        return {
+          body: async () => Buffer.from(JSON.stringify(answer)),
+          headers: () => ({ "content-type": "application/json" }),
+          headersArray: () => [{ name: "content-type", value: "application/json" }],
+          status: () => 200,
+          statusText: () => "OK",
+        };
+      },
+      fulfill: async () => {
+        outcome = "fulfill";
+      },
+      request: () => ({
+        headersArray: async () => [],
+        headerValue: async () => "application/json",
+        method: () => method,
+        postDataBuffer: () => (method === "GET" ? null : Buffer.from("{}")),
+        url: () => url,
+      }),
+    };
+    await handle?.(route as unknown as Route);
+    return outcome;
+  };
+  return { captured, send };
 }
 
 describe("every committed recording answers what the generated contract declares", () => {
@@ -513,6 +949,12 @@ describe("every committed recording answers what the generated contract declares
       ],
       ["a check state's reason word", changed, "payload.reason", true],
       [
+        "an empty check state reason",
+        { ...changed, payload: { reason: "" } },
+        "payload.reason",
+        true,
+      ],
+      [
         "a check state's written reason",
         { ...changed, payload: { reason: "the runner lost its disk" } },
         "payload.reason",
@@ -521,6 +963,12 @@ describe("every committed recording answers what the generated contract declares
       [
         "a check state word on a claim",
         { ...changed, type: "issue.claimed" },
+        "payload.reason",
+        false,
+      ],
+      [
+        "a check state word on a comment",
+        { ...changed, type: "comment.created" },
         "payload.reason",
         false,
       ],
@@ -534,15 +982,13 @@ describe("every committed recording answers what the generated contract declares
   });
 
   test("no layout recording replays an answer whose body it never read", () => {
-    const layout = [
-      "layout.stub.e2e.ts",
-      "issue-header-layout.stub.e2e.ts",
-      "inbox-approval-layout.stub.e2e.ts",
-    ].flatMap((spec) => {
-      const family = files.filter((file) => recordingFamily(file) === familyOf(spec));
-      expect(family.length, `recordings for ${spec}`).toBeGreaterThan(0);
-      return family;
-    });
+    const layout = ["issue-header-layout.stub.e2e.ts", "inbox-approval-layout.stub.e2e.ts"].flatMap(
+      (spec) => {
+        const family = files.filter((file) => recordingFamily(file) === familyOf(spec));
+        expect(family.length, `recordings for ${spec}`).toBeGreaterThan(0);
+        return family;
+      }
+    );
     const unread = layout.flatMap((file) =>
       (JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har).log.entries
         .filter(bodyUnread)
@@ -551,73 +997,525 @@ describe("every committed recording answers what the generated contract declares
     expect(unread, "answers whose body the recording never read").toEqual([]);
   });
 
+  test("each recorded /api/v1 and /api/v2 read is held to its own version's document", () => {
+    const board = "/api/v2/projects/INFRA/issues";
+    expect(contractFor(board)).toBe(v2);
+    expect(routeOf(v2, board)).toBe("/api/v2/projects/{key}/issues");
+    expect(contractFor("/api/v1/projects/INFRA/issues")).toBe(v1);
+    expect(contractFor("/api/v3/projects/INFRA/issues")).toBeUndefined();
+    expect(contractFor("/auth/whoami")).toBeUndefined();
+    const pointer = schemaPointer(v2.id, "/api/v2/projects/{key}/issues", "get", "200");
+    const page = ajv.getSchema(pointer);
+    expect(page, pointer).toBeDefined();
+    expect(page?.({ items: [], limit: 50, offset: 0, total: 0, next: null })).toBe(true);
+    expect(page?.({ items: [] })).toBe(false);
+  });
+
+  const boardRow =
+    "stub/hover-preview/hovering-a-board-card-previews-the-issue-and-moving-onto-the-card-keeps-it-open.har";
+  const boardRecording = (): { har: Har; read: HarEntry } => {
+    const har = JSON.parse(readFileSync(join(recordings, boardRow), "utf8")) as Har;
+    const read = har.log.entries.find(
+      ({ request, response }) =>
+        new URL(request.url).pathname === "/api/v2/projects/CORE/issues" && response.status === 200
+    );
+    if (read === undefined) throw new Error(`${boardRow} holds no Board column read`);
+    return { har, read };
+  };
+
+  test("a Board recording as written passes, and each planted fault in it fails", () => {
+    expect(() => checkContract(boardRecording().har, boardRow)).not.toThrow();
+
+    const empty = boardRecording();
+    empty.read.response.content = { ...empty.read.response.content, size: 0, text: "" };
+    expect(() => checkContract(empty.har, boardRow)).toThrow("holds an empty body");
+
+    const undeclared = boardRecording();
+    undeclared.read.request = { ...undeclared.read.request, method: "PATCH" };
+    expect(() => checkContract(undeclared.har, boardRow)).toThrow("declares no such method");
+  });
+
+  test("a recorded /api/v2 write is held to its contract as an /api/v1 one is", () => {
+    const cancelled = answered(
+      "PUT",
+      `${recordedOrigin}/api/v2/going-requests/one/cancellation`,
+      200,
+      {}
+    );
+    expect(() => checkContract({ log: { entries: [cancelled] } }, "planted.har")).toThrow(
+      "fails the schema"
+    );
+    const removed = answered(
+      "DELETE",
+      `${recordedOrigin}/api/v2/me/push-subscriptions/one`,
+      204,
+      null
+    );
+    expect(() => checkContract({ log: { entries: [removed] } }, "planted.har")).not.toThrow();
+  });
+
+  test("the recorder refuses the writes that carry a secret, and no other route of the contract", () => {
+    const refused = routesWhere(
+      ({ method, route }) => !capturable(method, `${recordedOrigin}${onePath(route)}`)
+    );
+    expect(refused).toEqual(secretRoutes());
+    expect(refused).toContain("POST /api/v2/me/agent-tokens");
+    expect(refused).toContain("PUT /api/v2/credential-requests/{id}/state");
+  });
+
+  test("a write that carries a secret is refused in each spelling the server takes", () => {
+    for (const path of [
+      "/api/v2/me/agent%2Dtokens",
+      "/api/v2/issues/one%2Ftwo/runs/one/reports",
+      "/api/v2/issues/%zz",
+    ]) {
+      const method = path.endsWith("/reports") ? "PUT" : "POST";
+      expect(capturable(method, `${recordedOrigin}${path}`), path).toBe(false);
+    }
+  });
+
+  const live = "http://127.0.0.1:4319";
+  const SECRET = "planted-secret-0123456789abcdef";
+
+  function secretEntry(method: string, url: string, status: number): HarEntry {
+    const entry = answered(method, url, status, { token: SECRET });
+    const postData = { mimeType: "application/json", text: JSON.stringify({ code: SECRET }) };
+    return { ...entry, request: { ...entry.request, postData } };
+  }
+
+  interface Asked {
+    readonly body?: string;
+    readonly method: string;
+    readonly path: string;
+  }
+
+  async function recordingRun(asked: readonly Asked[], answer: unknown = {}) {
+    const { captured, send } = await capturing();
+    const done: string[] = [];
+    for (const { method, path } of asked) {
+      done.push(`${await send(method, `${live}${path}`, answer)} ${method} ${path}`);
+    }
+    return { done, har: captured.har };
+  }
+
+  test("no write that carries a secret reaches a recording, and one that holds it fails", async () => {
+    for (const { method, path } of secretWrites()) {
+      const what = `${method} ${path}`;
+      const { done, har } = await recordingRun([{ method, path }], { token: SECRET });
+      expect(done, what).toEqual([`continue ${what}`]);
+      expect(har.log.entries, what).toEqual([]);
+      for (const status of [200, 201, 403]) {
+        expect(
+          () =>
+            normalise({ log: { entries: [secretEntry(method, `${live}${path}`, status)] } }, live),
+          `${what} answered ${status}`
+        ).toThrow("carries a secret");
+        const planted: Har = {
+          log: { entries: [secretEntry(method, `${recordedOrigin}${path}`, status)] },
+        };
+        expect(() => checkContract(planted, "planted.har"), `${what} answered ${status}`).toThrow(
+          "carries a secret"
+        );
+      }
+    }
+  });
+
+  test("a recording settles once the request a row left out as it ended is answered and kept", async () => {
+    const { captured, send } = await capturing({ quietMs: 1 });
+    const answer = Promise.withResolvers<void>();
+    const left = send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {}, answer.promise);
+    const settled = captured.settled().then(() => "settled");
+    expect(await Promise.race([settled, sleep(200, "waiting")])).toBe("waiting");
+    answer.resolve();
+    expect(await settled).toBe("settled");
+    expect(await left).toBe("fulfill");
+    expect(captured.har.log.entries).toHaveLength(1);
+  });
+
+  test("a recording holds what each page of its row read, and settles once the last page is answered", async () => {
+    const { captured, send } = await capturing({ quietMs: 1 });
+    const another = await capturing({}, captured);
+    const answer = Promise.withResolvers<void>();
+    expect(await send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {})).toBe("fulfill");
+    const left = another.send(
+      "GET",
+      "http://127.0.0.1:4319/api/v1/issues/CORE-2",
+      {},
+      answer.promise
+    );
+    const settled = captured.settled().then(() => "settled");
+    expect(await Promise.race([settled, sleep(200, "waiting")])).toBe("waiting");
+    answer.resolve();
+    expect(await settled).toBe("settled");
+    expect(await left).toBe("fulfill");
+    expect(captured.har.log.entries.map(({ request }) => request.url)).toEqual([
+      "http://127.0.0.1:4319/api/v1/issues/CORE-1",
+      "http://127.0.0.1:4319/api/v1/issues/CORE-2",
+    ]);
+  });
+
+  test("a recording that ends with no request out keeps one that goes out within the quiet time", async () => {
+    const { captured, send } = await capturing({ quietMs: 200 });
+    const kept = captured.settled().then(() => captured.har.log.entries.length);
+    await sleep(20);
+    expect(await send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {})).toBe("fulfill");
+    expect(await kept).toBe(1);
+  });
+
+  test("a recording fails when a request that a row left out gets no answer", async () => {
+    const { captured, send } = await capturing({ longestMs: 100, quietMs: 1 });
+    const answer = Promise.withResolvers<void>();
+    const left = send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {}, answer.promise);
+    await expect(captured.settled()).rejects.toThrow(
+      "no answer 100 ms after the row's end: GET http://127.0.0.1:4319/api/v1/issues/CORE-1"
+    );
+    answer.resolve();
+    expect(await left).toBe("fulfill");
+  });
+
+  test("a recording fails when the server drops a request, and names it", async () => {
+    const { captured, send } = await capturing({ quietMs: 1 });
+    const url = "http://127.0.0.1:4319/api/v1/issues/CORE-1";
+    expect(await send("GET", url, {}, Promise.reject(new Error("socket hang up")))).toBe("abort");
+    expect(await send("GET", `${url}/events`, {})).toBe("fulfill");
+    await expect(captured.settled()).rejects.toThrow(`the server never answered: GET ${url}`);
+  });
+
+  test("a recording run keeps each read and each write of both versions that carries no secret", async () => {
+    const asked = [
+      ["GET", "/api/v2/projects/CORE/issues?status=todo"],
+      ["PATCH", "/api/v2/issues/CORE-1"],
+      ["POST", "/api/v2/issues/CORE-1/comments"],
+      ["DELETE", "/api/v2/me/push-subscriptions/one"],
+      ["GET", "/api/v2/me/agent-tokens"],
+      ["GET", "/api/v1/me/agent-tokens"],
+      ["PATCH", "/api/v1/me/agent-tokens/one"],
+      ["PATCH", "/api/v1/issues/CORE-1"],
+    ].map(([method = "", path = ""]) => ({ method, path }));
+    const { done, har } = await recordingRun(asked);
+    expect(done).toEqual(asked.map(({ method, path }) => `fulfill ${method} ${path}`));
+    const kept = ({ log }: Har, origin: string) =>
+      log.entries.map(({ request }) => `${request.method} ${request.url.slice(origin.length)}`);
+    expect(kept(har, live)).toEqual(asked.map(({ method, path }) => `${method} ${path}`));
+    expect(kept(normalise(har, live), recordedOrigin).sort()).toEqual(kept(har, live).sort());
+  });
+
+  test("a read sent alone takes its answer from the batches that hold it, when they agree", () => {
+    const [ask, other] = ["/api/v1/asks/a", "/api/v1/asks/b"];
+    const batch = (...members: { body?: unknown; read: string; status: number }[]): HarEntry => {
+      const query = new URLSearchParams(members.map(({ read }) => ["read", read]));
+      const entry = answered("GET", `${recordedOrigin}${READS_ROUTE}?${query}`, 200, {
+        items: members,
+        limit: 50,
+        offset: 0,
+        total: members.length,
+      });
+      entry.response.headers = [
+        { name: "Content-Type", value: "application/json" },
+        { name: "Link", value: '<?offset=0>; rel="first"' },
+      ];
+      return entry;
+    };
+    const paged = (entry: HarEntry, page: string): HarEntry => ({
+      ...entry,
+      request: { ...entry.request, url: `${entry.request.url}&${page}` },
+    });
+    const failed = (entry: HarEntry): HarEntry => ({
+      ...entry,
+      response: { ...entry.response, status: 500 },
+    });
+    const answering = (entry: HarEntry, items: unknown[]): HarEntry => ({
+      ...entry,
+      response: { ...entry.response, content: { text: JSON.stringify({ items }) } },
+    });
+    const alone = (path: string, entries: HarEntry[], method = "GET", origin = recordedOrigin) =>
+      readAloneFromItsBatch({ log: { entries } }, method, `${origin}${path}`);
+    const open = { body: { id: "a", state: "open" }, read: ask, status: 200 };
+    const gone = { body: { code: "NOT_FOUND" }, read: other, status: 404 };
+    const lost = { ...gone, read: ask };
+
+    expect(alone(ask, [batch(open, gone), batch(open)])).toEqual({
+      body: JSON.stringify(open.body),
+      headers: [{ name: "Content-Type", value: "application/json" }],
+      status: 200,
+    });
+    expect(alone(ask, [batch({ ...open, body: null })])?.body).toBe("null");
+    const unread = [paged(batch(gone), "limit=1"), batch(gone, gone), failed(batch(gone))];
+    expect(alone(ask, [batch(open), ...unread])?.body).toBe(JSON.stringify(open.body));
+    const settled = { ...open, body: { id: "a", state: "answered" } };
+    const [both, last] = [`${ask}\n${other}`, "/api/v1/asks/c"];
+    const crossed = answering(batch(open, { ...gone, read: both }, { ...gone, read: last }), [
+      open,
+      lost,
+      { ...gone, read: `${other}\n${last}` },
+    ]);
+    const refused: [string, ReplayedAnswer | undefined][] = [
+      ["members that match the names asked only when joined", alone(ask, [crossed])],
+      ["two batches that answer it differently", alone(ask, [batch(open), batch(settled)])],
+      ["a member the server refused", alone(other, [batch(open, gone)])],
+      ["a member the server answered, then refused", alone(ask, [batch(open), batch(lost)])],
+      ["a refusal beside a read named twice", alone(ask, [batch(open), batch(lost, gone, gone)])],
+      ["a refusal in a page by limit", alone(ask, [batch(open), paged(batch(lost), "limit=1")])],
+      ["a page that agrees", alone(ask, [batch(open), paged(batch(open), "offset=0")])],
+      ["a batch that failed whole", alone(ask, [batch(open), failed(batch(open, gone))])],
+      ["a member with no body", alone(ask, [batch({ read: ask, status: 200 })])],
+      ["a read no batch holds", alone("/api/v1/asks/c", [batch(open)])],
+      ["the same path with a query", alone(`${ask}?at=1`, [batch(open)])],
+      ["the same path with a bare question mark", alone(`${ask}?`, [batch(open)])],
+      ["a bare question mark before a fragment", alone(`${ask}?#top`, [batch(open)])],
+      ["a write", alone(ask, [batch(open)], "PATCH")],
+      ["a read of another origin", alone(ask, [batch(open)], "GET", "http://other.stub")],
+    ];
+    for (const [what, answer] of refused) expect(answer, what).toBeUndefined();
+  });
+
+  test("a recorded write answers only the body it was recorded with, each body its own answer", () => {
+    const url = `${recordedOrigin}/api/v1/me/issues/CORE-1/state`;
+    const sent = (seq: number) => Buffer.from(JSON.stringify({ last_read_seq: seq }));
+    const recorded = (seq: number, status: number): HarEntry => {
+      const entry = answered("PUT", url, status, { answered: seq });
+      const postData = { mimeType: "application/json", text: sent(seq).toString("utf8") };
+      return { ...entry, request: { ...entry.request, postData } };
+    };
+    const har: Har = { log: { entries: [recorded(24, 200), recorded(25, 409)] } };
+    expect(recordedWrite(har, "PUT", url, sent(24))?.status).toBe(200);
+    expect(recordedWrite(har, "PUT", url, sent(25))?.status).toBe(409);
+    expect(recordedWrite(har, "PUT", url, sent(25))?.body.toString("utf8")).toBe(
+      JSON.stringify({ answered: 25 })
+    );
+    expect(recordedWrite(har, "PUT", url, sent(26))).toBeUndefined();
+    expect(recordedWrite(har, "PUT", url, null)).toBeUndefined();
+    expect(recordedWrite(har, "PATCH", url, sent(24))).toBeUndefined();
+    expect(recordedWrite(har, "PUT", `${url}?again=1`, sent(24))).toBeUndefined();
+  });
+
+  test("a write recorded with no body answers only a write with none, and a base64 body matches by its bytes", () => {
+    const url = `${recordedOrigin}/api/v1/me/threads/thread-1/read`;
+    const bytes = Buffer.from([0, 255, 16]);
+    const postData = {
+      encoding: "base64",
+      mimeType: "application/octet-stream",
+      text: bytes.toString("base64"),
+    };
+    const binary = answered("PUT", url, 200, {});
+    const har: Har = {
+      log: {
+        entries: [
+          answered("DELETE", url, 204, {}),
+          { ...binary, request: { ...binary.request, postData } },
+        ],
+      },
+    };
+    expect(recordedWrite(har, "DELETE", url, null)?.status).toBe(204);
+    expect(recordedWrite(har, "DELETE", url, Buffer.alloc(0))?.status).toBe(204);
+    expect(recordedWrite(har, "DELETE", url, Buffer.from("{}"))).toBeUndefined();
+    expect(recordedWrite(har, "PUT", url, bytes)?.status).toBe(200);
+    expect(recordedWrite(har, "PUT", url, Buffer.from(postData.text))).toBeUndefined();
+  });
+
+  test("two loads of a page keep one copy of an answer, and a background read keeps its own", () => {
+    const load = (id: string, read: string): HarEntry => {
+      const entry = answered("GET", `${recordedOrigin}/api/v1/me`, 200, { id });
+      const headers = [
+        { name: "Dispatch-Web-Browser", value: `browser-${id}` },
+        { name: "Dispatch-Web-Read", value: read },
+        { name: "Dispatch-Web-Tab", value: `tab-${id}` },
+      ];
+      return { ...entry, request: { ...entry.request, headers } };
+    };
+    const entries = [
+      load("first", "interactive"),
+      load("second", "interactive"),
+      load("third", "background"),
+    ];
+
+    const kept = normalise({ log: { entries } }, recordedOrigin).log.entries;
+    expect(kept.map(({ request, response }) => [request.headers, response.content.text])).toEqual([
+      [[{ name: "Dispatch-Web-Read", value: "interactive" }], '{"id":"first"}'],
+      [[{ name: "Dispatch-Web-Read", value: "background" }], '{"id":"third"}'],
+    ]);
+  });
+
+  test("retargeting a recorded write preserves its literal request bytes", () => {
+    const live = "http://replay.example";
+    const path = "/api/v1/me/threads/thread-1/read";
+    const recordedUrl = `${recordedOrigin}${path}`;
+    const unrelatedUrl = `${recordedOrigin}.example${path}`;
+    const literal = JSON.stringify({ text: recordedOrigin });
+    const changed = JSON.stringify({ text: live });
+    const write = answered("PUT", recordedUrl, 202, { accepted: true });
+    const har: Har = {
+      log: {
+        entries: [
+          {
+            ...write,
+            request: {
+              ...write.request,
+              postData: { mimeType: "application/json", text: literal },
+            },
+          },
+          answered("DELETE", recordedUrl, 204, {}),
+          answered("DELETE", unrelatedUrl, 200, {}),
+        ],
+      },
+    };
+    const replayed = retargeted(JSON.stringify(har), live);
+    const url = `${live}${path}`;
+
+    expect(recordedWrite(replayed, "PUT", url, Buffer.from(changed))).toBeUndefined();
+    const answer = recordedWrite(replayed, "PUT", url, Buffer.from(literal));
+    expect(answer?.status).toBe(202);
+    expect(answer?.body.toString("utf8")).toBe('{"accepted":true}');
+    expect(recordedWrite(replayed, "DELETE", url, null)?.status).toBe(204);
+    expect(recordedWrite(replayed, "DELETE", url, Buffer.from("{}"))).toBeUndefined();
+    expect(recordedWrite(replayed, "DELETE", unrelatedUrl, null)?.status).toBe(200);
+  });
+
   for (const file of files) {
     test(file, () => {
-      const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
-      for (const entry of har.log.entries) {
-        const url = new URL(entry.request.url);
-        const where = `${entry.request.method} ${url.pathname} in ${file}`;
-        expect(url.origin, `${where}: a committed recording names the placeholder origin`).toBe(
-          recordedOrigin
-        );
-        if (url.pathname.startsWith(githubPrefix)) {
-          checkGithubRead(entry, url, where);
-          continue;
-        }
-        if (!url.pathname.startsWith("/api/v1/")) {
-          expect(url.pathname, `${where}: no contract covers this route`).toBe("/auth/whoami");
-          continue;
-        }
-        const route = routeOf(url.pathname);
-        expect(route, `${where}: no route of the generated contract takes this path`).toBeDefined();
-        if (route === undefined) continue;
-        const method = entry.request.method.toLowerCase();
-        const operation = document.paths[route]?.[method];
-        expect(operation, `${where}: the route declares no such method`).toBeDefined();
-        const status = String(entry.response.status);
-        const declared = operation?.responses ?? {};
-        const code = declared[status] === undefined ? "default" : status;
-        expect(
-          declared[code],
-          `${where}: the operation declares no ${status} and no default`
-        ).toBeDefined();
-        const body = entry.response.content.text;
-        const mime = entry.response.content.mimeType ?? "";
-        if (
-          declared[code]?.content?.["application/json"]?.schema === undefined ||
-          body === undefined ||
-          body.trim() === "" ||
-          !mime.includes("json")
-        ) {
-          continue;
-        }
-        const pointer = schemaPointer("dispatch", route, method, code);
-        const validate = ajv.getSchema(pointer);
-        expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
-        if (validate === undefined) continue;
-        expect(
-          validate(JSON.parse(body)),
-          `${where}: the body fails the schema - ${ajv.errorsText(validate.errors)}`
-        ).toBe(true);
-      }
+      checkContract(JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har, file);
     });
   }
 });
 
-describe("every committed recording answers the display tree of every stored text", () => {
-  test("the contract declares which stored texts carry a tree", () => {
-    expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual([
-      ...TREE_PAIRS,
-    ]);
+describe("recorded v2 texts keep the display-tree boundary", () => {
+  const directories = temporaryDirectories("v2-tree-recordings");
+  const drawing = {
+    content: [{ content: [{ text: "Stored v2 message", type: "text" }], type: "paragraph" }],
+    type: "doc",
+  };
+  const message = {
+    author: { id: "reader", kind: "person" },
+    body: "Stored v2 message",
+    body_tree: drawing,
+    broadcast_id: null,
+    created_at: "2026-12-24T00:00:00Z",
+    deleted_at: null,
+    deleted_by: null,
+    deliveries: [],
+    edited_at: null,
+    id: "message-1",
+    in_reply_to: null,
+    issue_key: "CORE-1",
+    replies: [],
+    reply_block: null,
+    target: null,
+  };
+  const event = {
+    actor: message.author,
+    artifact_id: null,
+    created_at: message.created_at,
+    id: 1,
+    issue_key: "CORE-1",
+    notify: false,
+    project: "CORE",
+    seq: 1,
+    type: "message.created",
+  };
+
+  test("a v2 message read rejects a missing or empty body tree", () => {
+    const path = "/api/v2/messages/message-1";
+    expect(checkTreeAnswer(directories(), path, message)).toBe(0);
+    for (const body_tree of [undefined, { content: [], type: "doc" }]) {
+      expect(() => checkTreeAnswer(directories(), path, { ...message, body_tree })).toThrow(
+        "a stored text is answered without a display tree"
+      );
+    }
   });
 
+  test("only an issue's coverage and its standing results without comparisons may be read without display trees", () => {
+    const standing = "/api/v1/issues/CORE-1/results?results=standing&comparisons=none";
+    const plain = recordedAnswer(standing);
+    for (const path of ["/api/v1/issues/CORE-1/coverage", standing]) {
+      expect(checkTreeAnswer(directories(), path, plain)).toBe(0);
+      const withTree = { ...plain, text_tree: { content: [], type: "doc" } };
+      expect(() => checkTreeAnswer(directories(), path, withTree)).toThrow(
+        "a read that asks for no display trees is answered with some"
+      );
+    }
+    const firstSaysNo = [
+      { name: "Dispatch-Trees", value: "0" },
+      { name: "dispatch-trees", value: "1" },
+    ];
+    expect(checkTreeAnswer(directories(), standing, plain, treeChecks, firstSaysNo)).toBe(0);
+    expect(() =>
+      checkTreeAnswer(directories(), standing, plain, treeChecks, [...firstSaysNo].reverse())
+    ).toThrow("a stored text is answered without a display tree");
+    for (const [query, headers] of [
+      ["results=standing&comparisons=none", [treesAsked]],
+      ["results=standing", []],
+      ["comparisons=none", []],
+      ["results=standing&comparisons=none&at=0123456789abcdef0123456789abcdef01234567", []],
+    ] as const) {
+      const path = `/api/v1/issues/CORE-1/results?${query}`;
+      expect(() => checkTreeAnswer(directories(), path, plain, treeChecks, [...headers])).toThrow(
+        "a stored text is answered without a display tree"
+      );
+    }
+  });
+
+  test("a field declared only by an active v2 schema reaches recorded event validation", () => {
+    const document: OpenApiDocument = {
+      ...v2.document,
+      components: {
+        schemas: {
+          ...v2.document.components?.schemas,
+          RecordingText: {
+            additionalProperties: false,
+            properties: {
+              recording_text: { type: "string" },
+              recording_text_tree: {
+                properties: { type: { type: "string" } },
+                required: ["type"],
+                type: "object",
+              },
+              unpaired_tree: { type: "object" },
+            },
+            required: ["recording_text"],
+            type: "object",
+          },
+        },
+      },
+    };
+    const checks = treeChecksFor([v1, contractOf(v2.id, v2.prefix, document)]);
+    const path = "/api/v1/issues/CORE-1/events";
+    const payload = { recording_text: "Stored v2 message", unpaired: "Not declared as text" };
+    expect(
+      checkTreeAnswer(
+        directories(),
+        path,
+        [{ ...event, payload, trees: { "payload.recording_text": drawing } }],
+        checks
+      )
+    ).toBe(1);
+    for (const trees of [undefined, { "payload.recording_text": { content: [], type: "doc" } }]) {
+      expect(() =>
+        checkTreeAnswer(directories(), path, [{ ...event, payload, trees }], checks)
+      ).toThrow("(message.created) answers payload.recording_text without a display tree");
+    }
+  });
+});
+
+describe("every committed recording answers the display tree of every stored text", () => {
+  for (const { contract, pairs } of treeChecks.demandsByContract) {
+    test(`${contract.prefix} declares which stored texts carry a tree`, () => {
+      expect([...pairs].sort()).toEqual(TREE_PAIRS[contract.id]);
+    });
+  }
+
   test("every condition on a demand names a pair the contract declares", () => {
-    const pairs = new Set(demandedPairs.map(({ schema, field }) => `${schema}.${field}`));
-    expect(Object.keys(TREED_WHERE).filter((pair) => !pairs.has(pair))).toEqual([]);
+    expect(
+      [...Object.keys(TREED_WHERE), ...Object.keys(TREE_PAIR_KINDS)].filter(
+        (pair) => !treeChecks.fieldsByPair.has(pair)
+      )
+    ).toEqual([]);
   });
 
   test("the contract declares which schema an event is", () => {
-    expect([...eventRefs].sort()).toEqual(["#/components/schemas/Event"]);
+    expect([...v1.eventRefs].sort()).toEqual([
+      "#/components/schemas/Event",
+      "#/components/schemas/ScopedEvent",
+    ]);
   });
 
   for (const file of files) {
@@ -639,8 +1537,6 @@ describe("every committed recording answers the display tree of every stored tex
 describe("recorded event reasons keep the display-tree boundary", () => {
   const directories = temporaryDirectories("attribution-reason-recordings");
   const literalReason = `the body's trailer "Dispatch: CORE-2"`;
-  let recording: Har;
-  let response: HarEntry;
   let attribution: RecordedEvent;
   let payload: Record<string, unknown>;
   let drawing: unknown;
@@ -658,18 +1554,16 @@ describe("recorded event reasons keep the display-tree boundary", () => {
           continue;
         }
         const events = JSON.parse(entry.response.content.text) as DispatchEvent[];
-        yield { har, entry, events };
+        yield events;
       }
     }
   }
 
   beforeAll(() => {
-    for (const { har, entry, events } of issueEventResponses()) {
+    for (const events of issueEventResponses()) {
       const found = events.find((event) => event.type === "issue.pull_request_attribution_changed");
       const tree = events.flatMap((event) => Object.values(event.trees ?? {})).find(holdsContent);
       if (found === undefined || tree === undefined) continue;
-      recording = har;
-      response = entry;
       attribution = { ...found, trees: undefined };
       payload = { ...found.payload, reason: literalReason };
       drawing = tree;
@@ -681,24 +1575,7 @@ describe("recorded event reasons keep the display-tree boundary", () => {
   });
 
   function checkEvents(events: unknown[]): number {
-    const file = join(directories(), "events.har");
-    const har: Har = {
-      ...recording,
-      log: {
-        ...recording.log,
-        entries: [
-          {
-            ...response,
-            response: {
-              ...response.response,
-              content: { ...response.response.content, text: JSON.stringify(events) },
-            },
-          },
-        ],
-      },
-    };
-    writeFileSync(file, JSON.stringify(har));
-    return checkTrees(relative(recordings, file));
+    return checkTreeAnswer(directories(), "/api/v1/issues/CORE-1/events", events);
   }
 
   function expectTreeRequired(event: RecordedEvent, at: string): void {
@@ -711,7 +1588,7 @@ describe("recorded event reasons keep the display-tree boundary", () => {
   }
 
   test("recorded check-state reason codes do not hide unknown codes or ask resolution text", () => {
-    for (const { events } of issueEventResponses()) {
+    for (const events of issueEventResponses()) {
       const state = events.find(
         (event) => event.type === "check.state_changed" && event.payload.reason !== ""
       );

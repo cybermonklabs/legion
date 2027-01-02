@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 
-import type { ArtifactBlock, Decision, DecisionLink, DisplayTree } from "../../../api/types";
+import type { ArtifactBlock, Decision, DecisionLink, DisplayTree } from "@legion/contracts";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { withEntries } from "../../issue/decision-entries";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -413,7 +413,7 @@ test("a declined ask names who declined it and carries their note", () => {
   expect(withNote?.node.answer).toBeUndefined();
   expect(noNote?.kind === "ask" ? noNote.declined : undefined).toEqual({
     by: READER_ACTOR,
-    source: { id: "no-note", issue: KEY, kind: "ask" },
+    source: { document: undefined, id: "no-note", issue: KEY, kind: "ask" },
   });
   expect(takenBack?.kind === "ask" ? takenBack.declined : "none").toBeUndefined();
 });

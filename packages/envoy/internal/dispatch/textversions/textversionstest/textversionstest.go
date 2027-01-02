@@ -3,6 +3,7 @@ package textversionstest
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,7 +151,7 @@ func writeIssue(t Failer, tx pgx.Tx, broker *events.Broker, n int) []Written {
 		{second, 1},
 		{issue.Event("issue.updated", title+", then audit"), 1},
 		{issue.Event("issue.updated", title+", then audit"), 0},
-		{model.Event{IssueKey: &key, Type: "issue.claimed", Actor: author, Payload: map[string]any{"key": key}}, 0},
+		{model.IssueClaimed.New(model.Event{IssueKey: &key}, author, model.IssueClaimEventPayload{Key: key}), 0},
 		{issue.Event("issue.closed", title+", audited"), 1},
 		{post("comment.created", comment, "The verifiers read the old key until Monday."), 1},
 		{post("comment.answered", uuid.NewString(), "Monday works; the audit starts Tuesday."), 1},
@@ -211,21 +212,38 @@ func InsertIssue(t Failer, tx pgx.Tx, n int, title string, markdown ...string) W
 func (issue WrittenIssue) Event(eventType, title string) model.Event {
 	key := issue.Key
 	return model.Event{IssueKey: &key, Type: eventType, Actor: author,
-		Payload: map[string]any{"key": issue.Key, "title": title, "primary_artifact_id": issue.Artifact}}
+		Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue.Key, Title: title, PrimaryArtifactID: issue.Artifact}}}
 }
 
 func (issue WrittenIssue) postEvent(eventType, id, body string) model.Event {
-	key := issue.Key
-	return model.Event{IssueKey: &key, Type: eventType, Actor: author,
-		Payload: map[string]any{"id": id, "issue_key": key, "body": body}}
+	return PostEvent(issue.Key, eventType, id, body, false)
+}
+
+// PostEvent is the event of a comment or a message on the issue key, whose body it holds cut or whole.
+func PostEvent(key, eventType, id, body string, cut bool) model.Event {
+	event := model.Event{IssueKey: &key, Type: eventType, Actor: author}
+	if strings.HasPrefix(eventType, "message.") {
+		event.Payload = model.MessageEventPayload{Message: model.Message{ID: id, IssueKey: &key, Body: body}, BodyTruncated: cut}
+	} else {
+		event.Payload = model.CommentEventPayload{Comment: model.Comment{ID: id, IssueKey: &key, Body: body}, BodyTruncated: cut}
+	}
+	return event
 }
 
 func (issue WrittenIssue) askEvent(eventType, id, question string, answer *model.AskAnswer) model.Event {
 	key := issue.Key
-	return model.Event{IssueKey: &key, Type: eventType, Actor: author, Payload: model.AskEventPayload{Ask: model.Ask{
+	ask := model.Ask{
 		ID: id, IssueKey: &key, Author: author, Kind: "question", Question: question, State: "open",
 		Options: []model.AskOption{{Label: "Rotate now"}, {Label: "Wait a week"}}, Answer: answer,
-	}}}
+	}
+	event := model.Event{IssueKey: &key, Type: eventType, Actor: author, Payload: model.AskEventPayload{Ask: ask}}
+	switch eventType {
+	case model.AskAnswered.Type():
+		event.Payload = model.AskAnsweredEventPayload{AskEventPayload: model.AskEventPayload{Ask: ask}}
+	case model.AskEdited.Type():
+		event.Payload = model.AskEditEventPayload{Ask: ask}
+	}
+	return event
 }
 
 func (issue WrittenIssue) InsertVersion(t Failer, tx pgx.Tx, number int, markdown string) model.Event {
@@ -236,26 +254,44 @@ func (issue WrittenIssue) InsertVersion(t Failer, tx pgx.Tx, number int, markdow
 
 func (issue WrittenIssue) versionEvent(number, size int) model.Event {
 	key := issue.Key
-	return model.Event{IssueKey: &key, Type: "artifact.version", Actor: author,
-		Payload: map[string]any{"artifact_id": issue.Artifact, "version": map[string]any{"number": number, "size": size}}}
+	return model.ArtifactVersion.New(model.Event{IssueKey: &key}, author, model.ArtifactVersionEventPayload{
+		ArtifactID: issue.Artifact, Version: model.Version{Number: number, Size: &size}})
 }
 
 const versionSchemaVersion = 1
 
 func (issue WrittenIssue) insertVersion(t Failer, tx pgx.Tx, number int, markdown string) {
 	t.Helper()
+	ids, err := versions.StoredPlanTaskIDs(markdown)
+	if err != nil {
+		t.Fatalf("read plan tasks for version %d of %s's primary document: %v", number, issue.Key, err)
+	}
+	starts, err := versions.TaskRunStartsForWrite(t.Context(), tx, issue.Artifact, number, ids, nil)
+	if err != nil {
+		t.Fatalf("read task run starts for version %d of %s's primary document: %v", number, issue.Key, err)
+	}
 	statement, args, err := versions.Insert(versions.InsertParams{
 		Columns:       `artifact_id, number, authors`,
 		Values:        `$1::uuid, $2, '[]'`,
 		Args:          []any{issue.Artifact, number},
 		Markdown:      markdown,
 		SchemaVersion: versionSchemaVersion,
+		TaskRunStarts: starts,
 	})
 	if err != nil {
 		t.Fatalf("write the insert of version %d of %s's primary document: %v", number, issue.Key, err)
 	}
 	if _, err := tx.Exec(t.Context(), statement, args...); err != nil {
 		t.Fatalf("insert version %d of %s's primary document: %v", number, issue.Key, err)
+	}
+	if _, err := tx.Exec(t.Context(), `
+		with made as (
+		  update artifact_versions set search = document_version_words(markdown)
+		   where artifact_id = $1::uuid and number = $2 and search is null
+		  returning search)
+		update document_search d set search = made.search from made where d.artifact_id = $1::uuid and d.number = $2`,
+		issue.Artifact, number); err != nil {
+		t.Fatalf("make the search words of version %d of %s's primary document: %v", number, issue.Key, err)
 	}
 }
 

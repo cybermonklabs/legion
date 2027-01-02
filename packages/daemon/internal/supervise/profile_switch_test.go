@@ -16,6 +16,7 @@ const proofTask = "Role profile proof: end your turn."
 type profileSpecs struct {
 	*testSpecs
 	backend runtime.Backend
+	program string
 	lock    sync.Mutex
 	profile string
 }
@@ -27,7 +28,7 @@ func (s *profileSpecs) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpe
 	}
 	s.lock.Lock()
 	defer s.lock.Unlock()
-	spec.Backend = s.backend
+	spec.Backend, spec.AgentProgram = s.backend, s.program
 	spec.Env[runtime.RoleProfileVariable] = s.profile
 	return spec, nil
 }
@@ -53,6 +54,57 @@ func newProfileRig(t *testing.T, backend runtime.Backend, profile string) *profi
 	return &profileRig{byIDRig: r, profiles: profiles}
 }
 
+func TestARegisteredBackendRoundTripStartsCodexInANewHome(t *testing.T) {
+	t.Parallel()
+	for _, intermediate := range []runtime.Backend{runtime.BackendOmp, runtime.BackendClaude} {
+		t.Run(string(intermediate), func(t *testing.T) {
+			const priorThread = "01991617-91b2-7000-8000-000000000007"
+			h := newBareHarness(t)
+			profiles := &profileSpecs{testSpecs: h.specs, backend: intermediate, profile: runtime.LegacyRoleProfile}
+			h.deps.Specs = profiles
+			c := queuedClaim()
+			c.Generation, c.SessionAgent = 7, stepAgentA
+			c.Session = priorThread
+			c.SessionFile = "/claim/7/sessions/rollout-" + priorThread + ".jsonl"
+			c.SessionRun.Backend = runtime.BackendCodex
+			c.SessionRun.CodexFreshGeneration, c.SessionRun.CodexHomeGeneration = 7, 7
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+
+			h.must(RequestSpawn{Claim: c.Token, Start: StartWork{Agent: stepAgentA}})
+			if spec := h.wantCalls("Spawn", 1)[0].Spec; spec.Backend != intermediate || spec.Generation != 8 {
+				t.Fatalf("the first replacement is generation %d on %q, want generation 8 on %q", spec.Generation, spec.Backend, intermediate)
+			}
+			h.relaunched()
+			stored := h.store.load(c.Token)
+			if stored.Session != session || stored.RecordedSessionBackend() != intermediate {
+				t.Fatalf("the intermediate registration is %q on %q, want %q on %q", stored.Session, stored.RecordedSessionBackend(), session, intermediate)
+			}
+			h.must(RequestEnd{Claim: c.Token})
+			h.wantState(StateQueued)
+			profiles.lock.Lock()
+			profiles.backend = runtime.BackendCodex
+			profiles.lock.Unlock()
+			h.restart()
+
+			h.must(RequestSpawn{Claim: c.Token, Start: StartWork{Agent: stepAgentA}})
+			h.wantCalls("Resume", 0)
+			spec := h.wantCalls("Spawn", 2)[1].Spec
+			home, err := runtime.CodexHome("/claim", spec)
+			if err != nil || home != "/claim/9" || spec.CodexFreshGeneration != 9 || spec.ResumeSessionID != "" || spec.ResumeSessionFile != "" {
+				t.Fatalf("the returning Codex launch uses generation %d, scope %d, home %q (%v), resume %q at %q; want a fresh launch in /claim/9",
+					spec.Generation, spec.CodexFreshGeneration, home, err, spec.ResumeSessionID, spec.ResumeSessionFile)
+			}
+			if run := stored.SessionRun; run.CodexFreshGeneration != 8 || run.CodexHomeGeneration != 0 {
+				t.Fatalf("switching away from Codex stored scope %d and home generation %d, want scope 8 with the old home retired",
+					run.CodexFreshGeneration, run.CodexHomeGeneration)
+			}
+		})
+	}
+}
+
 type profileRelaunch struct {
 	name    string
 	task    string
@@ -68,15 +120,16 @@ var (
 		raise: func(r *profileRig) { r.dies() },
 	}
 	deliveredAfterARestart = profileRelaunch{
-		name: "an operator's delivery to a claim suspended across a daemon restart", task: proofTask,
+		name: "an operator's delivery to a claim ended across a daemon restart, then its start", task: proofTask,
 		bring: func(r *profileRig) {
 			r.reach(StateReady)
-			r.must(RequestSuspend{Claim: r.token, By: SuspendedByOperator})
-			r.wantState(StateSuspended)
+			r.must(RequestEnd{Claim: r.token})
+			r.wantState(StateQueued)
 		},
 		raise: func(r *profileRig) {
 			r.restart()
 			r.must(RequestDeliver{Claim: r.token, Task: proofTask})
+			r.must(RequestSpawn{Claim: r.token})
 		},
 	}
 )
@@ -104,7 +157,7 @@ func (r *profileRig) run(tc profileCase) int {
 	if tc.unrecorded {
 		stored := r.store.load(r.token)
 		stored.LaunchProfile = ""
-		if err := r.store.PutClaim(r.ctx, stored); err != nil {
+		if _, err := r.store.PutClaim(r.ctx, stored); err != nil {
 			r.t.Fatal(err)
 		}
 	}
@@ -243,7 +296,7 @@ func TestAClaudeCodeRelaunchAfterAnUnansweredHoldStillStartsAFreshSession(t *tes
 	r.store.fail("HoldSessions", errors.New("connection refused"))
 	from := len(r.rt.Calls())
 
-	if err := r.handle(RequestResume{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, errHoldUnanswered) {
+	if err := r.handle(RequestSpawn{Claim: r.token, Exempt: true}); !errors.Is(err, errHoldUnanswered) {
 		t.Fatalf("the resume with the store not answering the hold = %v, want errHoldUnanswered", err)
 	}
 	if starts := r.starts(from); len(starts) != 0 {
@@ -299,7 +352,7 @@ func TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow(t *testing
 				r.store.fail("PutClaim", tc.err)
 				return nil
 			}
-			if err := r.handle(RequestResume{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, tc.err) {
+			if err := r.handle(RequestSpawn{Claim: r.token, Exempt: true}); !errors.Is(err, tc.err) {
 				t.Fatalf("the locator write = %v, want %v", err, tc.err)
 			}
 			if atSpawn.Session != "" || atSpawn.SessionFile != "" || atSpawn.Abandoned.Session != session ||
@@ -321,13 +374,13 @@ func TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow(t *testing
 				if !stored.UnfinishedLaunch() {
 					t.Fatalf("the crash left %+v, want an unfinished launch", stored)
 				}
-				stored.State = StateLaunchUncertain
+				stored.State = StateLaunching
 				NormalizeClaim(&stored)
-				if err := r.store.PutClaim(r.ctx, StoredClaim(stored)); err != nil {
+				if _, err := r.store.PutClaim(r.ctx, StoredClaim(stored)); err != nil {
 					t.Fatal(err)
 				}
 				r.restart()
-				if released, err := r.m.ReleaseUncertainLaunch(r.ctx); err != nil || !released {
+				if released, err := r.m.ReleaseUnfinishedLaunch(r.ctx); err != nil || !released {
 					t.Fatalf("release after the crash = %t, %v; want the unfinished launch released", released, err)
 				}
 				r.must(RequestSpawn{Claim: r.token})
@@ -371,7 +424,7 @@ func TestAClaudeCodeProfileSwitchWaitsForItsForgetWrite(t *testing.T) {
 			r.deps.Store = store
 			r.restart()
 			from := len(r.rt.Calls())
-			if err := r.handle(RequestResume{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, tc.err) {
+			if err := r.handle(RequestSpawn{Claim: r.token, Exempt: true}); !errors.Is(err, tc.err) {
 				t.Fatalf("the forget write = %v, want %v", err, tc.err)
 			}
 			if starts := r.starts(from); len(starts) != 0 {

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -81,7 +83,7 @@ func (r *filterRewriteRow) requireRestored(t *testing.T, cause string) {
 	r.store.requireRewritten(t, r.s.id, r.before, "the writing listener's rewrite after "+cause)
 	r.window.requireCounted(t, "the writing listener's rewrites after "+cause, 1)
 	r.register(t, r.s, "the answering listener's heartbeat after "+cause, wantFullPath)
-	want := bus.SessionConsumerFilters(sessionConsumerFilter(r.s.id, r.newer))
+	want := bus.SessionConsumerFilters(bus.SessionOwnSubjects(r.s.id), sessionConsumerFilter(r.s.id, r.newer))
 	if got := r.a.filters(t, r.s.id); !slices.Equal(got, want) {
 		t.Errorf("after that heartbeat the consumer of %s filters on %v, want the newer row's %v", r.s.id, got, want)
 	} else {
@@ -132,7 +134,7 @@ func rewriteRowOutOfPasses(t *testing.T) {
 		}
 	})
 	exhausted := r.writer.logCount(fenceExhaustionLine, r.s.id)
-	err := r.writer.deps.consumers.storedFilterWrite(testwait.Context(t), r.writer.harness.registry, r.s.id, filterAfterUnsubscribe)
+	err := r.writer.deps.consumers.storedFilterWrite(testwait.Context(t), r.writer.harness.registry, r.writer.deps.sessions, r.s.id, filterAfterUnsubscribe)
 	r.writer.hooks.afterStoredRowRead.set(nil)
 	if !errors.Is(err, errFilterOlderRow) {
 		t.Errorf("the filter write ended %v, want the older-row end of a row that moved past its passes", err)
@@ -152,16 +154,17 @@ func rewriteRowLockNotFree(t *testing.T) {
 	held := delivery.locks.lock(r.s.id)
 	t.Cleanup(func() { unlock.Do(held) })
 	r.storeNewer(t, rewriteKept)
-	if err := delivery.consumers.UpdateFilter(ctx, r.s.id, sessionConsumerFilter(r.s.id, []string{rewriteKept})); err != nil {
+	if _, err := delivery.consumers.UpdateFilter(ctx, r.s.id, sessionConsumerFilter(r.s.id, []string{rewriteKept})); err != nil {
 		t.Fatalf("land the earlier write's filter of the older row: %v", err)
 	}
 	refused := r.writer.logCount(lockNotFreeLine, r.s.id)
 	done := make(chan error, 1)
 	go func() {
-		done <- delivery.storedFilterWrite(ctx, r.writer.harness.registry, r.s.id, filterAfterUnsubscribe)
+		done <- delivery.storedFilterWrite(ctx, r.writer.harness.registry, r.writer.deps.sessions, r.s.id, filterAfterUnsubscribe)
 	}()
 	until := fake.Now().Add(sendRequestBound(sessionConsumerCallTimeout))
-	fake.AwaitArmedAt(t, "the filter write's wait for the session's lock", until)
+	fake.AwaitArmedAt(t, "the filter write's budget", until)
+	awaitLockUsers(t, &delivery.locks, r.s.id, 2)
 	fake.Set(until)
 	if err := testwait.Receive(t, "the filter write's wait for the session's lock to end", done); err == nil {
 		t.Errorf("the filter write of %s ended nil while the session's lock was held", r.s.id)
@@ -181,7 +184,7 @@ func (r *filterRewriteRow) unansweredStep(t *testing.T, older []string) {
 			return
 		}
 		r.storeNewer(t, rewriteKept)
-		if err := consumers.UpdateFilter(testwait.Context(t), r.s.id, sessionConsumerFilter(r.s.id, older)); err != nil {
+		if _, err := consumers.UpdateFilter(testwait.Context(t), r.s.id, sessionConsumerFilter(r.s.id, older)); err != nil {
 			t.Errorf("land the older row's filter of %s: %v", r.s.id, err)
 			return
 		}
@@ -349,7 +352,7 @@ func rewriteRowOrderedStop(t *testing.T) {
 	began := time.Now()
 	go func() {
 		defer close(stopped)
-		stopListener(r.writer.harness.config.logger, r.writer.parts(server.Config), listenerLoops{})
+		stopListener(r.writer.harness.config.logger, r.writer.parts(server.Config), listenerLoops{receiver: &durableReceiver{}})
 	}()
 	testwait.Until(t, "the stop to retry the pending rewrite or prematurely drain its client", func() (int, bool) {
 		n := warned()
@@ -375,7 +378,7 @@ func rewriteRowLateProducer(t *testing.T) {
 	url := testnats.URL(t)
 	writer := newRewriteRig(t, url, false, true)
 	edge := newEdgeRigServingOn(t, []string{"PRIV"}, writer.relayRig)
-	edge.relays.setOwned(false)
+	edge.relays.clearOwned(nil)
 	const kept = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
 	s := newCauseSession(t, "rewrite-late", kept, rewriteLeaving)
 	token := edge.personToken(s.id, "PRIV")
@@ -384,6 +387,7 @@ func rewriteRowLateProducer(t *testing.T) {
 	}
 	s.caller = &ciphertoken.Caller{Session: s.id, Person: "outside@example.com", ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{"PRIV"}, KeyThumbprint: edge.caller.JKT()}
 	c := newCauseCaseOn(t, url, causeRigConfig{})
+	c.register(t, s, "the first registration on the answering listener, which finds the consumer the edge listener created", wantFullPath)
 	c.keep(t, s)
 	r := &filterRewriteRow{causeCase: c, writer: writer, s: s, store: openSessionStore(t, url), standIn: startSessionStandIn(t, url, s.id, answerDone)}
 	r.window = writer.window(t, s.id)
@@ -424,6 +428,7 @@ func rewriteRowLateProducer(t *testing.T) {
 	var waiting sync.Once
 	loops := listenerLoops{
 		stop:              cancelPass,
+		receiver:          &durableReceiver{},
 		kvLoopsDone:       []<-chan struct{}{passDone},
 		beforeKVLoopsWait: func() { waiting.Do(func() { close(waits) }) },
 	}

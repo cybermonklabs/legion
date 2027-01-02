@@ -14,11 +14,25 @@ import size_ratchet
 from bazel_patterns import RuleGraph
 
 RC = "test:ci --test_timeout=60,300,900,4200\n"
+WORKFLOW = Path(".github/workflows/ci.yaml")
+WORKFLOW_PIN = "60,300,900,4200"
 LABEL = "//pkg:budget_test"
 MOVED = "//pkg:moved_test"
 SHORT = "//pkg:short_deadline"
 SHARDED = "//pkg:sharded_test"
+TAKER = "//pkg:taker_a_test"
+SECOND_TAKER = "//pkg:taker_b_test"
 BASE = "a" * 40
+
+
+def workflow(pin=WORKFLOW_PIN):
+    command = "      - run: bazel test --config=ci //pkg:all\n"
+    if pin is not None:
+        command = (
+            "      - run: |\n          bazel test --config=ci //pkg:all \\\n"
+            f"            --test_timeout={pin}\n"
+        )
+    return "jobs:\n  ci:\n    steps:\n" + command
 
 
 def row(
@@ -34,6 +48,21 @@ def row(
     return "\t".join(fields) + "\n"
 
 
+def git(*args, body=None):
+    return subprocess.check_output(
+        [
+            "git",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            *args,
+        ],
+        input=body,
+        text=True,
+    ).strip()
+
+
 def rule(
     label=LABEL,
     *,
@@ -42,6 +71,7 @@ def rule(
     deadline=None,
     tags=(),
     shards=1,
+    kind="sh_test",
 ):
     attrs = [
         {"name": name, "stringValue": value}
@@ -50,16 +80,13 @@ def rule(
     ]
     if deadline is not None:
         tags = (*tags, f"deadline:{deadline}")
-    attrs.extend(
-        (
-            {"name": "tags", "stringListValue": list(tags)},
-            {"name": "shard_count", "intValue": shards},
-        )
-    )
+    attrs.append({"name": "tags", "stringListValue": list(tags)})
+    if shards is not None:
+        attrs.append({"name": "shard_count", "intValue": shards})
     return json.dumps(
         {
             "type": "RULE",
-            "rule": {"name": label, "ruleClass": "sh_test", "attribute": attrs},
+            "rule": {"name": label, "ruleClass": kind, "attribute": attrs},
         }
     )
 
@@ -78,32 +105,44 @@ class SizeRatchetTest(unittest.TestCase):
         cls.base_list.parent.mkdir(parents=True)
         cls.base_list.write_text(row() + row(SHORT, deadline=30))
         (cls.base_files / size_ratchet.RC).write_text(RC)
+        (cls.base_files / WORKFLOW).parent.mkdir(parents=True)
         cls.head_list = cls.work / size_ratchet.EXCEPTIONS
         cls.head_list.parent.mkdir()
 
     def setUp(self):
         self.enterContext(contextlib.chdir(self.work))
         size_ratchet.RC.write_text(RC)
+        (self.base_files / size_ratchet.RC).write_text(RC)
+        (self.base_files / WORKFLOW).write_text(
+            "jobs:\n  ci:\n    steps:\n      - run: bazel test --config=ci //pkg:all\n"
+        )
+        WORKFLOW.parent.mkdir(parents=True, exist_ok=True)
+        WORKFLOW.write_text(workflow())
         self.enterContext(patch.dict(os.environ, {"LEGION_BASE_SHA": BASE}))
         os.environ.pop("CI_COMPARISON_KIND", None)
         os.environ.pop("GITHUB_ACTIONS", None)
+        self.read_base_files = size_ratchet.files_at
         self.enterContext(
             patch.object(size_ratchet, "files_at", return_value=self.base_files)
         )
-        self.earlier = self.enterContext(patch.object(size_ratchet, "base_graph"))
+        self.read_base_graph = size_ratchet.base_graph
+        self.base_graph = self.enterContext(patch.object(size_ratchet, "base_graph"))
 
-    def check(self, rules, rows="", *, errors=(), summary=None, base=BASE_RULES):
+    def check(
+        self, rules, rows="", *, errors=(), summary=None, base=BASE_RULES, base_rules=None
+    ):
         self.head_list.write_text(rows)
-        self.earlier.return_value = (RuleGraph(base), "the test's base graph")
+        self.base_graph.return_value = RuleGraph(base)
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            size_ratchet.check(RuleGraph(rules), self.work)
-        actual = (self.work / "test-size-problems").read_text().splitlines()
+            result = size_ratchet.check(RuleGraph(rules), self.work, base_rules=base_rules)
+        actual = result.errors
         self.assertEqual(len(actual), len(errors), actual)
         for error in errors:
             self.assertTrue(any(error in line for line in actual), (error, actual))
         if summary:
             self.assertIn(summary, output.getvalue())
+        return result
 
     def test_existing_budgets_may_stay_or_shrink(self):
         self.check([rule(deadline=180)], row(), summary="compared 1 exception")
@@ -148,6 +187,242 @@ class SizeRatchetTest(unittest.TestCase):
             with self.subTest(field=field):
                 self.check([graph], entries, errors=(diagnostic,))
 
+    def test_listed_shards_cannot_increase(self):
+        diagnostic = f"{LABEL}: shard_count rose from 1 to 32"
+        self.check([rule(deadline=180, shards=32)], row(), errors=(diagnostic,))
+        sharded = (rule(deadline=180, shards=32),)
+        self.check(sharded, row(), base=sharded)
+        self.check([rule(deadline=180, shards=2)], row(), base=sharded)
+        self.check(
+            [rule(deadline=180, shards=1)], row(), base=(rule(deadline=180, shards=0),)
+        )
+
+    def test_a_moved_row_keeps_the_shard_count_of_its_source(self):
+        sharded = (rule(deadline=180, shards=4),)
+        self.check([rule(MOVED, deadline=180, shards=4)], row(MOVED, moved_from=LABEL), base=sharded)
+        self.check(
+            [rule(MOVED, deadline=180, shards=5)],
+            row(MOVED, moved_from=LABEL),
+            base=sharded,
+            errors=(f"{MOVED}: shard_count rose from 4 to 5",),
+        )
+
+    def test_a_historical_move_cannot_supply_shards_to_a_returning_target(self):
+        replacement = "//pkg:replacement_test"
+        old_test = rule(deadline=180, shards=4)
+        replacement_test = rule(replacement, deadline=180, shards=4)
+        new_test = rule(MOVED, size="small", shards=4)
+        historical_row = row(MOVED, size="small", timeout="short", deadline=None, moved_from=LABEL)
+        self.addCleanup(self.base_list.write_text, self.base_list.read_text())
+
+        self.base_list.write_text(row() + row(replacement))
+        first_move = historical_row + row(replacement)
+        self.check([new_test, replacement_test], first_move, base=[old_test, replacement_test])
+
+        self.base_list.write_text(first_move)
+        second_move = historical_row + row(moved_from=replacement)
+        self.check([old_test], second_move, base=[new_test, replacement_test])
+
+        self.base_list.write_text(second_move)
+        errors = (f"{MOVED}: shard_count rose from 1 to 4",)
+        with self.subTest(source="kept"):
+            self.check([old_test, new_test], second_move, base=[old_test], errors=errors)
+        with self.subTest(source="moved again"):
+            self.check(
+                [new_test, rule(SHARDED, deadline=180, shards=4)],
+                historical_row + row(SHARDED, moved_from=LABEL),
+                base=[old_test],
+                errors=errors,
+            )
+
+    def test_only_one_new_destination_can_keep_the_sources_shards(self):
+        self.check(
+            [rule(MOVED, deadline=180, shards=4), rule(SHARDED, deadline=180, shards=4)],
+            row(MOVED, moved_from=LABEL) + row(SHARDED, moved_from=LABEL),
+            base=[rule(deadline=180, shards=4)],
+            errors=(
+                f"{SHARDED}: from {LABEL}: source already moved to {MOVED}",
+                f"{SHARDED}: shard_count rose from 1 to 4",
+            ),
+        )
+
+    def use_sharded_base(self):
+        """List SHARDED (medium, moderate, 120 s) at the change base for the rest of the test."""
+        self.addCleanup(self.base_list.write_text, self.base_list.read_text())
+        self.base_list.write_text(row(SHARDED, deadline=120))
+
+    def test_a_new_single_shard_target_takes_one_shard_its_source_gives_up(self):
+        self.use_sharded_base()
+        self.check(
+            [rule(SHARDED, deadline=120, shards=23), rule(TAKER, deadline=120)],
+            row(SHARDED, deadline=120) + row(TAKER, deadline=120, moved_from=SHARDED),
+            base=[rule(SHARDED, deadline=120, shards=24)],
+            summary="compared 2 exceptions",
+        )
+
+    def test_a_new_budget_that_names_no_source_fails_beside_a_dropped_shard(self):
+        self.use_sharded_base()
+        listed = row(SHARDED, deadline=120)
+        for name, rows, error in (
+            ("no row", listed, f"{TAKER}: unlisted test budget (medium, moderate, 120)"),
+            ("no from", listed + row(TAKER, deadline=120), f"{TAKER}: exception added after the change base"),
+        ):
+            with self.subTest(name):
+                self.check(
+                    [rule(SHARDED, deadline=120, shards=23), rule(TAKER, deadline=120)],
+                    rows,
+                    base=[rule(SHARDED, deadline=120, shards=24)],
+                    errors=(error,),
+                )
+
+    def test_a_source_whose_shard_count_did_not_drop_gives_no_shard(self):
+        self.use_sharded_base()
+        self.check(
+            [rule(SHARDED, deadline=120, shards=24), rule(TAKER, deadline=120)],
+            row(SHARDED, deadline=120) + row(TAKER, deadline=120, moved_from=SHARDED),
+            base=[rule(SHARDED, deadline=120, shards=24)],
+            errors=(
+                (
+                    f"{TAKER}: from {SHARDED}: source still has a head exception, "
+                    "and its shard_count did not drop (24 at the change base, 24 in this tree)"
+                ),
+            ),
+        )
+
+    def test_a_source_that_drops_from_one_shard_to_none_set_gives_no_shard(self):
+        self.use_sharded_base()
+        for name, shards in (("zero", 0), ("omitted", None)):
+            with self.subTest(name):
+                self.check(
+                    [rule(SHARDED, deadline=120, shards=shards), rule(TAKER, deadline=120)],
+                    row(SHARDED, deadline=120) + row(TAKER, deadline=120, moved_from=SHARDED),
+                    base=[rule(SHARDED, deadline=120, shards=1)],
+                    errors=(
+                        (
+                            f"{TAKER}: from {SHARDED}: source still has a head exception, "
+                            "and its shard_count did not drop (1 at the change base, 1 in this tree)"
+                        ),
+                    ),
+                )
+
+    def test_a_source_gives_no_more_shards_than_its_shard_count_drops(self):
+        self.use_sharded_base()
+        takers = [rule(TAKER, deadline=120), rule(SECOND_TAKER, deadline=120)]
+        rows = (
+            row(SHARDED, deadline=120)
+            + row(TAKER, deadline=120, moved_from=SHARDED)
+            + row(SECOND_TAKER, deadline=120, moved_from=SHARDED)
+        )
+        base = [rule(SHARDED, deadline=120, shards=24)]
+        self.check(
+            [rule(SHARDED, deadline=120, shards=23), *takers],
+            rows,
+            base=base,
+            errors=(
+                (
+                    f"{SECOND_TAKER}: from {SHARDED}: source still has a head exception, "
+                    f"and it gave up 1 shard, which {TAKER} takes"
+                ),
+            ),
+        )
+        self.check([rule(SHARDED, deadline=120, shards=22), *takers], rows, base=base)
+
+    def test_a_taker_whose_budget_is_refused_leaves_the_shard_to_the_next(self):
+        self.use_sharded_base()
+        self.check(
+            [
+                rule(SHARDED, deadline=120, shards=23),
+                rule(TAKER, size="large", timeout="moderate", deadline=120),
+                rule(SECOND_TAKER, deadline=120),
+            ],
+            row(SHARDED, deadline=120)
+            + row(TAKER, size="large", deadline=120, moved_from=SHARDED)
+            + row(SECOND_TAKER, deadline=120, moved_from=SHARDED),
+            base=[rule(SHARDED, deadline=120, shards=24)],
+            errors=(f"{TAKER}: size rose from medium to large",),
+        )
+
+    def test_a_test_that_takes_a_shard_keeps_its_sources_size_timeout_and_deadline(self):
+        self.use_sharded_base()
+        for name, taker, listed, error in (
+            (
+                "larger size",
+                rule(TAKER, size="large", timeout="moderate", deadline=120),
+                row(TAKER, size="large", deadline=120, moved_from=SHARDED),
+                f"{TAKER}: size rose from medium to large",
+            ),
+            (
+                "longer timeout",
+                rule(TAKER, timeout="long", deadline=120),
+                row(TAKER, timeout="long", deadline=120, moved_from=SHARDED),
+                f"{TAKER}: timeout rose from moderate to long",
+            ),
+            (
+                "higher deadline",
+                rule(TAKER, deadline=180),
+                row(TAKER, deadline=180, moved_from=SHARDED),
+                f"{TAKER}: deadline rose from 120 to 180",
+            ),
+            (
+                "no deadline",
+                rule(TAKER),
+                row(TAKER, deadline=None, moved_from=SHARDED),
+                f"{TAKER}: removing deadline 120 raises the cap to 300",
+            ),
+            (
+                "smaller size",
+                rule(TAKER, size="small", timeout="moderate", deadline=120),
+                row(TAKER, size="small", deadline=120, moved_from=SHARDED),
+                (
+                    f"{TAKER}: from {SHARDED}: a test that takes a shard keeps the size and timeout "
+                    "of its source (medium, moderate), not (small, moderate)"
+                ),
+            ),
+            (
+                "two shards",
+                rule(TAKER, deadline=120, shards=2),
+                row(TAKER, deadline=120, moved_from=SHARDED),
+                f"{TAKER}: shard_count rose from 1 to 2",
+            ),
+        ):
+            with self.subTest(name):
+                self.check(
+                    [rule(SHARDED, deadline=120, shards=23), taker],
+                    row(SHARDED, deadline=120) + listed,
+                    base=[rule(SHARDED, deadline=120, shards=24)],
+                    errors=(error,),
+                )
+
+    def test_only_a_new_test_takes_a_shard(self):
+        self.use_sharded_base()
+        self.check(
+            [rule(SHARDED, deadline=120, shards=23), rule(TAKER, deadline=120)],
+            row(SHARDED, deadline=120) + row(TAKER, deadline=120, moved_from=SHARDED),
+            base=[rule(SHARDED, deadline=120, shards=24), rule(TAKER, size="small")],
+            errors=(
+                (
+                    f"{TAKER}: from {SHARDED}: source still has a head exception, and {TAKER} "
+                    "runs at the change base: only a new test takes a shard its source gives up"
+                ),
+            ),
+        )
+
+    def test_a_source_that_no_longer_runs_gives_no_shard(self):
+        self.use_sharded_base()
+        result = self.check(
+            [rule(TAKER, deadline=120)],
+            row(SHARDED, deadline=120) + row(TAKER, deadline=120, moved_from=SHARDED),
+            base=[rule(SHARDED, deadline=120, shards=24)],
+            errors=(
+                (
+                    f"{TAKER}: from {SHARDED}: source still has a head exception, "
+                    "and it is no runnable test both at the change base and in this tree"
+                ),
+            ),
+        )
+        self.assertEqual(len(result.warnings), 1, result.warnings)
+        self.assertIn(f"{SHARDED}: stale exception", result.warnings[0])
+
     def test_rows_must_match_head(self):
         self.check(
             [rule(deadline=180)],
@@ -156,6 +431,47 @@ class SizeRatchetTest(unittest.TestCase):
         )
         self.check([rule(size="small")], row(), errors=("stale exception",))
         self.check([], errors=("the rule graph contains no runnable tests",))
+
+    def test_deleted_target_with_retained_row_warns(self):
+        warnings = self.check([BASE_RULES[1]], row(), base=BASE_RULES).warnings
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn(LABEL, warnings[0])
+
+    def test_dispatch_new_slow_targets_still_fail(self):
+        hold = "//packages/envoy/cmd/dispatch:dispatch_hold_bounds_test"
+        cipher = "//packages/envoy/internal/cipher/ciphertest:ciphertest_test"
+        self.check(
+            [BASE_RULES[0], rule(hold, timeout="long", deadline=720), rule(cipher)],
+            row(),
+            errors=(
+                f"{hold}: unlisted test budget (medium, long, 720)",
+                f"{cipher}: unlisted test budget (medium, moderate, -)",
+            ),
+        )
+
+    def test_telemetry_four_way_split_still_rejects_three_extra_moves(self):
+        prefix = "//packages/envoy/internal/dispatch/telemetry:telemetry_containers_linear_"
+        source = prefix + "views_test"
+        parts = [
+            (prefix + name + "_test", deadline)
+            for name, deadline in (
+                ("claim_intervals", 300),
+                ("claim_views_memory", 180),
+                ("claim_visits", 300),
+                ("views_quadratic", 300),
+            )
+        ]
+        self.base_list.write_text(row(source, deadline=300))
+        self.addCleanup(self.base_list.write_text, row() + row(SHORT, deadline=30))
+        self.check(
+            [rule(part, deadline=deadline) for part, deadline in parts],
+            "".join(row(part, deadline=deadline, moved_from=source) for part, deadline in parts),
+            base=[rule(source, deadline=300)],
+            errors=tuple(
+                f"{part}: from {source}: source already moved to {parts[0][0]}"
+                for part, _ in parts[1:]
+            ),
+        )
 
     def test_new_targets_must_be_small_short_and_unsharded(self):
         for field, graph, diagnostic in (
@@ -184,6 +500,36 @@ class SizeRatchetTest(unittest.TestCase):
             errors=("exception added after the change base",),
         )
 
+    def test_other_targets_cannot_add_or_raise_an_exception(self):
+        original = "//packages/envoy/scripts:e2e_refill"
+        old_rule = rule(original, size="small", shards=7)
+        old_row = row(original, size="small", timeout="short", deadline=None)
+        self.base_list.write_text(old_row)
+        self.addCleanup(self.base_list.write_text, row() + row(SHORT, deadline=30))
+        budget = dict(size="small", timeout="eternal", deadline=3600)
+        for other in ("//pkg:other_test", "//pkg:other_test_shard_0"):
+            with self.subTest(other=other):
+                graph = [old_rule, rule(other, tags=("manual",), shards=0, **budget)]
+                self.check(graph, old_row, base=[old_rule], errors=(f"{other}: unlisted test budget",))
+                self.check(graph, old_row + row(other, **budget), base=[old_rule],
+                           errors=(f"{other}: exception added after the change base",))
+        self.check([rule(original, tags=("manual",), shards=0, **budget)], old_row, base=[old_rule],
+                   errors=("timeout rose from short to eternal", "exception disagrees with target"))
+
+    def test_a_service_test_owns_the_budget_of_its_manual_service(self):
+        label = "//pkg:ordinary_service"
+        inner = rule(label, size="small", timeout="eternal", deadline=3600,
+                     tags=("manual", "ci-service-inner"), shards=0)
+        outer = json.loads(rule("//pkg:ordinary_wrapper", size="small", deadline=60, kind="timed_service_test"))
+        outer["rule"]["attribute"].append({"name": "service", "stringValue": label})
+        self.check([*BASE_RULES, inner, json.dumps(outer)], row() + row(SHORT, deadline=30))
+
+    def test_an_unwrapped_manual_inner_test_needs_a_budget(self):
+        label = "//pkg:unwrapped_inner_test"
+        inner = rule(label, size="small", timeout="eternal", tags=("manual", "ci-inner"))
+        self.check([*BASE_RULES, inner], row() + row(SHORT, deadline=30),
+                   errors=(f"{label}: unlisted test budget",))
+
     def test_a_finding_the_base_already_has_is_the_bases(self):
         inherited = [
             rule(deadline=120),
@@ -196,12 +542,12 @@ class SizeRatchetTest(unittest.TestCase):
             inherited,
             rows,
             base=inherited,
-            summary="each test's budget with the test's base graph",
+            summary=f"each test's budget with the rule graph at {BASE}",
         )
         self.check(
             inherited,
             rows,
-            base=(),
+            base=[rule("//pkg:baseline", size="small")],
             errors=(
                 "exception disagrees with target",
                 f"{MOVED}: unlisted test budget (medium, moderate, -)",
@@ -212,20 +558,18 @@ class SizeRatchetTest(unittest.TestCase):
         )
 
     def test_an_inherited_finding_fails_nothing_and_is_listed_for_a_warning(self):
-        inherited = self.work / "test-size-inherited"
         base = [rule(deadline=180), rule(MOVED)]
         unlisted = f"{MOVED}: unlisted test budget (medium, moderate, -)"
-        self.check(base, row(), base=base)
-        self.assertEqual(len(inherited.read_text().splitlines()), 1)
-        self.assertIn(unlisted, inherited.read_text())
-        self.check(
+        warnings = self.check(base, row(), base=base).warnings
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn(f"the change base has this already: {unlisted}", warnings[0])
+        changed = self.check(
             [*base, rule("//pkg:new_test")],
             row(),
             base=base,
             errors=("//pkg:new_test: unlisted test budget (medium, moderate, -)",),
         )
-        self.assertEqual(len(inherited.read_text().splitlines()), 1)
-        self.assertIn(unlisted, inherited.read_text())
+        self.assertEqual(changed.warnings, warnings)
 
     def test_a_change_still_fails_where_it_is_worse_than_its_base(self):
         base = [
@@ -233,6 +577,7 @@ class SizeRatchetTest(unittest.TestCase):
             rule(MOVED),
             rule(SHORT, size="small", deadline=30),
             rule(SHARDED, size="small", shards=2),
+            rule("//pkg:baseline", size="small"),
         ]
         rows = row() + row(SHORT, deadline=30)
 
@@ -248,6 +593,12 @@ class SizeRatchetTest(unittest.TestCase):
                 head(MOVED, rule(MOVED, timeout="long")),
                 rows,
                 (f"{MOVED}: unlisted test budget (medium, long, -)",),
+            ),
+            (
+                "unlisted deadline finding introduced on an existing test",
+                head("//pkg:baseline", rule("//pkg:baseline", size="small", deadline=61)),
+                rows,
+                ("//pkg:baseline: unlisted test budget (small, short, 61)",),
             ),
             (
                 "unlisted budget falls",
@@ -367,7 +718,7 @@ class SizeRatchetTest(unittest.TestCase):
                 self.check(graph, entries, base=base, errors=errors)
 
     def test_an_unread_base_graph_is_unknown_and_excuses_nothing(self):
-        self.earlier.side_effect = ValueError(
+        self.base_graph.side_effect = ValueError(
             "cannot read the rule graph at change base x: bazel failed"
         )
         self.check(
@@ -379,152 +730,204 @@ class SizeRatchetTest(unittest.TestCase):
             ),
         )
 
-    def test_ci_leg_timeouts_never_rise_appear_or_go(self):
-        leg = self.work / size_ratchet.CI_LEG
-        base_leg = self.base_files / size_ratchet.CI_LEG
-        for path in (leg, base_leg):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            self.addCleanup(path.unlink, missing_ok=True)
-        targets = "SMOKE_IMAGE_TARGET=//p:smoke\nHELD_PORT_IMAGE_TARGET=//p:held\nOTHER_IMAGE_TARGET=//p:other\n"
-        smoke = 'build_image A "a" "$r" \\\n  --test_timeout=1200 --test_env=A "$SMOKE_IMAGE_TARGET"\n'
-        held = 'build_image B "b" "$r" --test_timeout=900 "$HELD_PORT_IMAGE_TARGET"\n'
-        filters = "fast=(--test_timeout_filters=short,moderate)\n"
-        base_leg.write_text(targets + smoke + held + filters)
-        unread = "comparison UNKNOWN: .github/scripts/ci-leg.sh: "
-        mangled = "x --test_time\\\\out"
-        smoke_command = smoke.replace(" \\\n  ", " ").rstrip("\n")
-        with_hash = smoke_command.replace(
-            "--test_timeout", "--test_env=FOO=foo#bar --test_timeout"
-        ) + "\n"
-        mangled_with_flag = f"{smoke_command} {mangled.removeprefix('x ')}"
-        for text, diagnostics in (
-            (smoke + held + filters, ()),
-            (smoke.replace("1200", "900") + held, ()),
-            (smoke + held.replace("=900", " 900"), ()),
-            (
-                with_hash.replace("1200", "3600") + held,
-                ("--test_timeout for //p:smoke rose from 1200 to 3600",),
-            ),
-            (
-                with_hash.replace("--test_timeout=1200", "--test_time\\\nout=3600") + held,
-                ("--test_timeout for //p:smoke rose from 1200 to 3600",),
-            ),
-            (with_hash.rstrip("\n") + " # not a flag: --test_timeout=3600\n" + held, ()),
-            (smoke.rstrip("\n") + " # not a flag: --test_timeout=3600\n" + held, ()),
-            (with_hash.replace("foo#bar", "'foo #bar'") + held, ()),
-            (with_hash.replace("foo#bar", "foo\\ #bar") + held, ()),
-            (
-                smoke.replace("1200", "1201") + held,
-                ("--test_timeout for //p:smoke rose from 1200 to 1201",),
-            ),
-            (
-                smoke.replace("=1200", " 3600") + held,
-                ("--test_timeout for //p:smoke rose from 1200 to 3600",),
-            ),
-            (
-                smoke.replace("--test_timeout", '--test_"timeout"').replace("1200", "1201") + held,
-                ("--test_timeout for //p:smoke rose from 1200 to 1201",),
-            ),
-            (
-                smoke.replace("--test_timeout=1200 ", "") + held,
-                ("--test_timeout=1200 for //p:smoke is removed",),
-            ),
-            (
-                smoke + held.replace("HELD_PORT", "OTHER"),
-                ("--test_timeout=900 for //p:other is new", "--test_timeout=900 for //p:held is removed"),
-            ),
-            (
-                smoke + held + "bazel test --test_timeout=60,300 //x\n",
-                (unread + "'bazel test --test_timeout=60,300 //x' passes --test_timeout to no one image target",),
-            ),
-            (
-                smoke.replace("1200", '"$t"') + held,
-                (unread + "//p:smoke: expected positive whole seconds, got '$t'",),
-            ),
-            (
-                smoke + held + "t=--test_timeout=3600\n",
-                (unread + "'t=--test_timeout=3600' is a --test_timeout form this check does not read",),
-            ),
-            (
-                smoke + "# a note that ends in a backslash \\\n" + smoke.replace("1200", "3600") + held,
-                (unread + "//p:smoke has more than one --test_timeout",),
-            ),
-            (
-                smoke + "# an unmatched ' in a comment ending in a backslash \\\n" + smoke.replace("1200", "3600") + held,
-                (unread + "//p:smoke has more than one --test_timeout",),
-            ),
-            (
-                smoke + smoke.replace("--test_timeout=1200", "--test_time\\\nout=3600") + held,
-                (unread + "//p:smoke has more than one --test_timeout",),
-            ),
-            (
-                smoke + held + mangled + "\n",
-                (unread + f"{mangled!r} spells --test_timeout in a form this check does not read",),
-            ),
-            (
-                mangled_with_flag + "\n" + held,
-                (unread + f"{mangled_with_flag!r} spells --test_timeout",),
-            ),
+    def test_saved_base_graph_sets_the_budget_limit_without_a_query(self):
+        base_rules = self.work / "captured-base.jsonl"
+        base_rules.write_text("\n".join((rule(deadline=120), BASE_RULES[1])) + "\n")
+        with patch(
+            "bazel_patterns.query_lines", side_effect=AssertionError("unexpected Bazel query")
         ):
-            with self.subTest(text=text):
-                leg.write_text(targets + text)
-                self.check([rule(deadline=180)], row(), errors=diagnostics)
+            self.check(
+                (rule(deadline=180),),
+                row(),
+                errors=(f"{LABEL}: deadline rose from 120 to 180",),
+                base_rules=base_rules,
+            )
+        self.base_graph.assert_not_called()
 
-    def test_only_a_tree_bazel_reads_the_same_rules_from_keeps_its_graph(self):
-        with (
-            tempfile.TemporaryDirectory(dir=self.work) as directory,
-            contextlib.chdir(directory),
+    def test_unusable_saved_base_graph_is_unknown_without_fallback(self):
+        for case, content in (
+            ("missing", None),
+            ("malformed-json", BASE_RULES[0] + "\n{\n"),
+            ("missing-rule", '{"type":"RULE"}\n'),
+            ("non-object", "null\n"),
+            ("no-tests", '{"type":"RULE","rule":{"name":"//pkg:lib","ruleClass":"sh_library"}}\n'),
         ):
+            with (
+                self.subTest(case=case),
+                patch("bazel_patterns.query_lines", side_effect=AssertionError("unexpected Bazel query")),
+            ):
+                base_rules = self.work / f"{case}-base.jsonl"
+                if content is not None:
+                    base_rules.write_text(content)
+                self.check(
+                    (rule(size="small"),),
+                    errors=(f"comparison UNKNOWN: {base_rules}:",),
+                    base_rules=base_rules,
+                )
+                self.base_graph.assert_not_called()
 
-            def git(*args):
-                return subprocess.check_output(
-                    [
-                        "git",
-                        "-c",
-                        "user.name=Fixture",
-                        "-c",
-                        "user.email=fixture@example.invalid",
-                        *args,
-                    ],
-                    text=True,
-                ).strip()
+    def test_saved_base_graph_requires_a_declared_change_base(self):
+        os.environ.pop("LEGION_BASE_SHA")
+        base_rules = self.work / "undeclared-base.jsonl"
+        base_rules.write_text(BASE_RULES[0] + "\n")
+        self.check(
+            (rule(size="small"),),
+            errors=("comparison UNKNOWN: a saved base rule graph requires LEGION_BASE_SHA",),
+            base_rules=base_rules,
+        )
+        self.base_graph.assert_not_called()
 
-            Path("BUILD.bazel").write_text("sh_test(name = 't')\n")
-            Path("defs.bzl").write_text("")
-            Path("t.sh").write_text("")
+    def test_listed_shard_reduction_still_requires_removing_a_stale_row(self):
+        base = [rule(SHORT, size="small", deadline=30, shards=2)]
+        rows = row(SHORT, size="small", timeout="short", deadline=30)
+        self.addCleanup(self.base_list.write_text, self.base_list.read_text())
+        self.base_list.write_text(rows)
+        self.check(base, rows, base=base)
+        head = [rule(SHORT, size="small", deadline=30)]
+        self.check(head, rows, base=base, errors=(f"{SHORT}: stale exception",))
+        self.check(head, base=base)
+
+    def test_workflow_pin_is_judged_with_the_retired_script_present(self):
+        leg = Path(".github/scripts/ci-leg.sh")
+        leg.parent.mkdir(exist_ok=True)
+        leg.write_text("bazel test --test_timeout=$not_a_pin //pkg:all\n")
+        self.addCleanup(leg.unlink)
+        for pin, errors in (
+            ("60,300,1200,4200", ("--test_timeout=1200 exceeds the base's long timeout (900 s)",)),
+            (WORKFLOW_PIN, ()),
+            ("60,300,899,4200", ()),
+            ("61", ("--test_timeout=61 exceeds the base's short timeout (60 s)",)),
+        ):
+            with self.subTest(pin=pin):
+                WORKFLOW.write_text(workflow(pin))
+                self.check([rule(deadline=180)], row(), errors=errors)
+
+    def test_the_base_workflow_pin_ratchets_further_than_its_rc(self):
+        (self.base_files / WORKFLOW).write_text(workflow("60,300,600,4200"))
+        for pin, errors in (
+            ("60,300,900,4200", ("--test_timeout=900 exceeds the base's long timeout (600 s)",)),
+            ("60,300,600,4200", ()),
+            ("60,300,599,4200", ()),
+        ):
+            with self.subTest(pin=pin):
+                WORKFLOW.write_text(workflow(pin))
+                self.check([rule(deadline=180)], row(), errors=errors)
+
+        WORKFLOW.write_text(workflow("60,300,600,4200"))
+        size_ratchet.RC.write_text(RC.replace(",900,", ",901,"))
+        self.check([rule(deadline=180)], row(), errors=("CI long timeout rose from 900 to 901",))
+
+    def test_removing_a_workflow_pin_compares_the_commands_effective_rc_fallback(self):
+        canary = "  main-cache:\n    steps:\n      - run: bazel test --config=ci //pkg:canary\n"
+        WORKFLOW.write_text(workflow(None) + canary)
+        for old_pin, errors in (
+            ("60,300,600,4200", ("effective CI long timeout rose from 600 to 900",)),
+            (WORKFLOW_PIN, ()),
+        ):
+            with self.subTest(old_pin=old_pin):
+                (self.base_files / WORKFLOW).write_text(workflow(old_pin) + canary)
+                self.check([rule(deadline=180)], row(), errors=errors)
+
+    def test_a_lower_workflow_pin_is_compared_with_the_base_command_line_not_its_rc(self):
+        (self.base_files / WORKFLOW).write_text(workflow("60,300,1200,4200"))
+        WORKFLOW.write_text(workflow("60,300,1100,4200"))
+        self.check([rule(deadline=180)], row())
+
+    def test_raising_rc_cap_fails_with_an_unchanged_workflow_pin(self):
+        size_ratchet.RC.write_text(RC.replace("=60,", "=120,"))
+        self.check([rule(deadline=180)], row(), errors=("CI short timeout rose from 60 to 120",))
+
+    def test_dropping_config_and_pin_cannot_use_the_ci_rc(self):
+        rc = RC.replace("=60,", "=45,")
+        size_ratchet.RC.write_text(rc)
+        (self.base_files / size_ratchet.RC).write_text(rc)
+        (self.base_files / WORKFLOW).write_text(workflow("45,300,900,4200"))
+        WORKFLOW.write_text(workflow(None).replace(" --config=ci", ""))
+        self.check([rule(deadline=180)], row(), errors=("effective CI short timeout rose from 45 to 60",))
+
+    def test_reads_shell_words_in_real_workflow_commands_not_fixtures(self):
+        text = workflow().replace(
+            "            --test_timeout=60,300,900,4200\n",
+            "            --test_time\"out\" '60,300,900,4200' # --test_timeout=1200\n"
+            "          printf '%s\\n' ';' 'bazel test --test_timeout=1200 //pkg:all'\n"
+            "          cat >example.sh <<'FIXTURE'\n"
+            "          bazel test --test_timeout=1200 //pkg:all\n"
+            "          FIXTURE\n",
+        )
+        WORKFLOW.write_text(text)
+        self.check([rule(deadline=180)], row())
+        WORKFLOW.write_text(text + "          true && bazel test --test_timeout=60,300,1200,4200 //pkg:all\n")
+        self.check(
+            [rule(deadline=180)], row(),
+            errors=("--test_timeout=1200 exceeds the base's long timeout (900 s)",),
+        )
+
+    def test_refuses_missing_ambiguous_or_unreadable_workflow_pins(self):
+        for command in (
+            "echo 'bazel test --test_timeout=60,300,900,4200 //pkg:all'",
+            "bazel test --test_timeout= //pkg:all",
+            "bazel test --test_timeout=60,300,900 //pkg:all",
+            "bazel test --test_timeout=60,300,0,4200 //pkg:all",
+            'bazel test --test_timeout="$TIMEOUTS" //pkg:all',
+            'bazel test --test_timeout="60,300,900,4200 //pkg:all',
+            "bazel test --test_timeout=60,300,900,4200 --test_timeout=1200 //pkg:all",
+            'bash -c "bazel test --test_timeout=1200 //pkg:all"',
+            'bazel test -- --test_timeout=60,300,900,4200',
+        ):
+            with self.subTest(command=command):
+                WORKFLOW.write_text(f"jobs:\n  ci:\n    steps:\n      - run: {command}\n")
+                self.check(
+                    [rule(deadline=180)], row(),
+                    errors=(".github/workflows/ci.yaml:",),
+                )
+
+    def test_refuses_an_executable_here_document_even_with_a_valid_pin_elsewhere(self):
+        WORKFLOW.write_text(
+            workflow()
+            + "          cat <<'SCRIPT' | bash\n"
+            + "          bazel test --test_timeout=1200 //pkg:all\n"
+            + "          SCRIPT\n"
+        )
+        self.check(
+            [rule(deadline=180)], row(),
+            errors=("cannot read a --test_timeout inside an executable here-document",),
+        )
+
+    def test_an_unreadable_base_workflow_pin_does_not_fall_back_to_rc(self):
+        (self.base_files / WORKFLOW).write_text(workflow("$TIMEOUTS"))
+        self.check(
+            [rule(deadline=180)], row(),
+            errors=("comparison UNKNOWN:",),
+        )
+
+    def test_timeout_inputs_come_from_the_staged_base_not_the_worktree(self):
+        stage = Path(__file__).with_name("change-base.sh").read_bytes()
+        with tempfile.TemporaryDirectory(dir=self.work) as directory, contextlib.chdir(directory):
+            WORKFLOW.parent.mkdir(parents=True)
+            WORKFLOW.write_text(workflow("60,300,700,4200"))
+            size_ratchet.RC.write_text(RC)
             git("init", "-q")
             git("add", "-A")
-            git("commit", "-q", "-m", "base")
+            git("commit", "-qm", "base pins")
             base = git("rev-parse", "HEAD")
-            self.assertTrue(size_ratchet.same_rules(base))
-            for change, edit, same in (
-                (
-                    "an edit of a file no rule is read from",
-                    lambda: Path("t.sh").write_text("x\n"),
-                    True,
-                ),
-                (
-                    "an edit of a BUILD file",
-                    lambda: Path("BUILD.bazel").write_text("sh_test(name = 'u')\n"),
-                    False,
-                ),
-                (
-                    "an edit of a Starlark file",
-                    lambda: Path("defs.bzl").write_text("X = 1\n"),
-                    False,
-                ),
-                ("an untracked file", lambda: Path("u.sh").write_text(""), False),
-                ("a deleted file", lambda: Path("t.sh").unlink(), False),
-            ):
-                with self.subTest(change=change):
-                    edit()
-                    self.assertEqual(size_ratchet.same_rules(base), same)
-                    git("checkout", "-q", "--", ".")
-                    git("clean", "-qfd")
-            with self.assertRaisesRegex(ValueError, "cannot check out change base"):
-                size_ratchet.graph_at("0" * 40, Path(directory) / "scratch")
+            WORKFLOW.write_text(workflow("60,300,800,4200"))
+            Path("bazel").mkdir()
+            Path("bazel/change-base.sh").write_bytes(stage)
+            files = self.read_base_files(base, Path(directory) / "stage")
+            self.assertEqual((files / WORKFLOW).read_text(), workflow("60,300,700,4200"))
+            self.assertEqual((files / size_ratchet.RC).read_text(), RC)
 
-    def test_moves_and_splits_can_only_reuse_a_removed_budget(self):
+    def test_empty_base_graph_is_unknown(self):
+        self.check(
+            (rule(MOVED),),
+            errors=(
+                f"{MOVED}: unlisted test budget",
+                "comparison UNKNOWN: the rule graph contains no runnable tests",
+            ),
+            base=(),
+        )
+
+    def test_moves_can_only_reuse_a_removed_budget(self):
         self.check(
             [rule(MOVED, deadline=120)], row(MOVED, deadline=120, moved_from=LABEL)
         )
@@ -538,30 +941,101 @@ class SizeRatchetTest(unittest.TestCase):
             row() + row(MOVED, moved_from=LABEL),
             errors=("source still has a head exception",),
         )
+
+    def test_removed_exception_can_only_move_once(self):
+        unrelated = "//unrelated:other_test"
         self.check(
-            [rule(MOVED, deadline=120), rule("//pkg:second_test", deadline=90)],
+            [rule(MOVED, deadline=120), rule(unrelated, deadline=90)],
             row(MOVED, deadline=120, moved_from=LABEL)
-            + row("//pkg:second_test", deadline=90, moved_from=LABEL),
+            + row(unrelated, deadline=90, moved_from=LABEL),
+            errors=(f"{unrelated}: from {LABEL}: source already moved to {MOVED}",),
         )
 
-    def test_ci_timeout_flags_must_exist_once_and_never_increase(self):
-        for text, diagnostic in (
-            ("", "expected one test:ci --test_timeout= line"),
-            (RC + RC, "expected one test:ci --test_timeout= line"),
-            (RC.replace(",300,", ",301,"), "CI moderate timeout rose from 300 to 301"),
+    def test_ci_rc_pins_are_optional_but_may_not_increase(self):
+        (self.base_files / WORKFLOW).write_text(workflow(None))
+        for text, errors in (
+            ("", ()),
+            (RC + RC, ("expected at most one test:ci --test_timeout= line",)),
+            (RC.replace("=60,", "=61,"), ("CI short timeout rose from 60 to 61",)),
+            (RC.replace(",300,", ",301,"), ("CI moderate timeout rose from 300 to 301",)),
+            (RC.replace(",900,", ",901,"), ("CI long timeout rose from 900 to 901",)),
+            (RC.replace(",4200", ",4201"), ("CI eternal timeout rose from 4200 to 4201",)),
             (
                 RC + "test:ci --config=ratchet_probe\n"
                 "test:ratchet_probe --test_timeout=600,600,900,4200\n",
-                "expected one test:ci --test_timeout= line",
-            ),
-            (
-                RC + "try-import %workspace%/bazel/ratchet-probe.bazelrc\n",
-                "rc imports can override the test timeouts",
+                ("expected at most one test:ci --test_timeout= line",),
             ),
         ):
             with self.subTest(text=text):
+                WORKFLOW.write_text(workflow(None if text else WORKFLOW_PIN))
                 size_ratchet.RC.write_text(text)
-                self.check([rule(deadline=180)], row(), errors=(diagnostic,))
+                self.check([rule(deadline=180)], row(), errors=errors)
+
+    def test_ci_timeout_parser_rejects_rc_import_directives(self):
+        for directive in (
+            'import "%workspace%/bazel/other.bazelrc"',
+            "try-import %workspace%/bazel/other.bazelrc",
+            "try-import-if-bazel-version >=8.0.0 %workspace%/bazel/other.bazelrc",
+            "'try-import-if-bazel-version' >=8.0.0 %workspace%/bazel/other.bazelrc",
+            "try-import-if-bazel-\\\nversion >=8.0.0 %workspace%/bazel/other.bazelrc",
+            "'try\\-import' %workspace%/bazel/other.bazelrc",
+            "'' import %workspace%/bazel/other.bazelrc",
+            "import-if-future %workspace%/bazel/other.bazelrc",
+            "try-import-experimental %workspace%/bazel/other.bazelrc",
+        ):
+            with self.subTest(directive=directive):
+                size_ratchet.RC.write_text(f"{RC}  {directive}\n")
+                self.check(
+                    [rule(deadline=180)],
+                    row(),
+                    errors=("rc imports can override the test timeouts",),
+                )
+        size_ratchet.RC.write_text(f"{RC}# import %workspace%/bazel/other.bazelrc\n")
+        self.check([rule(deadline=180)], row())
+
+    def test_repository_rule_inputs_cannot_inherit_new_head_budget(self):
+        self.base_graph.side_effect = self.read_base_graph
+        with (
+            tempfile.TemporaryDirectory(dir=self.work) as directory,
+            contextlib.chdir(directory),
+        ):
+            size_ratchet.EXCEPTIONS.parent.mkdir()
+            files = {
+                "go.mod": "module example.invalid/fixture\n",
+                "BUILD.bazel": 'sh_test(name = "budget_test", srcs = ["t.sh"])\n',
+                "t.sh": "",
+                str(size_ratchet.RC): RC,
+                str(size_ratchet.EXCEPTIONS): "",
+                str(WORKFLOW): workflow(),
+            }
+            WORKFLOW.parent.mkdir(parents=True)
+            for path, content in files.items():
+                Path(path).write_text(content)
+            git("init", "-q")
+            git("add", "-A")
+            git("commit", "-q", "-m", "base")
+            os.environ["LEGION_BASE_SHA"] = git("rev-parse", "HEAD")
+            head = RuleGraph([rule(size="medium", deadline=180)])
+            base = RuleGraph([rule(size="small", deadline=30)])
+            Path("go.mod").write_text(files["go.mod"] + "\ngo 1.27\n")
+
+            def load_base(*args, **kwargs):
+                self.assertEqual(Path("go.mod").read_text(), files["go.mod"])
+                return base
+
+            with (
+                patch.object(RuleGraph, "load", side_effect=load_base) as query,
+                patch.object(
+                    size_ratchet, "base_exceptions", return_value=({}, "fixture")
+                ),
+            ):
+                result = size_ratchet.check(head, self.work)
+            finding = f"{LABEL}: unlisted test budget (medium, moderate, 180)"
+            self.assertTrue(any(finding in problem for problem in result.errors), result.errors)
+            self.assertEqual(result.warnings, [])
+            self.assertEqual(result.base, os.environ["LEGION_BASE_SHA"])
+            self.assertIs(result.base_graph, base)
+            query.assert_called_once()
 
     def test_multiline_base_read_failure_marks_each_line_unknown(self):
         with patch.object(
@@ -577,7 +1051,7 @@ class SizeRatchetTest(unittest.TestCase):
                 ),
             )
 
-    def test_ci_uses_its_artifact_and_fails_if_missing_after_checking_head(self):
+    def test_ci_requires_explicit_base_after_checking_head(self):
         os.environ.pop("LEGION_BASE_SHA")
         self.check([rule(size="small")], summary="comparison UNKNOWN (no change base)")
         runner = self.work / "runner"
@@ -585,35 +1059,19 @@ class SizeRatchetTest(unittest.TestCase):
         base_file = runner / "ci-targets/base.txt"
         base_file.parent.mkdir(parents=True, exist_ok=True)
         base_file.write_text(BASE + "\n")
-        self.check([rule(size="small")], summary=f"change base {BASE}")
-        base_file.unlink()
+
         self.check(
             [rule(MOVED)],
-            errors=("unlisted test budget", "comparison UNKNOWN: cannot read"),
+            errors=("unlisted test budget", "comparison UNKNOWN: LEGION_BASE_SHA"),
         )
+        os.environ["LEGION_BASE_SHA"] = BASE
+        self.check([rule(size="small")], summary=f"change base {BASE}")
 
     def test_bootstrap_compares_immutable_seed_and_rejects_foreign_base(self):
-        # The real Git fixture proves ancestry and blob reads. Other cases only need base files;
-        # they inject those bytes at the boundary to avoid dozens of identical Git calls.
         with (
             tempfile.TemporaryDirectory(dir=self.work) as directory,
             contextlib.chdir(directory),
         ):
-
-            def git(*args, body=None):
-                return subprocess.check_output(
-                    [
-                        "git",
-                        "-c",
-                        "user.name=Fixture",
-                        "-c",
-                        "user.email=fixture@example.invalid",
-                        *args,
-                    ],
-                    input=body,
-                    text=True,
-                ).strip()
-
             git("init", "-q")
             tree = git("mktree", body="")
             anchor = git("commit-tree", tree, "-m", "seed")
@@ -635,12 +1093,14 @@ class SizeRatchetTest(unittest.TestCase):
                     row(deadline=181).encode(), "head"
                 )
                 problems = []
+                caps = size_ratchet.limits(empty / size_ratchet.RC)
                 size_ratchet.compare(
                     raised,
                     {LABEL: raised[LABEL].budget},
+                    {LABEL: 0},
                     before,
-                    size_ratchet.limits(empty / size_ratchet.RC),
+                    caps,
                     problems,
-                    {LABEL: before[LABEL].budget},
+                    size_ratchet.Earlier(before, {LABEL: before[LABEL].budget}, {LABEL: 0}, caps),
                 )
                 self.assertEqual(problems, [f"{LABEL}: deadline rose from 180 to 181"])

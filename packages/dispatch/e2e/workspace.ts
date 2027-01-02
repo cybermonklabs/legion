@@ -1,4 +1,4 @@
-import type { Actor, ActorOrigin } from "../web/src/api/types";
+import type { Actor, ActorOrigin } from "@legion/contracts";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -24,6 +24,8 @@ import {
   type SeededInboxRow,
 } from "./local-instance-support";
 import { sessionIds } from "./session-ids";
+
+const ARCHIVIST_SILENT_MS = 20 * 60_000;
 
 export const workspaceSessions: FakeSession[] = [
   {
@@ -61,7 +63,7 @@ export const workspaceSessions: FakeSession[] = [
   {
     capabilities: ["aside", "btw"],
     dir: "/workspaces/archivist",
-    last_seen: Date.now() - 20 * 60_000,
+    last_seen: Date.now() - ARCHIVIST_SILENT_MS,
     machine_id: "review-host",
     roles: ["archivist"],
     session_id: sessionIds.archivist,
@@ -90,6 +92,13 @@ const claimHolderSessions: FakeSession[] = [
 ];
 
 export const reviewSessions: FakeSession[] = [...workspaceSessions, ...claimHolderSessions];
+
+export function reviewSessionsSeenAt(at: number): FakeSession[] {
+  return reviewSessions.map((session) => ({
+    ...session,
+    last_seen: session.session_id === sessionIds.archivist ? at - ARCHIVIST_SILENT_MS : at,
+  }));
+}
 
 const actor = (id: string, origin: Omit<ActorOrigin, "session_title"> = {}): Actor => {
   const session = reviewSessions.find((candidate) => candidate.session_id === id);

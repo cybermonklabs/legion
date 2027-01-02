@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: check-codex-shared.sh {listed|terminals|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|ephemeral-first|stopped|own-process} [--no-trust] [--plugin-ref COMMIT]'
+  echo 'Usage: check-codex-shared.sh {listed|terminals|terminals-embedded|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|ephemeral-first|stopped|own-process} [--no-trust] [--plugin-ref COMMIT]'
 }
 
 die() {
@@ -12,7 +12,7 @@ die() {
 
 case ${1:-} in
   -h|--help) usage; exit 0 ;;
-  listed|terminals|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|ephemeral-first|stopped|own-process) case_name=$1; shift ;;
+  listed|terminals|terminals-embedded|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|ephemeral-first|stopped|own-process) case_name=$1; shift ;;
   *) usage >&2; exit 2 ;;
 esac
 
@@ -29,7 +29,7 @@ while (( $# )); do
     *) usage >&2; exit 2 ;;
   esac
 done
-if (( no_trust )) && [[ $case_name == terminals || $case_name == own-process ]]; then
+if (( no_trust )) && [[ $case_name == terminals* || $case_name == own-process ]]; then
   die '--no-trust applies to cases driven through the shared app-server control socket'
 fi
 
@@ -38,7 +38,7 @@ export DISPATCH_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
 for tool in bun npm go git tar; do
   command -v "$tool" >/dev/null || die "$tool is missing from PATH"
 done
-if [[ $case_name == terminals || $case_name == own-process || $case_name == ended || $case_name == resumed ]]; then
+if [[ $case_name == terminals* || $case_name == own-process || $case_name == ended || $case_name == resumed ]]; then
   command -v tmux >/dev/null || die 'tmux is missing from PATH'
 fi
 [[ $(uname -sm) == 'Linux x86_64' ]] || die 'only the Linux x64 npm builds are pinned'
@@ -60,6 +60,42 @@ if [[ -n $plugin_ref ]]; then
   fi
   source=$scratch/source/packages/claude-envoy
   printf 'Plugin source commit %s\n' "$commit"
+fi
+
+stack_bin=${LEGION_ENVOY_STACK_BIN:-}
+if [[ -z $stack_bin ]]; then
+  if ! stack_bin=$(cd "$repo/packages/envoy-client" && bun -e '
+    import { checkoutBinaries } from "./test/envoy-stack.ts";
+    process.stdout.write(await checkoutBinaries({
+      bin: process.argv[1],
+      packages: [
+        "./internal/testnats/cmd/natsd",
+        "./internal/testnats/cmd/fixturebuckets",
+        "./cmd/listener",
+        "./cmd/dispatch",
+      ],
+      stack: "shared Codex check",
+      binaries: "natsd, fixturebuckets, the listener and the Dispatch server",
+    }));
+  ' "$scratch/stack-bin" 2>"$scratch/stack-build.log"); then
+    cat "$scratch/stack-build.log" >&2
+    die 'the build of the Envoy and Dispatch stacks failed'
+  fi
+else
+  echo "check-codex-shared.sh: using the stacks in LEGION_ENVOY_STACK_BIN=$stack_bin and building none" >&2
+fi
+
+plugin_dir=$scratch/plugin
+if [[ -n ${LEGION_TEST_CODEX_SHARED_PLUGIN:-} ]]; then
+  echo "check-codex-shared.sh: using the plugin built from $source, not LEGION_TEST_CODEX_SHARED_PLUGIN=$LEGION_TEST_CODEX_SHARED_PLUGIN" >&2
+fi
+bun_bin=$(cd "$source" && bun -e 'process.stdout.write(process.execPath)') ||
+  die "bun does not print its own path in $source"
+if ! (cd "$source" && env -i PATH="$PATH" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
+  "$bun_bin" scripts/build.ts --codex-out "$plugin_dir") >"$scratch/plugin-build.log" 2>&1; then
+  cat "$scratch/plugin-build.log" >&2
+  echo "FAIL $case_name: the plugin build from $source failed"
+  exit 1
 fi
 
 install_codex() {
@@ -132,8 +168,9 @@ run_case() {
     LEGION_TEST_CODEX_SHARED_CASE=$2 \
     LEGION_TEST_CODEX_SHARED_BINARY=$binary \
     LEGION_TEST_CODEX_SHARED_OLD_BINARY=$old_binary \
-    LEGION_TEST_CODEX_SHARED_SOURCE=$source \
     LEGION_TEST_CODEX_SHARED_NO_TRUST=$no_trust \
+    LEGION_ENVOY_STACK_BIN=$stack_bin \
+    LEGION_TEST_CODEX_SHARED_PLUGIN=$plugin_dir \
       bun test --timeout=480000 --preload @legion/test-fixtures/row-deadline \
         tests/codex-shared-real.test.ts \
         --test-name-pattern " $2$"
@@ -167,26 +204,17 @@ served_by() {
 }
 
 run_stopped() {
-  local test_name=$1 label=after-owner attempt=1 hangs=0 log why
+  local test_name=$1 label=after-owner attempt log
   if [[ $test_name == stopped-together* ]]; then label=together; fi
   if [[ $test_name == *-held ]]; then label+=', held'; fi
-  while :; do
+  for attempt in 1 2; do
     log=$scratch/$version-$test_name-$attempt.log
     run_shown "$log" "$test_name"
-    why=''
-    if (( result != 0 )) && ! grep -q CODEX_SHARED_VERSION_UNKNOWN "$log"; then
-      if grep -q CODEX_SHARED_STOP_HANG "$log"; then
-        hangs=$((hangs + 1))
-        if (( hangs < 2 )); then why="Codex's own daemon stop hung"; fi
-      elif grep -q CODEX_SHARED_ORDER_UNKNOWN "$log"; then
-        why='the attempt did not confirm the Together order'
-      elif grep -q CODEX_SHARED_HELD_UNKNOWN "$log"; then
-        why="every row had left before the app server's exit"
-      fi
+    if (( result == 0 )) || grep -q CODEX_SHARED_VERSION_UNKNOWN "$log" ||
+      ! grep -q CODEX_SHARED_STOP_HANG "$log"; then break; fi
+    if (( attempt == 1 )); then
+      echo "UNKNOWN Codex $version $label attempt 1: Codex's own daemon stop hung; making another attempt"
     fi
-    if [[ -z $why ]] || (( attempt == 4 )); then break; fi
-    echo "UNKNOWN Codex $version $label attempt $attempt: $why; making another attempt"
-    attempt=$((attempt + 1))
   done
   judge "$log" "$result"
   judged_logs+=("$log")

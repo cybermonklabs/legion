@@ -1,12 +1,13 @@
 package main
 
 import (
+	"archive/zip"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"slices"
@@ -22,11 +23,131 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-const (
-	goalMedianLimit = 2 * time.Hour
-	goalOldestLimit = 4 * time.Hour
-	goalWeek        = 7 * 24 * time.Hour
-)
+func goalCommand() subcommand {
+	command := newSubcommand("goal", "Reports R10's numbers over the days from the cutover, with no limit on any of them: the wait of the top-ranked 10% of ready pull requests from the first ready head to the merge, as median and largest; the merges of each day; the ready pull requests not merged at the start and at each day's end; and the cancelled group runs, as a count and a share. Only two outcomes decide: after each group's last merge, a full run tested the new branch; and each new failed test on the branch is on main's record with an owner of its fix. A full run is the build service's run of the branch at the commit of the group's last merge, launched at or after that merge, with a result: Dispatch's staging record holds it for a group the build service tested. A group GitHub tested fails the first outcome, since GitHub's runs of the branch test only the targets a change affects; a run of the branch that failed leaves the second outcome UNKNOWN, since goal reads neither its failed tests nor the branch's failure document. A window with no ready pull request is UNKNOWN.\nEvidence: the branch's first-parent history, GitHub's pull requests, and Dispatch's recorded groups, stagings with their build-service runs and runs of the branch, and merge journal; for a group GitHub tested, also GitHub's group runs and the staging run's evidence, read with --actions-config and --main-record-workflow, which goal needs only for such a group: without them, its outcomes and GitHub's group runs are UNKNOWN. For a failed work job that ran alone or with every configured skipped job, read bazel-bep and report any named tests. For a split run, read each failed leg's artifact and compare to the main record at the last merge. Without --branch, the branch is GitHub's default branch of the repository; without --bot-login, the merge bot's logins are those that merged the pull requests its receipts hold.",
+		collectGoal, checkGoal)
+	command.flags = func(fs *flag.FlagSet, o *options) {
+		actionsConfigFlag(fs, o)
+		fs.StringVar(&o.mainRecordWorkflow, "main-record-workflow", "", "repository-relative workflow path that publishes main-record artifacts: the merge bot's "+mergebotgithub.MainRecordWorkflow)
+		fs.StringVar(&o.mainCacheWorkflow, "main-cache-workflow", "", "workflow filename for historical main-branch Bazel evidence")
+		fs.StringVar(&o.mainCacheJob, "main-cache-job", "", "job display name or matrix job name before the part suffix for historical main-branch Bazel evidence")
+		fs.StringVar(&o.from, "from", "", "the time the window starts, RFC 3339 (2026-01-02T15:04:05Z); for a first reading, the time the bot took over merging")
+		fs.IntVar(&o.days, "days", 7, "number of days")
+		fs.StringVar(&o.githubTokenCommand, "github-token-command", "", "a shell command that prints a GitHub token, run in place of GH_TOKEN for the first token, again 50 minutes after each token it gave, after a wait for a rate-limit reset and on a 401; what it prints is never shown or recorded")
+		fs.StringVar(&o.branch, "branch", "", "GitHub branch the merge bot merges into; defaults to GitHub's default branch of the repository")
+		fs.StringVar(&o.botLogin, "bot-login", "", "GitHub login the merge bot merges with; defaults to the logins that merged the pull requests the merge bot's receipts hold")
+		fs.StringVar(&o.mainRef, "main-ref", "", "the ref of the branch, in the checkout goal runs in (BUILD_WORKSPACE_DIRECTORY under bazel run), whose first-parent history counts the merges into it; defaults to origin/<branch>; fetch it first; a ref that starts with '-' is refused")
+	}
+	command.args = func(o *options) error {
+		if o.fromFile != "" {
+			return nil
+		}
+		if o.days < 1 {
+			return errors.New("--days must be positive")
+		}
+		if (o.mainCacheWorkflow == "") != (o.mainCacheJob == "") {
+			return errors.New("--main-cache-workflow and --main-cache-job must be supplied together")
+		}
+		if o.mainCacheWorkflow != "" && !isWorkflowFilename(o.mainCacheWorkflow) {
+			return errors.New("--main-cache-workflow must be a .yml or .yaml filename under .github/workflows")
+		}
+		if o.mainRecordWorkflow != "" && o.mainRecordWorkflow != mergebotgithub.MainRecordWorkflow {
+			return fmt.Errorf("--main-record-workflow %q is not the merge bot's %q", o.mainRecordWorkflow, mergebotgithub.MainRecordWorkflow)
+		}
+		return nil
+	}
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		if suppliedFlag(fs, "actions-config") {
+			if err := actionsEvidence(o.actions); err != nil {
+				return err
+			}
+		}
+		return validateReplayArguments(fs,
+			replayArgument{"from", validReplayTime(o.from, time.RFC3339), "be the time the window starts, RFC 3339"},
+			replayArgument{"days", o.days > 0 && o.days <= int((1<<63-1)/(24*time.Hour)), "be a positive number of days within the supported duration"},
+			replayArgument{"main-ref", validReplayRef(o.mainRef), "name a git ref"},
+			replayArgument{"branch", validBranch(o.branch) == nil, "name a GitHub branch without refs/heads/"},
+			replayArgument{"bot-login", validBotLogin(o.botLogin) == nil, "name the GitHub bot user"},
+			replayArgument{"main-record-workflow", strings.TrimSpace(o.mainRecordWorkflow) != "", "name the workflow that publishes main records"},
+			replayArgument{"main-cache-workflow", isWorkflowFilename(o.mainCacheWorkflow), "be a .yml or .yaml filename under .github/workflows"},
+			replayArgument{"main-cache-job", strings.TrimSpace(o.mainCacheJob) != "", "name the main-branch evidence job"},
+		)
+	}
+	command.liveArgs = func(o *options, fs *flag.FlagSet) error {
+		if _, err := time.Parse(time.RFC3339, o.from); err != nil {
+			return errors.New("--from must be the time the window starts, RFC 3339 (2026-01-02T15:04:05Z)")
+		}
+		if suppliedFlag(fs, "branch") {
+			if err := validBranch(o.branch); err != nil {
+				return err
+			}
+		}
+		if suppliedFlag(fs, "bot-login") {
+			if err := validBotLogin(o.botLogin); err != nil {
+				return err
+			}
+		}
+		if !suppliedFlag(fs, "main-ref") {
+			o.mainRef = "origin/" + o.branch
+		}
+		return nil
+	}
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
+		record := data.(*goalRecord)
+		if o.fromFile != "" {
+			if err := record.matchWindowFlags(o, fs); err != nil {
+				return err
+			}
+		}
+		return prepareGoal(record, o)
+	}
+	return command
+}
+
+func suppliedFlag(fs *flag.FlagSet, name string) bool {
+	supplied := false
+	fs.Visit(func(f *flag.Flag) { supplied = supplied || f.Name == name })
+	return supplied
+}
+
+type replayArgument struct {
+	name        string
+	valid       bool
+	requirement string
+}
+
+func validateReplayArguments(fs *flag.FlagSet, args ...replayArgument) error {
+	for _, arg := range args {
+		if !arg.valid && suppliedFlag(fs, arg.name) {
+			return fmt.Errorf("--%s must %s", arg.name, arg.requirement)
+		}
+	}
+	return nil
+}
+
+func validReplayTime(value, layout string) bool {
+	_, err := time.Parse(layout, value)
+	return err == nil
+}
+
+func validReplayRef(ref string) bool {
+	return strings.TrimSpace(ref) != "" && !strings.HasPrefix(ref, "-")
+}
+
+func validBranch(branch string) error {
+	if branch == "" || strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, "refs/") ||
+		strings.ContainsAny(branch, " \t\r\n~^:?*[\\") {
+		return errors.New("--branch must name the GitHub branch the merge bot merges into, without refs/heads/")
+	}
+	return nil
+}
+
+func validBotLogin(login string) error {
+	if login == "" || strings.ContainsAny(login, " \t\r\n/\\") {
+		return errors.New("--bot-login must name the GitHub login the merge bot merges with")
+	}
+	return nil
+}
 
 type goalRank struct {
 	Known            bool        `json:"known"`
@@ -77,110 +198,49 @@ type goalLeftOut struct {
 	OwnReadiness string    `json:"own_readiness,omitempty"`
 }
 
-type goalJobMinutesDoc struct {
-	Repo    string                 `json:"repo"`
-	Windows []goalJobMinutesWindow `json:"windows"`
-}
-
-type goalJobMinutesWindow struct {
-	Name       string              `json:"name"`
-	From       time.Time           `json:"from"`
-	To         time.Time           `json:"to"`
-	Runs       *int64              `json:"runs"`
-	JobMinutes *int64              `json:"job_minutes"`
-	Days       []goalJobMinutesDay `json:"days"`
-}
-
-type goalJobMinutesDay struct {
-	Day      string `json:"day"`
-	Complete bool   `json:"complete"`
-	Reason   string `json:"reason"`
-}
-
-func goalReadJobMinutes(path string) (json.RawMessage, string) {
-	if path == "" {
-		return nil, ""
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		reason := err
-		if inner := errors.Unwrap(err); inner != nil {
-			reason = inner
-		}
-		return nil, fmt.Sprintf("--job-minutes-file %s cannot be read: %v", path, reason)
-	}
-	if !json.Valid(b) {
-		return nil, fmt.Sprintf("--job-minutes-file %s is not JSON", path)
-	}
-	return b, ""
-}
-
-func goalJobMinutes(r *goalRecord, name string, from, to time.Time) string {
-	switch {
-	case r.JobMinutesError != "":
-		return "UNKNOWN (" + r.JobMinutesError + ")"
-	case r.JobMinutes == nil:
-		return "UNKNOWN (no --job-minutes-file was given)"
-	}
-	var doc goalJobMinutesDoc
-	if err := json.Unmarshal(r.JobMinutes, &doc); err != nil {
-		return fmt.Sprintf("UNKNOWN (the job-minutes file is not job-minutes.sh's output: %v)", err)
-	}
-	switch {
-	case doc.Repo == "":
-		return "UNKNOWN (the job-minutes file names no repository: it is not job-minutes.sh's output)"
-	case !strings.EqualFold(doc.Repo, r.Repo):
-		return fmt.Sprintf("UNKNOWN (the job-minutes file is for %s, not %s)", doc.Repo, r.Repo)
-	}
-	i := slices.IndexFunc(doc.Windows, func(w goalJobMinutesWindow) bool { return w.From.Equal(from) && w.To.Equal(to) })
-	if i < 0 {
-		return fmt.Sprintf("UNKNOWN (the job-minutes file has no window from %s to %s)", from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
-	}
-	w := doc.Windows[i]
-	loaded := make(map[string]goalJobMinutesDay, len(w.Days))
-	for _, d := range w.Days {
-		loaded[d.Day] = d
-	}
-	var gaps []string
-	for day := from.UTC().Truncate(24 * time.Hour); day.Before(to); day = day.AddDate(0, 0, 1) {
-		switch d, ok := loaded[day.Format(time.DateOnly)]; {
-		case !ok:
-			gaps = append(gaps, day.Format(time.DateOnly)+" is not in the job-minutes file")
-		case !d.Complete:
-			gaps = append(gaps, day.Format(time.DateOnly)+" is not loaded whole: "+d.Reason)
-		}
-	}
-	switch {
-	case len(gaps) > 0:
-		return "UNKNOWN (" + strings.Join(gaps, "; ") + ")"
-	case w.Runs == nil || w.JobMinutes == nil:
-		return "UNKNOWN (the job-minutes file gives no runs or job-minutes for " + name + ")"
-	case *w.Runs == 0:
-		return "UNKNOWN (the job-minutes file counts no ci.yaml run)"
-	}
-	return fmt.Sprintf("%d over %d runs", *w.JobMinutes, *w.Runs)
-}
-
 func (r *goalRecord) end() time.Time { return r.From.Add(time.Duration(r.Days) * 24 * time.Hour) }
 
 func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) error {
-	r.Repo = o.repo
+	r.Repo, r.Branch, r.BotLogin = o.repo, o.branch, o.botLogin
+	r.Actions, r.MainRecordWorkflow = o.actions, o.mainRecordWorkflow
+	r.MainCacheWorkflow, r.MainCacheJob = o.mainCacheWorkflow, o.mainCacheJob
+	// A group the build service tested needs no Actions settings: Dispatch records its runs. Only
+	// a group GitHub tested needs them, and its replay reports their absence.
+	if r.Actions != nil {
+		if err := actionsEvidence(r.Actions); err != nil {
+			return err
+		}
+	}
 	from, err := time.Parse(time.RFC3339, o.from)
 	if err != nil {
 		return fmt.Errorf("--from is no RFC 3339 time: %w", err)
 	}
 	r.From, r.Days = from.UTC(), o.days
-	r.JobMinutes, r.JobMinutesError = goalReadJobMinutes(o.jobMinutesFile)
 	end := r.end()
-	r.MainHistory = goalMainHistory(ctx, os.Getenv("BUILD_WORKSPACE_DIRECTORY"), o.mainRef, end)
-	c.budget = &goalBudget{remaining: -1}
+	c.budget = &goalBudget{remaining: -1, clock: c.clock}
 	if o.githubTokenCommand != "" {
 		c.tokenCommand = o.githubTokenCommand
 		if err := c.renewToken(ctx); err != nil {
 			return err
 		}
 	}
-	floor := r.From.Add(-goalWeek - goalWalkFloor)
+	if r.Branch == "" {
+		var repository struct {
+			DefaultBranch string `json:"default_branch"`
+		}
+		if err := c.get(ctx, "/repos/"+o.repo, &repository); err != nil {
+			return fmt.Errorf("no --branch was given, and GitHub's default branch of %s cannot be read: %w", o.repo, err)
+		}
+		if err := validBranch(repository.DefaultBranch); err != nil {
+			return fmt.Errorf("no --branch was given, and GitHub's default branch of %s, %q, is no branch: %w", o.repo, repository.DefaultBranch, err)
+		}
+		r.Branch = repository.DefaultBranch
+		if o.mainRef == "origin/" {
+			o.mainRef += r.Branch
+		}
+	}
+	r.MainHistory = goalMainHistory(ctx, os.Getenv("BUILD_WORKSPACE_DIRECTORY"), o.mainRef, end)
+	floor := r.From.Add(-goalWalkFloor)
 	for i := range r.MainHistory.Commits {
 		commit := &r.MainHistory.Commits[i]
 		if commit.CommittedAt.Before(floor) {
@@ -205,11 +265,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	if err != nil {
 		return err
 	}
-	before, err := c.mergedPullRequests(ctx, o.repo, r.From.Add(-goalWeek), r.From)
-	if err != nil {
-		return err
-	}
-	r.Merged, r.MergedBefore = append([]int{}, merged...), append([]int{}, before...)
+	r.Merged = append([]int{}, merged...)
 	facts := map[int]bool{}
 	readPullRequests := func(numbers []int) error {
 		for _, number := range numbers {
@@ -228,56 +284,91 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	if err := readPullRequests(merged); err != nil {
 		return err
 	}
-	readDispatchDays := func(first, last time.Time) error {
-		for day := first; !day.After(last); day = day.AddDate(0, 0, 1) {
+	var boundary struct {
+		FirstGroupAt   time.Time     `json:"first_group_at"`
+		Group          *groupRecord  `json:"group_at"`
+		ActiveStagings []stagingRead `json:"active_stagings"`
+	}
+	if err := c.dispatchInternalRead(ctx, "merge-bot/state", url.Values{
+		"repo": {o.repo}, "at": {r.From.Format(time.RFC3339Nano)},
+	}, &boundary); err != nil {
+		return err
+	}
+	r.FirstGroupAt = boundary.FirstGroupAt
+	if boundary.Group != nil {
+		r.Groups = append(r.Groups, *boundary.Group)
+	}
+	utcDay := func(at time.Time) time.Time { return at.UTC().Truncate(24 * time.Hour) }
+	first := utcDay(r.From)
+	seenStaging := make(map[string]bool)
+	for day := first.AddDate(0, 0, -1); !day.After(utcDay(end)); day = day.AddDate(0, 0, 1) {
+		if !day.Before(first) {
 			var groups struct {
 				Groups []groupRecord `json:"groups"`
 			}
 			if err := c.dispatchGet(ctx, "groups", o.repo, day.Format(time.DateOnly), &groups); err != nil {
 				return err
 			}
-			r.Groups = append(r.Groups, groups.Groups...)
-			var staging stagingDay
-			if err := c.dispatchGet(ctx, "staging", o.repo, day.Format(time.DateOnly), &staging); err != nil {
-				return err
+			for _, group := range groups.Groups {
+				if group.PassAt.After(r.From) {
+					r.Groups = append(r.Groups, group)
+				}
 			}
-			r.Stagings = append(r.Stagings, staging.Stagings...)
-			var journal goalJournalDay
-			if err := c.dispatchGet(ctx, "journal", o.repo, day.Format(time.DateOnly), &journal); err != nil {
-				return err
-			}
-			goalAddJournal(r, journal.Rows)
 		}
-		return nil
+		var staging stagingDay
+		if err := c.dispatchGet(ctx, "staging", o.repo, day.Format(time.DateOnly), &staging); err != nil {
+			return err
+		}
+		r.Stagings = append(r.Stagings, staging.Stagings...)
+		for _, row := range staging.Stagings {
+			seenStaging[row.ID] = true
+		}
+		var journal goalJournalDay
+		if err := c.dispatchGet(ctx, "journal", o.repo, day.Format(time.DateOnly), &journal); err != nil {
+			return err
+		}
+		goalAddJournal(r, journal.Rows)
 	}
-	utcDay := func(at time.Time) time.Time { return at.UTC().Truncate(24 * time.Hour) }
-	first := utcDay(r.From).AddDate(0, 0, -1)
-	if err := readDispatchDays(first, utcDay(end)); err != nil {
+	for _, staging := range boundary.ActiveStagings {
+		if !seenStaging[staging.ID] {
+			r.Stagings = append(r.Stagings, staging)
+		}
+	}
+	candidates := newGoalReadiness(r.Groups, r.Stagings).candidates(r.From, end)
+	if err := readPullRequests(candidates); err != nil {
 		return err
 	}
-	for {
-		if err := readPullRequests(newGoalReadiness(r.Groups, r.Stagings).candidates(r.From, end)); err != nil {
+	r.FirstReadiness = make(map[int]goalFirstReadiness)
+	for batch := range slices.Chunk(candidates, 100) {
+		numbers := make([]string, len(batch))
+		for i, number := range batch {
+			numbers[i] = strconv.Itoa(number)
+		}
+		var answer struct {
+			Items []struct {
+				Number int `json:"number"`
+				goalFirstReadiness
+			} `json:"items"`
+			Total int     `json:"total"`
+			Next  *string `json:"next"`
+		}
+		if err := c.dispatchInternalRead(ctx, "merge-bot/first-readiness", url.Values{
+			"repo": {o.repo}, "numbers": {strings.Join(numbers, ",")},
+		}, &answer); err != nil {
 			return err
 		}
-		earliest := first
-		for _, pr := range r.PullRequests {
-			if day := utcDay(pr.CreatedAt).AddDate(0, 0, -1); !pr.CreatedAt.IsZero() && day.Before(earliest) {
-				earliest = day
-			}
+		if answer.Next != nil || answer.Total != len(answer.Items) {
+			return fmt.Errorf("first readiness of %d pull requests is not one whole page: %d items, total %d, next %t", len(batch), len(answer.Items), answer.Total, answer.Next != nil)
 		}
-		if !earliest.Before(first) {
-			break
+		for _, row := range answer.Items {
+			r.FirstReadiness[row.Number] = row.goalFirstReadiness
 		}
-		if err := readDispatchDays(earliest, first.AddDate(0, 0, -1)); err != nil {
-			return err
-		}
-		first = earliest
 	}
 	slices.SortFunc(r.PullRequests, func(a, b pullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	onMain := goalOnMain(r)
 	for i := range r.PullRequests {
 		pr := &r.PullRequests[i]
-		if pr.Base == "" || pr.Base == goalMainBranch || goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain) {
+		if pr.Base == "" || pr.Base == r.Branch || goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain) {
 			continue
 		}
 		stack, err := c.pullStack(ctx, o.repo, pr.Number)
@@ -288,14 +379,12 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	}
 	slices.SortStableFunc(r.Groups, goalJudgementOrder)
 	slices.SortStableFunc(r.Stagings, func(a, b stagingRead) int { return a.StartedAt.Compare(b.StartedAt) })
-	for _, g := range r.Groups {
-		if !g.PassAt.IsZero() && (r.FirstGroupAt.IsZero() || g.PassAt.Before(r.FirstGroupAt)) {
-			r.FirstGroupAt = g.PassAt
+
+	if r.Actions != nil {
+		r.Runs, err = c.goalRuns(ctx, o.repo, r.Actions.Workflow, r.From, end)
+		if err != nil {
+			return err
 		}
-	}
-	r.Runs, err = c.goalRuns(ctx, o.repo, r.From, end)
-	if err != nil {
-		return err
 	}
 	var publications []recordPublication
 	var pubErr error
@@ -303,8 +392,15 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	recordBytes := map[int64][]byte{}
 	landings, _, _ := goalLandings(r)
 	for _, landing := range landings {
+		if landing.staging.Tester == "build" {
+			// Dispatch's staging record holds the build service's runs of main; GitHub holds none.
+			continue
+		}
 		land := landedRecord{Staging: landing.staging.ID, Commit: landing.last.MergeCommitSHA, MergedAt: *landing.last.MergedAt}
 		readLandingEvidence := func() error {
+			if r.Actions == nil {
+				return actionsEvidence(nil)
+			}
 			var err error
 			if land.Tree, err = c.tree(ctx, o.repo, land.Commit); err != nil {
 				return err
@@ -313,9 +409,9 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			if err != nil {
 				return err
 			}
-			land.Evidence, err = c.evidence(ctx, o.repo, push.Run)
+			land.Evidence, err = c.evidence(ctx, o.repo, push.Run, *r.Actions, r.Branch, r.MainCacheWorkflow, r.MainCacheJob, landing.staging)
 			if err != nil {
-				if ctx.Err() != nil || !knownFailedCI(land.Evidence) {
+				if ctx.Err() != nil || !knownFailedCI(land.Evidence, *r.Actions) {
 					return err
 				}
 				land.Evidence.BazelReadError = err.Error()
@@ -323,21 +419,27 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			if land.EvidenceTree, err = c.tree(ctx, o.repo, land.Evidence.Run.HeadSHA); err != nil {
 				return err
 			}
-			if runVerdictJob(land.Evidence.Jobs) == mergebot.CICheck {
-				return nil
+			if _, ci, err := goalRunVerdict(land.Evidence, *r.Actions); err != nil || ci != nil && !knownFailedCI(land.Evidence, *r.Actions) {
+				return err
 			}
 			if len(push.BaseRuns) != 0 {
-				land.BaseEvidence, err = c.readRecordedBase(ctx, o.repo, landing.staging.BaseSHA, push.BaseRuns, c.goalBaseFailures)
+				land.BaseEvidence, err = c.readRecordedBase(ctx, o.repo, landing.staging.BaseSHA, r.Actions.Workflow, push.BaseRuns,
+					func(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
+						return c.goalBaseFailures(ctx, repo, run)
+					})
 				if err != nil {
 					return err
 				}
-				legs, err := goalReplayedBase(land.Evidence, push.BaseRuns, land.BaseEvidence)
+				legs, err := goalReplayedBase(land.Evidence, push.BaseRuns, land.BaseEvidence, *r.Actions)
 				if err != nil {
 					return err
 				}
 				if !goalNeedsMainRecord(legs) {
 					return nil
 				}
+			}
+			if r.MainRecordWorkflow == "" {
+				return errors.New("reading main records requires --main-record-workflow")
 			}
 			if !publicationsRead {
 				publications, pubErr = c.recordPublications(ctx, o.repo)
@@ -348,7 +450,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			}
 			land.Publications = make([]recordPublication, len(publications))
 			copy(land.Publications, publications)
-			_, err = selectRecordedMain(ctx, o.repo, land.MergedAt, land.Publications, func(ctx context.Context, p mergebotgithub.RecordPublication) ([]byte, error) {
+			load := func(ctx context.Context, p mergebotgithub.RecordPublication) ([]byte, error) {
 				b, ok := recordBytes[p.ID]
 				var err error
 				if !ok {
@@ -365,9 +467,17 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 					}
 				}
 				return b, err
-			})
-			if err != nil {
+			}
+			if _, err = selectRecordedMain(ctx, o.repo, land.MergedAt, land.Publications, load); err != nil {
 				return fmt.Errorf("landed commit %s record: %w", land.Commit, err)
+			}
+			// A new failed test may reach main's record after the merge, so keep each record
+			// published by the window's end; a record that cannot be read here reads UNKNOWN
+			// in the replay only if no other record holds the failure.
+			for _, at := range goalLaterRecordTimes(land, end) {
+				if _, err := selectRecordedMain(ctx, o.repo, at, land.Publications, load); err != nil && ctx.Err() != nil {
+					return ctx.Err()
+				}
 			}
 			return nil
 		}
@@ -485,24 +595,80 @@ func (c *apiClient) recordPublications(ctx context.Context, repo string) ([]reco
 	return publications, err
 }
 
-func unrecognizedCILayout(e runEvidence, verdict string) bool {
-	return verdict == "" && slices.ContainsFunc(e.Jobs, func(j job) bool { return j.Name == mergebot.CICheck })
+func goalRunVerdict(e runEvidence, actions stagingConfig) (string, *job, error) {
+	if e.Run.Path != workflowPath(actions.Workflow) {
+		return "", nil, fmt.Errorf("run %d has workflow path %q, need %s", e.Run.ID, e.Run.Path, workflowPath(actions.Workflow))
+	}
+	if len(e.Jobs) == 0 {
+		return "", nil, fmt.Errorf("run %d enumerated no jobs", e.Run.ID)
+	}
+	name, single := runVerdictJob(e.Jobs, actions)
+	if name == "" {
+		return "", nil, fmt.Errorf("run %d does not have %q as its sole job or with every configured job skipped (it is missing or not the only job), or a %q verdict job", e.Run.ID, actions.SingleJob, actions.VerdictJob)
+	}
+	seen := make(map[string]bool, len(e.Jobs))
+	for _, j := range e.Jobs {
+		if j.Name == "" || seen[j.Name] {
+			return "", nil, fmt.Errorf("run %d has a missing or duplicate job name %q", e.Run.ID, j.Name)
+		}
+		seen[j.Name] = true
+		if j.Name == name && (j.ID <= 0 || j.Status != "completed" || cievidence.Conclusion(j.Conclusion).Class() == cievidence.ClassNoResult || j.Conclusion == "") {
+			return "", nil, fmt.Errorf("run %d verdict job %s is not completed with a readable ID and conclusion", e.Run.ID, name)
+		}
+	}
+	if !single && len(e.Jobs) == 1 {
+		return "", nil, fmt.Errorf("run %d has aggregate %q but no work jobs", e.Run.ID, name)
+	}
+	if !single {
+		if index := slices.IndexFunc(e.Jobs, func(j job) bool { return actions.SingleLayoutJob(j.Name) }); index >= 0 {
+			return "", nil, fmt.Errorf("run %d lists job %s with the verdict job %s", e.Run.ID, e.Jobs[index].Name, name)
+		}
+		return name, nil, nil
+	}
+	ci := &e.Jobs[stagingCIIndex(e.Jobs, actions)]
+	if len(e.Jobs) > 1 && (e.Run.Event != stagingEvent || !stagingRef.MatchString(e.Run.HeadBranch) || ci.HeadSHA == "") {
+		return "", nil, fmt.Errorf("job %s with skipped jobs requires a staging push of %s with a known head", ci.Name, e.Run.Path)
+	}
+	if ci.HeadSHA != "" && ci.HeadSHA != e.Run.HeadSHA {
+		return "", nil, fmt.Errorf("job %s tests %s, not the run head %s", ci.Name, ci.HeadSHA, e.Run.HeadSHA)
+	}
+	return name, ci, nil
 }
 
-func knownFailedCI(e runEvidence) bool {
-	if runVerdictJob(e.Jobs) != mergebot.CICheck || e.Run.Path != ciWorkflowPath ||
-		e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
+func knownFailedCI(e runEvidence, actions stagingConfig) bool {
+	if e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
 		return false
 	}
-	j := e.Jobs[0]
-	return j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure()
+	_, ci, err := goalRunVerdict(e, actions)
+	return err == nil && ci != nil && ci.ID > 0 && ci.Status == "completed" && cievidence.Conclusion(ci.Conclusion).IsExactFailure()
 }
 
-func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged workflowRun, targets []mergebot.FailedTarget) (*mainBazelContext, error) {
+func failedMainCacheArtifacts(jobs []job, name string) []string {
+	var artifacts []string
+	for _, j := range jobs {
+		if j.ID <= 0 || j.Status != "completed" || !cievidence.Conclusion(j.Conclusion).IsExactFailure() {
+			continue
+		}
+		if len(jobs) == 1 && j.Name == name {
+			return []string{runner.BazelBEPArtifact}
+		}
+		partName, matches := strings.CutPrefix(j.Name, name+" (")
+		part, closed := strings.CutSuffix(partName, ")")
+		if matches && closed && part != "" {
+			artifacts = append(artifacts, runner.BazelBEPArtifact+"-"+part)
+		}
+	}
+	return artifacts
+}
+
+func (c *apiClient) mainBazelContext(ctx context.Context, repo, branch, workflow, name string, staged workflowRun, targets []mergebot.FailedTarget) (*mainBazelContext, error) {
+	if !isWorkflowFilename(workflow) || strings.TrimSpace(name) == "" {
+		return nil, errors.New("supply --main-cache-workflow and --main-cache-job for historical main CI context")
+	}
 	var listing struct {
 		Runs []workflowRun `json:"workflow_runs"`
 	}
-	path := fmt.Sprintf("/repos/%s/actions/workflows/ci.yaml/runs?branch=main&event=push&per_page=10&created=%s", repo,
+	path := fmt.Sprintf("/repos/%s/actions/workflows/%s/runs?branch=%s&event=push&per_page=10&created=%s", repo, url.PathEscape(workflow), url.QueryEscape(branch),
 		url.QueryEscape("<="+staged.CreatedAt.UTC().Format(time.RFC3339)))
 	if err := c.get(ctx, path, &listing); err != nil {
 		return nil, err
@@ -511,8 +677,8 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged wo
 		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID))
 	})
 	for _, run := range listing.Runs {
-		if run.ID <= 0 || run.HeadSHA == "" || run.Path != ciWorkflowPath || run.HeadRepository.FullName != repo ||
-			run.Event != "push" || run.HeadBranch != "main" || run.Attempt != 1 || run.Status != "completed" ||
+		if run.ID <= 0 || run.HeadSHA == "" || run.Path != workflowPath(workflow) || run.HeadRepository.FullName != repo ||
+			run.Event != "push" || run.HeadBranch != branch || run.Attempt != 1 || run.Status != "completed" ||
 			run.UpdatedAt.IsZero() || run.UpdatedAt.After(staged.CreatedAt) || !cievidence.Conclusion(run.Conclusion).IsExactFailure() {
 			continue
 		}
@@ -520,46 +686,56 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged wo
 		if err != nil {
 			return nil, err
 		}
-		if !knownFailedCI(runEvidence{Run: run, Jobs: jobs}) {
+		artifacts := failedMainCacheArtifacts(jobs, name)
+		if len(artifacts) == 0 {
 			continue
 		}
-		file, err := c.goalBazelEvidence(ctx, repo, run)
-		if err != nil {
-			return nil, err
-		}
-		match := &mainBazelContext{Run: run.ID}
-		for _, target := range file.Targets {
-			if slices.ContainsFunc(targets, func(staged mergebot.FailedTarget) bool { return staged.Label == target.Label }) {
-				match.Targets = append(match.Targets, target)
+		match := &mainBazelContext{Run: run.ID, Workflow: workflow, Job: name}
+		var unread []error
+		for _, artifact := range artifacts {
+			file, err := c.goalBazelEvidence(ctx, repo, run, artifact, stagingRead{}, "", true)
+			if err != nil {
+				unread = append(unread, err)
+				continue
+			}
+			if file.Infrastructure != "" {
+				unread = append(unread, fmt.Errorf("%s: %s", artifact, file.Infrastructure))
+			}
+			for _, target := range file.Targets {
+				if slices.ContainsFunc(targets, func(staged mergebot.FailedTarget) bool { return staged.Label == target.Label }) {
+					match.Targets = append(match.Targets, target)
+				}
 			}
 		}
-		return match, nil
+		return match, errors.Join(unread...)
 	}
 	return nil, nil
 }
 
-func goalCIFailure(e runEvidence) (bool, error) {
-	j := e.Jobs[0]
+func goalCIFailure(run workflowRun, j *job, buildStep string) (bool, error) {
 	if j.ID <= 0 || j.Status != "completed" || j.Conclusion == "" {
 		return false, fmt.Errorf("job %s is not completed with a readable ID and conclusion", j.Name)
 	}
-	if e.Run.Conclusion != j.Conclusion {
-		return false, fmt.Errorf("job %s concluded %s but its run concluded %q", j.Name, j.Conclusion, e.Run.Conclusion)
+	if run.Conclusion != j.Conclusion {
+		return false, fmt.Errorf("job %s concluded %s but its run concluded %q", j.Name, j.Conclusion, run.Conclusion)
 	}
 	switch {
 	case cievidence.Conclusion(j.Conclusion).IsExactFailure():
+		if buildStep == "" {
+			return false, errors.New("the failed job needs a work step name from --actions-config")
+		}
 		buildFailed := false
 		for _, step := range j.Steps {
-			if step.Name != runner.BazelBuildStep {
+			if step.Name != buildStep {
 				continue
 			}
 			if buildFailed || step.Status != "completed" || step.Conclusion == nil || !cievidence.Conclusion(*step.Conclusion).IsExactFailure() {
-				return false, fmt.Errorf("job %s does not have one failed %q step", j.Name, runner.BazelBuildStep)
+				return false, fmt.Errorf("job %s does not have one failed %q step", j.Name, buildStep)
 			}
 			buildFailed = true
 		}
 		if !buildFailed {
-			return false, fmt.Errorf("job %s has no %q step", j.Name, runner.BazelBuildStep)
+			return false, fmt.Errorf("job %s has no %q step", j.Name, buildStep)
 		}
 		return true, nil
 	case cievidence.Conclusion(j.Conclusion).Class() == cievidence.ClassPass:
@@ -569,7 +745,7 @@ func goalCIFailure(e runEvidence) (bool, error) {
 	}
 }
 
-func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run workflowRun) (*mergebot.FailedTargetsFile, error) {
+func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run workflowRun, name string, staging stagingRead, job string, mainCache bool) (*mergebot.FailedTargetsFile, error) {
 	artifacts, err := c.artifacts(ctx, repo, run.ID)
 	if err != nil {
 		return nil, err
@@ -577,7 +753,7 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 	var found *artifact
 	for i := range artifacts {
 		a := &artifacts[i]
-		if a.Name != runner.BazelBEPArtifact {
+		if a.Name != name {
 			continue
 		}
 		if found != nil {
@@ -586,34 +762,75 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 		found = a
 	}
 	if found == nil {
-		return nil, fmt.Errorf("no %s artifact", runner.BazelBEPArtifact)
+		return nil, fmt.Errorf("no %s artifact", name)
 	}
 	if found.WorkflowRun.ID != run.ID || run.HeadSHA == "" || found.WorkflowRun.HeadSHA != run.HeadSHA {
 		return nil, fmt.Errorf("artifact %s belongs to run %d at head %q, not run %d at head %q", found.Name, found.WorkflowRun.ID, found.WorkflowRun.HeadSHA, run.ID, run.HeadSHA)
 	}
 	var file *mergebot.FailedTargetsFile
-	err = c.visitBazelBEP(ctx, repo, *found, func(reader io.Reader) error {
+	if mainCache {
+		job = "main-cache"
+	}
+	// A record's run_id is <repository>/<run>/<attempt>/<job><suffix>, where the suffix is all that
+	// follows bazel-bep in its artifact's name, empty for bazel-bep itself: the record in
+	// bazel-bep-layout of a push to main ends in /main-cache-layout.
+	if suffix, ok := strings.CutPrefix(found.Name, runner.BazelBEPArtifact); ok {
+		job += suffix
+	}
+	err = c.artifactArchive(ctx, repo, *found, func(archive *zip.Reader) error {
+		var latest workflowRun
+		if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", repo, run.ID), &latest); err != nil {
+			return err
+		}
+		if latest.Attempt != run.Attempt {
+			return fmt.Errorf("attempt %d was current after reading %s; need attempt %d", latest.Attempt, found.Name, run.Attempt)
+		}
+		if latest.ID != run.ID || latest.HeadSHA != run.HeadSHA || latest.Event != run.Event {
+			return fmt.Errorf("workflow run changed identity after reading %s", found.Name)
+		}
+		scope := mergebotgithub.BazelArchiveRun{
+			ID:    fmt.Sprintf("%s/%d/%d/%s", repo, run.ID, run.Attempt, job),
+			Event: latest.Event, HeadSHA: latest.HeadSHA, BaseSHA: staging.BaseSHA, StagingHeadSHA: staging.SHA,
+			MainCache: mainCache,
+		}
+		if len(latest.PullRequests) == 1 {
+			scope.PullRequest = latest.PullRequests[0].Number
+		}
 		var err error
-		file, err = mergebot.FailedTargetsFromBEP(reader)
+		file, err = scope.FailedTargets(archive, func(number int) (string, error) {
+			pr, err := c.pullRequest(ctx, repo, number)
+			return pr.Base, err
+		}, func(sha string) ([]string, error) {
+			var commit struct {
+				SHA     string `json:"sha"`
+				Parents []struct {
+					SHA string `json:"sha"`
+				} `json:"parents"`
+			}
+			if err := c.get(ctx, fmt.Sprintf("/repos/%s/git/commits/%s", repo, sha), &commit); err != nil {
+				return nil, err
+			}
+			if commit.SHA != sha {
+				return nil, fmt.Errorf("GitHub returned commit %q for %s", commit.SHA, sha)
+			}
+			parents := make([]string, len(commit.Parents))
+			for i, parent := range commit.Parents {
+				parents[i] = parent.SHA
+			}
+			return parents, nil
+		})
 		return err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%s/%s: %w", found.Name, runner.BazelBEPFile, err)
+		return nil, fmt.Errorf("%s: %w", found.Name, err)
 	}
 	if file == nil {
-		return nil, fmt.Errorf("%s/%s names no failed Bazel test", found.Name, runner.BazelBEPFile)
-	}
-	var latest workflowRun
-	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", repo, run.ID), &latest); err != nil {
-		return nil, err
-	}
-	if latest.Attempt != run.Attempt {
-		return nil, fmt.Errorf("attempt %d was current after reading %s; need attempt %d", latest.Attempt, found.Name, run.Attempt)
+		return nil, fmt.Errorf("%s names no failed Bazel target", found.Name)
 	}
 	return file, nil
 }
 
-func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEvidence, error) {
+func (c *apiClient) evidence(ctx context.Context, repo string, run int64, actions stagingConfig, branch, mainCacheWorkflow, mainCacheJob string, staging stagingRead) (runEvidence, error) {
 	var e runEvidence
 	var latest workflowRun
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", repo, run), &latest); err != nil {
@@ -628,35 +845,37 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEv
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1", repo, run), &e.Run); err != nil {
 		return e, err
 	}
+	if e.Run.ID != run || e.Run.Path != workflowPath(actions.Workflow) || e.Run.Status != "completed" || e.Run.Attempt != 1 {
+		return e, fmt.Errorf("evidence run %d has no completed attempt 1 of %s", run, workflowPath(actions.Workflow))
+	}
 	var err error
 	e.Jobs, err = c.jobs(ctx, repo, run)
 	if err != nil {
 		return e, err
 	}
-	if len(e.Jobs) == 0 {
-		return e, fmt.Errorf("evidence run %d enumerated no jobs", run)
+	verdict, ci, err := goalRunVerdict(e, actions)
+	if err != nil {
+		return e, err
 	}
 	e.FailedTargets = map[string]*mergebot.FailedTargetsFile{}
-	verdict := runVerdictJob(e.Jobs)
-	switch {
-	case unrecognizedCILayout(e, verdict):
-		return e, fmt.Errorf("evidence run %d includes job %s but it is not the only job and has no %s verdict", run, mergebot.CICheck, mergebot.CIOKCheck)
-	case verdict == mergebot.CICheck:
-		if e.Run.ID != run || e.Run.Path != ciWorkflowPath || e.Run.Status != "completed" || e.Run.Attempt != 1 {
-			return e, fmt.Errorf("evidence run %d job %s has no completed attempt 1 of %s", run, verdict, ciWorkflowPath)
-		}
-		failed, err := goalCIFailure(e)
+	if ci != nil {
+		failed, err := goalCIFailure(e.Run, ci, actions.BuildStep)
 		if err != nil {
 			return e, fmt.Errorf("evidence run %d: %w", run, err)
 		}
 		if failed {
-			file, err := c.goalBazelEvidence(ctx, repo, e.Run)
-			if err != nil {
-				return e, fmt.Errorf("evidence run %d job %s: %w", run, verdict, err)
+			staged := staging.ID != "" || staging.SHA != "" || staging.BaseSHA != ""
+			if staged && (staging.SHA == "" || e.Run.Event != mergebot.StagingRunEvent || e.Run.HeadSHA != staging.SHA) {
+				return e, fmt.Errorf("evidence run %d job %s disagrees with staging head %q", run, ci.Name, staging.SHA)
 			}
-			e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)] = file
+			file, err := c.goalBazelEvidence(ctx, repo, e.Run, runner.BazelBEPArtifact, staging, actions.SingleJob, false)
+			if err != nil {
+				return e, fmt.Errorf("evidence run %d job %s: %w", run, ci.Name, err)
+			}
+			e.FailedTargets[strconv.FormatInt(ci.ID, 10)] = file
+			e.BazelReadError = file.Infrastructure
 			if e.Run.Event == "push" && stagingRef.MatchString(e.Run.HeadBranch) && !e.Run.CreatedAt.IsZero() {
-				e.MainCI, err = c.mainBazelContext(ctx, repo, e.Run, file.Targets)
+				e.MainCI, err = c.mainBazelContext(ctx, repo, branch, mainCacheWorkflow, mainCacheJob, e.Run, file.Targets)
 				if err != nil {
 					e.MainCIError = err.Error()
 				}
@@ -667,7 +886,7 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEv
 	var artifacts []artifact
 	for _, j := range e.Jobs {
 		class := cievidence.Conclusion(j.Conclusion).Class()
-		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || j.Name == mergebot.CIOKCheck {
+		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || j.Name == verdict {
 			continue
 		}
 		if artifacts == nil {
@@ -687,11 +906,11 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEv
 				if err != nil {
 					return e, fmt.Errorf("evidence run %d job %s: %w", run, j.Name, err)
 				}
-				var file mergebot.FailedTargetsFile
-				if err := json.Unmarshal(b, &file); err != nil {
+				evidence := mergebot.DecodeFailedTargets(b)
+				if evidence.DecodeError != nil || evidence.File == nil {
 					return e, fmt.Errorf("evidence run %d: invalid failed-target file", run)
 				}
-				e.FailedTargets[strconv.FormatInt(j.ID, 10)] = &file
+				e.FailedTargets[strconv.FormatInt(j.ID, 10)] = evidence.File
 			}
 		}
 	}
@@ -775,30 +994,121 @@ func goalCheckMerged(r *goalRecord, onMain map[string]int, out *result) (mergeTi
 			out.unread("#%d merged at %s in the window with no merge_commit_sha in its GitHub facts", pr.Number, merged)
 		case onMain == nil:
 		case onHistory && number == 0:
-		case onHistory && number != pr.Number && (pr.Base == goalMainBranch || pr.Base == ""):
-			out.unread("#%d merged at %s in the window into main by its GitHub facts, and GitHub's commits/pulls answer gives its merge commit %.12s to #%d", pr.Number, merged, pr.MergeCommitSHA, number)
+		case onHistory && number != pr.Number && (pr.Base == r.Branch || pr.Base == ""):
+			out.unread("#%d merged at %s in the window into %s by its GitHub facts, and GitHub's commits/pulls answer gives its merge commit %.12s to #%d", pr.Number, merged, r.Branch, pr.MergeCommitSHA, number)
 		case onHistory && number != pr.Number:
 			fastForwards = append(fastForwards, fmt.Sprintf("#%d into %s (commit %.12s, #%d's merge)", pr.Number, pr.Base, pr.MergeCommitSHA, number))
 		case onHistory:
-		case pr.Base == goalMainBranch:
-			out.unread("#%d merged at %s in the window into %s by its GitHub facts, and its merge commit %s is not on main's first-parent history at %s", pr.Number, merged, goalMainBranch, pr.MergeCommitSHA, r.MainHistory.Ref)
+		case pr.Base == r.Branch:
+			out.unread("#%d merged at %s in the window into %s by its GitHub facts, and its merge commit %s is not on %s's first-parent history at %s", pr.Number, merged, r.Branch, pr.MergeCommitSHA, r.Branch, r.MainHistory.Ref)
 		case pr.Base == "":
-			out.unread("#%d merged at %s in the window, its base was not read, and its merge commit %s is not on main's first-parent history at %s", pr.Number, merged, pr.MergeCommitSHA, r.MainHistory.Ref)
+			out.unread("#%d merged at %s in the window, its base was not read, and its merge commit %s is not on %s's first-parent history at %s", pr.Number, merged, pr.MergeCommitSHA, r.Branch, r.MainHistory.Ref)
 		default:
 			elsewhere = append(elsewhere, fmt.Sprintf("#%d into %s", pr.Number, pr.Base))
 		}
 	}
 	if len(elsewhere) > 0 {
-		out.summary = append(out.summary, "merged in the window with no merge commit on main's first-parent history, outside the count: "+strings.Join(elsewhere, ", "))
+		out.summary = append(out.summary, "merged in the window with no merge commit on "+r.Branch+"'s first-parent history, outside the count: "+strings.Join(elsewhere, ", "))
 	}
 	if len(fastForwards) > 0 {
-		out.summary = append(out.summary, "merged in the window with a merge commit that main's first-parent history gives to another pull request, outside the count: "+strings.Join(fastForwards, ", "))
+		out.summary = append(out.summary, "merged in the window with a merge commit that "+r.Branch+"'s first-parent history gives to another pull request, outside the count: "+strings.Join(fastForwards, ", "))
 	}
 	return mergeTimesKnown
 }
 
-func checkGoal(r *goalRecord, _ options) result {
+func (r *goalRecord) matchWindowFlags(o options, fs *flag.FlagSet) error {
+	if suppliedFlag(fs, "from") {
+		if err := matchReplayTime("--from", o.from, r.From); err != nil {
+			return err
+		}
+	}
+	var mainRef string
+	if r.MainHistory != nil {
+		mainRef = r.MainHistory.Ref
+	}
+	for _, selector := range []struct{ flag, supplied, recorded string }{
+		{"days", strconv.Itoa(o.days), strconv.Itoa(r.Days)},
+		{"main-ref", o.mainRef, mainRef},
+	} {
+		if suppliedFlag(fs, selector.flag) && selector.supplied != selector.recorded {
+			return fmt.Errorf("--%s=%q differs from recorded %q", selector.flag, selector.supplied, selector.recorded)
+		}
+	}
+	for _, selector := range []struct {
+		flag, supplied string
+		recorded       *string
+	}{
+		{"main-cache-workflow", o.mainCacheWorkflow, &r.MainCacheWorkflow},
+		{"main-cache-job", o.mainCacheJob, &r.MainCacheJob},
+		{"main-record-workflow", o.mainRecordWorkflow, &r.MainRecordWorkflow},
+		{"branch", o.branch, &r.Branch},
+		{"bot-login", o.botLogin, &r.BotLogin},
+	} {
+		if !suppliedFlag(fs, selector.flag) {
+			continue
+		}
+		if *selector.recorded != "" && selector.supplied != *selector.recorded {
+			return fmt.Errorf("--%s=%q differs from recorded %q", selector.flag, selector.supplied, *selector.recorded)
+		}
+		*selector.recorded = selector.supplied
+	}
+	return nil
+}
+
+func matchReplayTime(flag, supplied string, recorded time.Time) error {
+	at, err := time.Parse(time.RFC3339, supplied)
+	if err != nil || !at.Equal(recorded) {
+		return fmt.Errorf("%s=%q differs from recorded %q", flag, supplied, recorded.UTC().Format(time.RFC3339Nano))
+	}
+	return nil
+}
+
+func prepareGoal(replay *goalRecord, o options) error {
+	if err := replayRepo(replay.Repo, o); err != nil {
+		return err
+	}
+	var err error
+	replay.Actions, err = actionsForReplay(replay.Actions, o.actions)
+	if err != nil {
+		return fmt.Errorf("%w: supplied %+v, recorded %+v", err, *o.actions, *replay.Actions)
+	}
+	// With no Actions settings, only the groups GitHub tested are UNKNOWN; a group the build
+	// service tested is judged from Dispatch's record.
+	if replay.Actions != nil {
+		if err := actionsEvidence(replay.Actions); err != nil {
+			return err
+		}
+		replay.BuildStep, err = replaySelector(replay.BuildStep, replay.Actions.BuildStep, "buildStep in --actions-config")
+		if err != nil {
+			return err
+		}
+	}
+	if err := validBranch(replay.Branch); err != nil {
+		return fmt.Errorf("the record names no branch, so its replay needs --branch: %w", err)
+	}
+	if replay.BotLogin != "" {
+		if err := validBotLogin(replay.BotLogin); err != nil {
+			return fmt.Errorf("the record names no valid merge bot: %w", err)
+		}
+	}
+	return nil
+}
+
+func checkGoal(record *goalRecord, o options) result {
+	replay := *record
 	var out result
+	if err := prepareGoal(&replay, o); err != nil {
+		out.unread("%v", err)
+		return out
+	}
+	r := &replay
+	if failBotNames(&out, r.Actions) {
+		return out
+	}
+	if r.MainRecordWorkflow != "" && r.MainRecordWorkflow != mergebotgithub.MainRecordWorkflow {
+		out.fail("the recorded main_record_workflow %q is not the merge bot's %q", r.MainRecordWorkflow, mergebotgithub.MainRecordWorkflow)
+		return out
+	}
 	if r.From.IsZero() || r.Days < 1 {
 		out.unread("the record names no window")
 		return out
@@ -823,16 +1133,8 @@ func checkGoal(r *goalRecord, _ options) result {
 		}
 	})
 	onMain := goalOnMain(r)
-	var mergeTimesKnown bool
-	var before, merged int
-	countKnown := out.judged(func() {
-		if r.MergedBefore == nil {
-			out.unread("the week before's merged pull requests were not read")
-		}
-		goalCheckRepeats(r.MergedBefore, "the week before", &out)
-		mergeTimesKnown = goalCheckMerged(r, onMain, &out)
-		before, merged = goalCheckHistory(r, &out)
-	})
+	mergeTimesKnown := goalCheckMerged(r, onMain, &out)
+	goalCheckHistory(r, &out)
 	readiness := newGoalReadiness(r.Groups, r.Stagings)
 	var population []goalReady
 	var borrowed, ready int
@@ -844,33 +1146,83 @@ func checkGoal(r *goalRecord, _ options) result {
 	case ready == 0:
 		out.unread("the window has no ready pull request")
 	case !populationKnown:
-		out.summary = append(out.summary, "R10's population rules are not judged: the population is UNKNOWN")
+		out.summary = append(out.summary, "the waits of the top-ranked 10% and the ready pull requests not merged: UNKNOWN (the population is UNKNOWN)")
 	default:
-		goalJudgePopulation(r, readiness, population, merged, before, countKnown, &out)
+		goalReportPopulation(r, readiness, population, &out)
 	}
-	for _, week := range []struct {
-		name     string
-		from, to time.Time
-	}{{"the week before", from.Add(-goalWeek), from}, {"the window", from, end}} {
-		out.summary = append(out.summary, fmt.Sprintf("runner job-minutes, %s: %s", week.name, goalJobMinutes(r, week.name, week.from, week.to)))
-	}
-	if len(r.Runs) == 0 {
-		out.unread("window enumerated no group runs")
-	} else {
-		cancelled := 0
-		for _, run := range r.Runs {
-			if cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassCancelled {
-				cancelled++
-			}
-			if run.Status != "completed" {
-				out.unread("group run %d is incomplete", run.ID)
-			}
-		}
-		out.summary = append(out.summary, fmt.Sprintf("group runs cancelled: %d of %d", cancelled, len(r.Runs)))
-		if cancelled*5 >= len(r.Runs) {
-			out.fail("%d of %d group runs cancelled (at least 20%%)", cancelled, len(r.Runs))
-		}
-	}
+	goalCountGroupRuns(r, &out)
 	goalCheckLandings(r, &out)
 	return out
+}
+
+// goalCountGroupRuns reports the cancelled group runs of the window, as a count and a share: the
+// GitHub Actions runs of the staging workflow, read with the Actions settings, and the build
+// service's run of each push launched in the window for a group the build service tested. A
+// build-service run that ended with no result is not a cancelled run: the build service gives no
+// result for a lost Job, a rejected plan or part, a setup failure or missing test output. Those
+// runs are counted on their own line, of the build-service runs.
+func goalCountGroupRuns(r *goalRecord, out *result) {
+	from, end := r.From, r.end()
+	total, cancelled, builds, noResult := 0, 0, 0, 0
+	complete := out.judged(func() {
+		if r.Actions == nil {
+			github := slices.ContainsFunc(r.Stagings, func(s stagingRead) bool {
+				return s.Tester != "build" && (within(s.StartedAt, from, end) || slices.ContainsFunc(s.Pushes, func(p stagingPushRead) bool { return within(p.IntendedAt, from, end) }))
+			})
+			if len(r.Runs) > 0 || github {
+				out.unread("GitHub's group runs were not read: %v", actionsEvidence(nil))
+			}
+		} else {
+			workflow := workflowPath(r.Actions.Workflow)
+			for _, run := range r.Runs {
+				total++
+				if run.Path != workflow {
+					out.unread("group run %d has workflow path %q, need %s", run.ID, run.Path, workflow)
+					continue
+				}
+				if run.Status != "completed" || run.Conclusion == "" {
+					out.unread("group run %d is incomplete", run.ID)
+				}
+				if cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassCancelled {
+					cancelled++
+				}
+			}
+		}
+		for _, s := range r.Stagings {
+			if s.Tester != "build" {
+				continue
+			}
+			for _, push := range s.Pushes {
+				switch {
+				case push.IntendedAt.IsZero():
+					if s.StartedAt.Before(end) {
+						out.unread("push %d of staging %s, which the build service tested, has no launch time, so whether its run is in the window is unknown", push.N, s.ID)
+					}
+					continue
+				case !within(push.IntendedAt, from, end):
+					continue
+				}
+				total++
+				builds++
+				switch {
+				case push.Build == nil:
+					out.unread("push %d of staging %s, which the build service tested, holds no build-service run", push.N, s.ID)
+				case push.Build.Result == nil:
+					out.unread("the build-service run of push %d of staging %s is incomplete", push.N, s.ID)
+				case push.Build.Result.Outcome == "none":
+					noResult++
+				}
+			}
+		}
+	})
+	switch {
+	case !complete:
+	case total == 0:
+		out.unread("window enumerated no group runs")
+	default:
+		out.summary = append(out.summary, fmt.Sprintf("group runs cancelled: %d of %d (%.1f%%)", cancelled, total, 100*float64(cancelled)/float64(total)))
+		if builds > 0 {
+			out.summary = append(out.summary, fmt.Sprintf("build-service group runs that ended with no result: %d of %d (%.1f%%)", noResult, builds, 100*float64(noResult)/float64(builds)))
+		}
+	}
 }

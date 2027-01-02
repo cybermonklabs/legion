@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -30,7 +32,9 @@ const causeWireOwnMark = "the wire's own connection"
 
 func watchCauseWire(t *testing.T, url string, subjects ...string) *causeWire {
 	t.Helper()
-	w := &causeWire{conn: testnats.Connect(t, url), messages: make(chan *natsgo.Msg, 1<<16), mark: "causewire.mark." + id.New()}
+	// The mark goes out on the listener's own connections, so it is a subject every shared listener's
+	// grant may publish, and one that neither the stream nor any listener takes.
+	w := &causeWire{conn: testnats.Connect(t, url), messages: make(chan *natsgo.Msg, 1<<16), mark: bus.NotificationTopicPrefix + "causewire.mark." + id.New()}
 	if len(subjects) == 0 {
 		subjects = []string{"$JS.API.>"}
 	}
@@ -39,7 +43,7 @@ func watchCauseWire(t *testing.T, url string, subjects ...string) *causeWire {
 			t.Fatalf("subscribe the wire reading to %s: %v", subject, err)
 		}
 	}
-	if err := w.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := w.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the wire reading's subscriptions: %v", err)
 	}
 	return w
@@ -50,7 +54,7 @@ func (w *causeWire) sync(t *testing.T, producers ...causeWireConn) int {
 	if err := w.conn.PublishMsg(&natsgo.Msg{Subject: w.mark, Data: []byte(causeWireOwnMark)}); err != nil {
 		t.Fatalf("publish the wire mark: %v", err)
 	}
-	if err := w.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := w.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the wire mark: %v", err)
 	}
 	pending := make([]string, 1, 1+len(w.follows)+len(producers))
@@ -86,15 +90,15 @@ func (w *causeWire) syncRig(t *testing.T, rig *sessionConsumerRig) int {
 	ctx := testwait.Context(t)
 	return w.sync(t,
 		causeWireConn{"the listener's main connection", func(mark *natsgo.Msg) error { return rig.harness.client.Connection().PublishMsg(mark) }},
-		causeWireConn{"the listener's session-consumer connection", func(mark *natsgo.Msg) error { return rig.deps.consumers.consumers.Publish(ctx, mark) }},
-		causeWireConn{"the test's view of the session consumers", func(mark *natsgo.Msg) error { return rig.consumers.Publish(ctx, mark) }},
+		causeWireConn{"the listener's session-consumer connection", func(mark *natsgo.Msg) error { return rig.deps.consumers.consumers.Publish(ctx, mark, nil) }},
+		causeWireConn{"the test's view of the session consumers", func(mark *natsgo.Msg) error { return rig.consumers.Publish(ctx, mark, nil) }},
 	)
 }
 
 func (w *causeWire) syncConsumer(t *testing.T, consumers *bus.SessionConsumers) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	w.sync(t, causeWireConn{"the secondary listener's session-consumer connection", func(mark *natsgo.Msg) error { return consumers.Publish(ctx, mark) }})
+	w.sync(t, causeWireConn{"the secondary listener's session-consumer connection", func(mark *natsgo.Msg) error { return consumers.Publish(ctx, mark, nil) }})
 }
 
 func (w *causeWire) count(subject string, from, to int) int {

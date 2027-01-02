@@ -11,10 +11,10 @@ import {
   documentSurfaceHandlers,
 } from "../../__tests__/proof-document";
 import { api } from "../../api/client";
+import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { MarginProvider } from "../margin/margin-context";
 import { stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
 
@@ -52,7 +52,7 @@ test("ProofDocument keeps transport active without cursor decorations in the com
               owner={{ key: "CORE-1", kind: "issue" }}
               onVersionChange={() => {}}
               showDiff={false}
-              user={{ event_head: "0", kind: "user", login: "alice" }}
+              user={{ kind: "user", login: "alice" }}
             />
           </MarginProvider>
         </DocumentRuntime.Provider>
@@ -121,7 +121,7 @@ for (const { awareness, fontPx, layout, widthPx } of [
                   owner={{ key: "CORE-1", kind: "issue" }}
                   onVersionChange={() => {}}
                   showDiff={false}
-                  user={{ event_head: "0", kind: "user", login: "alice" }}
+                  user={{ kind: "user", login: "alice" }}
                 />
               </MarginProvider>
             </DocumentRuntime.Provider>

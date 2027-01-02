@@ -11,7 +11,7 @@ poll_until() {
 }
 
 build_natsd() {
-  (cd -- "$1" && go build -o "$2" ./internal/testnats/cmd/natsd)
+  (cd -- "$1" && go build $(scripts/nats-server-stamp.sh) -o "$2" ./internal/testnats/cmd/natsd)
 }
 
 build_listener() {
@@ -19,7 +19,7 @@ build_listener() {
 }
 
 build_fixturebuckets() {
-  (cd -- "$1" && go build -o "$2" ./internal/testnats/cmd/fixturebuckets)
+  (cd -- "$1" && go build $(scripts/nats-server-stamp.sh) -o "$2" ./internal/testnats/cmd/fixturebuckets)
 }
 
 provision_natsd() {
@@ -55,7 +55,7 @@ natsd_address() {
 
 listener_addr() {
   local addr
-  addr=$(jq -Rnr '[inputs | fromjson? | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$1" 2>/dev/null)
+  addr=$(jq -Rnr '[inputs | fromjson? | objects | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$1" 2>/dev/null)
   [[ "$addr" =~ ^127\.0\.0\.1:[1-9][0-9]*$ ]] || return 1
   printf '%s\n' "$addr"
 }

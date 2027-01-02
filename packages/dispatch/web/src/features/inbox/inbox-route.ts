@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo } from "react";
-
-import { INBOX_PATH } from "../../app-route-paths";
+import { EVERYONE_FILTER_VALUE } from "../../api/inbox-one-read";
+import { labelKey } from "../../components/list/label-match";
+import { INBOX_PATH } from "../../lib/app-route-paths";
 import {
   addressPath,
   choiceParam,
@@ -21,10 +22,10 @@ import {
   INBOX_SORTS,
   type InboxAnsweredBy,
   type InboxGroupBy,
+  type InboxShow,
   type InboxSort,
   inboxFilterType,
 } from "../refs/routes";
-import { EVERYONE_FILTER_VALUE } from "./sections";
 
 export interface InboxRoute {
   agent?: string;
@@ -32,7 +33,7 @@ export interface InboxRoute {
   section?: "needs-you";
   q?: string;
   assignees?: readonly string[];
-  show?: "done";
+  show?: InboxShow;
   answeredBy?: readonly InboxAnsweredBy[];
   sort?: InboxSort;
   group?: InboxGroupBy;
@@ -47,19 +48,17 @@ const SHOW_DISMISSED = "dismissed";
 
 const TEXT = textParam();
 const SECTION = choiceParam<"" | "needs-you">(["needs-you"], "");
-const SHOW = choiceParam(INBOX_SHOWS, "inbox");
-const SORT = choiceParam(INBOX_SORTS, "newest");
-const GROUP = choiceParam(INBOX_GROUP_BYS, "priority");
 const REPEATED = repeatedParam();
 
 function chosenValues(params: URLSearchParams, field: InboxFilterField): string[] {
   const vocabulary = INBOX_FILTER_VOCABULARY[field];
+  const key = field === "label" ? labelKey : (value: string) => value;
   const chosen: string[] = [];
   for (const list of REPEATED.read(params, field)) {
-    for (const part of list.split(",")) {
+    for (const part of field === "label" ? [list] : list.split(",")) {
       const word = part.trim();
       const value = field === "type" ? inboxFilterType(word) : word;
-      if (value === "" || chosen.includes(value)) continue;
+      if (value === "" || chosen.some((one) => key(one) === key(value))) continue;
       if (vocabulary !== undefined && !vocabulary.includes(value)) continue;
       chosen.push(value);
     }
@@ -96,9 +95,13 @@ function inboxRouteOf(params: URLSearchParams): InboxRoute {
   if (assignees.length > 0 || everyone) {
     route.assignees = assignees;
   }
-  const show = params.get("show") === SHOW_DISMISSED ? "done" : SHOW.read(params, "show");
-  if (show !== "inbox") {
-    route.show = show;
+  const requestedView = params.get("show");
+  const show =
+    requestedView === SHOW_DISMISSED
+      ? "done"
+      : INBOX_SHOWS.find((choice) => choice === requestedView);
+  if (show !== undefined) route.show = show;
+  if (show === "done") {
     const answeredBy: InboxAnsweredBy[] = [];
     for (const list of REPEATED.read(params, "answered_by")) {
       for (const part of list.split(",")) {
@@ -111,14 +114,12 @@ function inboxRouteOf(params: URLSearchParams): InboxRoute {
   if (section !== "" && allowsSection(route)) {
     route.section = section;
   }
-  const sort = SORT.read(params, "sort");
-  if (sort !== "newest") {
-    route.sort = sort;
-  }
-  const group = GROUP.read(params, "group");
-  if (group !== "priority") {
-    route.group = group;
-  }
+  const sort = params.get("sort");
+  const sortChoice = INBOX_SORTS.find((choice) => choice === sort);
+  if (sortChoice !== undefined) route.sort = sortChoice;
+  const group = params.get("group");
+  const groupChoice = INBOX_GROUP_BYS.find((choice) => choice === group);
+  if (groupChoice !== undefined) route.group = groupChoice;
   const filters: Partial<Record<InboxFilterField, readonly string[]>> = {};
   for (const field of INBOX_FILTER_FIELDS) {
     const chosen = chosenValues(params, field);
@@ -146,12 +147,14 @@ export function buildInboxPath(route: InboxRoute = {}): string {
     const cleared = route.assignees.length === 0;
     REPEATED.write(query, "assignee", cleared ? [EVERYONE_FILTER_VALUE] : route.assignees);
   }
-  SHOW.write(query, "show", route.show ?? "inbox");
+  TEXT.write(query, "show", route.show ?? "");
   TEXT.write(query, "answered_by", route.show === "done" ? (route.answeredBy ?? []).join(",") : "");
-  SORT.write(query, "sort", route.sort ?? "newest");
-  GROUP.write(query, "group", route.group ?? "priority");
+  TEXT.write(query, "sort", route.sort ?? "");
+  TEXT.write(query, "group", route.group ?? "");
   for (const field of INBOX_FILTER_FIELDS) {
-    TEXT.write(query, field, (route.filters?.[field] ?? []).join(","));
+    const chosen = route.filters?.[field] ?? [];
+    if (field === "label") REPEATED.write(query, field, chosen);
+    else TEXT.write(query, field, chosen.join(","));
   }
   return addressPath(INBOX_PATH, query);
 }

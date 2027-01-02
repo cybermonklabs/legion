@@ -29,6 +29,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -41,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -180,6 +183,7 @@ func airlockTestSettings() []struct {
 		{"BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL", func(c *config.Config) { c.AirlockTestGoogleTokenURL = "http://127.0.0.1:18081/token" }, "http://127.0.0.1:18081/token", nil},
 		{"BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL", func(c *config.Config) { c.AirlockTestAnthropicTokenURL = "http://127.0.0.1:18082/v1/oauth/token" }, "http://127.0.0.1:18082/v1/oauth/token", nil},
 		{"BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL", func(c *config.Config) { c.AirlockTestIAMCredentialsURL = "http://127.0.0.1:18083" }, "http://127.0.0.1:18083", nil},
+		{"BROKER_AIRLOCK_TEST_TAILSCALE_TOKEN_URL", func(c *config.Config) { c.AirlockTestTailscaleTokenURL = "http://127.0.0.1:18086/token" }, "http://127.0.0.1:18086/token", nil},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS", func(c *config.Config) { c.AirlockTestKubernetesAddress = "127.0.0.1:18085" }, "127.0.0.1:18085", nil},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE", func(c *config.Config) { c.AirlockTestKubernetesTokenFile = "/run/stack/kubernetes/token" }, "/run/stack/kubernetes/token", nil},
 		{"BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE", func(c *config.Config) { c.AirlockTestKubernetesCAFile = "/run/stack/kubernetes/ca.crt" }, "/run/stack/kubernetes/ca.crt", nil},
@@ -194,6 +198,7 @@ func airlockTestSettings() []struct {
 		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", func(c *config.Config) { c.AirlockTestGitHubAPIHost = "api.github.test" }, "api.github.test", nil},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", func(c *config.Config) { c.ResultGrantTestSeconds = 2 }, "2", nil},
 		{"BROKER_TEST_SECOND", func(c *config.Config) { c.TestSecond = 50 * time.Millisecond }, "50ms", nil},
+		{"BROKER_TEST_GIVE_UP", func(c *config.Config) { c.TestGiveUp = clock.DeadlineAt(time.Time{}, false) }, "none", nil},
 		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", func(c *config.Config) { c.ProjectAccessTestFailureTTL = 50 * time.Millisecond }, "50ms", []string{"BROKER_PROJECT_ACCESS_URL=http://127.0.0.1:18084", "BROKER_PROJECT_ACCESS_TOKEN_FILE=/run/stack/token"}},
 		{"BROKER_PROXY_TEST_CA_URL", func(c *config.Config) { c.ProxyTestCAURL = "http://127.0.0.1:18082" }, "http://127.0.0.1:18082", pool},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", func(c *config.Config) { c.ProxyTestClockOffsetFile = "/run/stack/clock-offset" }, "/run/stack/clock-offset", nil},
@@ -291,7 +296,7 @@ func TestBrokerSchedulersUseTheConfiguredTimeUnit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			sweeper := newBrokerSweeper(tc.cfg, nil, nil, nil, nil, nil)
+			sweeper := newBrokerSweeper(tc.cfg, nil, nil, nil, nil)
 			if sweeper.Interval != tc.wantSweep {
 				t.Errorf("newBrokerSweeper().Interval = %s, want %s", sweeper.Interval, tc.wantSweep)
 			}
@@ -345,6 +350,45 @@ func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 	}
 	if len(m.Minters) != len(policy.Types) {
 		t.Errorf("request Machine has %d minters for %d types: %v", len(m.Minters), len(policy.Types), m.Minters)
+	}
+}
+
+// TestTheRequestMachineCarriesTheMintSources: the broker's request machine reads the
+// BROKER_SERVICE_ACCOUNT_MINT_SOURCES that config.Load parses into the policy configuration, the
+// map a release reads to hold a minting source's account (requests.Machine.GoogleMintSources).
+// Without it the release of a name with a minting source would mint while that account's token
+// lives. The control: a configuration with no minting source gives the machine none.
+func TestTheRequestMachineCarriesTheMintSources(t *testing.T) {
+	t.Parallel()
+	const source = "source-robot@example-project.iam.gserviceaccount.com"
+	secretFile := signInClientSecretFile(t)
+	for _, mintSources := range []string{"", "GCP_READER=" + source} {
+		cfg, err := config.Load(func(name string) string {
+			return map[string]string{
+				"BROKER_DATABASE_URL":                 "postgres://unused",
+				"BROKER_PUBLIC_URL":                   "https://secrets.internal.example",
+				"BROKER_MACHINE_LOGIN_URL":            "https://dispatch.example/credentials/machine",
+				"BROKER_SECRETS_PREFIX":               "example/agent-secrets/",
+				"BROKER_SECRETS_KMS_KEY_ARN":          "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+				"BROKER_SIGNIN_ISSUER":                testSignInIssuer,
+				"BROKER_SIGNIN_CLIENT_ID":             ciphertest.SignInClientID,
+				"BROKER_SIGNIN_CLIENT_SECRET_FILE":    secretFile,
+				"BROKER_SIGNIN_DOMAIN":                ciphertest.SignInDomain,
+				"BROKER_SERVICE_ACCOUNT_SECRETS":      "GCP_READER=reader-robot@example-project.iam.gserviceaccount.com",
+				"BROKER_SERVICE_ACCOUNT_MINT_SOURCES": mintSources,
+			}[name]
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{}
+		if mintSources != "" {
+			want["GCP_READER"] = source
+		}
+		m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		if !maps.Equal(m.GoogleMintSources, want) {
+			t.Errorf("with BROKER_SERVICE_ACCOUNT_MINT_SOURCES=%q the request Machine's GoogleMintSources = %v, want %v", mintSources, m.GoogleMintSources, want)
+		}
 	}
 }
 
@@ -483,6 +527,39 @@ func buildBrokerWithTestTimeUnit(t *testing.T) string {
 		Name:  "cipherd-test-time-unit",
 		Flags: []string{"-tags", "cipher_test_time_unit"},
 	})
+}
+
+func brokerGivingUp(t *testing.T) (binary, giveUp string) {
+	t.Helper()
+	return buildBrokerWithTestTimeUnit(t), giveUpLine(t)
+}
+
+func brokerGivingUpInCluster(t *testing.T) (binary, giveUp string) {
+	t.Helper()
+	return cmdtest.BuildCommand(t, cmdtest.Command{
+		Name:  "cipherd-test-time-unit",
+		Flags: []string{"-tags", "cipher_test_time_unit", "-ldflags", "-X github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster=on"},
+	}), giveUpLine(t)
+}
+
+func brokerGiveUp(t *testing.T) clock.Deadline {
+	end, bounded := testwait.GiveUpAt(t)
+	return clock.DeadlineAt(end.Add(wire.OAuthDeadline), bounded)
+}
+
+// The broker ends its read of a session's mail path 2 s (exchangeReadReserve) before the request's
+// deadline. So with a deadline at the test's give-up, a token request in the last 2 s before it is
+// answered `try_again`, although the database answers.
+func giveUpLine(t *testing.T) string {
+	return "BROKER_TEST_GIVE_UP=" + brokerGiveUp(t).String()
+}
+
+func TestATokenRequestAtTheTestsGiveUpHasItsWholeTimeInTheBroker(t *testing.T) {
+	t.Parallel()
+	end, _ := testwait.GiveUpAt(t)
+	if left, bounded := brokerGiveUp(t).Within(clocktest.New(end), wire.OAuthDeadline); bounded && left < wire.OAuthDeadline {
+		t.Errorf("a token request at the test's give-up has %s in the broker, want the %s that it has in production", left, wire.OAuthDeadline)
+	}
 }
 
 func refusedBrokerEnv(t *testing.T, env []string) []string {
@@ -683,11 +760,27 @@ func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 		case <-p.Exited:
 		case <-time.After(stopWait(t)):
 		}
+		if !t.Failed() {
+			return
+		}
+		if said := p.loggedErrors(); said != "" {
+			t.Logf("the errors that the broker at %s logged:\n%s", p.Addr, said)
+		}
 	})
 	if !options.NoWaitForListening {
 		p.AwaitListening(t)
 	}
 	return p
+}
+
+func (p *brokerProcess) loggedErrors() string {
+	var said strings.Builder
+	for line := range strings.Lines(p.Log()) {
+		if record, ok := logRecord(line); ok && record["severity"] == "ERROR" {
+			said.WriteString(line)
+		}
+	}
+	return said.String()
 }
 
 func (p *brokerProcess) Log() string {
@@ -789,7 +882,7 @@ func metricSamples(t *testing.T, addr, scrape, metric string) map[string]float64
 	return samples
 }
 
-func (p *brokerProcess) AwaitListening(t *testing.T) {
+func (p *brokerProcess) awaitListeningLine(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "the broker's listening line", func() (string, bool) {
 		if addr, boot, ok := listeningIn(p.Log()); ok {
@@ -807,6 +900,11 @@ func (p *brokerProcess) AwaitListening(t *testing.T) {
 		}
 		return p.Log(), false
 	})
+}
+
+func (p *brokerProcess) AwaitListening(t *testing.T) {
+	t.Helper()
+	p.awaitListeningLine(t)
 	testwait.Until(t, "the broker to publish a policy head", func() (string, bool) {
 		select {
 		case <-p.Exited:
@@ -929,8 +1027,7 @@ func refusedSecretEnv(t *testing.T, databaseURL string) []string {
 
 func TestMainLogsRealBoundAddress(t *testing.T) {
 	t.Parallel()
-	databaseURL := storetest.URL(t)
-	broker := startBroker(t, brokerOptions{Env: refusedSecretEnv(t, databaseURL)})
+	broker := startBroker(t, brokerOptions{Env: refusedSecretEnv(t, storetest.URL(t))})
 	addr, boot := broker.Addr, broker.Boot
 	refused := map[string]any{"severity": "ERROR", "name": "example/agent-secrets/untagged-key", "reason": "owner-tag-malformed", "owner": "", "first_load": true}
 	if lines := recordsWith(boot, policy.RefusedMessage, map[string]any{"name": "example/agent-secrets/untagged-key"}); len(lines) != 1 || !carries(lines[0], refused) {
@@ -951,10 +1048,6 @@ func TestMainLogsRealBoundAddress(t *testing.T) {
 	}
 
 	requireHealthy(t, addr)
-
-	if status, _, answer := broker.sessionReread(t, databaseURL, "SERVICE_KEY"); status != http.StatusOK || answer["served"] != true {
-		t.Fatalf("a session's reread of SERVICE_KEY = status %d, %v; want served, its owner a service BROKER_SERVICES registers", status, answer)
-	}
 }
 
 func TestTheBinaryLogsOneJSONObjectPerLine(t *testing.T) {
@@ -1017,8 +1110,8 @@ func TestTheBrokerServesItsMetricsOnAPortOfItsOwn(t *testing.T) {
 	if reads[`read="list"`] < 1 {
 		t.Fatalf("after its boot the broker counts %v store reads; want its boot's whole-namespace loads as read=\"list\"", reads)
 	}
-	if status, _, _ := broker.sessionReread(t, databaseURL, "SERVICE_KEY"); status != http.StatusOK {
-		t.Fatalf("a session's POST /v1/secrets/SERVICE_KEY/reread = %d; want 200", status)
+	if status, _, answer := broker.sessionReread(t, databaseURL, "SERVICE_KEY"); status != http.StatusOK || answer["served"] != true {
+		t.Fatalf("a session's reread of SERVICE_KEY = status %d, %v; want served, its owner a service BROKER_SERVICES registers", status, answer)
 	}
 	after := scrapeMetric(t, metricsAddr, "broker_policy_store_reads_total")
 	if after[`read="describe"`] != reads[`read="describe"`]+1 || after[`read="list"`] != reads[`read="list"`] {
@@ -1151,17 +1244,35 @@ func airlockEnv(t *testing.T) []string {
 	}
 }
 
+var strictProfileRefusals = []struct {
+	name, contents, refusal string
+}{
+	{
+		name:     "repeated profiles member",
+		contents: `{"generation":1,"profiles":[{"name":"EXAMPLE"}],"profiles":[]}`,
+		refusal:  `"profiles" is written more than once`,
+	},
+	{
+		name:     "declared kind collides with derived kind",
+		contents: `{"generation":1,"kinds":[{"name":"eqxample","hosts":["explicit.example.test"],"ways":["swap"]}],"profiles":[{"name":"EXAMPLE","proxy":{"hosts":["legacy.example.test"]}}]}`,
+		refusal:  `proxy derives kind "eqxample", which the file already declares`,
+	},
+}
+
 func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
 	missing := filepath.Join(t.TempDir(), "absent.json")
-	refused := func(t *testing.T, path string, want, absent []string) {
-		t.Helper()
-		out := runRefusedBroker(t, binary, append(airlockEnv(t),
+	envFor := func(t *testing.T, path string) []string {
+		return append(airlockEnv(t),
 			"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
 			"BROKER_PUBLIC_URL=https://secrets.internal.example",
 			"BROKER_PROFILES_FILE="+path,
-		)...)
+		)
+	}
+	refused := func(t *testing.T, path string, want, absent []string) {
+		t.Helper()
+		out := runRefusedBroker(t, binary, envFor(t, path)...)
 		if !strings.Contains(out, "BROKER_PROFILES_FILE") {
 			t.Fatalf("broker refused, but its output does not name BROKER_PROFILES_FILE: %s", out)
 		}
@@ -1185,9 +1296,9 @@ func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 		path string
 		want []string
 	}{
-		"a proxy block of a kind the kinds replaced, in a file of kinds": {
+		"an unsupported proxy block kind in a file of kinds": {
 			path: profilesFile(t, `{"kinds": [{"name": "deel", "hosts": ["api.deel.com"], "ways": ["swap"]}], "profiles": [{"name": "DEEL_API_KEY", "proxy": {"hosts": ["api.deel.com"], "kind": "gcp"}}]}`),
-			want: []string{"profiles[0]", "DEEL_API_KEY", "proxy is a proxy block, and a proxy block is no longer read", "declare the kind under kinds", "tag the source, DEEL_API_KEY, proxy="},
+			want: []string{"profiles[0]", "DEEL_API_KEY", "proxy.kind is", "gcp", "a proxy block's kind is"},
 		},
 		"a proxy block of a kind no block took, in a file of no kinds": {
 			path: profilesFile(t, `{"profiles": [{"name": "DEEL_API_KEY", "proxy": {"hosts": ["api.deel.com"], "kind": "gcp"}}]}`),
@@ -1228,6 +1339,22 @@ func TestMainRefusesAProfilesFileItCannotServe(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) { refused(t, c.path, c.want, nil) })
+	}
+	for _, c := range strictProfileRefusals {
+		t.Run(c.name, func(t *testing.T) {
+			path := profilesFile(t, c.contents)
+			exit, out := startRefusedBroker(t, binary, envFor(t, path))
+			if exit != 1 || strings.Contains(out, "broker listening") {
+				t.Fatalf("broker startup = exit %d, want exit 1 before listening: %s", exit, out)
+			}
+			fatal := recordsWith(out, "broker: fatal", nil)
+			if len(fatal) != 1 || !strings.Contains(fmt.Sprint(fatal[0]["error"]), c.refusal) {
+				t.Fatalf("broker startup refusal does not say %q: %s", c.refusal, out)
+			}
+			if detail := fmt.Sprint(fatal[0]["error"]); !strings.Contains(detail, "BROKER_PROFILES_FILE: "+path+": ") {
+				t.Fatalf("broker startup refusal does not name the profiles file %q: %s", path, out)
+			}
+		})
 	}
 	for _, c := range ruleHostRows {
 		t.Run("a host: "+c.name, func(t *testing.T) {

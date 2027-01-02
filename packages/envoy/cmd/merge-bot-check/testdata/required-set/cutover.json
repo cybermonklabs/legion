@@ -1,32 +1,32 @@
 {
   "repo": "acme/widgets",
+  "profile": "cutover",
+  "target": {
+    "ruleset_id": 12331919,
+    "branch": "main",
+    "ci_app_id": 15368,
+    "ci_check": "ci",
+    "merge_bot_app_id": 5341240
+  },
   "ruleset": {
     "id": 12331919,
-    "bypass_actors": [],
+    "name": "main",
+    "target": "branch",
+    "source_type": "Repository",
+    "source": "acme/widgets",
+    "enforcement": "active",
+    "conditions": {
+      "ref_name": {
+        "exclude": [],
+        "include": ["~DEFAULT_BRANCH"]
+      }
+    },
     "rules": [
       {
-        "type": "required_status_checks",
-        "parameters": {
-          "required_status_checks": [
-            {
-              "context": "ci-ok",
-              "integration_id": 15368
-            },
-            {
-              "context": "pr-title",
-              "integration_id": 15368
-            },
-            {
-              "context": "Dispatch verification",
-              "integration_id": 5341305
-            },
-            {
-              "context": "merge-bot",
-              "integration_id": 5341240
-            }
-          ],
-          "strict_required_status_checks_policy": false
-        }
+        "type": "deletion"
+      },
+      {
+        "type": "non_fast_forward"
       },
       {
         "type": "required_linear_history"
@@ -34,40 +34,180 @@
       {
         "type": "pull_request",
         "parameters": {
-          "allowed_merge_methods": ["squash"],
+          "required_approving_review_count": 1,
+          "dismiss_stale_reviews_on_push": false,
+          "required_reviewers": [],
           "require_code_owner_review": true,
-          "required_approving_review_count": 1
+          "dismissal_restriction": {
+            "enabled": false,
+            "allowed_actors": []
+          },
+          "require_last_push_approval": false,
+          "required_review_thread_resolution": false,
+          "require_extra_approval_for_unattributed_changes": true,
+          "allowed_merge_methods": ["squash"]
+        }
+      },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "strict_required_status_checks_policy": false,
+          "do_not_enforce_on_create": false,
+          "required_status_checks": [
+            {
+              "context": "ci",
+              "integration_id": 15368
+            },
+            {
+              "context": "merge-bot",
+              "integration_id": 5341240
+            },
+            {
+              "context": "merge-window",
+              "integration_id": 5341240
+            }
+          ]
         }
       }
     ],
-    "enforcement": "active"
+    "node_id": "RRS_lACqUmVwb3NpdG9yec5EXLt2zgC8K48",
+    "created_at": "2026-02-01T01:00:09.378Z",
+    "updated_at": "2026-12-25T16:00:00.000Z",
+    "current_user_can_bypass": "never",
+    "bypass_actors": [
+      {
+        "actor_id": 5,
+        "actor_type": "RepositoryRole",
+        "bypass_mode": "always"
+      }
+    ]
   },
-  "ci_workflow": {
-    "path": ".github/workflows/ci.yaml",
-    "ref": "main",
-    "sha": "958b0a80a9269d65f8d3b693de466e167ca5b95c",
-    "text": "on:\n  pull_request:\n    types: [opened, reopened, synchronize, ready_for_review]\n  merge_group:\n    types: [checks_requested]\n  workflow_dispatch:\njobs:\n  ci-ok:\n    # A condition that names merge_group is not a trigger.\n    if: github.event_name != 'merge_group'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: \"true\""
+  "before": {
+    "id": 12331919,
+    "name": "main",
+    "target": "branch",
+    "source_type": "Repository",
+    "source": "acme/widgets",
+    "enforcement": "active",
+    "conditions": {
+      "ref_name": {
+        "exclude": [],
+        "include": ["~DEFAULT_BRANCH"]
+      }
+    },
+    "rules": [
+      {
+        "type": "deletion"
+      },
+      {
+        "type": "non_fast_forward"
+      },
+      {
+        "type": "required_linear_history"
+      },
+      {
+        "type": "pull_request",
+        "parameters": {
+          "required_approving_review_count": 1,
+          "dismiss_stale_reviews_on_push": false,
+          "required_reviewers": [],
+          "require_code_owner_review": true,
+          "dismissal_restriction": {
+            "enabled": false,
+            "allowed_actors": []
+          },
+          "require_last_push_approval": false,
+          "required_review_thread_resolution": false,
+          "require_extra_approval_for_unattributed_changes": true,
+          "allowed_merge_methods": ["squash"]
+        }
+      },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "strict_required_status_checks_policy": false,
+          "do_not_enforce_on_create": false,
+          "required_status_checks": [
+            {
+              "context": "ci",
+              "integration_id": 15368
+            }
+          ]
+        }
+      }
+    ],
+    "node_id": "RRS_lACqUmVwb3NpdG9yec5EXLt2zgC8K48",
+    "created_at": "2026-02-01T01:00:09.378Z",
+    "updated_at": "2026-12-24T19:13:50.926Z",
+    "current_user_can_bypass": "never",
+    "bypass_actors": [
+      {
+        "actor_id": 5,
+        "actor_type": "RepositoryRole",
+        "bypass_mode": "always"
+      }
+    ]
   },
+  "main_rules_scope": { "repo": "acme/widgets", "branch": "main" },
+  "main_protection_scope": { "repo": "acme/widgets", "branch": "main" },
   "main_rules": [
     {
-      "type": "required_status_checks",
+      "type": "deletion",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "acme/widgets",
+      "ruleset_id": 12331919
+    },
+    {
+      "type": "non_fast_forward",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "acme/widgets",
+      "ruleset_id": 12331919
+    },
+    {
+      "type": "required_linear_history",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "acme/widgets",
+      "ruleset_id": 12331919
+    },
+    {
+      "type": "pull_request",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "acme/widgets",
       "ruleset_id": 12331919,
       "parameters": {
+        "required_approving_review_count": 1,
+        "dismiss_stale_reviews_on_push": false,
+        "required_reviewers": [],
+        "require_code_owner_review": true,
+        "dismissal_restriction": {
+          "enabled": false,
+          "allowed_actors": []
+        },
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false,
+        "require_extra_approval_for_unattributed_changes": true,
+        "allowed_merge_methods": ["squash"]
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "acme/widgets",
+      "ruleset_id": 12331919,
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "do_not_enforce_on_create": false,
         "required_status_checks": [
           {
-            "context": "ci-ok",
+            "context": "ci",
             "integration_id": 15368
-          },
-          {
-            "context": "pr-title",
-            "integration_id": 15368
-          },
-          {
-            "context": "Dispatch verification",
-            "integration_id": 5341305
           },
           {
             "context": "merge-bot",
+            "integration_id": 5341240
+          },
+          {
+            "context": "merge-window",
             "integration_id": 5341240
           }
         ]

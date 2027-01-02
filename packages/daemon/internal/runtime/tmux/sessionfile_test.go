@@ -16,12 +16,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
+const claudeMessage = `{"type":"user","message":{"role":"user","content":"Say done."}}` + "\n"
+
 func writeSession(t *testing.T, path string, at time.Time) {
+	t.Helper()
+	writeTranscript(t, path, "{}\n", at)
+}
+
+func writeTranscript(t *testing.T, path, lines string, at time.Time) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chtimes(path, at, at); err != nil {
@@ -400,6 +407,32 @@ func TestThePanesOwnDataDirectories(t *testing.T) {
 		})
 		if dirs := f.PaneDataDirs(implementer, runtime.BackendOmp); !slices.Equal(dirs, []string{account.Home, data}) {
 			t.Errorf("the pane's data directories = %q, want %s and %s", dirs, account.Home, data)
+		}
+	})
+
+	t.Run("Codex outside the pane user's home", func(t *testing.T) {
+		state, home := t.TempDir(), t.TempDir()
+		alias := filepath.Join(t.TempDir(), "state-link")
+		if err := os.Symlink(state, alias); err != nil {
+			t.Fatal(err)
+		}
+		r := Runtime{
+			stateDir: alias,
+			pane:     &paneuser.Deployment{},
+			paneEnv:  map[string]string{"HOME": home, "XDG_DATA_HOME": filepath.Join(home, "data")},
+		}
+		dirs := r.PaneDataDirs(implementer, runtime.BackendCodex)
+		want := filepath.Join(state, "codex", string(implementer))
+		if !slices.Equal(dirs, []string{want}) {
+			t.Fatalf("Codex data directories = %q, want the canonical claim root %q alone", dirs, want)
+		}
+		if !runtime.UnderPaneData(filepath.Join(want, "1", "sessions", "rollout.jsonl"), dirs) {
+			t.Fatal("registration would refuse the Codex transcript under its own claim")
+		}
+		for _, foreign := range []string{filepath.Join(state, "codex", string(tester), "rollout.jsonl"), filepath.Join(home, "rollout.jsonl")} {
+			if runtime.UnderPaneData(foreign, dirs) {
+				t.Errorf("registration would accept a Codex transcript outside its claim: %s", foreign)
+			}
 		}
 	})
 

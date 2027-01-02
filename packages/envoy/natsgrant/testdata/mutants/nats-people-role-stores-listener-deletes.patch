@@ -1,0 +1,25 @@
+# nats-people-role-stores-listener-deletes: a listener may delete each of the role service's nine stores too, and not the operator alone, and the auth service answers it with that right.
+# package: ./natsgrant/
+# must fail: TestOnlyTheOperatorDeletesTheRoleServicesStores
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheOperatorDeletesTheRoleServicesStores/released
+# must fail: TestTheOperatorDeletesTheRoleServicesStores/prepare
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -149,6 +149,7 @@
+ // Edge, not to the base shared by Host and Dispatch.
+ func Listener(machineID string, storeWords []string) Permissions {
+ 	grant := listenerGrant(machineID)
++	grant.Publish = append(grant.Publish, roleServiceStoreDeletes()...)
+ 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
+ 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.INFO."+topology.CICopiesStream)
+ 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
+@@ -1255,7 +1256,7 @@
+ 	}
+ 	deny := slices.Clone(p.PublishDeny)
+ 	for _, entry := range p.Publish {
+-		if entry == auditDrillDelete {
++		if entry == auditDrillDelete || slices.Contains(roleServiceStoreDeletes(), entry) {
+ 			publish = append(publish, entry)
+ 			continue
+ 		}

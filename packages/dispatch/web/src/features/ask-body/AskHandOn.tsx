@@ -1,15 +1,12 @@
-import { useQuery } from "@tanstack/react-query";
+import type { Ask } from "@legion/contracts";
 import { type ReactNode, useContext, useState } from "react";
-
-import { usersQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
 import { useHeldThroughAnswer } from "../../components/held-press";
-import { MultiSelect } from "../../components/MultiSelect";
+import { Timestamp } from "../../components/list/age";
+import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
 import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/classes";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
-import { askWaitingOnPerson } from "../inbox/list-row";
 import {
   type AskHandOnWrite,
   type AskHandOnWrites,
@@ -19,18 +16,14 @@ import {
 } from "../inbox/useAskHandOn";
 import {
   badgeReachHandlers,
-  badgeSelectBadge,
   badgeSelectPageBadge,
-  badgeSelectPageTrigger,
   badgeSelectPageWrapper,
-  badgeSelectTrigger,
   badgeSelectWrapper,
 } from "../issue/badge-select";
-import { ReferenceReadsHeld } from "../refs/reference-reads-held";
-import { Timestamp } from "../refs/Timestamp";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { ASK_HAND_ON_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
+import { handOnPeople } from "./hand-on-people";
 
 const NOBODY = Object.freeze({ label: ASK_HAND_ON_WORDS.nobody, value: "" });
 
@@ -96,23 +89,11 @@ function HandOnControl({
   write: AskHandOnWrite;
 }): ReactNode {
   const [wanted, setWanted] = useState(false);
-  const people = useQuery({
-    ...usersQuery(),
-    enabled: wanted,
-    subscribed: !useContext(ReferenceReadsHeld),
-  });
   const [open, setOpen] = useState(false);
   const page = usePageWords();
   const held = useHeldThroughAnswer(write.pending);
-  const waitingOn = askWaitingOnPerson(ask) ?? "";
-  const logins = (open ? (people.data ?? []) : [])
-    .map((user) => user.login)
-    .filter((login) => login !== assignee);
-  const others =
-    waitingOn === "" || waitingOn === assignee || logins.includes(waitingOn)
-      ? logins
-      : [waitingOn, ...logins];
-  const options = assignee === null ? others : [assignee, ...others];
+  const people = handOnPeople(ask, assignee);
+  const waitingOn = people.value;
   const handedOnBy = ask.asked_of_by ?? "";
   const handedOnAt = ask.asked_of_at ?? null;
   const tone = waitingOn === "" ? badgeLow : badgePrimary;
@@ -133,7 +114,7 @@ function HandOnControl({
     );
   return (
     <div
-      className={`mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs ${page === null ? textMutedOnSurface : pageQuietText}`}
+      className={`mt-2 flex flex-wrap items-center gap-x-1 gap-y-1 text-xs ${page === null ? textMutedOnSurface : pageQuietText}`}
     >
       {}
       <span
@@ -141,39 +122,27 @@ function HandOnControl({
         data-ask-hand-on={ask.id}
         {...badgeReachHandlers(() => setWanted(true))}
       >
-        <MultiSelect
+        <PeoplePicker
+          {...people}
           ariaDisabled={held}
-          chevron={false}
           disabledOption={NOBODY}
-          emptyMessage={people.isPending ? "Loading people…" : "Nobody matches that."}
-          error={people.isError ? "Could not load the people list." : null}
-          label={ASK_HAND_ON_WORDS.hand_to}
-          mode="single"
           onOpenChange={(next) => setOpen(next && !held)}
-          onPick={(login) => {
+          onPick={(login: string) => {
             if (held) return;
             if (login !== waitingOn) write.submit(login);
           }}
           open={open}
-          optionLabel={(login) =>
-            login === assignee ? `${login} ${ASK_HAND_ON_WORDS.assignee}` : login
-          }
-          options={options}
-          searchLabel="Search people"
-          triggerClassName={page === null ? badgeSelectTrigger : badgeSelectPageTrigger}
-          value={waitingOn}
+          triggerLook="bare"
+          wanted={wanted}
         >
-          <span
-            className={`${page === null ? badgeSelectBadge : badgeSelectPageBadge} ${badgeTone}`}
-            {...marks?.pageChrome}
-          >
+          <span className={`${badgeSelectPageBadge} ${badgeTone}`} {...marks?.pageChrome}>
             {write.pending
               ? ASK_HAND_ON_WORDS.handing_on
               : waitingOn === ""
                 ? ASK_HAND_ON_WORDS.asked_of_nobody
                 : askedOf}
           </span>
-        </MultiSelect>
+        </PeoplePicker>
       </span>
       {handedOnBy === "" || handedOnAt === null ? null : (
         <span

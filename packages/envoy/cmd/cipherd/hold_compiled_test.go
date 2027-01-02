@@ -60,7 +60,7 @@ func holdPlaces() []holdPlace {
 		{name: "introspection (POST /v1/oauth/introspect as Dispatch)", wiring: "exchangeConfig.Hold = holdGate", gated: true, probe: (*holdRig).introspectTheSessionToken},
 		{name: "an approval-page decision", wiring: "approval.Config's Hold: holdGate", gated: true, probe: (*holdRig).decideOnThePage},
 		{name: "an airlock request", wiring: "proxy.Options's Hold: holdGate", gated: true, probe: (*holdRig).askThroughTheAirlock},
-		{name: "a device-code redemption of a person Dispatch answers with no deadline", wiring: "hold.Config's RequireDeadline: cfg.HoldRequiresDeadline", deadline: true, probe: (*holdRig).redeemWithNoDeadline},
+		{name: "a device-code redemption of a person Dispatch answers with no deadline", wiring: "projectClient.RequireDeadline = cfg.HoldRequiresDeadline", deadline: true, probe: (*holdRig).redeemWithNoDeadline},
 	}
 }
 
@@ -187,7 +187,7 @@ func (r *holdRig) boot(t *testing.T, holdOn bool) {
 	}
 	r.booted = env
 	profiles := "BROKER_PROFILES_FILE=" + profilesFile(t, atGeneration(t, r.profiles, r.generation))
-	r.broker = startBroker(t, brokerOptions{Binary: r.f.binary, Env: append(slices.Clone(env), profiles)})
+	r.broker = startBroker(t, brokerOptions{Binary: r.f.served, Env: append(slices.Clone(env), profiles, r.f.giveUp)})
 	r.public.route(t, r.broker)
 	r.proxyAddr = airlockProxyAddr(t, r.broker)
 	r.client.UIToken = r.f.dispatchToken(t)

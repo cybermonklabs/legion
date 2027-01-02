@@ -171,7 +171,7 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 			return tscBuild(cleanCtx, compiler, root, true, steps.Clean)
 		})
 		if twin != "" {
-			out, removeErr := command(cleanCtx, filepath.Dir(twin), nil, "rm", "-rf", "--", twin)
+			out, removeErr := command(cleanCtx, run.Work{Step: "snapshot-remove"}, filepath.Dir(twin), nil, "rm", "-rf", "--", twin)
 			if removeErr == nil && out.Exit != 0 {
 				removeErr = fmt.Errorf("remove tsc twin %s exited %d: %s", twin, out.Exit, lastLines(out.Stderr, 20))
 			}
@@ -291,7 +291,7 @@ type tscConfig struct {
 }
 
 func tscConfigs(ctx context.Context, compiler, root string, programs []string) (map[string]tscConfig, error) {
-	return tscReadEach(ctx, compiler, root, programs, func(program string) []string {
+	return tscReadEach(ctx, compiler, root, programs, "show-config", func(program string) []string {
 		return []string{"--showConfig", "-p", program}
 	}, tscConfigParse)
 }
@@ -335,7 +335,7 @@ func tscChecked(programs []string, configs map[string]tscConfig) []string {
 }
 
 func tscListFiles(ctx context.Context, compiler, root string, programs []string) (map[string][]string, error) {
-	return tscReadEach(ctx, compiler, root, programs, func(program string) []string {
+	return tscReadEach(ctx, compiler, root, programs, "list-files", func(program string) []string {
 		return []string{"-p", program, "--listFilesOnly"}
 	}, func(_ string, stdout []byte) ([]string, error) { return tscListParse(stdout) })
 }
@@ -449,11 +449,11 @@ func tscEach[T any](items []T, fn func(i int, item T) error) error {
 	return nil
 }
 
-func tscReadEach[T any](ctx context.Context, compiler, root string, programs []string, args func(program string) []string, parse func(program string, stdout []byte) (T, error)) (map[string]T, error) {
+func tscReadEach[T any](ctx context.Context, compiler, root string, programs []string, step string, args func(program string) []string, parse func(program string, stdout []byte) (T, error)) (map[string]T, error) {
 	read := make([]T, len(programs))
 	err := tscEach(programs, func(i int, program string) error {
 		argv := args(program)
-		out, err := command(ctx, root, nil, "bun", append([]string{compiler}, argv...)...)
+		out, err := command(ctx, run.Work{Step: step, Program: program}, root, nil, "bun", append([]string{compiler}, argv...)...)
 		if err != nil {
 			return err
 		}
@@ -511,14 +511,14 @@ func tscBuild(ctx context.Context, compiler, root string, clean bool, programs [
 	if len(programs) == 0 {
 		return nil
 	}
-	args := []string{compiler, "-b"}
+	args, step := []string{compiler, "-b"}, "build"
 	if clean {
-		args = append(args, "--clean")
+		args, step = append(args, "--clean"), "clean"
 	} else {
 		args = append(args, "--noCheck")
 	}
 	args = append(args, programs...)
-	out, err := command(ctx, root, nil, "bun", args...)
+	out, err := command(ctx, run.Work{Step: step}, root, nil, "bun", args...)
 	if err != nil {
 		return err
 	}

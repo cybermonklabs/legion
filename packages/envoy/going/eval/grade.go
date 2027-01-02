@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -218,12 +219,15 @@ func (s *Store) readIssues(ctx context.Context, q Querier) error {
 	return nil
 }
 
+const sessionPost = `(c.direct_session_id is not null
+		or exists (select 1 from comment_mentions m where m.comment_id = c.id and m.target like 'session:%'))`
+
 func (s *Store) readComments(ctx context.Context, q Querier) error {
 	rows, err := q.Query(ctx, `
-		select id::text, coalesce(issue_key, ''), coalesce(artifact_id::text, anchor->>'artifact_id', ''), coalesce(ask_id::text, ''),
-		  author, body, coalesce(anchor->>'quote', ''), coalesce(anchor->>'block_id', ''), suggestion, resolved
-		from comments
-	`)
+		select c.id::text, coalesce(c.issue_key, ''), coalesce(c.artifact_id::text, c.anchor->>'artifact_id', ''), coalesce(c.ask_id::text, ''),
+		  c.author, c.body, coalesce(c.anchor->>'quote', ''), coalesce(c.anchor->>'block_id', ''), c.suggestion, c.resolved
+		from comments c
+		where not `+sessionPost)
 	if err != nil {
 		return fmt.Errorf("eval: read the comments: %w", err)
 	}
@@ -254,7 +258,13 @@ func (s *Store) readComments(ctx context.Context, q Querier) error {
 }
 
 func (s *Store) readMessages(ctx context.Context, q Querier) error {
-	rows, err := q.Query(ctx, `select id::text, coalesce(issue_key, ''), coalesce(target, ''), author, body from messages`)
+	rows, err := q.Query(ctx, `
+		select c.id::text, coalesce(c.issue_key, ''),
+		  coalesce('session:' || c.direct_session_id,
+		    (select min(m.target) from comment_mentions m where m.comment_id = c.id and m.target like 'session:%'), ''),
+		  c.author, c.body
+		from comments c
+		where `+sessionPost)
 	if err != nil {
 		return fmt.Errorf("eval: read the messages: %w", err)
 	}
@@ -277,7 +287,8 @@ func (s *Store) readMessages(ctx context.Context, q Querier) error {
 }
 
 func (s *Store) readAsks(ctx context.Context, q Querier) error {
-	rows, err := q.Query(ctx, `select id::text, coalesce(issue_key, ''), coalesce(artifact_id::text, ''), question, state, answer from asks`)
+	rows, err := q.Query(ctx, `select a.id::text, coalesce(a.issue_key, ''), coalesce(a.artifact_id::text, ''), a.question, a.row_state, a.row_answer
+		from `+askrows.Unchecked(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Question, askrows.RowState, askrows.RowAnswer)+` a`)
 	if err != nil {
 		return fmt.Errorf("eval: read the asks: %w", err)
 	}
@@ -861,7 +872,7 @@ func (r *documentReading) blockSpans(block StoredBlock) ([]textSpan, error) {
 }
 
 func blockPlaces(text string, schemaVersion int) ([]pmdoc.BlockOffset, error) {
-	if err := pmdoc.AdmitDeclared(schemaVersion); err != nil {
+	if err := pmdoc.AdmitDeclared(schemaVersion, text); err != nil {
 		return nil, fmt.Errorf("eval: read the blocks of the document's newest version: %w", err)
 	}
 	tree, err := pmdoc.Parse(text)

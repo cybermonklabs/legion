@@ -60,7 +60,6 @@
 ["TestADropNoAnswerDecidedLeavesARunOfGiveBacksOpen"]	270
 ["TestADurableHealthReadLostWithItsConnectionIsUnhealthy"]	270
 ["TestADurableMessageOnAPrivateSubjectAStoredRowNamesReachesNoOtherSession"]	270
-["TestADurableRecordNamingAnotherOwnersConsumerIsRefused"]	270
 ["TestADurableSkipsAPrivateSubjectFollowedByAStoppedRow"]	270
 ["TestADurableSkipsFollowedMessagesAfterTheIntervalsWakeIsStored"]	270
 ["TestADurableTheServerRemovedTakesNoMessageStoredBeforeItsCreateAgain"]	270
@@ -83,7 +82,6 @@
 ["TestAFrameTakenAtItsFirstDeliveryWritesNoRefusedFrameLine"]	270
 ["TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed"]	270
 ["TestAFrameTheReplicaRefusesLeavesNothingOnItsPerson"]	270
-["TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew"]	270
 ["TestAFreshModeSessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsKeptTopics"]	270
 ["TestAFreshPlanThatDiffersFromTheKeptRowTakesTheFullPath"]	270
 ["TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant"]	270
@@ -119,7 +117,6 @@
 ["TestAHandoverWhoseHolderLookupFailedSaysSoWhereItsWalkDrainedTheLane"]	270
 ["TestAHeartbeatWhoseKnownRecordLacksItsScopeTakesTheFullPath"]	270
 ["TestAHeartbeatWithAMovedResumePointIsUnchanged"]	270
-["TestAHolderReadThatFailedNamesNoHolderThePrivateRuleMayHide"]	270
 ["TestAHolderThatRegistersDuringTheStaleEpisodeIsHandedItsKeptLaneAtOnce"]	270
 ["TestAHolderTheLookupReadsLapsedIsNoLongerRenewedForASameSessionClaim"]	270
 ["TestAHolderThePrivateRuleHidesIsNamedByNoRefusalSendOrLapsedRead"]	270
@@ -167,7 +164,6 @@
 ["TestALegionRegistryRecordThatDoesNotDecodeIsAServerError"]	270
 ["TestAListenerRequiresABrokerTokenOffLoopbackWithoutTheFlag"]	270
 ["TestAListenerStartsAndServesWithTheKnownSessionBucketMissing"]	270
-["TestAListenerThatCannotOpenItsSessionConsumersEndsItsStart"]	270
 ["TestAListenerThatNeverHeldTheConsumerGrantKeepsNoObservedDelete"]	270
 ["TestAListenerThatRequiresABrokerTokenRefusesEveryOtherCredential"]	270
 ["TestAListenerWarnsWhenTheBucketAgeIsShort"]	270
@@ -214,8 +210,6 @@
 ["TestAPausedProbeWhoseConsumerReadFailsKeepsTheConsumerAndBacksOff"]	270
 ["TestAPlainRolePublishWithNoLiveHolderMakesNoLeaderRead"]	270
 ["TestAPodClaimWithNoProcessGoesToThePodsFirstRegistration"]	270
-["TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt"]	270
-["TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused"]	270
 ["TestAPrivateFrameIsGivenBackToASessionWhoseCredentialNoWriteRecorded"]	270
 ["TestAPrivateHoldRechecksTheListBeforeEachDecision"]	270
 ["TestAPrivateProjectsInterestsAreHiddenFromATokenThatDoesNotNameIt"]	270
@@ -239,7 +233,6 @@
 ["TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt"]	270
 ["TestAPublishToARoleNoClaimCanNameIsRefusedAndKeepsNothing"]	270
 ["TestAPublishToARoleTopicCarriesNeitherCount"]	270
-["TestAPublishToTheListenersKeptLaneIsRefused"]	270
 ["TestAPublishWhoseBudgetEndsDuringAHeldReconnectHandshakeIsAnsweredAtItsBudget"]	270
 ["TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused"]	270
 ["TestAPublishWithKeepFalseToALapsedClaimIsRefusedAndKeepsNothing"]	270
@@ -401,7 +394,6 @@
 ["TestARoleWakeNamesAKeptMessageOnlyAfterItsCopyIsStored"]	270
 ["TestARouteBoundIsExactAtProductionsBudgetAndScalesWithATestBuildsBudget"]	270
 ["TestARunningCopyFollowsTheBucketItsLoopReads"]	270
-["TestASIGTERMDuringAStartBindTheServerDoesNotAnswerStopsTheListener"]	270
 ["TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal"]	270
 ["TestASecondProcessOfOneSessionIdIsRefusedTheRoleWhileTheHoldersClaimIsRenewed"]	270
 ["TestASecondProcessOfOneSessionIdTakesTheRoleOnceTheClaimsRenewalIsOlderThanTheWindow"]	270
@@ -410,7 +402,6 @@
 ["TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRead"]	270
 ["TestASendIsStoredForAStalledSessionAndRefusedForAGoneOne"]	270
 ["TestASendPastAWithdrawnFrameReadsInAWindowOfItsOwn"]	270
-["TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry"]	270
 ["TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy"]	270
 ["TestASendToAPrivateProjectsSessionIsRefusedToATokenThatDoesNotNameIt"]	270
 ["TestASendToASessionNeitherStoreKnowsIsTheNotFound"]	270
@@ -475,7 +466,6 @@
 ["TestATakeoverCopyIsClassifiedByItsOwnKeyAfterEveryMove"]	270
 ["TestATakeoverCopyOfADaemonsMessageNobodyTakesEndsWithOneDeadLetter"]	270
 ["TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess"]	270
-["TestATakeoverFaultNamesNoHolderTheCallerMayNotSee"]	270
 ["TestATakeoverNarrowsTheFormerHolderWhileTheRoleCopyIsBehind"]	270
 ["TestATakeoverNarrowsTheFormerHoldersFilterAtOnce"]	270
 ["TestATakeoverRecordEndsWithinItsLifeWhilePassesKeepRunning"]	270
@@ -493,7 +483,6 @@
 ["TestAWakeReportTheGrantRefusesIsGivenUpAtOnce"]	270
 ["TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket"]	270
 ["TestAWebhookListenerCreatesClickHousesDurableAndNeverChangesIt"]	270
-["TestAWebhookListenerUnderTheListenerGrantEndsItsStartNamingTheRefusal"]	270
 ["TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame"]	270
 ["TestAWithheldEventIsAcknowledgedOnlyOnceItsGapMarkIsStored"]	270
 ["TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted"]	270
@@ -513,7 +502,6 @@
 ["TestAnEdgeFollowsOnlyTheSessionsOwnAgentSubject"]	270
 ["TestAnEdgeGrantsNoScopeToARecordNamingNoKey"]	270
 ["TestAnEdgeHoldsThePlanItMakesAgainAfterAConflict"]	270
-["TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly"]	270
 ["TestAnEdgeListenerKeepsNoRoleMessageAndHandsNoKeptLaneOver"]	270
 ["TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled"]	270
 ["TestAnEdgeListenerPublishesNoDeliveryExceptionItsGrantDoesNotHold"]	270
@@ -541,7 +529,6 @@
 ["TestAnEdgeSendNamesItsOwnSession"]	270
 ["TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration"]	270
 ["TestAnEdgeWritesNoLegionAgentEntry"]	270
-["TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder"]	270
 ["TestAnExpiredTakeoverFinishesWhenItsLastForwardDisappears"]	270
 ["TestAnExpiredTakeoverOfAnEmptySubjectFinishesWithoutAPIErrors"]	270
 ["TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWithoutTheHandoff"]	270
@@ -561,7 +548,6 @@
 ["TestAnUnchangedRegistrationWhoseEntryWriteIsSentAgainCountsOnce"]	270
 ["TestAnUnconfirmedFilterWriteOnAnotherListenerSendsTheNextHeartbeatToTheFullPath"]	270
 ["TestAnUnlistedGoogleIdentityIsRefused"]	270
-["TestAnUnreadableRoleFrameIsNamedInAFewDozenBytes"]	270
 ["TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain"]	270
 ["TestAnUnsubscribeNamingTheClaimsProcessFreesTheRoleAndRemovesItsTopics"]	270
 ["TestAnUnsubscribeThatDoesNotNameTheClaimsProcessFreesNoRole"]	270
@@ -571,12 +557,7 @@
 ["TestAnsweredConsumerOperationsKeepTheGrantAnswer"]	270
 ["TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt"]	270
 ["TestAuditAPublishToALegionRoleWithNoEntryIsStillKeptForItsNextHolder"]	270
-["TestBindListenerDurableBindsWithinOneIntervalOfRelease"]	270
-["TestBindListenerDurableEndsAtTheGrantsRefusal"]	270
-["TestBindListenerDurablePassesARefusalThrough"]	270
-["TestBindListenerDurableStopsWhenTheContextEnds"]	270
 ["TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFiveThousandOtherSessionsClaims"]	270
-["TestBoundDurableConsumerIsNotStolen"]	270
 ["TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames"]	270
 ["TestCausesInOneIntervalCostOneList"]	270
 ["TestCheckSelfHealth_HealthyReturnsNil"]	270
@@ -594,11 +575,6 @@
 ["TestDeleteSessionHandler_RefusesAMomentThatIsNotMilliseconds"]	270
 ["TestDeregistrationOfAnotherInstanceKeepsTheSessionConsumer"]	270
 ["TestDeregistrationOfTheSessionsOwnInstanceDeletesItsConsumer"]	270
-["TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled"]	270
-["TestDispatchClientSendFrameModeIsGuardedEndToEnd"]	270
-["TestDispatchMentionResolvesASessionTheCacheHasNotRefilled"]	270
-["TestDispatchQueuesATargetedMessageForASessionNoStoreHolds"]	270
-["TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills"]	270
 ["TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp"]	270
 ["TestDurableConsumerSurvivesUnsubscribe"]	270
 ["TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing"]	270
@@ -615,9 +591,7 @@
 ["TestEveryAdmittedRequestCountsItsCredential"]	270
 ["TestEveryCauseOfAFullRegistrationTakesTheFullPath"]	270
 ["TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers"]	270
-["TestEveryFreshModeDurableCallLostWithItsConnectionRecovers"]	270
 ["TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss"]	270
-["TestEveryReaderFindsTheCurrentName"]	270
 ["TestEveryWakeReportCrossesTheBusAsAValidEnvelope"]	270
 ["TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget"]	270
 ["TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer"]	270
@@ -662,7 +636,6 @@
 ["TestListenerProxyPortPreservesCloseWrite"]	270
 ["TestListenerProxyPortRejectsMissingHeaderBeforeHTTP"]	270
 ["TestListenerProxyPortUsesInheritedHostAndSharesAPI"]	270
-["TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles"]	270
 ["TestListenerRecordsEverySendAndPublishRequest"]	270
 ["TestListenerRefusesAListenFDThatIsNotASocketAndBindsNothing"]	270
 ["TestListenerRefusesInvalidOrOccupiedProxyPort"]	270
@@ -686,7 +659,6 @@
 ["TestNoBrokerTokenWritesTheLegionAgentRegistry"]	270
 ["TestNoCallCleanupPreservesTheConsumerGrantAnswer"]	270
 ["TestNoConsumerCleanupRemainsIdempotent"]	270
-["TestNoConsumerNameIsCreatedTwice"]	270
 ["TestNoKeptRoleCopyOrPublishAnswerCarriesAKeepKey"]	270
 ["TestNoPrivateStreamSubjectRaisesAFollowedWake"]	270
 ["TestOlderClientEdgeRefusalNamesItsShortTopic"]	270
@@ -706,7 +678,6 @@
 ["TestPublishHandler_ReportsRoleHolderOnlyWhenLive"]	270
 ["TestPublishRouteRefusesADeliveryModeTheHolderDoesNotAdvertise"]	270
 ["TestRaisingTheStreamMovesTheListenersDurableToThreeCopies"]	270
-["TestReachesProjectReadsEachFamilyAProjectIsNamedIn"]	270
 ["TestRebuildingALostDurableConsumerReplacesItsSubscription"]	270
 ["TestReconnectHandOverFailureNamesItsCause"]	270
 ["TestReconnectRouteBudgetsFitTheClientAttempt"]	270
@@ -736,14 +707,11 @@
 ["TestRoleSetConcurrentClaimsOfOneRoleAnswerOnlyWhatTheRouteDocuments"]	270
 ["TestRoleSetHandlerSoftClaimPredecessorInstance"]	270
 ["TestRoleSetHandler_SetsRole"]	270
-["TestRunSelfHealthMonitor_CountsADisconnectedProbeAfterARebuild"]	270
-["TestRunSelfHealthMonitor_DisconnectedFailuresDoNotAccumulateAcrossRecoveries"]	270
 ["TestRunSelfHealthMonitor_ExitsAfterThreeRebuildsThatLeaveAFault"]	270
 ["TestRunSelfHealthMonitor_KeepsRunningThroughFaultsEachRebuildRepairs"]	270
 ["TestRunSelfHealthMonitor_RebuildsTerminalWatcher"]	270
 ["TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing"]	270
 ["TestRunSelfHealthMonitor_TakesNoTickOnceStopped"]	270
-["TestSIGTERMStopsSelfHealthRebuildDuringUnansweredBind"]	270
 ["TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected"]	270
 ["TestSendAnswersServiceUnavailableWhileTheBusIsUnreachable"]	270
 ["TestSendHandlerRefusesAModeThatIsNotADeliveryMode"]	270
@@ -807,12 +775,7 @@
 ["TestSubscribeHandler_RejectsEmptySessionID"]	270
 ["TestTaskSubagentDirectSend"]	270
 ["TestTaskSubagentDirectSendRejectsSpecialRoutes"]	270
-["TestTheAbsenceCensusSettingIsOffUnlessItNamesBothMachines"]	270
-["TestTheBindLogsTheSentinelsRefusalOncePerChange"]	270
 ["TestTheBucketReadsRunTogetherAndEndWithTheirContext"]	270
-["TestTheCILaneCheckHoldsARedeliveryPastTheWindowToBeStoredAnew"]	270
-["TestTheCILaneStartEndsAtItsHangGuard"]	270
-["TestTheCILaneStartEndsAtOnceOnARefusedRead"]	270
 ["TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared"]	270
 ["TestTheCILaneStartLogsAKeptCreateTheHubHoldsAtOtherSettingsAsADifference"]	270
 ["TestTheCILaneStartReadsAgainAfterAReadThatFailed"]	270
@@ -820,7 +783,6 @@
 ["TestTheConsumerHoldSendsNoReceipt"]	270
 ["TestTheConsumerReadComparesTheSessionsCurrentFloor"]	270
 ["TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies"]	270
-["TestTheDurableCreatorNamesAsTheFamilyTable"]	270
 ["TestTheFanoutReportsARefusalOfASessionOnConsumerDelivery"]	270
 ["TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo"]	270
 ["TestTheFilteredRoutesAnswerNothingOfAProjectTheTokenDoesNotSee"]	270
@@ -835,7 +797,6 @@
 ["TestTheInterestListAnswersTheRowsThatFollowASubject"]	270
 ["TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget"]	270
 ["TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests"]	270
-["TestTheKeptDeliveryRetentionsHourIsTheKeepWindow"]	270
 ["TestTheKeptLaneSweepHandsACopyToAHolderWhileTheSessionsCopyIsBehind"]	270
 ["TestTheLastDeliveryAfterAnUnansweredRecordReadOffersTheHandoff"]	270
 ["TestTheLegionDaemonsRegistryWritesAreTakenByTheRealMux"]	270
@@ -854,13 +815,11 @@
 ["TestTheListenerStartEndsAtTheCredentialBound"]	270
 ["TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects"]	270
 ["TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat"]	270
-["TestTheListenersStoredDurableNeedsNoCorrection"]	270
 ["TestTheListsMakeNoNATSReadWhileNATSStalls"]	270
 ["TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt"]	270
 ["TestTheMonitorOpensAKnownSessionStoreWhoseBucketCameBack"]	270
 ["TestTheNextWalkStartsAtTheOldestCopyAnyLaneHoldsItAt"]	270
 ["TestTheOpenTailnetEntranceNamesEachCallerItAdmitsWithNoCredential"]	270
-["TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote"]	270
 ["TestThePrivateFrameVerdict"]	270
 ["TestThePrivateRoleFrameGateRunsAfterTheClaimRead"]	270
 ["TestThePrivateTopicRuleOfATokenNamingINFRA"]	270
@@ -881,7 +840,6 @@
 ["TestTheRoleReadAnswersItsProjectsAnsweringFlagWithOrWithoutAnEntry"]	270
 ["TestTheRoleReaperWhoseSessionCacheTrailsTheBucketKeepsAFreshClaim"]	270
 ["TestTheRouteRaisesOneExceptionWhereItRefusesARoleSend"]	270
-["TestTheSelfHealthMonitorRebindsARecreatedDurable"]	270
 ["TestTheSelfHealthProbeFailsWhileTheRoleLaneIsRefusedAndStopsOnceItIsBack"]	270
 ["TestTheSelfHealthProbeLogsNothingForAHealthyRoleLane"]	270
 ["TestTheSendRouteTakesDispatchsSourceFromDispatchAlone"]	270
@@ -895,7 +853,6 @@
 ["TestTheSessionsQueryRefusesMoreIdsThanItsBound"]	270
 ["TestTheSessionsRouteAndItsGaugeKeepASessionLiveAtTheStaleEpisodesStart"]	270
 ["TestTheSharedTokenAndTheOpenPathWarnOnceAMinute"]	270
-["TestTheStoresFollowAConnectionReplacedWhileTheDurableIsHeld"]	270
 ["TestTheSuccessorsRouteFollowsAChainOfAnyLength"]	270
 ["TestTheSuccessorsRouteNamesTheSessionsThatReplacedASession"]	270
 ["TestTheSweepDeletesNothingWhileAnotherTaskHoldsTheDurableBinding"]	270

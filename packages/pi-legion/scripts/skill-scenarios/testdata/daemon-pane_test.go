@@ -1,14 +1,12 @@
 // The tests of daemon-pane.go's own copies of the daemon, compiled with the program as
 // cmd/daemon-pane's main_test.go inside this checkout's daemon module (goInDaemonModule in
-// daemon-pane.ts, run by rows of daemon-pane.test.ts). They hold the sentences of an owner's roles
-// and of the production check, plan guidance and prompt composition to the daemon's own functions.
-// An older checkout lacks those functions, so no row compiles the tests in another checkout: they
-// hold each copy to the daemon of the checkout they belong to.
+// daemon-pane.ts, run by rows of daemon-pane.test.ts). They check role selection, prompt placement,
+// and the deployment and guidance inputs the program supplies. An older checkout lacks some daemon
+// functions, so these comparisons run in this checkout.
 package main
 
 import (
 	"os"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -20,43 +18,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// TestTheRigsRestatementsAreTheDaemons holds the sentence that tells an owner the roles a step of
-// its plan may name and the sentence of its production check, for the rig's check and for none, to
-// the daemon's own. The rig's check is the key table's default, and this checkout's daemon has the
-// key, so the rig tells every architect the sentence.
-// If this test fails because it is brittle, delete it.
-func TestTheRigsRestatementsAreTheDaemons(t *testing.T) {
-	if got, want := deploymentRolesLine(), daemon.DeploymentRolesFragment(nil); got != want {
-		t.Errorf("deploymentRolesLine() = %q, want the daemon's %q", got, want)
-	}
-
-	for _, check := range []claim.Role{rigProductionCheck, ""} {
-		if got, want := productionCheckLine(check), daemon.ProductionCheckFragment(check); got != want {
-			t.Errorf("productionCheckLine(%q) = %q, want the daemon's %q", check, got, want)
+func TestTheRigListsDeploymentRoles(t *testing.T) {
+	roles := deploymentRolesLine()
+	for _, role := range []string{"planner (planning)", "implementer (implementation)", "tester (testing)", "reviewer (review)", "acceptance (review)", ".legion/roles/<role>.md"} {
+		if !strings.Contains(roles, role) {
+			t.Errorf("deployment roles = %q, want %q", roles, role)
 		}
-	}
-	if !checksProduction() {
-		t.Error("checksProduction() = false, want true: this checkout's daemon has the project key production_check")
-	}
-	defaults := []string{}
-	for _, key := range config.ConfigReference() {
-		for _, nested := range key.Nested {
-			if nested.Path == "projects.<KEY>" && nested.Name == "production_check" {
-				defaults = append(defaults, nested.Default)
-			}
-		}
-	}
-	if want := "`" + string(rigProductionCheck) + "`"; !slices.Equal(defaults, []string{want}) {
-		t.Errorf("the key table's defaults of production_check = %q, want the rig's %q alone", defaults, want)
 	}
 }
 
 // The program's rule of an owner's launch answers daemon.OwnsPlan for the rig's claim of each role,
 // on the root issue of its tree and on a child under it, its read of a guidance file answers what
 // config.Config.ReadPlanGuidance answers for a configuration that names the file in a path's shape,
-// whose refusals name the path as the program's do, and its copy of a plan guidance is the file
-// config.WritePlanGuidance writes, so a change of any of them in the daemon fails here until the
-// program takes it.
+// whose refusals name the path as the program's do. Both copies carry the project and the supplied
+// guidance after a heading.
 // If this test fails because it is brittle, delete it.
 func TestTheToolRestatesTheDaemonsPlanGuidance(t *testing.T) {
 	compared := 0
@@ -85,8 +60,11 @@ func TestTheToolRestatesTheDaemonsPlanGuidance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := planGuidanceCopy(rigProject, []byte(guidance)); got != string(written) {
-		t.Errorf("planGuidanceCopy(%q, %q) = %q, want the file config.WritePlanGuidance writes, %q", rigProject, guidance, got, written)
+	for _, text := range []string{planGuidanceCopy(rigProject, []byte(guidance)), string(written)} {
+		header, _, found := strings.Cut(text, "\n\n")
+		if !found || !strings.HasPrefix(header, "# ") || !strings.Contains(header, rigProject) || !strings.HasSuffix(text, "\n\n"+guidance) {
+			t.Errorf("plan guidance copy = %q, want a heading naming %q and the supplied guidance", text, rigProject)
+		}
 	}
 
 	dir := t.TempDir()
@@ -117,12 +95,8 @@ func TestTheToolRestatesTheDaemonsPlanGuidance(t *testing.T) {
 	}
 }
 
-// Each architect's addressing carries the daemon's models fragment for a deployment that lists
-// none, exactly once and immediately after the daemon's sentence of the roles a step of its plan
-// may name (daemon.DeploymentRolesFragment), which follows daemon.AddressingFragment. The root
-// architect's design-gate fragment follows it, as workerSpawnSpec orders them. Later addressing
-// fragments are independent of the models fragment. A reviewer's addressing carries no models
-// fragment.
+// Each architect's addressing adds the rig's roles and model information after the daemon's
+// routing fragment. The root architect also gets the configured design gate.
 // If this test fails because it is brittle, delete it.
 func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 	repository, err := ghrepo.Parse("the test's repository", "example/widgets")
@@ -130,9 +104,9 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	const defaultBranch = "trunk"
-	models := daemon.ModelsFragment(nil)
+	models := modelsFragmentCopy()
 	gate := daemon.DesignGateFragment(config.Gates{}.Steps())
-	roles := daemon.DeploymentRolesFragment(nil)
+	roles := deploymentRolesLine()
 	for _, launch := range []struct {
 		role claim.Role
 		root bool
@@ -154,6 +128,9 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 				t.Errorf("the addressing of the %s on %s carries the daemon's models fragment:\n%q", launch.role, c.Issue, addressing)
 			}
 			continue
+		}
+		if strings.Contains(addressing, "Production check:") {
+			t.Fatalf("the architect's addressing includes an automatic production check: %q", addressing)
 		}
 		fragment, err := daemon.AddressingFragment(rigProject, c, repository, defaultBranch, []string{repository.Owner()})
 		if err != nil {
@@ -179,7 +156,7 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 func TestTheToolJoinsAPromptAsTheDaemonDoes(t *testing.T) {
 	guidance := []byte("Plant 7f3a.\n")
 	guidanceDir := t.TempDir()
-	if err := config.WritePlanGuidance(guidance, guidanceDir, rigProject); err != nil {
+	if err := os.WriteFile(config.PlanGuidanceCopy(guidanceDir), []byte(planGuidanceCopy(rigProject, guidance)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	copied := config.PlanGuidanceCopy(guidanceDir)

@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -17,28 +18,43 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-var ptraceScopeFile = "/proc/sys/kernel/yama/ptrace_scope"
+const ptraceScopeFile = "/proc/sys/kernel/yama/ptrace_scope"
 
-var peerProc = "/proc"
+func (c Config) traceScopeFile() string { return cmp.Or(c.ptraceScopeFile, ptraceScopeFile) }
 
-var launcherExecutable = func() (string, error) { return os.Readlink("/proc/self/exe") }
+const peerProc = "/proc"
 
-func requireTraceScope() error {
-	raw, err := os.ReadFile(ptraceScopeFile)
+func (c Config) ownExecutable() (string, error) {
+	if c.launcherExecutable != nil {
+		return c.launcherExecutable()
+	}
+	return os.Readlink("/proc/self/exe")
+}
+
+func requireTraceScope(path string) error {
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("the session writer token needs %s to read 1 or more, and it cannot be read: %v", ptraceScopeFile, err)
+		return fmt.Errorf("the session writer token needs %s to read 1 or more, and it cannot be read: %v", path, err)
 	}
 	text := strings.TrimSpace(string(raw))
 	if scope, err := strconv.Atoi(text); err != nil || scope < 1 {
 		return fmt.Errorf("the session writer token needs %s to read 1 or more, and it reads %q:"+
-			" a process of the role could then trace the agent and use its connection to the session database", ptraceScopeFile, text)
+			" a process of the role could then trace the agent and use its connection to the session database", path, text)
 	}
 	return nil
 }
 
 const PiLegionRoot = "/opt/legion/pi-legion"
 
-const AgentPreloadModule = PiLegionRoot + "/preload/not-dumpable.ts"
+const AgentPreloadModule = imageFiles + "bin/not-dumpable.ts"
+
+func CheckAgentPreload(module string) error {
+	file, err := os.Open(module)
+	if err != nil {
+		return fmt.Errorf("the module that a microVM pod preloads into its agent cannot be read: %w", err)
+	}
+	return file.Close()
+}
 
 func agentPreloadEnv(env []string, preloads bool) []string {
 	env = shimwire.WithoutEnv(env, shimwire.AgentPreloadVariable, shimwire.NotDumpableParentVariable)
@@ -52,7 +68,8 @@ type sessionPeer struct {
 	m                 *manager
 	generation        uint64
 	launcher          int
-	claude            bool
+	launcherOnly      bool
+	overACP           bool // the launcher speaks to the agent itself, so no shim is between it and role-init
 	proc, shim, agent string
 
 	mu    sync.Mutex
@@ -62,16 +79,20 @@ type sessionPeer struct {
 }
 
 func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*sessionPeer, error) {
-	p := &sessionPeer{m: m, generation: command.Generation, launcher: os.Getpid(), proc: peerProc}
+	p := &sessionPeer{m: m, generation: command.Generation, launcher: cmp.Or(m.cfg.selfPID, os.Getpid()), proc: cmp.Or(m.cfg.peerProc, peerProc)}
 	agent, err := resolveAgentExecutable(command, env)
 	if err != nil {
 		return nil, err
 	}
 	if agent == "" {
-		p.claude = true
+		p.launcherOnly = true
 		return p, nil
 	}
-	shim, err := launcherExecutable()
+	if command.Agent != nil {
+		p.overACP, p.agent = true, agent
+		return p, nil
+	}
+	shim, err := m.cfg.ownExecutable()
 	if err != nil {
 		return nil, fmt.Errorf("read the launcher's own executable, which a role's shim runs: %v", err)
 	}
@@ -79,17 +100,23 @@ func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*
 	return p, nil
 }
 
+// resolveAgentExecutable gives the file that the process of Oh My Pi runs, or "" for another program, whose
+// session only the launcher writes.
 func resolveAgentExecutable(command shimwire.LauncherStart, env []string) (string, error) {
-	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" {
+	executable, named := command.AgentExecutable, "start with the session writer token must name the agent's executable (agentExecutable), and this start names none"
+	switch order := command.Agent; {
+	case order != nil && order.Program == shimwire.AgentProgramOhMyPi:
+		executable, named = order.Executable, "order must name Oh My Pi's own file (agent.executable), and this one names none"
+	case order != nil, shimwire.EnvValue(env, claudelaunch.SessionVariable) != "":
 		return "", nil
 	}
 	switch {
-	case command.AgentExecutable == "":
-		return "", errors.New("an Oh My Pi start with the session writer token must name the agent's executable (agentExecutable), and this start names none")
-	case !filepath.IsAbs(command.AgentExecutable):
-		return "", fmt.Errorf("the agent's executable %q is not an absolute path", command.AgentExecutable)
+	case executable == "":
+		return "", errors.New("an Oh My Pi " + named)
+	case !filepath.IsAbs(executable):
+		return "", fmt.Errorf("the agent's executable %q is not an absolute path", executable)
 	}
-	agent, err := lookpath.ResolveSessionAgent(command.AgentExecutable)
+	agent, err := lookpath.ResolveSessionAgent(executable)
 	if err != nil {
 		return "", fmt.Errorf("resolve the agent's executable: %v", err)
 	}
@@ -100,8 +127,8 @@ func (p *sessionPeer) admit(peer sessionproxy.Peer) error {
 	if peer.PID == p.launcher {
 		return nil
 	}
-	if p.claude {
-		return fmt.Errorf("generation %d is a Claude Code one, whose session only the launcher writes", p.generation)
+	if p.launcherOnly {
+		return fmt.Errorf("generation %d does not run Oh My Pi, so only the launcher writes its session", p.generation)
 	}
 	p.m.mu.Lock()
 	active := p.m.child
@@ -176,6 +203,12 @@ func (p *sessionPeer) findAgent(roleInit int) (*memoryguard.Process, error) {
 	init, ok := t.Get(roleInit)
 	if !ok {
 		return nil, fmt.Errorf("the role-init of generation %d, pid %d, is not in the process table", p.generation, roleInit)
+	}
+	if p.overACP {
+		if agent := roleAgent(t, init, p.agent); agent != nil {
+			return agent, nil
+		}
+		return nil, fmt.Errorf("the role-init of generation %d, pid %d, has no direct child that runs %s", p.generation, roleInit, p.agent)
 	}
 	shim := roleShim(t, init, p.shim)
 	if shim == nil {

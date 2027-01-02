@@ -1,6 +1,7 @@
+import type { Issue, NewIssueSettings } from "@legion/contracts";
 import { api, type WriteMethod } from "../../api/client";
-import type { Issue, NewIssueSettings } from "../../api/types";
-import type { Attempt, Writes } from "../writes/write-store";
+import type { Attempt } from "../writes/keyed-write";
+import type { Writes } from "../writes/write-store";
 import { press, type UnconfirmedWrite, unconfirmedWrite } from "./offer";
 
 function firstCriterion(words: string): string {
@@ -8,6 +9,7 @@ function firstCriterion(words: string): string {
 }
 
 export interface NewIssueWrite {
+  readonly firstMessage: boolean;
   readonly project: string;
   readonly settings: NewIssueSettings;
   readonly words: string;
@@ -16,6 +18,7 @@ export interface NewIssueWrite {
 export type RefusedWrite = UnconfirmedWrite & { readonly what: string };
 
 export interface FiledIssue {
+  readonly firstMessage: boolean;
   readonly issue: Issue;
   readonly session: string;
   readonly refused?: RefusedWrite;
@@ -38,7 +41,7 @@ async function writeOnto<T>(
 
 export async function fileNewIssue(
   writes: Writes,
-  { project, settings, words }: NewIssueWrite
+  { firstMessage, project, settings, words }: NewIssueWrite
 ): Promise<FiledIssue | undefined> {
   const issue = await press(writes, `New issue “${words}”`, "POST", (bounds) =>
     api.createIssue(
@@ -50,6 +53,7 @@ export async function fileNewIssue(
     return undefined;
   }
   const filed = (refused?: RefusedWrite): FiledIssue => ({
+    firstMessage,
     issue,
     refused,
     session: settings.session,
@@ -77,7 +81,7 @@ export async function fileNewIssue(
     "PATCH",
     (bounds) => api.patchIssue(issue.key, { route: target }, bounds)
   );
-  if (route !== undefined) {
+  if (route !== undefined || !firstMessage) {
     return filed(route);
   }
   return filed(
@@ -86,7 +90,12 @@ export async function fileNewIssue(
       "its first message",
       `The first message on ${issue.key}`,
       "POST",
-      (bounds) => api.createMessage(issue.key, { body: words, delivery: "aside", target }, bounds)
+      (bounds) =>
+        api.createComment(
+          issue.key,
+          { body: words, delivery: "aside", mentions: [{ target }] },
+          bounds
+        )
     )
   );
 }

@@ -776,6 +776,21 @@ func TestAMarkWriteIsSentOnceThroughTheRealClient(t *testing.T) {
 	}
 }
 
+type sentWhileFailing struct {
+	http.RoundTripper
+	failing *atomic.Bool
+}
+
+const sentWhileFailingHeader = "X-Sent-While-Failing"
+
+func (s sentWhileFailing) RoundTrip(req *http.Request) (*http.Response, error) {
+	if s.failing.Load() {
+		req = req.Clone(req.Context())
+		req.Header.Set(sentWhileFailingHeader, "true")
+	}
+	return s.RoundTripper.RoundTrip(req)
+}
+
 func TestARowWriteEndsWithinItsBound(t *testing.T) {
 	t.Parallel()
 	const uid = "uid-sandbox-bounded"
@@ -805,9 +820,10 @@ func TestARowWriteEndsWithinItsBound(t *testing.T) {
 					http.Error(w, "unexpected "+req.URL.Path, http.StatusNotFound)
 					return
 				}
+				fails := req.Header.Get(sentWhileFailingHeader) != ""
 				switch req.Method {
 				case http.MethodGet:
-					if tc.hang && failing.Load() {
+					if tc.hang && fails {
 						<-req.Context().Done()
 						return
 					}
@@ -821,7 +837,7 @@ func TestARowWriteEndsWithinItsBound(t *testing.T) {
 					mu.Lock()
 					defer mu.Unlock()
 					patches++
-					if tc.overload && failing.Load() {
+					if tc.overload && fails {
 						status := apierrors.NewTimeoutError("the request did not complete in time", 1).Status()
 						status.Kind, status.APIVersion = "Status", "v1"
 						raw, _ := json.Marshal(status)
@@ -842,7 +858,9 @@ func TestARowWriteEndsWithinItsBound(t *testing.T) {
 				}
 			}))
 			t.Cleanup(server.Close)
-			client, err := markClient(requestConfig(&rest.Config{Host: server.URL}))
+			client, err := markClient(requestConfig(&rest.Config{Host: server.URL, WrapTransport: func(rt http.RoundTripper) http.RoundTripper {
+				return sentWhileFailing{RoundTripper: rt, failing: &failing}
+			}}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1391,10 +1409,11 @@ func TestAHashedIssueLabelMapsThroughTheShownClaimsAndElseItsSecret(t *testing.T
 	g.store.mu.Lock()
 	g.store.claims = []supervise.Claim{
 		{Token: claim.Token("legion-live-321-implementer"), Project: testProject, Tree: live, Issue: live, State: supervise.StateIdle},
-		{Token: claim.Token("legion-lingering-322-tester"), Project: testProject, Tree: lingering, Issue: lingering, State: supervise.StateRetired},
-		{Token: claim.Token("legion-ended-323-tester"), Project: testProject, Tree: ended, Issue: ended, State: supervise.StateRetired},
-		{Token: claim.Token("legion-endedbare-324-tester"), Project: testProject, Tree: unmapped, Issue: unmapped, State: supervise.StateRetired},
+		{Token: claim.Token("legion-lingering-322-tester"), Project: testProject, Tree: lingering, Issue: lingering, State: supervise.StateQueued, Generation: 1},
+		{Token: claim.Token("legion-ended-323-tester"), Project: testProject, Tree: ended, Issue: ended, State: supervise.StateQueued, Generation: 1},
+		{Token: claim.Token("legion-endedbare-324-tester"), Project: testProject, Tree: unmapped, Issue: unmapped, State: supervise.StateQueued, Generation: 1},
 	}
+	g.store.over = map[claim.Token]bool{"legion-lingering-322-tester": true, "legion-ended-323-tester": true, "legion-endedbare-324-tester": true}
 	g.store.shownTrees = map[string]bool{lingering: true}
 	g.store.mu.Unlock()
 	if err := g.r.SetGatewayClassBoot(boot); err != nil {

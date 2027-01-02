@@ -1,0 +1,38 @@
+kind: Changed
+body: |-
+  Dispatch no longer runs or reads ten one-time fills that finished: `session_titles_backfill`,
+  `document_search_backfill`, `issue_sessions_fill`, `embeddings_project_key_backfill`,
+  `search_items_fill`, `search_coverage_filled`, `issue_resolved_fill`, `priority_members_fill`,
+  `priority_members_fields_fill` and `priority_members_order_fill`. Their tables stay for one more
+  release, because the release before reads them while a release rolls out. Before you upgrade an
+  existing database, check that its fills finished ("Migrations" in Running Dispatch has the query).
+  If not, keep the database on `legion-envoy-v51.1.1`, or a later release that still runs the fills,
+  until they finish. Upgrade an older database to `legion-envoy-v51.1.1` first and wait for completion
+  before upgrading further. A failed completion query does not confirm that the fills finished.
+  Seed reuse refuses a seed that lacks a retired fill's creating migration held by the build under
+  test. For a build holding any of those migrations, replay preparation and reset also refuse
+  unfinished or unreadable fill records. `loadgen seed-finish` requires `-boot-fills`, the boot fills
+  that the seeding build runs, or `none`, and waits for those alone; the issue-list measurement no
+  longer reads with a fill unfinished. Search rows can be rebuilt through the ordinary queue
+  without resetting a fill marker; the Search guide gives the SQL.
+  A corpus copy rebuilds `issue_resolved` and `priority_members` before it is offered. It refuses
+  an export from before any retired fill's creating migration, or one with an owned vector that
+  lacks its project label.
+  The shipped corpus table list omits `priority_tuples`, so its rebuilt `priority_members` is empty.
+  A search of the present no longer answers `503 SEARCH_ITEMS_NOT_FILLED`. While the old count
+  triggers stand, `GET /api/v1/search/coverage` and `GET /api/v2/search-coverage` no longer answer
+  `503 SEARCH_COVERAGE_NOT_FILLED`: on a database whose rows were loaded with triggers off, they
+  answer the counts they hold until a recount has ended. Each server with the `worker` role starts
+  one as soon as it serves. Without those triggers they answer it until the search upkeep's counts have activated.
+  `/readyz` and `envoy-dispatch migrate` have no `document-search-fill`, `session-titles-fill` or
+  `issue-sessions-fill` pass. The test settings `DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE`,
+  `DISPATCH_TEST_COVERAGE_FILL_TIMEOUT`, `DISPATCH_TEST_COVERAGE_FILL_BACKOFF` and
+  `DISPATCH_TEST_COVERAGE_FILL_FAILURES` are gone. A server ignores them; `config check` and `migrate`
+  exit 1 while one is set.
+  On the current schema form, the seed copies document versions newest first, preserving their text
+  and schema versions while avoiding repeated updates of the latest document-search row.
+  Paired-seed and heavy Inbox tests retain their phase output in separate files, including when the
+  test process times out.
+time: 2026-12-25T16:19:51Z
+custom:
+    Issue: INFRA-7373

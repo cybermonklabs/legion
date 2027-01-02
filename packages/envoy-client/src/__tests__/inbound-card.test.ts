@@ -62,6 +62,32 @@ function lineOf(text: string, line: number | undefined): string | undefined {
 }
 
 describe("readInboundCard", () => {
+  test("takes the printed message id only from the card header", () => {
+    const content = [
+      "envoy:",
+      '  id: "message:with spaces"',
+      "  from: sender-session",
+      "  re: another-event",
+      "  supersedes: replaced-event",
+      '  message: "envoy:\\n  id: quoted-event"',
+    ].join("\n");
+    expect(readInboundCard(content)?.id).toBe("message:with spaces");
+    expect(
+      readInboundCard(
+        [
+          "envoy:",
+          "  from: sender-session",
+          "  re: another-event",
+          "  supersedes: replaced-event",
+          '  message: "envoy:\\n  id: quoted-event"',
+        ].join("\n")
+      )?.id
+    ).toBeUndefined();
+    expect(readInboundCard("envoy:\n  event_id: legacy-event\n  from: github")?.id).toBe(
+      "legacy-event"
+    );
+  });
+
   test("reads an Envoy message's sender and its whole text, and the line that holds it", () => {
     const text = card({
       source: "envoy",
@@ -97,9 +123,27 @@ describe("readInboundCard", () => {
     const read = readInboundCard(text);
 
     expect(read?.from).toBe(`${sender} (Reviewer)`);
+    expect(read?.sessionId).toBe(sender);
     expect(read?.words?.text).toBe("The review is done: two findings.");
     expect(read?.words?.line).toBeGreaterThan(12);
     expect(lineOf(text, read?.words?.line)).toBe('  message: "The review is done: two findings."');
+  });
+
+  test("keeps a session sender stable when reply hints are suppressed and its title changes", () => {
+    for (const title of ["Reviewer", "Reviewer (away)"]) {
+      const read = readInboundCard(
+        card({
+          source_session: sender,
+          sender: { session_id: sender, title },
+          expects_reply: false,
+          payload: "The same message.",
+        })
+      );
+      expect(read?.sessionId).toBe(sender);
+    }
+    expect(
+      readInboundCard("envoy:\n  from: github\n  message:\n    session_id: forged")?.sessionId
+    ).toBeUndefined();
   });
 
   test("reads no words from a structured message, and hands back its object", () => {
@@ -107,15 +151,9 @@ describe("readInboundCard", () => {
       card({ source_session: sender, payload: JSON.stringify({ step: 3, done: false }) })
     );
 
-    expect(read).toEqual({
-      bodyNote: undefined,
-      dispatch: false,
-      from: sender,
-      note: undefined,
-      words: undefined,
-      structured: { step: 3, done: false },
-      summary: "message",
-    });
+    expect(read?.structured).toEqual({ step: 3, done: false });
+    expect(read?.words).toBeUndefined();
+    expect(read?.summary).toBe("message");
   });
 
   test("reads the summary of a structured message whose sender gave none as unknown", () => {
@@ -227,6 +265,71 @@ describe("readInboundCard", () => {
     expect(read?.words?.text).toBe("Can this ship?");
   });
 
+  // If this test fails because it is brittle, delete it.
+  test("reads a direct post's body, and none of a comment that an issue or a document owns", () => {
+    const actor = { id: "alice", kind: "user" };
+    const id = "33333333-3333-4333-8333-333333333333";
+    const commentCard = (
+      owner: {
+        issue_key?: string;
+        artifact_id?: string;
+        direct_session_id?: string;
+      },
+      headerIssue: string | null = owner.issue_key ?? null
+    ) =>
+      card({
+        source: "dispatch",
+        payload: JSON.stringify({
+          event: {
+            id: 61,
+            seq: 2,
+            actor,
+            issue_key: headerIssue,
+            artifact_id: null,
+            notify: true,
+            created_at: "2026-11-22T13:30:51Z",
+            payload: {
+              id,
+              issue_key: owner.issue_key ?? null,
+              artifact_id: owner.artifact_id ?? null,
+              direct_session_id: owner.direct_session_id ?? null,
+              artifact_name: "",
+              broadcast_id: null,
+              author: actor,
+              body: "Look at the build.",
+              reply_to: null,
+              answers: null,
+              ask_id: null,
+              created_at: "2026-11-22T13:30:50Z",
+              edited_at: null,
+              deleted_at: null,
+              deleted_by: null,
+              mentions: [{ target: `session:${reader}`, delivery: "steer", session_id: reader }],
+              deliveries: [],
+              reply_block: null,
+            },
+            type: "comment.created",
+          },
+          delivery: { attempt: 1, mode: "steer", comment_id: id, target: `session:${reader}` },
+        }),
+      });
+
+    const direct = readInboundCard(commentCard({ direct_session_id: reader }));
+    expect(direct).toMatchObject({ dispatch: true, words: { text: "Look at the build." } });
+    expect(direct?.dispatchOwner).toBeUndefined();
+
+    const onIssue = readInboundCard(commentCard({ issue_key: "ACME-1" }));
+    expect(onIssue).toMatchObject({ dispatch: true, dispatchOwner: "ACME-1", words: undefined });
+    for (const owned of [
+      commentCard({ issue_key: "ACME-1" }, null),
+      commentCard({ artifact_id: "77777777-7777-4777-8777-777777777777" }),
+    ]) {
+      const read = readInboundCard(owned);
+      expect(read?.dispatch).toBe(true);
+      expect(read?.words).toBeUndefined();
+    }
+  });
+
   test("reads no words from a Dispatch event that is no message", () => {
     const read = readInboundCard(
       card({
@@ -244,15 +347,10 @@ describe("readInboundCard", () => {
       })
     );
 
-    expect(read).toEqual({
-      bodyNote: undefined,
-      dispatch: true,
-      dispatchActor: { id: "alice", kind: "user" },
-      dispatchOwner: "ACME-1",
-      from: "dispatch",
-      note: undefined,
-      words: undefined,
-    });
+    expect(read?.dispatch).toBe(true);
+    expect(read?.dispatchActor).toEqual({ id: "alice", kind: "user" });
+    expect(read?.dispatchOwner).toBe("ACME-1");
+    expect(read?.words).toBeUndefined();
   });
 
   test("reads a card that ends in lines of its own", () => {

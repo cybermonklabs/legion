@@ -21,9 +21,14 @@ go_binary(
 go_test(
     name = "architecture-check_test",
     size = "small",
-    srcs = ["main_test.go"],
+    srcs = [
+        "fanout_note_test.go",
+        "main_test.go",
+    ],
     data = [
         ":architecture-check",  # keep
+        "//:dispatch_architecture",  # keep
+        "//packages/envoy/cmd/fanout:go_sources",  # keep
         "//packages/envoy/internal/dispatch/architecture/notes:files_testdata_all",  # keep
     ],
     embed = [":architecture-check_lib"],
@@ -57,5 +62,4 @@ harness_test(
         ":architecture-check",
         "//:dispatch_architecture",
     ],
-    tags = ["x86_64"],
 )

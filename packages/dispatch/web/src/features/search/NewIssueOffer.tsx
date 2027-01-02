@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 
 import { newIssueSettingsQuery } from "../../api/queries";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { useWrites, type Writes } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
+import type { Writes } from "../writes/write-store";
 import { type FiledIssue, fileNewIssue, type NewIssueWrite } from "./new-issue";
 import {
   barNoteClassName,
@@ -22,6 +23,10 @@ type OfferState =
   | { readonly filed: FiledIssue | undefined; readonly kind: "made"; readonly words: string }
   | UnconfirmedPress;
 
+interface NewIssueSaidProps {
+  readonly state: OfferState | undefined;
+}
+
 export type FileNewIssue = (
   writes: Writes,
   write: NewIssueWrite
@@ -29,17 +34,19 @@ export type FileNewIssue = (
 
 export function useNewIssueOffer({
   file = fileNewIssue,
+  firstMessage,
   offered,
   onOpen,
   project,
   words,
 }: {
   readonly file?: FileNewIssue;
+  readonly firstMessage: boolean;
   readonly offered: boolean;
   readonly onOpen: (key: string) => void;
   readonly project: string | undefined;
   readonly words: string;
-}): Offer | undefined {
+}): Offer<NewIssueSaidProps> | undefined {
   const queryClient = useQueryClient();
   const writes = useWrites();
   const settings = useQuery({
@@ -48,13 +55,13 @@ export function useNewIssueOffer({
   });
   const [here, setState] = useWordsState<OfferState>(words);
   if (!offered || project === undefined || settings.data === undefined) {
-    return here === undefined ? undefined : { row: undefined, said: <NewIssueSaid state={here} /> };
+    return here === undefined ? undefined : { row: undefined, said: { state: here } };
   }
   const filed = here?.kind === "made" ? here.filed : undefined;
   const accept = () => {
     const settled = settings.data;
     setState({ kind: "making", words });
-    file(writes, { project, settings: settled, words }).then(
+    file(writes, { firstMessage, project, settings: settled, words }).then(
       (made) => {
         void queryClient.invalidateQueries({ queryKey: ["issues"] });
         setState({ filed: made, kind: "made", words });
@@ -86,11 +93,11 @@ export function useNewIssueOffer({
             select: accept,
           }
         : openRow,
-    said: <NewIssueSaid state={here} />,
+    said: { state: here },
   };
 }
 
-function NewIssueSaid({ state }: { readonly state: OfferState | undefined }): ReactNode {
+export function NewIssueSaid({ state }: NewIssueSaidProps): ReactNode {
   if (state === undefined) {
     return null;
   }
@@ -113,6 +120,7 @@ function NewIssueSaid({ state }: { readonly state: OfferState | undefined }): Re
       <p className={barNoteClassName} data-testid="search-new-issue-said" role="alert">
         {stoppedWriteNote("the new issue", "made", {
           anew: "Pressing Make a new issue again sends it as a new create.",
+          stopped: state.stopped,
         })}
       </p>
     );
@@ -132,6 +140,7 @@ function NewIssueSaid({ state }: { readonly state: OfferState | undefined }): Re
         {refused.kind === "stopped"
           ? `${filed.issue.key} is made. ${stoppedWriteNote(refused.what, "made", {
               anew: `Nothing here makes it again: open ${filed.issue.key} to see whether it was.`,
+              stopped: refused.stopped,
             })}`
           : `${filed.issue.key} is made; ${refused.what} was refused: ${refused.refusal}`}
       </p>
@@ -141,7 +150,9 @@ function NewIssueSaid({ state }: { readonly state: OfferState | undefined }): Re
     <p className={barNoteClassName} data-testid="search-new-issue-said" role="status">
       {filed.session === ""
         ? `${filed.issue.key} is made. No conversation was started: this Dispatch names no session for a new issue.`
-        : `${filed.issue.key} is made, and its first message went to the session ${filed.session}.`}
+        : filed.firstMessage
+          ? `${filed.issue.key} is made, and its first message went to the session ${filed.session}.`
+          : `${filed.issue.key} is made and routed to the session ${filed.session}.`}
     </p>
   );
 }

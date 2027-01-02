@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Open an approval ask for a document's latest version, any authenticated caller: include_verification puts the issue's Verification document beside the spec, each at its own current version (409 NO_VERIFICATION_DOCUMENT when it has none, 409 NOT_SPEC_DOCUMENT on any document but the issue's spec). A document a person approved before carries that approval on the ask. An open request over a document it names is renewed or handed back to its person rather than a second one opened, but one that waits on the person is 409 APPROVAL_WAITS_ON_HUMAN when this request gives another summary or another document; a document approved throughout at its current version needs none. Answers 201 when the request opened, reworded or handed back the request, 200 when it stood as asked, a follow it added included (ask null when nothing is asked); coverage, on a request for the issue's spec, is one line per requirement with no check, or `the spec marks no requirements`, empty for any other document and where coverage_unread says its read failed, and refuses nothing. A request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and its rule. 409 PLAN_APPROVED_BY_REVIEW for a plan, 409 NO_VERSION, 409 ISSUE_CLOSED, 400 SUMMARY_INPUT for a blank summary, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND.",
+    "description": "Open an approval ask for a document's latest version, any authenticated caller: include_verification puts the issue's Verification document beside the spec, each at its own current version (409 NO_VERIFICATION_DOCUMENT when it has none, 409 NOT_SPEC_DOCUMENT on any document but the issue's spec). A document a person approved before carries that approval on the ask. An open request over a document it names is renewed or handed back to its person rather than a second one opened, but one that waits on the person is 409 APPROVAL_WAITS_ON_HUMAN when this request gives another summary or another document; a document approved throughout at its current version needs none. Answers 201 when the request opened, reworded or handed back the request, 200 when it stood as asked, a follow it added included (ask null when nothing is asked); coverage, on a request for the issue's spec, is one line per requirement with no check, or `the spec marks no requirements`, empty for any other document and where coverage_unread says its read failed, and refuses nothing. A request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and its rule. When the named document is in that scope, spec_form answers what the check read: root, texts (the checked texts by kind), terms (the terms in the root's list) and unread, one line for each approved version under the root that Dispatch could not read for that list. A repeat under an Idempotency-Key leaves spec_form out for a caller who may not read every project. Where the person whom the request would wait on can't read the project, the answer is 400 ASSIGNEE_NOT_ALLOWED and nothing is written. 409 PLAN_APPROVED_BY_REVIEW for a plan, 409 NO_VERSION, 409 ISSUE_CLOSED, 400 SUMMARY_INPUT for a blank summary, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND.",
     "operationId": "postApiV2ArtifactsByIdApprovalRequests",
     "parameters": [
       {
@@ -8,6 +8,36 @@
         "in": "path",
         "required": true,
         "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "Send once as a bare key or an RFC 9651 String. Quoted and bare spellings name the same logical key; replies echo this request's spelling. With invocation headers it is a step key, separate from plain keys. Required with invocation headers; otherwise optional.",
+        "schema": {
+          "pattern": "^[ \\t]*(?:[A-Za-z0-9._:-]{1,128}|\"[A-Za-z0-9._:-]{1,128}\")[ \\t]*$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Id",
+        "in": "header",
+        "description": "Opaque, case-sensitive invocation id in the key alphabet. Send once together with Dispatch-Invocation-Digest and a valid Idempotency-Key. Omit both invocation headers for a plain keyed write.",
+        "schema": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "type": "string"
+        }
+      },
+      {
+        "name": "Dispatch-Invocation-Digest",
+        "in": "header",
+        "description": "The caller's SHA-256 of the invocation's inputs: exactly 64 ASCII hexadecimal digits, compared byte-for-byte including case. Send once together with Dispatch-Invocation-Id and a valid Idempotency-Key. A different digest for the same live invocation is 422 KEY_REUSED and runs nothing.",
+        "schema": {
+          "maxLength": 64,
+          "pattern": "^[0-9A-Fa-f]{64}$",
           "type": "string"
         }
       },
@@ -31,46 +61,92 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
-        "content": {
-          "application/json": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/ApprovalRequestV2"
+            }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
       },
       "201": {
         "description": "Created",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/ApprovalRequestV2"
+            }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -79,15 +155,53 @@
       },
       "409": {
         "description": "Conflict",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/SpecFormError"
+                  "$ref": "#/components/schemas/SpecFormErrorProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblemWithInvocationSteps"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "410": {
+        "description": "Gone",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ArtifactDeletedBodyProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -104,6 +218,7 @@
       "APPROVE_ONLY_TOKEN": 403,
       "ARTIFACT_DELETED": 410,
       "ARTIFACT_NOT_FOUND": 404,
+      "ASSIGNEE_NOT_ALLOWED": 400,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
       "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -112,11 +227,19 @@
       "BROKER_UNAVAILABLE": 503,
       "CAP_EXCEEDED": 400,
       "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "DOC_NEWER_CONTENT": 409,
+      "DOC_SCHEMA": 409,
+      "DOC_SERVICE_UNAVAILABLE": 503,
+      "EDIT_QUEUE_FULL": 429,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
       "INVALID_JSON": 400,
+      "INVALID_MARKDOWN": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
       "ISSUE_CLOSED": 409,
@@ -127,6 +250,7 @@
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
       "NOT_DOCUMENT": 400,
+      "NOT_FOUND": 404,
       "NOT_SPEC_DOCUMENT": 409,
       "NO_IDENTITY": 401,
       "NO_VERIFICATION_DOCUMENT": 409,
@@ -139,16 +263,20 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "SPEC_FORM": 409,
+      "STALE_EPOCH": 409,
       "SUMMARY_INPUT": 400,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

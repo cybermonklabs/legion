@@ -113,8 +113,9 @@ func requireCIChecksMapHead(t *testing.T, database *store.Store, repo string, ma
 // file keeps the head row's version and moves its commit, and an import of an unmoved head stores
 // nothing. A source whose repository is spelled in upper case keys both tables by its lower-cased
 // form (refs.RepoKey), the form the results read keys heads by.
+//
+//nolint:paralleltest // It replaces the process's default logger (logtest.SetDefault).
 func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
 	v1 := "app_id: 15368\napps:\n  CodeQL: 57789\nchecks:\n  test / test:\n    - go / unit\n    - go / race\n"
 	v2 := "app_id: 4242\napps:\n  CodeQL: 57789\nchecks:\n  test / test:\n    - bazel / test\n  lint / all:\n    - bazel / lint\n" +
@@ -209,8 +210,9 @@ func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
 // architecture notes of the same sync. Rule 1 refuses the file by the size the
 // .dispatch listing names, with no blob read, also a size past the bound of a set
 // of notes, and by the length of its blob where the listing names less.
+//
+//nolint:paralleltest // It replaces the process's default logger (logtest.SetDefault).
 func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
 	goodYAML := "app_id: 15368\nchecks:\n  old / job:\n    - new / job\n"
 	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, ciChecks: new(goodYAML)}
@@ -423,7 +425,9 @@ func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
 }
 
 // A sync whose notes notes.Parse refuses still writes the map it read: its failure record moves
-// the head row to the commit's version, though the projection stays at the commit before.
+// the head row to the commit's version, though the projection stays at the commit before. A later
+// sync, by another process, of a commit with a new map and the same notes reads the map and none
+// of the notes.
 func TestASyncWhoseNotesFailStillMovesTheMapHead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -447,13 +451,25 @@ func TestASyncWhoseNotesFailStillMovesTheMapHead(t *testing.T) {
 		t.Fatalf("last_commit = %v, want the projection to stay at %s", source.LastCommit, commitOne)
 	}
 	requireMapHeadOf(t, database, v2, commitBroken)
+
+	v3 := "checks:\n  test / test:\n    - go / unit\n    - go / race\n    - go / lint\n"
+	fake.commit = commitTwo
+	fake.ciChecks = new(v3)
+	trees, blobs := fake.reads()
+	source, err = restartedImporter(t, importer).Sync(ctx, "CORE", archRepo)
+	if err == nil || source.LastError == nil || !strings.Contains(*source.LastError, "duplicate component id") {
+		t.Fatalf("the sync of %s, whose notes are unchanged and do not parse: %+v, %v; want duplicate component id", commitTwo, source, err)
+	}
+	requireMapHeadOf(t, database, v3, commitTwo)
+	requireReadsSince(t, fake, "the sync of a new map with the unchanged broken notes", trees, blobs, 1, 1)
 }
 
-// A sync whose write another write overtook (errSuperseded) stores no row and moves no head row for
-// the commit it read, whether the later write stored a version of its own or, its file refused,
-// none: a head row the later write left as it was holds no read newer than the overtaken sync's, so
-// the overtake alone keeps that sync's version out.
-func TestASupersededSyncStoresNoVersionOfTheMap(t *testing.T) {
+// A sync whose claim lapsed and another process took (errFenced) stores no row and moves no head
+// row for the commit it read, whether the later sync stored a version of its own or, its file
+// refused, none: a head row the later sync left as it was holds no read newer than the fenced
+// sync's, so the fence alone keeps that sync's version out. The fenced sync, a person's, answers
+// with the later sync's answer, which covers its mark.
+func TestAFencedSyncStoresNoVersionOfTheMap(t *testing.T) {
 	t.Parallel()
 	v1 := "app_id: 11111\nchecks:\n  stale / job:\n    - stale / new\n"
 	v2 := "app_id: 22222\nchecks:\n  fresh / job:\n    - fresh / new\n"
@@ -489,6 +505,7 @@ func TestASupersededSyncStoresNoVersionOfTheMap(t *testing.T) {
 
 			held := syncInBackground(a)
 			branch.waitHeld(t)
+			lapseClaims(t, database)
 			branch.moveHead(commitTwo)
 			if _, err := b.Sync(ctx, "CORE", archRepo); err != nil {
 				t.Fatalf("second process sync at %s: %v", commitTwo, err)
@@ -496,8 +513,8 @@ func TestASupersededSyncStoresNoVersionOfTheMap(t *testing.T) {
 			branch.releaseHeld()
 
 			answer := testwait.Receive(t, "the held sync to finish after release", held)
-			if answer.err != nil {
-				t.Fatalf("held sync: %v", answer.err)
+			if answer.err != nil || answer.source.LastCommit == nil || *answer.source.LastCommit != commitTwo {
+				t.Fatalf("held sync answered %+v (err %v); want the later sync's row at %s", answer.source, answer.err, commitTwo)
 			}
 
 			got := ciChecksMapRows(t, database)
@@ -723,8 +740,9 @@ func TestAnAbsentCIChecksMapStoresOnceAndAGitHubReadFailureFailsTheSync(t *testi
 // to one, and back to A, names A's version again: the move back stores no row, since the table
 // holds A's text already, reads no blob of A's file, and points the head row at A's row, at
 // commit A, which it logs as a version that is not new.
+//
+//nolint:paralleltest // It replaces the process's default logger (logtest.Swap).
 func TestABranchThatMovesBackNamesTheVersionOfItsCommitAgain(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.Swap).
 	ctx := context.Background()
 	atA := "app_id: 15368\nchecks:\n  test / test:\n    - go / unit\n    - go / race\n"
 	atC := "app_id: 15368\nchecks:\n  test / test:\n    - go / unit\n"
@@ -798,9 +816,11 @@ func takeMarks(t *testing.T, database *store.Store) []string {
 
 // A change of the version a repository's head row names marks the check states owed of each issue
 // that holds an open pull request of that repository, attributed under any letter case or linked,
-// since the settler reads the map of the repository at each such head. A read that finds the
-// version the row names already, a refused file, a closed pull request, another repository's pull
-// request and a rolled-back write of the importer mark nothing.
+// or an open pull request of its parent read through it (read_via), since the settler reads the map
+// of the repository at each such head, a parent's read through the fork included. A read that finds
+// the version the row names already, a refused file, a closed pull request, another repository's
+// pull request, a parent's pull request read through a third repository and a rolled-back write of
+// the importer mark nothing.
 func TestAMapChangeMarksTheCheckStatesOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -814,17 +834,22 @@ func TestAMapChangeMarksTheCheckStatesOwed(t *testing.T) {
 			('CORE-1', 'CORE', 1, 'Open here', '{"kind":"user","id":"alice"}', 'U'),
 			('CORE-2', 'CORE', 2, 'Closed here', '{"kind":"user","id":"alice"}', 'V'),
 			('CORE-3', 'CORE', 3, 'Open elsewhere', '{"kind":"user","id":"alice"}', 'W'),
-			('CORE-4', 'CORE', 4, 'Linked here', '{"kind":"user","id":"alice"}', 'X');
+			('CORE-4', 'CORE', 4, 'Linked here', '{"kind":"user","id":"alice"}', 'X'),
+			('CORE-5', 'CORE', 5, 'Parent read through here', '{"kind":"user","id":"alice"}', 'Y'),
+			('CORE-6', 'CORE', 6, 'Parent read through elsewhere', '{"kind":"user","id":"alice"}', 'Z');
 		insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at) values
 			('Legion/Arch', 5, 'a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5', 'open', 'CORE-1', now()),
 			('legion/arch', 6, 'a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6', 'closed', 'CORE-2', now()),
 			('acme/other', 7, 'a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7', 'open', 'CORE-3', now());
+		insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at, read_via) values
+			('legion-upstream/arch', 9, 'a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9', 'open', 'CORE-5', now(), 'Legion/Arch'),
+			('legion-upstream/arch', 10, 'a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0', 'open', 'CORE-6', now(), 'acme/other');
 		insert into issue_external_links (issue_key, url, kind) values ('CORE-4', 'https://github.com/legion/arch/pull/5', 'url');
 		delete from check_states_owed;
 	`); err != nil {
 		t.Fatalf("seed the issues and pull requests: %v", err)
 	}
-	holders := []string{"CORE-1", "CORE-4"}
+	holders := []string{"CORE-1", "CORE-4", "CORE-5"}
 	for _, row := range []struct {
 		what, commit, content string
 		want                  []string
@@ -1174,27 +1199,74 @@ func TestAVersionAnotherSyncStoredFirstKeepsItsFirstCommit(t *testing.T) {
 	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitTwo)
 }
 
-// A default branch GitHub does not answer leaves the map head as it is and is logged once, never
-// guessed, and the architecture still imports; once GitHub answers, the head takes the file.
+// The notes stay available during a metadata outage. The map is repaired by a worker retry even
+// when no new event reaches the source.
+//
+//nolint:paralleltest // It replaces the process's default logger (logtest.SetDefault).
 func TestAnUnansweredDefaultBranchLeavesTheMapHeadAlone(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
-	ctx := context.Background()
-	mapYAML := "checks:\n  test / test:\n    - go / unit\n"
-	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, ciChecks: new(mapYAML), defaultBranchStatus: http.StatusBadGateway}
+	ctx := t.Context()
+	oldMap := "checks:\n  test / test:\n    - go / unit\n"
+	newMap := "checks:\n  test / test:\n    - go / race\n"
+	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, ciChecks: new(oldMap)}
 	importer, database := newImporterFixture(t, fake)
+	requests := countedRequests(t, importer, fake.handler())
+	holdPushIntake(t, importer, database)
+	startReads(t, importer)
+	requireMapHeadOf(t, database, oldMap, commitOne)
+	before := ciChecksMapRows(t, database)
+	version := headRowVersion(t, database)
+
 	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
-
-	for _, commit := range []string{commitOne, commitTwo} {
-		fake.commit = commit
-		source, err := importer.Sync(ctx, "CORE", archRepo)
-		if err != nil || source.LastError != nil || source.LastCommit == nil || *source.LastCommit != commit {
-			t.Fatalf("sync at %s with no default branch: %+v, %v; want the architecture imported", commit, source, err)
-		}
-		if heads := ciChecksMapHeads(t, database); len(heads) != 0 {
-			t.Fatalf("a sync at %s with no default branch wrote the map head %+v", commit, heads)
-		}
+	fake.commit, fake.files, fake.ciChecks = commitTwo, infraFiles(), new(newMap)
+	fake.defaultBranchStatus = http.StatusServiceUnavailable
+	next := restartedImporter(t, importer)
+	metadataBefore := fake.repositoryReadCount()
+	beforeRefresh := requests.receipts()
+	refreshed, err := next.Sync(ctx, "CORE", archRepo)
+	if err != nil || refreshed.LastCommit == nil || *refreshed.LastCommit != commitTwo || refreshed.LastError != nil {
+		t.Fatalf("Refresh while repository metadata returns 503 = %+v, %v; want notes at %s", refreshed, err, commitTwo)
 	}
+	waitForPushWorkers(t, next)
+	if got := fake.repositoryReadCount() - metadataBefore; got != 1 {
+		t.Errorf("one Refresh sent %d repository metadata requests, want exactly one", got)
+	}
+	if got := sourceComponents(t, database); !reflect.DeepEqual(got, infraComponents) {
+		t.Errorf("projected components = %v, want %v", got, infraComponents)
+	}
+	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
+		t.Errorf("stored commit after Refresh = %q, want %q", got, commitTwo)
+	}
+	fake.defaultBranchStatus = http.StatusBadGateway
+	var previous time.Duration
+	for _, at := range []time.Duration{
+		0, 16 * time.Minute, 46 * time.Minute, 59 * time.Minute, time.Hour,
+		76 * time.Minute, 106 * time.Minute, 119 * time.Minute, 2 * time.Hour,
+	} {
+		if at != 0 {
+			ageReads(t, database, at-previous)
+			drainOwed(t, next)
+		}
+		delta := requests.receipts().since(beforeRefresh)
+		t.Logf("METADATA_CADENCE head at=%s charged=%d total=%d", at, delta.charged, delta.total)
+		want := 1 + int(at/time.Hour)
+		if got := fake.repositoryReadCount() - metadataBefore; got != want {
+			t.Fatalf("metadata cadence at %s sent %d metadata requests, want %d", at, got, want)
+		}
+		previous = at
+	}
+	owed, failures, retry := sourceState(t, database)
+	if !owed || failures != 0 || retry == nil || *retry < 3590 || *retry > 3601 {
+		t.Fatalf("repository metadata outage left owed=%t failures=%d retry=%s; want one hourly map retry after a notes answer",
+			owed, failures, secondsAway(retry))
+	}
+	if got := ciChecksMapRows(t, database); !reflect.DeepEqual(got, before) {
+		t.Errorf("unverified map wrote rows: before=%v after=%v", before, got)
+	}
+	if got := headRowVersion(t, database); got != version {
+		t.Errorf("unverified map updated the head row: before=%v after=%v", version, got)
+	}
+	requireMapHeadOf(t, database, oldMap, commitOne)
 	var unread []map[string]any
 	for _, line := range logtest.JSONLines(t, logged.String()) {
 		if line["msg"] == ciChecksDefaultBranchUnreadMessage {
@@ -1206,10 +1278,10 @@ func TestAnUnansweredDefaultBranchLeavesTheMapHeadAlone(t *testing.T) {
 	}
 
 	fake.defaultBranchStatus = 0
-	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
-		t.Fatalf("sync once GitHub answers the default branch: %v", err)
-	}
-	requireMapHeadOf(t, database, mapYAML, commitTwo)
+	ageReads(t, database, time.Hour)
+	drainOwed(t, next)
+	requireNothingOwed(t, database, "the worker retry with readable default-branch metadata")
+	requireMapHeadOf(t, database, newMap, commitTwo)
 }
 
 // A read of the default branch that began before another read of the same repository and answers

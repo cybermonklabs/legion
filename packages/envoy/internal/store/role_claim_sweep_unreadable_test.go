@@ -2,13 +2,19 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -33,6 +39,41 @@ func unreadableRoleBucketRegistry(t *testing.T, session string, held []string) (
 		t.Fatal("the registry's role claim view can be served, so these cases would never reach the fallback")
 	}
 	return reg, rawRoles
+}
+
+func TestARoleClaimPassBesideADamagedClaimOfAQuietBucketFreesTheOthers(t *testing.T) {
+	t.Parallel()
+	const liveWindow = time.Minute
+	expired := func(grant string) string {
+		at := registryClockStart.Add(-2 * liveWindow).UnixMilli()
+		value, err := json.Marshal(RoleClaim{HolderSessionID: "ses_gone", ClientInstanceID: roleClaimInstance, ClaimedAt: at, RenewedAt: at, GrantID: grant})
+		if err != nil {
+			t.Fatalf("encode the %s claim: %v", grant, err)
+		}
+		return string(value)
+	}
+	damaged := expired("damaged")
+	reg, _ := coldRegistry(t, kvwatchtest.StartDamagedBucket(t, bus.RoleClaimBucket, damaged,
+		[2]string{"before", expired("before")}, [2]string{"damaged", damaged}, [2]string{"after", expired("after")}))
+	idle := clocktest.New(registryClockStart)
+	reg.timers = idle
+	type passed struct {
+		sweep RoleClaimSweep
+		err   error
+	}
+	done := make(chan passed, 1)
+	go func() {
+		sweep, err := reg.ReapRoleClaims(testwait.Context(t), func(string) bool { return false }, 0, liveWindow)
+		done <- passed{sweep, err}
+	}()
+	testwait.Until(t, "the pass's scan to arm its idle wait after the two healthy claims", func() (int, bool) { return idle.Arms(), idle.Arms() > 2 })
+	idle.Advance(kvwatch.ScanIdleTimeout)
+	if got := testwait.Receive(t, "the pass to end", done); got.err != nil || got.sweep != (RoleClaimSweep{Reaped: 2}) {
+		t.Fatalf("the pass beside the damaged claim = %+v, %v; want the two healthy claims freed and no error", got.sweep, got.err)
+	}
+	if _, err := reg.roles().GetListedFromLeader(testwait.Context(t), "damaged"); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the damaged claim reads %v after the pass, want it left as it was (%v)", err, bus.ErrUnreadableSubject)
+	}
 }
 
 func storeUndecodableRoleClaims(t *testing.T, kv natsgo.KeyValue, prefix string, count int) []string {
@@ -105,7 +146,7 @@ func TestTheDeregistrationsFallbackSummarizesTheClaimsItCannotReadInOneLinePerCl
 		for _, role := range held {
 			assertRoleHolder(t, reg, role, "")
 		}
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 		scanned, err := reg.roleClaimsUntil(context.Background())
 		if err != nil {
 			t.Fatalf("list the role bucket's keys after the deregistration: %v", err)
@@ -165,7 +206,7 @@ func TestTheDeregistrationsFallbackSummarizesTheClaimsItCannotReadInOneLinePerCl
 		for _, role := range held {
 			assertRoleHolder(t, reg, role, "")
 		}
-		assertInterestMissing(t, reg, session)
+		assertInterestTopicsForSession(t, reg, session)
 		scanned, err := reg.roleClaimsUntil(context.Background())
 		if err != nil {
 			t.Fatalf("list the role bucket's keys after the deregistration: %v", err)

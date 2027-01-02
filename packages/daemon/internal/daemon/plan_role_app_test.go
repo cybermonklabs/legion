@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -23,7 +24,7 @@ func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfAPlan(t *testing.T) {
 	seen := &built{}
 	startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), seen))
 	seen.mu.Lock()
-	apps := seen.roleApps
+	apps, opened := seen.roleApps, seen.store
 	seen.mu.Unlock()
 	if apps.Plan == nil {
 		t.Fatal("the runtime was handed no reader of a role of a plan")
@@ -43,6 +44,11 @@ func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfAPlan(t *testing.T) {
 	putPlanRole(t, st, planned, record.PlanRole{Role: "coder", Type: "implementation", Prompt: "# Coder\n\nWrite the change."})
 	if app, err := apps.Of(ctx, planned, "coder"); err != nil || app != appauth.Implement {
 		t.Errorf("the runtime's App of coder on %s, whose plan defines it of the type implementation = %q, %v; want %q", planned, app, err, appauth.Implement)
+	}
+
+	opened.ExpectPlanRoles(unplanned, []store.PlannedRole{{Issue: unplanned, Role: "critic", Type: "review", Prompt: "Read the change."}})
+	if app, err := apps.Of(ctx, unplanned, "critic"); err != nil || app != appauth.Review {
+		t.Errorf("the runtime's App of critic on %s, whose open plan defines it of the type review = %q, %v; want %q", unplanned, app, err, appauth.Review)
 	}
 }
 
@@ -93,7 +99,7 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the coder's Kubernetes spawn spec: %v", err)
 	}
-	if addressing := kube.Prompt.Addressing; strings.Contains(addressing, "GitHub App is installed") || !strings.Contains(addressing, "acme/widgets") {
+	if addressing := kube.Prompt.Addressing; strings.Contains(addressing, RepositoriesClause([]string{"acme", "globex"})) || !strings.Contains(addressing, "acme/widgets") {
 		t.Errorf("Kubernetes addressing = %q, want the issue's repository without an App-wide reach claim", addressing)
 	}
 }

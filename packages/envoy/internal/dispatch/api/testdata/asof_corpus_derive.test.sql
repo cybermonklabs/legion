@@ -29,6 +29,7 @@ alter table public.artifacts disable trigger user;
 alter table public.artifact_versions disable trigger user;
 alter table public.document_search disable trigger user;
 alter table public.events disable trigger user;
+alter table public.event_delivery_state disable trigger user;
 alter table public.asks disable trigger user;
 alter table public.comments disable trigger user;
 alter table public.messages disable trigger user;
@@ -126,7 +127,7 @@ update public.projects p
 
 -- The documents: each document that an artifact.created names, each issue's primary document,
 -- and each one an event refers to that none names, with what its events give. An issue's primary
--- document, its spec, is written with the issue (api/issue_create.go: slug spec, name spec.md), and
+-- document, its spec, is written with the issue (api/issues/issuekit/issue_create.go: slug spec, name spec.md), and
 -- the issue's events name it (primary_artifact_id); no artifact.created does, and no
 -- artifact.version holds its version 1, which the issue's create writes at its own time. A slug
 -- that two documents of one owner hold (a document removed and made again) takes the document's
@@ -267,19 +268,21 @@ select distinct on (v.artifact_id) v.artifact_id, v.number, v.created_at, v.sear
 
 -- The event log itself. A project's own event names its project; every other event names its
 -- issue, its document or nothing, as the log answered it. Each is published, so no outbox picks it.
-insert into public.events (id, issue_key, seq, type, actor, payload, notify, published_at, created_at, artifact_id, project_key)
-select e.id, e.issue_key, coalesce(e.seq, 0), e.type, e.actor, e.payload, false, e.created_at, e.created_at, e.artifact_id,
+insert into public.events (id, issue_key, seq, type, actor, payload, notify, created_at, artifact_id, project_key)
+select e.id, e.issue_key, coalesce(e.seq, 0), e.type, e.actor, e.payload, false, e.created_at, e.artifact_id,
        case when e.issue_key is null and e.artifact_id is null and coalesce(e.project, '') <> '' then e.project end
   from corpus.events e
  order by e.id;
+
+insert into public.event_delivery_state (id, published_at)
+select e.id, e.created_at from corpus.events e order by e.id;
 
 select setval(pg_get_serial_sequence('public.events', 'id'), (select max(e.id) from public.events e));
 
 -- The (issue, session) pairs of the log, each with its first time (20261204124950's
 -- issue_sessions), which events_issue_sessions_inserted writes for each session event while the
 -- events' triggers are on: the rows main's group by reads from events (legion's sessionWrote), with
--- that trigger's guard. The database owes no fill of them (20261204124952 wrote no progress row
--- over the empty events the file starts from), so nothing else writes them.
+-- that trigger's guard. Those triggers are off here, so nothing else writes them.
 insert into public.issue_sessions (issue_key, session_id, first_at)
 select e.issue_key, e.actor->>'id', min(e.created_at)
   from public.events e
@@ -467,12 +470,21 @@ update public.messages m
  where c.id = m.id and pg_input_is_valid(c.payload->>'in_reply_to', 'uuid')
    and exists (select from public.messages p where p.id = (c.payload->>'in_reply_to')::uuid);
 
+-- Every corpus message stands for a post of the base, which has a comment of its id. The copy makes
+-- it here, once each message names the one it answers, with comments' triggers off, so its search
+-- vector is written as the corpus comments' is above.
+select public.message_comments_make(array(select id from public.messages));
+update public.comments c
+   set search = public.search_vector('', public.search_text(c.body))
+ where c.moved and c.search is null;
+
 alter table public.projects enable trigger user;
 alter table public.issues enable trigger user;
 alter table public.artifacts enable trigger user;
 alter table public.artifact_versions enable trigger user;
 alter table public.document_search enable trigger user;
 alter table public.events enable trigger user;
+alter table public.event_delivery_state enable trigger user;
 alter table public.asks enable trigger user;
 alter table public.comments enable trigger user;
 alter table public.messages enable trigger user;

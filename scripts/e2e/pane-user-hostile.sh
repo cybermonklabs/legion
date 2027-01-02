@@ -60,7 +60,7 @@ spawn_behind() {
   (
     trap 'echo "$?" >"$marker"' EXIT
     pane_rig_claims spawn --json --wait "$((gate_bound + 120))s" --tree "$tree" --issue "$1" --role "$2" \
-      --prompt-file "$work/role-prompt.md" >"$evidence/answers/spawn-$1-$2.json" 2>"$work/spawn-error-$1"
+      >"$evidence/answers/spawn-$1-$2.json" 2>"$work/spawn-error-$1"
   ) &
   spawning=$!
 }
@@ -136,7 +136,7 @@ stopped_processes() {
   awk '$2 ~ /^T/' <<<"$listed"
 }
 
-stopped_helpers() { awk '/ worker-shim host /' <<<"$(stopped_processes)"; }
+stopped_helpers() { awk '/ pane-host /' <<<"$(stopped_processes)"; }
 
 no_stopped_helper() { [ -z "$(stopped_helpers)" ]; }
 
@@ -509,7 +509,7 @@ the_run() {
     fail "the daemon's log holds no warning that the restart's boot probe ended before it answered or finished, and the stub killed its $probe_op helper"
   [ "$(wc -l <<<"$lines")" = 1 ] ||
     fail "the daemon's log holds $(wc -l <<<"$lines") warnings that the boot probe ended before it answered or finished since the restart, and a boot logs one:"$'\n'"$lines"
-  logged_since "$probe_offset" "$probe_unanswered" "the $probe_op of \`legion worker-shim host\`" >/dev/null ||
+  logged_since "$probe_offset" "$probe_unanswered" "the $probe_op of \`legion pane-host\`" >/dev/null ||
     fail "the warning that the restart's boot probe ended before it answered or finished names no $probe_op op, the helper the stub killed:"$'\n'"$lines"
   observed "the restart's boot logged one warning that its probe ended before it answered or finished, naming the $probe_op op the stub killed, and went on:"
   printf '%s\n' "$lines"

@@ -1,26 +1,22 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -44,8 +40,8 @@ func failedWorker(t *testing.T, h *harness, issue, session string) supervise.Cla
 		t.Fatalf("the relaunches of %s the runtime refused answered no error", token)
 	}
 	failed := h.stored(token)
-	if failed.State != supervise.StateFailed {
-		t.Fatalf("%s is %s, want it failed: the rows below read the record its failure wrote", token, failed.State)
+	if failed.State != supervise.StateExhausted {
+		t.Fatalf("%s is %s, want it exhausted: the rows below read the record its spent budget wrote", token, failed.State)
 	}
 	return failed
 }
@@ -57,7 +53,7 @@ func retiredAfterFailure(t *testing.T, h *harness, issue, session string) superv
 		t.Fatalf("stop %s = %d, want 200; body %s", failed.Token, recorder.Code, recorder.Body)
 	}
 	retired := h.stored(failed.Token)
-	if retired.State != supervise.StateRetired {
+	if retired.State != supervise.StateQueued {
 		t.Fatalf("the stopped %s is %s, want it retired", failed.Token, retired.State)
 	}
 	return retired
@@ -178,7 +174,7 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 	state := failureRecordState(t, failed, retired, limits)
 
 	t.Run("GET /legion/v1/state", func(t *testing.T) {
-		body := stateFrom(t, state, statePodAddr+":41000", podClaims(recordFieldsContract))
+		body := stateStating(t, stateServer(t, state, podClaims(ServingFloor)), "192.0.2.1:41000", ServingFloor)
 		served := decodeFailureState(t, body)
 
 		held := served.Issues[failureHeldIssue]
@@ -221,36 +217,13 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 				lingering.HeldFrom, lingering.HoldReason, phase.Implementing)
 		}
 		retiredView := lingering.Workers[string(claim.RoleImplementer)].Claim
-		if retiredView.State != string(supervise.StateRetired) {
+		if retiredView.State != string(supervise.StateQueued) {
 			t.Fatalf("the lingering tree's implementer is %q, want it retired", retiredView.State)
 		}
 		kept := retiredView.Failure
 		if want := FailureViewOf(retired); kept == nil || kept.Cause != want.Cause || kept.Detail != want.Detail ||
 			kept.Attempts != want.Attempts || kept.At == nil || !kept.At.Equal(*want.At) {
 			t.Errorf("the retired claim carries %+v, want the record its failure wrote, %+v", kept, want)
-		}
-	})
-
-	t.Run("GET /legion/v1/state, a pod one contract behind", func(t *testing.T) {
-		body := stateFrom(t, state, statePodAddr+":41000", podClaims(recordFieldsContract-1))
-		if bytes.Contains(body, []byte(`"failure"`)) || bytes.Contains(body, []byte(`"heldFrom"`)) {
-			t.Fatalf("the body served to a pod one contract behind carries a key its plugin does not name: %s", body)
-		}
-		served := decodeFailureState(t, body)
-		for key, issue := range served.Issues {
-			if issue.HeldFrom != "" {
-				t.Errorf("%s is served held from %q to a pod one contract behind", key, issue.HeldFrom)
-			}
-			for role, worker := range issue.Workers {
-				if worker.Claim.Failure != nil {
-					t.Errorf("%s's %s is served the failure record %+v to a pod one contract behind",
-						key, role, worker.Claim.Failure)
-				}
-			}
-		}
-		if got := served.Issues[failureHeldIssue].HoldReason; got != string(record.HoldEscalated) {
-			t.Errorf("the hold reason served to a pod one contract behind is %q, want %s: the strip takes the two keys of this contract and nothing else",
-				got, record.HoldEscalated)
 		}
 	})
 
@@ -284,37 +257,6 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 		}
 	})
 
-	t.Run("POST /legion/v1/issues/status", func(t *testing.T) {
-		statuses, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps()})
-		statuses.recordIssue(record.Issue{Key: failureStatusRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Tree: failureStatusRoot, Project: testProject, Title: failureStatusRoot, Phase: phase.Held,
-			Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-			Rank: "U", HandedOver: true, LastDispatchSeq: 4})
-		statuses.handoffs.issues = map[string]dispatch.Issue{failureStatusRoot: {Key: failureStatusRoot, ResolvedRepo: "acme/widgets",
-			Title: failureStatusRoot, Status: "in_progress", Rank: "U", HandedOver: true, LastSeq: 4}}
-		grant := controllerGrant(t, statuses)
-
-		got := statuses.request(http.MethodPost, "/legion/v1/issues/status",
-			IssueStatusRequest{GrantID: grant.GrantID, Issue: failureStatusRoot, Status: "todo", ExpectedSequence: 4}, nil)
-		if got.Code != http.StatusOK {
-			t.Fatalf("set %s to todo = %d, want 200; body %s", failureStatusRoot, got.Code, got.Body)
-		}
-		released := recordedChild(t, statuses, failureStatusRoot)
-		if released == nil || released.Phase != phase.Planning || released.Hold != nil {
-			t.Fatalf("the stopped root once the status route answered = %#v, want its task started again at planning with its hold cleared", released)
-		}
-		task := startedTask(t, statuses, failureStatusRoot, claim.RolePlanner)
-		if task == "" {
-			t.Fatalf("the todo on %s started no planner, so nothing carries the reason for its restart", failureStatusRoot)
-		}
-		if want := "Reason: the issue was set to todo while its task was stopped."; !strings.Contains(task, want) {
-			t.Errorf("the restarted planner of %s is told %q, want it to carry the daemon's own reason %q", failureStatusRoot, task, want)
-		}
-		if !strings.Contains(task, "Phase: "+string(phase.Planning)+".") {
-			t.Errorf("the restarted planner of %s is told %q, want the phase of its task's first step", failureStatusRoot, task)
-		}
-	})
 }
 
 func TestAClaimWithACauseAndNoSentenceCarriesNoRecord(t *testing.T) {

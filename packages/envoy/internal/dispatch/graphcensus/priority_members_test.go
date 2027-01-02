@@ -6,11 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
-	"os"
-	"strconv"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -23,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,10 +30,10 @@ type projectionCensus interface {
 	Write(io.Writer)
 }
 
-func requireCensusEqual[P projectionCensus](table string, census func(context.Context, *store.Store) (P, error)) func(*testing.T, *store.Store, string) P {
+func requireCensusEqual[P projectionCensus](table string, census func(context.Context, store.Snapshots) (P, error)) func(*testing.T, *store.Store, string) P {
 	return func(t *testing.T, database *store.Store, stage string) P {
 		t.Helper()
-		report, err := census(context.Background(), database)
+		report, err := census(context.Background(), database.Pool)
 		if err != nil {
 			t.Fatalf("%s: take the census of %s: %v", stage, table, err)
 		}
@@ -319,12 +315,9 @@ func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 
 	t.Run("production counts corpus", func(t *testing.T) {
 		t.Parallel()
-		corpusDB := openBefore(t, firstPriorityMembersMigration)
+		corpusDB := storetest.Open(t)
 		seedProductionCountsCorpus(t, corpusDB)
-		if _, err := corpusDB.FillPriorityMembers(ctx); err != nil {
-			t.Fatalf("fill production counts corpus: %v", err)
-		}
-		report := requirePriorityMembersEqual(t, corpusDB, "production counts corpus after fill")
+		report := requirePriorityMembersEqual(t, corpusDB, "production counts corpus after its recompute")
 		t.Logf("production corpus census: table=%d walk=%d md5=%s", report.TableCount, report.WalkCount, report.TableDigest)
 		if report.TableCount < 10000 {
 			t.Fatalf("corpus produced only %d membership pairs, want production-scale (>10,000)", report.TableCount)
@@ -345,8 +338,8 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 
 	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
-			alter table issues disable trigger issues_embeddings_enqueue,
-			                   disable trigger search_coverage_issues_rows;
+			alter table issues disable trigger user;
+			alter table priority_tuples disable trigger user;
 			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 			select 'PROD-' || n,
 			       'PROD',
@@ -361,8 +354,6 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 			       '{"kind":"user","id":"alice"}',
 			       lpad(n::text, 8, '0')
 			from generate_series(1, 17646) n;
-			alter table issues enable trigger issues_embeddings_enqueue,
-			                   enable trigger search_coverage_issues_rows;
 		`); err != nil {
 			return fmt.Errorf("seed 17646 issues: %w", err)
 		}
@@ -388,55 +379,17 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 		`); err != nil {
 			return fmt.Errorf("seed 899 advances tuples: %w", err)
 		}
+		if _, err := tx.Exec(ctx, `
+			select priority_members_recompute((select array_agg(key) from issues), null, false);
+			alter table issues enable trigger user;
+			alter table priority_tuples enable trigger user;
+		`); err != nil {
+			return fmt.Errorf("store the corpus's membership: %w", err)
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate corpus database: %v", err)
-	}
-}
-
-const firstPriorityMembersMigration = 20261203101732
-
-const priorityMembersFillWaitingLine = "dispatch: the priority_members fill is waiting for transactions older than the migration"
-
-func versionBefore(t *testing.T, first int) int {
-	t.Helper()
-	entries, err := os.ReadDir("../store/migrations")
-	if err != nil {
-		t.Fatalf("read the migrations directory: %v", err)
-	}
-	before := 0
-	for _, entry := range entries {
-		digits, _, _ := strings.Cut(entry.Name(), "_")
-		number, err := strconv.Atoi(digits)
-		if err != nil {
-			t.Fatalf("%s: %v", entry.Name(), err)
-		}
-		if number < first && number > before {
-			before = number
-		}
-	}
-	if before == 0 {
-		t.Fatalf("no migration sorts before %d", first)
-	}
-	return before
-}
-
-func openBefore(t *testing.T, first int) *store.Store {
-	t.Helper()
-	before := versionBefore(t, first)
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d", before), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, before)
-	})
 }
 
 func TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk(t *testing.T) {
@@ -534,6 +487,9 @@ func raceMoveAgainstAncestorWrite(t *testing.T, database *store.Store, project s
 	t.Helper()
 	ctx := context.Background()
 	const subtreeSize = 150
+	t.Run("seed_writes_what_its_triggers_write", func(t *testing.T) {
+		requireSubtreeSeedWritesWhatItsTriggersWrite(t, project, subtreeSize)
+	})
 	for at, order := range orders {
 		t.Run(order.name, func(t *testing.T) {
 			offset := 100000 * at
@@ -544,19 +500,7 @@ func raceMoveAgainstAncestorWrite(t *testing.T, database *store.Store, project s
 				r.ancestor = insertPriorityIssue(t, database, project, base+1, nil)
 				r.x = insertPriorityIssue(t, database, project, base+2, &r.ancestor)
 				r.y = insertPriorityIssue(t, database, project, base+3, nil)
-
-				for _, subtree := range []struct {
-					from   int
-					parent string
-				}{{r.underA, r.ancestor}, {r.underY, r.y}} {
-					if _, err := database.Pool.Exec(ctx, `
-						insert into issues (key, project_key, number, title, parent_key, created_by, rank)
-						select $4::text || '-' || ($1::int + n), $4::text, $1::int + n, 'Sub ' || n, $2, '{"kind":"user","id":"alice"}', lpad(($1::int + n)::text, 8, '0')
-						from generate_series(1, $3::int) n
-					`, subtree.from, subtree.parent, subtreeSize, project); err != nil {
-						t.Fatalf("seed the subtree under %s: %v", subtree.parent, err)
-					}
-				}
+				seedSubtrees(t, database, project, subtreeSize, subtree{r.underA, r.ancestor}, subtree{r.underY, r.y})
 
 				txs := map[string]pgx.Tx{}
 				rollback := func() {
@@ -589,9 +533,7 @@ func raceMoveAgainstAncestorWrite(t *testing.T, database *store.Store, project s
 				errs := make(chan error, len(txs))
 				commitTx := func(name string, tx pgx.Tx, delay time.Duration) {
 					<-start
-					if delay > 0 {
-						time.Sleep(delay)
-					}
+					testwait.Span(t, delay, "the span is the race's own stagger: it puts the commits in the order's sequence while the ones before still run their deferred triggers")
 					if err := tx.Commit(ctx); err != nil {
 						errs <- fmt.Errorf("%s commit: %w", name, err)
 						return
@@ -615,225 +557,142 @@ func raceMoveAgainstAncestorWrite(t *testing.T, database *store.Store, project s
 	}
 }
 
-func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *testing.T) {
-	ctx := context.Background()
-	database := openBefore(t, firstPriorityMembersMigration)
-
-	seedPriorityProject(t, database, "FILL")
-	createPriorityNode(t, database, "fill-p1")
-	createPriorityNode(t, database, "fill-p2")
-	createPriorityNode(t, database, "fill-p3")
-
-	if _, err := database.Pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
-		select 'FILL-' || lpad(n::text, 4, '0'),
-		       'FILL',
-		       n,
-		       'Pre-migration ' || n,
-		       case when n <= 100 then null else 'FILL-' || lpad(((n - 1) / 3)::text, 4, '0') end,
-		       '{"kind":"user","id":"alice"}',
-		       lpad(n::text, 8, '0')
-		from generate_series(1, 1200) n
-	`); err != nil {
-		t.Fatalf("seed 1200 pre-migration issues: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select 'issue',
-		       'FILL-' || lpad(n::text, 4, '0'),
-		       'advances',
-		       'priority',
-		       case when n % 2 = 0 then 'fill-p1' else 'fill-p2' end,
-		       now(),
-		       '{"kind":"user","id":"alice"}',
-		       0,
-		       true
-		from generate_series(1, 60) n
-	`); err != nil {
-		t.Fatalf("seed pre-migration advances tuples: %v", err)
-	}
-
-	fillWhileWritesContinue(t, database, fillRace{
-		name:        "PriorityMembersFill",
-		fill:        (*store.Store).FillPriorityMembers,
-		done:        (*store.Store).PriorityMembersFillDone,
-		waitingLine: priorityMembersFillWaitingLine,
-	}, func(ctx context.Context, tx pgx.Tx, i int) error {
-		issueA := fmt.Sprintf("FILL-%04d", 10+i)
-		issueB := fmt.Sprintf("FILL-%04d", 700+i)
-		parent := fmt.Sprintf("FILL-%04d", 1+(i%10))
-		if err := prioritystore.Advance(ctx, tx, issueA, "fill-p3", priorityMembersActor, time.Now().UTC()); err != nil {
-			return fmt.Errorf("live assert %d: %w", i, err)
-		}
-		if i%3 == 0 {
-			if err := prioritystore.Retract(ctx, tx, fmt.Sprintf("FILL-%04d", 2+i), "fill-p1", priorityMembersActor, time.Now().UTC()); err != nil {
-				return fmt.Errorf("live retract %d: %w", i, err)
-			}
-		}
-		if _, err := tx.Exec(ctx, `update issues set parent_key = $1 where key = $2`, parent, issueB); err != nil {
-			return fmt.Errorf("live reparent %d: %w", i, err)
-		}
-		newNum := 2000 + i
-		if _, err := tx.Exec(ctx, `
-			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
-			values ($1, 'FILL', $2, 'Live child', $3, '{"kind":"user","id":"alice"}', $4)
-		`, fmt.Sprintf("FILL-%04d", newNum), newNum, parent, fmt.Sprintf("%08d", newNum)); err != nil {
-			return fmt.Errorf("live child insert %d: %w", i, err)
-		}
-		return nil
-	})
-
-	report := requirePriorityMembersEqual(t, database, "after fill with concurrent live writes")
-	t.Logf("fill census: table=%d walk=%d md5=%s", report.TableCount, report.WalkCount, report.TableDigest)
-	if report.TableCount == 0 {
-		t.Fatal("expected non-empty priority_members after fill")
-	}
+type subtree struct {
+	from   int
+	parent string
 }
 
-type fillRace struct {
-	name        string
-	fill        func(*store.Store, context.Context) (int64, error)
-	done        func(*store.Store, context.Context) (bool, error)
-	waitingLine string
-}
+const insertSubtree = `
+	insert into issues (key, project_key, number, title, parent_key, created_by, rank)
+	select $4::text || '-' || ($1::int + n), $4::text, $1::int + n, 'Sub ' || n, $2, '{"kind":"user","id":"alice"}', lpad(($1::int + n)::text, 8, '0')
+	from generate_series(1, $3::int) n`
 
-func fillWhileWritesContinue(t *testing.T, database *store.Store, fill fillRace, live func(context.Context, pgx.Tx, int) error) {
+var subtreeSeedTriggers = []string{"issues_priority_members_insert", "issues_issue_resolved_insert"}
+
+func seedSubtrees(t *testing.T, database *store.Store, project string, size int, subtrees ...subtree) {
 	t.Helper()
 	ctx := context.Background()
-	done := func(when string) bool {
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the subtree seed: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	exec := func(what, sql string, args ...any) {
 		t.Helper()
-		read, err := fill.done(database, ctx)
+		if _, err := tx.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("seed the subtrees: %s: %v", what, err)
+		}
+	}
+	alter := func(action string) string {
+		clauses := make([]string, len(subtreeSeedTriggers))
+		for i, name := range subtreeSeedTriggers {
+			clauses[i] = action + " trigger " + name
+		}
+		return "alter table issues " + strings.Join(clauses, ", ")
+	}
+	exec("turn the per-row recomputes off", alter("disable"))
+	var keys []string
+	for _, s := range subtrees {
+		rows, err := tx.Query(ctx, insertSubtree+" returning key", s.from, s.parent, size, project)
 		if err != nil {
-			t.Fatalf("read %sDone %s: %v", fill.name, when, err)
+			t.Fatalf("seed the subtree under %s: %v", s.parent, err)
 		}
-		return read
-	}
-
-	oldTx := holdOlderTransaction(t, database)
-
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply the migrations: %v", err)
-	}
-	if done("right after the migrations") {
-		t.Fatalf("%sDone = true before the fill ran, want false", fill.name)
-	}
-
-	fillResult, returned, returnedErr := startFillUntilWaiting(t, func(ctx context.Context) (int64, error) { return fill.fill(database, ctx) },
-		fill.waitingLine, "the fill to reach its wait for the pre-migration transaction, or to return")
-	if done("while the fill waits for the pre-migration transaction") {
-		t.Fatalf("%sDone = true while the pre-migration transaction was still open, want false", fill.name)
-	}
-	if returned {
-		t.Fatalf("the fill returned (%v) while the pre-migration transaction was still open", returnedErr)
-	}
-	select {
-	case err := <-fillResult:
-		t.Fatalf("the fill returned (%v) while the pre-migration transaction was still open", err)
-	default:
-	}
-
-	if err := oldTx.Commit(ctx); err != nil {
-		t.Fatalf("commit the pre-migration transaction: %v", err)
-	}
-	var writers sync.WaitGroup
-	writeErrs := make(chan error, 1)
-	writers.Add(1)
-	go func() {
-		defer writers.Done()
-		for i := range 25 {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				writeErrs <- fmt.Errorf("begin live write %d: %w", i, err)
-				return
-			}
-			if err := live(ctx, tx, i); err != nil {
-				_ = tx.Rollback(ctx)
-				writeErrs <- err
-				return
-			}
-			if err := tx.Commit(ctx); err != nil {
-				writeErrs <- fmt.Errorf("commit live write %d: %w", i, err)
-				return
-			}
+		inserted, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("seed the subtree under %s: %v", s.parent, err)
 		}
-		writeErrs <- nil
-	}()
-
-	if err := testwait.Receive(t, "the fill to finish", fillResult); err != nil {
-		t.Fatalf("the fill failed: %v", err)
+		keys = append(keys, inserted...)
 	}
-	writers.Wait()
-	if err := <-writeErrs; err != nil {
-		t.Fatalf("the concurrent live writer failed: %v", err)
+	exec("fire the other deferred triggers", "set constraints all immediate")
+	exec("turn the per-row recomputes on", alter("enable"))
+	exec("recompute priority_members", "select public.priority_members_recompute($1::text[], null, true)", keys)
+	exec("recompute issue_resolved", "select public.issue_resolved_recompute($1::text[], false)", keys)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the subtree seed: %v", err)
 	}
-	if !done("after the fill") {
-		t.Fatalf("%sDone = false after the fill completed, want true", fill.name)
+	var on int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from pg_trigger
+		where tgrelid = 'public.issues'::regclass and tgname = any($1) and tgenabled = 'O'`, subtreeSeedTriggers).Scan(&on); err != nil {
+		t.Fatalf("read the seed's triggers: %v", err)
+	}
+	if on != len(subtreeSeedTriggers) {
+		t.Fatalf("after the subtree seed, %d of %v fire on an insert, want all", on, subtreeSeedTriggers)
 	}
 }
 
-func holdOlderTransaction(t *testing.T, database *store.Store) pgx.Tx {
+func requireSubtreeSeedWritesWhatItsTriggersWrite(t *testing.T, project string, size int) {
 	t.Helper()
 	ctx := context.Background()
-	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatalf("connect a transaction older than the migration: %v", err)
+	seeds := []struct {
+		name string
+		seed func(*testing.T, *store.Store, []subtree)
+	}{
+		{"a plain insert", func(t *testing.T, database *store.Store, subtrees []subtree) {
+			for _, s := range subtrees {
+				execIssues(t, database, "seed the subtree under "+s.parent, insertSubtree, s.from, s.parent, size, project)
+			}
+		}},
+		{"seedSubtrees", func(t *testing.T, database *store.Store, subtrees []subtree) {
+			seedSubtrees(t, database, project, size, subtrees...)
+		}},
 	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin a transaction older than the migration: %v", err)
+	tables := []struct {
+		name string
+		want int
+		rows string
+	}{
+		{"priority_members", 2*size + 2, `
+			select (to_jsonb(m) - 'created_at' || jsonb_build_object('created_at_after_the_issues', m.created_at - i.created_at))::text
+			from priority_members m left join issues i on i.key = m.issue_key
+			order by m.priority_id, m.issue_key`},
+		{"issue_resolved", 4*size + 5, `select to_jsonb(r)::text from issue_resolved r order by r.issue_key`},
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
-		t.Fatalf("take a transaction id older than the migration: %v", err)
-	}
-	return tx
-}
-
-type fillWaitLog struct {
-	slog.Handler
-	line string
-	seen func()
-}
-
-func (l fillWaitLog) Handle(_ context.Context, record slog.Record) error {
-	if record.Message == l.line {
-		l.seen()
-	}
-	return nil
-}
-
-func startFillUntilWaiting(t *testing.T, fill func(context.Context) (int64, error), waitingLine, what string) (chan error, bool, error) {
-	t.Helper()
-	waiting := make(chan struct{})
-	logtest.SetDefault(t, fillWaitLog{Handler: &logtest.Recorder{}, line: waitingLine, seen: sync.OnceFunc(func() { close(waiting) })})
-	fillResult := make(chan error, 1)
-	finished := make(chan struct{})
-	deadline := time.Now().Add(time.Minute)
-	if end, ok := t.Deadline(); ok {
-		if guard := end.Add(-time.Second); guard.Before(deadline) {
-			deadline = guard
+	read := make([][][]string, len(seeds))
+	for i, seed := range seeds {
+		database := storetest.Open(t)
+		seedPriorityProject(t, database, project)
+		createPriorityNode(t, database, "seed")
+		parent := insertPriorityIssue(t, database, project, 1, nil)
+		child := insertPriorityIssue(t, database, project, 2, &parent)
+		execIssues(t, database, "give the parent a repository and a priority", `update issues set repo = 'acme/seed', priority = 2 where key = $1`, parent)
+		execIssues(t, database, "attach the parent", `insert into issue_components (issue_key, mode, reason) values ($1, 'none', 'Seed')`, parent)
+		writeAdvance(t, database, parent, "seed", true)
+		ancestor := insertPriorityIssue(t, database, project, 3, nil)
+		insertPriorityIssue(t, database, project, 4, &ancestor)
+		root := insertPriorityIssue(t, database, project, 5, nil)
+		seed.seed(t, database, []subtree{{10, parent}, {500, child}, {1000, ancestor}, {1500, root}})
+		for _, table := range tables {
+			rows, err := database.Pool.Query(ctx, table.rows)
+			if err != nil {
+				t.Fatalf("after %s: read %s: %v", seed.name, table.name, err)
+			}
+			found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatalf("after %s: read %s: %v", seed.name, table.name, err)
+			}
+			read[i] = append(read[i], found)
 		}
 	}
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
-	go func() {
-		defer close(finished)
-		_, err := fill(context.Background())
-		fillResult <- err
-	}()
-	select {
-	case <-waiting:
-		return fillResult, false, nil
-	case <-finished:
-		select {
-		case <-waiting:
-			return fillResult, false, nil
-		default:
-			return fillResult, true, <-fillResult
+	for j, table := range tables {
+		plain, seeded := read[0][j], read[1][j]
+		if len(plain) != table.want {
+			t.Fatalf("after %s, %s holds %d rows, want %d", seeds[0].name, table.name, len(plain), table.want)
 		}
-	case <-timer.C:
-		t.Fatalf("timed out waiting for %s", what)
-		return nil, false, nil
+		if slices.Equal(plain, seeded) {
+			continue
+		}
+		at := 0
+		for at < min(len(plain), len(seeded)) && plain[at] == seeded[at] {
+			at++
+		}
+		row := func(rows []string) string {
+			if at < len(rows) {
+				return rows[at]
+			}
+			return "no row"
+		}
+		t.Fatalf("%s: %s wrote %d rows and %s %d; at row %d %s wrote\n  %s\nand %s wrote\n  %s",
+			table.name, seeds[0].name, len(plain), seeds[1].name, len(seeded), at, seeds[0].name, row(plain), seeds[1].name, row(seeded))
 	}
 }

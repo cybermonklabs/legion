@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -32,7 +33,7 @@ type paneSessionBody struct {
 	Thumbprint string `json:"thumbprint"`
 	// The registrar's own order of its writes for this session, which the Legion daemon sets to
 	// the role's launch generation: 0 or more, 0 when absent. A write of a lower generation than
-	// the live row's changes nothing.
+	// the live row's leaves that row as it stands.
 	Generation int64 `json:"generation"`
 }
 
@@ -103,31 +104,32 @@ type paneSessionResponse struct {
 // because its issuer's discovery document or key set could not be read, is 503
 // ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable); and a verified token the
 // exchange's own decision refuses, an identity no entry lists among them, is 403 MACHINE_REFUSED,
-// with the decision's words, which name the identity and never repeat the token.
-func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (exchange.Claims, bool) {
+// with the decision's words, which name the identity and never repeat the token. A machine that the
+// operator has ended is 403 service_ended, and 503 DATABASE_UNAVAILABLE while that cannot be read.
+func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (machine exchange.Claims, from serviceends.Origin, ok bool) {
 	recorder := answer.FromContext(r.Context())
 	recorder.NoteCaller(answer.CallerUnauthenticated, "")
 	if s.refuseAccountAddress(w, r, noPower) {
-		return exchange.Claims{}, false
+		return exchange.Claims{}, from, false
 	}
-	claims, err := s.deps.OAuth.VerifyMachineToken(r.Context(), r.Header.Get(subjectTokenTypeHeader), bearer(r))
+	machine, from, err := s.deps.OAuth.VerifyMachineToken(r.Context(), r.Header.Get(subjectTokenTypeHeader), bearer(r))
 	switch {
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the machine subject token", err)
-		return exchange.Claims{}, false
+		return exchange.Claims{}, from, false
 	case errors.Is(err, oauth.ErrMachineTokenExpired):
 		writeError(w, http.StatusUnauthorized, "MACHINE_TOKEN_EXPIRED", "the machine subject token has expired")
-		return exchange.Claims{}, false
+		return exchange.Claims{}, from, false
 	case errors.Is(err, oauth.ErrMachineRefused):
 		writeError(w, http.StatusForbidden, "MACHINE_REFUSED", err.Error())
-		return exchange.Claims{}, false
+		return exchange.Claims{}, from, false
 	case err != nil:
 		writeError(w, http.StatusUnauthorized, "MACHINE_TOKEN_INVALID",
 			"the machine subject token does not verify as the token exchange verifies the subject token of the type "+subjectTokenTypeHeader+" names")
-		return exchange.Claims{}, false
+		return exchange.Claims{}, from, false
 	}
-	recorder.NoteCaller(answer.CallerService, claims.Principal)
-	return claims, true
+	recorder.NoteCaller(answer.CallerService, machine.Principal)
+	return machine, from, !s.refuseServiceEnded(w, r, from)
 }
 
 // registerPaneSession is POST /v1/oauth/exchange/pane-sessions: a box's own daemon, presenting
@@ -140,25 +142,36 @@ func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (exchange.C
 //
 // The refusals come in this order: the caller (paneMachine); the body (400 INVALID_REQUEST, for
 // any body outside paneSessionBody's shape); the list (403 PANE_REGISTRAR_NOT_LISTED); the
-// machine's entry (403 MACHINE_REFUSED); the session (400 SESSION_INVALID); and then the store's
-// (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR). The list is BROKER_PANE_REGISTRARS
+// machine's entry (403 MACHINE_REFUSED); the session (400 SESSION_INVALID); and then the name's
+// holder (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR), read only for a session no check before
+// refuses. The list is BROKER_PANE_REGISTRARS
 // (oauth.ExchangeConfig.PaneRegistrars), the registration's authority: a machine it does not list
 // is refused, naming the machine, the one 403 a registrar retries, and with the setting unset
 // every registration is. The machine's exchange entry must name a person and give no job list,
 // since a pane's token acts for that person. The session must not be another caller's own: a
-// Legion daemon's, a person's pod's, or the one the machine's entry fixes.
+// Legion daemon's, a person's pod's, or one an exchange entry fixes (the machine's own or another
+// machine's).
 //
-// A session name belongs, for good, to the machine that first registered it
-// (oauthstore.Store.RegisterPaneSession), and another machine's write of it is 409
-// SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR, naming the name and the machine that holds it, logged at
-// Warn. The answer is always the registration as stored after the write: a write of a lower
-// generation than the live row's changes nothing, is answered the row unchanged and logged at
-// Warn; an applied write is logged at Info naming the machine, the session, the thumbprint and
-// generation sent beside the ones stored, and the thumbprint it replaced when it took a key off a
-// live row, since the registrar is the authority here and these lines are the one record of which
-// pane may trade under which name.
+// A session name belongs, for good, to the person the machine that first registered it acted for
+// (oauthstore.Store.RegisterPaneSession). Past the checks above, a machine whose exchange entry
+// names that person registers it unless the name's live session binding refuses it, and a write
+// by a machine acting for another person is 409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR, naming the
+// name and not the person, logged at Warn naming the machine, the session, the machine that
+// registered it first and the person it belongs to. So is a write of a name whose live session
+// binding an identity acting for another person holds, a pod's among them, whatever its pane rows
+// (oauth.Provider.RegisterPaneSession); the log line then names that identity as the holder, with
+// binding true. A name bound before names were bound to a person belongs to the person its
+// machine's entry names now, and one whose machine no exchange entry lists now or whose machine's
+// entry names none now is held by that machine alone, which the 409 names unless the name's live
+// session binding refuses the write first. The answer is always the registration as stored after
+// the write: a write of a lower generation than the machine's live row's leaves that row as it
+// stands, is answered it and logged at Warn, though on a name that records no person it still
+// records the machine's person; an applied write is logged at Info naming the machine, the
+// session, the thumbprint and generation sent beside the ones stored, and the thumbprint it
+// replaced when it took a key off a live row, since the registrar is the authority here and these
+// lines are the one record of which pane may trade under which name.
 func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
-	machine, ok := s.paneMachine(w, r)
+	machine, from, ok := s.paneMachine(w, r)
 	if !ok {
 		return
 	}
@@ -171,7 +184,10 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("%s is not listed to register pane sessions (BROKER_PANE_REGISTRARS)", machine.Principal))
 		return
 	}
-	stored, err := s.deps.OAuth.RegisterPaneSession(r.Context(), machine.Principal, body.Session, body.Thumbprint, body.Generation)
+	stored, err := s.deps.OAuth.RegisterPaneSession(r.Context(), machine.Principal, from, body.Session, body.Thumbprint, body.Generation)
+	if refuseEndedRight(w, err) {
+		return
+	}
 	var held *oauthstore.PaneSessionHeldError
 	switch {
 	case errors.Is(err, oauth.ErrPaneRegistrarNotListed):
@@ -181,10 +197,13 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, exchange.ErrSessionInvalid):
 		writeError(w, http.StatusBadRequest, "SESSION_INVALID", err.Error())
 	case errors.As(err, &held):
-		slog.Warn("broker: a pane's session registration was refused: another machine holds the session name",
-			"machine", machine.Principal, "holder", held.Holder, "session", body.Session)
-		writeError(w, http.StatusConflict, "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR",
-			fmt.Sprintf("the session name %s is bound to another registrar, %s, which registered it first and holds it for good", held.Session, held.Holder))
+		slog.Warn("broker: a pane's session registration was refused: the machine's person does not hold the session name",
+			"machine", machine.Principal, "session", body.Session, "holder", held.Holder, "holder_person", held.Person, "binding", held.Bound)
+		refusal := fmt.Sprintf("the session name %s belongs to another person, and only that person's machines register it", held.Session)
+		if held.Person == "" {
+			refusal = fmt.Sprintf("the session name %s is bound to %s, which registered it first and which no exchange entry lists now or whose exchange entry names no person now, and no other machine registers it", held.Session, held.Holder)
+		}
+		writeError(w, http.StatusConflict, "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR", refusal)
 	case err != nil:
 		writeInternal(w, "register the pane's session name", err)
 	default:
@@ -252,8 +271,8 @@ type paneSessionReleaseResponse struct {
 // or an earlier one, and 0 otherwise: a registration of a higher generation, which a later
 // incarnation of the role wrote, stays live and counts 0, so an old incarnation's release never
 // ends its successor's trades (oauthstore.Store.ReleasePaneSession). A repeat answers the same.
-// Nothing is deleted, no expiry moves, the name stays bound to the machine, and only the
-// machine's next registration of the name makes it live again.
+// Nothing is deleted, no expiry moves, the name stays bound to its person, and only the
+// machine's next registration of the name makes the machine's registration live again.
 //
 // The caller is refused as at the registration (paneMachine). BROKER_PANE_REGISTRARS does not gate
 // a release, as BROKER_POD_REGISTRARS gates no pod-session release, so a machine taken off the
@@ -263,7 +282,7 @@ type paneSessionReleaseResponse struct {
 // commits lives to its own expiry. Each release is logged at Info naming the machine, the session,
 // the generation and the count.
 func (s *server) releasePaneSession(w http.ResponseWriter, r *http.Request) {
-	machine, ok := s.paneMachine(w, r)
+	machine, _, ok := s.paneMachine(w, r)
 	if !ok {
 		return
 	}

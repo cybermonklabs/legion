@@ -14,7 +14,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const baselineMarker = directivePrefix + "baseline"
+const (
+	baselineMarker  = directivePrefix + "baseline"
+	baselineFileEnd = "_baseline.up.sql"
+)
 
 var (
 	baselineFromForm    = regexp.MustCompile(`^-- pgmigrate:from ([0-9a-f]{40})$`)
@@ -41,8 +44,25 @@ func CoveredRecord(m Migration) Covered {
 	return Covered{Version: m.Version, Identity: m.RecordedIdentity(), Applied: m.AppliedChecksum()}
 }
 
+func (b Baseline) versions() map[int]bool {
+	versions := make(map[int]bool, len(b.Covers))
+	for _, c := range b.Covers {
+		versions[c.Version] = true
+	}
+	return versions
+}
+
 func (c Covered) Line() string {
 	return directivePrefix + "covers " + c.Identity.String() + " applied sha256:" + c.Applied
+}
+
+func (b Baseline) Header() string {
+	var text strings.Builder
+	text.WriteString(baselineMarker + "\n" + directivePrefix + "from " + b.From + "\n" + directivePrefix + "release " + b.Release + "\n")
+	for _, c := range b.Covers {
+		text.WriteString(c.Line() + "\n")
+	}
+	return text.String()
 }
 
 func IsBaselineText(sql string) bool {
@@ -126,7 +146,6 @@ func checkBaselines(migrations []Migration) []error {
 			case covered.Version >= baseline.Version:
 				problems = append(problems, fmt.Errorf("baseline %s line %d covers version %d, at or above the baseline's own version %d: a baseline's version is above every version it covers", baseline.Name, line, covered.Version, baseline.Version))
 			case !ok:
-				problems = append(problems, fmt.Errorf("baseline %s line %d covers %s, and the set holds no file of version %d: the files a baseline covers stay in the set", baseline.Name, line, covered.Identity.Name, covered.Version))
 			case file.Baseline != nil:
 				problems = append(problems, fmt.Errorf("baseline %s line %d covers %s, which is a baseline itself: a baseline covers ordinary files alone", baseline.Name, line, file.Name))
 			case covered.Identity != file.Identity() && !slices.Contains(file.Replaces, covered.Identity):
@@ -145,6 +164,27 @@ func checkBaselines(migrations []Migration) []error {
 		older = baseline
 	}
 	return problems
+}
+
+func BaselinesCovering(migrations []Migration, versions ...int) []string {
+	var names []string
+	for _, m := range migrations {
+		if m.Baseline != nil && slices.ContainsFunc(m.Baseline.Covers, func(c Covered) bool { return slices.Contains(versions, c.Version) }) {
+			names = append(names, m.Name)
+		}
+	}
+	return names
+}
+
+// NewestBaseline is the baseline of set, which is in version order, that an empty database starts
+// from.
+func NewestBaseline(set []Migration) (Migration, bool) {
+	for _, m := range slices.Backward(set) {
+		if m.Baseline != nil {
+			return m, true
+		}
+	}
+	return Migration{}, false
 }
 
 func WithoutBaselines(fsys fs.FS, dir string) fs.FS {
@@ -242,10 +282,7 @@ func PlanRun(migrations []Migration, recorded map[int]bool, selected func(versio
 	}
 	var covered map[int]bool
 	if plan.Baseline != nil {
-		covered = make(map[int]bool, len(plan.Baseline.Baseline.Covers))
-		for _, c := range plan.Baseline.Baseline.Covers {
-			covered[c.Version] = true
-		}
+		covered = plan.Baseline.Baseline.versions()
 	}
 	for _, m := range migrations {
 		switch {
@@ -263,13 +300,9 @@ func selectsAllOf(migrations []Migration, baseline *Migration, selected func(ver
 	if !selected(baseline.Version) {
 		return false
 	}
-	for _, c := range baseline.Baseline.Covers {
-		if !selected(c.Version) {
-			return false
-		}
-	}
+	covered := baseline.Baseline.versions()
 	for _, m := range migrations {
-		if m.Baseline != nil && m.Version < baseline.Version && !selected(m.Version) {
+		if (covered[m.Version] || m.Baseline != nil && m.Version < baseline.Version) && !selected(m.Version) {
 			return false
 		}
 	}
@@ -282,15 +315,16 @@ func Through(target int) func(version int) bool {
 
 // ExecBaseline is Exec for a baseline's statements: it pins tx (Pin), runs them while the lock watch
 // reads what tx's backend waits for, and pins tx again, all under l's Timeout and
-// MigrationStatementTimeout, as Exec runs a migration that declares no bound of its own (Load
+// StatementTimeout, as Exec runs a migration that declares no bound of its own (Load
 // refuses a baseline that declares one), but takes no first lock (takeFirstLocks). Every table the
 // baseline touches is one it creates, which the first lock skips, and a runner runs it only on a
 // database whose version table it reads empty again under its advisory lock; where an object it
 // creates already exists, the first such CREATE fails (a function's or a type's before any table's,
 // since pg_dump writes those first) and the baseline's one transaction rolls back; an extension
-// already installed stays at its version, since the baseline creates each with IF NOT EXISTS. The
-// first lock's scan of a baseline's text would cost about a second at each empty boot under -race
-// and protect nothing. It refuses an ordinary file before it sends a statement.
+// already installed stays at its version, since the baseline creates each with IF NOT EXISTS, unless
+// the text its caller passes also updates it. The first lock's scan of a baseline's text would cost
+// about a second at each empty boot under -race and protect nothing. It refuses an ordinary file
+// before it sends a statement.
 func (l Locking) ExecBaseline(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.Baseline == nil {
 		return fmt.Errorf("migration %s is no baseline; ExecBaseline runs a baseline alone", migration.Name)
@@ -298,7 +332,7 @@ func (l Locking) ExecBaseline(ctx context.Context, tx pgx.Tx, migration Migratio
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
-	if err := l.execWatched(ctx, tx.Conn(), migration, signIn, nil); err != nil {
+	if err := l.execWatched(ctx, tx.Conn(), migration, signIn, nil, nil); err != nil {
 		return err
 	}
 	if err := l.Pin(ctx, tx); err != nil {
@@ -307,47 +341,74 @@ func (l Locking) ExecBaseline(ctx context.Context, tx pgx.Tx, migration Migratio
 	return nil
 }
 
-func RecordBaseline(ctx context.Context, q versionTable, table string, migrations []Migration, baseline Migration) error {
-	if baseline.Baseline == nil {
-		return fmt.Errorf("migration %s is no baseline", baseline.Name)
-	}
-	covers := baseline.Baseline.Covers
-	versions, names, checksums, applied := make([]int64, len(covers)), make([]string, len(covers)), make([]string, len(covers)), make([]string, len(covers))
-	for i, c := range covers {
-		versions[i], names[i], checksums[i], applied[i] = int64(c.Version), c.Identity.Name, c.Identity.Checksum, c.Applied
-	}
-	insert := "insert into " + pgx.Identifier{table}.Sanitize() + " (version, name, checksum, applied_checksum) select * from unnest($1::bigint[], $2::text[], $3::text[], $4::text[])"
-	if _, err := q.Exec(ctx, insert, pgx.QueryExecModeExec, versions, names, checksums, applied); err != nil {
-		return fmt.Errorf("record the files baseline %s covers: %w", baseline.Name, err)
-	}
-	for _, m := range migrations {
-		if m.Baseline != nil && m.Version < baseline.Version {
-			if err := Record(ctx, q, table, m); err != nil {
-				return err
-			}
-		}
-	}
-	return Record(ctx, q, table, baseline)
-}
-
-func UnrecordedCovers(ctx context.Context, q versionTable, table string, baseline Migration) ([]int, error) {
+// RecordBaseline records, in tx, the files baseline covers, each earlier baseline of migrations and
+// baseline itself, and answers their versions in that order. On an error the caller rolls tx back,
+// which takes back any row an earlier insert of this call wrote.
+func RecordBaseline(ctx context.Context, tx pgx.Tx, table string, migrations []Migration, baseline Migration) ([]int, error) {
 	if baseline.Baseline == nil {
 		return nil, fmt.Errorf("migration %s is no baseline", baseline.Name)
 	}
-	versions := make([]int64, len(baseline.Baseline.Covers))
-	for i, c := range baseline.Baseline.Covers {
-		versions[i] = int64(c.Version)
+	covers := baseline.Baseline.Covers
+	versions, names, checksums, applied := make([]int64, len(covers)), make([]string, len(covers)), make([]string, len(covers)), make([]string, len(covers))
+	recorded := make([]int, 0, len(covers)+1)
+	for i, c := range covers {
+		versions[i], names[i], checksums[i], applied[i] = int64(c.Version), c.Identity.Name, c.Identity.Checksum, c.Applied
+		recorded = append(recorded, c.Version)
 	}
-	rows, err := q.Query(ctx, "select v from unnest($1::bigint[]) v where not exists (select from "+pgx.Identifier{table}.Sanitize()+" t where t.version = v) order by v",
-		pgx.QueryExecModeExec, versions)
+	insert := "insert into " + pgx.Identifier{table}.Sanitize() + " (version, name, checksum, applied_checksum) select * from unnest($1::bigint[], $2::text[], $3::text[], $4::text[])"
+	tag, err := tx.Exec(ctx, insert, pgx.QueryExecModeExec, versions, names, checksums, applied)
 	if err != nil {
-		return nil, fmt.Errorf("read which files baseline %s covers %s records: %w", baseline.Name, table, err)
+		return nil, fmt.Errorf("record the files baseline %s covers: %w", baseline.Name, err)
 	}
-	missing, err := pgx.CollectRows(rows, pgx.RowTo[int])
-	if err != nil {
-		return nil, fmt.Errorf("read which files baseline %s covers %s records: %w", baseline.Name, table, err)
+	if tag.RowsAffected() != int64(len(covers)) {
+		return nil, fmt.Errorf("record the files baseline %s covers: the insert into %s wrote %d rows, want %d: a trigger or rule on that table kept rows out", baseline.Name, table, tag.RowsAffected(), len(covers))
 	}
-	return missing, nil
+	for _, m := range migrations {
+		if m.Baseline != nil && m.Version < baseline.Version {
+			if err := Record(ctx, tx, table, m); err != nil {
+				return nil, err
+			}
+			recorded = append(recorded, m.Version)
+		}
+	}
+	if err := Record(ctx, tx, table, baseline); err != nil {
+		return nil, err
+	}
+	return append(recorded, baseline.Version), nil
+}
+
+// CoveredWithoutFile is the versions that the newest baseline of migrations covers and that
+// migrations holds no file of, in version order.
+func CoveredWithoutFile(migrations []Migration) []int {
+	newest, ok := NewestBaseline(migrations)
+	if !ok {
+		return nil
+	}
+	held := make(map[int]bool, len(migrations))
+	for _, m := range migrations {
+		held[m.Version] = true
+	}
+	var versions []int
+	for _, c := range newest.Baseline.Covers {
+		if !held[c.Version] {
+			versions = append(versions, c.Version)
+		}
+	}
+	return versions
+}
+
+// MissingCovers is the versions of CoveredWithoutFile that a database which records versions lacks:
+// this set can never apply them. A database that records none starts from the baseline and misses none.
+func MissingCovers(migrations []Migration, recorded map[int]bool) []int {
+	if len(recorded) == 0 {
+		return nil
+	}
+	return slices.DeleteFunc(CoveredWithoutFile(migrations), func(version int) bool { return recorded[version] })
+}
+
+// Unrecorded is the migrations whose versions recorded does not hold, in their order.
+func Unrecorded(migrations []Migration, recorded map[int]bool) []Migration {
+	return slices.DeleteFunc(slices.Clone(migrations), func(m Migration) bool { return recorded[m.Version] })
 }
 
 func baselineDirectiveAt(text string) (string, bool) {

@@ -1,11 +1,7 @@
-/**
- *
- */
-
 import type * as Y from "yjs";
 
 import { diffDocuments, type RenderedDocument, renderDocument } from "./document-diff";
-import { addsParking, scratchOf } from "./parking";
+import { addsParking, documentClients, ofAnotherHistory, scratchOf } from "./parking";
 import type { KeptRow, PendingKey } from "./pending-rows";
 import { summarizeUpdates, type UpdateSummary } from "./update-summary";
 
@@ -20,6 +16,8 @@ export interface KeptEntry {
   to: number;
   summary: EntrySummary;
   applies: boolean;
+  tabOnly: boolean;
+  wholeCopy: boolean;
 }
 
 function entriesOf(rows: readonly KeptRow[]): KeptRow[][] {
@@ -37,7 +35,10 @@ function entriesOf(rows: readonly KeptRow[]): KeptRow[][] {
       last !== undefined &&
       last.key[0] === row.key[0] &&
       last.clientId === row.clientId &&
-      last.seq + 1 === row.seq
+      last.seq + 1 === row.seq &&
+      last.tabOnly === row.tabOnly &&
+      last.kind !== "recovery" &&
+      row.kind !== "recovery"
     ) {
       current.push(row);
     } else {
@@ -58,14 +59,16 @@ function timeRange(rows: readonly KeptRow[]): { from: number; to: number } {
 }
 
 function afterRows(current: Y.Doc, rows: readonly KeptRow[]): Y.Doc | undefined {
+  const held = documentClients(current);
+  if (rows.some((row) => row.kind === "recovery" && ofAnotherHistory(held, row.update))) {
+    return undefined;
+  }
   const scratch = scratchOf(current);
   return rows.every((row) => !addsParking(scratch, row.update)) ? scratch : undefined;
 }
 
 export const DOCUMENT_SETTLE_MS = 200;
 
-/**
- */
 export function watchDocument(doc: Y.Doc, onChange: () => void): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const changed = (): void => {
@@ -83,8 +86,6 @@ export function watchDocument(doc: Y.Doc, onChange: () => void): () => void {
   };
 }
 
-/**
- */
 export function keptEntries(rows: readonly KeptRow[], current?: Y.Doc): KeptEntry[] {
   let rendered: RenderedDocument | undefined;
   return entriesOf(rows).map((entry) => {
@@ -114,6 +115,8 @@ export function keptEntries(rows: readonly KeptRow[], current?: Y.Doc): KeptEntr
       applies: after !== undefined && !summary.alreadyHeld,
       keys: entry.map((row) => row.key),
       summary,
+      tabOnly: entry.every((row) => row.tabOnly),
+      wholeCopy: change === undefined && entry.some((row) => row.kind === "recovery"),
     };
   });
 }

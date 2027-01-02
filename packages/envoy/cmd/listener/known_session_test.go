@@ -67,6 +67,17 @@ func knownMatchedIDs(known *session.KnownSessions, topic string) []string {
 	return ids
 }
 
+func recordKnown(t *testing.T, known *session.KnownSessions, record session.KnownSession) {
+	t.Helper()
+	admission, err := known.AdmitRegistration(testwait.Context(t), record.SessionID, record.Principal, nil, nil)
+	if err != nil {
+		t.Fatalf("admit %s's registration as %q: %v", record.SessionID, record.Principal, err)
+	}
+	if err := known.RecordRegistrationWithin(testwait.Context(t), admission, record, nil); err != nil {
+		t.Fatalf("record %s's registration: %v", record.SessionID, err)
+	}
+}
+
 func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *testing.T) {
 	t.Parallel()
 	rig := setupKnownRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
@@ -333,7 +344,7 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	if _, recorded := known.Get("ses_sender"); recorded {
 		t.Error("a store whose bucket is not open answered a record")
 	}
-	if err := known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: "ses_sender"}, nil); err != nil {
+	if err := reconcileKnown(testwait.Context(t), known, "ses_sender", nil, session.SessionEntry{}, false); err != nil {
 		t.Errorf("a write to a store whose bucket is not open answered %v, want nil: it writes nothing and fails nothing", err)
 	}
 }

@@ -4,7 +4,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
+  DISPATCH_WEB_BROWSER_HEADER,
   DISPATCH_WEB_BUILD_HEADER,
+  DISPATCH_WEB_READ_HEADER,
+  DISPATCH_WEB_READS,
+  DISPATCH_WEB_TAB_HEADER,
   LIVE_SOCKET_WEB_BUILD_PARAM,
 } from "@legion/contracts/dispatch-api-limits";
 
@@ -29,7 +33,7 @@ import {
   rotateLiveSockets,
   setAgentStreamResponder,
 } from "./api";
-import { seedDeliveryFixture } from "./delivery-seed";
+import { waitingOf } from "./dashboard-support";
 import { listTrigger, pickFromList } from "./filters";
 import { entryChunkOf, webDistOf } from "./harness-processes";
 import { keptEntry, outage, pendingWrites, watchAnswers, watchWrites } from "./keyed-writes";
@@ -213,8 +217,7 @@ function trackDocumentLoads(page: Page): string[] {
 // SLOW(>=2s): one socket for every live view is read over three live views, so the row loads and
 test("a tab holds one live socket for every live view @webkit @firefox", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
-  await createIssue({ project: "CORE", title: "Board issue" });
-  await seedDeliveryFixture();
+  const issue = await createIssue({ project: "CORE", title: "Board issue" });
   await setLiveSessions([agent]);
   await setAgentStreamResponder(agent.session_id, true);
 
@@ -232,15 +235,15 @@ test("a tab holds one live socket for every live view @webkit @firefox", async (
     await expect(page.getByTestId("agent-thread")).toBeVisible();
     await expect.poll(() => sockets.open.size).toBe(1);
 
-    await navigateInApp(page, "/delivery?mode=list");
-    await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+    await navigateInApp(page, `/issues/${issue.key}/dashboard`);
+    await expect(waitingOf(page.locator("#issue-dashboard-panel"))).toBeVisible();
     await expect.poll(() => sockets.open.size).toBe(1);
 
     const views = () =>
       sockets.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view] : []));
     await expect.poll(views).toContainEqual({ kind: "events" });
     await expect.poll(views).toContainEqual({ kind: "agent", session_id: agent.session_id });
-    await expect.poll(views).toContainEqual(expect.objectContaining({ kind: "timeline" }));
+    await expect.poll(views).toContainEqual({ issue: issue.key, kind: "legion_issue" });
     expect(sockets.opened).toHaveLength(1);
   } finally {
     await alice.close();
@@ -254,8 +257,7 @@ const SILENCE_CHECK_MS = 15_000;
 test("no request to Dispatch stays open while the page idles", async ({ browser }) => {
   test.setTimeout(40_000);
   await createProject({ key: "CORE", name: "Core" });
-  await createIssue({ project: "CORE", title: "Board issue" });
-  await seedDeliveryFixture();
+  const issue = await createIssue({ project: "CORE", title: "Board issue" });
   await setLiveSessions([agent]);
   await setAgentStreamResponder(agent.session_id, true);
 
@@ -263,8 +265,8 @@ test("no request to Dispatch stays open while the page idles", async ({ browser 
   try {
     const board = await alice.newPage();
     const live = await alice.newPage();
-    const delivery = await alice.newPage();
-    const pages = [board, live, delivery] as const;
+    const dashboard = await alice.newPage();
+    const pages = [board, live, dashboard] as const;
     await alice.clock.install();
     const traffic = trackApiRequests(...pages);
     const sockets = pages.map(watchLiveSockets);
@@ -274,8 +276,8 @@ test("no request to Dispatch stays open while the page idles", async ({ browser 
     await expect(board.getByRole("region", { name: "Todo" })).toBeVisible();
     await live.goto(`/agents/${agent.session_id}/live`);
     await expect(live.getByTestId("agent-thread")).toBeVisible();
-    await delivery.goto("/delivery?mode=list");
-    await expect(delivery.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+    await dashboard.goto(`/issues/${issue.key}/dashboard`);
+    await expect(waitingOf(dashboard.locator("#issue-dashboard-panel"))).toBeVisible();
     for (const pageSockets of sockets) await untilFeedStarts(pageSockets);
     await waitForReads(traffic);
 
@@ -466,8 +468,8 @@ test("a page of a retired build keeps its refused write, its kept write and its 
 
     await restoreRetiredBuilds();
     retired = false;
-    page.on("request", (request) => {
-      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) network.end();
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) network.end();
     });
     const prompts: string[] = [];
     page.on("dialog", (dialog) => {
@@ -657,14 +659,26 @@ test("an agent live view survives a rotation in place", async ({ browser }) => {
   }
 });
 
-function trackApiBuilds(page: Page): { readonly path: string; readonly webBuild: string | null }[] {
-  const builds: { readonly path: string; readonly webBuild: string | null }[] = [];
+interface NamedRequest {
+  readonly path: string;
+  readonly webBuild: string | null;
+  readonly browser: string | null;
+  readonly tab: string | null;
+  readonly read: string | null;
+}
+
+function trackApiBuilds(page: Page): NamedRequest[] {
+  const builds: NamedRequest[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (!url.pathname.startsWith("/api/")) return;
+    const named = (header: string) => request.headers()[header.toLowerCase()] ?? null;
     builds.push({
+      browser: named(DISPATCH_WEB_BROWSER_HEADER),
       path: `${request.method()} ${url.pathname}`,
-      webBuild: request.headers()[DISPATCH_WEB_BUILD_HEADER.toLowerCase()] ?? null,
+      read: named(DISPATCH_WEB_READ_HEADER),
+      tab: named(DISPATCH_WEB_TAB_HEADER),
+      webBuild: named(DISPATCH_WEB_BUILD_HEADER),
     });
   });
   return builds;
@@ -715,8 +729,7 @@ test.describe("page names its build", () => {
 
     const currentEntry = entryChunkOf(webDistOf("a"));
     const builds = await getDashboardBuilds();
-    expect(builds.serving).toBe(currentEntry);
-    expect(builds.live).toContain(currentEntry);
+    expect(builds.items).toContainEqual({ entry: currentEntry, serving: true });
 
     const alice = await asUser(browser, "alice");
     try {
@@ -746,6 +759,28 @@ test.describe("page names its build", () => {
         mismatched,
         `every /api/ request must carry ${DISPATCH_WEB_BUILD_HEADER}=${currentEntry}`
       ).toEqual([]);
+
+      const second = await alice.newPage();
+      const secondTraffic = trackApiRequests(second);
+      const secondRequests = trackApiBuilds(second);
+      await second.goto(`/issues/${issue.key}/conversation`);
+      await expect(
+        second.getByText("Seeded comment for build header check", { exact: true })
+      ).toBeVisible();
+      await waitForReads(secondTraffic);
+      const named = (requests: readonly NamedRequest[], name: "browser" | "tab") => [
+        ...new Set(requests.map((request) => request[name])),
+      ];
+      const [browserId] = named(apiRequests, "browser");
+      expect(browserId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(named([...apiRequests, ...secondRequests], "browser")).toEqual([browserId]);
+      expect(named(apiRequests, "tab")).toHaveLength(1);
+      expect(named(secondRequests, "tab")).toHaveLength(1);
+      expect(named([...apiRequests, ...secondRequests], "tab")).toHaveLength(2);
+      const kinds: readonly (string | null)[] = DISPATCH_WEB_READS;
+      expect(
+        [...apiRequests, ...secondRequests].filter(({ read }) => !kinds.includes(read))
+      ).toEqual([]);
     } finally {
       await alice.close();
     }
@@ -769,8 +804,7 @@ test.describe("page names its build", () => {
 
     const currentEntry = entryChunkOf(webDistOf("a"));
     const builds = await getDashboardBuilds();
-    expect(builds.serving).toBe(currentEntry);
-    expect(builds.live).toContain(currentEntry);
+    expect(builds.items).toContainEqual({ entry: currentEntry, serving: true });
 
     const alice = await asUser(browser, "alice");
     try {
@@ -951,7 +985,7 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
         .getByRole("form", { name: "Comment composer" })
         .getByRole("textbox", { name: "Comment" });
       await expect(composer).toBeVisible();
-      await expect(page.getByText("Initial comment citing", { exact: false })).toBeVisible();
+      await expect(page.getByRole("button", { name: /^Initial comment citing/ })).toBeVisible();
       await expect
         .poll(
           () => questionMapReads.length,

@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -32,6 +33,7 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 		s.armRepair(wait)
 	} else {
 		s.startWatch(kv)
+		go s.awaitFirstRead()
 	}
 	go s.sweepUntilStopped()
 	return s, nil
@@ -57,25 +59,26 @@ func knownGrantWait(conn *nats.Conn, err error) time.Duration {
 }
 
 func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.KeyValue, error) {
-	kv, err := openKnownBucket(ctx, conn, s.replicas, s.openWait, s.serveWait)
+	var kv bus.KeyValue
+	opening, err := knownJetStream(conn, s.openWait)
+	if err == nil {
+		kv, err = openKnownBucket(ctx, conn, s.replicas, s.hooks.opening(opening), s.serveWait)
+	}
 	if !errors.Is(err, bus.ErrCopiedBucketGrantBackoff) {
 		s.bucketMissing.Store(errors.Is(err, bus.ErrBucketMissing))
 	}
-	if err == nil && s.bucketWrap != nil {
-		kv = s.bucketWrap(kv)
+	if err == nil {
+		kv = s.bucketWrap.Apply(kv)
 	}
 	return kv, err
 }
 
-func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWait, serveWait time.Duration) (bus.KeyValue, error) {
-	opening, err := knownJetStream(conn, openWait)
-	if err != nil {
-		return bus.KeyValue{}, err
-	}
-	_, err = bus.ProbeCopiedBucket(ctx, opening, bus.KnownSessionBucket, func() (nats.KeyValue, error) {
+func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, opening nats.JetStreamContext, serveWait time.Duration) (bus.KeyValue, error) {
+	_, err := bus.ProbeCopiedBucket(ctx, opening, bus.KnownSessionBucket, func() (nats.KeyValue, error) {
 		kv, _, err := bus.Bounded(ctx, nil, func() (nats.KeyValue, error) {
 			return opening.KeyValue(bus.KnownSessionBucket)
 		})
+		eventline.APIError("openKnownBucket", "STREAM.INFO", err)
 		return kv, err
 	})
 	if errors.Is(err, nats.ErrBucketNotFound) {

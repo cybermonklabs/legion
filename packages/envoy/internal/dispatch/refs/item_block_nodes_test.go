@@ -16,19 +16,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func insertIndexedItem(t *testing.T, tx pgx.Tx, kind ItemKind, issueKey, body string) string {
 	t.Helper()
 	ctx := context.Background()
-	table := "comments"
-	if kind == ItemMessage {
-		table = "messages"
-	}
+	table := testTables(t, kind).items
 	var id string
 	var createdAt time.Time
 	if err := tx.QueryRow(ctx, `insert into `+table+` (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text, created_at`, issueKey, body).Scan(&id, &createdAt); err != nil {
 		t.Fatalf("insert %s: %v", kind, err)
+	}
+	if kind == ItemMessage {
+		indexBaseMessageAsAWriteDid(t, tx, id, body, testOrigins, createdAt)
+		kind = ItemComment
 	}
 	indexItemAsAWriteDoes(t, tx, kind, id, body, testOrigins, createdAt)
 	return id
@@ -47,7 +49,7 @@ func edgeSummary(edge Edge) string {
 
 func edgeSummaries(t *testing.T, tx pgx.Tx, query Query) []string {
 	t.Helper()
-	edges, err := Edges(context.Background(), tx, model.Actor{}, query)
+	edges, err := Edges(context.Background(), tx, model.ServerReader, query)
 	if err != nil {
 		t.Fatalf("read %s edges of %s %s: %v", query.Direction, query.Kind, query.ID, err)
 	}
@@ -78,7 +80,7 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", "First cites dispatch://CORE-2.\n\nSecond cites dispatch://CORE-2 again.")
 	message := insertIndexedItem(t, tx, ItemMessage, "CORE-1", "Hello.\n\nSee dispatch://CORE-2.")
 	commentBlock := func(block string) string { return itemBlockNodeID(ItemComment, comment, block) }
-	messageBlock := itemBlockNodeID(ItemMessage, message, "b2")
+	messageBlock := itemBlockNodeID(ItemComment, message, "b2")
 	citer := insertIndexedItem(t, tx, ItemComment, "CORE-1", "See dispatch://CORE-1/comment/"+comment+"#b-b2.")
 	ask := insertAsk(t, tx, "CORE-1", "Ship dispatch://CORE-2 first?", model.AskOption{Label: "Yes"})
 	askMentions := NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins).Mentions(ask.Question)
@@ -90,16 +92,23 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 	insertIndexedItem(t, tx, ItemComment, "CORE-1", "See dispatch://CORE-1/ask/"+ask.ID+"#b-b1.")
 
 	incoming := Query{Direction: "in", Kind: "issue", ID: "CORE-2", Kinds: []string{"mentions"}}
-	if got, want := edgeSummaries(t, tx, incoming), []string{
+	want := []string{
 		"in mentions block:" + askBlock + "^ask:" + ask.ID,
 		"in mentions block:" + commentBlock("b1") + "^comment:" + comment,
 		"in mentions block:" + commentBlock("b2") + "^comment:" + comment,
-		"in mentions block:" + messageBlock + "^message:" + message,
-	}; !slices.Equal(got, want) {
+		"in mentions block:" + messageBlock + "^comment:" + message,
+	}
+	slices.Sort(want)
+	if got := edgeSummaries(t, tx, incoming); !slices.Equal(got, want) {
 		t.Errorf("this build's CORE-2 backlinks = %v; want %v", got, want)
 	}
 	if got := edgeSummaries(t, tx, Query{Direction: "out", Kind: "comment", ID: comment}); !slices.Equal(got, []string{"out mentions issue:CORE-2@b1", "out mentions issue:CORE-2@b2"}) {
 		t.Errorf("this build's comment links = %v; want the mention from b1 and from b2", got)
+	}
+	for _, kind := range []string{"comment", "message"} {
+		if got := edgeSummaries(t, tx, Query{Direction: "out", Kind: kind, ID: message, Kinds: []string{"mentions"}}); !slices.Equal(got, []string{"out mentions issue:CORE-2@b2"}) {
+			t.Errorf("this build's links of the message, read as a %s = %v; want the mention from its comment's b2 alone", kind, got)
+		}
 	}
 	if got := edgeSummaries(t, tx, Query{Direction: "out", Kind: "ask", ID: ask.ID, Kinds: []string{"mentions"}}); !slices.Equal(got, []string{"out mentions issue:CORE-2@b1"}) {
 		t.Errorf("this build's ask links = %v; want the mention from its question part", got)
@@ -152,7 +161,7 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 		slices.Sort(kinds)
 		return kinds
 	}
-	current, err := resolveNodes(ctx, tx, model.Actor{}, false, ends)
+	current, err := resolveNodes(ctx, tx, model.ServerReader, false, allScopes, ends)
 	if err != nil {
 		t.Fatalf("resolve the ends: %v", err)
 	}
@@ -167,7 +176,7 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 		entry.load = nil
 		previous[kind] = entry
 	}
-	older, err := resolveNodesWith(ctx, tx, model.Actor{}, false, ends, previous)
+	older, err := resolveNodesWith(ctx, tx, model.ServerReader, false, allScopes, ends, previous)
 	if err != nil {
 		t.Fatalf("resolve the ends as the previous release: %v", err)
 	}
@@ -195,7 +204,7 @@ func TestAPostsBlockNodesCarryThePostsMarks(t *testing.T) {
 	byAlice := func(actor *model.Actor) bool { return actor != nil && actor.Kind == "user" && actor.ID == "alice" }
 	node := func(step, kind, id string) model.GraphNode {
 		t.Helper()
-		found, ok, err := Node(ctx, tx, model.Actor{}, kind, id, false)
+		found, ok, err := Node(ctx, tx, model.ServerReader, kind, id, false)
 		if err != nil || !ok {
 			t.Fatalf("%s: the node %s %s = %v, %v; want it", step, kind, id, ok, err)
 		}
@@ -236,10 +245,10 @@ func TestAPostsBlockNodesCarryThePostsMarks(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("tombstone the comment: %v", err)
 	}
-	if _, current, err := Node(ctx, tx, model.Actor{}, "comment_block", commentBlock, false); err != nil || current {
+	if _, current, err := Node(ctx, tx, model.ServerReader, "comment_block", commentBlock, false); err != nil || current {
 		t.Fatalf("the deleted comment's block resolves = %v, %v; want no current node", current, err)
 	}
-	removed, held, err := RemovedItemBlockNode(ctx, tx, model.Actor{}, ItemComment, commentBlock, 2)
+	removed, held, err := RemovedItemBlockNode(ctx, tx, model.ServerReader, ItemComment, commentBlock, 2)
 	if err != nil || !held {
 		t.Fatalf("the deleted comment's removed block = %v, %v; want its node", held, err)
 	}
@@ -264,14 +273,14 @@ func TestAnItemBlocksLinkReachesItsItem(t *testing.T) {
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", "Intro.\n\nSee dispatch://CORE/artifact/handbook-md.")
 	insertIndexedItem(t, tx, ItemComment, "CORE-1", "Cites dispatch://CORE-1/comment/"+comment+"#b-b2.")
 
-	references, err := Closure(ctx, tx, model.Actor{}, "CORE-1", text.Origins{})
+	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read closure: %v", err)
 	}
 	if want := []Member{documentMember(t, tx, handbook, model.ReferenceVia{Kind: "comment", ID: comment})}; !reflect.DeepEqual(references.Members, want) {
 		t.Errorf("closure = %#v; want %#v", references.Members, want)
 	}
-	citers, err := ReferencedBy(ctx, tx, model.Actor{}, handbook, text.Origins{})
+	citers, err := ReferencedBy(ctx, tx, model.ServerReader, handbook, text.Origins{})
 	if err != nil {
 		t.Fatalf("read referenced-by: %v", err)
 	}
@@ -304,7 +313,7 @@ func TestAnAskOptionsLinkJoinsItsIssuesClosure(t *testing.T) {
 		t.Fatalf("the ask holds %d refs rows of its own; the link is meant to be its option's alone", own)
 	}
 
-	references, err := Closure(ctx, tx, model.Actor{}, "CORE-1", text.Origins{})
+	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read closure: %v", err)
 	}
@@ -371,12 +380,6 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 		if at, err := ItemBlockAt(ctx, tx, first.kind, first.id, first.blockID, 1); err != nil || at.Current != 2 || at.Text == nil || *at.Text != first.wants {
 			t.Fatalf("block %s of %s %s at revision 1 = %+v, %v; want its first text on record and revision 2 current", first.blockID, first.kind, first.id, at, err)
 		}
-		node := itemBlockNodeID(first.kind, first.id, first.blockID)
-		missing := itemBlockNodeID(first.kind, first.id, "absent")
-		texts, err := ItemBlockTextsAt(ctx, tx, first.kind, map[string]int{node: 1, missing: 1})
-		if err != nil || len(texts) != 1 || texts[node] != first.wants {
-			t.Fatalf("batch text of %s and missing block at revision 1 = %v, %v; want only %q", node, texts, err, first.wants)
-		}
 	}
 
 	type blockRead struct {
@@ -411,7 +414,7 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	for i, read := range reads {
 		targets[i] = read.target
 	}
-	texts, documents, err := BlockTexts(ctx, tx, model.Actor{Kind: "user", ID: "alice"}, targets)
+	texts, documents, err := BlockTexts(ctx, tx, model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}, targets)
 	if err != nil {
 		t.Fatalf("read the blocks' texts in one batch: %v", err)
 	}
@@ -442,4 +445,88 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	if len(texts) != len(reads) {
 		t.Errorf("BlockTexts holds %d entries for the %d blocks asked: %v", len(texts), len(reads), texts)
 	}
+}
+
+type itemBlockReads struct {
+	pgx.Tx
+	sent []string
+	args [][]any
+}
+
+func (r *itemBlockReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "from comment_blocks b") {
+		r.sent = append(r.sent, sql)
+		r.args = append(r.args, args)
+	}
+	return r.Tx.Query(ctx, sql, args...)
+}
+
+// A server keeps its connections, and pgx keeps each statement it runs prepared on its
+// connection. From a prepared statement's sixth run, Postgres may run one generic plan for it,
+// made without that run's values. For the block read of comments that plan walks each block's
+// scope several times slower on a large list, so the read runs with a plan made for its values
+// every time. The test reads a list of 60 blocks seven times on one connection and reads
+// Postgres's own count of the generic plans the statement ran.
+func TestTheCommentBlockReadOfAKeptConnectionRunsAPlanMadeForItsValues(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	s := beginReferencedBySeed(t, database)
+	createReferenceProject(t, s.tx, "ACME")
+	for _, key := range []string{"ACME-1", "ACME-2"} {
+		s.issue(key, nil, s.at(0))
+	}
+	const blocks = 60
+	for minute := 1; minute <= blocks; minute++ {
+		s.itemBlockLink(ItemComment, s.comment("ACME-2", nil, s.at(minute)), "b1", 0, "ACME-1", s.at(minute))
+	}
+	s.commit()
+
+	acquired, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection: %v", err)
+	}
+	connection := acquired.Hijack()
+	defer func() { _ = connection.Close(ctx) }()
+	who := referencedByBob.who
+	who.Viewer = &referencedByBob.viewer
+	var last *itemBlockReads
+	for run := 1; run <= 7; run++ {
+		tx, err := connection.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin run %d: %v", run, err)
+		}
+		reads := &itemBlockReads{Tx: tx}
+		edges, err := Edges(ctx, reads, who, Query{Origins: closureOrigins, Direction: "in", Kind: "issue", ID: "ACME-1"})
+		_ = tx.Rollback(ctx)
+		if err != nil {
+			t.Fatalf("the whole read into ACME-1, run %d: %v", run, err)
+		}
+		if len(reads.sent) != 1 || len(edges) != blocks {
+			t.Fatalf("run %d sent %d block reads of comments and answered %d edges; the seed means 1 and %d", run, len(reads.sent), len(edges), blocks)
+		}
+		last = reads
+	}
+	var generic, custom int64
+	err = connection.QueryRow(ctx, `select coalesce(sum(generic_plans), 0), coalesce(sum(custom_plans), 0) from pg_prepared_statements where statement = $1`,
+		last.sent[0]).Scan(&generic, &custom)
+	if err != nil {
+		t.Fatalf("read the plans of the block read of comments: %v", err)
+	}
+	if generic != 0 {
+		t.Errorf("over seven whole reads on one connection, Postgres ran the block read of comments with a reused generic plan %d times "+
+			"(and planned it for its values %d times); want a plan made for its values every run", generic, custom)
+	}
+	values := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, last.sent[0], nil, withoutExecMode(last.args[0])...)
+	explaintest.LogPlan(t, "the plan the block read of comments' values give", values)
+}
+
+func withoutExecMode(args []any) []any {
+	kept := make([]any, 0, len(args))
+	for _, arg := range args {
+		if _, mode := arg.(pgx.QueryExecMode); !mode {
+			kept = append(kept, arg)
+		}
+	}
+	return kept
 }

@@ -10,8 +10,8 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script="$script_dir/squawk-migrations.sh"
 change_base="$script_dir/../../../bazel/change-base.sh"
 
-# shellcheck source=.github/scripts/test-lib.sh
-source "$script_dir/../../../.github/scripts/test-lib.sh"
+# shellcheck source=bazel/sh/test-lib.sh
+source "$script_dir/../../../bazel/sh/test-lib.sh"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -50,6 +50,7 @@ done
 exit "$status"
 STUB
 chmod +x "$stub"
+migration_linter=$stub
 
 store=packages/envoy/internal/dispatch/store/migrations
 cipher=packages/envoy/internal/cipher/store/migrations
@@ -83,7 +84,7 @@ again() {
   shift 2
   : >"$work/calls"
   set +e
-  out=$(cd "$from" && CALLS="$work/calls" SQUAWK="$stub" "$dir/packages/envoy/scripts/squawk-migrations.sh" "$@" 2>&1)
+  out=$(cd "$from" && CALLS="$work/calls" SQUAWK="$migration_linter" "$dir/packages/envoy/scripts/squawk-migrations.sh" "$@" 2>&1)
   status=$?
   set -e
   calls=$(cat "$work/calls")
@@ -115,6 +116,12 @@ check "it exits 1" "$(is "$status" 1)"
 check "it prints Squawk's report" "$(contains "$out" 'stub-finding')"
 check "it lints the added file alone, assuming a transaction" \
   "$(is "$calls" "transaction $store/20261231000001_plain_index.up.sql")"
+
+migration_linter=$work/no-such-squawk
+again "$dir" "$dir" "$base/state"
+check "a Squawk that cannot run fails the lint" "$(is "$status" 1)"
+check "it shows the failed executable" "$(contains "$out" 'no-such-squawk')"
+migration_linter=$stub
 
 echo "case: an added migration with a non-ASCII filename is linted"
 dir=$(repo non-ascii)
@@ -227,6 +234,33 @@ git_fixture -C "$dir" commit -q -m head
 run "$dir"
 check "it exits 1, for the moved file's finding" "$(is "$status" 1)"
 check "it lints the moved file at its new path alone" "$(is "$calls" "transaction $cipher/0001_held.up.sql")"
+
+moved_store=dispatch/internal/store/migrations
+
+echo "case: a migration that moves with its package between Envoy's module and Dispatch's is not linted, in either direction"
+dir=$(repo package-moved)
+mkdir -p "$dir/${moved_store%/*}"
+git_fixture -C "$dir" mv "$store" "$moved_store"
+git_fixture -C "$dir" commit -q -m head
+run "$dir"
+check "it exits 0 for a package that moves to Dispatch's module" "$(is "$status" 0)"
+check "it calls Squawk no time for a package that moves to Dispatch's module" "$(is "$calls" '')"
+mkdir -p "$dir/$store"
+git_fixture -C "$dir" mv "$moved_store/0001_held.up.sql" "$store/0001_held.up.sql"
+git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m back
+run "$dir"
+check "it exits 0 for a package that moves back" "$(is "$status" 0)"
+check "it calls Squawk no time for a package that moves back" "$(is "$calls" '')"
+
+echo "case: an added migration with a finding fails in Dispatch's module too"
+dir=$(repo dispatch-module)
+mkdir -p "$dir/$moved_store"
+printf 'create index i on t (c); -- FINDING\n' >"$dir/$moved_store/20261231000014_plain_index.up.sql"
+git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m head
+run "$dir"
+check "it exits 1 for a finding in Dispatch's module" "$(is "$status" 1)"
+check "it lints the file that Dispatch's module adds" \
+  "$(is "$calls" "transaction $moved_store/20261231000014_plain_index.up.sql")"
 
 echo "case: added migrations are handed to Squawk in the byte order of their paths, whatever order the tree lists them in"
 dir=$(repo order)

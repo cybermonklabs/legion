@@ -1,20 +1,23 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { apiErrorMessage } from "../../api/client";
-import { RefusableButton } from "../../components/RefusableButton";
+import { armHeldClick } from "../../components/held-press";
 import { ROW_MARKER } from "../../components/row-marker";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
+  pressClearance,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { SendStoppedError } from "../writes/keyed-write";
+import { retryCanHelp } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import type { HeldSend } from "./held-sends";
+import { doubtedSendNote, SendMovedError } from "./send-request";
 import type { SessionSends } from "./useSessionSends";
 
 export function PendingSendTurn({
@@ -32,7 +35,7 @@ export function PendingSendTurn({
       {...ROW_MARKER}
     >
       <div
-        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm opacity-80 ${surfaceMutedBg} ${textPrimaryOnCanvas}`}
+        className={`max-w-[80%] rounded-lg px-3 py-2 text-sm opacity-80 ${surfaceMutedBg} ${textPrimaryOnCanvas}`}
       >
         <PendingSendLabel />
         <MarkdownBody
@@ -59,28 +62,37 @@ export function PendingSendStatus({
   sends: Pick<SessionSends, "discard" | "retry" | "stop">;
 }): ReactNode {
   return (
-    <div className="flex max-w-[80%] flex-wrap items-center justify-end gap-x-3 gap-y-1">
+    <div
+      className={`flex max-w-[80%] flex-wrap items-center justify-end gap-x-3 gap-y-1 ${pressClearance}`}
+    >
       {held.status === "refused" ? (
         <>
           <p className={`text-sm ${dangerText}`} data-testid="agent-send-error">
-            {held.refusal instanceof SendStoppedError
+            {held.refusal instanceof SendMovedError
               ? held.refusal.message
-              : `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`}
+              : (doubtedSendNote(held.refusal, held.request) ??
+                `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`)}
           </p>
-          <RefusableButton
-            look="secondary-compact"
-            onPress={() => sends.retry(held)}
-            refusal={null}
-          >
-            Retry
-          </RefusableButton>
-          <RefusableButton
-            look="secondary-compact"
-            onPress={() => sends.discard(held)}
-            refusal={null}
+          {retryCanHelp(held.refusal) ? (
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                sends.retry(held);
+              }}
+              variant="secondary-compact"
+            >
+              Retry
+            </Button>
+          ) : null}
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
+              sends.discard(held);
+            }}
+            variant="secondary-compact"
           >
             Discard
-          </RefusableButton>
+          </Button>
         </>
       ) : held.signingOutElsewhere ? (
         <>
@@ -88,13 +100,15 @@ export function PendingSendStatus({
             Waiting for a sign-out in another tab
           </p>
           {held.status === "waiting" ? (
-            <RefusableButton
-              look="secondary-compact"
-              onPress={() => sends.discard(held)}
-              refusal={null}
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                sends.discard(held);
+              }}
+              variant="secondary-compact"
             >
               Discard
-            </RefusableButton>
+            </Button>
           ) : null}
         </>
       ) : held.status === "waiting" ? (
@@ -102,13 +116,15 @@ export function PendingSendStatus({
           <p className={`text-xs ${textMutedOnCanvas}`} role="status">
             Waiting to send
           </p>
-          <RefusableButton
-            look="secondary-compact"
-            onPress={() => sends.discard(held)}
-            refusal={null}
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
+              sends.discard(held);
+            }}
+            variant="secondary-compact"
           >
             Discard
-          </RefusableButton>
+          </Button>
         </>
       ) : (
         <>

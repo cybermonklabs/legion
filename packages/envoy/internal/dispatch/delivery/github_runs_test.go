@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -68,37 +67,6 @@ func TestListWorkflowRunsAsksForATokenPerPage(t *testing.T) {
 	}
 	if len(runs) != 15 || expired.Load() != 0 {
 		t.Fatalf("listed %d runs, want 15; %d requests carried an expired token, want none", len(runs), expired.Load())
-	}
-}
-
-func TestAPageItsCallerRefusesMintsNoToken(t *testing.T) {
-	t.Parallel()
-	fake := newFakeGitHub(t)
-	refuse, _, outlive := expiringTokens(t, fake)
-	fake.handle("GET /repos/acme/widgets/actions/workflows/deploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		if refuse(w, r) {
-			return
-		}
-		outlive()
-		githubtest.LinkNextPage(w, r, 2)
-		mustEncode(t, w, map[string]any{"total_count": 15, "workflow_runs": repeatRunItems(10, 1)})
-	})
-	bound := errors.New("the pass is at its bound")
-	pages := 0
-	err := ListWorkflowRuns(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", "deploy.yml",
-		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC), githubResultCap,
-		func() error {
-			pages++
-			if pages > 1 {
-				return bound
-			}
-			return nil
-		}, func(time.Time, []FetchedRun) error { return nil })
-	if !errors.Is(err, bound) || pages != 2 {
-		t.Fatalf("ListWorkflowRuns = %v after %d calls of beforePage, want the refusal of page 2", err, pages)
-	}
-	if mints := fake.tokenMints.Load(); mints != 1 {
-		t.Fatalf("minted %d installation tokens, want 1: the page the caller refused minted one", mints)
 	}
 }
 
@@ -489,16 +457,20 @@ func repeatJobItems(n int) []map[string]any {
 }
 
 // TestTheLatestAttemptsJobsListingIsWholeOnlyWhereItsJobsReachOneTotal: the listing of a run's
-// latest attempt is whole where its two pages hold every job GitHub counts, and not whole where
-// the second page repeats the first page's jobs, though the jobs listed then outnumber the total,
-// where the second page comes back empty, or where GitHub counts one job more on the second page
-// than on the first, though the jobs listed reach the first page's count.
+// latest attempt is whole where its two pages hold every job GitHub counts, two of one name among
+// them, and not whole where the second page repeats the first page's jobs, though the jobs listed
+// then outnumber the total, where the second page comes back empty, or where GitHub counts one job
+// more on the second page than on the first, though the jobs listed reach the first page's count.
 func TestTheLatestAttemptsJobsListingIsWholeOnlyWhereItsJobsReachOneTotal(t *testing.T) {
 	t.Parallel()
+	job := func(checkRun int, name string) map[string]any {
+		return map[string]any{"name": name, "check_run_url": fmt.Sprintf("https://api.github.com/repos/acme/widgets/check-runs/%d", checkRun),
+			"conclusion": "success", "started_at": "2024-01-01T00:00:00Z", "completed_at": "2024-01-01T00:01:00Z"}
+	}
 	named := func(from, n int) []map[string]any {
 		items := make([]map[string]any, n)
 		for i := range n {
-			items[i] = map[string]any{"name": fmt.Sprintf("job-%d", from+i), "conclusion": "success", "started_at": "2024-01-01T00:00:00Z", "completed_at": "2024-01-01T00:01:00Z"}
+			items[i] = job(from+i+1, fmt.Sprintf("job-%d", from+i))
 		}
 		return items
 	}
@@ -511,6 +483,7 @@ func TestTheLatestAttemptsJobsListingIsWholeOnlyWhereItsJobsReachOneTotal(t *tes
 		whole       bool
 	}{
 		{"two pages that hold every job", held, named(runJobsPageSize, 1), held, true},
+		{"two jobs of one name", held, []map[string]any{job(held, "job-0")}, held, true},
 		{"a second page that repeats the first", held, named(0, runJobsPageSize), 2 * runJobsPageSize, false},
 		{"a second page that comes back empty", held, nil, runJobsPageSize, false},
 		{"a total that grows between the pages", held + 1, named(runJobsPageSize, 1), held, false},
@@ -561,55 +534,37 @@ func TestListWorkflowRunJobsUpstream500IsWrapped(t *testing.T) {
 	}
 }
 
-func TestFetchWorkflowRunReadsThePathTheRepositoryAndTheReferencedWorkflows(t *testing.T) {
+func TestFetchWorkflowRunReadsItsIdentityAndStatus(t *testing.T) {
 	t.Parallel()
-	const head, called = "480dd5d418bb723d963c83e62504b328cfb96d18", "dc2fbe47174859d64c1f2b3ee14c459bfdc503ed"
+	const head = "480dd5d418bb723d963c83e62504b328cfb96d18"
+	const path = ".github/workflows/deploy.yaml"
+	const runID = 46005406939
+	const attempt = 2
+	const branch = "feature"
+	const repository = "acme/widgets"
+	const event = "push"
+	const status = "completed"
+	const conclusion = "success"
+	facts := map[string]any{
+		"id": runID, "run_attempt": attempt, "path": path, "event": event,
+		"status": status, "conclusion": conclusion, "head_branch": branch, "head_sha": head,
+		"created_at": "2026-11-27T13:14:34Z", "updated_at": "2026-11-27T13:39:29Z",
+		"repository": map[string]any{"full_name": repository},
+	}
 	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
-		run := map[string]any{
-			"id": 46005406939, "run_attempt": 2, "path": ".github/workflows/ci-results-push.yaml", "event": "push",
-			"status": "completed", "conclusion": "success", "head_branch": "feature", "head_sha": head,
-			"created_at": "2026-11-27T13:14:34Z", "updated_at": "2026-11-27T13:39:29Z",
-			"repository": map[string]any{"full_name": "acme/widgets"},
-			"referenced_workflows": []map[string]any{
-				{"path": "acme/widgets/.github/workflows/ci-results.yaml@refs/heads/main", "sha": called, "ref": "refs/heads/main"},
-				{"path": "acme/widgets/.github/workflows/lint.yaml@" + called, "sha": called},
-			},
-		}
-		if r.PathValue("run_id") == "8" {
-			run["id"], run["path"], run["event"], run["referenced_workflows"] = 8, ".github/workflows/ci-results.yaml", "schedule", []any{}
-		}
-		mustEncode(t, w, run)
+	fake.handle("GET /repos/acme/widgets/actions/runs/46005406939", func(w http.ResponseWriter, r *http.Request) {
+		mustEncode(t, w, facts)
 	})
 	client := fake.newTestClient()
 
-	run, err := FetchWorkflowRun(t.Context(), clock.Real(), client, "acme", "widgets", 46005406939)
+	run, err := FetchWorkflowRun(t.Context(), clock.Real(), client, "acme", "widgets", runID)
 	if err != nil {
 		t.Fatalf("FetchWorkflowRun: %v", err)
 	}
-	if run.RunID != 46005406939 || run.RunAttempt == nil || *run.RunAttempt != 2 || run.Path != ".github/workflows/ci-results-push.yaml" ||
-		run.Event == nil || *run.Event != "push" || run.Status != "completed" || run.Conclusion == nil || *run.Conclusion != "success" ||
-		run.HeadBranch == nil || *run.HeadBranch != "feature" || run.HeadSHA != head {
-		t.Fatalf("run = %+v, want GitHub's id, attempt, path, event, status, conclusion, branch and commit", run)
-	}
-	if run.Repository != "acme/widgets" {
-		t.Fatalf("repository = %q, want acme/widgets", run.Repository)
-	}
-	want := []ReferencedWorkflow{
-		{Path: "acme/widgets/.github/workflows/ci-results.yaml@refs/heads/main", Ref: "refs/heads/main", SHA: called},
-		{Path: "acme/widgets/.github/workflows/lint.yaml@" + called, SHA: called},
-	}
-	if !slices.Equal(run.ReferencedWorkflows, want) {
-		t.Fatalf("referenced workflows = %+v, want %+v", run.ReferencedWorkflows, want)
-	}
-
-	scheduled, err := FetchWorkflowRun(t.Context(), clock.Real(), client, "acme", "widgets", 8)
-	if err != nil {
-		t.Fatalf("FetchWorkflowRun: %v", err)
-	}
-	if scheduled.Path != ".github/workflows/ci-results.yaml" || scheduled.Event == nil || *scheduled.Event != "schedule" ||
-		scheduled.Repository != "acme/widgets" || len(scheduled.ReferencedWorkflows) != 0 {
-		t.Fatalf("scheduled run = %+v, want its path and event, its repository and no referenced workflow", scheduled)
+	if run.RunID != runID || run.RunAttempt == nil || *run.RunAttempt != attempt || run.Path != path ||
+		run.Event == nil || *run.Event != event || run.Status != status || run.Conclusion == nil || *run.Conclusion != conclusion ||
+		run.HeadBranch == nil || *run.HeadBranch != branch || run.HeadSHA != head || run.Repository != repository {
+		t.Fatalf("run = %+v, want GitHub's identity and status from %+v", run, facts)
 	}
 }
 
@@ -703,7 +658,7 @@ func TestListWorkflowRunAttemptJobsReadsARecordedAnswer(t *testing.T) {
 		{142387493149, "changes", "success"},
 		{142387495043, "changelog-fragments", "skipped"},
 		{142387788929, "lint / lint", "success"},
-		{142387789012, "lint / private-names", "success"},
+		{142387789012, "lint / archived-check", "success"},
 		{142387789228, "daemon-go / daemon-go (leg 2)", "success"},
 	}
 	if len(jobs) != len(want) {
@@ -777,12 +732,13 @@ func TestListWorkflowRunArtifactsReadsEveryPageOfTheName(t *testing.T) {
 	if len(artifacts) != artifactsPageSize+1 || pages.Load() != 2 {
 		t.Fatalf("listed %d artifacts over %d pages, want %d over 2", len(artifacts), pages.Load(), artifactsPageSize+1)
 	}
-	first := FetchedArtifact{ID: 15201889647, Name: name, SizeInBytes: 35079686, Digest: digest, RunID: 7}
+	first := FetchedArtifact{ID: 15201889647, Name: name, SizeInBytes: 35079686, Digest: digest, RunID: 7,
+		HeadSHA: "480dd5d418bb723d963c83e62504b328cfb96d18", CreatedAt: time.Date(2026, 11, 27, 13, 39, 5, 0, time.UTC)}
 	if artifacts[0] != first {
 		t.Fatalf("artifacts[0] = %+v, want %+v", artifacts[0], first)
 	}
 	last := artifacts[artifactsPageSize]
-	if last.ID != 15201889647+artifactsPageSize || !last.Expired || last.Digest != "" || last.RunID != 0 {
+	if last.ID != 15201889647+artifactsPageSize || !last.Expired || last.Digest != "" || last.RunID != 0 || last.HeadSHA != "" {
 		t.Fatalf("the last artifact = %+v, want it expired with no digest and no run", last)
 	}
 }
@@ -986,6 +942,8 @@ func zipOf(t *testing.T, entries ...[2]string) []byte {
 	return zipped.Bytes()
 }
 
+const testArtifactLimit = 8 << 20
+
 func TestReadArtifactFileReadsTheReportWithoutHandingStorageTheToken(t *testing.T) {
 	t.Parallel()
 	const report = `{"Action":"pass","Package":"example.com/widgets","Test":"TestWidgets"}` + "\n"
@@ -1001,7 +959,7 @@ func TestReadArtifactFileReadsTheReportWithoutHandingStorageTheToken(t *testing.
 	fake := newFakeGitHub(t)
 	asked := serveDownload(t, fake, redirectTo(location))
 
-	read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", reportArtifact(zipped), "report.jsonl", SpecReportLimit)
+	read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", reportArtifact(zipped), "report.jsonl", testArtifactLimit)
 	if err != nil || string(read) != report {
 		t.Fatalf("ReadArtifactFile = %q, %v; want the report", read, err)
 	}
@@ -1028,7 +986,7 @@ func TestReadArtifactFileRefusesBytesThatAreNotTheDigest(t *testing.T) {
 		asked := serveDownload(t, fake, redirectTo(artifactStorage(t, storing(zipped))))
 		artifact := reportArtifact(zipped)
 		artifact.Digest = row.digest
-		read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", artifact, "report.jsonl", SpecReportLimit)
+		read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", artifact, "report.jsonl", testArtifactLimit)
 		if !errors.Is(err, ErrArtifactDigestMismatch) || read != nil || asked.Load() != row.asked {
 			t.Errorf("digest %q: ReadArtifactFile = %q, %v after %d downloads; want ErrArtifactDigestMismatch after %d", row.digest, read, err, asked.Load(), row.asked)
 		}
@@ -1107,7 +1065,7 @@ func TestReadArtifactFileRefusesAZipOfAnotherShape(t *testing.T) {
 	} {
 		fake := newFakeGitHub(t)
 		serveDownload(t, fake, redirectTo(artifactStorage(t, storing(row.zipped))))
-		read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", reportArtifact(row.zipped), "report.jsonl", SpecReportLimit)
+		read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", reportArtifact(row.zipped), "report.jsonl", testArtifactLimit)
 		if !errors.Is(err, ErrArtifactShape) || read != nil {
 			t.Errorf("%s: ReadArtifactFile = %q, %v; want ErrArtifactShape", row.name, read, err)
 		}
@@ -1142,7 +1100,7 @@ func TestReadArtifactFileTellsGoneAndRefusedApart(t *testing.T) {
 		asked := serveDownload(t, fake, row.github(t))
 		artifact := reportArtifact(zipped)
 		artifact.Expired = row.expired
-		_, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", artifact, "report.jsonl", SpecReportLimit)
+		_, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", artifact, "report.jsonl", testArtifactLimit)
 		kinds := []error{ErrArtifactNotFound, ErrRunRefused, ErrArtifactTooLarge, ErrArtifactDigestMismatch, ErrArtifactShape}
 		if err == nil || strings.Contains(err.Error(), storageSignature) {
 			t.Errorf("%s: err = %v, want an error that names no storage location", row.name, err)
@@ -1160,7 +1118,7 @@ func TestReadArtifactFileTellsGoneAndRefusedApart(t *testing.T) {
 
 func collectWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time) ([]FetchedRun, error) {
 	var runs []FetchedRun
-	err := ListWorkflowRuns(ctx, waits, client, owner, repo, workflowPath, since, until, githubResultCap, nil, func(_ time.Time, window []FetchedRun) error {
+	err := ListWorkflowRuns(ctx, waits, client, owner, repo, workflowPath, since, until, githubResultCap, githubapp.WorkflowRunsPageSize, func(_ time.Time, window []FetchedRun) error {
 		runs = append(runs, window...)
 		return nil
 	})

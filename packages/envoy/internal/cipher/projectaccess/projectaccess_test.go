@@ -156,7 +156,7 @@ func TestAccessSendsTheAccountToken(t *testing.T) {
 	recorder := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, seen{r.URL.EscapedPath(), r.URL.Query().Get("person"), r.Header.Get("Authorization")})
 		w.Header().Set("Content-Type", "application/json")
-		if strings.HasPrefix(r.URL.Path, "/api/v1/access/person") {
+		if strings.HasPrefix(r.URL.Path, "/api/v2/access/person") {
 			_, _ = w.Write([]byte(`{"person":"carol@example.com","member_kind":"full"}`))
 			return
 		}
@@ -171,8 +171,8 @@ func TestAccessSendsTheAccountToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []seen{
-		{"/api/v1/projects/PRIV/membership", "carol@example.com", "Bearer the-broker-account-token-not-a-secret"},
-		{"/api/v1/access/person", "carol@example.com", "Bearer the-broker-account-token-not-a-secret"},
+		{"/api/v2/projects/PRIV/membership", "carol@example.com", "Bearer the-broker-account-token-not-a-secret"},
+		{"/api/v2/access/person", "carol@example.com", "Bearer the-broker-account-token-not-a-secret"},
 	}
 	if !reflect.DeepEqual(requests, want) {
 		t.Fatalf("the client asked %+v, want %+v: the base URL's trailing slash dropped, the person lowercased in the query and the account token as the bearer", requests, want)
@@ -384,7 +384,7 @@ func projectServer(t *testing.T, during func(project string, call int) bool) (*h
 	var mu sync.Mutex
 	calls := map[string]int{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/projects/"), "/membership")
+		project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/projects/"), "/membership")
 		mu.Lock()
 		calls[project]++
 		call := calls[project]
@@ -529,6 +529,14 @@ func TestAnOlderAnswerDoesNotReplaceANewerOne(t *testing.T) {
 	}
 }
 
+func awaitJoined(t *testing.T, joined *atomic.Int32, calls func() int, want int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d reads to join the one in flight, or a second call to reach Dispatch", want), func() (string, bool) {
+		joinedReads, made := int(joined.Load()), calls()
+		return fmt.Sprintf("%d of %d reads joined, %d calls to Dispatch", joinedReads, want, made), joinedReads == want || made > 1
+	})
+}
+
 func TestOnePersonsMemberKindReadsInFlightTogetherShareOneCall(t *testing.T) {
 	const readers = 8
 	var mu sync.Mutex
@@ -561,10 +569,7 @@ func TestOnePersonsMemberKindReadsInFlightTogetherShareOneCall(t *testing.T) {
 			reads <- read{kind, err}
 		}()
 	}
-	testwait.Until(t, fmt.Sprintf("the other %d reads to join the one in flight, or a second call to reach Dispatch", readers-1), func() (string, bool) {
-		joinedReads, made := joined.Load(), called()
-		return fmt.Sprintf("%d of %d reads joined, %d calls to Dispatch", joinedReads, readers-1, made), joinedReads == readers-1 || made > 1
-	})
+	awaitJoined(t, &joined, called, readers-1)
 	free()
 	for range readers {
 		if got := testwait.Receive(t, "a read in flight with others to answer", reads); got.err != nil || got.kind != projectaccess.MemberRestricted {

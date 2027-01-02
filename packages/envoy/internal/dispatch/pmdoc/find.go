@@ -116,19 +116,49 @@ func (e *ErrTargetAmbiguous) Error() string {
 	)
 }
 
-func FindQuote(doc *Node, quote string, occurrence *int, near *int) (Range, error) {
-	return NewQuoteFinder(doc).Find(quote, occurrence, near)
+func FindQuote(doc *Node, quote string, occurrence *int) (Range, error) {
+	return NewQuoteFinder(doc).Find(quote, occurrence)
+}
+
+func (d ValidDocument) BlockQuoteRange(id string, from, to int, quote string) (Range, error) {
+	if d.doc == nil {
+		return Range{}, wantsDocument("BlockQuoteRange")
+	}
+	var block *Node
+	var bounds Range
+	duplicate := false
+	walk(d.doc, func(node *Node, _ []int, pos, end int) bool {
+		if node.Type == "doc" || isInlineNodeType(node.Type) || node.ID() != id || id == "" {
+			return true
+		}
+		if block != nil {
+			duplicate = true
+			return false
+		}
+		block, bounds = node, Range{From: pos, To: end}
+		return true
+	})
+	if block == nil || duplicate || !isTextblock(block.Type) || from < 0 || to <= from || to > bounds.To-bounds.From-2 || quote == "" {
+		return Range{}, ErrTargetNotFound
+	}
+	local := Range{From: 1 + from, To: 1 + to}
+	text := buildFlattenedText(&Node{Type: "doc", Children: []*Node{block}}, false)
+	for _, match := range exactQuoteMatches(text, quote) {
+		if match.Range == local {
+			return Range{From: bounds.From + local.From, To: bounds.From + local.To}, nil
+		}
+	}
+	return Range{}, ErrTargetNotFound
 }
 
 type QuoteFinder struct {
-	doc            *Node
-	valid          bool
-	prepared       bool
-	err            error
-	text           flattenedText
-	inOneTextblock bool
-	textblocks     []Range
-	textblocksDone bool
+	doc      *Node
+	valid    bool
+	prepared bool
+	err      error
+	text     flattenedText
+	textRead bool
+	parts    *blockParts
 }
 
 func NewQuoteFinder(doc *Node) *QuoteFinder {
@@ -139,25 +169,30 @@ func (d ValidDocument) QuoteFinder() *QuoteFinder {
 	return &QuoteFinder{doc: d.doc, valid: true}
 }
 
+// EditQuoteFinder answers a finder for an edit, which changes the text of one textblock: a match that
+// spans textblocks counts only where no other match does.
 func (d ValidDocument) EditQuoteFinder() *QuoteFinder {
-	return &QuoteFinder{doc: d.doc, valid: true, inOneTextblock: true}
+	if d.parts == nil {
+		d = d.ForEdits()
+	}
+	return &QuoteFinder{doc: d.doc, valid: true, parts: d.parts}
 }
 
-func (f *QuoteFinder) Find(quote string, occurrence, near *int) (Range, error) {
-	r, _, err := f.FindSpelling(quote, occurrence, near)
+func (f *QuoteFinder) Find(quote string, occurrence *int) (Range, error) {
+	r, _, err := f.FindSpelling(quote, occurrence)
 	return r, err
 }
 
-func (f *QuoteFinder) FindSpelling(quote string, occurrence, near *int) (Range, Spelling, error) {
+func (f *QuoteFinder) FindSpelling(quote string, occurrence *int) (Range, Spelling, error) {
 	matches, err := f.matches(quote)
 	if err != nil {
 		return Range{}, Spelling{}, err
 	}
-	match, err := f.choose(quote, matches, occurrence, near)
+	match, err := f.choose(quote, matches, occurrence)
 	if err != nil {
 		return Range{}, Spelling{}, err
 	}
-	return match.Range, f.text.spelling(match), nil
+	return match.Range, f.spelling(match), nil
 }
 
 func (f *QuoteFinder) OccurrenceOf(quote string, r Range) (occurrence, matches int, found bool) {
@@ -173,7 +208,7 @@ func (f *QuoteFinder) ListItemOccurrenceOf(quote string, r Range) (occurrence, m
 	if item.Text == "" || f.prepare() != nil {
 		return 0, 0, false
 	}
-	return occurrenceIn(listItemQuoteMatches(f.doc, f.text, item), r)
+	return occurrenceIn(f.listItemMatches(item), r)
 }
 
 func occurrenceIn(all []quoteMatch, r Range) (occurrence, matches int, found bool) {
@@ -185,12 +220,17 @@ func occurrenceIn(all []quoteMatch, r Range) (occurrence, matches int, found boo
 	return 0, len(all), false
 }
 
+// FindWritten finds quote as the document's text shows it, reading no Markdown in it. Where nothing
+// matches, its ErrQuoteNotFound names no nearest block.
 func (f *QuoteFinder) FindWritten(quote string, occurrence *int) (Range, error) {
 	if err := f.prepare(); err != nil {
 		return Range{}, err
 	}
-	matches := f.cascade(writtenCascade, quote)
-	match, err := f.choose(quote, matches, occurrence, nil)
+	matches := f.cascade(writtenCascade, quote, nil)
+	if len(matches) == 0 {
+		return Range{}, &ErrQuoteNotFound{}
+	}
+	match, err := f.choose(quote, matches, occurrence)
 	if err != nil {
 		return Range{}, err
 	}
@@ -201,35 +241,79 @@ func (f *QuoteFinder) FindPlain(quote string, occurrence *int) (Range, error) {
 	if err := f.prepare(); err != nil {
 		return Range{}, err
 	}
-	match, err := f.choose(quote, exactQuoteMatches(f.text, quote), occurrence, nil)
+	match, err := f.choose(quote, f.cascade(quoteCascade[:1], quote, nil), occurrence)
 	if err != nil {
 		return Range{}, err
 	}
 	return match.Range, nil
 }
 
+// QuotableText returns the text of block as a quote of it reads: a space stands where something else than text parts two runs.
+func QuotableText(block *Node) string { return buildFlattenedText(block, false).value }
+
+// FindPlainIn returns the only literal match wholly inside span.
+// A match counts only where its first and last characters are the document's own text:
+// the space that stands between two separated text runs may lie inside a match, never at its edge.
+// It returns false without an error when there is not exactly one match.
+func (f *QuoteFinder) FindPlainIn(quote string, span Range) (Range, bool, error) {
+	matches, err := f.EachPlainIn(quote, span)
+	if err != nil || len(matches) != 1 {
+		return Range{}, false, err
+	}
+	return matches[0], true, nil
+}
+
+// EachPlainIn returns, in document order, each match that FindPlainIn counts.
+func (f *QuoteFinder) EachPlainIn(quote string, span Range) ([]Range, error) {
+	if err := f.prepare(); err != nil {
+		return nil, err
+	}
+	positions := f.whole().positions
+	return f.plainMatches(quote, sort.SearchInts(positions, span.From), sort.SearchInts(positions, span.To)), nil
+}
+
+func (f *QuoteFinder) plainMatches(quote string, from, to int) []Range {
+	if from >= to {
+		return nil
+	}
+	edges := strings.HasPrefix(quote, " ") || strings.HasSuffix(quote, " ")
+	var found []Range
+	for _, match := range exactQuoteMatchesIn(f.text, quote, from, to) {
+		if !edges || (f.text.ownText(match.textFrom) && f.text.ownText(match.textTo-1)) {
+			found = append(found, match.Range)
+		}
+	}
+	return found
+}
+
+// FindListItem finds the item that quote selects by its list marker. Where it selects none, its
+// ErrQuoteNotFound names no nearest block.
 func (f *QuoteFinder) FindListItem(quote string, occurrence *int) (Range, Spelling, error) {
 	if err := f.prepare(); err != nil {
 		return Range{}, Spelling{}, err
 	}
 	item := ParseListItemQuote(quote)
-	if item.Text == "" {
-		return Range{}, Spelling{}, quoteNotFound(f.doc, quote)
+	var matches []quoteMatch
+	if item.Text != "" {
+		matches = f.listItemMatches(item)
 	}
-	match, err := f.choose(quote, listItemQuoteMatches(f.doc, f.text, item), occurrence, nil)
+	if len(matches) == 0 {
+		return Range{}, Spelling{}, &ErrQuoteNotFound{}
+	}
+	match, err := f.choose(quote, matches, occurrence)
 	if err != nil {
 		return Range{}, Spelling{}, err
 	}
-	return match.Range, f.text.spelling(match), nil
+	return match.Range, f.spelling(match), nil
 }
 
-func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence, near *int) (quoteMatch, error) {
+func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence *int) (quoteMatch, error) {
 	doc := f.doc
 	if len(matches) == 0 {
 		return quoteMatch{}, quoteNotFound(doc, quote)
 	}
-	if f.inOneTextblock && !f.insideOneTextblock(matches[0].Range) {
-		return matches[0], nil
+	if first := matches[0]; first.place != nil && !first.place.inOneTextblock(first.Range) {
+		return first, nil
 	}
 	if occurrence != nil {
 		if *occurrence < 0 || *occurrence >= len(matches) {
@@ -245,21 +329,29 @@ func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence, nea
 	if len(matches) == 1 {
 		return matches[0], nil
 	}
-	if near != nil {
-		return slices.MinFunc(matches, nearerFirst(*near)), nil
-	}
 
 	candidates := make([]Candidate, 0, len(matches))
+	around := contexts16{value: f.whole().value}
 	for _, match := range matches {
+		from, to := f.unitsOf(match)
 		candidates = append(candidates, Candidate{
 			Range:   match.Range,
-			Context: context16(f.text.value, max(0, match.textFrom-40), min(text.Units16(f.text.value), match.textTo+40)),
+			Context: around.between(max(0, from-40), to+40),
 		})
 	}
 	return quoteMatch{}, &ErrTargetAmbiguous{Target: quote, Candidates: candidates}
 }
 
-func (f *QuoteFinder) NearestFirst(quote string, near int) ([]Range, error) {
+func (f *QuoteFinder) unitsOf(match quoteMatch) (from, to int) {
+	if match.place == nil {
+		return match.textFrom, match.textTo
+	}
+	from = sort.SearchInts(f.whole().positions, match.From)
+	return from, from + match.textTo - match.textFrom
+}
+
+// Matches lists every match of quote, in the order in which an occurrence counts them.
+func (f *QuoteFinder) Matches(quote string) ([]Range, error) {
 	matches, err := f.matches(quote)
 	if err != nil {
 		return nil, err
@@ -267,7 +359,6 @@ func (f *QuoteFinder) NearestFirst(quote string, near int) ([]Range, error) {
 	if len(matches) == 0 {
 		return nil, ErrTargetNotFound
 	}
-	slices.SortFunc(matches, nearerFirst(near))
 	ranges := make([]Range, len(matches))
 	for index, match := range matches {
 		ranges[index] = match.Range
@@ -275,37 +366,42 @@ func (f *QuoteFinder) NearestFirst(quote string, near int) ([]Range, error) {
 	return ranges, nil
 }
 
-func nearerFirst(near int) func(left, right quoteMatch) int {
-	return func(left, right quoteMatch) int {
-		if byDistance := distance(left.From, near) - distance(right.From, near); byDistance != 0 {
-			return byDistance
-		}
-		return left.From - right.From
-	}
-}
-
 func (f *QuoteFinder) matches(quote string) ([]quoteMatch, error) {
 	if err := f.prepare(); err != nil {
 		return nil, err
 	}
 	if marker := atxHeadingMarker.FindString(quote); marker != "" && marker != quote {
-		return headingQuoteMatches(f.doc, f.text, quote[len(marker):]), nil
+		title := quote[len(marker):]
+		if strings.TrimSpace(title) == "" {
+			return nil, nil
+		}
+		return f.cascade(quoteCascade[:], title, wholeHeadingMatches), nil
 	}
-	return f.cascade(quoteCascade[:], quote), nil
+	return f.cascade(quoteCascade[:], quote, nil), nil
 }
 
-func (f *QuoteFinder) cascade(matchers []func(flattenedText, string) []quoteMatch, quote string) []quoteMatch {
+func (f *QuoteFinder) listItemMatches(item ListItemQuote) []quoteMatch {
+	return f.cascade(quoteCascade[:], item.Text, item.filter())
+}
+
+func (item ListItemQuote) filter() matchFilter {
+	return func(doc *Node, _ flattenedText, matches []quoteMatch) []quoteMatch {
+		return listItemMatches(doc, matches, item)
+	}
+}
+
+type matchFilter func(doc *Node, text flattenedText, matches []quoteMatch) []quoteMatch
+
+func (f *QuoteFinder) cascade(readings []quoteReading, quote string, kept matchFilter) []quoteMatch {
 	var spans []quoteMatch
-	for _, matcher := range matchers {
-		matches := matcher(f.text, quote)
-		if len(matches) == 0 {
+	for _, read := range readings {
+		step, ok := read(quote)
+		if !ok {
 			continue
 		}
-		if !f.inOneTextblock {
+		matches, across := f.stepMatches(step, kept)
+		if len(matches) > 0 && !across {
 			return matches
-		}
-		if inside := f.withinTextblocks(matches); len(inside) > 0 {
-			return inside
 		}
 		if spans == nil {
 			spans = matches
@@ -314,37 +410,68 @@ func (f *QuoteFinder) cascade(matchers []func(flattenedText, string) []quoteMatc
 	return spans
 }
 
-func (f *QuoteFinder) withinTextblocks(matches []quoteMatch) []quoteMatch {
-	for index, match := range matches {
-		if f.insideOneTextblock(match.Range) {
-			continue
+func (f *QuoteFinder) stepMatches(step quoteStep, kept matchFilter) (matches []quoteMatch, across bool) {
+	if f.parts == nil {
+		return keptMatches(kept, f.doc, f.whole(), step.match(f.whole())), false
+	}
+	held := f.parts.holding(step.form, step.needle)
+	if !held.across || !strings.HasSuffix(step.needle, " ") {
+		matches = matchesIn(f.parts.textblockPlaces(held.textblocks), step, kept)
+		if len(matches) > 0 || !held.across {
+			return matches, false
 		}
-		inside := slices.Clone(matches[:index])
-		for _, rest := range matches[index+1:] {
-			if f.insideOneTextblock(rest.Range) {
-				inside = append(inside, rest)
-			}
+	}
+	matches = matchesIn(f.parts.blockPlaces(held.blocks), step, kept)
+	inside := make([]quoteMatch, 0, len(matches))
+	for _, match := range matches {
+		if match.place.inOneTextblock(match.Range) {
+			inside = append(inside, match)
 		}
-		return inside
+	}
+	if len(inside) > 0 {
+		return inside, false
+	}
+	return matches, len(matches) > 0
+}
+
+func matchesIn(places []textPlace, step quoteStep, kept matchFilter) []quoteMatch {
+	var matches []quoteMatch
+	for index := range places {
+		place := &places[index]
+		for _, match := range keptMatches(kept, place.doc, place.read(), step.match(place.read())) {
+			match.Range = Range{From: match.From + place.start, To: match.To + place.start}
+			match.place = place
+			matches = append(matches, match)
+		}
 	}
 	return matches
 }
 
-func (f *QuoteFinder) insideOneTextblock(r Range) bool {
-	if !f.textblocksDone {
-		f.textblocksDone = true
-		walk(f.doc, func(node *Node, _ []int, pos, end int) bool {
-			if isTextblock(node.Type) {
-				f.textblocks = append(f.textblocks, Range{From: pos + 1, To: end - 1})
-			}
-			return true
-		})
+func keptMatches(kept matchFilter, doc *Node, text flattenedText, matches []quoteMatch) []quoteMatch {
+	if kept == nil || len(matches) == 0 {
+		return matches
 	}
-	at := sort.Search(len(f.textblocks), func(index int) bool { return f.textblocks[index].From > r.From }) - 1
-	return at >= 0 && r.To <= f.textblocks[at].To
+	return kept(doc, text, matches)
 }
 
-func (f *QuoteFinder) SpansBlocks(r Range) bool { return !f.insideOneTextblock(r) }
+func (f *QuoteFinder) spelling(match quoteMatch) Spelling {
+	if match.place == nil {
+		return f.text.spelling(match)
+	}
+	spelled := match.place.text.spelling(match)
+	for index := range spelled.units {
+		spelled.units[index].pos += match.place.start
+	}
+	return spelled
+}
+
+func (f *QuoteFinder) SpansBlocks(r Range) bool {
+	parts := f.parts
+	if parts == nil {
+		parts = newBlockParts(f.doc.Children, nil)
+	}
+	return !parts.inOneTextblock(r)
+}
 
 func (f *QuoteFinder) prepare() error {
 	if f.doc == nil {
@@ -355,11 +482,16 @@ func (f *QuoteFinder) prepare() error {
 		if !f.valid {
 			f.err = f.doc.Validate()
 		}
-		if f.err == nil {
-			f.text = buildFlattenedText(f.doc, false)
-		}
 	}
 	return f.err
+}
+
+func (f *QuoteFinder) whole() flattenedText {
+	if !f.textRead {
+		f.textRead = true
+		f.text = buildFlattenedText(f.doc, false)
+	}
+	return f.text
 }
 
 var listItemTaskBox = regexp.MustCompile(`^\[([ xX])\][ \t]+`)
@@ -384,7 +516,7 @@ func ParseListItemQuote(quote string) ListItemQuote {
 	return item
 }
 
-func listItemQuoteMatches(doc *Node, text flattenedText, item ListItemQuote) []quoteMatch {
+func listItemMatches(doc *Node, candidates []quoteMatch, item ListItemQuote) []quoteMatch {
 	type start struct{ from, end int }
 	var starts []start
 	walk(doc, func(node *Node, path []int, pos, end int) bool {
@@ -400,65 +532,41 @@ func listItemQuoteMatches(doc *Node, text flattenedText, item ListItemQuote) []q
 		starts = append(starts, start{from: pos + 1, end: end - 1})
 		return true
 	})
-	if len(starts) == 0 {
-		return nil
-	}
-	for _, matcher := range quoteCascade {
-		var matches []quoteMatch
-		for _, match := range matcher(text, item.Text) {
-			for _, s := range starts {
-				if match.From == s.from && match.To <= s.end {
-					matches = append(matches, match)
-					break
-				}
+	var matches []quoteMatch
+	for _, match := range candidates {
+		for _, s := range starts {
+			if match.From == s.from && match.To <= s.end {
+				matches = append(matches, match)
+				break
 			}
 		}
-		if len(matches) > 0 {
-			return matches
-		}
 	}
-	return nil
-}
-
-func FindHeading(doc *Node, title string, occurrence *int) (Range, error) {
-	if doc == nil {
-		return Range{}, wantsDocument("FindHeading")
-	}
-	if err := doc.Validate(); err != nil {
-		return Range{}, err
-	}
-	return findHeading(doc, title, occurrence)
+	return matches
 }
 
 func (d ValidDocument) FindHeading(title string, occurrence *int) (Range, error) {
 	if d.doc == nil {
 		return Range{}, wantsDocument("FindHeading")
 	}
-	return findHeading(d.doc, title, occurrence)
-}
-
-func findHeading(doc *Node, title string, occurrence *int) (Range, error) {
 	var matches []Candidate
-	pos := 0
-	for _, child := range doc.Children {
-		end := pos + nodeSize(child)
+	starts := d.blockStarts()
+	for index, child := range d.doc.Children {
 		if child.Type == "heading" {
 			headingText := TextContent(child)
 			if headingText == title {
 				matches = append(matches, Candidate{
-					Range:   Range{From: pos, To: end},
+					Range:   Range{From: starts[index], To: starts[index+1]},
 					Context: headingText,
 				})
 			}
 		}
-		pos = end
 	}
 	if len(matches) == 0 {
-		return Range{}, headingNotFound(doc, title)
+		return Range{}, headingNotFound(d.doc, title)
 	}
 	if occurrence != nil {
 		if *occurrence < 0 || *occurrence >= len(matches) {
-			return Range{}, headingNotFound(doc, title)
+			return Range{}, headingNotFound(d.doc, title)
 		}
 		return matches[*occurrence].Range, nil
 	}
@@ -486,7 +594,7 @@ func headingNotFound(doc *Node, title string) error {
 	})
 	nearest := make([]string, 0, nearestBlockCount)
 	for _, candidate := range candidates[:min(nearestBlockCount, len(candidates))] {
-		nearest = append(nearest, firstRunes(candidate.text, 120))
+		nearest = append(nearest, text.HeadRunes(candidate.text, 120))
 	}
 	return &ErrHeadingNotFound{Title: title, Nearest: nearest}
 }
@@ -543,6 +651,10 @@ type textForms struct {
 	doc            *Node
 	endSpaces      []Range
 	endSpacesDone  bool
+	texts          []Range
+	textsDone      bool
+	carried        map[inlineMarkup][]uint64
+	lacking        map[inlineMarkup]lackingRunes
 }
 
 func (t flattenedText) units16() []uint16 {
@@ -606,6 +718,27 @@ func (t flattenedText) throughEndSpace(matches []quoteMatch) []quoteMatch {
 		matches[index].To = spaces[at].To
 	}
 	return matches
+}
+
+func (t flattenedText) ownText(at int) bool {
+	if !t.forms.textsDone {
+		t.forms.texts = textRanges(t.forms.doc)
+		t.forms.textsDone = true
+	}
+	pos, texts := t.positions[at], t.forms.texts
+	index := sort.Search(len(texts), func(index int) bool { return texts[index].To > pos })
+	return index < len(texts) && texts[index].From <= pos
+}
+
+func textRanges(doc *Node) []Range {
+	var texts []Range
+	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+		if node.Type == "text" && pos < end {
+			texts = append(texts, Range{From: pos, To: end})
+		}
+		return true
+	})
+	return texts
 }
 
 func flattenedTextSize(doc *Node) (units, bytes int) {
@@ -700,6 +833,7 @@ type quoteMatch struct {
 	textTo   int
 	quote    *flattenedText
 	offset   int
+	place    *textPlace
 }
 
 type Spelling struct {
@@ -761,15 +895,62 @@ func (s Spelling) writes(mark Mark, from, to int) (markup, own bool) {
 	return written && !bare, own
 }
 
+type quoteReading func(quote string) (step quoteStep, ok bool)
+
+type quoteStep struct {
+	form   textForm
+	needle string
+	match  func(flattenedText) []quoteMatch
+}
+
 var (
-	quoteCascade   = [...]func(flattenedText, string) []quoteMatch{exactQuoteMatches, normalizedQuoteMatches, markdownQuoteMatches}
+	quoteCascade   = [...]quoteReading{exactQuote, normalizedQuote, markdownQuote}
 	writtenCascade = quoteCascade[:2]
 )
 
+func exactQuote(quote string) (quoteStep, bool) {
+	return quoteStep{form: textWritten, needle: string([]rune(quote)), match: func(text flattenedText) []quoteMatch {
+		return exactQuoteMatches(text, quote)
+	}}, quote != ""
+}
+
+func normalizedQuote(quote string) (quoteStep, bool) {
+	needle, _ := normalizedRanges(quote)
+	endsInSpace := unicode.IsSpace(lastRune(quote))
+	return quoteStep{form: textNormalized, needle: string(needle), match: func(text flattenedText) []quoteMatch {
+		matches := normalizedQuoteMatches(text, needle)
+		if endsInSpace {
+			return text.throughEndSpace(matches)
+		}
+		return matches
+	}}, len(needle) > 0
+}
+
+func markdownQuote(quote string) (quoteStep, bool) {
+	rendered, marked := renderedMarkdownQuote(quote)
+	if !marked {
+		return quoteStep{}, false
+	}
+	needle, _ := rendered.normalizedForm()
+	endsInSpace := unicode.IsSpace(lastRune(quote)) || unicode.IsSpace(lastRune(rendered.value))
+	return quoteStep{form: textNormalized, needle: string(needle), match: func(text flattenedText) []quoteMatch {
+		matches := normalizedMarkdownQuoteMatches(text, &rendered)
+		if endsInSpace {
+			return text.throughEndSpace(matches)
+		}
+		return matches
+	}}, len(needle) > 0
+}
+
 func exactQuoteMatches(flat flattenedText, quote string) []quoteMatch {
+	return exactQuoteMatchesIn(flat, quote, 0, len(flat.positions))
+}
+
+func exactQuoteMatchesIn(flat flattenedText, quote string, from, to int) []quoteMatch {
 	needle := text.Encode16(quote)
 	var matches []quoteMatch
-	for _, offset := range findAllUnits(flat.units16(), needle) {
+	for _, offset := range findAllUnits(flat.units16()[from:to], needle) {
+		offset += from
 		matches = append(matches, quoteMatch{
 			Range: Range{
 				From: flat.positions[offset],
@@ -787,10 +968,9 @@ type range16 struct {
 	to   int
 }
 
-func normalizedQuoteMatches(text flattenedText, quote string) []quoteMatch {
+func normalizedQuoteMatches(text flattenedText, needle []rune) []quoteMatch {
 	normalizedText, textSpans := text.normalizedForm()
-	needle, quoteSpans := normalizedRanges(quote)
-	if len(needle) == 0 || len(textSpans) == 0 || len(quoteSpans) == 0 {
+	if len(textSpans) == 0 {
 		return nil
 	}
 
@@ -807,26 +987,11 @@ func normalizedQuoteMatches(text flattenedText, quote string) []quoteMatch {
 			textTo:   to,
 		})
 	}
-	if unicode.IsSpace(lastRune(quote)) {
-		return text.throughEndSpace(matches)
-	}
-	return matches
-}
-
-func markdownQuoteMatches(text flattenedText, quote string) []quoteMatch {
-	rendered, marked := renderedMarkdownQuote(quote)
-	if !marked {
-		return nil
-	}
-	matches := normalizedMarkdownQuoteMatches(text, &rendered)
-	if unicode.IsSpace(lastRune(quote)) || unicode.IsSpace(lastRune(rendered.value)) {
-		return text.throughEndSpace(matches)
-	}
 	return matches
 }
 
 func renderedMarkdownQuote(quote string) (flattenedText, bool) {
-	parsed, err := parseStamped(quote, keepLeadingMark, quoteBudget())
+	parsed, err := parseStampedAt(quote, fromStart, keepLeadingMark, quoteBudget(), MintBlockID)
 	if err != nil {
 		return flattenedText{}, false
 	}
@@ -866,9 +1031,14 @@ func normalizedMarkdownQuoteMatches(text flattenedText, quote *flattenedText) []
 		return nil
 	}
 
+	offsets := findAllRunes(normalizedText, needle)
+	if len(offsets) == 0 {
+		return nil
+	}
+	checks := quoteMarkupChecks(text, *quote)
 	var matches []quoteMatch
-	for _, offset := range findAllRunes(normalizedText, needle) {
-		if !matchingInlineMarkup(text, *quote, textSpans[offset:offset+len(needle)], quoteSpans) {
+	for _, offset := range offsets {
+		if slices.ContainsFunc(checks, func(check markupCheck) bool { return !check.holdsAt(offset) }) {
 			continue
 		}
 		from := textSpans[offset].from
@@ -887,17 +1057,89 @@ func normalizedMarkdownQuoteMatches(text flattenedText, quote *flattenedText) []
 	return matches
 }
 
-func matchingInlineMarkup(text, quote flattenedText, textSpans, quoteSpans []range16) bool {
-	for index, quoteSpan := range quoteSpans {
-		required := markupInRange(quote.marks, quoteSpan)
-		if required == 0 {
-			continue
+// markupCheck holds one mark of a quote against a text: a bit for each rune of the quote that carries the mark, and one for each
+// rune of the text that lacks it. The quote's mark holds at a match if no rune has both. A quote can match a text that repeats
+// itself at nearly every rune, so to read each match rune by rune would take the square of the text's length.
+type markupCheck struct {
+	carried []uint64
+	text    lackingRunes
+}
+
+// lackingRunes holds the bits of a text's runes that lack a mark, and for each word of them the first word from there on that has a
+// bit, with one entry more for the end.
+type lackingRunes struct {
+	bits []uint64
+	next []int
+}
+
+func quoteMarkupChecks(text, quote flattenedText) []markupCheck {
+	var checks []markupCheck
+	for _, mark := range [...]inlineMarkup{inlineMarkupCode, inlineMarkupStrong, inlineMarkupEmphasis, inlineMarkupLink} {
+		carried := quote.runesCarrying(mark)
+		if slices.ContainsFunc(carried, func(word uint64) bool { return word != 0 }) {
+			checks = append(checks, markupCheck{carried: carried, text: text.runesLacking(mark)})
 		}
-		if markupInRange(text.marks, textSpans[index])&required != required {
+	}
+	return checks
+}
+
+func (c markupCheck) holdsAt(offset int) bool {
+	first, shift := offset/64, offset%64
+	for word := c.text.next[first]; word <= first+len(c.carried); word = c.text.next[word+1] {
+		countFindWork(1)
+		lacking, index := c.text.bits[word], word-first
+		if index < len(c.carried) && c.carried[index]&(lacking>>shift) != 0 {
+			return false
+		}
+		if index > 0 && c.carried[index-1]&(lacking<<(64-shift)) != 0 {
 			return false
 		}
 	}
 	return true
+}
+
+func (t flattenedText) runesCarrying(mark inlineMarkup) []uint64 {
+	carried, done := t.forms.carried[mark]
+	if !done {
+		_, spans := t.normalizedForm()
+		carried = runeBits(t.marks, spans, func(markup inlineMarkup) bool { return markup&mark != 0 })
+		if t.forms.carried == nil {
+			t.forms.carried = map[inlineMarkup][]uint64{}
+		}
+		t.forms.carried[mark] = carried
+	}
+	return carried
+}
+
+func (t flattenedText) runesLacking(mark inlineMarkup) lackingRunes {
+	lacking, done := t.forms.lacking[mark]
+	if !done {
+		_, spans := t.normalizedForm()
+		lacking.bits = runeBits(t.marks, spans, func(markup inlineMarkup) bool { return markup&mark == 0 })
+		lacking.next = make([]int, len(lacking.bits)+1)
+		lacking.next[len(lacking.bits)] = math.MaxInt
+		for word := len(lacking.bits) - 1; word >= 0; word-- {
+			lacking.next[word] = lacking.next[word+1]
+			if lacking.bits[word] != 0 {
+				lacking.next[word] = word
+			}
+		}
+		if t.forms.lacking == nil {
+			t.forms.lacking = map[inlineMarkup]lackingRunes{}
+		}
+		t.forms.lacking[mark] = lacking
+	}
+	return lacking
+}
+
+func runeBits(marks []inlineMarkup, spans []range16, holds func(inlineMarkup) bool) []uint64 {
+	bits := make([]uint64, len(spans)/64+1)
+	for index, span := range spans {
+		if holds(markupInRange(marks, span)) {
+			bits[index/64] |= 1 << (index % 64)
+		}
+	}
+	return bits
 }
 
 func markupInRange(marks []inlineMarkup, span range16) inlineMarkup {
@@ -937,15 +1179,12 @@ func nearestBlocks(doc *Node, quote string, limit int) []string {
 	})
 	nearest := make([]string, 0, limit)
 	for _, candidate := range candidates[:min(limit, len(candidates))] {
-		nearest = append(nearest, firstRunes(candidate.text, 80))
+		nearest = append(nearest, text.HeadRunes(candidate.text, 80))
 	}
 	return nearest
 }
 
-func headingQuoteMatches(doc *Node, text flattenedText, title string) []quoteMatch {
-	if strings.TrimSpace(title) == "" {
-		return nil
-	}
+func wholeHeadingMatches(doc *Node, text flattenedText, candidates []quoteMatch) []quoteMatch {
 	var headings []Range
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
 		if node.Type == "heading" {
@@ -953,25 +1192,14 @@ func headingQuoteMatches(doc *Node, text flattenedText, title string) []quoteMat
 		}
 		return true
 	})
-	if len(headings) == 0 {
-		return nil
-	}
-	wholeHeadings := func(candidates []quoteMatch) []quoteMatch {
-		var matches []quoteMatch
-		for _, match := range candidates {
-			index := sort.Search(len(headings), func(index int) bool { return headings[index].To > match.From })
-			if index < len(headings) && wholeText(text, match, headings[index]) {
-				matches = append(matches, match)
-			}
-		}
-		return matches
-	}
-	for _, step := range quoteCascade {
-		if matches := wholeHeadings(step(text, title)); len(matches) > 0 {
-			return matches
+	var matches []quoteMatch
+	for _, match := range candidates {
+		index := sort.Search(len(headings), func(index int) bool { return headings[index].To > match.From })
+		if index < len(headings) && wholeText(text, match, headings[index]) {
+			matches = append(matches, match)
 		}
 	}
-	return nil
+	return matches
 }
 
 func wholeText(text flattenedText, match quoteMatch, block Range) bool {
@@ -1023,16 +1251,6 @@ func commonPrefixLength(left, right string) int {
 	return prefix
 }
 
-func firstRunes(value string, count int) string {
-	for index := range value {
-		if count == 0 {
-			return value[:index]
-		}
-		count--
-	}
-	return value
-}
-
 func findAllUnits(haystack, needle []uint16) []int {
 	return findAll(haystack, needle)
 }
@@ -1045,16 +1263,7 @@ func findAll[E comparable](haystack, needle []E) []int {
 	if len(needle) == 0 || len(needle) > len(haystack) {
 		return nil
 	}
-	borders := make([]int, len(needle))
-	for index, length := 1, 0; index < len(needle); index++ {
-		for length > 0 && needle[index] != needle[length] {
-			length = borders[length-1]
-		}
-		if needle[index] == needle[length] {
-			length++
-		}
-		borders[index] = length
-	}
+	borders := bordersOf(needle)
 	var matches []int
 	matched := 0
 	for index, element := range haystack {
@@ -1072,41 +1281,37 @@ func findAll[E comparable](haystack, needle []E) []int {
 	return matches
 }
 
+func bordersOf[E comparable](needle []E) []int {
+	borders := make([]int, len(needle))
+	for index, length := 1, 0; index < len(needle); index++ {
+		for length > 0 && needle[index] != needle[length] {
+			length = borders[length-1]
+		}
+		if needle[index] == needle[length] {
+			length++
+		}
+		borders[index] = length
+	}
+	return borders
+}
+
 func normalizedRanges(value string) ([]rune, []range16) {
 	out := make([]rune, 0, len(value))
 	spans := make([]range16, 0, len(value))
-	unitOffset := 0
-	inWhitespace := false
-	whitespace := range16{}
-	for _, value := range []rune(value) {
-		width := text.RuneUnits16(value)
-		if unicode.IsSpace(value) {
-			if !inWhitespace {
-				whitespace = range16{from: unitOffset, to: unitOffset + width}
-				inWhitespace = true
-			} else {
-				whitespace.to = unitOffset + width
-			}
-			unitOffset += width
-			continue
+	units, end := 0, 0
+	eachNormalRun(value, func(from, to int) {
+		space := range16{from: units, to: units + text.Units16(value[end:from])}
+		if len(out) > 0 {
+			out, spans = append(out, ' '), append(spans, space)
 		}
-		if inWhitespace && len(out) > 0 {
-			out = append(out, ' ')
-			spans = append(spans, whitespace)
+		units, end = space.to, to
+		for _, char := range value[from:to] {
+			width := text.RuneUnits16(char)
+			out, spans = append(out, char), append(spans, range16{from: units, to: units + width})
+			units += width
 		}
-		inWhitespace = false
-		out = append(out, value)
-		spans = append(spans, range16{from: unitOffset, to: unitOffset + width})
-		unitOffset += width
-	}
+	})
 	return out, spans
-}
-
-func distance(left, right int) int {
-	if left < right {
-		return right - left
-	}
-	return left - right
 }
 
 func MarkSpans(doc *Node, markType, id string) []Range {
@@ -1114,6 +1319,7 @@ func MarkSpans(doc *Node, markType, id string) []Range {
 	between := false
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
 		if node.Type != "text" {
+			between = between || noQuoteShows(node)
 			return true
 		}
 		if !nodeHasMarkID(node, markType, id) {
@@ -1141,23 +1347,59 @@ type MarkFound struct {
 	Range Range
 	Quote string
 	Attrs MarkAttrs
+	block int
+	later []markedBlock
+}
+
+type markedBlock struct{ block, quoted, from, before int }
+
+func (f MarkFound) blocks(first, last int) MarkFound {
+	group := MarkFound{Range: f.Range, Attrs: f.Attrs}
+	from, to := 0, len(f.Quote)
+	if first > 0 {
+		from, group.Range.From = f.later[first-1].quoted, f.later[first-1].from
+	}
+	if last < len(f.later) {
+		to, group.Range.To = f.later[last].quoted-1, f.later[last].before
+	}
+	group.Quote = f.Quote[from:to]
+	return group
 }
 
 func FindMarks(doc *Node, keys []MarkRef) map[MarkRef]MarkFound {
-	if len(keys) == 0 {
-		return map[MarkRef]MarkFound{}
+	places := findMarkPlaces(doc, keys, true, nil)
+	found := make(map[MarkRef]MarkFound, len(places))
+	for key, at := range places {
+		found[key] = at[0]
+	}
+	return found
+}
+
+func FindMarkPlaces(doc *Node, keys []MarkRef) map[MarkRef][]MarkFound {
+	return findMarkPlaces(doc, keys, false, nil)
+}
+
+func findMarkPlaces(doc *Node, keys []MarkRef, firstOnly bool, also func(node *Node, pos, end int)) map[MarkRef][]MarkFound {
+	if len(keys) == 0 && also == nil {
+		return nil
 	}
 	wanted := make(map[MarkRef]*markSearch, len(keys))
 	for _, key := range keys {
 		if _, ok := wanted[key]; !ok {
-			wanted[key] = &markSearch{last: -1}
+			wanted[key] = &markSearch{}
 		}
 	}
 	unfinished := len(wanted)
 	var open []*markSearch
-	run := 0
+	run, block, textblocksAlone := 0, 0, also != nil
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		if node.Type != "text" {
+		if also != nil {
+			also(node, pos, end)
+		}
+		if isTextblock(node.Type) {
+			block++
+		}
+		if node.Type != "text" || textblocksAlone && block == 0 {
 			return true
 		}
 		run++
@@ -1171,12 +1413,13 @@ func FindMarks(doc *Node, keys []MarkRef) map[MarkRef]MarkFound {
 				continue
 			}
 			search.run = run
-			if search.state == markUnseen {
+			if search.state == markOutside {
 				search.state = markOpen
-				search.found = MarkFound{Range: Range{From: pos, To: pos}, Attrs: mark.Attrs}
+				search.last, search.block = -1, block
+				search.found = MarkFound{Range: Range{From: pos, To: pos}, Attrs: mark.Attrs, block: block}
 				open = append(open, search)
 			}
-			search.add(node.Text, pos, end)
+			search.add(node.Text, pos, end, block)
 		}
 		kept := open[:0]
 		for _, search := range open {
@@ -1185,42 +1428,48 @@ func FindMarks(doc *Node, keys []MarkRef) map[MarkRef]MarkFound {
 				continue
 			}
 			search.close()
-			unfinished--
+			if firstOnly {
+				search.state = markClosed
+				unfinished--
+			}
 		}
 		clear(open[len(kept):])
 		open = kept
-		return unfinished > 0
+		return unfinished > 0 || also != nil
 	})
 	for _, search := range open {
 		search.close()
 	}
-	found := make(map[MarkRef]MarkFound, len(wanted))
+	places := make(map[MarkRef][]MarkFound, len(wanted))
 	for key, search := range wanted {
-		if search.state != markUnseen {
-			found[key] = search.found
+		if len(search.places) > 0 {
+			places[key] = search.places
 		}
 	}
-	return found
+	return places
 }
 
 type markSearchState uint8
 
 const (
-	markUnseen markSearchState = iota
+	markOutside markSearchState = iota
 	markOpen
 	markClosed
 )
 
 type markSearch struct {
 	state   markSearchState
+	places  []MarkFound
 	found   MarkFound
 	run     int
+	block   int
 	quote   strings.Builder
 	last    int
 	pending []int
 }
 
-func (s *markSearch) add(text string, pos, end int) {
+func (s *markSearch) add(text string, pos, end, block int) {
+	before := s.found.Range.To
 	s.found.Range.To = end
 	flushed := 0
 	for flushed < len(s.pending) && s.pending[flushed] < end {
@@ -1232,7 +1481,11 @@ func (s *markSearch) add(text string, pos, end int) {
 		s.pending = append(s.pending, pos)
 		return
 	}
-	s.write(text, pos, end)
+	if s.block != block {
+		s.block = block
+		s.found.later = append(s.found.later, markedBlock{block: block, quoted: s.quote.Len() + 1, from: pos, before: before})
+	}
+	s.write(nulAsReplacement(text), pos, end)
 }
 
 func (s *markSearch) write(text string, pos, end int) {
@@ -1244,8 +1497,9 @@ func (s *markSearch) write(text string, pos, end int) {
 }
 
 func (s *markSearch) close() {
-	s.state = markClosed
-	s.found.Quote = nulAsReplacement(s.quote.String())
+	s.state = markOutside
+	s.found.Quote = s.quote.String()
+	s.places = append(s.places, s.found)
 	s.quote = strings.Builder{}
 	s.pending = nil
 }
@@ -1267,34 +1521,15 @@ type MarkRef struct {
 
 type Marked struct {
 	MarkRef
-	By string
+	By    string
+	Split bool
 }
 
 func ListMarks(doc *Node) []Marked {
-	seen := make(map[MarkRef]struct{})
 	var marked []Marked
-	Walk(doc, func(node *Node) bool {
-		if node.Type != "text" {
-			return true
-		}
-		for _, mark := range node.Marks {
-			if !strings.HasPrefix(mark.Type, "proof") && mark.Type != "dispatchAsk" {
-				continue
-			}
-			id, ok := mark.Attrs.ID().Get()
-			if !ok {
-				continue
-			}
-			ref := MarkRef{Type: mark.Type, ID: id}
-			if _, ok := seen[ref]; ok {
-				continue
-			}
-			seen[ref] = struct{}{}
-			by := mark.Attrs.By().Value()
-			marked = append(marked, Marked{MarkRef: ref, By: by})
-		}
-		return true
-	})
+	for _, mark := range markRunsOf(doc).marks {
+		marked = append(marked, mark.Marked)
+	}
 	return marked
 }
 
@@ -1358,7 +1593,7 @@ func (w *MarkWriter) Mark(txn *crdt.Transaction, r Range, mark Mark) error {
 	first := sort.Search(len(spans), func(index int) bool { return spans[index].To > r.From })
 	last := first
 	for ; last < len(spans) && spans[last].From < r.To; last++ {
-		if !markAllowedInTextblock(mark.Type, spans[last].textblock) {
+		if !MarkAllowedInTextblock(mark.Type, spans[last].textblock) {
 			return &MarkNotAllowedError{Mark: mark.Type, Textblock: spans[last].textblock, At: spans[last].From}
 		}
 	}
@@ -1375,7 +1610,8 @@ func (w *MarkWriter) Mark(txn *crdt.Transaction, r Range, mark Mark) error {
 	return nil
 }
 
-func markAllowedInTextblock(markType, textblock string) bool {
+// MarkAllowedInTextblock says whether a textblock of this type can hold a mark of markType.
+func MarkAllowedInTextblock(markType, textblock string) bool {
 	if textblock != "code_block" {
 		return textblock == "paragraph" || textblock == "heading"
 	}
@@ -1558,6 +1794,11 @@ func markAttributeID(typ string, value any) string {
 		return ""
 	}
 	return attrs.ID().Value()
+}
+
+// UploadTakesOut reports whether doc holds what StripAnchorMarks or StripServerOwnedAttrs takes out.
+func UploadTakesOut(doc *Node) bool {
+	return writtenTree(doc, false, false) != doc || holdsServerOwnedAttrs(doc)
 }
 
 func StripAnchorMarks(node *Node) *Node {

@@ -17,6 +17,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv(declaredChild) == "" {
+		testwait.SkipChildTests("TestDeclaredBinaryChild")
+	}
 	if os.Getenv("LEGION_TEST_CHECKOUT") != "" {
 		os.Exit(testwait.Run(m))
 	}
@@ -77,12 +80,12 @@ func TestActualNestedModelCommand(t *testing.T) {
 	command := modelsCommand(t, source)
 	env := checker.Environment()
 	env["GOWORK"] = filepath.Join(tree, "go.work")
-	out := checker.Capture(t.Context(), checker.Command{Args: []string{command, "select", "--model", modelID, "--depth", "ci"}, Dir: filepath.Join(tree, "tools"), Env: env, SplitStderr: true})
+	out := checker.Capture(t.Context(), checker.Command{Args: []string{command, "select", "--all", "--depth", "ci"}, Dir: filepath.Join(tree, "tools"), Env: env, SplitStderr: true})
 	if out.Incomplete() || out.Code != 0 {
 		t.Fatalf("actual nested command: %+v", out)
 	}
 	var selected []selection.Leg
-	if err := json.Unmarshal([]byte(out.Text), &selected); err != nil || len(selected) != 1 || selected[0].ID != modelID {
+	if err := json.Unmarshal([]byte(out.Text), &selected); err != nil || !slices.ContainsFunc(selected, func(leg selection.Leg) bool { return leg.ID == modelID }) {
 		t.Fatalf("nested selection result: %s (%v)", out.Text, err)
 	}
 }
@@ -123,7 +126,7 @@ func TestFaultRefusesAbsoluteLinkRetarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	file(t, s.Root, "mod/go.mod", "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../linkedlib\n")
-	baseline, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
+	baseline, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false, new(string))
 	if err != nil || baseline.Verdict.Status != verdict.Pass {
 		t.Fatalf("baseline: %+v %v", baseline, err)
 	}

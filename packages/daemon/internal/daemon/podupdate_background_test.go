@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	backgroundWaitLine    = "supervise: every worker of this update round has answered and no turn runs; the replacement waits for the background work its roles report, or for the round's bound"
+	backgroundWaitLine    = "supervise: the pod of this update round is held; the replacement waits until nothing holds it"
 	backgroundTwoPodsLine = "supervise: the claims of this issue run in two pods now; this round's replacement waits for the one in flight"
 	backgroundNotDueLine  = "supervise: this update round's replacement was no longer due when its pod's launch turn came; nothing was replaced and the round stays open"
 )
@@ -60,10 +60,8 @@ func heldLines(t *testing.T, rig *podUpdateRig) []map[string]any {
 		if line["issue"] != podUpdateIssue || line["round"] != podUpdateRound {
 			t.Errorf("the hold's line is %+v, want it of issue %s and round %s", line, podUpdateIssue, podUpdateRound)
 		}
-		for _, field := range []string{"working", "unanswered"} {
-			if _, present := line[field]; present {
-				t.Errorf("the hold's line carries %s, want no list but the hold's own: %+v", field, line)
-			}
+		if _, present := line["unanswered"]; present {
+			t.Errorf("the hold's line carries unanswered, want no answer read: %+v", line)
 		}
 	}
 	return lines
@@ -127,19 +125,19 @@ func holdLinesNaming(t *testing.T, rig *podUpdateRig, role claim.Role) []map[str
 	return naming
 }
 
-func TestPodUpdateBackgroundSubagentHoldsTheRoundBeforeItsBound(t *testing.T) {
+func TestPodUpdateBackgroundSubagentHoldsTheRoundWithNoTimeLimit(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
 	rig.reportsBackgroundWork(claim.RoleImplementer, "subagent")
 	rig.reportsNothingRunning(claim.RoleTester)
 
-	for _, at := range []time.Duration{0, podUpdateGrace / 2, podUpdateGrace - time.Minute} {
+	for _, at := range []time.Duration{0, podUpdateGrace / 2, podUpdateGrace + time.Minute, 24 * time.Hour} {
 		rig.clockAt(podUpdateStart.Add(at))
 		rig.sweepSettled()
 		if calls := rig.replacements(); len(calls) != 0 {
-			t.Fatalf("at %s, before the bound %s, the pod was replaced %d times while the implementer's report named a subagent that runs",
-				rig.clock.Now(), podUpdateBound, len(calls))
+			t.Fatalf("at %s the pod was replaced %d times while the implementer's report named a subagent that runs; no time limit ends that hold",
+				rig.clock.Now(), len(calls))
 		}
 	}
 
@@ -173,14 +171,8 @@ func TestPodUpdateBackgroundReportOfNothingRunningEndsTheRoundAtTheNextSweep(t *
 	if calls := rig.replacements(); len(calls) != 1 {
 		t.Fatalf("the pod was replaced %d times at the first sweep after the implementer reported that nothing runs, want once", len(calls))
 	}
-	if at := clocks(); len(at) != 1 || !at[0].Equal(reported) || !at[0].Before(podUpdateBound) {
-		t.Fatalf("the replacements were made at %v, want one at %s, the sweep of the report, before the bound %s", at, reported, podUpdateBound)
-	}
-	if replaced := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(replaced) != 1 || replaced[0]["atTheBound"] != false {
-		t.Fatalf("the replacement was logged %+v, want one line that no bound made", replaced)
-	}
-	if lines := loggedLines(t, rig.logs.String(), podUpdateBoundLine); len(lines) != 0 {
-		t.Fatalf("the sweep logged a bounded end %+v for a round that ended before its bound", lines)
+	if at := clocks(); len(at) != 1 || !at[0].Equal(reported) {
+		t.Fatalf("the replacements were made at %v, want one at %s, the sweep of the report", at, reported)
 	}
 }
 
@@ -199,56 +191,12 @@ func TestPodUpdateBackgroundNoneLetsTheAnswersEndTheRound(t *testing.T) {
 	if lines := heldLines(t, rig); len(lines) != 0 {
 		t.Fatalf("the sweep logged the hold %+v for a round in which no role reported background work", lines)
 	}
-	if replaced := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(replaced) != 1 || replaced[0]["atTheBound"] != false {
-		t.Fatalf("the replacement was logged %+v, want one line that no bound made", replaced)
-	}
-	if lines := loggedLines(t, rig.logs.String(), podUpdateBoundLine); len(lines) != 0 {
-		t.Fatalf("the sweep logged a bounded end %+v for a round that its answers ended", lines)
+	if replaced := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(replaced) != 1 {
+		t.Fatalf("the replacement was logged %+v, want one line", replaced)
 	}
 }
 
-func TestPodUpdateBackgroundThatOutlivesTheBoundEndsAtTheBound(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	clocks := rig.replacementClocks()
-	rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
-	rig.reportsBackgroundWork(claim.RoleImplementer, "subagent")
-	rig.reportsNothingRunning(claim.RoleTester)
-
-	for _, at := range []time.Duration{0, podUpdateGrace - time.Minute} {
-		rig.clockAt(podUpdateStart.Add(at))
-		rig.sweepSettled()
-		if calls := rig.replacements(); len(calls) != 0 {
-			t.Fatalf("at %s, before the bound %s, the pod was replaced %d times while the implementer's report named a subagent that runs",
-				rig.clock.Now(), podUpdateBound, len(calls))
-		}
-	}
-
-	rig.clockAt(podUpdateBound)
-	rig.awaitReplacement(1, "at the bound, with the implementer's subagent still running")
-	for _, at := range clocks() {
-		if at.Before(podUpdateBound) {
-			t.Fatalf("a replacement was made at %s, before the bound %s", at, podUpdateBound)
-		}
-	}
-	if replaced := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(replaced) != 1 || replaced[0]["atTheBound"] != true {
-		t.Fatalf("the replacement was logged %+v, want one line that says the bound made it", replaced)
-	}
-	bounded := loggedLines(t, rig.logs.String(), podUpdateBoundLine)
-	if len(bounded) != 1 {
-		t.Fatalf("the bounded end was logged %d times, want once: %+v", len(bounded), bounded)
-	}
-	line := bounded[0]
-	if line["round"] != podUpdateRound || line["pod"] != podUpdatePod || line["issue"] != podUpdateIssue {
-		t.Errorf("the bounded end's line is %+v, want it of round %s, pod %s and issue %s", line, podUpdateRound, podUpdatePod, podUpdateIssue)
-	}
-	wantHold(t, line, map[claim.Role][]string{claim.RoleImplementer: {"subagent"}})
-	wantField(t, line, "unanswered")
-	wantField(t, line, "working")
-	wantField(t, line, "answered", claim.RoleImplementer, claim.RoleTester)
-}
-
-func TestPodUpdateBackgroundReportOlderThanTheLastTurnHoldsTheRound(t *testing.T) {
+func TestPodUpdateBackgroundNoReportSinceTheLastTurnHoldsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
@@ -259,26 +207,17 @@ func TestPodUpdateBackgroundReportOlderThanTheLastTurnHoldsTheRound(t *testing.T
 	rig.envoyTurn(claim.RoleTester)
 	rig.clock.advance(time.Minute)
 	rig.handle(claim.RoleTester, supervise.StreamTurnEnd{Claim: rig.tokens[claim.RoleTester]})
-	if c := rig.claimOf(claim.RoleTester); c.State == supervise.StateWorking || c.UpdateSignalledAt == nil {
-		t.Fatalf("the tester after its turn is %s answered=%t, want its turn over and its answer standing", c.State, c.UpdateSignalledAt != nil)
+	if c := rig.claimOf(claim.RoleTester); c.State == supervise.StateWorking {
+		t.Fatalf("the tester after its turn is %s, want its turn over", c.State)
 	}
 
 	rig.sweepSettled()
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("the pod was replaced %d times after the tester's turn ended, with no report from the tester since that turn started", len(calls))
+	rig.awaitReplacement(1, "after the tester's turn ended with no report since: a missing report holds nothing")
+	for _, line := range heldLines(t, rig) {
+		if names := holdLinesNaming(t, rig, claim.RoleTester); len(names) != 0 {
+			t.Fatalf("the sweep named the tester in a hold %+v, want no hold for a report that never came", line)
+		}
 	}
-	lines := heldLines(t, rig)
-	if len(lines) == 0 {
-		t.Fatal("the sweep logged no line of the hold, want it to name the tester as unreported")
-	}
-	for _, line := range lines {
-		wantHold(t, line, nil, claim.RoleTester)
-	}
-
-	rig.reportsNothingRunning(claim.RoleTester)
-	rig.sweepSettled()
-
-	rig.awaitReplacement(1, "once the tester reported after its turn that nothing runs")
 }
 
 func TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing(t *testing.T) {
@@ -295,7 +234,7 @@ func TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing(t *testing.T) 
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsBackgroundWork(claim.RoleTester, "async-job")
 	rig.reportsBackgroundWork(claim.RolePlanner, "subagent")
-	rig.suspendBy(claim.RoleTester, supervise.SuspendedByDaemon)
+	rig.endSession(claim.RoleTester)
 	if c := rig.claimOf(claim.RoleTester); c.UpdateRound != podUpdateRound || c.UpdateSignalledAt == nil {
 		t.Fatalf("the suspended tester = round %q answered=%t, want the round open on it and its answer standing",
 			c.UpdateRound, c.UpdateSignalledAt != nil)
@@ -315,8 +254,8 @@ func TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing(t *testing.T) 
 			t.Errorf("the sweep named the %s in a hold: %+v", role, lines)
 		}
 	}
-	if replaced := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(replaced) != 1 || replaced[0]["atTheBound"] != false {
-		t.Fatalf("the replacement was logged %+v, want one line that no bound made", replaced)
+	if replaced := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(replaced) != 1 {
+		t.Fatalf("the replacement was logged %+v, want one line", replaced)
 	}
 }
 
@@ -351,6 +290,9 @@ func TestPodUpdateBackgroundReportedInTheLaunchTurnRefusesTheReplacement(t *test
 	if reason := fmt.Sprint(refusals[0]["reason"]); !strings.Contains(reason, string(claim.RoleImplementer)) || !strings.Contains(reason, "async-job") {
 		t.Errorf("the refusal's reason is %q, want it to name the implementer and the async job its report names", reason)
 	}
+	if replaced := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(replaced) != 0 {
+		t.Errorf("the replacement was logged %+v with its refusal, want none: the refusal was the replacement's one outcome", replaced)
+	}
 
 	rig.clock.advance(time.Minute)
 	rig.reportsNothingRunning(claim.RoleImplementer)
@@ -375,76 +317,21 @@ func TestPodUpdateBackgroundHeldLineNamesEachRoleAndItsKinds(t *testing.T) {
 
 	rig.sweepSettled()
 	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("the pod was replaced %d times while the implementer reported background work and the tester had no report since its last turn", len(calls))
+		t.Fatalf("the pod was replaced %d times while the implementer reported background work", len(calls))
 	}
 	lines := heldLines(t, rig)
 	if len(lines) == 0 {
-		t.Fatal("the sweep logged no line of the hold, want it to name the implementer with its kinds and the tester as unreported")
+		t.Fatal("the sweep logged no line of the hold, want it to name the implementer with its kinds")
 	}
 	for _, line := range lines {
-		wantHold(t, line, map[claim.Role][]string{claim.RoleImplementer: {"async-job", "subagent"}}, claim.RoleTester)
+		wantHold(t, line, map[claim.Role][]string{claim.RoleImplementer: {"async-job", "subagent"}})
+	}
+	if named := holdLinesNaming(t, rig, claim.RoleTester); len(named) != 0 {
+		t.Errorf("the sweep named the tester, which has no report since its last turn, in a hold: %+v", named)
 	}
 	if named := holdLinesNaming(t, rig, claim.RoleReviewer); len(named) != 0 {
 		t.Errorf("the sweep named the reviewer, which reported that nothing runs, in a hold: %+v", named)
 	}
-}
-
-func TestPodUpdateBackgroundNoReportAtAllHoldsTheRound(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
-	rig.reportsNothingRunning(claim.RoleTester)
-
-	rig.sweepSettled()
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("the pod was replaced %d times while the implementer had sent no report at all", len(calls))
-	}
-	lines := heldLines(t, rig)
-	if len(lines) == 0 {
-		t.Fatal("the sweep logged no line of the hold, want it to name the implementer as unreported")
-	}
-	for _, line := range lines {
-		wantHold(t, line, nil, claim.RoleImplementer)
-	}
-
-	rig.clock.advance(time.Minute)
-	rig.reportsNothingRunning(claim.RoleImplementer)
-	rig.sweepSettled()
-
-	rig.awaitReplacement(1, "once the implementer sent its first report, that nothing runs")
-}
-
-func TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
-	rig.reportsNothingRunning(claim.RoleImplementer)
-	rig.reportsNothingRunning(claim.RoleTester)
-	rig.settleAll()
-
-	group := rig.snapshot()
-	read := rig.claimOf(claim.RoleImplementer).Generation
-	rig.suspendBy(claim.RoleImplementer, supervise.SuspendedByDaemon)
-	rig.resumeInPod(claim.RoleImplementer)
-	rig.settleAll()
-	if c := rig.claimOf(claim.RoleImplementer); c.Generation <= read || c.UpdateSignalledAt == nil {
-		t.Fatalf("the resumed implementer is at generation %d answered=%t, want a launch after generation %d with its answer standing",
-			c.Generation, c.UpdateSignalledAt != nil, read)
-	}
-
-	rig.s.reconcilePodUpdates(rig.ctx, group)
-
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("the pod was replaced %d times over a relaunch of the implementer that has sent no report", len(calls))
-	}
-	lines := heldLines(t, rig)
-	if len(lines) != 1 {
-		t.Fatalf("the walk over the older read logged the hold %d times, want once naming the implementer as unreported: %+v", len(lines), lines)
-	}
-	wantHold(t, lines[0], nil, claim.RoleImplementer)
-
-	rig.reportsNothingRunning(claim.RoleImplementer)
-	rig.awaitReplacement(1, "once the relaunched implementer reported that nothing runs")
 }
 
 func TestPodUpdateBackgroundOfAClaimInAnotherPodHoldsNothing(t *testing.T) {
@@ -520,7 +407,6 @@ func TestPodUpdateBackgroundIsReadFromTheStoreAcrossARestart(t *testing.T) {
 
 	rig = rig.restart()
 	rig.drifts(podUpdateDrift)
-	clocks := rig.replacementClocks()
 	if c := rig.claimOf(claim.RoleImplementer); !c.ActivityBackground {
 		t.Fatalf("the implementer's machine booted with the report at %s background=%t kinds=%v, want the report of the subagent it read at its boot",
 			c.ActivityAt, c.ActivityBackground, c.ActivityKinds)
@@ -534,11 +420,6 @@ func TestPodUpdateBackgroundIsReadFromTheStoreAcrossARestart(t *testing.T) {
 	}
 
 	rig.awaitReplacement(1, "once the store's row of the implementer said that nothing runs")
-	for _, at := range clocks() {
-		if !at.Before(podUpdateBound) {
-			t.Fatalf("the replacement was made at %s, want it before the bound %s: the store said that nothing runs", at, podUpdateBound)
-		}
-	}
 }
 
 func (r *podUpdateRig) reportsBackgroundWork(role claim.Role, kinds ...string) time.Time {

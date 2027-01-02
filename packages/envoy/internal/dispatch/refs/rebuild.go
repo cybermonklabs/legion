@@ -25,7 +25,6 @@ type Rebuild struct {
 	Documents  int
 	Asks       int
 	Comments   int
-	Messages   int
 	Orphans    int
 	Edges      int
 	BlocksOwed int
@@ -46,7 +45,6 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 		{"artifact", rebuildArtifactSources, &report.Documents},
 		{"ask", `select id::text from asks order by id`, &report.Asks},
 		{"comment", `select id::text from comments order by id`, &report.Comments},
-		{"message", `select id::text from messages where issue_key is not null order by id`, &report.Messages},
 	}
 	for _, source := range sources {
 		ids, err := loadSourceIDs(ctx, pool, source.query)
@@ -80,9 +78,6 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 		{"comment", `
 			insert into comment_block_state (comment_id, owed_at, windows_owed_at) select id, now(), now() from comments
 			on conflict (comment_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
-		{"message", `
-			insert into message_block_state (message_id, owed_at, windows_owed_at) select id, now(), now() from messages
-			on conflict (message_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
 		{"ask", `
 			insert into ask_block_state (ask_id, owed_at, windows_owed_at) select id, now(), now() from asks
 			on conflict (ask_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
@@ -123,7 +118,7 @@ const goneSourceOwed = `
 			union all
 			select 1 from comments c where o.kind = 'comment' and c.id = o.id
 			union all
-			select 1 from messages m where o.kind = 'message' and m.issue_key is not null and m.id = o.id
+			select 1 from comments c where o.kind = 'message' and c.issue_key is not null and c.id = o.id
 		)
 	`
 
@@ -142,7 +137,7 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 			union all
 			select 1 from comments c where r.from_kind = 'comment' and c.id::text = r.from_id
 			union all
-			select 1 from messages m where r.from_kind = 'message' and m.issue_key is not null and m.id::text = r.from_id
+			select 1 from comments c where r.from_kind = 'message' and c.issue_key is not null and c.id::text = r.from_id
 		)
 	`)
 	if err != nil {
@@ -219,7 +214,11 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 		return false, fmt.Errorf("read the author of %s %s: %w", fromKind, fromID, err)
 	}
 	located := NewReader(ctx, tx, writer, fromKind, fromID, origins).Mentions(body)
-	if _, err := replaceRefs(ctx, tx, fromKind, fromID, text.Refs(located), nil, false); err != nil {
+	replacement, err := PlanReplace(ctx, tx, fromKind, fromID, text.Refs(located), nil)
+	if err != nil {
+		return false, err
+	}
+	if err := writeReplacement(ctx, tx, replacement); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)
@@ -250,8 +249,6 @@ func sourceRead(kind, id string) (string, error) {
 			from asks a where a.id = $1::uuid`, nil
 	case "comment":
 		return `select body, author, coalesce(edited_at, created_at) from comments where id = $1::uuid`, nil
-	case "message":
-		return `select body, author, coalesce(edited_at, created_at) from messages where id = $1::uuid and issue_key is not null`, nil
 	}
 	return "", fmt.Errorf("read the text of %s %s: not a reference source", kind, id)
 }
@@ -279,7 +276,7 @@ func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string,
 	}
 	if owner != nil {
 		err = store.LockOwnerAndRead(ctx, tx, *owner, read, []any{id}, dest...)
-	} else {
+	} else if err = LockCommentOwners(ctx, tx, []string{id}); err == nil {
 		err = tx.QueryRow(ctx, read, id).Scan(dest...)
 	}
 	switch {
@@ -301,7 +298,7 @@ func sourceOwner(ctx context.Context, q store.Queryer, kind, id string) (*store.
 	case "comment":
 		query = `select issue_key, artifact_id::text from comments where id = $1::uuid`
 	case "message":
-		query = `select issue_key, null::text from messages where id = $1::uuid`
+		query = `select issue_key, null::text from comments where id = $1::uuid`
 	default:
 		return nil, false, fmt.Errorf("read the owner of %s %s: not a reference source", kind, id)
 	}
@@ -392,7 +389,7 @@ type Owed struct {
 
 func (owed Owed) reindexable() bool {
 	switch ItemKind(owed.Kind) {
-	case ItemComment, ItemAsk, ItemMessage:
+	case ItemComment, ItemAsk:
 		return true
 	}
 	return false
@@ -401,6 +398,7 @@ func (owed Owed) reindexable() bool {
 func (queue OwedQueue) listQuery() string {
 	return `
 		select o.kind, o.id::text, o.enqueued_at from ` + queue.table + ` o
+		where o.kind <> 'message'
 		order by o.enqueued_at, o.kind, o.id limit $1
 	`
 }
@@ -408,7 +406,7 @@ func (queue OwedQueue) listQuery() string {
 func (queue OwedQueue) listAfterQuery() string {
 	return `
 		select o.kind, o.id::text, o.enqueued_at from ` + queue.table + ` o
-		where (o.enqueued_at, o.kind, o.id) > ($2, $3, $4::uuid)
+		where (o.enqueued_at, o.kind, o.id) > ($2, $3, $4::uuid) and o.kind <> 'message'
 		order by o.enqueued_at, o.kind, o.id limit $1
 	`
 }
@@ -417,9 +415,11 @@ func (queue OwedQueue) Table() string {
 	return queue.table
 }
 
+// Count leaves out a message's row, as the lists do: only the release before drains one, and a pass
+// that counted it would never find its queue empty.
 func (queue OwedQueue) Count(ctx context.Context, q store.Queryer) (int, error) {
 	var owed int
-	if err := q.QueryRow(ctx, `select count(*) from `+queue.table).Scan(&owed); err != nil {
+	if err := q.QueryRow(ctx, `select count(*) from `+queue.table+` where kind <> 'message'`).Scan(&owed); err != nil {
 		return 0, fmt.Errorf("count what %s owes an index: %w", queue.table, err)
 	}
 	return owed, nil
@@ -493,7 +493,7 @@ func QueueSettleOwed(b *store.WriteBatch, source Owed) {
 		source.Queue.settleOwedStatement(), source.Kind, source.ID, source.EnqueuedAt)
 }
 
-func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origins) (bool, error) {
+func ReindexOwed(ctx context.Context, begin func(context.Context) (pgx.Tx, error), source Owed, origins text.Origins) (bool, error) {
 	if !source.reindexable() {
 		return false, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
 			source.Kind, source.ID, source.Kind, source.Queue.table)
@@ -502,7 +502,7 @@ func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origi
 	if err != nil {
 		return false, err
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := begin(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -551,7 +551,7 @@ func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins 
 	resolve := NewReader(ctx, tx, writer, kind, id, origins)
 	located := resolve.Mentions(body)
 	switch itemKind := ItemKind(kind); itemKind {
-	case ItemComment, ItemMessage:
+	case ItemComment:
 		index, err := ReadItemIndex(ctx, tx, itemKind, id)
 		if err != nil {
 			return reindexPlan{}, fmt.Errorf("index the blocks of %s %s: %w", kind, id, err)
@@ -600,16 +600,16 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 	p.replacement.Queue(b)
 }
 
-func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins text.Origins) (bool, error) {
-	unlocked, _, found, err := SourceText(ctx, pool, kind, id)
-	if err != nil || !found || !HoldsQuestionCandidate(unlocked, origins) {
+func ReindexScopeSource(ctx context.Context, pool store.Queryer, begin func(context.Context) (pgx.Tx, error), kind, id string, origins text.Origins, change ScopeChange) (bool, error) {
+	reached, err := change.Reaches(ctx, pool, kind, id, origins)
+	if err != nil || !reached {
 		return false, err
 	}
 	read, err := sourceRead(kind, id)
 	if err != nil {
 		return false, err
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := begin(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -617,11 +617,17 @@ func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins
 	var body string
 	var writtenAt time.Time
 	var author []byte
-	found, err = readSourceUnderOwner(ctx, tx, kind, id, read, &body, &author, &writtenAt)
+	found, err := readSourceUnderOwner(ctx, tx, kind, id, read, &body, &author, &writtenAt)
 	if err != nil || !found {
 		return false, err
 	}
-	if !HoldsQuestionCandidate(body, origins) {
+	texts := []string{body}
+	if kind == string(ItemAsk) {
+		if texts, err = askLinkTexts(ctx, tx, id); err != nil {
+			return false, err
+		}
+	}
+	if !change.reachesAny(texts, origins) {
 		return false, nil
 	}
 	plan, err := planReindex(ctx, tx, kind, id, body, origins, author, writtenAt, true)
@@ -637,11 +643,7 @@ func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins
 	return true, tx.Commit(ctx)
 }
 
-func SourceText(ctx context.Context, q store.Queryer, kind, id string) (body string, writtenAt time.Time, found bool, err error) {
-	return sourceText(ctx, q, kind, id)
-}
-
-func HoldsQuestionCandidate(body string, origins text.Origins) bool {
+func holdsQuestionCandidate(body string, origins text.Origins) bool {
 	probe := &questionProbe{}
 	_, _ = mentions.Mentions(body, origins, probe)
 	return probe.asked
@@ -651,11 +653,11 @@ type questionProbe struct {
 	asked bool
 }
 
-func (p *questionProbe) Issues(keys []string) (map[string]bool, error) { return nil, nil }
+func (p *questionProbe) Issues([]string) (map[string]bool, error) { return nil, nil }
 
-func (p *questionProbe) Questions() (map[string]text.Ref, error) {
+func (p *questionProbe) Questions() (mentions.Questions, error) {
 	p.asked = true
-	return nil, nil
+	return mentions.Questions{}, nil
 }
 
 func (p *questionProbe) Items(prefixes []mentions.Prefix) (map[int]string, error) { return nil, nil }

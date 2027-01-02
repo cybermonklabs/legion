@@ -185,7 +185,7 @@ func (c Config) Serves(use identity.Use, site identity.Site) error {
 
 func (c Config) Check() error {
 	if c.Audience != "" && !c.NamedAsCaller && len(c.ServicesByAccount) == 0 {
-		return fmt.Errorf("BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted")
+		return fmt.Errorf("BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS or BROKER_NATS_HOLD_READERS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted")
 	}
 	return nil
 }
@@ -328,7 +328,7 @@ func orDefault(v, d string) string {
 }
 
 func (c Config) Open(_ context.Context, keys identity.Keys) (identity.Opened, error) {
-	if c.Audience != "" || c.NATSAudience != "" {
+	if c.Exchanges() || c.NATSAudience != "" {
 		var err error
 		if c.Keys, err = keys(c.Issuer); err != nil {
 			return identity.Opened{}, err
@@ -384,8 +384,8 @@ func (c Config) ExchangeFields() []any {
 func (c Config) NATSAudienceSet() bool { return c.NATSAudience != "" }
 
 func (c Config) LogSettings() {
-	if c.Audience != "" {
-		slog.Info("google machine identity", "issuer", redact.URL(c.Issuer), "audience", c.Audience,
+	if audience := c.Audience; audience != "" {
+		slog.Info("google machine identity", "issuer", redact.URL(c.Issuer), "audience", audience,
 			"services", strings.Join(c.Services(), ","), "fleets", len(c.Machines))
 	}
 	if c.PersonAudience != "" {

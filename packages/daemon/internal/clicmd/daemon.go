@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -23,7 +25,7 @@ import (
 // handshake timeout (TLSTimeoutRecorder): its curl, the directory of its rate limit's stamps and the
 // bound of its probes. Each is zero in a released binary, where the record runs /usr/bin/curl,
 // keeps its stamps under the system's temporary directory and bounds each probe at 5 s
-// (tlstimeout.Recorder). Tests set them in cmd/legion's TestMain, legiontest.Hermetic, or the pre-push fixture;
+// (tlstimeout.Recorder). Tests set them in cmd/legion's TestMain or legiontest.Hermetic;
 // cmd/legion/BUILD.bazel links the first two by this package's import path.
 var (
 	TLSTimeoutCurl     string
@@ -54,12 +56,13 @@ var DaemonClient = sync.OnceValue(func() *http.Client {
 type Operator struct {
 	Base   string
 	Bearer string
-
-	OnSuccess func(http.Header)
+	// Claim is the claim whose secret Bearer is. It is empty for the operator's own bearer.
+	Claim claim.Token
 }
 
 // Do is one request to the daemon: body as JSON when it is not nil, the bearer as its
-// Authorization when op carries one. It answers the status and the body the daemon served; only a
+// Authorization when op carries one, and this command's own contract in Legion-Plugin-Contract,
+// which decides the form of the claims it is answered. It answers the status and the body the daemon served; only a
 // request that got no answer is an error, which names the route and its error through
 // redact.RequestError: op.Base is LEGION_DAEMON_URL's when it is set, user name and password and
 // all, and Go's *url.Error quotes the URL with only the password masked.
@@ -80,6 +83,10 @@ func (op Operator) Do(ctx context.Context, method, path string, body any) (int, 
 	if op.Bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+op.Bearer)
 	}
+	if op.Claim != "" {
+		request.Header.Set(api.StateClaimHeader, string(op.Claim))
+	}
+	request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -91,9 +98,6 @@ func (op Operator) Do(ctx context.Context, method, path string, body any) (int, 
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
 		return 0, nil, fmt.Errorf("read the answer to %s %w", method, redact.RequestError(DaemonServer, route, err))
-	}
-	if response.StatusCode/100 == 2 && op.OnSuccess != nil {
-		op.OnSuccess(response.Header)
 	}
 	return response.StatusCode, answer, nil
 }

@@ -1,8 +1,3 @@
-import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
-
-import { api } from "../../api/client";
-import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
 import type {
   AskApprovalDocument,
   Comment,
@@ -13,10 +8,13 @@ import type {
   IssueDetails,
   MyRepliesResponse,
   MyReplyRow,
-} from "../../api/types";
+} from "@legion/contracts";
+import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { api } from "../../api/client";
+import { issueCoverageQuery, issueOpenAsksQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
-import { decisionBlockId } from "../decision-card/change-anchor";
-import { approvalDocuments } from "../doc/form-refusals";
+import { approvalDocuments } from "../doc/approval-documents";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import {
@@ -26,18 +24,13 @@ import {
   inReviewList,
 } from "../issue-page/decision-review";
 import { coverageStatements } from "../issue-page/statement-rules";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { dashboardRepliesQuery, isDaemon } from "./unread-replies";
 
 export type WaitingIssue = Pick<
   IssueDetails,
   "artifacts" | "key" | "primary_artifact_id" | "project" | "verification_artifact_id"
 >;
-
-export interface NodeStateRead {
-  readonly id: string;
-  readonly block_id?: string;
-  readonly state: string;
-}
 
 export interface WaitingReads {
   readonly viewer: string | undefined;
@@ -47,7 +40,6 @@ export interface WaitingReads {
   readonly changes: readonly ChangeComment[] | undefined;
   readonly coverage: IssueCoverage | undefined;
   readonly replies: Pick<MyRepliesResponse, "rows"> | undefined;
-  readonly nodes?: readonly NodeStateRead[];
 }
 
 type IssueDocument = NonNullable<IssueDetails["artifacts"]>[number];
@@ -88,10 +80,6 @@ export function requestedDocument(
   );
 }
 
-function isDaemon(author: MyReplyRow["root_author"], project: string): boolean {
-  return author?.kind === "session" && author.id === `legion-daemon:${project}`;
-}
-
 export function readersTurn(
   asks: readonly IssueAskRow[],
   viewer: string | undefined
@@ -104,14 +92,8 @@ export function readersTurn(
 export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   const { viewer, issue } = reads;
   if (viewer === undefined) return [];
-  const overtaken = new Set(
-    (reads.nodes ?? [])
-      .filter((node) => node.state === "overtaken")
-      .flatMap((node) => (node.block_id === undefined ? [node.id] : [node.id, node.block_id]))
-  );
-
   const readersAsks = readersTurn(
-    (reads.asks ?? []).filter((ask) => ask.state === "open" && !overtaken.has(ask.id)),
+    (reads.asks ?? []).filter((ask) => ask.state === "open"),
     viewer
   );
   const askTime = (ask: IssueAskRow) =>
@@ -165,9 +147,9 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   const isStatement = issue === undefined ? () => false : coverageStatements(issue, reads.coverage);
   const decisions: WaitingItem[] = changesRead
     ? (reads.decisions?.entries ?? []).flatMap((decision) => {
-        const block = decisionBlockId(decision) ?? decision.node.id;
+        const node = decision.node.id;
         return inReviewList(decision, isStatement, changed.has(decision.ref)) &&
-          !overtaken.has(block)
+          decision.state !== "overtaken"
           ? [
               {
                 at: newest([
@@ -175,7 +157,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
                   ...(decision.shaped ?? []).map((link) => link.created_at),
                 ]),
                 decision,
-                id: block,
+                id: node,
                 kind: "decision" as const,
               },
             ]
@@ -196,12 +178,6 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   );
 }
 
-export const openAsksQuery = (key: string) =>
-  queryOptions({
-    queryKey: ["asks", key, "open"],
-    queryFn: () => api.listIssueAsks(key, "open"),
-  });
-
 const decisionChangesQuery = (key: string, artifact: string) =>
   queryOptions({
     queryKey: ["comments", key, { artifact }],
@@ -216,24 +192,23 @@ function everyDocumentsChanges(
     : answers.flatMap((answer) => answer.data ?? []);
 }
 
-const dashboardRepliesQuery = (key: string) =>
-  queryOptions({
-    queryKey: [...myRepliesKey, "dashboard", key],
-    queryFn: () => api.listMyReplies({ issue: key, state: "unread" }),
-  });
-
-export { dashboardRepliesQuery, isDaemon };
-
 export interface WaitingView {
   readonly items: readonly WaitingItem[];
   readonly loaded: boolean;
 }
 
-export function useWaitingItems(issueKey: string): WaitingView {
+export interface WaitingOptions {
+  readonly trees?: boolean;
+}
+
+export function useWaitingItems(
+  issueKey: string,
+  { trees = false }: WaitingOptions = {}
+): WaitingView {
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
-  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH }).data;
-  const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH }).data;
+  const issue = useQuery({ ...issueQuery(issueKey, trees), ...EVENT_FRESH }).data;
+  const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH }).data;
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
   const changeDocuments = useMemo(
     () => (issue === undefined ? [] : [...changeDocumentIds(issue, decisions)]),
@@ -246,7 +221,7 @@ export function useWaitingItems(issueKey: string): WaitingView {
       ...EVENT_FRESH,
     })),
   });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH }).data;
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH }).data;
   const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH }).data;
   const loaded =
     whoAmI !== undefined &&
@@ -268,7 +243,7 @@ export type WaitingRequest = Extract<WaitingItem, { kind: "approval" }>;
 
 export function useWaitingRequests(issueKey: string): readonly WaitingRequest[] {
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
-  const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH }).data;
+  const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH }).data;
   return useMemo(
     () =>
       waitingItems({

@@ -1,22 +1,25 @@
 package gcp
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"math"
 	"math/big"
 	"net"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/infra/internal/natschart"
+	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 const clusteredHubType = "envoy-infra:gcp:ClusteredNatsHub"
@@ -33,6 +36,8 @@ const (
 	minClusteredHubTailnetReplicas     = 2
 	defaultClusteredHubListenerCPU     = "500m"
 	defaultClusteredHubListenerMemory  = "1Gi"
+
+	clusteredHubPulumiVersion = "3.217.0"
 
 	clusteredHubReloaderCPU    = "50m"
 	clusteredHubReloaderMemory = "64Mi"
@@ -66,38 +71,121 @@ func clusteredHubSelector(release string) map[string]string {
 	}
 }
 
+// ClusteredNatsHubArgs are the inputs of gcp:ClusteredNatsHub.
+//
+// Kubeconfig and GkeCluster each name the cluster the hub's Kubernetes providers reach; set exactly
+// one. Kubeconfig is a secret input, and the providers take it as a secret however the caller gave
+// it. GkeCluster is the GKE cluster's endpoint, CA certificate and name: the hub checks each value
+// and renders from them the kubeconfig whose user runs gke-gcloud-auth-plugin, which holds no
+// credential, and the providers take that kubeconfig plain, also where the CA certificate came as a
+// secret, so a preview can read the namespace of each object through its provider.
+//
+// Give GkeCluster as an object of three values, each of which may be an output of another resource.
+// GkeCluster as one output of another resource fails before the hub builds anything, with "expected
+// destination type to implement pulumi.Input", as the hub's other object inputs do. A move from
+// Kubeconfig to GkeCluster replaces no object of the hub only where the old kubeconfig's current
+// cluster entry equals the one GkeCluster renders after parsing: the same server, the same decoded
+// CA certificate bytes, and the same value for every other field, such as proxy-url or
+// disable-compression, since the Kubernetes provider compares that whole parsed entry. Where it
+// differs, or a GkeCluster value is unknown in the preview, the provider plans to replace every
+// object of the hub; read the preview first.
+//
+// ReloaderImage needs /bin/sh, as each release of NATS's own reloader image has: the pods' first
+// container runs on it too, and chooses the file that the server starts with (docs/nats-hub.md,
+// "Closing the servers while lost stores are copied back").
+//
+// StreamsOperatorMade says that the operator and the topology Job make the hub's streams: true
+// renders ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, whose start then reads its streams
+// and makes none, and beside AuthCallout it narrows the static users
+// (core.Authorization.StreamsOperatorMade). It is refused with neither a session listener nor
+// AuthCallout, where nothing takes it. Unset or false, the render is as if the input did not exist.
+//
+// SyncAlways sets JetStream's sync_interval to always on every server, so an acknowledged write to a
+// store of three copies is on disk on two servers. No nats-server build released so far may have it
+// on where the hub has more than one server (docs/nats-hub.md, "Synced writes"). Unset or false, the
+// render is as if the input did not exist. Either change rolls the pods.
+//
+// AccountLayout is the account layout step the hub's auth.conf declares, as natslayout.ParseStep
+// reads it: unset or "", the single-account text with no step tag; first-hold or containment,
+// that step's accounts block, its callout account and its server tag, which need AuthCallout; native,
+// the same for servers that start with it, whose one user is the auth service's. Any other value is
+// refused. With a step, auth.conf stands in an immutable ConfigMap of its own whose
+// name holds its hash, and nats.conf in the pod template, so each change of either rolls the pods
+// and no server reloads it. A hub has a step from its first start or never: a deploy that gives one to
+// a hub that runs without, or takes it from one that runs with it, is refused, in the preview too.
+// An auth.conf with a step or a LoginLevel also names itself to the
+// servers, by natslayout.FileEntryKey; without a step that entry rolls no pod. A step is refused beside
+// Listener and Tailnet, in the preview too: the hub's own session listener starts with the servers, so
+// before a deploy can compare their accounts with the file (docs/nats-hub.md, "The comparison in a
+// deploy"). Websocket needs neither.
+// AccountLayoutEdgeMachines are the machine ids of the edge listeners whose inbox prefixes the
+// step's delivery exports name; refused without AccountLayout.
+//
+// HeldRender is the held render (core.Authorization.Held): the static writers with no stop path,
+// the session user, each daemon user and each permissions user whose publish allow overlaps the
+// JetStream API or the acknowledgements, hold their held grants for a hold's length. Unset or
+// false, it is the release render, which gives each such grant back. Either change rolls the pods,
+// since only the held render's pod template carries core.HeldRenderAnnotation.
+//
+// PrivateProjectsDaemon names the one user, beside AuthCallout's, that PrivateProjects takes
+// (core.Authorization.PrivateProjectsDaemon): the login that daemons share until its key is gone. It
+// is refused without PrivateProjects, and with a user that has more rights than a daemon.
+//
+// LoginLevel is the login level of the hub (core.Authorization.LoginLevel): only an auth service that
+// offers this level answers a sign-in. It needs AuthCallout, and a level that this release has no
+// record of is refused. Unset, auth.conf names no level, and every auth service answers. A change
+// rolls the pods, since a server takes a level only when it starts. Lower a hub that has had a level
+// to 0, never to unset, except to take its first raise back (infra/docs/nats-hub.md, "The login level").
+//
+// LoginJudge lets a second program that holds the login user's key see each sign-in, in a queue of its own,
+// while the auth service answers (core.Authorization.LoginJudge). It needs AuthCallout. Unset or false, the
+// render is as if the input did not exist. Either change rolls the pods. On a hub without a LoginLevel, first
+// see that the auth service listens in the queue envoy-auth: no other answers a sign-in from then on
+// (infra/docs/nats-hub.md, "The judge's queue").
 type ClusteredNatsHubArgs struct {
-	Kubeconfig             pulumi.StringInput                  `pulumi:"kubeconfig" provider:"secret"`
-	Namespace              string                              `pulumi:"namespace"`
-	Name                   string                              `pulumi:"name"`
-	ServiceName            string                              `pulumi:"serviceName"`
-	NatsImage              string                              `pulumi:"natsImage"`
-	ReloaderImage          string                              `pulumi:"reloaderImage"`
-	ExporterImage          string                              `pulumi:"exporterImage"`
-	NatsReplicas           *int                                `pulumi:"natsReplicas,optional"`
-	StreamMaxBytes         *int                                `pulumi:"streamMaxBytes,optional"`
-	NotificationsRetention *string                             `pulumi:"notificationsRetention,optional"`
-	MaxFileStoreGb         *int                                `pulumi:"maxFileStoreGb,optional"`
-	DiskSizeGb             *int                                `pulumi:"diskSizeGb,optional"`
-	StorageClassName       *string                             `pulumi:"storageClassName,optional"`
-	NatsCpu                *string                             `pulumi:"natsCpu,optional"`
-	NatsMemory             *string                             `pulumi:"natsMemory,optional"`
-	PriorityClassName      *string                             `pulumi:"priorityClassName,optional"`
-	ClientNamespaces       []string                            `pulumi:"clientNamespaces"`
-	MonitorNamespaces      []string                            `pulumi:"monitorNamespaces,optional"`
-	MetricsNamespaces      []string                            `pulumi:"metricsNamespaces,optional"`
-	Users                  []NATSUserArgs                      `pulumi:"users,optional"`
-	SessionUser            *SessionUserArgs                    `pulumi:"sessionUser,optional"`
-	AuthCallout            *nats.AuthCalloutArgs               `pulumi:"authCallout,optional"`
-	Websocket              *ClusteredHubWebsocketArgs          `pulumi:"websocket,optional"`
-	PrivateProjects        bool                                `pulumi:"privateProjects,optional"`
-	RouteAuthorization     *ClusteredHubRouteAuthorizationArgs `pulumi:"routeAuthorization,optional"`
-	Listener               *ClusteredHubListenerArgs           `pulumi:"listener,optional"`
-	Tailnet                *ClusteredHubTailnetArgs            `pulumi:"tailnet,optional"`
-	TailnetAuthKey         pulumi.StringInput                  `pulumi:"tailnetAuthKey,optional" provider:"secret"`
-	TailnetIdentity        *TailnetIdentityArgs                `pulumi:"tailnetIdentity,optional"`
+	Kubeconfig                pulumi.StringInput                  `pulumi:"kubeconfig,optional" provider:"secret"`
+	GkeCluster                *ClusteredHubGkeClusterArgs         `pulumi:"gkeCluster,optional"`
+	Namespace                 string                              `pulumi:"namespace"`
+	Name                      string                              `pulumi:"name"`
+	ServiceName               string                              `pulumi:"serviceName"`
+	NatsImage                 string                              `pulumi:"natsImage"`
+	ReloaderImage             string                              `pulumi:"reloaderImage"`
+	ExporterImage             string                              `pulumi:"exporterImage"`
+	NatsReplicas              *int                                `pulumi:"natsReplicas,optional"`
+	StreamMaxBytes            *int                                `pulumi:"streamMaxBytes,optional"`
+	StreamsOperatorMade       *bool                               `pulumi:"streamsOperatorMade,optional"`
+	NotificationsRetention    *string                             `pulumi:"notificationsRetention,optional"`
+	MaxFileStoreGb            *int                                `pulumi:"maxFileStoreGb,optional"`
+	SyncAlways                bool                                `pulumi:"syncAlways,optional"`
+	DiskSizeGb                *int                                `pulumi:"diskSizeGb,optional"`
+	StorageClassName          *string                             `pulumi:"storageClassName,optional"`
+	NatsCpu                   *string                             `pulumi:"natsCpu,optional"`
+	NatsMemory                *string                             `pulumi:"natsMemory,optional"`
+	NatsComputeClassName      *string                             `pulumi:"natsComputeClassName,optional"`
+	PriorityClassName         *string                             `pulumi:"priorityClassName,optional"`
+	ClientNamespaces          []string                            `pulumi:"clientNamespaces"`
+	MonitorNamespaces         []string                            `pulumi:"monitorNamespaces,optional"`
+	MetricsNamespaces         []string                            `pulumi:"metricsNamespaces,optional"`
+	Users                     []NATSUserArgs                      `pulumi:"users,optional"`
+	SessionUser               *SessionUserArgs                    `pulumi:"sessionUser,optional"`
+	AuthCallout               *nats.AuthCalloutArgs               `pulumi:"authCallout,optional"`
+	Websocket                 *ClusteredHubWebsocketArgs          `pulumi:"websocket,optional"`
+	PrivateProjects           bool                                `pulumi:"privateProjects,optional"`
+	PrivateProjectsDaemon     string                              `pulumi:"privateProjectsDaemon,optional"`
+	AccountLayout             string                              `pulumi:"accountLayout,optional"`
+	AccountLayoutEdgeMachines []string                            `pulumi:"accountLayoutEdgeMachines,optional"`
+	HeldRender                bool                                `pulumi:"heldRender,optional"`
+	RouteAuthorization        *ClusteredHubRouteAuthorizationArgs `pulumi:"routeAuthorization,optional"`
+	Listener                  *ClusteredHubListenerArgs           `pulumi:"listener,optional"`
+	BucketProvisioning        *BucketProvisioningArgs             `pulumi:"bucketProvisioning,optional"`
+	Tailnet                   *ClusteredHubTailnetArgs            `pulumi:"tailnet,optional"`
+	TailnetAuthKey            pulumi.StringInput                  `pulumi:"tailnetAuthKey,optional" provider:"secret"`
+	TailnetIdentity           *TailnetIdentityArgs                `pulumi:"tailnetIdentity,optional"`
+	ProtectedConsumers        *ProtectedConsumersArgs             `pulumi:"protectedConsumers,optional"`
 
 	StaticPublishDeny []string `pulumi:"staticPublishDeny,optional"`
+	LoginLevel        *int     `pulumi:"loginLevel,optional"`
+	LoginJudge        bool     `pulumi:"loginJudge,optional"`
 }
 
 type ClusteredHubWebsocketArgs struct {
@@ -139,7 +227,10 @@ type ClusteredHubListenerArgs struct {
 	Cpu                     *string  `pulumi:"cpu,optional"`
 	Memory                  *string  `pulumi:"memory,optional"`
 	ConsumerNames           string   `pulumi:"consumerNames,optional"`
+	SourceCheck             bool     `pulumi:"sourceCheck,optional"`
 	ReplaceUnderHold        bool     `pulumi:"replaceUnderHold,optional"`
+
+	Alarms *ListenerAlarmsArgs `pulumi:"alarms,optional"`
 }
 
 func (l *ClusteredHubListenerArgs) Annotate(a infer.Annotator) {
@@ -156,13 +247,26 @@ func (r *ClusteredHubRouteAuthorizationArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "ClusteredHubRouteAuthorization")
 }
 
+type ClusteredHubGkeClusterArgs struct {
+	Endpoint             pulumi.StringInput `pulumi:"endpoint"`
+	ClusterCaCertificate pulumi.StringInput `pulumi:"clusterCaCertificate"`
+	Name                 pulumi.StringInput `pulumi:"name"`
+}
+
+func (g *ClusteredHubGkeClusterArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "ClusteredHubGkeCluster")
+}
+
 type ClusteredNatsHub struct {
 	pulumi.ResourceState
-	ServiceUrl      pulumi.StringOutput    `pulumi:"serviceUrl"`
-	PodSelector     pulumi.StringMapOutput `pulumi:"podSelector"`
-	StatefulSetName pulumi.StringOutput    `pulumi:"statefulSetName"`
-	TailnetNatsUrl  pulumi.StringPtrOutput `pulumi:"tailnetNatsUrl"`
-	TailnetEnvoyUrl pulumi.StringPtrOutput `pulumi:"tailnetEnvoyUrl"`
+	ServiceUrl        pulumi.StringOutput    `pulumi:"serviceUrl"`
+	PodSelector       pulumi.StringMapOutput `pulumi:"podSelector"`
+	StatefulSetName   pulumi.StringOutput    `pulumi:"statefulSetName"`
+	TailnetNatsUrl    pulumi.StringPtrOutput `pulumi:"tailnetNatsUrl"`
+	TailnetEnvoyUrl   pulumi.StringPtrOutput `pulumi:"tailnetEnvoyUrl"`
+	Accounts          pulumi.StringOutput    `pulumi:"accounts"`
+	FileConfigMapName pulumi.StringOutput    `pulumi:"fileConfigMapName"`
+	ChartValuesHash   pulumi.StringPtrOutput `pulumi:"chartValuesHash"`
 }
 
 type clusteredHubSettings struct {
@@ -171,20 +275,26 @@ type clusteredHubSettings struct {
 	images                       struct{ nats, reloader, exporter string }
 	natsReplicas, streamMaxBytes int
 	notificationsRetention       string
+	syncAlways                   bool
 	size                         clusteredHubSize
 	storageClassName             string
+	natsComputeClassName         string
 	priorityClassName            string
 	clientNamespaces             []string
 	monitorNamespaces            []string
 	metricsNamespaces            []string
 	authConf                     string
-	sessionNKey                  string
-	calloutDigest                string
+	recoveryConfTemplate         string
+	fileConfigMap                string
+	chartValuesHash              string
+	podAnnotations               map[string]string
 	privateProjects              bool
 	websocket                    *ClusteredHubWebsocketArgs
 	route                        *clusteredHubRoute
 	tailnet                      *clusteredHubTailnet
 	listener                     *clusteredHubListener
+	listenerAlarms               *ListenerAlarmsArgs
+	bucketProvisioning           *BucketProvisioningArgs
 }
 
 type clusteredHubSize struct {
@@ -207,6 +317,16 @@ type clusteredHubTailnet struct {
 }
 
 func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
+	if args.Listener != nil {
+		if input, ok := args.Listener.Alarms.seededInput("listener.alarms"); ok {
+			return input, true
+		}
+	}
+	if args.Tailnet != nil && args.Tailnet.Listener != nil {
+		if input, ok := args.Tailnet.Listener.Alarms.seededInput("tailnet.listener.alarms"); ok {
+			return input, true
+		}
+	}
 	type field struct{ path, value string }
 	fields := []field{
 		{"namespace", args.Namespace}, {"name", args.Name}, {"serviceName", args.ServiceName},
@@ -225,16 +345,19 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	opt("storageClassName", args.StorageClassName)
 	opt("natsCpu", args.NatsCpu)
 	opt("natsMemory", args.NatsMemory)
+	opt("natsComputeClassName", args.NatsComputeClassName)
 	opt("priorityClassName", args.PriorityClassName)
 	opt("notificationsRetention", args.NotificationsRetention)
 	list("clientNamespaces", args.ClientNamespaces)
 	list("monitorNamespaces", args.MonitorNamespaces)
 	list("metricsNamespaces", args.MetricsNamespaces)
+	fields = append(fields, field{"privateProjectsDaemon", args.PrivateProjectsDaemon}, field{"accountLayout", args.AccountLayout})
+	list("accountLayoutEdgeMachines", args.AccountLayoutEdgeMachines)
 	list("staticPublishDeny", args.StaticPublishDeny)
 	for i, u := range args.Users {
-		for _, kind := range userKinds(u) {
-			if kind.id != nil {
-				fields = append(fields, field{fmt.Sprintf("users[%d].%s", i, kind.input), *kind.id})
+		for _, id := range userMachineIDs(u) {
+			if id.value != nil {
+				fields = append(fields, field{fmt.Sprintf("users[%d].%s", i, id.name), *id.value})
 			}
 		}
 	}
@@ -274,6 +397,9 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	for _, f := range calloutSeedFields(args.AuthCallout) {
 		fields = append(fields, f)
 	}
+	for _, f := range protectedConsumersSeedFields(args.ProtectedConsumers) {
+		fields = append(fields, f)
+	}
 	for _, f := range fields {
 		if bus.HoldsSeed(f.value) {
 			return f.path, true
@@ -282,12 +408,34 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	return "", false
 }
 
+func refuseCluster(component string, kubeconfig pulumi.StringInput, g *ClusteredHubGkeClusterArgs) error {
+	switch {
+	case kubeconfig != nil && g != nil:
+		return core.InputErrorf("gkeCluster", "kubeconfig and gkeCluster are both set: %s builds its own Kubernetes provider from one of them, so set one alone", component)
+	case kubeconfig == nil && g == nil:
+		return core.InputErrorf("kubeconfig", "kubeconfig or gkeCluster is required: %s builds its own Kubernetes provider from one of them", component)
+	case g == nil:
+		return nil
+	}
+	for _, in := range []struct {
+		input string
+		value pulumi.StringInput
+	}{
+		{"gkeCluster.endpoint", g.Endpoint}, {"gkeCluster.clusterCaCertificate", g.ClusterCaCertificate}, {"gkeCluster.name", g.Name},
+	} {
+		if in.value == nil {
+			return core.InputErrorf(in.input, "%s is required with gkeCluster: %s renders its kubeconfig from the cluster's endpoint, CA certificate and name", in.input, component)
+		}
+	}
+	return nil
+}
+
 func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, error) {
 	if input, ok := clusteredHubSeededInput(args); ok {
 		return clusteredHubSettings{}, core.InputErrorf(seedInput(input), "%w", core.SeedRefusal(input))
 	}
-	if args.Kubeconfig == nil {
-		return clusteredHubSettings{}, core.InputErrorf("kubeconfig", "kubeconfig is required: the hub builds its own Kubernetes provider from it")
+	if err := refuseCluster("the hub", args.Kubeconfig, args.GkeCluster); err != nil {
+		return clusteredHubSettings{}, err
 	}
 	if len(args.Name) > maxClusteredHubNameBytes || !dns1035LabelRule.MatchString(args.Name) {
 		return clusteredHubSettings{}, core.InputErrorf("name", "name %q must be a DNS-1035 label of at most %d bytes, a letter first: the chart renders the Service <name>-headless and the component the Service <name>-listener, which Kubernetes holds to that shape, and <name>-listener must stay within the 52 bytes a StatefulSet's or Deployment's name may have",
@@ -344,6 +492,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 		}
 		s.notificationsRetention = *args.NotificationsRetention
 	}
+	s.syncAlways = args.SyncAlways
 	var err error
 	if s.size, err = hubSizing(args); err != nil {
 		return clusteredHubSettings{}, err
@@ -353,6 +502,12 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 			return clusteredHubSettings{}, core.InputErrorf("storageClassName", "storageClassName %q must be a DNS subdomain, the shape of a StorageClass's name; leave it unset for the cluster's default class", *args.StorageClassName)
 		}
 		s.storageClassName = *args.StorageClassName
+	}
+	if class := args.NatsComputeClassName; class != nil {
+		if !dnsSubdomain(*class) || len(*class) > 63 {
+			return clusteredHubSettings{}, core.InputErrorf("natsComputeClassName", "natsComputeClassName %q must be a DNS subdomain of at most 63 characters, the shape of a ComputeClass's name in a node label; leave it unset for the cluster's default nodes", *class)
+		}
+		s.natsComputeClassName = *class
 	}
 	if s.priorityClassName, err = podPriorityClass("priorityClassName", args.PriorityClassName); err != nil {
 		return clusteredHubSettings{}, err
@@ -386,6 +541,12 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if err != nil {
 		return clusteredHubSettings{}, err
 	}
+	if listenerArgs != nil {
+		if err := listenerArgs.Alarms.check(listenerPath + ".alarms"); err != nil {
+			return clusteredHubSettings{}, err
+		}
+		s.listenerAlarms = listenerArgs.Alarms
+	}
 	if s.tailnet, err = newClusteredHubTailnet(args); err != nil {
 		return clusteredHubSettings{}, err
 	}
@@ -393,35 +554,56 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.listener, listener, err = newClusteredHubListenerSettings(args, listenerArgs, listenerPath, s); err != nil {
 		return clusteredHubSettings{}, err
 	}
+	if err := validateBucketProvisioning(args, s.listener); err != nil {
+		return clusteredHubSettings{}, err
+	}
+	s.bucketProvisioning = args.BucketProvisioning
 	if args.PrivateProjects && s.listener != nil && s.listener.natsAudience != "" && s.listener.credential == nil {
 		return clusteredHubSettings{}, openListenerBesidePrivateProjects()
 	}
-	auth, err := authorization(args.Users, listener, args.SessionUser, args.AuthCallout, args.PrivateProjects)
+	auth, err := authorization(args.Users, listener, args.SessionUser, args.AuthCallout, args.PrivateProjects, args.StaticPublishDeny, args.ProtectedConsumers)
 	if err != nil {
 		return clusteredHubSettings{}, err
 	}
-	auth.StaticUsersTCPOnly = s.websocket != nil
-	if len(args.StaticPublishDeny) != 0 {
-		for i := range auth.Users {
-			publish := auth.Users[i].Publish
-			deny := slices.Clip(publish.Deny)
-			for _, subject := range args.StaticPublishDeny {
-				if !slices.Contains(deny, subject) {
-					deny = append(deny, subject)
-				}
-			}
-			publish.Deny = deny
-		}
+	auth.StreamsOperatorMade = args.StreamsOperatorMade != nil && *args.StreamsOperatorMade
+	if auth.Layout, err = natslayout.ParseStep(args.AccountLayout); err != nil {
+		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
 	}
+	if auth.Layout != natslayout.StepNone && listenerArgs != nil {
+		return clusteredHubSettings{}, listenerBesideAccounts(listenerPath)
+	}
+	auth.EdgeMachines = args.AccountLayoutEdgeMachines
+	auth.Held = args.HeldRender
+	auth.LoginLevel = args.LoginLevel
+	auth.PrivateProjectsDaemon = args.PrivateProjectsDaemon
+	auth.StaticUsersTCPOnly = s.websocket != nil
+	auth.LoginJudge = args.LoginJudge
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}
-	if args.SessionUser != nil {
-		s.sessionNKey = args.SessionUser.NKey
+	if auth.Layout != natslayout.StepNone {
+		if s.fileConfigMap, err = hubfile.ConfigMapName(s.name, []byte(s.authConf)); err != nil {
+			return clusteredHubSettings{}, err
+		}
 	}
-	if lines := auth.CalloutLines(); lines != "" {
-		sum := sha256.Sum256([]byte(lines))
-		s.calloutDigest = hex.EncodeToString(sum[:])
+	if auth.LoginLevel != nil || auth.Layout != natslayout.StepNone {
+		named, err := natslayout.WithFileEntry(s.fileHolder(), []byte(s.authConf))
+		if err != nil {
+			return clusteredHubSettings{}, err
+		}
+		s.authConf = string(named)
+	}
+	if err := refuseClusteredHubFile(s, natsversion.CurrentHubRule()); err != nil {
+		return clusteredHubSettings{}, err
+	}
+	if s.podAnnotations, err = core.PodTemplateAnnotations(auth); err != nil {
+		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
+	}
+	if s.recoveryConfTemplate, err = clusteredHubRecoveryConfTemplate(s); err != nil {
+		return clusteredHubSettings{}, err
+	}
+	if s.fileConfigMap != "" {
+		s.chartValuesHash = chartValuesDigest(pulumi.Map{"chart": pulumi.String(natschart.Archive), "values": clusteredHubChartValues(s)})
 	}
 	return s, nil
 }
@@ -436,6 +618,11 @@ func openListenerBesidePrivateProjects() error {
 	return core.InputErrorf("tailnet.listener", "tailnet.listener and privateProjects: a tailnet.listener with no clientNamespaces serves /v1 with no credential (ENVOY_API_ALLOW_UNAUTHENTICATED), "+
 		"answering the sessions and messages of every project, a private project's among them, to every caller the tailnet hosts forward; "+
 		"declare it as listener, or give it clientNamespaces with oidcIssuer, oidcAudience and oidcAccounts: either way the listener requires every caller's projected ServiceAccount token")
+}
+
+func listenerBesideAccounts(path string) error {
+	return core.InputErrorf(path, "%s and accountLayout: the hub's own session listener starts with the servers, makes the stream of all messages or waits for it, and so comes before the deploy can compare the accounts of the servers (AccountGate); "+
+		"a hub with accounts runs without listener and tailnet", path)
 }
 
 func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
@@ -563,6 +750,7 @@ func clusteredHubPod(args *ClusteredNatsHubArgs, defaultMemory string) (cpu, mem
 			{name: "the reloader", cpu: clusteredHubReloaderCPU, memory: clusteredHubReloaderMemory},
 			{name: "the exporter", cpu: clusteredHubExporterCPU, memory: clusteredHubExporterMemory},
 		},
+		namedMachines: args.NatsComputeClassName != nil,
 	})
 }
 
@@ -645,6 +833,20 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", clusteredHubType, name, err)
 	}
+	if s.listenerAlarms != nil {
+		if err := providers.Require(ctx.Context(), clusteredHubType, "gcp", opts...); err != nil {
+			return nil, err
+		}
+	}
+
+	accounts, err := accountgate.AccountsOf([]byte(s.authConf))
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w", clusteredHubType, name, err)
+	}
+
+	if err := ctx.RequirePulumiVersion(">=" + clusteredHubPulumiVersion); err != nil {
+		return nil, fmt.Errorf("%s %s needs version %s or later of the Pulumi CLI: %w", clusteredHubType, name, clusteredHubPulumiVersion, err)
+	}
 
 	comp := &ClusteredNatsHub{}
 	if err := ctx.RegisterComponentResource(clusteredHubType, name, comp, opts...); err != nil {
@@ -653,6 +855,12 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 	comp.ServiceUrl = pulumi.String(s.serviceURL).ToStringOutput()
 	comp.PodSelector = pulumi.ToStringMap(clusteredHubSelector(s.name)).ToStringMapOutput()
 	comp.StatefulSetName = pulumi.String(s.name).ToStringOutput()
+	comp.Accounts = pulumi.String(accounts).ToStringOutput()
+	comp.FileConfigMapName = pulumi.String(s.fileHolder()).ToStringOutput()
+	comp.ChartValuesHash = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
+	if s.chartValuesHash != "" {
+		comp.ChartValuesHash = pulumi.StringPtr(s.chartValuesHash).ToStringPtrOutput()
+	}
 	comp.TailnetNatsUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
 	comp.TailnetEnvoyUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
 	if t := s.tailnet; t != nil {

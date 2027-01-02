@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -35,12 +36,15 @@ func byIDClaim(state ClaimState, generation uint64) Claim {
 			Incarnation: "4242:77",
 			Tmux:        &runtime.TmuxLocator{Window: "@1", Pane: "%1"},
 		}
-	case StateSuspended:
-		c.SuspendedBy = SuspendedByOperator
 	case StateFailed:
 		c.FailureCause, c.Failure, c.FailedAt = CauseLaunchRefused, "launch failures ran out", epoch
 		c.Budgets.LaunchFailures = testLimits().LaunchFailures
 	}
+	return c
+}
+
+func unfinishedLaunch(c Claim) Claim {
+	c.Locator = nil
 	return c
 }
 
@@ -76,7 +80,7 @@ func newByIDRig(t *testing.T, c Claim, deps func(h *harness)) *byIDRig {
 		deps(h)
 	}
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -99,10 +103,10 @@ type refusingLaunchWrites struct {
 	refuse int
 }
 
-func (s *refusingLaunchWrites) PutClaim(ctx context.Context, c Claim) error {
+func (s *refusingLaunchWrites) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	if c.State == StateLaunching && s.refuse > 0 {
 		s.refuse--
-		return errBoom
+		return false, errBoom
 	}
 	return s.memStore.PutClaim(ctx, c)
 }
@@ -113,6 +117,118 @@ func (s claudeSpecs) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec,
 	spec, err := s.testSpecs.SpawnSpec(ctx, c)
 	spec.Backend = runtime.BackendClaude
 	return spec, err
+}
+
+type agentClaudeSpecs struct{ claudeSpecs }
+
+func (s agentClaudeSpecs) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
+	spec, err := s.claudeSpecs.SpawnSpec(ctx, c)
+	spec.AgentProgram = "claude-code"
+	return spec, err
+}
+
+func TestAClaudeAgentRunResumesTheRegisteredConversationWithoutATranscript(t *testing.T) {
+	t.Parallel()
+	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) {
+		h.deps.Specs = agentClaudeSpecs{claudeSpecs{h.specs}}
+	})
+	r.must(RequestSpawn{Claim: testToken})
+	starts := r.starts(0)
+	if len(starts) != 1 || starts[0].Method != "Resume" || starts[0].Spec.ResumeSession != idSession {
+		t.Fatalf("registered conversation starts = %s, want one Resume of %s", startsText(starts), idSession)
+	}
+	if c := r.claim(); c.Session != idSession || c.Abandoned.Session != "" {
+		t.Fatalf("the registered conversation was forgotten: session %q, abandoned %q", c.Session, c.Abandoned.Session)
+	}
+}
+
+type codexSpecs struct {
+	*testSpecs
+	program string
+}
+
+func (s codexSpecs) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
+	spec, err := s.testSpecs.SpawnSpec(ctx, c)
+	spec.Backend, spec.AgentProgram = runtime.BackendCodex, s.program
+	return spec, err
+}
+
+func TestOnlyTheLauncherGoesOnWithACodexConversationThatHasNoFile(t *testing.T) {
+	t.Parallel()
+	for _, program := range []string{"codex", ""} {
+		recorded := byIDClaim(StateQueued, 2)
+		recorded.SessionRun.Backend = runtime.BackendCodex
+		r := newByIDRig(t, recorded, func(h *harness) { h.deps.Specs = codexSpecs{h.specs, program} })
+		err := r.handle(RequestSpawn{Claim: testToken})
+		starts := r.starts(0)
+		if c := r.claim(); c.Session != idSession || c.Abandoned.Session != "" {
+			t.Errorf("program %q: the conversation was forgotten: session %q, abandoned %q", program, c.Session, c.Abandoned.Session)
+		}
+		if program == "" {
+			if len(starts) != 0 {
+				t.Errorf("the daemon's own bridge made %s, want none: it cannot read the session database", startsText(starts))
+			}
+			continue
+		}
+		if err != nil || len(starts) != 1 || starts[0].Method != "Resume" || starts[0].Spec.ResumeSession != idSession {
+			t.Errorf("the starts are %s with %v, want one Resume of %s", startsText(starts), err, idSession)
+		}
+	}
+}
+
+type plansRoleSpecs struct{ agentClaudeSpecs }
+
+func (s plansRoleSpecs) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
+	spec, err := s.agentClaudeSpecs.SpawnSpec(ctx, c)
+	spec.ServesAs = claim.RoleReviewer
+	return spec, err
+}
+
+func TestAResumedStartRecordsTheRoleThatItsAgentServesAs(t *testing.T) {
+	t.Parallel()
+	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) {
+		h.deps.Specs = plansRoleSpecs{agentClaudeSpecs{claudeSpecs{h.specs}}}
+	})
+	r.must(RequestSpawn{Claim: testToken})
+	if starts := r.starts(0); len(starts) != 1 || starts[0].Method != "Resume" {
+		t.Fatalf("the starts are %s, want one Resume", startsText(starts))
+	}
+	if got := r.claim().SessionRun.ServesAs; got != claim.RoleReviewer {
+		t.Errorf("after a resumed start the claim serves as %q, want %q", got, claim.RoleReviewer)
+	}
+}
+
+func TestAClaimThatForgetsItsSessionKeepsTheRoleThatItsAgentServesAs(t *testing.T) {
+	t.Parallel()
+	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) {
+		h.deps.Specs = plansRoleSpecs{agentClaudeSpecs{claudeSpecs{h.specs}}}
+	})
+	r.must(RequestSpawn{Claim: testToken})
+	r.m.forgetSession("the test forgets the session")
+	if c := r.claim(); c.Session != "" || c.SessionRun.ServesAs != claim.RoleReviewer {
+		t.Errorf("the claim records session %q and serves as %q, want no session and %q", c.Session, c.SessionRun.ServesAs, claim.RoleReviewer)
+	}
+}
+
+func TestAFreshSessionOfAClaudeAgentRunOpensANewConversation(t *testing.T) {
+	t.Parallel()
+	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) {
+		h.deps.Specs = agentClaudeSpecs{claudeSpecs{h.specs}}
+	})
+	r.must(RequestSpawn{Claim: testToken})
+	if err := r.registerAs(idSession, "", r.deps.PluginContract); err != nil {
+		t.Fatal(err)
+	}
+	r.readyAs(idSession)
+	before, from := r.generation(), len(r.rt.Calls())
+	r.must(RequestFreshSession{Claim: testToken, By: AskedByController})
+	starts := r.starts(from)
+	if len(starts) != 1 || starts[0].Method != "Spawn" || starts[0].Spec.Generation <= before || starts[0].Spec.AgentProgram == "" {
+		t.Fatalf("the fresh session made %s after generation %d, want one Spawn of the agent program in a later generation", startsText(starts), before)
+	}
+	if c := r.claim(); c.Session != "" || c.Abandoned.Session != idSession {
+		t.Fatalf("the claim records the conversation %q and left %q, want none, and %q left behind", c.Session, c.Abandoned.Session, idSession)
+	}
 }
 
 func (r *byIDRig) starts(from int) []fake.Call {
@@ -238,8 +354,7 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 		before  func(r *byIDRig)
 		trigger func(r *byIDRig)
 	}
-	suspendedByDaemon := byIDClaim(StateSuspended, 3)
-	suspendedByDaemon.SuspendedBy = SuspendedByDaemon
+	suspendedByDaemon := byIDClaim(StateQueued, 3)
 	spawn := func(r *byIDRig) { r.must(RequestSpawn{Claim: testToken}) }
 	run := func(t *testing.T, p path) {
 		r := newByIDRig(t, p.claim, p.deps)
@@ -259,33 +374,36 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 	}{
 		{"the operator's retry of a failed claim", []path{{
 			claim:   byIDClaim(StateFailed, 3),
-			trigger: func(r *byIDRig) { r.must(RequestAskedRetry{Claim: testToken, By: SuspendedByOperator}) },
+			trigger: func(r *byIDRig) { r.must(RequestAskedRetry{Claim: testToken, By: AskedByOperator}) },
 		}}},
 		{"the resume of a suspended claim", []path{
 			{
 				name:    "the operator's resume",
-				claim:   byIDClaim(StateSuspended, 3),
-				trigger: func(r *byIDRig) { r.must(RequestResume{Claim: testToken, By: SuspendedByOperator}) },
+				claim:   byIDClaim(StateQueued, 3),
+				trigger: func(r *byIDRig) { r.must(RequestSpawn{Claim: testToken, Exempt: true}) },
 			},
 			{
 				name:  "the resume by rule",
 				claim: suspendedByDaemon,
 				trigger: func(r *byIDRig) {
-					r.must(RequestRuleResume{Claim: testToken, Reason: "the outbox starts the claim's phase"})
+					r.must(RequestSpawn{Claim: testToken})
 				},
 			},
 		}},
-		{"the delivery of a task to a suspended claim", []path{{
-			claim:   byIDClaim(StateSuspended, 3),
-			trigger: func(r *byIDRig) { r.must(RequestDeliver{Claim: testToken, Task: "the next task"}) },
+		{"the start of an ended claim holding a delivered task", []path{{
+			claim: byIDClaim(StateQueued, 3),
+			trigger: func(r *byIDRig) {
+				r.must(RequestDeliver{Claim: testToken, Task: "the next task"})
+				r.must(RequestSpawn{Claim: testToken})
+			},
 		}}},
 		{"the spawn of a queued claim", []path{
 			{
-				name:  "a launch_uncertain claim released to queued",
-				claim: byIDClaim(StateLaunchUncertain, 2),
+				name:  "an unfinished launch released to queued",
+				claim: unfinishedLaunch(byIDClaim(StateLaunching, 2)),
 				before: func(r *byIDRig) {
-					if released, err := r.m.ReleaseUncertainLaunch(r.ctx); err != nil || !released {
-						r.t.Fatalf("release = %t, %v; want the uncertain launch released to queued", released, err)
+					if released, err := r.m.ReleaseUnfinishedLaunch(r.ctx); err != nil || !released {
+						r.t.Fatalf("release = %t, %v; want the unfinished launch released to queued", released, err)
 					}
 				},
 				trigger: spawn,
@@ -353,7 +471,7 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 
 func TestAClaimWithASessionAndNoFileResumesTheSessionItsStoreHolds(t *testing.T) {
 	t.Parallel()
-	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
+	r := newByIDRig(t, byIDClaim(StateQueued, 3), nil)
 
 	r.must(RequestRetry{Claim: testToken})
 
@@ -392,7 +510,7 @@ func TestAClaimWithASessionAndNoFileResumesTheSessionItsStoreHolds(t *testing.T)
 
 func TestAClaimWithASessionAndNoFileWhoseStoreHoldsNoneForgetsItOnce(t *testing.T) {
 	t.Parallel()
-	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
+	r := newByIDRig(t, byIDClaim(StateQueued, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 
 	r.must(RequestRetry{Claim: testToken})
@@ -459,7 +577,7 @@ func TestAForgottenSessionIsReportedOnceWhenTheFirstFreshSpawnFails(t *testing.T
 
 func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *testing.T) {
 	t.Parallel()
-	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
+	r := newByIDRig(t, byIDClaim(StateQueued, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 	r.must(RequestRetry{Claim: testToken})
 	if built := r.specs.last(t); built.SessionLost != SessionLossGone {
@@ -471,14 +589,13 @@ func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *test
 	}
 	r.wantState(StateRegistered)
 
-	r.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-	r.must(RequestForgetSession{Claim: testToken, Session: newSession, By: SuspendedByOperator})
+	r.must(RequestEnd{Claim: testToken})
+	from := len(r.rt.Calls())
+	r.must(RequestFreshSession{Claim: testToken, By: AskedByOperator})
 	if c := r.claim(); c.Abandoned.Session != newSession || c.Session != "" || c.SessionFile != "" {
 		t.Fatalf("the claim abandoned %q and records session %q and file %q after the operator's forget; want %s abandoned and no session",
 			c.Abandoned.Session, c.Session, c.SessionFile, newSession)
 	}
-	from := len(r.rt.Calls())
-	r.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
 
 	starts := r.starts(from)
 	if len(starts) != 1 || starts[0].Method != "Spawn" {
@@ -493,20 +610,20 @@ func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *test
 
 func TestAFreshSessionRetryBeforeTheFreshAgentRegistersKeepsTheForgetsCause(t *testing.T) {
 	t.Parallel()
-	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
+	r := newByIDRig(t, byIDClaim(StateQueued, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
 	if err := r.handle(RequestRetry{Claim: testToken}); !errors.Is(err, errBoom) {
 		t.Fatalf("the retry whose fresh spawns the runtime refused = %v; want the runtime's last refusal", err)
 	}
-	r.wantState(StateFailed)
+	r.wantState(StateExhausted)
 	if c := r.claim(); c.Abandoned.Session != idSession || c.Session != "" || c.SessionFile != "" {
-		t.Fatalf("the failed claim abandoned %q and records session %q and file %q; want %s abandoned and no session",
+		t.Fatalf("the exhausted claim abandoned %q and records session %q and file %q; want %s abandoned and no session",
 			c.Abandoned.Session, c.Session, c.SessionFile, idSession)
 	}
 	from := len(r.rt.Calls())
 
-	r.must(RequestAskedRetry{Claim: testToken, FreshSession: true, By: SuspendedByOperator})
+	r.must(RequestAskedRetry{Claim: testToken, FreshSession: true, By: AskedByOperator})
 
 	starts := r.starts(from)
 	if len(starts) != 1 || starts[0].Method != "Spawn" {
@@ -522,29 +639,98 @@ func TestAFreshSessionRetryBeforeTheFreshAgentRegistersKeepsTheForgetsCause(t *t
 	r.wantLost(SessionLossGone)
 }
 
-func TestAClaudeCodeClaimWithASessionAndNoFileForgetsItWithoutALookup(t *testing.T) {
+func TestAClaudeCodeClaimWithASessionAndNoFileResumesItByItsID(t *testing.T) {
 	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) { h.deps.Specs = claudeSpecs{h.specs} })
 
 	r.must(RequestSpawn{Claim: testToken})
 
-	r.wantState(StateLaunching)
+	starts := r.starts(0)
+	if len(starts) != 1 || starts[0].Method != "Resume" {
+		t.Fatalf("the Claude Code claim's launch made %s; want one Resume and no Spawn", startsText(starts))
+	}
+	if resumed := starts[0].Spec; runtime.Of(resumed.Backend) != runtime.BackendClaude || resumed.ResumeSession != idSession ||
+		resumed.ResumeSessionFile != "" || resumed.ResumeByAgent || resumed.AgentProgram != "" {
+		t.Errorf("the resume is on %q by the agent program %q, naming session %q, file %q and ResumeByAgent %t; want the worker shim's Claude Code resuming %s by its id",
+			resumed.Backend, resumed.AgentProgram, resumed.ResumeSession, resumed.ResumeSessionFile, resumed.ResumeByAgent, idSession)
+	}
+	if c := r.claim(); c.Session != idSession || c.Abandoned.Session != "" {
+		t.Errorf("the claim records session %q and abandoned %q; want %s kept and nothing abandoned", c.Session, c.Abandoned.Session, idSession)
+	}
+	r.wantNothingLost()
+	r.wantBudgets(Budgets{})
+}
+
+func TestAClaudeCodeClaimWithASessionAndNoFileWhoseTranscriptIsGoneStartsAFreshSession(t *testing.T) {
+	t.Parallel()
+	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) { h.deps.Specs = claudeSpecs{h.specs} })
+	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
+
+	r.must(RequestSpawn{Claim: testToken})
+
 	r.wantNoSpawnWhileRecorded()
 	starts := r.starts(0)
-	if len(starts) != 1 || starts[0].Method != "Spawn" {
-		t.Fatalf("the Claude Code claim's launch made %s; want one Spawn and no Resume", startsText(starts))
+	if len(starts) != 2 || starts[0].Method != "Resume" || starts[1].Method != "Spawn" {
+		t.Fatalf("the Claude Code claim's launch made %s; want the Resume by id the runtime refused, then one Spawn", startsText(starts))
 	}
-	if spawned := starts[0].Spec; runtime.Of(spawned.Backend) != runtime.BackendClaude || spawned.ResumeSession != "" || spawned.ResumeSessionFile != "" {
-		t.Errorf("the spawn is on %q, naming session %q and file %q; want a fresh Claude Code spawn that resumes nothing", spawned.Backend, spawned.ResumeSession, spawned.ResumeSessionFile)
+	if spawned := starts[1].Spec; spawned.ResumeSession != "" || spawned.ResumeSessionFile != "" {
+		t.Errorf("the spawn names session %q and file %q; want a fresh session that resumes nothing", spawned.ResumeSession, spawned.ResumeSessionFile)
 	}
-	if built := r.specs.last(t); built.SessionLost != SessionLossClaudeNoFile {
-		t.Errorf("the fresh spawn was built with SessionLost %q; want %q", built.SessionLost, SessionLossClaudeNoFile)
+	if built := r.specs.last(t); built.SessionLost != SessionLossGone {
+		t.Errorf("the fresh spawn was built with SessionLost %q; want %q", built.SessionLost, SessionLossGone)
 	}
 	if c := r.claim(); c.Abandoned.Session != idSession || c.Session != "" {
 		t.Errorf("the claim abandoned %q and records session %q; want %s abandoned and no session", c.Abandoned.Session, c.Session, idSession)
 	}
-	r.wantLost(SessionLossClaudeNoFile)
+	r.wantLost(SessionLossGone)
 	r.wantBudgets(Budgets{})
+}
+
+func TestAClaudeCodeClaimWithASessionAndNoFileKeepsItWhenTheStoreCannotBeAsked(t *testing.T) {
+	t.Parallel()
+	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) { h.deps.Specs = claudeSpecs{h.specs} })
+	storeDown := fmt.Errorf("resume %s: %w: dial tcp: connection refused", testToken, runtime.ErrSessionStore)
+	r.rt.ScriptResume(fake.SpawnResult{Err: storeDown})
+
+	if err := r.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, runtime.ErrSessionStore) {
+		t.Fatalf("the launch answered %v, want the store's refusal", err)
+	}
+
+	if starts := r.starts(0); len(starts) != 1 || starts[0].Method != "Resume" {
+		t.Fatalf("the Claude Code claim's launch made %s; want the one Resume the store refused and no Spawn", startsText(starts))
+	}
+	if c := r.claim(); c.Session != idSession || c.Abandoned.Session != "" {
+		t.Errorf("the claim records session %q and abandoned %q; want %s kept for the next try", c.Session, c.Abandoned.Session, idSession)
+	}
+	r.wantNothingLost()
+}
+
+func TestAClaudeCodeClaimWithASessionAndNoFileOnAnotherRoleProfileStartsAFreshSession(t *testing.T) {
+	t.Parallel()
+	for _, program := range []string{"", "claude-code"} {
+		t.Run("agent program "+cmp.Or(program, "none"), func(t *testing.T) {
+			t.Parallel()
+			c := byIDClaim(StateQueued, 2)
+			c.SessionRun.Profile = runtime.LegacyRoleProfile
+			r := newByIDRig(t, c, func(h *harness) {
+				h.deps.Specs = &profileSpecs{testSpecs: h.specs, backend: runtime.BackendClaude, profile: runtime.RebuiltRoleProfile, program: program}
+			})
+
+			r.must(RequestSpawn{Claim: testToken})
+
+			starts := r.starts(0)
+			if len(starts) != 1 || starts[0].Method != "Spawn" {
+				t.Fatalf("the launch made %s; want one Spawn and no Resume", startsText(starts))
+			}
+			if built := r.specs.last(t); built.SessionLost != SessionLossProfileChanged {
+				t.Errorf("the fresh spawn was built with SessionLost %q; want %q", built.SessionLost, SessionLossProfileChanged)
+			}
+			if c := r.claim(); c.Abandoned.Session != idSession || c.Session != "" {
+				t.Errorf("the claim abandoned %q and records session %q; want %s abandoned and no session", c.Abandoned.Session, c.Session, idSession)
+			}
+			r.wantLost(SessionLossProfileChanged)
+		})
+	}
 }
 
 func TestAResumeByIDHoldsTheSessionAndItsFileID(t *testing.T) {
@@ -562,20 +748,15 @@ func TestAResumeByIDHoldsTheSessionAndItsFileID(t *testing.T) {
 				r := newByIDRig(t, c, nil)
 				r.store.setHold(Hold{Kind: HoldFileID, Name: idSession}, other)
 
-				if err := r.handle(RequestSpawn{Claim: testToken}); err != nil {
-					var refusal claim.Refusal
-					if !errors.As(err, &refusal) || refusal != claim.SessionHeldRefusal(idSession) {
-						t.Fatalf("the launch = %v; want nil or %v", err, claim.SessionHeldRefusal(idSession))
-					}
-				}
+				err := r.handle(RequestSpawn{Claim: testToken})
+				wantRefusedResume(t, r.harness, err)
 
 				if starts := r.starts(0); len(starts) != 0 {
 					t.Fatalf("the runtime was asked for %s; want no start under a name %s holds", startsText(starts), other)
 				}
-				limit := testLimits().LaunchFailures
-				if c := r.claim(); c.State != StateFailed || c.Budgets.LaunchFailures != limit || !strings.Contains(c.Failure, "recorded for another claim") {
-					t.Fatalf("the claim is %s with %d launch failures (%q); want it failed at its launch budget of %d by the hold's refusal",
-						c.State, c.Budgets.LaunchFailures, c.Failure, limit)
+				if c := r.claim(); c.State != StateQueued || c.Budgets.LaunchFailures != 0 {
+					t.Fatalf("the claim is %s with %d launch failures; want it queued with none: the start is refused before it launches",
+						c.State, c.Budgets.LaunchFailures)
 				}
 			})
 		}
@@ -583,15 +764,15 @@ func TestAResumeByIDHoldsTheSessionAndItsFileID(t *testing.T) {
 	t.Run("the operator's resume", func(t *testing.T) {
 		for _, rec := range records {
 			t.Run(rec.name, func(t *testing.T) {
-				c := byIDClaim(StateSuspended, 3)
+				c := byIDClaim(StateQueued, 3)
 				c.SessionFile = rec.file
 				r := newByIDRig(t, c, nil)
 				r.store.setHold(Hold{Kind: HoldFileID, Name: idSession}, other)
 
-				err := r.handle(RequestResume{Claim: testToken, By: SuspendedByOperator})
+				err := r.handle(RequestSpawn{Claim: testToken, Exempt: true})
 
 				wantRefusedResume(t, r.harness, err)
-				if want := "legion claims forget-session --claim " + string(testToken); !strings.Contains(err.Error(), want) {
+				if want := "ask a fresh session of the agent"; !strings.Contains(err.Error(), want) {
 					t.Errorf("the refusal %q does not name %q", err, want)
 				}
 				if starts := r.starts(0); len(starts) != 0 {

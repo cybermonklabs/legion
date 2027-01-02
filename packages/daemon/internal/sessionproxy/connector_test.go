@@ -25,6 +25,8 @@ import (
 
 	"cloud.google.com/go/cloudsqlconn"
 	sqladmin "google.golang.org/api/sqladmin/v1beta4"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -69,7 +71,7 @@ func TestTheConnectorSignsInAsTheServiceAccountItImpersonates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			iam := &iamCredentialsFake{t: t}
 			admin := newAdminAPIFake(t)
-			err := dialThroughConnector(t, Signer{Account: tc.account}, googleEndpoints{iam: handlerTransport{iam}}, admin.url)
+			err := dialThroughConnector(t, Signer{Account: tc.account}, googleEndpoints{iam: roundtrip.Handler(iam)}, admin.url)
 
 			asked := iam.requests()
 			if tc.account == "" {
@@ -94,7 +96,7 @@ func TestTheImpersonatedTokensAreMintedAgainOnceTheyExpire(t *testing.T) {
 	const account = "legion-sessions@example-project.iam.gserviceaccount.com"
 	iam := &iamCredentialsFake{t: t, lifetime: time.Second}
 	admin := newAdminAPIFake(t)
-	opts, err := connectorOptions(context.Background(), Signer{Account: account}, googleEndpoints{iam: handlerTransport{iam}}, nil)
+	opts, err := connectorOptions(context.Background(), Signer{Account: account}, googleEndpoints{iam: roundtrip.Handler(iam)}, nil)
 	if err != nil {
 		t.Fatalf("connectorOptions: %v", err)
 	}
@@ -141,7 +143,7 @@ func TestTheConnectorImpersonatesWithTheWriterTokenAndNeverThePodsCredentials(t 
 	iam := &iamCredentialsFake{t: t}
 	admin := newAdminAPIFake(t)
 	err := dialThroughConnector(t, Signer{Account: account, WriterAudience: testWriterAudience, WriterTokenFile: tokenFile},
-		googleEndpoints{iam: handlerTransport{iam}, stsURL: sts.url}, admin.url)
+		googleEndpoints{iam: roundtrip.Handler(iam), stsURL: sts.url}, admin.url)
 
 	if got := sts.exchanged(); !slices.Equal(got, []string{"writer-token-1"}) {
 		t.Errorf("the security token service was sent the subject tokens %q, want the token file's contents once: one federated source serves both impersonated sources", got)
@@ -164,7 +166,7 @@ func TestTheWriterTokenFileIsReadAgainAtEachExchange(t *testing.T) {
 	iam := &iamCredentialsFake{t: t, lifetime: time.Second}
 	admin := newAdminAPIFake(t)
 	opts, err := connectorOptions(context.Background(), Signer{Account: account, WriterAudience: testWriterAudience, WriterTokenFile: tokenFile},
-		googleEndpoints{iam: handlerTransport{iam}, stsURL: sts.url}, nil)
+		googleEndpoints{iam: roundtrip.Handler(iam), stsURL: sts.url}, nil)
 	if err != nil {
 		t.Fatalf("connectorOptions: %v", err)
 	}
@@ -436,19 +438,6 @@ func writeWriterToken(t *testing.T, path, token string) {
 	if err := os.Rename(path+".new", path); err != nil {
 		t.Fatalf("replace the writer token: %v", err)
 	}
-}
-
-type handlerTransport struct {
-	handler http.Handler
-}
-
-func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	w := httptest.NewRecorder()
-	h.handler.ServeHTTP(w, r)
-	if r.Body != nil {
-		_ = r.Body.Close()
-	}
-	return w.Result(), nil
 }
 
 func stopServing(server *httptest.Server) {

@@ -5,38 +5,37 @@ title: Checking a deploy
 
 After a deploy, check through the front proxy that the live socket, the keyed write path and the two keyed sends work.
 Run the commands from a checkout of this repository with `bun install` run, each against `https://<dispatch>`, the deployment's dashboard origin, and the two sends from a browser signed in to it.
-`<token file>` holds an agent token (the shared one, or a personal `dsp_` token from Settings → Agent tokens), and `<scratch issue>` is the key of an issue the checks may leave comments on.
+Behind IAP, steps 2, 3, 4 and 6 never reach Dispatch, because they carry no Google credential.
+On `gcp:Dispatch`, run them from a pod of an `allowedNamespaces` namespace against `http://<hostname>.<namespace>.svc.cluster.local:8766`, which does not pass IAP or the front proxy.
+`<token file>` holds an agent token (the shared one, or a full member's personal `dsp_` token from Settings → Agent tokens that is not read-only), and `<scratch issue>` is the key of an issue the checks may leave comments on.
 
 1. `bun scripts/e2e/lib/h2-settings.ts https://<dispatch>/` exits 0: the proxy does not advertise [extended CONNECT](/legion/dispatch/server/live-socket-behind-a-proxy/).
 
-2. `curl -s https://<dispatch>/healthz` prints a body with `"idempotency_keys":true`: this build [judges `Idempotency-Key`](/legion/dispatch/server/keyed-writes/).
-   The field is a fact of the build, so a `503` for a database that is down carries it too;
-   a body without it is a Dispatch that would make a retried write twice, and the `dispatch` command sends a failed write again under its key and asks nothing first, so that build must not serve.
+2. Once the rollout has ended, run `curl -s https://<dispatch>/healthz` and require `"idempotency_keys":true`: clients retry writes under their keys without asking first, so a build without it can apply a retried write twice.
+   A database outage can produce `503` with that field still true; it does not mean the build lacks keyed writes.
 
-3. `bun scripts/e2e/lib/dispatch-keyed-comment.ts --url https://<dispatch> --bearer-file <token file> --issue <scratch issue>` posts one comment twice under one `Idempotency-Key`, as a page whose first answer was lost asks again.
-   It passes when the repeat is Dispatch's stored answer and the issue holds the comment once:
-   it prints `{"post":2,…,"replayed":"?1","status":201}`, `{"comments_with_body":1}` and `{"ok":true}`, and exits 0 (`scripts/e2e/docs/lib/dispatch-keyed-comment.md` lists every line and failure).
+3. Run `bun scripts/e2e/lib/dispatch-keyed-comment.ts --url https://<dispatch> --bearer-file <token file> --issue <scratch issue>` while `/api/v1` is enabled.
+   Require exit 0, a replayed `201`, `{"comments_with_body":1}` and `{"ok":true}`.
 
-4. The same command with `--cli` has this checkout's `dispatch comment` post it, through a proxy on `127.0.0.1` that hands the command a gateway's `502` page in place of Dispatch's answer to its first POST, so the command asks again under its own key.
-   It passes when it prints two `proxy` lines for that POST under one `key`, the first `"answered":502` and the second `"replayed":"?1"`, then `{"cli":{"code":0,…,"stdout":"Posted comment <id>"}}`, `{"comments_with_body":1}` and `{"ok":true}`, and exits 0.
+4. Repeat the command with `--cli` to check the CLI through a proxy that replaces the first POST's answer with `502`.
+   Require exit 0, the same key on the repeated POST, a replayed `201`, `{"comments_with_body":1}` and `{"ok":true}`.
 
-5. A page opened while a write commits shows it (INFRA-292).
-   Save the `Cookie` request header a browser signed in to the deployment sends (the developer tools' Network panel, any request to `https://<dispatch>`) to `<cookie file>`, and run `bun scripts/e2e/lib/dispatch-live-events.ts --url https://<dispatch> --cookie-file <cookie file> --web-build dev --from-whoami --subscribe-after 30 --until <marker> --timeout 120`.
-   It reads `GET /auth/whoami` as you, prints `{"whoami":{"event_head":"<id>","login":"<you>"}}` and `{"subscribing_in":30}`, and only then opens `/ws/live` with `web_build=dev` from that `event_head`, as a page resumes its first subscription.
-   Inside those 30 seconds, comment on `<scratch issue>` with `<marker>` in the body: the comment commits after whoami answered and before the socket opens.
-   It passes when it prints the comment's `{"event": …}` line and exits 0; it exits 1 when the 120 seconds end first.
+5. Check that a write between the identity read and subscription reaches the live feed.
+   Save the `Cookie` request header from a signed-in browser's request to this deployment in `<cookie file>`.
+   Run `bun scripts/e2e/lib/dispatch-live-events.ts --url https://<dispatch> --cookie-file <cookie file> --web-build dev --from-whoami --subscribe-after 30 --until <marker> --timeout 120`.
+   After `{"subscribing_in":30}` prints, comment on `<scratch issue>` with `<marker>` in the body within those 30 seconds.
+   Require the comment's `{"event": …}` line and exit 0.
    Delete `<cookie file>` afterwards: it signs in as you.
 
-6. `bun scripts/e2e/lib/dispatch-live-events.ts --url https://<dispatch> --bearer-file <token file> --until <marker> --timeout 4200` holds one `events` subscription on `GET /ws/live` for up to 70 minutes, longer than the 30 to 60 minutes a socket lives, under the bearer the file holds.
-   It prints one JSON line per frame: `{"event": …}` for each event, `{"close": <code>, "reason": "…"}` when the socket closes, `{"resubscribed": "<id>"}` when it opens the next socket and resumes after the newest event it holds, and `{"duplicate": "<id>"}` for an event it already printed.
-   Once a `{"close":4001,"reason":"max age"}` line and the `resubscribed` line after it have printed, comment on any issue with `<marker>` in the body:
-   the probe exits 0 when that event arrives on the new socket, and 1 when the 70 minutes end first (2 is a usage error).
+6. Run `bun scripts/e2e/lib/dispatch-live-events.ts --url https://<dispatch> --bearer-file <token file> --until <marker> --timeout 4200` to check reconnection when the socket reaches its random age between `LiveSocketMinAge` and `LiveSocketMaxAge`; the 70-minute timeout outlasts `LiveSocketMaxAge`.
+   After `{"close":4001,"reason":"max age"}` and the next `resubscribed` line print, comment on `<scratch issue>` with `<marker>` in the body.
+   Require its event and exit 0; exit 1 means the probe failed or timed out, and 2 means a usage error.
 
 7. A send across a reload: on the Agents page, open a live agent's row, set the browser offline (the developer tools' Network panel), send a message, and reload the tab, confirming the browser's prompt to leave.
-   Within five minutes set the browser online and open the Agents page again in the same tab.
+   Within five minutes of the send, set the browser online and open the Agents page again in the same tab.
    The message lands: the row shows it once and the agent receives it once.
 
 8. A broadcast across an outage: tick two live agents, set the browser offline and press Send.
    After 30 seconds the send's row reads `Still sending to 2 agents — Dispatch has not confirmed it yet. It keeps trying, and the broadcast is made once.` with **Stop trying**.
-   Set the browser online: the page opens the broadcast, which lists each agent once with one delivery.
+   Set the browser online, and check that the broadcast's page lists each agent once with one delivery; if the page does not open by itself, open it from the send's row.
 

@@ -1,0 +1,17 @@
+# nats-wake-advisories-advisories-of-every-consumer: the wake-advisories grant subscribes the two advisories of every consumer of the notification stream, not of its enrolled readers alone.
+# package: ./natsgrant/
+# must fail: TestTheWakeAdvisoriesGrantSubscribesNoOtherConsumerOrInbox
+# must fail: TestWakeReaderAdvisoriesCarryEachReadersAdvisories
+--- a/packages/envoy/natsgrant/wake_advisories.go
++++ b/packages/envoy/natsgrant/wake_advisories.go
+@@ -159,8 +159,8 @@ func WakeAdvisories(jetStreamWord string, readers []string) (Permissions, error)
+ 		consumer := bus.Stream + "." + reader
+ 		subscribe = append(subscribe,
+ 			jsAck+consumer+".>",
+-			consumerTerminatedAdvisory+consumer,
+-			consumerMaxDeliveriesAdvisory+consumer,
++			consumerTerminatedAdvisory+bus.Stream+".*",
++			consumerMaxDeliveriesAdvisory+bus.Stream+".*",
+ 		)
+ 	}
+ 	return built(Permissions{Publish: publish, Subscribe: subscribe}), nil

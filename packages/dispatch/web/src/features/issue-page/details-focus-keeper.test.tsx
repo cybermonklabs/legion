@@ -1,15 +1,21 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Subscriber } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { statesOf } from "../../__tests__/registry-states";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api } from "../../api/client";
 import { ACTION_BOUND_MS, ARM_ON_PRESS } from "../../components/focus-place";
+import { useRetryHandOff } from "../../hooks/useFocusHandOff";
+import { runningAgent } from "../credentials/agent-fixture";
+import { AskRecipients } from "../inbox/AskRecipients";
+import { subscriber } from "../inbox/ask-recipients-fixture";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { useDetailsFocusKeeper } from "../margin/details-focus-keeper";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
@@ -19,7 +25,7 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, retryRead } from "./details-error";
 import { Row } from "./details-leaves";
 import {
   DETAILS_ATTRIBUTE,
@@ -37,16 +43,21 @@ function layoutOf(element: Element): DOMRect | null {
   return new DOMRect(0, Number(top), 300, Number(element.getAttribute("data-height") ?? 24));
 }
 
-function chromiumLayout(): () => void {
+function inPageOrder(element: Element): DOMRect | null {
+  if (!element.isConnected || element.closest("[hidden]") !== null) return null;
+  return new DOMRect(0, [...document.querySelectorAll("*")].indexOf(element) * 24, 300, 24);
+}
+
+function chromiumLayout(rectOf: (element: Element) => DOMRect | null = layoutOf): () => void {
   const bounds = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    return layoutOf(this) ?? new DOMRect();
+    return rectOf(this) ?? new DOMRect();
   });
   const rects = spyOn(Element.prototype, "getClientRects").mockImplementation(function (
     this: Element
   ) {
-    const rect = layoutOf(this);
+    const rect = rectOf(this);
     return (rect === null ? [] : [rect]) as unknown as DOMRectList;
   });
   const restoreFocus = emulateChromiumFocusFixup();
@@ -347,6 +358,40 @@ test("a control the reader pressed, replaced by a loading line, hands the focus 
   }
 });
 
+test("a control the reader pressed, removed just before the box around it, hands the focus to the nearest control that stays", async () => {
+  const restore = chromiumLayout();
+  let draw: (step: "drawn" | "empty" | "gone") => void = () => undefined;
+  const box = drawBox<"drawn" | "empty" | "gone">(true, "drawn", (step, set) => {
+    draw = set;
+    return (
+      <>
+        <button data-top={100} type="button">
+          Collapse
+        </button>
+        {step === "gone" ? null : (
+          <div data-top={140}>
+            {step === "drawn" ? (
+              <button data-top={140} type="button">
+                Show more
+              </button>
+            ) : null}
+          </div>
+        )}
+        <p data-top={170}>3 more turns</p>
+      </>
+    );
+  });
+  try {
+    await take(screen.getByRole("button", { name: "Show more" }), "key");
+    act(() => draw("empty"));
+    act(() => draw("gone"));
+    await waitFor(() => expect(focusName()).toBe("Collapse"));
+  } finally {
+    box.unmount();
+    restore();
+  }
+});
+
 test("a control removed with no press of the reader's leaves the focus on the page's body", async () => {
   const restore = chromiumLayout();
   try {
@@ -571,6 +616,32 @@ test("a Retry whose read failed again is answered: a read that answers on its ow
     await settled();
     expect(retry.isConnected, "the read that answered left the line").toBe(false);
     expect(focusName(), "a read the reader did not press for took Retry away").toBe(PAGE);
+  } finally {
+    box.unmount();
+    client.clear();
+    restore();
+  }
+});
+
+test("a Retry of Details whose read Dispatch then refuses goes, and hands the focus on", async () => {
+  const restore = chromiumLayout();
+  const answers = [new Error("no answer"), new ApiError(403, { code: "FORBIDDEN" })];
+  let reads = 0;
+  const read = () => Promise.reject(answers[reads++]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const box = drawBox(true, null, () => (
+    <QueryClientProvider client={client}>
+      <FailedRow read={read} />
+    </QueryClientProvider>
+  ));
+  try {
+    const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
+    await take(retry, "key");
+    await waitFor(() => expect(retry.isConnected).toBe(false));
+    await settled();
+    expect(screen.getByText("The row could not be read.")).toBeTruthy();
+    expect(focusName()).toBe("Collapse");
+    expect(reads).toBe(2);
   } finally {
     box.unmount();
     client.clear();
@@ -817,6 +888,185 @@ test("the same subscriber redrawn under a new key keeps the focus on its Unsubsc
     restore();
   }
 });
+
+const PLANNER = subscriber("a1a1a1a1a1a1a1a1", "Planner");
+const TESTER = subscriber("b2b2b2b2b2b2b2b2", "Tester");
+const REVIEWER = subscriber("c3c3c3c3c3c3c3c3", "Reviewer");
+
+interface Reached {
+  readonly claimant?: Subscriber;
+  readonly followers?: readonly Subscriber[];
+  readonly routed?: Subscriber;
+  readonly subscribers?: readonly Subscriber[];
+}
+
+function drawRecipients(first: Reached, afterWrite: Reached = first) {
+  const restore = chromiumLayout(inPageOrder);
+  const client = signedInClient();
+  let subscribers = first.subscribers ?? [];
+  const mocks = [
+    spyOn(api, "listAgentStates").mockImplementation(
+      statesOf(
+        [PLANNER, TESTER, REVIEWER].map(({ session_id, title }) =>
+          runningAgent({ session_id, title })
+        )
+      )
+    ),
+    spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({ rows: [...subscribers] })),
+    spyOn(api, "unsubscribeIssueSession").mockImplementation(async () => {
+      subscribers = afterWrite.subscribers ?? [];
+    }),
+  ];
+  const box = drawBox(true, first, ({ claimant, followers = [], routed }, setReached) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AskRecipients
+          askId="ask-1"
+          claimant={claimant?.session_id ?? null}
+          followers={followers.map(({ session_id }) => ({
+            session_id,
+            since: "2026-12-28T10:00:00Z",
+          }))}
+          owner={{ artifact_id: null, issue_key: "CORE-1" }}
+          removeFollower={async () => setReached(afterWrite)}
+          route={routed === undefined ? null : `session:${routed.session_id}`}
+          routeHolder={null}
+          routeStatus={null}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  ));
+  return {
+    buttonOf: (action: string, { session_id }: Subscriber) =>
+      waitFor(() => {
+        const row = screen.getAllByTitle(session_id)[0]?.closest("li") as HTMLElement;
+        return within(row).getByRole("button", { name: action });
+      }),
+    frame: box.frame,
+    read: async (next: Reached) => {
+      subscribers = next.subscribers ?? [];
+      await act(() => client.invalidateQueries({ queryKey: ["subscribers"] }));
+      await box.change(next);
+    },
+    unmount: () => {
+      box.unmount();
+      for (const mock of mocks) mock.mockRestore();
+      restore();
+    },
+  };
+}
+
+const TESTER_REQUESTED = { ...TESTER, unsubscribe_requested: true };
+
+test.each([
+  {
+    action: "Unsubscribe",
+    change: "requests it",
+    first: { subscribers: [PLANNER, TESTER] },
+    next: { subscribers: [PLANNER, TESTER_REQUESTED] },
+  },
+  {
+    action: "Unsubscribe",
+    change: "ends it as a third agent comes in",
+    first: { subscribers: [PLANNER, TESTER] },
+    next: { subscribers: [PLANNER, REVIEWER] },
+  },
+  {
+    action: "Unfollow",
+    change: "makes it as a third agent comes in",
+    first: { followers: [PLANNER, TESTER] },
+    next: { followers: [PLANNER, REVIEWER] },
+  },
+])(
+  "a focused $action of a question's agent goes to no other agent's when another person $change",
+  async ({ action, first, next }) => {
+    const question = drawRecipients(first);
+    try {
+      const focused = await question.buttonOf(action, TESTER);
+      act(() => focused.focus());
+      expect(document.activeElement).toBe(focused);
+
+      await question.read(next);
+      expect(focused.isConnected).toBe(false);
+      await question.buttonOf(action, PLANNER);
+      expect(focusName()).toBe(PAGE);
+    } finally {
+      question.unmount();
+    }
+  }
+);
+
+const FOLLOWS: Reached = { followers: [TESTER], subscribers: [PLANNER, TESTER] };
+const SUBSCRIBES: Reached = { subscribers: [PLANNER, TESTER] };
+const FOLLOWS_AND_CLAIMS: Reached = { claimant: TESTER, followers: [PLANNER, TESTER] };
+const SUBSCRIBES_AND_CLAIMS: Reached = { claimant: TESTER, subscribers: [PLANNER, TESTER] };
+const CLAIMS: Reached = { claimant: TESTER, subscribers: [PLANNER] };
+const FOLLOWS_AND_ROUTED: Reached = { followers: [PLANNER, TESTER], routed: TESTER };
+const ROUTED: Reached = { routed: TESTER, subscribers: [PLANNER] };
+
+test.each([
+  { first: FOLLOWS, from: "followers", next: SUBSCRIBES, to: "subscribers" },
+  { first: SUBSCRIBES, from: "subscribers", next: FOLLOWS, to: "followers" },
+  { first: FOLLOWS_AND_CLAIMS, from: "followers", next: CLAIMS, to: "claim" },
+  { first: CLAIMS, from: "claim", next: FOLLOWS_AND_CLAIMS, to: "followers" },
+  { first: SUBSCRIBES_AND_CLAIMS, from: "subscribers", next: CLAIMS, to: "claim" },
+  { first: CLAIMS, from: "claim", next: SUBSCRIBES_AND_CLAIMS, to: "subscribers" },
+  { first: FOLLOWS_AND_ROUTED, from: "followers", next: ROUTED, to: "route" },
+])(
+  "the focus on an agent's name follows it when another person moves the agent from a question's $from to its $to",
+  async ({ first, next }) => {
+    const question = drawRecipients(first);
+    const nameOf = () => screen.findByRole("link", { name: "Tester" });
+    try {
+      const focused = await nameOf();
+      act(() => focused.focus());
+      expect(document.activeElement).toBe(focused);
+
+      await question.read(next);
+      await waitFor(() => expect(focused.isConnected).toBe(false));
+      expect(document.activeElement).toBe(await nameOf());
+    } finally {
+      question.unmount();
+    }
+  }
+);
+
+test.each([
+  {
+    action: "Unsubscribe",
+    after: { subscribers: [PLANNER, TESTER_REQUESTED] },
+    first: { subscribers: [PLANNER, TESTER] },
+    lands: "Tester",
+  },
+  {
+    action: "Unfollow",
+    after: { followers: [PLANNER] },
+    first: { followers: [PLANNER, TESTER] },
+    lands: "Unfollow",
+  },
+])(
+  "the reader's own $action of a question's agent gives the focus to $lands once its row changes",
+  async ({ action, after, first, lands }) => {
+    const question = drawRecipients(first, after);
+    try {
+      const pressed = await question.buttonOf(action, TESTER);
+      act(() => pressed.focus());
+      await userEvent.keyboard("{Enter}");
+      const dialog = screen.getByRole("dialog", { name: action });
+      act(() => within(dialog).getByRole("button", { name: "Confirm" }).focus());
+      await userEvent.keyboard("{Enter}");
+      await question.frame();
+      await question.frame();
+      await waitFor(() => expect(pressed.isConnected).toBe(false));
+      await settled();
+      const focused = document.activeElement as HTMLElement;
+      expect(screen.getByRole("complementary", { name: "Details" })).toContainElement(focused);
+      expect(focused).toHaveAccessibleName(lands);
+    } finally {
+      question.unmount();
+    }
+  }
+);
 
 function historyTurns(drawing: number, pinOf: (turn: number) => ReactNode): ReactNode {
   return (
@@ -1185,7 +1435,7 @@ test("Details' own drawer keeps the focus inside it when the control that held i
     const drawer = screen.getByTestId("desktop-margin-shell");
     drawer.setAttribute("data-top", "0");
     drawer.setAttribute("data-height", "560");
-    screen.getByRole("button", { name: "Retry" }).focus();
+    act(() => screen.getByRole("button", { name: "Retry" }).focus());
     await user.keyboard("{Enter}");
     await settled();
     expect(

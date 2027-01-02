@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The help that Dispatch serves for `dispatch comment` says that `--reply-to <whole id>` with no issue, project,
+  artifact, quote or ref posts in that comment's own conversation, a direct one included, and where the
+  pictures of such a reply go. The help for `dispatch read` names `--comment <id>`.
+time: 2026-12-27T22:00:00Z
+custom:
+  Issue: INFRA-9373

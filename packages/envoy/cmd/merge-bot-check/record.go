@@ -9,17 +9,20 @@ import (
 )
 
 type workflowRun struct {
-	ID             int64     `json:"id"`
-	Event          string    `json:"event"`
-	HeadBranch     string    `json:"head_branch"`
-	HeadSHA        string    `json:"head_sha"`
-	Attempt        int       `json:"run_attempt"`
-	Status         string    `json:"status"`
-	Conclusion     string    `json:"conclusion"`
-	Path           string    `json:"path"`
-	DisplayTitle   string    `json:"display_title"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID           int64     `json:"id"`
+	Event        string    `json:"event"`
+	HeadBranch   string    `json:"head_branch"`
+	HeadSHA      string    `json:"head_sha"`
+	Attempt      int       `json:"run_attempt"`
+	Status       string    `json:"status"`
+	Conclusion   string    `json:"conclusion"`
+	Path         string    `json:"path"`
+	DisplayTitle string    `json:"display_title"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+	PullRequests []struct {
+		Number int `json:"number"`
+	} `json:"pull_requests,omitempty"`
 	HeadRepository struct {
 		FullName string `json:"full_name"`
 	} `json:"head_repository"`
@@ -33,6 +36,7 @@ type runActor struct {
 }
 
 type job struct {
+	HeadSHA     string    `json:"head_sha,omitempty"`
 	ID          int64     `json:"id"`
 	Name        string    `json:"name"`
 	Status      string    `json:"status"`
@@ -42,26 +46,16 @@ type job struct {
 }
 
 type ruleset struct {
-	ID           int64         `json:"id"`
-	Enforcement  string        `json:"enforcement,omitempty"`
-	BypassActors []bypassActor `json:"bypass_actors"`
-	Rules        []struct {
-		Type       string `json:"type"`
-		Parameters struct {
-			RequiredChecks               []requiredCheck `json:"required_status_checks"`
-			StrictPolicy                 *bool           `json:"strict_required_status_checks_policy"`
-			AllowedMergeMethods          []string        `json:"allowed_merge_methods"`
-			RequiredApprovingReviewCount *int            `json:"required_approving_review_count"`
-			RequireCodeOwnerReview       *bool           `json:"require_code_owner_review,omitempty"`
-			MaxBuild                     *int            `json:"max_entries_to_build"`
-			MaxMerge                     *int            `json:"max_entries_to_merge"`
-			GroupingStrategy             *string         `json:"grouping_strategy"`
-			MergeMethod                  *string         `json:"merge_method"`
-			MinMerge                     *int            `json:"min_entries_to_merge"`
-			MinWaitMinutes               *int            `json:"min_entries_to_merge_wait_minutes"`
-			CheckTimeoutMinutes          *int            `json:"check_response_timeout_minutes"`
-		} `json:"parameters"`
-	} `json:"rules"`
+	ID           int64           `json:"id"`
+	SourceType   string          `json:"source_type,omitempty"`
+	Source       string          `json:"source,omitempty"`
+	Name         string          `json:"name,omitempty"`
+	Target       string          `json:"target,omitempty"`
+	Enforcement  string          `json:"enforcement,omitempty"`
+	Conditions   json.RawMessage `json:"conditions,omitempty"`
+	UpdatedAt    *time.Time      `json:"updated_at,omitempty"`
+	BypassActors []bypassActor   `json:"bypass_actors"`
+	Rules        []rulesetEntry  `json:"rules"`
 }
 
 type bypassActor struct {
@@ -76,54 +70,68 @@ type requiredCheck struct {
 }
 
 type branchRule struct {
-	Type       string `json:"type"`
-	RulesetID  int64  `json:"ruleset_id"`
-	Parameters struct {
-		RequiredChecks      []requiredCheck `json:"required_status_checks,omitempty"`
-		StrictPolicy        *bool           `json:"strict_required_status_checks_policy,omitempty"`
-		AllowedMergeMethods []string        `json:"allowed_merge_methods,omitempty"`
-
-		RequiredApprovingReviewCount *int              `json:"required_approving_review_count,omitempty"`
-		RequireCodeOwnerReview       bool              `json:"require_code_owner_review,omitempty"`
-		RequiredReviewers            []json.RawMessage `json:"required_reviewers,omitempty"`
-	} `json:"parameters"`
+	Type       string           `json:"type"`
+	RulesetID  int64            `json:"ruleset_id"`
+	SourceType string           `json:"ruleset_source_type,omitempty"`
+	Source     string           `json:"ruleset_source,omitempty"`
+	Parameters branchParameters `json:"parameters" strict:"optional"`
 }
 
-type requiredSetRecord struct {
-	Repo           string            `json:"repo"`
-	Ruleset        ruleset           `json:"ruleset"`
-	MainRules      *[]branchRule     `json:"main_rules"`
-	MainProtection *branchProtection `json:"main_protection"`
-	CIWorkflow     workflowFile      `json:"ci_workflow"`
+type branchParameterFields struct {
+	RequiredChecks      []requiredCheck `json:"required_status_checks,omitempty"`
+	StrictPolicy        *bool           `json:"strict_required_status_checks_policy,omitempty"`
+	AllowedMergeMethods []string        `json:"allowed_merge_methods,omitempty"`
+
+	RequiredApprovingReviewCount *int              `json:"required_approving_review_count,omitempty"`
+	RequireCodeOwnerReview       bool              `json:"require_code_owner_review,omitempty"`
+	RequiredReviewers            []json.RawMessage `json:"required_reviewers,omitempty"`
+}
+
+type requiredSetIdentity struct {
+	Repo                string             `json:"repo"`
+	Profile             string             `json:"profile"`
+	Target              *requiredSetTarget `json:"target,omitempty"`
+	MainRulesScope      *branchObservation `json:"main_rules_scope,omitempty"`
+	MainProtectionScope *branchObservation `json:"main_protection_scope,omitempty"`
+}
+
+type branchObservation struct {
+	Repo   string `json:"repo"`
+	Branch string `json:"branch"`
 }
 
 type branchProtection struct {
-	HTTPStatus           int    `json:"http_status"`
+	HTTPStatus int `json:"http_status"`
+	protectionResponse
+}
+
+type protectionResponse struct {
 	Message              string `json:"message,omitempty"`
 	Enabled              *bool  `json:"enabled,omitempty"`
 	RequiredStatusChecks *struct {
-		Contexts []string `json:"contexts"`
+		Contexts []string `json:"contexts" strict:"optional"`
 		Checks   []struct {
 			Context string `json:"context"`
 			AppID   *int64 `json:"app_id"`
-		} `json:"checks"`
-	} `json:"required_status_checks,omitempty"`
-}
-
-type workflowFile struct {
-	Path string `json:"path"`
-	Ref  string `json:"ref"`
-	SHA  string `json:"sha"`
-	Text string `json:"text"`
+		} `json:"checks" strict:"optional"`
+	} `json:"required_status_checks" strict:"optional"`
 }
 
 type stagingRecord struct {
-	Repo          string                  `json:"repo"`
-	ExpectedSHA   string                  `json:"expected_sha"`
-	Run           workflowRun             `json:"run"`
-	LatestAttempt int                     `json:"latest_attempt"`
-	Jobs          []job                   `json:"jobs"`
-	Caches        map[string]stagingCache `json:"caches"`
+	Actions       *stagingConfig `json:"actions,omitempty"`
+	ForbidJob     string         `json:"forbid_job,omitempty"`
+	Bot           *runActor      `json:"bot,omitempty"`
+	Repo          string         `json:"repo"`
+	ExpectedSHA   string         `json:"expected_sha"`
+	Run           workflowRun    `json:"run"`
+	LatestAttempt int            `json:"latest_attempt"`
+	Jobs          []job          `json:"jobs"`
+	// JobsTotal is GitHub's own total_count of the attempt's jobs. Without it a job missing from
+	// the record and a job that never ran read the same, so a split leg could vanish unseen.
+	JobsTotal   *int                    `json:"jobs_total_count,omitempty"`
+	Caches      map[string]stagingCache `json:"caches"`
+	SharedCache string                  `json:"shared_cache,omitempty"`
+	Window      *stagingWindowRecord    `json:"-"`
 }
 
 type pullRequest struct {
@@ -176,14 +184,26 @@ type stagingRead struct {
 	Tree      string            `json:"tree"`
 	StartedAt time.Time         `json:"started_at"`
 	EndedAt   *time.Time        `json:"ended_at"`
+	Verdict   string            `json:"verdict,omitempty"`
+	Tester    string            `json:"tester,omitempty"`
 	Members   []goalMember      `json:"members"`
 	Pushes    []stagingPushRead `json:"pushes"`
+	// MainRuns are the build service's runs of main that Dispatch records for a staging the build
+	// service tested. A record that holds none, not even an empty list, did not read them, so an
+	// empty list is kept when the record is written.
+	MainRuns []buildMainRead `json:"main_runs,omitzero" strict:"optional"`
 }
 
 type stagingPushRead struct {
-	N        int                `json:"n"`
-	Run      int64              `json:"run"`
-	BaseRuns []mergebot.BaseRun `json:"base_runs,omitempty"`
+	N          int                `json:"n"`
+	Ref        string             `json:"ref,omitempty"`
+	Reason     string             `json:"reason,omitempty"`
+	IntendedAt time.Time          `json:"intended_at,omitzero"`
+	SentAt     *time.Time         `json:"sent_at,omitempty"`
+	Run        int64              `json:"run"`
+	BaseRuns   []mergebot.BaseRun `json:"base_runs,omitempty"`
+	// Build is the build service's run of a push of a staging the build service tested.
+	Build *buildService `json:"build,omitempty"`
 }
 
 type goalJournalRow struct {
@@ -221,8 +241,10 @@ type runEvidence struct {
 }
 
 type mainBazelContext struct {
-	Run     int64                   `json:"run"`
-	Targets []mergebot.FailedTarget `json:"targets"`
+	Workflow string                  `json:"workflow,omitempty"`
+	Job      string                  `json:"job,omitempty"`
+	Run      int64                   `json:"run"`
+	Targets  []mergebot.FailedTarget `json:"targets"`
 }
 
 type landedRecord struct {
@@ -244,19 +266,36 @@ type recordPublication struct {
 }
 
 type goalRecord struct {
-	Repo            string           `json:"repo"`
-	From            time.Time        `json:"from"`
-	Days            int              `json:"days"`
-	FirstGroupAt    time.Time        `json:"first_group_at"`
-	PullRequests    []pullRequest    `json:"pull_requests"`
-	Merged          []int            `json:"merged"`
-	MergedBefore    []int            `json:"merged_before"`
-	MainHistory     *goalHistory     `json:"main_history"`
-	Groups          []groupRecord    `json:"groups"`
-	Runs            []workflowRun    `json:"runs"`
-	JobMinutes      json.RawMessage  `json:"job_minutes,omitempty"`
-	JobMinutesError string           `json:"job_minutes_error,omitempty"`
-	Stagings        []stagingRead    `json:"stagings"`
-	Journal         []goalJournalRow `json:"journal"`
-	Landed          []landedRecord   `json:"landed"`
+	Actions            *stagingConfig             `json:"actions,omitempty"`
+	MainCacheWorkflow  string                     `json:"main_cache_workflow,omitempty"`
+	MainCacheJob       string                     `json:"main_cache_job,omitempty"`
+	BuildStep          string                     `json:"build_step,omitempty"`
+	MainRecordWorkflow string                     `json:"main_record_workflow,omitempty"`
+	Repo               string                     `json:"repo"`
+	Branch             string                     `json:"branch,omitempty"`
+	BotLogin           string                     `json:"bot_login,omitempty"`
+	From               time.Time                  `json:"from"`
+	Days               int                        `json:"days"`
+	FirstGroupAt       time.Time                  `json:"first_group_at"`
+	FirstReadiness     map[int]goalFirstReadiness `json:"first_readiness"`
+	PullRequests       []pullRequest              `json:"pull_requests"`
+	Merged             []int                      `json:"merged"`
+	MainHistory        *goalHistory               `json:"main_history"`
+	Groups             []groupRecord              `json:"groups"`
+	Runs               []workflowRun              `json:"runs"`
+	Stagings           []stagingRead              `json:"stagings"`
+	Journal            []goalJournalRow           `json:"journal"`
+	Landed             []landedRecord             `json:"landed"`
+}
+
+type goalFirstReadiness struct {
+	FirstReadyAt       *time.Time `json:"first_ready_at"`
+	FirstReadyGroup    string     `json:"first_ready_group"`
+	Rank               *goalRank  `json:"rank"`
+	FirstUnknownAt     *time.Time `json:"first_unknown_at"`
+	FirstUnknownGroup  string     `json:"first_unknown_group"`
+	FirstUnknownReason string     `json:"first_unknown_reason"`
+	FirstRankAt        *time.Time `json:"first_rank_at"`
+	FirstRank          *goalRank  `json:"first_rank"`
+	HistoryIncomplete  bool       `json:"history_incomplete"`
 }

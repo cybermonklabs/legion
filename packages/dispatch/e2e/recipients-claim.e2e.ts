@@ -13,8 +13,9 @@ import {
   putIssueState,
   releaseClaim,
 } from "./api";
-import { openAskRecipients } from "./ask-card";
+import { openCardRecipients } from "./ask-card";
 import { inboxRow } from "./inbox-pane";
+import { inboxAnswerAsks, inboxRead, withInboxAnswerAsks } from "./pick-writes";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -49,7 +50,7 @@ test("the ask card lists the issue's claimant and route, and drops the claimant 
   try {
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = await openAskRecipients(card);
+    const recipients = await openCardRecipients(card);
     await expect(recipients).toContainText("Reaches 3");
     await expect(
       recipients.getByRole("list", { name: "Followers" }).locator(`[title='${asker.id}']`)
@@ -122,7 +123,7 @@ test("a follower that holds the claim is listed once, and unfollowing it says th
     await page.clock.install();
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = await openAskRecipients(card);
+    const recipients = await openCardRecipients(card);
     await expect(recipients).toContainText("Reaches 1");
     await expect(recipients.locator(`[title='${asker.id}']`)).toHaveCount(1);
     await expect(recipients.getByRole("list", { name: "Via claim or route" })).toHaveCount(0);
@@ -182,7 +183,7 @@ test("a role route held by the claimant is counted once, under the claim that na
   try {
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = await openAskRecipients(card);
+    const recipients = await openCardRecipients(card);
     await expect(recipients).toContainText("Reaches 2");
     const viaIssue = recipients.getByRole("list", { name: "Via claim or route" });
     await expect(viaIssue.getByRole("listitem")).toHaveCount(1);
@@ -223,21 +224,24 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
     route_status: "unknown",
     route_status_reason: "unreachable",
   };
-  await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
-    const response = await route.fetch();
-    const body = (await response.json()) as Record<string, unknown>;
-    await route.fulfill({ json: { ...body, ...unknownReach }, response });
-  });
+  await page.route(
+    (url) => url.pathname === `/api/v1/issues/${issue.key}`,
+    async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      const body = (await response.json()) as Record<string, unknown>;
+      await route.fulfill({ json: { ...body, ...unknownReach }, response });
+    }
+  );
   await page.route(`**/api/v1/asks/${ask.id}`, async (route) => {
     const response = await route.fetch();
     const body = (await response.json()) as Record<string, unknown>;
     await route.fulfill({ json: { ...body, ...unknownReach }, response });
   });
-  await page.route("**/api/v1/inbox*", async (route) => {
+  await page.route(inboxRead, async (route) => {
     const response = await route.fetch();
-    const rows = (await response.json()) as { id: string; thread: Record<string, unknown> }[];
     await route.fulfill({
-      json: rows.map((row) =>
+      json: withInboxAnswerAsks(await response.json(), (row) =>
         row.id === ask.id ? { ...row, thread: { ...row.thread, ...unknownReach } } : row
       ),
       response,
@@ -254,7 +258,7 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
 
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = await openAskRecipients(card);
+    const recipients = await openCardRecipients(card);
     await expect(recipients).toContainText("Reaches 1 + route (unknown)");
     const routeRow = recipients
       .getByRole("list", { name: "Via claim or route" })
@@ -276,6 +280,7 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
     );
     await expect(dialog).not.toContainText("will no longer reach them");
   } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
     await alice.close();
   }
 });
@@ -304,7 +309,7 @@ test("a route change in a status write moves the open card's route row without a
     await page.clock.install();
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = await openAskRecipients(card);
+    const recipients = await openCardRecipients(card);
     await expect(recipients).toContainText("Reaches 2");
     const viaIssue = recipients.getByRole("list", { name: "Via claim or route" });
     const routeRow = (session: string) =>
@@ -324,8 +329,10 @@ test("a route change in a status write moves the open card's route row without a
     await patchIssue(issue.key, { route: `session:${routed}`, status: "done" });
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
     await expect(card).toContainText("Withdrawn when alice closed the issue");
-    await expect(recipients).toHaveCount(0);
-    await expect(card.locator('[data-control="panel-trigger"]')).toHaveCount(0);
+    const frame = page.locator(`[data-ask-card="${ask.id}"]`);
+    await expect(frame.first()).toContainText("Withdrawn when alice closed the issue");
+    await expect(frame.getByRole("button", { exact: true, name: "Reply" })).toBeVisible();
+    await expect(frame.locator("[data-ask-reaches]")).toHaveAttribute("aria-expanded", "false");
     await expect(card).toBeVisible();
     await expect(page.getByTestId("ask-unsent-answer")).toContainText(typed);
     await expect(inboxRow(page, ask.id)).toHaveCount(0);
@@ -357,12 +364,12 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
   const releaseFirst = Promise.withResolvers<void>();
   let staleClaimant: unknown;
   let inboxRequests = 0;
-  await page.route("**/api/v1/inbox*", async (route) => {
+  await page.route(inboxRead, async (route) => {
     inboxRequests += 1;
     if (inboxRequests === 1) {
       const response = await route.fetch();
-      const rows = (await response.json()) as { id: string; thread: { claimant: unknown } }[];
-      staleClaimant = rows.find((row) => row.id === ask.id)?.thread.claimant;
+      staleClaimant = inboxAnswerAsks(await response.json()).find((row) => row.id === ask.id)
+        ?.thread.claimant;
       firstFetched.resolve();
       await releaseFirst.promise;
       await route.fulfill({ response });
@@ -393,7 +400,7 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
     await navigation;
 
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = await openAskRecipients(card);
+    const recipients = await openCardRecipients(card);
     await expect(recipients).toContainText("Reaches 2");
     const claimRow = recipients
       .getByRole("list", { name: "Via claim or route" })
@@ -403,6 +410,7 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
     await expect(claimRow).toContainText("via claim");
   } finally {
     releaseFirst.resolve();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
     await alice.close();
   }
 });

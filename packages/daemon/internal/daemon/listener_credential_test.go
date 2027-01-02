@@ -21,6 +21,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -33,22 +34,51 @@ import (
 type listenerRequest struct {
 	method, path string
 	header       http.Header
+	publishFrom  string
+}
+
+type listenerRequestLog struct {
+	mu       sync.Mutex
+	requests []listenerRequest
+}
+
+func (l *listenerRequestLog) note(t *testing.T, w http.ResponseWriter, r *http.Request) bool {
+	var from string
+	if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish" {
+		var request listenerwire.PublishRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("read daemon publish: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return false
+		}
+		from = request.SourceSession
+	} else {
+		_, _ = io.Copy(io.Discard, r.Body)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone(), publishFrom: from})
+	return true
+}
+
+func (l *listenerRequestLog) received() []listenerRequest {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.requests)
 }
 
 type credentialListener struct {
 	*httptest.Server
-	mu       sync.Mutex
-	requests []listenerRequest
+	listenerRequestLog
 }
 
 func newCredentialListener(t *testing.T) *credentialListener {
 	t.Helper()
 	l := &credentialListener{}
 	l.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		l.mu.Lock()
-		l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone()})
-		l.mu.Unlock()
+		if !l.note(t, w, r) {
+			return
+		}
 		written := strconv.FormatInt(time.Now().Add(-time.Second).UnixMilli(), 10)
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
@@ -63,12 +93,6 @@ func newCredentialListener(t *testing.T) *credentialListener {
 	}))
 	t.Cleanup(l.Close)
 	return l
-}
-
-func (l *credentialListener) received() []listenerRequest {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.requests)
 }
 
 func listenerBrokerConfig(envoyURL string) config.Config {
@@ -86,13 +110,13 @@ func callListener(t *testing.T, cfg config.Config, credential listenerCredential
 	if _, err := credential.publisher(cfg.EnvoyURL).Publish(ctx, notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1"); err != nil {
 		t.Fatalf("the outbox's publish: %v", err)
 	}
-	if _, _, err := roleHolderLookup(cfg.EnvoyURL, credential)(ctx, "legion-example-controller"); err != nil {
+	if _, err := (plan{listener: credential}).roleHolder(cfg.EnvoyURL, nil, quietLogger())(ctx, "legion-example-controller"); err != nil {
 		t.Fatalf("the supervisor's role lookup: %v", err)
 	}
 	var inFlight sessionStopsInFlight
 	cleanSessionStop(&inFlight, cfg.EnvoyURL, credential, quietLogger())("ses-role")
 	inFlight.wait()
-	if got := controllerProber(cfg, plan{project: "example", listener: credential}, quietLogger()).Probe(ctx, "ses-controller"); got != controller.Live {
+	if got := controllerProber(cfg, plan{project: "example", listener: credential}, nil, quietLogger()).Probe(ctx, "ses-controller"); got != controller.Live {
 		t.Fatalf("the controller sweep's probe = %s, want live", got)
 	}
 }
@@ -157,9 +181,13 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		callListener(t, cfg, credentials.listener)
 		requests := listener.received()
 		var seen []string
+		wantSource := daemonWhoami(cfg.Project)["session"]
 		for _, request := range requests {
 			seen = append(seen, request.method+" "+request.path)
 			requireDPoP(t, listener.URL, request, daemonBrokerToken)
+			if request.path == "/v1/messages/publish" && request.publishFrom != wantSource {
+				t.Errorf("the publish named source session %q, want the proved daemon %q", request.publishFrom, wantSource)
+			}
 		}
 		if !slices.Equal(seen, listenerCalls) {
 			t.Fatalf("the listener received %v, want %v", seen, listenerCalls)
@@ -186,6 +214,9 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 		for _, request := range listener.received() {
 			if got, proof := request.header.Get("Authorization"), request.header.Get("DPoP"); got != "Bearer envoy-bearer" || proof != "" {
 				t.Fatalf("%s %s carried Authorization %q and DPoP %q, want the file's bearer and no proof", request.method, request.path, got, proof)
+			}
+			if request.publishFrom != "" {
+				t.Errorf("the bearer publish claimed a proved source session %q", request.publishFrom)
 			}
 		}
 		if trades := broker.trades.Load(); trades != 0 {
@@ -278,7 +309,7 @@ func TestOneBrokerTokenServesDispatchAndTheListener(t *testing.T) {
 		requireDPoP(t, listener.URL, request, daemonBrokerToken)
 	}
 	requests := dispatchServer.received()
-	want := []string{"GET /api/v1/whoami", "GET /api/v1/projects/EXAMPLE/legion/daemon"}
+	want := []string{"GET /api/v2/me", "GET /api/v2/projects/EXAMPLE/legion/daemon"}
 	if len(requests) != len(want) {
 		t.Fatalf("Dispatch received %+v, want the boot's whoami and project read", requests)
 	}

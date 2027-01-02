@@ -1,18 +1,24 @@
+//go:build testhooks
+
 package docs
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 //nolint:paralleltest // countRenders installs documentRenders
@@ -161,15 +167,6 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 	}
 }
 
-func newResidentReadService(t *testing.T, markdown string) (*Service, string) {
-	t.Helper()
-	service, id := newTestService(t)
-	service.settle = time.Hour
-	holdRoomsResident(t, service)
-	seedServiceText(t, service, id, markdown)
-	return service, id
-}
-
 func residentTextBlocks(service *Service, ctx context.Context, id string) ([]model.ArtifactBlock, error) {
 	_, blocks, err := service.TextWithBlocks(ctx, id)
 	return blocks, err
@@ -225,7 +222,7 @@ func prepareResidentColdCacheFill(t *testing.T, service *Service, id, markdown s
 	seed := readColdEntry(id)
 	return func() {
 		t.Helper()
-		if got := service.reads.get(id, seed.stamp); got == nil {
+		if got := service.reads.get(id, seed.stamp, seed.schema); got == nil {
 			t.Fatal("the original cold cache entry was gone before filling the cache")
 		}
 		var fillWeight int64
@@ -234,7 +231,7 @@ func prepareResidentColdCacheFill(t *testing.T, service *Service, id, markdown s
 			seedServiceText(t, service, other, markdown)
 			fillWeight += readColdEntry(other).weight
 		}
-		if fillWeight <= budget || service.reads.get(id, seed.stamp) != nil {
+		if fillWeight <= budget || service.reads.get(id, seed.stamp, seed.schema) != nil {
 			t.Fatalf("cold reads of other documents weighed %d against budget %d; original cold entry present: %t, want eviction", fillWeight, budget, cacheHas(service, id))
 		}
 	}
@@ -369,5 +366,152 @@ func (want residentReadExpected) check(t *testing.T, service *Service, id string
 	path, err := service.BlockPath(ctx, id, want.offset.ID)
 	if err != nil || !reflect.DeepEqual(path, want.path) {
 		t.Errorf("BlockPath: got %+v (%v), want %+v", path, err, want.path)
+	}
+}
+
+//nolint:paralleltest // It installs block schemas for the whole process and records every document render (countRenders).
+func TestAfterASchemaInstallTheResidentReadsRenderOnce(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, sizeSchema(t, true))
+	const markdown = "Lead paragraph.\n\nTarget paragraph.\n\n:::plan_task{#task size=\"30\"}\nWork.\n:::\n"
+	service, artifactID := newResidentReadService(t, markdown)
+	if err := service.warmLiveDocument(t.Context(), artifactID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Blocks(t.Context(), artifactID); err != nil {
+		t.Fatalf("read the version before the install: %v", err)
+	}
+	tree := liveTree(t, service, artifactID)
+	blockID := tree.Children[1].ID()
+	spelled, err := documentMarkdown(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installNow(t, service, sizeSchema(t, false))
+	respelled := strings.Replace(markdown, `size="30"`, `size="30m"`, 1)
+	if after, err := documentMarkdown(tree); err != nil || after == spelled || after != respelled {
+		t.Fatalf("the install renders the document whole as %q (%v), before it %q; want %q", after, err, spelled, respelled)
+	}
+	want := residentReadOracle(t, respelled, blockID)
+	builds := residentReadBuildCounter(t, service)
+	renders := countRenders(t)
+	before := builds()
+	want.check(t, service, artifactID)
+	built, rendered := builds()-before, len(renders())
+	if built > 1 || rendered > 1 {
+		t.Errorf("the four reads after the install built %d resident entries and rendered %d times, want at most 1 of each", built, rendered)
+	}
+	if service.srv.GetDoc(artifactID) == nil {
+		t.Fatal("the reads left no resident room, so they measured a cold read")
+	}
+	built, rendered = builds(), len(renders())
+	want.check(t, service, artifactID)
+	if more, again := builds()-built, len(renders())-rendered; more != 0 || again != 0 {
+		t.Errorf("the second four reads built %d resident entries and rendered %d times, want none", more, again)
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and it records the whole process's document renders (countRenders).
+func TestAMarginCommitAfterAnInstallChangesNoContentAndRendersNothing(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		steps []string
+	}{
+		{"the margin commit comes before the first read", []string{"margin", "read", "margin", "read"}},
+		{"the margin commit follows the first read", []string{"read", "margin", "read"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			useCalloutKindUncreatable(t)
+			service, id := newResidentReadService(t, calloutsDocument)
+			peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
+			waitForLandedAppends(t, service, id)
+			installNow(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
+			notes := make(chan []byte, 8)
+			service.OnCommitNoteForTest(func(room string, note []byte) {
+				if room == id {
+					notes <- bytes.Clone(note)
+				}
+			})
+			testcleanup.Add(t, func() { service.OnCommitNoteForTest(nil) })
+			renders := countRenders(t)
+			read := false
+			for index, step := range row.steps {
+				switch step {
+				case "margin":
+					peer.sync()
+					marks := peer.doc.GetMap(marksMapName)
+					peer.send(func(tx *crdt.Transaction) {
+						marks.Set(tx, fmt.Sprintf("c-margin-%d", index), map[string]any{"kind": "comment", "by": "user:alice", "text": "a margin note"})
+					})
+					note, err := decodeCommitNote(testwait.Receive(t, "the note of the margin commit", notes))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if note.ContentChanged {
+						t.Errorf("step %d: the margin commit after the install changed content: %+v", index, note)
+					}
+				case "read":
+					read = true
+					if markdown, _, err := service.TextWithBlocks(context.Background(), id); err != nil || strings.Count(markdown, calloutKindDefault) != 2 {
+						t.Fatalf("step %d: the read answered %q (%v), want the installed schema's spelling", index, markdown, err)
+					}
+				}
+				want := 0
+				if read {
+					want = 1
+				}
+				if got := len(renders()); got != want {
+					t.Fatalf("after step %d (%s) the unchanged document was rendered whole %d times, want %d: the first read after the install renders it once", index, step, got, want)
+				}
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and it records the whole process's document renders (countRenders).
+func TestAReadThatTookTheEarlierSchemaLeavesTheInstalledSchemasReadingHeld(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	service, id := newResidentReadService(t, calloutsDocument)
+	room := newRoomPeer(t, service, id, 1, reuseAlice, nil).room()
+	waitForLandedAppends(t, service, id)
+	rendering, earlier := service.renderingOf(room), pmdoc.ServedSchema()
+	installNow(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
+	renders := countRenders(t)
+	read := func(when string) {
+		t.Helper()
+		if markdown, _, err := service.TextWithBlocks(context.Background(), id); err != nil || strings.Count(markdown, calloutKindDefault) != 2 {
+			t.Fatalf("the read %s answered %q (%v), want the installed schema's spelling", when, markdown, err)
+		}
+	}
+	read("before the late one")
+	if _, _, err := rendering.residentReadUnder(context.Background(), room, false, earlier); !errors.Is(err, errSchemaMoved) {
+		t.Fatalf("the read that took the earlier schema answered %v, want %v", err, errSchemaMoved)
+	}
+	if schema, held := residentEntrySchema(t, service, room); !held || schema != pmdoc.ServedSchema() {
+		t.Errorf("after the late read the room holds a reading = %t under the served schema = %t, want the installed schema's reading held", held, schema == pmdoc.ServedSchema())
+	}
+	read("after the late one")
+	if got := len(renders()); got != 1 {
+		t.Errorf("the three reads rendered the unchanged document whole %d times, want once", got)
+	}
+}
+
+//nolint:paralleltest // It installs block schemas for the whole process and records every document render (countRenders).
+func TestAnInstallOfTheServedSchemaKeepsTheResidentRendering(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, sizeSchema(t, true))
+	const markdown = "Lead paragraph.\n\nTarget paragraph.\n\n:::plan_task{#task size=\"30\"}\nWork.\n:::\n"
+	service, artifactID := newResidentReadService(t, markdown)
+	installNow(t, service, sizeSchema(t, true))
+	if err := service.warmLiveDocument(t.Context(), artifactID); err != nil {
+		t.Fatal(err)
+	}
+	want := residentReadOracle(t, markdown, liveTree(t, service, artifactID).Children[1].ID())
+	want.check(t, service, artifactID)
+	installNow(t, service, sizeSchema(t, true))
+	builds := residentReadBuildCounter(t, service)
+	renders := countRenders(t)
+	before := builds()
+	want.check(t, service, artifactID)
+	if built, rendered := builds()-before, len(renders()); built != 0 || rendered != 0 {
+		t.Errorf("the four reads after an install of the served schema built %d resident entries and rendered %d times, want none", built, rendered)
 	}
 }

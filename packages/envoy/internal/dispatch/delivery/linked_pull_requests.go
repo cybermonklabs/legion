@@ -10,20 +10,30 @@ import (
 
 func linkedPullRequestTerms() string {
 	return `subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `,
-	linked_pulls as materialized (
+	` + linkedPullsTerm(storedIssueLinkURLs,
+		"join issues i on i.key = $1 "+refs.IssueRepoJoin,
+		"not "+attributionNamed("link.repo"))
+}
+
+func linkedPullsTerm(urls, repoJoin, otherRepo string) string {
+	return `linked_pulls as materialized (
 		select link.repo as repo, link.number, link.url
-		from (` + pullRequestLinksQuery + `) link
-		join issues i on i.key = $1
-		` + refs.IssueRepoJoin + `
-		where not ` + attributionHeld("link.repo") + `
+		from (` + pullRequestLinksBegin + urls + pullRequestLinksEnd + `) link
+		` + repoJoin + `
+		where ` + otherRepo + `
 	)`
 }
 
-const pullRequestLinksQuery = `
+const storedIssueLinkURLs = `select url from issue_external_links where issue_key = $1`
+
+const pullRequestLinksQuery = pullRequestLinksBegin + storedIssueLinkURLs + pullRequestLinksEnd
+
+const pullRequestLinksBegin = `
 	select parsed.url, lower(parsed.part[1] || '/' || parsed.part[2]) as repo, parsed.part[3]::int as number
 	from (
 		select l.url, regexp_match(l.url, '` + pullRequestURLPattern + `') as part
-		from issue_external_links l where l.issue_key = $1
+		from (`
+const pullRequestLinksEnd = `) l
 	) parsed
 	where parsed.part is not null and parsed.part[2] not in ('.', '..')`
 
@@ -43,8 +53,8 @@ var linkedPullRequestsRead = `with recursive ` + linkedPullRequestTerms() + `
 
 // LinkedPullRequests is every pull request the external links of issueKey name in a repository
 // the issue does not resolve to, in the order the issue lists its links. The result route reads
-// it to say which repositories a result of the issue may name a commit of (api/results_linked.go,
-// refuseUnknownCommit), so the route and the results read take one list.
+// it to say which repositories a result of the issue may name a commit of (issues'
+// Server.refuseUnknownCommit), so the route and the results read take one list.
 func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, issueKey string) ([]LinkedPullRequest, error) {
 	rows, err := q.Query(ctx, linkedPullRequestsRead, issueKey)
 	if err != nil {
@@ -65,6 +75,20 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, is
 	return linked, nil
 }
 
+// SharedPullRequestHeadRepo reads the repository of a stored open or merged issue pull request
+// that has held both commits as heads, the first by repository and number where several have.
+// An empty repository means no such pull request is stored.
+func (a *Attributor) SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from, to string) (string, error) {
+	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &[2]string{from, to})
+	if err != nil {
+		return "", err
+	}
+	if len(heads) == 0 {
+		return "", nil
+	}
+	return heads[0].Repo, nil
+}
+
 func headAttributedQuery() string {
 	return `with recursive ` + linkedPullRequestTerms() + `
 	select exists (
@@ -81,9 +105,9 @@ func headAttributedQuery() string {
 // issueKey's: attributed to it, or linked from it in a repository it does not resolve to
 // (linkedPullRequestTerms). It is the test a `before_merge` result's commit passes to stand at
 // one of the heads its check is compared with. A closed-unmerged pull request's head proves
-// nothing. A pull request attributed to another issue never answers for this one; the results
-// read asks this about the check's own issue, so a child's pull request never answers for a
-// check above it (api/results_comparison.go's comparisonReader).
+// nothing. A pull request attributed to another issue answers for this one only through such a
+// link; the write of a result asks this about the check's own issue, so a child's pull request does
+// not answer for a check above it by its attribution (issues' Server.readThroughPullRequests).
 func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, issueKey, sha string) (bool, error) {
 	var found bool
 	if err := pool.QueryRow(ctx, a.headQuery, issueKey, sha).Scan(&found); err != nil {
@@ -92,16 +116,10 @@ func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, iss
 	return found, nil
 }
 
-func mergeInRead() headsStatement {
-	return newHeadsStatement(linkedPullRequestTerms(), mergeInQuery, 2, "")
-}
-
 var mergeInQuery = `
-	select ` + mergedColumns + ` from (
-		select distinct h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_sha,
-			h.merged_at, h.attribution_rule
-		from linked_pulls l
-		` + linkedHeadJoin + `
-		where lower(l.repo) = lower($2) and h.state = 'merged'
-	) merged
+	select distinct ` + mergedColumns + `
+	from linked_pulls l
+	` + linkedHeadJoin + `
+	` + walkSeed(3, 4, 5) + `
+	where lower(l.repo) = lower($2) and h.state = 'merged'
 	order by ` + NewestMergeFirst

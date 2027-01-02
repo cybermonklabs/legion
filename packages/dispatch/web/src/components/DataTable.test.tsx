@@ -14,21 +14,20 @@ import { jump, onFakeClock } from "../__tests__/fake-clock";
 import { openList, optionNames, rows as optionsOf, pickNamed } from "../__tests__/list-picks";
 import { watchScrolls } from "../__tests__/scroll-box";
 import { userOnFakeClock } from "../__tests__/user";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { useKeymapScope } from "../features/shell/keymap";
-import { selectedCardBg } from "../theme/classes";
+import { useKeymapScope } from "../hooks/keymap";
+import { selectedCardBg, surfaceMutedHoverBg } from "../theme/classes";
 import type { ControlSize } from "./control-names";
 import {
   type ColumnFilterRenderer,
   DataTable,
-  DataTableCells,
-  DataTableGroupRow,
   type DataTableNames,
   type DataTableProps,
-  HAND_OFF_CONTAINER_ATTRIBUTE,
+  DataTableRow,
   type RowNoun,
   useDataTable,
 } from "./DataTable";
+import { KeymapProvider } from "./KeymapProvider";
+import { HAND_OFF_CONTAINER_ATTRIBUTE, ListGroupRow } from "./list/ListFrame";
 import type { PagerOptions } from "./Pager";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
 
@@ -123,13 +122,15 @@ function Deploys({
   layoutKey = "deploys",
   names = DEPLOY_NAMES,
   noun = DEPLOY_NOUN,
+  pageIndex = 0,
   pageSize = 25,
   pager = DEPLOY_PAGER,
   renderFilter,
   rowHeight,
   rows = DEPLOYS,
+  serverPage,
   size,
-  stackColumn,
+  stackColumns,
   trailingWidth,
 }: {
   columns?: ColumnDef<Deploy>[];
@@ -145,20 +146,22 @@ function Deploys({
   layoutKey?: string;
   names?: DataTableNames;
   noun?: RowNoun;
+  pageIndex?: number;
   pageSize?: number;
   pager?: PagerOptions | null;
   renderFilter?: ColumnFilterRenderer<Deploy>;
   rowHeight?: number;
   rows?: Deploy[];
+  serverPage?: { readonly rowCount: number };
   size?: ControlSize;
-  stackColumn?: string;
+  stackColumns?: readonly string[];
   trailingWidth?: number;
 }): ReactNode {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [grouping, setGrouping] = useState<GroupingState>(initialGrouping);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
   const [globalFilter, setGlobalFilter] = useState("");
-  const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize });
+  const [pagination, setPagination] = useState<PaginationState>({ pageIndex, pageSize });
   const [openFilter, setOpenFilter] = useState<string>();
   const [rolledBack, setRolledBack] = useState<ReadonlySet<string>>(new Set());
   const layout = useTableLayout(layoutKey, layoutColumns);
@@ -183,6 +186,7 @@ function Deploys({
     onSortingChange: setSorting,
     rowHeight,
     rows,
+    serverPage,
     state,
     viewKey: JSON.stringify(state),
   });
@@ -205,42 +209,47 @@ function Deploys({
         openFilter={openFilter}
         pager={pager ?? undefined}
         renderFilter={renderFilter}
-        renderGroup={({ entry: { row }, index, measure }) => (
-          <DataTableGroupRow
-            columns={model.table.getVisibleLeafColumns().length}
-            expanded={row.getIsExpanded()}
-            heading={<em>{String(row.groupingValue)}</em>}
-            index={index}
-            label={`${row.getIsExpanded() ? "Collapse" : "Expand"} ${String(row.groupingValue)}`}
-            measure={measure}
-            onToggle={row.getToggleExpandedHandler()}
-            slot={groupSlot ?? <span>{row.getLeafRows().length} deploys</span>}
-            width={300}
-          />
-        )}
-        renderRow={({ row, index, measure }) => (
-          <tr data-deploy-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
-            <DataTableCells
-              highlight={row.id === highlighted ? selectedCardBg : undefined}
-              row={row}
-              trailing={
-                trailingWidth === undefined ? undefined : rolledBack.has(row.id) ? null : (
-                  <button
-                    onClick={() => setRolledBack((done) => new Set(done).add(row.id))}
-                    type="button"
-                  >
-                    Roll back {row.id}
-                  </button>
-                )
-              }
-            />
-          </tr>
-        )}
         scrollTestId={`${layoutKey}-scroll`}
         size={size}
-        stackColumn={stackColumn}
+        stackColumns={stackColumns}
         trailingWidth={trailingWidth}
-      />
+      >
+        {({ group, index, measure, row }) =>
+          row === undefined ? (
+            <ListGroupRow
+              columns={model.table.getVisibleLeafColumns().length}
+              continued={false}
+              expanded={group.row.getIsExpanded()}
+              form="table"
+              index={index}
+              label={`${group.row.getIsExpanded() ? "Collapse" : "Expand"} ${String(group.row.groupingValue)}`}
+              measure={measure}
+              onToggle={group.row.getToggleExpandedHandler()}
+              title={String(group.row.groupingValue)}
+              width={300}
+            >
+              {groupSlot ?? <span>{group.row.getLeafRows().length} deploys</span>}
+            </ListGroupRow>
+          ) : (
+            <DataTableRow
+              chosen={row.id === highlighted}
+              data-deploy-row={row.id}
+              index={index}
+              measure={measure}
+              row={row}
+            >
+              {trailingWidth === undefined ? undefined : rolledBack.has(row.id) ? null : (
+                <button
+                  onClick={() => setRolledBack((done) => new Set(done).add(row.id))}
+                  type="button"
+                >
+                  Roll back {row.id}
+                </button>
+              )}
+            </DataTableRow>
+          )
+        }
+      </DataTable>
     </section>
   );
 }
@@ -308,6 +317,26 @@ test("sorts by a column's value when its header is pressed", async () => {
     "aria-sort",
     "ascending"
   );
+});
+
+test("a press with Shift on a second header sorts the rows that the first leaves equal", async () => {
+  const user = userEvent.setup();
+  draw(<Deploys />);
+
+  const table = await screen.findByRole("table", { name: "Deploys deploys" });
+  await user.click(within(table).getByRole("button", { name: "State" }));
+  expect(listed(table)).toEqual(["d1", "d2", "d3"]);
+  await user.keyboard("{Shift>}");
+  await user.click(within(table).getByRole("button", { name: "Minutes" }));
+  await user.keyboard("{/Shift}");
+
+  expect(listed(table)).toEqual(["d2", "d1", "d3"]);
+  for (const name of [/State/, /Minutes/]) {
+    expect(within(table).getByRole("columnheader", { name })).toHaveAttribute(
+      "aria-sort",
+      "ascending"
+    );
+  }
 });
 
 test("hovering a sortable header's name shows its name and the sort and drag hint", async () => {
@@ -434,12 +463,16 @@ test("a group's heading row folds its rows away and opens them again, with the c
   const table = await screen.findByRole("table", { name: "Deploys deploys" });
   const eu = within(table).getByRole("button", { name: "Collapse eu" });
   expect(eu).toHaveAttribute("aria-expanded", "true");
+  expect(eu).toHaveTextContent(/^eu$/);
+  expect(eu.querySelector("svg")).toHaveClass("rotate-90");
   expect(eu.closest("td")).toHaveAttribute("colspan", "5");
   expect(within(table).getByText("2 deploys")).toBeInTheDocument();
   await user.click(eu);
   expect(listed(table)).toEqual(["d2"]);
   const folded = within(table).getByRole("button", { name: "Expand eu" });
   expect(folded).toHaveAttribute("aria-expanded", "false");
+  expect(folded).toHaveTextContent(/^eu$/);
+  expect(folded.querySelector("svg")).not.toHaveClass("rotate-90");
   await user.click(folded);
   expect(listed(table)).toEqual(["d1", "d3", "d2"]);
 });
@@ -482,6 +515,63 @@ test("keeps its own columns' widths, order and visibility under the whole key it
     sizing: {},
     visibility: {},
   });
+});
+
+test("a table that changes its layout key draws the layout of the new key and keeps the one it leaves", async () => {
+  const open = { order: [], sizing: { minutes: 210 }, visibility: { state: false } };
+  const done = { order: ["region", "deploy"], sizing: {}, visibility: { minutes: false } };
+  localStorage.setItem("open", JSON.stringify(open));
+  localStorage.setItem("done", JSON.stringify(done));
+  const view = draw(<Deploys layoutKey="open" />);
+  const headings = (name: string) =>
+    within(screen.getByRole("table", { name }))
+      .getAllByRole("columnheader")
+      .map((header) => header.dataset.column);
+  expect(headings("Deploys open")).toEqual(["deploy", "service", "minutes", "region"]);
+
+  view.rerender(<Deploys layoutKey="done" />);
+
+  expect(headings("Deploys done")).toEqual(["region", "deploy", "service", "state"]);
+  expect(JSON.parse(localStorage.getItem("open") ?? "{}")).toEqual(open);
+  expect(JSON.parse(localStorage.getItem("done") ?? "{}")).toEqual(done);
+
+  view.rerender(<Deploys layoutKey="open" />);
+
+  expect(headings("Deploys open")).toEqual(["deploy", "service", "minutes", "region"]);
+  expect(JSON.parse(localStorage.getItem("done") ?? "{}")).toEqual(done);
+});
+
+test("on a phone the columns the caller names come first, whatever order the reader gave the others", async () => {
+  const layoutColumns: LayoutColumns = { ...PINNED_LAYOUT, phoneLead: ["minutes"] };
+  localStorage.setItem("led", JSON.stringify({ order: ["region", "deploy"] }));
+  const order = () => screen.getAllByRole("columnheader").map((header) => header.dataset.column);
+
+  draw(<Deploys layoutColumns={layoutColumns} layoutKey="led" />, 1400);
+  expect(order()).toEqual(["deploy", "service", "region", "state", "minutes"]);
+
+  for (const restore of restores.splice(0)) restore();
+  draw(<Deploys layoutColumns={layoutColumns} layoutKey="led" />, 390);
+  expect(order()).toEqual(["deploy", "service", "minutes", "region", "state"]);
+});
+
+test("a table whose server pages draws every row of the page it is given and counts its pages from the server's rows", async () => {
+  draw(
+    <Deploys
+      pageIndex={1}
+      pageSize={10}
+      pager={{ ...DEPLOY_PAGER, total: false }}
+      serverPage={{ rowCount: 23 }}
+    />
+  );
+
+  expect(listed(await screen.findByRole("table", { name: "Deploys deploys" }))).toEqual([
+    "d1",
+    "d2",
+    "d3",
+  ]);
+  expect(screen.getByText("Page 2 of 3")).toBeInTheDocument();
+  expect(screen.getByText("Rows 11–20")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Next ›" })).not.toHaveAttribute("aria-disabled");
 });
 
 test("a view change scrolls the box to its top and a data change keeps it where it was", async () => {
@@ -632,8 +722,8 @@ test("a header cell draws the filter its caller gives it, not one of its own", a
 });
 
 // If this test fails because it is brittle, delete it.
-test("the column the caller names stacks its controls in a box under 640 px", async () => {
-  draw(<Deploys stackColumn="service" />, 390);
+test("a column the caller names stacks its controls in a box under 640 px", async () => {
+  draw(<Deploys stackColumns={["service"]} />, 390);
 
   const table = await screen.findByRole("table", { name: "Deploys deploys" });
   const controls = (name: RegExp) =>
@@ -703,13 +793,21 @@ test("a painted row is painted to its left edge, pinned cells included", async (
     ...(table.querySelector(`[data-deploy-row="${id}"]`)?.querySelectorAll("td") ?? []),
   ];
   const painted = cells("d2");
-  expect(painted[0]).toHaveClass("sticky", ...selectedCardBg.split(" "));
-  expect(painted[1]).toHaveClass("sticky", ...selectedCardBg.split(" "));
-  expect(painted[2]).not.toHaveClass(...selectedCardBg.split(" "));
-  expect(cells("d1")[0]).not.toHaveClass(...selectedCardBg.split(" "));
+  expect(painted[0]?.parentElement).toHaveClass(selectedCardBg);
+  expect(painted[0]).toHaveClass("sticky", "bg-inherit");
+  expect(painted[1]).toHaveClass("sticky", "bg-inherit");
+  expect(painted[2]).not.toHaveClass("bg-inherit");
+  const resting = cells("d1");
+  expect(resting[0]?.parentElement).toHaveClass(
+    surfaceMutedHoverBg,
+    "hover:*:data-pinned:bg-inherit"
+  );
+  expect(resting[0]).toHaveClass("sticky", "bg-surface");
+  expect(resting[0]).toHaveAttribute("data-pinned");
+  expect(resting[2]).not.toHaveAttribute("data-pinned");
 });
 
-test("a group's heading is the caller's node, with the caller's slot beside it", async () => {
+test("a group's heading names the caller's title, with the caller's slot beside it", async () => {
   const user = userEvent.setup();
   draw(
     <Deploys
@@ -721,13 +819,26 @@ test("a group's heading is the caller's node, with the caller's slot beside it",
 
   const table = await screen.findByRole("table", { name: "Deploys deploys" });
   const toggle = within(table).getByRole("button", { name: "Collapse eu" });
-  expect(toggle.querySelector("em")?.textContent).toBe("eu");
+  expect(toggle).toHaveTextContent("eu");
   const slot = within(table).getAllByRole("button", { name: "Roll back the group" })[0];
   expect(toggle.contains(slot as Node)).toBe(false);
   expect(listed(table)).toEqual(["d1", "d3", "d2"]);
 
   await user.click(toggle);
   expect(listed(table)).toEqual(["d2"]);
+});
+
+test("a group's heading toggle is the shared disclosure, with its triangle before the title", async () => {
+  draw(<Deploys groupOrder={(_column, a, b) => a.localeCompare(b)} grouping={["region"]} />);
+
+  const table = await screen.findByRole("table", { name: "Deploys deploys" });
+  const toggle = within(table).getByRole("button", { name: "Collapse eu" });
+  expect(toggle).toHaveAttribute("data-design-focus", "");
+  expect(toggle).toHaveAttribute("data-list-group-toggle", "");
+  expect(toggle.className).not.toContain("bar-control");
+  expect(toggle.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+  expect(toggle.firstElementChild?.classList.contains("rotate-90")).toBe(true);
+  expect(toggle.textContent).toBe("eu");
 });
 
 test("the pager counts in the caller's nouns and offers the caller's page sizes", async () => {
@@ -844,14 +955,14 @@ function Priorities({ layoutKey = "priorities" }: { layoutKey?: string }): React
         }}
         onOpenFilterChange={() => undefined}
         openFilter={undefined}
-        renderGroup={() => null}
-        renderRow={({ row, index, measure }) => (
-          <tr data-priority-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
-            <DataTableCells row={row} />
-          </tr>
-        )}
         scrollTestId={`${layoutKey}-scroll`}
-      />
+      >
+        {({ row, index, measure }) =>
+          row === undefined ? null : (
+            <DataTableRow data-priority-row={row.id} index={index} measure={measure} row={row} />
+          )
+        }
+      </DataTable>
     </section>
   );
 }

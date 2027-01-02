@@ -27,16 +27,15 @@ readonly merge="$MERGE_SHA"
 [[ -z "${FLEET_SINCE:-}" || -z "${WINDOW_START:-}" ]] ||
   cannot_measure "FLEET_SINCE and WINDOW_START both name the start of the three hours: set one"
 
-readonly route=/api/v1/priorities full='the full read'
+readonly route=/api/v2/priorities full='the full read'
 readonly summary_below=2048 reads_wanted=200 window_s=10800 max_time_s=60
 readonly forms=(summary)
 declare -rA title=([summary]='the summary')
-declare -rA probe_path=([summary]="$route?summary=true")
+declare -rA probe_path=([summary]="$route?limit=0")
 readonly agent_prefix=priorities-production probe_route="$route"
 
 work_dir
 trap 'rm -rf "$work"' EXIT
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 probe_first_answer() {
   jq -e '(.work_under_no_priority.count | type) == "number" and (.priority_work_parked.count | type) == "number"' \
@@ -63,7 +62,7 @@ if [[ -n "${WINDOW_START:-}" ]]; then
 else
   [[ -z "${FLEET_SINCE:-}" ]] || epoch FLEET_SINCE
 
-  fetch "$work/healthz" "$base/healthz"
+  fetch "$work/healthz" "$base/healthz" </dev/null
   fleet_commit "$code"
   readonly fleet
   carries "$fleet"
@@ -92,29 +91,28 @@ start="$(stamp "$start_s")"
 end="$(stamp "$end_s")"
 readonly start end
 
-access_log "textPayload:\"route=$route \"" "timestamp>=\"$start\"" "timestamp<\"$end\""
+access_log "(textPayload:\"route=$route \" OR jsonPayload.route=\"$route\")" \
+  "timestamp>=\"$start\"" "timestamp<\"$end\""
 
-readonly head_fields=' msg="dispatch: request" method=([^ ]*) route=([^ ]*) path='
-readonly tail_fields='^.* user_agent=("([^"\\]|\\.)*"|[^ "=]*) status=([0-9]+) elapsed_ms=([0-9]+) bytes=([0-9]+) '
-route_lines=0 kept=0 probes=0 summaries=0 reads=0 smallest='' largest=''
+route_lines=0 kept=0 unchanged=0 probes=0 summaries=0 reads=0 smallest='' largest=''
 : >"$work/elapsed-full"
-while IFS= read -r line || [[ -n "$line" ]]; do
-  line=" $line "
-  [[ "$line" =~ $head_fields && "${BASH_REMATCH[2]}" == "$route" ]] || continue
-  method="${BASH_REMATCH[1]}"
+access_fields time method route user_agent status elapsed_ms bytes
+while IFS=$'\x1f' read -r at method line_route agent status elapsed bytes; do
+  [[ "$line_route" == "$route" ]] || continue
   route_lines=$((route_lines + 1))
-  if [[ ! "$line" =~ $tail_fields ]]; then
-    at=unknown
-    [[ ! "$line" =~ ^\ time=([^ ]+)\  ]] || at="${BASH_REMATCH[1]}"
-    cannot_measure "the line of $route at $at holds no user_agent, status, elapsed_ms and bytes"
+  [[ "$status" =~ ^[0-9]+$ && "$elapsed" =~ ^[0-9]+$ && "$bytes" =~ ^[0-9]+$ ]] ||
+    cannot_measure "the line of $route at ${at:-unknown} holds no status, elapsed_ms and bytes"
+  status=$((10#$status))
+  elapsed=$((10#$elapsed))
+  bytes=$((10#$bytes))
+  [[ "$method" == GET ]] || continue
+  if ((status == 304)); then
+    unchanged=$((unchanged + 1))
+    continue
   fi
-  agent="${BASH_REMATCH[1]}"
-  status=$((10#${BASH_REMATCH[3]}))
-  elapsed=$((10#${BASH_REMATCH[4]}))
-  bytes=$((10#${BASH_REMATCH[5]}))
-  if [[ "$method" != GET ]] || ((status != 200)); then continue; fi
+  ((status == 200)) || continue
   kept=$((kept + 1))
-  if [[ "$agent" == "$agent_prefix/"* || "$agent" == "\"$agent_prefix/"* ]]; then
+  if [[ "$agent" == "$agent_prefix/"* ]]; then
     probes=$((probes + 1))
     continue
   fi
@@ -126,9 +124,11 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   reads=$((reads + 1))
   [[ -n "$smallest" ]] && ((smallest <= bytes)) || smallest=$bytes
   [[ -n "$largest" ]] && ((largest >= bytes)) || largest=$bytes
-done <"$work/log"
+done <"$work/fields"
 printf 'the log from %s to %s holds %d lines of route %s, %d of them GET answered 200, %d of those sent by a probe\n' \
   "$start" "$end" "$route_lines" "$route" "$kept" "$probes"
+printf 'the three hours hold %d GET answered 304: their lines do not tell a full read from a summary, so no verdict reads them\n' \
+  "$unchanged"
 printf 'the three hours hold %d summaries that people sent, below %d bytes: no verdict reads them\n' \
   "$summaries" "$summary_below"
 

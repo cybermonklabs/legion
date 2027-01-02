@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -845,13 +846,52 @@ func TestPromptRefusesAPasteCutShortByAHangUp(t *testing.T) {
 	}
 }
 
+const (
+	promptSignalEnv   = "AGENT_SECRETS_PROMPT_HELPER_SIGNAL"
+	promptSignalValue = "private-value"
+)
+
+// signalOnceRead has the prompt that this goroutine will run get sig at its first read after the one
+// that completes count bytes, so that the prompt holds all of them. Just before the signal it prints
+// whether the kernel may write a core of the process. The signal goes to the thread that the
+// goroutine is locked to: Go's trace cannot print the stack of a goroutine that runs on another
+// thread than the one that takes the signal.
+func signalOnceRead(count int, sig syscall.Signal) {
+	runtime.LockOSThread()
+	product, unread := readTerminal, count
+	readTerminal = func(fd, wake int, buf []byte, timeout int) (int, error) {
+		if unread <= 0 {
+			unread = count
+			dumpable, err := unix.PrctlRetInt(unix.PR_GET_DUMPABLE, 0, 0, 0, 0)
+			if err != nil {
+				return 0, err
+			}
+			fmt.Printf("DUMPABLE %d\n", dumpable)
+			if err := unix.Tgkill(os.Getpid(), unix.Gettid(), sig); err != nil {
+				return 0, err
+			}
+		}
+		n, err := product(fd, wake, buf, timeout)
+		unread -= max(n, 0)
+		return n, err
+	}
+}
+
 // TestPromptSignalHelper is the process the signal tests start: the value prompt's reader on its
 // standard input, its controlling terminal. It names only the reader's error, never its value.
+// With promptSignalEnv it sends itself that signal once it has read promptSignalValue.
 //
-//nolint:paralleltest // it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill, in (*promptTerminal).raise)).
+//nolint:paralleltest // it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill, in (*promptTerminal).raise; unix.Tgkill, in signalOnceRead)); it sets a package variable the package's other tests read (readTerminal, set by signalOnceRead).
 func TestPromptSignalHelper(t *testing.T) {
 	if os.Getenv("AGENT_SECRETS_PROMPT_HELPER") == "" {
-		t.Skip("subprocess helper")
+		t.Fatal("AGENT_SECRETS_PROMPT_HELPER is unset: the parent sets it when it starts this child")
+	}
+	if number := os.Getenv(promptSignalEnv); number != "" {
+		sig, err := strconv.Atoi(number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signalOnceRead(len(promptSignalValue), syscall.Signal(sig))
 	}
 	_, err := readHidden(0, time.Time{}, nil, nil)
 	fmt.Printf("RETURNED %v\n", err)
@@ -971,9 +1011,11 @@ func endChild(t *testing.T, cmd *exec.Cmd, waited <-chan struct{}) {
 	default:
 	}
 	_ = unix.Kill(-cmd.Process.Pid, unix.SIGKILL)
-	select {
-	case <-waited:
-	case <-time.After(testwait.CleanupShare()):
+	if !t.Failed() {
+		testwait.Receive(t, fmt.Sprintf("the child %d to end after its process group was killed", cmd.Process.Pid), waited)
+		return
+	}
+	if _, ended := testwait.Within(waited, testwait.CleanupShare()); !ended {
 		t.Errorf("the child %d had not ended %s after its process group was killed", cmd.Process.Pid, testwait.CleanupShare())
 	}
 }

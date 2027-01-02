@@ -75,6 +75,13 @@ export const harnessVariables = {
   signinIssuer: "DISPATCH_E2E_SIGNIN_ISSUER_PORT",
 } as const;
 
+/**
+ * A rig that runs no fake GitHub sets FAKE_GITHUB_PORT to this. run-server.sh needs a value for
+ * DISPATCH_GITHUB_API_BASE, and nothing listens here. The skill-scenario rig
+ * (packages/pi-legion/scripts/skill-scenarios/rig.sh) and scripts/e2e/plan-pointer-drive.sh do so.
+ */
+export const noFakeGithubPort = 1;
+
 export type HarnessListenerKey = keyof typeof harnessVariables;
 
 export interface HarnessPort {
@@ -116,6 +123,10 @@ export function harnessPort(
     );
   }
   return { port, variable };
+}
+
+export function baseUrlOf(env: NodeJS.ProcessEnv = process.env): string {
+  return env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${harnessPorts(env).dispatch.port}`;
 }
 
 export function harnessPorts(

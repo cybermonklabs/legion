@@ -139,7 +139,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	if deadline <= 0 {
 		deadline = DefaultDeadline
 	}
-	plan, err := within(ctx, deadline, func(ctx context.Context) (Plan, error) {
+	plan, err := within(ctx, deadline, newStageTrace(t.Name(), "plan", env, ""), func(ctx context.Context) (Plan, error) {
 		return t.Plan(ctx, env, baseFiles, headFiles, whole)
 	})
 	if err != nil {
@@ -159,7 +159,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 		if side.Root, err = root(ctx, env, t.Name(), side, plan, whole); err != nil {
 			return failed(side.Name + ": " + cause(err).Error())
 		}
-		res, err := within(ctx, deadline, func(ctx context.Context) (Result, error) {
+		res, err := within(ctx, deadline, newStageTrace(t.Name(), side.Name, env, side.Root), func(ctx context.Context) (Result, error) {
 			return t.Run(ctx, env, side, plan)
 		})
 		if err != nil {
@@ -202,22 +202,25 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	return row
 }
 
-func within[T any](ctx context.Context, deadline time.Duration, call func(context.Context) (T, error)) (T, error) {
+func within[T any](ctx context.Context, deadline time.Duration, trace *stageTrace, call func(context.Context) (T, error)) (T, error) {
 	callCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
+	trace.begin(ctx, callCtx, deadline)
 	type answer struct {
 		value T
 		err   error
 	}
 	done := make(chan answer, 1)
 	go func() {
-		value, err := call(callCtx)
+		value, err := call(context.WithValue(callCtx, stageKey{}, trace))
 		done <- answer{value, err}
 	}()
 	var a answer
+	abandoned := false
 	select {
 	case a = <-done:
 		if a.err == nil || callCtx.Err() == nil {
+			trace.end(a.err != nil, false)
 			return a.value, a.err
 		}
 	case <-callCtx.Done():
@@ -226,16 +229,20 @@ func within[T any](ctx context.Context, deadline time.Duration, call func(contex
 		select {
 		case a = <-done:
 		case <-side.C:
+			abandoned = true
 		case <-ctx.Done():
 			caller := time.NewTimer(abandonAfter)
 			defer caller.Stop()
 			select {
 			case a = <-done:
 			case <-side.C:
+				abandoned = true
 			case <-caller.C:
+				abandoned = true
 			}
 		}
 	}
+	trace.end(true, abandoned)
 	var zero T
 	var failure error
 	if ctx.Err() != nil {

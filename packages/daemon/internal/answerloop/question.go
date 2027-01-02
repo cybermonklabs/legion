@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/websearch"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
@@ -211,13 +212,16 @@ func (l *Loop) sessionStore(ctx context.Context, conv store.AgentConversation) (
 		if err != nil {
 			return answer.Store{}, "", fmt.Errorf("read the session row of %s: %w", conv.Session, err)
 		}
-		path, found, err := ompsessions.FindByID(lookup, conn, conv.Session)
+		path, found, unlisted, err := ompsessions.FindByID(lookup, conn, conv.Session)
 		_ = conn.Close(context.Background())
 		switch {
 		case err != nil:
 			return answer.Store{}, "", fmt.Errorf("read the session row of %s: %w", conv.Session, err)
 		case !found:
 			return answer.Store{}, ReasonNoConversation, nil
+		case unlisted:
+			l.cfg.Log.Warn("answers: the id table leads to no file of the session, which was found by its name",
+				"session", conv.Session, "sessionFile", path)
 		}
 		return answer.Store{DSNFile: dsnFile, SessionFile: path}, "", nil
 	}
@@ -268,7 +272,7 @@ func (l *Loop) settle(ctx context.Context, q store.AnswerQuestion, origin Origin
 	switch {
 	case q.ReplyKind == string(answer.None):
 		return l.drop(ctx, &q, "the message asks the agent nothing; its exchange is in the conversation")
-	case q.PassReason == string(answer.ToolList):
+	case q.PassReason == string(answer.ToolList), endedUnanswered(q):
 		return l.passOnUnposted(ctx, q, origin)
 	}
 	if q.State != store.QuestionAppended {
@@ -542,7 +546,7 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 func (l *Loop) postOnDispatch(ctx context.Context, q store.AnswerQuestion, origin Origin, body string) error {
 	switch origin.Kind {
 	case KindMessage:
-		return l.cfg.Dispatch.ReplyToMessage(ctx, origin.MessageID, origin.Attempt, q.Session, body)
+		return l.cfg.Dispatch.ReplyToMessage(ctx, origin.MessageID, origin.Target, origin.Attempt, q.Session, body)
 	case KindMention:
 		if origin.Direct {
 			return l.cfg.Dispatch.ReplyToDirectPost(ctx, origin.CommentID, origin.Target, origin.Attempt, q.Session, body)
@@ -759,17 +763,18 @@ type forwardCall struct {
 }
 
 func (l *Loop) forward(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
+	if q.ForwardDelivered {
+		return l.passOnEnded(ctx, q, origin)
+	}
 	if err := l.move(ctx, &q, store.QuestionForwarded, q.State); err != nil {
 		return err
 	}
 	return l.deliverForward(ctx, q, origin)
 }
 
+const supersededForwardLine = "answers: superseded: the answer to the forward names an earlier holder of the role than one the daemon has seen, so whom the question reached is not recorded"
+
 func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
-	if !l.cfg.Gate.Running(q.Token, q.Session) {
-		l.cfg.Log.Info("answers: the agent stopped before the forwarded question reached it; the loop answers it", "question", q.ID)
-		return l.move(ctx, &q, store.QuestionReceived, store.QuestionForwarded)
-	}
 	calls, err := l.cfg.Store.AnswerToolCalls(ctx, q.ID)
 	if err != nil {
 		return err
@@ -791,23 +796,57 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 	}
 	payload.Text = text.String()
 	summary := fmt.Sprintf("A question for the %s of %s from %s", q.Role, q.Issue, origin.Asker)
-	holder, err := l.cfg.Envoy.Publish(ctx, notify.RoleTopicPrefix+string(q.Token), summary, payload, answerDedupePrefix+q.ID)
+	taken, err := l.cfg.Envoy.Publish(ctx, notify.RoleTopicPrefix+string(q.Token), summary, payload, record.AfterRefusals(record.AnswerKeyPrefix+q.ID, q.ForwardRefusals))
+	if errors.Is(err, notify.ErrPublishRefused) {
+		if noted := l.cfg.Store.NoteForwardRefusal(ctx, q.ID, l.cfg.Now().UTC()); noted != nil {
+			return fmt.Errorf("forward the question to %s: %w; counting the refusal did not confirm its commit: %w", q.Token, err, noted)
+		}
+		q.State = store.QuestionReceived
+		l.logState(q, Reason(q.PassReason))
+	}
 	if errors.Is(err, notify.ErrNoHolder) {
-		l.cfg.Log.Info("answers: the forwarded question waits until the agent holds its role", "question", q.ID, "token", q.Token)
+		l.cfg.Log.Info("answers: no live session holds the agent's role; the loop has the question back and tries again at its next sweep", "question", q.ID, "token", q.Token)
 		return nil
+	}
+	if ended := (*notify.EndedError)(nil); errors.As(err, &ended) {
+		return l.forwardEnded(ctx, q, origin, ended)
 	}
 	if err != nil {
 		return fmt.Errorf("forward the question to %s: %w", q.Token, err)
 	}
 	next := q
 	next.ForwardDelivered, next.UpdatedAt = true, l.cfg.Now().UTC()
-	notice := workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Role: string(q.Role), Session: holder,
+	notice := workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Role: string(q.Role), Session: taken.Holder,
 		Notice: payload.Kind, Reason: "question forwarded", TextSHA256: workerevent.TextDigest(payload.Text)}
-	if err := l.cfg.Store.DeliverForward(ctx, next, notice, store.QuestionForwarded); err != nil {
+	leftOut := func(superseded *supervise.SupersededError) {
+		l.cfg.Log.Warn(supersededForwardLine, "question", q.ID, "role", superseded.Role, "epoch", superseded.Epoch, "highestEpoch", superseded.Highest)
+	}
+	if err := l.cfg.Store.DeliverForward(ctx, next, notice, taken.Epoch, leftOut, store.QuestionForwarded); err != nil {
 		return err
 	}
 	l.logState(next, Reason(next.PassReason))
 	return nil
+}
+
+func (l *Loop) forwardEnded(ctx context.Context, q store.AnswerQuestion, origin Origin, ended *notify.EndedError) error {
+	l.cfg.Log.Warn("answers: the forwarded question ended before the agent read it", "question", q.ID, "token", q.Token, "reason", ended.Reason)
+	q.ForwardDelivered = true
+	if !l.cfg.Gate.Running(q.Token, q.Session) {
+		return l.move(ctx, &q, store.QuestionReceived, store.QuestionForwarded)
+	}
+	return l.passOnEnded(ctx, q, origin)
+}
+
+func (l *Loop) passOnEnded(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
+	q.PassReason = string(ReasonNotAnswered)
+	if err := l.move(ctx, &q, store.QuestionReceived, q.State); err != nil {
+		return err
+	}
+	return l.passOnUnposted(ctx, q, origin)
+}
+
+func endedUnanswered(q store.AnswerQuestion) bool {
+	return q.ForwardDelivered && q.PassReason != "" && q.ReplyKind == "" && q.ReplyText == ""
 }
 
 func changeNote(issue string, facts IssueFacts) string {

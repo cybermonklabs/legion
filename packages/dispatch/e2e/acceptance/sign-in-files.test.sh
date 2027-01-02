@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016 # the sed patterns and the calls hold the drivers' own variables
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+root=$(cd -- "$here/../../../.." && pwd)
+# shellcheck source=bazel/sh/test-lib.sh
+. "$root/bazel/sh/test-lib.sh"
+# shellcheck source=bazel/sh/sign-in-watch.sh
+. "$root/bazel/sh/sign-in-watch.sh"
+test_dir=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/sign-in-files.XXXXXXXX")
+trap 'rm -rf -- "$test_dir"' EXIT
+
+prepare() {
+  stand_in_curl
+  local program
+  for program in gh gcloud psql; do stand_in "$program" <<<'exit 1'; done
+  stand_in bun <<<'echo "{\"key\": \"CORE-1\", \"said\": \"Created CORE-1: a title\"}"'
+  export DISPATCH_TOKEN_FILE=$watch/given/token DISPATCH_URL=http://dispatch.example.test
+  echo '{"items": [{"id": 1, "work": {"by_status": {"todo": 1}}}], "total": 1}' >"$watch/given/answer"
+}
+
+driver() {
+  env -u DISPATCH_TOKEN PROJECT=CORE ISSUE=CORE-1 DEV_SIGNIN_LOGIN=alice DISPATCH_DEFAULT_ASSIGNEE=alice \
+    MERGE_SHA=0123456789abcdef0123456789abcdef01234567 LOGGING_PROJECT=example-project READS_DIR="$watch/kept/work" \
+    STORE_DSN=postgres://127.0.0.1:1/none DISPATCH_E2E_SERVER_BIN="$watch/bin/bun" bash "$here/$1.sh"
+}
+
+lines_run() {
+  local script=$1 calls=$2 lines
+  shift 2
+  lines=$(lines_of "$here/$script" "$@") || exit 1
+  {
+    printf 'set -u\nwatch=%q here=%q\n' "$watch" "$here"
+    echo 'command_not_found_handle() { :; }'
+    echo 'lacking() { :; }'
+    echo 'pass() { :; }'
+    echo 'fail() { echo "$*" >&2; exit 1; }'
+    sed -n '/^cleanup() {$/,/^}$/p; /^trap .* \(EXIT\|TERM\)$/p' "$here/$script"
+    printf '%s\n' "$lines" "$calls"
+    [ -z "${term:-}" ] || end_by_term
+  } >"$watch/lines.sh"
+  bash "$watch/lines.sh"
+}
+
+shared_calls() {
+  printf 'set -euo pipefail\nbase=%s token=%s\n. %q\n%s\n' "$DISPATCH_URL" "$(<"$DISPATCH_TOKEN_FILE")" "$here/lib.sh" \
+    'work_dir; trap '\''rm -rf "$work"'\'' EXIT; max_time_s=5; request driver GET /api/v1/issues; [[ $status == 200 ]]; largest_priority' |
+    bash
+}
+own_bearer='eval "$(sed -n "/^bearer() /p" "$here/lib.sh")"
+  token=$(<"$DISPATCH_TOKEN_FILE") base=$DISPATCH_URL work=$(mktemp -d)'
+block_graph() {
+  lines_run block-graph.sh "$own_bearer"'
+     ask="" child="" key="" source_path=""
+     send GET /api/v1/issues
+     want_status 200 A1 "the issues"' \
+    '/^request() {$/,/^}$/' '/^send() /' '/^body() /' '/^want_status() {$/,/^}$/'
+}
+replace_blocks() {
+  echo '{"version": 3}' >"$watch/given/answer"
+  lines_run replace-blocks.sh "$own_bearer"'
+     issue_key=CORE-1
+     version_of one "the version"
+     [ "$version" = 3 ]' '/^version_of() {$/,/^}$/'
+}
+document_upload() {
+  echo '{"token": "the token of the document"}' >"$watch/given/answer"
+  : >"$watch/given/refuse-unsigned"
+  lines_run premortem-risks.sh '. "$here/lib.sh"
+     want_status() { [ "$status" = 200 ] || fail "$2" "$3" "HTTP $status"; }
+     token=$(<"$DISPATCH_TOKEN_FILE") base=$DISPATCH_URL session=one key=CORE-1 keys=() max_time_s=5
+     work_dir
+     echo text >"$work/plan.md"
+     upload A1 "a document" plan.md "$work/plan.md"' '/^upload() {$/,/^}$/'
+}
+
+outside_agent_tailnet() {
+  export OUTSIDE_FULL_COOKIE_FILE=$watch/given/cookie OUTSIDE_SWEEP_FULL_TOKEN_FILE=$watch/given/token \
+    OUTSIDE_TAILNET_DISPATCH_URL=http://dispatch.example.test OUTSIDE_PEER_AGENT_DIR=$watch/given
+  sed 's/^/session=/' "$watch/given/token" >"$watch/given/cookie"
+  cp "$watch/given/token" "$watch/given/models.yml"
+  : >"$watch/given/refuse-unsigned"
+  stand_in omp <<<'grep -qF -- "$sign_in" "$HOME/.omp/agent/models.yml" && echo signed >>"$watch/calls"'
+  lines_run outside-agent-tailnet.sh '. "$here/outside-agent-grants.sh"
+     . "$here/outside-agent-peer.sh"
+     peer_problem=""
+     token_setup
+     whoami=$(browser GET /api/v1/whoami "$work/whoami.json")
+     issues=$(full_token_get /api/v1/issues "$work/issues.json")
+     peer_home_make
+     HOME=$peer_home omp
+     [ "$whoami$issues$peer_problem" = 200200 ]' \
+    "/^background=''/,/^added_person=''/" '/^work_root=/' '/^secrets=$(/' '/^\[ -z "$secrets" \] || work=/' '/^browser_problem=/,/^}$/'
+}
+outside_agent_public() {
+  stand_in dispatch <<<'cat "$watch/given/token" >"$HOME/.config/legion/login"; curl -H "@$HOME/.config/legion/login" -w "%{http_code}" http://dispatch.example.test | grep -q 200'
+  lines_run outside-agent-public.sh 'HOME=$home dispatch' \
+    "/^tmux_socket=''/,/^background=''/" '/^nonce=/' '/^secrets=$(/' '/^\[ -z "$secrets" \] || work=/' '/^home=/,/^fi$/'
+}
+
+for driver in block-coverage create-document file-views lens-invocation lens-trigger node-author \
+  node-state-values node-visibility page-reads-replay premortem-conversion premortem-risks verification; do
+  count watched_run "$driver" 503 none driver "$driver"
+done
+for name in outside_agent_tailnet outside_agent_public; do
+  for answer in 200 503 TERM; do count watched_run "$name" "$answer" folder "$name"; done
+done
+for answer in 200 503; do
+  for name in shared_calls block_graph replace_blocks document_upload; do count watched_run "$name" "$answer" none "$name"; done
+done
+summary "no acceptance driver keeps a sign-in in a saved folder"

@@ -16,24 +16,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-type epochStore struct {
+type lifecycleStore struct {
 	*memStore
-	epoch      uint64
+	operator   bool
 	reserved   bool
 	unanswered int
 }
 
 var errUnanswered = errors.New("the store did not answer the launch check")
 
-func (s *epochStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
+func (s *lifecycleStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
 	if s.reserved {
 		return Claim{}, treelifecycle.ErrCleanupReserved
 	}
-	c.TreeEpoch = s.epoch
-	return c, s.memStore.PutClaim(ctx, c)
+	c.OperatorTree = s.operator
+	over, err := s.memStore.PutClaim(ctx, c)
+	c.Over = over
+	return c, err
 }
 
-func (s *epochStore) CheckLaunch(_ context.Context, c Claim) error {
+func (s *lifecycleStore) CheckLaunch(_ context.Context, c Claim) error {
 	if s.unanswered > 0 {
 		s.unanswered--
 		return errUnanswered
@@ -41,39 +43,39 @@ func (s *epochStore) CheckLaunch(_ context.Context, c Claim) error {
 	if s.reserved {
 		return treelifecycle.ErrCleanupReserved
 	}
-	if c.TreeEpoch != s.epoch {
-		return fmt.Errorf("bound epoch %d is stale; current is %d: %w", c.TreeEpoch, s.epoch, treelifecycle.ErrEpochStale)
+	if c.OperatorTree != s.operator {
+		return fmt.Errorf("the claim joined its tree under the other authority: %w", treelifecycle.ErrLifecycleClosed)
 	}
 	return nil
 }
 
-func lifecycleHarness(t *testing.T, store *epochStore, c Claim) *harness {
+func lifecycleHarness(t *testing.T, store *lifecycleStore, c Claim) *harness {
 	t.Helper()
 	h := newBareHarness(t)
 	store.memStore = h.store
 	h.deps.Store = store
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
 	return h
 }
 
-func retiredOfEpoch(epoch uint64) Claim {
+func retiredClaim() Claim {
 	c := queuedClaim()
-	c.State, c.TreeEpoch, c.Session, c.SessionFile, c.Generation = StateRetired, epoch, "ses_kept", "/sessions/kept.jsonl", 3
+	c.State, c.Session, c.SessionFile, c.Generation = StateQueued, "ses_kept", "/sessions/kept.jsonl", 3
 	c.Budgets.LaunchFailures = 2
 	return c
 }
 
-func TestARevivedClaimBindsTheTreesOpenEpochBeforeItLaunches(t *testing.T) {
+func TestARevivedClaimBindsTheTreesOpenLifecycleBeforeItLaunches(t *testing.T) {
 	t.Parallel()
-	store := &epochStore{epoch: 2}
-	h := lifecycleHarness(t, store, retiredOfEpoch(1))
+	store := &lifecycleStore{operator: true}
+	h := lifecycleHarness(t, store, retiredClaim())
 	h.must(RequestRetry{Claim: h.token})
-	if got := h.m.Claim(); got.TreeEpoch != 2 || got.State != StateLaunching {
-		t.Fatalf("revived claim = epoch %d in %s, want epoch 2 launching", got.TreeEpoch, got.State)
+	if got := h.m.Claim(); !got.OperatorTree || got.State != StateLaunching {
+		t.Fatalf("revived claim = in the operator's tree %t, %s; want it bound to the operator's open tree and launching", got.OperatorTree, got.State)
 	}
 	if calls := len(h.rt.CallsOf("Resume")) + len(h.rt.CallsOf("Spawn")); calls != 1 {
 		t.Fatalf("runtime starts = %d, want 1", calls)
@@ -82,8 +84,8 @@ func TestARevivedClaimBindsTheTreesOpenEpochBeforeItLaunches(t *testing.T) {
 
 func TestARevivalDuringAReservedCleanupLaunchesNothingAndChargesNoBudget(t *testing.T) {
 	t.Parallel()
-	store := &epochStore{epoch: 1, reserved: true}
-	h := lifecycleHarness(t, store, retiredOfEpoch(1))
+	store := &lifecycleStore{reserved: true}
+	h := lifecycleHarness(t, store, retiredClaim())
 	if err := h.handle(RequestRetry{Claim: h.token}); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
 		t.Fatalf("retry during a reserved cleanup = %v, want the reservation's wait", err)
 	}
@@ -91,15 +93,15 @@ func TestARevivalDuringAReservedCleanupLaunchesNothingAndChargesNoBudget(t *test
 		t.Fatalf("runtime starts during a reserved cleanup = %d, want 0", calls)
 	}
 	stored := h.store.load(h.token)
-	if stored.State != StateRetired || stored.Budgets.LaunchFailures != 2 || stored.TreeEpoch != 1 {
-		t.Fatalf("stored claim after the refused retry = %s, launch failures %d, epoch %d; want retired, 2, epoch 1",
-			stored.State, stored.Budgets.LaunchFailures, stored.TreeEpoch)
+	if stored.State != StateQueued || stored.Budgets.LaunchFailures != 2 {
+		t.Fatalf("stored claim after the refused retry = %s, launch failures %d; want retired, 2",
+			stored.State, stored.Budgets.LaunchFailures)
 	}
 }
 
 func TestADeathDuringAReservedCleanupRelaunchesNothingAndChargesNoBudget(t *testing.T) {
 	t.Parallel()
-	store := &epochStore{epoch: 1}
+	store := &lifecycleStore{}
 	h := lifecycleHarness(t, store, queuedClaim())
 	h.reach(StateReady)
 	store.reserved = true
@@ -113,28 +115,23 @@ func TestADeathDuringAReservedCleanupRelaunchesNothingAndChargesNoBudget(t *test
 
 type reservingSuspend struct {
 	*fake.Runtime
-	store *epochStore
+	store *lifecycleStore
 }
 
-func (r *reservingSuspend) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *reservingSuspend) Stop(ctx context.Context, loc runtime.Locator) error {
 	r.store.reserved = true
-	return r.Runtime.Suspend(ctx, loc)
+	return r.Runtime.Stop(ctx, loc)
 }
 
 type unansweredSuspend struct {
 	*fake.Runtime
-	store  *epochStore
+	store  *lifecycleStore
 	checks int
 }
 
-func (r *unansweredSuspend) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *unansweredSuspend) Stop(ctx context.Context, loc runtime.Locator) error {
 	r.store.unanswered = r.checks
-	return r.Runtime.Suspend(ctx, loc)
-}
-
-func refuseLate(h *harness) error {
-	h.t.Helper()
-	return h.handle(StreamLateRefusal{Claim: h.token, DeliveryID: h.pending().ID, Error: "No API key found for anthropic."})
+	return r.Runtime.Stop(ctx, loc)
 }
 
 func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithoutAProcess(t *testing.T) {
@@ -164,60 +161,32 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 			retire: func(h *harness) { h.advance(testRPC) },
 			state:  StateReady, kept: Budgets{PromptFailures: 2}, retired: Budgets{PromptRetires: 1},
 		},
-		{
-			name: "a refused prompt's retirement",
-			reach: func(h *harness) {
-				h.reach(StateReady)
-				h.conn.RefusePrompt("the model provider refused the request")
-				h.must(RequestDeliver{Claim: h.token, Task: "the task"})
-				h.observe(runtime.Alive)
-			},
-			retire: func(h *harness) { h.observe(runtime.Alive) },
-			state:  StateReady, kept: Budgets{PromptFailures: 2}, retired: Budgets{PromptRetires: 1},
-		},
-		{
-			name: "a late refusal's retirement",
-			reach: func(h *harness) {
-				h.reach(StateReady)
-				h.must(RequestDeliver{Claim: h.token, Task: "the task"})
-				for range testLimits().PromptFailures - 1 {
-					if err := refuseLate(h); err != nil {
-						h.t.Fatalf("refuse the acknowledged prompt: %v", err)
-					}
-					h.observe(runtime.Alive)
-				}
-			},
-			retire: func(h *harness) {
-				if err := refuseLate(h); errors.Is(err, errOutsideRow) {
-					h.t.Errorf("the late refusal's retirement: %v", err)
-				}
-			},
-			state: StateReady, kept: Budgets{PromptFailures: 2}, retired: Budgets{PromptRetires: 1},
-		},
 	}
 	refusals := []struct {
 		name    string
-		refuse  func(h *harness, store *epochStore)
+		refuse  func(h *harness, store *lifecycleStore)
 		stopped bool
 	}{
-		{name: "its tree's cleanup already reserved", refuse: func(_ *harness, store *epochStore) { store.reserved = true }},
+		{name: "its tree's cleanup already reserved", refuse: func(_ *harness, store *lifecycleStore) { store.reserved = true }},
 		{
-			name:    "its tree's cleanup reserved while the stop waits out its grace",
-			refuse:  func(h *harness, store *epochStore) { h.m.deps.Runtime = &reservingSuspend{Runtime: h.rt, store: store} },
+			name: "its tree's cleanup reserved while the stop waits out its grace",
+			refuse: func(h *harness, store *lifecycleStore) {
+				h.m.deps.Runtime = &reservingSuspend{Runtime: h.rt, store: store}
+			},
 			stopped: true,
 		},
 	}
 	events := []struct {
 		name  string
-		event func(h *harness, store *epochStore) Event
+		event func(h *harness, store *lifecycleStore) Event
 	}{
-		{"the operator's suspend", func(h *harness, _ *epochStore) Event {
-			return RequestSuspend{Claim: h.token, Reason: "drain", By: SuspendedByOperator}
+		{"the daemon's suspend", func(h *harness, _ *lifecycleStore) Event {
+			return RequestEnd{Claim: h.token, Reason: "drain"}
 		}},
-		{"the root's exit", func(h *harness, _ *epochStore) Event {
+		{"the root's exit", func(h *harness, _ *lifecycleStore) Event {
 			return RequestExit{Claim: h.token, Generation: h.generation(), Session: session, Reason: "done"}
 		}},
-		{"a stale plugin found once launches are allowed again", func(h *harness, store *epochStore) Event {
+		{"a stale plugin found once launches are allowed again", func(h *harness, store *lifecycleStore) Event {
 			store.reserved = false
 			h.m.deps.PluginContract = 25
 			return StalePlugin{Claim: h.token, Trigger: "sweep"}
@@ -227,7 +196,7 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 		for _, refusal := range refusals {
 			for _, event := range events {
 				t.Run(retirement.name+", "+refusal.name+": "+event.name, func(t *testing.T) {
-					store := &epochStore{epoch: 1}
+					store := &lifecycleStore{}
 					h := lifecycleHarness(t, store, rootClaim())
 					retirement.reach(h)
 					launched := h.locator()
@@ -237,15 +206,15 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 						t.Errorf("the retirement moved the claim outside its row's states: %v", lines)
 					}
 					left := h.claim()
-					suspends := len(h.calls("Suspend"))
+					suspends := len(h.calls("Stop"))
 
 					err := h.handleWithoutPanic(event.event(h, store))
 
 					switch {
 					case refusal.stopped:
-						if left.State != StateSuspended || left.SuspendedBy != SuspendedByDaemon || left.Locator != nil || suspends != 1 || left.Budgets != retirement.retired {
-							t.Errorf("the refusal after the stop left the claim %s by %q with locator %+v, budgets %+v and %d suspensions; want suspended by the daemon with none, %+v and 1",
-								left.State, left.SuspendedBy, left.Locator, left.Budgets, suspends, retirement.retired)
+						if left.State != StateQueued || left.Locator != nil || suspends != 1 || left.Budgets != retirement.retired {
+							t.Errorf("the refusal after the stop left the claim %s with locator %+v, budgets %+v and %d stops; want queued with none, %+v and 1",
+								left.State, left.Locator, left.Budgets, suspends, retirement.retired)
 						}
 					case left.State != retirement.state || left.Locator == nil || *left.Locator != launched || suspends != 0 || left.Budgets != retirement.kept:
 						t.Errorf("the refusal before the stop left the claim %s with locator %+v, budgets %+v and %d suspensions; want %s on %+v, %+v and none",
@@ -265,18 +234,18 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 
 func TestARegistrationDeadlineTheTreeLifecycleRefusesIsTriedAgainAtTheProbeInterval(t *testing.T) {
 	t.Parallel()
-	store := &epochStore{epoch: 1}
+	store := &lifecycleStore{}
 	h := lifecycleHarness(t, store, queuedClaim())
 	h.reach(StateRegistered)
 	store.reserved = true
 	h.advance(deadline)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantState(StateRegistered)
 
 	store.reserved = false
 	h.advance(testProbe)
 
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	h.wantCalls("Resume", 1)
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
@@ -313,7 +282,7 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &epochStore{epoch: 1}
+			store := &lifecycleStore{}
 			h := lifecycleHarness(t, store, queuedClaim())
 			tc.reach(h)
 			generation := h.generation()
@@ -321,7 +290,7 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 
 			tc.retire(h)
 
-			h.wantCalls("Suspend", 1)
+			h.wantCalls("Stop", 1)
 			h.wantCalls("Resume", 0)
 			left := h.claim()
 			if left.State != StateLaunching || left.Locator != nil || left.Generation != generation || left.Budgets != tc.left {
@@ -364,61 +333,6 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 			}
 		})
 	}
-}
-
-func TestASuspensionOfARelaunchWaitingForTheStoreSuspendsTheClaimAtItsRetry(t *testing.T) {
-	t.Parallel()
-	store := &epochStore{epoch: 1}
-	h := lifecycleHarness(t, store, queuedClaim())
-	h.reach(StateRegistered)
-	h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing})
-	h.m.deps.Runtime = &unansweredSuspend{Runtime: h.rt, store: store, checks: 1}
-	h.advance(deadline)
-	h.wantState(StateLaunching)
-
-	if err := h.handleWithoutPanic(RequestSuspend{Claim: h.token, Reason: "drain", By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the operator's suspend of the waiting relaunch = %v, want it held", err)
-	}
-	h.advance(testProbe)
-
-	c := h.claim()
-	if c.State != StateSuspended || c.SuspendedBy != SuspendedByOperator || c.Locator != nil {
-		t.Fatalf("after the retry the claim is %s by %q with locator %+v, want suspended by the operator with none", c.State, c.SuspendedBy, c.Locator)
-	}
-	if p := c.Pending; p == nil || p.Phase != phase.Implementing {
-		t.Errorf("the operator's suspension left the pending task %+v, want the phase's task kept", p)
-	}
-	h.wantCalls("Suspend", 1)
-	h.wantCalls("Resume", 0)
-}
-
-func TestADaemonSuspensionOfARelaunchWaitingForTheStoreRetiresThePhasesTask(t *testing.T) {
-	t.Parallel()
-	store := &epochStore{epoch: 1}
-	h := lifecycleHarness(t, store, queuedClaim())
-	h.reach(StateRegistered)
-	h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing})
-	h.m.deps.Runtime = &unansweredSuspend{Runtime: h.rt, store: store, checks: 1}
-	h.advance(deadline)
-	h.wantState(StateLaunching)
-
-	if err := h.handleWithoutPanic(RequestSuspend{Claim: h.token, Reason: "the issue left the workflow", By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the daemon's suspend of the waiting relaunch = %v, want it held", err)
-	}
-	h.advance(testProbe)
-
-	c := h.claim()
-	if c.State != StateSuspended || c.SuspendedBy != SuspendedByDaemon || c.Locator != nil {
-		t.Fatalf("after the retry the claim is %s by %q with locator %+v, want suspended by the daemon with none", c.State, c.SuspendedBy, c.Locator)
-	}
-	if c.Pending != nil {
-		t.Errorf("the daemon's suspension left the pending task %+v, want the phase's task retired", c.Pending)
-	}
-	if stored := h.store.load(h.token); stored.State != StateSuspended || stored.SuspendedBy != SuspendedByDaemon || stored.Pending != nil {
-		t.Errorf("stored %s by %q with pending %+v, want suspended by the daemon with the phase's task retired", stored.State, stored.SuspendedBy, stored.Pending)
-	}
-	h.wantCalls("Suspend", 1)
-	h.wantCalls("Resume", 0)
 }
 
 type heldCheckStore struct {
@@ -527,7 +441,7 @@ func TestARegistrationDeadlineTheReleaseHoldsLogsNothingAtWarnAtAnyRetry(t *test
 		h.advance(testProbe)
 	}
 
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantState(StateRegistered)
 	debug := slog.LevelDebug
 	if got := h.records.levels(timerLine); !slices.Equal(got, []slog.Level{debug, debug, debug, debug}) {
@@ -553,7 +467,7 @@ func TestARegistrationDeadlineWhoseCheckJoinsTheReleasesWaitToAFaultLogsTheTimer
 	h.advance(deadline)
 	h.advance(testProbe)
 
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantState(StateRegistered)
 	if got := h.records.levels(timerLine); !slices.Equal(got, []slog.Level{slog.LevelError, slog.LevelError}) {
 		t.Fatalf("the timer wrote its lines at %v, want 2 at Error: one at the deadline and one at its retry, the store's fault beside the release's wait", got)
@@ -634,7 +548,7 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotWriteKeepsItsTaskAndRelaunchesAt
 	if _, ok := h.m.timers[TimerRelaunch]; !ok {
 		t.Fatalf("the unwritten launch armed %v, want the relaunch's retry", h.m.timers)
 	}
-	if stops := h.calls("Suspend"); len(stops) != 2 || stops[0].Locator != retired || stops[1].Locator != retired {
+	if stops := h.calls("Stop"); len(stops) != 2 || stops[0].Locator != retired || stops[1].Locator != retired {
 		t.Errorf("stopped %+v, want the retired process stopped by the retirement and again by the launch that let it go", stops)
 	}
 	if lines := h.logs.lines("the launch could not be written; trying it again at the probe interval"); len(lines) != 1 {
@@ -664,14 +578,14 @@ type failingWritesSuspend struct {
 	store *memStore
 }
 
-func (r *failingWritesSuspend) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *failingWritesSuspend) Stop(ctx context.Context, loc runtime.Locator) error {
 	r.store.fail("PutClaim", errBoom)
-	return r.Runtime.Suspend(ctx, loc)
+	return r.Runtime.Stop(ctx, loc)
 }
 
 func TestWhatLetsAWaitingRelaunchsClaimGoDropsTheRelaunchWithItsTimer(t *testing.T) {
 	t.Parallel()
-	store := &epochStore{epoch: 1}
+	store := &lifecycleStore{}
 	h := lifecycleHarness(t, store, queuedClaim())
 	h.reach(StateRegistered)
 	h.m.deps.Runtime = &unansweredSuspend{Runtime: h.rt, store: store, checks: 1}
@@ -680,9 +594,9 @@ func TestWhatLetsAWaitingRelaunchsClaimGoDropsTheRelaunchWithItsTimer(t *testing
 		t.Fatalf("the unchecked relaunch armed %v with relaunch %t, want its retry waiting", h.m.timers, h.m.relaunch != nil)
 	}
 
-	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	if _, ok := h.m.timers[TimerRelaunch]; ok || h.m.relaunch != nil {
 		t.Errorf("after the stop the timers are %v with relaunch %t, want the retry and its relaunch both gone", h.m.timers, h.m.relaunch != nil)
 	}
@@ -690,7 +604,7 @@ func TestWhatLetsAWaitingRelaunchsClaimGoDropsTheRelaunchWithItsTimer(t *testing
 
 func TestAPromptRetirementTheTreeLifecycleRefusesIsTriedAgainAtTheNextPromptFailure(t *testing.T) {
 	t.Parallel()
-	store := &epochStore{epoch: 1}
+	store := &lifecycleStore{}
 	h := lifecycleHarness(t, store, queuedClaim())
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "the task", Phase: phase.Implementing})
@@ -700,7 +614,7 @@ func TestAPromptRetirementTheTreeLifecycleRefusesIsTriedAgainAtTheNextPromptFail
 	}
 	store.reserved = true
 	h.advance(testRPC)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	h.wantState(StateReady)
 	h.wantBudgets(Budgets{PromptFailures: testLimits().PromptFailures - 1})
 
@@ -708,7 +622,7 @@ func TestAPromptRetirementTheTreeLifecycleRefusesIsTriedAgainAtTheNextPromptFail
 	h.observe(runtime.Alive)
 	h.advance(testRPC)
 
-	h.wantCalls("Suspend", 1)
+	h.wantCalls("Stop", 1)
 	h.wantCalls("Resume", 1)
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{PromptRetires: 1})

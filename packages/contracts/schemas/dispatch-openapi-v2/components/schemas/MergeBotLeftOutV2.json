@@ -30,6 +30,7 @@
         "not_mergeable",
         "held",
         "draft",
+        "from_fork",
         "dispatch_claim_unknown_issue",
         "issue_results_not_passed",
         "issue_acceptance_not_passed",
@@ -40,7 +41,8 @@
         "waits_for_cap",
         "not_judged",
         "fact_not_read",
-        "left_staging"
+        "left_staging",
+        "cooling_down"
       ],
       "type": "string"
     }

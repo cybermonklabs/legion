@@ -1,6 +1,5 @@
+import type { LegionIssueResponse, LegionIssueWaitingOn } from "@legion/contracts";
 import type { LegionPhase } from "@legion/contracts/legion-api";
-
-import type { LegionIssueResponse, LegionIssueWaitingOn } from "../../api/types";
 import { roleStateWord } from "../dashboard/role-words";
 import { buildIssuePath } from "../refs/page-routes";
 import { CONTROL_LABELS, PHASE_WORDS } from "./page-words";
@@ -172,8 +171,8 @@ export function legionBlockOf(
   }
   if (blockers.length > 0) place.push({ keys: blockers, kind: "waits_for" });
   const roles: LegionRoleLine[] = [];
-  for (const { role, state: claim } of state.roles ?? []) {
-    const word = roleStateWord(claim);
+  for (const { role, state: claim, in_turn } of state.roles ?? []) {
+    const word = roleStateWord(claim, in_turn);
     if (word === undefined) continue;
     const own = !Object.hasOwn(ROLE_WORDS, role);
     roles.push({ name: own ? role : (ROLE_WORDS[role] ?? role), own, state: word });

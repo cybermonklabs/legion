@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 go_library(
     name = "store",
     srcs = [
+        "after_restore.go",
         "browser_sessions.go",
         "chainverifier.go",
         "github_event_subscriptions.go",
@@ -17,6 +18,7 @@ go_library(
         "session_lock.go",
         "signin_status.go",
         "store.go",
+        "testhooks.go",
         "token_issuer.go",
     ],
     embedsrcs = glob(["migrations/**"]),  # keep
@@ -24,6 +26,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/cipher/accesscount",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policyrev",
@@ -50,8 +53,11 @@ go_test(
         "guards_search_path_test.go",
         "iam_test.go",
         "identity_test.go",
+        "isolation_test.go",
+        "migrate_concurrent_test.go",
         "migrate_guard_test.go",
         "migrations_test.go",
+        "migrations_withdrawn_test.go",
         "nontransactional_runner_test.go",
         "person_signin_fold_test.go",
         "person_signin_test.go",
@@ -61,6 +67,7 @@ go_test(
         "project_standing_test.go",
         "signin_status_test.go",
         "store_test.go",
+        "testmain_test.go",
         "token_issuer_test.go",
     ],
     args = [
@@ -70,12 +77,17 @@ go_test(
     data = [":files_migrations_any"],  # keep
     embed = [":store"],
     services = ["postgres"],
+    shards = 1,  # keep
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cipher/accesscount",
         "//packages/envoy/internal/cipher/identity/google",
+        "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",
@@ -104,7 +116,6 @@ filegroup(
     name = "files_migrations_any",
     srcs = glob(["migrations/**"]),
     visibility = [
-        "//.github/ci/jobs:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/internal/cipher/enroll:__pkg__",

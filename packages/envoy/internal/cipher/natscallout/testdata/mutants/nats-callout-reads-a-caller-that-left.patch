@@ -1,0 +1,14 @@
+# nats-callout-reads-a-caller-that-left: a read that its caller left counts as a database that did not answer.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAReadCountsOnlyWhereItSaysSomethingOfTheDatabase/a_caller_that_leaves
+--- a/packages/envoy/internal/cipher/natscallout/metrics.go
++++ b/packages/envoy/internal/cipher/natscallout/metrics.go
+@@ -105,7 +105,7 @@
+ 	late := ctx.Err() != nil
+ 	return func(answered ReadResult, err error) {
+ 		switch {
+-		case late, err != nil && errors.Is(ctx.Err(), context.Canceled):
++		case late:
+ 		case errors.As(err, new(pgx.ScanArgError)):
+ 			m.CountRead(read, BadRow)
+ 		case err != nil:

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package routes
 
 import (
@@ -18,19 +20,25 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -44,15 +52,16 @@ import (
 
 // An agent's browser presents a person's own agent token as `Authorization: Bearer` on every
 // request to the page, its identity read and its document socket, and gets exactly the authority
-// the API gives that token: the identity read names the token's owner, the document socket opens
-// read-write for a token that writes and read-only for a read-only one, a page write passes the
-// login check when the owner pressed it, a token without the person scope opens neither, a cookie
-// beside the bearer decides nothing, a revoked token's sockets close at their next heartbeat, a
-// broker token's spent proof is refused as everywhere else, a document of a project the owner
-// cannot see is refused to the bearer as to the owner's cookie, and a socket of either closes at
-// its next heartbeat once the owner loses the document's project. The people sign in as production
-// signs them in, through the sign-in issuer's code flow, and the tokens are minted through the
-// route a person mints one on.
+// the API gives that token: the identity read names the token's owner, each answer to it, a
+// refusal and the document socket's 101 included, names the token's expiry in
+// Dispatch-Token-Expires, the document socket opens read-write for a token that writes and
+// read-only for a read-only one, a page write passes the login check when the owner pressed it, a
+// token without the person scope opens neither, a cookie beside the bearer decides nothing, a
+// revoked token's sockets close at their next heartbeat, a broker token's spent proof is refused as
+// everywhere else, a document of a project the owner cannot see is refused to the bearer as to the
+// owner's cookie, and a socket of either closes at its next heartbeat once the owner loses the
+// document's project. The people sign in as production signs them in, through the sign-in issuer's
+// code flow, and the tokens are minted through the route a person mints one on.
 func TestAnAgentBearerInThePage(t *testing.T) {
 	t.Parallel()
 
@@ -87,11 +96,11 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		}
 		var lines []string
 		for _, line := range routeLines(rig.logged, "/api/v1/me/documents/{id}/read") {
-			if strings.Contains(line, "method=PUT ") {
+			if accesslogtest.Field(line, "method") == http.MethodPut {
 				lines = append(lines, line)
 			}
 		}
-		if len(lines) != 1 || !strings.Contains(lines[0], "caller_kind=token ") || !strings.Contains(lines[0], "caller="+agentBearerOwner+" ") {
+		if len(lines) != 1 || accesslogtest.Field(lines[0], "caller_kind") != "token" || accesslogtest.Field(lines[0], "caller") != agentBearerOwner {
 			t.Fatalf("the page write's access-log lines are %q, want one naming the bearer: caller_kind=token caller=%s", lines, agentBearerOwner)
 		}
 
@@ -103,6 +112,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 			if cookies := header.Values("Set-Cookie"); len(cookies) != 0 {
 				t.Errorf("%s under the bearer set the cookies %q, want none", what, cookies)
 			}
+			requireTokenExpiry(t, what+" under the owner's bearer", header, token)
 		}
 	})
 
@@ -140,8 +150,13 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		rig := newAgentBearerRig(t, nil)
 		token := rig.mint(t, "a token that sets P0 alone", "p0")
 
-		if whoami := rig.serve(rig.bearerRequest(http.MethodGet, "/auth/whoami", token.Token, nil)); whoami.Code != http.StatusUnauthorized {
-			t.Fatalf("whoami under a bearer without the person scope answered %d %s, want 401", whoami.Code, whoami.Body.String())
+		readOnly := rig.mint(t, "a read-only token that acts for no person", "read")
+		for what, minted := range map[string]mintedToken{"a P0-only bearer": token, "a read-only bearer": readOnly} {
+			whoami := rig.serve(rig.bearerRequest(http.MethodGet, "/auth/whoami", minted.Token, nil))
+			if whoami.Code != http.StatusUnauthorized {
+				t.Fatalf("whoami under %s answered %d %s, want 401", what, whoami.Code, whoami.Body.String())
+			}
+			requireTokenExpiry(t, "whoami's 401 under "+what, whoami.Header(), minted)
 		}
 		if status, body := rig.refusedUpgrade(t, bearerHeader(token.Token)); status != http.StatusUnauthorized {
 			t.Fatalf("the document socket under a bearer without the person scope answered %d %s, want its upgrade refused 401", status, body)
@@ -272,7 +287,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		const token = "a-broker-token-acting-for-the-owner"
 		answer := rig.ownerBrokerToken(caller, token)
 		approveOnly, cut := answer, answer
-		approveOnly.Scope = ciphertoken.ScopeApprove
+		approveOnly.Scope = cipheroauth.ScopeApprove
 		cut.ProjectScope, cut.Scope, cut.AsOf = "read-person", "read person", "2026-11-18T09:30:00.123456Z"
 		for _, limited := range []struct {
 			name, code string
@@ -379,7 +394,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		t.Parallel()
 		fake := clocktest.New(time.Now())
 		opened := fake.Now()
-		const projectInterval = 15 * time.Second
+		const projectInterval = requestkit.RoomReadIntervalForTest
 		rig := newAgentBearerRigWithCheck(t, fake, projectInterval)
 		token := rig.mint(t, "the agent's page", "person")
 		caller := ciphertokentest.NewCaller(t)
@@ -468,6 +483,42 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		t.Run("cookie", func(t *testing.T) { writeAfterProjectLoss(t, false) })
 		t.Run("personal bearer", func(t *testing.T) { writeAfterProjectLoss(t, true) })
 	})
+}
+
+// GET /auth/whoami classifies its bearer once, so a previous shared token is warned of once a
+// request, alone and beside the owner's cookie, which the bearer outranks. The process remembers
+// PreviousTokenCallers callers and warns of each once in its window, so the row fills that memory
+// first: a caller past it is warned of at each classification, which is what counts them.
+//
+// Control: pageLogin resolving a personal token before it asks for the page's caller, which
+// classifies the bearer again, warns twice in both rows.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which the warning is written to.
+func TestAPagesPreviousSharedTokenIsWarnedOfOnceARequest(t *testing.T) {
+	const previous = "previous-shared-token"
+	tokens := sharedAgentTokens(t, "current-shared-token "+previous)
+	rig := newAgentBearerRigWithCheck(t, nil, agentBearerHeartbeat, func(options *AppContextOptions) { options.AgentTokens = tokens })
+	logged := &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+	for caller := range auth.PreviousTokenCallers {
+		request := httptest.NewRequest(http.MethodGet, agentBearerOrigin+"/auth/whoami", nil)
+		request.Header.Set("User-Agent", "remembered-"+strconv.Itoa(caller))
+		auth.MatchesSharedAgentToken(request, previous, tokens)
+	}
+	for agent, cookie := range map[string]*http.Cookie{"alone": nil, "beside-a-cookie": rig.owner} {
+		request := rig.bearerRequest(http.MethodGet, "/auth/whoami", previous, nil)
+		request.Header.Set("User-Agent", agent)
+		if cookie != nil {
+			request.AddCookie(cookie)
+		}
+		if response := rig.serve(request); response.Code != http.StatusUnauthorized {
+			t.Errorf("whoami under a previous shared token %s answered %d %s, want 401: it is no person's", agent, response.Code, response.Body.String())
+		}
+		warned := linesHolding(strings.Join(linesHolding(logged.String(), "with a previous shared agent token"), "\n"), " user_agent="+agent+" ")
+		if len(warned) != 1 {
+			t.Errorf("whoami under a previous shared token %s warned of it %d times, want once: %q", agent, len(warned), warned)
+		}
+	}
 }
 
 // An authorized HTTP edit queues for the document lock before a refused socket edit
@@ -688,7 +739,7 @@ func newAgentBearerRig(t *testing.T, fake *clocktest.Fake) *agentBearerRig {
 	return newAgentBearerRigWithCheck(t, fake, agentBearerHeartbeat)
 }
 
-func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.Duration) *agentBearerRig {
+func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.Duration, configure ...func(*AppContextOptions)) *agentBearerRig {
 	t.Helper()
 	database := storetest.Open(t)
 	issuer := oidctest.New(t)
@@ -711,7 +762,7 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		BrokerURL:      broker.Server.URL,
 		Account:        ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
 		Origins:        []string{agentBearerOrigin},
-		Replay:         dpopreplay.NewDPoPProofs(database.Pool),
+		Replay:         dpopreplay.NewArmedDPoPProofs(database.Pool, testwait.BoundArm(t)),
 		Address:        auth.ForwardedAddress,
 		ServesReadOnly: true, ServesResults: true, ServesApproveOnly: true,
 		Now: now,
@@ -720,18 +771,22 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		t.Fatalf("build the broker token verifier: %v", err)
 	}
 
-	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
+	options := AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     people,
 		Sessions:   sessions,
 		Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
-			Membership: &identity.Membership{People: people, Sessions: sessions, SignIn: flow, Rule: rule}},
+			Membership: &identity.Membership{People: people, SignIn: flow, Rule: rule}},
 		SignIn:       flow,
 		SignInRule:   rule,
 		Store:        database,
 		BrokerTokens: verifier,
 		Lifetime:     t.Context(),
-	}))
+	}
+	for _, apply := range configure {
+		apply(&options)
+	}
+	ctx, err := BuildAppContext(withDocuments(t, options))
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
@@ -743,7 +798,7 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		ctx.apiDeps.LiveSocketClock = clocktest.Held()
 		ctx.apiDeps.LiveSocketPingClock = clocktest.Held()
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	server := httptest.NewServer(handler)
 	t.Cleanup(func() { testwait.Returns(t, "the rig's HTTP server to close", server.Close) })
@@ -863,8 +918,24 @@ func (rig *agentBearerRig) makePrivate(t *testing.T, project, owner string) {
 }
 
 type mintedToken struct {
-	ID    string `json:"id"`
-	Token string `json:"token"`
+	ID        string `json:"id"`
+	Token     string `json:"token"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+func requireTokenExpiry(t *testing.T, what string, header http.Header, token mintedToken) {
+	t.Helper()
+	want, err := time.Parse(time.RFC3339Nano, token.ExpiresAt)
+	if err != nil {
+		t.Fatalf("the minted token's expires_at %q: %v", token.ExpiresAt, err)
+	}
+	values := header.Values("Dispatch-Token-Expires")
+	if len(values) != 1 {
+		t.Fatalf("%s carries Dispatch-Token-Expires %q, want the one value %s", what, values, token.ExpiresAt)
+	}
+	if got, err := time.Parse(time.RFC3339Nano, values[0]); err != nil || !got.Equal(want) {
+		t.Fatalf("%s carries Dispatch-Token-Expires %q, want the token's expiry %s", what, values[0], token.ExpiresAt)
+	}
 }
 
 func (rig *agentBearerRig) mint(t *testing.T, name string, scopes ...string) mintedToken {
@@ -907,7 +978,7 @@ func (rig *agentBearerRig) readMark(t *testing.T) *int {
 }
 
 func (rig *agentBearerRig) documentURL(document string) string {
-	return "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + document + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	return "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + document + "?" + schemapage.Query()
 }
 
 func (rig *agentBearerRig) openDocument(t *testing.T, header http.Header) (*documentPeer, string) {
@@ -948,8 +1019,8 @@ func (rig *agentBearerRig) dialDocument(t *testing.T, document string, header ht
 func (rig *agentBearerRig) ownerBrokerToken(caller *ciphertokentest.Caller, token string) ciphertoken.Introspection {
 	answer := ciphertoken.Introspection{
 		Active: true, Session: "ses_b1c2d3e4f5a6", Person: agentBearerOwner,
-		ProjectScope: ciphertoken.ProjectScopePerson, Scope: "dispatch.write",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		ProjectScope: cipheroauth.ProjectScopePerson, Scope: "dispatch.write",
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 		ValidFor: new(int64(5)),
 	}
 	rig.broker.Says(token, answer)

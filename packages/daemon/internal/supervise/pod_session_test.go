@@ -149,7 +149,7 @@ func (c clientRegistrar) KeepPodSession(ctx context.Context, s PodSession) (func
 	}
 	return c.client.KeepPodSession(ctx, cipher.PodSessionRenewal{
 		PodUID: s.PodUID, Session: s.Session, Thumbprint: s.Thumbprint, Generation: int64(s.Generation), Latest: latest,
-		Binding: s.Binding, Taken: s.Taken, Token: s.Token, After: c.timers.after, Now: s.Now, Bound: s.Bound,
+		Binding: s.Binding, Taken: s.Taken, Verified: s.Verified, Token: s.Token, After: c.timers.after, Now: s.Now, Bound: s.Bound,
 	})
 }
 
@@ -211,11 +211,11 @@ func TestANewIncarnationsFirstWriteFollowsTheOldOnesLastWrite(t *testing.T) {
 	h.rt.ScriptResume(inPod(2))
 	relaunched := make(chan error, 1)
 	go func() {
-		if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); err != nil {
+		if err := h.handle(RequestEnd{Claim: h.token}); err != nil {
 			relaunched <- err
 			return
 		}
-		if err := h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator}); err != nil {
+		if err := h.handle(RequestSpawn{Claim: h.token, Exempt: true}); err != nil {
 			relaunched <- err
 			return
 		}
@@ -306,8 +306,8 @@ func TestEachProcessRegistersAtItsLaunchGeneration(t *testing.T) {
 	h.register()
 	h.ready()
 	h.rt.ScriptResume(inPod(2))
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 	hello()
 	h.restart()
 	hello()
@@ -355,8 +355,8 @@ func TestARegistrationReadsTheClaimsCurrentGenerationWhenItIsAnswered(t *testing
 		t.Fatalf("the first process's registration reads the claim's generation as %d, want 1", got)
 	}
 	h.rt.ScriptResume(inPod(2))
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 	if got := first(); got != 2 {
 		t.Fatalf("after the relaunch the first process's registration reads the claim's generation as %d, want 2, the claim's current one", got)
 	}
@@ -408,7 +408,7 @@ func TestARegistrationKeepsTheKeyItsProcessFirstHelloNamed(t *testing.T) {
 	}
 }
 
-func TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters(t *testing.T) {
+func TestTheFirstHellosKeyStaysForItsProcessWithAndWithoutARegistrar(t *testing.T) {
 	t.Parallel()
 	const (
 		pod    = "pod-uid-9"
@@ -454,23 +454,17 @@ func TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters(t *testing.T) {
 				registered = tc.registrar.registered()
 			}
 			recorded := h.store.load(h.token).PodSessionRegistered
+			if want := (helloKey{incarnation: incarnation, thumbprint: first}); pinned != want || h.m.ProcessKey() != first {
+				t.Errorf("the machine pinned %+v and answers %q, want %+v, the key the process's first hello named", pinned, h.m.ProcessKey(), want)
+			}
+			if len(warned) != 1 || !strings.Contains(warned[0], first) {
+				t.Errorf("the machine logged %q, want one Warn naming both the first hello's key %s and the later one's %s", warned, first, second)
+			}
 			if !tc.registers {
-				if pinned != (helloKey{}) {
-					t.Errorf("the machine that registers nothing pinned %+v, want no key: no registration exists to keep one", pinned)
-				}
-				if len(warned) != 0 {
-					t.Errorf("the machine that registers nothing logged a Warn naming the later hello's key %s, want none:\n%s", second, strings.Join(warned, "\n"))
-				}
 				if len(registered) != 0 || recorded != "" {
 					t.Errorf("the machine that registers nothing registered %q and recorded %q, want neither", registered, recorded)
 				}
 				return
-			}
-			if want := (helloKey{incarnation: incarnation, thumbprint: first}); pinned != want {
-				t.Errorf("the machine with a registrar pinned %+v, want %+v, the key the process's first hello named", pinned, want)
-			}
-			if len(warned) != 1 || !strings.Contains(warned[0], first) {
-				t.Errorf("the machine with a registrar logged %q, want one Warn naming both the first hello's key %s and the later one's %s", warned, first, second)
 			}
 			if !slices.Equal(registered, []string{first}) || recorded != incarnation {
 				t.Errorf("the machine with a registrar registered %q and recorded %q, want %s once and %s", registered, recorded, first, incarnation)

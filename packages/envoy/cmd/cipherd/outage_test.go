@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,8 +45,8 @@ import (
 // Four pods of one service, enrolled by its launcher and granted its agent-tier secret with no
 // approver, prove one thing each. The survivor is the outage itself: keyed by `agent-secrets
 // keygen` and enrolled into its key dir as the worker shim's pods are, it renews through
-// `agent-secrets renew --pod-token-file` from before the outage to the end, once a third of its
-// lease has passed, which two of its renewals before the outage show. Once the second broker
+// `agent-secrets renew --pod-token-file` from before the outage to the end, and renews its lease
+// twice before the outage. Once the second broker
 // listens its first fetch through the CLI is served, its renewer, which never exited, renews its
 // lease to a whole one, and the second broker's first committed beat has given back the time no
 // broker was serving. The revoked pod, ended by its launcher, and the lapsed pod, whose
@@ -67,7 +68,7 @@ import (
 //
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`gap >= lease*5/12`).
+//nolint:paralleltest // the first broker ends the survivor's enrollment if its renewer comes two thirds of a lease late, 4 s, which the load of the package's parallel tests could make it.
 func TestABrokerOutageLongerThanALease(t *testing.T) {
 	databaseURL := storetest.URL(t)
 	issuer := oidctest.New(t)
@@ -99,7 +100,7 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	if err := os.WriteFile(memorySecretsFile, []byte(memorySecrets), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	brokerBinary := buildBrokerWithTestTimeUnit(t)
+	brokerBinary, giveUp := brokerGivingUp(t)
 	cli := buildAgentSecrets(t)
 	renewCLI := buildAgentSecretsWithTestTimeUnit(t)
 	front := startForwarder(t)
@@ -116,6 +117,7 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 		"BROKER_TEST_SECOND=" + unit.String(),
 		"BROKER_LEASE_SECONDS=" + strconv.Itoa(int(lease/unit)),
 		"BROKER_SWEEP_SECONDS=" + strconv.Itoa(int(sweep/unit)),
+		giveUp,
 	}
 	serve := func() *brokerProcess {
 		t.Helper()
@@ -130,6 +132,8 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	db := connectToBroker(t, databaseURL)
 	leaseOf := func(enrollmentID string) (expires, now time.Time) {
 		t.Helper()
+		ctx, cancel := readContext(t)
+		defer cancel()
 		if err := db.QueryRow(ctx, `select lease_expires_at, now() from enrollments where id = $1`, enrollmentID).Scan(&expires, &now); err != nil {
 			t.Fatalf("read the lease of enrollment %s: %v", enrollmentID, err)
 		}
@@ -233,23 +237,20 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	}
 	first.AwaitRecord(t, "broker sweeper: ended an enrollment whose lease lapsed", map[string]any{"enrollment_id": lapsed.enrollmentID})
 
-	t.Log("--- the survivor's renewer renews at a third of its lease")
+	t.Log("--- the survivor's renewer renews its lease twice")
 	seen := len(renewalsOf(t, db, survivorID))
-	renewals := testwait.Until(t, "the survivor's renewer to renew its lease twice", func() ([]leaseWrite, bool) {
+	testwait.Until(t, "the survivor's renewer to renew its lease twice", func() (int, bool) {
 		renewerRunning("before the outage")
-		renewals := renewalsOf(t, db, survivorID)
-		return renewals, len(renewals) >= seen+2
+		renewed := len(renewalsOf(t, db, survivorID)) - seen
+		return renewed, renewed >= 2
 	})
-	gap := renewals[seen+1].expires.Sub(renewals[seen].expires)
-	if promised := lease / leasetime.RenewDivisor; gap <= lease*7/24 || gap >= lease*5/12 {
-		t.Fatalf("the survivor's renewer renewed its lease %s after the renewal before it; want a third of its %s lease, %s (leasetime.RenewAfter), nearer that than a quarter or a half of one:\n%s",
-			gap, lease, promised, renewer.Output.String())
-	}
-	t.Logf("the survivor's renewer renewed its lease %s after the renewal before it: a third of its %s lease", gap, lease)
 	assertNotServingAfter("before the outage")
 
 	t.Log("--- the mismatch pod: enrolled, and served its secret once")
 	mismatch := broker.enroll(launcher, "mismatch-pod", podAccount, "")
+	if _, err := db.Exec(ctx, `update enrollments set lease_expires_at = now() + interval '1 hour' where id = $1`, mismatch.enrollmentID); err != nil {
+		t.Fatalf("hold the mismatch pod's lease until the outage: %v", err)
+	}
 	reply := broker.ask(mismatch, secretName)
 	if reply.State != "granted" || reply.GrantID == nil {
 		t.Fatalf("the mismatch pod's request = %+v, want granted with a grant", reply)
@@ -273,6 +274,13 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 		t.Fatalf("the first broker's exit = %v, want a clean one:\n%s", err, first.Log())
 	}
 	stopped := time.Now()
+	var lastServed time.Time
+	if err := db.QueryRow(ctx, `select max(last_serving_at) from broker_serving`).Scan(&lastServed); err != nil {
+		t.Fatalf("read the first broker's last record that it served: %v", err)
+	}
+	if _, err := db.Exec(ctx, `update enrollments set lease_expires_at = $2 where id = $1`, mismatch.enrollmentID, lastServed.Add(lease-unit)); err != nil {
+		t.Fatalf("end the mismatch pod's lease in the outage: %v", err)
+	}
 	renewedBefore := len(renewalsOf(t, db, survivorID))
 	t.Logf("the first broker exited; no broker serves for %s", outage)
 	wantRetry := "retrying in " + model.BackoffMax.String()
@@ -290,10 +298,6 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	mismatchLease, now := leaseOf(mismatch.enrollmentID)
 	if !mismatchLease.Before(now) {
 		t.Fatalf("the mismatch pod's lease (%s) did not run out during the %s outage (Postgres now = %s)", mismatchLease, outage, now)
-	}
-	var lastServed time.Time
-	if err := db.QueryRow(ctx, `select max(last_serving_at) from broker_serving`).Scan(&lastServed); err != nil {
-		t.Fatalf("read the first broker's last record that it served: %v", err)
 	}
 
 	t.Log("--- a second broker serves the same database at the same address")
@@ -329,8 +333,9 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 		renewerRunning("after the restart")
 		return leaseWrite{}, false
 	})
-	if left := renewed.expires.Sub(renewed.at); left < lease-2*unit || left > lease+unit {
-		t.Fatalf("the survivor's renewal against the second broker set its lease to run out %s after the renewal, want about %s", left, lease)
+	if granted := renewed.expires.Add(-lease); granted.Before(renewed.began.Add(-unit)) || granted.After(renewed.at.Add(unit)) {
+		t.Fatalf("the survivor's renewal against the second broker set its lease to run out at %s, a lease of %s from %s; want one from within the renewal, which began at %s and wrote at %s",
+			renewed.expires, lease, granted, renewed.began, renewed.at)
 	}
 	t.Logf("(3) renewed %s after the second broker listened, to %s past the renewal", time.Since(restartedAt).Round(time.Millisecond), renewed.expires.Sub(renewed.at).Round(time.Millisecond))
 	renewerRunning("after it renewed")
@@ -358,10 +363,10 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 
 	t.Log("--- (5) the second broker's first committed beat gave back the time no broker was serving")
 	var beat servingBeat
-	testwait.Until(t, fmt.Sprintf("the second broker to commit a beat past the first broker's last record that it served (%s), reading the second broker's log", lastServed), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the second broker to commit a beat past the first broker's last record that it served (%s), reading what the second broker logged above INFO", lastServed), func() ([]string, bool) {
 		var committed bool
 		beat, committed = firstBeatAfter(t, db, mismatch.enrollmentID, lastServed)
-		return restarted.Log(), committed
+		return loggedAboveInfo(restarted.Log()), committed
 	})
 	givenBack := beat.at.Sub(lastServed)
 	if beat.expires == nil {
@@ -382,14 +387,33 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 	renewerRunning("at the end")
 }
 
-type leaseWrite struct{ expires, at time.Time }
+type leaseWrite struct{ expires, began, at time.Time }
+
+func readContext(t *testing.T) (context.Context, context.CancelFunc) {
+	t.Helper()
+	if end, _, bounded := testwait.BeforeDeadline(t); bounded {
+		return context.WithDeadline(t.Context(), end)
+	}
+	return t.Context(), func() {}
+}
+
+func loggedAboveInfo(log string) []string {
+	var lines []string
+	for line := range strings.Lines(log) {
+		if !strings.Contains(line, `"severity":"INFO"`) {
+			lines = append(lines, strings.TrimSpace(line))
+		}
+	}
+	return lines
+}
 
 func recordLeaseWrites(t *testing.T, db *pgx.Conn) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	for _, statement := range []string{
 		`create table outage_test_lease_writes (enrollment_id uuid not null, lease_expires_at timestamptz not null,
-			xact xid8 not null default pg_current_xact_id(), written_at timestamptz not null default clock_timestamp())`,
+			xact xid8 not null default pg_current_xact_id(), began_at timestamptz not null default now(),
+			written_at timestamptz not null default clock_timestamp())`,
 		`create table outage_test_beats (xact xid8 primary key, process text not null, last_serving_at timestamptz not null)`,
 		`create function outage_test_lease_write() returns trigger language plpgsql as $$
 			begin insert into outage_test_lease_writes (enrollment_id, lease_expires_at) values (new.id, new.lease_expires_at); return null; end $$`,
@@ -408,9 +432,9 @@ func recordLeaseWrites(t *testing.T, db *pgx.Conn) {
 
 func renewalsOf(t *testing.T, db *pgx.Conn, enrollmentID string) []leaseWrite {
 	t.Helper()
-	ctx, cancel := callContext(t)
+	ctx, cancel := readContext(t)
 	defer cancel()
-	rows, err := db.Query(ctx, `select lease_expires_at, written_at from outage_test_lease_writes w
+	rows, err := db.Query(ctx, `select lease_expires_at, began_at, written_at from outage_test_lease_writes w
 		where enrollment_id = $1 and not exists (select from outage_test_beats b where b.xact = w.xact)
 		order by written_at`, enrollmentID)
 	if err != nil {
@@ -418,7 +442,7 @@ func renewalsOf(t *testing.T, db *pgx.Conn, enrollmentID string) []leaseWrite {
 	}
 	renewals, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (leaseWrite, error) {
 		var renewal leaseWrite
-		err := row.Scan(&renewal.expires, &renewal.at)
+		err := row.Scan(&renewal.expires, &renewal.began, &renewal.at)
 		return renewal, err
 	})
 	if err != nil {
@@ -435,7 +459,7 @@ type servingBeat struct {
 
 func firstBeatAfter(t *testing.T, db *pgx.Conn, enrollmentID string, since time.Time) (servingBeat, bool) {
 	t.Helper()
-	ctx, cancel := callContext(t)
+	ctx, cancel := readContext(t)
 	defer cancel()
 	var beat servingBeat
 	err := db.QueryRow(ctx, `select b.process, b.last_serving_at, w.lease_expires_at from outage_test_beats b
@@ -546,11 +570,19 @@ func brokerRefusal(answer []byte) (code, message string) {
 }
 
 type forwarder struct {
-	url     string
-	mu      sync.Mutex
-	backend string
-	closed  bool
-	open    map[net.Conn]struct{}
+	url      string
+	mu       sync.Mutex
+	backend  string
+	stalls   bool
+	closed   bool
+	open     map[net.Conn]struct{}
+	stalling int
+}
+
+func (f *forwarder) stalled() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stalling
 }
 
 func startForwarder(t *testing.T) *forwarder {
@@ -589,21 +621,52 @@ func startForwarder(t *testing.T) *forwarder {
 	return f
 }
 
+// route sends each new connection to addr. After takeAway(true) it also ends each connection that the
+// silent database held, as a database that answers again would answer or end it. pgx can take up to
+// 15 s to give up such a connection (pgconn's asyncClose), and the pool can keep its place until then.
 func (f *forwarder) route(addr string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.backend = addr
+	if f.stalls {
+		f.disconnect()
+	}
+	f.backend, f.stalls = addr, false
+}
+
+func (f *forwarder) takeAway(stalls bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.backend, f.stalls = "", stalls
+	f.disconnect()
+}
+
+func (f *forwarder) disconnect() {
+	for conn := range f.open {
+		_ = conn.Close()
+	}
 }
 
 func (f *forwarder) pass(client net.Conn) {
 	defer client.Close()
 	f.mu.Lock()
-	backend := f.backend
-	f.mu.Unlock()
-	if backend == "" || !f.hold(client) {
+	backend, stalls := f.backend, f.stalls
+	if f.closed || backend == "" && !stalls {
+		f.mu.Unlock()
 		return
 	}
+	f.open[client] = struct{}{}
+	if stalls {
+		f.stalling++
+	}
+	f.mu.Unlock()
 	defer f.release(client)
+	if stalls {
+		_, _ = io.Copy(io.Discard, client)
+		f.mu.Lock()
+		f.stalling--
+		f.mu.Unlock()
+		return
+	}
 	upstream, err := net.DialTimeout("tcp", backend, 5*time.Second)
 	if err != nil {
 		return

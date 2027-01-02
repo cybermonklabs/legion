@@ -22,7 +22,7 @@ func (st *settlement) documentRemoved(ctx context.Context) bool {
 	return removed
 }
 
-func (st *settlement) readLocked(ctx context.Context, parent context.Context) (settleStep, settleOutcome) {
+func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, state, tx := st.service, st.room, st.state, st.tx
 	latest, err := latestVersion(ctx, tx, room)
 	if err != nil {
@@ -36,21 +36,23 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 		}
 		return settleDone, st.stoppedShort(fmt.Errorf("lock document cursor: %w", err))
 	}
-	if s.afterSettleLock != nil {
-		s.afterSettleLock(room)
+	s.serviceSeams.runAfterSettleLock(room)
+	if err := st.cursor.resolved(ctx); err != nil {
+		return settleDone, st.stoppedShort(err)
 	}
 	if st.roomRefusedUpdate() {
 		return settleDone, st.endOnRefusedUpdate()
 	}
-	head, deletes, err := currentHeadAndDeletes(ctx, tx, room)
+	stored, deletes, err := currentHistoryHead(ctx, tx, room)
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
 	}
 	if s.closeStaleRoom(room, s.instanceOf(st.doc), deletes) {
 		return settleDone, st.endOnRefusedUpdate()
 	}
+	head, historyGeneration := stored.head, stored.generation
 	st.readHead = head
-	if st.cursor != nil && st.cursor.heldThrough() != head {
+	if st.cursor != nil && roomOffHistory(st.cursor.stand(), stored) {
 		outcome, err := s.catchUpRoom(ctx, tx, room, st.doc)
 		switch {
 		case err != nil:
@@ -59,20 +61,21 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 			return settleDone, st.stoppedShort(fmt.Errorf("catch the room up to the durable head: %w", errRoomReplaced))
 		case outcome == catchUpReplaced:
 			_ = tx.Rollback(ctx)
-			refusal := fmt.Errorf("%w: room %s holds the document through update %d, and the stored history was replaced under it (head %d)",
-				ErrRoomBehindHead, room, st.cursor.heldThrough(), head)
-			if parent.Err() != nil {
+			st.noteHold()
+			refusal := fmt.Errorf("%w: room %s holds the document through update %d of history generation %d, and the stored history was replaced under it (head %d, generation %d)",
+				ErrRoomBehindHead, room, st.cursor.heldThrough(), st.cursor.historyGeneration(), head, historyGeneration)
+			if st.parent.Err() != nil || onPeerReadLoop(st.parent) {
 				return settleDone, st.stoppedShort(refusal)
 			}
-			s.reloadReplacedRoom(parent, room, state, st.generation, st.doc, refusal)
+			s.reloadReplacedRoom(st.parent, room, state, st.generation, st.doc, refusal)
 			return settleDone, settleOutcome{next: settleReloaded}
 		}
-		if through := st.cursor.heldThrough(); through != head {
-			return settleDone, st.stoppedShort(fmt.Errorf("%w: room %s holds the document through update %d after its catch-up, the stored document stands at %d",
-				ErrRoomBehindHead, room, through, head))
+		if stand := st.cursor.stand(); roomOffHistory(stand, stored) {
+			return settleDone, st.stoppedShort(fmt.Errorf("%w: room %s holds the document through update %d of history generation %d after its catch-up, the stored document stands at %d, generation %d",
+				ErrRoomBehindHead, room, stand.through, stand.generation, head, historyGeneration))
 		}
 	}
-	first, err := s.readSettlementTree(state, st.doc, room, s.afterSettleAuthorsTake, false)
+	first, err := s.readSettlementTree(state, st.doc, room, false)
 	if err != nil {
 		if skipUnreadableSettlement(s.logger, room, err) {
 			return settleDone, settleOutcome{}
@@ -80,18 +83,14 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 		return settleDone, st.stoppedShort(err)
 	}
 	st.first, st.read = first, first.tree
-	if s.afterSettleTreeRead != nil {
-		s.afterSettleTreeRead(room, st.read)
-	}
+	s.serviceSeams.runAfterSettleTreeRead(room, st.read)
 	credit, err := s.settlementCredit(ctx, tx, state, room, first)
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
 	}
 	st.credit = credit
 
-	st.markdown, st.offsets, st.renderErr = renderTreeWithOffsets(st.read)
-	if s.afterSettleRead != nil {
-		s.afterSettleRead(room)
-	}
+	st.markdown, st.offsets, st.layout, st.renderErr = renderTreeWithLayout(st.read)
+	s.serviceSeams.runAfterSettleRead(room)
 	return settleOn, settleOutcome{}
 }

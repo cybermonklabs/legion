@@ -1,4 +1,5 @@
 import { agentRow, listedSession, setLiveSessions } from "./agents";
+import { clicksDelivered } from "./board-drag";
 import { boxesApart } from "./layout";
 import { expect, type Locator, type Page } from "./test";
 import { centerOf, type Point } from "./touch";
@@ -116,6 +117,7 @@ export async function dragPointer(page: Page, from: Locator, to: Point) {
   } finally {
     await page.mouse.up();
   }
+  await clicksDelivered(page);
 }
 
 export async function expectPaneWidths(page: Page, leftWidth: number, rightWidth: number) {

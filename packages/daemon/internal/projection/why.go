@@ -10,19 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func whyStates(state *api.State, own []record.Issue, running map[string]struct{}, stranded []supervise.Claim,
+func whyStates(state *api.State, own []record.Issue, running map[string]struct{},
 	rows map[string]blockers.Row, facts record.LineFacts,
 ) {
-	stoppedAt := make(map[string]supervise.Claim, len(stranded))
-	for _, stopped := range stranded {
-		if named, known := stoppedAt[stopped.Issue]; known && named.Role != claim.RoleArchitect {
-			continue
-		}
-		stoppedAt[stopped.Issue] = stopped
-	}
 	inLine := make(map[string]struct{}, len(state.Admission.Waiting))
 	for _, key := range state.Admission.Waiting {
 		inLine[key] = struct{}{}
@@ -49,20 +41,26 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 	}
 	for _, issue := range own {
 		view, projected := state.Issues[issue.Key]
-		if !projected || !record.InWorkflow(issue) {
+		if !projected {
 			continue
 		}
-		stopped, stoppedClaim := stoppedAt[issue.Key]
 		_, waiting := inLine[issue.Key]
+		if waiting && issue.StoppedBy != "" && view.WaitingLine == nil {
+			view.Why = &api.WhyView{State: api.WhyWaiting, Reason: fmt.Sprintf(
+				"The stop of %s holds this issue's place. Its own authorized move to todo is required before it can take a slot.", issue.StoppedBy)}
+			state.Issues[issue.Key] = view
+			continue
+		}
+		if !record.InWorkflow(issue) {
+			continue
+		}
 		_, held := blocked[issue.Key]
 		var why *api.WhyView
 		switch {
-		case stoppedClaim:
-			why = &api.WhyView{State: api.WhyClaimStopped, Reason: claimStoppedReason(issue, stopped)}
 		case waiting:
 			reason := view.WaitingLine.Reason
 			if held {
-				waitsOn := blockers.Holds(rows, issue)
+				waitsOn := blockers.ShownHolds(rows, issue, facts)
 				if len(waitsOn) == 0 {
 					waitsOn = blocked[issue.Key]
 				}
@@ -79,7 +77,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 					break
 				}
 			}
-			links := blockers.Holds(rows, issue)
+			links := blockers.ShownHolds(rows, issue, facts)
 			why = &api.WhyView{State: api.WhyBlocked, Reason: blockedReason(cycle, facts.ChildWaits[issue.Key], links)}
 		default:
 			if _, placed := active[issue.Key]; placed {
@@ -95,7 +93,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			}
 			cause := causes[issue.Key]
 			if issue.Phase == phase.Verifying && !treeStopped(cause.Reason) {
-				why = &api.WhyView{State: api.WhyWaiting, Reason: closeWaitReason(view.CloseWait)}
+				why = &api.WhyView{State: api.WhyWaiting, Reason: verifyingReason}
 				break
 			}
 			reason, _ := heldReason(api.WhyUnlisted, cause, facts.Gates)
@@ -110,16 +108,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 }
 
 func treeStopped(reason record.HeldReason) bool {
-	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed || reason == record.HeldRootMergeRead
-}
-
-func claimStoppedReason(issue record.Issue, stopped supervise.Claim) string {
-	if stopped.Role == claim.RoleArchitect {
-		return fmt.Sprintf("Its phase is %s and its tree's architect claim is stranded at %s, so nothing will wake it.",
-			issue.Phase, stopped.State)
-	}
-	return fmt.Sprintf("Its phase is %s and its %s is stranded at %s, so nothing will wake it.",
-		issue.Phase, api.ClaimNameInIssue(stopped.Role, stopped.Token), stopped.State)
+	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed
 }
 
 func nextChangeStartWaitReason(issue record.Issue) string {
@@ -128,8 +117,7 @@ func nextChangeStartWaitReason(issue record.Issue) string {
 		(start.Base == "" && issue.DefaultBranch == "") || start.Head != "" {
 		return ""
 	}
-	return fmt.Sprintf("Its next change's start at %s waits for the final head of #%d, the merge the change's branch starts from: "+
-		"a head that the record names, or that a read of GitHub gives. The record names none.",
+	return fmt.Sprintf("The saved start for %s is missing the final head of pull request #%d.",
 		claim.IssueBranch(issue.Key), start.Number)
 }
 
@@ -170,10 +158,6 @@ func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, fact
 }
 
 var heldSentences = map[record.HeldReason]heldSentence{
-	record.HeldRootMergeRead: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
-		return "Its tree's root, " + heldBy + ", has a request for new work that waits for the daemon's read of its earlier merge, " +
-			"and the daemon starts no issue of that tree until that read places the root, or, where Legion cannot tell whether that merge happened, until a person ends the wait."
-	}},
 	record.HeldTreeClosed: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "Its tree is closed: " + heldBy + " has finished, or lingers after leaving the workflow, " +
 			"or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; " +
@@ -206,7 +190,7 @@ var heldSentences = map[record.HeldReason]heldSentence{
 
 	record.HeldTaskStopped: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
 		return "Its task was stopped, by its owner or by a failed step that had no step to return to, so no step of the task runs " +
-			"until a later version of its plan changes the task (register_plan) or, on a root, a person sets it todo; a retry of its hold starts none."
+			"until a later version of its plan changes the task (register_plan, or `dispatch plan register` by command) or, on a root, a person sets it todo; a retry of its hold starts none."
 	}},
 	record.HeldAtWork: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
 		return "It stands in a phase that keeps no admission slot, and the waiting line does not carry it: " +
@@ -275,3 +259,5 @@ func englishIssues(keys []string) string {
 	}
 	return strings.Join(keys[:len(keys)-1], ", ") + " and " + keys[len(keys)-1]
 }
+
+const verifyingReason = "It waits in verifying for Dispatch to verify its close."

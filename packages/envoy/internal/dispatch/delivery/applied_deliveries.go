@@ -9,31 +9,42 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
-	effectPullRequestHead = "pull_request_head"
-	effectAttribution     = "attribution_event"
-	effectPullRequest     = "pull_request"
-	effectRun             = "run"
-	effectRunJobs         = "run_jobs"
-	effectDeployedEvent   = "deployed_event"
-	effectDeployRecorded  = "deploy_recorded"
-	effectGitHubAuthority = "github_authority"
-	effectMergeWindow     = "merge_window"
+	effectPullRequestHead  = "pull_request_head"
+	effectPullRequestEvent = "pull_request_event"
+	effectAttribution      = "attribution_event"
+	effectPullRequest      = "pull_request"
+	effectRun              = "run"
+	effectRunJobs          = "run_jobs"
+	effectDeployedEvent    = "deployed_event"
+	effectDeployRecorded   = "deploy_recorded"
+	effectGitHubAuthority  = "github_authority"
+	effectMergeWindow      = "merge_window"
+	effectPushHandOff      = "push_hand_off"
+	effectPushLostClose    = "push_lost_close"
 )
 
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
+
+// PullRequestEventsHeardWithin is how recent a pull request delivery must be for
+// PullRequestEventsArrive to answer yes, so that an answer naming no pull request headed at its
+// commit may be held up to CommitPullHeldMost, and one naming only merged pull requests of issues up
+// to CommitPullMergedHeldMost: the events that end such a hold are arriving.
+const PullRequestEventsHeardWithin = 24 * time.Hour
 
 func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error) {
 	var arrive bool
 	if err := q.QueryRow(ctx, `
 		select exists (
 			select 1 from applied_deliveries
-			where effect = $1 and applied_at > now() - $2::interval
+			where effect in ($1, $2) and applied_at > now() - $3::interval
 		)
-	`, effectPullRequestHead, CommitPullHeldMost).Scan(&arrive); err != nil {
+	`, effectPullRequestHead, effectPullRequestEvent, PullRequestEventsHeardWithin).Scan(&arrive); err != nil {
 		return false, fmt.Errorf("read whether GitHub's pull request deliveries arrive: %w", err)
 	}
 	return arrive, nil
@@ -63,12 +74,13 @@ func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
 	if delivery == "" {
 		return true, nil
 	}
-	tag, err := tx.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
-		on conflict (delivery_id, effect) do nothing`, delivery, effect)
-	if err != nil {
-		return false, err
+	return cievents.ClaimEffect(ctx, tx, delivery, effect)
+}
+
+func queueAttributionEffect(ctx context.Context, batch *store.WriteBatch) {
+	if delivery := deliveryIDOf(ctx); delivery != "" {
+		cievents.QueueEffect(batch, delivery, effectAttribution)
 	}
-	return tag.RowsAffected() == 1, nil
 }
 
 func effectClaimed(ctx context.Context, q dbWriter, effect string) (bool, error) {
@@ -89,8 +101,15 @@ func appliedOnce(ctx context.Context, db windowDB, effect string, write func(q d
 	return appliedInTx(ctx, db, effect, write)
 }
 
+func beginWindowWrite(ctx context.Context, db windowDB) (pgx.Tx, error) {
+	if pool, ok := db.(duty.Writer); ok {
+		return duty.BeginFenced(ctx, pool, pgx.TxOptions{})
+	}
+	return db.Begin(ctx)
+}
+
 func appliedInTx(ctx context.Context, db windowDB, effect string, write func(q dbWriter) error) error {
-	tx, err := db.Begin(ctx)
+	tx, err := beginWindowWrite(ctx, db)
 	if err != nil {
 		return err
 	}

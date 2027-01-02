@@ -10,9 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -35,7 +38,7 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	client := connectWebhookBus(t, uri)
-	store, err := cistore.Open(testwait.Context(t), client.Conn, logging.New("test"), cistore.WithReplicas(1))
+	store, err := cistore.Open(testwait.Context(t), client.Conn, logging.New("test"), cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
 	}
@@ -43,7 +46,7 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 		t.Fatalf("the CI store's cache: %v", err)
 	}
 	head := contracts.CIHead{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: repairHeldCommit}
-	if err := store.Record(testwait.Context(t), contracts.CIObservation{
+	if _, err := store.Record(testwait.Context(t), contracts.CIObservation{
 		Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA,
 		AppID: contracts.GithubActionsAppID, CheckName: "build", CheckRunID: 11, SuiteID: "900",
 		Status: "completed", Conclusion: "success", StartedAt: "2026-12-20T01:00:00Z",
@@ -64,20 +67,23 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 	})
 
 	readAt := time.Date(2026, 12, 20, 1, 10, 0, 0, time.UTC)
-	publish := func(in contracts.RepairInput) uint64 {
+	send := func(reason string, envelope contracts.Envelope) uint64 {
 		t.Helper()
-		in.Repo, in.Boundary, in.BoundaryEpoch = repairRepo, 1, 1
-		in.ReadAt, readAt = readAt, readAt.Add(time.Second)
-		envelope := contracts.GithubCIRepairEnvelope(in)
 		data, err := json.Marshal(envelope)
 		if err != nil {
 			t.Fatal(err)
 		}
 		ack, err := client.JS().Publish(envelope.Topic, data)
 		if err != nil {
-			t.Fatalf("publish the %s answer: %v", in.Reason, err)
+			t.Fatalf("publish the %s answer: %v", reason, err)
 		}
 		return ack.Sequence
+	}
+	publish := func(in contracts.RepairInput) uint64 {
+		t.Helper()
+		in.Repo, in.Boundary, in.BoundaryEpoch = repairRepo, 1, 1
+		in.ReadAt, readAt = readAt, readAt.Add(time.Second)
+		return send(in.Reason, contracts.GithubCIRepairEnvelope(in))
 	}
 	run := func(id int, name, sha string) json.RawMessage {
 		return json.RawMessage(fmt.Sprintf(`{"id":%d,"name":%q,"head_sha":%q,"status":"completed","conclusion":"success",`+
@@ -88,7 +94,7 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 			`"updated_at":"2026-12-20T01:06:00Z","latest_check_runs_count":2,"app":{"id":15368}}`, id, sha))
 	}
 	listing := contracts.RepairInput{Kind: contracts.GithubCheckRun, ObjectID: 11, Attempt: 1, HeadSHA: repairHeldCommit, Reason: contracts.RepairSuiteShort,
-		Status: 200, Phase: contracts.RepairPhaseObject, ListingLast: true, ListingResult: contracts.ListingChanged, Body: run(11, "build", repairHeldCommit)}
+		Status: 200, Phase: contracts.RepairPhaseObject, ListingLast: true, Body: run(11, "build", repairHeldCommit)}
 	heldRecord := `"records":1`
 	for attempt := 1; !strings.Contains(logs.String(), heldRecord); attempt++ {
 		if attempt > 50 {
@@ -101,28 +107,29 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 			return n, n > folded
 		})
 	}
-	publish(contracts.RepairInput{Kind: contracts.GithubCheckRun, Reason: contracts.RepairReplay, Delivery: "d-replayed",
-		ReplayOf: &contracts.ReplayOf{PublishedAt: readAt, StreamEpoch: 1, StreamSeq: 1},
-		Body:     json.RawMessage(fmt.Sprintf(`{"action":"completed","check_run":%s,"repository":{"full_name":%q}}`, run(12, "lint", repairHeldCommit), repairRepo))})
+	send(contracts.RepairReplay, contractstest.Replay{Kind: contracts.GithubCheckRun, Repo: repairRepo, Delivery: "d-replayed",
+		Of:   contracts.ReplayOf{PublishedAt: readAt, StreamEpoch: 1, StreamSeq: 1},
+		Body: json.RawMessage(fmt.Sprintf(`{"action":"completed","check_run":%s,"repository":{"full_name":%q}}`, run(12, "lint", repairHeldCommit), repairRepo)),
+	}.Envelope())
 	publish(contracts.RepairInput{Kind: contracts.GithubCheckRun, ObjectID: 13, HeadSHA: repairHeldCommit, Reason: contracts.RepairReadFailed,
 		Status: 503, Phase: contracts.RepairPhaseObject})
 	publish(contracts.RepairInput{Kind: contracts.GithubCheckSuite, ObjectID: 901, HeadSHA: repairUnheldCommit, Reason: contracts.RepairColdStart,
 		Status: 200, Phase: contracts.RepairPhaseObject, BackfillStartedAt: readAt, Body: suite(901, repairUnheldCommit)})
 	publish(contracts.RepairInput{Kind: contracts.GithubCheckRun, ObjectID: 14, Attempt: 2, HeadSHA: repairHeldCommit, Reason: contracts.RepairSuiteShort,
-		Status: 200, Phase: contracts.RepairPhaseObject, ListingLast: true, ListingResult: contracts.ListingChanged, Body: run(14, "tester", repairHeldCommit)})
-	status := func(id int, context, state, createdAt, login string) map[string]any {
-		return map[string]any{"id": id, "context": context, "state": state, "description": state, "target_url": "https://example.invalid/" + context,
-			"created_at": createdAt, "creator": map[string]any{"login": login, "id": id, "type": "Bot"}}
+		Status: 200, Phase: contracts.RepairPhaseObject, ListingLast: true, Body: run(14, "tester", repairHeldCommit)})
+	status := func(id int, context, state, createdAt string) contracts.StatusListEntry {
+		return contracts.StatusListEntry{ID: new(int64(id)), Context: &context, State: &state, Description: new(&state),
+			TargetURL: new(new("https://example.invalid/" + context)), CreatedAt: &createdAt}
 	}
 	publish(contracts.RepairInput{Kind: contracts.GithubStatusKind, ObjectName: "deploy", HeadSHA: repairHeldCommit, Reason: contracts.RepairBodyOmitted,
-		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{
-			status(3002, "deploy", "success", "2026-12-20T01:07:00Z", "deployer"),
-			status(3001, "deploy", "failure", "2026-12-20T01:02:00Z", "checker"),
+		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{
+			status(3002, "deploy", "success", "2026-12-20T01:07:00Z"),
+			status(3001, "deploy", "failure", "2026-12-20T01:02:00Z"),
 		})})
 	publish(contracts.RepairInput{Kind: contracts.GithubStatusKind, ObjectName: "preview", HeadSHA: repairHeldCommit, Reason: contracts.RepairBodyOmitted,
-		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]map[string]any{
-			status(3004, "preview", "pending", "2026-12-20T01:08:00Z", "previewer"),
-			status(3003, "preview", "success", "2026-12-20T01:03:00Z", "previewer-2"),
+		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{
+			status(3004, "preview", "pending", "2026-12-20T01:08:00Z"),
+			status(3003, "preview", "success", "2026-12-20T01:03:00Z"),
 		})})
 	publish(contracts.RepairInput{Kind: contracts.GithubStatusKind, ObjectName: "deploy", HeadSHA: repairHeldCommit, Reason: contracts.RepairBodyOmitted,
 		Status: 200, Phase: contracts.RepairPhaseObject})

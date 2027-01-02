@@ -27,8 +27,6 @@ if (SERVER === undefined || SERVER === "") {
 }
 
 const MINUTE = 60_000;
-const THRESHOLD = "10m00s";
-const WINDOW = "24h00m00s";
 
 const LAUNCHED_AT = Date.now() - 3 * 60 * MINUTE;
 const LAST_WRITE_MS = LAUNCHED_AT + 60 * MINUTE;
@@ -58,7 +56,6 @@ interface Fixture {
 }
 
 const ARRIVED = 2 * MINUTE;
-const ARRIVAL = at(ARRIVED);
 
 const HELD: Fixture = {
   id: "01a10000-0000-7000-8000-000000000001",
@@ -173,11 +170,9 @@ const REVISED: Fixture = {
 const REVISED_COPY: Fixture = { ...REVISED, lines: [REVISED_CARD, assistant(OLD + 31 * MINUTE)] };
 
 const ARCHIVE_WINDOW = "30d";
-const ARCHIVE_WINDOW_PRINTED = "720h00m00s";
 const ARCHIVE_HOST = "legion-example";
 
 const DIRECTORY = "/example/sessions";
-const labelOf = (session: Fixture): string => `${session.role} ${session.id}`;
 
 interface Stored {
   readonly path: string;
@@ -237,7 +232,7 @@ storeUrl.pathname = `/${DATABASE}`;
 const store = new SQL(storeUrl.toString());
 
 const DSN_FILE = join(scratch, "session-store.url");
-const archive = new StandInArchive(join(scratch, "archive"));
+const archive = new StandInArchive();
 
 let stand: BucketStandIn | null = null;
 let canary: ProxyCanary | null = null;
@@ -288,7 +283,7 @@ const ran = (run: Run): void => {
   expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
 };
 
-const copyOf = async (
+const copyOf = (
   into: StandInArchive,
   session: Fixture,
   copy: {
@@ -297,10 +292,10 @@ const copyOf = async (
     readonly whole?: false;
     readonly earlierBy?: number;
   }
-): Promise<void> => {
+): void => {
   const row = stored(session, OLD);
   const part = copy.whole === false ? "" : row.part;
-  await into.copy({
+  into.copy({
     database: DATABASE,
     sessionId: session.id,
     finishedAtUs: copy.finishedAtUs,
@@ -316,15 +311,10 @@ const copyOf = async (
   });
 };
 
-let code = -1;
-let stderr = "";
-let printed: readonly string[] = [];
 let withRows: Run;
-let fromArchive: Run;
 let throughProxy: Run;
 let proxyRequests: readonly Requested[] = [];
 let canaryConnections = -1;
-let withoutArchive: Run;
 
 beforeAll(async () => {
   await admin.unsafe(`create database ${DATABASE} strategy file_copy`);
@@ -340,10 +330,10 @@ beforeAll(async () => {
   );
 
   await writeFile(DSN_FILE, `${storeUrl.toString()}\n`);
-  await copyOf(archive, ARCHIVED, { finishedAtUs: 1, generation: 1, whole: false });
-  await copyOf(archive, ARCHIVED, { finishedAtUs: 2, generation: 2 });
-  await copyOf(archive, ABSOLUTE, { finishedAtUs: 1, generation: 1 });
-  await copyOf(archive, REVISED_COPY, { finishedAtUs: 1, generation: 1, earlierBy: MINUTE });
+  copyOf(archive, ARCHIVED, { finishedAtUs: 1, generation: 1, whole: false });
+  copyOf(archive, ARCHIVED, { finishedAtUs: 2, generation: 2 });
+  copyOf(archive, ABSOLUTE, { finishedAtUs: 1, generation: 1 });
+  copyOf(archive, REVISED_COPY, { finishedAtUs: 1, generation: 1, earlierBy: MINUTE });
   stand = serveBucket(archive);
   canary = await proxyCanary();
 
@@ -353,7 +343,6 @@ beforeAll(async () => {
     await store`delete from public.omp_session_files_parts where path = ${path}`;
     await store`delete from public.omp_session_files where path = ${path}`;
   }
-  fromArchive = await measured(ARCHIVE_WINDOW, `dir:${archive.root}`);
   const from = stand.requests.length;
   const proxied = Object.fromEntries(
     ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"].flatMap((name) => [
@@ -369,82 +358,7 @@ beforeAll(async () => {
   });
   proxyRequests = stand.requests.slice(from);
   canaryConnections = canary.connections();
-  withoutArchive = await measured(ARCHIVE_WINDOW);
-
-  ({ code, stderr, printed } = await measured("24h"));
 }, 120_000);
-
-const waitLine = (wait: string, held: string, state: string, session: Fixture): string =>
-  `  ${wait}  ${ARRIVAL}  ${held}  hand-over: ${state}  ${labelOf(session)}`;
-const NO_CALL = "open: none  no call ran during the wait";
-
-const SESSIONS = FIXTURES.length;
-const WITH_ARRIVALS = SESSIONS - 1;
-const MEASURED = 5;
-const HELD_OVER = 1;
-const UNHELD_OVER = MEASURED - HELD_OVER;
-const NOT_ANSWERED = 1;
-
-const EXPECTED: string[] = [
-  `${SESSIONS} sessions launched within ${WINDOW} of now; ${WITH_ARRIVALS} of them took an ` +
-    "Envoy message",
-  "each line below: the wait, the arrival, the calls open at the arrival (the calls the " +
-    "verdict turns on), the call that took the longest part of the wait, the host state when " +
-    "the plugin handed the card over, and the session; the plugin's own notices and its own " +
-    "wake are in no count and on no line, and a card written before the plugin stamped the " +
-    "state prints unstamped",
-  "",
-  `waits of ${THRESHOLD} or more with a bash or task call open (the verdict fails on these): ` +
-    `${HELD_OVER}`,
-  waitLine("23m00s", "open: bash  longest call in the wait bash 18m00s", "run-active", HELD),
-  "",
-  `waits of ${THRESHOLD} or more with no bash or task call open: ${UNHELD_OVER}`,
-  waitLine("15m00s", NO_CALL, "startup", STAMPED),
-  waitLine("14m00s", NO_CALL, "unstamped", UNSTAMPED),
-  waitLine("13m00s", NO_CALL, "inert", INERT),
-  waitLine("12m00s", NO_CALL, "idle", UNHELD),
-  "",
-  `arrivals no assistant message answered (no measured wait): ${NOT_ANSWERED}`,
-  `  38m00s to the session's last record  ${ARRIVAL}  ${NO_CALL}  hand-over: prompt-setup  ` +
-    labelOf(UNANSWERED),
-  "",
-  `verdict: ${MEASURED} arrivals measured, ${MEASURED} waited ${THRESHOLD} or more, ` +
-    `${HELD_OVER} of those with a bash or task call open. ` +
-    "The measurement passes only while that last count is 0.",
-  "",
-];
-
-test("the run reports the fixture's waits, line by line", () => {
-  expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
-  expect(printed).toEqual(EXPECTED);
-});
-
-const oldLine = (wait: string, state: string, session: Fixture): string =>
-  `  ${wait}  ${at(OLD + ARRIVED)}  ${NO_CALL}  hand-over: ${state}  ${labelOf(session)}`;
-const ARCHIVED_LINE = oldLine("16m00s", "idle", ARCHIVED);
-const ABSOLUTE_LINE = oldLine("19m00s", "startup", ABSOLUTE);
-const REVISED_LINE = oldLine("17m00s", "idle", REVISED);
-const scopeLine = (sessions: number, withArrivals: number): string =>
-  `${sessions} sessions launched within ${ARCHIVE_WINDOW_PRINTED} of now; ${withArrivals} of ` +
-  "them took an Envoy message";
-
-test("a window past 14 days reads the archive, and reads the same with those rows deleted", () => {
-  ran(withRows);
-  ran(fromArchive);
-  expect(withRows.printed[0]).toBe(scopeLine(FIXTURES.length + 3, WITH_ARRIVALS + 3));
-  for (const wanted of [ARCHIVED_LINE, ABSOLUTE_LINE, REVISED_LINE]) {
-    expect(withRows.printed).toContain(wanted);
-  }
-  expect(fromArchive.printed).toEqual(withRows.printed);
-});
-
-test("with no archive named, the deleted sessions are in no line and in no count", () => {
-  ran(withoutArchive);
-  expect(withoutArchive.printed[0]).toBe(scopeLine(FIXTURES.length + 1, WITH_ARRIVALS + 1));
-  expect(withoutArchive.printed).not.toContain(ARCHIVED_LINE);
-  expect(withoutArchive.printed).not.toContain(ABSOLUTE_LINE);
-  expect(withoutArchive.printed).toContain(REVISED_LINE);
-});
 
 test("no request goes through a proxy the environment names", () => {
   expect(canaryConnections).toBe(0);

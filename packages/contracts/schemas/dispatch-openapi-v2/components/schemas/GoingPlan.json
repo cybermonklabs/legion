@@ -25,15 +25,27 @@
     },
     "state": {
       "enum": [
-        "waiting"
+        "waiting",
+        "approved",
+        "done",
+        "rejected"
       ],
       "type": "string"
     },
     "summary": {
       "type": "string"
     },
+    "titles": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": "object"
+    },
     "version": {
       "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

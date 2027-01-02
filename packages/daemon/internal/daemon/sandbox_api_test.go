@@ -45,20 +45,9 @@ type issueSandboxAPI struct {
 	projected             map[string]string
 	projectSecretsOnWrite bool
 	starting              map[string]startingPod
-	hold                  func(resource string, event kubeEvent) bool
-	release               <-chan struct{}
-}
-
-func (a *issueSandboxAPI) holdWatches(release <-chan struct{}, hold func(resource string, event kubeEvent) bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.hold, a.release = hold, release
-}
-
-func heldReleaseRecord(resource string, event kubeEvent) bool {
-	meta, _ := event.Object["metadata"].(map[string]any)
-	annotations, _ := meta["annotations"].(map[string]any)
-	return resource == "sandboxes" && event.Type == "MODIFIED" && annotations[secretsReleased] != nil
+	unread                map[string]bool
+	unreadPods            map[string]bool
+	keptOrphanPod         string
 }
 
 type kubeEvent struct {
@@ -246,7 +235,7 @@ func (a *issueSandboxAPI) reconcile() {
 		}
 	}
 	for name := range a.objects["pods"] {
-		if _, live := a.objects["sandboxes"][name]; !live {
+		if _, live := a.objects["sandboxes"][name]; !live && name != a.keptOrphanPod {
 			a.deleteLocked("pods", name)
 			todo = append(todo, work{pod: name, gone: true})
 		}
@@ -716,6 +705,10 @@ func (a *issueSandboxAPI) requireServed(t *testing.T) {
 }
 
 func (a *issueSandboxAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if pod, evicting := kubeEviction(r.URL.Path); evicting && r.Method == http.MethodPost {
+		a.evict(w, r, pod)
+		return
+	}
 	resource, name, ok := kubePath(r.URL.Path)
 	if !ok {
 		a.unserved(w, r)
@@ -780,6 +773,52 @@ func kubePath(path string) (resource, name string, ok bool) {
 	return "", "", false
 }
 
+// kubeEviction reads the path of a pod's eviction subresource, which the daemon posts to evict a pod.
+func kubeEviction(path string) (pod string, ok bool) {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	for i, part := range parts {
+		if part != "namespaces" || i+2 >= len(parts) {
+			continue
+		}
+		rest := parts[i+2:]
+		if len(rest) == 3 && rest[0] == "pods" && rest[2] == "eviction" {
+			return rest[1], true
+		}
+		return "", false
+	}
+	return "", false
+}
+
+// evict serves an eviction as the API server does with no disruption budget: the pod of that name
+// goes when the eviction's UID precondition names it, a 409 answers another UID and a 404 no pod.
+func (a *issueSandboxAPI) evict(w http.ResponseWriter, r *http.Request, name string) {
+	var eviction struct {
+		DeleteOptions *metav1.DeleteOptions `json:"deleteOptions"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&eviction); err != nil && err != io.EOF {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	a.mu.Lock()
+	object, ok := a.objects["pods"][name]
+	if !ok {
+		a.mu.Unlock()
+		kubeStatus(w, http.StatusNotFound, metav1.StatusReasonNotFound)
+		return
+	}
+	meta, _ := object["metadata"].(map[string]any)
+	if o := eviction.DeleteOptions; o != nil && o.Preconditions != nil && o.Preconditions.UID != nil && string(*o.Preconditions.UID) != meta["uid"] {
+		a.mu.Unlock()
+		kubeStatus(w, http.StatusConflict, metav1.StatusReasonConflict)
+		return
+	}
+	a.deleteLocked("pods", name)
+	a.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: "Success", Code: http.StatusCreated})
+}
+
 func kubeStatus(w http.ResponseWriter, code int, reason metav1.StatusReason) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
@@ -807,7 +846,12 @@ func (a *issueSandboxAPI) list(w http.ResponseWriter, r *http.Request, kind kube
 func (a *issueSandboxAPI) get(w http.ResponseWriter, kind kubeResource, name string) {
 	a.mu.Lock()
 	object, ok := a.objects[kind.resource][name]
+	unread := a.unread[name] || kind.resource == "pods" && a.unreadPods[name]
 	a.mu.Unlock()
+	if unread {
+		kubeStatus(w, http.StatusForbidden, metav1.StatusReasonForbidden)
+		return
+	}
 	if !ok {
 		kubeStatus(w, http.StatusNotFound, metav1.StatusReasonNotFound)
 		return
@@ -921,6 +965,12 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 				held, key, found := podTemplateMetadataAt(spec, op.Path)
 				if value, ok := held[key]; !found || !ok || value != op.Value {
 					http.Error(w, "stale patch: "+op.Path, http.StatusConflict)
+					return
+				}
+			case op.Op == "test" && strings.HasPrefix(op.Path, "/metadata/labels/"):
+				labels, _ := meta["labels"].(map[string]any)
+				if value, ok := labels[kubePointer(strings.TrimPrefix(op.Path, "/metadata/labels/"))]; !ok || value != op.Value {
+					kubeStatus(w, http.StatusUnprocessableEntity, metav1.StatusReasonInvalid)
 					return
 				}
 			case op.Op == "test":
@@ -1131,16 +1181,6 @@ func (a *issueSandboxAPI) watch(w http.ResponseWriter, r *http.Request, kind kub
 		case event := <-events:
 			if !kubeSelected(event.Object, selector) {
 				continue
-			}
-			a.mu.Lock()
-			hold, release := a.hold, a.release
-			a.mu.Unlock()
-			if hold != nil && hold(kind.resource, event) {
-				select {
-				case <-release:
-				case <-r.Context().Done():
-					return
-				}
 			}
 			if !write(event) {
 				return

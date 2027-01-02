@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/entries.go b/packages/envoy/internal/fanout/slice/entries.go
+--- a/packages/envoy/internal/fanout/slice/entries.go
++++ b/packages/envoy/internal/fanout/slice/entries.go
+@@ -158,8 +158,6 @@
+ 				take(raw)
+ 			case notGiven(err):
+ 				missing = append(missing, seq)
+-			default:
+-				return err
+ 			}
+ 			return nil
+ 		})

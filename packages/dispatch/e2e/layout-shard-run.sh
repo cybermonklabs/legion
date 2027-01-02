@@ -9,10 +9,15 @@ leg=layout-shard-${BASH_REMATCH[1]}
 out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel did not set the test outputs directory}
 export DISPATCH_E2E_PG_BIN=${PGBIN:?Bazel did not supply PostgreSQL}
 export DISPATCH_E2E_KEEP_LOGS=1
-scratch=$(mktemp -d /tmp/dispatch-layout.XXXXXXXX)
-trap 'rm -rf -- "${scratch:?}"' EXIT
+real_scratch=$(mktemp -d "${TEST_TMPDIR:?Bazel did not set the test temporary directory}/dispatch-layout.XXXXXXXX")
+scratch=${TMPDIR:?the Bun runner did not supply a short private temporary directory}/s
+trap 'rm -f -- "$scratch" || :; rm -rf -- "${real_scratch:?}"' EXIT
+ln -s -- "$real_scratch" "$scratch"
 export TMPDIR=$scratch
+export NODE_COMPILE_CACHE="$real_scratch/node-compile-cache"
 export DISPATCH_E2E_LEG_NAME=$leg
+export DISPATCH_E2E_LAYOUT_SHARD=1
+export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?}"
 export DISPATCH_E2E_LEG_ROWS_DIR="$out/rows"
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$out/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
@@ -26,7 +31,7 @@ if [[ -n ${XML_OUTPUT_FILE:-} ]]; then
 fi
 start=$SECONDS
 status=0
-env "${junit_env[@]}" node node_modules/@playwright/test/cli.js test --config=e2e/playwright.config.ts --workers=4 \
+env "${junit_env[@]}" node node_modules/@playwright/test/cli.js test --config=e2e/playwright.config.ts --workers=5 \
   --reporter="$reporters" --output="$out/test-results" "$@" || status=$?
 printf '%s\n' "$((SECONDS - start))" > "$DISPATCH_E2E_LEG_ROWS_DIR/$leg.seconds"
 for log in "$scratch"/dispatch-e2e-run-*/worker-*/log; do

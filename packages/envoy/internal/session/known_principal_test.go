@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,15 +11,15 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func storedPrincipal(t *testing.T, known *KnownSessions, sessionID string) string {
+func storedRecord(t *testing.T, known *KnownSessions, sessionID string) KnownSession {
 	t.Helper()
 	entry, err := known.watch().KV().Get(sessionID)
 	if err != nil {
@@ -28,7 +29,12 @@ func storedPrincipal(t *testing.T, known *KnownSessions, sessionID string) strin
 	if err := json.Unmarshal(entry.Value(), &record); err != nil {
 		t.Fatalf("decode %s's record %s: %v", sessionID, entry.Value(), err)
 	}
-	return record.Principal
+	return record
+}
+
+func storedPrincipal(t *testing.T, known *KnownSessions, sessionID string) string {
+	t.Helper()
+	return storedRecord(t, known, sessionID).Principal
 }
 
 func register(t *testing.T, known *KnownSessions, record KnownSession) error {
@@ -38,6 +44,18 @@ func register(t *testing.T, known *KnownSessions, record KnownSession) error {
 		t.Fatalf("admit %s's registration as %q: %v", record.SessionID, record.Principal, err)
 	}
 	return known.RecordRegistrationWithin(testwait.Context(t), admission, record, nil)
+}
+
+func seedRecord(ctx context.Context, known *KnownSessions, record KnownSession) error {
+	watcher := known.watch()
+	if watcher == nil {
+		return nil
+	}
+	return known.writeOverLeader(ctx, watcher, record.SessionID, "seed", knownWrite{kind: knownRegistration, record: record}, nil)
+}
+
+func registrationNaming(projects ...string) SessionEntry {
+	return SessionEntry{UpdatedAt: 1, CredentialAt: 1, Projects: projects}
 }
 
 func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
@@ -64,14 +82,14 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 		}
 	}
 
-	if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.first"}, Principal: person}); err != nil {
+	if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.first", "notifications.team.second"}, Principal: person}); err != nil {
 		t.Fatalf("record the registration: %v", err)
 	}
 	requirePrincipal(t, "a registration on a person's credential", person)
 
 	t.Run("an interest change, which carries no principal, keeps it", func(t *testing.T) {
 		changed := []string{"notifications.team.second"}
-		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: changed}, nil); err != nil {
+		if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return changed, true, nil }, nil, nil); err != nil {
 			t.Fatalf("record the interest change: %v", err)
 		}
 		requirePrincipal(t, "an interest change", person)
@@ -83,7 +101,7 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 	t.Run("a rewrite of unchanged content past the refresh age keeps it", func(t *testing.T) {
 		before, _ := known.Get(sessionID)
 		clock.set(clock.Now().Add(KnownSessionRefreshAge + time.Minute))
-		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: before.Topics}, nil); err != nil {
+		if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming(), false, func(context.Context) ([]string, bool, error) { return before.Topics, true, nil }, nil, nil); err != nil {
 			t.Fatalf("rewrite the record: %v", err)
 		}
 		if record, _ := known.Get(sessionID); record.LastSeen != clock.Now().UnixMilli() {
@@ -94,7 +112,7 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 
 	t.Run("a clean stop keeps it", func(t *testing.T) {
 		clock.set(clock.Now().Add(time.Minute))
-		if err := known.TouchWithin(ctx, sessionID, nil); err != nil {
+		if err := known.TouchWithin(ctx, sessionID, registrationNaming(), nil); err != nil {
 			t.Fatalf("touch: %v", err)
 		}
 		requirePrincipal(t, "a clean stop", person)
@@ -102,12 +120,12 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 
 	t.Run("a write that is no registration's keeps it, whatever principal the record carries, inside the refresh age too", func(t *testing.T) {
 		before, _ := known.Get(sessionID)
-		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: before.Topics, Principal: service, PrincipalRecorded: true}, nil); err != nil {
+		if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return before.Topics, true, nil }, nil, nil); err != nil {
 			t.Fatalf("record a write carrying another principal: %v", err)
 		}
 		requirePrincipal(t, "a write that is no registration's carrying another principal", person)
 		clock.set(clock.Now().Add(KnownSessionRefreshAge + time.Minute))
-		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: before.Topics, Principal: service, PrincipalRecorded: true}, nil); err != nil {
+		if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming(), false, func(context.Context) ([]string, bool, error) { return before.Topics, true, nil }, nil, nil); err != nil {
 			t.Fatalf("record a write carrying another principal past the refresh age: %v", err)
 		}
 		if record, _ := known.Get(sessionID); record.LastSeen != clock.Now().UnixMilli() {
@@ -122,6 +140,121 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 			t.Fatalf("record the registration: %v", err)
 		}
 		requirePrincipal(t, "a registration that proves no principal", "")
+	})
+}
+
+func TestOnlyARegistrationCreatesAKnownSessionRecord(t *testing.T) {
+	t.Parallel()
+	const person = "ada@example.com"
+	known := openKnown(t, stillNow())
+	ctx := context.Background()
+	leader := func(t *testing.T, sessionID string) bus.LeaderEntry {
+		t.Helper()
+		stored, err := known.watch().KV().ReadFromLeader(ctx, sessionID)
+		if err != nil {
+			t.Fatalf("read %s's record from the bucket's leader: %v", sessionID, err)
+		}
+		return stored
+	}
+	read := func(t *testing.T, sessionID string) (KnownSession, bool) {
+		t.Helper()
+		record, found, err := known.Read(ctx, sessionID)
+		if err != nil {
+			t.Fatalf("read %s from the bucket's leader: %v", sessionID, err)
+		}
+		return record, found
+	}
+	deleted := func(t *testing.T, sessionID string) uint64 {
+		t.Helper()
+		if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.deleted"}, Principal: person}); err != nil {
+			t.Fatalf("record the registration: %v", err)
+		}
+		if err := known.watch().KV().Legacy().Delete(sessionID); err != nil {
+			t.Fatalf("delete %s's record: %v", sessionID, err)
+		}
+		marker := leader(t, sessionID)
+		if marker.Kind != bus.LeaderMarker {
+			t.Fatalf("control: the leader holds a message of kind %d for %s after the delete; the case needs its delete marker", marker.Kind, sessionID)
+		}
+		return marker.Revision
+	}
+	holdInCopy := func(t *testing.T, sessionID string, revision uint64) {
+		t.Helper()
+		watcher := known.watch()
+		_, epoch := watcher.Handle()
+		known.mu.Lock()
+		known.records.Put(watcher, epoch, sessionID, newKnownRow(KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.held"}, LastSeen: time.Now().UnixMilli(), Principal: person, PrincipalRecorded: true}, kvchunk.Layout{}), revision+1000)
+		known.mu.Unlock()
+		if _, ok := known.Get(sessionID); !ok {
+			t.Fatalf("control: the copy holds no record of %s; the case needs it held", sessionID)
+		}
+	}
+	for _, row := range []struct {
+		name, sessionID string
+		prepare         func(t *testing.T, sessionID string)
+		write           func(sessionID string) error
+	}{
+		{"case: an interest change of a session that never registered writes nothing", "ses_create_never",
+			func(*testing.T, string) {},
+			func(sessionID string) error {
+				return known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return []string{"notifications.team.never"}, true, nil }, nil, nil)
+			}},
+		{"case: an interest change of a session whose record was deleted writes nothing", "ses_create_deleted",
+			func(t *testing.T, sessionID string) { deleted(t, sessionID) },
+			func(sessionID string) error {
+				return known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
+					return []string{"notifications.team.deleted-changed"}, true, nil
+				}, nil, nil)
+			}},
+		{"case: a clean stop of a session the copy holds and the stream holds no message for writes nothing", "ses_create_touch_absent",
+			func(t *testing.T, sessionID string) { holdInCopy(t, sessionID, 0) },
+			func(sessionID string) error { return known.TouchWithin(ctx, sessionID, registrationNaming(), nil) }},
+		{"case: a clean stop of a session the copy holds and whose record was deleted writes nothing", "ses_create_touch_deleted",
+			func(t *testing.T, sessionID string) { holdInCopy(t, sessionID, deleted(t, sessionID)) },
+			func(sessionID string) error { return known.TouchWithin(ctx, sessionID, registrationNaming(), nil) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			row.prepare(t, row.sessionID)
+			before := leader(t, row.sessionID)
+			if err := row.write(row.sessionID); err != nil {
+				t.Errorf("the write answered %v; want nil", err)
+			}
+			if record, found := read(t, row.sessionID); found {
+				t.Errorf("the bucket's leader holds %+v after the write; want no record", record)
+			}
+			if after := leader(t, row.sessionID); after.Kind != before.Kind || after.Revision != before.Revision {
+				t.Errorf("the leader holds a message of kind %d at revision %d after the write; want the one before it, of kind %d at %d", after.Kind, after.Revision, before.Kind, before.Revision)
+			}
+		})
+	}
+
+	t.Run("control: an interest change and a clean stop of a session whose record the leader holds update it, keeping its principal", func(t *testing.T) {
+		const sessionID = "ses_create_held"
+		if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.held", "notifications.team.held-changed"}, Principal: person}); err != nil {
+			t.Fatalf("record the registration: %v", err)
+		}
+		registered := leader(t, sessionID).Revision
+		changed := []string{"notifications.team.held-changed"}
+		if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return changed, true, nil }, nil, nil); err != nil {
+			t.Fatalf("record the interest change: %v", err)
+		}
+		record, found := read(t, sessionID)
+		if !found || !slices.Equal(record.Topics, changed) || record.Principal != person || !record.PrincipalRecorded {
+			t.Errorf("after the interest change Read = %+v, %t; want the record naming %v and %q, recorded", record, found, changed, person)
+		}
+		changedAt := leader(t, sessionID).Revision
+		if changedAt <= registered {
+			t.Errorf("the interest change left the record at revision %d; want it written past the registration's %d", changedAt, registered)
+		}
+		if err := known.TouchWithin(ctx, sessionID, registrationNaming(), nil); err != nil {
+			t.Fatalf("touch: %v", err)
+		}
+		if record, found := read(t, sessionID); !found || record.Principal != person || !record.PrincipalRecorded {
+			t.Errorf("after the clean stop Read = %+v, %t; want the record naming %q, recorded", record, found, person)
+		}
+		if touchedAt := leader(t, sessionID).Revision; touchedAt <= changedAt {
+			t.Errorf("the clean stop left the record at revision %d; want it written past the interest change's %d", touchedAt, changedAt)
+		}
 	})
 }
 
@@ -177,7 +310,9 @@ func TestKnownSessionsReadThePrincipalTheBucketHolds(t *testing.T) {
 		if !found || record.PrincipalRecorded {
 			t.Errorf("Read = %+v, %t; want a record whose principal is not recorded", record, found)
 		}
-		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.earlier-changed"}}, nil); err != nil {
+		if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
+			return []string{"notifications.team.earlier-changed"}, true, nil
+		}, nil, nil); err != nil {
 			t.Fatalf("record the interest change: %v", err)
 		}
 		if record, _ := read(t, sessionID); record.PrincipalRecorded || record.Principal != "" {
@@ -199,7 +334,9 @@ func TestKnownSessionsReadThePrincipalTheBucketHolds(t *testing.T) {
 		if held, _ := known.Get(sessionID); held.Principal != person {
 			t.Fatalf("the copy holds %q; the test needs it behind, at %q", held.Principal, person)
 		}
-		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.stale-changed"}}, nil); err != nil {
+		if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
+			return []string{"notifications.team.stale-changed"}, true, nil
+		}, nil, nil); err != nil {
 			t.Fatalf("record the interest change: %v", err)
 		}
 		if stored := storedPrincipal(t, known, sessionID); stored != service {
@@ -253,7 +390,7 @@ func (writesRefused) Update(string, []byte, uint64) (uint64, error) {
 func behindCopy(t *testing.T, known *KnownSessions, sessionID string, topics []string, lastSeen int64, bucketPrincipal, copyPrincipal string) uint64 {
 	t.Helper()
 	value, err := json.Marshal(KnownSession{SessionID: sessionID, Topics: topics, LastSeen: lastSeen, Principal: bucketPrincipal, PrincipalRecorded: true,
-		Scope: NewKnownScope(bucketPrincipal, nil)})
+		Scope: NewKnownScope(bucketPrincipal, TokenProjects{})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +402,7 @@ func behindCopy(t *testing.T, known *KnownSessions, sessionID string, topics []s
 	_, epoch := watcher.Handle()
 	known.mu.Lock()
 	known.records.Put(watcher, epoch, sessionID, newKnownRow(KnownSession{SessionID: sessionID, Topics: topics, LastSeen: lastSeen, Principal: copyPrincipal, PrincipalRecorded: true,
-		Scope: NewKnownScope(copyPrincipal, nil)}, kvchunk.Layout{}), revision+1000)
+		Scope: NewKnownScope(copyPrincipal, TokenProjects{})}, kvchunk.Layout{}), revision+1000)
 	known.mu.Unlock()
 	if held, _ := known.Get(sessionID); held.Principal != copyPrincipal {
 		t.Fatalf("the copy holds %q; the test needs it at %q", held.Principal, copyPrincipal)
@@ -358,7 +495,9 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 		useKnownKV(t, known, leaderSilent{known.watch().KV().Legacy()})
 		const sessionID = "ses_confirm_keep_silent"
 		behindCopy(t, known, sessionID, []string{"notifications.team.keep"}, clock.UnixMilli(), service, person)
-		if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.keep-changed"}}, nil); err == nil {
+		if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
+			return []string{"notifications.team.keep-changed"}, true, nil
+		}, nil, nil); err == nil {
 			t.Errorf("an interest change whose leader read did not answer answered no error; want the read's")
 		}
 		if stored := storedPrincipal(t, known, sessionID); stored != service {
@@ -370,7 +509,9 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 		known := openKnown(t, now)
 		const sessionID = "ses_confirm_keep_answered"
 		behindCopy(t, known, sessionID, []string{"notifications.team.keep"}, clock.UnixMilli(), service, person)
-		if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.keep-changed"}}, nil); err != nil {
+		if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
+			return []string{"notifications.team.keep-changed"}, true, nil
+		}, nil, nil); err != nil {
 			t.Fatalf("record the interest change: %v", err)
 		}
 		if stored := storedPrincipal(t, known, sessionID); stored != service {
@@ -487,10 +628,10 @@ func TestKnownSessionsARegistrationThroughAStoreNotOpenRecordsNoPrincipal(t *tes
 		}
 	})
 	t.Run("control: a write through the store whose bucket is not open that is no registration", func(t *testing.T) {
-		if err := notOpen.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID}, nil); err != nil {
-			t.Errorf("RecordWithin answered %v; want nil", err)
+		if err := notOpen.ReconcileTopicsWithin(testwait.Context(t), sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil, nil); err != nil {
+			t.Errorf("ReconcileTopicsWithin answered %v; want nil", err)
 		}
-		if err := notOpen.TouchWithin(testwait.Context(t), sessionID, nil); err != nil {
+		if err := notOpen.TouchWithin(testwait.Context(t), sessionID, registrationNaming(), nil); err != nil {
 			t.Errorf("TouchWithin answered %v; want nil", err)
 		}
 	})
@@ -638,15 +779,6 @@ func TestKnownSessionsAnAdmissionKeepsAStoppedSessionsRecord(t *testing.T) {
 				}
 			}
 			if row.damaged {
-				head, err := kv.Get(row.sessionID)
-				if err != nil {
-					t.Fatalf("read the manifest: %v", err)
-				}
-				var view KnownSession
-				if err := json.Unmarshal(head.Value(), &view); err != nil {
-					t.Fatalf("decode the manifest's view: %v", err)
-				}
-				topics = view.Topics
 				chunks := kvchunktest.LiveChunkKeys(t, kv)
 				if err := kv.Delete(chunks[len(chunks)/2]); err != nil {
 					t.Fatalf("delete a chunk: %v", err)
@@ -679,9 +811,11 @@ func TestKnownSessionsAnAdmissionKeepsAStoppedSessionsRecord(t *testing.T) {
 				if held.Title != "stopped session" || !slices.Equal(held.Capabilities, []string{"steer"}) || held.LastSeen != stoppedAt.UnixMilli() || held.PrincipalRecorded {
 					t.Errorf("%s answers %q, %v, last_seen %d, principal recorded %t; want the stopped session's title, capability and last_seen %d, no principal", what, held.Title, held.Capabilities, held.LastSeen, held.PrincipalRecorded, stoppedAt.UnixMilli())
 				}
-				requireKnownTopics(t, what, store, row.sessionID, topics)
-				if got := matchedIDs(store, topics[len(topics)-1]); !slices.Contains(got, row.sessionID) {
-					t.Errorf("%s matches %v for the record's last topic; want %s counted", what, got, row.sessionID)
+				if !row.damaged {
+					requireKnownTopics(t, what, store, row.sessionID, topics)
+					if got := matchedIDs(store, topics[len(topics)-1]); !slices.Contains(got, row.sessionID) {
+						t.Errorf("%s matches %v for the record's last topic; want %s counted", what, got, row.sessionID)
+					}
 				}
 			}
 		})
@@ -767,109 +901,70 @@ func TestKnownSessionsARegistrationWritesNothingOverARecordWrittenSinceItsAdmiss
 	}
 }
 
-var errWriteUnanswered = errors.New("the write landed and its answer was lost")
-
-type writesLandUnanswered struct{ nats.KeyValue }
-
-func (h writesLandUnanswered) Update(key string, value []byte, last uint64) (uint64, error) {
-	if _, err := h.KeyValue.Update(key, value, last); err != nil {
-		return 0, err
-	}
-	return 0, errWriteUnanswered
-}
-
-func (h writesLandUnanswered) watching(inner jetstream.KeyValue) jetstream.KeyValue {
-	return landsUnansweredJS{KeyValue: inner}
-}
-
-type landsUnansweredJS struct{ jetstream.KeyValue }
-
-func (j landsUnansweredJS) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
-	if _, err := j.KeyValue.Update(ctx, key, value, last); err != nil {
-		return 0, err
-	}
-	return 0, errWriteUnanswered
-}
-
-func TestARegistrationWriteSentAgainAfterItsAnswerWasLost(t *testing.T) {
+func TestAdmissionTrustsNoKeyHolderAChunkedHeadDoesNotName(t *testing.T) {
 	t.Parallel()
-	const (
-		person  = "ada@example.com"
-		service = "example-fleet"
-	)
-	clock := time.Now()
-	now := func() time.Time { return clock }
-	revisionOf := func(t *testing.T, known *KnownSessions, sessionID string) uint64 {
-		t.Helper()
-		entry, err := known.watch().KV().Get(sessionID)
-		if err != nil {
-			t.Fatalf("read %s's record from the bucket: %v", sessionID, err)
-		}
-		return entry.Revision()
+	const ada, eve, adaKey = "person:ada@example.com", "person:eve@example.com", "ada-key-thumbprint"
+	for _, row := range []struct {
+		name      string
+		topics    int
+		chunked   bool
+		rewritten bool
+	}{
+		{"a record in one message", 10, false, false},
+		{"a chunked record whose head an earlier build wrote", 600, true, false},
+		{"a record in one message, after a rewrite that is no registration", 10, false, true},
+		{"a chunked record whose head an earlier build wrote, after a rewrite that is no registration", 600, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const sessionID = "ses_chunked_key_holder"
+			conn := kvchunktest.SmallPayloadNATS(t)
+			known := openKnownOn(t, conn, stillNow())
+			record := KnownSession{
+				SessionID: sessionID, Title: "ada's session", Topics: kvchunktest.Topics("holder", row.topics),
+				Principal: eve, KeyThumbprint: adaKey, KeyPrincipal: ada, KeyPrincipalThumbprint: adaKey,
+				ProofHash: strings.Repeat("0", 64),
+			}
+			if err := register(t, known, record); err != nil {
+				t.Fatalf("fixture: write the record: %v", err)
+			}
+			kv := rawKnown(t, conn)
+			head, err := kv.Get(sessionID)
+			if err != nil {
+				t.Fatalf("fixture: read the head: %v", err)
+			}
+			if got := kvchunk.IsManifest(head.Value()); got != row.chunked {
+				t.Fatalf("fixture: the head is a manifest: %t, want %t", got, row.chunked)
+			}
+			if row.chunked {
+				held := []byte(`"key_principal":"` + ada + `","key_principal_thumbprint":"` + adaKey + `",`)
+				if n := bytes.Count(head.Value(), held); n != 1 {
+					t.Fatalf("fixture: the head holds the key holder %d times, want once: %.400q", n, head.Value())
+				}
+				if _, err := kv.Update(sessionID, bytes.Replace(head.Value(), held, nil, 1), head.Revision()); err != nil {
+					t.Fatalf("fixture: write the earlier build's head: %v", err)
+				}
+			}
+			if row.rewritten {
+				before := storedRevision(t, known, sessionID)
+				if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return record.Topics, true, nil }, nil, nil); err != nil {
+					t.Fatalf("rewrite the record: %v", err)
+				}
+				if after := storedRevision(t, known, sessionID); after == before {
+					t.Fatalf("control: the rewrite wrote no record over revision %d", before)
+				}
+			}
+			admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, eve, nil, nil)
+			if err != nil {
+				t.Fatalf("admit eve's registration: %v", err)
+			}
+			want := ada
+			if row.chunked {
+				want = ""
+			}
+			if got := admission.KeyPrincipal(); got != want {
+				t.Fatalf("the admission names %q as the holder of ada's key; want %q", got, want)
+			}
+		})
 	}
-	admit := func(t *testing.T, known *KnownSessions, sessionID, principal string) Admission {
-		t.Helper()
-		if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.first"}, Principal: service}); err != nil {
-			t.Fatalf("record the first registration: %v", err)
-		}
-		admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal, nil, nil)
-		if err != nil {
-			t.Fatalf("admit the registration as %q: %v", principal, err)
-		}
-		return admission
-	}
-
-	t.Run("case: the first attempt landed with its answer lost", func(t *testing.T) {
-		t.Parallel()
-		known := openKnown(t, now)
-		const sessionID = "ses_retry_landed"
-		admission := admit(t, known, sessionID, service)
-		useKnownKV(t, known, writesLandUnanswered{known.watch().KV().Legacy()})
-		record := KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.second"}, Principal: service}
-		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, record, nil); !errors.Is(err, errWriteUnanswered) {
-			t.Fatalf("the first attempt answered %v; want its lost answer, %v", err, errWriteUnanswered)
-		}
-		landed := revisionOf(t, known, sessionID)
-		err := known.RecordRegistrationAgainWithin(testwait.Context(t), testwait.Context(t), admission, record, nil)
-		if !errors.Is(err, ErrRecordStands) || !errors.Is(err, ErrRecordWrittenSince) || errors.Is(err, ErrPrincipalUnrecorded) {
-			t.Fatalf("the retry answered %v; want ErrRecordStands beside ErrRecordWrittenSince, for the route's 200", err)
-		}
-		if got := revisionOf(t, known, sessionID); got != landed {
-			t.Errorf("the retry moved the record from revision %d to %d; want it left as the first attempt wrote it", landed, got)
-		}
-		if stored := storedPrincipal(t, known, sessionID); stored != service {
-			t.Errorf("the bucket's record names %q; want the registration's %q", stored, service)
-		}
-	})
-
-	t.Run("control: a record another principal's registration wrote since is left as it is", func(t *testing.T) {
-		t.Parallel()
-		known := openKnown(t, now)
-		const sessionID = "ses_retry_written_since"
-		admission := admit(t, known, sessionID, person)
-		since := behindCopy(t, known, sessionID, []string{"notifications.team.between"}, clock.UnixMilli(), service, service)
-		err := known.RecordRegistrationAgainWithin(testwait.Context(t), testwait.Context(t), admission, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.second"}, Principal: person}, nil)
-		if !errors.Is(err, ErrPrincipalUnrecorded) || !errors.Is(err, ErrRecordWrittenSince) || errors.Is(err, ErrRecordStands) {
-			t.Fatalf("the retry answered %v; want ErrPrincipalUnrecorded beside ErrRecordWrittenSince, for the route's 503", err)
-		}
-		if got := revisionOf(t, known, sessionID); got != since {
-			t.Errorf("the retry moved the record from revision %d to %d; want the record written since left as it is", since, got)
-		}
-		if stored := storedPrincipal(t, known, sessionID); stored != service {
-			t.Errorf("the bucket's record names %q; want the later registration's %q", stored, service)
-		}
-	})
-
-	t.Run("control: a retry of a write that never landed writes the record", func(t *testing.T) {
-		t.Parallel()
-		known := openKnown(t, now)
-		const sessionID = "ses_retry_unlanded"
-		admission := admit(t, known, sessionID, person)
-		if err := known.RecordRegistrationAgainWithin(testwait.Context(t), testwait.Context(t), admission, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.second"}, Principal: person}, nil); err != nil {
-			t.Fatalf("the retry answered %v; want nil", err)
-		}
-		if stored := storedPrincipal(t, known, sessionID); stored != person {
-			t.Errorf("the bucket's record names %q; want the registration's %q", stored, person)
-		}
-	})
 }

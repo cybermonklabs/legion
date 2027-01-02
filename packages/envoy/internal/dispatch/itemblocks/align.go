@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -27,14 +28,19 @@ func Align(stored []Stored, next []Block, counter int, replaced []string) ([]str
 			kept[index] = stored[match].Position
 		}
 	}
-	lower, upper := keptBounds(kept)
+	live := liveStored(stored)
+	allowReword := len(live) <= contracts.DispatchItemBlocks && len(next) <= contracts.DispatchItemBlocks
+	var lower, upper []int
+	if allowReword {
+		lower, upper = keptBounds(kept)
+	}
 	for index, block := range next {
 		if ids[index] != "" {
 			continue
 		}
 		match := untaken.take(false, block.Hash)
-		if match < 0 && !slices.Contains(replaced, block.Type) {
-			match = reworded(stored, taken, block.Type, lower[index], upper[index])
+		if match < 0 && allowReword && !slices.Contains(replaced, block.Type) {
+			match = reworded(live, taken, block.Type, lower[index], upper[index])
 		}
 		if match >= 0 {
 			taken[match] = true
@@ -65,14 +71,32 @@ func keptBounds(kept []int) (lower, upper []int) {
 	return lower, upper
 }
 
-func reworded(stored []Stored, taken []bool, nodeType string, lower, upper int) int {
-	match := -1
+type liveBlock struct {
+	index    int
+	nodeType string
+	position int
+}
+
+func liveStored(stored []Stored) []liveBlock {
+	live := make([]liveBlock, 0, min(len(stored), contracts.DispatchItemBlocks))
 	for index, block := range stored {
-		if taken[index] || block.Type != nodeType || block.Position <= lower || block.Position >= upper {
+		if block.Position >= 0 {
+			live = append(live, liveBlock{index: index, nodeType: block.Type, position: block.Position})
+		}
+	}
+	return live
+}
+
+func reworded(live []liveBlock, taken []bool, nodeType string, lower, upper int) int {
+	match := -1
+	bestPos := 0
+	for _, block := range live {
+		if taken[block.index] || block.nodeType != nodeType || block.position <= lower || block.position >= upper {
 			continue
 		}
-		if match < 0 || block.Position < stored[match].Position {
-			match = index
+		if match < 0 || block.position < bestPos {
+			match = block.index
+			bestPos = block.position
 		}
 	}
 	return match

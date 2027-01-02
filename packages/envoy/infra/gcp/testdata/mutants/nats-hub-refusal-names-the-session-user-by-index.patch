@@ -1,0 +1,14 @@
+# nats-hub-refusal-names-the-session-user-by-index: the hub's protected-subject refusal of the session user names it as an entry of users, users[<i>], in place of sessionUser.
+# package: ./infra/gcp/
+# must fail: TestTheHubRefusalNamesItsOwnUsersByTheirPaths/session-user
+--- a/packages/envoy/infra/core/hub_users.go
++++ b/packages/envoy/infra/core/hub_users.go
+@@ -250,8 +250,6 @@
+ 		switch user.Label {
+ 		case "listener":
+ 			input, where = listenerPath, listenerPath
+-		case "sessionUser":
+-			input, where = "sessionUser", "sessionUser"
+ 		}
+ 		return InputErrorf(input, "%s: its publish rules admit %s, which every static user of the hub must be refused: deny each explicitly in publish.deny",
+ 			where, strings.Join(admitted, ", "))

@@ -2,6 +2,7 @@ package telemetry_test
 
 import (
 	"encoding/json"
+	"io/fs"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
@@ -45,6 +45,10 @@ type timelineFixture struct {
 	publish  []telemetrytest.Publish
 	stateID  string
 	stateRun string
+	// ids names the sequence the fixture's comment, hand-off and GitHub ids come from; empty
+	// gives random ids.
+	ids     string
+	idCount int
 }
 
 func newTimelineFixture(t *testing.T) *timelineFixture {
@@ -98,10 +102,20 @@ func (f *timelineFixture) issue(key, kind, when, filed, status string, labels, b
 	f.dispatch(key, kind, when, person, payload)
 }
 
+// newID answers a new id: random, or the next UUIDv5 of the sequence ids names, so two fixtures
+// that write the same steps write the same ids.
+func (f *timelineFixture) newID() string {
+	if f.ids == "" {
+		return uuid.NewString()
+	}
+	f.idCount++
+	return uuid.NewSHA1(uuid.NameSpaceURL, []byte(f.ids+"/"+strconv.Itoa(f.idCount))).String()
+}
+
 // comment adds a comment of issue with body, by actor, and answers its id.
 func (f *timelineFixture) comment(issue, when string, actor model.Actor, body string) string {
 	f.t.Helper()
-	id := uuid.NewString()
+	id := f.newID()
 	f.dispatch(issue, "comment.created", when, actor, map[string]any{"id": id, "body": body})
 	return id
 }
@@ -109,7 +123,7 @@ func (f *timelineFixture) comment(issue, when string, actor model.Actor, body st
 // handoff adds a worker's hand-off of phase, and answers its id.
 func (f *timelineFixture) handoff(issue, when, worker, phase string) string {
 	f.t.Helper()
-	id := uuid.NewString()
+	id := f.newID()
 	f.dispatch(issue, "handoff.recorded", when, session(worker), map[string]any{"handoff_id": id, "phase": phase, "version": 1})
 	return id
 }
@@ -124,8 +138,16 @@ func (f *timelineFixture) ask(issue, kind, when string, actor model.Actor, id, s
 func (f *timelineFixture) record(issue, when string, payload map[string]any) {
 	f.t.Helper()
 	f.event++
-	item, _, err := outbox.Envelope(model.Event{ID: f.event, IssueKey: &issue, Project: timelineProject, Type: "step.recorded",
-		Actor: daemon, CreatedAt: f.at(when), Payload: payload}, "")
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	stored, err := model.DecodeEventPayload(model.StepRecordedEventType, raw)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	item, _, err := telemetrytest.OutboxEnvelope(model.Event{ID: f.event, IssueKey: &issue, Project: timelineProject, Type: model.StepRecordedEventType,
+		Actor: daemon, CreatedAt: f.at(when), Payload: stored}, "")
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -181,14 +203,14 @@ func (f *timelineFixture) lane(lane string, payload map[string]any) {
 // stored route.
 func (f *timelineFixture) github(event, when string, body map[string]any) {
 	f.t.Helper()
-	f.githubAs(event, uuid.NewString(), when, body)
+	f.githubAs(event, f.newID(), when, body)
 }
 
 // githubAs is github under GitHub's delivery id delivery, which names the delivery's fact key.
 func (f *timelineFixture) githubAs(event, delivery, when string, body map[string]any) {
 	f.t.Helper()
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: body,
-		EventID: uuid.NewString(), TraceID: uuid.NewString()}, "")
+		EventID: f.newID(), TraceID: f.newID()}, "")
 	if len(items) == 0 {
 		f.t.Fatalf("the listener publishes GitHub's %s delivery nowhere", event)
 	}
@@ -237,7 +259,11 @@ func (f *timelineFixture) send(store *telemetrytest.Store) {
 
 // timelineIssues builds the fixture's six issues and answers it.
 func timelineIssues(t *testing.T) *timelineFixture {
-	f := newTimelineFixture(t)
+	return timelineIssuesOf(newTimelineFixture(t))
+}
+
+// timelineIssuesOf builds the fixture's six issues in f and answers it.
+func timelineIssuesOf(f *timelineFixture) *timelineFixture {
 	d := func(day, hm string) string { return "2026-12-" + day + "T" + hm + ":00Z" }
 
 	// The project's default assignee, the person an ask of an issue with no assignee waits on.
@@ -382,10 +408,9 @@ func timelineIssues(t *testing.T) *timelineFixture {
 	return f
 }
 
-// timelineRows answers query as legion_dispatch_reader, Dispatch's login, under its limits.
 func timelineRows(t *testing.T, store *telemetrytest.Store, query string) string {
 	t.Helper()
-	return store.Query(t, telemetrytest.DispatchReader, query)
+	return store.Query(t, telemetrytest.DispatchRows, query)
 }
 
 // changedView makes a timeline view again, as its newest migration writes it (timelineStatement),
@@ -531,13 +556,19 @@ func migrationStatement(t *testing.T, file, start string) string {
 	return statements[index]
 }
 
-// changedFeed makes the timeline migration's materialized view feed (one of events.timeline_changes'
-// feeds) again with each old text replaced by its new one, or drops it where no replacement is
-// given, as the schema login; each replacement must change the text. restore makes the view as the
-// migration writes it.
 func changedFeed(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) (restore func()) {
 	t.Helper()
 	original := timelineStatement(t, "CREATE MATERIALIZED VIEW IF NOT EXISTS events."+view+" ")
+	modify := "ALTER TABLE events." + view + " MODIFY QUERY\n"
+	var modified string
+	if files, err := telemetry.SchemaFiles.ReadDir("schema"); err != nil {
+		t.Fatal(err)
+	} else if slices.ContainsFunc(files, func(file fs.DirEntry) bool {
+		text, err := telemetry.SchemaFiles.ReadFile("schema/" + file.Name())
+		return err == nil && strings.Contains(string(text), modify)
+	}) {
+		modified = timelineStatement(t, modify)
+	}
 	schema := store.Client(telemetrytest.Schema)
 	exec := func(statement string) {
 		t.Helper()
@@ -560,5 +591,8 @@ func changedFeed(t *testing.T, store *telemetrytest.Store, view string, replacem
 		t.Helper()
 		exec("DROP VIEW IF EXISTS events." + view + " SYNC")
 		exec(original)
+		if modified != "" {
+			exec(modified)
+		}
 	}
 }

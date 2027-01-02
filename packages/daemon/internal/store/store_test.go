@@ -549,7 +549,7 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 		}
 	})
 	for i := range maxConns {
-		conn, _, err := store.pool.PG().Acquire(acquiring)
+		conn, _, err := store.pool.PG().AcquireUngated(acquiring)
 		if err != nil {
 			t.Fatalf("acquire pooled connection %d of %d: %v", i+1, maxConns, err)
 		}
@@ -774,6 +774,13 @@ const (
 const deliveryPluginContractFloorVersion = 20261223101324
 
 const coreAgentWaitVersion = 20261217084907
+
+const (
+	endedUnmergedVersion = 20261224115612
+	verifyingOverVersion = 20261224115613
+)
+
+const carriedTaskAttestationsVersion = 20261224115614
 
 var answerRecordVersions = []int{
 	20261202073000, 20261202073001, 20261202073002, 20261202073003,

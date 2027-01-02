@@ -9,9 +9,11 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"authelia.com/provider/oauth2"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -30,12 +32,14 @@ const (
 )
 
 var corpusRefusals = []corpusRefusal{
-	{oauth2.ErrInvalidGrant, "%s revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", []any{corpusPerson}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "%s's sign-in on this machine was revoked, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", []any{corpusPerson}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "%s's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`.", []any{corpusPerson}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "%s's sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`.", []any{corpusPerson}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The Google account this token was minted for no longer holds %s: another account holds that address now, and the broker takes no sign-in of the account it replaced.", []any{corpusPerson}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The machine login the subject token belongs to has ended.", nil, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The machine login has ended.", nil, "provider.go"},
+	{oauth2.ErrInvalidGrant, "The operator has ended the pod or the account that this trade comes from: trade from another pod, or with a token that was made since.", nil, "origin.go"},
+	{oauth2.ErrInvalidRequest, "The actor token was refused: %s.", []any{"the Google token names no issue time (iat)"}, "origin.go"},
 	{oauth2.ErrInvalidGrant, "Another live machine login holds the key this proof was signed with. A machine makes a key of its own.", nil, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "Another live machine login holds the key this proof was signed with. A sign-in makes a box key of its own.", nil, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "A live read token is bound to the key this proof was signed with. Make a new key.", nil, "exchange.go"},
@@ -43,6 +47,10 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names the project %s, which its person %s cannot see.", []any{corpusProject, corpusPerson}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names no project, and its person %s is a restricted member, who sees only the projects that name them.", []any{corpusPerson}, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the token's person sees the projects it names; try again.", nil, "exchange.go"},
+	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the token's person sees every public project; try again.", nil, "member_word.go"},
+	{oauth2.ErrInvalidRequest, "Send %s=true exactly once to ask for the word member of the token's rights.", []any{oauthwire.FormMember}, "member_word.go"},
+	{oauth2.ErrTemporarilyUnavailable, "Access to a project was lost while this request was decided; try again.", nil, "exchange.go"},
+	{oauth2.ErrInvalidRequest, "The sign-in names no project, and its person %s is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as '%s'.", []any{corpusPerson, oauthwire.FormProjects}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "Claim 'iss' from token names no issuer this broker's exchange takes.", nil, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.", nil, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The subject token was refused: the pod acts for %s, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project.", []any{corpusPerson}, "exchange.go"},
@@ -56,6 +64,7 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: a machine's own Google identity, which holds it until %d days after the last token minted under it expires. Trade under it as that machine, or as a person signed in on that machine with `agent-secrets login`, or ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: a machine's own Google identity, which holds it until %d days after the last token minted under it expires and may not trade under it now. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: a Kubernetes service account's pods, which hold it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: the instances of an OIDC issuer's workload account, which hold it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: a GitHub Actions workflow, which holds it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity, which holds it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Whether the machine this sign-in acts through may write under the session name could not be decided; try again.", nil, "exchange.go"},
@@ -79,6 +88,8 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidRequest, "The '%s' parameter names a time later than this trade, and a cut is a time that has passed.", []any{oauthwire.FormAsOf}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The scope '%s' narrows a token to reading, and a job entry's token is minted whole, with no scope: ask for it without that scope.", []any{oauthwire.ScopeRead}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "A Dispatch sign-in is minted whole with its approved scopes and cannot trade for '%s'.", []any{oauthwire.ScopeRead}, "exchange.go"},
+	{oauth2.ErrInvalidScope, "A result entry's run is granted the scope %s alone, and its trade may not ask for the scope %s.", []any{oauthwire.ScopeResults, oauthwire.ScopeRead}, "exchange.go"},
+	{oauth2.ErrInvalidScope, "A deploy entry's run is granted the scope %s alone, and its trade may not ask for the scope %s.", []any{oauthwire.ScopeDeploys, oauthwire.ScopeRead}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The key this read token would be bound to signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Send a DPoP-Holder proof by a key made for the token's holder, and the token is bound to that key.", nil, "../oauthstore/store.go"},
 	{oauth2.ErrInvalidRequest, "The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential.", nil, "../oauthstore/store.go"},
 }
@@ -111,6 +122,7 @@ var policyRefusals = []policyRefusal{
 	{"%w: no entry lists the service account %s", []any{exchange.ErrNoEntry, corpusAccount}, kubernetesSource},
 	{"%w: the entry of %s names the issuers %q, and its token is of %q", []any{exchange.ErrIssuerNotNamed, corpusAccount, []string{"home", "other"}, "third"}, kubernetesSource},
 	{"%w: %s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name", []any{exchange.ErrSessionFixed, corpusAccount, "legion-broker"}, kubernetesSource},
+	{"%w: %s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name", []any{exchange.ErrSessionFixed, corpusAccount, exchange.FixedSessions("example-probe>example-probe-sender")}, kubernetesSource},
 	{"%w: the registration of %s names a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusAccount, 230, corpusSessionRule}, kubernetesSource},
 	{"%w: the registration of %s names a session %s", []any{exchange.ErrSessionInvalid, corpusAccount, exchange.DaemonSessionRule}, kubernetesSource},
 	{"%w: %s ran %s, whose job is written in %s; an entry lists the workflow a job runs in", []any{exchange.ErrNoEntry, corpusRepository, corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, "cybermonklabs/actions/.github/workflows/build.yaml@refs/heads/main"}, githubSource},
@@ -119,6 +131,9 @@ var policyRefusals = []policyRefusal{
 	{"%w: the result entries of the workflow %s of %s under the ref patterns %s all match %s; list the workflow under patterns no ref matches two of", []any{exchange.ErrTwoEntries, corpusWorkflow, corpusRepository, "refs/heads/*, refs/heads/main", corpusRef}, githubSource},
 	{"%w: a run of %s on %s ran a job written in %s, and the result entry of that workflow takes it at %s: a copy at any other ref, the branch's own among them, is not the entry's workflow, since a push to that ref can change it", []any{exchange.ErrNoEntry, corpusRepository, "refs/heads/legion/INFRA-1", corpusRepository + "/" + corpusWorkflow + "@refs/heads/legion/INFRA-1", corpusRef}, githubSource},
 	{"%w: a run of %s on %s ran a job written in %s, the workflow of a result entry of %s, and a result entry takes the runs of its own repository alone", []any{exchange.ErrNoEntry, "example-org/other", "refs/heads/topic", corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, corpusRepository}, githubSource},
+	{"%w: the subject token's repository_id claim is not a canonical positive decimal string", []any{exchange.ErrClaimMissing}, githubSource},
+	{"%w: the subject token's repository_id does not match the deploy entry", []any{exchange.ErrNoEntry}, githubSource},
+	{"%w: the deploy entry of %s requires job_workflow_ref %s", []any{exchange.ErrNoEntry, corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, corpusRepository + "/.github/workflows/dispatch-record.yaml@" + corpusRef}, githubSource},
 	{"%w: the subject token's %w", []any{exchange.ErrClaimMissing, runClaimRefusal("sha")}, githubSource},
 	{"%w: the subject token's %w", []any{exchange.ErrClaimMissing, runClaimRefusal("run_id")}, githubSource},
 	{"%w: the subject token carries no email claim, so it names no account (ask for it with format=full)", []any{exchange.ErrClaimMissing}, googleMachineSource},
@@ -141,10 +156,16 @@ var policyRefusals = []policyRefusal{
 	{"%w: the subject token names no machine credential id, so it is not a machine login's token", []any{exchange.ErrClaimMissing}, policySource},
 	{"%w: the machine credential records no approver to act for", []any{exchange.ErrClaimMissing}, policySource},
 	{"%w: %s's tokens name the session %s", []any{exchange.ErrSessionMismatch, corpusAccount, "legion-broker"}, policySource},
+	{"%w: %s's tokens name the session %s", []any{exchange.ErrSessionMismatch, corpusAccount, exchange.FixedSessions("example-probe>example-probe-sender>example-probe-native")}, policySource},
+	{"%w: %s's tokens name the session %s", []any{exchange.ErrSessionMismatch, corpusRepository + "/" + corpusWorkflow, github.ResultSession(corpusRepository, corpusWorkflow)}, policySource},
+	{"%w: %s's tokens name the session %s", []any{exchange.ErrSessionNotChosen, corpusAccount, exchange.FixedSessions("example-probe>example-probe=sender,1")}, policySource},
 	{"%w: %s is listed with no session of its own, so the request names one", []any{exchange.ErrSessionRequired, corpusAccount}, policySource},
+	{"%w: %s is listed with no session of its own, so the request names one", []any{exchange.ErrSessionRequired, corpusRepository + "/" + corpusWorkflow}, policySource},
 	{"%w: %s is the account of a person's pod, whose token writes under the session its trade names, and this trade names none", []any{exchange.ErrSessionRequired, corpusAccount}, kubernetesSource},
 	{"%w: %s named a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusMachine, 230, corpusSessionRule}, policySource},
+	{"%w: %s named a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusRepository + "/" + corpusWorkflow, 230, corpusSessionRule}, policySource},
 	{"%w: %s named a session %s", []any{exchange.ErrSessionInvalid, corpusMachine, exchange.DaemonSessionRule}, policySource},
+	{"%w: %s named a session %s", []any{exchange.ErrSessionInvalid, corpusRepository + "/" + corpusWorkflow, exchange.DaemonSessionRule}, policySource},
 	{"%w: the subject token carries no %s claim", []any{exchange.ErrClaimMissing, "repository"}, policySource},
 	{"%w: the subject token's %s claim is not a non-empty string", []any{exchange.ErrClaimMissing, "sub"}, policySource},
 	{"%w: %s's entry names no project, and the request named %s", []any{exchange.ErrProjectsFixed, corpusAccount, oauthwire.JoinProjects([]string{"DSP", "INFRA"})}, policySource},
@@ -155,6 +176,10 @@ var policyRefusals = []policyRefusal{
 	{"%w: %s's machine login was decided with member kind %d", []any{exchange.ErrApproverKindUnknown, corpusPerson, int(exchange.ApproverUnknown)}, policySource},
 	{"%w: %s is a restricted member, whose machine's token is held to one project, and a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead", []any{exchange.ErrRestrictedSignIn, corpusPerson}, policySource},
 	{"the subject token was not minted for %s, which is the audience this broker accepts from %s", []any{"legion-broker", "https://kubernetes.default.svc"}, "exchange.go"},
+	{"the Google token names no issue time (iat)", nil, "origin.go"},
+	{"the Google token names no expiry (exp)", nil, "origin.go"},
+	{"the Google token's issue time (iat) is still to come", nil, "origin.go"},
+	{"the Google token lives %s from its issue, and Google issues tokens for %s at most", []any{95 * time.Minute, time.Hour}, "origin.go"},
 }
 
 var corpusCodes = map[string]*oauth2.RFC6749Error{

@@ -1,0 +1,10 @@
+--- a/packages/envoy/natsgrant/fanout_calls.go
++++ b/packages/envoy/natsgrant/fanout_calls.go
+@@ -31,6 +31,7 @@
+ 		jsAPI + "CONSUMER.DELETE.<stream>.<reader>",
+ 		jsAPI + "CONSUMER.PAUSE.<stream>.<reader>",
+ 		jsAPI + "CONSUMER.RESET.<stream>.<reader>",
++		jsAPI + "CONSUMER.LEADER.STEPDOWN.<stream>.<reader>",
+ 		jsAPI + "CONSUMER.UNPIN.<stream>.<reader>",
+ 		jsAPI + "CONSUMER.PEER.REMOVE.<stream>.<reader>",
+ 		jsAPI + "CONSUMER.PEER.EVACUATE.<stream>.<reader>",

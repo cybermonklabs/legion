@@ -1,9 +1,8 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:module_command.bzl", "go_module_command")
-load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
-load("//bazel/go:stdlib_cache.bzl", "go_stdlib_cache")
+load("//bazel/go:stdlib_cache.bzl", "go_cgo_stdlib_cache", "go_stdlib_cache")
 load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
 load(":quint_home.bzl", "quint_home")
 
@@ -13,9 +12,9 @@ exports_files(
         "bun-checkout.sh",
         "go-module-pinned.sh",
         "pins.yaml",
-        "prepush-strace/source.json",
         "race_memory.py",
         "tools.MODULE.bazel",
+        "test-docker.sh",
         "with-tools.sh",
         "zig-cc.sh",
     ],
@@ -48,8 +47,51 @@ go_sdk_tool(
 
 go_stdlib_cache(
     name = "go_stdlib_cache",
+    packages = [
+        "encoding/json",
+        "testing",
+        "testing/internal/testdeps",
+    ],
     source_program = "//tools/moves/internal/splittest:testdata/split.go",
-    visibility = ["//tools/moves:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/daemon/cmd/migration-rollback-check:__pkg__",
+        "//packages/envoy/loadtest:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+        "//packages/pi-legion:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+        "//tools/moves:__subpackages__",
+    ],
+)
+
+go_stdlib_cache(
+    name = "go_stdlib_cache_trimpath",
+    packages = ["std"],
+    trimpath = True,
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+go_cgo_stdlib_cache(
+    name = "go_cgo_stdlib_cache",
+    visibility = ["//tools/models:__subpackages__"],
+)
+
+filegroup(
+    name = "go_cgo_stdlib_zig_cache",
+    srcs = [":go_cgo_stdlib_cache"],
+    output_group = "zig_cache",
+    visibility = [
+        "//bazel:__pkg__",
+        "//bazel/go:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+        "//tools/models:__subpackages__",
+    ],
+)
+
+filegroup(
+    name = "go_cgo_stdlib_check",
+    srcs = [":go_cgo_stdlib_cache"],
+    output_group = "check",
 )
 
 go_sdk_command(
@@ -58,18 +100,12 @@ go_sdk_command(
     visibility = ["//visibility:public"],
 )
 
-# The config reloader that the NATS chart uses. Its release publishes a container, not a binary.
-go_module_proxy(
-    name = "nats_server_config_reloader_modules",
-    srcs = ["//tools:pinned_nats_server_config_reloader"],
-)
-
 go_module_command(
     name = "nats_server_config_reloader",
     srcs = ["//tools:pinned_nats_server_config_reloader"],
     gotags = ["timetzdata"],
     package = "github.com/nats-io/nack/cmd/nats-server-config-reloader",
-    proxy = ":nats_server_config_reloader_modules",
+    proxy = "@nats_config_reloader_proxy//:proxy",
     visibility = ["//visibility:public"],
     x_defs = {"main.Version": "0.24.0"},
 )
@@ -79,6 +115,14 @@ go_module_command(
     srcs = ["//tools:pinned_go_licenses"],
     package = "github.com/google/go-licenses/v2",
     proxy = "@go_module_proxy_go_licenses//:proxy",
+    visibility = ["//visibility:public"],
+)
+
+go_module_command(
+    name = "go-jsonschema",
+    srcs = ["//tools:pinned_go_jsonschema"],
+    package = "github.com/atombender/go-jsonschema",
+    proxy = "@go_jsonschema_proxy//:proxy",
     visibility = ["//visibility:public"],
 )
 
@@ -115,6 +159,19 @@ linux_tool(
 )
 
 linux_tool(
+    name = "duckdb",
+    repository = "duckdb",
+    target = "duckdb",
+)
+
+linux_tool(
+    name = "golangci_lint",
+    repository = "golangci_lint",
+    row = False,
+    target = "golangci-lint",
+)
+
+linux_tool(
     name = "helm",
     repository = "helm",
     target = "helm",
@@ -125,6 +182,13 @@ linux_tool(
     repository = "alpine_tools",
     row = False,
     target = "git",
+)
+
+linux_tool(
+    name = "curl",
+    repository = "alpine_tools",
+    row = False,
+    target = "curl",
 )
 
 linux_tool(
@@ -141,38 +205,6 @@ linux_tool(
     target = "lib",
 )
 
-genrule(
-    name = "prepush_strace",
-    srcs = [
-        "prepush-strace/hex-table.patch",
-        "prepush-strace/ioctl-const.patch",
-        "prepush-strace/next-event.patch",
-        "prepush-strace/sched-attr.patch",
-        "prepush-strace/sigreturn-unused.patch",
-        "prepush-strace/source.json",
-        "@prepush_strace_source//:strace.tar.xz",
-    ],
-    outs = ["prepush-strace/bin/strace"],
-    cmd = " ".join([
-        "bash $(execpath prepush-strace/build.sh)",
-        "$(execpath @prepush_strace_source//:strace.tar.xz)",
-        "$@",
-        "$(execpath @prepush_strace_source//:make)",
-        "$(execpath @prepush_strace_source//:make_loader)",
-        "$(execpath :zig)",
-        "$(execpath :zig-cc.sh)",
-    ]),
-    tools = [
-        "prepush-strace/build.sh",
-        "zig-cc.sh",
-        ":zig",
-        ":zig_lib",
-        "@prepush_strace_source//:make",
-        "@prepush_strace_source//:make_loader",
-    ],
-    visibility = ["//visibility:public"],
-)
-
 linux_tool(
     name = "jj",
     repository = "jj",
@@ -185,9 +217,15 @@ linux_tool(
     target = "nats-server",
 )
 
-linux_tool(
+alias(
     name = "nats_server_2_15_4",
-    repository = "nats_server",
+    actual = "@com_github_nats_io_nats_server_v2//:v2",
+    visibility = ["//visibility:public"],
+)
+
+linux_tool(
+    name = "nats_server_2_15_4_published",
+    repository = "nats_server_2_15_4_published",
     target = "nats-server",
 )
 
@@ -242,6 +280,18 @@ linux_tool(
 )
 
 linux_tool(
+    name = "oras",
+    repository = "oras",
+    target = "oras",
+)
+
+linux_tool(
+    name = "docker",
+    repository = "docker",
+    target = "docker",
+)
+
+linux_tool(
     name = "docker_compose_2_12_2",
     repository = "docker_compose_2_12_2",
     target = "docker-compose",
@@ -272,6 +322,36 @@ linux_tool(
 linux_tool(
     name = "lean_toolchain",
     repository = "lean",
+    row = False,
+    target = "toolchain",
+)
+
+linux_tool(
+    name = "lean_machcsl_r24",
+    arm64 = False,
+    repository = "lean_machcsl_r24",
+    target = "bin/lean",
+)
+
+linux_tool(
+    name = "lean_machcsl_r24_toolchain",
+    arm64 = False,
+    repository = "lean_machcsl_r24",
+    row = False,
+    target = "toolchain",
+)
+
+linux_tool(
+    name = "lean_machcsl_r26",
+    arm64 = False,
+    repository = "lean_machcsl_r26",
+    target = "bin/lean",
+)
+
+linux_tool(
+    name = "lean_machcsl_r26_toolchain",
+    arm64 = False,
+    repository = "lean_machcsl_r26",
     row = False,
     target = "toolchain",
 )
@@ -319,6 +399,13 @@ quint_home(
         ":apalache_dist",
         ":quint_evaluator",
     ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "model_quint_home_root",
+    srcs = [":model_quint_home"],
+    output_group = "home_root",
     visibility = ["//visibility:public"],
 )
 
@@ -372,7 +459,6 @@ linux_tool(
     target = "bin/node",
 )
 
-# npm and npx are links into the pinned distribution's lib/node_modules.
 linux_tool(
     name = "node_tree",
     repository = "node",
@@ -384,6 +470,18 @@ linux_tool(
     name = "yq",
     repository = "yq",
     target = "yq",
+)
+
+genrule(
+    name = "codegraph",
+    srcs = [
+        "codegraph-cli.sh",
+        "@codegraph_cli_checkout//:members.txt",
+    ],
+    outs = ["codegraph-cli/codegraph"],
+    cmd = "sed -e 's|@SELF@|_main/bazel/tools/codegraph-cli/codegraph|' -e 's|@MEMBERS@|$(rlocationpath @codegraph_cli_checkout//:members.txt)|' $(execpath codegraph-cli.sh) >$@",
+    executable = True,
+    visibility = ["//visibility:public"],
 )
 
 all_files()

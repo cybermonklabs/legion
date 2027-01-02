@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -37,8 +38,6 @@ func (g *setupEvidenceReads) FailedTargets(ctx context.Context, repo string, run
 	return g.evidence.FailedTargets(ctx, repo, run)
 }
 
-// Use the real job/artifact adapter: a step name alone cannot establish that a
-// failed-target file was absent, or that a different failed job was explained.
 func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, setupFile bool) *setupEvidenceReads {
 	t.Helper()
 	file := stagingFile(t, "staging-failed-targets.json")
@@ -65,14 +64,14 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 		steps = append(steps, map[string]any{"name": failedStep, "status": "completed", "conclusion": "failure"})
 		return map[string]any{"id": id, "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", stagingRepo, id), "name": name, "status": "completed", "conclusion": "failure", "steps": steps}
 	}
-	jobs := []any{job(501, "setup shard", setupStep), job(503, mergebot.CIOKCheck, "Judge every job of this run"), map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"}}
+	jobs := []any{job(501, "setup shard", setupStep), job(503, mergebot.CIOKCheck, "Judge every job of this run")}
 	if strings.HasPrefix(testFailure, "timeout_") {
 		timeout := job(501, "slow test", mergebot.FailedTargetsStep)
 		timeout["conclusion"] = "cancelled"
 		started := time.Unix(1, 0).UTC()
 		timeout["started_at"], timeout["completed_at"] = started, started.Add(45*time.Minute)
 		timeout["steps"] = []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "cancelled"}}
-		jobs = []any{job(503, mergebot.CIOKCheck, "Judge every job of this run"), map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"}, timeout}
+		jobs = []any{job(503, mergebot.CIOKCheck, "Judge every job of this run"), timeout}
 		if testFailure == "timeout_sibling" {
 			jobs = append(jobs, map[string]any{"name": "cancelled sibling", "check_run_url": "https://api.github.com/repos/" + stagingRepo + "/check-runs/505", "status": "completed", "conclusion": "cancelled"})
 		}
@@ -80,7 +79,7 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 			jobs = append(jobs, job(502, "test shard", mergebot.FailedTargetsStep))
 		}
 	} else if testFailure == "ci_only" {
-		jobs = []any{job(501, mergebot.CIOKCheck, setupStep), map[string]any{"name": mergebot.PrivateNamesCheck, "status": "completed", "conclusion": "success"}, map[string]any{"name": "test-arm64 (1)", "status": "completed", "conclusion": "success"}}
+		jobs = []any{job(501, mergebot.CIOKCheck, setupStep), map[string]any{"name": "test-arm64 (1)", "status": "completed", "conclusion": "success"}}
 	} else if testFailure != "" && testFailure != "outside_cancel" {
 		testJob := job(502, "test shard", mergebot.FailedTargetsStep)
 		if testFailure == "duplicate_name" {
@@ -173,9 +172,9 @@ func TestStagingSetupOnlyFailureRecoversTheSameCommitWithTheCancelBound(t *testi
 	if err != nil || hold.Count != 0 {
 		t.Fatalf("infrastructure failure acquired an unknown hold: %+v %v", hold, err)
 	}
-	cooldown, err := r.s.StagingCooldown(t.Context(), stagingRepo, st.Members)
-	if err != nil || !cooldown.Active {
-		t.Fatalf("third setup cancellation has no cooldown: %+v %v", cooldown, err)
+	cooldowns, err := r.s.StagingMemberCooldowns(t.Context(), stagingRepo, st.Members)
+	if err != nil || len(cooldowns) != len(st.Members) || slices.ContainsFunc(st.Members, func(m mergebot.Member) bool { return !cooldowns[m.Number].Active }) {
+		t.Fatalf("third setup cancellation has no cooldown for every member: %+v %v", cooldowns, err)
 	}
 	r.step(t)
 	if len(r.builder.sent) != 3 || len(r.all(t)) != 1 {
@@ -227,7 +226,6 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		recover bool
 	}{
 		{"Set up job", true},
-		// A service container that did not start: GitHub's own step, which no workflow names.
 		{"Initialize containers", true},
 		{"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", true},
 		{"Read the Go version go.work names", true},
@@ -237,23 +235,17 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		{"Write the build graph for this leg's tests that read it", true},
 		{"Read the service's settings back", true},
 		{"Check the service allows the tests' Dispatch processes", true},
-		{"Install the prepush strace recorder", true},
 		{"Stop when the queue no longer holds this run's group", true},
 		{"Run ./.github/actions/install-elan", true},
-		// The runner's closing steps, which no workflow names either.
 		{"Stop containers", true},
 		{"Complete job", true},
-		// The cleanup half of a setup step, under GitHub's "Post <step>" name.
 		{"Post Set up Bazel", true},
 		{"Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", true},
 		{"Post Run ./.github/actions/setup-bun", true},
-		// Uploads of evidence earlier steps wrote: GitHub's artifact service fails them.
 		{"Keep this leg's evidence", true},
 		{"Warn that this leg's evidence was not kept", true},
-		// A Post step is setup only where its step is, and ci-leg.sh's evidence step is the leg's own.
 		{"Post Judge this leg", false},
 		{"Keep the ordinary run's evidence", false},
-		// Steps of retired workflows and retired legs, which the bot's push run does not run.
 		{"Install pinned Quint for model replay", false},
 		{"Upload the go test events", false},
 		{"Restore the previous build", false},

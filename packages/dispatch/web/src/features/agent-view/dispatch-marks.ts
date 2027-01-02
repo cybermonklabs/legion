@@ -1,6 +1,6 @@
 import type { ThreadMessageLike } from "@assistant-ui/react";
 
-import type { Actor } from "../../api/types";
+import type { Actor } from "@legion/contracts";
 import type { PostDeletion } from "../refs/post-marks";
 
 export interface DispatchAuthor {
@@ -16,6 +16,8 @@ export interface DispatchMarks {
   readonly edited?: string;
   readonly heldSendRowKey?: string;
   readonly model?: string;
+  readonly sendAgainBody?: string;
+  readonly sendStatus?: string;
   readonly turn?: string;
   readonly withdrawnBody?: string;
 }
@@ -55,6 +57,8 @@ export function readDispatchMarks(custom: Readonly<Record<string, unknown>>): Di
     edited: typeof custom.edited === "string" ? custom.edited : undefined,
     heldSendRowKey: typeof custom.heldSendRowKey === "string" ? custom.heldSendRowKey : undefined,
     model: typeof custom.model === "string" ? custom.model : undefined,
+    sendAgainBody: typeof custom.sendAgainBody === "string" ? custom.sendAgainBody : undefined,
+    sendStatus: typeof custom.sendStatus === "string" ? custom.sendStatus : undefined,
     turn: typeof custom.turn === "string" ? custom.turn : undefined,
     withdrawnBody: typeof custom.withdrawnBody === "string" ? custom.withdrawnBody : undefined,
   };

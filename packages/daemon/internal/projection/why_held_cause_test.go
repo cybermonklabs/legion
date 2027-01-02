@@ -33,10 +33,6 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		return store
 	}
 
-	readingRoot := treeRoot("LEGION-100", "todo", phase.Done)
-	readingRoot.LingerUntil, readingRoot.MergeReadWaits = &opened, true
-	mergeRead := projectionStore{issues: []record.Issue{readingRoot,
-		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}}
 	closedTree := projectionStore{issues: []record.Issue{treeRoot("LEGION-100", "done", phase.Done),
 		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)}}
 	expired := projectedAt.Add(-time.Hour)
@@ -97,12 +93,6 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 
 	byRoot := []string{"LEGION-100"}
 	fixtures := map[heldEntry]heldFixture{
-		{record.HeldRootMergeRead, api.WhyBlocked}: {linked(mergeRead),
-			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldRootMergeRead, HeldBy: byRoot},
-			"Its tree's root, LEGION-100, has a request for new work that waits for the daemon's read of its earlier merge, and the daemon starts no issue of that tree until that read places the root, or, where Legion cannot tell whether that merge happened, until a person ends the wait."},
-		{record.HeldRootMergeRead, api.WhyUnlisted}: {mergeRead,
-			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldRootMergeRead, HeldBy: byRoot},
-			"Its tree's root, LEGION-100, has a request for new work that waits for the daemon's read of its earlier merge, and the daemon starts no issue of that tree until that read places the root, or, where Legion cannot tell whether that merge happened, until a person ends the wait."},
 		{record.HeldTreeClosed, api.WhyBlocked}: {linked(closedTree),
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldTreeClosed, HeldBy: byRoot},
 			"Its tree is closed: LEGION-100 has finished, or lingers after leaving the workflow, or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; in the last case that root's promotion ends this hold."},
@@ -147,7 +137,7 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 			"It waits on its open children: the daemon runs no phase of its own work, and holds the start it had, while a child of it is open."},
 		{record.HeldTaskStopped, api.WhyUnlisted}: {taskStopped,
 			api.HeldIssue{Issue: "LEGION-100", Reason: record.HeldTaskStopped},
-			"Its task was stopped, by its owner or by a failed step that had no step to return to, so no step of the task runs until a later version of its plan changes the task (register_plan) or, on a root, a person sets it todo; a retry of its hold starts none."},
+			"Its task was stopped, by its owner or by a failed step that had no step to return to, so no step of the task runs until a later version of its plan changes the task (register_plan, or `dispatch plan register` by command) or, on a root, a person sets it todo; a retry of its hold starts none."},
 		{record.HeldUnclassified, api.WhyUnlisted}: {unclassified,
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldUnclassified},
 			"The daemon holds it in the workflow, and it stands in neither the issues at work nor the waiting line, so no slot has been offered to it. No rule of the held list says what it waits for."},

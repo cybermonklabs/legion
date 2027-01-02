@@ -3,6 +3,7 @@ package oauthstore_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -35,6 +37,7 @@ func exchangeRequest(t *testing.T, s *oauthstore.Store, requestID string) *oauth
 	session.Subject = "ada@example.com"
 	session.Username = "ada@example.com"
 	session.JWKThumbprint = "thumbprint-of-the-callers-key"
+	session.Origin = oauthstore.Origin{Own: oauthstore.OwnPane}
 	session.Extra["session"] = "implementer-g1"
 	session.Extra["person"] = "ada@example.com"
 	session.Extra["project"] = "ACME"
@@ -224,12 +227,7 @@ func raceForName(t *testing.T, s *oauthstore.Store, pool *pgxpool.Pool, session,
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit %q's claim of %q: %v", first, session, err)
 	}
-	var a answer
-	select {
-	case a = <-answers:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%q's claim of %q did not end within ten seconds of %q's claim committing", second, session, first)
-	}
+	a := testwait.Receive(t, fmt.Sprintf("%q's claim of %q to end once %q's claim committed", second, session, first), answers)
 	return firstTaken, a.taken, a.err
 }
 

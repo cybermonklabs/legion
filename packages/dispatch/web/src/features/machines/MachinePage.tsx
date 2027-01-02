@@ -1,10 +1,11 @@
+import type { Agent, UserAgentStates } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 import { Link, useLocation } from "react-router-dom";
-
 import { userAgentStateQuery } from "../../api/queries";
-import type { Agent, UserAgentStates } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { relativeTimeLabel } from "../../components/list/relative-time";
+import { PageHeader } from "../../components/PageHeader";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam } from "../../lib/page-address";
 import {
@@ -26,7 +27,6 @@ import { agentsAddress } from "../agents/agent-search";
 import { useSessionAskCounts } from "../inbox/useInboxCount";
 import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
-import { relativeTimeLabel } from "../refs/relative-time";
 import { parseMachinePath } from "../refs/routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -108,15 +108,7 @@ function MachineView({ machine }: { machine: string }): ReactNode {
 
   return (
     <section aria-label={`Machine ${machine}`} data-machine={machine} data-testid="machine-page">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/machines">
-          ← Machines
-        </Link>
-        <h1
-          className={`mt-1 min-w-0 break-words text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
-        >
-          {machine}
-        </h1>
+      <PageHeader back={{ to: "/agents?by=machine", words: "Agents by machine" }} title={machine}>
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
           <span>{sessionCountSentence(model.summary)}</span>
           {agentsLink === null ? null : (
@@ -125,7 +117,7 @@ function MachineView({ machine }: { machine: string }): ReactNode {
             </Link>
           )}
         </p>
-      </header>
+      </PageHeader>
       {model.sharedName ? (
         <p className={`mb-3 text-sm ${textSecondaryOnCanvas}`} data-testid="machine-shared-name">
           {SHARED_NAME}
@@ -146,7 +138,7 @@ function MachineView({ machine }: { machine: string }): ReactNode {
           {NO_SESSION_REPORTS_IT}
         </p>
       ) : (
-        <div className="space-y-5">
+        <div className="space-y-4">
           {model.servers.map((server) => (
             <ServerPart
               counts={counts}

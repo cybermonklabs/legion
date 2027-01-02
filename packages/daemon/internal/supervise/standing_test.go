@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -16,11 +17,11 @@ func TestARequestsStandingIsJudgedUnderTheLockAtItsFirstAct(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
 		ctx := Standing(context.Background(), func(context.Context) (bool, error) { return false, nil })
-		if err := h.m.Handle(ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrStepLeft) {
+		if err := h.m.Handle(ctx, RequestEnd{Claim: testToken}); !errors.Is(err, ErrStepLeft) {
 			t.Fatalf("the suspension = %v, want ErrStepLeft", err)
 		}
-		if got := h.claim().State; got != StateReady || len(h.calls("Suspend")) != 0 {
-			t.Fatalf("the claim is %s with %d stops, want it ready and nothing stopped", got, len(h.calls("Suspend")))
+		if got := h.claim().State; got != StateReady || len(h.calls("Stop")) != 0 {
+			t.Fatalf("the claim is %s with %d stops, want it ready and nothing stopped", got, len(h.calls("Stop")))
 		}
 	})
 	t.Run("a standing that holds at the first act", func(t *testing.T) {
@@ -28,11 +29,11 @@ func TestARequestsStandingIsJudgedUnderTheLockAtItsFirstAct(t *testing.T) {
 		h.reach(StateReady)
 		reads, holds := 0, true
 		ctx := Standing(context.Background(), func(context.Context) (bool, error) { reads++; return holds, nil })
-		if err := h.m.Handle(ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}); err != nil {
+		if err := h.m.Handle(ctx, RequestEnd{Claim: testToken}); err != nil {
 			t.Fatalf("the suspension: %v", err)
 		}
 		holds = false
-		if err := h.m.Handle(ctx, RequestResume{Claim: testToken, By: SuspendedByOperator}); err != nil {
+		if err := h.m.Handle(ctx, RequestSpawn{Claim: testToken, Exempt: true}); err != nil {
 			t.Fatalf("the resume of the same request: %v", err)
 		}
 		if got := h.claim().State; got != StateLaunching || reads != 2 {
@@ -79,7 +80,7 @@ func startInTheRuntime(t *testing.T, h *harness) (finish func(), cut, dying chan
 
 func TestARequestRefusedForItsStandingCutsNoStartInFlight(t *testing.T) {
 	t.Parallel()
-	suspension := RequestSuspend{Claim: testToken, Reason: "the controller asked for a fresh session", By: SuspendedByController, NeverHold: true}
+	suspension := RequestEnd{Claim: testToken, Reason: "the controller asked for a fresh session"}
 	t.Run("the step left before the suspension arrived", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateIdle)
@@ -106,7 +107,7 @@ func TestARequestRefusedForItsStandingCutsNoStartInFlight(t *testing.T) {
 		h.reach(StateIdle)
 		_, cut, dying := startInTheRuntime(t, h)
 		reads := 0
-		ctx := Standing(context.Background(), func(context.Context) (bool, error) { reads++; return reads == 1, nil })
+		ctx := Standing(context.Background(), func(context.Context) (bool, error) { reads++; return reads <= 2, nil })
 		suspended := make(chan error, 1)
 		go func() { suspended <- h.m.Handle(ctx, suspension) }()
 		testwait.ReceiveWithin(t, helperWait(t), "the launch cancellation", "the suspension did not cancel the start in flight", cut)
@@ -114,8 +115,49 @@ func TestARequestRefusedForItsStandingCutsNoStartInFlight(t *testing.T) {
 		if err := testwait.ReceiveWithin(t, helperWait(t), "the suspension decision", "the relaunch has ended", suspended); err != nil {
 			t.Fatalf("the suspension that cut the start = %v after %d reads of its standing, want it decided on the check at the cancel", err, reads)
 		}
-		if c := h.claim(); c.State != StateSuspended || c.SuspendedBy != SuspendedByController || reads != 1 {
-			t.Fatalf("the claim is %s by %q after %d reads, want it suspended by the controller on the one read made at the cancel", c.State, c.SuspendedBy, reads)
+		if c := h.claim(); c.State != StateQueued || reads != 2 {
+			t.Fatalf("the claim is %s after %d reads, want it ended by the daemon on the read made at the cancel, the second", c.State, reads)
+		}
+	})
+	t.Run("the step left and a start began again between the suspension's first check and its cut", func(t *testing.T) {
+		h := newBareHarness(t)
+		type begun struct {
+			starting context.Context
+			ends     func()
+		}
+		var armed, moved atomic.Bool
+		gap := make(chan begun, 1)
+		h.deps.BeforeStartCut = func(context.Context, RequestEnd) {
+			if !armed.Load() {
+				return
+			}
+			moved.Store(true)
+			starting, ends := h.m.startable(h.ctx)
+			gap <- begun{starting, ends}
+		}
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			t.Fatal(err)
+		}
+		h.start(queuedClaim())
+		h.reach(StateIdle)
+		armed.Store(true)
+		ctx := Standing(context.Background(), func(context.Context) (bool, error) { return !moved.Load(), nil })
+		err := h.m.Handle(ctx, suspension)
+		var again begun
+		select {
+		case again = <-gap:
+		default:
+			t.Fatalf("the suspension (%v) never came between its first check of its standing and its cut, so this case tests nothing", err)
+		}
+		defer again.ends()
+		if !errors.Is(err, ErrStepLeft) {
+			t.Fatalf("the suspension whose step left before its cut = %v, want ErrStepLeft", err)
+		}
+		if cause := context.Cause(again.starting); cause != nil {
+			t.Fatalf("the suspension whose step left before its cut cancelled the start that began after its first check, by %v; want that start in flight", cause)
+		}
+		if got := h.claim().State; got != StateIdle || len(h.calls("Stop")) != 0 {
+			t.Fatalf("the claim is %s with %d stops, want it idle and nothing stopped", got, len(h.calls("Stop")))
 		}
 	})
 }

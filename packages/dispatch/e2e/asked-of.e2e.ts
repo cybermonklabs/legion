@@ -21,8 +21,9 @@ import { runDispatch } from "./dispatch-cli";
 import { documentEditor, indexedBlockAsk, needsYouCards } from "./editor";
 import { handTo } from "./hand-on";
 import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
-import { replyRowId } from "./inbox-threads";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
+import { viewPanel } from "./issue-views";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -52,7 +53,7 @@ async function handsOff(page: Page): Promise<void> {
 
 async function conversationCard(page: Page, issueKey: string, askId: string): Promise<Locator> {
   await page.goto(`/issues/${issueKey}/conversation`);
-  return page.locator("#issue-conversation-panel").getByTestId(`ask-${askId}`);
+  return viewPanel(page, "Conversation").getByTestId(`ask-${askId}`);
 }
 
 // SLOW(>=2s): one hand-on read on nine surfaces at once - two Inboxes, two Agents pages, two
@@ -96,9 +97,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
   const bob = await asUser(browser, "bob");
   try {
     const alicePage = await alice.newPage();
-    await alicePage.setViewportSize({ height: 900, width: 1100 });
+    await alicePage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     const bobPage = await bob.newPage();
-    await bobPage.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await bobPage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     const aliceIssue = await alice.newPage();
     const aliceAgents = await alice.newPage();
     const bobAgents = await bob.newPage();
@@ -125,6 +126,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
       agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
     ).toBeVisible();
 
+    await alicePage.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await selectRow(alicePage, moved.id);
     const rowCard = inboxPane(alicePage).getByTestId(`ask-${moved.id}`);
     await expect(handOnControl(rowCard)).toHaveCount(1);
@@ -133,6 +135,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(alicePage.locator(`[data-inbox-reading-row="${stays.id}"]`)).toBeVisible();
     await backToList(alicePage);
     await handsOff(alicePage);
+    await alicePage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
 
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
@@ -225,6 +228,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await aliceReplies.close();
     await bobReplies.close();
 
+    await expect(aliceCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
     await handTo(aliceCard, "bob");
     await expect(inboxRow(bobPage, moved.id)).toBeVisible();
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);

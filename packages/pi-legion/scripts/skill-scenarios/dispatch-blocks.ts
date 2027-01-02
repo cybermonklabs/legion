@@ -5,6 +5,7 @@ import {
   linkSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -12,7 +13,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { goSpawnSync } from "@legion/test-fixtures/go-command";
+import { type GoRun, goSpawnSync } from "@legion/test-fixtures/go-command";
 import { z } from "zod";
 import type { BlockSchemaFile } from "./block-schema";
 import {
@@ -27,7 +28,7 @@ import {
   SOURCE_FILES,
   selectParserBuild,
 } from "./dispatch-blocks-glue";
-import { withGoOverlay } from "./go-overlay";
+import { type GoOverlayBuild, withGoOverlay } from "./go-overlay";
 import { parsedJson } from "./json-text";
 import { commitId } from "./record-values";
 import {
@@ -173,6 +174,7 @@ const UploadRead = z.union([
 ]);
 const Read = z.strictObject({});
 const CheckRule = z.strictObject({ checkRule: z.literal(true).optional() });
+const RemovalRule = z.strictObject({ removalRule: z.literal(true).optional() });
 const DocumentRole = z.strictObject({ role: z.string().optional() });
 const AskState = z.strictObject({ state: z.string() });
 const Edited = z.strictObject({
@@ -252,33 +254,51 @@ export class ParserBuildFailed extends Error {
   }
 }
 
+/** The parser's build; where the module's import path is not the templates', directory holds their rewritten copies, which replace names, until the build has read them. */
+export function dispatchBlocksBuild(
+  module: string,
+  commit: string,
+  directory: string,
+  { forms, declares }: ParserBuildSelection = selectParserBuild(module, commit)
+): GoOverlayBuild {
+  return {
+    replace: parserOverlay(module, forms, directory),
+    args: [
+      "-trimpath",
+      "-buildvcs=false",
+      "-ldflags",
+      [
+        `-X main.builtFrom=${commit}`,
+        ...Object.entries(declares).map(([name, declared]) => `-X main.${name}=${declared}`),
+      ].join(" "),
+      "./cmd/dispatch-blocks",
+    ],
+  };
+}
+
 export function buildDispatchBlocks(
   module: string,
   commit: string,
   binary: string,
-  { forms, declares }: ParserBuildSelection = selectParserBuild(module, commit)
+  selection: ParserBuildSelection = selectParserBuild(module, commit)
 ): DispatchBlocks {
-  const result = withGoOverlay(
-    parserOverlay(module, forms),
-    (overlay) => {
-      const flags = [
-        "-overlay",
-        overlay,
-        "-trimpath",
-        "-buildvcs=false",
-        "-ldflags",
-        [
-          `-X main.builtFrom=${commit}`,
-          ...Object.entries(declares).map(([name, declared]) => `-X main.${name}=${declared}`),
-        ].join(" "),
-      ];
-      return goSpawnSync(["build", ...flags, "-o", binary, "./cmd/dispatch-blocks"], {
-        cwd: module,
-        env: environmentOf(BUILD_ENVIRONMENT),
-      });
-    },
-    path.dirname(binary)
-  );
+  const { forms, declares } = selection;
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "dispatch-blocks-overlay-"));
+  let result: GoRun;
+  try {
+    const { replace, args } = dispatchBlocksBuild(module, commit, scratch, selection);
+    result = withGoOverlay(
+      replace,
+      (overlay) =>
+        goSpawnSync(["build", "-overlay", overlay, "-o", binary, ...args], {
+          cwd: module,
+          env: environmentOf(BUILD_ENVIRONMENT),
+        }),
+      path.dirname(binary)
+    );
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
   if (result.exitCode !== 0) {
     throw new ParserBuildFailed(
       module,
@@ -486,6 +506,7 @@ export class DispatchParser {
   readonly #askStates = new Map<string, string | ParserRefusal>();
   #refusesBlankUploads: boolean | undefined;
   #holdsCheckBlockRule: boolean | undefined;
+  #holdsRemovalRule: boolean | undefined;
 
   constructor(
     readonly build: DispatchBlocks,
@@ -538,8 +559,18 @@ export class DispatchParser {
     return { ops: refusal ?? ops, untyped: untyped === true };
   }
 
-  edit(document: ParsedText, body: string, tokens: HeldTokens): ParsedEdit | ParserRefusal {
-    const answer = this.#call("edit", { document: held(document), body, tokens });
+  edit(
+    document: ParsedText,
+    body: string,
+    tokens: HeldTokens,
+    removalNeedsToken: boolean
+  ): ParsedEdit | ParserRefusal {
+    const answer = this.#call("edit", {
+      document: held(document),
+      body,
+      tokens,
+      removalNeedsToken,
+    });
     const refused = Refused.safeParse(answer);
     return refused.success ? refused.data.refusal : Edited.parse(answer);
   }
@@ -579,6 +610,12 @@ export class DispatchParser {
   holdsCheckBlockRule(): boolean {
     this.#holdsCheckBlockRule ??= CheckRule.parse(this.#call("check-rule", {})).checkRule === true;
     return this.#holdsCheckBlockRule;
+  }
+
+  holdsRemovalRule(): boolean {
+    this.#holdsRemovalRule ??=
+      RemovalRule.parse(this.#call("removal-rule", {})).removalRule === true;
+    return this.#holdsRemovalRule;
   }
 
   documentRole(key: string, kind: string, slug: string): string | undefined {
@@ -632,8 +669,11 @@ export class DispatchParser {
     return RoundTripped.parse(this.#call("round-trip", { route, body })).response;
   }
 
-  versionBlocks(markdown: string): VersionBlocksRead | ParserRefusal | undefined {
-    const answer = this.#call("version-blocks", { markdown });
+  versionBlocks(
+    artifactId: string,
+    markdown: string
+  ): VersionBlocksRead | ParserRefusal | undefined {
+    const answer = this.#call("version-blocks", { id: artifactId, markdown });
     const refused = Refused.safeParse(answer);
     if (refused.success) return refused.data.refusal;
     const read = VersionRead.safeParse(answer);

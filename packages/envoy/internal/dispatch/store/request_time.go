@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -9,15 +10,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-type requestTimer struct{}
+type requestTimer struct{ waits *metrics.HistogramSeries }
 
-func withRequestTime(tracer pgx.QueryTracer) pgx.QueryTracer {
+func withRequestTime(tracer pgx.QueryTracer, timer requestTimer) pgx.QueryTracer {
 	if tracer == nil {
-		return requestTimer{}
+		return timer
 	}
-	return multitracer.New(requestTimer{}, tracer)
+	return multitracer.New(timer, tracer)
 }
 
 type timedSpan struct {
@@ -25,6 +27,7 @@ type timedSpan struct {
 	timing     *accesslog.Timing
 	started    time.Time
 	statements int
+	ended      atomic.Bool
 }
 
 type timedSpanKey struct{}
@@ -50,12 +53,15 @@ func timedSpanOf(ctx context.Context) *timedSpan {
 }
 
 func endStatements(ctx context.Context) {
-	if span := timedSpanOf(ctx); span != nil {
+	if span := timedSpanOf(ctx); span != nil && span.ended.CompareAndSwap(false, true) {
 		span.timing.AddDatabase(time.Since(span.started), span.statements)
 	}
 }
 
-func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == ClearArguments {
+		return startTimed(ctx, 0)
+	}
 	return startTimed(ctx, 1)
 }
 
@@ -66,7 +72,8 @@ func (requestTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQ
 func (requestTimer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	statements := 0
 	if data.Batch != nil {
-		statements = data.Batch.Len()
+		queued, _ := CallersStatements(data.Batch)
+		statements = len(queued)
 	}
 	return startTimed(ctx, statements)
 }
@@ -85,12 +92,19 @@ func (requestTimer) TraceCopyFromEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tra
 	endStatements(ctx)
 }
 
-func (requestTimer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
-	return startTimed(ctx, 0)
+func (t requestTimer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	if t.waits == nil {
+		return startTimed(ctx, 0)
+	}
+	return &timedSpan{Context: ctx, timing: accesslog.TimingOf(ctx), started: time.Now()}
 }
 
-func (requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireEndData) {
+func (t requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireEndData) {
 	if span := timedSpanOf(ctx); span != nil {
-		span.timing.AddPoolWait(time.Since(span.started))
+		waited := time.Since(span.started)
+		span.timing.AddPoolWait(waited)
+		if t.waits != nil {
+			t.waits.Observe(waited.Seconds())
+		}
 	}
 }

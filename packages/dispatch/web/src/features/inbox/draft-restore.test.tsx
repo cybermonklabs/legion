@@ -24,10 +24,10 @@ import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { type AwayDraft, awayAddressOf, unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import type { StoreName } from "../writes/draft-store";
 import { AskCard } from "./AskCard";
 import { setAnswerDraft } from "./answer-drafts";
 import { answeredAsk, installAskCardApiMocks, thread } from "./ask-card-fixture";
-import type { StoreName } from "./draft-store";
 import { setReplyDraft } from "./reply-drafts";
 
 beforeAll(async () => {
@@ -162,7 +162,7 @@ const BOXES = new Map<StoreName, KeptDraftBox>([
     "live",
     {
       draw: () => {
-        answerRequests(http.get("/api/v1/agents/:session/messages", () => Response.json([])));
+        answerRequests(http.get("/api/v2/agents/:session/comments", () => Response.json([])));
         return <ReadersLiveView />;
       },
       field: async () =>

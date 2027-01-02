@@ -4,10 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -39,6 +38,7 @@ const (
 
 type gateRig struct {
 	*copiesRig
+	tokens *brokerTokens
 	front  http.Handler
 	broker *ciphertokentest.StubBroker
 	caller *ciphertokentest.Caller
@@ -48,25 +48,14 @@ func newGateRig(t *testing.T) *gateRig {
 	t.Helper()
 	rig := newCopiesRig(t)
 	rig.deps.dispatchPrincipal = testDispatchPrincipal
-	broker := ciphertokentest.NewStubBroker(t)
-	accountFile := filepath.Join(t.TempDir(), "account-token")
-	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write the listener's own account token: %v", err)
-	}
-	tokens := newBrokerTokens(listenerBrokerConfig{
-		BrokerURL:        broker.Server.URL,
-		AccountTokenFile: accountFile,
-		Origin:           listenerBrokerOrigin,
-	})
-	if err := tokens.open(testwait.Context(t), rig.harness.client.Conn, 1); err != nil {
-		t.Fatalf("open the spent-proof bucket: %v", err)
-	}
-	return &gateRig{
-		copiesRig: rig,
-		front:     apiAuth(listenerAPIAuth{brokers: tokens, logger: rig.harness.config.logger}, rig.mux),
-		broker:    broker,
-		caller:    ciphertokentest.NewCaller(t),
-	}
+	tokens, broker := stubBrokerTokens(t, rig.harness.client)
+	gate := &gateRig{copiesRig: rig, tokens: tokens, broker: broker, caller: ciphertokentest.NewCaller(t)}
+	gate.front = gate.frontOf(rig.mux)
+	return gate
+}
+
+func (rig *gateRig) frontOf(routes http.Handler) http.Handler {
+	return apiAuth(listenerAPIAuth{brokers: rig.tokens, logger: rig.harness.config.logger}, routes)
 }
 
 func (rig *gateRig) personToken(sessionID, person string) string {
@@ -117,6 +106,14 @@ func (rig *gateRig) entryNoProjectToken(sessionID, person string) string {
 	token := "access-token-of-" + sessionID + "-for-" + person + "-on-no-project"
 	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
 	answer.ProjectScope = ciphertoken.ProjectScopeNamed
+	rig.broker.Says(token, answer)
+	return token
+}
+
+func (rig *gateRig) lostProjectToken(sessionID, project, person string) string {
+	token := "access-token-of-" + sessionID + "-for-" + person + "-that-lost-" + project
+	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
+	answer.ProjectScope, answer.IssuedProjects, answer.Projects = ciphertoken.ProjectScopeNamed, []string{project}, []string{}
 	rig.broker.Says(token, answer)
 	return token
 }
@@ -241,6 +238,18 @@ func TestTheHandoverGateHandsOverOnlyBetweenSessionsOfOnePrincipal(t *testing.T)
 			claimant:   func(rig *gateRig, s string) string { return rig.namedToken(s, gateProject, gatePerson) },
 			handedOver: true,
 			principal:  "named:" + gateProject + ":" + gatePerson,
+		},
+		{
+			name:       "a allowed: both sessions are one project entry's, and the claimant's token lost that project",
+			replaced:   func(rig *gateRig, s string) string { return rig.namedToken(s, gateProject, gatePerson) },
+			claimant:   func(rig *gateRig, s string) string { return rig.lostProjectToken(s, gateProject, gatePerson) },
+			handedOver: true,
+			principal:  "named:" + gateProject + ":" + gatePerson,
+		},
+		{
+			name:     "b refused: a project entry's token that lost its project names the session of the person's entry that names none",
+			replaced: func(rig *gateRig, s string) string { return rig.entryNoProjectToken(s, gatePerson) },
+			claimant: func(rig *gateRig, s string) string { return rig.lostProjectToken(s, gateProject, gatePerson) },
 		},
 		{
 			name:       "a allowed: both sessions are one Dispatch sign-in's",
@@ -433,30 +442,51 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 	}
 	refused := func(t *testing.T, known *session.KnownSessions, replaced, claimant, reason string) {
 		t.Helper()
-		why, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant)
-		if err != nil || why == "" || !strings.Contains(why, reason) {
-			t.Errorf("handoverRefusal(%s replaced by %s) = %q, %v; want a refusal saying %q", replaced, claimant, why, err, reason)
+		why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant, false)
+		if err != nil || verdict != passRefused || why == "" || !strings.Contains(why, reason) {
+			t.Errorf("handoverRefusal(%s replaced by %s) = %q, verdict %d, %v; want a refusal (passRefused) saying %q", replaced, claimant, why, verdict, err, reason)
 		}
 	}
 	unjudged := func(t *testing.T, known *session.KnownSessions, replaced, claimant string) {
 		t.Helper()
-		why, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant)
-		if why != "" || !errors.Is(err, errHandoverUnjudged) {
-			t.Errorf("handoverRefusal(%s replaced by %s) = %q, %v; want %v, for the claim to be made again", replaced, claimant, why, err, errHandoverUnjudged)
+		why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, replaced, claimant, false)
+		if why != "" || verdict == passCopies || verdict == passPending || !errors.Is(err, errHandoverUnjudged) {
+			t.Errorf("handoverRefusal(%s replaced by %s) = %q, verdict %d, %v; want no record written and %v, for the claim to be made again", replaced, claimant, why, verdict, err, errHandoverUnjudged)
 		}
 	}
 	unrecorded := func(sessionID string) string {
 		return "the record of " + sessionID + " names no principal that a registration through a listener of this build recorded"
 	}
 
-	t.Run("case: an open store holds no record of the replaced session", func(t *testing.T) {
+	t.Run("case: an open store holds no record of the replaced session, so the handover is pending", func(t *testing.T) {
 		register(t, "ses_gate_unit_claimant_a")
-		refused(t, known, "ses_gate_unit_never", "ses_gate_unit_claimant_a", "holds no record of the principal ses_gate_unit_never")
+		why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, "ses_gate_unit_never", "ses_gate_unit_claimant_a", false)
+		if why != "" || verdict != passPending || err != nil {
+			t.Errorf("handoverRefusal(ses_gate_unit_never replaced by ses_gate_unit_claimant_a) = %q, verdict %d, %v; want the handover pending (passPending)", why, verdict, err)
+		}
+	})
+	t.Run("case: an open store holds no record of the replaced session, nor one of the claimant's principal", func(t *testing.T) {
+		unjudged(t, known, "ses_gate_unit_never", "ses_gate_unit_unregistered")
+	})
+	t.Run("case: an open store holds no record of the replaced session, and the claim's credential acts for another principal than the claimant's", func(t *testing.T) {
+		registerAs(t, known, "service:example-fleet", "ses_gate_unit_claimant_h")
+		refused(t, known, "ses_gate_unit_never", "ses_gate_unit_claimant_h", "ses_gate_unit_claimant_h")
 	})
 	t.Run("case: a listener of an earlier build wrote the replaced session's record last", func(t *testing.T) {
 		register(t, "ses_gate_unit_claimant_b")
 		writtenByAnEarlierBuild(t, "ses_gate_unit_earlier")
 		refused(t, known, "ses_gate_unit_earlier", "ses_gate_unit_claimant_b", unrecorded("ses_gate_unit_earlier"))
+	})
+	t.Run("case: a hidden session's record names no principal, and the claimant's own side is judged before it", func(t *testing.T) {
+		registerAs(t, known, "service:example-fleet", "ses_gate_unit_claimant_i")
+		writtenByAnEarlierBuild(t, "ses_gate_unit_hidden")
+		why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, "ses_gate_unit_hidden", "ses_gate_unit_claimant_i", true)
+		if err != nil || verdict != passRefused || !strings.Contains(why, "ses_gate_unit_claimant_i") {
+			t.Errorf("handoverRefusal = %q, verdict %d, %v; want a refusal (passRefused) for what the claimant registered as", why, verdict, err)
+		}
+		if why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, "ses_gate_unit_hidden", "ses_gate_unit_unregistered", true); why != "" || verdict != passRefused || !errors.Is(err, errHandoverUnjudged) {
+			t.Errorf("handoverRefusal = %q, verdict %d, %v; want %v for a claimant with no registration", why, verdict, err, errHandoverUnjudged)
+		}
 	})
 	t.Run("case: a registration as another principal cleared the replaced session's record", func(t *testing.T) {
 		register(t, "ses_gate_unit_claimant_g")
@@ -480,8 +510,8 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 	})
 	t.Run("control: both sessions registered on no credential, and the claim presents none", func(t *testing.T) {
 		register(t, "ses_gate_unit_replaced_f", "ses_gate_unit_claimant_f")
-		if why, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, "ses_gate_unit_replaced_f", "ses_gate_unit_claimant_f"); why != "" || err != nil {
-			t.Errorf("handoverRefusal = %q, %v; want the handover to stand", why, err)
+		if why, verdict, err := handoverRefusal(t.Context(), clocktest.Held(), request, known, "ses_gate_unit_replaced_f", "ses_gate_unit_claimant_f", false); why != "" || verdict != passCopies || err != nil {
+			t.Errorf("handoverRefusal = %q, verdict %d, %v; want the handover to stand (passCopies)", why, verdict, err)
 		}
 	})
 }
@@ -503,21 +533,26 @@ func TestAHandoverPassReadsAStoreThatCannotAnswerAsAnError(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			principal, stands, err := handoverStands(t.Context(), clocktest.Held(), row.known, previous, successor)
-			if !errors.Is(err, session.ErrKnownSessionsUnavailable) || stands || principal != "" {
-				t.Errorf("handoverStands = %q, %t, %v; want no principal, not standing, and %v", principal, stands, err, session.ErrKnownSessionsUnavailable)
+			principal, verdict, err := handoverStands(t.Context(), clocktest.Held(), row.known, previous, successor)
+			if !errors.Is(err, session.ErrKnownSessionsUnavailable) || verdict == passCopies || principal != "" {
+				t.Errorf("handoverStands = %q, verdict %d, %v; want no principal, no copy, and %v", principal, verdict, err, session.ErrKnownSessionsUnavailable)
 			}
 		})
 	}
 	t.Run("control: both sessions registered as one principal through an open store", func(t *testing.T) {
-		principal, stands, err := handoverStands(t.Context(), clocktest.Held(), known, previous, successor)
-		if err != nil || !stands || principal != "service:example-fleet" {
-			t.Errorf("handoverStands = %q, %t, %v; want service:example-fleet, standing, no error", principal, stands, err)
+		principal, verdict, err := handoverStands(t.Context(), clocktest.Held(), known, previous, successor)
+		if err != nil || verdict != passCopies || principal != "service:example-fleet" {
+			t.Errorf("handoverStands = %q, verdict %d, %v; want service:example-fleet, passCopies, no error", principal, verdict, err)
 		}
 	})
 	t.Run("control: the successor registered as another principal through an open store", func(t *testing.T) {
-		if _, stands, err := handoverStands(t.Context(), clocktest.Held(), known, previous, stranger); err != nil || stands {
-			t.Errorf("handoverStands = %t, %v; want not standing, no error", stands, err)
+		if _, verdict, err := handoverStands(t.Context(), clocktest.Held(), known, previous, stranger); err != nil || verdict != passRefused {
+			t.Errorf("handoverStands = verdict %d, %v; want passRefused, no error", verdict, err)
+		}
+	})
+	t.Run("control: an open store holds no record of the replaced session", func(t *testing.T) {
+		if _, verdict, err := handoverStands(t.Context(), clocktest.Held(), known, "ses_gate_stands_never", successor); err != nil || verdict != passPending {
+			t.Errorf("handoverStands = verdict %d, %v; want passPending, no error", verdict, err)
 		}
 	})
 }
@@ -815,145 +850,6 @@ func (rig *gateRig) registerTitled(t *testing.T, token, sessionID, title string)
 	return rig.postOn(t, token, "/v1/interests/subscribe", string(body))
 }
 
-//nolint:paralleltest // it resets and backdates knownBucketNotOpenWarnings, the one package-level memory of when the listener last warned that the known-session bucket is not open, which every registration through such a listener reads and writes (warnKnownBucketNotOpen).
-func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmittedWithAWarning(t *testing.T) {
-	const line = "listener registered a session with no principal recorded"
-	rig := newGateRig(t)
-	routeClock := clocktest.Held()
-	rig.deps.clock = routeClock
-	token := rig.personToken(gateClaimant, gatePerson)
-	rig.registerOn(t, rig.personToken(gateReplaced, gatePerson), gateReplaced)
-	rig.registerOn(t, token, gateClaimant)
-	open := rig.deps.known
-	rig.deps.known = &session.KnownSessions{}
-	t.Cleanup(func() { rig.deps.known = open })
-	knownBucketNotOpenWarnings.mu.Lock()
-	knownBucketNotOpenWarnings.last, knownBucketNotOpenWarnings.held = time.Time{}, 0
-	knownBucketNotOpenWarnings.mu.Unlock()
-	before, found, err := open.Read(testwait.Context(t), gateClaimant)
-	if err != nil || !found || before.Principal != "person:"+gatePerson {
-		t.Fatalf("%s's record before the registrations = %+v, found %t, %v; the case needs it naming person:%s", gateClaimant, before, found, err, gatePerson)
-	}
-	logged := func() []string {
-		var lines []string
-		for _, entry := range strings.Split(rig.harness.logs.String(), "\n") {
-			if strings.Contains(entry, line) {
-				lines = append(lines, entry)
-			}
-		}
-		return lines
-	}
-	registerWarned := func(t *testing.T, title string) {
-		t.Helper()
-		recorder := rig.registerTitled(t, token, gateClaimant, title)
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("the registration answered %d %s; want 200", recorder.Code, recorder.Body.String())
-		}
-		var answer listenerwire.SubscribeResponse
-		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
-			t.Fatalf("decode the registration's answer %s: %v", recorder.Body.String(), err)
-		}
-		if !slices.Contains(answer.Warnings, knownBucketNotOpenWarning) {
-			t.Errorf("the registration's warnings are %q; want %q", answer.Warnings, knownBucketNotOpenWarning)
-		}
-		if entry, err := rig.harness.sessions.Get(gateClaimant); err != nil || entry.Title != title {
-			t.Errorf("the session's entry after the registration = %+v, %v; want the title %q", entry, err, title)
-		}
-	}
-
-	t.Run("case: each registration is admitted with the warning, and writes no record", func(t *testing.T) {
-		registerWarned(t, "registered with the bucket shut")
-		registerWarned(t, "a heartbeat with the bucket shut")
-		after, found, err := open.Read(testwait.Context(t), gateClaimant)
-		if err != nil || !found || after.Principal != before.Principal || after.LastSeen != before.LastSeen || after.Title != before.Title {
-			t.Errorf("%s's record after the registrations = %+v, found %t, %v; want it as it was, %+v", gateClaimant, after, found, err, before)
-		}
-	})
-	t.Run("case: the listener logs the registrations once a minute, counting what it held back", func(t *testing.T) {
-		if lines := logged(); len(lines) != 1 || !strings.Contains(lines[0], `"level":"WARN"`) || !strings.Contains(lines[0], `"held_back":0`) {
-			t.Fatalf("the listener logged %q for two registrations within a minute; want one WARN line holding back none", lines)
-		}
-		routeClock.Advance(2 * time.Minute)
-		registerWarned(t, "registered a minute later")
-		if lines := logged(); len(lines) != 2 || !strings.Contains(lines[1], `"held_back":1`) {
-			t.Errorf("the listener logged %q once a minute had passed; want a second line holding back one", lines)
-		}
-	})
-	t.Run("case: a claim naming the session it replaces stands, warns why, and hands nothing over", func(t *testing.T) {
-		warning, warned := gateWarning(rig.claimOn(t, token))
-		if !warned || !strings.Contains(warning, knownBucketNotOpenRefusal) {
-			t.Errorf("the claim's warning is %q; want one naming %s and saying %q", warning, gateReplaced, knownBucketNotOpenRefusal)
-		}
-		if n := rig.handoverRecords(t, gateRole, gateReplaced, gateClaimant); n != 0 {
-			t.Errorf("role %s holds %d handover records from %s to %s; want none", gateRole, n, gateReplaced, gateClaimant)
-		}
-	})
-	t.Run("control: a registration through the store whose bucket is open records its principal, with no such warning", func(t *testing.T) {
-		rig.deps.known = open
-		recorder := rig.registerTitled(t, token, gateClaimant, "registered with the bucket open")
-		if recorder.Code != http.StatusOK || strings.Contains(recorder.Body.String(), "is not recorded, since this listener's known-session bucket") {
-			t.Fatalf("the registration answered %d %s; want 200 with no warning of a shut bucket", recorder.Code, recorder.Body.String())
-		}
-		after, found, err := open.Read(testwait.Context(t), gateClaimant)
-		if err != nil || !found || after.Title != "registered with the bucket open" || after.Principal != "person:"+gatePerson || !after.PrincipalRecorded {
-			t.Errorf("%s's record after the registration = %+v, found %t, %v; want it written, naming person:%s", gateClaimant, after, found, err, gatePerson)
-		}
-	})
-	t.Run("case: a session whose record an interest change created after it registered with the bucket shut is refused", func(t *testing.T) {
-		const shut, role, topic = "ses_gate_registered_shut", "gate-shut-role", "notifications.team.gate-shut"
-		shutToken := rig.personToken(shut, gatePerson)
-		rig.deps.known = &session.KnownSessions{}
-		registration, err := json.Marshal(map[string]any{
-			"session_id":      shut,
-			"self_subscribed": true,
-			"title":           "registered with the bucket shut",
-			"topics":          []string{topic},
-			"delivery":        map[string]any{"consumer": true, "epoch": "epoch-" + shut},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		recorder := rig.postOn(t, shutToken, "/v1/interests/subscribe", string(registration))
-		var registered listenerwire.SubscribeResponse
-		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &registered) != nil || !slices.Contains(registered.Warnings, knownBucketNotOpenWarning) {
-			t.Fatalf("%s's registration with the bucket shut answered %d %s; want 200 with the warning %q", shut, recorder.Code, recorder.Body.String(), knownBucketNotOpenWarning)
-		}
-		if record, found, err := open.Read(testwait.Context(t), shut); err != nil || found {
-			t.Fatalf("%s's record after its registration with the bucket shut = %+v, found %t, %v; the case needs none", shut, record, found, err)
-		}
-
-		rig.deps.known = open
-		change, err := json.Marshal(map[string]any{"session_id": shut, "topics": []string{topic}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if recorder := rig.postOn(t, shutToken, "/v1/interests/unsubscribe", string(change)); recorder.Code != http.StatusOK {
-			t.Fatalf("%s's interest change answered %d %s; want 200", shut, recorder.Code, recorder.Body.String())
-		}
-		record, found, err := open.Read(testwait.Context(t), shut)
-		if err != nil || !found || record.Principal != "" || record.PrincipalRecorded {
-			t.Fatalf("%s's record after its interest change = %+v, found %t, %v; the case needs one the change created, naming no principal", shut, record, found, err)
-		}
-
-		claim, err := json.Marshal(map[string]any{"session_id": gateClaimant, "role": role, "previous_session_id": shut})
-		if err != nil {
-			t.Fatal(err)
-		}
-		recorder = rig.postOn(t, token, "/v1/roles/set", string(claim))
-		var answer roleSetResponse
-		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &answer) != nil {
-			t.Fatalf("%s claims %s naming %s: status %d %s; want 200", gateClaimant, role, shut, recorder.Code, recorder.Body.String())
-		}
-		want := "no message of " + shut + " is handed over to this session: the record of " + shut + " names no principal that a registration through a listener of this build recorded"
-		if !slices.Contains(answer.Warnings, want) {
-			t.Errorf("the claim's warnings are %q; want %q", answer.Warnings, want)
-		}
-		if n := rig.handoverRecords(t, role, shut, gateClaimant); n != 0 {
-			t.Errorf("role %s holds %d handover records from %s to %s; want none", role, n, shut, gateClaimant)
-		}
-	})
-}
-
 //nolint:paralleltest // warnKnownBucketNotOpen updates the package's knownBucketNotOpenWarnings, which another test resets and checks.
 func TestAListenerWhoseKnownSessionBucketWasDeletedUnderItServesAndHandsNothingOver(t *testing.T) {
 	rig := newGateRig(t)
@@ -1025,6 +921,265 @@ func TestAListenerWhoseKnownSessionBucketWasDeletedUnderItServesAndHandsNothingO
 			t.Errorf("role %s is held by %q (%v) after the outright claim; want %s alone", gateRole, holder, err, gateReplaced)
 		}
 	})
+}
+
+func TestARoleClaimThatWouldDropAPrivateProjectIsRefusedWhileTheKnownSessionBucketIsUnavailable(t *testing.T) {
+	t.Parallel()
+	const (
+		private = "PRIV"
+		body    = `{"session_id":"` + gateClaimant + `","role":"` + gateRole + `","previous_session_id":"` + gateReplaced + `"}`
+	)
+	for _, store := range []struct {
+		name string
+		lose func(t *testing.T, rig *gateRig)
+	}{
+		{"bucket not open", func(_ *testing.T, rig *gateRig) { rig.deps.known = &session.KnownSessions{} }},
+		{"bucket deleted", func(t *testing.T, rig *gateRig) {
+			if err := rig.harness.client.JS().DeleteKeyValue(bus.KnownSessionBucket); err != nil {
+				t.Fatalf("delete the known-session bucket: %v", err)
+			}
+		}},
+	} {
+		for _, path := range []string{"/v1/roles/set", "/v1/roles/set-if-holder"} {
+			t.Run(store.name+path, func(t *testing.T) {
+				t.Parallel()
+				rig := newGateRig(t)
+				rig.registerOn(t, rig.personToken(gateReplaced, gatePerson), gateReplaced)
+				rig.registerOn(t, rig.personPodToken(gateClaimant, gatePerson, private), gateClaimant)
+				store.lose(t, rig)
+				claim := func(t *testing.T, project string) *httptest.ResponseRecorder {
+					t.Helper()
+					return rig.postOn(t, rig.personPodToken(gateClaimant, gatePerson, project), path, body)
+				}
+				requireProjects := func(t *testing.T, project string) {
+					t.Helper()
+					entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), gateClaimant)
+					if err != nil || !found || !slices.Equal(entry.Projects, []string{project}) {
+						t.Errorf("%s's stored projects are %v, found %t, %v; want %s alone", gateClaimant, entry.Projects, found, err, project)
+					}
+				}
+				requireHolder := func(t *testing.T, want string) {
+					t.Helper()
+					if held, err := rig.deps.registry.RoleClaimFromLeader(testwait.Context(t), gateRole); err != nil || held.HolderSessionID != want {
+						t.Errorf("role %s is held by %q (%v); want %q", gateRole, held.HolderSessionID, err, want)
+					}
+				}
+				stored := func(t *testing.T) (rows [2]string) {
+					t.Helper()
+					for i, bucket := range []string{bus.SessionBucket, bus.InterestBucket} {
+						kv, err := rig.harness.client.JS().KeyValue(bucket)
+						if err != nil {
+							t.Fatalf("open %s: %v", bucket, err)
+						}
+						row, err := kv.Get(gateClaimant)
+						if err != nil {
+							t.Fatalf("read %s's row of %s: %v", gateClaimant, bucket, err)
+						}
+						rows[i] = fmt.Sprintf("revision %d: %s", row.Revision(), row.Value())
+					}
+					return rows
+				}
+				requireProjects(t, private)
+				listed := func() *privateProjects { return listedCopy(private) }
+
+				for _, row := range []struct {
+					name string
+					list func() *privateProjects
+				}{
+					{"case: the claim's token leaves out a private project the session holds", listed},
+					{"case: the list of private projects is not known", func() *privateProjects {
+						unread := listed()
+						unread.view.Store(nil)
+						return unread
+					}},
+				} {
+					t.Run(row.name, func(t *testing.T) {
+						rig.deps.privateProjects = row.list()
+						before := stored(t)
+						answer := claim(t, gateProject)
+						if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" {
+							t.Errorf("the claim answered %d (Retry-After %q) %s; want 503 with Retry-After 1", answer.Code, answer.Header().Get("Retry-After"), answer.Body.String())
+						}
+						if after := stored(t); after != before {
+							t.Errorf("the refused claim changed %s's rows from %q to %q", gateClaimant, before, after)
+						}
+						requireHolder(t, "")
+					})
+				}
+				for _, row := range []struct {
+					name    string
+					list    func() *privateProjects
+					project string
+				}{
+					{"control: the claim's token names the private project", listed, private},
+					{"control: no project is private", func() *privateProjects { return listedCopy() }, gateProject},
+					{"control: the claim's token leaves out a project that is not private", listed, private},
+					{"control: the listener has no private rule", func() *privateProjects { return nil }, gateProject},
+				} {
+					t.Run(row.name, func(t *testing.T) {
+						rig.deps.privateProjects = row.list()
+						recorder := claim(t, row.project)
+						var answer roleSetResponse
+						if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &answer) != nil {
+							t.Fatalf("the claim answered %d %s; want 200", recorder.Code, recorder.Body.String())
+						}
+						if warning, warned := gateWarning(answer.Warnings); !warned || !strings.Contains(warning, knownBucketNotOpenRefusal) {
+							t.Errorf("the claim's warnings are %q; want one naming %s and saying %q", answer.Warnings, gateReplaced, knownBucketNotOpenRefusal)
+						}
+						if n := rig.handoverRecords(t, gateRole, gateReplaced, gateClaimant); n != 0 {
+							t.Errorf("role %s holds %d handover records from %s to %s; want none", gateRole, n, gateReplaced, gateClaimant)
+						}
+						requireHolder(t, gateClaimant)
+						requireProjects(t, row.project)
+					})
+				}
+			})
+		}
+	}
+}
+
+func TestARoleClaimIsRefusedWhileTheKnownSessionBucketDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/v1/roles/set", "/v1/roles/set-if-holder"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			rig := newGateRig(t)
+			token := rig.personToken(gateClaimant, gatePerson)
+			rig.registerOn(t, token, gateClaimant)
+			conn := testnats.Connect(t, rig.url)
+			rig.deps.known = openKnownSessionsOn(t, conn, time.Now)
+			conn.Close()
+			answer := rig.postOn(t, token, path, `{"session_id":"`+gateClaimant+`","role":"`+gateRole+`"}`)
+			if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" {
+				t.Errorf("the claim answered %d (Retry-After %q) %s; want 503 with Retry-After 1", answer.Code, answer.Header().Get("Retry-After"), answer.Body.String())
+			}
+			if held, err := rig.deps.registry.RoleClaimFromLeader(testwait.Context(t), gateRole); err != nil || held.HolderSessionID != "" {
+				t.Errorf("role %s is held by %q (%v) after the refused claim; want no holder", gateRole, held.HolderSessionID, err)
+			}
+		})
+	}
+}
+
+func TestARoleClaimKeepsAPrivateProjectRegisteredBetweenItsCheckAndItsRefresh(t *testing.T) {
+	t.Parallel()
+	const (
+		private      = "PRIV"
+		claimMachine = "claim-machine"
+		body         = `{"session_id":"` + gateClaimant + `","role":"` + gateRole + `"}`
+	)
+	for _, row := range []struct {
+		name        string
+		between     string
+		openAtCheck bool
+		status      int
+		holder      string
+		project     string
+	}{
+		{"case: the known-session bucket is not open", private, false, http.StatusServiceUnavailable, "", private},
+		{"case: the known-session bucket is deleted after the check", private, true, http.StatusServiceUnavailable, "", private},
+		{"control: the project registered between is not private", "OPEN", false, http.StatusOK, gateClaimant, gateProject},
+	} {
+		for _, path := range []string{"/v1/roles/set", "/v1/roles/set-if-holder"} {
+			t.Run(row.name+path, func(t *testing.T) {
+				t.Parallel()
+				rig := newGateRig(t)
+				token := rig.personPodToken(gateClaimant, gatePerson, gateProject)
+				between := rig.personPodToken(gateClaimant, gatePerson, row.between)
+				rig.registerOn(t, token, gateClaimant)
+				if !row.openAtCheck {
+					rig.deps.known = &session.KnownSessions{}
+				}
+				rig.deps.privateProjects = listedCopy(private)
+
+				proxy := testnats.StartProxy(t, rig.url)
+				sessions, err := session.OpenSessionRegistry(t.Context(), setupPublishTestClientOn(t, proxy.URL()).Conn,
+					session.WithSessionReplicas(1),
+					session.WithSessionRequestWait(untilGiveUp(t)),
+					session.WithSessionClock(rig.sessionClock.Now),
+					session.WithSessionTTL(2*session.GoneHorizon))
+				if err != nil {
+					t.Fatalf("open the claiming listener's session registry: %v", err)
+				}
+				t.Cleanup(sessions.StopWatch)
+				testwait.Eventually(t, "the claiming listener to hold the claimant live", func() bool {
+					_, state := sessions.Lookup(gateClaimant)
+					return state == session.Live
+				})
+				claiming := *rig.deps
+				claiming.sessions = sessions
+				routes := http.NewServeMux()
+				registerV1Routes(routes, &claiming, claimMachine, rig.harness.config.logger)
+
+				requireEntry := func(t *testing.T, when, project, machine string) {
+					t.Helper()
+					entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), gateClaimant)
+					if err != nil || !found || !slices.Equal(entry.Projects, []string{project}) || entry.MachineID != machine {
+						t.Errorf("%s %s's entry names projects %v on machine %q, found %t, %v; want %s alone on %s", when, gateClaimant, entry.Projects, entry.MachineID, found, err, project, machine)
+					}
+				}
+				interests := func(t *testing.T) string {
+					t.Helper()
+					kv, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+					if err != nil {
+						t.Fatalf("open the interest bucket: %v", err)
+					}
+					stored, err := kv.Get(gateClaimant)
+					if err != nil {
+						t.Fatalf("read %s's interest row: %v", gateClaimant, err)
+					}
+					return fmt.Sprintf("revision %d: %s", stored.Revision(), stored.Value())
+				}
+				holdEntryRead := func() *testnats.Withheld {
+					read := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket, `"last_by_subj":"`+testnats.KVSubject(bus.SessionBucket, gateClaimant)+`"`)
+					t.Cleanup(read.Release)
+					return read
+				}
+
+				read := holdEntryRead()
+				answered := serveOnItsOwn(rig.frontOf(routes), brokerTokenRequest(t, rig.caller, http.MethodPost, path, token, body))
+				awaitHeld := func(what string) {
+					t.Helper()
+					testwait.UntilBeforeAnswer(t, what+" to read the claimant's entry", "the claim", answered, func() (int, bool) {
+						return read.Requests(), read.Requests() > 0
+					})
+				}
+				if !row.openAtCheck {
+					awaitHeld("the claim's check")
+					check := read
+					read = holdEntryRead()
+					check.Release()
+				}
+				awaitHeld("the claim's refresh")
+				if row.openAtCheck {
+					if err := rig.harness.client.JS().DeleteKeyValue(bus.KnownSessionBucket); err != nil {
+						t.Fatalf("delete the known-session bucket: %v", err)
+					}
+				}
+				rig.registerOn(t, between, gateClaimant)
+				requireEntry(t, "before the refresh,", row.between, "test-machine")
+				before := interests(t)
+				read.Release()
+
+				answer := testwait.Receive(t, "the claim to answer", answered)
+				if answer.Code != row.status {
+					t.Errorf("the claim answered %d %s; want %d", answer.Code, answer.Body.String(), row.status)
+				}
+				requireEntry(t, "after the claim,", row.project, claimMachine)
+				if held, err := rig.deps.registry.RoleClaimFromLeader(testwait.Context(t), gateRole); err != nil || held.HolderSessionID != row.holder {
+					t.Errorf("role %s is held by %q (%v) after the claim; want %q", gateRole, held.HolderSessionID, err, row.holder)
+				}
+				if row.status == http.StatusOK {
+					return
+				}
+				if retry := answer.Header().Get("Retry-After"); retry != "1" {
+					t.Errorf("the refused claim's Retry-After is %q; want 1", retry)
+				}
+				if after := interests(t); after != before {
+					t.Errorf("the refused claim changed %s's interest row from %q to %q", gateClaimant, before, after)
+				}
+			})
+		}
+	}
 }
 
 func TestAHandoverWaitsForAReplacedSessionThatStaysLivePastTheRecordsLife(t *testing.T) {

@@ -1,9 +1,10 @@
+import type { Artifact, IssueDetails } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
-
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, IssueDetails } from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { usePageAddress } from "../../lib/page-address";
+import { useThreadsHere } from "../conversation-tree/tree-here";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
 import { useIssuePageChoice } from "../issue-page/choice";
 import {
@@ -11,9 +12,7 @@ import {
   buildProjectPath,
   documentRouteOf,
   parseIssuePath,
-  unknownToShell,
 } from "../refs/page-routes";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 
 export const RECENT_LIMIT = 8;
 
@@ -73,13 +72,15 @@ export function useRecordRecents(): void {
   const login = useQuery(whoAmIQuery()).data?.login;
   const address = usePageAddress();
   const newPage = useIssuePageChoice()[0] === "outline";
-  const issueRoute = unknownToShell(address.pathname, newPage)
+  const here = useThreadsHere(address.pathname, address.search);
+  const issueRoute = here.unknownToShell
     ? undefined
     : parseIssuePath(address.pathname, address.search);
   const issueKey = issueRoute?.key;
+  const undecided = here.undecided;
   const documentRoute = documentRouteOf(address.pathname, address.search);
   const issueTitle = useQuery({
-    ...issueQuery(issueKey),
+    ...issueQuery(issueKey, newPage),
     enabled: issueKey !== undefined,
     select: titleOf,
   }).data;
@@ -89,6 +90,7 @@ export function useRecordRecents(): void {
 
   useEffect(() => {
     if (issueKey !== undefined) {
+      if (undecided) return;
       recordRecent(login, {
         label: issueTitle === undefined ? issueKey : `${issueKey} ${issueTitle}`,
         path: buildIssuePath({ key: issueKey, kind: "issue" }),
@@ -105,5 +107,5 @@ export function useRecordRecents(): void {
         }),
       });
     }
-  }, [documentName, documentProject, documentSlug, issueKey, issueTitle, login]);
+  }, [documentName, documentProject, documentSlug, issueKey, issueTitle, login, undecided]);
 }

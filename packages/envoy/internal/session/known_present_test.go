@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"testing"
@@ -14,27 +15,31 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const presentStoreRetry = 30 * time.Minute
+
 func presentStore(t *testing.T, uri string, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
-	// Do not mark this connection as a fixture: the store must not create a missing bucket.
 	conn := bustest.HeldClient(t, uri).Connection()
-	return openKnownOn(t, conn, time.Now, append([]KnownSessionsOption{withKnownSessionRetry(time.Hour, time.Hour)}, extra...)...)
+	return openKnownOn(t, conn, time.Now, append([]KnownSessionsOption{withKnownSessionRetry(presentStoreRetry, presentStoreRetry)}, extra...)...)
 }
 
 // If this test fails because it is brittle, delete it.
 func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	known := presentStore(t, uri)
+	timers := clocktest.New(time.Now())
+	known := presentStore(t, uri, WithKnownSessionTimers(timers))
 	if known.Opened() || !known.bucketMissing.Load() {
 		t.Fatalf("control: the store did not find its bucket missing (opened %t, missing %t), so this test says nothing", known.Opened(), known.bucketMissing.Load())
 	}
 	bustest.ProvisionURL(t, uri, 1)
+	timers.AwaitArmedAt(t, "the store's own retry", timers.Now().Add(presentStoreRetry))
+	timers.Advance(presentStoreRetry - time.Nanosecond)
 	if testwait.Holds(2*time.Second, 50*time.Millisecond, known.Opened) {
-		t.Fatal("control: the store opened the created bucket on its own, inside its retry's hour, so this test says nothing about BucketPresent")
+		t.Fatal("control: the store opened the created bucket on its own, before its retry was due, so this test says nothing about BucketPresent")
 	}
 	ctx := testwait.Context(t)
-	if err := known.RecordWithin(ctx, KnownSession{SessionID: "ses_before_present"}, nil); err != nil {
+	if err := known.ReconcileTopicsWithin(ctx, "ses_before_present", SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil, nil); err != nil {
 		t.Fatalf("a write before the store opened its bucket = %v, want nil: the store writes nothing and its caller is answered", err)
 	}
 
@@ -43,7 +48,7 @@ func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 	if _, ok := known.Get("ses_before_present"); ok {
 		t.Fatal("the write made before the store opened its bucket is in the bucket, want nothing written")
 	}
-	if err := known.RecordWithin(ctx, KnownSession{SessionID: "ses_after_present"}, nil); err != nil {
+	if err := register(t, known, KnownSession{SessionID: "ses_after_present"}); err != nil {
 		t.Fatalf("a record after the store opened its bucket: %v", err)
 	}
 	if _, ok := known.Get("ses_after_present"); !ok {
@@ -82,7 +87,7 @@ func TestAnOpenStoreFollowsItsBucketCreatedAgainWithNoWord(t *testing.T) {
 		_, ok := known.cached("ses_written_elsewhere")
 		return ok
 	})
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_own_write"}, nil); err != nil {
+	if err := register(t, known, KnownSession{SessionID: "ses_own_write"}); err != nil {
 		t.Fatalf("the store's own write to the bucket created again: %v", err)
 	}
 }
@@ -94,7 +99,7 @@ func TestAStoreWhoseBucketWasDeletedUnderItAnswersAsNotOpen(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	const probeInterval = time.Second
 	known := presentStore(t, uri,
-		withKnownSessionWatch(kvwatch.WithNow(fake.Now), kvwatch.WithStreamProbeInterval(probeInterval),
+		withKnownSessionWatch(kvwatch.WithNow(fake.Now), kvwatch.WithStreamProbeEvery(probeInterval),
 			kvwatch.WithAfterFunc(func(delay time.Duration, f func()) kvwatch.Timer {
 				return fake.AfterFunc(delay, f)
 			})))
@@ -138,10 +143,10 @@ func TestAStoreWhoseBucketWasDeletedUnderItAnswersAsNotOpen(t *testing.T) {
 	if err := known.RecordRegistrationWithin(ctx, beforeDelete, KnownSession{SessionID: "ses_after_delete", Principal: "principal-a"}, nil); !errors.Is(err, ErrKnownSessionsUnavailable) {
 		t.Fatalf("a registration's write admitted before the delete, over the deleted bucket = %v, want %v", err, ErrKnownSessionsUnavailable)
 	}
-	if err := known.RecordWithin(ctx, KnownSession{SessionID: "ses_after_delete"}, nil); err != nil {
+	if err := known.ReconcileTopicsWithin(ctx, "ses_after_delete", SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil, nil); err != nil {
 		t.Fatalf("a write that keeps the stored principal, over the deleted bucket = %v, want nil: the store writes nothing and its caller is answered", err)
 	}
-	if err := known.TouchWithin(ctx, "ses_before_delete", nil); err != nil {
+	if err := known.TouchWithin(ctx, "ses_before_delete", registrationNaming(), nil); err != nil {
 		t.Fatalf("a clean stop's write over the deleted bucket = %v, want nil", err)
 	}
 	if _, _, err := known.Read(ctx, "ses_before_delete"); !errors.Is(err, ErrKnownSessionsUnavailable) {

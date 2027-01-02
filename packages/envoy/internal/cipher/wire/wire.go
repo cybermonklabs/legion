@@ -1,6 +1,11 @@
 package wire
 
-import "time"
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
 
 const RequestDeadline = 45 * time.Second
 
@@ -14,6 +19,16 @@ const RelayedDeadline = 4 * time.Second
 
 const OAuthDeadline = 8 * time.Second
 
+// LossesDeadline is longer than RelayedDeadline since a note of lost access can wait for the trades of
+// its names, and one that is cut off starts from the beginning.
+const LossesDeadline = 15 * time.Second
+
+// CallerMargin is how far below the timeout of each of its callers a bounded route must end: the
+// time the broker's failure needs to reach a caller that is still waiting, on a loaded pod and
+// across the network between them. The broker's tests hold each bound above to it, and
+// Dispatch's tests hold its broker client's window to RelayedDeadline plus it.
+const CallerMargin = time.Second
+
 // PendingEntry is one undecided record in GET /v1/pending's answer: one a decision may still
 // settle, or one whose deadline passed before anybody decided it.
 type PendingEntry struct {
@@ -26,7 +41,7 @@ type PendingEntry struct {
 	Identifiers []string `json:"identifiers"`
 	// When it was asked.
 	RequestedAt time.Time `json:"requested_at"`
-	// The session this request names, read independently of each other (LEGION-587); see
+	// The session this request names, read independently of each other; see
 	// RecordSessionResp, this row's exact shape here too.
 	Session RecordSessionResp `json:"session"`
 	// A secret request's page on the broker, <BROKER_PUBLIC_URL>/approve/<record>, where a person
@@ -54,13 +69,38 @@ type PendingEntry struct {
 	Reason string `json:"reason"`
 }
 
-// PendingResponse is GET /v1/pending's answer.
+// PendingResponse is GET /v1/pending's answer to a caller that asks for no page, the whole list.
 type PendingResponse struct {
 	// The undecided records the named person decides. With no ?state=, every record still
 	// pending by what is stored, newest first, an overdue one included until the expiry sweep
 	// ends it; with ?state=, the records of the states asked for, the pending ones first and the
 	// expired ones nobody has dismissed after them, each newest first.
 	Pending []PendingEntry `json:"pending"`
+}
+
+// PendingPageResponse is GET /v1/pending's answer with what a page of it (?limit=) adds. It is a type
+// beside PendingResponse because Dispatch declares that one as the answer of a route of its own, which
+// has no pages.
+type PendingPageResponse struct {
+	// The undecided records the named person decides. With no ?state=, every record still
+	// pending by what is stored, newest first, an overdue one included until the expiry sweep
+	// ends it; with ?state=, the records of the states asked for, the pending ones first and the
+	// expired ones nobody has dismissed after them, each newest first. A page (?limit=) holds the
+	// records of the states asked for in one order, by requested_at and then record_id: newest
+	// first, or oldest first with ?sort=requested_at.
+	Pending []PendingEntry `json:"pending"`
+	// What to send as ?after= for the next page, beside the same ?state= and ?sort=, on a page that
+	// is not the last. A page can hold fewer records than its limit and still name a next one,
+	// since the records the named person may not see are left out of it; it is empty only where no
+	// record follows.
+	NextAfter string `json:"next_after,omitempty"`
+}
+
+// PendingCountResponse is GET /v1/pending/count's answer.
+type PendingCountResponse struct {
+	// How many records GET /v1/pending lists for the named person in the states asked for, or, with
+	// no ?state=, how many they can still decide, which are those of ?state=pending.
+	Pending int `json:"pending"`
 }
 
 // DismissResponse is what POST /v1/credential-requests/{record}/dismiss answers: the record's one
@@ -271,7 +311,7 @@ const (
 )
 
 // RecordSessionResp is a credential request's two possibly-differing session ids, read
-// independently (LEGION-587): Enrollment is the id the requesting session's own enrollment
+// independently: Enrollment is the id the requesting session's own enrollment
 // stated when it enrolled, Request is the id the request itself stated as an unsigned override
 // in its body. Either is null when that id was never set; a machine login (which has no request
 // row and no requesting enrollment) always answers both null, so every record POST
@@ -340,7 +380,7 @@ type RecordResponse struct {
 	// The session asking; null for a machine login or box-approve request.
 	Enrollment *RecordEnrollmentResp `json:"enrollment"`
 	// The session this record names, read independently of each other; null fields where that id
-	// was never set (LEGION-587).
+	// was never set.
 	Session RecordSessionResp `json:"session"`
 	// The secrets asked for, or the machine logging in. Empty for a box-approve request.
 	Identifiers []string `json:"identifiers"`
@@ -397,6 +437,104 @@ type MachineLookupRequest struct {
 	Code string `json:"code" required:"true"`
 }
 
+// DecideRequest is both approve's and deny's request body for a machine login, {"approver", "code",
+// "approver_issuer", "approver_subject", "approver_session_generation", "scopes"}. approver is the
+// deciding person's login, which Dispatch's server sets from its own session, and code the login's
+// confirmation code: machine.Service.ApplyDecision checks it on both approve and deny. The two
+// approver_ account fields are the account that person signed in to Dispatch as, which an approval
+// records on the credential it mints and is refused by once that account no longer holds the
+// address; approver_session_generation is where the caller's check of that person stood, by which
+// an approval checked before a replacement is refused. Dispatch in this tree sends none of the
+// three, and its approvals record no account; the change that records accounts at Dispatch sends
+// them, and only to a broker whose GET /v1/settings says it takes them
+// (settingsResponse.ApproverFields), since a broker from before them refuses a body carrying any
+// of them 400 INVALID_DECISION.
+// scopes are the Dispatch scopes a person approves for a Dispatch sign-in, carried by its approval
+// alone, the empty list included (machine.Service.ApplyDecision's decisionScopes).
+// A box-approve request uses the same body. Its approval must grant exactly ["approve"].
+type DecideRequest struct {
+	// The login of the person deciding, which the record's rule must admit: its approver, or
+	// anyone signed in for the denial of a service's machine login.
+	Approver string `json:"approver"`
+	// The machine login's or box-approve request's confirmation code, typed again.
+	Code *string `json:"code,omitempty"`
+	// The identity provider of the account the deciding person signed in to Dispatch as, as
+	// Dispatch spells it; given with approver_subject or not at all.
+	ApproverIssuer string `json:"approver_issuer,omitempty"`
+	// That account's `sub`: an approval records it on the credential it mints, and is refused
+	// 403 APPROVER_REPLACED once another account holds the approver's address.
+	ApproverSubject string `json:"approver_subject,omitempty"`
+	// The approver's address's session generation at Dispatch as Dispatch's check of the approver
+	// read it (its user_sessions.generation, 0 when it holds none): an approval is refused 403
+	// APPROVER_REPLACED when a revoke recorded a replacement of the address at a greater one,
+	// since the check passed before that replacement, whichever account it names. Every approve
+	// Dispatch relays in this tree carries none, and its approval naming no account is held to a
+	// time window after a replacement instead (machine.ApprovalInFlightWindow).
+	ApproverSessionGeneration *int64 `json:"approver_session_generation,omitempty"`
+	// The Dispatch scopes the person approves for a Dispatch sign-in, a subset of those it asked
+	// for, each consentable: required on a sign-in's approval (400 SCOPES_REQUIRED), the empty list
+	// for an approval of none; refused on a machine login's approval (400 SCOPE_NOT_ASKED) and on
+	// every denial (400 SCOPES_ON_DENIAL), since a denial grants nothing.
+	// A box-approve approval requires exactly ["approve"].
+	Scopes *[]string `json:"scopes,omitempty"`
+}
+
+// DismissRequest is the dismiss route's request body, {"approver"}: the dismissing person's login,
+// which Dispatch's server sets from its own session.
+type DismissRequest struct {
+	// The login of the person dismissing the record: its approver, a member of the group that is
+	// its approver, or anyone signed in for a record whose approver is anyone, which is whose list
+	// holds it. A person Dispatch calls a restricted member dismisses only their own machine logins.
+	Approver string `json:"approver"`
+}
+
+// RevokeByApproverRequest is {"approver"}, the body of both revoke-by-approver routes (a grant's
+// and a launcher credential's): the revoking person's login, which Dispatch's server sets from its
+// own session.
+type RevokeByApproverRequest struct {
+	// The login of the person revoking: for a grant, its approver or its session's operator; for a
+	// person's machine login, the person who approved it; for a person's pod login, the person
+	// BROKER_POD_OPERATORS maps the pod's account to; for a service's machine login, anyone signed
+	// in.
+	Approver string `json:"approver"`
+}
+
+// RevokePersonSignInRequest is POST /v1/person-signins/{id}/revoke's body.
+type RevokePersonSignInRequest struct {
+	// The login of the person whose sign-in it is. A sign-in of anyone else is answered as an
+	// unknown id.
+	Person string `json:"person"`
+}
+
+// Refusal is the body of the broker's refusal on its /v1 routes.
+type Refusal struct {
+	// The refusal's code.
+	Code string `json:"code"`
+	// What was refused and, where one helps, what to do about it.
+	Error string `json:"error"`
+	// The id under which the broker logged the refusal.
+	AnswerID string `json:"answer_id,omitempty"`
+	// The record's page on the broker's own approval page, <BROKER_PUBLIC_URL>/approve/<record>,
+	// on a refusal that a person can answer there; absent on a broker with BROKER_SIGNIN=off, where
+	// that page is a 404.
+	ApproveURL string `json:"approve_url,omitempty"`
+}
+
+// DecodeRefusal reads the body of an answer that is not 2xx. A body that carries no code, such as
+// the page of a proxy before the broker, is no refusal of the broker's, and an error. A member of another
+// type than its field's is left out, so the code beside it stands.
+func DecodeRefusal(body []byte) (Refusal, error) {
+	var refusal Refusal
+	var mistyped *json.UnmarshalTypeError
+	if err := json.Unmarshal(body, &refusal); err != nil && !errors.As(err, &mistyped) {
+		return Refusal{}, fmt.Errorf("read the broker's refusal: %w", err)
+	}
+	if refusal.Code == "" {
+		return Refusal{}, errors.New("the answer carries no refusal code")
+	}
+	return refusal, nil
+}
+
 // AppOperationRequest is POST /v1/github/app-operations's body: the one GitHub App operation a
 // caller asks the broker to make, and that operation's own arguments. Each argument belongs to the
 // operations its comment names and is refused beside any other. The broker decides the App, signs
@@ -439,3 +577,29 @@ const HeaderUpstream = "Cipher-Upstream"
 const UpstreamGitHub = "github"
 
 const AppOperationAnswerLimit = 4 << 20
+
+// MaxAccessLosses is the most losses that POST /v1/access-losses takes in one request.
+const MaxAccessLosses = 500
+
+// AccessLoss is one loss of access that Dispatch tells the broker of: a person's in one project, a
+// person's who became a limited member, or everybody's in a project that turned private. ID is Dispatch's
+// own for the loss, so the broker can tell a repeated note from a second loss.
+type AccessLoss struct {
+	// Dispatch's id for the loss, a UUID.
+	ID string `json:"id"`
+	// The login of the person who lost access; absent where everybody lost it.
+	Person string `json:"person,omitempty"`
+	// The key of the project; absent where the person became a limited member.
+	Project string `json:"project,omitempty"`
+	// Whether the person became a limited member, who sees only the projects that name them.
+	Limited bool `json:"limited,omitempty"`
+	// When Dispatch recorded the loss (RFC 3339).
+	RecordedAt time.Time `json:"recorded_at"`
+}
+
+// AccessLosses is the body that POST /v1/access-losses takes. A 204 says yes to each loss in it, and any
+// other answer to none.
+type AccessLosses struct {
+	// The losses, 1 to 500 of them.
+	Losses []AccessLoss `json:"losses"`
+}

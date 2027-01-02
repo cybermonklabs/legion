@@ -11,14 +11,14 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
-import {
-  // biome-ignore lint/style/noRestrictedImports: the route table's test holds the router's literal path to this constant
-  INBOX_PATH,
-} from "./app-route-paths";
+import { agentsAddress } from "./features/agents/agent-search";
 import { buildInboxPath } from "./features/inbox/inbox-route";
+import { InboxPage } from "./features/inbox/inbox-surface";
+import { INBOX_PATH } from "./lib/app-route-paths";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
+import { preloadRoute, routeAt } from "./route-loaders";
 import { RouteRedirect } from "./route-redirect";
-import { ROUTE_COMPONENTS, routeAt } from "./route-table";
+import { ROUTE_COMPONENTS } from "./route-table";
 
 const entries: readonly (RouteEntry & { readonly id: RouteId })[] = ROUTES;
 
@@ -44,7 +44,9 @@ const redirectFixture = [
 
 const expectedRedirectTargets: Readonly<Partial<Record<string, string>>> = {
   answers: buildInboxPath({ show: "done" }),
-  replies: buildInboxPath({ filters: { type: ["reply"] } }),
+  replies: buildInboxPath({ filters: { type: ["check-in", "reply"] } }),
+  delivery: buildInboxPath({}),
+  machines: agentsAddress({ grouping: "machine" }) ?? undefined,
   "fixture-replies": buildInboxPath({ filters: { type: ["reply"] } }),
   "fixture-dismissed": buildInboxPath({ show: "done" }),
 };
@@ -73,8 +75,9 @@ function Address({ steering }: { steering: { navigate?: NavigateFunction } }): R
 
 for (const group of redirectGroups) {
   for (const { entry } of group.routes) {
+    const destination = entry.id === "replies" ? "Threads and Check-ins" : "its own target";
     for (const path of entry.paths) {
-      test(`T11: ${group.name} ${entry.id} at ${path} replaces with its own target, and Back returns to /elsewhere`, () => {
+      test(`T11: ${group.name} ${entry.id} at ${path} replaces with ${destination}, and Back returns to /elsewhere`, () => {
         const expectedTarget = expectedRedirectTargets[entry.id];
         if (expectedTarget === undefined) {
           throw new Error(`${entry.id}: no expected base target is declared`);
@@ -132,4 +135,11 @@ test("T15: routeAt answers the entry the router draws at a path, with its Markdo
   expect(routeAt("/settings")).toMatchObject({ id: "settings", markdown: false });
   expect(routeAt("/priorities/zlib")?.markdown).toBe(false);
   expect(routeAt("/no-such-page")?.markdown).not.toBe(true);
+});
+
+test("the Inbox loads through the route preloader on both of its entry paths", async () => {
+  const page = preloadRoute(routeAt("/"));
+  expect(page).toBeDefined();
+  expect(preloadRoute(routeAt("/credentials"))).toBe(page);
+  expect(await page).toBe(InboxPage);
 });

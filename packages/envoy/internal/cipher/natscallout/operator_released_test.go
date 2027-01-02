@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -78,7 +79,7 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 		t.Error(err)
 	}
 	require.NoError(t, operator.Publish("$JS.API.STREAM.INFO.ENVOY_MEASURE", []byte("chosen by the released operator")))
-	require.NoError(t, operator.Flush())
+	require.NoError(t, operator.FlushWithContext(testnats.Context(t)))
 	snapshotVictim.checkUnchanged(t, js)
 	measureVictim.checkUnchanged(t, js)
 	if t.Failed() {
@@ -100,7 +101,7 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 		{"$JS.API.STREAM.SNAPSHOT." + kvBucket(sessionConsumers), map[string]any{"deliver_subject": operator.NewRespInbox()}},
 		{"$JS.API.CONSUMER.CREATE." + bus.Stream + ".x", map[string]any{"stream_name": bus.Stream, "config": map[string]any{"name": "x"}}},
 		{"$JS.API.STREAM.PURGE." + bus.Stream, nil},
-		{"$JS.API.STREAM.MSG.GET." + bus.Stream, map[string]any{"seq": 1}},
+		{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", map[string]any{"seq": 1}},
 		{retiredHoldBucketKV, []byte("released")},
 	} {
 		operator.refused(t, request.subject, request.body)

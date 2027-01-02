@@ -10,7 +10,10 @@ import {
   capAgentStreamText,
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
+import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
+import { settled } from "@legion/test-fixtures/wait"
 import {
   type ModAppendOrigin,
   type ModCallArguments,
@@ -76,6 +79,7 @@ function harness(options: HarnessOptions = {}): Harness {
   const publisher = new AgentStreamPublisher({
     now,
     publish: (_subject, payload) => published.push(JSON.parse(payload) as AgentStreamFrame),
+    transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
     isPane: options.isPane === true,
@@ -436,7 +440,7 @@ test("an Envoy card names its sender both during a turn and while idle", () => {
   ])
 })
 
-test("a Claude Dispatch event keeps its entire rendered card live and on replay", () => {
+test("a Claude Dispatch event keeps its entire rendered card, without its mark, live and on replay", () => {
   const live = harness()
   const card = [
     "envoy:",
@@ -457,7 +461,16 @@ test("a Claude Dispatch event keeps its entire rendered card live and on replay"
   live.feed(
     appendRow(
       "prompt",
-      [{ text: `The claude-envoy plugin sent a message:\n${card}`, type: "text" }],
+      [
+        {
+          text: `The claude-envoy plugin sent a message:\n${addCardMarks(
+            card,
+            { sessionId: "session-1", source: "dispatch", eventId: "event-1", dedupeKey: "key-1" },
+            "secret",
+          )}`,
+          type: "text",
+        },
+      ],
       { origin: { kind: "plugin", name: "claude-envoy" }, uuid: "row-dispatch-event" },
     ),
   )
@@ -1675,7 +1688,7 @@ test.each(["ordinary", "recovered"] as const)(
       feed(commandEcho("help", "", "row-terminal-before"))
       const printed = session.runCommand("cost", "", "/cost")
       try {
-        const token = await requested.promise
+        const token = await settled("the command request reaching the fake link", requested.promise)
         jest.useFakeTimers()
         jest.advanceTimersByTime(3_001)
         feed(commandEcho("config", "", "row-terminal-panel"))
@@ -1690,7 +1703,10 @@ test.each(["ordinary", "recovered"] as const)(
           },
         })
         if (!early) {
-          await resultRead.promise
+          await settledInRealTime(
+            "the product's read of the native result's text",
+            resultRead.promise,
+          )
           feed({ kind: "command-complete", token })
           output()
         }
@@ -2592,4 +2608,51 @@ test("a reset forgets the conversation and the level the session was running at"
   const after = live.stream.settings("claude-sonnet-5", rows)
   if (!after.reported) throw new Error("the settings were not reported")
   expect(after.thinking).toEqual({ level: null, levels: CLAUDE_EFFORT_LEVELS })
+})
+
+test("a runtime notice in a pane's rows says it is a notice, live and in a replay, while words a peer, a channel or an unrecorded sender wrote carry no kind", () => {
+  const live = harness({ isPane: true })
+  const append = (
+    uuid: string,
+    door: Extract<ModEvent, { kind: "append" }>["door"],
+    origin: ModAppendOrigin,
+    words: string,
+    type: "attachment" | "user" = "user",
+  ): ModEvent => ({
+    at: 1_000,
+    door,
+    kind: "append",
+    message: { content: [{ text: words, type: "text" }], role: "user", type },
+    origin,
+    uuid,
+  })
+  live.feed(
+    append("hook", "notice", { event: "SessionStart", kind: "hook" }, "Hook words."),
+    append("plugin", "note", { kind: "plugin", name: "helper" }, "Plugin words."),
+    append("engine", "note", { kind: "engine" }, "Engine words.", "attachment"),
+    append(
+      "task",
+      "delivery",
+      { kind: "unclassified" },
+      "<task-notification>\n<task-id>t1</task-id>\n<status>completed</status>\n<summary>Done.</summary>\n</task-notification>",
+    ),
+    append("peer", "delivery", { kind: "peer" }, "Peer words."),
+    append("channel", "delivery", { kind: "channel", server: "chat" }, "Channel words."),
+    append("unknown", "notice", { kind: "unclassified" }, "Unknown words."),
+  )
+  const expected = [
+    ["e:hook", "notice"],
+    ["e:plugin", "notice"],
+    ["e:engine", "notice"],
+    ["e:task", "notice"],
+    ["e:peer", null],
+    ["e:channel", null],
+    ["e:unknown", null],
+  ]
+  const kinds = (frames: readonly AgentStreamFrame[]) =>
+    frames.flatMap((frame) =>
+      frame.kind === "message" ? [[frame.message.id, frame.message.eventKind ?? null]] : [],
+    )
+  expect(kinds(live.published)).toEqual(expected)
+  expect(kinds(live.replay().frames)).toEqual(expected)
 })

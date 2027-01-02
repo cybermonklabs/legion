@@ -46,6 +46,10 @@ func blockRange(doc *Node, blockID string) (Range, error) {
 	return valid.BlockRange(blockID)
 }
 
+func MarkerAt(doc *Node, position int) (BlockMarker, bool) {
+	return ValidDocument{doc: doc}.MarkerAt(position)
+}
+
 func deleteTextblock(doc *Node, r Range) (*Node, bool, error) {
 	valid, err := ValidateDocument(doc, "DeleteTextblock")
 	if err != nil {
@@ -59,5 +63,5 @@ func insertTableRows(doc *Node, target Range, markdown string, after bool, budge
 	if err != nil {
 		return nil, false, err
 	}
-	return valid.InsertTableRows(target, markdown, after, budget)
+	return valid.InsertTableRows(target, markdown, after, nil, budget)
 }

@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 func serveCappedGoalRuns(t *testing.T, w http.ResponseWriter, r *http.Request, runs []workflowRun) {
@@ -39,7 +41,7 @@ func serveCappedGoalRuns(t *testing.T, w http.ResponseWriter, r *http.Request, r
 		return value
 	}
 	start, end := bound(lower), bound(upper)
-	var matching []workflowRun
+	matching := []workflowRun{}
 	for _, run := range runs {
 		if run.CreatedAt.Before(start) || run.CreatedAt.After(end) {
 			continue
@@ -59,7 +61,11 @@ func serveCappedGoalRuns(t *testing.T, w http.ResponseWriter, r *http.Request, r
 	from := min((page-1)*100, available)
 	through := min(from+100, available)
 	if through < available {
-		w.Header().Set("Link", fmt.Sprintf(`<https://api.example/runs?page=%d>; rel="next"`, page+1))
+		next := *r.URL
+		q := next.Query()
+		q.Set("page", strconv.Itoa(page+1))
+		next.RawQuery = q.Encode()
+		w.Header().Set("Link", fmt.Sprintf(`<http://%s%s>; rel="next"`, r.Host, next.RequestURI()))
 	}
 	if err := json.NewEncoder(w).Encode(map[string]any{"total_count": len(matching), "workflow_runs": matching[from:through]}); err != nil {
 		t.Error(err)
@@ -80,7 +86,7 @@ func TestGoalRunSliceRequiresACompletePopulation(t *testing.T) {
 			defer server.Close()
 			client := apiClient{http: server.Client(), github: server.URL}
 			start := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
-			_, err := client.goalRunSlice(t.Context(), "acme/widgets", "merge_group", start, start.Add(24*time.Hour))
+			_, err := client.goalRunSlice(t.Context(), "acme/widgets", "ci.yaml", "merge_group", start, start.Add(24*time.Hour))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("expected %s, got %v", tc.want, err)
 			}
@@ -90,6 +96,7 @@ func TestGoalRunSliceRequiresACompletePopulation(t *testing.T) {
 
 func TestGoalRunsListTheBotsPushRuns(t *testing.T) {
 	t.Parallel()
+	const workflow = "verify-repository.yml"
 	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	staging := "automation/merge-bot/019404f0-0000-7000-8000-000000000001/1"
 	runs := []workflowRun{
@@ -98,10 +105,20 @@ func TestGoalRunsListTheBotsPushRuns(t *testing.T) {
 		{ID: 3, Event: "workflow_dispatch", HeadBranch: staging, CreatedAt: at},
 		{ID: 4, Event: "merge_group", HeadBranch: "gh-readonly-queue/main/pr-1-abc", CreatedAt: at},
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { serveCappedGoalRuns(t, w, r, runs) }))
+	for i := range runs {
+		runs[i].Path = ".github/workflows/" + workflow
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/actions/workflows/verify-repository.yml/runs" {
+			t.Errorf("requested %s, want the configured workflow", r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		serveCappedGoalRuns(t, w, r, runs)
+	}))
 	defer server.Close()
 	client := apiClient{http: server.Client(), github: server.URL}
-	got, err := client.goalRuns(t.Context(), "acme/widgets", at.Add(-time.Hour), at.Add(time.Hour))
+	got, err := client.goalRuns(t.Context(), "acme/widgets", workflow, at.Add(-time.Hour), at.Add(time.Hour))
 	ids := []int64{}
 	for _, run := range got {
 		ids = append(ids, run.ID)
@@ -123,10 +140,13 @@ func TestGoalJudgesAWindowOfStagingPushRunsAlone(t *testing.T) {
 		{ID: 4, Event: "push", HeadBranch: staging(4), Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: at.Add(48 * time.Hour)},
 		{ID: 5, Event: "push", HeadBranch: "feature", Attempt: 1, Status: "completed", Conclusion: "cancelled", CreatedAt: at},
 	}
+	for i := range runs {
+		runs[i].Path = ".github/workflows/ci.yaml"
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { serveCappedGoalRuns(t, w, r, runs) }))
 	defer server.Close()
 	client := apiClient{http: server.Client(), github: server.URL}
-	got, err := client.goalRuns(t.Context(), "acme/widgets", goalWeekStart, goalWeekStart.Add(7*24*time.Hour))
+	got, err := client.goalRuns(t.Context(), "acme/widgets", "ci.yaml", goalWeekStart, goalWeekStart.Add(7*24*time.Hour))
 	ids := []int64{}
 	for _, run := range got {
 		ids = append(ids, run.ID)
@@ -137,10 +157,11 @@ func TestGoalJudgesAWindowOfStagingPushRunsAlone(t *testing.T) {
 	r := newGoalBuild().pr(1, 1, goalAt(-time.Hour), goalAt(2*time.Hour)).group("ready", goalAt(time.Hour), goalIn(1)).record()
 	r.Runs = got
 	report := goalReport(r)
-	for _, want := range []string{"group runs cancelled: 1 of 4", "FAIL: 1 of 4 group runs cancelled (at least 20%)"} {
-		if !strings.Contains(report, want) {
-			t.Errorf("the report omits %q:\n%s", want, report)
-		}
+	if want := "group runs cancelled: 1 of 4 (25.0%)"; !strings.Contains(report, want) {
+		t.Errorf("the report omits %q:\n%s", want, report)
+	}
+	if strings.Contains(report, "group runs cancelled (at least") {
+		t.Errorf("the report judges the cancelled share, which v155 only reports:\n%s", report)
 	}
 }
 
@@ -214,7 +235,7 @@ func TestGoalBudgetHoldsOnlyAClientThatCarriesIt(t *testing.T) {
 func TestGoalWaitHoldsAResetAlreadyPastASecond(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	if err := goalWait(t.Context(), start.Add(-10*time.Second)); err != nil {
+	if err := goalWait(t.Context(), clock.Real(), start.Add(-10*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if waited := time.Since(start); waited < time.Second {
@@ -224,6 +245,7 @@ func TestGoalWaitHoldsAResetAlreadyPastASecond(t *testing.T) {
 
 type goalSearchBudget struct {
 	mu      sync.Mutex
+	clock   clock.Clock
 	left    int
 	reset   time.Time
 	take    bool
@@ -238,7 +260,9 @@ func (b *goalSearchBudget) set(left int, reset time.Time, take bool) {
 	b.left, b.reset, b.take, b.refused = left, reset, take, 0
 }
 
-func (b *goalSearchBudget) fresh() { b.set(30, time.Now().Add(time.Minute), false) }
+func (b *goalSearchBudget) fresh() {
+	b.set(30, cmp.Or(b.clock, clock.Real()).Now().Add(time.Minute), false)
+}
 
 func (b *goalSearchBudget) refusals() int {
 	b.mu.Lock()
@@ -249,8 +273,9 @@ func (b *goalSearchBudget) refusals() int {
 func (b *goalSearchBudget) serve(w http.ResponseWriter) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !time.Now().Before(b.reset.Add(b.late)) {
-		b.left, b.reset = 30, time.Now().Add(time.Minute)
+	c := cmp.Or(b.clock, clock.Real())
+	if !c.Now().Before(b.reset.Add(b.late)) {
+		b.left, b.reset = 30, c.Now().Add(time.Minute)
 	}
 	refused := b.left == 0
 	if refused {

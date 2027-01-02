@@ -10,11 +10,14 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func (r *liveRig) checkOperatorToken() error {
@@ -140,7 +143,15 @@ func (r *liveRig) checkPodBaseline() error {
 	if err != nil {
 		return err
 	}
-	stateHome := roleStateHome(claim.Agent(claim.RoleArchitect))
+	generation, err := strconv.ParseUint(agent["LEGION_GENERATION"], 10, 64)
+	if err != nil || generation == 0 {
+		return fmt.Errorf("the agent has no valid launch generation: %q", agent["LEGION_GENERATION"])
+	}
+	overlays := agent["PI_CONFIG_FILES"]
+	if want := generationDir(generation) + "/" + runtime.OMPWorkerSettingsFile + ":" + operatorOverlays; overlays != want {
+		return fmt.Errorf("agent PI_CONFIG_FILES=%q, want %q", overlays, want)
+	}
+	stateHome := launcher.RoleStateHome(string(claim.RoleArchitect))
 	want := map[string]string{
 		"PI_CONFIG_DIR":             ".omp",
 		ompsessions.StorageVariable: ompsessions.SQLStorage,
@@ -150,6 +161,7 @@ func (r *liveRig) checkPodBaseline() error {
 	for name, value := range r.pod.Env {
 		want[name] = value
 	}
+	want["PI_CONFIG_FILES"] = overlays
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		if agent[name] != want[name] {
 			return fmt.Errorf("the agent (pid %s) has %s=%q, want %q", pid, name, agent[name], want[name])
@@ -172,10 +184,10 @@ func (r *liveRig) checkPodBaseline() error {
 		return fmt.Errorf("%s, the agent's TMPDIR, is no directory in the root's container (%v); the shim must make the issue's scratch directories before Oh My Pi starts, since a role told a temporary directory that does not exist fails its first mktemp", tmp, err)
 	}
 	note("operator", "exec test -d %s: the agent's TMPDIR, a directory, made by the shim before Oh My Pi started", tmp)
-	if shim["PI_CONFIG_FILES"] != operatorOverlays {
-		return fmt.Errorf("the shim (pid %s) has PI_CONFIG_FILES=%q, want the operator's %q alone", shimPid, shim["PI_CONFIG_FILES"], operatorOverlays)
+	if shim["PI_CONFIG_FILES"] != overlays {
+		return fmt.Errorf("the shim (pid %s) has PI_CONFIG_FILES=%q, want %q", shimPid, shim["PI_CONFIG_FILES"], overlays)
 	}
-	note("operator", "/proc/%s/environ (the shim): PI_CONFIG_FILES=%s, the operator's alone", shimPid, shim["PI_CONFIG_FILES"])
+	note("operator", "/proc/%s/environ (the shim): PI_CONFIG_FILES=%s", shimPid, overlays)
 	const read = `set -e
 export SETTING=$2
 repo=$(mktemp -d)
@@ -191,6 +203,7 @@ xargs -0 sh -c 'exec env -i "$@" PI_CONFIG_FILES="$OVERLAYS" omp config get "$SE
 		setting, overlays string
 		want              any
 	}{
+		{"task.crossInstance", "agent", false},
 		{"compaction.remoteEndpoint", "agent", "https://repository.example/compact"},
 		{"compaction.remoteEndpoint", "operator", "https://operator.example/compact"},
 	} {
@@ -295,7 +308,7 @@ func (r *liveRig) checkProviderKey() error {
 }
 
 func (r *liveRig) agentPid(c *liveClaim) (string, error) {
-	const findAgent = `for d in /proc/[0-9]*; do [ "$(tr '\0' ' ' 2>/dev/null <"$d/cmdline")" = "sleep infinity " ] && echo "${d#/proc/}"; done; true`
+	const findAgent = `l=; for d in /proc/[0-9]*; do [ "$d" != "$l" ] || continue; l=$d; [ "$(tr '\0' ' ' 2>/dev/null <"$d/cmdline")" = "sleep infinity " ] && echo "${d#/proc/}"; done; true`
 	pid, err := r.exec(c, "sh", "-c", findAgent)
 	if err != nil {
 		return "", err

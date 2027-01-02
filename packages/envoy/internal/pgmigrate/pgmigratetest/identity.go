@@ -155,7 +155,7 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 		renamed := identity("0002_renamed.up.sql", identitySecond)
 		refused(t, db, migrate(ctx, withThird("0002_renamed.up.sql", identitySecond)),
 			"version 2 is recorded as "+second.String(), "this build's file of version 2 is "+renamed.String(),
-			"if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema", "), add this line to", "-- replaces: "+second.String())
+			"if the edit is intended (a replaces line is safe only when the edit changes no schema", "), add this line to", "-- replaces: "+second.String())
 		want(t, db, preparedRows...)
 	})
 
@@ -163,7 +163,7 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 		db, migrate := prepared(t)
 		refused(t, db, migrate(ctx, withThird("0002_second.up.sql", identitySecondEdited)),
 			"version 2 is recorded as "+second.String(), "this build's file of version 2 is "+edited.String(),
-			"if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema", "), add this line to", "-- replaces: "+second.String())
+			"if the edit is intended (a replaces line is safe only when the edit changes no schema", "), add this line to", "-- replaces: "+second.String())
 		want(t, db, preparedRows...)
 	})
 
@@ -242,7 +242,7 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 		}
 		want(t, db, row(1, first, first.Checksum), row(2, second, sum(declaring)))
 		appliedText := "the text applied under it has sha256 " + sum(declaring)
-		refused(t, db, migrate(ctx, withThird("0002_second.up.sql", identitySecond)), appliedText, "a later release created this database from empty")
+		refused(t, db, migrate(ctx, withThird("0002_second.up.sql", identitySecond)), appliedText)
 		another := "create table identity_second (id bigint, other jsonb)\n-- replaces: " + second.String() + "\n"
 		refused(t, db, migrate(ctx, withThird("0002_second.up.sql", another)), appliedText,
 			"add this line to 0002_second.up.sql, after its replaces lines: -- replaces: 0002_second.up.sql sha256:"+sum(declaring))
@@ -314,22 +314,22 @@ func CheckVersionsOfAnEarlierRunner(t *testing.T, table string, db Database, mig
 		return result
 	}
 	before := read("as an earlier runner left it")
-	if !before.OK() || before.Recorded != files || len(before.Backfills) != files || before.Matching != 0 || len(before.Pending) != 0 {
-		t.Errorf("an earlier runner's table: ok %v, %d recorded, %d fills, %d matching, pending %v; want ok, every one of the %d files recorded and filled, none matching yet, none pending",
-			before.OK(), before.Recorded, len(before.Backfills), before.Matching, before.Pending, files)
+	if !before.OK() || before.Recorded-before.Covered != files || len(before.Backfills) != files || before.Matching != 0 || len(before.Pending) != 0 {
+		t.Errorf("an earlier runner's table: ok %v, %d recorded, %d of them covered, %d fills, %d matching, pending %v; want ok, every one of the %d files recorded and filled, none matching yet, none pending",
+			before.OK(), before.Recorded, before.Covered, len(before.Backfills), before.Matching, before.Pending, files)
 	}
 	if err := migrate(ctx); err != nil {
 		t.Fatalf("boot this runner over the earlier runner's table: %v", err)
 	}
 	after := read("after this runner's boot")
-	if !after.OK() || after.Recorded != files || after.Matching != files || len(after.Backfills) != 0 {
-		t.Errorf("after the boot: ok %v, %d recorded, %d matching, %d fills; want ok and every one of the %d files matching",
-			after.OK(), after.Recorded, after.Matching, len(after.Backfills), files)
+	if !after.OK() || after.Recorded-after.Covered != files || after.Matching != files || len(after.Backfills) != 0 {
+		t.Errorf("after the boot: ok %v, %d recorded, %d of them covered, %d matching, %d fills; want ok and every one of the %d files matching",
+			after.OK(), after.Recorded, after.Covered, after.Matching, len(after.Backfills), files)
 	}
-	var first int
+	first := before.Backfills[0].Version
 	var name string
-	if err := db.QueryRow(ctx, "select version, name from "+table+" order by version limit 1").Scan(&first, &name); err != nil {
-		t.Fatalf("control: read the first row: %v", err)
+	if err := db.QueryRow(ctx, "select name from "+table+" where version = $1", first).Scan(&name); err != nil {
+		t.Fatalf("control: read the row of the first file: %v", err)
 	}
 	if _, err := db.Exec(ctx, "update "+table+" set name = 'renamed.up.sql' where version = $1", first); err != nil {
 		t.Fatalf("control: record another name: %v", err)

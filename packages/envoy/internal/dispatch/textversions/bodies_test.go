@@ -276,14 +276,11 @@ func TestEachKindsWholeBodyStatementsReadNoPayloadTheyNeedNotRead(t *testing.T) 
 			return writeIssueMessage(t, database, broker, "Rotate the staging key first.")
 		}, "message.accepted"},
 	}
-	for _, kind := range slices.Sorted(maps.Keys(postBodyReads)) {
-		read := postBodyReads[kind]
-		post, ok := posts[kind]
+	for _, kind := range slices.Sorted(maps.Keys(posts)) {
+		read := postBody
+		post := posts[kind]
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
-			if !ok {
-				t.Fatalf("the test writes no %s, whose whole body postBodyReads reads: write one", kind)
-			}
 			const later = 3000
 			if slices.Contains(read.laterTypes, post.otherType) {
 				t.Fatalf("%s changes a %s's text, so its payload is read: pick another type", post.otherType, kind)
@@ -322,8 +319,8 @@ func TestEachKindsWholeBodyStatementsReadNoPayloadTheyNeedNotRead(t *testing.T) 
 			var literals []string
 			if err := database.Pool.QueryRow(ctx,
 				`select array[format('%L', $1::text), format('%L', $2::text), format('%L', $3::text), format('%s', $4::integer), format('%L', $5::text[]),
-				              format('%L', $6::text), format('%s', $7::integer)]`,
-				read.historyArguments(e, kind, written.id, created.Seq)...).Scan(&literals); err != nil {
+				              format('%s', $6::integer)]`,
+				read.historyArguments(e, written.id, created.Seq)...).Scan(&literals); err != nil {
 				t.Fatalf("write the statements' arguments: %v", err)
 			}
 			for _, statement := range []struct {
@@ -332,7 +329,7 @@ func TestEachKindsWholeBodyStatementsReadNoPayloadTheyNeedNotRead(t *testing.T) 
 				rows       float64
 			}{
 				{"present_body", read.present, []string{"text", "text", "uuid", "integer", "text[]"}, 1},
-				{"history_body", read.history, []string{"text", "text", "uuid", "integer", "text[]", "text", "integer"}, 0},
+				{"history_body", read.history, []string{"text", "text", "uuid", "integer", "text[]", "integer"}, 0},
 			} {
 				plan := explaintest.AnalyzedGenericPlan(t, ctx, connection, statement.name, statement.sql,
 					statement.parameters, literals[:len(statement.parameters)])
@@ -428,8 +425,8 @@ func TestAnIssueEventBeforeAnyVersionOfItsIssueIsWarnedOfOnce(t *testing.T) {
 	t.Run("an issue the database does not hold", func(t *testing.T) {
 		created := createIssue(t, database, broker, 3, "Retire the old keys", "# Retirement\n\nRetire each key the rotation replaced.")
 		project, missing := textversionstest.Project, textversionstest.Project+"-4"
-		retitled := textversionstest.CommitEvents(t, database, broker, model.Event{ProjectKey: &project, Type: "issue.updated",
-			Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"key": missing, "title": "Audit the verifiers again"}})[0]
+		retitled := textversionstest.CommitEvents(t, database, broker, model.IssueUpdated.New(model.Event{ProjectKey: &project},
+			model.Actor{Kind: "user", ID: "alice"}, model.IssueEventPayload{Issue: model.Issue{Key: missing, Title: "Audit the verifiers again"}}))[0]
 
 		got, _ := requireWarnedOnceByItsBatch(t, database, readLoggedEvents(t, database, created, retitled),
 			"names an issue the log never created and the database does not hold", missing, retitled)
@@ -502,7 +499,7 @@ func decideBoundTo1Byte(t *testing.T, database *store.Store, logs *logtest.Buffe
 	t.Helper()
 	tx, _ := textversionstest.BeginTransaction(t, database)
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	_, decidedEvents, err := decideVersions(t.Context(), tx, slog.New(slog.NewJSONHandler(logs, nil)), &currentRules, versionReadsOf(versions.HeadForm), batch, 1)
+	_, decidedEvents, err := decideVersions(t.Context(), tx, slog.New(slog.NewJSONHandler(logs, nil)), &currentRules, versionReadsOf(versions.HeadForm), batch, batchBound{bytes: 1, entries: batchEntries})
 	return decidedEvents, err
 }
 
@@ -659,7 +656,7 @@ func readLoggedEvents(t *testing.T, database *store.Store, ids ...int64) []event
 	rows, err := database.Pool.Query(t.Context(), `
 		select e.id, e.type, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq,
 		       e.created_at, e.payload,
-		       case when e.type = any($2::text[]) then `+askBodySQL+` end
+		       case when e.type = any($2::text[]) then `+AskBodySQL+` end
 		  from events e
 		  left join issues i on i.key = e.issue_key
 		  left join artifacts ar on ar.id = e.artifact_id
@@ -693,7 +690,7 @@ func readBatch(t *testing.T, database *store.Store, after, through int64) []even
 	ctx := t.Context()
 	tx, _ := textversionstest.BeginTransaction(t, database)
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	read, _, err := newFiller(database.Pool, nil, clock.Real(), 0, versions.HeadForm).readEvents(ctx, tx, after, through)
+	read, _, err := NewFiller(database.Pool, nil, clock.Real(), clock.Real().Sleep, 0, versions.HeadForm).readEvents(ctx, tx, after, through)
 	if err != nil {
 		t.Fatalf("read the events after event %d: %v", after, err)
 	}
@@ -708,7 +705,7 @@ func decideAndWrite(t *testing.T, database *store.Store, logs *logtest.Buffer, b
 	ctx := t.Context()
 	var got decided
 	textversionstest.Commit(t, database, func(tx pgx.Tx) {
-		decidedVersions, _, err := decideVersions(ctx, tx, slog.New(slog.NewJSONHandler(logs, nil)), &currentRules, versionReadsOf(versions.HeadForm), batch, batchBytes)
+		decidedVersions, _, err := decideVersions(ctx, tx, slog.New(slog.NewJSONHandler(logs, nil)), &currentRules, versionReadsOf(versions.HeadForm), batch, batchBound{bytes: batchBytes, entries: batchEntries})
 		if err != nil {
 			t.Fatalf("decide the versions: %v", err)
 		}

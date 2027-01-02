@@ -21,15 +21,66 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import { listTrigger } from "./filters";
 import { selectedRow } from "./inbox-pane";
+import { pressChord } from "./keyboard";
 import { modKey, openIssue } from "./keyboard-palette";
-import { searchPath } from "./search";
+import { searchable, searchPath, searchTerm } from "./search";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request: "GET //stub/api/v2/search-results?keywords_only=true&number_project=CORE&q=operations",
+    row: "Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v2/search-results?number_project=CORE&q=operations",
+    row: "Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/issues?open=true&project=CORE",
+    row: "a board card's row runs on the card that opened the palette",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v2/search-results?keywords_only=true&q=open+the+row",
+    row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v2/search-results?q=open+the+row",
+    row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/issues?open=true&project=OPS",
+    row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v2/search-results?keywords_only=true&number_project=CORE&q=operations",
+    row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v2/search-results?number_project=CORE&q=operations",
+    row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //stub/api/v1/issues/CORE-1?artifacts=documents&referenced_by_count=none&versions=latest",
+    row: "a board card's row runs on the card that opened the palette",
+  }
+);
 
 const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Operations" });
   const issue = async (title: string) => (await createIssue({ project: "CORE", title })).key;
-  return {
+  const scene = {
     astrolabe: await issue("Astrolabe calibration"),
     compactMargin: await issue("Compact margin"),
     documents: await issue("Documents from an issue"),
@@ -42,7 +93,11 @@ const test = stubbed(async () => {
     shortWindow: await issue("Short window"),
     shrinkingWindow: await issue("Shrinking window"),
   };
+  await searchable(searchTerm, "issue", scene.astrolabe);
+  return scene;
 });
+
+test.use({ abortsUnanswered });
 
 const inboxTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -139,13 +194,11 @@ test("g d opens the route's project Documents, from an issue key or a project pa
 }) => {
   await openIssue(page, scene.documents, "Documents from an issue");
 
-  await page.keyboard.press("g");
-  await page.keyboard.press("d");
+  await pressChord(page, "g", "d");
   await expect(page).toHaveURL(/\/projects\/CORE\/documents$/);
 
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("p");
+  await pressChord(page, "g", "p");
   const dialog = page.getByRole("dialog", { name: "Search" });
   const input = page.getByRole("combobox", { name: "Search" });
   await input.fill("operations");
@@ -157,8 +210,7 @@ test("g d opens the route's project Documents, from an issue key or a project pa
 
   await expect(page.getByRole("heading", { level: 1, name: "Operations" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("d");
+  await pressChord(page, "g", "d");
   await expect(page).toHaveURL(/\/projects\/OPS\/documents$/);
 });
 
@@ -214,14 +266,16 @@ inboxTest(
       name: "Actions",
     });
     await expect(
-      actions.getByRole("option", { name: "Open the row's issue, document or thread" })
+      actions.getByRole("option", { name: "Open its document at this item, or its issue" })
     ).toHaveCount(1);
     await expect(actions.getByRole("option", { name: "Next row" })).toHaveCount(0);
     await expect(actions.getByRole("option", { name: "Previous row" })).toHaveCount(0);
 
     const input = page.getByRole("combobox", { name: "Search" });
-    await input.fill("open the row");
-    const open = actions.getByRole("option", { name: "Open the row's issue, document or thread" });
+    await input.fill("open its document");
+    const open = actions.getByRole("option", {
+      name: "Open its document at this item, or its issue",
+    });
     await expect(open).toHaveCount(1);
 
     await input.press("Enter");

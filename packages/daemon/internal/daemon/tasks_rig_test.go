@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -29,11 +28,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -72,7 +71,11 @@ type tasksRig struct {
 	changesAsked    map[string]int
 	afterStep       func(c *stepClaimant, step taskStep)
 	ended           map[claim.Token]bool
+	stoppedStarts   []string
 	done            bool
+	tune            func(*overrides)
+
+	holdArchitectPrompt func(shimwire.Prompt) bool
 }
 
 type toldCopy struct {
@@ -114,43 +117,6 @@ var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 		"d": "implementer:cd reviewer:r", "e": "implementer tester"},
 	text: map[string]string{"e": prepareTaskText}}
 
-func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
-	t.Helper()
-	proof := newLiveProofOn(t, workflowNATS(t))
-	r := newTasksPodRig(t, &proof, conflicting)
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
-	r.boot()
-	r.registerArchitects()
-	architect := r.worker(claim.RoleArchitect)
-	architect.walksSteps.Store(true)
-	architect.turnsAtArrival.Store(true)
-	r.keepSessionFile(r.key, architect.session)
-	return r
-}
-
-func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig {
-	t.Helper()
-	proof.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
-		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
-		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
-		RepositoryCache: config.DefaultRepositoryCache(),
-	}}
-	root := t.TempDir()
-	r := &tasksRig{repo: githubtest.GitRepository(t, "acme", "widgets", "main"), root: root,
-		git: fixturegit.Isolated(t, filepath.Join(root, "home")), conflicting: conflicting,
-		merged: map[int]string{}, told: map[string]toldCopy{}, firstRunning: map[string]map[string]record.TaskState{},
-		preparedHeads: map[string]string{}, lasts: map[string]string{}, tested: map[string]string{},
-		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}}
-	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
-	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: r.serveGitHub})
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("what the tasks rig saw:\n%s", r.diagnose())
-		}
-	})
-	return r
-}
-
 func (r *tasksRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
@@ -170,6 +136,9 @@ func (r *tasksRig) boot() {
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
+	if r.tune != nil {
+		r.tune(&o)
+	}
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
 
@@ -212,7 +181,7 @@ func (r *tasksRig) issueRepo() ghrepo.Repository { return ghrepo.MustParse(liveR
 
 func (r *tasksRig) issueDir() string {
 	r.t.Helper()
-	dir, err := sandbox.WorkspaceDir(r.issueRepo(), r.key)
+	dir, err := rolestart.WorkspaceDir(r.issueRepo(), r.key)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -242,8 +211,8 @@ type tasksPod struct {
 	copies         map[string]podCopy
 	runs           []string
 	dropsBranch    bool
-	olderImage     bool
 	refusedResumes []string
+	hold           func(ctx context.Context, method string, token claim.Token) error
 }
 
 type tasksPodLaunch struct {
@@ -257,13 +226,42 @@ type podCopy struct {
 }
 
 func (p *tasksPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := p.held(ctx, "Spawn", spec.Claim); err != nil {
+		return runtime.Locator{}, err
+	}
 	if _, err := p.Runtime.Spawn(ctx, spec); err != nil {
 		return runtime.Locator{}, err
 	}
 	return p.launch("Spawn", spec)
 }
 
+func (p *tasksPod) Stop(ctx context.Context, loc runtime.Locator) error {
+	if err := p.held(ctx, "Stop", loc.Claim); err != nil {
+		return err
+	}
+	return p.Runtime.Stop(ctx, loc)
+}
+
+func (p *tasksPod) holdEffects(hold func(ctx context.Context, method string, token claim.Token) error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.hold = hold
+}
+
+func (p *tasksPod) held(ctx context.Context, method string, token claim.Token) error {
+	p.mu.Lock()
+	hold := p.hold
+	p.mu.Unlock()
+	if hold == nil {
+		return nil
+	}
+	return hold(ctx, method, token)
+}
+
 func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := p.held(ctx, "Resume", spec.Claim); err != nil {
+		return runtime.Locator{}, err
+	}
 	if file := spec.ResumeSessionFile; file != "" {
 		if _, err := os.Stat(p.rig.local(spec.Issue, file)); errors.Is(err, fs.ErrNotExist) {
 			p.mu.Lock()
@@ -321,11 +319,6 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 func (p *tasksPod) runWorkingCopy(token claim.Token, branch string, checkoutOnly bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.olderImage && !checkoutOnly {
-		err := errors.New(`unknown command "working-copy" for "legion"`)
-		p.runs = append(p.runs, fmt.Sprintf("%s %q -> error: %v", token, branch, err))
-		return err
-	}
 	if p.dropsBranch {
 		branch = ""
 	}
@@ -348,7 +341,7 @@ func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	if spec.Claim == "" {
 		return "", fmt.Errorf("no launch of %s", token)
 	}
-	issueDir, err := sandbox.WorkspaceDir(spec.Repository, spec.Issue)
+	issueDir, err := rolestart.WorkspaceDir(spec.Repository, spec.Issue)
 	if err != nil {
 		return "", err
 	}
@@ -413,38 +406,6 @@ func (r *tasksRig) podLaunches() ([]tasksPodLaunch, []string) {
 	return slices.Clone(r.pod.launches), slices.Clone(r.pod.creates)
 }
 
-func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
-	r.githubMu.Lock()
-	oldPassControl := r.attestationCompareControl != "" && req.URL.Path == r.attestationCompareControl
-	r.githubMu.Unlock()
-	if oldPassControl {
-		_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
-		return
-	}
-	rest, ofRepo := strings.CutPrefix(req.URL.Path, "/repos/"+liveRepo)
-	pull := strings.TrimPrefix(rest, "/pulls/")
-	_, numbered := strconv.Atoi(pull)
-	switch {
-	case req.Method == http.MethodPost && req.URL.Path == "/graphql":
-		_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
-	case req.Method == http.MethodGet && ofRepo && rest == "/collaborators/"+stepRecordsPerson+"/permission":
-		_, _ = io.WriteString(w, `{"permission":"write","user":{"login":"`+stepRecordsPerson+`"}}`)
-	case req.Method == http.MethodGet && ofRepo && strings.HasPrefix(rest, "/pulls/") && strings.HasSuffix(rest, "/reviews"):
-		_, _ = io.WriteString(w, `[]`)
-	case req.Method == http.MethodGet && ofRepo && (rest == "/pulls" || (strings.HasPrefix(rest, "/pulls/") && numbered == nil)):
-		r.pullAnswers(w, req)
-	case req.Method == http.MethodPost && ofRepo && rest == "/pulls":
-		r.openPull(w, req)
-	case r.repo.Handler(w, req):
-	default:
-		r.githubMu.Lock()
-		r.unserved = append(r.unserved, req.Method+" "+req.URL.String())
-		r.githubMu.Unlock()
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
-	}
-}
-
 func (r *tasksRig) pullAnswers(w http.ResponseWriter, req *http.Request) {
 	recorded := httptest.NewRecorder()
 	r.repo.Handler(recorded, req)
@@ -487,54 +448,6 @@ func (r *tasksRig) pullAnswers(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	_, _ = w.Write(body)
-}
-
-func (r *tasksRig) openPull(w http.ResponseWriter, req *http.Request) {
-	if !strings.HasPrefix(req.Header.Get("Authorization"), "Bearer agent-of-") {
-		r.t.Errorf("the daemon attempted POST %s; only an agent may open a task's pull request", req.URL.Path)
-	}
-	recorded := httptest.NewRecorder()
-	r.repo.Handler(recorded, req)
-	if recorded.Code == http.StatusCreated {
-		if err := r.announceOpened(recorded.Body.Bytes()); err != nil {
-			r.t.Errorf("send GitHub's opened event of the pull request %s: %v", recorded.Body, err)
-		}
-	}
-	for name, values := range recorded.Header() {
-		w.Header()[name] = values
-	}
-	w.WriteHeader(recorded.Code)
-	_, _ = w.Write(recorded.Body.Bytes())
-}
-
-func (r *tasksRig) announceOpened(opened []byte) error {
-	var pull struct {
-		Number  int    `json:"number"`
-		Title   string `json:"title"`
-		Body    string `json:"body"`
-		HTMLURL string `json:"html_url"`
-		Head    struct {
-			Ref string `json:"ref"`
-			SHA string `json:"sha"`
-		} `json:"head"`
-		Base struct {
-			Ref string `json:"ref"`
-		} `json:"base"`
-	}
-	if err := json.Unmarshal(opened, &pull); err != nil {
-		return fmt.Errorf("decode the pull request: %w", err)
-	}
-	payload, err := json.Marshal(map[string]string{
-		"action": "opened", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(pull.Number),
-		"head_sha": pull.Head.SHA, "base_ref": pull.Base.Ref, "head_ref": pull.Head.Ref, "head_repo": liveRepo,
-		"title": pull.Title, "body": pull.Body, "url": pull.HTMLURL, "updated_at": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		return fmt.Errorf("encode the opened event of #%d: %w", pull.Number, err)
-	}
-	_, err = r.tryPublish(fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(r.issueRepo()), pull.Number), "github",
-		fmt.Sprintf("pr-%d-opened", pull.Number), string(payload))
-	return err
 }
 
 func (r *tasksRig) hub(agent, method, path string, body any, want int, into any) {
@@ -670,13 +583,16 @@ func (r *tasksRig) copyFor(branch string) toldCopy {
 	return toldCopy{branch: branch, dir: r.taskDir(branch)}
 }
 
-func (r *tasksRig) attach() {
+func (r *tasksRig) attach(roles ...claim.Role) {
 	r.t.Helper()
 	calls := r.rt.Calls()
 	last := map[claim.Token]runtime.SpawnSpec{}
 	var order []claim.Token
 	for _, call := range calls {
 		if call.Method != "Spawn" && call.Method != "Resume" {
+			continue
+		}
+		if len(roles) != 0 && !slices.Contains(roles, call.Spec.Role) {
 			continue
 		}
 		if _, seen := last[call.Spec.Claim]; !seen {
@@ -687,16 +603,28 @@ func (r *tasksRig) attach() {
 	for _, token := range order {
 		spec := last[token]
 		c, ok := r.claims[token]
+		if ok && c.bootToken == spec.BootToken || slices.Contains(r.stoppedStarts, spec.BootToken) {
+			continue
+		}
+		// The fake runtime records a call even when its process never becomes attachable.
+		agent := r.newTaskAgent(spec)
+		secret, registered := agent.registerSession(spec.BootToken, agent.session, true)
+		if !registered {
+			continue
+		}
 		switch {
-		case !ok:
-			r.agentOf(spec)
-		case c.bootToken == spec.BootToken:
-		case r.ended[token]:
-			delete(r.ended, token)
-			c.closeConn()
-			r.agentOf(spec)
+		case !ok || r.ended[token]:
+			if !r.joinTaskAgent(spec, agent, &secret) {
+				r.stoppedStarts = append(r.stoppedStarts, spec.BootToken)
+				continue
+			}
+			if ok {
+				delete(r.ended, token)
+				c.closeConn()
+			}
+			r.claims[token] = agent
 		case restartsReviewer(calls, c, spec):
-			r.paneAgain(c)
+			c.attachLaunch(spec, agent.session, &secret)
 		default:
 			r.t.Fatalf("the daemon launched %s again (generation %d) after the rig met its agent", token, spec.Generation)
 		}
@@ -728,28 +656,63 @@ func resumedSession(spec runtime.SpawnSpec) string {
 }
 
 func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
-	t := r.t
-	t.Helper()
+	c := r.newTaskAgent(spec)
+	r.joinTaskAgent(spec, c, nil)
+	r.claims[spec.Claim] = c
+	return c
+}
+
+func (r *tasksRig) newTaskAgent(spec runtime.SpawnSpec) *stepClaimant {
+	r.t.Helper()
+	session := resumedSession(spec)
+	if session == "" {
+		_, name, _ := spec.Claim.Cut()
+		session = r.newSession(string(name))
+	}
+	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: spec.Tree, role: spec.Role,
+		session: session, model: stepRecordsModel, setModel: stepRecordsModel,
+		bootToken: spec.BootToken, prompts: make(chan shimwire.Prompt, 8)}
+	c.holdArchitectPrompt = r.holdArchitectPrompt
+	c.walksSteps.Store(spec.Role == claim.RoleArchitect)
+	c.turnsAtArrival.Store(true)
+	return c
+}
+
+func (r *tasksRig) joinTaskAgent(spec runtime.SpawnSpec, c *stepClaimant, registered *string) bool {
+	r.t.Helper()
 	r.built.mu.Lock()
 	address := r.built.address
 	r.built.mu.Unlock()
-	_, name, _ := spec.Claim.Cut()
-	session := r.newSession(string(name))
-	if resumed := resumedSession(spec); resumed != "" {
-		session = resumed
+	r.keepSessionFile(spec.Issue, c.session)
+	c.sh = dialCountingShim(r.t, address, spec.BootToken)
+	if registered != nil {
+		c.secret = *registered
+	} else {
+		c.secret = c.register(spec.BootToken)
 	}
-	r.keepSessionFile(spec.Issue, session)
-	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: spec.Tree, role: spec.Role,
-		session: session, model: stepRecordsModel, setModel: stepRecordsModel,
-		bootToken: spec.BootToken, sh: dialCountingShim(t, address, spec.BootToken), prompts: make(chan shimwire.Prompt, 8)}
-	c.walksSteps.Store(spec.Role == claim.RoleArchitect)
-	c.turnsAtArrival.Store(true)
-	c.secret = c.register(spec.BootToken)
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
-	c.ready(spec.Generation)
-	r.claims[spec.Claim] = c
-	return c
+	status, body := c.requestReady(spec.Generation)
+	if status == http.StatusNoContent {
+		return true
+	}
+	if registered != nil && (status == http.StatusForbidden || status == http.StatusConflict) && r.taskAgentStopped(spec, c.session) {
+		c.closeConn()
+		return false
+	}
+	r.t.Fatalf("ready %s = %d %s, want 204", c.token, status, body)
+	return false
+}
+
+func (r *tasksRig) taskAgentStopped(spec runtime.SpawnSpec, session string) bool {
+	r.t.Helper()
+	held, found, err := r.st.ReadClaim(r.t.Context(), spec.Claim)
+	if err != nil {
+		r.t.Fatalf("read the claim after readiness was refused for %s: %v", spec.Claim, err)
+	}
+	return found && held.State == supervise.StateQueued && held.Generation == spec.Generation && held.Session == session &&
+		bytes.Equal(held.BootTokenHash, supervise.HashBootToken(spec.BootToken)) && !held.ProcessEndedAt().IsZero() &&
+		held.EndCause.Kind == supervise.EndRequested && held.EndCause.Generation == spec.Generation
 }
 
 func (r *tasksRig) keepSessionFile(issue, session string) {
@@ -765,13 +728,19 @@ func (r *tasksRig) keepSessionFile(issue, session string) {
 
 func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
 	r.t.Helper()
+	return r.nextPromptWithin(what, r.stepWait())
+}
+
+func (r *tasksRig) nextPromptWithin(what string, bound time.Duration) (*stepClaimant, shimwire.Prompt) {
+	r.t.Helper()
 	if len(r.queue) > 0 {
 		next := r.queue[0]
 		r.queue = r.queue[1:]
 		return next.agent, next.prompt
 	}
 	var got takenPrompt
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+	wait := testwait.Bounded(r.t, bound, testwait.Margin())
+	if !testwait.Holds(wait, 100*time.Millisecond, func() bool {
 		r.attach()
 		r.observe()
 		tokens := make([]claim.Token, 0, len(r.claims))
@@ -789,7 +758,7 @@ func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
 		}
 		return false
 	}) {
-		r.t.Fatalf("no agent of %s was given %s within %s", r.key, what, stepRecordsWait)
+		r.t.Fatalf("no agent of %s was given %s within %s", r.key, what, wait.Round(time.Millisecond))
 	}
 	first, _, _ := strings.Cut(got.prompt.Message, "\n")
 	step, _ := taskStepOf(got.prompt)
@@ -823,12 +792,12 @@ func (r *tasksRig) taskStates() map[string]record.TaskState {
 func (r *tasksRig) taskRows() map[string]taskRow {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select t.task, t.state, t.position, t.step_wait,
-			runs.open, runs.implementing from plan_tasks t
+			runs.open, runs.implementing from retained_tasks t
 		cross join lateral (
 			select count(*) > 0 as open, coalesce(bool_or(s.role = 'implementer'), false) as implementing
 			from step_starts s where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.run = $2
 		) runs
-		where t.issue = $1 and t.generation = (select max(generation) from plan_tasks where issue = $1)`,
+		where t.issue = $1 and t.generation = (select max(generation) from retained_tasks where issue = $1)`,
 		r.key, string(record.RunOpen))
 	if err != nil {
 		r.t.Fatalf("read the tasks of %s: %v", r.key, err)
@@ -878,7 +847,7 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 }
 
 func workingCopyStart(task string) (branch, from string, ok bool) {
-	_, rest, found := strings.Cut(task, "`legion working-copy --branch ")
+	_, rest, found := strings.Cut(task, "`\"$(which legion)\" working-copy --branch ")
 	if !found {
 		return "", "", false
 	}
@@ -943,53 +912,6 @@ func (r *tasksRig) passOver(c *stepClaimant, prompt shimwire.Prompt) {
 	c.endTurn()
 }
 
-func (r *tasksRig) takeStarts(tasks ...string) map[string]takenPrompt {
-	r.t.Helper()
-	taken := map[string]takenPrompt{}
-	var held []takenPrompt
-	for len(taken) < len(tasks) {
-		c, prompt := r.nextPrompt("the first steps of tasks " + strings.Join(tasks, ", "))
-		step, ok := taskStepOf(prompt)
-		if _, dup := taken[step.task]; !ok || step.place != 1 || !slices.Contains(tasks, step.task) || dup {
-			held = append(held, takenPrompt{agent: c, prompt: prompt})
-			continue
-		}
-		taken[step.task] = takenPrompt{agent: c, prompt: prompt}
-	}
-	r.queue = append(held, r.queue...)
-	for _, task := range tasks {
-		step, _ := taskStepOf(taken[task].prompt)
-		r.take(taken[task].agent, taken[task].prompt, step)
-	}
-	r.together = r.taskStates()
-	return taken
-}
-
-func (r *tasksRig) walk() {
-	r.t.Helper()
-	r.giveExamplePlan()
-	r.openGate(phase.Implementing)
-	r.walkFromGate()
-}
-
-func (r *tasksRig) walkFromGate() {
-	r.t.Helper()
-	starts := r.takeStarts("a", "b")
-	for _, task := range []string{"a", "b"} {
-		step, _ := taskStepOf(starts[task].prompt)
-		r.workStep(starts[task].agent, step)
-	}
-	r.walkOn(nil)
-}
-
-func (r *tasksRig) walkOn(until func() bool) {
-	r.t.Helper()
-	for !r.done && (until == nil || !until()) {
-		c, step := r.nextStep("the next step of " + r.key)
-		r.workStep(c, step)
-	}
-}
-
 func (r *tasksRig) nextStep(what string) (*stepClaimant, taskStep) {
 	r.t.Helper()
 	return r.stepWhere(what, func(taskStep) bool { return true })
@@ -1011,32 +933,6 @@ func (r *tasksRig) stepWhere(what string, want func(taskStep) bool) (*stepClaima
 		default:
 			held = append(held, takenPrompt{agent: c, prompt: prompt})
 		}
-	}
-}
-
-func (r *tasksRig) workStep(c *stepClaimant, step taskStep) {
-	r.t.Helper()
-	switch phase.Phase(step.phase) {
-	case phase.Implementing:
-		r.implement(c, step)
-	case phase.Reviewing:
-		if r.changesAsked[step.task] > 0 {
-			r.changesAsked[step.task]--
-			r.requestChanges(c, step)
-		} else {
-			r.review(c, step)
-		}
-	case phase.Testing:
-		r.test(c, step)
-	case phase.Retro:
-		r.retroOf(c, step)
-	case phase.Merging:
-		r.mergeOf(step)
-	default:
-		r.t.Fatalf("%s was given task %s in %s, a phase the rig's plans run no step in: %q", c.token, step.task, step.phase, step.text)
-	}
-	if r.afterStep != nil {
-		r.afterStep(c, step)
 	}
 }
 
@@ -1097,7 +993,7 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 		}
 		r.waitProcessed(fmt.Sprintf("%s-pr-%d-opened", r.cfg.Project, pull))
 		var nextStarted bool
-		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from step_starts
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from retained_runs
 			where issue = $1 and task = $2 and kind = 'step' and place > $3)`, r.key, step.task, step.place).Scan(&nextStarted); err != nil {
 			t.Fatalf("read whether task %s started its next step during preparation: %v", step.task, err)
 		}
@@ -1115,12 +1011,27 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 	c.endTurn()
 }
 
+// taskInput is one input a task merges into its working copy: the input task's id and the
+// revision it was told to merge.
+type taskInput struct{ id, head string }
+
+// mergeTaskInputs merges the input revisions the step's prompt names.
 func (r *tasksRig) mergeTaskInputs(step taskStep) {
+	var inputs []taskInput
+	for _, input := range inputRevisionPattern.FindAllStringSubmatch(inputRevisionsLine.FindString(step.text), -1) {
+		inputs = append(inputs, taskInput{id: input[1], head: input[2]})
+	}
+	r.mergeInputs(step, inputs)
+}
+
+// mergeInputs merges each input into the step's working copy, in order. The one conflict it
+// repairs is task c's input into task d on the conflicting issue.
+func (r *tasksRig) mergeInputs(step taskStep, inputs []taskInput) {
 	t := r.t
 	t.Helper()
 	at := r.local(r.key, step.dir)
-	for _, input := range inputRevisionPattern.FindAllStringSubmatch(inputRevisionsLine.FindString(step.text), -1) {
-		id, head := input[1], input[2]
+	for _, input := range inputs {
+		id, head := input.id, input.head
 		r.pod.mu.Lock()
 		out, err := r.pod.gitLocked(at, "merge", "--quiet", "--no-edit", head)
 		r.pod.mu.Unlock()
@@ -1145,49 +1056,6 @@ func (r *tasksRig) mergeTaskInputs(step taskStep) {
 		r.inPod(step.dir, "commit", "--quiet", "-m", r.key+": resolve task inputs")
 		r.joinRepaired = r.inPod(step.dir, "rev-parse", "HEAD")
 	}
-}
-
-func (r *tasksRig) review(c *stepClaimant, step taskStep) {
-	t := r.t
-	t.Helper()
-	number := r.openPullOf(step.branch)
-	if number == 0 {
-		t.Fatalf("the reviewer of task %s is given its review with no pull request open on %s", step.task, step.branch)
-	}
-	head := r.repo.Head(t, step.branch)
-	r.waitProcessed(r.personReviews(number, "APPROVED", head))
-	req := api.HandoffCompleteRequest{Summary: "approved task " + step.task, Commit: head}
-	req.Report = r.report(c.session, "review")
-	if status, body := r.complete(c, req); status != http.StatusOK {
-		t.Fatalf("the completion of the reviewer of task %s = %d %s, want 200", step.task, status, body)
-	}
-	c.endTurn()
-}
-
-func (r *tasksRig) requestChanges(c *stepClaimant, step taskStep) {
-	t := r.t
-	t.Helper()
-	number := r.openPullOf(step.branch)
-	if number == 0 {
-		t.Fatalf("the reviewer of task %s is given its review with no pull request open on %s", step.task, step.branch)
-	}
-	c.endTurn()
-	r.waitProcessed(r.personReviews(number, "CHANGES_REQUESTED", r.repo.Head(t, step.branch)))
-}
-
-func (r *tasksRig) personReviews(number int, state, head string) string {
-	r.t.Helper()
-	r.reviews++
-	payload, err := json.Marshal(map[string]string{
-		"action": "submitted", "kind": "review", "repo": liveRepo, "number": strconv.Itoa(number), "state": state,
-		"commit_id": head, "head_sha": head, "author": stepRecordsPerson, "body": "round " + strconv.Itoa(r.reviews),
-		"review_id": strconv.Itoa(number*1000 + r.reviews), "submitted_at": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	subject := fmt.Sprintf("%s.pr.%d.review", intake.GitHubRepositoryPrefix(r.issueRepo()), number)
-	return r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
 }
 
 func (r *tasksRig) test(c *stepClaimant, step taskStep) {
@@ -1221,36 +1089,6 @@ func (r *tasksRig) retroOf(c *stepClaimant, step taskStep) {
 	}
 	r.retroBy = c.token
 	c.endTurn()
-}
-
-func (r *tasksRig) mergeOf(step taskStep) {
-	t := r.t
-	t.Helper()
-	number := r.openPullOf(step.branch)
-	if number == 0 {
-		t.Fatalf("the merger of task %s is given its merge with no pull request open on %s", step.task, step.branch)
-	}
-	head := r.repo.Head(t, step.branch)
-	var merge struct {
-		SHA string `json:"sha"`
-	}
-	r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/merges", map[string]string{"base": "main", "head": step.branch,
-		"commit_message": fmt.Sprintf("Merge pull request #%d from %s", number, step.branch)}, http.StatusCreated, &merge)
-	r.hub(step.task, http.MethodPatch, fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, number), map[string]string{"state": "closed"}, http.StatusOK, nil)
-	r.githubMu.Lock()
-	r.merged[number] = merge.SHA
-	r.githubMu.Unlock()
-	payload, err := json.Marshal(map[string]string{
-		"action": "closed", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(number), "merged": "true",
-		"merge_commit_sha": merge.SHA, "head_sha": head, "base_ref": "main", "head_ref": step.branch, "head_repo": liveRepo,
-		"updated_at": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.publish(fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(r.issueRepo()), number), "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
-	r.waitPhase(phase.Done)
-	r.done = true
 }
 
 func (r *tasksRig) diagnose() string {
@@ -1306,4 +1144,60 @@ func (r *tasksRig) diagnose() string {
 		fmt.Fprintf(&out, "the daemon's log, its last %d lines:\n%s\n", len(lines), strings.Join(lines, "\n"))
 	}
 	return out.String()
+}
+
+func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
+	t.Helper()
+	proof := newLiveProofOn(t, workflowNATS(t))
+	r := newTasksPodRig(t, &proof, conflicting)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	r.boot()
+	r.registerArchitects()
+	architect := r.worker(claim.RoleArchitect)
+	architect.walksSteps.Store(true)
+	architect.turnsAtArrival.Store(true)
+	r.keepSessionFile(r.key, architect.session)
+	return r
+}
+
+func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig {
+	t.Helper()
+	proof.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
+		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
+		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
+		RepositoryCache: config.DefaultRepositoryCache(),
+	}}
+	root := t.TempDir()
+	r := &tasksRig{repo: githubtest.GitRepository(t, "acme", "widgets", "main"), root: root,
+		git: fixturegit.Isolated(t, filepath.Join(root, "home")), conflicting: conflicting,
+		merged: map[int]string{}, told: map[string]toldCopy{}, firstRunning: map[string]map[string]record.TaskState{},
+		preparedHeads: map[string]string{}, lasts: map[string]string{}, tested: map[string]string{},
+		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}}
+	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
+	permissions := map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read"}
+	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if r.repo.Handler(w, req) {
+			return
+		}
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/acme/widgets/installation":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 1, "account": map[string]string{"login": "acme"}, "permissions": permissions,
+			})
+		case req.Method == http.MethodPost && req.URL.Path == "/app/installations/1/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			mintedToken(w, "tasks-rig-installation-token", permissions)
+		default:
+			r.githubMu.Lock()
+			r.unserved = append(r.unserved, req.Method+" "+req.URL.String())
+			r.githubMu.Unlock()
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}})
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("what the tasks rig saw:\n%s", r.diagnose())
+		}
+	})
+	return r
 }

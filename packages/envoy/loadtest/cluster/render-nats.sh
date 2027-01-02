@@ -2,6 +2,7 @@
 # render-nats.sh: regenerates manifests/nats.yaml, the cluster copy's three-pod NATS JetStream hub,
 # so that a run needs no helm and no chart download.
 #
+#   render-nats.sh -h | --help
 #   render-nats.sh [--out FILE] [--pin-from FILE]
 #
 # It renders chart nats/nats 2.15.1 from nats-2.15.1.tgz, the chart's archive vendored beside it,
@@ -14,20 +15,26 @@
 # __STORAGE_CLASS__, __RUN_ID__ and __OMP_SESSION__, which cluster.sh fills.
 #
 # It needs sha256sum, and one of two helms. Where the helm on PATH answers that version to
-# `helm version --template '{{.Version}}'`, it runs that helm: CI's .github/actions/install-helm
-# installs it, from the helm row of .github/ci-tools.yaml, which .github/scripts/check-ci-tools.sh
-# holds to HELM. Otherwise, once the chart passes its check, .github/scripts/fetch-ci-tool.sh
-# fetches that same row (its helm-aarch64 row on arm64) into the render's scratch directory, from
+# `helm version --template '{{.Version}}'`, it runs that helm. Otherwise, after the chart check,
+# scripts/fetch-ci-tool.sh fetches the pinned helm row (helm-aarch64 on arm64) into scratch, from
 # get.helm.sh or the row's copy in ghcr.io and held to the row's sha256, and the render runs that
 # helm, refused where it answers another version.
 #
 # --out FILE writes FILE instead of manifests/nats.yaml. --pin-from FILE takes each image's digest
 # from FILE (an earlier render) instead of the registry, and then needs no curl and no jq.
 # cluster.test.sh re-renders that way and compares, so a tag that moved since the committed render
-# does not fail the comparison.
+# does not fail the comparison. -h or --help prints this help and renders nothing.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+case ${1:-} in
+  -h | --help)
+    # shellcheck source=packages/envoy/loadtest/common.sh
+    # shellcheck disable=SC1091
+    source "$here/../common.sh"
+    help_text
+    ;;
+esac
 # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
 source "$here/cluster.sh"
 
@@ -92,8 +99,8 @@ for entry in "${IMAGES[@]}"; do
 done
 
 if [ ${#helm[@]} -eq 0 ]; then
-  "$REPO_DIR/.github/scripts/fetch-ci-tool.sh" helm "$tmp/helm" ||
-    die "no helm on PATH answers $helm_version, and .github/scripts/fetch-ci-tool.sh could not fetch the helm row of .github/ci-tools.yaml (above)"
+  "$REPO_DIR/scripts/fetch-ci-tool.sh" helm "$tmp/helm" ||
+    die "no helm on PATH answers $helm_version, and scripts/fetch-ci-tool.sh could not fetch the helm row of .github/ci-tools.yaml (above)"
   fetched=$("$tmp/helm" version --template '{{.Version}}' 2>/dev/null) || fetched=''
   [ "$fetched" = "$helm_version" ] ||
     die "the helm row of .github/ci-tools.yaml gave a helm that answers ${fetched:-nothing}, and HELM pins $helm_version"

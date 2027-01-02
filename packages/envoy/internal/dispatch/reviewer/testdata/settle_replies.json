@@ -1,0 +1,56 @@
+[
+  {
+    "case": "a bare object",
+    "earlier": 3,
+    "reply": "{\"answered\": true, \"by\": [2], \"partly\": [], \"why\": \"An invented reason.\"}",
+    "named": [2]
+  },
+  {
+    "case": "an object after prose",
+    "earlier": 3,
+    "reply": "Question 1 states a rule that covers this one.\n\nSo it is settled.\n\n{\"answered\": true, \"by\": [1], \"partly\": [], \"why\": \"An invented reason.\"}",
+    "named": [1]
+  },
+  {
+    "case": "an object in a code fence",
+    "earlier": 3,
+    "reply": "Two of them decide it.\n\n```json\n{\n  \"answered\": true,\n  \"by\": [3, 1],\n  \"partly\": [2],\n  \"why\": \"An invented reason.\"\n}\n```",
+    "named": [3, 1]
+  },
+  {
+    "case": "two objects",
+    "earlier": 3,
+    "reply": "My first reading:\n{\"answered\": true, \"by\": [1], \"partly\": [], \"why\": \"An invented reason.\"}\n\nQuestion 1 is about another thing, so I correct that:\n{\"answered\": true, \"by\": [2], \"partly\": [], \"why\": \"An invented reason.\"}",
+    "named": [2]
+  },
+  {
+    "case": "not answered",
+    "earlier": 3,
+    "reply": "Question 1 comes close.\n{\"answered\": false, \"by\": [1], \"partly\": [1], \"why\": \"An invented reason.\"}",
+    "named": []
+  },
+  {
+    "case": "numbers outside the list",
+    "earlier": 3,
+    "reply": "{\"answered\": true, \"by\": [0, 2, 4, -1], \"partly\": [], \"why\": \"An invented reason.\"}",
+    "named": [2]
+  },
+  {
+    "case": "a number given twice",
+    "earlier": 3,
+    "reply": "{\"answered\": true, \"by\": [3, 1, 3], \"partly\": [], \"why\": \"An invented reason.\"}",
+    "named": [3, 1]
+  },
+  {
+    "case": "a reply that ends in the middle",
+    "earlier": 3,
+    "reply": "Question 2 settles it.\n\n{\"answered\": true, \"by\": [2], \"partly\": [], \"why\": \"The earlier",
+    "fault": "malformed"
+  },
+  {
+    "case": "no object",
+    "earlier": 3,
+    "reply": "Question 2 settles it.",
+    "fault": "malformed"
+  }
+]

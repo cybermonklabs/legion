@@ -24,13 +24,11 @@
 ["TestADeleteRestoresTheConsumerWithTheTopicItsCacheHasNotHeardOf"]	270
 ["TestADeleteThatRacesARegistrationLeavesTheConsumerWithTheTopicItAnswered"]	270
 ["TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry"]	270
-["TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce"]	270
 ["TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable"]	270
 ["TestADeregistrationAnswersWhileItsConsumerDeleteWaits"]	270
 ["TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim"]	270
 ["TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages"]	270
 ["TestADirectMessageSentAfterTheClaimsHourIsHandedOver"]	270
-["TestADirectMessagesKeysAreTheOnesDispatchWrites"]	270
 ["TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder"]	270
 ["TestADrainStopsWhenTheRoleChangesHolderUnderIt"]	270
 ["TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain"]	270
@@ -63,13 +61,10 @@
 ["TestAKeptCopyEndDoesNotReportAnotherListenersCursor"]	270
 ["TestAKeptCopyEndReportsAStoredCursorAfterItsAckIsLost"]	270
 ["TestAKeptCopyItsDrainNeverForwardedStillReachesTheRolesHolder"]	270
-["TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey"]	270
 ["TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep"]	270
-["TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey"]	270
 ["TestAKeptCopyThatEndsTellingNoOneIsLoggedAtError"]	270
 ["TestAKeptLaneGuardStopsWaitingWhenTheHandoversContextEnds"]	270
 ["TestAKeptRoleCopyIsForwardedOrReturned"]	270
-["TestAKeyWithEscapesNamesAFieldAsEncodingJSONReadsIt"]	270
 ["TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries"]	270
 ["TestALeftOutSetIsReducedOncePerSessionAndRow"]	270
 ["TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt"]	270
@@ -111,7 +106,6 @@
 ["TestAPublishToALapsedClaimIsKeptAndTheClaimStands"]	270
 ["TestAPublishToAnUnheldRoleIsKeptAndAnsweredWithItsReason"]	270
 ["TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing"]	270
-["TestAPublishWhoseKeepFailedIsAnsweredAsAtMain"]	270
 ["TestAPublishWithASourceSessionToARoleWithNoLiveHolderIsStillKept"]	270
 ["TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing"]	270
 ["TestAPublishWithNoSourceSessionToAHeldRoleIsDelivered"]	270
@@ -210,12 +204,10 @@
 ["TestARoleSendWhoseForwardCouldNotBeRelayedWholeIs413"]	270
 ["TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes"]	270
 ["TestARunOfGiveBacksEndsWhenAFreshAnswerRelaysTheEvent"]	270
-["TestASIGTERMWhileAnotherTaskHoldsTheDurableIsAnOrderedShutdown"]	270
 ["TestASecondProcessOfOneSessionIdIsRefusedTheRoleWhileTheRoleClaimViewCannotAnswer"]	270
 ["TestASecondRegistrationWithoutATmuxPlaceClearsTheStoredTmuxPlace"]	270
 ["TestASendAnsweredNotFoundAndDispatchsQueuedCopyStoreOneWake"]	270
 ["TestASendAnswersConnectedWhenTheListenerMayNotProbe"]	270
-["TestASendReadsASessionWhoseConnectionClosedAsStopped"]	270
 ["TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed"]	270
 ["TestASendWhileTheDeployedStreamLacksTheAgentSubjectAnswers503AndStoresNothing"]	270
 ["TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored"]	270
@@ -294,7 +286,6 @@
 ["TestAnExceptionAboutATakeoverCopyNamesTheMessagesOwnKey"]	270
 ["TestAnExpiryNoticeReachesDispatchWhenAListenerStopsBetweenItsWrites"]	270
 ["TestAnIdentityTokenOfASilentIssuerIsAnswered503"]	270
-["TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal"]	270
 ["TestAnInProcessResendThatWaitsOutAReconnectNamesIt"]	270
 ["TestAnOrphanedDeferralSlotIsReclaimedAtItsExpiry"]	270
 ["TestAnOutboxCopyWhoseHourEndsIsToldToDispatch"]	270
@@ -305,8 +296,6 @@
 ["TestAnUnsubscribeNamesEveryFormItRemoved"]	270
 ["TestAnUnsubscribePreservesTheLossOfItsInterruptedFilterRead"]	270
 ["TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt"]	270
-["TestAwaitDurableBoundEndsAtTheGrantsRefusal"]	270
-["TestBindListenerDurableGivesUpAtTheDeadline"]	270
 ["TestBrokerTokensRefuseABusWithNoJetStream"]	270
 ["TestCIVerifySettingIsOnOrOffAndRefusesAnythingElse"]	270
 ["TestCheckSelfHealth_ClosedConnReturnsError"]	270
@@ -321,8 +310,6 @@
 ["TestDeleteSessionHandler_RejectsOtherMethods"]	270
 ["TestDependencyHealthStatus"]	270
 ["TestDescribeListenerAPIAuth"]	270
-["TestDispatchClientSendUsesListenerWireContract"]	270
-["TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer"]	270
 ["TestDurableConsumerRestart"]	270
 ["TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject"]	270
 ["TestEachActReadsTheRecordInBothDirections"]	270
@@ -421,7 +408,6 @@
 ["TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection"]	270
 ["TestRunSelfHealthMonitor_RetriesPastTransientFailures"]	270
 ["TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError"]	270
-["TestRunSelfHealthMonitor_TerminatesAfterSustainedDisconnection"]	270
 ["TestSendAnswersServiceUnavailableWhenTheBusRefusesThePublish"]	270
 ["TestSendHandlerAllowsAdvertisedFrameModeAndUntaggedSends"]	270
 ["TestSendHandlerRefusesTargetThatDoesNotAdvertiseFrameMode"]	270
@@ -459,7 +445,6 @@
 ["TestSessionConsumerResumePointBelowTheStreamsFirstSequenceIsAnsweredAGap"]	270
 ["TestSessionConsumerResumePointOfTheCurrentStreamSeedsTheNewConsumer"]	270
 ["TestSessionConsumerRoleClaimKeepsConsumerDelivery"]	270
-["TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff"]	270
 ["TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes"]	270
 ["TestSessionEntryFromSubscribe_CarriesHost"]	270
 ["TestSessionEntryFromSubscribe_CarriesSelfSubscribedFlag"]	270
@@ -483,7 +468,6 @@
 ["TestSessionsHandler_NoInterestsData"]	270
 ["TestSessionsListRowForASessionWithNoInterestRecordMatchesTheFixture"]	270
 ["TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks"]	270
-["TestStartListenerSubscriptionMigratesLegacyDurableConsumer"]	270
 ["TestStartingGateLogsEachRefusedRequest"]	270
 ["TestStartingGate_Closed_Returns503"]	270
 ["TestSubjectIndexAcksADurableMessageNoSessionNeedsBeforeDecodingIt"]	270
@@ -500,9 +484,6 @@
 ["TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption"]	270
 ["TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt"]	270
 ["TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt"]	270
-["TestTheEdgeAndTheRelayReadAFramesFieldsAlike"]	270
-["TestTheEdgeRefusesToStartWithoutTheStream"]	270
-["TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne"]	270
 ["TestTheFanoutRecordsARecipientItCannotReachBeforeItsException"]	270
 ["TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt"]	270
 ["TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailureAges"]	270
@@ -540,7 +521,6 @@
 ["TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained"]	270
 ["TestTheRoleLookupAnswersTheProcessTheHoldersClaimNames"]	270
 ["TestTheRoleLookupOfALapsedClaimThatNamesNoProcessLeavesTheFieldOut"]	270
-["TestTheRoleReadRefusesWhatJSONParseRefusesAtTheTopLevel"]	270
 ["TestTheRouteLabelIsAPatternNeverAPath"]	270
 ["TestTheRouteLabelStaysBoundedForUnusualRequests"]	270
 ["TestTheSelfHealthProbeReportsALostDurableBeforeARefusedRoleLaneAndStillSendsTheLane"]	270
@@ -567,6 +547,7 @@
 ["TestThermoOpsListenerConfigAllowsExplicitWidening"]	270
 ["TestThermoOpsListenerConfigDefaultsToLoopback"]	270
 ["TestTopicPrefix"]	270
+["TestTwoDistinctDeliveryExceptionsAreBothStoredAndAnOversizedOneLogsOneError"]	270
 ["TestTwoReMarksOfOneSessionDoNotRunAtOnce"]	270
 ["TestUnplaceableDeferralsStopAtTheirCap"]	270
 ["TestUnplaceableRetryWindowFitsTheBoundsItDependsOn"]	270

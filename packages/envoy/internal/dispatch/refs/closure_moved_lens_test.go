@@ -30,10 +30,10 @@ func writeLensNode(t *testing.T, database *store.Store, state string) {
 	}
 	var tuples []graphstore.Tuple
 	if !held {
-		node = graphstore.Node{Kind: graphstore.KindLens, ID: movedLens, Supertag: graphstore.KindLens,
+		node = graphstore.Node{Type: graphstore.TypeLens, ID: movedLens,
 			Visibility: graphstore.VisibilityProject, Project: "OPS"}
 		tuples = []graphstore.Tuple{{
-			FromKind: graphstore.KindLens, FromID: movedLens, Kind: graphstore.TuplePartOf, ToKind: graphstore.KindIssue, ToID: "OPS-1",
+			FromKind: graphstore.KindLens, FromID: movedLens, Kind: graphstore.LinkPartOf, ToKind: graphstore.KindIssue, ToID: "OPS-1",
 			At: at, Who: writer, SourceEvent: graphstore.NoEvent, Asserted: true,
 		}}
 	}
@@ -76,7 +76,7 @@ func TestTheClosureAnswersTheLensACitedDocumentMovedTo(t *testing.T) {
 	}
 	defer moveTx.Rollback(ctx)
 	if err := graphstore.Write(ctx, moveTx, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindArtifact, FromID: movedRef, Kind: graphstore.TupleMovedTo, ToKind: graphstore.KindLens, ToID: movedLens,
+		FromKind: graphstore.KindArtifact, FromID: movedRef, Kind: graphstore.LinkMovedTo, ToKind: graphstore.KindLens, ToID: movedLens,
 		At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
 		t.Fatalf("move %s to the lens: %v", movedRef, err)
@@ -87,7 +87,7 @@ func TestTheClosureAnswersTheLensACitedDocumentMovedTo(t *testing.T) {
 
 	closureOf := func(key string) []Member {
 		t.Helper()
-		references, err := Closure(ctx, database.Pool, model.Actor{}, key, text.Origins{})
+		references, err := Closure(ctx, database.Pool, model.ServerReader, key, text.Origins{})
 		if err != nil {
 			t.Fatalf("read the references of %s: %v", key, err)
 		}

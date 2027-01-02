@@ -109,7 +109,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		if err != nil {
 			t.Fatalf("store the marker for %s on %s: %v", sessionID, markerSubject, err)
 		}
-		pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
+		pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID), nil)
 		if err != nil {
 			t.Fatalf("pull the consumer of %s: %v", sessionID, err)
 		}
@@ -152,13 +152,19 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		rig.deps.consumers.afterStoredRowRead = func() { reads++ }
 		defer func() { rig.deps.consumers.afterStoredRowRead = nil }()
 
-		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesA, "narrowed test"); outcome != filterWriteLanded || reads != 1 {
+		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesA, "narrowed test", rig.deps.consumers.bucketRow(registry, rig.deps.sessions, sesA, "narrowed test")); outcome != filterWriteLanded || reads != 1 {
 			t.Errorf("storedFilterStep read the row %d times and answered %v, want one read and a write that landed", reads, outcome)
 		}
 		filterHolds(t, "storedFilterStep", sesA, teamT, newerX)
 
 		reads = 0
+		relays.eventsMu.Lock()
+		relays.term = endlessTerm()
+		relays.eventsMu.Unlock()
 		_, pull, outcome := relays.restart(ctx, &relayRun{sessionID: sesA})
+		relays.eventsMu.Lock()
+		relays.term = nil
+		relays.eventsMu.Unlock()
 		if pull == nil || reads == 0 {
 			t.Errorf("the relay restart read the row %d times and pulled %v (outcome %v), want a read through storedFilter and a pull", reads, pull, outcome)
 		} else {
@@ -169,7 +175,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		built := 0
 		rig.deps.consumers.afterRepairPlan = func() { built++ }
 		defer func() { rig.deps.consumers.afterRepairPlan = nil }()
-		if repair := rig.deps.consumers.repairRegistered(ctx, rig.deps, sesA, 0, "narrowed test"); repair.lost != nil {
+		if repair := rig.deps.consumers.repairRegistered(ctx, rig.deps, sesA, repairFloor{}, "narrowed test"); repair.lost != nil {
 			t.Errorf("the repair lost its connection: %v", repair.lost)
 		}
 		if built == 0 {
@@ -216,7 +222,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 			}
 		}
 		defer func() { rig.deps.consumers.afterStoredRowRead = nil }()
-		if err := rig.deps.consumers.storedFilterWrite(testwait.Context(t), registry, sesA, "narrowed test"); err != nil {
+		if err := rig.deps.consumers.storedFilterWrite(testwait.Context(t), registry, rig.deps.sessions, sesA, "narrowed test"); err != nil {
 			t.Errorf("the fenced write did not settle: %v", err)
 		}
 		if passes != 2 {
@@ -267,7 +273,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 			t.Fatalf("store %s's row as an earlier build stored it: %v", sesD, err)
 		}
 		ctx := testwait.Context(t)
-		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesD, "narrowed test"); outcome != filterWriteLanded {
+		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesD, "narrowed test", rig.deps.consumers.bucketRow(registry, rig.deps.sessions, sesD, "narrowed test")); outcome != filterWriteLanded {
 			t.Errorf("storedFilterStep for %s answered %v, want a write that landed", sesD, outcome)
 		}
 		filters := rig.filters(t, sesD)
@@ -286,4 +292,20 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 			t.Errorf("the consumer of %s delivered %v, want %v", sesD, got, want)
 		}
 	})
+}
+
+func readDeployedCaptureAfterReconnect(t *testing.T, client *bus.Client, captures bool, topics ...string) {
+	t.Helper()
+	before := client.HookedConnectionEvents()
+	if err := client.Connection().ForceReconnect(); err != nil {
+		t.Fatalf("reconnect the listener to read the deployed subjects: %v", err)
+	}
+	testwait.Eventually(t, "the listener's reconnect hooks to read the deployed subjects", func() bool {
+		return client.HookedConnectionEvents() > before
+	})
+	for _, topic := range topics {
+		if got := client.DeployedStreamCaptures(topic); got != captures {
+			t.Fatalf("the listener read deployed capture of %s as %t, want %t", topic, got, captures)
+		}
+	}
 }

@@ -31,7 +31,6 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenfd"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -39,6 +38,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -141,6 +142,11 @@ func bootEnviron(cfg config.Config, o overrides) overrides {
 
 func testConfig(t *testing.T) config.Config {
 	t.Helper()
+	return testConfigOn(t, testDSN(t))
+}
+
+func testConfigOn(t *testing.T, dsn string) config.Config {
+	t.Helper()
 	stateDir := shortTempDir(t)
 	tokenFile := filepath.Join(t.TempDir(), "operator-token")
 	if err := os.WriteFile(tokenFile, []byte(testOperatorToken+"\n"), 0o600); err != nil {
@@ -151,7 +157,7 @@ func testConfig(t *testing.T) config.Config {
 		Project:                                 "T" + randomSuffix(t)[:9],
 		Port:                                    port,
 		Bind:                                    "127.0.0.1",
-		PostgresDSN:                             testDSN(t),
+		PostgresDSN:                             dsn,
 		StateDir:                                stateDir,
 		Runtime:                                 config.Runtime{Name: "tmux"},
 		AdmissionCap:                            4,
@@ -668,7 +674,7 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 			return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case servedBootCall(t, w, r, project):
-				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
 					now := time.Now()
 					listed.CompareAndSwap(nil, &now)
 					list(w, r)
@@ -678,9 +684,9 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 			})
 		}
 	}
-	noIssues := func(w http.ResponseWriter, _ *http.Request) {
+	noIssues := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, "[]")
+		_ = json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{}))
 	}
 	daemonOverrides := func(t *testing.T) overrides {
 		o := fakeRuntime(fake.NewRuntime(), &built{})
@@ -733,6 +739,12 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 			if tc.takenPort {
 				o.listen = nil
 			}
+			var beganUnstamped atomic.Bool
+			o.stopBegan = func() {
+				if lastBootStopped(t, cfg) == nil {
+					beganUnstamped.Store(true)
+				}
+			}
 			if tc.unfilled {
 				key := cfg.Project + "-1"
 				recordBeforeBoot(t, cfg, doneOn(key, cfg.Project, "acme/widgets", "main"))
@@ -762,6 +774,9 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 			}
 			if stopped := lastBootStopped(t, cfg); stopped == nil {
 				t.Fatal("the workflow boot that returned before it was ready left its daemon_boot row with no end, want it stamped as it returned")
+			}
+			if !beganUnstamped.Load() {
+				t.Fatal("the workflow boot that returned before it was ready told run's caller of its stop after it stamped its boot's end, or never; want before")
 			}
 		})
 	}
@@ -818,43 +833,6 @@ func TestRunLogsTheLeakCheckLineAtBoot(t *testing.T) {
 			}
 			if got := strings.Count(logged.String(), leakCheckConfigured+`",`+named); got != tc.configured {
 				t.Fatalf("the boot logged the configured line naming %s %d times, want %d; log:\n%s", named, got, tc.configured, logged.String())
-			}
-		})
-	}
-}
-
-func TestRunLogsItsConsumerNamingModeBeforeAnyNATSConnect(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		mode consumernames.Mode
-		want string
-	}{
-		{name: "the default", want: "fixed"},
-		{name: "fixed", mode: consumernames.ModeFixed, want: "fixed"},
-		{name: "fresh", mode: consumernames.ModeFresh, want: "fresh"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := testConfig(t)
-			cfg.ConsumerNames = tc.mode
-			o := fakeRuntime(fake.NewRuntime(), &built{})
-			o.listen = nil
-			var logged strings.Builder
-			if err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o)); err == nil {
-				t.Fatal("run returned no error although another listener held its port")
-			}
-			var lines []map[string]any
-			for line := range strings.Lines(logged.String()) {
-				var fields map[string]any
-				if json.Unmarshal([]byte(line), &fields) == nil && fields["msg"] == consumerNamesLine {
-					lines = append(lines, fields)
-				}
-			}
-			if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["consumer_names"] != tc.want {
-				t.Fatalf("the boot's naming lines = %v, want one INFO line with consumer_names %s; log:\n%s", lines, tc.want, logged.String())
-			}
-			if strings.Contains(logged.String(), "connect Envoy NATS") {
-				t.Fatalf("the boot reached its NATS connect before it failed on its port, so this row cannot show the line comes first; log:\n%s", logged.String())
 			}
 		})
 	}
@@ -945,10 +923,7 @@ func TestTheStateCarriesTheDaemonsSettingsAndNoSecret(t *testing.T) {
 	}
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET the state = %d; body %s", status, body)
-	}
+	body := d.stateBody()
 	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
 		t.Fatalf("decode the state %s: %v", body, err)
@@ -982,7 +957,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	records := record.NewStore()
 	root := runningRoot(issue, phase.Implementing)
 	const entry = 1
-	suspend, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "suspend", Tree: issue, Role: claim.RolePlanner, Generation: 1}, time.Now().UTC())
+	suspend, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "end_session", Tree: issue, Role: claim.RolePlanner, Generation: 1}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1254,7 +1229,10 @@ type daemon struct {
 	transport *http.Transport
 	client    *http.Client
 	base      string
+	logs      *syncBuffer
 	stopped   atomic.Bool
+	storeOnce sync.Once
+	st        *store.Store
 }
 
 const testOwedPassRest = 10 * time.Millisecond
@@ -1297,6 +1275,7 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	d := &daemon{
 		t: t, cfg: cfg, cancel: cancel, done: make(chan error, 1), transport: transport,
 		client: &http.Client{Transport: transport},
+		logs:   kept,
 		base:   "http://127.0.0.1:" + strconv.Itoa(cfg.Port),
 	}
 	serving := make(chan struct{})
@@ -1385,7 +1364,7 @@ func (d *daemon) stop() {
 	}
 }
 
-const replySpare = 15 * time.Second
+func replySpare() time.Duration { return testwait.Margin() / 2 }
 
 func replyContext(t *testing.T, spans ...testwait.Span) (context.Context, context.CancelFunc) {
 	span := testwait.DefaultSpan
@@ -1397,9 +1376,10 @@ func replyContext(t *testing.T, spans ...testwait.Span) (context.Context, contex
 	case len(spans) == 1:
 		span = time.Duration(spans[0])
 	}
-	end := time.Now().Add(span + replySpare)
-	if deadline, bounded := t.Deadline(); bounded && deadline.Add(-replySpare).Before(end) {
-		end = deadline.Add(-replySpare)
+	spare := replySpare()
+	end := time.Now().Add(span + spare)
+	if deadline, bounded := t.Deadline(); bounded && deadline.Add(-spare).Before(end) {
+		end = deadline.Add(-spare)
 	}
 	return context.WithDeadline(context.Background(), end)
 }
@@ -1443,6 +1423,9 @@ func (d *daemon) requestWithBearer(ctx context.Context, method, path string, bod
 	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	if strings.HasPrefix(path, "/legion/v1/operator/") {
+		req.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
 	}
 	response, err := d.client.Do(req)
 	if err != nil {
@@ -1536,12 +1519,110 @@ func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
 	}
 }
 
-func (d *daemon) state() api.State {
+const stateChangedWhileReading = `{"error":"state changed while reading"}`
+
+func TestAStateReadThatAChangeCutShortIsTakenAgain(t *testing.T) {
+	t.Parallel()
+	r := newObservedRig(t)
+	var requests atomic.Int32
+	var version atomic.Uint64
+	r.src.flowVersion = func() [2]uint64 {
+		if requests.Load() == 1 {
+			version.Add(1)
+		}
+		return [2]uint64{version.Load()}
+	}
+	route := api.NewServer("127.0.0.1", 0, api.Options{
+		State: r.src, StateTransactions: r.claims.Pool(), OperatorToken: testOperatorToken, Log: quietLogger(),
+	}).Handler
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		route.ServeHTTP(w, request)
+	}))
+	defer server.Close()
+	d := &daemon{t: t, client: server.Client(), base: server.URL}
+	if state := d.state(); len(state.Issues) == 0 || requests.Load() != 2 {
+		t.Fatalf("the state holds %d issues after %d requests, want the seeded ones after 2", len(state.Issues), requests.Load())
+	}
+}
+
+func TestAStateReadRefusedForAnotherReasonIsAFailure(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]struct {
+		status int
+		body   string
+	}{
+		"another 503":                   {http.StatusServiceUnavailable, `{"error":"state unavailable"}`},
+		"a 503 with no body":            {http.StatusServiceUnavailable, ""},
+		"the words with another status": {http.StatusInternalServerError, stateChangedWhileReading},
+	} {
+		if answered, err := stateAnswered(answer.status, []byte(answer.body)); answered || err == nil {
+			t.Errorf("%s: answered %t, error %v; want an error", name, answered, err)
+		}
+	}
+}
+
+func stateAnswered(status int, body []byte) (bool, error) {
+	switch {
+	case status == http.StatusOK:
+		return true, nil
+	case status == http.StatusServiceUnavailable && string(bytes.TrimSpace(body)) == stateChangedWhileReading:
+		return false, nil
+	}
+	return false, fmt.Errorf("GET the state = %d; body %s", status, body)
+}
+
+func (d *daemon) readStateBody() ([]byte, bool) {
 	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		d.t.Fatalf("GET the state = %d; body %s", status, body)
+	answered, err := stateAnswered(status, body)
+	if err != nil {
+		d.t.Fatal(err)
 	}
+	return body, answered
+}
+
+func (d *daemon) readState() (api.State, bool) {
+	d.t.Helper()
+	body, answered := d.readStateBody()
+	if !answered {
+		return api.State{}, false
+	}
+	return d.decodeState(body), true
+}
+
+func (d *daemon) stateMeets(want func(api.State) bool) func() bool {
+	return func() bool {
+		d.t.Helper()
+		state, answered := d.readState()
+		return answered && want(state)
+	}
+}
+
+func untilStateAnswers(t testing.TB, ask func() (int, []byte)) (int, []byte) {
+	t.Helper()
+	var status int
+	body := testwait.Until(t, "a read of the state that no change cut short", func() ([]byte, bool) {
+		var body []byte
+		status, body = ask()
+		answered, err := stateAnswered(status, body)
+		return body, answered || err != nil
+	})
+	return status, body
+}
+
+func (d *daemon) stateBody() []byte {
+	d.t.Helper()
+	return testwait.Until(d.t, "a read of the state that no change cut short", d.readStateBody)
+}
+
+func (d *daemon) state() api.State {
+	d.t.Helper()
+	return d.decodeState(d.stateBody())
+}
+
+func (d *daemon) decodeState(body []byte) api.State {
+	d.t.Helper()
 	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
 		d.t.Fatalf("decode the state %s: %v", body, err)
@@ -1575,12 +1656,42 @@ func (d *daemon) claim(token claim.Token) api.OperatorClaim {
 	return listedClaim(d.t, list.Claims, token)
 }
 
+func claimHeldIn(served api.OperatorClaim, want supervise.ClaimState, stored func() supervise.ClaimState) bool {
+	if served.State != string(api.ClaimWordOf(want)) || served.InTurn != api.InTurn(want) {
+		return false
+	}
+	return stored == nil || stored() == want
+}
+
+func (d *daemon) stored(token claim.Token) func() supervise.ClaimState {
+	return func() supervise.ClaimState {
+		d.t.Helper()
+		return storedClaimState(d.t, d.storePool(), token)
+	}
+}
+
+func (d *daemon) storePool() *store.Pool {
+	d.t.Helper()
+	d.storeOnce.Do(func() {
+		st, err := store.Open(context.Background(), d.cfg.PostgresDSN)
+		if err != nil {
+			d.t.Fatalf("open a store on the daemon's database: %v", err)
+		}
+		d.t.Cleanup(st.Close)
+		d.st = st
+	})
+	if d.st == nil {
+		d.t.Fatal("the store on the daemon's database did not open")
+	}
+	return d.st.Pool()
+}
+
 func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
 	t.Parallel()
 	const token claim.Token = "legion-legion-legion-3-reviewer"
 	claims := []api.OperatorClaim{
-		{Token: token, State: string(supervise.StateWorking), Session: "kept-session"},
-		{Token: "legion-legion-legion-4-planner", State: string(supervise.StateRetired)},
+		{Token: token, State: string(api.ClaimWordOf(supervise.StateWorking)), InTurn: true, Session: "kept-session"},
+		{Token: "legion-legion-legion-4-planner", State: string(api.ClaimWordOf(supervise.StateQueued))},
 	}
 	for _, single := range []bool{true, false} {
 		t.Run(strconv.FormatBool(single), func(t *testing.T) {
@@ -1605,11 +1716,11 @@ func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
 			defer server.Close()
 			d := &daemon{t: t, client: server.Client(), base: server.URL}
 			if single {
-				if got := d.claim(token); got.Token != token || got.State != "working" || got.Session != "kept-session" {
+				if got := d.claim(token); got.Token != token || !claimHeldIn(got, supervise.StateWorking, nil) || got.Session != "kept-session" {
 					t.Fatalf("single claim = %+v, want the requested working claim on its kept session", got)
 				}
-			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || got[1].State != "retired" {
-				t.Fatalf("inventory = %+v, want both working and retired claims", got)
+			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || !claimHeldIn(got[1], supervise.StateQueued, nil) {
+				t.Fatalf("inventory = %+v, want both working and queued claims", got)
 			}
 		})
 	}
@@ -1768,7 +1879,16 @@ func (s *shim) send(frame shimwire.Frame) {
 
 func (s *shim) next() shimwire.Frame {
 	s.t.Helper()
-	if err := s.conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	deadline, bounded := s.t.Deadline()
+	if bounded {
+		deadline = deadline.Add(-testwait.Margin())
+	}
+	return s.nextBefore(deadline)
+}
+
+func (s *shim) nextBefore(deadline time.Time) shimwire.Frame {
+	s.t.Helper()
+	if err := s.conn.SetReadDeadline(deadline); err != nil {
 		s.t.Fatalf("set the read deadline: %v", err)
 	}
 	line, err := s.lines.ReadBytes('\n')
@@ -1822,9 +1942,9 @@ func liveTreeBoard(t *testing.T, project string) string {
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case servedBootCall(t, w, r, project):
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
 		default:
@@ -2016,6 +2136,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		moved = strings.Replace(moved, `{\"id\":15,`, `{\"id\":9015,`, 1)
 		moved = strings.Replace(moved, `\"labels\":[]`, `\"labels\":[\"legion\"]`, 1)
 		moved = strings.Replace(moved, `\"resolved_repo\":\"sjawhar/legion\"`, `\"resolved_repo\":\"acme/widgets\"`, 1)
+		moved = strings.Replace(moved, `\"status\":\"todo\",`, `\"status\":\"todo\",\"changed\":[\"status\"],\"ancestors\":[],\"thread_logins\":[],`, 1)
 		var envelope struct {
 			Payload string `json:"payload"`
 		}
@@ -2024,44 +2145,76 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		}
 		stored = envelope.Payload
 		key = project + "-3"
+		var move struct {
+			ID      int64 `json:"id"`
+			Seq     int64 `json:"seq"`
+			Payload struct {
+				Status string   `json:"status"`
+				Labels []string `json:"labels"`
+				Rank   string   `json:"rank"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(stored), &move); err != nil {
+			t.Fatalf("decode the move: %v", err)
+		}
+		board := newLiveDispatch(t, project)
+		board.storedPlansOnly = true
 		return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/events" && r.URL.Query().Has("after") {
+				w.Header().Set("Content-Type", "application/json")
+				board.logAfter(key, r, w)
+				return
+			}
 			if servedBootCall(t, w, r, project) {
 				return
 			}
-			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+key+"/events" && r.URL.Query().Has("ids") {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/events" && r.URL.Query().Has("ids") {
 				readsMu.Lock()
 				reads = append(reads, r.URL.Query().Get("ids"))
 				readsMu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Query().Get("ids") != "9015" {
-					_, _ = io.WriteString(w, `[]`)
-					return
-				}
-				_, _ = io.WriteString(w, "["+stored+"]")
+				board.readEvent(key, r, w)
 				return
 			}
 			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key && r.URL.RawQuery == "exclude=artifacts" {
+				board.mu.Lock()
+				view := board.issueBody(key)
+				board.mu.Unlock()
+				view["title"] = viewTitle
 				w.Header().Set("Content-Type", "application/json")
-				if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "project": project, "title": viewTitle,
-					"status": "todo", "rank": "UUU", "labels": []string{"legion"}, "last_seq": 2, "resolved_repo": "acme/widgets"}); err != nil {
+				if err := json.NewEncoder(w).Encode(view); err != nil {
 					t.Errorf("write Dispatch issue: %v", err)
 				}
 				return
 			}
-			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
-				if !strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+project+"-") && !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/workflow" {
+				w.Header().Set("Content-Type", "application/json")
+				board.answerWorkflow(key, r, w)
+				return
+			}
+			if r.Method == http.MethodPatch && r.URL.Path == "/api/v2/issues/"+key {
+				w.Header().Set("Content-Type", "application/json")
+				board.takeStatusWrite(key, r, w)
+				return
+			}
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
+				if !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
 					t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				}
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
 				return
 			}
 			once.Do(func() {
+				board.place(key, move.Payload.Status, "", slices.Contains(move.Payload.Labels, dispatch.LegionLabel))
+				board.sequence(key, move.Payload.Rank, move.Seq)
+				board.feed(key, move.Seq)
+				board.storeEvent(key, move.ID, json.RawMessage(stored))
 				if _, err := js.Publish(r.Context(), "notifications.dispatch.issue."+key+".issue.updated", []byte(moved)); err != nil {
 					t.Errorf("publish the move: %v", err)
 				}
 			})
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
 		})
@@ -2092,29 +2245,22 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 	})
 
 	awaitHealthz(t, cfg, done)
-	var active []string
-	deadline := time.Now().Add(60 * time.Second)
-	for {
+	testwait.Until(t, "admission to hold "+key+", moved to todo while boot listed Dispatch", func() ([]string, bool) {
 		var state struct {
 			Admission struct {
 				Active []string `json:"active"`
 			} `json:"admission"`
 		}
-		if response, err := operatorGet(context.Background(), pollClient, "http://127.0.0.1:"+strconv.Itoa(cfg.Port)+"/legion/v1/state"); err == nil {
-			err = json.NewDecoder(response.Body).Decode(&state)
-			response.Body.Close()
-			if err == nil && response.StatusCode == http.StatusOK {
-				active = state.Admission.Active
-				if slices.Contains(active, key) {
-					break
-				}
-			}
+		response, err := operatorGet(context.Background(), pollClient, "http://127.0.0.1:"+strconv.Itoa(cfg.Port)+"/legion/v1/state")
+		if err != nil {
+			return nil, false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("admission is %v, want %s, moved to todo while boot listed Dispatch", active, key)
+		defer response.Body.Close()
+		if err := json.NewDecoder(response.Body).Decode(&state); err != nil || response.StatusCode != http.StatusOK {
+			return nil, false
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return state.Admission.Active, slices.Contains(state.Admission.Active, key)
+	})
 	readsMu.Lock()
 	read := slices.Clone(reads)
 	readsMu.Unlock()
@@ -2222,7 +2368,7 @@ func TestRunWaitsThroughADispatch503BeforeServing(t *testing.T) {
 			if servedBootCall(t, w, r, project) {
 				return
 			}
-			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
 				t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				return
 			}
@@ -2231,7 +2377,7 @@ func TestRunWaitsThroughADispatch503BeforeServing(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
 		})
@@ -2255,6 +2401,11 @@ func workflowConfig(t *testing.T, natsURL string) config.Config {
 func workflowConfigOn(t *testing.T, natsURL string, board func(t *testing.T, project string) string) config.Config {
 	t.Helper()
 	cfg := testConfig(t)
+	return workflowConfigWith(t, cfg, natsURL, board)
+}
+
+func workflowConfigWith(t *testing.T, cfg config.Config, natsURL string, board func(t *testing.T, project string) string) config.Config {
+	t.Helper()
 	cfg.DispatchURL, cfg.DispatchTokenBroker = board(t, cfg.Project), true
 	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(workflowDispatchToken+"\n"), 0o600); err != nil {
@@ -2269,23 +2420,30 @@ func workflowDispatch(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
-		if !ofIssue {
-			key, ofIssue = strings.CutPrefix(r.URL.Path, "/api/v1/issues/")
-		}
 		issue, id, step := strings.Cut(key, "/steps/")
 		switch {
 		case servedBootCall(t, w, r, project):
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{"grants": []any{}}); err != nil {
+				t.Errorf("write the empty outside-task roster: %v", err)
+			}
+		case r.Method == http.MethodGet && ofIssue && strings.HasSuffix(key, "/workflow"):
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{"issue": strings.TrimSuffix(key, "/workflow"), "open": false}); err != nil {
+				t.Errorf("write the inactive workflow snapshot: %v", err)
 			}
 		case r.Method == http.MethodGet && ofIssue && key != "" && !strings.Contains(key, "/"):
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "external_links": []any{}}); err != nil {
 				t.Errorf("write Dispatch issue %s: %v", key, err)
 			}
-		case r.Method == http.MethodPut && step && strings.HasPrefix(r.URL.Path, "/api/v1/issues/") &&
+		case r.Method == http.MethodPut && ofIssue && step &&
 			issue != "" && !strings.Contains(issue, "/") && id != "" && !strings.Contains(id, "/"):
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(map[string]any{"id": id}); err != nil {
@@ -2345,6 +2503,19 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 	return []string{"acme"}, nil
 }
 
+func publishesDesignGates(t *testing.T, r *http.Request) bool {
+	t.Helper()
+	if r.Method != http.MethodPatch || !strings.HasPrefix(r.URL.Path, "/api/v2/issues/") {
+		return false
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Errorf("read the body of %s %s: %v", r.Method, r.URL.Path, err)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return bytes.Contains(body, []byte(`"design_gates"`))
+}
+
 func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {
 	t.Helper()
 	if sharedScratchBroker().servesBrokerDaemon(w, r) {
@@ -2353,13 +2524,11 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	if serveFixtureRank(t, w, r, project, nil) {
 		return true
 	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") &&
-		strings.HasSuffix(r.URL.Path, "/gated-steps") {
+	if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") {
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/issues/") &&
-		strings.HasSuffix(r.URL.Path, "/design-gates") {
+	if publishesDesignGates(t, r) {
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
@@ -2368,20 +2537,31 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v2/issues/") &&
+		strings.HasSuffix(r.URL.Path, "/role-failures") {
+		w.WriteHeader(http.StatusCreated)
+		return true
+	}
 	if r.Method != http.MethodGet {
 		return false
 	}
 	var body any
 	switch {
-	case strings.HasPrefix(r.URL.Path, "/api/v1/github/app-installation/"):
+	case strings.HasPrefix(r.URL.Path, "/api/internal/repositories/"):
 		body = map[string]bool{"installed": true}
-	case strings.HasPrefix(r.URL.Path, "/api/v1/artifacts/") &&
-		!strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/"), "/"):
+	case strings.HasPrefix(r.URL.Path, "/api/v2/artifacts/") &&
+		!strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/v2/artifacts/"), "/"):
 		body = map[string]any{"approval": map[string]any{"state": "draft", "latest_version": 1}}
-	case strings.HasPrefix(r.URL.Path, "/api/v1/issues/") && strings.HasSuffix(r.URL.Path, "/events") && r.URL.Query().Has("after"):
-		body = []any{}
-	case r.URL.Path == "/api/v1/projects":
-		body = []map[string]string{{"key": project}}
+	case strings.HasPrefix(r.URL.Path, "/api/v2/issues/") && strings.HasSuffix(r.URL.Path, "/events") && r.URL.Query().Has("after"):
+		body = dispatchtest.Page(r.URL.Query(), []any{})
+	case r.URL.Path == "/api/v2/projects":
+		body = dispatchtest.Page(r.URL.Query(), []map[string]string{{"key": project}})
+	case r.URL.Path == "/api/v2/projects/"+project+"/rank-order":
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		body = map[string]string{"code": "NO_ROUTE", "error": "no route for GET " + r.URL.Path}
+	case r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
+		body = map[string]any{"grants": []any{}}
 	default:
 		return false
 	}
@@ -2471,10 +2651,9 @@ func TestTheConfigCheckUnderTheDispatchBrokerRefusesABrokerPaneVariable(t *testi
 func TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{EnvoyTokenFile: "/var/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/var/run/legion/NATS_NKEY_SEED",
-		PrivateNameRulesFile: "/etc/legion/private-names.toml", PrivateNameRulesNamedBy: "private_name_rules_file",
 		GitOrigin: workspace.GitOrigin{Base: "https://git.example.test", CAFile: "/etc/legion/git-ca.pem"}}
 	names := launchSecretNames(cfg, lookup(nil))
-	if want := []string{"ENVOY_TOKEN", workspace.GitOriginCASecret, leakguard.RulesSecret, "NATS_NKEY_SEED"}; !slices.Equal(names, want) {
+	if want := []string{"ENVOY_TOKEN", workspace.GitOriginCASecret, "NATS_NKEY_SEED"}; !slices.Equal(names, want) {
 		t.Fatalf("launchSecretNames = %v, want %v, every launch secret of a daemon configured with each, in name order", names, want)
 	}
 	for _, name := range names {
@@ -2485,4 +2664,27 @@ func TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable(t *testing.T) {
 	if runtime.PaneVariableRefusal(workspace.GitBaseURLVariable, "https://git.example.test") == "" {
 		t.Errorf("runtime.tmux.pane_env may set %s, the git base URL every launch of a daemon with git_base_url is told", workspace.GitBaseURLVariable)
 	}
+}
+
+func answerRoleFileRead(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
+	parts := strings.SplitN(rest, "/", 3)
+	if !isRepository || len(parts) != 3 {
+		return false
+	}
+	switch tail := parts[2]; {
+	case tail == "git/ref/heads/main":
+		_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+repositoriesGitHubHead+`","type":"commit"}}`)
+	case strings.HasPrefix(tail, "contents/.legion/roles/"):
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+	case tail == "git/trees/"+repositoriesGitHubHead:
+		_, _ = io.WriteString(w, `{"sha":"`+repositoriesGitHubHead+`","tree":[],"truncated":false}`)
+	default:
+		return false
+	}
+	return true
 }

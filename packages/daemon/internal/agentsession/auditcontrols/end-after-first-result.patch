@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/core/agentsession/step.go
++++ b/packages/daemon/internal/core/agentsession/step.go
+@@ -295,6 +295,11 @@ func toolResult(s State, e ToolResult, reuseCalls bool) (State, []Effect) {
+ 		}
+ 		return c
+ 	})
++	if s.Phase == Running && !s.Calling && s.Cancel == CancelNone && anyOpen(s.Calls) {
++		if by, ok := endsBy(s.Calls, s.Turn); ok {
++			return endTurnBy(s, CodeDone, by)
++		}
++	}
+ 	return afterClose(s)
+ }
+ 

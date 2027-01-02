@@ -9,18 +9,22 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const blockIndexLeaseNamespace int32 = 0x4C4F4F50
+var passLeases = []string{docs.BlockIndexLease, docs.MovedPostsLease, docs.ObjectNodesLease}
 
-func holdBlockIndexLease(t *testing.T, leases duty.Leases, name string, wait time.Duration, output func() string) func() {
+const freePassLeases = `select bool_and(pg_advisory_unlock($1, hashtext(name))) from unnest($2::text[]) as name`
+
+func holdPassLeases(t *testing.T, leases duty.Leases, name string, wait time.Duration, output func() string) func() {
 	t.Helper()
-	release, err := tryHoldBlockIndexLease(context.Background(), t.Name(), leases, wait, output)
-	var timeout *blockIndexLeaseTimeout
-	if errors.As(err, &timeout) {
-		t.Fatalf("the block-index pass held the %q lease for more than %s, so %s could not go on with the pass held off:\n%s",
-			docs.BlockIndexLease, wait, name, timeout.output)
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	release, err := tryHoldPassLeases(ctx, t.Name(), leases, output)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatalf("the leases %q were not taken within %s, so %s could not go on with the passes held off: %v",
+			passLeases, wait, name, err)
 	}
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
@@ -32,43 +36,41 @@ func holdBlockIndexLease(t *testing.T, leases duty.Leases, name string, wait tim
 	}
 }
 
-func tryHoldBlockIndexLease(ctx context.Context, testName string, leases duty.Leases, wait time.Duration, output func() string) (func() error, error) {
+func tryHoldPassLeases(ctx context.Context, testName string, leases duty.Leases, output func() string) (func() error, error) {
 	conn, err := leases.Acquire(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("take a connection for the block-index lease: %w", err)
+		return nil, fmt.Errorf("take a connection for the leases %q: %w", passLeases, err)
 	}
-	deadline := time.Now().Add(wait)
-	ctx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
-	err = waitForMemory(ctx, testName, "the block-index lease", func() (string, bool, error) {
-		var held bool
-		if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
-			blockIndexLeaseNamespace, docs.BlockIndexLease).Scan(&held); err != nil {
-			return "", false, fmt.Errorf("take the block-index lease: %w", err)
+	var held []string
+	for _, lease := range passLeases {
+		err = waitForMemory(ctx, testName, fmt.Sprintf("the lease %q", lease), func() (string, bool, error) {
+			var took bool
+			if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
+				advisorystore.LeaseNamespace, lease).Scan(&took); err != nil {
+				return "", false, fmt.Errorf("take the lease %q: %w", lease, err)
+			}
+			return fmt.Sprintf("a pass still holds the lease %q", lease), took, nil
+		})
+		if err != nil {
+			break
 		}
-		return "the block-index pass still holds the lease", held, nil
-	})
+		held = append(held, lease)
+	}
 	if err != nil {
-		conn.Release()
-		if errors.Is(err, context.DeadlineExceeded) && time.Now().After(deadline) {
-			return nil, &blockIndexLeaseTimeout{output: output()}
+		if len(held) == 0 {
+			conn.Release()
+		} else if freeErr := duty.FreeSessionLock(conn, freePassLeases, advisorystore.LeaseNamespace, held); freeErr != nil {
+			err = errors.Join(err, fmt.Errorf("give back the leases %q taken before it: %w", held, freeErr))
 		}
-		return nil, err
+		return nil, fmt.Errorf("%w; the server's output ends:\n%s", err, output())
 	}
 	return func() error {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`,
-			blockIndexLeaseNamespace, docs.BlockIndexLease); err != nil {
-			return fmt.Errorf("give the block-index lease back: %w", err)
+		if err := duty.FreeSessionLock(conn, freePassLeases, advisorystore.LeaseNamespace, held); err != nil {
+			return fmt.Errorf("give the leases %q back: %w", held, err)
 		}
 		return nil
 	}, nil
 }
-
-type blockIndexLeaseTimeout struct {
-	output string
-}
-
-func (*blockIndexLeaseTimeout) Error() string { return "the block-index lease timed out" }
 
 func waitForMemory(ctx context.Context, testName, what string, read func() (string, bool, error)) error {
 	var last string

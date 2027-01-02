@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
@@ -25,7 +27,7 @@ func refreshTreeFacts(t *testing.T, store *telemetrytest.Store) {
 
 func holdTreeFactsRefresh(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+treeFactsRefresh+" MODIFY REFRESH EVERY 1 YEAR APPEND"); err != nil {
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+treeFactsRefresh+" MODIFY REFRESH EVERY 50 YEAR APPEND"); err != nil {
 		t.Fatalf("hold events.%s's schedule: %v", treeFactsRefresh, err)
 	}
 }
@@ -172,7 +174,7 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 	start(liveEvents, 9700082, "FS-2", "2026-12-16 09:00:00.250", "live-copy")
 	refreshTreeFacts(t, store)
 
-	read := func(t *testing.T, login telemetry.Login, query string) string {
+	read := func(t *testing.T, login eventstoreaccess.Login, query string) string {
 		t.Helper()
 		return store.Query(t, login, query)
 	}
@@ -185,17 +187,47 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 	}
 	patterns := []string{"ST-%", "SP-%", "SX-%", "RM-%", "EX-%", "CY-%", "DP-%", "ZZ-%", "FS-%", "ST-3", "DP-0", "EX-2"}
 	t.Run("Trees", func(t *testing.T) {
-		rows := 0
+		type comparison struct {
+			issues, at, scope, stored, live string
+			err                             error
+		}
+		var comparisons []*comparison
 		for _, scope := range []string{"all", "public"} {
 			for _, at := range ats {
 				for _, issues := range patterns {
-					stored := read(t, telemetrytest.DispatchReader, paths("events", issues, at, scope))
-					if want := read(t, telemetrytest.Admin, paths("control", issues, at, scope)); stored != want {
-						t.Errorf("%s at %s, scope %s: stored %q, live %q", issues, at, scope, stored, want)
-					}
-					rows += strings.Count(stored, "\n") + min(len(stored), 1)
+					comparisons = append(comparisons, &comparison{issues: issues, at: at, scope: scope})
 				}
 			}
+		}
+		answer := func(login eventstoreaccess.Login, query string) (string, error) {
+			got, err := store.Client(login).Query(t.Context(), query+" FORMAT TabSeparated")
+			return strings.TrimSuffix(got, "\n"), err
+		}
+		work := make(chan *comparison)
+		var readers sync.WaitGroup
+		for range 4 {
+			readers.Go(func() {
+				for c := range work {
+					if c.stored, c.err = answer(telemetrytest.DispatchReader, paths("events", c.issues, c.at, c.scope)); c.err == nil {
+						c.live, c.err = answer(telemetrytest.Admin, paths("control", c.issues, c.at, c.scope))
+					}
+				}
+			})
+		}
+		for _, c := range comparisons {
+			work <- c
+		}
+		close(work)
+		readers.Wait()
+		rows := 0
+		for _, c := range comparisons {
+			if c.err != nil {
+				t.Fatalf("%s at %s, scope %s: %v", c.issues, c.at, c.scope, c.err)
+			}
+			if c.stored != c.live {
+				t.Errorf("%s at %s, scope %s: stored %q, live %q", c.issues, c.at, c.scope, c.stored, c.live)
+			}
+			rows += strings.Count(c.stored, "\n") + min(len(c.stored), 1)
 		}
 		if rows < 500 {
 			t.Errorf("control: the stored views gave %d rows over the comparison, want at least 500", rows)
@@ -203,7 +235,7 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 		const at = "2026-12-23 00:00:00"
 		for _, wrapper := range []struct {
 			view, scope string
-			login       telemetry.Login
+			login       eventstoreaccess.Login
 		}{{"issue_roots", "all", telemetrytest.DispatchReader}, {"issue_roots_public", "public", telemetrytest.Reader}} {
 			stored := read(t, wrapper.login, rootsQuery(wrapper.view, "ST-%", at))
 			if want := read(t, telemetrytest.Admin, paths("control", "ST-%", at, wrapper.scope)); stored != want {
@@ -301,7 +333,7 @@ VALUES ('%[4]s', '%[1]s', %[2]d, '', '', 0, 0, '', '', 0, []),
 	t.Run("NoSnapshot", func(t *testing.T) {
 		exec(t, "TRUNCATE TABLE events.tree_fact_rows")
 		for _, read := range []struct {
-			login telemetry.Login
+			login eventstoreaccess.Login
 			query string
 		}{
 			{telemetrytest.DispatchReader, rootsQuery("issue_roots", "ST-%", t4)},
@@ -312,7 +344,7 @@ VALUES ('%[4]s', '%[1]s', %[2]d, '', '', 0, 0, '', '', 0, []),
 			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'ST' AND issue_key = 'ST-2'"},
 		} {
 			_, err := store.Client(read.login).Query(t.Context(), read.query)
-			if !telemetry.IsCode(err, throwIfValueIsNonZero) || !strings.Contains(err.Error(), "holds no whole snapshot") {
+			if !eventstoreaccess.IsCode(err, throwIfValueIsNonZero) || !strings.Contains(err.Error(), "holds no whole snapshot") {
 				t.Errorf("with no stored snapshot, %s as %s = %v, want the error that names the missing snapshot", read.query, read.login.User, err)
 			}
 		}
@@ -345,7 +377,7 @@ func TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn(t *testing.T) {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	probe := telemetry.Login{User: "tree_cache_probe", Password: "probe"}
+	probe := eventstoreaccess.Login{User: "tree_cache_probe", Password: "probe"}
 	t.Cleanup(func() {
 		if err := admin.Exec(context.Background(), "DROP USER IF EXISTS "+probe.User); err != nil {
 			t.Errorf("drop %s: %v", probe.User, err)
@@ -353,7 +385,7 @@ func TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn(t *testing.T) {
 	})
 	exec(t, "CREATE USER "+probe.User+" IDENTIFIED WITH sha256_password BY '"+probe.Password+"' SETTINGS readonly = 1")
 	exec(t, "GRANT SELECT ON events.issue_roots_public, SELECT ON events.first_starts_public TO "+probe.User)
-	read := func(t *testing.T, login telemetry.Login, query string) string {
+	read := func(t *testing.T, login eventstoreaccess.Login, query string) string {
 		t.Helper()
 		return store.Query(t, login, query)
 	}
@@ -366,7 +398,7 @@ func TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn(t *testing.T) {
 	}
 	cacheUsed := func(t *testing.T, comment string) bool {
 		t.Helper()
-		exec(t, "SYSTEM FLUSH LOGS")
+		store.FlushLogs(t)
 		return read(t, telemetrytest.Admin, "SELECT ProfileEvents['QueryConditionCacheMisses'] + ProfileEvents['QueryConditionCacheHits'] > 0 "+
 			"FROM system.query_log WHERE position(query, '"+comment+"') > 0 AND type = 'QueryFinish' AND user = '"+probe.User+"'") == "1"
 	}
@@ -423,7 +455,7 @@ VALUES ('%s', 'second', 3, '', '', 0, 0)`, at2))
 	t.Run("NoReuse", func(t *testing.T) {
 		hits := func(t *testing.T, comment string) string {
 			t.Helper()
-			exec(t, "SYSTEM FLUSH LOGS")
+			store.FlushLogs(t)
 			return read(t, telemetrytest.Admin, "SELECT groupArray(ProfileEvents['QueryConditionCacheHits']) FROM (SELECT * FROM system.query_log "+
 				"WHERE position(query, '"+comment+"') > 0 AND type = 'QueryFinish' AND query NOT LIKE '%system.query_log%' ORDER BY event_time_microseconds)")
 		}
@@ -440,7 +472,7 @@ VALUES ('%s', 'second', 3, '', '', 0, 0)`, at2))
 		for range 3 {
 			read(t, telemetrytest.Admin, control)
 		}
-		exec(t, "SYSTEM FLUSH LOGS")
+		store.FlushLogs(t)
 		reads, hit := 0, 0
 		answer := read(t, telemetrytest.Admin, "SELECT count(), sum(ProfileEvents['QueryConditionCacheHits']) FROM system.query_log "+
 			"WHERE position(query, '"+comment+"') > 0 AND type = 'QueryFinish' AND query NOT LIKE '%system.query_log%'")

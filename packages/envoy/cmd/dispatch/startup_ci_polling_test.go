@@ -1,20 +1,36 @@
+//go:build testhooks
+
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -25,27 +41,7 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 
 	t.Run("recovers both loops", func(t *testing.T) {
 		database, reads := legacyPollingFaultStore(t)
-		seedCIReconcileHead(t, database)
-		_, natsURL := testnats.Start(t)
-		ci := makeCIStateBucket(t, natsURL)
-		t.Cleanup(ci.StopWatch)
-		client := connectDispatchPublisher(t, natsURL, natsURL)
-		github := startCIReconcileGitHub(t)
-		_, pem := githubtest.Key(t)
-		boot := bootConfig{
-			CIReconcileAtStart: true,
-			GitHubAPIBase:      github.URL,
-			VerdictAppID:       ciReconcileVerdictApp,
-		}
-		s := &startupState{
-			database:            database,
-			natsClient:          client,
-			appCfg:              &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
-			ciReconcileInterval: 3 * time.Second,
-			ciInstance:          &registeredInstance{},
-			leases:              startupLeases{ciReconcile: storetest.Leases(t, database.Pool)},
-			boot:                boot,
-		}
+		s, natsURL := newLegacyPollingState(t, database)
 		startLegacyPollingForTest(t, s)
 		deadline := time.After(30 * time.Second)
 		var lastEnd time.Time
@@ -53,8 +49,10 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			select {
 			case read := <-reads:
 				checkLegacyPollingRead(t, read, attempt <= 3)
-				if !lastEnd.IsZero() && read.start.Sub(lastEnd) < 10*time.Millisecond {
-					t.Fatalf("serving-mode read %d followed the failure without a retry delay", attempt)
+				if attempt > 1 {
+					if waited, want := read.start.Sub(lastEnd), time.Second<<(attempt-2); waited < want {
+						t.Fatalf("serving-mode read %d followed failure %d after %s, want a wait of at least %s", attempt, attempt-1, waited, want)
+					}
 				}
 				lastEnd = read.end
 			case <-deadline:
@@ -62,15 +60,15 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			}
 		}
 
-		key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
+		key := cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
 		awaitCIReconcileHeadRecord(t, ciStateBucket(t, natsURL), key)
 		testwait.Until(t, "the legacy verify loop to start its request watch", func() (string, bool) {
-			consumers, err := bus.ListConsumers(t.Context(), client.Connection(), "KV_"+bus.CIStateBucket)
+			consumers, err := envoybustest.ListConsumers(t.Context(), s.natsClient.Connection(), "KV_"+cievidence.BucketName)
 			if err != nil {
 				return err.Error(), false
 			}
 			for _, consumer := range consumers {
-				if strings.HasSuffix(consumer.Config.FilterSubject, "."+bus.CIStateBucket+".verify.*.*.*.*") {
+				if strings.HasSuffix(consumer.Config.FilterSubject, "."+cievidence.BucketName+".verify.*.*.*.*") {
 					return consumer.Name, true
 				}
 			}
@@ -91,13 +89,169 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 	})
 }
 
-func startLegacyPollingForTest(t *testing.T, s *startupState) func() {
+func TestLegacyCIPollingWaitsLongerAfterEachFailureUpToFiveSeconds(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		config, err := pgxpool.ParseConfig("postgres://dispatch@192.0.2.1/dispatch?sslmode=disable")
+		if err != nil {
+			t.Fatalf("parse the configuration of a pool with no database: %v", err)
+		}
+		dials := make(chan time.Time, 16)
+		config.ConnConfig.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+			dials <- time.Now()
+			return nil, errors.New("this pool has no database")
+		}
+		pool, err := pgxpool.NewWithConfig(t.Context(), config)
+		if err != nil {
+			t.Fatalf("open a pool with no database: %v", err)
+		}
+		t.Cleanup(pool.Close)
+		began := time.Now()
+		startLegacyPollingForTest(t, &startupState{database: &store.Store{Pool: store.NewPool(pool)}})
+		want := []time.Duration{0, 1 * time.Second, 3 * time.Second, 7 * time.Second, 12 * time.Second, 17 * time.Second}
+		testwait.Idle(t, 22*time.Second-time.Nanosecond, "the polling's waits of 1, 2, 4, 5, 5 and 5 seconds, the last one not yet over")
+		var read []time.Duration
+		for range len(dials) {
+			read = append(read, (<-dials).Sub(began))
+		}
+		if !slices.Equal(read, want) {
+			t.Errorf("the serving mode was read %v after the start, want %v", read, want)
+		}
+	})
+}
+
+func TestTheCIReconcileStopsOnTheServingModesNotification(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	s, _ := newLegacyPollingState(t, database)
+	serving := hubtest.Wakes(t, database, cievents.ServingChannel)[0]
+	testwait.Receive(t, "the wake that follows the hub's LISTEN", serving)
+	s.wakes.ciServing = serving
+	startLegacyPollingForTest(t, s)
+	awaitCIReconcileActive(t, s, true)
+	cieventstest.ServeForTest(t, database.Pool)
+	awaitCIReconcileActive(t, s, false)
+}
+
+func TestDispatchAnswersTheListenersReadRequestWhileTheEventLaneServes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		startsServing bool
+	}{
+		{"in a process that the switch finds running", false},
+		{"in a process that starts after the switch", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			s, natsURL := newLegacyPollingState(t, database)
+			s.ciInstance.set("6f1c1f0e-7d0a-4f0e-9b52-0d5f3a1c2b7e")
+			s.boot.LeaseInterval = 100 * time.Millisecond
+			s.boot.CIReconcileAtStart = row.startsServing
+			s.ciReconcileInterval = time.Hour
+			serving := hubtest.Wakes(t, database, cievents.ServingChannel)[0]
+			testwait.Receive(t, "the wake that follows the hub's LISTEN", serving)
+			s.wakes.ciServing = serving
+			if row.startsServing {
+				cieventstest.ServeForTest(t, database.Pool)
+				startLegacyPollingForTest(t, s)
+			} else {
+				startLegacyPollingForTest(t, s)
+				awaitCIReconcileActive(t, s, true)
+				cieventstest.ServeForTest(t, database.Pool)
+				awaitCIReconcileActive(t, s, false)
+			}
+
+			listener := makeCIStateBucket(t, natsURL)
+			t.Cleanup(listener.StopWatch)
+			if _, err := listener.Record(t.Context(), contracts.CIObservation{
+				Owner: ciReconcileOwner, Repo: ciReconcileName, Number: "7", SHA: ciReconcileHeadSHA, AppID: "777",
+				CheckName: "build", CheckRunID: 11, Status: "in_progress", ObservedAt: "2026-01-02T03:03:05Z",
+			}); err != nil {
+				t.Fatalf("record the start of the head's last run: %v", err)
+			}
+			bucket := ciStateBucket(t, natsURL)
+			key := cirecord.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
+			request := "read." + key
+			if _, err := bucket.Create(request, fmt.Appendf(nil, `{"kind":"read","owner":%q,"repo":%q,"number":"7","sha":%q}`,
+				ciReconcileOwner, ciReconcileName, ciReconcileHeadSHA)); err != nil {
+				t.Fatalf("write the listener's read request: %v", err)
+			}
+			testwait.Until(t, "Dispatch to answer the listener's read request", func() (string, bool) {
+				_, err := bucket.Get(request)
+				return fmt.Sprintf("read of the request: %v", err), errors.Is(err, natsgo.ErrKeyNotFound)
+			})
+			awaitCIReconcileHeadRecord(t, bucket, key)
+
+			passes := func() int {
+				t.Helper()
+				var n int
+				if err := database.Pool.QueryRow(t.Context(), `select count(*) from ci_reconcile_passes`).Scan(&n); err != nil {
+					t.Fatalf("count the CI reconcile's passes: %v", err)
+				}
+				return n
+			}
+			if n := passes(); n != 0 || s.ciPollingActive.Load() {
+				t.Errorf("while the event lane serves, %d CI reconcile passes are recorded and the reconcile reads as running %t; want none and false", n, s.ciPollingActive.Load())
+			}
+			if err := cievents.SetServing(t.Context(), database.Pool, 0, false); err != nil {
+				t.Fatalf("return to legacy serving: %v", err)
+			}
+			awaitCIReconcileActive(t, s, true)
+			testwait.Until(t, "the CI reconcile to record a pass after the return to legacy serving", func() (int, bool) {
+				n := passes()
+				return n, n > 0
+			})
+		})
+	}
+}
+
+func awaitCIReconcileActive(t *testing.T, s *startupState, want bool) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the CI reconcile to read as running %t", want), func() (bool, bool) {
+		active := s.ciPollingActive.Load()
+		return active, active == want
+	})
+}
+
+func newLegacyPollingState(t *testing.T, database *store.Store) (s *startupState, natsURL string) {
+	t.Helper()
+	seedCIReconcileHead(t, database)
+	_, natsURL = testnats.Start(t)
+	ci := makeCIStateBucket(t, natsURL)
+	t.Cleanup(ci.StopWatch)
+	github := startCIReconcileGitHub(t)
+	_, pem := githubtest.Key(t)
+	var leases bootLeases
+	leases.jobs[jobCIReconcile] = storetest.Leases(t, database.Pool)
+	leases.jobs[jobCIVerify] = storetest.Leases(t, database.Pool)
+	return &startupState{
+		database:            database,
+		natsClient:          connectDispatchPublisher(t, natsURL, natsURL),
+		appCfg:              &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
+		ciReconcileInterval: 3 * time.Second,
+		ciRecordClock:       clocktest.TimeoutsAtGiveUp(t, clock.Real()),
+		ciInstance:          &registeredInstance{},
+		runner:              jobRunner{roles: roles.All},
+		leases:              leases,
+		boot: bootConfig{
+			CIReconcileAtStart:      true,
+			CIReconcilePassDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+			GitHubAPIBase:           github.URL,
+			VerdictAppID:            ciReconcileVerdictApp,
+		},
+		log: &switchedLines{direct: os.Stderr},
+	}, natsURL
+}
+
+func startLegacyPollingForTest(t testing.TB, s *startupState) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if endWatch := s.runLegacyCIPolling(ctx, nil); endWatch != nil {
+		if endWatch := s.runCIPolling(ctx, nil); endWatch != nil {
 			endWatch(time.Time{})
 		}
 	}()

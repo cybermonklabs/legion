@@ -78,7 +78,8 @@ func newSignInFixtureWith(t *testing.T, adjust func(*oauth.Config), changes ...f
 func newSignInFixtureAtWith(t *testing.T, iss string, adjust func(*oauth.Config), changes ...func(*identities)) *signInFixture {
 	t.Helper()
 	issuerOf := oidctest.New(t)
-	googleKey := issuerOf.PublishKey(t, "google-key")
+	googleKey := fixtureKey(t, "google-key")
+	issuerOf.Publish(googleKey)
 	googleKeys, err := oidc.NewKeys(context.Background(), issuerOf.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("Google keys: %v", err)
@@ -100,6 +101,7 @@ func newSignInFixtureAtWith(t *testing.T, iss string, adjust func(*oauth.Config)
 		c.Exchange.PersonSignIns = f.record
 		adjust(c)
 	}, signIns...)
+	f.warmKeys(t, map[string]string{iss: googleKey.KeyID()})
 	return f
 }
 
@@ -498,7 +500,11 @@ func recordCredential(ctx context.Context, cred oauth.MachineCredential) (string
 	if !ok {
 		return "", errors.New("the credential is minted in the exchange's transaction")
 	}
-	id, err := (&enroll.Service{}).IssueTokenLoginTx(ctx, tx, enroll.TokenLogin{
+	subjects, err := identities{}.build()
+	if err != nil {
+		return "", err
+	}
+	id, err := (&enroll.Service{Subjects: subjects, Skew: time.Minute}).IssueTokenLoginTx(ctx, tx, enroll.TokenLogin{
 		Subject: cred.Subject, Service: cred.Service, Host: cred.Host, Operator: cred.Operator,
 		TokenExpires: cred.Expires, Thumbprint: cred.Thumbprint, JWK: cred.JWK, Expires: cred.Expires,
 	})
@@ -933,7 +939,7 @@ func (f *fixture) enrollments() *enroll.Service {
 func (f *signInFixture) revokeSignIn(t *testing.T, box *ecdsa.PrivateKey) {
 	t.Helper()
 	id := recordSignIn(t, f, person, thumbprint(t, box), signInMachine)
-	if _, err := f.enrollments().RevokePersonSignIn(context.Background(), id, person, person); err != nil {
+	if _, err := f.enrollments().RevokePersonSignIn(context.Background(), id, person, ""); err != nil {
 		t.Fatalf("RevokePersonSignIn: %v", err)
 	}
 }
@@ -1188,7 +1194,7 @@ func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
 		trade := blockedPID(t, g.fixture, holder.Conn().PgConn().PID(), insert)
 		revoked := make(chan error, 1)
 		go func() {
-			_, err := g.enrollments().RevokePersonSignIn(ctx, signIn, person, person)
+			_, err := g.enrollments().RevokePersonSignIn(ctx, signIn, person, "")
 			revoked <- err
 		}()
 		waitForBlocked(t, g.pool, trade, "%person_signins%")

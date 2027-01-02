@@ -5,10 +5,8 @@ import "strings"
 const (
 	BucketName             = "envoy_ci_state"
 	EvidenceBucketName     = "envoy_ci_evidence"
-	RevisionsStream        = "ENVOY_CI_REVISIONS"
 	RevisionsSubjectPrefix = "envoy.ci.revisions."
 	RevisionsSubjects      = RevisionsSubjectPrefix + ">"
-	DispatchDurable        = "dispatch-ci-revisions"
 	CopiesStream           = "ENVOY_CI_COPIES"
 	CopiesSubjectPrefix    = "envoy.ci.copies."
 	CopiesSubjects         = CopiesSubjectPrefix + ">"
@@ -17,6 +15,7 @@ const (
 	ReceiptsSubjectPrefix  = "envoy.ci.receipts."
 	ReceiptsSubjects       = ReceiptsSubjectPrefix + ">"
 	ReceiptsDurable        = "dispatch-ci-receipts"
+	NotificationsDurable   = "dispatch-ci-notifications"
 )
 
 const askKeyPrefix = "ci.ask."

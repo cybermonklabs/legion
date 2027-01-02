@@ -1,17 +1,16 @@
+import { DragHandle, IconButton } from "@legion/design/ui";
 import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, Fragment, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
-import { ChevronIcon } from "../../components/DisclosureToggle";
+import { Timestamp } from "../../components/list/age";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
-  focusVisibleRing,
   linkHoverText,
   linkText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { PlainText } from "../refs/plain-text";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { plainReferenceNames } from "./description-titles";
 import type { WriteAnswer } from "./field-arrival";
@@ -54,32 +53,14 @@ function useRowActions(): PriorityRowActions {
   return actions;
 }
 
-function GripIcon(): ReactNode {
-  return (
-    <svg aria-hidden="true" className="h-4 w-4" fill="currentColor" viewBox="0 0 16 16">
-      <circle cx="5.5" cy="3.5" r="1.5" />
-      <circle cx="10.5" cy="3.5" r="1.5" />
-      <circle cx="5.5" cy="8" r="1.5" />
-      <circle cx="10.5" cy="8" r="1.5" />
-      <circle cx="5.5" cy="12.5" r="1.5" />
-      <circle cx="10.5" cy="12.5" r="1.5" />
-    </svg>
-  );
-}
-
 function OrderCell({ item }: { item: PriorityItem }) {
   const actions = useRowActions();
   const open = actions.openId === item.priority.id;
-  const place = (
-    <span className={`font-semibold tabular-nums ${textSecondaryOnCanvas}`}>{item.order}</span>
-  );
   return (
-    <div className="flex flex-col items-start gap-1">
+    <div className="flex flex-col items-start gap-1 xl:any-pointer-coarse:gap-4">
       {actions.canWrite && actions.canReorder ? (
-        <button
-          aria-label={`Move ${item.order} ${item.priority.title}: drag it, or press the up and down arrows`}
-          className={`-ml-1 flex cursor-grab items-center gap-1 rounded p-0.5 active:cursor-grabbing ${textMutedOnCanvas} ${focusVisibleRing}`}
-          draggable
+        <DragHandle
+          label={`Move ${item.order} ${item.priority.title}: drag it, or press the up and down arrows`}
           onDragEnd={actions.onDragEnd}
           onDragStart={(event) => {
             event.dataTransfer.setData("text/plain", item.priority.id);
@@ -91,23 +72,20 @@ function OrderCell({ item }: { item: PriorityItem }) {
             event.preventDefault();
             actions.onMove(item, event.key === "ArrowUp" ? -1 : 1);
           }}
-          type="button"
         >
-          <GripIcon />
-          {place}
-        </button>
+          {item.order}
+        </DragHandle>
       ) : (
-        place
+        <span className={`font-semibold tabular-nums ${textSecondaryOnCanvas}`}>{item.order}</span>
       )}
-      <button
-        aria-expanded={open}
-        aria-label={`${open ? "Close" : "Open"} ${item.order} ${item.priority.title}`}
-        className={`-ml-1 rounded p-0.5 ${textMutedOnCanvas} ${focusVisibleRing}`}
-        onClick={() => actions.onOpen(item)}
-        type="button"
-      >
-        <ChevronIcon expanded={open} />
-      </button>
+      <span className="-ml-1 flex not-any-pointer-coarse:-my-1 xl:any-pointer-coarse:ml-0">
+        <IconButton
+          aria-expanded={open}
+          icon={open ? "triangle-down" : "triangle-right"}
+          label={`${open ? "Close" : "Open"} ${item.order} ${item.priority.title}`}
+          onClick={() => actions.onOpen(item)}
+        />
+      </span>
     </div>
   );
 }
@@ -168,12 +146,9 @@ function TitleCell({ item }: { item: PriorityItem }) {
           surface="priority-description"
           tree={descriptionTree}
         >
-          {(excerpt) =>
+          {(excerpt, label) =>
             excerpt === undefined || excerpt === "" ? null : (
-              <p
-                className={`line-clamp-2 break-words text-xs ${textMutedOnCanvas}`}
-                title={excerpt}
-              >
+              <p className={`line-clamp-2 break-words text-xs ${textMutedOnCanvas}`} title={label}>
                 {excerpt}
               </p>
             )

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/testexec"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -18,11 +19,12 @@ func TestTreeWaits(t *testing.T) {
 	t.Parallel()
 	binary := buildLegion(t)
 	const note = "dispatch://EX-2/comment/ace2045a-ae93-4318-ae9a-e76a567631a1"
-	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const sha1Head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, row := range []struct {
 		name, deps, mergeable, apps, status, want, evidence, pr string
 	}{
 		{"blocked", `["EX-3"]`, "true", "41", "queued", "recorded_prerequisites_open", "dispatch://EX-3", ""},
+		{"needs-blocked", `["EX-3"]`, "true", "41", "queued", "recorded_prerequisites_open", "dispatch://EX-3", ""},
 		{"conflict", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/7", "https://github.com/example/project/pull/7"},
 		{"required", `[]`, "true", "41", "queued", "required_check_pending", "https://github.com/example/project/actions/runs/5/job/6", "https://github.com/example/project/pull/7"},
 		{"waiting", `[]`, "true", "41", "waiting", "required_check_pending", "", "https://github.com/example/project/pull/7"},
@@ -33,9 +35,19 @@ func TestTreeWaits(t *testing.T) {
 		{"no-selection", `[]`, "true", "41", "queued", "unknown", "", ""},
 		{"unrelated-pr", `[]`, "false", "41", "queued", "unknown", "https://github.com/example/project/pull/9", "https://github.com/example/project/pull/9"},
 		{"explicit-issue-link", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/10", "https://github.com/example/project/pull/10"},
+		{"sha256-conflict", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/7", "https://github.com/example/project/pull/7"},
+		{"sha256-required", `[]`, "true", "41", "queued", "required_check_pending", "https://github.com/example/project/actions/runs/5/job/6", "https://github.com/example/project/pull/7"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := t.TempDir()
+			head := sha1Head
+			if strings.HasPrefix(row.name, "sha256-") {
+				head = strings.Repeat("a", 64) // a pull request of a SHA-256 repository
+			}
+			waitsIn := "blocked_by"
+			if strings.HasPrefix(row.name, "needs-") {
+				waitsIn = "needs"
+			}
 			extra := ""
 			total := "1"
 			if row.name == "ambiguous" {
@@ -46,10 +58,10 @@ func TestTreeWaits(t *testing.T) {
 				"dispatch": `#!/bin/sh
 [ "$1" = api ] && [ "$2" = --path ] && [ "$#" = 3 ] || exit 3
 case "$3" in
-  /api/v1/issues/EX-1) echo '{"key":"EX-1","parent":null}' ;;
-  /api/v1/issues/EX-2) echo '{"key":"EX-2","parent":"EX-1","title":"Deliver a result","status":"in_progress","blocked_by":` + row.deps + `,"resolved_repo":"example/project","external_links":[{"url":"https://github.com/example/project/pull/10"}],"pull_request":{"repo":"example/project","number":8}}' ;;
-  /api/v1/issues/EX-3) echo '{"key":"EX-3","status":"testing"}' ;;
-  /api/v1/comments/ace2045a-ae93-4318-ae9a-e76a567631a1) echo '{"comment":{"id":"ace2045a-ae93-4318-ae9a-e76a567631a1","issue_key":"EX-2","body":"Deliver a result","deleted_at":null}}' ;;
+  /api/v2/issues/EX-1\?exclude=artifacts) echo '{"key":"EX-1","parent":null}' ;;
+  /api/v2/issues/EX-2\?exclude=artifacts) echo '{"key":"EX-2","parent":"EX-1","title":"Deliver a result","status":"in_progress","` + waitsIn + `":` + row.deps + `,"resolved_repo":"example/project","external_links":[{"url":"https://github.com/example/project/pull/10","kind":"url"}]}' ;;
+  /api/v2/issues/EX-3\?exclude=artifacts) echo '{"key":"EX-3","status":"testing"}' ;;
+  /api/v2/comments/ace2045a-ae93-4318-ae9a-e76a567631a1) echo '{"id":"ace2045a-ae93-4318-ae9a-e76a567631a1","issue_key":"EX-2","body":"Deliver a result","deleted_at":null,"replies":[]}' ;;
   *) exit 1 ;;
 esac
 `,
@@ -58,7 +70,6 @@ esac
 printf '%s\n' "$4" >> github-reads
 case "$4" in
   repos/example/project/pulls/7) echo '{"number":7,"state":"open","merged":false,"html_url":"https://github.com/example/project/pull/7","head":{"sha":"` + head + `","ref":"legion/EX-2.delivery","repo":{"full_name":"example/project"}},"base":{"ref":"main","repo":{"full_name":"example/project"}},"mergeable":` + row.mergeable + `,"mergeable_state":"dirty"}' ;;
-  repos/example/project/pulls/8) echo '{"number":8,"state":"open","merged":false,"html_url":"https://github.com/example/project/pull/8","head":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"mergeable":false,"mergeable_state":"dirty"}' ;;
   repos/example/project/pulls/9) echo '{"number":9,"state":"open","merged":false,"html_url":"https://github.com/example/project/pull/9","head":{"sha":"` + head + `","ref":"legion/EX-20","repo":{"full_name":"example/project"}},"mergeable":false,"mergeable_state":"dirty"}' ;;
   repos/example/project/pulls/10) echo '{"number":10,"state":"open","merged":false,"html_url":"https://github.com/example/project/pull/10","head":{"sha":"` + head + `","ref":"fix/delivery"},"mergeable":false,"mergeable_state":"dirty"}' ;;
   repos/example/project/rules/branches/main\?*) echo '[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"build","integration_id":41}]}}]]' ;;
@@ -123,10 +134,10 @@ func TestTreeWaitsScope(t *testing.T) {
 			client := `#!/bin/sh
 printf '%s\n' "$3" >> reads
 case "$3" in
-  /api/v1/issues/EX-1) echo '{"key":"EX-1","parent":null}' ;;
-  /api/v1/issues/EX-2) echo '{"key":"EX-2","parent":` + row.parent + `,"status":"in_progress","blocked_by":[]}' ;;
-  /api/v1/issues/EX-3) echo '{"key":"EX-3","parent":"EX-1","status":"todo","blocked_by":["EX-2"]}' ;;
-  /api/v1/comments/` + id + `) echo '{"comment":{"id":"` + id + `","issue_key":"` + row.noteIssue + `","body":"Deliver a result","deleted_at":` + row.deleted + `}}' ;;
+  /api/v2/issues/EX-1\?exclude=artifacts) echo '{"key":"EX-1","parent":null}' ;;
+  /api/v2/issues/EX-2\?exclude=artifacts) echo '{"key":"EX-2","parent":` + row.parent + `,"status":"in_progress","needs":[]}' ;;
+  /api/v2/issues/EX-3\?exclude=artifacts) echo '{"key":"EX-3","parent":"EX-1","status":"todo","needs":["EX-2"]}' ;;
+  /api/v2/comments/` + id + `) echo '{"id":"` + id + `","issue_key":"` + row.noteIssue + `","body":"Deliver a result","deleted_at":` + row.deleted + `,"replies":[]}' ;;
   *) exit 1 ;;
 esac
 `
@@ -187,10 +198,10 @@ func TestParseTreePullManagedUser(t *testing.T) {
 
 func TestTreeWaitsMembershipLimit(t *testing.T) {
 	t.Parallel()
-	q := treeWaitQuery{issues: make(map[string]*treeIssue)}
+	q := treeWaitQuery{issues: make(map[string]*dispatch.TreeIssue)}
 	for n := 1; n <= 13; n++ {
 		key := fmt.Sprintf("EX-%d", n)
-		q.issues[key] = &treeIssue{Key: key, Parent: json.RawMessage(fmt.Sprintf(`"EX-%d"`, n+1))}
+		q.issues[key] = &dispatch.TreeIssue{Key: key, Parent: json.RawMessage(fmt.Sprintf(`"EX-%d"`, n+1))}
 	}
 	report := q.report("EX-13", "EX-1", "", "", "", "", nil)
 	if report.Membership != "unknown" || report.Wait.State != "unknown" || !strings.Contains(report.Wait.Reason, "12") {

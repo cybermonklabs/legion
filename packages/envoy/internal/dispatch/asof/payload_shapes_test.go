@@ -487,11 +487,27 @@ func otherThan(values []string, value string) string {
 
 func (s *shapeSeed) requireAbsent(why string, routes [][2]string) {
 	s.t.Helper()
+	declared := declaredAbsentPointers(s.t)
 	for _, route := range routes {
-		if !asof.Absent(route[0], route[1]) {
-			s.t.Errorf("%s, so %s leaves out %s at a cut; AbsentFields holds no such field for that route", why, route[0], route[1])
+		if !slices.Contains(declared[route[0]], route[1]) {
+			s.t.Errorf("%s, so %s leaves out %s at a cut; %s holds no such field for that route", why, route[0], route[1], absentFieldsFixture)
 		}
 	}
+}
+
+const absentFieldsFixture = "testdata/absent-fields.json"
+
+func declaredAbsentPointers(t *testing.T) map[string][]string {
+	t.Helper()
+	encoded, err := os.ReadFile(absentFieldsFixture)
+	if err != nil {
+		t.Fatalf("read %s: %v", absentFieldsFixture, err)
+	}
+	var pointers map[string][]string
+	if err := json.Unmarshal(encoded, &pointers); err != nil {
+		t.Fatalf("decode %s: %v", absentFieldsFixture, err)
+	}
+	return pointers
 }
 
 func (s *shapeSeed) ownerIssue() string {
@@ -777,9 +793,9 @@ func readMessageState(s *shapeSeed) {
 	id := s.payloadString("id")
 	s.insertMessage(id, s.event.CreatedAt)
 	s.appendCaptured()
-	s.checkFields("messages", []payloadField{field("edited_at", timeValue, "edited_at")}, "id = $1", id)
+	s.checkFields("comments", []payloadField{field("edited_at", timeValue, "edited_at")}, "id = $1", id)
 	if s.issue != nil {
-		s.checkLegacyBody("messages", "message.edited", id, messageBodyRoutes)
+		s.checkLegacyBody("comments", "message.edited", id, messageBodyRoutes)
 	}
 }
 
@@ -820,13 +836,13 @@ func readMessageDelivery(s *shapeSeed) {
 		messageID, int(attempt), otherThan(deliveryModes, s.optionalString("delivery")),
 		otherThan(deliveryStates, s.optionalString("state")), !duplicate, s.event.CreatedAt.Add(-time.Second))
 	s.appendCaptured()
-	s.checkFields("message_deliveries", []payloadField{
+	s.checkFields("comment_deliveries", []payloadField{
 		field("delivery", textValue, "delivery"),
 		field("session_id", textValue, "session_id"),
 		field("state", textValue, "state"),
 		field("error", nonEmptyTextValue, "error"),
 		field("duplicate", scalarValue, "duplicate"),
-	}, "message_id = $1 and attempt = $2", messageID, int(attempt))
+	}, "comment_id = $1 and attempt = $2", messageID, int(attempt))
 }
 
 func readProjectSteps(s *shapeSeed) {

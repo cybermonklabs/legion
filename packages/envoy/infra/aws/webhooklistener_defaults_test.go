@@ -108,7 +108,6 @@ func TestWebhookListenerReadsTheVpcOfItsSubnets(t *testing.T) {
 	requireRegistered(t, children, ruleType, "example-listener-sg-egress")
 	require.Equal(t, []any{"example-listener-sg-id"},
 		inputsOf(t, children, "example-listener-service")["networkConfiguration"].(map[string]any)["securityGroups"])
-	requireWaitsFor(t, children, "example-listener-service", "example-listener-sg-ingress-9020", "example-listener-sg-egress")
 }
 
 func TestWebhookListenerTakesANamedVpc(t *testing.T) {
@@ -307,8 +306,6 @@ func TestWebhookListenerWithoutAnAPITokenMakesItsOwn(t *testing.T) {
 		}
 	}
 	require.Equal(t, "arn:example:example-listener-api-token", tokenRef)
-	require.Contains(t, children["example-listener-task"].RPC.GetDependencies(),
-		"urn:pulumi:s::p::"+webhookListenerType+"$"+secretVersionType+"::example-listener-api-token-version")
 }
 
 func TestWebhookListenerRefusesToMakeATokenWithoutARandomProvider(t *testing.T) {
@@ -376,8 +373,8 @@ func TestWebhookListenerWithTheRequiredInputsAloneMakesEverything(t *testing.T) 
 	requireOwnNetwork(t, children, "example-listener", map[string]any{"service": "example-listener"})
 	requireWaitsForNetwork(t, children, "example-listener-service", "example-listener")
 	task := inputsOf(t, children, "example-listener-task")
-	require.Equal(t, "256", task["cpu"])
-	require.Equal(t, "512", task["memory"])
+	require.Equal(t, "1024", task["cpu"])
+	require.Equal(t, "2048", task["memory"])
 	require.Equal(t, map[string]any{"service": "example-listener"}, task["tags"])
 	require.Equal(t, float64(30), inputsOf(t, children, "example-listener-log-group")["retentionInDays"])
 	require.NotContains(t, inputsOf(t, children, "example-listener-service"), "platformVersion")

@@ -1,0 +1,62 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "filetool",
+    srcs = [
+        "filetool.go",
+        "matcher.go",
+        "mutate.go",
+        "open.go",
+        "open_darwin.go",
+        "open_linux.go",
+        "patch.go",
+        "publish.go",
+        "read.go",
+        "revision.go",
+        "staging.go",
+        "workspace.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/filetool",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentsession/toolargs",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+# keep
+go_test(
+    name = "filetool_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = [
+        "filetool_test.go",
+        "helpers_test.go",
+        "read_test.go",
+        "safety_test.go",
+    ],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
+    deps = [
+        ":filetool",
+        "//packages/daemon/internal/agentsession/tools",
+        "//packages/daemon/internal/testwait",
+    ],
+)
+
+go_test(
+    # keep
+    name = "filetool_publish_test",
+    size = "small",  # keep
+    srcs = [
+        "create_linux_test.go",
+        "open_test.go",
+        "patch_fuzz_test.go",
+        "patch_memory_fuzz_test.go",
+        "workspace_test.go",
+    ],
+    data = glob(["testdata/fuzz/**"]),  # keep
+    deadline = 60,
+    embed = [":filetool"],
+    tags = ["no-remote"],  # keep
+    deps = ["@org_golang_x_sys//unix"],
+)

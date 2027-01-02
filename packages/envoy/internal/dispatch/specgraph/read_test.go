@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -218,6 +219,13 @@ func TestReadRefuses(t *testing.T) {
 			want: Problem{Pos: Position{"x.yaml", 3}, Node: "-", Rule: "bad-yaml", Detail: `bad-yaml: line 3: mapping key "type" already defined at line 2`, Effect: LosesNode}},
 		{name: "a key that is a number", text: "---\n1: x\n",
 			want: Problem{Pos: Position{"x.yaml", 1}, Node: "-", Rule: "bad-yaml", Detail: "bad-yaml: the document holds a value that JSON cannot hold", Effect: LosesNode}},
+		{name: "a key that is a number in a merged mapping's value", text: term + "<<: {surprise: {1: x}}\n",
+			want: Problem{Pos: Position{"x.yaml", 1}, Node: "-", Rule: "bad-yaml", Detail: "bad-yaml: the document holds a value that JSON cannot hold", Effect: LosesNode}},
+		{name: "a merged mapping with a number as a key, that the document's own member replaces",
+			text: term + "<<: {name: {1: x}}\n", nodes: 1,
+			want: notPrinted(7, "work-unit", "<<: {name: {1: x}}\n", "", "a line after the last node")},
+		{name: "a merged key that is a number", text: term + "<<: {1: x}\n", nodes: 1,
+			want: Problem{Pos: Position{"x.yaml", 1}, Node: "work-unit", Rule: "schema", Detail: "schema: node: additional properties '1' not allowed", Effect: LosesNode}},
 		{name: "an empty file", text: "",
 			want: Problem{Pos: Position{"x.yaml", 1}, Node: "-", Rule: "no-node", Detail: "no-node: a spec file holds one or more nodes", Effect: KeepsEachNode}},
 		{name: "a key that the node does not take", text: term + "surprise: true\n", nodes: 1,
@@ -319,6 +327,97 @@ func TestReadRefuses(t *testing.T) {
 			}
 			if got := len(Nodes(tree)); got != row.nodes {
 				t.Errorf("Parse(%q): the tree holds %d nodes, want %d: %+v", row.text, got, row.nodes, tree)
+			}
+		})
+	}
+}
+
+// Not parallel: it lowers the stack limit of the whole process.
+func TestAMergedIDThatHoldsItselfGivesWayToTheDocumentsOwn(t *testing.T) {
+	defer debug.SetMaxStack(debug.SetMaxStack(16 << 20))
+	merge := "<<: {id: &loop [*loop]}\n"
+	text := "---\ntype: term\nid: work-unit\nname: work unit\ndefinition:\n  - A work unit is work.\n" + merge
+	tree, problems := Parse(map[string][]byte{"x.yaml": []byte(text)})
+	if len(problems) != 1 || problems[0].Rule != "not-printed" || problems[0].Pos.Line != 7 {
+		t.Errorf("Parse(%q): got %+v, want one not-printed problem of line 7", text, problems)
+	}
+	nodes := Nodes(tree)
+	if len(nodes) != 1 || nodes[0].NodeID() != "work-unit" {
+		t.Errorf("Parse(%q): the tree holds %+v, want the node work-unit alone", text, nodes)
+	}
+}
+
+func TestReadNodeTakesItsIDAndTypeOnlyFromTextMembersOfThoseNames(t *testing.T) {
+	t.Parallel()
+	pos := Position{"spec.yaml", 7}
+	problem := func(node, rule, detail string, effect Effect) Problem {
+		return Problem{Pos: pos, Node: node, Rule: rule, Detail: rule + ": " + detail, Effect: effect}
+	}
+	const noNodeType = "/type: value must be one of 'requirement', 'check', 'component', 'term'"
+	const noJSON = "the document holds a value that JSON cannot hold"
+	term := func(id string) Term {
+		return Term{ID: id, Name: "work unit", Definition: "A work unit is work.", Pos: pos}
+	}
+	for _, row := range []struct {
+		name, data string
+		node       Node
+		problems   []Problem
+	}{
+		{"a requirement", `{"id":"a-claim-survives-a-restart","kind":"behavior","text":["Legion keeps each claim.","It reads it again."],"type":"requirement"}`,
+			Statement{ID: "a-claim-survives-a-restart", Text: "Legion keeps each claim.\nIt reads it again.", Kind: KindBehavior, Pos: pos}, nil},
+		{"a check", `{"claim":"The daemon reads the claim.","failing_example":["A daemon with no store."],"id":"a-restart-keeps-the-claim","procedure":"agent",` +
+			`"procedure_text":["An agent starts the daemon."],"serves":"a-claim-survives-a-restart","subject":"code","type":"check"}`,
+			Check{ID: "a-restart-keeps-the-claim", Serves: "a-claim-survives-a-restart", Claim: "The daemon reads the claim.", ProcedureText: "An agent starts the daemon.",
+				FailingExample: "A daemon with no store.", Subject: SubjectCode, Procedure: ProcedureAgent, Pos: pos}, nil},
+		{"a component", `{"id":"claims","joins":["dispatch","legion"],"kind":"interface","name":"Claims","purpose":["It carries each claim."],"type":"component"}`,
+			Component{ID: "claims", Name: "Claims", Purpose: "It carries each claim.", Interface: true, Joins: []string{"dispatch", "legion"}, Pos: pos}, nil},
+		{"a term", `{"definition":["A work unit is work."],"id":"work-unit","name":"work unit","type":"term"}`, term("work-unit"), nil},
+		{"an id with an escaped character", `{"definition":["A work unit is work."],"id":"a\u003cb","name":"work unit","type":"term"}`, term("a<b"),
+			[]Problem{problem("a<b", "schema", "/id: 'a<b' does not match pattern '^[a-z0-9]+(-[a-z0-9]+)*$'", KeepsEachNode)}},
+		{"an id that is a number", `{"definition":["A work unit is work."],"id":12,"name":"work unit","type":"term"}`, nil,
+			[]Problem{problem("-", "schema", "/id: got number, want string", LosesNode)}},
+		{"an id that is a list", `{"definition":["A work unit is work."],"id":["work-unit"],"name":"work unit","type":"term"}`, nil,
+			[]Problem{problem("-", "schema", "/id: got array, want string", LosesNode)}},
+		{"an id that is null", `{"definition":["A work unit is work."],"id":null,"name":"work unit","type":"term"}`, term(""),
+			[]Problem{problem("-", "schema", "/id: got null, want string", LosesNode)}},
+		{"no id", `{"definition":["A work unit is work."],"name":"work unit","type":"term"}`, term(""),
+			[]Problem{problem("-", "schema", "node: missing property 'id'", KeepsEachNode)}},
+		{"an id in another letter case", `{"Id":"work-unit","definition":["A work unit is work."],"name":"work unit","type":"term"}`, term("work-unit"),
+			[]Problem{
+				problem("-", "schema", "node: additional properties 'Id' not allowed", LosesNode),
+				problem("-", "schema", "node: missing property 'id'", KeepsEachNode),
+			}},
+		{"a type that is a number", `{"definition":["A work unit is work."],"id":"work-unit","name":"work unit","type":5}`, nil,
+			[]Problem{problem("work-unit", "schema", noNodeType, LosesNode)}},
+		{"a type that is a list", `{"definition":["A work unit is work."],"id":"work-unit","name":"work unit","type":["term"]}`, nil,
+			[]Problem{problem("work-unit", "schema", noNodeType, LosesNode)}},
+		{"a type that is null", `{"definition":["A work unit is work."],"id":"work-unit","name":"work unit","type":null}`, nil,
+			[]Problem{problem("work-unit", "schema", noNodeType, LosesNode)}},
+		{"no type", `{"definition":["A work unit is work."],"id":"work-unit","name":"work unit"}`, nil,
+			[]Problem{problem("work-unit", "schema", "node: missing property 'type'", LosesNode)}},
+		{"a type in another letter case", `{"Type":"term","definition":["A work unit is work."],"id":"work-unit","name":"work unit"}`, nil,
+			[]Problem{problem("work-unit", "schema", "node: missing property 'type'", LosesNode)}},
+		{"an id and a type that are numbers", `{"definition":["A work unit is work."],"id":12,"name":"work unit","type":5}`, nil,
+			[]Problem{
+				problem("-", "schema", "/id: got number, want string", LosesNode),
+				problem("-", "schema", noNodeType, LosesNode),
+			}},
+		{"a list", `["term"]`, nil, []Problem{problem("-", "schema", "node: got array, want object", LosesNode)}},
+		{"a text", `"term"`, nil, []Problem{problem("-", "schema", "node: got string, want object", LosesNode)}},
+		{"a number", `12`, nil, []Problem{problem("-", "schema", "node: got number, want object", LosesNode)}},
+		{"a bool", `true`, nil, []Problem{problem("-", "schema", "node: got boolean, want object", LosesNode)}},
+		{"null", `null`, nil, []Problem{problem("-", "schema", "node: got null, want object", LosesNode)}},
+		{"an object that does not end", `{"id":"work-unit","type":"term"`, nil, []Problem{problem("-", "bad-yaml", noJSON, LosesNode)}},
+		{"a value after the object", `{"id":"work-unit","type":"term"} {}`, nil, []Problem{problem("-", "bad-yaml", noJSON, LosesNode)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			node, problems := readNode("spec.yaml", document{line: 7, data: []byte(row.data)})
+			if !reflect.DeepEqual(node, row.node) {
+				t.Errorf("readNode(%s) reads\n got %#v\nwant %#v", row.data, node, row.node)
+			}
+			if !reflect.DeepEqual(problems, row.problems) {
+				t.Errorf("readNode(%s) gives the problems\n got %+v\nwant %+v", row.data, problems, row.problems)
 			}
 		})
 	}

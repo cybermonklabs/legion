@@ -141,7 +141,7 @@ yaml_quote() {
 
 digest_shape='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
 commit_shape='^[0-9a-f]{40}$'
-[ -n "$image" ] || refuse "no --image: name the browser CI image, by digest"
+[ -n "$image" ] || refuse "no --image: name the browser runtime image by digest"
 [[ $image =~ $digest_shape ]] || refuse "the image $image is not a digest reference <ref>@sha256:<64 hex>"
 [ -n "$spec" ] || refuse "no --spec: name the spec file, packages/dispatch/e2e/<file>.e2e.ts"
 [[ $spec =~ ^packages/dispatch/e2e/([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.e2e\.ts$ ]] ||
@@ -245,10 +245,10 @@ for pair in "${annotations[@]}"; do
   seen["annotation:$key"]=1
 done
 
-[ -r "$lib/dispatch-spec-job-container.sh" ] ||
-  refuse "lib/dispatch-spec-job-container.sh, the script the Job's container runs, is not beside this script in $lib"
-job_body=$(< "$lib/dispatch-spec-job-container.sh")
-job_body=${job_body#*$'\n\n'}
+for part in pinned-toolchain.sh dispatch-spec-job-container.sh; do
+  [ -r "$lib/$part" ] || refuse "lib/$part, which the Job's container runs, is not beside this script in $lib"
+done
+job_body=$(< "$lib/pinned-toolchain.sh")$'\n'$(< "$lib/dispatch-spec-job-container.sh")
 
 render_manifest() {
   local pair value

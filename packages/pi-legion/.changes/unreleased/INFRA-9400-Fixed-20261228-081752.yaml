@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  The two vendor base trial hooks now pass the active tool list and the model's
+  maxTokens to the vendor module. Before, vendorBaseInput omitted both fields,
+  so the vendor module could not see the session's tools or the model's output
+  limit. HostModel carries a typed optional maxTokens instead of a Record cast.
+time: 2026-12-28T08:17:52Z
+custom:
+  Issue: INFRA-9400

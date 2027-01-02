@@ -7,19 +7,27 @@ export const shellRightRailInset: InsetClass<"xl:pr-", typeof SHELL_RAIL_INSET_S
 
 export const surfaceBg = "bg-surface";
 export const surfaceMutedBg = "bg-surface-muted";
-export const skeletonBg = surfaceMutedBg;
 export const textPrimaryOnCanvas = "text-ink-primary";
 export const textSecondaryOnCanvas = "text-ink-secondary";
 export const textSecondaryOnSurface = "text-ink-secondary";
 export const textMutedOnSurface = "text-ink-muted";
 export const textMutedOnSurfaceMuted = "text-ink-muted-strong";
-export const dismissButtonText = "text-ink-secondary hover:text-ink-primary";
-export const disclosureButtonText = "text-ink-disabled hover:text-ink-secondary";
 export const textMutedHoverToSecondary = "text-ink-muted hover:text-ink-secondary";
 export const kbdHint = `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 export const borderDefault = "border-line";
 export const borderStrong = "border-line-strong";
 export const focusVisibleRing = "focus-visible:ring-focus";
+export const pressClearance = "xl:any-pointer-coarse:gap-y-6";
+export const pressClearanceMore = "xl:any-pointer-coarse:has-[[data-layout-more]]:gap-y-6";
+export const pressClearanceAroundMore =
+  "xl:any-pointer-coarse:has-[[data-layout-more]]:gap-y-2 xl:any-pointer-coarse:has-[[data-layout-more]]:py-1";
+export const pressClearanceAbove = "xl:any-pointer-coarse:pt-3";
+export const pressClearanceAround = "xl:any-pointer-coarse:py-3";
+export const pressClearanceRow = "xl:any-pointer-coarse:py-3 xl:any-pointer-coarse:*:last:gap-y-6";
+export const pressClearanceStack = "xl:any-pointer-coarse:space-y-6";
+export const dockedRoom = "[--docked-room:14rem] sm:[--docked-room:4rem] xl:[--docked-room:0rem]";
+export const pressClearanceInComposer = "any-pointer-coarse:in-data-issue-composer:py-3";
+export const listFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 export const workspaceDropTarget = {
   border: "border-focus",
   ring: "ring-focus",
@@ -47,7 +55,6 @@ export const stalledDotBorder = "border-dot-warning";
 export const offlineDotBorder = "border-ink-disabled";
 export const unknownDotBorder = "border-dot-unknown";
 export const primaryButtonBg = "bg-primary text-on-accent";
-export const primaryButtonHoverBg = "hover:bg-primary-hover";
 export const primaryButtonEnabledHoverBg = "not-refused:hover:bg-primary-hover";
 export const secondaryButtonText = "text-ink-secondary";
 export const secondaryButtonBorder = "border-line-strong";
@@ -61,7 +68,6 @@ export function inputClasses(recessed: boolean): string {
 const secondaryButtonCompactShape =
   "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2";
 export const secondaryButtonCompact = `${secondaryButtonCompactShape} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
-export const secondaryButtonCompactDanger = `${secondaryButtonCompactShape} ${secondaryButtonBorder} ${dangerText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
 
 export const secondaryButton = `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
 
@@ -69,17 +75,8 @@ export const railBg = "bg-rail";
 export const railBorder = "border-rail-raised";
 export const railHoverBg = "hover:bg-rail-raised";
 export const railText = "text-rail-ink";
-export const railSecondaryText = "text-rail-ink-secondary";
-export const railMutedText = "text-rail-ink-muted";
-export const railAccentText = "text-rail-accent";
-export const railAccentHoverText = "hover:text-rail-accent-hover";
-export const railHoverText = "hover:text-rail-ink";
-export const railActiveBg = "bg-rail-raised";
 export const railFocusOverlayBg = "focus:bg-rail";
 export const railFocusOverlayText = "focus:text-rail-ink";
-export const railDangerText = "text-rail-danger";
-export const railBadgeBg = "bg-rail-badge";
-export const railBadgeText = "text-rail";
 export const railNeedsYouBadgeBg = "bg-rail-needs-you";
 export const railNeedsYouBadgeText = "text-rail";
 export const pageInkText = "text-page-ink";
@@ -90,6 +87,6 @@ export const pageInkFill = "bg-page-ink text-page-paper";
 export const pageSegmentDoneBg = "bg-page-passed";
 export const backdrop50 = "bg-backdrop/50";
 export const borderTransparent = "border-transparent";
-export const textTransparent = "text-transparent";
+export const textareaBorderTransparent = "[&_textarea]:border-transparent";
 export const card = "border-line bg-surface";
 export const canvasText = "bg-canvas text-ink-primary";

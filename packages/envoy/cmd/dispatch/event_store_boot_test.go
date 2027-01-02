@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -18,92 +20,196 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 var eventStoreCases = filepath.Join("..", "..", "internal", "dispatch", "telemetry", "testdata", "one-record")
 
-const eventStoreAppliedLine = `msg="dispatch: the ClickHouse event store is at its newest migration"`
+const eventStoreAppliedLine = "dispatch: the ClickHouse event store is at its newest migration"
 
 const eventStoreCIReadDeadline = 3 * time.Minute
 
 const eventStoreQuietAfter = 10 * time.Second
 
-func TestDispatchEventStore(t *testing.T) {
-	options := telemetrytest.EnvOptions()
-	options.WithoutCI = true
-	store := telemetrytest.Start(t, options)
-	t.Run("TestDispatchAppliesTheEventStoreAtBoot", func(t *testing.T) {
-		dispatchAppliesTheEventStoreAtBoot(t, store)
-	})
-	t.Run("TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot", func(t *testing.T) {
-		testRepositoriesNamedAfterBoot(t, store)
-	})
-	t.Run("TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository", func(t *testing.T) {
-		testPrivateRepositoryReads(t, store)
+func noEventStoreMigrationApplied() lineWant {
+	return logLine(eventStoreAppliedLine).where(`applied="[]" or "null"`, func(line dispatchlog.Line) bool {
+		got, found := line.Field("applied")
+		return found && (got == "[]" || got == "null")
 	})
 }
 
-func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store) {
-	databaseURL := telemetrytest.DispatchDatabaseURL(t)
-	settings := map[string]string{
-		"DISPATCH_CLICKHOUSE_URL":             store.URL,
-		"DISPATCH_CLICKHOUSE_SCHEMA_USER":     telemetrytest.Schema.User,
-		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": telemetrytest.Schema.Password,
+func TestNoEventStoreMigrationAppliedIsReadInTheCloudForm(t *testing.T) {
+	t.Parallel()
+	for _, applied := range []struct {
+		name     string
+		versions []int
+		want     bool
+	}{
+		{"no version applied", nil, true},
+		{"no version applied, as an empty list", []int{}, true},
+		{"two versions applied", []int{1, 2}, false},
+	} {
+		written := cloudLogForm.info(t, eventStoreAppliedLine, slog.Any("applied", applied.versions))
+		lines := dispatchlog.ServerLines(written)
+		if got := slices.ContainsFunc(lines, noEventStoreMigrationApplied().holds); got != applied.want {
+			t.Errorf("%s: the second boot's read holds the line %q = %t, want %t", applied.name, written, got, applied.want)
+		}
 	}
-	boot := func(env map[string]string) *dispatchProcess {
-		t.Helper()
-		process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: store.NATSURL, SkipProvision: true, Env: env})
-		process.waitHealthy(t)
-		return process
-	}
+}
 
+func openEventStorePostgres(t *testing.T) *store.Store {
+	t.Helper()
+	// PostgreSQL supplies the fixture; the boot migration proof is for ClickHouse.
+	if os.Getenv(storetest.DatabaseURLEnv) != "" {
+		return storetest.Open(t)
+	}
+	database, err := store.Open(t.Context(), telemetrytest.DispatchDatabaseURL(t))
+	if err != nil {
+		t.Fatalf("open Dispatch's database: %v", err)
+	}
+	storetest.WithTestDeadline(t, database)
+	t.Cleanup(database.Pool.Close)
+	if err := database.Migrate(t.Context()); err != nil {
+		t.Fatalf("apply Dispatch's migrations: %v", err)
+	}
+	return database
+}
+
+// TestDispatchAppliesTheEventStoreAtBoot boots Dispatch on a store that holds every migration but the
+// record of the newest one. The runner records a version after the last statement of its file, so a
+// boot that ended before that leaves the store like this, and the next one applies the file again.
+// One pending migration keeps the boot's time apart from their number;
+// TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes covers a pass that applies several.
+func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
+	options := telemetrytest.EnvOptions()
+	options.Logger = envoybustest.Logger(t)
+	store := telemetrytest.Start(t, options)
+	databaseURL := openEventStorePostgres(t).Pool.Config().ConnString()
+	newest := forgetNewestMigration(t, store)
+	prepared := recordedVersions(t, store)
+	const versionsQuery = "SELECT version, checksum, applied_at FROM events.legion_schema_versions FINAL"
+	prior := " WHERE version < " + newest + " ORDER BY version"
+	before := store.Query(t, telemetrytest.Admin, versionsQuery+prior)
+	if before == "" {
+		t.Fatal("step 1: the built store has no version records before " + newest)
+	}
+	if pending := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE version >= "+newest); pending != "0" {
+		t.Fatalf("step 1: the built store already records %s versions at or after %s", pending, newest)
+	}
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
-	first := boot(settings)
-	first.awaitLog(t, eventStoreAppliedLine)
-	versions := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT version FROM events.legion_schema_versions FINAL ORDER BY version"))
-	applied := "[" + strings.Join(versions, " ") + "]"
-	if strings.Contains(applied, " ") {
-		applied = strconv.Quote(applied)
+	first := bootEventStoreDispatch(t, databaseURL, store)
+	first.awaitLoggedLine(t, logLine(eventStoreAppliedLine))
+	versions := recordedVersions(t, store)
+	pending := slices.DeleteFunc(slices.Clone(versions), func(version string) bool { return slices.Contains(prepared, version) })
+	applied := "[" + strings.Join(pending, " ") + "]"
+	if !slices.Equal(pending, []string{newest}) || !first.loggedLine(logLine(eventStoreAppliedLine, "applied", applied)) {
+		t.Fatalf("step 1: want the first boot to apply %s alone; the store had %v and records new versions %v; Dispatch logged:\n%s", newest, prepared, pending, first.Output)
 	}
-	applied = "applied=" + applied
-	if len(versions) == 0 || !first.logged(eventStoreAppliedLine, applied) {
-		t.Fatalf("step 1: the store records versions %v, and the first boot logged no line %s %s:\n%s", versions, eventStoreAppliedLine, applied, first.Output)
+	if after := store.Query(t, telemetrytest.Admin, versionsQuery+prior); after != before {
+		t.Errorf("step 1: the first boot changed the existing version records from\n%s\nto\n%s", before, after)
 	}
-	if early := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != "0" {
-		t.Errorf("step 1: %s of the versions record an applied_at before the boot began at %s", early, began)
+	if early := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE version >= "+newest+" AND applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != "0" {
+		t.Errorf("step 1: %s of the pending versions record an applied_at before the boot began at %s", early, began)
+	}
+	if early := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != strconv.Itoa(len(prepared)) {
+		t.Errorf("step 1: %s of the versions record an applied_at before the boot began at %s, want the %d the store held before it", early, began, len(prepared))
 	}
 	requireAPIAnswers(t, first, "step 1")
-	t.Logf("step 1: the first boot logged %s %s; each version is recorded with an applied_at after %s, and GET /api/v1 answers 200", eventStoreAppliedLine, applied, began)
+	t.Logf("step 1: the first boot kept the %d existing version records and applied %s after %s; GET /api/v1 answers 200", len(prepared), applied, began)
 	store.StartReader(t)
 	store.GrantReaders(t)
-
-	project := uniqueProjectKey(t, "ES")
-	first.createProject(t, project, "Event store")
-	issue, _ := first.createIssueIn(t, project, "The event store at boot", "Dispatch's events reach the event store.")
 	database := connectEventStoreDatabase(t, databaseURL)
+
+	stale := uniqueProjectKey(t, "PV")
+	first.createProject(t, stale, "Made private with no event")
+	unstated := uniqueProjectKey(t, "NV")
+	first.createProject(t, unstated, "No visibility in the store")
+	first.createIssueIn(t, unstated, "A row of a project whose visibility the store lacks", "A row of a project whose visibility the store lacks.")
 	awaitEveryEventPublished(t, database)
 	store.Settle(t)
-	requireOneRowPerEvent(t, store, database, project)
-	sender := &dispatchSender{process: first, database: database, issue: issue, sent: map[string][]telemetrytest.Message{}, ids: map[string][]string{}}
-	moves := sender.statusCase(t, project, "in_progress", model.IssueStatusTriage, "in_progress")
-	moves.DeliverTwice(t, store, sender.send)
-	inProgress := "FROM events.dispatch_events FINAL WHERE " + inProgressEvents(project, issue)
-	owners := storeCount(t, store, "SELECT count() "+inProgress)
-	ids := store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(arraySort(groupArray(toString(event_id))), ' ') "+inProgress)
-	content := storeCount(t, store, "SELECT uniqExact(type, issue_key, JSONExtractString(payload, 'status')) FROM ("+store.TypedView(t, "dispatch_events")+") WHERE "+inProgressEvents(project, issue))
-	step2 := sameContent{owners: owners, content: content}
-	t.Logf("step 2: %s's two moves to in_progress are %d rows FINAL under event ids %s; the copy of events.dispatch_events with no key, keyed on the content (type, issue_key, status), counts %d against %d owners", issue, owners, ids, content, owners)
-	recordRun(t, first, project, issue)
-	awaitEveryEventPublished(t, database)
-	store.Settle(t)
-	requireRecordRows(t, store, database, project, issue)
+	if n := publicRows(t, store, stale); n == 0 {
+		t.Fatalf("step 4: legion_reader reads no row of %s while its project.created says public in the store, so its leaving the public views would say nothing", stale)
+	}
+	first.Terminate(t)
+	first.WaitExit(t, "SIGTERM")
+	testwait.Until(t, "ClickHouse to end each write of a project's visibility that the first Dispatch sent it (the writes last counted)", func() (int, bool) {
+		running := storeCount(t, store, "SELECT count() FROM system.processes WHERE user = '"+telemetrytest.Schema.User+"' AND position(query, 'project_visibility') > 0")
+		return running, running == 0
+	})
+	if _, err := database.Exec(context.Background(), "update projects set visibility = 'private' where key = $1", stale); err != nil {
+		t.Fatalf("step 4: make %s private in Postgres: %v", stale, err)
+	}
+	for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+table+" DELETE WHERE project_key = '"+unstated+"' SETTINGS mutations_sync = 2"); err != nil {
+			t.Fatalf("step 4: remove %s's visibility rows from events.%s: %v", unstated, table, err)
+		}
+	}
+	unstatedRows := storeCount(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_events WHERE project_key = '"+unstated+"'")
+	unstatedBefore, staleBefore := publicRows(t, store, unstated), publicRows(t, store, stale)
+	t.Logf("step 4: before the second boot, %s is %d events of events.dispatch_events and %d of the public views, the store holding no visibility of it; %s, made private in Postgres alone, is %d events of the public views", unstated, unstatedRows, unstatedBefore, stale, staleBefore)
+	if unstatedRows == 0 || unstatedBefore != 0 {
+		t.Errorf("step 4: before the snapshot %s is %d events of events.dispatch_events and %d of the public views, want some and none: a project the store holds no visibility of is no reader's", unstated, unstatedRows, unstatedBefore)
+	}
+	if staleBefore == 0 {
+		t.Errorf("step 4: before the snapshot %s is no event of the public views, so the second boot's snapshot is not what takes it out of them", stale)
+	}
+	for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM STOP MERGES events."+table); err != nil {
+			t.Fatalf("step 4: stop events.%s's merges: %v", table, err)
+		}
+	}
+	recorded := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version")
+	second := bootEventStoreDispatch(t, databaseURL, store)
+	second.awaitLoggedLine(t, noEventStoreMigrationApplied())
+	if again := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version"); again != recorded {
+		t.Errorf("step 4: the second boot changed the version rows from\n%s\nto\n%s", recorded, again)
+	}
+	t.Logf("step 4: the second boot logged %s with no version applied, and the version rows are as they were:\n%s", eventStoreAppliedLine, recorded)
+	snapshotLine := logLine(eventStoreProjectsBootLine)
+	second.awaitLoggedLine(t, snapshotLine)
+	t.Logf("step 4: the second boot logged %s; events.project_visibility holds, unmerged (project, visibility, event id, snapshot, written at):\n%s", second.linesMatching(snapshotLine)[0].Raw,
+		store.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot, written_at FROM events.project_visibility WHERE project_key IN ('"+stale+"', '"+unstated+"') ORDER BY project_key, event_id, is_snapshot, written_at"))
+	staleAfter, unstatedAfter := publicRows(t, store, stale), publicRows(t, store, unstated)
+	t.Logf("step 4: after the snapshot legion_reader reads %d events of %s and %d of %s in the public views", staleAfter, stale, unstatedAfter, unstated)
+	if staleAfter != 0 {
+		t.Errorf("step 4: legion_reader reads %d events of %s in the public views after the boot's snapshot, want none: Postgres holds it private, though the store's newest event of it says public", staleAfter, stale)
+	}
+	if unstatedAfter != unstatedRows {
+		t.Errorf("step 4: legion_reader reads %d events of %s in the public views after the boot's snapshot, want its %d events: Postgres holds it public", unstatedAfter, unstated, unstatedRows)
+	}
+	for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM START MERGES events."+table); err != nil {
+			t.Fatalf("step 4: start events.%s's merges again: %v", table, err)
+		}
+	}
+
+	second.Terminate(t)
+	second.WaitExit(t, "SIGTERM")
+	requireNoNATSError(t, store)
+}
+
+func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
+	options := telemetrytest.EnvOptions()
+	options.WithoutCI = true
+	options.Logger = envoybustest.Logger(t)
+	store := telemetrytest.Start(t, options)
+	databaseURL := openEventStorePostgres(t).Pool.Config().ConnString()
+	first := bootEventStoreDispatch(t, databaseURL, store)
+	first.awaitLoggedLine(t, logLine(eventStoreAppliedLine))
+	store.StartReader(t)
+	store.GrantReaders(t)
 
 	jobs, err := telemetrytest.LoadCase(filepath.Join(eventStoreCases, "ci-job"))
 	if err != nil {
@@ -118,6 +224,10 @@ func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store
 	}
 	uptime := storeCount(t, store, "SELECT uptime()")
 	pid := first.Cmd.Process.Pid
+	testwait.Until(t, "the reader to fail to connect its CI input while the stream is absent", func() (int, bool) {
+		absent, _ := failedCIConnects(t, store.ReaderLog(t), time.Now().UTC())
+		return absent, absent > 0
+	})
 	store.ProvisionCI(t)
 	appeared := time.Now().UTC()
 	jobs.PublishOnce(t, store, telemetrytest.Direct)
@@ -143,77 +253,28 @@ func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store
 	}
 	t.Logf("step 3: a CI publish before the stream existed got no stream response; the reader read the CI case %s after the stream appeared, ClickHouse's uptime went from %d s to %d s and Dispatch kept pid %d", read, uptime, later, pid)
 
-	stale := uniqueProjectKey(t, "PV")
-	first.createProject(t, stale, "Made private with no event")
-	unstated := uniqueProjectKey(t, "NV")
-	first.createProject(t, unstated, "No visibility in the store")
-	first.createIssueIn(t, unstated, "A row of a project whose visibility the store lacks", "A row of a project whose visibility the store lacks.")
+	project := uniqueProjectKey(t, "ES")
+	first.createProject(t, project, "Event store")
+	issue, _ := first.createIssueIn(t, project, "The event store at boot", "Dispatch's events reach the event store.")
+	database := connectEventStoreDatabase(t, databaseURL)
 	awaitEveryEventPublished(t, database)
 	store.Settle(t)
-	if n := publicRows(t, store, stale); n == 0 {
-		t.Fatalf("step 4: legion_reader reads no row of %s while its project.created says public in the store, so its leaving the public views would say nothing", stale)
-	}
-	if _, err := database.Exec(context.Background(), "update projects set visibility = 'private' where key = $1", stale); err != nil {
-		t.Fatalf("step 4: make %s private in Postgres: %v", stale, err)
-	}
-	for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
-		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+table+" DELETE WHERE project_key = '"+unstated+"' SETTINGS mutations_sync = 2"); err != nil {
-			t.Fatalf("step 4: remove %s's visibility rows from events.%s: %v", unstated, table, err)
-		}
-	}
-	unstatedRows := storeCount(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_events WHERE project_key = '"+unstated+"'")
-	unstatedBefore := publicRows(t, store, unstated)
-	t.Logf("step 4: before the second boot, %s is %d events of events.dispatch_events and %d of the public views, the store holding no visibility of it; %s, made private in Postgres alone, is %d events of the public views", unstated, unstatedRows, unstatedBefore, stale, publicRows(t, store, stale))
-	if unstatedRows == 0 || unstatedBefore != 0 {
-		t.Errorf("step 4: before the snapshot %s is %d events of events.dispatch_events and %d of the public views, want some and none: a project the store holds no visibility of is no reader's", unstated, unstatedRows, unstatedBefore)
-	}
-	for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
-		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM STOP MERGES events."+table); err != nil {
-			t.Fatalf("step 4: stop events.%s's merges: %v", table, err)
-		}
-	}
-	recorded := store.Query(t, telemetrytest.Admin, "SELECT version, checksum, applied_at FROM events.legion_schema_versions FINAL ORDER BY version")
-	first.Terminate(t)
-	first.WaitExit(t, "SIGTERM")
-	second := boot(settings)
-	second.awaitLog(t, eventStoreAppliedLine, "applied=[]")
-	if again := store.Query(t, telemetrytest.Admin, "SELECT version, checksum, applied_at FROM events.legion_schema_versions FINAL ORDER BY version"); again != recorded {
-		t.Errorf("step 4: the second boot changed the version rows from\n%s\nto\n%s", recorded, again)
-	}
-	t.Logf("step 4: the second boot logged %s applied=[], and the version rows are as they were:\n%s", eventStoreAppliedLine, recorded)
-	snapshotLine := "msg=" + strconv.Quote(telemetry.SnapshotLine)
-	second.awaitLog(t, snapshotLine)
-	t.Logf("step 4: the second boot logged %s; events.project_visibility holds, unmerged (project, visibility, event id, snapshot, written at):\n%s", second.logLines(snapshotLine)[0],
-		store.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot, written_at FROM events.project_visibility WHERE project_key IN ('"+stale+"', '"+unstated+"') ORDER BY project_key, event_id, is_snapshot, written_at"))
-	staleAfter, unstatedAfter := publicRows(t, store, stale), publicRows(t, store, unstated)
-	t.Logf("step 4: after the snapshot legion_reader reads %d events of %s and %d of %s in the public views", staleAfter, stale, unstatedAfter, unstated)
-	if staleAfter != 0 {
-		t.Errorf("step 4: legion_reader reads %d events of %s in the public views after the boot's snapshot, want none: Postgres holds it private, though the store's newest event of it says public", staleAfter, stale)
-	}
-	if unstatedAfter != unstatedRows {
-		t.Errorf("step 4: legion_reader reads %d events of %s in the public views after the boot's snapshot, want its %d events: Postgres holds it public", unstatedAfter, unstated, unstatedRows)
-	}
-	for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
-		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM START MERGES events."+table); err != nil {
-			t.Fatalf("step 4: start events.%s's merges again: %v", table, err)
-		}
-	}
+	requireOneRowPerEvent(t, store, database, project)
+	sender := &dispatchSender{process: first, database: database, issue: issue, sent: map[string][]telemetrytest.Message{}, ids: map[string][]string{}}
+	moves := sender.statusCase(t, project, "in_progress", model.IssueStatusTriage, "in_progress")
+	moves.DeliverTwice(t, store, sender.send)
+	inProgress := "FROM events.dispatch_events FINAL WHERE " + inProgressEvents(project, issue)
+	owners := storeCount(t, store, "SELECT count() "+inProgress)
+	ids := store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(arraySort(groupArray(toString(event_id))), ' ') "+inProgress)
+	content := storeCount(t, store, "SELECT uniqExact(type, issue_key, JSONExtractString(payload, 'status')) FROM ("+store.TypedView(t, "dispatch_events")+") WHERE "+inProgressEvents(project, issue))
+	step2 := sameContent{owners: owners, content: content}
+	t.Logf("step 2: %s's two moves to in_progress are %d rows FINAL under event ids %s; the copy of events.dispatch_events with no key, keyed on the content (type, issue_key, status), counts %d against %d owners", issue, owners, ids, content, owners)
+	recordRun(t, first, project, issue)
+	awaitEveryEventPublished(t, database)
+	store.Settle(t)
+	requireRecordRows(t, store, database, project, issue)
 
-	second.Terminate(t)
-	second.WaitExit(t, "SIGTERM")
-	refused := maps.Clone(settings)
-	refused["DISPATCH_CLICKHOUSE_URL"] = "http://" + testport.Refused(t)
-	third := boot(refused)
-	third.awaitLog(t, "level=ERROR", telemetry.FailedLine)
-	requireAPIAnswers(t, third, "step 5")
-	if failed := third.logLines("level=ERROR", telemetry.FailedLine); len(failed) != 1 {
-		t.Errorf("step 5: the boot whose ClickHouse refuses wrote %d ERROR lines %q, want one: it tries again after %s:\n%s", len(failed), telemetry.FailedLine, telemetry.RetryInterval, strings.Join(failed, "\n"))
-	}
-	t.Logf("step 5: the boot with DISPATCH_CLICKHOUSE_URL on a refusing port wrote one ERROR line %q, and GET /api/v1 answers 200", telemetry.FailedLine)
-
-	if wait := time.Until(appeared.Add(eventStoreQuietAfter + time.Second)); wait > 0 {
-		testwait.Span(t, wait, "the reader retries its CI input's connect in Redpanda Connect's own process, which no state of this test reaches: a failed connect later than eventStoreQuietAfter past the CI stream's appearance reaches the reader's log only within this span")
-	}
+	store.AwaitCIPullAfter(t, appeared.Add(eventStoreQuietAfter+time.Second))
 	absent, late := failedCIConnects(t, store.ReaderLog(t), appeared)
 	t.Logf("step 6: the reader logged %d failed connects of its CI input while the CI stream was absent", absent)
 	if late != "" {
@@ -222,16 +283,75 @@ func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store
 	if absent == 0 {
 		t.Errorf("step 6: the reader logged no failed connect of its CI input while the CI stream was absent, so its log was not read: a reader started with no CI durable fails that input's connect at each try\nthe reader's log:\n%s", store.ReaderLog(t))
 	}
-	errorsByCode := store.Query(t, telemetrytest.Admin, "SELECT name, code, value FROM system.errors ORDER BY code")
-	t.Logf("step 6: ClickHouse's system.errors (name, code, count):\n%s", errorsByCode)
-	if nats := store.Query(t, telemetrytest.Admin, "SELECT name, value FROM system.errors WHERE name ILIKE '%NATS%'"); nats != "" {
-		t.Errorf("step 6: ClickHouse's system.errors holds a NATS error, though no table of the store reads NATS:\n%s", nats)
-	}
+	requireNoNATSError(t, store)
 
 	t.Logf("step 7: step 2 returned %d owners and %d content keys", step2.owners, step2.content)
 	if step2.owners != 2 || step2.content == 0 || step2.content >= step2.owners {
 		t.Errorf("step 7: step 2 returned %d owners and %d content keys, want two owners and more than none and fewer content keys than owners: two in_progress events of one content under two event ids", step2.owners, step2.content)
 	}
+	first.Terminate(t)
+	first.WaitExit(t, "SIGTERM")
+}
+
+func TestDispatchBootsWhileItsEventStoreRefuses(t *testing.T) {
+	_, natsURL := testnats.Start(t)
+	third := startDispatchProcessWith(t, storetest.Open(t).Pool.Config().ConnString(), dispatchOptions{
+		NATSURL: natsURL, Env: eventStoreSettings("http://" + testport.Refused(t)),
+	})
+	third.waitHealthy(t)
+	failedLine := logLine(telemetry.FailedLine).at("ERROR")
+	third.awaitLoggedLine(t, failedLine)
+	requireAPIAnswers(t, third, "step 5")
+	third.awaitLinesQueuedSoFar(t)
+	if failed := third.linesMatching(failedLine); len(failed) != 1 {
+		t.Errorf("step 5: the boot whose ClickHouse refuses wrote %d ERROR lines %q, want one: it tries again after %s:\n%s", len(failed), telemetry.FailedLine, telemetry.RetryInterval, rawLines(failed))
+	}
+	t.Logf("step 5: the boot with DISPATCH_CLICKHOUSE_URL on a refusing port wrote one ERROR line %q, and GET /api/v1 answers 200", telemetry.FailedLine)
+}
+
+func eventStoreSettings(clickHouseURL string) map[string]string {
+	return map[string]string{
+		"DISPATCH_CLICKHOUSE_URL":             clickHouseURL,
+		"DISPATCH_CLICKHOUSE_SCHEMA_USER":     telemetrytest.Schema.User,
+		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": telemetrytest.Schema.Password,
+	}
+}
+
+func bootEventStoreDispatch(t *testing.T, databaseURL string, store *telemetrytest.Store) *dispatchProcess {
+	t.Helper()
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: store.NATSURL, SkipProvision: true, Env: eventStoreSettings(store.URL)})
+	process.waitHealthy(t)
+	return process
+}
+
+func requireNoNATSError(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	errorsByCode := store.Query(t, telemetrytest.Admin, "SELECT name, code, value FROM system.errors ORDER BY code")
+	t.Logf("step 6: ClickHouse's system.errors (name, code, count):\n%s", errorsByCode)
+	if nats := store.Query(t, telemetrytest.Admin, "SELECT name, value FROM system.errors WHERE name ILIKE '%NATS%'"); nats != "" {
+		t.Errorf("step 6: ClickHouse's system.errors holds a NATS error, though no table of the store reads NATS:\n%s", nats)
+	}
+}
+
+func forgetNewestMigration(t *testing.T, store *telemetrytest.Store) string {
+	t.Helper()
+	versions := recordedVersions(t, store)
+	if len(versions) == 0 {
+		t.Fatal("the built store has no version records")
+	}
+	newest := versions[len(versions)-1]
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events.legion_schema_versions DELETE WHERE version = "+newest+" SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatalf("remove the record of migration %s, as a boot that ended before it wrote one leaves the store: %v", newest, err)
+	}
+	return newest
+}
+
+func recordedVersions(t *testing.T, store *telemetrytest.Store) []string {
+	t.Helper()
+	if store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'legion_schema_versions'") == "0" {
+		return nil
+	}
+	return strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT version FROM events.legion_schema_versions FINAL ORDER BY version"))
 }
 
 func publicRows(t *testing.T, store *telemetrytest.Store, project string) int {
@@ -268,7 +388,7 @@ func awaitEveryEventPublished(t testing.TB, database *pgx.Conn) {
 	t.Helper()
 	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (int, bool) {
 		var unpublished int
-		if err := database.QueryRow(context.Background(), "select count(*) from events where "+unpublishedEventPredicate).Scan(&unpublished); err != nil {
+		if err := database.QueryRow(context.Background(), "select count(*) from event_delivery where "+unpublishedEventPredicate).Scan(&unpublished); err != nil {
 			t.Fatalf("count unpublished events: %v", err)
 		}
 		return unpublished, unpublished == 0
@@ -279,7 +399,7 @@ func requireOneRowPerEvent(t *testing.T, store *telemetrytest.Store, database *p
 	t.Helper()
 	rows, err := database.Query(context.Background(), `
 		select id, type, coalesce(issue_key, ''), artifact_id is not null
-		from events where published_at is not null order by id`)
+		from event_delivery where published_at is not null order by id`)
 	if err != nil {
 		t.Fatalf("read the published events: %v", err)
 	}
@@ -307,13 +427,13 @@ func requireOneRowPerEvent(t *testing.T, store *telemetrytest.Store, database *p
 		var want []string
 		switch {
 		case e.issue != "" && !e.document:
-			want = []string{contracts.LegacyDispatchIssueSubject(e.issue, e.kind), contracts.DispatchIssueSubject(project, e.issue, e.kind)}
+			want = []string{contracts.DispatchIssueSubject(project, e.issue, e.kind)}
 		case e.document:
-			if len(subjects) == 1 && strings.HasPrefix(subjects[0], bus.DispatchTopicPrefix+"document."+project+".") {
+			if len(subjects) == 1 && strings.HasPrefix(subjects[0], envoybustest.DispatchTopicPrefix+"document."+project+".") {
 				want = subjects
 			}
 		default:
-			want = []string{bus.DispatchTopicPrefix + "project." + project + "." + e.kind}
+			want = []string{envoybustest.DispatchTopicPrefix + "project." + project + "." + e.kind}
 		}
 		slices.Sort(want)
 		final := storeCount(t, store, "SELECT count() FROM events.dispatch_events FINAL WHERE event_id = "+id)
@@ -395,8 +515,15 @@ func requireRecordRows(t *testing.T, store *telemetrytest.Store, database *pgx.C
 	for i, id := range ids {
 		subject := "notifications.dispatch.record." + project + "." + issue + "." + kinds[i]
 		want[i] = strings.Join([]string{strconv.FormatInt(id, 10), kinds[i], project, issue, subject, records[i].id, records[i].role, records[i].step, "1"}, "\t")
-		if subjects := store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(arraySort(groupUniqArray(subject)), ' ') FROM events.bus WHERE stream = 'ENVOY_NOTIFICATIONS' AND JSONExtractString(body, 'source') = 'dispatch' AND JSONExtractString(body, 'source_event_id') = '"+strconv.FormatInt(id, 10)+"'"); subjects != subject {
-			t.Errorf("step 2: record event %d (%s) has copies in events.bus on %q, want one on %s alone", id, kinds[i], subjects, subject)
+		copies := []string{subject}
+		if kinds[i] == model.PlanRecordedEventType {
+			// A plan's record also wakes the plan's own issue, whose daemon follows no record subject:
+			// one workflow.task.dependency_changed on the issue's subject carries the record's event id.
+			copies = append(copies, contracts.DispatchIssueSubject(project, issue, "workflow.task.dependency_changed"))
+		}
+		slices.Sort(copies)
+		if subjects := store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(arraySort(groupUniqArray(subject)), ' ') FROM events.bus WHERE stream = 'ENVOY_NOTIFICATIONS' AND JSONExtractString(body, 'source') = 'dispatch' AND JSONExtractString(body, 'source_event_id') = '"+strconv.FormatInt(id, 10)+"'"); subjects != strings.Join(copies, " ") {
+			t.Errorf("step 2: record event %d (%s) has copies in events.bus on %q, want one on each of %v", id, kinds[i], subjects, copies)
 		}
 	}
 	if got != strings.Join(want, "\n") {
@@ -493,7 +620,7 @@ func (d *dispatchSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 	var copies []telemetrytest.Message
 	var ids []string
 	for _, subject := range subjects {
-		stored, err := s.JS.GetLastMsg(bus.Stream, subject)
+		stored, err := s.JS.GetLastMsg(testnatsstream.NotificationsStream, subject)
 		if err != nil {
 			t.Fatalf("%s: read back the outbox's copy on %s: %v", publish.Path, subject, err)
 		}
@@ -514,9 +641,9 @@ func subjectCounts(t testing.TB, js natsgo.JetStreamContext, subjects []string) 
 	t.Helper()
 	counts := map[string]uint64{}
 	for _, subject := range subjects {
-		info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+		info, err := js.StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
 		if err != nil {
-			t.Fatalf("read %s's messages on %s: %v", bus.Stream, subject, err)
+			t.Fatalf("read %s's messages on %s: %v", testnatsstream.NotificationsStream, subject, err)
 		}
 		counts[subject] = info.State.Subjects[subject]
 	}
@@ -561,7 +688,7 @@ func storeCount(t testing.TB, store *telemetrytest.Store, query string) int {
 	return storeCountAs(t, store, telemetrytest.Admin, query)
 }
 
-func storeCountAs(t testing.TB, store *telemetrytest.Store, login telemetry.Login, query string) int {
+func storeCountAs(t testing.TB, store *telemetrytest.Store, login eventstoreaccess.Login, query string) int {
 	t.Helper()
 	answer := store.Query(t, login, query)
 	n, err := strconv.Atoi(answer)

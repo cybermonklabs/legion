@@ -2,9 +2,8 @@
 
 harness_test: one shell harness (a *.test.sh) as a test target. The target is named after the
 harness's file, with each - and . as _ (check-workflow-files.test.sh is check_workflow_files_test),
-in the package of the harness's own directory: its BUILD.bazel, or, for .github/scripts, the file of
-.github/scripts/families that holds its script's family. It holds //:bazel_pins in its data, as
-every test target does; data holds the scripts and fixtures the harness reads.
+in the BUILD.bazel of the package that owns the harness. The root package owns the harnesses
+under .github. The target holds //:bazel_pins and the scripts and fixtures the harness reads.
 
 The harness runs through a runner of this package, with the harness itself in data:
 - harness.sh, by default: it copies the runfiles tree into real files under $TEST_TMPDIR and runs
@@ -22,12 +21,6 @@ startup and cleanup too. The service_test owns the caller's env and the public t
 service_runner_test builds that wrapping around any shell runner and its args; bazel/bun/defs.bzl's
 bun_test builds its service owners with it too.
 
-step_test: a command of a job that cannot run in the sandbox (a browser leg, the docs build, an
-image build, the Lean build): its command, from its working directory of the checkout
-(checkout.sh), on the runner with the services and tools the job's earlier steps set up. It is
-tagged no-sandbox, and its data names every file the command reads, which is what
-the tool hashes.
-
 A shell harness that starts containers is a tool_harness_test (bazel/tools/defs.bzl) with its
 images, not a harness_test: with-tools.sh loads them before the harness runs.
 
@@ -41,62 +34,84 @@ the ports of the containers it starts (a network namespace of the test's own, bl
 reaches neither). It names the images it starts in `images`: a digest-pinned pull or a
 Bazel-built OCI image, through its registered loader (bazel/images). with-tools.sh loads
 those images before the test, and their bytes are inputs of its cache key. It starts each by
-the tag bazel/images/tags.bzl gives its loader, which its target's env passes it. CI's runner gives it
-the rest of the contract (.github/actions/setup-bazel/test-docker.sh): a Docker of its own that
-cannot pull and whose containers reach no address outside its own networks, and, for the test and
-every process it starts, no route but to that Docker's networks, where every container of the
-job's requires-docker tests is, and, on loopback, to TCP ports of the local port range, where
-Docker publishes them and where any other loopback listener of that range answers too
-(test-docker.sh names them). A Go test (bazel/go/defs.bzl), its service owners and their shared
-parts among them, a bun_test (bazel/bun/defs.bzl) and a tool_harness_test (bazel/tools/defs.bzl)
-take images; a service owner among them runs in the runner's network namespace too, not under
-block-network (bazel/go/services.bzl's service_test_tags). docker_refusal says what such a test
-cannot also be.
+the tag bazel/images/tags.bzl gives its loader, which its target's env passes it.
+CI starts the test's Docker with bazel/tools/test-docker.sh.
+The daemon cannot pull, and its containers can reach only its own networks.
+The test and its processes can reach those networks and the local loopback TCP ports
+where Docker publishes containers and other listeners can also answer.
+A Go test (bazel/go/defs.bzl), its service owners and their shared
+parts among them, a bun_test or bun_script_test (bazel/bun/defs.bzl), and a tool_harness_test
+(bazel/tools/defs.bzl) take images. A service owner runs in the runner's network namespace,
+not under block-network (bazel/go/services.bzl's service_test_tags). docker_refusal says
+what such a test cannot also be.
 
 requires-docker and requires-userns tests run where the CI job itself runs, never on a remote
 executor, which has no Docker and gives no unprivileged user namespace: test_tags adds
 no-remote-exec to each, so a new one cannot forget it, and to no other test.
+
+deadline_test, service_deadline_test, test_tags and the deadline and tag helpers are in
+deadline.bzl, and the rule class timed_service_test in timed_service.bzl; this file re-exports
+them. bazel-diff hashes each target with the text, not the loads, of each .bzl file on its
+instantiation stack, and with its rule class's .bzl file and every file that file loads. So the
+targets that deadline.bzl's macros declare no longer take this file's text. A target still takes
+this file when a macro here declares it (harness_test or service_runner_test), or through
+a dependency whose rule class's file loads it, such as bazel/tools/defs.bzl's go_sdk_tool.
 """
 
-load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_itest//:itest.bzl", "service_test", "service_test_binary")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
 load("//bazel/images:tags.bzl", "BUILT_IMAGE_LOADERS", "BUILT_IMAGE_REPOSITORY", "IMAGE_TAGS", "built_image_tag")
+load(
+    ":deadline.bzl",
+    _NO_REMOTE_EXEC = "NO_REMOTE_EXEC",
+    _REQUIRES_DOCKER = "REQUIRES_DOCKER",
+    _REQUIRES_USERNS = "REQUIRES_USERNS",
+    _RUN_ATTRS = "RUN_ATTRS",
+    _deadline_of = "deadline_of",
+    _deadline_test = "deadline_test",
+    _deadline_timeout = "deadline_timeout",
+    _docker_tags_refusal = "docker_tags_refusal",
+    _service_deadline_test = "service_deadline_test",
+    _test_tags = "test_tags",
+)
+load(":timed_service.bzl", _timed_service_test = "timed_service_test")
 
-_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
+REQUIRES_DOCKER = _REQUIRES_DOCKER
 
-REQUIRES_DOCKER = "requires-docker"
+REQUIRES_USERNS = _REQUIRES_USERNS
 
-REQUIRES_USERNS = "requires-userns"
+NO_REMOTE_EXEC = _NO_REMOTE_EXEC
 
-NO_REMOTE_EXEC = "no-remote-exec"
-_DOCKER_REFUSED = ["block-network", "local", "no-sandbox"]
+test_tags = _test_tags
+
+deadline_timeout = _deadline_timeout
+
+deadline_of = _deadline_of
+
+deadline_test = _deadline_test
+
+service_deadline_test = _service_deadline_test
+
+timed_service_test = _timed_service_test
+
 DOCKER_ENV = ["DOCKER_HOST", "LEGION_TEST_DOCKER_HOST", "LEGION_TEST_NET_CGROUP"]
 IMAGE_TAG = "image="
 
 _LOADER_TAGS = IMAGE_TAGS | {loader: built_image_tag(loader) for loader in BUILT_IMAGE_LOADERS}
 _LOADER_LABELS = [str(Label(loader)) for loader in _LOADER_TAGS]
 
-def _docker_tags_refusal(tags):
-    """Why a requires-docker test may not carry these other tags, or "" where it may."""
-    refused = [tag for tag in _DOCKER_REFUSED if tag in tags]
-    if refused:
-        return "%s runs in the sandbox, in the runner's network namespace, so it takes none of %s" % (REQUIRES_DOCKER, ", ".join(refused))
-    return ""
-
 def docker_refusal(tags, images = [], env = {}):
     """Why a test with these tags, images and env may not be declared, or "" where it may.
 
     A test that starts containers is tagged requires-docker and names each image it starts in
     images, and only such a test reaches Docker; it takes none of block-network, local and
-    no-sandbox; each of its images is a registered loader of bazel/images/tags.bzl: a
-    digest-pinned OCI pull or a locally built OCI image. No value of its env is the tag of a
-    loader its images do not name, since the requires-docker tests of a job share one image
-    store. A service owner may be one: it runs under requires-network rather than block-network
-    (bazel/go/services.bzl's service_test_tags). images are absolute labels. The macros fail with
-    this reason, and bazel/go/testdata/wrapped/contract.bzl holds each refusal to it."""
+    no-sandbox. Each absolute image label names a registered loader in bazel/images/tags.bzl:
+    a digest-pinned OCI pull or a locally built OCI image. No environment value names a loader's
+    tag unless the test declares that loader, because the Docker tests of one job share an image
+    store. A service owner may start containers: its tags allow network access
+    (bazel/go/services.bzl's service_test_tags). The macros fail with this reason.
+    """
     tags = tags or []
     docker = REQUIRES_DOCKER in tags
     if docker != bool(images):
@@ -133,204 +148,9 @@ def without_docker(tags):
         return tags
     return without(tags, [REQUIRES_DOCKER, "requires-network", NO_REMOTE_EXEC])
 
-def test_tags(tags, cacheable = False):
-    """tags, with external added to a target that reads the network or runs outside the sandbox,
-    and no-remote-exec to a requires-docker or requires-userns target and to no other.
-
-    requires-docker keeps requires-network for the runner's Docker ports and is never made
-    external; its loaders are inputs of its key. Other requires-network tests stay external;
-    cacheable lifts only the external added for no-sandbox or local.
-    """
-    tags = without(list(tags or []), [NO_REMOTE_EXEC])
-    local_only = [NO_REMOTE_EXEC] if REQUIRES_DOCKER in tags or REQUIRES_USERNS in tags else []
-    if REQUIRES_DOCKER in tags:
-        reason = _docker_tags_refusal(tags)
-        if reason:
-            fail("tags %r: %s" % (tags, reason))
-        return without(tags, ["requires-network"]) + ["requires-network"] + local_only
-    if "external" in tags:
-        return tags + local_only
-    if "requires-network" in tags or (("no-sandbox" in tags or "local" in tags) and not cacheable):
-        return tags + ["external"] + local_only
-    return tags + local_only
-
-_TIMEOUTS = [("short", 60), ("moderate", 300), ("long", 900), ("eternal", 3600)]
-_SIZE_TIMEOUTS = {"small": "short", "medium": "moderate", "large": "long", "enormous": "eternal"}
-
-_DEADLINE_TAG = "deadline:"
-
-def deadline_timeout(deadline, timeout = None, size = None):
-    """The Bazel timeout of a test with a hard deadline of `deadline` seconds.
-
-    The category the test gives (its timeout, or else the one its size implies) when its seconds
-    cover the deadline, and otherwise the shortest category whose seconds do. A deadline above
-    3,600 s takes eternal, whose seconds .bazelrc's --test_timeout raises to cover it.
-
-    Args:
-      deadline: the deadline, in whole seconds above 0.
-      timeout: the timeout the test gives, if any.
-      size: the size the test gives, if any.
-    """
-    if type(deadline) != "int" or deadline <= 0:
-        fail("deadline %r: a deadline is a whole number of seconds above 0" % (deadline,))
-    seconds = dict(_TIMEOUTS)
-    given = timeout or _SIZE_TIMEOUTS.get(size)
-    if given and given not in seconds:
-        fail("timeout %r is none of Bazel's categories %s" % (given, ", ".join(seconds.keys())))
-    needed = "eternal"
-    for category, limit in _TIMEOUTS:
-        if limit >= deadline:
-            needed = category
-            break
-    if given and seconds[given] >= seconds[needed]:
-        return given
-    return needed
-
-def deadline_of(rule):
-    """The deadline, in seconds, of a test written earlier in this package with one (its
-    native.existing_rule), from its deadline:<seconds> tag; None for a test with none."""
-    for tag in rule.get("tags") or []:
-        if tag.startswith(_DEADLINE_TAG):
-            return int(tag[len(_DEADLINE_TAG):])
-    return None
-
-def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], timeout = None, size = None, cacheable = False, services = [], **kwargs):
-    """An sh_test of src, run under //bazel/sh:deadline.sh when deadline is given.
-
-    With a deadline, the test's src is deadline.sh, which runs src (put in data) with args,
-    setup and cleanup included, and fails naming the deadline when the run passes it. The test is
-    tagged deadline:<seconds>, and its timeout is deadline_timeout's. Without one, src is the
-    test's src. Either way a deadline:<seconds> tag the test inherited (from a go_test_part's or a
-    go_tagged_test's `of`) is dropped, so the tag always names the test's own deadline. Every
-    other attribute is the test's own.
-
-    With services, src is `<name>_run` under a service_test that starts and healthchecks the
-    servers and gives src their URLs, as harness_test's services do; the deadline then bounds the
-    servers' startup and cleanup too, and the public test takes service_test_tags' tags.
-
-    Args:
-      name: the test's name.
-      src: the label of what the test runs: a script, or a test whose executable runs.
-      deadline: the hard outer deadline, in whole seconds; None for none.
-      data: the test's data.
-      args: src's arguments.
-      tags: the test's tags, passed through test_tags on this public test.
-      timeout: the test's timeout, if it gives one.
-      size: the test's size, if it gives one.
-      cacheable: opt out of automatic external tagging for this target only.
-      services: the servers the target starts for src (bazel/go/services.bzl); none by default.
-      **kwargs: passed to sh_test.
-    """
-    if REQUIRES_DOCKER in (tags or []) and not (kwargs.get("env") or {}).get("LEGION_TEST_IMAGES"):
-        fail("%s: a %s test runs with-tools.sh, which loads its images before it; a Go test, a bun_test and a tool_harness_test take images" % (name, REQUIRES_DOCKER))
-    if services:
-        _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, kwargs)
-        return
-    tags = test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable)
-    if deadline == None:
-        sh_test(name = name, srcs = [src], data = data, args = args, tags = tags, timeout = timeout, size = size, **kwargs)
-        return
-    if type(data) == "tuple":
-        data = list(data)
-    if type(data) != "list" or src not in data:
-        data = [src] + data
-    sh_test(
-        name = name,
-        srcs = ["//bazel/sh:deadline.sh"],
-        data = data,
-        args = [str(deadline), "$(rootpath %s)" % src] + list(args),
-        tags = tags + [_DEADLINE_TAG + str(deadline)],
-        timeout = deadline_timeout(deadline, timeout, size),
-        size = size,
-        **kwargs
-    )
-
-def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size, cacheable, services, kwargs):
-    """deadline_test with services: src as `<name>_run`, the test of a service_test, the
-    service_test under deadline.sh when a deadline is given (service_deadline_test). The runner is
-    named as go_test's service path names its own, so a package's `<name>_inner` stays free."""
-    target = "deadline_test //%s:%s" % (native.package_name(), name)
-    env = kwargs.pop("env", {})
-    given = service_env(target, services, env)
-    data = {native.package_relative_label(label): label for label in [src] + service_data(services, list(data))}.values()
-    env_inherit = kwargs.pop("env_inherit", [])
-    run_attrs = {attr: kwargs.pop(attr) for attr in ["shard_count", "flaky", "visibility", "target_compatible_with"] if attr in kwargs}
-    sh_binary(
-        name = name + "_run",
-        srcs = [src],
-        data = data,
-        tags = ["ci-service-inner"],
-        testonly = True,
-        **kwargs
-    )
-    public_tags = service_test_tags(test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable))
-    service_name = name + "_service" if deadline != None else name
-    service_rule = service_test if deadline == None else service_test_binary
-    service_attrs = dict(run_attrs, timeout = timeout, size = size) if deadline == None else dict(
-        {key: value for key, value in run_attrs.items() if key not in _RUN_ATTRS},
-        testonly = True,
-    )
-    service_rule(
-        name = service_name,
-        test = ":" + name + "_run",
-        services = [SERVICES[service].label for service in services],
-        env = env | given,
-        data = data,
-        args = args,
-        env_inherit = env_inherit,
-        tags = ["ci-service-inner"] if deadline != None else public_tags,
-        **service_attrs
-    )
-    if deadline != None:
-        service_deadline_test(
-            name = name,
-            service = ":" + service_name,
-            deadline = deadline,
-            args = args,
-            data = data,
-            tags = public_tags,
-            timeout = timeout,
-            size = size,
-            **run_attrs
-        )
-
 def job_url_inherit(env_inherit, tags):
-    """Only tests that cannot reuse results get the job's service URLs or PATH."""
-    return with_job_urls(env_inherit or [], JOB_URLS + ["PATH"]) if "external" in tags else env_inherit or []
-
-def _timed_service_impl(ctx):
-    ctx.actions.symlink(output = ctx.outputs.executable, target_file = ctx.executable._deadline)
-    service = ctx.attr.service
-    env = service[RunEnvironmentInfo]
-    runfiles = ctx.runfiles(files = [ctx.executable.service]).merge(service[DefaultInfo].default_runfiles)
-    runfiles = runfiles.merge(ctx.attr._deadline[DefaultInfo].default_runfiles)
-    return [DefaultInfo(runfiles = runfiles), RunEnvironmentInfo(
-        environment = env.environment,
-        inherited_environment = env.inherited_environment,
-    )]
-
-timed_service_test = rule(
-    implementation = _timed_service_impl,
-    test = True,
-    attrs = {
-        "service": attr.label(mandatory = True, executable = True, cfg = "target"),
-        "data": attr.label_list(allow_files = True),
-        "_deadline": attr.label(default = "//bazel/sh:deadline.sh", executable = True, cfg = "target", allow_single_file = True),
-    },
-)
-
-def service_deadline_test(name, service, deadline, args, tags, data = [], timeout = None, size = None, **kwargs):
-    """Run a service_test and all its startup and cleanup under the hard deadline."""
-    timed_service_test(
-        name = name,
-        service = service,
-        data = [service] + data,
-        args = [str(deadline), "$(rootpath %s)" % service] + list(args),
-        tags = [tag for tag in tags if not tag.startswith(_DEADLINE_TAG)] + [_DEADLINE_TAG + str(deadline)],
-        timeout = deadline_timeout(deadline, timeout, size),
-        size = size,
-        **kwargs
-    )
+    """Add the job's service variables for external tests."""
+    return with_job_urls(env_inherit or [], JOB_URLS) if "external" in tags else env_inherit or []
 
 def harness_test(name, src, data = [], checkout = False, parts = None, deadline_variable = None, deadline = None, args = [], tags = [], cacheable = False, services = [], env = {}, **kwargs):
     """The harness src.
@@ -420,9 +240,9 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     packages/envoy/scripts/defs.bzl's dispatch_build_test's.
 
     The `<name>_inner` executable holds the runner and data, with ci-service-inner and inner_tags.
-    The service runner passes the arguments and server URLs. With a deadline it is a
-    `<name>_service` executable; the timed test is the only test target. The owner runs
-    under block-network unless service_test_tags says otherwise.
+    The service runner passes the arguments and server URLs. With a deadline the public
+    test owns the private `<name>_service` launcher's runfiles. The owner runs under
+    block-network unless service_test_tags says otherwise.
     test_tags comes first, so a target tagged with an exit keeps its external
     (bazel/go/services.bzl's service_test_tags says why). A requires-docker owner is refused: this
     runner loads no images, which a Go test's service owner does (bazel/go/defs.bzl).
@@ -470,40 +290,3 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
             tags = public_tags,
             **run_attrs
         )
-
-def step_args(command, directory = "."):
-    """checkout.sh's args for a step: command run from directory, each word quoted (step_test)."""
-    return ["--in", directory, "--"] + [shell.quote(word) for word in command]
-
-def step_test(name, command, directory = ".", data = [], tags = [], deadline = None, cacheable = False, **kwargs):
-    """A job's step, run from the checkout outside the sandbox.
-
-    Args:
-      name: what the step runs, in snake_case.
-      command: the step's command and its arguments, run with directory as its working
-        directory; checkout.sh's ${NAME} and @<path> arguments stand for a variable the unit passes
-        and for the words of a file. Each word reaches checkout.sh as written: Bazel splits a
-        test's args at their spaces as a Bourne shell does, so the macro quotes each word (a
-        `bash -c` script is one word with spaces, which unquoted ran its first word alone, the
-        next as its $0).
-      directory: the step's working-directory, from the root.
-      data: every file the command reads or runs.
-      tags: the target's tags; no-sandbox among them.
-      deadline: the hard outer deadline of the step, in seconds (deadline_test).
-      cacheable: opt out of automatic external tagging for this target only.
-      **kwargs: passed to sh_test.
-    """
-    if "no-sandbox" not in tags:
-        fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
-    deadline_test(
-        name = name,
-        src = "//bazel/sh:checkout.sh",
-        deadline = deadline,
-        data = data + ["//:bazel_pins"],
-        args = step_args(command, directory),
-        env = kwargs.pop("env", {}),
-        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
-        tags = tags,
-        cacheable = cacheable,
-        **kwargs
-    )

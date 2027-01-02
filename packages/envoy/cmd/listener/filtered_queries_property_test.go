@@ -93,8 +93,8 @@ func checkFilteredQueryWalk(t *testing.T, walkNumber uint64) {
 	t.Helper()
 	_, uri := testnats.StartOnMemoryFilesystem(t)
 	d, sessionClock := stalledSessionsRigOn(t, uri)
-	interests := adminInterestsHandler(clock.Real(), d.registry, d.sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
-	sessions := sessionsHandler(d.registry, d.sessions, nil, nil)
+	interests := adminInterestsHandler(clock.Real(), d.registry, d.sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil, nil)
+	sessions := sessionsHandler(d)
 	const seed = 8474
 	stream := 11 + walkNumber
 	t.Logf("filtered query seed: PCG(%d, %d)", seed, stream)
@@ -322,18 +322,22 @@ func (w *filteredQueryWalk) put(item listenerwire.Interest) {
 func (w *filteredQueryWalk) remove(sessionID string) {
 	w.t.Helper()
 	if _, err := w.d.registry.Remove(testwait.Context(w.t), sessionID, nil, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
-		w.t.Fatalf("remove %s's interest row: %v", sessionID, err)
+		w.t.Fatalf("remove %s's interests: %v", sessionID, err)
 	}
-	if _, cached := w.d.registry.Cached(sessionID); cached {
-		w.t.Fatalf("the store still holds %s's interest row after its removal", sessionID)
+	read, _, err := w.d.registry.RefreshAt(testwait.Context(w.t), sessionID)
+	emptied := read.Wire()
+	want := w.rows[sessionID]
+	want.Topics, want.UpdatedAt = []string{}, emptied.UpdatedAt
+	if err != nil || !reflect.DeepEqual(emptied, want) {
+		w.t.Fatalf("the store reads %s's interest row back as %+v (%v) after its removal, want %+v", sessionID, emptied, err, want)
 	}
-	delete(w.rows, sessionID)
+	w.rows[sessionID] = emptied
 }
 
 func (w *filteredQueryWalk) register(sessionID string) {
 	w.t.Helper()
 	entry := session.SessionEntry{MachineID: "test-machine", Dir: "/fq/" + sessionID, Title: w.pick([]string{"writer", "reviewer"})}
-	if _, _, err := w.d.sessions.PutWithin(w.writeCtx, sessionID, entry, nil); err != nil {
+	if _, err := w.d.sessions.PutWithin(w.writeCtx, sessionID, entry, nil); err != nil {
 		w.t.Fatalf("register %s: %v", sessionID, err)
 	}
 	w.lastSeen[sessionID] = w.clock.Now().UnixMilli()
@@ -404,9 +408,9 @@ func (w *filteredQueryWalk) subject(crowded bool) string {
 	if crowded && w.rng.IntN(2) == 0 {
 		return "notifications.team.squad-" + strconv.Itoa(1+w.rng.IntN(2))
 	}
-	if len(w.rows) > 0 && w.rng.IntN(5) < 3 {
-		held := slices.Sorted(maps.Keys(w.rows))
-		row := w.rows[held[w.rng.IntN(len(held))]]
+	followed := slices.DeleteFunc(slices.Sorted(maps.Keys(w.rows)), func(sessionID string) bool { return len(w.rows[sessionID].Topics) == 0 })
+	if len(followed) > 0 && w.rng.IntN(5) < 3 {
+		row := w.rows[followed[w.rng.IntN(len(followed))]]
 		return w.form(w.literal(w.pick(row.Topics)))
 	}
 	project := w.pick(filteredQueryProjects)

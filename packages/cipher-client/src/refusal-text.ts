@@ -1,3 +1,4 @@
+import { COMMIT_ID_RULE_WORDS } from "@legion/contracts/dispatch-tools-constants";
 import { POD_SESSION_NOT_REGISTERED, SESSION_NAME_NOT_THIS_REGISTRARS } from "./wire";
 
 export const KNOWN_BROKER_REFUSALS: ReadonlySet<string> = new Set([
@@ -12,6 +13,10 @@ const PROJECT_SLOT = "[A-Z][A-Z0-9]{1,15}";
 const SESSION_SLOT = "(?<session>[^'\\s]{1,128})";
 
 const EMAIL = "[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,3}";
+/** One whole email address of the shape the broker's sentences name a person by: what a text this
+ *  package writes may name a signed-in person as. A sign-in record's `person` that is not one is
+ *  file content of unknown kind, which a text must not quote (`personNamed` in `signins.ts`). */
+export const PERSON_ADDRESS = new RegExp(`^${EMAIL}$`);
 const K8S_ACCOUNT = "system:serviceaccount:[a-z0-9][a-z0-9.-]{0,62}:[a-z0-9][a-z0-9.-]{0,252}";
 const REPOSITORY = "[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}";
 const WORKFLOW_PATH = "[A-Za-z0-9_./-]{1,200}";
@@ -19,10 +24,10 @@ const GIT_REF = "refs/[A-Za-z0-9_./-]{1,200}";
 const WORKFLOW_REF = "[A-Za-z0-9_./@-]{1,400}";
 const REF_PATTERN = "refs/[A-Za-z0-9_./*?\\[\\]-]{1,200}";
 const REF_PATTERN_LIST = `${REF_PATTERN}(?:, ${REF_PATTERN}){0,31}`;
-const CLAIM_FORM =
-  "(?:40 lowercase hex digits|40 lowercase hex characters, or 64 for a SHA-256 repository|a positive decimal number a signed 64-bit integer holds)";
+const CLAIM_FORM = `(?:${escapeRegExp(COMMIT_ID_RULE_WORDS)}|a positive decimal number a signed 64-bit integer holds)`;
 const IDENTITY = `(?:${K8S_ACCOUNT}|${REPOSITORY}/${WORKFLOW_PATH}|${EMAIL})`;
-const FIXED_SESSION = "[A-Za-z0-9._:@/+-]{1,200}";
+const FIXED_SESSION = "[A-Za-z0-9._:@/+=,-]{1,200}";
+const FIXED_SESSIONS = `${FIXED_SESSION}(?: or ${FIXED_SESSION}){0,31}`;
 const PROJECT_LIST = `${PROJECT_SLOT}(?: ${PROJECT_SLOT}){0,31}`;
 const JOB_LIST = `(?:public(?:,${PROJECT_SLOT}){0,16}|${PROJECT_SLOT})`;
 const SERVICE = "[A-Za-z0-9._-]{1,100}";
@@ -36,6 +41,8 @@ const CLAIM = "[A-Za-z0-9_.:-]{1,64}";
 const URI = "[A-Za-z0-9:/._-]{1,200}";
 const ISSUER_NAME = "'[a-z0-9-]{1,64}'";
 const ISSUER_LIST = `\\[${ISSUER_NAME}(?: ${ISSUER_NAME}){0,31}\\]`;
+const DURATION = "[0-9]{1,7}h[0-5]?[0-9]m[0-5]?[0-9](?:\\.[0-9]{1,9})?s";
+const GOOGLE_TOKEN_TIMES = `the Google token(?: names no issue time \\(iat\\)| names no expiry \\(exp\\)|'s issue time \\(iat\\) is still to come| lives ${DURATION} from its issue, and Google issues tokens for ${DURATION} at most)`;
 const SCOPE_WORD = "[a-z][a-z0-9_-]{0,63}";
 const SCOPE_LIST = `${SCOPE_WORD}(?:, ${SCOPE_WORD}){0,7}`;
 const SESSION_RULE =
@@ -61,6 +68,7 @@ const POLICY_SENTINELS = {
   noPodBinding: "exchange: the subject token is bound to no pod",
   sessionMismatch: "exchange: the request names a session the entry does not fix",
   sessionRequired: "exchange: the request names no session and the entry fixes none",
+  sessionNotChosen: "exchange: the request names no session and the entry fixes several",
   sessionInvalid: "exchange: the request names an unusable session",
   claimMissing: "exchange: the subject token carries no such claim",
   emailNotVerified: "exchange: the subject token's email address is not verified",
@@ -100,7 +108,7 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     "sessionFixed",
     "%s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name",
     K8S_ACCOUNT,
-    FIXED_SESSION
+    FIXED_SESSIONS
   ),
   policy(
     "sessionInvalid",
@@ -151,6 +159,17 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     GIT_REF,
     WORKFLOW_REF,
     REPOSITORY
+  ),
+  policy(
+    "claimMissing",
+    "the subject token's repository_id claim is not a canonical positive decimal string"
+  ),
+  policy("noEntry", "the subject token's repository_id does not match the deploy entry"),
+  policy(
+    "noEntry",
+    "the deploy entry of %s requires job_workflow_ref %s",
+    WORKFLOW_REF,
+    WORKFLOW_REF
   ),
   policy(
     "twoEntries",
@@ -261,7 +280,8 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     "the subject token names no machine credential id, so it is not a machine login's token"
   ),
   policy("claimMissing", "the machine credential records no approver to act for"),
-  policy("sessionMismatch", "%s's tokens name the session %s", IDENTITY, FIXED_SESSION),
+  policy("sessionMismatch", "%s's tokens name the session %s", IDENTITY, FIXED_SESSIONS),
+  policy("sessionNotChosen", "%s's tokens name the session %s", IDENTITY, FIXED_SESSIONS),
   policy(
     "sessionRequired",
     "%s is listed with no session of its own, so the request names one",
@@ -317,18 +337,24 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
   `${escapeRegExp("The subject token was refused: ")}${formatPattern("the subject token was not minted for %s, which is the audience this broker accepts from %s", [URI, URI])}\\.`,
 ];
 const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
-  `${PERSON_SLOT} revoked this machine's sign-in, so the key this proof was signed with trades nothing\\. Sign in again with \`agent-secrets login\`\\.`,
+  `${PERSON_SLOT}(?:'s sign-in on this machine was revoked| revoked this machine's sign-in), so the key this proof was signed with trades nothing\\. Sign in again with \`agent-secrets login\`\\.`,
   `${PERSON_SLOT}'s sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on\\. Sign in again with \`agent-secrets login\`\\.`,
   `${PERSON_SLOT}'s sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it\\. Sign in again with \`agent-secrets login\`\\.`,
   `The Google account this token was minted for no longer holds ${PERSON_SLOT}: another account holds that address now, and the broker takes no sign-in of the account it replaced\\.`,
   "The machine login the subject token belongs to has ended\\.",
   "The machine login has ended\\.",
+  "The operator has ended the pod or the account that this trade comes from: trade from another pod, or with a token that was made since\\.",
+  `The (?:subject|actor) token was refused: ${GOOGLE_TOKEN_TIMES}\\.`,
   "Another live machine login holds the key this proof was signed with\\. A (?:machine makes a key of its own|sign-in makes a box key of its own)\\.",
   "A live read token is bound to the key this proof was signed with\\. Make a new key\\.",
   `The token names a project its person cannot see: ${PROJECT_SLOT}\\.`,
   `The subject token was refused: its entry names the project ${PROJECT_SLOT}, which its person ${PERSON_SLOT} cannot see\\.`,
   `The subject token was refused: its entry names no project, and its person ${PERSON_SLOT} is a restricted member, who sees only the projects that name them\\.`,
   "Dispatch could not be asked whether the token's person sees the projects it names; try again\\.",
+  "Dispatch could not be asked whether the token's person sees every public project; try again\\.",
+  "Send envoy_member=true exactly once to ask for the word member of the token's rights\\.",
+  "Access to a project was lost while this request was decided; try again\\.",
+  `The sign-in names no project, and its person ${PERSON_SLOT} is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as 'projects'\\.`,
   "Claim 'iss' from token names no issuer this broker's exchange takes\\.",
   "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again\\.",
   `The subject token was refused: the pod acts for ${PERSON_SLOT}, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project\\.`,
@@ -341,7 +367,7 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   `The session name '${SESSION_SLOT}' belongs to another identity: another person, who holds it until [0-9]{1,4} days after the last token minted under it expires\\. Ask under a name of your own\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity: a machine's own Google identity, which holds it until [0-9]{1,4} days after the last token minted under it expires\\. Trade under it as that machine, or as a person signed in on that machine with \`agent-secrets login\`, or ask under a name of your own\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity: a machine's own Google identity, which holds it until [0-9]{1,4} days after the last token minted under it expires and may not trade under it now\\. Ask under a name of your own\\.`,
-  `The session name '${SESSION_SLOT}' belongs to another identity(?:: a Kubernetes service account's pods, which hold|: a GitHub Actions workflow, which holds|, which holds) it until [0-9]{1,4} days after the last token minted under it expires\\. Ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity(?:: a Kubernetes service account's pods, which hold|: the instances of an OIDC issuer's workload account, which hold|: a GitHub Actions workflow, which holds|, which holds) it until [0-9]{1,4} days after the last token minted under it expires\\. Ask under a name of your own\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last [0-9]{1,4} days\\. Ask under a name of your own\\.`,
   `No registration says this pod may write under the session name '${SESSION_SLOT}'\\. A pod writes under a session name its deployment registered for it\\.`,
   `Refused: this pod's registration for session '${SESSION_SLOT}' is bound to another key; a role trades only for its own session\\.`,
@@ -358,6 +384,8 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   "The 'as_of' parameter names a time later than this trade, and a cut is a time that has passed\\.",
   "The scope 'read' narrows a token to reading, and a job entry's token is minted whole, with no scope: ask for it without that scope\\.",
   "A Dispatch sign-in is minted whole with its approved scopes and cannot trade for 'read'\\.",
+  "A result entry's run is granted the scope results alone, and its trade may not ask for the scope read\\.",
+  "A deploy entry's run is granted the scope deploys alone, and its trade may not ask for the scope read\\.",
   "A read trade makes or moves no launcher credential, so it cannot send launcher_credential=true\\. Trade for read without the parameter\\.",
   `${PERSON_SLOT}'s sign-in on this machine holds no launcher credential yet, and a read trade makes none\\. Sign in with \`agent-secrets login\` first\\.`,
   `${PERSON_SLOT}'s sign-in on this machine holds a launcher credential that has lapsed, and a read trade renews none\\. One ordinary trade of the sign-in renews it, as \`agent-secrets\` makes; then trade for read again\\.`,
@@ -379,6 +407,7 @@ const LIBRARY_DESCRIPTIONS: readonly string[] = [
   "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed.",
   "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server.",
   "The authorization server encountered an unexpected condition that prevented it from fulfilling the request.",
+  "The requested scope is invalid, unknown, or malformed.",
 ];
 const REFUSAL_CODE_PREFIX = /^[A-Z][A-Z_]{1,63}: /;
 const CODE_PREFIXES = [POD_SESSION_NOT_REGISTERED, SESSION_NAME_NOT_THIS_REGISTRARS].map(

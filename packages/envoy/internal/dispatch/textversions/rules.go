@@ -2,7 +2,6 @@ package textversions
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -25,8 +25,6 @@ const (
 	bodyFromCut     = "cut"
 )
 
-var BodySources = []string{bodyFromEvent, bodyFromRow, bodyFromHistory, bodyFromBlocks, bodyFromCut}
-
 const (
 	kindIssue   = "issue"
 	kindComment = "comment"
@@ -34,132 +32,45 @@ const (
 	kindAsk     = "ask"
 )
 
-var ItemKinds = []string{kindIssue, kindComment, kindMessage, kindAsk}
-
 var versionRules = map[string]rule{
 	"issue.created":    issueCreated,
 	"issue.updated":    issueRetitled,
 	"issue.closed":     issueRetitled,
 	"artifact.version": primaryDocumentVersion,
-	"comment.created":  postVersion(kindComment, false),
-	"comment.answered": postVersion(kindComment, false),
-	"comment.edited":   postVersion(kindComment, true),
-	"comment.deleted":  deletedPostVersion(kindComment),
-	"message.created":  postVersion(kindMessage, false),
-	"message.answered": postVersion(kindMessage, false),
-	"message.edited":   postVersion(kindMessage, true),
-	"message.deleted":  deletedPostVersion(kindMessage),
+	"comment.created":  postVersion(false),
+	"comment.answered": postVersion(false),
+	"comment.edited":   postVersion(true),
+	"comment.deleted":  deletedPostVersion,
+	"message.created":  postVersion(false),
+	"message.answered": postVersion(false),
+	"message.edited":   postVersion(true),
+	"message.deleted":  deletedPostVersion,
 	"ask.opened":       askVersion,
 	"ask.edited":       askVersion,
 	"ask.answered":     askVersion,
 }
 
-var unchangingTypes = map[string]string{
-	"issue.claimed":                             "an issue's claim is its state, not its text",
-	"issue.released":                            "an issue's claim is its state, not its text",
-	"issue.deployed":                            "an issue's deploy is its state, not its text",
-	"issue.pull_request_attribution_changed":    "an issue's pull request is its state, not its text",
-	"issue.pull_request_closed":                 "an issue's pull request is its state, not its text",
-	"issue.role_holders_changed":                "an issue's role holders are its state, not its text",
-	"child.added":                               "a child issue is its parent's state, not its text",
-	"child.removed":                             "a child issue is its parent's state, not its text",
-	"child.status":                              "a child's status is its parent's state, not its text",
-	"artifact.created":                          "no primary document is created by it: an issue's spec rides issue.created",
-	"artifact.renamed":                          "an issue's primary document is refused a rename (ARTIFACT_PRIMARY), and a name is no text the search reads",
-	"artifact.removed":                          "it changes no issue's title or primary document version",
-	"artifact.restored":                         "it changes no issue's title or primary document version: a primary document is never deleted, so never restored",
-	"artifact.human_edited":                     "it changes no issue's title or primary document version",
-	"artifact.approved":                         "it changes no issue's title or primary document version",
-	"artifact.changes_requested":                "it changes no issue's title or primary document version",
-	"document.retired":                          "a retirement writes no version of the document, so it changes no issue's title or primary document version",
-	"references.published":                      "a late index publishes mentions without changing searchable text",
-	"ask.resolved":                              "it leaves the ask's question, options and answer alone",
-	"ask.handed_back":                           "it leaves the ask's question, options and answer alone: a reword before a hand-back is its own ask.edited",
-	"ask.asked_of":                              "it leaves the ask's question, options and answer alone",
-	"ask.anchor_refreshed":                      "it leaves the ask's question, options and answer alone",
-	"ask.follower_added":                        "it leaves the ask's question, options and answer alone",
-	"ask.follower_removed":                      "it leaves the ask's question, options and answer alone",
-	"ask.rewriting":                             "it leaves the ask's question, options and answer alone: an applied rewrite is its own ask.edited",
-	"ask.rewrite_failed":                        "it leaves the ask's question, options and answer alone",
-	"thread.follower_added":                     "it leaves the thread's comments alone",
-	"thread.follower_removed":                   "it leaves the thread's comments alone",
-	"comment.resolved":                          "the comment's body does not change",
-	"comment.reopened":                          "the comment's body does not change",
-	"comment.anchor_refreshed":                  "the comment's body does not change",
-	"comment.delivery":                          "the comment's body does not change",
-	"suggestion.accepted":                       "the comment's body does not change: the suggestion changes the document through its own artifact.version",
-	"suggestion.rejected":                       "the comment's body does not change",
-	"message.delivery":                          "a message's delivery carries no text",
-	"message.accepted":                          "a message's acceptance carries no text",
-	"message.withdrawn":                         "a message's withdrawal carries no text",
-	"role.undelivered":                          "a role's delivery carries no text",
-	"block.repaired":                            "the document's own version carries the change",
-	"block.invalid":                             "the document's own version carries the change",
-	"result.recorded":                           "a result is not an issue, comment, message or ask",
-	"result.retracted":                          "a result is not an issue, comment, message or ask",
-	"check.state_changed":                       "a check's state is not an issue, comment, message or ask",
-	"deploy.recorded":                           "a deploy is not an issue, comment, message or ask",
-	"deploy.written":                            "a deploy is not an issue, comment, message or ask",
-	"merge_bot.group_recorded":                  "a merge bot group is not an issue, comment, message or ask",
-	"merge_window.stack_lending_changed":        "the merge window's stack lending is not an issue, comment, message or ask",
-	"plan.recorded":                             "a plan record is not an issue, comment, message or ask",
-	"step.recorded":                             "a step record is not an issue, comment, message or ask",
-	"project.created":                           "a project is not an issue, comment, message or ask",
-	"project.updated":                           "a project is not an issue, comment, message or ask",
-	"project.access_changed":                    "a project's access is not an issue, comment, message or ask",
-	"access_group.changed":                      "an access group is not an issue, comment, message or ask",
-	"project.controller_changed":                "a project's controller binding changes no searchable text",
-	"settings.architecture_source.updated":      "a setting is not an issue, comment, message or ask",
-	"settings.project_default_assignee.updated": "a setting is not an issue, comment, message or ask",
-	"settings.repo_project.updated":             "a setting is not an issue, comment, message or ask",
-	"settings.spec_source.updated":              "a setting is not an issue, comment, message or ask",
-	"architecture.synced":                       "an architecture sync is not an issue, comment, message or ask",
-	"architecture.sync_failed":                  "an architecture sync is not an issue, comment, message or ask",
-	"user_state.updated":                        "a person's state is not an issue, comment, message or ask",
-	"user_agent_state.updated":                  "a person's state is not an issue, comment, message or ask",
-	"user_thread_state.updated":                 "a person's state is not an issue, comment, message or ask",
-	"subscription.remove_requested":             "a subscription is not an issue, comment, message or ask",
-	"subscription.removed":                      "a subscription is not an issue, comment, message or ask",
-	"handoff.recorded":                          "a handoff is not an issue, comment, message or ask",
-	"decision.kept":                             "a kept decision is not an issue, comment, message or ask",
-	"priority.updated":                          "a priority is not an issue, comment, message or ask",
-	"github_repository.invalidated":             "repository authority changes no searchable text",
-}
-
 var errUnreadablePayload = errors.New("the keyword rules cannot read this event's payload")
 
-type issuePayload struct {
-	Key               *string `json:"key"`
-	Title             *string `json:"title"`
-	PrimaryArtifactID *string `json:"primary_artifact_id"`
-}
-
-type artifactVersionPayload struct {
-	ArtifactID *string `json:"artifact_id"`
-	Version    *struct {
-		Number *int32 `json:"number"`
-		Size   int64  `json:"size"`
-	} `json:"version"`
-}
-
 type postPayload struct {
-	ID            *string `json:"id"`
-	IssueKey      *string `json:"issue_key"`
-	Body          *string `json:"body"`
-	BodyTruncated bool    `json:"body_truncated"`
+	ID            string
+	IssueKey      *string
+	Body          string
+	NoBody        bool
+	BodyTruncated bool
 }
 
-type askPayload struct {
-	ID       *string `json:"id"`
-	IssueKey *string `json:"issue_key"`
-	Question *string `json:"question"`
-}
-
-func decodePayload(e event, payload any) error {
-	if err := json.Unmarshal(e.Payload, payload); err != nil {
-		return fmt.Errorf("%w: %v", errUnreadablePayload, err)
+func declaredPayload[T any](e event) (T, error) {
+	var zero T
+	stored, err := model.DecodeEventPayload(e.Type, e.Payload)
+	if err != nil {
+		return zero, fmt.Errorf("%w: %v", errUnreadablePayload, err)
 	}
-	return nil
+	payload, ok := model.DecodedEventPayload(model.Event{Payload: stored}).(T)
+	if !ok {
+		return zero, fmt.Errorf("%w: a %s holds no %T", errUnreadablePayload, e.Type, zero)
+	}
+	return payload, nil
 }
 
 func missing(field string) error {
@@ -190,36 +101,36 @@ func newVersion(e event, kind, id string, issueKey *string) (version, error) {
 	}, nil
 }
 
-func issueKeyOf(e event, p issuePayload) (string, error) {
+func issueKeyOf(e event, p model.IssueEventPayload) (string, error) {
 	switch {
-	case p.Key != nil && *p.Key != "":
-		return *p.Key, nil
+	case p.Key != "":
+		return p.Key, nil
 	case e.IssueKey != nil && *e.IssueKey != "":
 		return *e.IssueKey, nil
 	}
 	return "", missing("key")
 }
 
-func primaryDocumentOf(p issuePayload) (*string, error) {
+func primaryDocumentOf(p model.IssueEventPayload) (*string, error) {
 	switch {
-	case p.PrimaryArtifactID == nil || *p.PrimaryArtifactID == "":
+	case p.PrimaryArtifactID == "":
 		return nil, nil
-	case !isUUID(*p.PrimaryArtifactID):
+	case !isUUID(p.PrimaryArtifactID):
 		return nil, notUUID("primary_artifact_id")
 	}
-	return p.PrimaryArtifactID, nil
+	return &p.PrimaryArtifactID, nil
 }
 
 func issueCreated(e event, _ latestVersion) (version, bool, error) {
-	var p issuePayload
-	if err := decodePayload(e, &p); err != nil {
+	p, err := declaredPayload[model.IssueEventPayload](e)
+	if err != nil {
 		return version{}, false, err
 	}
 	key, err := issueKeyOf(e, p)
 	if err != nil {
 		return version{}, false, err
 	}
-	if p.Title == nil {
+	if p.NoTitle {
 		return version{}, false, missing("title")
 	}
 	primary, err := primaryDocumentOf(p)
@@ -230,7 +141,7 @@ func issueCreated(e event, _ latestVersion) (version, bool, error) {
 	if err != nil {
 		return version{}, false, err
 	}
-	v.Body = *p.Title
+	v.Body = p.Title
 	if primary != nil {
 		first := int32(1)
 		v.SpecArtifactID, v.SpecVersion = primary, &first
@@ -239,15 +150,15 @@ func issueCreated(e event, _ latestVersion) (version, bool, error) {
 }
 
 func issueRetitled(e event, latest latestVersion) (version, bool, error) {
-	var p issuePayload
-	if err := decodePayload(e, &p); err != nil {
+	p, err := declaredPayload[model.IssueEventPayload](e)
+	if err != nil {
 		return version{}, false, err
 	}
 	key, err := issueKeyOf(e, p)
 	if err != nil {
 		return version{}, false, err
 	}
-	if p.Title == nil {
+	if p.NoTitle {
 		return version{}, false, missing("title")
 	}
 	primary, err := primaryDocumentOf(p)
@@ -255,14 +166,14 @@ func issueRetitled(e event, latest latestVersion) (version, bool, error) {
 		return version{}, false, err
 	}
 	prior := latest(kindIssue, key)
-	if prior != nil && prior.Body == *p.Title {
+	if prior != nil && prior.Body == p.Title {
 		return version{}, false, nil
 	}
 	v, err := newVersion(e, kindIssue, key, &key)
 	if err != nil {
 		return version{}, false, err
 	}
-	v.Body = *p.Title
+	v.Body = p.Title
 	v.SpecArtifactID = primary
 	if prior != nil && prior.SpecArtifactID != nil {
 		v.SpecArtifactID, v.SpecVersion = prior.SpecArtifactID, prior.SpecVersion
@@ -274,115 +185,138 @@ func primaryDocumentVersion(e event, latest latestVersion) (version, bool, error
 	if e.IssueKey == nil {
 		return version{}, false, nil
 	}
-	var p artifactVersionPayload
-	if err := decodePayload(e, &p); err != nil {
+	p, err := declaredPayload[model.ArtifactVersionEventPayload](e)
+	if err != nil {
 		return version{}, false, err
 	}
-	if p.ArtifactID == nil {
+	if p.NoArtifactID {
 		return version{}, false, missing("artifact_id")
 	}
-	if !isUUID(*p.ArtifactID) {
+	if !isUUID(p.ArtifactID) {
 		return version{}, false, notUUID("artifact_id")
 	}
-	if p.Version == nil || p.Version.Number == nil {
+	if p.NoVersionNumber {
 		return version{}, false, missing("version.number")
+	}
+	number := int32(p.Version.Number)
+	if int(number) != p.Version.Number {
+		return version{}, false, fmt.Errorf("%w: its version.number %d is out of range", errUnreadablePayload, p.Version.Number)
 	}
 	key := *e.IssueKey
 	prior := latest(kindIssue, key)
-	if prior != nil && prior.SpecArtifactID != nil && *prior.SpecArtifactID != *p.ArtifactID {
+	if prior != nil && prior.SpecArtifactID != nil && *prior.SpecArtifactID != p.ArtifactID {
 		return version{}, false, nil
 	}
 	v, err := newVersion(e, kindIssue, key, &key)
 	if err != nil {
 		return version{}, false, err
 	}
-	v.SpecArtifactID, v.SpecVersion = p.ArtifactID, p.Version.Number
+	v.SpecArtifactID, v.SpecVersion = &p.ArtifactID, &number
 	if prior != nil {
 		v.Body, v.BodyFrom = prior.Body, prior.BodyFrom
 	}
 	return v, true, nil
 }
 
-func postVersion(kind string, onlyWhenChanged bool) rule {
+func postVersion(onlyWhenChanged bool) rule {
 	return func(e event, latest latestVersion) (version, bool, error) {
-		p, issueKey, ok, err := decodePost(e, kind)
+		p, issueKey, ok, err := decodePost(e)
 		if err != nil || !ok {
 			return version{}, false, err
 		}
-		if p.Body == nil {
+		if p.NoBody {
 			return version{}, false, missing("body")
 		}
-		if p.BodyTruncated && !isUUID(*p.ID) {
+		if p.BodyTruncated && !isUUID(p.ID) {
 			return version{}, false, notUUID("id")
 		}
 		if onlyWhenChanged && !p.BodyTruncated {
-			if prior := latest(kind, *p.ID); prior != nil && prior.Body == *p.Body {
+			if prior := latest(kindComment, p.ID); prior != nil && prior.Body == p.Body {
 				return version{}, false, nil
 			}
 		}
-		v, err := newVersion(e, kind, *p.ID, issueKey)
+		v, err := newVersion(e, kindComment, p.ID, issueKey)
 		if err != nil {
 			return version{}, false, err
 		}
-		v.Body, v.BodyTruncated = *p.Body, p.BodyTruncated
+		v.Body, v.BodyTruncated = p.Body, p.BodyTruncated
 		return v, true, nil
 	}
 }
 
-func deletedPostVersion(kind string) rule {
-	return func(e event, latest latestVersion) (version, bool, error) {
-		p, issueKey, ok, err := decodePost(e, kind)
-		if err != nil || !ok {
-			return version{}, false, err
-		}
-		if prior := latest(kind, *p.ID); prior != nil && prior.Body == "" {
-			return version{}, false, nil
-		}
-		v, err := newVersion(e, kind, *p.ID, issueKey)
-		if err != nil {
-			return version{}, false, err
-		}
-		return v, true, nil
+func deletedPostVersion(e event, latest latestVersion) (version, bool, error) {
+	p, issueKey, ok, err := decodePost(e)
+	if err != nil || !ok {
+		return version{}, false, err
 	}
+	if prior := latest(kindComment, p.ID); prior != nil && prior.Body == "" {
+		return version{}, false, nil
+	}
+	v, err := newVersion(e, kindComment, p.ID, issueKey)
+	if err != nil {
+		return version{}, false, err
+	}
+	return v, true, nil
 }
 
-func decodePost(e event, kind string) (postPayload, *string, bool, error) {
+func decodePost(e event) (postPayload, *string, bool, error) {
+	stored, err := model.DecodeEventPayload(e.Type, e.Payload)
+	if err != nil {
+		return postPayload{}, nil, false, fmt.Errorf("%w: %v", errUnreadablePayload, err)
+	}
 	var p postPayload
-	if err := decodePayload(e, &p); err != nil {
-		return postPayload{}, nil, false, err
+	switch post := model.DecodedEventPayload(model.Event{Payload: stored}).(type) {
+	case model.CommentEventPayload:
+		p = postPayload{ID: post.ID, IssueKey: post.IssueKey, Body: post.Body, NoBody: post.NoBody, BodyTruncated: post.BodyTruncated}
+	case model.MessageEventPayload:
+		p = postPayload{ID: post.ID, IssueKey: post.IssueKey, Body: post.Body, NoBody: post.NoBody, BodyTruncated: post.BodyTruncated}
+	default:
+		return postPayload{}, nil, false, fmt.Errorf("the keyword rules read no post from a %s event's %T", e.Type, post)
 	}
-	if p.ID == nil || *p.ID == "" {
+	if p.ID == "" {
 		return postPayload{}, nil, false, missing("id")
 	}
 	issueKey := p.IssueKey
 	if issueKey == nil {
 		issueKey = e.IssueKey
 	}
-	return p, issueKey, kind != kindMessage || issueKey != nil, nil
+	return p, issueKey, issueKey != nil || e.ArtifactID != nil || e.Project != "", nil
 }
 
 func askVersion(e event, latest latestVersion) (version, bool, error) {
-	var p askPayload
-	if err := decodePayload(e, &p); err != nil {
-		return version{}, false, err
+	stored, err := model.DecodeEventPayload(e.Type, e.Payload)
+	if err != nil {
+		return version{}, false, fmt.Errorf("%w: %v", errUnreadablePayload, err)
 	}
-	if p.ID == nil || *p.ID == "" {
+	var ask model.Ask
+	var noQuestion bool
+	switch payload := model.DecodedEventPayload(model.Event{Payload: stored}).(type) {
+	case model.AskEventPayload:
+		ask, noQuestion = payload.Ask, payload.NoQuestion
+	case model.AskAnsweredEventPayload:
+		ask, noQuestion = payload.Ask, payload.NoQuestion
+	case model.AskEditEventPayload:
+		ask, noQuestion = payload.Ask, payload.NoQuestion
+	default:
+		return version{}, false, fmt.Errorf("the keyword rules read no ask from a %s event's %T", e.Type, payload)
+	}
+	if ask.ID == "" {
 		return version{}, false, missing("id")
 	}
-	if p.Question == nil {
+	if noQuestion {
 		return version{}, false, missing("question")
 	}
 	if e.AskBody == nil {
-		return version{}, false, fmt.Errorf("the event of ask %s was read with no body, which readEventsQuery reads of every ask event (askBodySQL): a bug of the fill, not of the payload", *p.ID)
+		return version{}, false, fmt.Errorf("the event of ask %s was read with no body, which readEventsQuery reads of every ask event (AskBodySQL): a bug of the fill, not of the payload", ask.ID)
 	}
-	if prior := latest(kindAsk, *p.ID); prior != nil && prior.Body == *e.AskBody {
+	if prior := latest(kindAsk, ask.ID); prior != nil && prior.Body == *e.AskBody {
 		return version{}, false, nil
 	}
-	issueKey := p.IssueKey
+	issueKey := ask.IssueKey
 	if issueKey == nil {
 		issueKey = e.IssueKey
 	}
-	v, err := newVersion(e, kindAsk, *p.ID, issueKey)
+	v, err := newVersion(e, kindAsk, ask.ID, issueKey)
 	if err != nil {
 		return version{}, false, err
 	}
@@ -396,9 +330,23 @@ type decided struct {
 	Versions []version
 	Cut      int
 	Bytes    int64
+	Entries  int64
 }
 
-func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, reads *versionReads, events []event, maxBytes int64) (decided, int, error) {
+type batchBound struct {
+	bytes, entries int64
+}
+
+func (d *decided) admit(bound batchBound, index int, bytes, entries int64) bool {
+	if index > 0 && (d.Bytes+bytes > bound.bytes || d.Entries+entries > bound.entries) {
+		return false
+	}
+	d.Bytes += bytes
+	d.Entries += entries
+	return true
+}
+
+func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, reads *versionReads, events []event, bound batchBound) (decided, int, error) {
 	var items []item
 	named := map[item]bool{}
 	var specs []specVersion
@@ -448,7 +396,9 @@ func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *
 	if err != nil {
 		return decided{}, 0, err
 	}
-	d := &decider{tx: tx, logger: logger, rules: rules, reads: reads, stored: stored, batch: map[item]*version{}, specs: texts}
+	d := &decider{tx: tx, logger: logger, rules: rules, reads: reads, stored: stored, batch: map[item]*version{}, specs: texts,
+		tokens: map[uint64]struct{}{}}
+	n := len(events)
 	for index, e := range events {
 		v, starts, err := d.start(ctx, e)
 		if err != nil {
@@ -458,16 +408,33 @@ func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *
 		if err != nil {
 			return decided{}, 0, eventError(e, err)
 		}
-		if index > 0 && d.out.Bytes+size > maxBytes {
-			return d.out, index, nil
+		entries := d.entries(v, starts)
+		if !d.out.admit(bound, index, size, entries) {
+			n, unreadable = index, nil
+			break
 		}
-		d.out.Bytes += size
-		d.flush()
+		d.held = append(d.held, d.warnings...)
+		d.warnings = d.warnings[:0]
 		if starts {
 			d.keep(v)
 		}
+		counted := countedEvent{bytes: size, entries: entries, versions: len(d.out.Versions), cut: d.out.Cut, warnings: len(d.held)}
+		if key, ok := v.spec(); starts && ok {
+			counted.spec, counted.hasSpec = key, true
+		}
+		d.counted = append(d.counted, counted)
 	}
-	return d.out, read, unreadable
+	kept, err := d.exactSpecs(ctx, bound)
+	if err != nil {
+		return decided{}, 0, err
+	}
+	if kept < n {
+		n, unreadable = kept, nil
+	}
+	for _, w := range d.held {
+		d.logger.Warn(w.message, w.args...)
+	}
+	return d.out, n, unreadable
 }
 
 func eventError(e event, err error) error {
@@ -487,6 +454,9 @@ type decider struct {
 	specs    map[specVersion]specText
 	out      decided
 	warnings []warning
+	held     []warning
+	counted  []countedEvent
+	tokens   map[uint64]struct{}
 }
 
 type warning struct {
@@ -548,7 +518,7 @@ func (d *decider) complete(ctx context.Context, e event, v *version) (bool, erro
 			}
 			return found && rows.primary != nil && *rows.primary == *v.SpecArtifactID, nil
 		}
-	case kindComment, kindMessage:
+	case kindComment:
 		if !v.BodyTruncated {
 			return true, nil
 		}
@@ -642,7 +612,7 @@ func (d *decider) seedIssue(ctx context.Context, e event, v *version) (bool, err
 			v.SpecVersion = rows.specVersion
 			if key, ok := v.spec(); ok {
 				if _, measured := d.specs[key]; !measured {
-					d.specs[key] = specText{bytes: rows.specBytes}
+					d.specs[key] = specText{bytes: rows.specBytes, entries: rows.specEntries}
 				}
 			}
 		}
@@ -657,24 +627,26 @@ type issueRows struct {
 	primary     *string
 	specVersion *int32
 	specBytes   int64
+	specEntries int64
 }
 
 func issueRowsQuery(form versions.Form) string {
 	return `
-	select i.title, a.id::text, s.number, coalesce(s.bytes, 0)
+	select i.title, a.id::text, s.number, coalesce(s.bytes, 0), coalesce(s.entries, 0)
 	  from public.issues i
 	  left join public.artifacts a on a.issue_key = i.key and a.is_primary
 	  left join lateral (
-	        select av.number, ` + form.DocumentSizeOf("av") + ` as bytes from public.artifact_versions av
-	         where av.artifact_id = a.id and av.created_at <= $2
-	         order by av.number desc
+	        select v.number, ` + form.DocumentSizeOf("v") + ` as bytes, ` + specStoredEntriesOf(form) + ` as entries
+	          from public.artifact_versions v
+	         where v.artifact_id = a.id and v.created_at <= $2
+	         order by v.number desc
 	         limit 1) s on true
 	 where i.key = $1`
 }
 
 func readIssueRows(ctx context.Context, tx pgx.Tx, reads *versionReads, key string, at time.Time) (issueRows, bool, error) {
 	var rows issueRows
-	err := tx.QueryRow(ctx, reads.issueRows, key, at).Scan(&rows.title, &rows.primary, &rows.specVersion, &rows.specBytes)
+	err := tx.QueryRow(ctx, reads.issueRows, key, at).Scan(&rows.title, &rows.primary, &rows.specVersion, &rows.specBytes, &rows.specEntries)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return issueRows{}, false, nil
@@ -696,60 +668,23 @@ func (v *version) spec() (specVersion, bool) {
 	return specVersion{artifact: *v.SpecArtifactID, number: *v.SpecVersion}, true
 }
 
-type specText struct {
-	bytes int64
-	made  *time.Time
-}
-
-func specVersionsQuery(form versions.Form) string {
-	return `
-	select s.artifact_id, s.number, ` + form.DocumentSizeOf("v") + `, v.created_at
-	  from unnest($1::text[], $2::integer[]) as s (artifact_id, number)
-	  left join public.artifact_versions v on v.artifact_id = s.artifact_id::uuid and v.number = s.number`
-}
-
-func readSpecVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, specs []specVersion) (map[specVersion]specText, error) {
-	texts := make(map[specVersion]specText, len(specs))
-	if len(specs) == 0 {
-		return texts, nil
-	}
-	artifacts := make([]string, len(specs))
-	numbers := make([]int32, len(specs))
-	for index, key := range specs {
-		artifacts[index], numbers[index] = key.artifact, key.number
-	}
-	rows, err := tx.Query(ctx, reads.specVersions, artifacts, numbers)
-	if err != nil {
-		return nil, fmt.Errorf("measure %d versions of the issues' primary documents: %w", len(specs), err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key specVersion
-		var bytes *int64
-		var text specText
-		if err := rows.Scan(&key.artifact, &key.number, &bytes, &text.made); err != nil {
-			return nil, fmt.Errorf("measure %d versions of the issues' primary documents: %w", len(specs), err)
-		}
-		if bytes != nil {
-			text.bytes = *bytes
-		}
-		texts[key] = text
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("measure %d versions of the issues' primary documents: %w", len(specs), err)
-	}
-	return texts, nil
-}
-
 const latestVersionsQuery = `
-	select l.kind, l.id, l.body, l.body_from, l.spec_artifact_id::text, l.spec_version
+	select k.kind, l.id, l.body, l.body_from, l.spec_artifact_id::text, l.spec_version
 	  from unnest($1::text[], $2::text[]) as k (kind, id)
 	  cross join lateral (
-	        select v.kind, v.id, v.body, v.body_from, v.spec_artifact_id, v.spec_version
-	          from public.search_text_versions v
-	         where v.kind = k.kind and v.id = k.id
-	         order by v.event_seq desc
-	         limit 1) l`
+	        (select v.id, v.event_seq, v.body, v.body_from, v.spec_artifact_id, v.spec_version
+	           from public.search_text_versions v
+	          where v.kind = k.kind and v.id = k.id
+	          order by v.event_seq desc
+	          limit 1)
+	        union all
+	        (select v.id, v.event_seq, v.body, v.body_from, v.spec_artifact_id, v.spec_version
+	           from public.search_text_versions v
+	          where k.kind = 'comment' and v.kind = 'message' and v.id = k.id
+	          order by v.event_seq desc
+	          limit 1)
+	        order by event_seq desc
+	        limit 1) l`
 
 func latestVersions(ctx context.Context, tx pgx.Tx, items []item) (map[item]*version, error) {
 	latest := make(map[item]*version, len(items))

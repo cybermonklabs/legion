@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	// Named so, since the closure text of StepWrite.attributes would hide the package.
@@ -52,17 +53,16 @@ var (
 )
 
 // RunsChannel is the Postgres notification channel a write of a run signals its issue on, with the
-// issue's key as its payload. The rows a run's write appends carry no source event (NoEvent), and
-// the run's own event is the route's (`step.recorded`, api/steps.go), so inside Dispatch a run
-// write is heard here: the live hub listens on this channel to mark an open view of the issue's
-// Legion state owed, whose body carries the count IssueRunsRevision reads, and the Legion facts
-// consumer listens on it to compute the issue's stored row again, since a run of a step of a role
-// the issue's plan defines is an input of that row (legionfacts.WorkflowSignals). PutStep sends it
-// inside the write's own transaction, so Postgres delivers it at the commit, to every Dispatch
-// process that listens, and never for a write rolled back; and only where the write set a field,
-// so a write sent again, which sets nothing, sends nothing, and each signal comes with a rise of
-// that count. A plan's write (PutPlan) signals PlansChannel instead, so this channel keeps its one
-// meaning: a plan is no run.
+// number of the newest tuple the write appended as its payload. Every login that can connect to the
+// database can listen here, so the payload names no issue: IssuesOfSignals reads which one a number
+// stands for. The rows a run's write appends carry no source event (NoEvent), and the run's own
+// event is the route's (`step.recorded`, api/issues/steps.go), so inside Dispatch a run write is heard
+// here: the live hub listens on this channel to mark an open view of the issue's Legion state owed,
+// whose body carries the count IssueRunsRevision reads. PutStep sends it inside the write's own
+// transaction, so Postgres delivers it at the commit, to every Dispatch process that listens, and
+// never for a write rolled back; and only where the write set a field, so a write sent again, which
+// sets nothing, sends nothing, and each signal comes with a rise of that count. A plan's write
+// (PutPlan) sends nothing on it, so this channel keeps its one meaning: a plan is no run.
 const RunsChannel = "dispatch_workflow_runs"
 
 // PutStep writes one run of one step inside the caller's transaction and answers its node as it
@@ -263,14 +263,14 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 		return Step{}, nil, unmadeError{refusal(ErrStepInput, "step %s holds no node yet, and this write, which would make it, does not name its %s: the first write of a step names its task, kind, step, role and generation",
 			id, strings.Join(missing, ", "))}
 	case errors.As(err, &other):
-		return Step{}, nil, fmt.Errorf("%w: step %s is part of %s, and this write names %s", ErrStepOtherIssue, id, other.issue, write.Issue)
+		return Step{}, nil, &OtherIssueError{refusal: ErrStepOtherIssue, record: "step " + id, Issue: other.issue, named: write.Issue}
 	case errors.Is(err, errOtherMaker):
 		return Step{}, nil, fmt.Errorf("%w: step %s was made by another writer, and this writer writes only an acceptance it made itself", ErrStepOtherWriter, id)
 	case err != nil:
 		return Step{}, nil, err
 	}
 	if len(set) > 0 {
-		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, RunsChannel, write.Issue); err != nil {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, RunsChannel, strconv.FormatInt(written.newest, 10)); err != nil {
 			return Step{}, nil, fmt.Errorf("signal the runs of %s: %w", write.Issue, err)
 		}
 	}
@@ -323,11 +323,29 @@ type nodeOfAnotherIssue struct{ issue string }
 
 func (other *nodeOfAnotherIssue) Error() string { return "the node is part of " + other.issue }
 
+// OtherIssueError refuses a write of a record that is part of Issue under the name of another issue.
+type OtherIssueError struct {
+	refusal       error
+	record, named string
+	Issue         string
+}
+
+func (e *OtherIssueError) Error() string { return e.Naming(e.Issue) }
+
+func (e *OtherIssueError) Unwrap() error { return e.refusal }
+
+// Naming is the text of the refusal with holder in the place of Issue.
+func (e *OtherIssueError) Naming(holder string) string {
+	return fmt.Sprintf("%v: %s is part of %s, and this write names %s", e.refusal, e.record, holder, e.named)
+}
+
 // writtenNode is a node row as a write leaves it: its attributes and the actor whose write made it,
-// each as the row holds it.
+// each as the row holds it, and the seq of the newest tuple the write appended, 0 where it appended
+// none.
 type writtenNode struct {
 	attributes, madeBy []byte
 	madeAt             time.Time
+	newest             int64
 }
 
 // putNode is the one write of a node, a run's, a plan's or an attestation's, inside the caller's
@@ -408,7 +426,7 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, []st
 		}
 	}
 
-	setting := map[string]any{}
+	setting := map[string]json.RawMessage{}
 	texts := map[string]string{}
 	var set []string
 	var tuples []tuple
@@ -445,7 +463,7 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, []st
 	`, write.kind, write.id, moved).Scan(&node.attributes); err != nil {
 		return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
 	}
-	if err := appendTuples(ctx, tx, write.kind, write.id, tuples, writer, write.at); err != nil {
+	if node.newest, err = appendTuples(ctx, tx, write.kind, write.id, tuples, writer, write.at); err != nil {
 		return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
 	}
 	return node, set, nil
@@ -465,8 +483,22 @@ func sameMaker(madeBy []byte, actor model.Actor) (bool, error) {
 // value tuple holds.
 type attribute struct {
 	name  string
-	value any
+	value json.RawMessage
 	text  string
+}
+
+func textAttribute(name, text string) attribute {
+	value, _ := json.Marshal(text)
+	return attribute{name, value, text}
+}
+
+func numberAttribute(name string, number int64) attribute {
+	text := strconv.FormatInt(number, 10)
+	return attribute{name, json.RawMessage(text), text}
+}
+
+func encodedAttribute(name string, encoded []byte) attribute {
+	return attribute{name, encoded, string(encoded)}
 }
 
 // attributes checks every field the write states against its form and answers the write's id in
@@ -484,16 +516,16 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 	if strings.TrimSpace(write.Issue) == "" {
 		return "", nil, refusal(ErrStepInput, "issue is required: the key of the issue step %s is part of", id)
 	}
-	stated := []attribute{{AttributeIssue, write.Issue, write.Issue}}
+	stated := []attribute{textAttribute(AttributeIssue, write.Issue)}
 	text := func(name string, value *string) string {
 		if value == nil || *value == "" {
 			return ""
 		}
-		stated = append(stated, attribute{name, *value, *value})
+		stated = append(stated, textAttribute(name, *value))
 		return *value
 	}
 	number := func(name string, value int64) {
-		stated = append(stated, attribute{name, value, strconv.FormatInt(value, 10)})
+		stated = append(stated, numberAttribute(name, value))
 	}
 	moment := func(name string, value *time.Time) error {
 		if value == nil {
@@ -504,7 +536,7 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 			return refusal(ErrStepInput, "%s cannot be represented in UTC: its year must be between 0 and 9999", name)
 		}
 		formatted := utc.Format(time.RFC3339Nano)
-		stated = append(stated, attribute{name, formatted, formatted})
+		stated = append(stated, textAttribute(name, formatted))
 		return nil
 	}
 
@@ -560,6 +592,12 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 		}
 		stated = append(stated, answers)
 	}
+	if write.StartOrdinal != nil {
+		if *write.StartOrdinal < 1 {
+			return "", nil, refusal(ErrStepInput, "start_ordinal counts from 1")
+		}
+		number(AttributeStartOrdinal, *write.StartOrdinal)
+	}
 	if err := moment(AttributeStartedAt, write.StartedAt); err != nil {
 		return "", nil, err
 	}
@@ -593,7 +631,7 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 			return "", nil, refusal(ErrStepInput, "report %q is not a uuid: it is the id of the handoff the ending role's completion named", *write.Report)
 		}
 		canonical := report.String()
-		stated = append(stated, attribute{AttributeReport, canonical, canonical})
+		stated = append(stated, textAttribute(AttributeReport, canonical))
 	}
 	for _, field := range []struct {
 		name  string
@@ -661,7 +699,7 @@ func answersAttribute(answers []StepAnswer) (attribute, error) {
 	if err != nil {
 		return attribute{}, fmt.Errorf("encode the answers: %w", err)
 	}
-	return attribute{AttributeAnswers, json.RawMessage(text), string(text)}, nil
+	return encodedAttribute(AttributeAnswers, text), nil
 }
 
 // rating checks the rating a write states with its reason, the rating the agent that did a retro
@@ -687,8 +725,8 @@ func (write StepWrite) rating(id, kind string) ([]attribute, error) {
 		return nil, err
 	}
 	return []attribute{
-		{AttributeRating, int64(rating), strconv.Itoa(rating)},
-		{AttributeRatingReason, reason, reason},
+		numberAttribute(AttributeRating, int64(rating)),
+		textAttribute(AttributeRatingReason, reason),
 	}, nil
 }
 
@@ -710,8 +748,8 @@ func (write StepWrite) experiment() ([]attribute, error) {
 		return nil, refusal(ErrStepInput, "variant %q must match %s", variant, nameForm)
 	}
 	return []attribute{
-		{AttributeExperiment, experiment, experiment},
-		{AttributeVariant, variant, variant},
+		textAttribute(AttributeExperiment, experiment),
+		textAttribute(AttributeVariant, variant),
 	}, nil
 }
 
@@ -736,8 +774,8 @@ func (pull *StepPullRequest) attributes() []attribute {
 		return nil
 	}
 	return []attribute{
-		{AttributeRepo, pull.Repo, pull.Repo},
-		{AttributePullRequest, int64(pull.Number), strconv.Itoa(pull.Number)},
+		textAttribute(AttributeRepo, pull.Repo),
+		numberAttribute(AttributePullRequest, int64(pull.Number)),
 	}
 }
 
@@ -829,57 +867,28 @@ type tuple struct {
 }
 
 // appendTuples appends every tuple of one write of the node fromKind fromID in one statement, in
-// the order the write states them, which is the order their seq is drawn in. Every tuple of the
-// write has one writer, one moment and no event, and asserts its fact.
-func appendTuples(ctx context.Context, tx pgx.Tx, fromKind, fromID string, tuples []tuple, writer []byte, at time.Time) error {
+// the order the write states them, which is the order their seq is drawn in, and answers the last
+// seq. Every tuple of the write has one writer, one moment and no event, and asserts its fact.
+func appendTuples(ctx context.Context, tx pgx.Tx, fromKind, fromID string, tuples []tuple, writer []byte, at time.Time) (newest int64, err error) {
 	kinds := make([]string, len(tuples))
 	toKinds := make([]string, len(tuples))
 	toIDs := make([]string, len(tuples))
 	for index, stated := range tuples {
 		kinds[index], toKinds[index], toIDs[index] = stated.kind, stated.toKind, stated.toID
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select $7, $8, stated.kind, stated.to_kind, stated.to_id, $4, $5::jsonb, $6, true
-		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as stated(kind, to_kind, to_id, place)
-		order by stated.place
-	`, kinds, toKinds, toIDs, at, writer, NoEvent, fromKind, fromID); err != nil {
-		return fmt.Errorf("append %s tuples: %w", fromKind, err)
+	if err := tx.QueryRow(ctx, `
+		with appended as (
+			insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select $7, $8, stated.kind, stated.to_kind, stated.to_id, $4, $5::jsonb, $6, true
+			from unnest($1::text[], $2::text[], $3::text[]) with ordinality as stated(kind, to_kind, to_id, place)
+			order by stated.place
+			returning seq
+		)
+		select max(seq) from appended
+	`, kinds, toKinds, toIDs, at, writer, NoEvent, fromKind, fromID).Scan(&newest); err != nil {
+		return 0, fmt.Errorf("append %s tuples: %w", fromKind, err)
 	}
-	return nil
-}
-
-// stepAttributes is the node row's attributes as a step reads them. Answers is nil where the node
-// holds none, and points to an empty list where it holds [].
-type stepAttributes struct {
-	Issue        string        `json:"issue"`
-	Project      string        `json:"project"`
-	Generation   int64         `json:"generation"`
-	Task         string        `json:"task"`
-	Step         int           `json:"step"`
-	Kind         string        `json:"kind"`
-	Role         string        `json:"role"`
-	Type         string        `json:"type"`
-	Agent        string        `json:"agent"`
-	Session      string        `json:"session"`
-	Model        string        `json:"model"`
-	SetModel     string        `json:"set_model"`
-	Profile      string        `json:"profile"`
-	Answers      *[]StepAnswer `json:"answers"`
-	StartedAt    *time.Time    `json:"started_at"`
-	EndedAt      *time.Time    `json:"ended_at"`
-	Result       string        `json:"result"`
-	ReturnedTo   *int          `json:"returned_to"`
-	Report       string        `json:"report"`
-	Rating       int           `json:"rating"`
-	RatingReason string        `json:"rating_reason"`
-	Experiment   string        `json:"experiment"`
-	Variant      string        `json:"variant"`
-	StartCommit  string        `json:"start_commit"`
-	EndCommit    string        `json:"end_commit"`
-	FixCheck     string        `json:"fix_check"`
-	Repo         string        `json:"repo"`
-	PullRequest  int           `json:"pull_request"`
+	return newest, nil
 }
 
 // stepFrom reads one node row's attributes as the step they hold, and madeBy, the row's made_by,
@@ -888,7 +897,7 @@ type stepAttributes struct {
 // sets an experiment and its variant together or neither, and a repo of "" is a run that holds no
 // pull request, for the same reason.
 func stepFrom(id string, attributes, madeBy []byte, madeAt time.Time) (Step, error) {
-	var held stepAttributes
+	var held graphstore.StepAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {
 		return Step{}, fmt.Errorf("decode the attributes of step %s: %w", id, err)
 	}
@@ -901,7 +910,7 @@ func stepFrom(id string, attributes, madeBy []byte, madeAt time.Time) (Step, err
 		Role: held.Role, Type: held.Type, Agent: held.Agent, Session: held.Session, Model: held.Model,
 		SetModel: held.SetModel, Profile: held.Profile, Answers: held.Answers, Result: held.Result, Report: held.Report,
 		Generation: held.Generation, Place: held.Step, ReturnedTo: held.ReturnedTo,
-		StartedAt: held.StartedAt, EndedAt: held.EndedAt, MadeAt: madeAt,
+		StartedAt: held.StartedAt, StartOrdinal: held.StartOrdinal, EndedAt: held.EndedAt, MadeAt: madeAt,
 		StartCommit: held.StartCommit, EndCommit: held.EndCommit, FixCheck: held.FixCheck, MadeBy: maker,
 	}
 	if held.Rating != 0 {

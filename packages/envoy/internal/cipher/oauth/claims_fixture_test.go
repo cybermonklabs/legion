@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"testing"
+	"time"
 
 	"authelia.com/provider/oauth2"
 
@@ -94,6 +95,8 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 	provider := &Provider{exchange: ExchangeConfig{Registry: registry, Introspectors: map[identity.Account][]identity.Account{
 		{Kind: kubernetes.Kind, Address: claimsReadAccount}: {{Kind: kubernetes.Kind, Address: claimsIntrospector}},
 	}}}
+	now := time.Now()
+	issued, expires := float64(now.Add(-time.Minute).Unix()), float64(now.Add(30*time.Minute).Unix())
 	return provider, []claimsSubject{{
 		tokenType: oauthwire.SubjectTokenTypeKubernetes,
 		token: map[string]any{
@@ -153,6 +156,8 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 			"sub":            claimsGoogleUniqueID,
 			"email_verified": true,
 			"email":          claimsGoogleAccount,
+			"iat":            issued,
+			"exp":            expires,
 		},
 	}, {
 		tokenType: oauthwire.SubjectTokenTypePerson,
@@ -168,6 +173,8 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 			"sub":            claimsGoogleUniqueID,
 			"email":          claimsGoogleAccount,
 			"email_verified": true,
+			"iat":            issued,
+			"exp":            expires,
 		},
 	}}
 }

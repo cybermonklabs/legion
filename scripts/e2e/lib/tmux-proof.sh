@@ -27,11 +27,13 @@ listener_pid=
 daemon_keeper_pid=
 watcher_pid=
 relay_pid=
-guard_pid=
+dispatch_github_pid=
+dispatch_github_pem=
+dispatch_github_base=
+ci_copies=
 port_daemon=
 port_listener=
 port_dispatch=
-port_pg=
 port_nats=
 dispatch_base=
 dispatch_actor=
@@ -76,21 +78,25 @@ collect_transcripts() {
 
 
 run_branches() {
-  timeout 60 gh api --paginate "repos/$repo/git/matching-refs/heads/legion/$project-" --jq '.[].ref | ltrimstr("refs/heads/")'
+  gh_bounded api --paginate "repos/$repo/git/matching-refs/heads/legion/$project-" --jq '.[].ref | ltrimstr("refs/heads/")'
 }
 
 
 
 
 remove_run_branches() {
-  local branch
+  local branch branches
   [ -n "$proof_human" ] && [ -s "$evidence/issues.txt" ] || return 0
   close_run_pull_requests >&2 || printf "some of this run's pull requests may still be open on %s (above)\n" "$repo" >&2
-  for branch in $(run_branches 2>/dev/null); do
-    if timeout 60 gh api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
+  branches=$(run_branches) || {
+    printf "could not list this run's branches on %s, so they may remain: %s\n" "$repo" "$(gh_said $?)" >&2
+    return 0
+  }
+  for branch in $branches; do
+    if gh_bounded api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null; then
       printf 'deleted %s branch %s\n' "$repo" "$branch" >&2
     else
-      printf 'could not delete %s branch %s\n' "$repo" "$branch" >&2
+      printf 'could not delete %s branch %s: %s\n' "$repo" "$branch" "$(gh_said $?)" >&2
     fi
   done
 }
@@ -102,13 +108,14 @@ cleanup() {
 
   trap 'printf "cleanup warning: line %s exited %s\n" "$LINENO" "$?" >&2' ERR
 
-  rm -f "$work/agent-model-key" "$work/agent-key-header"
-  rm -rf "$work/model-gateway-key" "$work/app-key" || true
+  rm -f "$secrets/agent-model-key" "$secrets/agent-key-header"
+  rm -rf "$work/model-gateway-key" "$secrets/app-key" || true
   stop_tree "$watcher_pid"
   stop_tree "$relay_pid"
-  stop_tree "$guard_pid"
+  retire_airlock_guard
   stop_pid "$daemon_pid"
   stop_pid "$dispatch_pid"
+  stop_pid "$dispatch_github_pid"
   stop_pid "$listener_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$dispatch_broker_pid"
@@ -124,8 +131,7 @@ cleanup() {
   release_nats_host
   collect_transcripts
   remove_run_branches
-  if declare -F cleanup_scenario >/dev/null; then cleanup_scenario >&2 || true; fi
-  rm -rf "$work/model-gateway-cache" || true
+  rm -rf "$secrets" || true
   if [ -n "${ok:-}" ]; then
     rm -rf "$work" || true
   else
@@ -134,7 +140,7 @@ cleanup() {
   printf "the run's evidence is %s\n" "$evidence" >&2
   [ -n "${ok:-}" ] || [[ $status =~ ^(129|130|143)$ ]] || [ ! -d "$evidence/model-gateway" ] ||
     bash "$root/scripts/e2e/lib/model-gateway-unserved.sh" --notes "$evidence/model-gateway" "$check_started" "$check" >&2 || true
-  app_key_left "$work/app-key" || exit 1
+  app_key_left "$secrets/app-key" || exit 1
   if [ "$swept" != 0 ]; then
     [ -z "${ok:-}" ] || echo "$proof_name e2e: FAIL (process-sweep)" >&2
     exit "$((status == 0 ? 1 : status))"
@@ -156,10 +162,27 @@ trap 'exit 143' TERM
 
 
 write_legion_config() {
+  local said line reason=
+  local refusal='^legion config check: projects\[[0-9]+\]\.review_on_github: comment is refused by this release: (.+)$'
+  if [ "$github_route" != proxy ]; then
+    write_legion_yaml '{}'
+    return
+  fi
+  write_legion_yaml '{review_on_github: comment}'
+  said=$(timeout -k 5 60 "$work/legion" config check --config "$work/legion.yaml" 2>&1) && return
+  while IFS= read -r line; do
+    if [[ $line =~ $refusal ]]; then reason=${line#*comment is refused by this release: }; fi
+  done <<<"$said"
+  [ -n "$reason" ] || return 0
+  note "the release under test refuses review_on_github: comment ($reason), so its project runs without the key; on the proxy route GitHub refuses the implement App's approval of its own pull request, so no review of this release's plans can pass here"
+  write_legion_yaml '{}'
+}
+
+write_legion_yaml() {
   cat >"$work/legion.yaml" <<EOF
 project: $project
 port: $port_daemon
-postgres_dsn: $pg_url/legion?sslmode=disable
+postgres_dsn: $(pg_dsn legion)
 state_dir: $state
 operator_token_file: $work/operator-token
 omp_invocation: mise x $pin -- omp
@@ -171,10 +194,11 @@ dispatch_url: http://127.0.0.1:$port_dispatch
 dispatch_token_broker: true
 dispatch_token_file: $work/dispatch-token
 projects:
-  $project: {}
+  $project: $1
 gates:
   design: off
 admission_cap: 6
+linger_hours: $linger_hours
 worker_wakes_per_minute: 0
 instructions: $work/instructions.md
 $(<"$work/github-apps.yaml")
@@ -189,6 +213,11 @@ EOF
     printf 'runtime:\n  tmux:\n    pane_env:\n'
     printf '      %s\n' "${pane_env[@]}"
   } >>"$work/legion.yaml"
+}
+
+start_proof_dispatch() {
+  DISPATCH_APP_CLIENT_ID=single-node-fixture DISPATCH_APP_PEM_B64="$dispatch_github_pem" DISPATCH_GITHUB_API_BASE="$dispatch_github_base" \
+    start_dispatch "DISPATCH_PARENT_STATUS_RULE_PROJECTS=$project" DISPATCH_CREATE_HELD_PLAN_FIELDS=on
 }
 
 
@@ -235,147 +264,76 @@ agent_descendant() {
 
 
 
-relay_sign() {
-  python3 -c 'import hashlib, hmac, sys
-key = open(sys.argv[1], "rb").read().strip()
-print(hmac.new(key, open(sys.argv[2], "rb").read(), hashlib.sha256).hexdigest())' "$work/github-webhook-secret" "$1"
+read_proxy_transport() {
+  case "${LEGION_E2E_PROXY_TRANSPORT:-airlock}" in
+  airlock) ;;
+  release)
+    [ "$github_route" = proxy ] || fail "LEGION_E2E_PROXY_TRANSPORT=release needs the proxy route; the key route's Dispatch reads with the implement App's read release already"
+    [ -z "${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}" ] ||
+      fail "LEGION_E2E_PROXY_TRANSPORT=release needs direct access to GitHub with no HTTPS proxy"
+    ;;
+  *) fail "LEGION_E2E_PROXY_TRANSPORT must be airlock or release" ;;
+  esac
 }
-relay_post() {
-  local action=$1 pull=$2 before=$3 delivery=$4 body status
-  body=$(mktemp "$work/github-relay/delivery.XXXXXXXX")
-  jq -c --arg action "$action" --arg before "$before" --slurpfile repository "$work/github-relay/repository.json" \
-    '{action: $action, number: .number, pull_request: ., repository: $repository[0],
-      sender: (if .merged == true and .merged_by != null then .merged_by else .user end)}
-     + (if $action == "synchronize" then {before: $before, after: .head.sha} else {} end)' "$pull" >"$body"
-  status=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 -X POST "http://127.0.0.1:$port_listener/webhook/github" \
-    -H 'Content-Type: application/json' -H 'X-GitHub-Event: pull_request' -H "X-GitHub-Delivery: $delivery" \
-    -H "X-Hub-Signature-256: sha256=$(relay_sign "$body")" --data-binary "@$body") || status=unsent
-  printf '%s %s pull_request %s #%s head %s merged %s: listener answered %s\n' "$(date -u +%FT%TZ)" "$delivery" "$action" \
-    "$(jq -r .number "$pull")" "$(jq -r .head.sha "$pull")" "$(jq -r '.merged // false' "$pull")" "$status" >>"$evidence/github-deliveries.log"
-  rm -f "$body"
-  [[ $status == 2[0-9][0-9] ]]
+
+start_dispatch_github() {
+  local port pattern='single-node Dispatch GitHub adapter on 127\.0\.0\.1:' adapter=$root/scripts/e2e/lib/single-node-dispatch-github.ts
+  local -a run=("$bun_bin" "$adapter" "$repo" "${implement_app_secret}_READ" "$work/dispatch-app-public.pem")
+  if [ "$github_route" = proxy ] && [ "${LEGION_E2E_PROXY_TRANSPORT:-airlock}" = airlock ]; then
+    run=(agent-secrets "$app_proxy_read_profile" --target "$repo" --ttl "$(airlock_ttl)"
+      --reason "$deployment_label's Dispatch reads $repo as the implement App through the airlock proxy" --
+      "$bun_bin" "$adapter" --airlock "$repo" "$app_proxy_read_profile" "$work/dispatch-app-public.pem")
+  fi
+  dispatch_github_pem=$(openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:2048 | base64 -w0) ||
+    fail "could not make the throwaway key of Dispatch's App"
+  printf '%s' "$dispatch_github_pem" | base64 -d | openssl pkey -pubout -out "$work/dispatch-app-public.pem" ||
+    fail "could not read the public half of the throwaway key of Dispatch's App"
+  start_process dispatch_github "${run[@]}"
+  await_start dispatch_github "$dispatch_github_pid" 60 "Dispatch's read-only GitHub adapter to report its port" \
+    report_port "$evidence/logs/dispatch_github.log" "$pattern"
+  port=$(report_port "$evidence/logs/dispatch_github.log" "$pattern") ||
+    fail "Dispatch's read-only GitHub adapter reported no port; see $evidence/logs/dispatch_github.log"
+  dispatch_github_base=http://127.0.0.1:$port
 }
-github_relay() {
-  local dir=$work/github-relay etag='' answer listed delivered number state head merged key listed_key seen posted prev action before id
-  set +e
-  trap - ERR
-  mkdir -p "$dir"
-  : >"$dir/seen.tsv"
-  : >"$dir/pending.tsv"
-  until timeout 60 gh api "repos/$repo" >"$dir/repository.json" 2>>"$evidence/github-relay-errors.log"; do sleep 30; done
-  while :; do
-    answer=$(timeout 60 gh api -i ${etag:+-H "If-None-Match: $etag"} "repos/$repo/pulls?state=all&sort=updated&direction=desc&per_page=50" 2>>"$evidence/github-relay-errors.log") || answer=
-    if [[ $answer == HTTP/*" 200 "* ]]; then
-      listed=$(sed -n 's/^[Ee][Tt]ag: *//p' <<<"$answer" | tr -d '\r' | head -n 1)
-      delivered=1
-      sed '1,/^\r\{0,1\}$/d' <<<"$answer" |
-        jq -r --arg prefix "legion/$project-" '.[] | select(.head.ref | startswith($prefix)) | [.number, .state, .head.sha, (.merged_at != null)] | @tsv' >"$dir/now.tsv" || {
-        : >"$dir/now.tsv"
-        delivered=
-      }
 
+proof_fixture_buckets() {
+  local help
+  local -a flags=()
+  help=$("$work/fixturebuckets" -h 2>&1) || :
+  if [[ $help == *-ci-evidence* ]]; then
+    flags=(-ci-evidence)
+    ci_copies=on
+  else
+    ci_copies=
+    note "the release's fixturebuckets makes no CI copy or receipt stream (-ci-evidence), so its listener copies no CI delivery to Dispatch"
+  fi
+  provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats" "$evidence/logs/fixturebuckets.log" "${flags[@]}"
+}
 
+start_proof_listener() {
+  if [ -n "$ci_copies" ]; then
+    ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$(<"$work/github-webhook-secret")" \
+      ENVOY_REVIEWER_APP_ID="${review_app_id:-$implement_app_id}" ENVOY_GITHUB_CI_COPIES=on start_listener
+  else
+    ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$(<"$work/github-webhook-secret")" \
+      ENVOY_REVIEWER_APP_ID="${review_app_id:-$implement_app_id}" start_listener
+  fi
+}
 
-
-
-      while IFS=$'\t' read -r number state head merged; do
-        key="$number"$'\t'"$state"$'\t'"$head"$'\t'"$merged"
-        seen=$(awk -F '\t' -v n="$number" '$1 == n' "$dir/seen.tsv")
-        posted=$(awk -F '\t' -v n="$number" '$1 == n' "$dir/pending.tsv")
-        [ -n "$posted" ] || [ "$seen" != "$key" ] || continue
-        listed_key=$key
-        timeout 60 gh api "repos/$repo/pulls/$number" >"$dir/pull.json" 2>>"$evidence/github-relay-errors.log" || {
-          delivered=
-          continue
-        }
-
-
-        IFS=$'\t' read -r state head merged < <(jq -r 'select((.state | type) == "string" and .state != "" and (.head.sha | type) == "string" and .head.sha != "")
-          | [.state, .head.sha, (.merged_at != null)] | @tsv' "$dir/pull.json")
-        [ -n "$state" ] && [ -n "$head" ] || {
-          delivered=
-          continue
-        }
-        key="$number"$'\t'"$state"$'\t'"$head"$'\t'"$merged"
-        [ "$key" = "$listed_key" ] || delivered=
-        [ -n "$posted" ] || [ "$seen" != "$key" ] || continue
-        if [ -n "$posted" ] && [ "$(cut -f1-4 <<<"$posted")" = "$key" ]; then
-          id=$(cut -f5 <<<"$posted") action=$(cut -f6 <<<"$posted") before=$(cut -f7 <<<"$posted")
-        else
-          prev=${posted:-$seen}
-          if [ -z "$prev" ]; then
-            action=opened
-            [ "$state" = open ] || action=closed
-          elif [ "$state" = closed ]; then
-            action=closed
-          elif [ "$(cut -f2 <<<"$prev")" != open ]; then
-            action=reopened
-          else
-            action=synchronize
-          fi
-          before=$(cut -f3 <<<"$prev") id=$(</proc/sys/kernel/random/uuid)
-          awk -F '\t' -v n="$number" '$1 != n' "$dir/pending.tsv" >"$dir/pending.next" && mv "$dir/pending.next" "$dir/pending.tsv"
-          printf '%s\t%s\t%s\t%s\n' "$key" "$id" "$action" "$before" >>"$dir/pending.tsv"
-        fi
-        relay_post "$action" "$dir/pull.json" "$before" "$id" || {
-          delivered=
-          continue
-        }
-        awk -F '\t' -v n="$number" '$1 != n' "$dir/pending.tsv" >"$dir/pending.next" && mv "$dir/pending.next" "$dir/pending.tsv"
-        awk -F '\t' -v n="$number" '$1 != n' "$dir/seen.tsv" >"$dir/seen.next" && mv "$dir/seen.next" "$dir/seen.tsv"
-        printf '%s\n' "$key" >>"$dir/seen.tsv"
-      done <"$dir/now.tsv"
-      [ -z "$delivered" ] || etag=$listed
-    fi
-    sleep 30
-  done
+start_proof_relay() {
+  set -m
+  (
+    status=0
+    "$bun_bin" "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
+      --listener "http://127.0.0.1:$port_listener" --secret-file "$work/github-webhook-secret" --log "$evidence/relay.jsonl" || status=$?
+    printf 'the GitHub relay stopped (exit %s): %s\n' "$status" "$(tail -n 1 "$evidence/relay.jsonl" 2>/dev/null)" \
+      >>"$evidence/pane-endpoint-violation.txt"
+  ) </dev/null >>"$evidence/logs/relay.log" 2>&1 &
+  relay_pid=$!
+  set +m
 }
 
 
-
-
-
-
-
-
-
-
-
-
-airlock_guard() {
-  local end=$1 why refusal
-  set +e
-  trap - ERR
-  while :; do
-    if (($(date +%s) >= end - 300)); then
-      why="the daemon's airlock grant ends at $(date -u -d "@$end" +%FT%TZ), so the run ended its daemon and panes five minutes before it"
-      break
-    fi
-    refusal=$(grep -m 1 -F 'placeholder after the swap' "$evidence/logs/daemon.log")
-    if [ -n "$refusal" ]; then
-      why="the airlock refused a GitHub call of the daemon's, so the run ended its daemon and panes: ${refusal:0:600}"
-      break
-    fi
-    sleep 10
-  done
-  printf '%s\n' "$why" >"$evidence/pane-endpoint-violation.txt"
-  stop_pid "$daemon_pid"
-  TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1
-}
-
-
-
-
-
-
-
-
-
-
-
-record() { daemon_state | jq -c --arg key "$1" '.issues[$key]'; }
-
-dispatch_steps() { dispatch_get "issues/$1/steps"; }
 
 
 dispatch_events() {
@@ -416,18 +374,99 @@ runs_of() {
     '[.tasks[] | select(.task == $task) | .steps[] | select(.role == $role and .kind == $kind)]' <<<"$1"
 }
 
+plan_workflow() {
+  local answer status
+  answer=$(curl -sS --max-time 20 -w '\n%{http_code}' -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v2/issues/$1/workflow") || return 1
+  status=${answer##*$'\n'} answer=${answer%$'\n'*}
+  if [ "$status" = 200 ]; then
+    printf '%s\n' "$answer"
+  elif [ "$status" = 404 ] && dispatch_get_v2 "issues/$1" >/dev/null; then
+    printf '{"plan":null,"workflow_read":"absent"}\n'
+  else
+    printf 'GET /api/v2/issues/%s/workflow answered %s: %s\n' "$1" "$status" "$answer" >&2
+    return 1
+  fi
+}
 
+
+
+plan_tasks() {
+  jq -c --argjson workflow "$2" '
+    ($workflow.plan // null) as $plan
+    | if $plan == null or $plan.artifact_id == null then
+        [.tasks[] | select((.task | startswith("generated/") | not) and .document != null) | .task] as $documented
+        | if $documented == [] then []
+          else error("the workflow read gives no plan document, and the steps read gives a document to \($documented | tojson)") end
+      else
+        ($plan.tasks | if type == "array" then map(.id) else error("the workflow read gives no task list of its plan") end) as $ids
+        | {artifact_id: $plan.artifact_id, version: $plan.version} as $document
+        | [.tasks[] | select((.task | startswith("generated/") | not) and .document != null
+            and {artifact_id: .document.artifact_id, version: .document.version} == $document)] as $held
+        | if ($document.artifact_id | type) == "string" and ($ids | unique | length) == ($ids | length)
+            and ($held | map(.task) | unique | length) == ($held | length) and ($held | map(.task) | sort) == ($ids | sort) then $held
+          else error("the workflow read gives the plan \($document | tojson) the tasks \($ids | tojson), and the steps read gives that document to \($held | map(.task) | tojson)") end
+      end' <<<"$1"
+}
+
+
+document_blocks() {
+  local documents document answer all='[]'
+  documents=$(jq -c '[.tasks[].document | select(. != null) | {artifact_id, version}] | unique | .[]' <<<"$1") || return 1
+  while IFS= read -r document; do
+    [ -n "$document" ] || continue
+    answer=$(dispatch_get "artifacts/$(jq -r .artifact_id <<<"$document")/versions/$(jq -r .version <<<"$document")?blocks=true&task-identities=true") || return 1
+    all=$(jq -c --argjson all "$all" --argjson document "$document" '
+      if (.blocks | type) == "array" then $all + [$document + {blocks: [.blocks[] | {id, block_id, type, attributes}]}]
+      else error("Dispatch answered no blocks of \($document)") end' <<<"$answer") || return 1
+  done <<<"$documents"
+  printf '%s\n' "$all"
+}
 
 
 merges_of() {
-  jq -c '[.tasks[] | .task as $task | .steps[] | select(.kind == "merge" and .result == "passed")
-    | {task: $task, started_at, ended_at}]' <<<"$1"
+  local documents
+  documents=$(document_blocks "$1") || return 1
+  jq -c --argjson documents "$documents" '
+    ([$documents[].blocks[] | select(.type == "plan_task" and (.block_id // "") != "") | {key: .block_id, value: .id}] | from_entries) as $ids
+    | [.tasks[] | .task as $key | .steps[] | select(.kind == "merge" and .result == "passed")
+      | (($key | capture("^generated/merger/[0-9]+/(?<serves>.+)$") | .serves) // null) as $serves
+      | {task: (if $serves == null then $key else ($ids[$serves] // $key) end), key: $key, started_at, ended_at, repo, pull_request}]' <<<"$1"
 }
 
 
 task_pull() {
-  record "$1" | jq -r --arg task "$2" '([.tasks[]? | select(.id == $task) | .pullRequest.number] + [.pullRequests[]? | select(.task == $task) | .number])
-    | map(select(. != null)) | first // empty'
+  local steps merges
+  steps=$(dispatch_steps "$1") || return 1
+  merges=$(merges_of "$steps") || return 1
+  jq -r --arg task "$2" --arg repo "${repo:?}" --argjson merges "$merges" '
+    def here: (.repo // "" | ascii_downcase) == ($repo | ascii_downcase);
+    ([$merges[] | select(.task == $task and here) | .pull_request]
+      + ([.tasks[] | select(.task == $task) | .steps[] | select(here) | .pull_request] | reverse))
+    | map(select(. != null)) | first // empty' <<<"$steps"
+}
+
+
+worker_began() {
+  local session file first second stamps=''
+  session=$(jq -r '.session // empty' <<<"$1")
+  [[ $session =~ ^[A-Za-z0-9-]+$ ]] || { printf 'the run names no session: %s\n' "$1"; return 1; }
+  for file in "$profile_agent"/sessions/*/*_"$session".jsonl; do
+    [ -f "$file" ] || continue
+    first='' second=''
+    { IFS= read -r first && IFS= read -r second; } <"$file" || :
+    stamps+=$(jq -rn --arg first "$first" --arg second "$second" '
+      def line: try fromjson catch null;
+      def slot: type == "object" and .type == "title" and .v == 1 and (.title | type) == "string"
+        and (.updatedAt | type) == "string" and (.pad | type) == "string"
+        and ((has("source") | not) or .source == "auto" or .source == "user");
+      ($first | line) as $line
+      | if ($line | slot) then $second | line else $line end
+      | select(type == "object" and .type == "session" and (.timestamp | type) == "string") | .timestamp' 2>/dev/null)$'\n'
+  done
+  jq -c --arg stamps "$stamps" "$jq_time"'
+    [$stamps | split("\n")[] | select(. != "")] as $stamps
+    | if ($stamps | length) == 0 then error("no Oh My Pi session file of session \(.session) gives when its worker began")
+      else . + {began: ([.started_at, ($stamps | min_by(t))] | max_by(t))} end' <<<"$1" 2>&1
 }
 
 
@@ -436,20 +475,20 @@ task_pull() {
 
 plan_refusal() {
   claim_session_text "$1" architect 2>/dev/null |
-    jq -R -c 'fromjson? | select(.type == "message" and .message.role == "toolResult") | .message.content[]? | .text? // empty | select(test("PLAN_REFUSED"))' 2>/dev/null |
+    jq -R -c 'fromjson? | objects | select(.type == "message" and .message.role == "toolResult") | .message.content[]? | .text? // empty | select(test("PLAN_REFUSED"))' 2>/dev/null |
     sort -u || true
 }
 
 
 compare_holds() {
   local status
-  status=$(timeout 60 gh api "repos/$repo/compare/$1...$2" --jq .status) || return 1
+  status=$(timeout "$gh_seconds" gh api "repos/$repo/compare/$1...$2" --jq .status) || return 1
   [ "$status" = identical ] || [ "$status" = ahead ]
 }
 
 
 pull() {
-  timeout 60 gh api "repos/$repo/pulls/$1" --jq '{number, state, merged, merged_at, base: .base.ref, head: .head.ref, head_sha: .head.sha, merge_commit_sha}'
+  timeout "$gh_seconds" gh api "repos/$repo/pulls/$1" --jq '{number, state, merged, merged_at, base: .base.ref, head: .head.ref, head_sha: .head.sha, merge_commit_sha}'
 }
 
 
@@ -457,7 +496,7 @@ pull() {
 
 
 
-jq_time='def t: (capture("^(?<s>[0-9T:-]+)(?<f>\\.[0-9]+)?Z$") // error("not a time this proof reads: \(.)")) | ((.s + "Z") | fromdateiso8601) + ((.f // "0") | tonumber);'
+jq_time='def t: (capture("^(?<s>[0-9T:-]+)(?<f>\\.[0-9]+)?Z$") // error("not a time this proof reads: \(.)")) | ((.s + "Z") | fromdateiso8601) + (("0" + (.f // "")) | tonumber);'
 
 
 
@@ -546,7 +585,7 @@ issue_done() { dispatch_get "issues/$1" | jq -e '.status == "done"' >/dev/null |
 
 
 every_launch_endpoint_checked() {
-  [ -n "$(jq -R -r 'fromjson? | select(.msg == "supervise: launched") | .incarnation' "$evidence/logs/daemon.log")" ] ||
+  [ -n "$(jq -R -r 'fromjson? | objects | select(.msg == "supervise: launched") | .incarnation' "$evidence/logs/daemon.log")" ] ||
     fail "the daemon's log names no launch, so the watcher's record proves nothing"
   timeout_hook=report_unchecked_launches
   until_true 60 "every launched pane to be endpoint-checked" no_unchecked_launches
@@ -560,6 +599,8 @@ proof_prerequisites() {
   [ "${#role_environment_dropped[@]}" = 0 ] ||
     note "the caller's environment: the run dropped ${#role_environment_dropped[@]} variables its processes would otherwise inherit: ${role_environment_dropped[*]}"
   read_role_apps
+  read_proxy_transport
+  command -v openssl >/dev/null || fail "openssl is required: the run makes a throwaway key for its Dispatch's GitHub App"
   model_route=${LEGION_E2E_MODEL_ROUTE:-}
   case "$model_route" in
   gateway | key-file) ;;
@@ -591,48 +632,47 @@ proof_prerequisites() {
     [ -e "$release/$file" ] || fail "the release tree $release holds no $file, which the run builds or runs"
   done
   note "the release under test: $release at $release_commit${release_tags:+ (tags ${release_tags% })}; the harness: $root at $(git -C "$root" rev-parse HEAD)"
+  choose_rig_backend
   refuse_leftovers "$deployment_tag"
   for tool in go jq curl python3 tmux bun mise gh jj git; do command -v "$tool" >/dev/null || fail "$tool is required"; done
-  if ! command -v docker >/dev/null; then
-    command -v legion-testpg >/dev/null ||
-      fail "neither docker nor legion-testpg is on PATH: the rig's Postgres and NATS are docker containers, or, with no docker, a cluster of legion-testpg's and the nats-server packages/envoy pins, built for the run"
-    command -v psql >/dev/null || fail "psql is required with no docker: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
-  fi
+  require_postgres
   command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client every role's token_command runs, is required"
   [ "$model_route" != gateway ] || command -v hawk-token >/dev/null || fail "hawk-token is required under LEGION_E2E_MODEL_ROUTE=gateway"
   if [ "$model_route" = key-file ]; then
-    (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$work/agent-model-key")
-    [ -s "$work/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file) holds no key"
-    model_key_preflight "$model_base_url" "$work/agent-model-key" "$work/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file)"
-    rm -f "$work/agent-model-key"
+    (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$secrets/agent-model-key")
+    [ -s "$secrets/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file) holds no key"
+    model_key_preflight "$model_base_url" "$secrets/agent-model-key" "$secrets/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE ($agent_key_file)"
+    rm -f "$secrets/agent-model-key"
     note "the Oh My Pi agents' key from $agent_key_file: ${model_base_url:-Anthropic} accepts it"
   fi
   github_apps_client_preamble=$dispatch_broker_client_preamble
   write_role_apps
-  bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
+  bun_bin=$(pinned_bun "the run starts this checkout's scripts/e2e/lib/single-node-dispatch-github.ts and scripts/e2e/lib/github-relay.ts on it") || exit 1
   read_app_logins
   realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
   route_proof_human_gh
   require_proof_human
   note_github_route
-  gh repo view "$repo" --json name >/dev/null || fail "the driver's gh, the proof human's, cannot read $repo"
+  gh_bounded repo view "$repo" --json name >/dev/null || fail "the driver's gh, the proof human's, cannot read $repo: $(gh_said $?)"
 
 
   tmux_socket="$work/tmux/tmux-$(id -u)/legion-$ptoken"
   [ "${#tmux_socket}" -le 107 ] ||
     fail "the daemon's tmux socket $tmux_socket is ${#tmux_socket} bytes, past the 107 a socket path holds: run with a shorter TMPDIR"
-  mkdir -p "$state" "$work/xdg" "$work/tmux"
-  chmod 0700 "$state" "$work/xdg" "$work/tmux"
+  make_state_dir
+  mkdir -p "$work/xdg" "$work/tmux"
+  chmod 0700 "$work/xdg" "$work/tmux"
   make_omp_home "$omp_home"
   case "$model_route" in
   gateway)
-    key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$work/model-gateway-cache") ||
+    key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$secrets/model-gateway-cache") ||
       fail "the Oh My Pi agents' model route through the Hawk model gateway could not be installed (the reason is above)"
     ;;
   key-file)
     model_args=()
     [ -z "${LEGION_E2E_MODEL:-}" ] || model_args=(--model "$LEGION_E2E_MODEL")
-    key_command=$(bash "$root/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --key-dir "$work/model-gateway-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}" "${model_args[@]}") ||
+    key_command=$(bash "$root/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" \
+      --key-dir "$work/model-gateway-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}" "${model_args[@]}") ||
       fail "the Oh My Pi agents' model route through the key file could not be installed (the reason is above)"
     ;;
   esac
@@ -652,9 +692,8 @@ proof_rig() {
     head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/dispatch-token" &&
     printf 'Authorization: Bearer %s\n' "$(cat "$work/dispatch-token")" >"$work/dispatch-auth-header" &&
     printf 'X-Dispatch-User: %s\n' "$proof_human_user" >"$work/dispatch-human-header" &&
-    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token" &&
-    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
-  chmod 0600 "$work"/*token "$work"/*-header "$work/postgres-password"
+    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token")
+  chmod 0600 "$work"/*token "$work"/*-header
 
 
 
@@ -670,7 +709,7 @@ proof_rig() {
   fi
   (cd "$release/packages/envoy" && env -u GOWORK go build -o "$work/envoy-listener" ./cmd/listener &&
     env -u GOWORK go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
-    env -u GOWORK go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) >>"$evidence/logs/build.log" 2>&1 ||
+    env -u GOWORK go build $(nats_server_stamp .) -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) >>"$evidence/logs/build.log" 2>&1 ||
     fail "the release's listener, Dispatch or fixturebuckets did not build; see $evidence/logs/build.log"
   built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$release" "${legion_bins[@]}" "$work/envoy-listener" "$work/envoy-dispatch") ||
     fail "lib/built-from.sh could not say what the run built from $release"
@@ -678,35 +717,38 @@ proof_rig() {
   printf '%s\n' "release tree: $release" "release commit: $release_commit" "release tags: ${release_tags% }" "$built" >"$evidence/release.txt"
   start_postgres
   start_nats
-  note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_host:$port_nats"
-  provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
+  note "Postgres: $rig_postgres; NATS: $rig_nats, on $nats_host:$port_nats"
+  proof_fixture_buckets
 
 
-  (cd "$root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
-  [ "$release" = "$root" ] || (cd "$release" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
+  (cd "$release" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
   dispatch_identity_start
   dispatch_broker_start
 
 
   (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/github-webhook-secret")
-  ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$(<"$work/github-webhook-secret")" \
-    ENVOY_REVIEWER_APP_ID="${review_app_id:-$implement_app_id}" start_listener
+  start_proof_listener
+  start_dispatch_github
 
 
 
 
   start_dispatch
-  dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "${proof_name^} proof $project" '{key:$key,name:$name}')" >/dev/null
-  dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
+  dispatch_human POST /api/v2/projects "$(jq -cn --arg key "$project" --arg name "${proof_name^} proof $project" '{key:$key,name:$name}')" >/dev/null
+  dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null
   stop_pid "$dispatch_pid"
-  start_dispatch "DISPATCH_PARENT_STATUS_RULE_PROJECTS=$project"
+  start_proof_dispatch
   pin=$(<"$release/.omp-pin")
   plugin_omp=()
   [ -z "${LEGION_OMP_PATH:-}" ] || plugin_omp=(--omp-path "$LEGION_OMP_PATH")
   resolve_omp
 
-  envoy_manifest=$(bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$omp_home" --dest "$work/pi-envoy" "${plugin_omp[@]}")
-  manifest=$(bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion" "${plugin_omp[@]}")
+  envoy_manifest=$(
+    bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$omp_home" --dest "$work/pi-envoy" "${plugin_omp[@]}"
+  )
+  manifest=$(
+    bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion" "${plugin_omp[@]}"
+  )
   omp_exe=$(omp_program "$pin") || fail "the Oh My Pi the daemon would run for $pin is not one the kernel runs: $omp_exe"
   write_instructions
   # shellcheck disable=SC2119 # a proof on this rig gives its daemon no setting of its own
@@ -715,17 +757,9 @@ proof_rig() {
   set -m
   pane_watcher </dev/null &
   watcher_pid=$!
-  github_relay </dev/null &
-  relay_pid=$!
   set +m
-  if [ "$github_route" = proxy ]; then
-    grant_end=$(airlock_grant_end) || fail "$grant_end"
-    note "the daemon's airlock grant $(<"$work/airlock-grant") ends at $(date -u -d "@$grant_end" +%FT%TZ); the run ends its daemon and panes five minutes before it, or at the airlock's first refusal"
-    set -m
-    airlock_guard "$grant_end" </dev/null &
-    guard_pid=$!
-    set +m
-  fi
+  start_proof_relay
+  [ "$github_route" != proxy ] || guard_airlock_grant
   pass
 }
 
@@ -745,4 +779,27 @@ proof_verdict() {
   fi
   ok=1
   echo "$proof_name e2e: PASS"
+}
+
+# tree_close_judge STATE CHANGES ROOT DAEMON HOURS judges the daemon's state STATE right after the
+# root ROOT closed: its tree runs no more (treeRuns false, ROOT out of admission's trees), and it
+# lingers for HOURS, the rig's linger_hours, from the last done of ROOT that the daemon's session
+# DAEMON wrote in ROOT's status changes CHANGES. The daemon starts the linger when it reads that done
+# back, so the linger may start up to 300 s after the done's time in Dispatch, and never before it.
+# It prints why the close fails, or nothing.
+tree_close_judge() {
+  jq -rn --argjson state "$1" --argjson changes "$2" --arg root "$3" --arg daemon "$4" --argjson hours "$5" \
+    --argjson slack 300 "$jq_time"'
+    ($state.issues[$root]) as $issue
+    | ([$changes[] | select(.status == "done" and .actor.id == $daemon)] | last) as $done
+    | ($state.admission.trees // []) as $trees
+    | if $issue == null then "the daemon'\''s state holds no record of \($root)"
+      elif ($issue.treeRuns // false) or ($trees | index($root)) != null then
+        "\($root)'\''s tree still runs after its done: treeRuns \($issue.treeRuns // false), admission trees \($trees | tojson)"
+      elif $done == null then "\($root)'\''s status changes hold no done that the daemon (\($daemon)) wrote"
+      elif ($issue.lingerUntil // null) == null then
+        "the daemon'\''s record of \($root) holds no lingerUntil, though a closed root'\''s tree lingers for linger_hours (\($hours)) from its done at \($done.at)"
+      elif ((($issue.lingerUntil | t) - $hours * 3600 - ($done.at | t)) * 1000000 | round) as $gap | $gap < 0 or $gap > $slack * 1000000 then
+        "\($root)'\''s tree lingers until \($issue.lingerUntil), which is not \($hours) hours (linger_hours) from its done at \($done.at), up to \($slack) s later"
+      else empty end'
 }

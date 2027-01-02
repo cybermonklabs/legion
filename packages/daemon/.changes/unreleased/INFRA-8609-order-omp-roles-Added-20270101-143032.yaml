@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A project on Kubernetes can also run its planner, tester, reviewer and merger on Oh My Pi through the pod's launcher.
+  Name them in `acp_roles`. `worker_backends` needs no entry, because Oh My Pi is the default.
+  Each of them then reads its task with `dispatch task start`, and goes on in the conversation that it has, with the settings files that `role_config_files` gives it.
+  `codex_issues` must be empty only where `acp_roles` names `implementer`.
+  Nothing changes for a project without `acp_roles`.
+time: 2027-01-01T14:30:32Z
+custom:
+  Issue: INFRA-8609

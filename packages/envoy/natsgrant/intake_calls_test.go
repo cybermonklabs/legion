@@ -4,6 +4,7 @@ package natsgrant_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -14,11 +15,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/intake/bodies"
-	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func intakeTestGrant(p natsgrant.Permissions) testnats.Grant {
@@ -38,8 +38,9 @@ func intakeTestServer(t *testing.T) (*testnats.Granted, nats.JetStreamContext, s
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: bus.IntakeDeliveriesStream, Subjects: []string{bus.IntakeDeliverySubjects + ".>"}, Retention: nats.InterestPolicy, Storage: nats.FileStorage})
 	require.NoError(t, err)
-	for _, route := range []delivery.Route{delivery.GitHub, delivery.Slack} {
-		_, err = js.AddConsumer(bus.IntakeDeliveriesStream, &nats.ConsumerConfig{Durable: delivery.Durable(route), FilterSubject: delivery.Filter(route), AckPolicy: nats.AckExplicitPolicy})
+	for _, consumer := range topology.Intake(1)[0].Consumers {
+		config := consumer.Config
+		_, err = js.AddConsumer(bus.IntakeDeliveriesStream, &config)
 		require.NoError(t, err)
 	}
 	_, err = js.CreateObjectStore(&nats.ObjectStoreConfig{Bucket: bus.IntakeBodiesBucket, Storage: nats.FileStorage})
@@ -69,48 +70,40 @@ func intakeStartReads(t *testing.T, js nats.JetStreamContext) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
+func TestIntakeGrantLetsTheReceiverStoreDeliveriesOnTheHub(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, natsgrant.Permissions{
-		Publish: []string{
-			"envoy.intake.deliveries.>",
-			"$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES",
-			"$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",
-			"$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack",
-			"$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies",
-			"$JS.API.STREAM.MSG.GET.OBJ_envoy_intake_bodies",
-			"$JS.API.STREAM.PURGE.OBJ_envoy_intake_bodies",
-			"$O.envoy_intake_bodies.C.>", "$O.envoy_intake_bodies.M.>",
-		},
-		Subscribe: []string{"_INBOX_envoy._intake_receiver.>"},
-	}, natsgrant.IntakeReceiver(), "receiver must hold exactly its runtime calls")
 	server, admin, seed := intakeTestServer(t)
 	receiver, errs := intakeSeedConnection(t, server.URL(), seed, nats.CustomInboxPrefix(bus.IntakeReceiverInbox))
 	js, err := receiver.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	intakeStartReads(t, js)
-	bodyStore, err := bodies.Open(js, bus.IntakeBodiesBucket)
+	bodyStore, err := js.ObjectStore(bus.IntakeBodiesBucket)
 	require.NoError(t, err)
+	ctx := testwait.Context(t)
+	const name = "authorization-probe"
 	payload := bytes.Repeat([]byte("a nonempty body\n"), 50_000)
-	d := delivery.Delivery{Route: delivery.GitHub, SenderID: "receiver-deletes", Digest: strings.Repeat("a", 64)}
-	identity, err := d.Identity()
+	written, err := bodyStore.PutBytes(name, payload, nats.Context(ctx))
 	require.NoError(t, err)
-	name := delivery.ObjectName(identity, "attempt")
-	require.NoError(t, bodyStore.Put(testwait.Context(t), name, payload))
-	require.NoError(t, bodyStore.Delete(testwait.Context(t), name))
-	for _, route := range []delivery.Route{delivery.GitHub, delivery.Slack} {
-		d := delivery.Delivery{Route: route, SenderID: "example-sender", Digest: strings.Repeat("a", 64)}
-		identity, err := d.Identity()
+	require.Greater(t, written.Chunks, uint32(1))
+	bodyStream := "OBJ_" + bus.IntakeBodiesBucket
+	metaSubject := "$O." + bus.IntakeBodiesBucket + ".M." + base64.URLEncoding.EncodeToString([]byte(name))
+	meta, err := js.GetLastMsg(bodyStream, metaSubject, nats.Context(ctx))
+	require.NoError(t, err)
+	chunkSubject := "$O." + bus.IntakeBodiesBucket + ".C." + written.NUID
+	require.NoError(t, js.PurgeStream(bodyStream, &nats.StreamPurgeRequest{Subject: chunkSubject}))
+	require.NoError(t, js.PurgeStream(bodyStream, &nats.StreamPurgeRequest{Subject: metaSubject, Sequence: meta.Sequence + 1}))
+	bodyInfo, err := admin.StreamInfo(bodyStream)
+	require.NoError(t, err)
+	require.Zero(t, bodyInfo.State.Msgs)
+	for _, subject := range []string{"envoy.intake.deliveries.github.probe.attempt", "envoy.intake.deliveries.slack.probe.attempt"} {
+		ack, err := js.Publish(subject, []byte("stored delivery"), nats.Context(ctx))
 		require.NoError(t, err)
-		subject := delivery.Subject(identity, "attempt-1")
-		_, err = js.Publish(subject, []byte("stored delivery"), nats.Context(testwait.Context(t)))
-		require.NoError(t, err)
-		stored, err := admin.GetLastMsg(bus.IntakeDeliveriesStream, subject)
+		require.Equal(t, bus.IntakeDeliveriesStream, ack.Stream)
+		stored, err := admin.GetMsg(bus.IntakeDeliveriesStream, ack.Sequence)
 		require.NoError(t, err)
 		require.Equal(t, []byte("stored delivery"), stored.Data)
 	}
-	require.NoError(t, receiver.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, receiver.FlushWithContext(testnats.Context(t)))
 	select {
 	case err := <-errs:
 		t.Fatalf("the receiver's call was refused: %v", err)
@@ -126,7 +119,7 @@ func intakePublishRefused(t *testing.T, conn *nats.Conn, errs <-chan error, subj
 	body, err := json.Marshal(value)
 	require.NoError(t, err)
 	require.NoError(t, conn.Publish(subject, body))
-	require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 	for {
 		err := testwait.Receive(t, "a publish violation for "+subject, errs)
 		if errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), `Publish to "`+subject+`"`) {
@@ -178,10 +171,10 @@ func TestNeitherIntakeGrantCreatesOrChangesAStream(t *testing.T) {
 			}
 		}
 	}
-	for _, route := range []delivery.Route{delivery.GitHub, delivery.Slack} {
-		filter := delivery.Filter(route)
+	for _, consumer := range topology.Intake(1)[0].Consumers {
+		filter := consumer.Config.FilterSubject
 		stream := bus.IntakeDeliveriesStream
-		durable := delivery.Durable(route)
+		durable := consumer.Config.Durable
 		for _, suffix := range []string{
 			"CONSUMER.CREATE." + stream,
 			"CONSUMER.CREATE." + stream + ".stolen",
