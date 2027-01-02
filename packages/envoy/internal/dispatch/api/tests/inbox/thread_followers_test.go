@@ -405,6 +405,7 @@ func TestAFollowOfTheFixtureIsStoredAsTheCommandStoresIt(t *testing.T) {
 	root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
 	written := func(t *testing.T, session string) string {
 		t.Helper()
+		writesItself := len(session) <= graphstore.MaxAddressBytes
 		var rows string
 		if err := f.Database.Pool.QueryRow(t.Context(), `
 			with link as (
@@ -414,12 +415,12 @@ func TestAFollowOfTheFixtureIsStoredAsTheCommandStoresIt(t *testing.T) {
 				select node.* from graph_nodes node where node.kind = 'session' and node.id = $2
 			)
 			select jsonb_build_object(
-				'link', (select to_jsonb(link) - array['seq', 'at', 'who', 'source_event'] || jsonb_build_object('writer', `+store.TupleWriterSQL("link")+`) from link),
+				'link', (select to_jsonb(link) - array['seq', 'at', 'who', 'source_event'] || jsonb_build_object('writer', case when $3 then `+store.TupleWriterSQL("link")+` end) from link),
 				'node', (select to_jsonb(node) - array['made_at', 'source_event'] || jsonb_build_object('made with the link', node.made_at = link.at) from node, link),
 				'stated', (select jsonb_agg(to_jsonb(stated) - array['seq', 'at', 'who', 'source_event']
 				                            || jsonb_build_object('writer', `+store.TupleWriterSQL("stated")+`, 'stated with the link', stated.at = link.at) order by stated.kind)
 				           from link, graph_tuples stated where stated.from_kind = 'session' and stated.from_id = $2)
-			)::text`, root, session).Scan(&rows); err != nil {
+			)::text`, root, session, writesItself).Scan(&rows); err != nil {
 			t.Fatalf("read what the follow of %.40s wrote: %v", session, err)
 		}
 		return rows

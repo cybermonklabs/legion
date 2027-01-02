@@ -76,6 +76,7 @@ comment_deliveries
 comment_fallback_copies
 comment_list_marks
 comment_mentions
+comment_thread_follows
 comment_watermarks
 comments
 commit_holds

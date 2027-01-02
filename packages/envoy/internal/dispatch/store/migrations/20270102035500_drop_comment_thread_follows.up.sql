@@ -12,11 +12,15 @@
 set local lock_timeout = '500ms';
 lock table public.comments in access exclusive mode;
 lock table public.comment_thread_follows in access exclusive mode nowait;
+-- squawk-ignore ban-drop-function
 drop function public.comment_thread_follow_linked(public.comment_thread_follows);
 -- RELEASE_WITHOUT_THE_TABLE stopped using comment_thread_follows.
 -- squawk-ignore ban-drop-table
 drop table public.comment_thread_follows;
+-- squawk-ignore ban-drop-function
 drop function public.comment_thread_follows_link();
+-- squawk-ignore ban-drop-function
 drop function public.link_comment_thread_follow(uuid, text);
+-- squawk-ignore ban-drop-function
 drop function public.comment_thread_follows_row_security_stamp();
 delete from public.key_fills where table_name = 'comment_thread_follows';

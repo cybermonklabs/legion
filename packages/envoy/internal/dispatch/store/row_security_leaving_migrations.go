@@ -10,8 +10,6 @@ import (
 
 const threadFollowsLeaveMigration = "20270102034000_thread_follows_leave_the_key_fill"
 
-// droppedAfterLeaving holds each table that a migration dropped after it had left the key fill. like names a table whose rule
-// equals the one it had, and left the migration with which it left. The files before the drop still render it.
 var droppedAfterLeaving = map[string]struct{ like, left string }{
 	"comment_thread_follows": {like: "comment_mentions", left: threadFollowsLeaveMigration},
 }
