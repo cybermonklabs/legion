@@ -128,6 +128,7 @@ type Config struct {
 	FollowGiveUp          time.Duration
 	Logf                  func(format string, args ...any)
 	Activity              func(delta int)
+	IdleRelease           time.Duration
 }
 
 var _ command.Commander = (*Executor)(nil)
@@ -175,6 +176,7 @@ type Executor struct {
 	// instance is recorded before anything of that generation forks.
 	generationsMu sync.Mutex
 	generations   map[uuid.UUID]*sessionState
+	idle          map[uuid.UUID]idleEntry
 
 	mu               sync.Mutex
 	sessions         map[uuid.UUID]*session
@@ -310,6 +312,7 @@ func newWithLocks(cfg *Config, locks []lockedDirectory) (*Executor, error) {
 		return nil, err
 	}
 	e.followSessionEnds()
+	e.startIdleRelease()
 	return e, nil
 }
 
@@ -619,6 +622,8 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 	if err != nil {
 		return e.refuseStart(ctx, r, spec.Output, nil, err)
 	}
+	var exited <-chan struct{}
+	defer func() { e.releaseUseAfter(r.Session, gen, exited) }()
 	// A call's fork right is inside the reaper's generation, so the reaper must be the process
 	// that takes it. Until this executor hands the tool to its reaper, it refuses rather than
 	// forking the tool itself: a record that says a process came from the reaper when the
@@ -714,6 +719,7 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		e.cfg.Logf("executor: release %s: %v", r.Call, err)
 	}
 	e.follow(r.Session, r.Call, sup.exited)
+	exited = sup.exited
 	return nil
 }
 

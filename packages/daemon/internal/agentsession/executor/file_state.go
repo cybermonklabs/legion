@@ -24,6 +24,8 @@ type sessionLifecycle interface {
 	EndedOrSetAside(context.Context, []uuid.UUID) ([]uuid.UUID, error)
 }
 
+var _ sessionLifecycle = (*sessionlog.PG)(nil)
+
 func (e *Executor) followSessionEnds() {
 	log, ok := e.cfg.Log.(sessionLifecycle)
 	if !ok {
@@ -49,6 +51,9 @@ func (e *Executor) followSessionEnds() {
 			if err := e.sweepTold(log); err != nil && e.ctx.Err() == nil {
 				e.cfg.Logf("executor: scan ended and set-aside sessions: %v", err)
 			}
+			if err := e.sweepEndedGenerations(log); err != nil && e.ctx.Err() == nil {
+				e.cfg.Logf("executor: scan ended sessions that hold a reaper generation: %v", err)
+			}
 		}
 		refresh()
 		for {
@@ -58,6 +63,9 @@ func (e *Executor) followSessionEnds() {
 			case <-tick.C:
 				refresh()
 			case notice, ok := <-notices:
+				if ok && notice.Session != uuid.Nil {
+					e.nudgeIdle(notice.Session)
+				}
 				switch {
 				case !ok:
 					notices = nil
@@ -66,6 +74,7 @@ func (e *Executor) followSessionEnds() {
 				case notice.Ended:
 					e.removeFileState(notice.Session)
 					e.forgetSessions(notice.Session)
+					e.sessionEnded(notice.Session)
 				case notice.StateChanged:
 					e.forgetSessions(notice.Session)
 				}

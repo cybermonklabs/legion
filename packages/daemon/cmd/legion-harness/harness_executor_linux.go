@@ -66,8 +66,9 @@ func (f executorFlags) config(log *sessionlog.PG, id, token, cgroupRoot string, 
 		User:                 identity,
 		EnableToolNamespaces: true,
 		Resolve:              registry.Resolver(), Log: log, Start: procgroup.NoReaper,
-		Logf:     func(format string, args ...any) { logger.Warn(fmt.Sprintf(format, args...)) },
-		Activity: activity,
+		Logf:        func(format string, args ...any) { logger.Warn(fmt.Sprintf(format, args...)) },
+		Activity:    activity,
+		IdleRelease: executor.DefaultIdleRelease,
 	}, nil
 }
 

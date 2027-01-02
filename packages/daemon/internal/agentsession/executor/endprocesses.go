@@ -46,7 +46,13 @@ func (e *Executor) endProcesses(ctx context.Context, r command.EndProcesses) ([]
 		return nil, nil
 	}
 
-	gen := e.openGenerationOf(r.Session)
+	gen, err := e.holdGeneration(ctx, r.Session)
+	if err != nil {
+		return nil, err
+	}
+	if gen != nil {
+		defer e.releaseUse(r.Session, gen)
+	}
 	outcomes := make([]command.IncarnationOutcome, 0, len(owed))
 	for _, wait := range owed {
 		outcome, err := e.endOne(ctx, reporter, r, gen, wait)
@@ -66,7 +72,11 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 	// the executor that started it and keeps its own socket, so this executor tries to adopt it
 	// through that authenticated socket first. Only an incarnation whose reaper cannot be
 	// reached is reported lost, and lost is a fallback case, not the normal path.
-	if gen == nil || wait.Incarnation.Incarnation.String() != e.incarnation {
+	own := wait.Incarnation.Incarnation.String() == e.incarnation
+	if own && gen == nil {
+		return e.coverLost(ctx, r, wait)
+	}
+	if !own {
 		adopted, err := e.adopt(ctx, r.Session, wait)
 		switch {
 		case errors.Is(err, ErrNoReaperToAdopt):
@@ -155,19 +165,6 @@ func (g *generation) report(c reaper.Challenge, generation, requestSeq int64) (r
 		return reaper.Observation{}, command.ErrNoEvidence
 	}
 	return g.instance.Observe(c, generation, requestSeq)
-}
-
-// openGenerationOf is the generation this executor currently holds for a session, or nil.
-func (e *Executor) openGenerationOf(session uuid.UUID) *generation {
-	e.generationsMu.Lock()
-	state, held := e.generations[session]
-	e.generationsMu.Unlock()
-	if !held {
-		return nil
-	}
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	return state.gen
 }
 
 func pendingAt(status sessionlog.StopStatus, seq int64) bool {
