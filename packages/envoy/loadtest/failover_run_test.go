@@ -689,6 +689,7 @@ type databaseRead struct {
 	Commit     string    `json:"synchronous_commit"`
 	System     string    `json:"system_identifier"`
 	Address    string    `json:"address"`
+	ToReplay   *int64    `json:"wal_since_redo_bytes"`
 }
 
 type databaseReads struct {
@@ -736,6 +737,9 @@ func TestAFailoverRunNamesASecondStartAsNoFault(t *testing.T) {
 		t.Errorf("the run exited %d with %s (failed: %v, not judged: %v), want a pass", status, record.Verdict, record.Failures, record.Unjudged)
 	}
 	for i, path := range reads {
+		if log := path.Before.ToReplay; log == nil || *log <= 0 {
+			t.Errorf("path %d reads %v bytes of log since the last checkpoint's start before the failover, want those of the load's writes", i, log)
+		}
 		first, second := path.FirstGood.Started, path.WindowEnd.Started
 		if apart := second.Sub(first); !first.After(path.Before.Started) || apart < 27*time.Second || apart > failoverLimit {
 			t.Errorf("path %d: the server started at %s, %s and %s, want a new start at the first good answer and another 27 s or more after it", i, path.Before.Started, first, second)
