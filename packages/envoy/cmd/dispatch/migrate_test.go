@@ -734,12 +734,12 @@ const repairPlant = `
 	insert into issues (key, project_key, number, title, status, parent_key, created_by, rank)
 	values ('REL-2', 'REL', 2, 'An open child', 'todo', 'REL-1', '{"kind":"session","id":"old"}', 'V');
 	update issues set status = 'done', closed_at = now() where key = 'REL-1';
+	insert into asks (issue_key, author, question) values ('REL-1', '{"kind":"session","id":"old"}', 'Still needed?');
+	select by_hand.settle(id, 'resolved', null, jsonb_build_object(
+		'kind', 'withdrawn', 'reason', 'Withdrawn by the close of REL-1.',
+		'actor', jsonb_build_object('kind', 'user', 'id', 'operator@example.com'), 'at', now())) from asks where issue_key = 'REL-1';
 	with ask as (
-		insert into asks (issue_key, author, question, state, resolution)
-		values ('REL-1', '{"kind":"session","id":"old"}', 'Still needed?', 'resolved', jsonb_build_object(
-			'kind', 'withdrawn', 'reason', 'Withdrawn by the close of REL-1.',
-			'actor', jsonb_build_object('kind', 'user', 'id', 'operator@example.com'), 'at', now()))
-		returning id, issue_key, author, question, resolution
+		select id, issue_key, author, question, given.resolution from asks join ask_answers given on given.ask_id = id where issue_key = 'REL-1'
 	), bumped as (
 		update issues set last_seq = last_seq + 2, last_event_at = now(), last_event_at_seq = last_seq + 2
 		where key = 'REL-1' returning last_seq
