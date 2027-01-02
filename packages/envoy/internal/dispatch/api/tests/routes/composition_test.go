@@ -5,6 +5,7 @@ package routes_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -600,6 +601,49 @@ func TestAKeyedWriteIsHeldToItsModulesHooks(t *testing.T) {
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), colour) || (response.Header().Get("Idempotency-Replayed") == "?1") != sent.kept {
 			t.Errorf("a write sent %s answered %d %v %s, want the paint's 200, replayed: %t", sent.why, response.Code, response.Header(), response.Body, sent.kept)
 		}
+	}
+}
+
+// TestAPutAndADeleteThatHumaReadsRunOnceUnderOneKey: a PUT and a DELETE whose input Huma reads take an
+// Idempotency-Key as a row does. A repeat gets the first answer and the handler does not run, and a
+// request under another key runs it.
+func TestAPutAndADeleteThatHumaReadsRunOnceUnderOneKey(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			ran := 0
+			binding := routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+				operation.Huma.Method, operation.Policy.Versions = method, routing.OnlyV2
+			}), func(_ context.Context, in *testserver.PaintInput) (*testserver.PaintOutput, error) {
+				ran++
+				return &testserver.PaintOutput{Body: testserver.Paint{Colour: fmt.Sprintf("%s %d", in.Body.Colour, ran)}}, nil
+			}, routing.Hooks{
+				Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+			})
+			if at, _ := binding.Facts().At(2); at.Reader != routing.ReadByHuma {
+				t.Fatalf("the input of the %s has the reader %d, want Huma", method, at.Reader)
+			}
+			server := served(t, rig.Deps(), binding)
+			send := func(key string) *httptest.ResponseRecorder {
+				request := rig.Request(t, method, "/api/v2/projects/BRK/paints", testserver.Paint{Colour: "red"})
+				request.Header.Set("Idempotency-Key", method+"-"+key)
+				response := httptest.NewRecorder()
+				server.ServeHTTP(response, request)
+				return response
+			}
+			first, again := send("one"), send("one")
+			if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), `"colour":"red 1"`) {
+				t.Fatalf("the first %s answered %d %s, want the 200 of its first run", method, first.Code, first.Body)
+			}
+			if ran != 1 || again.Code != first.Code || again.Body.String() != first.Body.String() || again.Header().Get("Idempotency-Replayed") != "?1" {
+				t.Errorf("the %s sent again under its key ran the handler %d times and answered %d %v %s, want one run and the first answer, replayed", method, ran, again.Code, again.Header(), again.Body)
+			}
+			ran = 1
+			if other := send("two"); ran != 2 || !strings.Contains(other.Body.String(), `"colour":"red 2"`) {
+				t.Errorf("the %s under another key answered %d %s, want the answer of a run of its own", method, other.Code, other.Body)
+			}
+		})
 	}
 }
 
