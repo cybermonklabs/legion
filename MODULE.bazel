@@ -524,6 +524,16 @@ change_base(
     ],
 )
 
+# Nothing here reads this one. ci reads the graph of the change base too, and check_modules reads it
+# there. The next change can delete it.
+change_base(
+    name = "dispatch_modules_base",
+    paths = [
+        ".dependency-cruiser-known-feature-cycles.json",
+        ".dependency-cruiser-known-violations.json",
+    ],
+)
+
 # Every file that the readers of packages/dispatch/web/scripts/ratchets/readers/ and
 # //packages/dispatch:check_modules read at the base. An archive, since packages/dispatch,
 # packages/proof-editor and tools/moves/registry hold BUILD files.
