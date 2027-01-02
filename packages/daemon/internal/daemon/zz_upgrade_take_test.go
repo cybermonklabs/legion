@@ -129,6 +129,9 @@ type lineTakeRun struct {
 	booted    time.Time
 	contract  int
 	callsRead int
+	boots     int
+	numbers   map[string]int
+	outside   bool
 	launches  []*lineTakeLaunch
 	processes map[claim.Token]string
 	gone      map[string]bool
@@ -623,6 +626,7 @@ func (k *lineTakeRun) boot() {
 	if k.before != nil {
 		k.before()
 	}
+	r.tune = func(*overrides) { k.numberApart() }
 	r.boot()
 	k.booted = time.Now()
 	signed := r.cfg
@@ -630,6 +634,37 @@ func (k *lineTakeRun) boot() {
 	k.client = typedPlanDispatchClient(t, signed)
 	k.contract = r.d.claim(claim.Token(facts.Token)).PluginContract
 }
+
+// numberApart makes the processes of this boot bear other numbers than the old daemon's and those of an earlier boot:
+// the stand-in runtime counts from one again, and takes a new process of a claim for its stopped one of the same number.
+func (k *lineTakeRun) numberApart() {
+	if k.numbers == nil {
+		k.numbers = map[string]int{}
+		old := textRows(k.t, k.r.st.Pool(), `select token || ' ' || (locator->>'incarnation') from claims where locator is not null and $1 <> '' order by token`, k.r.key)
+		for _, number := range old {
+			k.numbers[number] = 0
+		}
+		k.note("NUMBERS of the old daemon's processes: %q", old)
+	}
+	k.boots++
+	for range 100 * k.boots {
+		if _, err := k.r.rt.Spawn(context.Background(), runtime.SpawnSpec{Claim: lineNumbering}); err != nil {
+			k.t.Fatal(err)
+		}
+	}
+}
+
+// born takes down a process that is served, and refuses a number that the old daemon or an earlier boot gave the same claim.
+func (k *lineTakeRun) born(number string) {
+	boot, taken := k.numbers[number]
+	if taken && boot != k.boots {
+		k.check("each-process-bears-a-number-of-its-own", false, "%s of boot %d was a process of boot %d", number, k.boots, boot)
+	}
+	k.numbers[number] = k.boots
+	k.say("NUMBER %s in boot %d", number, k.boots)
+}
+
+const lineNumbering claim.Token = "legion-stand-in-numbering"
 
 func (k *lineTakeRun) head() string {
 	if len(k.facts.Heads) == 0 {
@@ -745,6 +780,9 @@ func (k *lineTakeRun) observe() {
 func (k *lineTakeRun) readCalls() {
 	calls := k.r.rt.Calls()
 	for _, call := range calls[k.callsRead:] {
+		if call.Spec.Claim == lineNumbering {
+			continue
+		}
 		switch call.Method {
 		case "Spawn", "Resume":
 			l := &lineTakeLaunch{method: call.Method, spec: call.Spec, seen: k.since(), session: strings.TrimSuffix(filepath.Base(call.Spec.ResumeSessionFile), ".jsonl")}
@@ -865,6 +903,7 @@ func (k *lineTakeRun) serve(l *lineTakeLaunch) string {
 		return fmt.Sprintf("the runtime reads its process %q, %v", seen.Kind, err)
 	}
 	k.processes[spec.Claim] = stored.Locator.Incarnation
+	k.born(string(spec.Claim) + " " + stored.Locator.Incarnation)
 	if status, body := l.c.requestReady(spec.Generation); status != http.StatusNoContent {
 		return fmt.Sprintf("its ready is answered %d %.300s", status, body)
 	}
@@ -1331,7 +1370,7 @@ func (k *lineTakeRun) settle() {
 		}
 	}
 	imported, err := store.ReadTaskWorkflowImport(context.Background(), k.r.st.Pool(), k.r.key)
-	k.check("import-sealed", err == nil && imported.Imported, "the import of %s is sealed %t, %v", k.r.key, imported.Imported, err)
+	k.check("import-sealed", err == nil && imported.Imported != k.outside, "the import of %s is sealed %t, %v", k.r.key, imported.Imported, err)
 }
 
 func (k *lineTakeRun) finish() {

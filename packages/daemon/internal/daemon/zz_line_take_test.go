@@ -185,13 +185,20 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 		}
 		return done
 	})
-	k.check("imported", imported, "Dispatch took the old work of %s: %t", k.r.key, imported)
+	k.outside = slices.Contains([]string{"backlog", "todountaken"}, k.stands)
+	if k.outside {
+		k.check("work-out-of-the-workflow-is-not-imported", !imported, "Dispatch took the old work of %s: %t", k.r.key, imported)
+	} else {
+		k.check("imported", imported, "Dispatch took the old work of %s: %t", k.r.key, imported)
+	}
 	for line := range strings.Lines(k.r.logs.String()) {
 		if strings.Contains(line, "without a standing result") {
 			k.note("IMPORT GAP %s", strings.TrimSpace(line))
 		}
 	}
-	k.carried("just after the import")
+	if !k.outside {
+		k.carried("just after the import")
+	}
 	switch {
 	case merges:
 		if restart == "retro" {
@@ -278,7 +285,9 @@ func (k *lineTake) early(paused bool) {
 	if paused {
 		k.watch(75*time.Second, never)
 		k.show("75 seconds after the import, in the pause")
-		k.carried("75 seconds after the import, in the pause")
+		if !k.outside {
+			k.carried("75 seconds after the import, in the pause")
+		}
 		k.check("nothing-starts-in-the-pause", len(k.launches) == 0 && len(k.prompts) == 0, "%d prompts, launches %s", len(k.prompts), k.launchesFrom(0))
 		status, body := k.r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true)
 		k.check("the-project-is-resumed", status == http.StatusOK, "%d %.400s", status, body)
@@ -289,7 +298,9 @@ func (k *lineTake) early(paused bool) {
 	}
 	k.watch(150*time.Second, never)
 	k.show("150 seconds after " + from)
-	k.carried("150 seconds after " + from)
+	if !k.outside {
+		k.carried("150 seconds after " + from)
+	}
 	k.note("STARTS after %s: %s", from, k.launchesFrom(0))
 	for _, l := range k.launches {
 		told := slices.ContainsFunc(k.prompts, func(p lineTakePrompt) bool { return p.token == string(l.spec.Claim) && p.at >= l.seen })
@@ -302,11 +313,12 @@ func (k *lineTake) early(paused bool) {
 		k.r.personMoves("todo", "issue.updated")
 		k.watch(150*time.Second, never)
 		k.show("150 seconds after the move to todo")
-		k.carried("150 seconds after the move to todo")
 		k.note("STARTS after the move to todo: %s", k.launchesFrom(0))
+		k.ownerAlone()
 		return
 	}
 	if k.stands == "todountaken" {
+		k.ownerAlone()
 		return
 	}
 	open := map[string]lineRun{}
@@ -688,4 +700,19 @@ func (k *retroRun) ask(when string) string {
 	}
 	k.note("CLOSE ASKED with the daemon's own client %s: %.700s", when, answer)
 	return answer
+}
+
+// ownerAlone holds an issue that a person moved back to todo to what the old release does with it: its architect
+// alone goes on, once, in its old conversation.
+func (k *lineTake) ownerAlone() {
+	var others []string
+	owner := 0
+	for _, l := range k.launches {
+		if string(l.spec.Role) == string(claim.RoleArchitect) && l.method == "Resume" && !strings.HasPrefix(l.session, "ses_fresh_") {
+			owner++
+		} else {
+			others = append(others, l.String())
+		}
+	}
+	k.check("after-the-todo-the-owner-alone-goes-on", owner == 1 && len(others) == 0, "the architect resumed %d times; other starts %q", owner, others)
 }
