@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { startBroker } from "./lib/agent-broker";
-import { type Cluster, startCluster } from "./lib/agent-system/cluster";
+import { type Cluster, contextName, startCluster } from "./lib/agent-system/cluster";
 import { daemonName, namespace, startDaemon } from "./lib/agent-system/daemon";
 import { doorsOver, planDoors, startDoors } from "./lib/agent-system/doors";
 import { githubNames, startGithub } from "./lib/agent-system/github";
@@ -289,6 +289,7 @@ async function start() {
       ...cluster.env,
       PATH: `${bin}:${process.env.PATH}`,
       AGENT_STAGING: join(import.meta.dir, "agent-staging.ts"),
+      AGENT_STAGING_CONTEXT: contextName,
       AGENT_STAGING_NAMESPACE: namespace,
       AGENT_STAGING_DAEMON: daemonName,
       AGENT_STAGING_DISPATCH_HOST: dispatchName,
