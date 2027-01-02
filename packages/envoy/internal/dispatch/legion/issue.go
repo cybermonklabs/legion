@@ -14,7 +14,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -421,52 +420,8 @@ func ReadIssue(ctx context.Context, db Queryer, project, key string) (IssueCurre
 	return current, nil
 }
 
-// ClaimRecord is what Dispatch holds of one role's claim on an issue (ReadClaimRecord).
-type ClaimRecord struct {
-	IssueHeld   bool
-	Claimed     bool
-	DaemonNamed bool
-	DaemonToken string
-}
-
 func daemonTokenSQL(alias string) string {
 	return `regexp_replace(lower(` + alias + `.value->>'project'), '[^a-z0-9]', '', 'g')`
-}
-
-// ReadClaimRecord reads what Dispatch holds of role's claim on issue key: whether it holds the
-// issue, whether the issue's project names a Legion daemon (legion_settings), whether that daemon
-// recorded a claim of the role on the issue, and the Legion project token the daemon reports
-// (daemonTokenSQL). An issue Dispatch holds no row of reads as the zero ClaimRecord. The claim and
-// the token are read only where the issue's Dispatch project (issues.project_key) names a Legion
-// daemon: the rows an earlier daemon left in legion_current are no daemon's state now, as one
-// issue's own Legion read takes them (api/issues/legion_issue.go's readLegionIssue), so an issue of a
-// project that names no daemon reads as held, with no daemon, no claim and no token. It is one
-// statement over the issue's row, its project's setting, the issue's legion_current row of the
-// role and the project's settings row, so all of them answer one moment with no transaction of its
-// own.
-func ReadClaimRecord(ctx context.Context, db store.Queryer, key, role string) (ClaimRecord, error) {
-	var record ClaimRecord
-	var token *string
-	err := db.QueryRow(ctx, `
-		select s.project is not null, c.field is not null, `+daemonTokenSQL("st")+`
-		from issues i
-		left join legion_settings s on s.project = i.project_key
-		left join legion_current c on c.project = s.project and c.issue_key = i.key and c.field = $2
-		left join legion_current st on st.project = s.project and st.issue_key = $3 and st.field = $4
-		where i.key = $1
-	`, key, ClaimFieldPrefix+role, AdmissionKey, FieldSettings).
-		Scan(&record.DaemonNamed, &record.Claimed, &token)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ClaimRecord{}, nil
-	}
-	if err != nil {
-		return ClaimRecord{}, fmt.Errorf("read the %s claim of %s: %w", role, key, err)
-	}
-	record.IssueHeld = true
-	if token != nil {
-		record.DaemonToken = *token
-	}
-	return record, nil
 }
 
 // ControllerProject reads which Dispatch project the controller of the Legion project token
@@ -485,7 +440,7 @@ func ControllerProject(ctx context.Context, db store.Queryer, token string) (pro
 
 // controllerProjectSQL is the key of the Dispatch project that the controller of the Legion project
 // token in the SQL expression part works for, or null where Dispatch holds none. It is the one rule a
-// workflow token's project part is held to (ClaimRecord's DaemonToken): the project whose Legion
+// workflow token's project part is held to (HeldRoleProjectSQL): the project whose Legion
 // daemon (legion_settings) reports that token (daemonTokenSQL), and a project that names no daemon
 // gets no project-part check, so where no daemon reports the token it is the project that names no
 // daemon and whose key the token spells. A project whose daemon has reported no token, or another
@@ -506,25 +461,61 @@ func upperSQL(text string) string {
 	return `translate(` + text + `, 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')`
 }
 
-// HeldRoleProject reads whether token is a Legion role that Dispatch holds, and the Dispatch project it is a role of. A project
-// controller's token (legion-<project>-controller) is held where Dispatch holds a project the token's project part names, and is
-// that project's (ControllerProject). A workflow token (legion-<project>-<issue>-<role>) is its issue's project's, and is held where
-// Dispatch holds that issue, where its project part is the token that the project's daemon reports if the project names a
-// daemon (ClaimRecord's DaemonToken), and where its role is one of Legion's six or one the daemon recorded a claim of on the
-// issue. Any other token is no Legion role, and reads as not held, with no project.
+// lowerSQL lower-cases the SQL text expression text the same in every locale.
+func lowerSQL(text string) string {
+	return `translate(` + text + `, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
+}
+
+// claimTokenSQL is legionclaim.CutClaimToken in SQL: the workflow token in the SQL text expression token cut into its project
+// part, its issue's project part, its issue's number and its role, as a text array, or null where token is no workflow token.
+func claimTokenSQL(token string) string {
+	return `(select cut.claim from regexp_match(` + token + `, '^legion-([a-z0-9]+)-([a-z][a-z0-9]*)-([0-9]+)-([a-z][a-z0-9-]{0,31})$') as cut(claim)
+		where (cut.claim)[4] <> 'controller')`
+}
+
+// HeldRoleProject reads whether token is a Legion role that Dispatch holds, and the Dispatch project it is a role of
+// (HeldRoleProjectSQL). A token that is no Legion role Dispatch holds reads as not held, with no project.
 func HeldRoleProject(ctx context.Context, db store.Queryer, token string) (project string, held bool, err error) {
-	if part, controller := legionclaim.CutControllerToken(token); controller {
-		return ControllerProject(ctx, db, part)
+	var named *string
+	if err = db.QueryRow(ctx, `select `+HeldRoleProjectSQL("$1::text"), token).Scan(&named); err != nil {
+		return "", false, fmt.Errorf("read whether Dispatch holds the Legion role %s: %w", token, err)
 	}
-	part, issue, role, workflow := legionclaim.CutClaimToken(token)
-	if !workflow {
+	if named == nil {
 		return "", false, nil
 	}
-	record, err := ReadClaimRecord(ctx, db, issue, role)
-	if err != nil {
-		return "", false, err
-	}
-	project, _ = contracts.IssueProject(issue)
-	return project, record.IssueHeld && (!record.DaemonNamed || record.DaemonToken == part) &&
-		(record.Claimed || slices.Contains(legionclaim.Roles, role)), nil
+	return *named, true, nil
+}
+
+// HeldRoleProjectSQL is the key of the Dispatch project whose Legion role the token in the SQL text expression token is, or null
+// where it is no Legion role that Dispatch holds. A project controller's token (legion-<project>-controller) is held where
+// Dispatch holds a project its project part names, and is that project's (controllerProjectSQL). A workflow token
+// (legion-<project>-<issue>-<role>) is its issue's project's, and is held where Dispatch holds that issue, where its project part
+// is the token that the daemon of the issue's project reports if that project names a daemon (legion_settings, daemonTokenSQL),
+// and where its role is one of Legion's six (legionclaim.Roles) or one the daemon recorded a claim of on the issue. The claim and
+// the token are read only where the issue's Dispatch project (issues.project_key) names a daemon: the rows an earlier daemon left
+// in legion_current are no daemon's state now, as one issue's own Legion read takes them (api/issues/legion_issue.go's
+// readLegionIssue). Any other token is no Legion role. It is one statement, so every row it reads answers one moment.
+func HeldRoleProjectSQL(token string) string {
+	return `(select case
+		when named.controller is not null then ` + controllerProjectSQL("named.controller") + `
+		when named.claim is not null then (
+			select ` + upperSQL("(named.claim)[2]") + ` from issues i
+			left join legion_settings s on s.project = i.project_key
+			left join legion_current c on c.project = s.project and c.issue_key = i.key and c.field = '` + ClaimFieldPrefix + `' || (named.claim)[4]
+			left join legion_current st on st.project = s.project and st.issue_key = '` + AdmissionKey + `' and st.field = '` + FieldSettings + `'
+			where i.key = ` + upperSQL("(named.claim)[2]") + ` || '-' || (named.claim)[3]
+			  and (s.project is null or ` + daemonTokenSQL("st") + ` = (named.claim)[1])
+			  and (c.field is not null or (named.claim)[4] = any(array['` + strings.Join(legionclaim.Roles, `', '`) + `'])))
+		end
+		from (select substring(` + token + ` from '^legion-([a-z0-9]+)-controller$') as controller, ` + claimTokenSQL(token) + ` as claim) named)`
+}
+
+// HeldRoleTokenSQL is the token in the SQL text expression token spelt with the key, in lower case, of the Dispatch project whose
+// Legion role it is (HeldRoleProjectSQL): legion-<key>-<issue>-<role> for a role of an issue, and legion-<key>-controller for a
+// project's controller. It is null where token is no Legion role that Dispatch holds.
+func HeldRoleTokenSQL(token string) string {
+	return `(select 'legion-' || ` + lowerSQL("held.project") + ` ||
+			coalesce('-' || (held.claim)[2] || '-' || (held.claim)[3] || '-' || (held.claim)[4], '-controller')
+		from (select ` + HeldRoleProjectSQL(token) + ` as project, ` + claimTokenSQL(token) + ` as claim) held
+		where held.project is not null)`
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -78,7 +79,12 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 	if end.Known.Own {
 		told.Reason = end.Known.Why
 	}
-	otherProject := roleOfAnotherProject(end.Role, sent.project)
+	sight, err := core.RoleSights(ctx, tx, []string{"role:" + end.Role})
+	if err != nil {
+		return nil, fmt.Errorf("read the Dispatch project of role %s: %w", end.Role, err)
+	}
+	seen := strings.TrimPrefix(sight("role:"+end.Role), "role:")
+	otherProject := roleOfAnotherProject(seen, sent.project)
 	var senders []model.Actor
 	if sent.limited || otherProject {
 		if senders, err = readUndeliveredSenders(ctx, tx, end); err != nil {
@@ -86,7 +92,7 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 		}
 	}
 	if otherProject {
-		hidden, err := roleHiddenFromASender(ctx, tx, end.Role, senders)
+		hidden, err := roleHiddenFromASender(ctx, tx, seen, senders)
 		switch {
 		case err != nil:
 			return nil, fmt.Errorf("read what those who sent what was undelivered to role %s see: %w", end.Role, err)
@@ -116,6 +122,7 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 
 // roleOfAnotherProject says whether role's name gives another project than project. A comment is stored
 // once for everybody who reads its issue or document, and some of them may not see the other project.
+// The caller gives role as core.RoleSights spells it, so a role that Dispatch holds gives its own project.
 func roleOfAnotherProject(role, project string) bool {
 	return slices.ContainsFunc(legionclaim.RoleProjects(role), func(named string) bool { return named != project })
 }
@@ -133,7 +140,7 @@ func readUndeliveredSenders(ctx context.Context, tx pgx.Tx, end rolesend.End) ([
 }
 
 // roleHiddenFromASender says whether one of senders may not see a project that the role's name gives. A comment about the
-// delivery would tell them whether anybody holds the role (access.ReadsDelivery).
+// delivery would tell them whether anybody holds the role (access.ReadsDelivery). The caller gives role as core.RoleSights spells it.
 func roleHiddenFromASender(ctx context.Context, tx pgx.Tx, role string, senders []model.Actor) (bool, error) {
 	for _, sender := range senders {
 		if sender.Kind == "system" {

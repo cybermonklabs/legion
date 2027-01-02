@@ -278,12 +278,23 @@ func (s *Server) readContent(ctx context.Context, viewer model.Viewer, page []ev
 	caller, _ := model.SocketReader(ctx)
 	places := make(map[int64]int, len(page))
 	var asReader, asOwner []int64
+	relayedEvents := make([]model.Event, 0, len(page))
+	for _, relayed := range page {
+		relayedEvents = append(relayedEvents, relayed.Event)
+	}
+	spelling := func(target string) string { return target }
+	if !access.SeesEveryRow(viewer) {
+		var err error
+		if spelling, err = core.ReceiptSights(ctx, s.Database(), relayedEvents); err != nil {
+			return err
+		}
+	}
 	for index, relayed := range page {
 		event, held := relayed.Event, relayed.Encoded != nil
 		switch {
 		case access.SeesEveryRow(viewer), !held && givenPastTheRowRules(caller, viewer, event):
 			asOwner = append(asOwner, event.ID)
-		case held && (event.Type == model.ControllerFeedEventType || givenPastTheRowRules(caller, viewer, event) || seesEvent(caller, viewer, event) == eventHidden):
+		case held && (event.Type == model.ControllerFeedEventType || givenPastTheRowRules(caller, viewer, event) || seesEvent(caller, viewer, event, spelling) == eventHidden):
 			continue
 		default:
 			asReader = append(asReader, event.ID)
@@ -466,6 +477,17 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 	caller, _ := model.SocketReader(d.ctx)
 	_, _, personJudged := directConversationReader(caller)
 	seesAll := access.SeesEveryRow(d.viewer)
+	spelling := func(target string) string { return target }
+	if !seesAll {
+		relayed := make([]model.Event, 0, len(page))
+		for _, event := range page {
+			relayed = append(relayed, event.Event)
+		}
+		var err error
+		if spelling, err = core.ReceiptSights(d.ctx, d.server.Database(), relayed); err != nil {
+			return nil, err
+		}
+	}
 	var hidden, asked []int64
 	var written []time.Time
 	for _, relayed := range page {
@@ -475,7 +497,7 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 		case relayed.Encoded == nil, event.Type == model.ControllerFeedEventType:
 			sight = eventHidden
 		case !seesAll:
-			sight = seesEvent(caller, d.viewer, event)
+			sight = seesEvent(caller, d.viewer, event, spelling)
 		}
 		switch {
 		case sight == eventHidden:
@@ -545,11 +567,11 @@ const (
 
 var personalEventTypes = []string{model.UserStateUpdatedEventType, model.UserThreadStateUpdatedEventType}
 
-func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) eventSight {
+func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event, spelling func(string) string) eventSight {
 	if !store.JudgesEventType(event.Type) {
 		return eventAsked
 	}
-	if !core.ReadsReceipt(viewer, event) {
+	if !core.ReadsReceipt(viewer, event, spelling) {
 		return eventHidden
 	}
 	switch event.Type {
