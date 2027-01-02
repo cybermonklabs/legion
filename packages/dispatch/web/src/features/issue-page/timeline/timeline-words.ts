@@ -124,14 +124,25 @@ export const TIMELINE_WORDS = {
   milestone_first_said: (day: string) => ` first said ${day}.`,
   milestone_expected_passed: (day: string) => ` Expected ${day}, not done.`,
   milestone_no_estimate: " No estimate.",
-  milestone_tasks_point: (day: string) => `Its tasks point to ${day}.`,
+  milestone_tasks_point: (day: string, none: number) =>
+    none === 0
+      ? `Its tasks point to ${day}.`
+      : `Its tasks point to ${day}; ${none} ${none === 1 ? "task has" : "tasks have"} no date.`,
+  milestone_forecast_late: (day: string) => ` Its tasks point to ${day}.`,
   milestone_estimate_set_by: (who: string, day: string) => `Estimate set by ${who} on ${day}.`,
   milestone_waits_more: (names: readonly string[], more: number) =>
-    more > 0
-      ? `Waits for ${names.join(", ")} and ${more} more.`
-      : `Waits for ${names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`}.`,
+    names.length === 0
+      ? `Waits for ${more} ${more === 1 ? "issue" : "issues"} not shown.`
+      : more > 0
+        ? `Waits for ${names.join(", ")} and ${more} more.`
+        : `Waits for ${names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`}.`,
   milestone_issues: "Issues:",
   milestone_issues_more: (more: number) => `and ${more} more`,
+  milestone_issues_hidden: (count: number) =>
+    count === 1 ? "1 issue not shown" : `${count} issues not shown`,
+  milestone_asks_hidden: (count: number) =>
+    count === 1 ? "1 question not shown" : `${count} questions not shown`,
+  milestones_unreadable: "The milestones could not be read.",
   milestone_member_closed: (day: string) => `closed ${day}`,
   milestone_no_end: (unseen: number) =>
     unseen > 0

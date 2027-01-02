@@ -42,10 +42,19 @@ interface WordPiece {
   readonly tone?: "failed" | "quiet";
 }
 
+function certainForecast(item: MilestoneItem): number | undefined {
+  const state = item.standing.state;
+  return state.kind === "open" && state.finish?.lateness === "late" ? state.finish.at : undefined;
+}
+
 function pastDue(item: MilestoneItem, now: number): boolean {
   const due = item.standing.due;
   if (due === undefined || !lateAfterDue(item.standing)) return false;
-  return now > due || (item.estimate !== undefined && item.estimate.at > due);
+  return (
+    now >= due ||
+    (item.estimate !== undefined && item.estimate.at >= due) ||
+    certainForecast(item) !== undefined
+  );
 }
 
 export function milestonePieces(item: MilestoneItem, frame: Frame): readonly WordPiece[] {
@@ -59,7 +68,9 @@ export function milestonePieces(item: MilestoneItem, frame: Frame): readonly Wor
     state.kind === "empty" &&
     estimate === undefined &&
     item.members.length === 0 &&
+    item.membersMore === 0 &&
     item.waitsFor.length === 0 &&
+    item.waitsMore === 0 &&
     standing.due === undefined
   ) {
     return [{ text: TIMELINE_WORDS.milestone_empty }];
@@ -71,18 +82,27 @@ export function milestonePieces(item: MilestoneItem, frame: Frame): readonly Wor
       : pastDue(item, frame.now)
         ? { text: TIMELINE_WORDS.milestone_late(due), tone: "failed" }
         : { text: TIMELINE_WORDS.milestone_due(due) };
-  if (estimate === undefined) return [lead, { text: TIMELINE_WORDS.milestone_no_estimate }];
-  const day = frame.day(estimate.at);
-  if (estimate.at <= frame.now) {
-    return [lead, { text: TIMELINE_WORDS.milestone_expected_passed(day), tone: "failed" }];
-  }
-  const first = estimate.firstAt === undefined ? undefined : frame.day(estimate.firstAt);
-  return first === undefined || first === day
-    ? [lead, { text: TIMELINE_WORDS.milestone_expected(day) }]
+  const forecast = certainForecast(item);
+  const pieces = ((): readonly WordPiece[] => {
+    if (estimate === undefined) return [lead, { text: TIMELINE_WORDS.milestone_no_estimate }];
+    const day = frame.day(estimate.at);
+    if (estimate.at <= frame.now) {
+      return [lead, { text: TIMELINE_WORDS.milestone_expected_passed(day), tone: "failed" }];
+    }
+    const firstAt = estimate.firstAt;
+    return firstAt === undefined || frame.sameDay(firstAt, estimate.at)
+      ? [lead, { text: TIMELINE_WORDS.milestone_expected(day) }]
+      : [
+          lead,
+          { text: TIMELINE_WORDS.milestone_expected_moved(day) },
+          { text: TIMELINE_WORDS.milestone_first_said(frame.day(firstAt)), tone: "quiet" },
+        ];
+  })();
+  return forecast === undefined
+    ? pieces
     : [
-        lead,
-        { text: TIMELINE_WORDS.milestone_expected_moved(day) },
-        { text: TIMELINE_WORDS.milestone_first_said(first), tone: "quiet" },
+        ...pieces,
+        { text: TIMELINE_WORDS.milestone_forecast_late(frame.day(forecast)), tone: "failed" },
       ];
 }
 
@@ -123,7 +143,15 @@ function Facts({ frame, item }: { frame: Frame; item: MilestoneItem }) {
   );
 }
 
-function Member({ frame, member }: { frame: Frame; member: MilestoneMember }) {
+function Member({
+  frame,
+  member,
+  tabbable,
+}: {
+  frame: Frame;
+  member: MilestoneMember;
+  tabbable: boolean;
+}) {
   const href = childIssueHref(member.key);
   const closed = instant(member.closed_at);
   return (
@@ -133,7 +161,7 @@ function Member({ frame, member }: { frame: Frame; member: MilestoneMember }) {
       ) : (
         <Link
           className={`rounded-xs font-semibold underline-offset-2 hover:underline ${focusVisibleRing}`}
-          tabIndex={-1}
+          tabIndex={tabbable ? 0 : -1}
           to={href}
         >
           {member.key}
@@ -145,12 +173,12 @@ function Member({ frame, member }: { frame: Frame; member: MilestoneMember }) {
   );
 }
 
-function Question({ ask }: { ask: MilestoneAsk }) {
+function Question({ ask, tabbable }: { ask: MilestoneAsk; tabbable: boolean }) {
   return (
     <span className="block" data-timeline-milestone-ask={ask.id}>
       <Link
         className={`rounded-xs underline-offset-2 hover:underline ${focusVisibleRing}`}
-        tabIndex={-1}
+        tabIndex={tabbable ? 0 : -1}
         to={askPath(ask)}
       >
         {ask.title}
@@ -160,7 +188,15 @@ function Question({ ask }: { ask: MilestoneAsk }) {
   );
 }
 
-function Details({ frame, item }: { frame: Frame; item: MilestoneItem }) {
+function Details({
+  frame,
+  item,
+  tabbable,
+}: {
+  frame: Frame;
+  item: MilestoneItem;
+  tabbable: boolean;
+}) {
   const { estimate, milestone, standing } = item;
   const state = standing.state;
   const setAt = instant(milestone.due_date_set_at);
@@ -183,10 +219,13 @@ function Details({ frame, item }: { frame: Frame; item: MilestoneItem }) {
       </span>
       {state.kind === "open" && state.finish !== undefined ? (
         <span className="block">
-          {TIMELINE_WORDS.milestone_tasks_point(frame.day(state.finish.at))}
+          {TIMELINE_WORDS.milestone_tasks_point(
+            frame.day(state.finish.at),
+            state.finish.unestimated + state.finish.undated
+          )}
         </span>
       ) : null}
-      {item.waitsFor.length === 0 ? null : (
+      {item.waitsFor.length === 0 && item.waitsMore === 0 ? null : (
         <span className="block">
           {TIMELINE_WORDS.milestone_waits_more(item.waitsFor, item.waitsMore)}
         </span>
@@ -200,33 +239,41 @@ function Details({ frame, item }: { frame: Frame; item: MilestoneItem }) {
         </span>
       )}
       {frame.closed ? null : (
-        <MilestoneDueControl issueKey={frame.issueKey} milestone={milestone} />
+        <MilestoneDueControl issueKey={frame.issueKey} milestone={milestone} tabbable={tabbable} />
       )}
       {milestone.due_date_by === null || setAt === undefined ? null : (
         <span className="block">
           {TIMELINE_WORDS.milestone_set_by(actorLabelText(milestone.due_date_by), frame.day(setAt))}
         </span>
       )}
-      {item.asks.length === 0 ? null : (
+      {item.asks.length === 0 && item.asksMore === 0 ? null : (
         <span className="block" data-timeline-milestone-asks="">
           {TIMELINE_WORDS.milestone_asks}
           {item.asks.map((ask) => (
-            <Question ask={ask} key={ask.id} />
+            <Question ask={ask} key={ask.id} tabbable={tabbable} />
           ))}
-          {item.asksMore > 0 ? (
-            <span className="block">{TIMELINE_WORDS.milestone_asks_more(item.asksMore)}</span>
-          ) : null}
+          {item.asksMore === 0 ? null : (
+            <span className="block">
+              {item.asks.length === 0
+                ? TIMELINE_WORDS.milestone_asks_hidden(item.asksMore)
+                : TIMELINE_WORDS.milestone_asks_more(item.asksMore)}
+            </span>
+          )}
         </span>
       )}
-      {item.members.length === 0 ? null : (
+      {item.members.length === 0 && item.membersMore === 0 ? null : (
         <span className="block" data-timeline-milestone-members="">
           {TIMELINE_WORDS.milestone_issues}
           {item.members.map((member) => (
-            <Member frame={frame} key={member.key} member={member} />
+            <Member frame={frame} key={member.key} member={member} tabbable={tabbable} />
           ))}
-          {item.membersMore > 0 ? (
-            <span className="block">{TIMELINE_WORDS.milestone_issues_more(item.membersMore)}</span>
-          ) : null}
+          {item.membersMore === 0 ? null : (
+            <span className="block">
+              {item.members.length === 0
+                ? TIMELINE_WORDS.milestone_issues_hidden(item.membersMore)
+                : TIMELINE_WORDS.milestone_issues_more(item.membersMore)}
+            </span>
+          )}
         </span>
       )}
     </div>
@@ -339,11 +386,13 @@ function Diamond({ frame, item }: { frame: Frame; item: MilestoneItem }) {
 }
 
 export function milestoneParts({
+  focused,
   frame,
   item,
   onToggle,
   open,
 }: {
+  focused: boolean;
   frame: Frame;
   item: MilestoneItem;
   onToggle: () => void;
@@ -352,7 +401,7 @@ export function milestoneParts({
   const { milestone, sign } = item;
   const [ring, tone] = RINGS[sign];
   return {
-    details: open ? <Details frame={frame} item={item} /> : null,
+    details: open ? <Details frame={frame} item={item} tabbable={focused} /> : null,
     facts: <Facts frame={frame} item={item} />,
     label: (
       <span

@@ -72,6 +72,10 @@ export function milestoneRowKey(id: string): string {
   return `milestone:${id}`;
 }
 
+export function memberRowKey(milestoneKey: string, taskKey: string): string {
+  return `${milestoneKey}/${taskKey}`;
+}
+
 function finished(standing: MilestoneStanding): boolean {
   return standing.state.kind === "done" || standing.state.kind === "finished";
 }
@@ -163,11 +167,12 @@ export function milestoneItems(
   planned: ReadonlyMap<string, Span>,
   now: number,
   clock: WallClock,
-  ratio: TimelineEstimateRatio | null
+  ratio: TimelineEstimateRatio | null,
+  leftOut = false
 ): readonly MilestoneItem[] {
   const items = milestones
     .map((milestone) => {
-      const standing = milestoneStanding(milestone, all, planned, now, clock, ratio);
+      const standing = milestoneStanding(milestone, all, planned, now, clock, ratio, leftOut);
       const found = new Set(standing.found.map((task) => task.key));
       const read: Partial<MilestoneRead> = milestone;
       return {
@@ -219,11 +224,13 @@ export function milestoneRanks(
   const ranks = new Map<string, MilestoneRank>();
   for (const item of items) {
     const last = item.tasks.at(-1);
-    const open = last !== undefined && keys[keys.indexOf(item.key) + 1] === item.tasks[0]?.key;
+    const first = item.tasks[0];
+    const open =
+      first !== undefined && keys[keys.indexOf(item.key) + 1] === memberRowKey(item.key, first.key);
     ranks.set(item.key, { summary: open ? "open" : "closed" });
     if (!open) continue;
     for (const task of item.tasks) {
-      ranks.set(task.key, { member: task === last ? "last" : "inside" });
+      ranks.set(memberRowKey(item.key, task.key), { member: task === last ? "last" : "inside" });
     }
   }
   return ranks;

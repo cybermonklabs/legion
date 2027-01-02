@@ -1,6 +1,6 @@
 import type { TimelineEstimateRatio, TimelineTask } from "@legion/contracts/dispatch-api-v2";
 
-import { dayEnd, type WallClock } from "../plan-filter/gantt-time";
+import { dayEnd, utcOf, type WallClock } from "../plan-filter/gantt-time";
 import {
   DAY,
   expectedMinutes,
@@ -39,7 +39,7 @@ export interface MilestoneStanding {
 }
 
 function calendarDay(year: number, month: number, day: number): number {
-  return Date.UTC(year, month - 1, day) / DAY;
+  return utcOf(year, month, day, 0) / DAY;
 }
 
 export function daysLate(doneAt: number, dueDate: string | null, clock: WallClock): number {
@@ -58,7 +58,8 @@ export function milestoneStanding(
   planned: ReadonlyMap<string, Span>,
   now: number,
   clock: WallClock,
-  ratio?: TimelineEstimateRatio | null
+  ratio?: TimelineEstimateRatio | null,
+  leftOut = false
 ): MilestoneStanding {
   const named = new Set(milestone.tasks);
   const missing = new Set(milestone.missing_tasks.filter((key) => named.has(key)));
@@ -76,7 +77,7 @@ export function milestoneStanding(
     if (found.length === 0 && unseen === 0) return { kind: "empty" };
     if (unseen === 0 && done === found.length) return { kind: "finished" };
     return {
-      finish: unseen > 0 ? undefined : finishOf(tasks, planned, due, now, ratio, false, found),
+      finish: unseen > 0 ? undefined : finishOf(tasks, planned, due, now, ratio, leftOut, found),
       kind: "open",
     };
   })();

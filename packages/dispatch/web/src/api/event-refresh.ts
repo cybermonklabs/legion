@@ -1443,7 +1443,8 @@ export const lostConnectionReads: readonly RefreshTarget[] = [
   },
   {
     queryKey: ["issue"],
-    matchesKey: (key) => key.length === 3 && (key[2] === "steps" || key[2] === "timeline"),
+    matchesKey: (key) =>
+      key.length === 3 && (key[2] === "steps" || key[2] === "timeline" || key[2] === "milestones"),
     discardData: true,
   },
 ];

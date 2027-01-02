@@ -736,7 +736,17 @@ export function finishOf(
       ? at
       : (lastEnd(of, forecasts(tasks, now, { ...ratio, median: times })) ?? at);
   const sooner =
-    leftOut || of.some((task) => task.runs.some((run) => run.role !== "plan" && endNotKnown(run)));
+    leftOut ||
+    tasks.some((task) =>
+      task.runs.some(
+        (run) =>
+          run.role !== "plan" &&
+          endNotKnown(run) &&
+          (of === tasks ||
+            of.includes(task) ||
+            (instant(run.started_at) ?? Number.NEGATIVE_INFINITY) < at)
+      )
+    );
   const early = sooner ? at : Math.min(at, endWith(ratio?.q25 ?? 1));
   const last = sooner ? at : Math.max(at, endWith(ratio?.q75 ?? 1));
   const unestimated = of.filter(

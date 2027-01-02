@@ -26,7 +26,7 @@ import { graphNode } from "../../../__tests__/graph-fixture";
 import { ApiError, api } from "../../../api/client";
 import { noteDispatchTime } from "../../../api/dispatch-clock";
 import { lostConnectionReads } from "../../../api/event-refresh";
-import { issueTimelineQuery } from "../../../api/queries";
+import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
 import { refreshQueries } from "../../../api/query-refresh";
 import { PAGE_COLORS, pageFocusedRow, pageTimelineMeter } from "../../../theme/classes";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -94,6 +94,9 @@ function renderTimeline(
   })
 ): RenderResult {
   if (read !== undefined) client.setQueryData(issueTimelineQuery(TIMELINE_KEY).queryKey, read);
+  if (client.getQueryData(issueMilestonesQuery(TIMELINE_KEY).queryKey) === undefined) {
+    client.setQueryData(issueMilestonesQuery(TIMELINE_KEY).queryKey, []);
+  }
   return render(timelineTree(props, client));
 }
 

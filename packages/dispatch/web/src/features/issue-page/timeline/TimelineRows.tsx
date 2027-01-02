@@ -93,6 +93,7 @@ export interface Frame {
   readonly now: number;
   readonly ratio: TimelineEstimateRatio | null;
   readonly room: number;
+  readonly sameDay: (one: number, other: number) => boolean;
   readonly when: (at: number) => string;
 }
 

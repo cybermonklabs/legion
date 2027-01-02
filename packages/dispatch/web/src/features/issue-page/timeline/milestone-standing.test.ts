@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { dayEnd, HOUR, wallClock } from "../plan-filter/gantt-time";
-import { type MilestoneFacts, milestoneStanding } from "./milestone-standing";
+import { daysLate, type MilestoneFacts, milestoneStanding } from "./milestone-standing";
 import { finishOf, forecasts } from "./timeline-arithmetic";
 import {
   childTask,
@@ -142,4 +142,33 @@ test("a milestone's hours add its tasks' hours used and expected, and count the 
     { ...RATIO, median: 2 }
   );
   expect(standing).toMatchObject({ done: 1, expected: 300, unestimated: 1, used: 3 * HOUR });
+});
+
+test("days late count whole days also for a year below 100", () => {
+  expect(daysLate(Date.parse("0100-01-01T03:00:00Z"), "0099-12-31", UTC)).toBe(1);
+  expect(daysLate(Date.parse("2027-01-01T03:00:00Z"), "2026-12-31", UTC)).toBe(1);
+});
+
+test("a milestone's finish may come sooner, as the issue's does, when a run that its tasks wait on has a result and no end", () => {
+  const a = timelineTask("a", {
+    estimate_minutes: 4 * 60,
+    runs: [timelineRun("implement", -6, null, { result: "passed" })],
+  });
+  const b = timelineTask("b", { estimate_minutes: 4 * 60, needs: ["a"] });
+  const tasks = [a, b];
+  const planned = forecasts(tasks, NOW);
+  const due = dayEnd("2026-11-24", UTC);
+  const issue = finishOf(tasks, planned, due, NOW);
+  const standing = milestoneStanding(
+    milestone({ due_date: "2026-11-24", tasks: ["b"] }),
+    tasks,
+    planned,
+    NOW,
+    UTC
+  );
+  expect(issue?.sooner).toBe(true);
+  expect(standing.state).toMatchObject({
+    finish: { lateness: issue?.lateness, sooner: true },
+    kind: "open",
+  });
 });

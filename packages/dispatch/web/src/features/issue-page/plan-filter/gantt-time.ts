@@ -48,7 +48,7 @@ const GREGORIAN_CYCLE = 146_097 * DAY;
  *  `Date.UTC` reads a year from 0 to 99 as 1900 to 1999, so this reads the same wall time one
  *  cycle of the calendar later and takes the cycle off again. A day or a month past the end of
  *  its month or year carries on into the next, as in `Date.UTC`. */
-function utcOf(
+export function utcOf(
   year: number,
   month: number,
   day: number,

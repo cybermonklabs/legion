@@ -16,10 +16,19 @@ export interface MilestoneDue {
   readonly value: string | null;
 }
 
-function milestonesOf(answer: unknown): MilestoneRead[] | undefined {
-  if (typeof answer !== "object" || answer === null) return undefined;
-  const listed: unknown = Reflect.get(answer, "milestones");
-  return Array.isArray(listed) ? (listed as MilestoneRead[]) : undefined;
+interface MilestoneDueWrite extends MilestoneDue {
+  readonly before: string | null;
+}
+
+function showDue(
+  client: QueryClient,
+  issueKey: string,
+  milestoneId: string,
+  value: string | null
+): void {
+  replaceQueryData<MilestoneRead[]>(client, issueMilestonesQuery(issueKey).queryKey, (current) =>
+    current?.map((one) => (one.id === milestoneId ? { ...one, due_date: value } : one))
+  );
 }
 
 function readAgain(client: QueryClient, issueKey: string): void {
@@ -38,37 +47,39 @@ function dueWritesOut(client: QueryClient, issueKey: string): boolean {
     });
 }
 
-const milestoneDueWrite = defineWriteKind<MilestoneDue>({
+function settle(client: QueryClient, issueKey: string): void {
+  if (!dueWritesOut(client, issueKey)) readAgain(client, issueKey);
+}
+
+function putBack(client: QueryClient, detail: MilestoneDueWrite): void {
+  showDue(client, detail.issueKey, detail.milestoneId, detail.before);
+  settle(client, detail.issueKey);
+}
+
+const milestoneDueWrite = defineWriteKind<MilestoneDueWrite>({
   kept: shape.record({
+    before: shape.nullable(shape.string),
     issueKey: shape.string,
     milestoneId: shape.string,
     value: shape.nullable(shape.string),
   }),
-  landed: (client, write, answer) => {
-    const { issueKey } = write.detail;
-    if (dueWritesOut(client, issueKey)) return;
-    const listed = milestonesOf(answer);
-    if (listed === undefined) {
-      readAgain(client, issueKey);
-      return;
-    }
-    client.setQueryData(issueMilestonesQuery(issueKey).queryKey, listed);
-  },
+  landed: (client, write) => settle(client, write.detail.issueKey),
   name: "milestone-due",
-  refused: (client, write) => readAgain(client, write.detail.issueKey),
-  undone: (client, write) => readAgain(client, write.detail.issueKey),
+  refused: (client, write) => putBack(client, write.detail),
+  undone: (client, write) => putBack(client, write.detail),
 });
 
 export function writeMilestoneDue(client: QueryClient, detail: MilestoneDue, name: string): void {
   const { issueKey, milestoneId, value } = detail;
   const queryKey = issueMilestonesQuery(issueKey).queryKey;
+  const before =
+    client.getQueryData<MilestoneRead[]>(queryKey)?.find((one) => one.id === milestoneId)
+      ?.due_date ?? null;
   const release = holdBackReads(client, { keys: [queryKey] });
-  replaceQueryData<MilestoneRead[]>(client, queryKey, (current) =>
-    current?.map((one) => (one.id === milestoneId ? { ...one, due_date: value } : one))
-  );
+  showDue(client, issueKey, milestoneId, value);
   writesOf(client)
     .run({
-      detail,
+      detail: { ...detail, before },
       issue: issueKey,
       kind: milestoneDueWrite,
       label: TIMELINE_WORDS.milestone_due_write(name, issueKey),

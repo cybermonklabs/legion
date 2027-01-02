@@ -1,21 +1,26 @@
 import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { Field, IconButton, Input, PaletteScope } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
+import { CHART_ROW } from "../plan-filter/gantt-keys";
+import { moveToRow } from "../useTreeKeymap";
 import { writeMilestoneDue } from "./milestone-due-write";
 import { TIMELINE_WORDS } from "./timeline-words";
 
 export function MilestoneDueControl({
   issueKey,
   milestone,
+  tabbable,
 }: {
   readonly issueKey: string;
   readonly milestone: MilestoneRead;
+  readonly tabbable: boolean;
 }) {
   const client = useQueryClient();
   const [draft, setDraft] = useState<string | null>(null);
+  const dropped = useRef(false);
   const send = (value: string | null) => {
     setDraft(null);
     if (value === milestone.due_date) return;
@@ -35,7 +40,10 @@ export function MilestoneDueControl({
         <Field label={TIMELINE_WORDS.milestone_due_control(milestone.name)} labelHidden>
           <Input
             data-plan-stop=""
-            onBlur={commit}
+            onBlur={() => {
+              if (dropped.current) dropped.current = false;
+              else commit();
+            }}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (inputMethodKey(event)) return;
@@ -43,10 +51,15 @@ export function MilestoneDueControl({
                 event.preventDefault();
                 commit();
               } else if (event.key === "Escape") {
+                event.preventDefault();
                 setDraft(null);
+                const row = event.currentTarget.closest<HTMLElement>(CHART_ROW);
+                if (row === null) return;
+                dropped.current = true;
+                moveToRow(row, { preventScroll: true });
               }
             }}
-            tabIndex={-1}
+            tabIndex={tabbable ? 0 : -1}
             type="date"
             value={draft ?? milestone.due_date ?? ""}
           />
@@ -58,7 +71,7 @@ export function MilestoneDueControl({
             label={TIMELINE_WORDS.milestone_due_clear(milestone.name)}
             onClick={() => send(null)}
             onMouseDown={(event) => event.preventDefault()}
-            tabIndex={-1}
+            tabIndex={tabbable ? 0 : -1}
           />
         )}
       </div>
