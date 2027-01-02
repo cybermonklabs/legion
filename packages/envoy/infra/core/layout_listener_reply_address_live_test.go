@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// A listener writes an interest record and asks JetStream for that record without the server's headers, with the
+// A listener writes a session's last-seen record and asks JetStream for that record without the server's headers, with the
 // key of another listener's lease as the reply address. Through the declared import by a wildcard the copy stays out of
 // the leases' bucket. The literal import of that one key is the control: through it the copy becomes the other
 // listener's lease.
@@ -29,23 +29,23 @@ func TestAListenersReplyAddressWritesNoLeaseOfAnotherListener(t *testing.T) {
 			t.Parallel()
 			h := newRigHub(t, natslayout.StepContainment)
 			l := h.layout(t, nil)
-			leases, interests := kvStream(bus.ListenerStateBucket), kvStream(bus.InterestBucket)
+			leases, lastSeen := kvStream(bus.ListenerStateBucket), kvStream(bus.LastSeenBucket)
 			clients := layoutAccount(t, &l, natslayout.ClientsAccount)
 			i := slices.IndexFunc(clients.ServiceImports, func(s natslayout.ServiceImport) bool { return s.Subject == declared })
 			require.GreaterOrEqual(t, i, 0, "CLIENTS imports no %s", declared)
 			clients.ServiceImports[i].Subject = test.imported
-			sides, added := storeSides(t, l, leases, interests)
+			sides, added := storeSides(t, l, leases, lastSeen)
 			s := startRigServer(t, "layout-containment", "", withStatic(t, h.text(t, l), added...))
 			h.startCallout(t, []string{s.url}, "")
 			leaseSide := static(t, s.url, sides[leases].name, sides[leases].seed)
 			stream := createIn(t, leaseSide.Conn, leases, declared)
 			storeOn(t, leaseSide.Conn, leaseKey, held)
-			createIn(t, static(t, s.url, sides[interests].name, sides[interests].seed).Conn, interests, "$KV."+bus.InterestBucket+".>")
+			createIn(t, static(t, s.url, sides[lastSeen].name, sides[lastSeen].seed).Conn, lastSeen, "$KV."+bus.LastSeenBucket+".>")
 
 			listener := static(t, s.url, rigListener, h.seeds[rigListener])
-			own := "$KV." + bus.InterestBucket + ".s1"
+			own := "$KV." + bus.LastSeenBucket + "." + bus.LastSeenPrefix + "s1"
 			requireAPIAnswer(t, listener.Conn, own, []byte(forged))
-			get := "$JS.API.DIRECT.GET." + interests + "." + own
+			get := "$JS.API.DIRECT.GET." + lastSeen + "." + own
 			noHeaders := []byte(`{"no_hdr":true}`)
 			answer := requireAPIAnswer(t, listener.Conn, get, noHeaders)
 			require.Equal(t, forged, string(answer.Data), "the listener's read of the record")
