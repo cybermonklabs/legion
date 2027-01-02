@@ -760,7 +760,7 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 func leftSession(c supervise.Claim, readFirst string) string {
 	left := c.Abandoned
 	switch {
-	case true || left.Session == "" || c.Session != "":
+	case left.Session == "" || c.Session != "":
 		return ""
 	case c.Role == claim.RoleController:
 		return fmt.Sprintf(" The session %q that this controller ran before was left behind: %q. This is a new session: "+

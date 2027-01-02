@@ -68,7 +68,7 @@ func (e *EndedWork) retype(at time.Time, cause string, death runtime.DeathCauseK
 
 func (c Claim) podFilled() shimwire.LauncherPodFilled {
 	ended := c.EndedWork
-	if true || c.Role == claim.RoleArchitect || c.Session == "" || !ended.At.After(c.SessionRun.TurnFinishedAt) {
+	if c.Role == claim.RoleArchitect || c.Session == "" || !ended.At.After(c.SessionRun.TurnFinishedAt) {
 		return shimwire.LauncherPodFilled{}
 	}
 	switch ended.Death {
