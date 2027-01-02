@@ -469,8 +469,8 @@ func testIndependentSignedOutsideCorrection(t *testing.T, producerOnly bool) {
 	outside643Stage("exact_dependent_consumed")
 
 	outside643Repository(t, f, source.Key, composedSourceRepo)
-	if proposed := f.document(source.Key, "produce", "review", "consume", "sibling", "discard", "late", "custody-check"); proposed != artifact {
-		t.Fatal("stale_cancellation_document_not_original")
+	if proposed := f.document(source.Key, "produce", "review", "consume", "sibling", "discard", "late", "custody-check", "retire"); proposed != artifact {
+		t.Fatalf("stale_cancellation_document_not_original: proposed=%s artifact=%s", proposed, artifact)
 	}
 	retiring := outside651LaunchAfterLostTake(t, f, db, team, source.Key, retirementGate)
 	cancelled := outside643Cancel(t, f, db, team, source, artifact, plan, pull.head, replayGate, releaseGate, fence, retiring, producerResult.Run, receipt.Run, discard, late, retire, produce, review, consume, sibling)

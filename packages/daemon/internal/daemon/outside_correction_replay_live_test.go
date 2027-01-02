@@ -497,10 +497,18 @@ func outside651OldPlan(t *testing.T, f *composedOutside, db *pgx.Conn, team, own
  outside630Refusal(t, body, "PLAN_INPUT", "task dispositions require a newly selected plan version")
  current := outside643View(t, f, team, issue)
  held := outside630Slot(t, current, "retire")
- if current.Plan == nil || current.Plan.Version == nil || *current.Plan.Version != 3 ||
-    held.Cancelled || held.Attempt != start.Attempt || outside651ScopeEnded(t, db, start) { t.Fatal("stale_cancellation_changed_current_grant_g") }
+ version, ended := outside651Version(current), outside651ScopeEnded(t, db, start)
+ if version != 3 || held.Cancelled || held.Attempt != start.Attempt || ended {
+  t.Fatalf("stale_cancellation_changed_current_grant_g: plan_version=%d slot=%s cancelled=%t attempt=%s want_attempt=%s scope_ended=%t",
+   version, held.Key, held.Cancelled, held.Attempt, start.Attempt, ended)
+ }
  outside630Starts(t, f, team, issue, claim.RoleImplementer, held.Key, start.Attempt)
  outside643Stage("stale_cancellation_left_grant_g_running")
+}
+
+func outside651Version(view dispatch.WorkflowSnapshot) int {
+ if view.Plan == nil || view.Plan.Version == nil { return 0 }
+ return *view.Plan.Version
 }
 
 func outside651HolderDocument(t *testing.T, f *composedOutside, owner composedTeam, label, issue string, tasks ...string) string {
