@@ -19,6 +19,7 @@ import { proofMarkHandler } from "./proof-mark-writer.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
 import { rootHandlers } from "./root-writer.js";
+import { tableHandlers } from "./table-writer.js";
 import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
 
 export type { RawHtml, SoftBreaks } from "./markdown-policies.js";
@@ -129,6 +130,7 @@ export async function createHeadlessProof(
         ...codeSpanHandlers,
         ...footnoteHandlers,
         ...rootHandlers,
+        ...tableHandlers,
       },
       join: [nonInterruptingSublistJoin],
     } as RemarkStringifyOptions)

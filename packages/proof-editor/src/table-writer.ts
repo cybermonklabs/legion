@@ -1,7 +1,13 @@
 import { Fragment, type Node as ProseMirrorNode } from "@milkdown/prose/model";
 import type { NodeSchema } from "@milkdown/transformer";
+import { gfmTableToMarkdown } from "mdast-util-gfm-table";
+import type { Handle, Info, State } from "mdast-util-to-markdown";
+import { changesParagraph } from "./hard-break-before-html.js";
 
-const MAX_COVERED_CELLS = 100_000;
+type Parent = NonNullable<Parameters<Handle>[1]>;
+type Table = Extract<Parent["children"][number], { type: "table" }>;
+
+const MAX_COVERED_CELLS = 10_000;
 
 function spanOf(count: unknown, most: number): number {
   return Math.min(Number.isInteger(count) ? Math.max(Number(count), 1) : 1, most);
@@ -20,7 +26,7 @@ function coveredCells(table: ProseMirrorNode): number {
 
 function withCoveredCellsWritten(table: ProseMirrorNode): ProseMirrorNode {
   const covered = coveredCells(table);
-  if (covered === 0 || covered > MAX_COVERED_CELLS) return table;
+  if (covered === 0 || covered >= MAX_COVERED_CELLS) return table;
   const { table_cell, table_header, paragraph } = table.type.schema.nodes;
   const emptyLike = (row: ProseMirrorNode, like: ProseMirrorNode | undefined) =>
     (row.type.name === "table_header_row" ? table_header : table_cell).create(
@@ -68,3 +74,36 @@ export function coveredCellsWritten(spec: NodeSchema): NodeSchema {
     },
   };
 }
+
+const DASHED_ROW = /^[\t :|-]+$/;
+
+const { table: writeTable } = gfmTableToMarkdown().handlers as { readonly table: Handle };
+
+function lineAbove(
+  node: Table,
+  parent: Parent | undefined,
+  state: State,
+  info: Info
+): string | undefined {
+  if (parent?.type !== "listItem" || parent.spread) return undefined;
+  const before = parent.children[parent.children.indexOf(node) - 1];
+  if (before?.type !== "paragraph") return undefined;
+  return state.handle(before, parent, state, info).split(/[\n\r]/).at(-1);
+}
+
+function tableHandler(
+  node: Table,
+  parent: Parent | undefined,
+  state: State,
+  info: Info
+): string {
+  const written = writeTable(node, parent, state, info);
+  const [heading = ""] = written.split("\n", 1);
+  if (!DASHED_ROW.test(heading)) return written;
+  const above = lineAbove(node, parent, state, info);
+  return above !== undefined && changesParagraph(heading, above, false)
+    ? written.replace("-", "\\-")
+    : written;
+}
+
+export const tableHandlers = { table: tableHandler };

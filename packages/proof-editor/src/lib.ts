@@ -221,6 +221,7 @@ import {
 import { proofTableEditingPlugin } from "./table-editing";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
+import { tableHandlers } from "./table-writer";
 import { taskFormCommentPlugin } from "./task-form-comment-plugin";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { transfersPlugin } from "./transfers";
@@ -701,6 +702,7 @@ async function theConstruction(
           ...codeSpanHandlers,
           ...footnoteHandlers,
           ...rootHandlers,
+          ...tableHandlers,
         },
         join: [...(prev.join ?? []), nonInterruptingSublistJoin],
       }));

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A document that the page writes as Markdown keeps its footnotes, its tables and its code as they were.
+  A footnote whose name holds a space keeps its text and its references, and so does one in a list or one
+  that holds a list or blank lines of code. In a table with a cell over several columns or rows, as a
+  paste from a spreadsheet makes, each cell after it stays under its own heading. A line break inside
+  code in a paragraph stays a line break, where it became a space.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10563
