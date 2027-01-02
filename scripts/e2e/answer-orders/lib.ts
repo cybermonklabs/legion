@@ -89,7 +89,9 @@ export async function makeEvidenceRole(sys: System) {
       create role ${evidenceRole} login; end if; end $$;
     grant connect on database dispatch to ${evidenceRole};
     grant usage on schema public to ${evidenceRole};
-    grant select on all tables in schema public to ${evidenceRole};`;
+    grant select on all tables in schema public to ${evidenceRole};
+    do $$ begin if exists (select from pg_roles where rolname = 'dispatch_reader') then
+      grant dispatch_reader to ${evidenceRole}; end if; end $$;`;
   const done = await run(["psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", admin, "-c", sql]);
   if (done.code !== 0) throw new Error(`the evidence role: ${done.err}`);
 }

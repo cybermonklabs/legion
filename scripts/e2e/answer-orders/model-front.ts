@@ -98,6 +98,7 @@ export function front(options: {
       const hold = join(options.control, `hold-${id}`);
       const release = join(options.control, `release-${id}`);
       let held = false;
+      note({ case: id, arrived: last?.results.length ? "result" : "turn", holding: existsSync(hold) && !existsSync(release) });
       while (existsSync(hold) && !existsSync(release) && !request.signal.aborted) {
         held = true;
         await Bun.sleep(20);
@@ -113,7 +114,12 @@ export function front(options: {
         note({ case: id, answer: "none", wrong: "no reply tool offered", tools: asked.tools.map((t) => t.name) });
         return streamed(events(asked.model, { text: `The scripted engine model found no reply tool for case ${id}.` }));
       }
-      const input: Record<string, unknown> = { body: engineBody(id) };
+      // The engine's reply tool (packages/daemon/internal/answer/tools.go, "reply") takes
+      // {kind, text, needs}; a writer whose tool takes a body gets the same answer as body.
+      const input: Record<string, unknown> =
+        "text" in tool.properties && "kind" in tool.properties
+          ? { kind: "answered", text: engineBody(id), needs: "" }
+          : { body: engineBody(id) };
       if ("i" in tool.properties) input.i = `answer case ${id}`;
       note({ case: id, answer: "call", tool: tool.name, held, held_ms: Date.now() - began });
       return streamed(events(asked.model, { call: { name: tool.name, input } }));

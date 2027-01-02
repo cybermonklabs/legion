@@ -10,8 +10,8 @@ package conversations
 //   - drop-held-post: the gate closes the connection of each reply of the held writer
 //     (answer_gate_acceptance.go);
 //   - post-without-key: the stopped worker's frame carries no answer_origin;
-//   - wrong-original-recipient: the stopped worker's grant names the receiving session, not the
-//     delivery's original recipient;
+//   - wrong-original-recipient: the stopped worker's grant names the receiving session's UUID, not
+//     the delivery's original recipient;
 //   - drain-keyed-post: a move settles the keyed first attempt through the production
 //     DrainUnkeyedAnswer, which reads terminal evidence.
 // stock-release-gate and target-gate need no code: the driver runs the stock pair, or keeps a
@@ -31,15 +31,12 @@ func init() {
 	}
 	answerGateGrant = func(g answerstore.Grant, session string) answerstore.Grant {
 		if answerGateControl(g.Origin) == "wrong-original-recipient" && session != "" {
-			g.Recipient = "session:" + session
+			g.Recipient = session
 		}
 		return g
 	}
 	answerGateFrame = func(frame []byte, g answerstore.Grant) ([]byte, error) {
 		if answerGateControl(g.Origin) == "post-without-key" {
-			if answerGateOn != nil {
-				answerGateOn.write(map[string]any{"event": "frame", "origin": g.Origin, "answer_origin": false})
-			}
 			return frame, nil
 		}
 		return withAnswerOrigin(frame, g)

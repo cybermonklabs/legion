@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/answerstore"
 )
 
 type answerGateArm struct {
@@ -57,6 +59,24 @@ func init() {
 	}
 	answerGateOn = &answerGateState{dir: dir, start: time.Now(), seen: map[string]int{}}
 	answerGate = answerGateOn.gate
+	// The frame a stopped answer worker gets, as sent: the controls build's init ran first (files
+	// init in name order), so this wraps its hook too.
+	inner := answerGateFrame
+	answerGateFrame = func(frame []byte, g answerstore.Grant) ([]byte, error) {
+		out, err := inner(frame, g)
+		event := map[string]any{"event": "frame", "origin": g.Origin, "grant_recipient": g.Recipient, "answer_origin": nil}
+		var sent struct {
+			AnswerOrigin json.RawMessage `json:"answer_origin"`
+		}
+		if err == nil && json.Unmarshal(out, &sent) == nil && len(sent.AnswerOrigin) > 0 && string(sent.AnswerOrigin) != "null" {
+			event["answer_origin"] = sent.AnswerOrigin
+		}
+		if err != nil {
+			event["error"] = err.Error()
+		}
+		answerGateOn.write(event)
+		return out, err
+	}
 	answerGateOn.write(map[string]any{"event": "boot", "controls": answerControlsBuilt})
 }
 

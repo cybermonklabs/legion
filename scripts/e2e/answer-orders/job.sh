@@ -9,6 +9,10 @@
 #     STOCK_ARCHIVE    a local file: the stock 60b21e0b archive, which the Job fetched by generation
 #     MODE             route, release-qualification, stock-interoperability or refusal-control
 #     HEADS_NOTE       text kept with the heads, such as "infra-8609/agent-system has moved to 8e4b1666"
+#     RUNNER_HEAD, DISPATCH_HEAD, ENGINE_HEAD, TRANSFER_HEAD
+#                      the tested heads by name, for heads.json and every trace: the runner, DispatchKey,
+#                      the engine writer (OldWriter2's port, or 60b21e0bf664 for the stock pair) and
+#                      TransferEvidence2's AnswerTransferEvidence; each must be in the merged tree
 #     PHASE            all (the default), build or run. An image with no Go runs PHASE=run: PHASE=build
 #                      (go, git, python3, tar, bun) leaves OUT/built.tar.gz, and PHASE=run with BUILT set
 #                      to that file skips the builds. Both phases take the same heads and MODE.
@@ -52,9 +56,15 @@ for head in ${MERGE_HEADS:-}; do
   git merge -q --no-edit "$head" || { say "merge of $head failed"; git diff --name-only --diff-filter=U; exit 2; }
 done
 tree=$(git rev-parse HEAD)
+for head in ${RUNNER_HEAD:-} ${DISPATCH_HEAD:-} ${TRANSFER_HEAD:-}; do
+  git merge-base --is-ancestor "$head" "$tree" || { say "the tree $tree does not hold the named head $head"; exit 2; }
+done
 jq -n --arg tree "$tree" --arg acceptance "$ACCEPTANCE_HEAD" --arg merged "${MERGE_HEADS:-}" \
   --arg successor "${SUCCESSOR_HEAD:-}" --arg note "${HEADS_NOTE:-}" --arg mode "$MODE" \
-  '{mode:$mode, tree:$tree, acceptance:$acceptance, merged:($merged|split(" ")|map(select(.!=""))), successor:$successor, note:$note}' \
+  --arg runner "${RUNNER_HEAD:-}" --arg dispatch "${DISPATCH_HEAD:-}" --arg engine "${ENGINE_HEAD:-}" \
+  --arg transfer "${TRANSFER_HEAD:-}" \
+  '{mode:$mode, tree:$tree, acceptance:$acceptance, merged:($merged|split(" ")|map(select(.!=""))),
+    runner:$runner, dispatch:$dispatch, engine:$engine, transfer_evidence:$transfer, successor:$successor, note:$note}' \
   >"$run/heads.json"
 say "tree $tree"
 

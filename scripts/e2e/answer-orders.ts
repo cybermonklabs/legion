@@ -6,7 +6,9 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { asPerson, install, json, makeEvidenceRole, must, now, processes, query, run, system, text } from "./answer-orders/lib";
+import { missingHolders } from "./answer-orders/holders";
+import { asPerson, Gate, install, json, makeEvidenceRole, must, now, processes, query, run, system, text } from "./answer-orders/lib";
+import { cellsOf, controlsOf, runCases, type Setting } from "./answer-orders/matrix";
 
 const usage = `usage: bun scripts/e2e/answer-orders.ts --matrix MATRIX --evidence DIR --gate DIR --model-control DIR
     --heads FILE --manifest FILE [--successor FILE] [--cells all|KIND/ORDER,...] [--controls all|NAME,...] [--synthetic]
@@ -146,6 +148,49 @@ async function route(): Promise<number> {
   return failed.length === 0 ? 0 : 1;
 }
 
-if (matrix === "route") process.exit(await route());
-console.error(`answer-orders: matrix ${matrix} is not built yet in this revision`);
-process.exit(2);
+/** The matrices: their engine release, transfer evidence adapter, and the pair staged for the engine. */
+const MATRIX: Record<string, { engine: string; adapter: string; pair: string }> = {
+  "release-qualification": { engine: "shipping-port", adapter: "production-transfer-evidence", pair: "legion/bin" },
+  "stock-interoperability": { engine: "stock-60b21e0b", adapter: "test-fixture-adapter", pair: "stock" },
+  "refusal-control": { engine: "stock-60b21e0b", adapter: "production-transfer-evidence", pair: "stock" },
+};
+
+async function matrixRun(): Promise<number> {
+  const own = MATRIX[matrix as string];
+  if (!own) {
+    console.error(usage);
+    return 2;
+  }
+  const staged = JSON.parse(readFileSync(manifest as string, "utf8"));
+  const named = JSON.parse(readFileSync(heads as string, "utf8"));
+  const sha = (name: string) => staged.sha256?.[name] ?? null;
+  await makeEvidenceRole(sys);
+  const issue = await must(asPerson(sys, "POST", "/api/v1/issues", { project: sys.project, title: `answer-orders ${matrix}`, force: true }), "the issue");
+  const role = process.env.ANSWER_ORDERS_ROLE ?? "architect";
+  const holders = missingHolders(role, process.env.ANSWER_ORDERS_MISSING ?? "the driver has no way yet to stop a holder of the role and start a live one");
+  const setting: Setting = {
+    sys,
+    matrix: matrix as string,
+    evidence: evidence as string,
+    gate: new Gate(values.gate as string),
+    model: values["model-control"] as string,
+    sql: join(here, "dispatch-evidence.sql"),
+    holders,
+    provenance: {
+      heads: { runner: named.runner, dispatch: named.dispatch, successor: named.successor, engine: named.engine, driver: named.acceptance, transfer_evidence: named.transfer_evidence },
+      engine_release: own.engine,
+      adapter: own.adapter,
+      built: { legion: sha(`${own.pair}/legion`), legiond: sha(`${own.pair}/legiond`) },
+      artifacts: named.artifacts ?? undefined,
+    },
+    issue: text(issue, "key"),
+    fixture: matrix === "stock-interoperability" ? join(values.gate as string, "fixture.json") : undefined,
+    say,
+  };
+  const cases = [...(values.controls ? controlsOf(values.controls) : []), ...(values.cells ? cellsOf(values.cells) : [])];
+  const unknown = await runCases(setting, cases);
+  say(`${matrix}: ${cases.length} cases, ${unknown} UNKNOWN`);
+  return unknown === cases.length && cases.length > 0 ? 3 : 0;
+}
+
+process.exit(matrix === "route" ? await route() : await matrixRun());
