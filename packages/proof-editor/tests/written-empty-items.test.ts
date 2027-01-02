@@ -110,6 +110,9 @@ readsBackAsWritten(
 readsBackAsWritten("a tag over two lines is words", [
   ['- <a\n  href="b">\n  > c', '* <a\n  href="b">\n  > c\n'],
 ]);
+staysApartOnceItsItemIsTight("words below a tag over two lines stay apart from it", [
+  ['- <a\n  href="b">\n\n  c', '* <a\n  href="b">\n\n  c\n'],
+]);
 
 staysApartOnceItsItemIsTight(
   "blocks of a typed block that would run together stay apart",
