@@ -21,6 +21,7 @@
     "TestCleanupSendsTheRecordedCreateAgainAndDeletesTheActorItBinds",
     "TestCleanupClosesTheRecordOfARefusedCreate",
     "TestARunningRoleHoldsTheDeleteOfItsActor",
+    "TestARunningPlanAgentsSlotHoldsTheDeleteOfItsActor",
     "TestAnOperatorsSuspendIsRefusedWhileAnAgentWaitsForItsOwnJob",
     "TestASuspendAndAResumeRecordEachPhaseAndWhatAgentSubstrateAnswered",
     "TestAnAnswerThatNamesNoVolumeKeepsTheRecordedVolumes",
