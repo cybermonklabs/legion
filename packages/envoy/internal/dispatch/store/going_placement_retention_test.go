@@ -21,8 +21,8 @@ func TestAGoingRowKeepsThePlacementThatItsWriterDecided(t *testing.T) {
 	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values
 		('SEEN-1', 'SEEN', 1, 'Seen', 'U', '{"kind":"user","id":"carol"}'), ('HIDDEN-1', 'HIDDEN', 1, 'Hidden', 'U', '{"kind":"user","id":"dave"}')`)
 	const (
-		request = `insert into going_requests (id, author, project, words, ends_at)
-			values ($1, '{"kind":"user","id":"carol"}', $2, 'What is next?', now() + interval '1 hour')`
+		request = `insert into going_requests (id, author, project)
+			values ($1, '{"kind":"user","id":"carol"}', $2)`
 		run = `insert into going_runs (id, author_login, words, context, conversation_id, level, mode, state, shape)
 			values ($1, 'carol', 'What is next?', $2::jsonb, $1, 'standard', 'ask', 'queued', 1)`
 	)

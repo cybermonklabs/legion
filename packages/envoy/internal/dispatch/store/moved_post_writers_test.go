@@ -589,7 +589,6 @@ func writeOlderDirectPosts(t *testing.T, database *Store) {
 			values ('comment', $1::uuid, 'session:direct-private', 1, 'direct-private', 'older', 'direct', 'btw')`, []any{olderPost}},
 		{`insert into post_body_history (comment_id, body, edited_by) values ($1::uuid, 'older words', $2)`, []any{olderPost, carolWrites}},
 		{`insert into going_request_posts (request_id, comment_id) values ($1::uuid, $2::uuid)`, []any{olderRequest, olderPost}},
-		{`insert into going_events (request_id, sequence, name, data) values ($1::uuid, 1, 'text', '{"text":"made from the post"}')`, []any{olderRequest}},
 	} {
 		changeRow(t, database, row.insert, row.args...)
 	}
@@ -607,7 +606,6 @@ var namesDirectPost = []struct{ name, table, where string }{
 	{"the answer kept for the post", "request_keys", "idempotency_key = 'post'"},
 	{"the request's post", "going_request_posts", "request_id = '" + olderRequest + "'"},
 	{"the request", "going_requests", "id = '" + olderRequest + "'"},
-	{"the request's event", "going_events", "request_id = '" + olderRequest + "'"},
 }
 
 // TestTheFillRepairsTheDirectPostsFromBefore: the stamps of the release before give a direct post no keys, and its
@@ -661,7 +659,7 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 						from public.`+row.table+` t where `+row.where).Scan(&held); err != nil {
 						t.Fatalf("read %s: %v", row.name, err)
 					}
-					if lacks := RowSecurityClasses[row.table].Leaving || slices.Contains(state.lacks[without], row.name); held == lacks {
+					if lacks := slices.Contains(state.lacks[without], row.name); held == lacks {
 						t.Errorf("%s has the private project %t, want %t", row.name, held, !lacks)
 					}
 				}
