@@ -61,6 +61,10 @@ func (b *brokerHalf) trades() server {
 	return server{url: b.exchange.Broker.URL, bearer: b.exchange.Broker.UIToken}
 }
 
+func (b *brokerHalf) listens() server {
+	return server{url: b.exchange.Broker.URL, bearer: b.exchange.Broker.ListenerToken}
+}
+
 // request asks for the secret named name as a new session of owner.
 func (b *brokerHalf) request(t *testing.T, name string) (requestID, recordID, grantID string) {
 	t.Helper()
@@ -238,6 +242,8 @@ func openFake(*testing.T) func(*testing.T) half {
 func (b *fakeHalf) base() server { return b.at }
 
 func (b *fakeHalf) trades() server { return b.at }
+
+func (b *fakeHalf) listens() server { return b.at }
 
 func newRecordID() string {
 	id := make([]byte, 32)

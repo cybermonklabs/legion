@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The stand-in for the secrets broker (`cipher-fake`) answers a listener's read of a token's current
+  projects with an explicit list of projects beside the issued list, also an empty one, as the broker
+  does. Before, it left the list out for a token of no project whose person it knew no projects of, and
+  the listener refused that token as no session's credential: the Codex plugin of the end-to-end relay
+  proof (`host-records-relay.sh`) never registered its session.
+time: 2027-01-02T09:48:54Z
+custom:
+  Issue: INFRA-9191

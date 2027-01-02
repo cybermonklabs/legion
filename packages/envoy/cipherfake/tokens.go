@@ -243,8 +243,13 @@ func (b *Broker) introspect(r *http.Request) (any, error) {
 	token, _ := b.live(accessToken)
 	if token.ProjectScope != "" && r.PostForm.Get("envoy_projects") == "current" {
 		token.IssuedProjects = append([]string{}, token.Projects...)
-		if current, set := b.projects[fold.Login(token.Person)]; set {
-			token.Projects = slices.DeleteFunc(slices.Clone(token.IssuedProjects), func(project string) bool { return !slices.Contains(current, project) })
+		token.Projects = append([]string{}, token.IssuedProjects...)
+		current, set := b.projects[fold.Login(token.Person)]
+		set = set && token.Person != ""
+		if set {
+			token.Projects = slices.DeleteFunc(token.Projects, func(project string) bool { return !slices.Contains(current, project) })
+		}
+		if set || token.Person == "" || len(token.IssuedProjects) == 0 {
 			token.ProjectsCheckedAt = time.Now().UnixMilli()
 		}
 	}
