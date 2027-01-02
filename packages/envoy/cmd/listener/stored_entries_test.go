@@ -32,7 +32,10 @@ type entryCopy struct {
 	behind chan struct{}
 	fails  atomic.Bool
 	reads  atomic.Int64
+	marked atomic.Int64
 }
+
+type markedRead struct{}
 
 var errSessionBucketUnanswered = errors.New("the leader of the session bucket does not answer")
 
@@ -105,6 +108,9 @@ func readsAtMost(took time.Duration) int64 {
 func (s entryCopyStreams) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
 	if name == "KV_"+bus.SessionBucket {
 		s.copy.reads.Add(1)
+		if ctx.Value(markedRead{}) != nil {
+			s.copy.marked.Add(1)
+		}
 		if s.copy.fails.Load() {
 			return nil, errSessionBucketUnanswered
 		}
@@ -280,13 +286,14 @@ func (r *edgeRig) storeOn(t *testing.T, subject, topic string) {
 
 // TestAListenerReadsHowFarItsCopyReachesOnceASecond: the first message to place is read for at once.
 // One that is stored after that read is placed by the next, a second later, and one read places every
-// message stored before it. A place in another stream, or in none, is never covered.
+// message stored before it. A place in another stream, or in none, is never covered. The copy looks at
+// its stream every two seconds by itself, and those looks do not count.
 func TestAListenerReadsHowFarItsCopyReachesOnceASecond(t *testing.T) {
 	t.Parallel()
 	copied := &entryCopy{}
 	c := newSwapCase(t, session.WithSessionBucketWrap(copied.wrap))
 	still := clocktest.New(time.Unix(0, 0))
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), markedRead{}, true))
 	entries := &storedEntries{sessions: c.rig.deps.sessions, stream: c.rig.deps.consumers.consumers, clock: func() clock.Clock { return still },
 		logger: c.rig.harness.config.logger, ctx: ctx, runs: &inflight{}}
 	t.Cleanup(func() {
@@ -308,7 +315,6 @@ func TestAListenerReadsHowFarItsCopyReachesOnceASecond(t *testing.T) {
 		t.Helper()
 		testwait.Eventually(t, what, func() bool { return entries.cover(place) })
 	}
-	before := copied.reads.Load()
 	first := store()
 	entries.ask(first)
 	covered("the first message to be placed", first)
@@ -320,12 +326,12 @@ func TestAListenerReadsHowFarItsCopyReachesOnceASecond(t *testing.T) {
 	entries.ask(second)
 	still.AwaitArmedAt(t, "the next read", still.Now().Add(entriesReadEvery))
 	entries.ask(third)
-	if reads := copied.reads.Load() - before; reads != 1 {
+	if reads := copied.marked.Load(); reads != 1 {
 		t.Fatalf("%d reads of the session bucket within the first second, want 1", reads)
 	}
 	still.Advance(entriesReadEvery)
 	covered("the later messages to be placed", third)
-	if reads := copied.reads.Load() - before; reads != 2 || !entries.cover(second) || !entries.cover(first) {
+	if reads := copied.marked.Load(); reads != 2 || !entries.cover(second) || !entries.cover(first) {
 		t.Fatalf("after %d reads the second message is placed %t and the first %t, want 2 reads that place both", reads, entries.cover(second), entries.cover(first))
 	}
 	for _, place := range []storedMessagePlace{{seq: first.seq}, {streamID: streamID}, {streamID: streamID + "-made-anew", seq: first.seq}, {streamID: streamID, seq: third.seq + 1}} {
