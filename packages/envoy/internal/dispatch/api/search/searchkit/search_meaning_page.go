@@ -223,12 +223,12 @@ func searchOwnWindowLeg(own searchOwnWindowKind, credential, found string, extra
          row_number() over (order by w.r desc, l.updated_at desc, l.id) as pos
     from ` + name + `_fit l` + join + `
     cross join lateral (
-      select e.id as window_id, e.covers, 1 - (e.embedding <=> $9::vector) as r
+      select e.id as window_id, e.covers, 1 - (v.embedding <=> $9::vector::halfvec(1536)) as r
         from embeddings e
+        join meaning_vectors v on v.project_key = e.project_key and v.kind = e.kind and v.id = e.id and v.model = $11
        where e.kind = '` + windowKind + `' and split_part(e.id, '#', 1) = ` + ownerKey + `
-         and e.model = $11
          and ` + seen("e") + visibleText + unwalked + `
-       order by r desc nulls last, window_id
+       order by r desc, window_id
        limit 1
     ) w
    where w.r >= $10

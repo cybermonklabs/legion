@@ -18,11 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// NearestAsks finds the answered questions whose stored vectors are nearest to a new question's. It
-// groups the distances before it orders them, so Postgres cannot take the order from the index that
-// all projects share: that walk is not exact, and a question that the viewer may not read could take
-// the place of another in it. It picks the questions of the project before it reads their answers, so
-// the questions of other projects cost no read of the graph.
+// NearestAsks finds the answered questions whose copies in meaning_vectors are nearest to a new
+// question's vectors. It groups the distances before it orders them, so Postgres cannot take the
+// order from a graph of meaning_vectors: that walk is not exact, and a question that the viewer may not
+// read could take the place of another in it. It picks the questions of the project before it reads
+// their copies, so the questions of other projects cost no read of the graph.
 type NearestAsks struct{ server *Server }
 
 var _ compare.Finder = NearestAsks{}
@@ -48,14 +48,17 @@ func (s *Server) nearestTurn(ctx context.Context) (done func(), err error) {
 	return func() { s.NearestTurns.Release(1) }, nil
 }
 
-var errNoEmbedder = errors.New("find the nearest answered questions: the server has no embedder")
+var (
+	errNoEmbedder             = errors.New("find the nearest answered questions: the server has no embedder")
+	errMeaningVectorsUnfilled = errors.New("find the nearest answered questions: the fill of meaning_vectors has not ended, so a question can lack its copy")
+)
 
 var nearestAsksSQL = `
 with sought as materialized (
-  select literal::vector as vector from unnest($1::text[]) literal
+  select literal::vector::halfvec(1536) as vector from unnest($1::text[]) literal
 ),
 placed as materialized (
-  select k.id
+  select k.id, k.project_key
     from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.Kind, askrows.ProjectKey) + ` k
     join projects p on p.key = k.project_key
    where (k.project_key = $2 or k.issue_key = $3) and k.kind = 'question'
@@ -64,7 +67,7 @@ placed as materialized (
      and ` + searchPlanNeutral(access.ProjectClause("k.project_key", "$7")) + `
 ),
 answered as materialized (
-  select k.id
+  select k.id, placed.project_key
     from placed
     join ` + askrows.Judged(askrows.ID, askrows.AnsweredAt) + ` k on k.id = placed.id
    where k.answered_at < $4
@@ -72,11 +75,11 @@ answered as materialized (
 )
 select answered.id::text
   from answered
-  join embeddings e on e.kind = 'ask_part' and split_part(e.id, '#', 1) = 'ask/' || answered.id::text
-   and e.embedding is not null and e.model = $5
+  join meaning_vectors v on v.project_key = answered.project_key and v.kind = 'ask_part'
+   and v.owner_id = answered.id::text and v.model = $5
  cross join sought
  group by answered.id
- order by min(e.embedding <=> sought.vector), answered.id
+ order by min(v.embedding <=> sought.vector), answered.id
  limit $8
 `
 
@@ -110,11 +113,15 @@ func (n NearestAsks) Vectors(ctx context.Context, sought compare.Sought) ([][]fl
 
 // Nearest gives the ids of the questions nearest to the vectors of the sought one, nearest first, and
 // those equally near by id. A private project gives none, and neither does any project to a question of
-// a private one.
+// a private one. It answers an error while the fill of meaning_vectors has not ended, so that a
+// comparison that could miss a question is not made.
 func (n NearestAsks) Nearest(ctx context.Context, sought compare.Sought, vectors [][]float32) ([]string, error) {
 	s := n.server
 	if err := requireSearchViewer(sought.Viewer); err != nil {
 		return nil, err
+	}
+	if s.meaningVectorsFillOn(ctx, s.Deps.Store.Pool) == core.FillNotDone {
+		return nil, errMeaningVectorsUnfilled
 	}
 	done, err := s.nearestTurn(ctx)
 	if err != nil {

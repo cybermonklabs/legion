@@ -75,10 +75,11 @@ func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 		if err := built.database.Pool.QueryRow(t.Context(), `
 			with compared as (
 				select s.id from (values ('issue'), ('ask_part'), ('message_block')) kinds(kind),
-					public.search_texts_nearest(kinds.kind, $1, $2, $3, $4::vector) s
+					public.search_texts_copied(kinds.kind, $1, $2, $3, $4::vector, null) s
 			), held as (
-				select id, project_key from public.embeddings
-				where kind in ('issue', 'ask_part', 'message_block') and embedding is not null and model = $1 and embedded_at <= $2
+				select x.id, x.project_key from public.embeddings x
+				where x.kind in ('issue', 'ask_part', 'message_block') and x.model = $1 and x.embedded_at <= $2
+				  and exists (select from public.meaning_vectors c where c.project_key = x.project_key and c.kind = x.kind and c.id = x.id and c.model = x.model)
 			)
 			select (select count(*) from compared), (select count(*) from held where $3::text is null or project_key = $3),
 				(select count(*) from held where project_key <> $5)`,
@@ -339,11 +340,18 @@ func TestTextsAtOneDistanceAreComparedInTheOrderOfTheirIDs(t *testing.T) {
 	database := storetest.Open(t)
 	identity, at := (&apitest.FakeEmbedder{}).Identity(), time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
-		select 'issue', 'TIE-' || n, 'text', 'hash', 'hash', $1, case when n % 50 = 0 then $4::vector else $3::vector end, $2 from generate_series(1000, 1199) n order by md5(n::text)`,
+		insert into embeddings (kind, id, project_key, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+		select 'issue', 'TIE-' || n, 'TIE', 'text', 'hash', 'hash', $1, case when n % 50 = 0 then $4::vector else $3::vector end, $2 from generate_series(1000, 1199) n order by md5(n::text)`,
 		identity, at, embed.Literal(apitest.AngledVector(0.5, 2)), embed.Literal(apitest.QueryVector())); err != nil {
 		t.Fatal(err)
 	}
+	apitest.SeedExec(t, database, "a copy of each text", `
+		insert into meaning_vectors (project_key, kind, id, owner_id, model, embedding)
+		select x.project_key, x.kind, x.id, x.id, x.model, (case when substr(x.id, 5)::int % 50 = 0 then $2::vector else $1::vector end)::halfvec(1536)
+		  from embeddings x
+		 where x.kind = 'issue' and x.project_key = 'TIE'
+		   and not exists (select from meaning_vectors c where c.project_key = x.project_key and c.kind = x.kind and c.id = x.id and c.model = x.model)`,
+		embed.Literal(apitest.QueryVector()), embed.Literal(apitest.AngledVector(0.5, 2)))
 	read := func(sql string) (ids []string) {
 		t.Helper()
 		if err := database.Pool.QueryRow(t.Context(), sql, identity, at, embed.Literal(apitest.QueryVector())).Scan(&ids); err != nil {
@@ -351,11 +359,9 @@ func TestTextsAtOneDistanceAreComparedInTheOrderOfTheirIDs(t *testing.T) {
 		}
 		return ids
 	}
-	want := read(`select array_agg(id order by embedding <=> $3::vector, id) from embeddings where kind = 'issue' and model = $1 and embedded_at <= $2`)
-	for _, comparison := range []string{`public.search_texts_nearest('issue', $1, $2, null, $3::vector)`, `public.search_texts_copied('issue', $1, $2, null, $3::vector, 200)`} {
-		if got := read(`select array_agg(c.id) from ` + comparison + ` c`); len(want) != 200 || !slices.Equal(got, want) {
-			t.Errorf("%s compares 200 texts at two distances in the order\n%v\nwant the nearer first and those at one distance by id\n%v", comparison, got, want)
-		}
+	want := read(`select array_agg(id order by embedding <=> $3::vector::halfvec(1536), id) from meaning_vectors where kind = 'issue' and project_key = 'TIE' and model = $1 and $2::timestamptz is not null`)
+	if got := read(`select array_agg(c.id) from public.search_texts_copied('issue', $1, $2, null, $3::vector, 200) c`); len(want) != 200 || !slices.Equal(got, want) {
+		t.Errorf("the comparison by the copies compares 200 texts at two distances in the order\n%v\nwant the nearer first and those at one distance by id\n%v", got, want)
 	}
 }
 
@@ -364,11 +370,16 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	at := store.TextVersions{Cut: built.cut.Time()}
 	identity := (&apitest.FakeEmbedder{}).Identity()
+	var graphs []string
+	if err := built.database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(c.relname::text), '{}') from pg_class c join pg_am a on a.oid = c.relam
+		where c.relkind = 'i' and a.amname in ('hnsw', 'ivfflat')`).Scan(&graphs); err != nil {
+		t.Fatal(err)
+	}
 	walked := func(statement explaintest.Statement) []string {
 		t.Helper()
 		var indexes []string
 		for _, node := range explaintest.Nodes(t, searchPlanAtTheCut(t, built.database, statement, append(slices.Clone(*searchkit.SearchMeaningScanForTest), "set local enable_sort = off"), "costs")) {
-			if strings.HasPrefix(node.Index, "embeddings_cosine") {
+			if slices.Contains(graphs, node.Index) {
 				indexes = append(indexes, node.Index)
 			}
 		}
@@ -394,21 +405,23 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	}
 
 	var body string
-	if err := built.database.Pool.QueryRow(t.Context(), `select prosrc from pg_proc where oid = 'public.search_texts_nearest(text, text, timestamptz, text, vector)'::regprocedure`).Scan(&body); err != nil {
+	if err := built.database.Pool.QueryRow(t.Context(), `select prosrc from pg_proc where oid = 'public.search_texts_copied(text, text, timestamptz, text, vector, bigint)'::regprocedure`).Scan(&body); err != nil {
 		t.Fatalf("read the comparison's own query: %v", err)
 	}
 	_, query, begun := strings.Cut(body, "return query")
 	query, _, ended := strings.Cut(query, ";")
 	if !begun || !ended {
-		t.Fatalf("search_texts_nearest answers no single query:\n%s", body)
+		t.Fatalf("search_texts_copied answers no single query:\n%s", body)
 	}
-	query = strings.NewReplacer("p_kind", "$1", "p_model", "$2", "p_by", "$3::timestamptz", "p_project", "$4::text", "p_query", "$5::vector").Replace(query)
-	alone := strings.ReplaceAll(query, "(x.embedding <=> $5::vector) + 0", "x.embedding <=> $5::vector")
+	query = strings.NewReplacer("p_kind", "$1", "p_model", "$2", "p_by", "$3::timestamptz", "p_project", "$4::text", "v_query", "$5::vector::halfvec(1536)",
+		"v_partitions", "array(select h.inhrelid from pg_catalog.pg_inherits h where h.inhparent = 'public.meaning_vectors'::regclass)", "p_first", "200").Replace(query)
+	const alone = `select x.id from public.embeddings x where x.kind = $1 and x.model = $2 and x.embedded_at <= $3 and ($4::text is null or x.project_key = $4)
+		order by x.embedding <=> $5::vector limit 200`
 	for kind, index := range map[string]string{"issue": "embeddings_cosine_issue", "ask_part": "embeddings_cosine_ask_part", "message_block": "embeddings_cosine_message_block"} {
 		for _, project := range []*string{nil, &built.project} {
 			args := []any{kind, identity, built.cut.Time(), project, embed.Literal(apitest.QueryVector())}
 			if got := walked(explaintest.Statement{SQL: query, Args: args}); len(got) != 0 {
-				t.Errorf("with no sort the comparison of the texts of %s walks %v, want no vector index", kind, got)
+				t.Errorf("with no sort the comparison of the copies of %s walks %v, want no vector index", kind, got)
 			}
 			if got := walked(explaintest.Statement{SQL: alone, Args: args}); !slices.Equal(got, []string{index}) {
 				t.Errorf("the control, the texts of %s ordered by the distance alone, walks %v, want %s", kind, got, index)

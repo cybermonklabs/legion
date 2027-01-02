@@ -124,54 +124,20 @@ func cutWalkAsCounted(t testing.TB, head, main cutWalkSide) cutWalkSide {
 		}
 		return value
 	}
-	margin := read(searchkit.SearchCopiedMarginForTest)
-	exact, nearest := make(map[string]string, len(main.rows)), make(map[string]float64)
-	for _, row := range main.rows {
-		identity, distance := cutWalkWindow(row)
-		exact[identity] = distance
-		owner, at := cutWalkOwner(identity), read(distance)
-		if held, ok := nearest[owner]; !ok || at < held {
-			nearest[owner] = at
-		}
-	}
-	best := math.Inf(1)
-	if items := slices.Sorted(maps.Values(nearest)); len(items) >= contracts.SearchKindDepth {
-		best = items[contracts.SearchKindDepth-1]
-	}
-	byCopy := func(copied, exact float64) bool { return exact > best && math.Abs(copied-exact) < margin }
 	counted, held := head.clone(), make(map[string]bool, len(head.rows))
-	for at, row := range counted.rows {
-		identity, distance := cutWalkWindow(row)
+	for _, row := range counted.rows {
+		identity, _ := cutWalkWindow(row)
 		held[identity] = true
-		if of, kept := exact[identity]; kept && byCopy(read(distance), read(of)) {
-			counted.rows[at] = identity + ":" + of
-		}
 	}
 	for _, row := range main.rows {
 		if identity, distance := cutWalkWindow(row); !held[identity] && read(distance) > floor {
 			counted.rows = append(counted.rows, row)
 		}
 	}
-	for owner, row := range main.representatives {
-		if own, kept := counted.representatives[owner]; kept && byCopy(1-cutWalkSimilarity(t, own), 1-cutWalkSimilarity(t, row)) {
-			counted.representatives[owner] = row
-		}
-	}
 	return counted
 }
 
-func cutWalkSimilarity(t testing.TB, representative string) float64 {
-	t.Helper()
-	var row struct {
-		R float64 `json:"r"`
-	}
-	if err := json.Unmarshal([]byte(representative), &row); err != nil {
-		t.Fatalf("read the similarity of %s: %v", representative, err)
-	}
-	return row.R
-}
-
-func TestAWindowThatOnlyCountsMayCarryTheDistanceOfItsCopy(t *testing.T) {
+func TestAWindowUnderTheFloorCountsAsKept(t *testing.T) {
 	t.Parallel()
 	const windows, past, under = contracts.SearchKindDepth + 20, contracts.SearchKindDepth + 10, contracts.SearchKindDepth + 15
 	distance := func(at int) float64 {
@@ -200,11 +166,10 @@ func TestAWindowThatOnlyCountsMayCarryTheDistanceOfItsCopy(t *testing.T) {
 		head  cutWalkSide
 		holds bool
 	}{
-		{"every window by its full vector", side(nil), true},
-		{"a window past the best by its copy", side(map[int]float64{past: 0.001}), true},
+		{"every window", side(nil), true},
 		{"no window below the floor", side(nil, under, under+1, under+2, under+3, under+4), true},
-		{"a window among the best by its copy", side(map[int]float64{50: 0.001}), false},
-		{"a window past the best that is wrong by more than a copy", side(map[int]float64{past: 0.002}), false},
+		{"a window among the best at another distance", side(map[int]float64{50: 0.001}), false},
+		{"a window past the best at another distance", side(map[int]float64{past: 0.001}), false},
 		{"a window above the floor left out", side(nil, past), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
