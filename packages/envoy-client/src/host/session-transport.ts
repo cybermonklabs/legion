@@ -138,6 +138,7 @@ export interface SessionTransport
   status(): TransportPathStatus;
   native(): NativeSession | undefined;
   untilEnded(identity: HandledIdentity): Promise<void> | undefined;
+  stopUnfinished(): Promise<readonly StoppedMessage[]> | undefined;
   leave(): Promise<void>;
   passOn(): SessionTransport;
   chain(): Promise<readonly ReplacedSession[]>;
@@ -473,6 +474,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     status: () => controller?.status() ?? { kind: isClosed ? "closed" : "disconnected" },
     native: () => open?.native,
     untilEnded: (identity) => unfinished?.untilEnded(identity),
+    stopUnfinished: () => unfinished?.stop(),
     async setDeliveryModes(modes) {
       deliveryModes = modes;
       await controller?.setDeliveryModes(modes);

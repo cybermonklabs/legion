@@ -106,7 +106,7 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 //     daemon, or a scope that the route declares for that call, or its handler alone
 //     (sightScopedByTheHandler), or that only the session it names may send. Where this leaves
 //     nothing of a route to compare, sightNeverCompared names the route and says why. A name that
-//     stands in one of these two tables without need fails, unless its route has ended, and so does
+//     stands in one of these three tables without need fails, unless its route has ended, and so does
 //     a part that compares no call.
 //
 // Reads go out with the headers of the web app, which bring a second copy of every text as a tree.
@@ -155,11 +155,11 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 // The walk has two forms. In the ordinary one a leak without a line fails, and a line without its
 // leak is printed as GONE and fails nothing, as is a decided field or an echo that lets nothing
 // through any more. What a table or a step says of a row that the server no longer mounts is printed
-// as UNMOUNTED, unless that row alone showed the member a planted word or stands in a table of what
-// the daemon is shown: then the walk fails. With DISPATCH_SIGHT_WALK=strict in the environment every
-// leak fails, the known ones too, and so does a decided field or an echo that the part asked for in
-// vain, and whatever is UNMOUNTED. Both print DECIDED for each decided field, with the number of
-// readers that it let through.
+// as UNMOUNTED, unless that row alone showed the member a planted word, or a table of what the daemon
+// is shown names the row and its route has not ended: then the walk fails. With
+// DISPATCH_SIGHT_WALK=strict in the environment every leak fails, the known ones too, and so does a
+// decided field or an echo that the part asked for in vain, and whatever is UNMOUNTED. Both print
+// DECIDED for each decided field, with the number of readers that it let through.
 //
 // The route list deals the rows to sightWalkParts parts, the longest by a table. All writes of one
 // route run in one part, and so do the reads of the caller's own rows and the writes that make
@@ -255,6 +255,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	}
 	openSightWindow(tour)
 	w.f, w.judge = f, newSightJudge(t, f, world)
+	w.judge.gets = newSightGets(w.openWords(), w.hiddenNames(), w.routes)
 	w.admit()
 	w.listSessions()
 	logRowSecurity(t, tour)
@@ -461,6 +462,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	w.ended = true
 	w.judge.words(part, mine)
 	w.judge.passed(w.routes, mine)
+	w.judge.gets.report(t, world, mine, w.judge.strict)
 	w.judge.report(w.routes)
 	w.everyoneHeard()
 	for name, here := range reportsHere {
