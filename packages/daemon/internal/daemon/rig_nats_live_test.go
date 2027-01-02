@@ -66,9 +66,18 @@ func readRigGrants(t *testing.T, path string) rigGrants {
 	if err := json.Unmarshal(body, &grants); err != nil {
 		t.Fatalf("%s names the rig's grants %s, which is not their JSON: %v", rigGrantsEnv, path, err)
 	}
-	if grants.Revision != testenvoy.PinnedGrantsRevision {
+	want, release := testenvoy.PinnedGrantsRevision, testenvoy.PinnedGrantsRelease
+	if os.Getenv("LIVE_RIG_GRANTS") == "checkout" {
+		// scripts/e2e/lib/live-rig.sh rendered the checkout's own grants for a candidate whose Dispatch
+		// needs rights no released envoy-infra grants yet.
+		want, release = os.Getenv("LEGION_E2E_RIG_GRANTS_REVISION"), "the checkout's own grants"
+		if len(want) != 40 {
+			t.Fatalf("LIVE_RIG_GRANTS=checkout names no full grants revision in LEGION_E2E_RIG_GRANTS_REVISION (%q)", want)
+		}
+	}
+	if grants.Revision != want {
 		t.Fatalf("%s names the rig's grants %s, read at revision %q, not at %s (%s), the release production renders its users with",
-			rigGrantsEnv, path, grants.Revision, testenvoy.PinnedGrantsRevision, testenvoy.PinnedGrantsRelease)
+			rigGrantsEnv, path, grants.Revision, want, release)
 	}
 	if grants.Machine == "" {
 		t.Fatalf("%s names the rig's grants %s, which name no machine for the listener's set", rigGrantsEnv, path)
