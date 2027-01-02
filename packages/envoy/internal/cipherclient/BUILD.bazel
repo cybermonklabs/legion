@@ -149,6 +149,7 @@ go_test(
         "externalaccount_sources_test.go",
         "filecredential_limits_linux_test.go",
         "filecredential_printed_test.go",
+        "filecredential_snapshot_test.go",
         "filecredential_test.go",
         "github_actions_test.go",
         "githubactions_test.go",

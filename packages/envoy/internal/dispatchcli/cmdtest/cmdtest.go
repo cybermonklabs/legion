@@ -79,6 +79,7 @@ type Exec struct {
 	Calls         []Call
 	RawCalls      []RawCall
 	Printed       []Printed
+	WrittenLines  []string
 	SessionReads  int
 	Warnings      []string
 	DocumentReads []tools.Document
@@ -167,6 +168,9 @@ func (x *Exec) ReadFile(flag, path string, limit int64) ([]byte, error) {
 func (x *Exec) ReadText(flag, inline, file string) (string, error) {
 	return dispatchcli.ReadTextValue(flag, inline, file, x.ReadFile)
 }
+
+// Written records the completed write line.
+func (x *Exec) Written(line string) { x.WrittenLines = append(x.WrittenLines, line) }
 
 // Print records a success.
 func (x *Exec) Print(kind clikit.Kind, body []byte, text string) error {

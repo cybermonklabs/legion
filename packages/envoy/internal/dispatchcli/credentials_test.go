@@ -3,6 +3,11 @@ package dispatchcli
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -132,4 +137,97 @@ func TestProjectReporterIgnoresLauncherAndBearer(t *testing.T) {
 	if code != 0 || stderr.Len() != 0 {
 		t.Fatalf("Project result exit %d, stderr %q", code, stderr.String())
 	}
+}
+
+func TestDispatchBrokerReadTrade(t *testing.T) {
+	const cut = "2026-11-19T08:30:00.123456Z"
+	var trades, operations atomic.Int32
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trades.Add(1)
+		if err := r.ParseForm(); err != nil || r.Method != http.MethodPost || r.URL.Path != "/v1/oauth/token" ||
+			r.PostForm.Get("subject_token") != "fixture.projected.token" || r.PostForm.Get("session") != "fixture-job" ||
+			r.PostForm.Get("scope") != "read" || r.PostForm.Get("as_of") != cut || r.Header.Get("DPoP") == "" {
+			t.Error("Broker received the wrong read-only trade")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"fixture-broker","token_type":"DPoP","expires_in":3600,"scope":"read"}`)
+	}))
+	defer broker.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		operations.Add(1)
+		if r.Header.Get("Authorization") != "DPoP fixture-broker" || r.Header.Get("DPoP") == "" {
+			t.Error("Dispatch received no broker credential and proof")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "subject")
+	if err := os.WriteFile(path, []byte("fixture.projected.token"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{
+		"DISPATCH_URL": server.URL, "DISPATCH_STATE_DIR": dir, "DISPATCH_TOKEN": "fixture-bearer",
+		"DISPATCH_TOKEN_BROKER_READ": "1", "DISPATCH_TOKEN_BROKER_AS_OF": cut,
+		"AGENT_SECRETS_URL": broker.URL, "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
+		"AGENT_SECRETS_MACHINE_TOKEN_FILE": path, "AGENT_SECRETS_SESSION": "fixture-job",
+	}
+	code, stderr := runCredentialAPIFixture(env)
+	if code != 0 || stderr != "" || trades.Load() != 1 || operations.Load() != 1 {
+		t.Errorf("Read trade exit %d, trades %d, operations %d, stderr %q", code, trades.Load(), operations.Load(), stderr)
+	}
+}
+
+func TestDispatchTokenFiles(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Header.Get("Authorization") != "DPoP fixture-file-token" || r.Header.Get("DPoP") == "" {
+			t.Error("Dispatch received no file credential and proof")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	tokenPath, keyPath := filepath.Join(dir, "token"), filepath.Join(dir, "key")
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tokenPath, []byte("fixture-file-token\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encoded}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{
+		"DISPATCH_URL": server.URL, "DISPATCH_STATE_DIR": dir,
+		"DISPATCH_BROKER_TOKEN_FILE": tokenPath, "DISPATCH_BROKER_DPOP_KEY_FILE": keyPath,
+	}
+	code, stderr := runCredentialAPIFixture(env)
+	if code != 0 || stderr != "" || requests.Load() != 1 {
+		t.Errorf("Token files exit %d, requests %d, stderr %q", code, requests.Load(), stderr)
+	}
+}
+
+func runCredentialAPIFixture(env map[string]string) (int, string) {
+	var stderr bytes.Buffer
+	group := func(r Registrar) {
+		r.Add(r.Root(), &cobra.Command{Use: "api", Short: "Call one API path"}, Command{
+			Tool: "dispatch_api",
+			Run: func(ctx context.Context, x Exec, _ []string) error {
+				_, err := x.Raw(ctx, http.MethodGet, "/api/v2/me", nil, nil)
+				return err
+			},
+		})
+	}
+	code := Main([]string{"api"}, func(name string) string { return env[name] }, Stdio{Stdout: io.Discard, Stderr: &stderr},
+		[]tools.Declaration{{Tool: "dispatch_api", Raw: true, Right: tools.RightNone}}, group)
+	return code, stderr.String()
 }
