@@ -129,10 +129,11 @@ If the row for that ID predates this drain or a later row has superseded it, set
 with a fresh ID and record when the new drain starts.
 The two reads that show what is in flight take
 `?repo=<owner/name>&day=<YYYY-MM-DD>` and answer for that one UTC day:
-`GET /api/v2/merge-bot/staging` and `GET /api/v2/merge-bot/journal`. Read them for each repository
+`GET /api/v2/merge-bot/staging` and `GET /api/internal/merge-bot/journal`
+([how to read one by hand](#read-the-records-by-hand)). Read them for each repository
 the bot serves, for every UTC day it ran there in `stage`, `drain` or `land` mode. Nothing is in
-flight when no staging has a null `ended_at` and the journal's newest row is the drain's own
-`drained` row.
+flight when no staging has a null `ended_at` and the journal's newest row, the last row of its last
+page, is the drain's own `drained` row.
 
 The generated rows specify complete accepted syntax, omissions and startup refusals. They come
 from the [registered setting declarations](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_merge_window.go),
@@ -1036,7 +1037,7 @@ compares are the rules that group was judged under. Where that read fails, or it
 the ones the window judged under (their version differs), the bot starts and lands nothing and
 waits for the window's next judgment. A step that starts and lands nothing reads no rules.
 The passed staging stays in flight, and the group the bot records says `ruleset_not_cut_over`
-(`waits` in `GET /api/v2/merge-bot/groups`).
+(`waits` in `GET /api/internal/merge-bot/groups`).
 A successful `required-set --profile cutover-rollback` check, whose ruleset requires only `ci`,
 does not meet this landing guard. Drain is not held, so it still clears standing successes.
 
@@ -1198,7 +1199,7 @@ counts it as the bot's own or stops the landing.
 
 The journal is written by
 [`mergebotstore`'s `landing.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/landing.go),
-and `GET /api/v2/merge-bot/journal` reads it ([Stored records and reports](#stored-records-and-reports)).
+and `GET /api/internal/merge-bot/journal` reads it ([Stored records and reports](#stored-records-and-reports)).
 
 ## Stored records and reports
 
@@ -1303,7 +1304,7 @@ All four routes are read-only with respect to GitHub. Their `repo` is `owner/nam
 UTC date in `YYYY-MM-DD` form.
 The [HTTP API reference](/legion/dispatch/reference/api/) describes each operation and its response.
 
-- `GET /api/v2/merge-bot/groups` reads proposals on that day, oldest first, including N and fixed
+- `GET /api/internal/merge-bot/groups` reads proposals on that day, oldest first, including N and fixed
   reasons for omitted pull requests. For `stack_not_proven`, `own_readiness` gives `ready` or a
   readiness reason such as `ci_ok_not_passed`. Older rows omit the field. Issue rank and check
   details require access to the linked project.
@@ -1334,7 +1335,7 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
 - `GET /api/internal/merge-bot/groups`, `GET /api/internal/merge-bot/journal` and
   `GET /api/internal/merge-bot/target-reports`, for `merge-bot-check` alone, read the same groups,
   journal entries and target report batches as their `/api/v2` addresses, page by page in that form.
-- `GET /api/v2/merge-bot/journal` reads the merge journal: each row written, posted, confirmed,
+- `GET /api/internal/merge-bot/journal` reads the merge journal: each row written, posted, confirmed,
   refused or whose failure was posted on that day, or a layer of which landed that day, and each
   unit row open at that day's start (written before it, and neither confirmed nor its failure
   posted before it), oldest written first. A unit row is thus in the answer of every day from its
@@ -1374,7 +1375,7 @@ its acceptance steps is a change of result. Each pass that judges the repository
 recorded before its snapshot with its verdict (`held`, `free` or `unread`, or empty where it did not judge that head), the holders it names
 and the time it decided, and every Dispatch process whose roles include `worker` deletes the rows
 older than 30 days.
-`GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
+`GET /api/internal/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
 oldest first. Its `repository_reads` member holds three times of the window's reads of that repository, whatever day
 is asked: `read_at`, up to when its facts are current, by a read from GitHub or by the events that
 GitHub sent; `complete_read_at`, when the newest whole read began; and
@@ -1382,9 +1383,9 @@ GitHub sent; `complete_read_at`, when the newest whole read began; and
 ended its full read began. Either read can have left single pull requests or checks unread.
 `GET /api/internal/merge-window/decisions`, for `merge-bot-check` alone, reads the same rows as a list with pages,
 `{items, total, next}`, and gives `repository_reads` on each page. A change of an issue's design gates appends no Dispatch event, so
-`design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
+`design_gate_changes` records it, and `GET /api/internal/design-gate-changes?day=YYYY-MM-DD` reads that
 UTC day's changes of the issues the caller may see, oldest first. A write of a plan or of an
-acceptance run appends none either: `GET /api/v2/workflow-changes?day=YYYY-MM-DD` reads each such
+acceptance run appends none either: `GET /api/internal/workflow-changes?day=YYYY-MM-DD` reads each such
 write of that UTC day, its node, `plan` or `acceptance`, its issue and the time Dispatch stamped
 it with, for the issues the caller may see, oldest first. `GET /api/internal/design-gate-changes` and
 `GET /api/internal/workflow-changes`, for `merge-bot-check` alone, read the same changes as lists with pages. These routes write nothing.
@@ -1397,9 +1398,28 @@ answer that tells whether it landed). A write whose journal insert fails is logg
 The next pass sends again each label a failed write, or one
 of unknown outcome, left unmatched. The last counted write of each pull request is kept; every
 other write past 30 days is deleted.
-`GET /api/v2/merge-window/labels?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's writes,
+`GET /api/internal/merge-window/labels?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's writes,
 oldest first, and writes nothing.
 `GET /api/internal/merge-window/labels`, for `merge-bot-check` alone, reads them as a list with pages.
+
+### Read the records by hand
+
+No `dispatch` command prints the groups, the merge journal, the merge window's decisions or its label
+writes. Read one of them in either of these ways:
+
+- **As a signed-in person,** paste the whole address into the address bar of the browser, at
+  Dispatch's own host: `/api/internal/merge-bot/journal?repo=acme/widgets&day=2026-12-07`. A link on
+  another site does not work, because the browser then leaves out the session.
+- **As an agent,** read it through [the proxy](/legion/dispatch/for-agents/#the-proxy):
+
+  ```sh
+  dispatch proxy --socket "$(mktemp -d)/d.sock" -- sh -c \
+    'curl --unix-socket "$DISPATCH_PROXY_SOCKET" "http://dispatch/api/internal/merge-bot/journal?repo=acme/widgets&day=2026-12-07"'
+  ```
+
+Each of these answers is one page, `{items, total, next}`. `total` counts the rows of the
+whole day, and `next` is the address of the page that follows, or null on the last page. `limit` sets
+the rows of a page: 50 where it is absent, and 200 at most.
 
 ## Clean groups for a train run by hand
 
