@@ -208,7 +208,9 @@ func main() {
 	fatal(refuseAirlockTestSettingsInProduction(cfg, storeBackend))
 	fatal(refuseTestTimeUnitInOrdinaryBuild(cfg, testTimeUnitAllowed))
 	fatal(refuseHoldReadWithoutOperator(cfg))
-	fatal(natslogin.RefuseSettings(cfg.NATS.SessionPaths))
+	if cfg.NATS.Enabled() {
+		fatal(natslogin.RefuseSettings(cfg.NATS.SessionPaths))
+	}
 	giveUp, apiClock := testGiveUp(cfg.TestGiveUp)
 	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
 	fatal(err)
