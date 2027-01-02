@@ -22,7 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/routes/v2"
 )
 
 type routeList struct{ dir, root string }
@@ -250,11 +250,11 @@ func routeListFaults(served []string, going map[string]string, ended, allowed []
 	names := slices.Sorted(maps.Keys(going))
 	faults := movedFaults(v2Going, v2Ended, served, names, ended, allowed, without)
 	for _, name := range names {
-		address, forPrograms := strings.CutPrefix(going[name], routes.ForPrograms)
-		if going[name] == routes.NoSuccessor || forPrograms && programsAddress.MatchString(address) {
+		address, forPrograms := strings.CutPrefix(going[name], v2.ForPrograms)
+		if going[name] == v2.NoSuccessor || forPrograms && programsAddress.MatchString(address) {
 			continue
 		}
-		for successor := range strings.SplitSeq(going[name], routes.SuccessorJoin) {
+		for successor := range strings.SplitSeq(going[name], v2.SuccessorJoin) {
 			if route, _, _ := strings.Cut(successor, "?"); !endedV2Route.MatchString(route) {
 				faults = append(faults, fmt.Sprintf("%s names %q as what takes its place, which is no route of /api/v2: write one or more of its routes, each with the query that it needs, joined by \" and \", or none, or for programs: with a method and an address below /api/internal", name, successor))
 			}

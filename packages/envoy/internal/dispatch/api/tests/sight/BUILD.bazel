@@ -99,6 +99,7 @@ go_test(
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
+        "//packages/envoy/internal/dispatch/routes/v2:routes",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/store",

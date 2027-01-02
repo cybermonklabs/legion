@@ -93,9 +93,6 @@ func composedRoutes(composed []core.Route, table []core.ApiRoute) []core.ApiRout
 }
 
 func composedRows(composed []core.Route, table []core.ApiRoute) (rows []core.ApiRoute, leftOut []string) {
-	if composed == nil {
-		return table, nil
-	}
 	built := make(map[string]core.ApiRoute, len(table))
 	for _, route := range table {
 		built[route.Method+" "+route.Pattern] = route

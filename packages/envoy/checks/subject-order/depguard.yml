@@ -22,9 +22,10 @@
 # files and those under the build tags of the tests.
 # exclusions.rules, at the end, holds the imports of test files that broke the order when test
 # files came under it, and the import of app of each test file that starts the whole server from
-# a folder below app. Add an entry for such a file alone, and only while it cannot stand in
-# api/tests or app. A move that renames a file or a package renames it there, and
-# subject_order_test_files_test fails on an entry whose import is gone.
+# a folder below app. Add an entry for such a file alone. A file that has an entry for api may take
+# one for app; any other takes one only while it cannot stand in api/tests or app. A move that
+# renames a file or a package renames it there, and subject_order_test_files_test fails on an entry
+# whose import is gone.
 # A folder of a subject that still reaches a higher subject is refused to the subject's files that
 # ship, by the rule <subject>-ships. The subject's test files may import it, since its own tests do.
 # Test support that a rule allows for the sake of test files is refused by files-that-ship.

@@ -5420,7 +5420,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The check reads only import lines and tolerates an import that Go cannot resolve, so it names `go_sdk` alone and sets `GOPROXY=off`.
   One target reads the files that ship, and a second reads the test files and those under the tests' build tags.
   The file ends with a list of the imports in test files that the order does not hold for: those that already broke it, and the import of `app` in a test below `app` that starts the whole server.
-  Only such a test adds an entry, and only while it cannot stand in `api/tests` or `app`; a move renames the entries, and the second target fails on an entry whose import is gone.
+  Only such a test adds an entry: a file that has one for `api` may take one for `app`, and any other only while it cannot stand in `api/tests` or `app`.
+  A move renames the entries, and the second target fails on an entry whose import is gone.
   A test-support package that writes a subject's rows and imports no subject but platform, such as `refs/refstest`, has a rule of its own, so a test of a lower subject may import it by name.
   A subject's read package, which any subject but platform and access may import, stands below every subject but those two and `graphstore`, so it has a rule of its own.
   A subject's routes stand above the use cases and below `app`, so they have one too, and every other subject's rule refuses them.

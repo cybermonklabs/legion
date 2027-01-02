@@ -12,6 +12,15 @@ import (
 	"strings"
 )
 
+const (
+	// NoSuccessor is the line of a route that no other takes the place of.
+	NoSuccessor = "none"
+	// ForPrograms starts the line of a route that only Dispatch's own programs call.
+	ForPrograms = "for programs: "
+	// SuccessorJoin stands between the routes of a line that names several.
+	SuccessorJoin = " and "
+)
+
 //go:embed ended going
 var files embed.FS
 

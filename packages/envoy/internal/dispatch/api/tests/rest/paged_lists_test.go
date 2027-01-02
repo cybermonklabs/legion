@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/routes/v2"
 )
 
 type pagedList struct {
@@ -271,7 +271,7 @@ func TestANameMayOutliveItsListOnlyWhereTheRouteEnded(t *testing.T) {
 	t.Parallel()
 	named := []string{"/api/v2/paints", "/api/v2/brushes", "/api/v2/brushs", "/api/v2/frames"}
 	lists := map[string]declaredList{"/api/v2/paints": {address: "/api/v2/paints"}}
-	ended := map[string]string{"GET /api/v2/brushes": routes.NoSuccessor, "POST /api/v2/frames": routes.NoSuccessor}
+	ended := map[string]string{"GET /api/v2/brushes": v2.NoSuccessor, "POST /api/v2/frames": v2.NoSuccessor}
 	if got, want := namesOfNoList(named, lists, ended), []string{"/api/v2/brushs", "/api/v2/frames"}; !slices.Equal(got, want) {
 		t.Errorf("the names of no list are %q, want %q: a name passes where it is a list or its GET ended", got, want)
 	}
@@ -319,7 +319,7 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 	} {
 		ended := map[string]string{}
 		if name == "listsPagedByOffsetAlone" {
-			ended = routes.EndedV2Routes
+			ended = v2.Ended
 		}
 		for _, pattern := range namesOfNoList(named, lists, ended) {
 			t.Errorf("%s names GET %s, which is no list of /api/v2: remove it", name, pattern)
