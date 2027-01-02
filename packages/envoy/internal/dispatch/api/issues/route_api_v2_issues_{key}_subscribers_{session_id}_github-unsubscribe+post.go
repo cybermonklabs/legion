@@ -1,0 +1,51 @@
+package issues
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
+
+type githubUnsubscribeInput struct {
+	Topics []string `json:"topics" required:"true"`
+}
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/subscribers/{session_id}/github-unsubscribe", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
+		Description: "Ask the named session's program to stop following the GitHub pull request topics in topics. " +
+			"The caller must see the issue and session. The same person credential restrictions apply as for deleting an issue subscriber. " +
+			"An empty list or a topic that does not name a GitHub pull request gives 400 INVALID_BODY. " +
+			"Dispatch appends subscription.remove_requested on the issue and answers 202 with write_recipients. " +
+			"It asks Envoy to remove the named topics from the listener's interests. The request stays open until the session's program reports it.",
+		Handler:  (&Server{Server: s}).unsubscribeGitHubTopicsV2,
+		Resource: "github-unsubscribe", Kind: routing.KindSingleton, Key: "{session_id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: githubUnsubscribeInput{}},
+		Shape: core.RouteShape{Status: http.StatusAccepted, Response: conversationkit.UnsubscribeAnswer{}},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, SessionPath: "session_id",
+		NoCommand: "program-only:github-unsubscribe",
+		Refusals:  core.UnsubscribeRefusals(core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal),
+	}
+})
+
+func (s *Server) unsubscribeGitHubTopicsV2(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	if _, ok := s.RequireSeenIssue(w, r, key); !ok {
+		return
+	}
+	subscribers := conversationkit.Of(s.Server)
+	actor, ok := subscribers.SubscriptionRemover(w, r, nil)
+	if !ok {
+		return
+	}
+	topics, err := githubUnsubscribeTopics(core.V2Body[githubUnsubscribeInput](r).Topics)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	subscribers.UnsubscribeTopics(w, r, actor, core.IssueOwner(key), topics)
+}

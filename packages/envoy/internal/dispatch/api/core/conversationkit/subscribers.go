@@ -7,6 +7,7 @@ import (
 
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -80,7 +81,7 @@ func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return ctx, nil, false
 	}
-	subscribers, err := s.withUnsubscribeRequests(ctx, own, listed)
+	subscribers, err := s.withUnsubscribeRequests(ctx, own, listed, subjects...)
 	if err == nil {
 		ctx, subscribers, err = s.seenSubscribers(ctx, w, subscribers)
 	}
@@ -277,12 +278,8 @@ func (s *Server) refuseUnseenSubscriber(ctx context.Context, w http.ResponseWrit
 }
 
 func (s *Server) recordUnsubscribeRequest(
-	ctx context.Context, actor model.Actor, own core.Owner, sessionID string, listed []string, refusal error,
+	ctx context.Context, actor model.Actor, own core.Owner, sessionID string, listed []string, refusal error, subjects []EventSubject,
 ) (model.Event, error) {
-	column, value, err := core.SubscriptionOwnerColumn(own)
-	if err != nil {
-		return model.Event{}, err
-	}
 	if own.IssueKey != nil {
 		if err := s.RefuseMissingIssueOnPool(ctx, *own.IssueKey); err != nil {
 			if refusal != nil && errors.Is(err, pgx.ErrNoRows) {
@@ -298,14 +295,24 @@ func (s *Server) recordUnsubscribeRequest(
 		return model.Event{}, err
 	}
 	defer tx.Rollback(ctx)
-	requests, err := core.UnsubscribeRequests(ctx, tx, column, value)
-	if err != nil {
-		return model.Event{}, err
-	}
-	topics := slices.Clone(listed)
-	for _, request := range requests {
-		if request.Open && request.SessionID == sessionID {
-			topics, refusal = mergedTopics(topics, request.Topics), nil
+	topics := listed
+	if len(subjects) != 0 {
+		column, value, err := core.SubscriptionOwnerColumn(own)
+		if err != nil {
+			return model.Event{}, err
+		}
+		requests, err := core.UnsubscribeRequests(ctx, tx, column, value)
+		if err != nil {
+			return model.Event{}, err
+		}
+		topics = slices.Clone(listed)
+		for _, request := range requests {
+			if !request.Open || request.SessionID != sessionID {
+				continue
+			}
+			if pending := exactTopics(request.Topics, subjects...); len(pending) != 0 {
+				topics, refusal = mergedTopics(topics, pending), nil
+			}
 		}
 	}
 	if refusal != nil {
@@ -329,6 +336,15 @@ func (s *Server) UnsubscribeSession(
 	own core.Owner,
 	subjects ...EventSubject,
 ) {
+	s.unsubscribeSession(w, r, actor, own, nil, subjects)
+}
+
+// UnsubscribeTopics requests removal of the already validated topics from the named session.
+func (s *Server) UnsubscribeTopics(w http.ResponseWriter, r *http.Request, actor model.Actor, own core.Owner, topics []string) {
+	s.unsubscribeSession(w, r, actor, own, topics, nil)
+}
+
+func (s *Server) unsubscribeSession(w http.ResponseWriter, r *http.Request, actor model.Actor, own core.Owner, listed []string, subjects []EventSubject) {
 	if webcaps.RequestPredatesUnsubscribeRequests(r) {
 		core.WriteError(w, r, apicode.EarlierPageRefused,
 			"This page is out of date: it would say \"unsubscribed\" for what is only a request to the agent. "+
@@ -336,12 +352,18 @@ func (s *Server) UnsubscribeSession(
 		return
 	}
 	sessionID := r.PathValue("session_id")
-	listed, refusal := s.listedTopics(r.Context(), sessionID, subjects...)
+	var refusal error
+	if len(subjects) != 0 {
+		listed, refusal = s.listedTopics(r.Context(), sessionID, subjects...)
+	} else if s.Deps.Envoy == nil {
+		s.WriteHandlerError(w, r, core.Errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured"))
+		return
+	}
 	if err := s.refuseUnseenSubscriber(r.Context(), w, sessionID, refusal); err != nil {
 		s.WriteEnvoyError(w, r, err)
 		return
 	}
-	request, err := s.recordUnsubscribeRequest(r.Context(), actor, own, sessionID, listed, refusal)
+	request, err := s.recordUnsubscribeRequest(r.Context(), actor, own, sessionID, listed, refusal, subjects)
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)
 		return
@@ -364,7 +386,7 @@ func (s *Server) UnsubscribeSession(
 }
 
 func (s *Server) unlistUnlessReported(ctx context.Context, actor model.Actor, own core.Owner, requestID int64, sessionID string, topics []string) error {
-	open, err := s.unsubscribeRequestOpen(ctx, own, requestID)
+	open, err := s.unsubscribeRequestOpen(ctx, own, requestID, sessionID)
 	if err != nil || !open {
 		return err
 	}
@@ -376,7 +398,7 @@ func (s *Server) unlistUnlessReported(ctx context.Context, actor model.Actor, ow
 	return err
 }
 
-func (s *Server) unsubscribeRequestOpen(ctx context.Context, own core.Owner, requestID int64) (bool, error) {
+func (s *Server) unsubscribeRequestOpen(ctx context.Context, own core.Owner, requestID int64, sessionID string) (bool, error) {
 	column, value, err := core.SubscriptionOwnerColumn(own)
 	if err != nil {
 		return false, err
@@ -386,11 +408,13 @@ func (s *Server) unsubscribeRequestOpen(ctx context.Context, own core.Owner, req
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	requests, err := core.UnsubscribeRequests(ctx, tx, column, value)
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(requests, func(request core.RecordedUnsubscribeRequest) bool {
-		return request.ID == requestID && request.Open
-	}), nil
+	var open bool
+	err = tx.QueryRow(ctx, `
+		select not exists (
+			select 1 from events where `+column+` = $1 and type = 'subscription.removed'
+			  and payload ->> 'session_id' = $2 and payload ->> 'request_event_id' = $3
+			  and payload -> 'reported' is not distinct from 'true'::jsonb
+		)
+	`, value, sessionID, strconv.FormatInt(requestID, 10)).Scan(&open)
+	return open, err
 }
