@@ -20,6 +20,7 @@ const { act, fireEvent, render, within } = await registerDom("http://activity.te
 // The page's modules load after registerDom, so that they find the DOM it sets up.
 const { default: timeline, minimapChunk } = await import("./index");
 const { stamp } = await import("./present");
+const { Inspector } = await import("./inspector");
 
 const firstScope: Scope = { kind: "roots", roots: ["SAMPLE-1"] };
 const nextScope: Scope = { kind: "roots", roots: ["SAMPLE-2"] };
@@ -801,6 +802,7 @@ test.each([
   const chart = spyOn(minimapChunk, "load").mockRejectedValue(
     new Error("No canvas in this DOM test.")
   );
+  const before = `${location.pathname}${location.search}`;
   try {
     const { container } = render(view(client, scope, result.receipt.window));
     const screen = within(container);
@@ -822,20 +824,38 @@ test.each([
       expect(effort.lastElementChild?.textContent).toMatch(/^0 sessions$/i);
       fireEvent.click(inspect);
     }
-    const inspector = (await screen.findByText("Linked sessions")).closest("div");
+    expect(new URLSearchParams(location.search).get("detail")).toBe(`issue:${issue}`);
+    const issueRow = result.issues.rows.find(({ key }) => key === issue) ?? expect.unreachable();
+    const detail = render(
+      <QueryClientProvider client={client}>
+        <Inspector
+          target={{ kind: "group", group: { kind: "issue", key: issue, row: issueRow } }}
+          selection={{ scope, window: result.receipt.window }}
+          receipt={result.receipt}
+          initialTab="summary"
+          backLabel="Back to Timeline"
+          close={() => undefined}
+          headingRef={null}
+          reload={() => undefined}
+          ask={() => undefined}
+        />
+      </QueryClientProvider>
+    );
+    const inspector = within(detail.container).getByText("Linked sessions").closest("div");
     expect(inspector).not.toBeNull();
     const count = inspector?.querySelector("dd")?.textContent;
     if (gap) {
       const reason = inspector?.querySelector(".work-coverage-note")?.textContent;
       expect(count).toMatch(/\bunknown\b/i);
       expect(reason?.trim()).toBeTruthy();
-      const detail = gap.detail ?? expect.unreachable();
-      expect(reason).not.toContain(detail);
-      expect(container.querySelector("#timeline-coverage")?.textContent).toContain(detail);
+      const gapDetail = gap.detail ?? expect.unreachable();
+      expect(reason).not.toContain(gapDetail);
+      expect(container.querySelector("#timeline-coverage")?.textContent).toContain(gapDetail);
     } else {
       expect(count).toMatch(/\b0 sessions\b/i);
     }
   } finally {
+    history.replaceState(null, "", before);
     client.clear();
     chart.mockRestore();
     fetchMock.mockRestore();

@@ -1,6 +1,6 @@
 import { EmptyState, Row } from "@legion/design/compositions";
 import { Status } from "@legion/design/forms";
-import { Button, Dialog, DialogPopup } from "@legion/design/ui";
+import { Button } from "@legion/design/ui";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -40,17 +40,12 @@ import {
   timelinePageSchema,
 } from "../../../../shared/timeline";
 import { isStaleGeneration, readActivity } from "../../api";
+import { detailOfTarget, detailParameter } from "../../detail/address";
+import { openDetail } from "../../detail/open";
 import { useActivityPages } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
-import {
-  type Group,
-  groupParam,
-  Inspector,
-  sessionName,
-  type Target,
-  targetData,
-} from "./inspector";
+import { type Group, groupParam, sessionName, type Target, targetData } from "./inspector";
 import { Lane, Ruler } from "./plot";
 import {
   ActiveEffort,
@@ -232,43 +227,22 @@ function TimelineRows({
   groups,
   selection,
   reload,
-  ask,
   address,
-  setAddress,
   moreGroups,
 }: {
   first: Timeline;
   groups: Group[];
   selection: Selection;
   reload: () => void;
-  ask: SurfaceProps["ask"];
   /** The session the page's address names; the page opens it once it finds it. */
   address: SessionAddress | null;
-  /** Writes the open session in the page's address, or removes it when none is open. */
-  setAddress: (address: SessionAddress | null) => void;
   /** The page is still loading later pages of the groups. */
   moreGroups: boolean;
 }) {
   const [expandedGroup, setExpandedGroup] = useState<Group>();
   const [role, setRole] = useState<string>();
-  const [inspector, setInspector] = useState<{
-    target: Target;
-    tab: "summary" | "events";
-    serial: number;
-    markerWindow?: Window;
-  }>();
-  const heading = useRef<HTMLHeadingElement>(null);
-  const invoker = useRef<HTMLElement | null>(null);
   const tree = useRef<HTMLDivElement>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
-  const [phone, setPhone] = useState(() => matchMedia("(width < 860px)").matches);
-  useLayoutEffect(() => {
-    const query = matchMedia("(width < 860px)");
-    const update = () => setPhone(query.matches);
-    query.addEventListener("change", update);
-    update();
-    return () => query.removeEventListener("change", update);
-  }, []);
   const generation = first.receipt.generation;
   const membershipReason = sessionMembershipGapReason(first.receipt);
   const groupKind = groups[0]?.kind;
@@ -373,16 +347,16 @@ function TimelineRows({
           host: found.session.host,
           session: found.session.sessionId,
         });
-        setInspector((current) => ({
-          target: {
+        // A detail the URL already names stays: the address only opens one when none is open.
+        if (new URLSearchParams(location.search).has(detailParameter)) return;
+        openDetail(
+          detailOfTarget({
             kind: "session",
             group: addressGroup,
             role: found.role,
             session: found.session,
-          },
-          tab: "summary",
-          serial: (current?.serial ?? 0) + 1,
-        }));
+          })
+        );
       },
       () => {
         if (!controller.signal.aborted) setSettled({ key, found: false });
@@ -390,41 +364,23 @@ function TimelineRows({
     );
     return () => controller.abort();
   }, [address, addressGroup, key, settled, selection, generation]);
-  // The lanes keep one `open` for the page's life, so it reads the address through a reference.
-  const addressing = useRef({ address, setAddress });
-  useLayoutEffect(() => {
-    addressing.current = { address, setAddress };
-  });
 
   const open = useCallback(
     (target: Target, tab: "summary" | "events", button: HTMLElement, markerWindow?: Window) => {
-      invoker.current = button;
-      setInspector((current) => ({
-        target,
-        tab,
-        markerWindow,
-        serial: (current?.serial ?? 0) + 1,
-      }));
-      // An open session of an issue is in the page's address, so the address opens it again.
-      const { address: current, setAddress: write } = addressing.current;
-      const next: SessionAddress | null =
-        target.kind === "session" && target.group.kind === "issue"
-          ? {
-              issue: target.group.key,
-              host: target.session.host,
-              session: target.session.sessionId,
-            }
-          : null;
-      if (next) {
-        setSettled({ key: addressKey(next), found: true });
-        if (!current || addressKey(current) !== addressKey(next)) write(next);
-      } else if (current) write(null);
+      openDetail(detailOfTarget(target), { opener: button, tab, markerWindow });
+      // A session the page's address names is found once; the detail has its own address.
+      if (target.kind === "session" && target.group.kind === "issue")
+        setSettled({
+          key: addressKey({
+            issue: target.group.key,
+            host: target.session.host,
+            session: target.session.sessionId,
+          }),
+          found: true,
+        });
     },
     []
   );
-  useLayoutEffect(() => {
-    if (inspector && !phone) heading.current?.focus({ preventScroll: true });
-  }, [inspector, phone]);
 
   const ceiling = Math.max(1, ...first.density);
   const bucketMs = first.bucketMs;
@@ -691,7 +647,6 @@ function TimelineRows({
     setReveal(undefined);
   }, [reveal, roles, sessions, roleRows, lanes, virtualizer]);
   const items = virtualizer.getVirtualItems();
-  const selected = inspector && targetKey(inspector.target);
   const branchError =
     (role !== undefined && sessions.error) || (expandedGroup !== undefined && roles.error);
   const pending =
@@ -703,31 +658,8 @@ function TimelineRows({
       void (sessions.isFetchNextPageError ? sessions.fetchNextPage() : sessions.refetch());
     } else void (roles.isFetchNextPageError ? roles.fetchNextPage() : roles.refetch());
   };
-  const restoreFocus = () =>
-    invoker.current?.isConnected
-      ? invoker.current
-      : tree.current?.ownerDocument.querySelector<HTMLElement>("h1");
-  const panel = inspector && (
-    <Inspector
-      key={inspector.serial}
-      target={inspector.target}
-      selection={selection}
-      receipt={first.receipt}
-      reload={reload}
-      ask={ask}
-      initialTab={inspector.tab}
-      markerWindow={inspector.markerWindow}
-      headingRef={heading}
-      phone={phone}
-      close={() => {
-        setInspector(undefined);
-        if (address) setAddress(null);
-        restoreFocus()?.focus({ preventScroll: true });
-      }}
-    />
-  );
   return (
-    <div className={`timeline-workspace${inspector && !phone ? " has-inspector" : ""}`}>
+    <div className="timeline-workspace">
       <div className="timeline-grid">
         <div className="lane-order">
           <p>
@@ -843,7 +775,6 @@ function TimelineRows({
               <Row
                 key={row.id}
                 className="activity-lane"
-                selected={row.id === selected}
                 style={{ transform: `translateY(${item.start - scrollMargin}px)` }}
               >
                 {row.getVisibleCells().map((cell) => (
@@ -888,25 +819,6 @@ function TimelineRows({
           </div>
         )}
       </div>
-      {phone ? (
-        <Dialog
-          open={inspector !== undefined}
-          onOpenChange={(visible) => {
-            if (!visible) setInspector(undefined);
-          }}
-          restoreFocusTo={restoreFocus}
-        >
-          <DialogPopup
-            placement="bottom"
-            className="activity-inspector-dialog"
-            initialFocus={heading}
-          >
-            {panel}
-          </DialogPopup>
-        </Dialog>
-      ) : (
-        panel
-      )}
     </div>
   );
 }
@@ -919,14 +831,7 @@ function windowIsClipped(requested: Selection["window"], served: Window) {
     : from > Date.parse(requested.from) || to < Date.parse(requested.to);
 }
 
-function TimelineView({
-  selection,
-  setSelection,
-  onWindowRead,
-  ask,
-  queryParameters,
-  setQueryParameters,
-}: SurfaceProps) {
+function TimelineView({ selection, setSelection, onWindowRead, queryParameters }: SurfaceProps) {
   // The address's fields as one string, so a new query object with the same fields keeps the
   // session the page is finding.
   const addressText = addressFields.map((name) => queryParameters.get(name) ?? "").join("\n");
@@ -1322,21 +1227,7 @@ function TimelineView({
                   groups={groups}
                   selection={selection}
                   reload={reload}
-                  ask={ask}
                   address={address}
-                  setAddress={(next) =>
-                    setQueryParameters(
-                      new URLSearchParams(
-                        next
-                          ? {
-                              issue: next.issue,
-                              ...(next.host === null ? {} : { host: next.host }),
-                              session: next.session,
-                            }
-                          : {}
-                      )
-                    )
-                  }
                   moreGroups={moreGroups}
                 />
                 {query.hasNextPage && !query.isFetchNextPageError && (

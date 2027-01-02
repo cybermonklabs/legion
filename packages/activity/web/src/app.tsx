@@ -1,6 +1,14 @@
 import { EmptyState } from "@legion/design/compositions";
 import { Button, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
-import { type FormEvent, type MouseEvent, useCallback, useEffect, useState } from "react";
+import {
+  type FormEvent,
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   borderDefault,
   canvasText,
@@ -25,6 +33,9 @@ import {
 } from "../../shared/contract";
 import { pageHref, readAddress, replaceParameters } from "./address";
 import { watchActivityRevision } from "./api";
+import { detailParameter, detailTarget } from "./detail/address";
+import { type DetailOpening, pushedDetail, watchDetailOpen } from "./detail/open";
+import { DetailView } from "./detail/view";
 import { resolveSurface, surfaces } from "./routes";
 import type { SurfaceProps } from "./surface";
 import { AskDrawer, type AskRequest } from "./surfaces/ask/drawer";
@@ -300,9 +311,71 @@ export function App() {
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
   }, []);
+  const [opened, setOpened] = useState<{ opening: DetailOpening; scrollY: number }>();
+  useEffect(
+    () =>
+      watchDetailOpen((opening) => {
+        // A detail opened from a detail keeps the page's own opener and scroll for Back.
+        setOpened((current) =>
+          current && pushedDetail() > 1 ? current : { opening, scrollY: window.scrollY }
+        );
+        setAddress(currentAddress());
+        window.scrollTo(0, 0);
+      }),
+    []
+  );
+  const detail = address.detail;
+  const detailRef = detail === null ? null : detailTarget(detail);
+  const detailName =
+    detailRef &&
+    [
+      detailRef.group.kind === "issue" ? detailRef.group.key : detailRef.group.id,
+      detailRef.kind === "group" ? "" : detailRef.role,
+      detailRef.kind === "session" ? detailRef.session : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
   useEffect(() => {
-    document.title = surface ? `${surface.label} · Activity · Legion` : "Activity · Legion";
-  }, [surface]);
+    const page = surface ? `${surface.label} · Activity · Legion` : "Activity · Legion";
+    document.title = detailName ? `${detailName} · ${page}` : page;
+  }, [surface, detailName]);
+  const pageHeading = useRef<HTMLHeadingElement>(null);
+  const pageBody = useRef<HTMLDivElement>(null);
+  const shownDetail = useRef(detail);
+  useLayoutEffect(() => {
+    const was = shownDetail.current;
+    shownDetail.current = detail;
+    if (was === null || detail !== null) return;
+    window.scrollTo(0, opened?.scrollY ?? 0);
+    const opener = opened?.opening.opener ?? null;
+    const label = opener?.getAttribute("aria-label");
+    let frame = 0;
+    let frames = 0;
+    const focusOpener = () => {
+      const redrawn =
+        label &&
+        [...(pageBody.current?.querySelectorAll<HTMLElement>("[aria-label]") ?? [])].find(
+          (element) => element.getAttribute("aria-label") === label
+        );
+      const target = opener?.isConnected ? opener : redrawn;
+      if (target) target.focus({ preventScroll: true });
+      else if (label && frames++ < 30) frame = requestAnimationFrame(focusOpener);
+      else pageHeading.current?.focus({ preventScroll: true });
+    };
+    focusOpener();
+    return () => cancelAnimationFrame(frame);
+  }, [detail, opened]);
+  function leaveDetail() {
+    const depth = pushedDetail();
+    if (depth > 0) {
+      history.go(-depth);
+      return;
+    }
+    const params = new URLSearchParams(address.search);
+    params.delete(detailParameter);
+    history.replaceState(null, "", `${address.pathname}?${params}`);
+    setAddress(currentAddress());
+  }
 
   const [asking, setAsking] = useState<{ request: AskRequest; open: boolean }>();
   const ask = useCallback((selection: Selection, question?: string) => {
@@ -344,9 +417,12 @@ export function App() {
 
   function scopeReset(scope: Scope) {
     return selection && JSON.stringify(scope) !== JSON.stringify(selection.scope)
-      ? surface?.queryParameters
-          ?.filter((field) => field.resetOnScopeChange)
-          .map(({ name }) => name)
+      ? [
+          detailParameter,
+          ...(surface?.queryParameters
+            ?.filter((field) => field.resetOnScopeChange)
+            .map(({ name }) => name) ?? []),
+        ]
       : undefined;
   }
   function hrefFor(path: string) {
@@ -420,6 +496,7 @@ export function App() {
               <div className="flex flex-wrap items-center gap-2 md:min-h-12">
                 <h1
                   className={`shrink-0 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
+                  ref={pageHeading}
                   tabIndex={-1}
                 >
                   {surface.label}
@@ -479,18 +556,35 @@ export function App() {
             </div>
           )}
           {selection && View ? (
-            <View
-              selection={selection}
-              setSelection={(next) =>
-                update([...scopeKeys, ...windowKeys], selectionParams(next), scopeReset(next.scope))
-              }
-              onWindowRead={setWindowRead}
-              queryParameters={address.queryParameters}
-              setQueryParameters={(next) =>
-                update(surface?.queryParameters?.map(({ name }) => name) ?? [], next)
-              }
-              ask={ask}
-            />
+            <>
+              <div hidden={detail !== null} ref={pageBody}>
+                <View
+                  selection={selection}
+                  setSelection={(next) =>
+                    update(
+                      [...scopeKeys, ...windowKeys],
+                      selectionParams(next),
+                      scopeReset(next.scope)
+                    )
+                  }
+                  onWindowRead={setWindowRead}
+                  queryParameters={address.queryParameters}
+                  setQueryParameters={(next) =>
+                    update(surface?.queryParameters?.map(({ name }) => name) ?? [], next)
+                  }
+                  ask={ask}
+                />
+              </div>
+              {detail !== null && (
+                <DetailView
+                  key={detail}
+                  value={detail}
+                  selection={selection}
+                  backLabel={`Back to ${surface?.label ?? "Activity"}`}
+                  back={leaveDetail}
+                />
+              )}
+            </>
           ) : (
             <main className="shell-empty">
               <h1 className={`text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>

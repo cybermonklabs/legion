@@ -145,13 +145,18 @@ try {
     'performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => /\\/api\\/timeline\\//.test(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("generation"), u.searchParams.get("hours"), u.searchParams.has("from") || u.searchParams.has("to")])'
   )) as [string, string | null, string | null, boolean][];
   assert.deepEqual(detailRequests[0], ["roles", "fixture-generation", "24", false]);
-  // The first transcript page starts when the session panel opens, before the Events tab.
   assert.deepEqual(detailRequests.slice(1), [
+    ["sessions", "fixture-generation", "24", false],
+    ["roles", "fixture-generation", "24", false],
     ["sessions", "fixture-generation", "24", false],
     ["transcript", "fixture-generation", "24", false],
     ["markers", "fixture-generation", "24", false],
   ]);
-  await click("Close inspector");
+  assert.equal(
+    new URL(String(await evaluate("location.href"))).searchParams.get("detail"),
+    "session:TEST-1:architect:fixture-host:fixture-session-00a1b2"
+  );
+  await click("Back to Timeline");
   assert.equal(
     await evaluate('document.activeElement.getAttribute("aria-label")'),
     "Inspect Review browser evidence"
@@ -344,7 +349,7 @@ try {
       !events[1].searchParams.has("from") && !events[1].searchParams.has("to");
   })()`
   );
-  await click("Close inspector");
+  await click("Back to Timeline");
   assert.equal(await evaluate("document.documentElement.scrollWidth - innerWidth"), 0);
   await browser("select", 'select[aria-label="Window"]', "168");
   await browser("wait", "--url", "**hours=168");
@@ -395,12 +400,8 @@ try {
   assert(listPosition > 0, "The inspector control starts below the first viewport");
   await click("Inspect TEST-520");
   await find("#inspector-title");
-  assert.equal(
-    await evaluate("window.scrollY"),
-    listPosition,
-    "Opening phone details does not move the timeline"
-  );
-  await click("Close inspector");
+  assert.equal(await evaluate("window.scrollY"), 0, "A detail opens at its top");
+  await click("Back to Timeline");
   await browser(
     "wait",
     "--timeout",
@@ -411,7 +412,7 @@ try {
   assert.equal(
     await evaluate("window.scrollY"),
     listPosition,
-    "Closing phone details preserves the timeline position"
+    "Closing a detail gives the timeline back at the same place"
   );
   await click("Load more issues");
   await text("TEST-551");
@@ -502,11 +503,11 @@ try {
   };
   await click("Inspect Trial-A");
   await expectExperimentInspector("Trial-A", ["Summary", "Time split"]);
-  await click("Close inspector");
+  await click("Back to Timeline");
   await click("Expand Trial-A");
   await click("Inspect Worker");
   await expectExperimentInspector("Worker", ["Summary", "Time split"]);
-  await click("Close inspector");
+  await click("Back to Timeline");
   await click("Expand Worker for Trial-A");
   await click("Inspect Review experiment evidence");
   await expectExperimentInspector("Review experiment evidence", [
@@ -530,7 +531,7 @@ try {
       ["transcript", "Trial-A", "fixture-experiment-generation"],
     ]
   );
-  await click("Close inspector");
+  await click("Back to Timeline");
   await changeScope();
   await browser("find", "label", "Experiment IDs", "fill", "trial-a");
   await click("Apply scope");
