@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 
@@ -42,15 +43,62 @@ func IsKeptAnswer(item contracts.Envelope) bool {
 	return json.Unmarshal([]byte(item.Payload), &event) == nil && event.Type == "ask.answered"
 }
 
+// KeptAnswerNotice names the kept frame. The sender adds the identity of the forward it will make.
+func KeptAnswerNotice(stored StoredMessage, item contracts.Envelope, role, session string) *KeptAnswerForward {
+	if stored.Sequence == 0 || !IsKeptAnswer(item) {
+		return nil
+	}
+	attempt, _, _ := ValidatedKeptAttempt(stored, item, role)
+	return &KeptAnswerForward{
+		Role: role, Session: session, SourceEventID: item.SourceEventID, EnvelopeID: item.EventID,
+		DedupeKey: cmp.Or(stored.Keep.Key, item.DedupeKey), KeptSequence: stored.Sequence, KeepAttempt: attempt,
+	}
+}
+
 func (c *Client) PublishKeptAnswerForward(ctx context.Context, notice KeptAnswerForward, msgID string) error {
-	notice.ForwardID = string(c.storageID(messageStorageKind, msgID))
-	data, err := json.Marshal(notice)
+	msg, err := c.keptAnswerForwardMessage(notice, string(c.storageID(messageStorageKind, msgID)))
 	if err != nil {
 		return err
 	}
-	// A fresh notice covers each try, even when it uses a message ID from a much older try.
-	_, err = c.publishStoredRaw(ctx, KeptAnswerForwardSubject, data, msgIDHeader(c.storageID("kept-answer-forward", uuid.NewString())))
+	_, err = c.publishStoredRaw(ctx, msg.Subject, msg.Data, msg.Header)
 	return err
+}
+
+func (c *Client) keptAnswerForwardMessage(notice KeptAnswerForward, forwardID string) (*nats.Msg, error) {
+	notice.ForwardID = forwardID
+	data, err := json.Marshal(notice)
+	if err != nil {
+		return nil, err
+	}
+	// A fresh notice covers each try, even when it uses a message ID from a much older try.
+	return &nats.Msg{
+		Subject: KeptAnswerForwardSubject, Data: data,
+		Header: msgIDHeader(c.storageID("kept-answer-forward", uuid.NewString())),
+	}, nil
+}
+
+func (w *window) storeKeptAnswerForward(ctx context.Context, notice KeptAnswerForward, forwardID string) error {
+	msg, err := w.client.keptAnswerForwardMessage(notice, forwardID)
+	if err != nil {
+		return err
+	}
+	msg.Header.Set(nats.ExpectedStreamHdr, Stream)
+	if err := w.client.lineFits(msg, asyncReply); err != nil {
+		return err
+	}
+	if err := w.pinFitting(msg, false); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	answer := w.stored(w.writeMessage(msg))
+	select {
+	case err := <-answer:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (c *Client) ReadKeptAnswerForward(ctx context.Context, notice KeptAnswerForward) (StoredMessage, error) {

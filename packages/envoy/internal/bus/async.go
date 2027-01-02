@@ -106,6 +106,9 @@ type RequestOptions struct {
 	MsgID     string
 	Timeout   time.Duration
 	LaterCopy bool
+	// KeptAnswerForward requires a stored notice before the request can leave the pinned
+	// connection. The notice and request share Timeout.
+	KeptAnswerForward *KeptAnswerForward
 }
 
 // WindowUntil returns a Sender whose sends all go out on one connection, or not at all. Its first
@@ -622,6 +625,25 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	timeout := cmp.Or(opts.Timeout, publishAcknowledgementTimeout)
 	deadline := time.Now().Add(timeout)
 	w.afterRequestDeadlineSetForTest(deadline)
+	if opts.KeptAnswerForward != nil {
+		notice := *opts.KeptAnswerForward
+		notice.ForwardKey = item.DedupeKey
+		ctx, cancel := context.WithDeadline(context.Background(), deadline)
+		err := w.storeKeptAnswerForward(ctx, notice, header.Get(nats.MsgIdHdr))
+		cancel()
+		if err == nil {
+			timeout = time.Until(deadline)
+			if timeout <= 0 {
+				err = context.DeadlineExceeded
+			} else {
+				err = w.pinLost()
+			}
+		}
+		if err != nil {
+			endReplies(inboxSub, false)
+			return nil, unsentBy(fmt.Errorf("store the intended kept answer forward to %q: %w", subject, err))
+		}
+	}
 	before, err := w.observeToSend(deadline)
 	if err != nil {
 		endReplies(inboxSub, false)

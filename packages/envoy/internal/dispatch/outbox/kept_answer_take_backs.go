@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 
@@ -40,7 +41,7 @@ type lateTakeBack struct {
 }
 
 func (o *Outbox) sendLateTakeBacks(ctx context.Context, hold fence) (bool, error) {
-	if o.keptAnswerForwards == nil || ctx.Err() != nil || o.pastDeadline(hold) {
+	if o.deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false, nil
 	}
 	rows, err := o.deps.Store.Pool.Query(ctx, `
@@ -120,8 +121,26 @@ func (o *Outbox) sendLateTakeBack(ctx context.Context, sender bus.Sender, next l
 			return placed.Subject, refusal, err
 		}
 	}
-	copy := routedEnvelope(&chainSend{event: item, dest: dest})
-	return placed.Subject, "", awaitAnswer(ctx, publishCopy(sender, placed.Subject, copy))
+	send := &chainSend{event: item, dest: dest}
+	publish := func() error {
+		return awaitAnswer(ctx, publishCopy(sender, placed.Subject, routedEnvelope(send)))
+	}
+	err = publish()
+	if !errors.Is(err, bus.ErrRefused) {
+		return placed.Subject, "", err
+	}
+	o.deps.replaceRefused(send, err)
+	if err := ctx.Err(); err != nil {
+		return placed.Subject, "", err
+	}
+	switch err = publish(); {
+	case errors.Is(err, bus.ErrRefused):
+		slog.Error("dispatch outbox: the stand-in was refused too", "event_id", next.eventID, "topic", placed.Subject, "error", err)
+		return placed.Subject, err.Error(), nil
+	case err == nil:
+		slog.Warn("dispatch outbox: a stand-in went out with the payload left out", "event_id", next.eventID, "topic", placed.Subject)
+	}
+	return placed.Subject, "", err
 }
 
 func (o *Outbox) recordLateTakeBack(ctx context.Context, next lateTakeBack, subject, refusal string, sendErr error) error {
@@ -145,7 +164,7 @@ func (o *Outbox) recordLateTakeBack(ctx context.Context, next lateTakeBack, subj
 		} else if subject != "" {
 			if _, err := tx.Exec(ctx, `
 				update event_delivery_state set published_destinations = array_append(published_destinations, $2)
-				where id = $1 and not ($2 = any(published_destinations))
+				where id = $1 and array_position(published_destinations, $2) is null
 			`, next.eventID, subject); err != nil {
 				return holderWrite{}, err
 			}

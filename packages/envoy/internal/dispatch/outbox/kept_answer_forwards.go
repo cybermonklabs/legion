@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -82,7 +83,8 @@ func (o *Outbox) readKeptAnswerNotices(ctx context.Context, hold fence) (bool, e
 func (o *Outbox) saveKeptAnswerNotice(ctx context.Context, stream string, stored bus.StoredMessage) error {
 	var notice bus.KeptAnswerForward
 	decode := json.Unmarshal(stored.Data, &notice)
-	valid := decode == nil && stored.Subject == bus.KeptAnswerForwardSubject && validKeptAnswerNotice(notice, stored.Sequence)
+	_, _, hasNul := nuljson.NulInJSON("", stored.Data)
+	valid := decode == nil && !hasNul && stored.Subject == bus.KeptAnswerForwardSubject && validKeptAnswerNotice(notice, stored.Sequence)
 	if !valid {
 		slog.Warn("dispatch outbox: ignoring an invalid kept answer forward notice", "sequence", stored.Sequence)
 	}
@@ -93,7 +95,7 @@ func (o *Outbox) saveKeptAnswerNotice(ctx context.Context, stream string, stored
 			if _, err := tx.Exec(ctx, `
 				insert into outbox_kept_answer_forwards (stream_id, sequence, noticed_at, notice)
 				values ($1, $2, $3, $4) on conflict (stream_id, sequence) do nothing
-			`, stream, int64(stored.Sequence), stored.Time, stored.Data); err != nil {
+			`, stream, int64(stored.Sequence), stored.Time, notice); err != nil {
 				return holderWrite{}, err
 			}
 		}

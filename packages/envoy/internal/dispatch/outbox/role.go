@@ -85,9 +85,10 @@ type roleForward struct {
 	// keepAttempt is the attempt a keep stores its copy for (bus.KeptAttemptMsgID): 0 or 1 for a
 	// batch's own keep, and the attempt after the one whose copy expired for a keep the expiry pass
 	// makes again (keepExpiredCopiesAgain). Every other forward ignores it.
-	keepAttempt int
-	busAnswer   <-chan error
-	service     *serviceSend
+	keepAttempt    int
+	busAnswer      <-chan error
+	service        *serviceSend
+	handoverNotice *bus.KeptAnswerForward
 }
 
 // errStaleRoleResolution is a forward whose resolution was roleresolution.ForwardFenceAge old or older when
@@ -533,9 +534,10 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, f.holder)
 	placed, unnamed := deps.SessionCopyForm.Place(f.project, f.holder)
 	f.busAnswer = sender.Request(placed.Subject, item, bus.RequestOptions{
-		MsgID:     bus.ForwardMsgID(item.DedupeKey, contracts.LegacyAgentSubject(f.holder)),
-		Timeout:   roleForwardAckTimeout,
-		LaterCopy: item.KeptAt != nil,
+		MsgID:             bus.ForwardMsgID(item.DedupeKey, contracts.LegacyAgentSubject(f.holder)),
+		Timeout:           roleForwardAckTimeout,
+		LaterCopy:         item.KeptAt != nil,
+		KeptAnswerForward: f.handoverNotice,
 	})
 	refusal, stored := refusedAtOnce(f.busAnswer)
 	if refusal != nil {
