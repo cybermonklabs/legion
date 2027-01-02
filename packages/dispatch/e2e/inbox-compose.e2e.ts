@@ -2,7 +2,7 @@
  *  outcomes it draws are the server's own deliveries, its broadcast's exclusions and its
  *  recorder's queued envelope, which only a live server makes */
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Comment, Message, MessageRead } from "@legion/contracts";
+import type { Comment } from "@legion/contracts";
 import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
 import { KEYED_SEND_ATTEMPT_MS } from "../web/src/features/writes/keyed-write";
 import { SEND_DEADLINE_MS } from "../web/src/lib/send-deadline";
@@ -27,7 +27,7 @@ import {
   getComment,
   listComments,
   queuedEnvelopesOf,
-  replyToMessageDelivery,
+  replyToDirectPost,
 } from "./api";
 import { controlRow, listTrigger } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
@@ -142,7 +142,7 @@ function watchAgentWrites(page: Page, includeComments = false): Request[] {
     if (
       request.method() === "POST" &&
       (path === "/api/v2/broadcasts" ||
-        /^\/api\/v1\/agents\/[^/]+\/messages$/.test(path) ||
+        /^\/api\/v2\/agents\/[^/]+\/comments$/.test(path) ||
         (includeComments && /^\/api\/v1\/issues\/[^/]+\/comments$/.test(path)))
     ) {
       writes.push(request);
@@ -167,14 +167,17 @@ function described(writes: readonly Request[]): string {
     .join("\n");
 }
 
-function nextMessageRead(page: Page) {
+function nextPostRead(page: Page) {
   return page.waitForResponse(
     (response) =>
       response.request().method() === "GET" &&
-      /^\/api\/v1\/messages\/[^/]+$/.test(new URL(response.url()).pathname)
+      /^\/api\/v1\/comments\/[^/]+$/.test(new URL(response.url()).pathname)
   );
 }
 
+interface PostRead {
+  readonly comment: Comment;
+}
 async function deliveredCopies(id: string): Promise<BroadcastCreated["recipients"]> {
   let recipients: BroadcastCreated["recipients"] = [];
   await expect
@@ -227,7 +230,7 @@ test("a Safari-style press selects Checker when a direct send lands before mouse
     const heldSend = await holdRequests(
       page,
       "POST",
-      new RegExp(`/api/v1/agents/${builder.session_id}/messages$`)
+      new RegExp(`/api/v2/agents/${builder.session_id}/comments$`)
     );
     const sent = row
       .getByRole("list", { name: `Conversation with ${builder.title}` })
@@ -273,7 +276,7 @@ async function holdBuilderMessage(page: Page): Promise<() => Promise<void>> {
   await row.getByRole("button", { exact: true, name: builder.title }).click();
   const composer = row.getByRole("textbox", { name: "Comment" });
   const message = "Rebuild the cache, please.";
-  const path = `/api/v1/agents/${builder.session_id}/messages`;
+  const path = `/api/v2/agents/${builder.session_id}/comments`;
   const heldSend = await holdRequests(page, "POST", new RegExp(`${path}$`));
   const sent = row
     .getByRole("list", { name: `Conversation with ${builder.title}` })
@@ -483,12 +486,12 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     const agentsSingle = page.waitForRequest(
       (request) =>
         request.method() === "POST" &&
-        new URL(request.url()).pathname === `/api/v1/agents/${builder.session_id}/messages`
+        new URL(request.url()).pathname === `/api/v2/agents/${builder.session_id}/comments`
     );
     const heldSend = await holdRequests(
       page,
       "POST",
-      new RegExp(`/api/v1/agents/${builder.session_id}/messages$`)
+      new RegExp(`/api/v2/agents/${builder.session_id}/comments$`)
     );
     const sent = row
       .getByRole("list", { name: `Conversation with ${builder.title}` })
@@ -570,13 +573,13 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     await closeRecipients(page);
     await dialog.getByRole("textbox", { name: "Comment" }).fill(single);
     const writes = watchAgentWrites(page, true);
-    const singleAnswer = answerTo(page, "POST", `/api/v1/agents/${builder.session_id}/messages`);
+    const singleAnswer = answerTo(page, "POST", `/api/v2/agents/${builder.session_id}/comments`);
     await dialog.getByRole("button", { name: "Send" }).click();
     await singleAnswer;
     await expect(dialog.getByRole("region", { name: "Where your message went" })).toBeVisible();
     expect(writes.length, `the writes the dialog sent:\n${described(writes)}`).toBe(1);
     expect(new URL(writes[0]?.url() ?? "").pathname).toBe(
-      `/api/v1/agents/${builder.session_id}/messages`
+      `/api/v2/agents/${builder.session_id}/comments`
     );
     expect(writes.map((request) => keyedWrite(request).input)).toEqual([agentsSingleInput]);
 
@@ -619,7 +622,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     for (const copy of copies ?? []) {
       const reply = `${copy.session_id} has it in hand.`;
       replies.set(copy.message.id, reply);
-      await replyToMessageDelivery(
+      await replyToDirectPost(
         copy.message.id,
         { attempt: 1, body: reply },
         { id: copy.session_id, kind: "session" }
@@ -680,10 +683,10 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     const comment = (await commentResponse.json()) as Comment;
     const recorded = await listComments(issue.key);
     expect(recorded.map((each) => each.id)).toEqual([comment.id]);
-    for (const agent of sessions) {
-      expect(comment.body).toContain(`[@${agent.title}](dispatch://agent/${agent.session_id})`);
-    }
-    expect(comment.body).toContain(commentBody);
+    expect(comment.body).toBe(commentBody);
+    expect((comment.mentions ?? []).map(({ target }) => target)).toEqual(
+      sessions.map((agent) => `session:${agent.session_id}`)
+    );
     const modes = (comment.mentions ?? []).map(({ target, delivery }) => [target, delivery]);
     console.log("Issue comment mention modes:", JSON.stringify(modes));
     expect(modes).toEqual(sessions.map((agent) => [`session:${agent.session_id}`, "aside"]));
@@ -908,21 +911,21 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     };
 
     await pickUnknownAlone();
-    const reads = await holdRequests(page, "GET", /\/api\/v1\/messages\/[^/]+$/);
-    let queuedMessage: Message;
+    const reads = await holdRequests(page, "GET", /\/api\/v1\/comments\/[^/]+$/);
+    let queuedMessage: Comment;
     let queuedReadAnswer: Promise<Response>;
     try {
-      const queuedAnswer = answerTo(page, "POST", `/api/v1/agents/${unknown.session_id}/messages`);
-      queuedReadAnswer = nextMessageRead(page);
+      const queuedAnswer = answerTo(page, "POST", `/api/v2/agents/${unknown.session_id}/comments`);
+      queuedReadAnswer = nextPostRead(page);
       void queuedReadAnswer.catch(() => undefined);
       await dialog.getByRole("button", { name: "Send" }).click();
-      queuedMessage = (await (await queuedAnswer).json()) as Message;
+      queuedMessage = (await (await queuedAnswer).json()) as Comment;
       await expect
         .poll(
           async () => {
-            const answer = await page.request.get(`/api/v1/messages/${queuedMessage.id}`);
-            expect(answer.ok(), `the message read answered ${answer.status()}`).toBe(true);
-            return ((await answer.json()) as MessageRead).message.deliveries?.at(-1)?.state;
+            const answer = await page.request.get(`/api/v1/comments/${queuedMessage.id}`);
+            expect(answer.ok(), `the post read answered ${answer.status()}`).toBe(true);
+            return ((await answer.json()) as PostRead).comment.deliveries?.at(-1)?.state;
           },
           { message: "the server never settled the message", timeout: 20_000 }
         )
@@ -934,9 +937,9 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
       await reads.release();
     }
     const queuedReadResponse = await queuedReadAnswer;
-    expect(new URL(queuedReadResponse.url()).pathname).toBe(`/api/v1/messages/${queuedMessage.id}`);
-    const queuedRead = (await queuedReadResponse.json()) as MessageRead;
-    expect(queuedRead.message.deliveries?.at(-1)?.state).toBe("queued");
+    expect(new URL(queuedReadResponse.url()).pathname).toBe(`/api/v1/comments/${queuedMessage.id}`);
+    const queuedRead = (await queuedReadResponse.json()) as PostRead;
+    expect(queuedRead.comment.deliveries?.at(-1)?.state).toBe("queued");
     const envelopes = await queuedEnvelopesOf(queuedMessage.id);
     expect(envelopes.map((envelope) => envelope.subject)).toEqual([
       `notifications.agent.${unknown.session_id}`,
@@ -953,17 +956,17 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
 
     await pickUnknownAlone();
     const failure = `no live session ${unknown.session_id}`;
-    await page.route(/\/api\/v1\/messages\/[^/]+$/, async (route) => {
+    await page.route(/\/api\/v1\/comments\/[^/]+$/, async (route) => {
       if (route.request().method() !== "GET") return route.continue();
       const response = await route.fetch();
-      const read = (await response.json()) as MessageRead;
-      const deliveries = (read.message.deliveries ?? []).map((delivery) => ({
+      const read = (await response.json()) as PostRead;
+      const deliveries = (read.comment.deliveries ?? []).map((delivery) => ({
         ...delivery,
         error: failure,
         state: "failed",
       }));
       await route.fulfill({
-        json: { ...read, message: { ...read.message, deliveries } },
+        json: { ...read, comment: { ...read.comment, deliveries } },
         response,
       });
     });
@@ -974,7 +977,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     expect(failedLabel, "the failed send's outcome").toContain(unknown.session_id);
     expect(failedLabel, "the failed send's outcome").not.toContain("Stored");
     expect(failedLabel, "the failed send's outcome").not.toContain("Left out");
-    await page.unroute(/\/api\/v1\/messages\/[^/]+$/);
+    await page.unroute(/\/api\/v1\/comments\/[^/]+$/);
     await dialog.getByRole("button", { name: "Done" }).click();
     await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
@@ -1093,13 +1096,13 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
     await page.keyboard.press("n");
     await expect(dialog).toBeVisible();
 
-    await page.route(`**/api/v1/agents/${builder.session_id}/messages`, async (route) => {
+    await page.route(`**/api/v2/agents/${builder.session_id}/comments`, async (route) => {
       if (route.request().method() !== "POST") return route.continue();
       const response = await route.fetch();
       await sleep(2_000);
       await route.fulfill({ response });
     });
-    const answer = answerTo(page, "POST", `/api/v1/agents/${builder.session_id}/messages`);
+    const answer = answerTo(page, "POST", `/api/v2/agents/${builder.session_id}/comments`);
     await writeAndSend();
     await expect(send).toHaveAttribute("aria-disabled", "true");
     await frameAndTask(page);
@@ -1120,7 +1123,7 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
       await holdsFocus(done),
       `once the answer landed the focus is on ${await describeFocus(page)}`
     ).toBe(true);
-    await page.unroute(`**/api/v1/agents/${builder.session_id}/messages`);
+    await page.unroute(`**/api/v2/agents/${builder.session_id}/comments`);
 
     await page.keyboard.press("Enter");
     await expect(dialog).toHaveCount(0);
@@ -1247,7 +1250,7 @@ test("the drawer opens the same dialog with n", async ({ browser }) => {
     await expect(dialog).toBeVisible();
     await pickRecipients(page, [builder.title]);
     await dialog.getByRole("textbox", { name: "Comment" }).fill("Status of the mirror?");
-    const answer = answerTo(page, "POST", `/api/v1/agents/${builder.session_id}/messages`);
+    const answer = answerTo(page, "POST", `/api/v2/agents/${builder.session_id}/comments`);
     await dialog.getByRole("button", { name: "Send" }).click();
     await answer;
     await dialog.getByRole("button", { name: "Done" }).click();
@@ -1414,7 +1417,7 @@ for (const width of [1280, 390]) {
     try {
       const page = await context.newPage();
       await page.clock.install();
-      const messages = await holdPosts(page, `**/api/v1/agents/${builder.session_id}/messages`);
+      const messages = await holdPosts(page, `**/api/v2/agents/${builder.session_id}/comments`);
       const broadcasts = await holdPosts(page, "**/api/v2/broadcasts");
       try {
         const dialog = composeDialog(page);

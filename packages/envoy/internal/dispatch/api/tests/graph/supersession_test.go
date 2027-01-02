@@ -614,6 +614,26 @@ func TestAHeadHoldsOneMarkThatIsNotGone(t *testing.T) {
 	rig.write("alice restores the mark on the new answer beside the older answer's", "alice", nodeOp("restore", goneAnswer))
 }
 
+// A mark of an older build can name its head as a message, and the head is stored as a comment of the
+// same id. The mark still takes its branch, still keeps a second one out, and still comes back.
+func TestAMarkWhoseHeadIsNamedAMessageStandsOnTheCommentOfThatID(t *testing.T) {
+	t.Parallel()
+	rig := newSupersessionRig(t)
+	post := rig.post("alice", "Keep the order.", rig.top, "")
+	reply := rig.post("alice", "Keep the day too.", post, "")
+	mark := rig.mark("alice marks", "alice", post)
+	apitest.SeedExec(t, rig.database, "name the head as an older build does", `
+		update graph_tuples set to_kind = 'message'
+		where from_kind = 'supersession' and from_id = $1 and kind = 'part_of' and to_kind = 'comment'`, idOf(mark.Address))
+
+	rig.superseded("the head named a message", mark.Address, graphstore.StateSettled, post, reply)
+	rig.refused("a second mark on the head", rig.send("alice", markOp(post)), http.StatusConflict, "SUPERSESSION_EXISTS")
+	gone := rig.write("alice deletes the mark", "alice", nodeOp("delete", mark))[0]
+	rig.superseded("the mark deleted", mark.Address, graphstore.StateSettled)
+	rig.write("alice restores the mark", "alice", nodeOp("restore", gone))
+	rig.superseded("the mark restored", mark.Address, graphstore.StateSettled, post, reply)
+}
+
 func TestAMarkFollowsTheStateRulesOfARequirement(t *testing.T) {
 	t.Parallel()
 	rig := newSupersessionRig(t)
@@ -885,8 +905,9 @@ func TestAnEventOfAMarkNamesTheAnswerItSupersedesAndAnAgentAnswersUnderItsHead(t
 			t.Helper()
 			logged := nodeChangedEvents(t, rig.database, rig.issue)
 			nodes := logged[len(logged)-1].payload.Nodes
-			if len(nodes) != 1 || nodes[0].Act != act || nodes[0].Under != head.address || !maps.Equal(nodes[0].Fields, head.fields) {
-				t.Errorf("a mark on %s: event %+v, want one node: %s under %s with the fields %v", head.name, nodes, act, head.address, head.fields)
+			under := strings.Replace(head.address, "/message/", "/comment/", 1)
+			if len(nodes) != 1 || nodes[0].Act != act || nodes[0].Under != under || !maps.Equal(nodes[0].Fields, head.fields) {
+				t.Errorf("a mark on %s: event %+v, want one node: %s under %s with the fields %v", head.name, nodes, act, under, head.fields)
 			}
 			body := map[string]any{"body": "What of " + act + "?"}
 			if head.address == message {

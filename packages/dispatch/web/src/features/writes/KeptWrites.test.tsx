@@ -134,9 +134,9 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
   const { client, unmount } = mountKept();
   const writes = writesOf(client);
   const down = () => Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+  const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(
     (sessionID, input, bounds) => {
-      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/agents/${sessionID}/messages` });
+      bounds.sent?.({ body: input, method: "POST", path: `/api/v2/agents/${sessionID}/comments` });
       return down();
     }
   );
@@ -178,7 +178,7 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
     ]);
     expect(within(kept).queryByText(/Retry/)).toBeNull();
   } finally {
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
     createComment.mockRestore();
     createBroadcast.mockRestore();
     unmount();

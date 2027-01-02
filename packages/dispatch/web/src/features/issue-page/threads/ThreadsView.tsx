@@ -1,4 +1,4 @@
-import type { Message } from "@legion/contracts";
+import type { CommentWithTrees } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -21,7 +21,7 @@ import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
-import { focusedEntry, recordChoice } from "./thread-address";
+import { recordChoice } from "./thread-address";
 import { useThreadLookup } from "./thread-lookup";
 import { type ThreadRecord, threadRecords } from "./thread-records";
 
@@ -37,7 +37,7 @@ export function ThreadsView({
   issue,
   route,
 }: SlotProps & { readonly addressActs?: RefObject<AbortController | undefined> }): ReactNode {
-  const { hash, search, state } = useLocation();
+  const { hash, search } = useLocation();
   const navigate = useNavigate();
   const { record } = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const wide = useMediaQuery(SIDE_BY_SIDE_QUERY);
@@ -54,13 +54,13 @@ export function ThreadsView({
       setNewThread(false);
     }
   }
-  const [sent, setSent] = useState<Message>();
+  const [sent, setSent] = useState<CommentWithTrees>();
   const listPath = buildIssuePath({ key: issue.key, kind: "threads" });
   const held =
     record === undefined
       ? undefined
       : (lists.records.get(record) ??
-        (sent?.id === record ? threadRecords({ message: sent, replies: null })[0] : undefined));
+        (sent?.id === record ? threadRecords({ comment: sent, replies: null })[0] : undefined));
   const lookup = useThreadLookup(
     issue.key,
     record,
@@ -143,7 +143,6 @@ export function ThreadsView({
       {record !== undefined ? (
         opened !== undefined ? (
           <OpenedRecord
-            focus={focusedEntry(state)}
             issue={issue}
             key={opened.id}
             record={opened}
@@ -164,9 +163,9 @@ export function ThreadsView({
       ) : newThread ? (
         <NewMessageThread
           issueKey={issue.key}
-          onSent={(message) => {
-            setSent(message);
-            navigate(buildIssuePath({ key: issue.key, kind: "threads", record: message.id }));
+          onSent={(comment) => {
+            setSent(comment);
+            navigate(buildIssuePath({ key: issue.key, kind: "threads", record: comment.id }));
           }}
         />
       ) : (

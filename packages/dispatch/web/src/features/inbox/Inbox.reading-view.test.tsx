@@ -3307,7 +3307,7 @@ function serveOpenedRows(): () => void {
       total: 2,
     }),
     mockCommentThreadReads([]),
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
   ];
   return () => {
