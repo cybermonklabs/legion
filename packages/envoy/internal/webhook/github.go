@@ -194,7 +194,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			ciIDs = claim.ciIDs
 		}
 		defer claim.release(answer)
-		readiness := (event == "repository_ruleset" || carriesCopy && (event == "status" || event == "check_run")) && targetedApp
+		readiness := event == "repository_ruleset" && targetedApp
 		input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
 		carried := deliveryBody{input: input, size: len(body)}
 		if line.duplicate && (!readiness || event != "check_run") {
