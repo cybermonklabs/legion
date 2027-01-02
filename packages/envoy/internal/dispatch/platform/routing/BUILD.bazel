@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "answer_writer.go",
         "binding.go",
+        "body_arms.go",
         "body_checks.go",
         "call.go",
         "cli.go",
@@ -63,6 +64,7 @@ go_test(
     srcs = [
         "answers_test.go",
         "binding_test.go",
+        "body_arms_test.go",
         "client_shape_test.go",
         "composition_facts_test.go",
         "finish_fields_test.go",

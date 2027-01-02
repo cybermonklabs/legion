@@ -42,10 +42,9 @@ type Freshness int
 
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
 // project-free credential calls only the GET routes that state one and the caller-introspection
-// routes, and the limited-token gate answers it 401 on every other route. On a route whose query
-// the /api/v2 decoder reads, Queries holds each whole query the judge may send. The judge is
-// answered 401 on any other query there, because a query key can name another document or ask for
-// more of an issue or an ask.
+// routes, and the limited-token gate answers it 401 on every other route. On a route of /api/v2,
+// Queries holds each whole query the judge may send. The judge is answered 401 on any other query
+// there, because a query key can name another document or ask for more of an issue or an ask.
 type JudgeAdmission struct {
 	Slug    string
 	Queries []url.Values
