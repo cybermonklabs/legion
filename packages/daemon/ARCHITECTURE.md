@@ -535,6 +535,36 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Without a pane user, a pane reads every key the daemon reads.
 
 - The leak guard runs the shared public leak check and keeps no visibility: the only visibility it reads is the one the shared check asks `legion gh` for, read fresh each time.
+  A pane's `legion gh` with no check named anywhere clears the call with nothing read.
+  Where the check runs for a gh call, `legion gh` first copies these files the call names into a 0700 `gh-files-*` directory under the same base (`keepGhFiles`, `packages/daemon/internal/leakguard/gh.go`): a `--body-file`, `--notes-file`, `--input`, `--from-file`, `--field name=@file`, `--env-file` or `--recover`, the key file of `gh repo deploy-key add`, `gh ssh-key add` and `gh gpg-key add`, and each release asset of `gh release create` and `gh release upload`.
+  The check reads those copies in place of the caller's files, though it reads no file of a `gh secret` call, and gh sends them: an asset by its copy's path, which keeps the file's name and its `#label`, and any other file as `/dev/fd/3` onward, so a file changed after the scan does not reach GitHub.
+  A path that is not a regular file, such as a named pipe, `<(…)`, `/dev/null`, a device or a directory, is refused (exit 2), and so are files other than release assets that hold more than 64 MiB together, the bound of the check's own read of a call.
+  Release assets count toward the same 64 MiB, because the base is memory: an asset that does not fit in what is left of them is refused (exit 2) before the check runs, naming the asset, its size and the bound, though the check itself reads an asset of any size.
+  Send such an asset in a `gh release upload` call of its own, or upload one over 64 MiB from outside the role, such as from a release workflow.
+  `gh gist create` (and `gh gist new`) is refused at the route, as the shared check refuses it.
+  For a call with no release asset the directory is removed before gh runs, which reads the copies through open descriptors; for a call with one it is removed when gh exits.
+  A gh call's log line omits `session`, `app_slug`, `owner`, `repository` and `guard` when empty, and its `guard` is `none`, `whole` or `refused`.
+  The leak guard runs no rule file of the deployment's: `private_name_rules_file` in `legion.yaml` and `LEGION_PRIVATE_NAME_RULES_FILE` in the daemon's environment change nothing, and the daemon reads no file they name; boot and `legion config check` warn once of each.
+
+- GitHub's API takes no idempotency key, so the relay keys each comment a session posts on a repository of an owner its gh bundle holds a directory for: a REST `POST /repos/{owner}/{repo}/issues/{n}/comments`, and a GraphQL `addComment` of the variable `$input`, under no alias, as `gh pr comment` and `gh issue comment` send it.
+  A comment whose earlier attempt, made within 15 minutes, has no answer keeps that attempt's id and looks for the comment that attempt made before it posts: it waits until the latest send is 15 seconds old, reads the comments GitHub has, and reads again every 5 seconds until that send is 3 minutes old.
+  With `LEGION_GH_KEYED_EVENTS=1` in the call's environment (off by default), the relay does not read every 5 seconds.
+  It runs `legion events wait` once, from the attempt's first send less a minute until the latest send is 3 minutes old, for a `created` comment whose body holds the attempt's marker (`--match kind=comment --match action=created --contains body=<marker>`), on the comment's Envoy subject: `notifications.github.<owner>.<repo>.*.<n>.comment` for a REST post; for a GraphQL `addComment`, which names no issue, `notifications.github.<owner>.<repo>.*.*.comment` where the call names a repository, and `notifications.github.<owner>.*.*.*.comment` where it does not (an edge listener refuses that subject, so such a wait fails).
+  An event whose comment body ends with the marker makes the relay read the comments once, when the event comes or when the send is 15 seconds old, whichever is later; the relay takes no other event as the comment's.
+  Where that read finds no comment with the marker, or no such event comes by the bound, the relay reads once at the bound, and posts again where that read finds none.
+  The relay starts `legion events wait` only where its own binary has that command.
+  Where it has none, where the wait fails, as where an edge listener refuses its subject, and where the call gives no subject to wait on, the relay reports a failure on standard error and reads every 5 seconds from 15 seconds after the send until the bound, exactly as with `LEGION_GH_KEYED_EVENTS` unset, so it posts again only where that loop would.
+  After a wait that ran, a read that is no answer is made again 5 seconds after it ends, past the bound where it must, until the look's reads and the 5-second gaps between them have taken as long as the 5-second loop had left when the look started (165 seconds for a look that starts within 15 seconds of the send, none for one that starts after the bound), so it makes no more reads than that loop would make from the same start.
+  An owner or repository spelled in another case than GitHub's own name, whose subject matches no event, and a comment whose body the event cut short before its marker, get the read at the bound alone.
+  With `LEGION_GH_KEYED_EVENTS=1`, a dispatch's look waits in the same way, on `notifications.github.<owner>.<repo>.workflow.<file>.requested`, for a `workflow_dispatch` run at the ref whose title holds the id (`--match kind=workflow --match event=workflow_dispatch --match head_branch=<ref> --contains display_title=<id>`).
+  Envoy's workflow event carries no run title yet, so such a look lists the runs once, at the bound.
+
+- The daemon's `POST /legion/v1/reviews/submit` route runs the same shared check over its final review body, footer included, and over each inline comment body before it creates a GitHub review (`checkReviewText`, `packages/daemon/internal/api/review_submit.go`).
+  It checks each text as the body of a `gh pr review` of the repository the daemon serves now, a configured rename included, and checks again on an elapsed retry that creates a review; a replay or a recovery of a review already posted makes no GitHub write and runs no check.
+  A refusal answers `422 REVIEW_TEXT_REFUSED` and a check that cannot run answers `503 REVIEW_TEXT_CHECK_FAILED`; each names `body` or `comments[<index>].body` and makes no GitHub write.
+  The route takes the daemon's resolved `leak_check` setting: with it, a check the daemon does not find, or a check of another digest, refuses the review; with none, a daemon that resolves no check skips it, as a pane's `legion gh` does.
+  The checker's environment holds none of the daemon's credentials.
+  Other daemon GitHub writes run no check.
 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
   A contract entry can hold a key or value it adds to the state back from a caller below that entry, so an older caller reads the shape it knows.

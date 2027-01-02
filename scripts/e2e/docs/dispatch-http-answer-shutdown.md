@@ -32,7 +32,7 @@ Use the deployment's capable runner on native Linux for runtime qualification:
 ```
 
 The Bazel target supplies its PostgreSQL server and prebuilt Dispatch fixture.
-The [daemon Go build Job](daemon-go-job.md) runs under gVisor and does not qualify this socket-queue proof.
+The daemon Go build Job (`scripts/e2e/daemon-go-job.sh`) runs under gVisor and does not qualify this socket-queue proof.
 Do not pass a database credential through runner arguments.
 
 ## Required observations

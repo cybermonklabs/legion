@@ -6,7 +6,7 @@ After a restart of the NATS hub, every agent session signs in again at once.
 This script measures such a wave: how late the last session is in, and how many the auth service (`cipherd`) refuses at first.
 It compares the checkout with the commit that `--baseline` names, on one PostgreSQL server whose commits it can make stand still.
 
-It is no script step of [`daemon-go-job.sh`](daemon-go-job.md) and writes no receipt.
+It is no script step of `daemon-go-job.sh` and writes no receipt.
 
 ## Run it
 

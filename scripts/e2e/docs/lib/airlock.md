@@ -1,6 +1,6 @@
 # lib/airlock.sh
 
-The daemon's Airlock proxy and grant guard are shared by [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh) and [`single-node-acceptance.sh`](../single-node-acceptance.md#single-node-acceptancesh).
+The daemon's Airlock proxy and grant guard are shared by `multi-task-release.sh` and `single-node-acceptance.sh`.
 
 ```sh
 . "$root/scripts/e2e/lib/airlock.sh"     # sourced, never run
@@ -8,7 +8,7 @@ airlock_daemon_run "<why the daemon runs as the implement App on $repo>"
 daemon=("${airlock_run[@]}" env "${dispatch_broker_daemon_env[@]}" "$kit/legion" start --config "$work/legion.yaml")
 ```
 
-The caller sets `repo`, `work`, `evidence`, `airlock_bundle`, `daemon_pid` and `ptoken`, defines `note` and `fail`, and sources [`lib/github-apps.sh`](./github-apps.md#libgithub-appssh) for `app_proxy_write_profile`, [`lib/process-tree.sh`](./process-tree.md#libprocess-treesh) for `stop_pid` and `jq`.
+The caller sets `repo`, `work`, `evidence`, `airlock_bundle`, `daemon_pid` and `ptoken`, defines `note` and `fail`, and sources `lib/github-apps.sh` for `app_proxy_write_profile`, `lib/process-tree.sh` for `stop_pid` and `jq`.
 
 Each item below names a function, then what it does.
 
@@ -29,7 +29,7 @@ Each item below names a function, then what it does.
 
 - `airlock_guard END`
 
-  ends the daemon and its tmux server five minutes before `END`, or at the first airlock refusal in the daemon's log, whichever comes first, and writes why to `$evidence/pane-endpoint-violation.txt`, which [`lib/rig.sh`](./rig.md#librigsh)'s `until_true` reads to end the run's next wait, naming why;
+  ends the daemon and its tmux server five minutes before `END`, or at the first airlock refusal in the daemon's log, whichever comes first, and writes why to `$evidence/pane-endpoint-violation.txt`, which `lib/rig.sh`'s `until_true` reads to end the run's next wait, naming why;
   a refusal is a proxy answer `airlock: <reason> (answer <id>)`, the only form the proxy gives a refusal of a call (`PLACEHOLDER_NOT_SWAPPED`, `GRANT_NOT_LIVE` and the others), the words `placeholder after the swap`, or a refused `CONNECT` as Go's HTTP client reports it (`Proxy Authentication Required`) or as curl, and so `git`, reports it (`CONNECT tunnel failed, response 407`);
   an `airlock:` answer with no answer id, such as a grant read that asks the caller to make the call again, is no refusal and does not end the daemon;
   a refusal that only a pane meets is not in that log

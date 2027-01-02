@@ -56,7 +56,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   It omits what the host draws: the default colours and font (the host gives `--bg-color`, `--text-color`, `--font-family` and the colours of code and quotes), the sizes of `h1` to `h3`, the size of code in a line, the colour of links, and the looks of inserted, deleted and replaced words (`span[data-proof="suggestion"]`, `.mark-replace-insert`) and of the words a comment is being written on (`.mark-compose-anchor`).
   It holds the rules of `h1` to `h3`, equal without their sizes, as one, sizes the code in a block, writes the line that opens a diagram's source in ordinary letters, and draws no line over that source.
   It keeps the fork's text of 16 px on a line of 1.6 with bold headings: a document's text is content, and content keeps its sizes when the controls around it move to the scale.
-  It also keeps the indent of a list (`1.5em`), since the numbers in it grow with the text, and the full round of the selection bar, since the theme has no variable for it.
+  It also keeps the indent of a list (`1.5em`), since the numbers in it grow with the text.
   In a slot (`.not-prose`), where the host draws parts of its own in smaller text, it keeps the fork's space under paragraphs, lists, their items, headings and code blocks, its space around a rule and its size of code, all measured from that text; the head and the foot of a decision's card are slots too, but there Dispatch's `styles.css` takes the editor's rules back.
 
 - In a text that takes keys, Tab is typing: it moves a list item (`src/list-tab.ts`) or goes from cell to cell, and where it can do neither the editor keeps it and a line names the way out (`src/tab-stays.ts`), because the next keys would act on the host's page.
@@ -67,7 +67,6 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - An image keeps the link around it as two attributes of its own, `link` and `linkTitle` (`src/editor/schema/linked-image.ts`), because the editor drops every mark on an image.
   The server's parser holds the same two, so a change to one side changes both.
-  Where the page's manifest may not create the link yet (`createsImageLinks`), `installCreationGate` (`src/lib.ts`) makes a paste and a suggestion's accept read the picture without it (`withoutImageLinks`, `withoutImageLinkRules`); `setMarkdown`, the collab sync and the headless engine still read it, so a stored link stays.
 
 - The typed-block grammar's types come from `@legion/contracts`, whose `schemas/block-schema.schema.json` the server shares; the editor declares none of its own.
 
@@ -77,16 +76,31 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - A paste or a drop keeps a record's mark only where no other text of the document carries it, and only where it moves or replaces text under that mark or brings it from this editor's own last copy or cut (`src/record-mark-copies.ts`).
   A paste of plain text whose Markdown writes the mark itself keeps it too, where no other text carries it.
-  The first paste of this editor's own last cut keeps it also directly beside text that carries it, since the two are then one place, but only while the text under the mark is exactly what the cut left: where the cut words are back, the paste is a second copy.
+  The first paste of this editor's own last cut keeps it also directly beside text that carries it, since the two are then one place, but only while the text under the mark is exactly what the cut left and no block that is not drawn yet holds the mark: where the cut words are back, the paste is a second copy.
   A pasted cell keeps it also where the record marked the same words in the cell that it replaces; otherwise one repetition of the pasted cells keeps it.
+
+- `src/dispatch-action-bar.ts`'s `runAction` writes each mark with `createRecordMark` and takes a refused one off with `removeRecordMark`, both from `src/record-mark-retype.ts`, since upstream's `deleteMark` does not see a comment with an empty body.
+  `src/dispatch-marks.ts`'s `markText`, which `createAskMark` calls too, puts one mark on every range in one transaction, since the server reads a mark from the first update that holds it.
 
 ## Decisions
 
 - `src/` imports the fork as `proof-sdk-upstream/src/…`, from the committed tarball `proof-sdk-<commit>.tgz`, whose `exports` give Bun and Vite the sources and tsc generated declarations, since the sources do not type-check.
   An import the tarball does not export yet means repacking it.
+  `src/editor/schema/proof-marks.ts`, `src/editor/schema/frontmatter.ts` and `src/editor/schema/code-block-ext.ts` copy the files at those paths of the pinned tarball, not of the audit commit, which predates the nestable comment and suggestion spans and still wraps the two nodes in `withBlockIdSpec`.
 
 - A fix to the editor's or a parser's dependency is a patch in the root `patchedDependencies`.
   The micromark tokenizer used by `src/directive-container.ts` must provide `_closeFlow` and `resolveAll` across upgrades.
+  The `yjs@13.6.32` patch is for an Undo or Redo that brings text back a second time: `redoItem` (`src/structs/Item.js`) and `popStackItem` (`src/utils/UndoManager.js`), and the same functions in the two built files, which are what a page and the tests load.
+  Unpatched, `redoItem` looks for the neighbours of a restored letter through what an earlier Undo had brought back, and can name the same letter as the left and the right one, or a wrong letter as the left one.
+  The page that writes it shows its own text, and a document that takes the change alone puts the letter elsewhere, so the room, the stored text and the other pages read otherwise than that page (yjs/yjs#864).
+  It is yjs/yjs#810 at its head `ea4383f846f039b146160cbfbb1e992f5419249e`, all five commits, with yjs/yjs#818 at `5c88f55c82bb35b48d76de7e48b0b758ca931e93`, after which an Undo no longer throws in a line that it had brought back and somebody else then deleted.
+  Both are written for version 13 and neither is merged.
+  The source is theirs but for the loop over `parentItem.redone`, where both changes meet: it follows the copy with #810's `splitStart` and stops with #818's two checks; and but for one bracket in `redoItem`, `leftTrace.redone.clock + (id.clock - leftTrace.id.clock)`.
+  Without it the sum passes the largest exact number beside a letter whose clock is near it, and the next Undo of that line throws and leaves the line half restored.
+  `tests/yjs-undo.test.ts`'s `an Undo beside a letter with the largest clock there can be brings the whole line back` fails without the bracket.
+  The built files have the same lines in the form that the package's build gives them.
+  The patch goes when a release holds both.
+  `yjs`'s `exports` give an import `dist/yjs.mjs` and a `require` `dist/yjs.cjs`, so a page, the tests and `y-prosemirror` all run the first, and nothing loads the sources.
 
 - Only a list says what kind its items are and counts them, and no page corrects the `label` or the `listType` of an item that is in the shared document.
   `src/lib.ts` leaves out Milkdown's `syncListOrderPlugin`, which corrects them together with the person's own edit: y-prosemirror then no longer recognizes the list and writes the blocks above it anew, and what another page types there at that moment is lost.
@@ -188,6 +202,13 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   Where the caret stands in another text, or the letters do not fit it, the comparison is y-prosemirror's own.
   What is typed goes in with its marks, and several runs, as in a paste, go in together and are marked after.
   The marks of the whole text are written again only where one is wrong still, because a format item that one page rewrites loses its end when another page deletes its own.
+  `updateYFragment` takes the caret as a fifth argument, from the binding and from the build of a document in batches, and a text that it stands in is compared up to it alone, where what stands behind it also ends the stored text (`textChange`).
+  Upstream compares from the left.
+  So a letter typed in front of its equal went in behind it, a Backspace behind the first of two equal letters deleted the second, and two who typed " big" and " old" at once in front of a space tore each other's words.
+  An insertion of one run, as every typed letter is, goes in with its marks; one of several runs goes in together and is marked after, so that nobody's letter can stand between its runs (`updateYText`).
+  Upstream inserts the letters bare, and the pass that puts the marks of the whole text right then deletes the format items beside it and writes its own.
+  So two who typed at once at the edge of bold, a link, code or a comment tore each other's words, and a letter beside one that another took back left his name on the rest of the line.
+  `tests/write-at-the-caret.test.ts` holds the rows of the write at the caret, and, in a browser, `packages/dispatch/e2e/unread-caret-remote.e2e.ts` the two rows of `two who type in front of a space`.
 
 - A host that builds an editor again takes the cursor's place from the old construction (`cursorPlace`) before that goes, and gives it to the new one with each batch that it draws (`onBatch`), or to its handle (`returnCursor`).
   The answer says that the cursor is back, that its place is gone, or that the text does not take it yet, because its block is still to be drawn or the text is only read.

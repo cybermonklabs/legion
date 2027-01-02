@@ -61,7 +61,7 @@ TYPECHECK_READERS_FILE = '.github/typecheck-readers.json'
 BAZEL_LABEL = re.compile(r'//[a-zA-Z0-9_./+-]*:[^\s:*]+')
 
 GUIDES = {
-    'AGENTS.md', 'CONTRIBUTING.md', 'docs/testing.md', 'scripts/e2e/README.md',
+    'AGENTS.md', 'CONTRIBUTING.md', 'scripts/e2e/README.md',
     'packages/envoy/AGENTS.md', 'packages/envoy/cmd/dispatch/README.md',
 }
 GUIDE_DIRS = {'docs/kubernetes', 'docs/rollbacks', 'docs/testing', 'docs/site/src/content/docs/dispatch/server'}
@@ -854,7 +854,13 @@ def path_targets(path_patterns, definitions):
 
 
 def api_subject_tests(changed, definitions):
-    """The packages in definitions that hold the larger tests of the changed packages of Dispatch's API."""
+    """The packages in definitions that hold the larger tests of the changed packages of Dispatch's API.
+
+    For a changed package of Dispatch's API, `packages/envoy/internal/dispatch/api/<subject>` or one below it, it
+    also runs those tests of `api/tests/<subject>`, and for a change in `api/core` or in the root of `api` those of
+    `api/tests/requests` and `api/tests/routes`; `API_SUBJECT_TESTS` in `.github/scripts/ci-required.py` names the
+    subjects with more than one test package.
+    """
     subjects = {name.removeprefix(API).lstrip('/').partition('/')[0] for name in changed if within(name, API)}
     return {place(f'{API}/tests/{tests}', definitions) for subject in subjects
             for tests in API_SUBJECT_TESTS.get(subject, (subject,))} & definitions.keys()

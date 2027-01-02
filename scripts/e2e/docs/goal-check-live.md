@@ -13,7 +13,7 @@ Set `LEGION_OMP_PATH` to the pinned Oh My Pi executable itself, not a launcher s
 For a live run set `LEGION_E2E_MODEL_BASE_URL` to the model gateway.
 Set `LEGION_E2E_MODEL_KEY_FILE` to its key file or use `LEGION_E2E_MODEL_KEY_COMMAND` to print a short-lived key when Oh My Pi calls the gateway.
 If neither is set, the script uses the Legion pod's mounted key at `/var/run/model-gateway-key/key`.
-The script uses the [live rig](lib/live-rig.md) for the rest of its prerequisites.
+The script uses the live rig (`lib/live-rig.sh`), which also needs `go`, `git`, `bun`, `awk` and `python3` on PATH.
 The pull-request reads use the pane's GitHub wrapper, `gh` for command help, and `curl` and `jq` against the scratch GitHub service.
 If a launcher hides the native GitHub CLI, set `LEGION_E2E_GH_HELP_PATH` to its executable.
 

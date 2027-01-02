@@ -70,6 +70,7 @@ type StaticAccount string
 
 func (a StaticAccount) Read() (string, error) { return string(a), nil }
 
+// NewServer refuses the old project-access routes. The candidate-broker verifier test uses it.
 func NewServer(t testing.TB, rows map[string]Row, people map[string]string) *Server {
 	t.Helper()
 	return newServer(t, rows, people, false)
@@ -77,6 +78,9 @@ func NewServer(t testing.TB, rows map[string]Row, people map[string]string) *Ser
 
 // NewReleasedServer supports released brokers that still use an old project-access
 // route or /api/v1; current-tree tests must use NewServer to catch obsolete requests.
+// For every release, the released-producer test opts into it, so
+// /api/v2/projects/{key}/membership, /api/v1/projects/{key}/membership and the old
+// /api/v1/access/projects/{key} read the same mutable state through one authenticated handler.
 func NewReleasedServer(t testing.TB, rows map[string]Row, people map[string]string) *Server {
 	t.Helper()
 	return newServer(t, rows, people, true)

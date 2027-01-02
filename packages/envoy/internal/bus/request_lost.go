@@ -9,6 +9,11 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
+// ErrRequestLostWithConnection is the error of a request that was lost with its NATS connection. A
+// request on the session consumers' client that sent nothing because the client read its connection
+// down (unsent, RequestUnsent: the client reads the connection within ConnLockWait, and a loaded
+// runner can read a live one down) is made again once the connection is back, as the listener makes
+// it; a test does the same (madeAgainOnceBack) unless the row exists to see that loss.
 var ErrRequestLostWithConnection = errors.New("bus: the request was lost with its NATS connection")
 
 type connWatch struct {

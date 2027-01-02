@@ -3,7 +3,7 @@
 The script shows that the size report of a pod's work disk has each path that a sweep can free, when another path is too large to measure in time.
 It judges the `volume` of the `volume-near-full` notice that the daemon writes, and never what an agent answers.
 
-Call it as `scripts/e2e/disk-sizes.sh --spec-file FILE --run-dir DIR`, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue.
+Call it as `scripts/e2e/disk-sizes.sh --spec-file FILE --run-dir DIR`, with the settings of `staging-run.ts`, which makes and cleans up the issue.
 `FILE` only has to give the issue a pod whose architect stays idle, as `scripts/e2e/agent-disk-texts/idle.md` does.
 
 `scripts/e2e/agent-disk.runs` names the case for a copy of the system whose pods have a work disk of their own, which is a small file system.

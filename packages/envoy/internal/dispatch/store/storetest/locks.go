@@ -269,6 +269,10 @@ func OpenFollowed(ctx context.Context, config *pgxpool.Config) (*pgxpool.Pool, C
 	return opened, lent.pid.Load, nil
 }
 
+// WaitForQueuedBehind waits for backend to queue behind a lock the test's transaction holder holds,
+// or for answered to answer first, which it reports. A CurrentPID backend is read at each look, so
+// the wait is for the backend of the moment: pass the function itself, never a pid read once before
+// the request.
 func WaitForQueuedBehind[T any, B BackendPID](t testing.TB, holder pgx.Tx, backend B, answered <-chan T) (T, bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -466,6 +470,11 @@ func sessionsBehind(ctx context.Context, database *store.Store, holder pgx.Tx, a
 // WaitForSessionBehind waits for a backend of application running statement, matched as
 // SessionsBehind matches it, to queue behind holder's lock, and answers the first such backend
 // outside except.
+// A test that must hold or fail the writes of one server alone gives that server's pool an identity
+// of its own in application_name (store.SessionName), and its trigger and its waits match that
+// name. They read the backend's process id again at each look. A pool replaces a connection that it
+// loses, and a hold on the old process id then never fires: the write goes on, and the test fails
+// with words that point at the product.
 func WaitForSessionBehind(t testing.TB, database *store.Store, holder pgx.Tx, application, statement string, except ...uint32) uint32 {
 	t.Helper()
 	ctx := context.Background()

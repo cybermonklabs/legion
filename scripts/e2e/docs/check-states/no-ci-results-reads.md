@@ -1,6 +1,7 @@
 # Retired CI-results readers
 
-Run `CHECK_STATES_E2E_CASES=no-ci-results-reads bash scripts/e2e/check-states.sh` with a test PostgreSQL server as described in [Check states](../check-states.md).
+Run `CHECK_STATES_E2E_CASES=no-ci-results-reads bash scripts/e2e/check-states.sh` with `LEGION_TEST_PG_DSN` naming a test PostgreSQL server.
+The driver also creates Dispatch's own database on that server, so the DSN's role must be allowed to create databases and the server must offer `pgvector`, and its host must be loopback.
 The scenario starts the real Dispatch server and listener over JetStream and records HTTP requests at a GitHub stand-in.
 
 | Row | Assertion |

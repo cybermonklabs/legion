@@ -193,6 +193,10 @@ func (g *Guard) verifiedCheck(what string) (string, *heldCheck, error) {
 
 const PrivateCopyBase = "/var/run/legion/private"
 
+// RoleStateBase is the role's own volume, where legion gh keeps its copies of gh's help. So
+// cmd/legion's TestMain points that place at a temporary directory, and a test that runs legion gh
+// as a child gives it a directory of its own (LEGION_TEST_ROLE_STATE): no test reaches a pod's live
+// /var/run/legion/state.
 const RoleStateBase = "/var/run/legion/state"
 
 const privateCopyFallback = "/tmp"

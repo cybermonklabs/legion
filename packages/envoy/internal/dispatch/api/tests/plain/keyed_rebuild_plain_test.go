@@ -19,8 +19,8 @@ import (
 )
 
 // A write past the decode cap replaces the document's history by one update. Sent again under its key, it stores nothing more.
-// Each write loads a history of a million items, and one test may take 60 seconds under Bazel
-// (docs/testing/running-tests-with-bazel.md), so these tests share the writes.
+// Each write loads a history of a million items, and one test may take 60 seconds under Bazel,
+// so these tests share the writes.
 func keyedRebuildParts() []func(*testing.T) {
 	return []func(*testing.T){
 		TestAKeyedWritePastTheDecodeCapRebuildsTheDocumentOnce1,

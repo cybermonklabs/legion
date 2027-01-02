@@ -16,5 +16,5 @@ So an existing file or directory at `<new-pack-file>` fails the command and stay
 The script prints the commit ID, its root tree ID and `<new-pack-file>` on one line.
 A wrong number of arguments prints the usage and exits 2.
 
-[`fetch-daemon-dispatch-skew-pack.sh`](fetch-daemon-dispatch-skew-pack.md) runs it in the `SkewPack` action of each pack of the [skew Bazel test](daemon-dispatch-skew.md#the-bazel-test).
+[`fetch-daemon-dispatch-skew-pack.sh`](fetch-daemon-dispatch-skew-pack.md) runs it in the `SkewPack` action of each pack of the skew Bazel test.
 [The import's regression test](import-daemon-dispatch-skew-pack.md#regression-test) also covers this script.

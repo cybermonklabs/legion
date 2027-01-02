@@ -27,7 +27,7 @@ In `<output-directory>` it writes:
 
 Each of `objects/`, `daemon_tree/` and `dispatch_tree/` must be an empty directory or absent before the run.
 A failed check prints `make-daemon-dispatch-skew-repo:` and the reason, exits 1, leaves those three directories empty, and leaves no other output and no work directory.
-[`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md#the-two-arms) borrows the objects and checks the record, and [the skew script](daemon-dispatch-skew.md#the-prebuilt-form) reads each checkout in place.
+[`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md#the-two-arms) borrows the objects and checks the record, and the skew script reads each checkout in place.
 
 ## Regression test
 

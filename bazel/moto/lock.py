@@ -5,6 +5,14 @@ Run it from the repository root, with uv on PATH: python3 bazel/moto/lock.py
 uv resolves MOTO with flask and flask-cors for CPython PYTHON on x86_64 Linux with glibc 2.28. The
 runtime holds the first wheel uv lists for each package, and PYTHON_BUILD's python-build-standalone
 release gives the interpreter.
+
+The `moto` service starts moto's server on loopback and gives the test its URL in
+`AGENT_SECRETS_MOTO_URL`. It runs the server from `//bazel/moto:runtime`: the `@moto_runtime`
+repository unpacks a pinned CPython and the pinned wheels of moto with flask and flask-cors into one
+tree, and one build action compiles its bytecode, so the test reads no package index and no host
+Python. The pins are for x86_64 Linux only, so a target that names the service carries the `x86_64`
+tag. No bot raises them: the author of a change that needs a newer moto or CPython raises the
+constants at the top of this file and runs it, which writes `bazel/moto/moto.MODULE.bazel` again.
 """
 
 import json

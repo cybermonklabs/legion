@@ -441,7 +441,7 @@ class PackagePartsStepTest(BuildAndTestStep):
 
     def test_every_job_of_a_planned_run_needs_the_plans_build_service_switch(self):
         # GitHub drops a job output that a mask would change. Without the plan's switch a job would
-        # select with its own secret, which can differ from the other jobs' (see ci_required_test).
+        # select with its own secret, which can differ from the other jobs'.
         jobs = {"ci": dict(LEGION_PLAN_RESULT="success", LEGION_PART_RESULT="success", LEGION_PACKAGE_PARTS='["other"]'),
                 "package-part": dict(GITHUB_RUN_ATTEMPT="2", LEGION_PLAN_ATTEMPT="2")}
         for job, given in jobs.items():

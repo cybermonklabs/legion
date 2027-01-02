@@ -1,6 +1,7 @@
 # Contributing to Legion
 
 `README.md` has the commands that build and test the repository.
+See [A running Dispatch, listener or broker of your own branch](docs/testing/a-dispatch-of-your-own-branch.md) to try a change against running servers: one command starts them from your checkout.
 The `AGENTS.md` at the root and beside most packages holds the rules for working in that part.
 
 ## Pull requests and merging
@@ -13,13 +14,16 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
+  A build failure stops that job's remaining tests.
+  A test failure does not: the job's other selected tests still run within its time limit.
   For a change in `packages/contracts`, `packages/envoy-client` or `packages/pi-shared`, which both Oh My Pi plugins bundle, it selects each plugin's `bun_test_schemas_at_import` too.
   A change to a `.sh` file of `scripts/e2e` selects `//scripts/e2e/lib:bun_test_start_settings_checkout`, which reads all of them together.
   For a change to `//packages/contracts:api_documents` or a file of it, from which Bazel builds the documents of Dispatch's API, it also selects the tests of other packages that `API_DOCUMENT_READERS` in that script names: each holds the documents to a list, a shape or a server of its own.
   A change to a Go file other than a test in `packages/envoy/internal/dispatch/api` or a directory below it, or to `packages/envoy/go.mod`, also selects `//packages/envoy/cmd/dispatch:openapi_check` and `//packages/envoy/cmd/dispatch:openapi_hooks_check`, which compare the committed documents of Dispatch's API with a fresh render by the server.
   If a route or an operation goes, it also selects the test that `REMOVED_ROUTE_READERS` in that script names, and each small, non-manual test that holds `//packages/contracts:api_documents` or `//packages/contracts:api_generated` itself or through one rule of its own package.
   If no test holds them, or no BUILD or `.bzl` file names one of the two targets, the selection fails.
-  A change to a file below `packages/envoy/internal/dispatch/store/migrations` also selects `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test`, which runs the previous release of Dispatch's server on the schema that the migrations make, and `//packages/envoy/internal/dispatch/api/tests/issues:source_guards_test`, which reads the SQL of each migration.
+
+- A change to a file below `packages/envoy/internal/dispatch/store/migrations` also selects `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test`, which runs the previous release of Dispatch's server on the schema that the migrations make, and `//packages/envoy/internal/dispatch/api/tests/issues:source_guards_test`, which reads the SQL of each migration.
   A change in `packages/daemon/internal/core/agentsession` or a package below it also selects `step_agentsession_test` and `step_agentsession_fixed_seed_test` of `//packages/daemon/internal/core/agentsession/lean`, which compare the Go step with its Lean model.
   A change in `tests/models`, or in `packages/daemon` or a package below it, also selects `//packages/daemon/internal/platform/pg/lockorder:lockorder_test`, which wants a place for each class of advisory lock in the order that the model `lock-order` states.
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
@@ -45,7 +49,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change to a mutant patch under `packages/envoy`, or to a file that one names, also selects the tests that check that each patch still applies.
 
 - A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, a change to a Go source outside its package's `testdata` directory, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
-  See [Which tests a CI job ran](docs/testing/which-tests-a-ci-job-ran.md) for how to rename the Gazelle or architecture notes test.
   A changed changelog entry, `.changes/unreleased/<entry>.yaml`, selects `//:changelog_fragments_test` and not its package if the comparison base's `.github/changelog-packages` names the package and the entry is a regular file before and after the change, where it exists.
   Each other changed path still selects its own package.
   A mapped package need not exist yet.
@@ -130,9 +133,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   When one of the checks that the selector adds to every pull request fails on `main`, take it out in a change that only adds its label to `KNOWN_FAILURES` and changes nothing else: for such a change, the selector also reads that list from the tested merge, so the change passes without the check.
   While `KNOWN_FAILURES` lists such a check, a change that removes or renames it, or turns it into a rule that is not a test, fails the check: first merge a selector that no longer adds it to every pull request.
 
-- When the change selects `//:gazelle_test` or the architecture notes test, the check fails if the selected label is missing or is not a small, non-manual test.
-  An entry in `DEMOTION_EXCEPTIONS` does not exempt either label from that check.
-  To rename one of these tests on purpose, use two merges: the first adds the new test beside the old one and changes `GAZELLE_TEST` or `NOTE_CHECK` in `.github/scripts/ci-required.py`, and the second removes the old one.
+- The selector requires a small, non-manual test at the Gazelle and architecture notes labels when it selects them.
+  It also refuses to remove or demote an existing small test at either label when its own package changes.
+  An entry in `DEMOTION_EXCEPTIONS` does not exempt either test, and an entry in `KNOWN_FAILURES` omits it from the run without removing this protection.
+  To rename one, first add the new test beside the old one and change `GAZELLE_TEST` or `NOTE_CHECK` in `.github/scripts/ci-required.py`.
+  For a Gazelle rename, update the failure log reader in `packages/envoy/cmd/merge-bot-check/failed_target_records.go` in that first merge to read the new label as well as the old one.
+  Remove the old test in the second merge.
 
 - A pull request from a branch of this repository, other than Dependabot's, runs its whole selection in `ci` alone when its event is not a draft's: its Build and test runs on the build service, so `prepare-packages` and `package-part` skip, and the run waits for one runner.
   Without the build service, as when the `BUILD_SERVICE` secret is gone, `ci` runs all of those tests on its runner.
@@ -188,12 +194,13 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Bazel-diff selects the affected targets for `Main cache` and the merge bot.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
-  The deployment's [full run of `main`](docs/deployment.md#the-full-run-of-main) checks these cases.
+  The deployment's full run of `main` checks these cases.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
   The merge bot's GitHub tester pushes a group to `automation/merge-bot/<staging>/<n>`, where `ci` compares it with the `main` commit it is built on; the build-service prefix starts no workflow.
-  For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
+  For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs; a newer push can replace a run that waits.
   If none is found, it checks the inventory against the previous tip and selects all targets.
+  It selects all targets too when that run's commit has no `MODULE.bazel` or another Bazel version, or when the changes touch shared Bazel configuration.
   `.github/scripts/main-cache-parts.py` divides the selection by directory.
   The listener and its controls (`control_*`) run in separate jobs, apart from the server and the other command tests.
   Dispatch telemetry shares a job with `claude-envoy`.
@@ -206,11 +213,64 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The shards of the daemon test run in the jobs `runner-bound-1` to `runner-bound-K`, which test every size of test; the other jobs run only small tests.
   One `main-cache` job builds and tests each nonempty part.
   The run succeeds, and so becomes the next comparison base, only when every part does.
-  The GitHub `ci` job builds and tests without restoring a Bazel repository cache; where it can sign in to the build service, Bazel sends the actions that may run remotely there, as `bazel/remote/README.md` says.
-  The deployment runs [the full suite](docs/deployment.md#the-full-run-of-main).
+  For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`.
+  In the `selection` artifact, `parts/` names each part's targets.
+  Its `run.env` names the comparison base as `LEGION_BASE_SHA`, the start of the selection as `LEGION_SELECTION_BASE_SHA`, the attempt of `select` that published it as `LEGION_SELECTION_ATTEMPT`, and the parts as `LEGION_PARTS`.
+  The comparison base is the newest first-parent commit whose run passed, so a check that compares with the base sees every change since that pass.
+  The selection starts at the newest later commit whose run published a complete selection, whatever the run's result.
+  It adds every package of that run's parts that did not pass in or after the attempt of its `select` job.
+  A run that published no selection tested nothing, so the older run's range covers its commits.
+  The run tests every target if that selection has expired, cannot be read or does not match its run's jobs, or if a later run ran parts without a selection that GitHub lists.
+  If the inventory check fails on `main`, the parts still run when `select` publishes the selection.
+  The failed inventory check keeps the run red, and the next run's inventory check still compares against the newest commit whose inventory check passed, until a commit repairs the findings.
+
+- The GitHub `ci` job builds and tests without restoring a Bazel repository cache; where it can sign in to the build service, Bazel sends the actions that may run remotely there, as `bazel/remote/README.md` says.
+  GitHub runs no full suite.
+  The deployment's full-suite publisher (agent-infra `cluster-grants/merge-bot-full`) runs `bazel test //...` at every test size with the deployment's build service.
+  The newest `main` commit, if it has no run, uses only a slot that no other run waits for; four hours after the last launch of a `main` run that may use cached test results and that created a Job or is still being created, it joins the queue unless a `main` run already waits there.
+  When no earlier run of `main` with no cached test results is outstanding, it queues another if none that started in the last 5 days reached a Bazel verdict, unless one started in the last 12 hours or three started in the last 72 hours.
+  That run leaves out the targets tagged `ci-excluded`.
+  The merge train can ask it to run a group of pull requests at a `refs/train/check/<group>` ref.
+  It writes a record of each run to the deployment's private storage.
+  It sends an alert to the deployment's Slack alerts for each run of `main` that does not pass, and for each record it cannot store; a group run sends no alert, and the train reads the group's record itself.
+  It posts no commit status on GitHub.
   Releases do not wait for these GitHub checks.
   Run a named Go test yourself with the daemon Go build Job.
   Run a Bazel test label yourself with `"$LEGION_REMOTE_TEST" --ref <commit> --bazel <label>`, the deployment's runner that `README.md` names under "Development".
+  A `legion-remote-test.sh --bazel` Job does not set `GITHUB_ACTIONS`, and some rows skip, or want another result, where it is not `true`.
+  So a target can pass in a Job and fail in `ci`.
+  For a few labels, use `test-target.yaml`.
+  For many, run the Job on a scratch commit whose `.bazelrc` says `--test_env=CI=true` and `--test_env=GITHUB_ACTIONS=true` in `build:ci-test-env`; push it to a backup ref, and never merge it.
+  A row that then fails and names a missing program or kernel feature shows what the Job lacks, not a fault of the change.
+
+- A Go test with `shards` is the suite of everything made from it: its shards `<test>_shard_1` to `<test>_shard_<n>`, each `go_test_part` and `go_tagged_test` of it, and the other targets that run tests which it skips.
+  So a pass of `<test>` is a pass of the whole test.
+  The suite leaves out a `manual` part, which runs only by its own name: `gcp_hubkind_test` in `packages/envoy/infra/gcp`, and each `on_request_test` under `packages/envoy/internal/dispatch/api/tests`.
+  A part is in the suite by its tag `part-of:<test>`.
+  `go_test_part` and `go_tagged_test` give it, and another rule takes it from `part_of("<test>")` of `bazel/go/test_pipeline.bzl`.
+  To run one test by its name, give the filter to one shard, such as `<test>_shard_1`: with a filter, each shard selects from the whole test binary.
+  The suite would start each of its parts for that one test.
+
+- A Go test without `shards` is one target.
+  Where its args leave tests to other targets, those run by their own names.
+
+- A copy of a Go test binary that a test starts with a marker, an environment variable or a first argument, gets its role from the package's `TestMain`, which runs that role and no test.
+  A copy started with `-test.run=^Name$`, whose named test reads its marker, is not of this kind: without `TestMain` it still runs that one test.
+  When the marker is absent, `TestMain` excludes the named child from the ordinary run and the child fails if it runs.
+
+- To locate a `Test…` function in a sharded Go suite, find its one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
+  The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
+  Each shard receives the full list of `Fuzz…` and `Example…` functions.
+  Shard N is the target `<target>_shard_N`, such as `dispatch_test_shard_1`.
+  `declared-tests.txt` includes cases the wrapper excludes with `-test.skip`.
+  Where a `go_test_part` takes those cases, run them under that part instead.
+  For example, the shards of `sandbox_test` skip the cases that `sandbox_postgres_test` runs.
+  `bazel query 'tests(//packages/envoy/cmd/dispatch:all)'` lists the shards and the package's other tests, such as `dispatch_memory_test`.
+  A case can be in another shard at another commit.
+  The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.
+  Two tests that share a fixture of their process, such as a stored copy of `memorySnapshot`, therefore share it only while they fall in the same shard.
+  Where a test that makes the fixture itself takes too long, name both in one target of their own, so that the fixture is made once whatever tests come before them.
+  To compare a slow or failing test at two commits, compare the unfiltered runs of the shard that contains it at each commit.
 
 - `Full CI` runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft, and not on each later push.
   A run of it holds a GitHub-hosted runner for most of an hour, and the organisation runs at most 360 hosted jobs at once, so a run of it on every push leaves the required `ci` check waiting for a runner.
@@ -224,6 +284,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `//:gazelle_test` reads the whole tree to check that its Go build files are current.
 
 - New runnable Bazel tests must be `small` with an effective timeout of `short`, no deadline above 60 seconds, and at most one shard.
+  Where the work of a test is what it checks, such as a census at production's scale or a model over many seeded histories, it runs in a target of its own, so that no other test shares its binary's deadline: the shards of `packages/envoy/internal/dispatch/delivery`'s `delivery_test` skip one such test, which runs as `delivery_window_census_test`.
   The inventory check compares `bazel/test-size-exceptions.tsv` and the rule graph with their counterparts at the comparison base.
   An unchanged violation at the comparison base is a warning; an added or increased violation fails.
   Remove or lower exceptions as tests get smaller.
@@ -246,6 +307,14 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A new finding from either checker fails the check.
   Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.
   Run `bazel/test-inventory.sh` without a base to check the current tree without comparing exceptions.
+
+- The image loaders of a test that names `images` run inside the test's own time limit, and a runner that builds beside them can take most of a minute for the load and the container's start, so `//packages/envoy/internal/testnats:testnats_natslive_test`, which has 60 seconds, carries `exclusive`: Bazel runs it alone, after the builds and the other tests.
+
+- `bazel/tools/test-docker.sh` describes the isolated Docker daemon these targets expect on a test runner.
+  The resolver and loopback ports outside the local port range are closed to the test.
+  The rules refuse a TCP connection attempt to a closed address with a reset, so the connect fails at once, and other traffic with ICMP port unreachable, which the kernel may rate-limit.
+  `test-docker.sh start` inserts each rule at the head of its chain, so each reset rule, which the script lists after the ICMP rule it overrides, lands above that rule.
+  The script gives the Docker bridge a fixed MAC address: a bridge without one takes the lowest address of its ports, so a container that starts or stops would change the gateway's address under a running container, whose packets to the gateway, which the rules must refuse, would then be lost until it resolves the address again.
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.
@@ -380,6 +449,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Set `LEGION_TEST_PG_DSN` to an isolated PostgreSQL server and add `--replay` before the commit arguments to run the database tests and check index compatibility locally.
 
 - A pull request runs the same check before it merges, in the `Daemon rollback` workflow (`.github/workflows/daemon-rollback.yaml`), and the required `ci` job fails unless each job its merge needs passed.
+  As its last step, after the test reports are uploaded, `ci` waits for a run of that workflow for the same pull request number and head commit.
+  It judges that run's newest attempt, and waits again when a re-run of the run starts while it reads the result.
+  The `plan` job must pass, along with `static check`, `replay from the published release` and `replay of this merge's tests`.
+  `ci` reads those job names and the run's title from the merge's copy of the workflow, the copy that the run uses.
+  On any other pull request `ci` waits for nothing.
+  The script `.github/scripts/ci-daemon-rollback.py` decides which jobs a merge needs.
   For new migrations, `static check` compares the merge with the newest published release it contains, without PostgreSQL, and leaves each index check that needs the previous release's catalog to `replay from the published release`, which runs the release's replay.
   The same merges run `replay of this merge's tests`, which takes the merge as the release before and one fixture migration that changes nothing a test reads as the next release, as the next release's check will.
   A change to the check itself (`CHECK` in `.github/scripts/ci-daemon-rollback.py`, and the step of `ci` that waits for the run) runs all three jobs.
@@ -420,6 +495,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It does not compare the transaction IDs, the hook counts or the errors in these records.
 
 - When changing Bun or a pinned release tool, update its version and digest together.
+
+- Register `pmdoc_comparison_proxy` after the existing `use_repo_rule` declarations in `MODULE.bazel` to preserve its canonical repository name.
+  Bazel 8.9 assigns those names in declaration order.
+  Moving it ahead of other declarations can rename unrelated repositories and change the input paths of actions that use them.
 
 - When updating `bazel/tools/alpine-tools.lock.json`, push the proposed lock and run **Publish Alpine tools mirror** on `main` with the proposed commit SHA as `lock_sha`.
   If another change updates the lock on `main` first, combine both lock changes and publish the resulting lock before merging.

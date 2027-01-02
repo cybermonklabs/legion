@@ -71,6 +71,9 @@ A spec of these groups that no group lists runs in the group that its name's has
 `e2e/population.bzl` builds it from the rules the BUILD file has made, so it cannot drift from them, and `//packages/dispatch:e2e_all` is the test suite of every target that runs a spec.
 `//packages/dispatch:spec_targets_test` fails on a spec file that no target runs and that names no reason in `e2e_population`'s `on_demand`, and on a target that runs no spec.
 A target that lists spec files and runs none, such as `e2e_cross_build_roster`, goes in `e2e_population`'s `discovery`: the index names it apart, with no project, and it covers no spec file.
+`e2e/tools/shard-weights.ts` reads a row's time from the JUnit report Playwright writes for each `e2e_full_shard_<n>` and `e2e_layout_shard_<n>` target, passed or failed: one attempt's time, the passing attempt's if there is one, else the first's.
+The `bazel-bep` CI artifact identifies test targets and cache hits.
+It holds each target's `test.xml`, and a browser shard's is Playwright's JUnit report: one attempt's time for each row, but not the Playwright JSON report `lane-cost.ts` reads.
 The full browser lane checks Rewrite with instructions: `ask-card-rewrite-instructions.e2e.ts` (Shift+R, the menu item, the refusal past 2,000 characters, Rewritten, Rewrite failed and its reopened box, and the reading pane's edit record) and `ask-card-menu.e2e.ts` (Escape closes the menu).
 
 Two-process mode runs two Dispatch servers against the one database, behind a round-robin proxy, the way a rolling release serves a browser from two builds at once.
@@ -86,7 +89,8 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 A server that has SIGTERM answers a new request `503 NOT_READY`, which is why a deployment holds the signal back too (`preStopSeconds`).
 `killProcess` sends SIGKILL at once.
 
-Dispatch answers a send when it has saved the message, and its relay sends the message to the session after that.
+Dispatch answers a send once it has saved the message, and its relay sends the message to the session.
+A message on an issue waits up to a second for that before it is answered; a comment and a direct message from the browser do not wait.
 A row that expects a sent message polls `getSentMessages` (`e2e/agents.ts`) with `expect.poll`.
 A row that saves a message and expects that none is sent first waits until the delivery is settled, because an empty list also passes before the relay has tried.
 
@@ -144,7 +148,7 @@ mkdir -p "$TMPDIR/doc-links/head" &&
 The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `doc-links-seed.ts`, `doc-links-page.ts` and `doc-links-focus.ts` under `e2e/` before it runs.
 `DOC_LINKS_OUT` names an absolute output directory.
 `DOC_LINKS_BASE` names the base ledger in head mode, written by the same driver version (`c-doc-links/4`).
-For a historical head, run [`dispatch-doc-links.sh`](../../../scripts/e2e/docs/dispatch-doc-links.md) in a checkout with complete Git history so the driver can identify legacy destinations.
+For a historical head, run `dispatch-doc-links.sh` in a checkout with complete Git history so the driver can identify legacy destinations.
 No test target runs the driver: `e2e/browser-step-specs.bzl` keeps it out of the browser groups, and `e2e_population` in `BUILD.bazel` names it on demand.
 `chromium` lists the driver's row only where `DOC_LINKS_MODE` is set, so a run of the whole suite leaves it out, and a run that names `e2e/doc-links.e2e.ts` without the mode finds no test and fails.
 With `DOC_LINKS_MODE` set to anything but `base` or `head`, without an absolute `DOC_LINKS_OUT`, or in head mode without `DOC_LINKS_BASE`, its row fails.

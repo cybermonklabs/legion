@@ -30,6 +30,30 @@ docker buildx imagetools inspect --raw ghcr.io/cybermonklabs/legion/envoy:latest
 docker buildx imagetools inspect ghcr.io/cybermonklabs/legion/envoy:<that commit>   # its Digest is the one to pin
 ```
 
+To test a change of Dispatch alone, add `-f images=dispatch` to `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>`.
+The run then builds and publishes Dispatch's two images alone: `envoy`, the server's, and `envoy-merge-window`, the merge window worker's.
+It skips every other image and the daemon's rollback check, so it needs no `rollback_target`.
+It does not check that Dispatch's own database can take the build or go back from it.
+After the build succeeds, the "Publish the Envoy Listener release" workflow on `main` pushes only `test-<full commit SHA>` tags.
+Find the `Publish test images · build <run-id>` run for the build and use the image digest in its summary.
+
+To publish the load test's image alone, add `-f images=loadtest`.
+The run then builds and publishes `ghcr.io/cybermonklabs/legion/loadtest` for both architectures, and fails if the selected commit has no `packages/envoy/docker/loadtest.Dockerfile`.
+That image holds no daemon, so the run skips the daemon's rollback check and takes a commit that the check would refuse.
+
+After each manual build of `envoy` and `envoy-merge-window`, the publisher signs both with a statement of the commit that they were built from.
+The certificate itself names the commit of `main` that the publisher ran from.
+The statement has its own type, so a check for a build of `main` still refuses a test image.
+They stay test images: production takes builds of `main` only.
+To read which commit a test image was built from:
+
+```bash
+gh attestation verify "oci://ghcr.io/cybermonklabs/legion/envoy@<digest>" --repo cybermonklabs/legion \
+  --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release-envoy-listener.yaml@refs/heads/main \
+  --predicate-type https://github.com/cybermonklabs/legion/test-image/v1 \
+  --format json --jq '.[].verificationResult.statement.predicate.source.commit'
+```
+
 ## What it needs
 
 The [Configuration](/legion/dispatch/reference/configuration/) reference lists each setting,

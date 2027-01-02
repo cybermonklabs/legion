@@ -11,6 +11,13 @@ package, which they share. So does each part that _PARTS lists after the package
 part whose tests need the race detector comes before it. The parts caller_writes_N,
 document_refusals_N, held_refusals_N, keyed_writes_N, sight_walk_N and limited_walk_N run plain
 because the race detector makes them too slow, and no other target runs their tests.
+
+The write matrices of `writes` and the tests that share their rig run in two such groups, because
+together with the package's other tests they fill `writes_test`'s limit. A new test in one of the
+files below needs its empty file in that file's group, or it runs in `writes_test`: `write_matrix` for
+`write_matrix_*_test.go`, and `write_rows` for every other `write_*_test.go` and each other file
+that has a test in `test_membership/write_rows/`. The exception is `write_check_test.go`, whose
+tests run in `rest_test`.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")

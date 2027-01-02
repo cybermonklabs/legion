@@ -18,6 +18,14 @@ import (
 // Logger is a logger over a buffer the test owns, printed when the test fails, for a bus client the
 // test opens: the client writes its close lines after Close returns, and a later test that swaps
 // the process's default logger to read every record would read them.
+// A client writes "envoy nats disconnected" and "envoy nats connection closed" after Close returns,
+// to its own logger (bus.WithLogger) or, with none, to the process's default logger as it stands
+// when the lines land. So in a package whose tests swap the default logger to read every record
+// (logtest.SetDefault), each client a test opens takes a logger of the test's own. Client,
+// HeldClient, ProvisionURL and ProvisionStream give their clients one; a client the test opens
+// through package bus (bus.Connect, bus.Dial and each other constructor that takes bus.WithLogger),
+// or that a command it runs in-process opens, takes Logger(t). Dispatch's tests reach the same
+// names through envoybustest: envoybustest.Logger(t) and envoybustest.WithLogger.
 func Logger(t testing.TB) *slog.Logger {
 	t.Helper()
 	lines := &logtest.Buffer{}

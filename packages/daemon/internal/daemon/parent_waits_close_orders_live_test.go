@@ -410,8 +410,8 @@ func (p *parentWaitsTree) closedAgain(tree *orderTree) {
 		tree.order.row, tree.child, tree.order.moves, tree.order.shown, closes[1].Expected, tree.root)
 }
 
-// TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive runs rows 1 and 2 of the order table in
-// scripts/e2e/docs/parent-waits.md on the current task wire, each in a tree of its own in one daemon,
+// TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive runs rows 1 and 2 of the orders of a
+// child's close on the current task wire, each in a tree of its own in one daemon,
 // beside a parent whose plan binds no task to its open child. An earlier release's own testing write
 // of the child sits in the child's log before the close, as a historical input: the daemon writes no
 // testing now. The stand-in holds the child's events until the close is recorded with both held. The
@@ -439,8 +439,8 @@ func TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive(t *testing.T) 
 	p.step("step3-only-the-declared-consumer-waits-and-starts-once", func() { p.finish(trees, control, false) })
 }
 
-// TestTheParentsWorkThroughARestartAroundItsChildsCloseLive runs rows 4 to 7 of the order table in
-// scripts/e2e/docs/parent-waits.md on the current task wire. Dispatch closes each child on the
+// TestTheParentsWorkThroughARestartAroundItsChildsCloseLive runs rows 4 to 7 of the orders of a
+// child's close on the current task wire. Dispatch closes each child on the
 // daemon's request, after an earlier release's own testing write of the child, and the daemon stops
 // before either event reaches it. Row 4's events reach the stream while the daemon is down. Rows 5 to
 // 7 never reach the stream: the boot's listing and the child's history carry them, with a person's
@@ -482,8 +482,8 @@ func TestTheParentsWorkThroughARestartAroundItsChildsCloseLive(t *testing.T) {
 	p.step("step3-only-the-declared-consumer-waits-and-starts-once", func() { p.finish(trees, control, true) })
 }
 
-// TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive runs rows 8 to 12 of the order table
-// in scripts/e2e/docs/parent-waits.md on the current task wire. Dispatch closes each child on the
+// TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive runs rows 8 to 12 of the orders of a
+// child's close on the current task wire. Dispatch closes each child on the
 // daemon's request, after an earlier release's own testing write of the child, and the daemon stops
 // before either event reaches it. Rows 8 and 9 list the child at the boot as it stood before its
 // close; its events reach the stream while the daemon is down (row 8) or only after the boot applied

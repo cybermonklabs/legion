@@ -1,6 +1,6 @@
 # skew-postgres
 
-`skew-postgres` starts, verifies and removes the PostgreSQL container of the daemon and Dispatch skew proof ([`daemon-dispatch-skew.sh`](daemon-dispatch-skew.md)), and records what it checked in the arm's evidence directory.
+`skew-postgres` starts, verifies and removes the PostgreSQL container of the daemon and Dispatch skew proof (`daemon-dispatch-skew.sh`), and records what it checked in the arm's evidence directory.
 Its source is `packages/envoy/internal/skewpostgres`, and Bazel builds it as `//packages/envoy/internal/skewpostgres/cmd/skew-postgres`.
 It starts the container with Testcontainers for Go, and checks every limit that Docker and the kernel inside the container report.
 The test Docker of a `--grade-docker` Job cannot start a process in a running container: `docker exec` fails there with `error executing setns process`.

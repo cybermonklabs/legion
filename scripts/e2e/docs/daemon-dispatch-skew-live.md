@@ -1,9 +1,8 @@
 # daemon-dispatch-skew-live.sh
 
 The launcher of `//scripts/skew-live:daemon_dispatch_skew_live_test` and `//scripts/skew-live:daemon_dispatch_skew_live_failure_test`, small Bazel tests tagged `requires-docker`, which run in main's full run with the rest of `//...`.
-It runs [`daemon-dispatch-skew.sh`](daemon-dispatch-skew.md) against a scratch PostgreSQL in the Job's test Docker, in two arms, each its own small Bazel target with a short timeout and a deadline of 60 s:
+It runs `daemon-dispatch-skew.sh` against a scratch PostgreSQL in the Job's test Docker, in two arms, each its own small Bazel target with a short timeout and a deadline of 60 s:
 the pass arm, `//scripts/skew-live:daemon_dispatch_skew_live_test`, runs one named database test, which must pass, and the failure arm, `//scripts/skew-live:daemon_dispatch_skew_live_failure_test`, runs a selector that matches no test, which the script must reject.
-[The skew script's page](daemon-dispatch-skew.md#the-bazel-test) lists the pages of the test's parts.
 
 ## Before the test starts
 
@@ -95,7 +94,7 @@ Each step runs from the line before it to its own line.
 
 - `arm-<arm>-start`: the arm's directories exist and the skew script starts.
 
-- The skew script's own lines, `daemon-dispatch-skew: step <label> <time>`, as [its page](daemon-dispatch-skew.md#step-times) lists them.
+- The skew script's own lines, `daemon-dispatch-skew: step <label> <time>`.
   The script's output goes through `relay_script_output` of `daemon-dispatch-skew-live-go.sh`, which writes each line to the arm's private script log and, as each step line comes, prints it to the test log and appends it to `timing.txt`.
   The relay ignores SIGTERM, SIGINT and SIGHUP, so the step lines of a cleanup after a signal get through until the script exits, or until the SIGKILL of [Signals](#signals) stops the group, and a deadline keeps each line printed before it.
   A step line that the relay cannot append to `timing.txt` is in the test log all the same; the relay names it, and the arm fails.
@@ -132,7 +131,7 @@ A record of another kind or commit, a record without those lines, or a binary wh
 It appends each record to `sources.txt`.
 It links the checked Dispatch binary as `dispatch` in a directory of its own, the form that `LEGION_E2E_PREBUILT_ENVOY` names.
 Each arm runs the skew script with `--test-binary`, the checked daemon test binary, `--prebuilt-envoy`, that directory, and `--prebuilt-trees`, the directory of the two checkouts, so no arm compiles Go, checks out a commit or copies a tree:
-[the skew script](daemon-dispatch-skew.md#the-prebuilt-form) checks that each checkout belongs to its commit and runs the binary in the daemon checkout, in place, under that test2json, which the launcher passes as `--test2json`, with `GOPROXY=off`, and the pinned test takes Dispatch from `LEGION_E2E_PREBUILT_ENVOY`.
+the skew script checks that each checkout belongs to its commit and runs the binary in the daemon checkout, in place, under that test2json, which the launcher passes as `--test2json`, with `GOPROXY=off`, and the pinned test takes Dispatch from `LEGION_E2E_PREBUILT_ENVOY`.
 It copies `daemon-dispatch-skew.sh` into that repository, so the script takes the scratch repository as its root.
 
 Each arm runs the script with those two commits, `--count 1` and an `--out` directory of its own.

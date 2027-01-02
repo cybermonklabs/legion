@@ -54,6 +54,26 @@ Take the program from the row's `primary` tarball and check its sha256 against t
 The API tests live in `internal/dispatch/api/tests/<subject>`, with one test program per subject.
 Use the package and timeout described in `AGENTS.md` when running an API test directly.
 
+A new test of a subject that has more than one goes to the one of its topic:
+
+|Package|What it tests|
+|---|---|
+|`access`|who a caller is: tokens, sessions and sign-in|
+|`sight`|what a caller may see, its private projects and hidden targets, and what its requests are charged|
+|`documents`|a document's text, blocks, anchors and edits|
+|`artifacts`|artifacts: uploads, versions, approvals, reviews and reads, a document's socket and its search, and suggestions of similar issues|
+|`issues`|an issue's fields, tree, links and steps|
+|`issuelists`|the lists of issues and their query plans|
+|`issuestate`|status changes, a parent's status, folds, claims and role holders|
+|`closes`|an issue's close: its checks, its asks and what it settles; its park, its stop and its reopen|
+|`legion`|Legion's fence, board, issues and agents, and the reports and the reviews of its runs|
+|`workflow`|Legion's plans and tasks, their approval and settlement, and a parent's approval|
+|`projects`|projects, priorities and ranks|
+|`rest`|the server beside its subjects: turns, rooms, sockets and answers|
+|`writes`|what each write does for each caller and each state of its target, the room state that it leaves, and the broker and the listener|
+|`routes`|the routes: their lists, documents, callers and tours; an issue's timeline and the speed of the feeds|
+|`requests`|what a request does on any route: its caller, its key, its reads and writes|
+
 Run the module's tests with `-tags testhooks`:
 a run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.
 The untagged `go vet ./...` checks the build that production runs.
@@ -82,7 +102,7 @@ For a direct `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/
 A direct run of a test that starts a container through testcontainers-go, such as `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
 On a pull request, GitHub's `ci` job runs the small tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects.
 On each of the merge bot's staging pushes it runs the affected `small` tests.
-The deployment runs the full suite, with the tests that need Docker, on `main` and on a schedule of its own: `docs/deployment.md`, "The full run of `main`".
+The deployment runs the full suite, with the tests that need Docker, on `main` and on a schedule of its own.
 
 The listener's mode-dependent answer-order tests run full walks in the parts of `listener_order_norace_test`.
 Their race parts run the reduced scopes; `-short` is a developer cut, not the plain CI workload.
