@@ -41,3 +41,16 @@ func TestTheLimitForQuietCopiesGoesByTheServersBuild(t *testing.T) {
 		})
 	}
 }
+
+// The compiled rule spells the member as this package does, so the setting comes into force on the
+// mailboxes' next servers and not on those before them.
+func TestTheSettingComesIntoForceOnTheMailboxesNextServers(t *testing.T) {
+	t.Parallel()
+	rule := natsversion.CurrentHubRule()
+	if limit, held := InForce(10_000, rule, natsversion.HubBuild{Version: "2.15.4", GitCommit: "c9a39b0"}); limit != 10_000 || held {
+		t.Errorf("the next servers' build gives %d open quiet copies, held back %v, want 10000, false", limit, held)
+	}
+	if limit, held := InForce(10_000, rule, natsversion.HubBuild{Version: "2.15.4", GitCommit: "4eafb22"}); limit != 1 || !held {
+		t.Errorf("the servers' build before it gives %d open quiet copies, held back %v, want 1, true", limit, held)
+	}
+}
