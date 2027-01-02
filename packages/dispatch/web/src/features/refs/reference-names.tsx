@@ -15,7 +15,7 @@ import { type AgentText, actorLabelText } from "./AgentName";
 import { plainHeadlineText, type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
 import { type CitedPost, citedPostName, citesPost } from "./post-citation";
 import type { PostDeletion } from "./post-marks";
-import { type DispatchReferenceRoute, parseNodeReference } from "./routes";
+import { buildDispatchReference, type DispatchReferenceRoute, parseNodeReference } from "./routes";
 import { referenceTargetKind } from "./target-id";
 import { EMPTY_CUT, type TaskCommentScope } from "./task-comments";
 import { firstWordedBlock } from "./tree-fragment";
@@ -502,4 +502,20 @@ export function useKnownEditedReferences(): ReadonlySet<string> {
 
 export function useKnownDeletedReferences(): ReadonlyMap<string, PostDeletion> {
   return useContext(ReferenceNamesContext).deleted;
+}
+
+export interface KnownPost {
+  readonly cited: CitedPost;
+  readonly deleted: PostDeletion | undefined;
+  readonly edited: boolean;
+}
+
+export function useKnownPost(route: DispatchReferenceRoute | undefined): KnownPost | undefined {
+  const { cited, deleted, edited } = useContext(ReferenceNamesContext);
+  if (route === undefined) return undefined;
+  const reference = buildDispatchReference(route);
+  const post = cited.get(reference);
+  return post === undefined
+    ? undefined
+    : { cited: post, deleted: deleted.get(reference), edited: edited.has(reference) };
 }
