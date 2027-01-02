@@ -230,7 +230,7 @@ func TestTheLauncherTellsOfAnUnsavedConversationAfterAMinuteAndOfItsEnd(t *testi
 	saveAt := func(at time.Time, tells bool) {
 		t.Helper()
 		before := m.child.agentRun
-		keeper.told = func(err error) { m.conversationMissed(m.child, err, at) }
+		keeper.told = func(err error) { m.conversationMissed(m.child, err, at, at) }
 		r.save(keeper)
 		if told := m.child.agentRun != before; told != tells {
 			t.Fatalf("at %s the launcher tells of a change = %t, want %t", at.Format(time.TimeOnly), told, tells)
