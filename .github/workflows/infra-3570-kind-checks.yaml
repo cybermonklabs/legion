@@ -1,0 +1,293 @@
+name: Kind workspace proofs
+
+on:
+  push:
+    branches: [infra-3570/kind-workspaces]
+
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ format('{0}@{1}', steps.source.outputs.repository, steps.build.outputs.digest) }}
+      earlier-image: ${{ steps.earlier-image.outputs.digest && format('{0}@{1}', steps.source.outputs.repository, steps.earlier-image.outputs.digest) || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Free disk space
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: ./.github/actions/worker-notice-sources
+        id: notices
+        with:
+          source-directory: .
+          save-repository-cache: 'false'
+      - name: Read worker image inputs
+        id: source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$GITHUB_SHA")
+          test -n "$stamp"
+          omp_pin=$(<.omp-pin)
+          printf 'stamp=%s\nomp=%s\nrepository=ghcr.io/%s-worker\n' "$stamp" "${omp_pin##*@}" "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        id: build
+        env:
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          build-contexts: ${{ steps.notices.outputs.build-contexts }}
+          file: packages/daemon/docker/worker.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: ${{ steps.source.outputs.repository }}:kind-workspaces-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            dev.legion.omp-version=${{ steps.source.outputs.omp }}
+          build-args: |
+            LEGION_REVISION=${{ github.sha }}
+            LEGION_CONTRACT_ORDER=${{ steps.source.outputs.stamp }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Build Legion with the earlier role initializer
+        id: earlier
+        continue-on-error: true
+        env:
+          WORKER_IMAGE: ${{ format('{0}@{1}', steps.source.outputs.repository, steps.build.outputs.digest) }}
+        run: |
+          bash scripts/e2e/prepare-earlier-workspace-init.sh \
+            "$RUNNER_TEMP/workspace-earlier" "$GITHUB_SHA" "$WORKER_IMAGE"
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        id: earlier-image
+        if: steps.earlier.outcome == 'success'
+        continue-on-error: true
+        with:
+          context: ${{ runner.temp }}/workspace-earlier
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: ${{ steps.source.outputs.repository }}:kind-workspaces-earlier-${{ github.sha }}
+
+  kind:
+    name: Run installed workspace scenarios in kind
+    needs: worker
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 60
+    env:
+      LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
+      FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE: ${{ needs.worker.outputs.earlier-image }}
+      FIRST_MESSAGE_POD_WORKSPACE_PROOF: '1'
+    outputs:
+      evidence-id: ${{ steps.evidence.outputs.artifact-id }}
+    steps:
+      - name: Require the exact worker image
+        env:
+          WORKER_RESULT: ${{ needs.worker.result }}
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/workspace-kind"
+          printf 'FIRST_MESSAGE_POD_EVIDENCE_DIR=%s\n' "$evidence" >> "$GITHUB_ENV"
+          mkdir -p "$evidence"
+          if [[ $WORKER_RESULT != success || ! $LEGION_E2E_IMAGE =~ @sha256:[a-f0-9]{64}$ ]]; then
+            echo "Worker image unavailable (build result: $WORKER_RESULT)" | tee "$evidence/output.log"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Free disk space and install proof tools
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client socat zstd
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Verify the worker revision and install its kubectl
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          docker pull "$LEGION_E2E_IMAGE"
+          revision=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$LEGION_E2E_IMAGE")
+          test "$revision" = "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/worker-bin"
+          docker run --rm --network none --entrypoint /bin/cat "$LEGION_E2E_IMAGE" \
+            /usr/local/bin/kubectl > "$RUNNER_TEMP/worker-bin/kubectl"
+          chmod +x "$RUNNER_TEMP/worker-bin/kubectl"
+          printf '%s\n' "$RUNNER_TEMP/worker-bin" >> "$GITHUB_PATH"
+          printf 'checkout=%s\nimage=%s\n' "$revision" "$LEGION_E2E_IMAGE" > "$FIRST_MESSAGE_POD_EVIDENCE_DIR/input.txt"
+          printf 'earlier_image=%s\n' "$FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE" >> "$FIRST_MESSAGE_POD_EVIDENCE_DIR/input.txt"
+      - name: Run the workspace scenarios
+        id: scenario
+        run: |
+          set -euo pipefail
+          bash scripts/e2e/first-message-pod-kind.sh 2>&1 | tee "$FIRST_MESSAGE_POD_EVIDENCE_DIR/output.log"
+      - name: Record the shared run outcome
+        if: always()
+        env:
+          WORKER_RESULT: ${{ needs.worker.result }}
+          SCENARIO_OUTCOME: ${{ steps.scenario.outcome }}
+        run: |
+          evidence="$RUNNER_TEMP/workspace-kind"
+          mkdir -p "$evidence"
+          printf 'worker=%s\nscenario=%s\n' "$WORKER_RESULT" "$SCENARIO_OUTCOME" > "$evidence/status.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: evidence
+        if: always()
+        with:
+          name: workspace-kind-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/workspace-kind/
+          if-no-files-found: error
+          retention-days: 14
+
+  check:
+    name: infra-3570/${{ matrix.check }}
+    needs: [worker, kind]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: v-pod-workspace
+            map-head: b027cb23ffade89f99a73ede4868b27e6e21a28c
+          - check: v-own-worktree
+            map-head: b027cb23ffade89f99a73ede4868b27e6e21a28c
+          - check: v-own-worktree-combined
+            map-head: b027cb23ffade89f99a73ede4868b27e6e21a28c
+          - check: v-parallel
+            map-head: c0189341fc8f495dbb98980d7116e01cc6b216f9
+    env:
+      CHECK_PROOFS_DRIVER_HEAD: 29c7331a4eb0046dea8fa19f9c930d5ec916c20e
+      CHECK_PROOFS_MAP_HEAD: ${{ matrix.map-head }}
+      CHECK_PROOFS_JOB_NAME: infra-3570/${{ matrix.check }}
+      WORKSPACE_CHECK: ${{ matrix.check }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        id: checkout
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Download the shared kind evidence
+        id: kind-evidence
+        if: needs.kind.outputs.evidence-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.kind.outputs.evidence-id }}
+          path: ${{ runner.temp }}/workspace-kind
+      - name: Judge the installed arms
+        id: installed
+        continue-on-error: true
+        env:
+          KIND_DIR: ${{ runner.temp }}/workspace-kind
+          KIND_DOWNLOAD_OUTCOME: ${{ steps.kind-evidence.outcome }}
+          KIND_JOB_RESULT: ${{ needs.kind.result }}
+          LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
+          WORKSPACE_CHECK_EVIDENCE: ${{ runner.temp }}/workspace-check
+        run: |
+          set -euo pipefail
+          mkdir -p "$WORKSPACE_CHECK_EVIDENCE"
+          bash scripts/e2e/workspace-bazel-checks.sh installed 2>&1 | tee "$WORKSPACE_CHECK_EVIDENCE/installed.txt"
+      - name: Free disk space
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Check out the pinned Bazel proof driver
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CHECK_PROOFS_DRIVER_HEAD }}
+          path: workspace-proof-driver
+          sparse-checkout: scripts/check-proofs
+          persist-credentials: false
+      - name: Preserve the proof driver outside the tested checkout
+        run: mv workspace-proof-driver "$RUNNER_TEMP/workspace-proof-driver"
+      - name: Stage the comparison base for sandboxed tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          base=$(git rev-parse HEAD^)
+          snapshots="$RUNNER_TEMP/change-base"
+          python3 -I bazel/stage-change-base.py "$base" "$snapshots" --fetch-missing-blobs
+          printf 'LEGION_BASE_SHA=%s\nLEGION_BASE_SNAPSHOTS=%s\n' "$base" "$snapshots" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          set -euo pipefail
+          settings=$(bash bazel/tools/test-docker.sh start)
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
+      - name: Test the mapped Bazel cases without reusing test results
+        env:
+          WORKSPACE_CHECK_EVIDENCE: ${{ runner.temp }}/workspace-check
+        run: bash scripts/e2e/workspace-bazel-checks.sh bazel
+      - name: Require a passing installed verdict
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        env:
+          INSTALLED_OUTCOME: ${{ steps.installed.outcome }}
+        run: |
+          if [[ $INSTALLED_OUTCOME != success ]]; then
+            echo '::error::The installed arms did not pass. See Judge the installed arms and its evidence.'
+            exit 1
+          fi
+      - name: Upload the check evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.check }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/workspace-check/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Stop isolated test Docker
+        if: ${{ always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled') }}
+        run: |
+          if ! timeout --kill-after=5s 30s bazel shutdown; then
+            echo '::warning::Bazel did not shut down; runner cleanup will stop isolated test Docker.'
+            exit 0
+          fi
+          bash bazel/tools/test-docker.sh stop

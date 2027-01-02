@@ -40,7 +40,36 @@ import (
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestFirstMessageInIssuePod(t *testing.T) {
+	if os.Getenv("FIRST_MESSAGE_POD_WORKSPACE_PROOF") != "1" {
+		runFirstMessageInIssuePod(t, "")
+		return
+	}
+	evidence := os.Getenv("FIRST_MESSAGE_POD_EVIDENCE_DIR")
+	if evidence == "" {
+		t.Fatal("FIRST_MESSAGE_POD_EVIDENCE_DIR is required for the workspace proof")
+	}
+	if err := os.WriteFile(filepath.Join(evidence, "workspace-verdicts.tsv"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("workspace", func(t *testing.T) { runFirstMessageInIssuePod(t, "") })
+	for _, arm := range strings.Fields(os.Getenv("FIRST_MESSAGE_POD_WORKSPACE_FAULTS")) {
+		t.Run(arm, func(t *testing.T) { runFirstMessageInIssuePod(t, arm) })
+	}
+	if os.Getenv("FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE") != "" {
+		t.Run("earlier-init", func(t *testing.T) { runFirstMessageInIssuePod(t, "earlier-init") })
+	}
+}
+
+func runFirstMessageInIssuePod(t *testing.T, fault string) {
+	t.Helper()
 	host, image, kubeconfig, kubecontext := os.Getenv("LEGION_E2E_STREAM_HOST"), os.Getenv("LEGION_E2E_IMAGE"), os.Getenv("LEGION_E2E_KUBECONFIG"), os.Getenv("LEGION_E2E_KUBE_CONTEXT")
+	if fault == "earlier-init" {
+		image = os.Getenv("FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE")
+		if image == "" || image == os.Getenv("LEGION_E2E_IMAGE") {
+			t.Fatal("earlier-init requires a different, pinned worker with the historical role initializer")
+		}
+		t.Logf("earlier initializer worker image %s", image)
+	}
 	for name, value := range map[string]string{"LEGION_E2E_STREAM_HOST": host, "LEGION_E2E_IMAGE": image, "LEGION_E2E_KUBECONFIG": kubeconfig, "LEGION_E2E_KUBE_CONTEXT": kubecontext} {
 		if value == "" {
 			t.Fatalf("%s is required by scripts/e2e/first-message-pod-kind.sh", name)
@@ -90,10 +119,13 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	t.Cleanup(func() {
 		_ = client.CoreV1().Secrets(secret.Namespace).Delete(context.Background(), secret.Name, metav1.DeleteOptions{})
 	})
-	configureFirstMessagePodModel(t, r, client, host, r.standin.url)
+	proof := newPodWorkspaceProof(t, r, client, host, issue, kubeconfig, kubecontext, fault)
+	if proof == nil {
+		configureFirstMessagePodModel(t, r, client, host, r.standin.url)
+	}
 	leakAPI := serveLiveLeakCheck(t)
 
-	seedFirstMessageTasks(t, r, taskClient, issue, firstMessagePodRepository, false)
+	seedFirstMessageTasks(t, r, taskClient, issue, firstMessagePodRepository, false, proof.tasks()...)
 	implementer, tester, reviewer := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleReviewer)
 	for _, token := range []claim.Token{tester, reviewer} {
 		if _, found := firstMessageRecordedClaim(t, r, token); found {
@@ -120,6 +152,9 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 			r.built.mu.Lock()
 			r.built.conns, r.built.address = listener, address
 			r.built.mu.Unlock()
+			if proof != nil {
+				return &podWorkspaceRuntime{Runtime: rt, proof: proof}, nil
+			}
 		}
 		return rt, err
 	}
@@ -138,6 +173,15 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	actualPod, err := client.CoreV1().Pods(pod.Namespace).Get(ctx, pod.Name, metav1.GetOptions{})
 	if err != nil || string(actualPod.UID) != pod.PodUID {
 		t.Fatalf("read issue pod %s/%s: pod=%v error=%v", pod.Namespace, pod.Name, actualPod, err)
+	}
+	if proof != nil {
+		proof.usePod(pod, actualPod)
+		if fault == "" {
+			proof.run(taskClient, impl)
+		} else {
+			proof.runFault(taskClient, impl)
+		}
+		return
 	}
 	roles := firstMessagePodRoles(t, kubeconfig, kubecontext, pod.Namespace, pod.Name)
 	if roles["implementer"] != 1 || roles["tester"] != 0 || roles["reviewer"] != 0 {

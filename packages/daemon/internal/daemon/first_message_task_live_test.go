@@ -53,7 +53,7 @@ func firstMessageTaskClient(t *testing.T, r *rig, origin string) *dispatch.HTTPC
 	return daemonDispatchClient(clientCfg, transport, "")
 }
 
-func seedFirstMessageTasks(t *testing.T, r *rig, client *dispatch.HTTPClient, issue string, repo firstMessageRepository, assignedReview bool) {
+func seedFirstMessageTasks(t *testing.T, r *rig, client *dispatch.HTTPClient, issue string, repo firstMessageRepository, assignedReview bool, additional ...dispatch.WorkflowTask) {
 	t.Helper()
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]string{"default_repository": repo.name}, nil)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
@@ -70,6 +70,7 @@ func seedFirstMessageTasks(t *testing.T, r *rig, client *dispatch.HTTPClient, is
 		}
 		tasks = append(tasks, task)
 	}
+	tasks = append(tasks, additional...)
 	if selected, err := client.PutTaskPlan(t.Context(), issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{
 		Generation: 1, Source: "default", Group: "owner", Tasks: tasks,
 	}); err != nil || len(selected.Tasks) != len(tasks) {

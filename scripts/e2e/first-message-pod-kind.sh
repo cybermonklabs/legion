@@ -74,6 +74,12 @@ kind_sandbox_create "first-message-pod-$$" "$work" "$work/storage"
 kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
 kind_sandbox_load_image "$image"
+earlier_image=${FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE:-}
+if [[ -n $earlier_image ]]; then
+  [[ $earlier_image =~ @sha256:[a-f0-9]{64}$ && $earlier_image != "$image" ]] ||
+    fail 'The earlier initializer must use its own pinned worker image'
+  kind_sandbox_load_image "$earlier_image"
+fi
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 kind_broker_start "$root" "$work" "$image"
 pg_password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -103,6 +109,10 @@ kind_sandbox_deadline 7200 docker run --rm --name "$kind_cluster-driver" --netwo
   -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$root" \
   -e HOME="$work" -e TMPDIR="$work/tmp" \
   -e FIRST_MESSAGE_POD_EVIDENCE_DIR="$evidence" -e LEGION_OMP_PATH=/opt/omp/bin/omp \
+  -e FIRST_MESSAGE_POD_WORKSPACE_PROOF="${FIRST_MESSAGE_POD_WORKSPACE_PROOF:-}" \
+  -e FIRST_MESSAGE_POD_WORKSPACE_FAULTS="${FIRST_MESSAGE_POD_WORKSPACE_FAULTS:-drop-workspace drop-place-key issue-directory swap-revisions fallback force-new-copy wait-turn wait-background reset-branch ignore-separate-worktree launcher-checkout sandbox-status share-worktree-directory}" \
+  -e FIRST_MESSAGE_POD_OWN_TASK_POD="${FIRST_MESSAGE_POD_OWN_TASK_POD:-}" \
+  -e FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE="$earlier_image" \
   --env-file "$work/driver.env" \
   -e LEGION_E2E_STREAM_HOST="$host" -e LEGION_E2E_IMAGE="$image" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="kind-$kind_cluster" \
