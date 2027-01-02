@@ -38,6 +38,13 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	deadlocksBefore := rollDeadlocks(t, database)
 	previous := builds.startPrevious(t, map[string]string{"PGAPPNAME": rollPreviousApplication})
+	project := uniqueProjectKey(t, "RL")
+	previous.createProject(t, project, "Two builds at once")
+	fixtureKey, fixtureDocument := previous.createIssueIn(t, project, "The uncounted fixture", "- [ ] rollfixture0\n")
+	previousRule := rollReadTuple(t, database, fixtureKey).Rule
+	if previousRule == "" {
+		t.Fatalf("the %s stamped no rule on the count of %s", builds.previousName(), fixtureKey)
+	}
 	current := builds.startCurrent(t, map[string]string{"PGAPPNAME": rollCurrentApplication})
 	if served := defectsServerCommit(t, previous); served != builds.build.commit {
 		t.Fatalf("the %s answers /healthz commit %q, want %s, the commit its directory names", builds.previousName(), served, builds.build.commit)
@@ -47,10 +54,6 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 		state := rollWorker(t, current)
 		return state, state.BootDone
 	})
-
-	project := uniqueProjectKey(t, "RL")
-	previous.createProject(t, project, "Two builds at once")
-	fixtureKey, fixtureDocument := previous.createIssueIn(t, project, "The uncounted fixture", "- [ ] rollfixture0\n")
 
 	const perBuild, rounds = 3, 3
 	var writers []*rollWriter
@@ -113,9 +116,12 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 	if err := json.Unmarshal(answers[len(writers)][0], &seeded); err != nil || seeded.Version.Number < 2 {
 		t.Fatalf("decode the fixture hook's version: %v: %s", err, answers[len(writers)][0])
 	}
-	want := rollTuple{Done: 1, Total: 3, Version: seeded.Version.Number, Stamped: seeded.Version.Number, Rule: docs.TaskProgressRule}
-	testwait.Until(t, "the fixture's uncounted version to be counted", func() (rollTuple, bool) {
+	counted := testwait.Until(t, "the fixture's uncounted version to be counted", func() (rollTuple, bool) {
 		got := rollReadTuple(t, database, fixtureKey)
+		want := rollTuple{Done: 1, Total: 3, Version: seeded.Version.Number, Stamped: seeded.Version.Number, Rule: docs.TaskProgressRule}
+		if got.Rule == previousRule {
+			want.Rule = previousRule
+		}
 		return got, got == want
 	})
 	ended := testwait.Until(t, "the current build's task progress loop to end a round after the fixture with no drift", func() (docs.TaskProgressWorkerState, bool) {
@@ -129,7 +135,7 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 	if err := database.Pool.QueryRow(testwait.Context(t), `select exists(select 1 from task_progress_owed where issue_key = $1)`, fixtureKey).Scan(&fixtureOwed); err != nil || fixtureOwed {
 		t.Fatalf("task_progress_owed still holds the counted fixture %s: %t (%v)", fixtureKey, fixtureOwed, err)
 	}
-	t.Logf("fixture %s version %d counted %+v; the current build's loop has ended %d rounds, the last %+v", fixtureKey, seeded.Version.Number, want, ended.Rounds, *ended.LastRound)
+	t.Logf("fixture %s version %d counted %+v; the current build's loop has ended %d rounds, the last %+v", fixtureKey, seeded.Version.Number, counted, ended.Rounds, *ended.LastRound)
 
 	var expected []rollSearchItem
 	for at, writer := range writers[:perBuild] {
@@ -160,13 +166,17 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 	})
 	t.Logf("%d items the previous build wrote reached search_items", len(expected))
 
-	var drift []string
-	if err := database.Pool.QueryRow(testwait.Context(t), `select coalesce(array_agg(i.key order by i.key), '{}') from issues i where `+docs.TaskProgressDrift).Scan(&drift); err != nil || len(drift) > 0 {
-		t.Errorf("issues whose stored count is drift once the writes settled: %v (%v), want none", drift, err)
+	previousDrift := strings.ReplaceAll(docs.TaskProgressDrift, docs.TaskProgressRule, previousRule)
+	if drift := rollIssuesWhere(t, database, docs.TaskProgressDrift+` and `+previousDrift); len(drift) > 0 {
+		t.Errorf("issues whose stored count is drift by the rules of both builds (%q and %q) once the writes settled: %v, want none", previousRule, docs.TaskProgressRule, drift)
 	}
 
 	rollRequireProcessBackends(t, database)
 	stop(t, previous)
+	testwait.Until(t, "no stored count to be drift once the previous build's process had exited", func() ([]string, bool) {
+		drift := rollIssuesWhere(t, database, docs.TaskProgressDrift)
+		return drift, len(drift) == 0
+	})
 	writer := writers[perBuild]
 	word := writer.comment(rounds + 1)
 	answer := current.call(t, http.MethodPost, "/api/v1/issues/"+writer.key+"/comments", jsonBody(t, map[string]string{"body": "A comment " + word}), http.StatusCreated)
@@ -183,7 +193,7 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 	stop(t, current)
 	rollAwaitProcessBackendsEnded(t, database, own)
 
-	rollRequireOnlyFixtureOwed(t, database, writers[:perBuild], writers[perBuild:], fixtureKey)
+	rollRequireOnlyFixtureOwed(t, database, writers[:perBuild], writers[perBuild:], fixtureKey, previousRule)
 	if deadlocks := rollDeadlocks(t, database) - deadlocksBefore; deadlocks != 0 {
 		t.Errorf("Postgres detected %d deadlock(s) in the database while the two builds wrote it (pg_stat_database.deadlocks), want none", deadlocks)
 	}
@@ -352,6 +362,15 @@ func rollReadTuple(t *testing.T, database *store.Store, key string) rollTuple {
 	return tuple
 }
 
+func rollIssuesWhere(t *testing.T, database *store.Store, predicate string) []string {
+	t.Helper()
+	var keys []string
+	if err := database.Pool.QueryRow(testwait.Context(t), `select coalesce(array_agg(i.key order by i.key), '{}') from issues i where `+predicate).Scan(&keys); err != nil {
+		t.Fatalf("read the issues where %s: %v", predicate, err)
+	}
+	return keys
+}
+
 func rollWorker(t *testing.T, process *dispatchProcess) docs.TaskProgressWorkerState {
 	t.Helper()
 	var state docs.TaskProgressWorkerState
@@ -362,10 +381,16 @@ func rollWorker(t *testing.T, process *dispatchProcess) docs.TaskProgressWorkerS
 func rollAuditOwedRows(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(testwait.Context(t), `
-		create table twobuild_roll_owed (issue_key text not null, owed_at timestamptz not null default clock_timestamp());
+		create table twobuild_roll_owed (issue_key text not null, stamped_by text, owed_at timestamptz not null default clock_timestamp());
 		create function twobuild_roll_owed() returns trigger language plpgsql as $$
 		begin
-			insert into twobuild_roll_owed (issue_key) values (new.issue_key);
+			insert into twobuild_roll_owed (issue_key, stamped_by) values (new.issue_key, (
+				select r.rule from issue_task_progress_rules r join issues i on i.key = r.issue_key
+				where i.key = new.issue_key and r.counted_version = i.tasks_version and i.tasks_version = coalesce((
+					select max(v.number) from artifact_versions v join artifacts a on a.id = v.artifact_id
+					where a.issue_key = i.key and a.is_primary
+				), 0)
+			));
 			return null;
 		end $$;
 		create trigger twobuild_roll_owed after insert on task_progress_owed
@@ -374,21 +399,25 @@ func rollAuditOwedRows(t *testing.T, database *store.Store) {
 	}
 }
 
-func rollRequireOnlyFixtureOwed(t *testing.T, database *store.Store, previous, current []*rollWriter, fixture string) {
+func rollRequireOnlyFixtureOwed(t *testing.T, database *store.Store, previous, current []*rollWriter, fixture, previousRule string) {
 	t.Helper()
-	rows, err := database.Pool.Query(testwait.Context(t), `select issue_key, count(*) from twobuild_roll_owed group by issue_key order by issue_key`)
+	rows, err := database.Pool.Query(testwait.Context(t), `select issue_key, coalesce(stamped_by, ''), count(*) from twobuild_roll_owed group by 1, 2 order by 1, 2`)
 	if err != nil {
 		t.Fatalf("read the audit of task_progress_owed: %v", err)
 	}
 	defer rows.Close()
 	owed := map[string]int{}
 	for rows.Next() {
-		var key string
+		var key, stampedBy string
 		var times int
-		if err := rows.Scan(&key, &times); err != nil {
+		if err := rows.Scan(&key, &stampedBy, &times); err != nil {
 			t.Fatalf("read the audit of task_progress_owed: %v", err)
 		}
-		owed[key] = times
+		if stampedBy != "" && previousRule != docs.TaskProgressRule {
+			t.Logf("issue %s was owed its count %d time(s) while rule %q vouched for it: the builds count by %q and %q", key, times, stampedBy, previousRule, docs.TaskProgressRule)
+			continue
+		}
+		owed[key] += times
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the audit of task_progress_owed: %v", err)
