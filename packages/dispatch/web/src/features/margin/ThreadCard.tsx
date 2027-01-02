@@ -189,6 +189,7 @@ function CollapsedRootPreview({
 
 function CommentBody({
   artifactSlug,
+  children,
   comment,
   elementTiming,
   owner,
@@ -196,6 +197,7 @@ function CommentBody({
   showReference,
 }: {
   artifactSlug: string | undefined;
+  children?: ReactNode;
   comment: ThreadComment;
   elementTiming?: string;
   owner: MarginOwner;
@@ -263,6 +265,7 @@ function CommentBody({
       {suggestion !== null && anchor !== null ? (
         <div className="space-y-1 font-mono text-xs">
           <SuggestionDiff clamp={false} quote={anchor.quote} suggestion={suggestion} />
+          {children}
           {comment.body === "Suggested replacement." ? null : (
             <div className={`font-sans ${textSecondaryOnSurface}`}>
               <PostBody
@@ -647,6 +650,22 @@ export function ThreadCard({
               },
             }
   );
+  const decisionFailed = actionFailure?.kind === "accept" || actionFailure?.kind === "reject";
+  const failureUnderWords =
+    decisionFailed &&
+    (expanded
+      ? !editing(root) && rootSuggestion !== null && root.anchor !== null
+      : showSuggestionDiff);
+  const failureLine =
+    actionFailure === undefined ? null : (
+      <div className="my-2 font-sans last:mb-0" ref={failureLeft}>
+        <QueryError
+          message={actionFailure.message}
+          onRetry={actionFailure.retryable ? onRetryAction : undefined}
+          retrying={pendingAction}
+        />
+      </div>
+    );
 
   return (
     <>
@@ -734,6 +753,7 @@ export function ThreadCard({
             ) : null}
           </header>
         )}
+        {decisionFailed && !failureUnderWords ? failureLine : null}
         {expanded ? (
           <>
             {editing(root) ? (
@@ -756,7 +776,9 @@ export function ThreadCard({
                   owner={owner}
                   showOrphan
                   showReference={showReference}
-                />
+                >
+                  {failureUnderWords ? failureLine : null}
+                </CommentBody>
                 {rootDeleted === null ? null : <DeletedCommentEdit commentId={root.id} />}
                 <DeliveriesOf comment={root} deliveries={deliveries} />
               </>
@@ -809,6 +831,7 @@ export function ThreadCard({
                 ) : null}
               </div>
             )}
+            {decisionFailed ? null : failureLine}
             {terminalSuggestion ? (
               <p className={`mt-2 text-xs xl:any-pointer-coarse:mt-3 ${textMutedOnSurfaceMuted}`}>
                 {resolutionLabel}
@@ -998,20 +1021,13 @@ export function ThreadCard({
             </TextButton>
           </div>
         )}
+        {expanded || !failureUnderWords ? null : failureLine}
         {keptReply}
         {keptReplyToDeleted}
         {keptReplyToDecided}
         {composerFirst ? null : replyComposer}
         {expanded ? null : <DeliveriesOf comment={root} deliveries={deliveries} />}
-        {actionFailure === undefined ? null : (
-          <div className="mt-2" ref={failureLeft}>
-            <QueryError
-              message={actionFailure.message}
-              onRetry={actionFailure.retryable ? onRetryAction : undefined}
-              retrying={pendingAction}
-            />
-          </div>
-        )}
+        {expanded || decisionFailed ? null : failureLine}
       </article>
     </>
   );
