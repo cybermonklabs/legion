@@ -115,12 +115,76 @@ func TestAControllerFeedNamesTwentyIssuesByNumberAndCountsTheRest(t *testing.T) 
 	for number := 1; number <= 20; number++ {
 		key := fmt.Sprintf("ON-%d", number)
 		keys = append(keys, key)
-		want = append(want, map[string]string{"kind": "priority", "issue": key})
+		want = append(want, map[string]string{"kind": "priority", "issue": key, "field": "deleted"})
 	}
 	if !slices.EqualFunc(changes, want, maps.Equal) {
 		t.Errorf("the feed holds the changes %v, want %v", changes, want)
 	}
-	if want := "A strategic priority of " + strings.Join(keys, ", ") + " and 3 more changed"; text != want {
+	if want := "A strategic priority that " + strings.Join(keys, ", ") + " and 3 more serve was deleted"; text != want {
 		t.Errorf("the feed says %q, want %q", text, want)
+	}
+}
+
+// TestAControllerFeedSaysWhatChangedWhereTheDataTellsIt: a move from a parent that serves a deleted
+// priority to one that serves a live priority says only that the issue now serves another strategic
+// priority. A move out from under a parent that serves a deleted priority alone, and a move out from
+// under a parent that no event names, say only that the strategic priorities of the issue changed,
+// as the feed said before, and hold the issue alone.
+func TestAControllerFeedSaysWhatChangedWhereTheDataTellsIt(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := t.Context()
+	execFixture(t, ctx, database, "seed a project with a published controller, two serving parents and three children", `
+		insert into projects (key, name, default_assignee) values ('ON', 'Published controller', 'alice');
+		insert into project_controllers (project_key, written_at, publication_revision) values ('ON', now(), 1);
+		insert into issues (key, project_key, number, title, parent_key, created_by, rank) values
+			('ON-1', 'ON', 1, 'Serves a live priority', null, '{"kind":"user","id":"alice"}', 'a'),
+			('ON-2', 'ON', 2, 'Serves a deleted priority', null, '{"kind":"user","id":"alice"}', 'b'),
+			('ON-3', 'ON', 3, 'Moves under the live one', 'ON-2', '{"kind":"user","id":"alice"}', 'c'),
+			('ON-4', 'ON', 4, 'Leaves the deleted one', 'ON-2', '{"kind":"user","id":"alice"}', 'd'),
+			('ON-5', 'ON', 5, 'Leaves a parent that no event names', 'ON-1', '{"kind":"user","id":"alice"}', 'e');
+		insert into events (issue_key, seq, type, actor, payload, notify) values
+			('ON-3', 1, 'issue.created', '{"kind":"user","id":"alice"}', '{"project":"ON","title":"Moves under the live one","parent":"ON-2"}', false),
+			('ON-4', 1, 'issue.created', '{"kind":"user","id":"alice"}', '{"project":"ON","title":"Leaves the deleted one","parent":"ON-2"}', false),
+			('ON-5', 1, 'issue.created', '{"kind":"user","id":"alice"}', '{"project":"ON","title":"Leaves a parent that no event names"}', false);
+		insert into priority_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event) values
+			('priority', 'live-goal', 'priority', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0),
+			('priority', 'gone-goal', 'priority', 'project', 'gone', now(), '{"kind":"user","id":"alice"}', 0);
+		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
+			('issue', 'ON-1', 'advances', 'priority', 'live-goal', now(), '{"kind":"user","id":"alice"}', 0, true),
+			('issue', 'ON-2', 'advances', 'priority', 'gone-goal', now(), '{"kind":"user","id":"alice"}', 0, true)`)
+
+	for _, step := range []struct {
+		what, issue, parent, text string
+		changes                   []map[string]string
+	}{
+		{"a move from a parent that serves a deleted priority to one that serves a live one", "ON-3", "'ON-1'",
+			"ON-3 now serves another strategic priority", []map[string]string{{"kind": "membership", "issue": "ON-3", "after": "serves"}}},
+		{"a move out from under a parent that serves a deleted priority alone", "ON-4", "null",
+			"The strategic priorities of ON-4 changed", []map[string]string{{"kind": "membership", "issue": "ON-4"}}},
+		{"a move out from under a parent that no event names", "ON-5", "null",
+			"The strategic priorities of ON-5 changed", []map[string]string{{"kind": "membership", "issue": "ON-5"}}},
+	} {
+		execFixture(t, ctx, database, step.what, `
+			update issues set parent_key = `+step.parent+` where key = '`+step.issue+`';
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select key, 2, 'issue.updated', '{"kind":"user","id":"alice"}', jsonb_build_object('project', project_key, 'title', title,
+				'changed', '["parent","advances"]'::jsonb, 'parent', parent_key), false
+			from issues where key = '`+step.issue+`'`)
+		var changes []map[string]string
+		var text string
+		if err := database.Pool.QueryRow(ctx, `
+			select f.payload->'changes', f.payload->>'text' from events f
+			where f.type = 'controller.feed' and f.project_key = 'ON'
+				and (f.payload->'write'->>'event_id')::bigint = (select s.id from events s where s.issue_key = $1 and s.seq = 2)`,
+			step.issue).Scan(&changes, &text); err != nil {
+			t.Fatalf("%s: read the feed: %v", step.what, err)
+		}
+		if !slices.EqualFunc(changes, step.changes, maps.Equal) {
+			t.Errorf("%s: the feed holds the changes %v, want %v", step.what, changes, step.changes)
+		}
+		if text != step.text {
+			t.Errorf("%s: the feed says %q, want %q", step.what, text, step.text)
+		}
 	}
 }
