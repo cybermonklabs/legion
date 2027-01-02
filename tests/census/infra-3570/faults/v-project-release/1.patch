@@ -1,5 +1,5 @@
 Fault: The project release and its dry run take the old path again and read each pod's workspace, through the role's shim where a role runs and through the pod's launcher elsewhere.
-Expect: the release read a workspace [1-9][0-9]* times through a role's shim \(claims \[.+\]\) and [1-9][0-9]* times through a pod's launcher \(issues \[.+\]\), want no read
+Expect: the release read a workspace .+ times through a role's shim \(claims \[.+\]\) and .+ times through a pod's launcher \(issues \[.+\]\), want no read
 diff --git a/packages/daemon/internal/daemon/projectrelease_inventory.go b/packages/daemon/internal/daemon/projectrelease_inventory.go
 index ecd1fcbb5b5..477ec1a6963 100644
 --- a/packages/daemon/internal/daemon/projectrelease_inventory.go

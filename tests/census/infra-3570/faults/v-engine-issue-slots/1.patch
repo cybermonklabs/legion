@@ -1,5 +1,5 @@
 Fault: When a parent's worker declares a wait, admission gives the parent's only issue slot back, so another issue can take it and the parent needs a second grant to resume.
-Expect: want its original slot row .*: one grant held across the wait|want no slot and no grant while P1 waits
+Expect: want its original slot row .*: one grant held across the wait
 diff --git a/packages/daemon/internal/admit/task_wait.go b/packages/daemon/internal/admit/task_wait.go
 index 534c5c3bbbe..3d907d2509f 100644
 --- a/packages/daemon/internal/admit/task_wait.go
