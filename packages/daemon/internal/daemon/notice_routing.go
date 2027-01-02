@@ -283,7 +283,8 @@ func (r *outbox) waitForEarlierNotice(row record.OutboxRow, tree treeSnapshot, a
 
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
 	if notice.Kind == record.EventGivenUpNotice {
-		return record.ClaimOrOwn(project, issue.Key, notice.Role, notice.Claim)
+		// E control c-routed-actions giveup-agent: the route to the one agent the event was for is deleted.
+		return record.ClaimOrOwn(project, issue.Key, notice.Role, "")
 	}
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice ||
 		notice.Kind == record.RefreshHeldNotice || notice.Kind == record.PostMergeCheckOverdueNotice {
