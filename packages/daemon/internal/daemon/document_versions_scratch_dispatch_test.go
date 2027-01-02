@@ -118,10 +118,10 @@ func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatc
 
 	changes, err := client.ArtifactChanges(ctx, jsonPlan, 1, 2)
 	requireDispatchRefusal(t, fmt.Sprintf("the change set from the JSON file to its Markdown (%+v)", changes), err,
-		http.StatusBadRequest, "NOT_DOCUMENT", 1)
+		http.StatusBadRequest, "INVALID_INPUT", 1)
 	changes, err = client.ArtifactChanges(ctx, jsonPlan, 2, 9)
 	requireDispatchRefusal(t, fmt.Sprintf("the change set to a version the plan lacks (%+v)", changes), err,
-		http.StatusNotFound, "NOT_FOUND", 9)
+		http.StatusNotFound, "VERSION_NOT_FOUND", 9)
 	changes, err = client.ArtifactChanges(ctx, lostPlan, 1, 2)
 	requireDispatchRefusal(t, fmt.Sprintf("the change set from the version that stores nothing to \"\" (%+v)", changes), err,
 		http.StatusServiceUnavailable, "FILE_STORE_UNCONFIGURED", 0)

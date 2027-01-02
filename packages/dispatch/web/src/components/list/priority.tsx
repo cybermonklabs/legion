@@ -1,18 +1,16 @@
 import type { IssuePriority } from "@legion/contracts";
 import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
+import { Icon } from "@legion/design/ui";
 import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
 import { type HTMLAttributes, type ReactNode, useContext, useId } from "react";
 import { createPortal } from "react-dom";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
-  badgeSelectHeaderTrigger,
   badgeSelectHeaderWrapper,
   badgeSelectPageBadge,
-  badgeSelectPageTrigger,
   badgeSelectPageWrapper,
-  badgeSelectTrigger,
   badgeSelectWrapper,
 } from "../../features/issue/badge-select";
 import { inheritedPriorityWords, type PriorityView } from "../../features/issue/issue-priority";
@@ -27,12 +25,6 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import {
-  ChevronDownIcon,
-  dsGhostTrigger,
-  dsGhostTriggerFace,
-  dsPageGhostTrigger,
-} from "../design-controls";
 import { type ListMarks, type MenuControl, MultiSelect, useMenuOpen } from "../MultiSelect";
 import { QueryError } from "../QueryError";
 import { RefusalHost } from "../refusal-host";
@@ -154,7 +146,7 @@ export function PriorityEditor({
     <>
       <span
         aria-busy={waitsForAnswer || undefined}
-        className={`${variant === "design" ? "inline-flex min-w-0 max-w-full shrink-0 items-center" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || waitsForAnswer ? "opacity-50" : ""}`}
+        className={`${variant === "design" ? "inline-flex min-w-0 max-w-full shrink-0 items-center" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${waitsForAnswer && !disabled ? "opacity-60" : ""}`}
         data-list-part="priority"
         data-list-form={variant === "badge" ? "control" : variant}
         data-priority-control={variant === "design" ? (priority ?? "none") : undefined}
@@ -163,7 +155,6 @@ export function PriorityEditor({
       >
         <MultiSelect
           ariaDisabled={disabled}
-          chevron={false}
           emptyMessage="No priority level matches that."
           menuKeys
           label={`${DISPATCH_NAMES.priority_level} of ${issueKey}`}
@@ -180,19 +171,8 @@ export function PriorityEditor({
           options={PRIORITY_OPTIONS}
           restoreFocusTo={menu.restoreFocusTo}
           searchLabel="Search priority levels"
-          triggerClassName={
-            variant === "design"
-              ? page === null
-                ? dsGhostTrigger
-                : dsPageGhostTrigger
-              : variant === "header"
-                ? badgeSelectHeaderTrigger
-                : page === null
-                  ? badgeSelectTrigger
-                  : badgeSelectPageTrigger
-          }
           triggerDescribedBy={levelWords === null ? undefined : sourceId}
-          triggerTextClassName={variant === "design" ? dsGhostTriggerFace : undefined}
+          triggerLook={variant === "design" ? "head" : "bare"}
           value={value}
         >
           {variant === "design" ? (
@@ -280,7 +260,9 @@ function DesignPriorityFace({
         <span {...page?.authorText}>{label}</span>
       )}
       {chevron ? (
-        <ChevronDownIcon className={compact ? "-mr-1 max-md:hidden ask-tight:hidden" : undefined} />
+        <span className={compact ? "-mr-1 max-md:hidden ask-tight:hidden" : undefined}>
+          <Icon name="chevron-down" />
+        </span>
       ) : null}
     </span>
   );
