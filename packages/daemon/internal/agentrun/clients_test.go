@@ -33,6 +33,7 @@ type viewer struct {
 	from string
 
 	commands []string
+	joined   json.RawMessage
 
 	mu      sync.Mutex
 	asked   int
@@ -41,6 +42,7 @@ type viewer struct {
 	lines   []string
 	kinds   []string
 	states  []string
+	set     []string
 	closed  bool
 }
 
@@ -76,6 +78,7 @@ func (r *rig) viewAs(person, access string) *viewer {
 	}
 	v.call(&joined, legionacp.MethodAttach, map[string]any{"_meta": meta})
 	v.log, v.last, v.from = joined.Meta.Log, joined.Meta.Last, string(joined.Meta.From)
+	v.joined = r.stateAt(v)
 	for _, line := range joined.Meta.Held {
 		for _, option := range line.Update.Options {
 			v.held = append(v.held, option.Value)
@@ -115,6 +118,9 @@ func (v *viewer) listen() {
 			}
 			if text := stateOf(v.r.t, message.Params); text != "" {
 				v.states = append(v.states, text)
+			}
+			if text := settingOf(message.Params); text != "" {
+				v.set = append(v.set, text)
 			}
 		}
 		v.mu.Unlock()
@@ -789,7 +795,14 @@ type asks struct {
 func (a asks) Ask(context.Context, *acpclient.Conn, *acpclient.Session) error { return a.ask() }
 
 func answersAtOnce(program agentrun.Program) agentrun.Program {
-	return asks{program, func() error { return nil }}
+	asked := asks{program, func() error { return nil }}
+	if forker, forks := program.(agentrun.Forker); forks {
+		return struct {
+			asks
+			agentrun.Forker
+		}{asked, forker}
+	}
+	return asked
 }
 
 func TestEachAnswerShowsThatTheProgramAnswers(t *testing.T) {
