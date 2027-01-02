@@ -76,9 +76,7 @@ const doc = z.looseObject({
 });
 
 async function readVersion(id: string, version: number) {
-  const answer = await board.readRoute(
-    `/api/v2/artifacts/${id}/versions/${version}?include=blocks`
-  );
+  const answer = await board.readRoute(versionRoute(id, version));
   if (!("payload" in answer)) throw new Error(`setup: ${id} v${version} did not answer JSON`);
   const versioned = doc.parse(answer.payload);
   const served = versioned.selected_version.number;
