@@ -304,6 +304,7 @@ func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist stri
 	if binary.input != (twoBuildInput{}) {
 		step.file = openTwoBuildCommand(t, binary, cmd)
 	}
+	timingStarts.Store(step, time.Now())
 	step.Process = cmdtest.Start(t, "Dispatch migrate", cmd)
 	return step
 }
@@ -311,6 +312,7 @@ func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist stri
 func finishLaneMigrate(t *testing.T, step *laneMigrate, want int) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	step.WaitExit(t, "its migrate step")
+	logTiming(t, "lane-migrate", step)
 	if step.file != nil {
 		recordTwoBuildCommand(t, step.binary, step.file, step.Cmd)
 	}
@@ -459,6 +461,7 @@ func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) { //nol
 func waitTwoBuildReady(t *testing.T, process *dispatchProcess) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	waitReadyz(t, process)
+	logTiming(t, "ready", process)
 	recordTwoBuildServer(t, process)
 }
 

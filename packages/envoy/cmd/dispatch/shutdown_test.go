@@ -2191,6 +2191,7 @@ func startJudged(t testing.TB, cmd *exec.Cmd, earlierBuild bool, afterExit func(
 				"Either this start runs an older build and lacks the EarlierBuild mark, or this tree's server has a logger that does not write through logging.NewCloudHandler.", line)
 		}
 	})
+	timingStarts.Store(process, time.Now())
 	process.Process = cmdtest.StartThen(t, "Dispatch", cmd, afterExit)
 	return process
 }
@@ -2868,5 +2869,14 @@ func TestADeploymentsShutdownFitsTheRuntimesThirtySecondGrace(t *testing.T) {
 	}
 	if got := plan.httpDrain; got != 11*time.Second {
 		t.Errorf("a deployment's HTTP drain = %s, want 11s: 30s less the document service's 14s and the 5s reserve", got)
+	}
+}
+
+var timingStarts sync.Map
+
+func logTiming(t testing.TB, what string, of any) {
+	t.Helper()
+	if began, held := timingStarts.Load(of); held {
+		t.Logf("TIMING %s %d ms", what, time.Since(began.(time.Time)).Milliseconds())
 	}
 }

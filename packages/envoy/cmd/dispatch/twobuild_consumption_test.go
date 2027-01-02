@@ -222,6 +222,7 @@ func waitTwoBuildHealthy(t *testing.T, process *dispatchProcess) {
 	t.Helper()
 	process.waitHealthy(t)
 	recordTwoBuildServer(t, process)
+	logTiming(t, "healthy", process)
 }
 
 type twoBuildConsumption struct {
