@@ -139,6 +139,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions/", desc: "platform stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep$", desc: "platform stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep/", desc: "platform stands below search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/agreements$", desc: "platform stands below agreements"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/agreements/", desc: "platform stands below agreements"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs$", desc: "platform stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs/", desc: "platform stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore$", desc: "platform stands below graph"}
@@ -314,6 +316,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions/", desc: "access stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep$", desc: "access stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep/", desc: "access stands below search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/agreements$", desc: "access stands below agreements"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/agreements/", desc: "access stands below agreements"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs$", desc: "access stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs/", desc: "access stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore$", desc: "access stands below graph"}
@@ -467,6 +471,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions/", desc: "github stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep$", desc: "github stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep/", desc: "github stands below search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/agreements$", desc: "github stands below agreements"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/agreements/", desc: "github stands below agreements"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs$", desc: "github stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs/", desc: "github stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore$", desc: "github stands below graph"}
@@ -611,6 +617,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphcensus/", desc: "search stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks$", desc: "search stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/treelocks/", desc: "search stands below graph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/agreements$", desc: "search stands below agreements"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/agreements/", desc: "search stands below agreements"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox$", desc: "search stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/inbox/", desc: "search stands below inbox"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "search stands below issues"}
@@ -733,6 +741,20 @@ linters:
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "search may not reach a subject through embed"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "search may not reach a subject through hnswfreeze"}
+        # agreements writes one table for asks, documents and the decisions of issues, so it stands below
+        # graph, the first subject that reads it, and imports model and store alone.
+        agreements:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/agreements/**"
+          allow:
+            - "github.com/sjawhar/envoy/internal/dispatch/model$"
+            - "github.com/sjawhar/envoy/internal/dispatch/store$"
+            - "github.com/sjawhar/envoy/internal/dispatch/store/storetest$"
+            - "github.com/sjawhar/envoy/internal/explaintest$"
+            - "github.com/sjawhar/envoy/internal/testwait$"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/", desc: "agreements imports model and store alone"}
         inbox:
           list-mode: lax
           files:
@@ -1217,6 +1239,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions/", desc: "asks/rows stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep$", desc: "asks/rows stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep/", desc: "asks/rows stands below search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/agreements$", desc: "asks/rows stands below agreements"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/agreements/", desc: "asks/rows stands below agreements"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs$", desc: "asks/rows stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs/", desc: "asks/rows stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore/", desc: "asks/rows stands below graph"}
@@ -2436,6 +2460,7 @@ linters:
             - "!**/internal/dispatch/githubreads/**"
             - "!**/internal/dispatch/joblogrefusals/**"
             - "!**/internal/dispatch/upkeep/**"
+            - "!**/internal/dispatch/agreements/**"
             - "!**/internal/dispatch/inbox/threads/**"
             - "!**/internal/dispatch/treelocks/**"
             - "!**/internal/dispatch/boardrank/**"
@@ -2608,6 +2633,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions/", desc: "a package of no subject stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep$", desc: "a package of no subject stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/upkeep/", desc: "a package of no subject stands below search"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/agreements$", desc: "a package of no subject stands below agreements"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/agreements/", desc: "a package of no subject stands below agreements"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs$", desc: "a package of no subject stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs/", desc: "a package of no subject stands below graph"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/graphstore$", desc: "a package of no subject stands below graph"}
@@ -2974,13 +3001,13 @@ linters:
         - name: imports-blocklist
           arguments:
             - 'github.com/sjawhar/envoy/([^"]*/)?(test[^/"]*|[^/"]*test)(/[^"]*)?'
-            - 'github.com/sjawhar/envoy/internal/dispatch/(answerswindow|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)(/[^"]*)?'
+            - 'github.com/sjawhar/envoy/internal/dispatch/(answerswindow|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)(/[^"]*)?'
             - 'github.com/sjawhar/envoy/(fixtureenv|going/eval|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|linequery|skewpostgres|wirecheck))(/[^"]*)?'
             - 'github.com/sjawhar/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed|dispatch-side-by-side)(/[^"]*)?'
             - 'github.com/sjawhar/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)(/[^"]*)?'
           exclude:
             - '~/packages/envoy/(.*/)?(test[^/]*|[^/]*test)/'
-            - '~/packages/envoy/internal/dispatch/(answerswindow|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)/'
+            - '~/packages/envoy/internal/dispatch/(answerswindow|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)/'
             - '~/packages/envoy/(fixtureenv|going/eval|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|linequery|skewpostgres|wirecheck))/'
             - '~/packages/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed|dispatch-side-by-side)/'
             - '~/packages/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)/'

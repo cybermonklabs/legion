@@ -101,7 +101,10 @@ test("the chevron opens the menu while the action is refused", async () => {
     expect(action).toBeEnabled();
     expect(action).toHaveAttribute("aria-disabled", "true");
     expect(action).toHaveAccessibleDescription("Pick an option or write an answer.");
-    await user.click(screen.getByRole("button", { name: "More actions" }));
+    const more = screen.getByRole("button", { name: "More actions" });
+    expect(more.querySelector("svg")).toHaveAttribute("data-icon", "chevron-down");
+    await user.click(more);
+    expect(more.querySelector("svg")).toHaveAttribute("data-icon", "chevron-up");
     expect(screen.getByRole("menuitem", { name: "Ask back" })).toBeTruthy();
   } finally {
     view.unmount();

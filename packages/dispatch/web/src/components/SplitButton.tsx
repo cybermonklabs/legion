@@ -67,6 +67,7 @@ export function SplitButton({
     title: LABEL,
   } satisfies Omit<ComponentProps<typeof ToolbarButton>, "glyph"> & { "data-ask-menu-button": "" };
   const Menu = parts?.SplitButtonMenu;
+  const arrow = menuOpen ? "chevron-up" : "chevron-down";
   return (
     <PaletteScope name={tooltips ? null : "page"}>
       <div
@@ -75,7 +76,7 @@ export function SplitButton({
         ref={groupRef}
       >
         {action === undefined ? (
-          <IconButton {...chevron} icon="chevron-down" variant="secondary" />
+          <IconButton {...chevron} icon={arrow} variant="secondary" />
         ) : (
           <>
             <ToolbarButton
@@ -104,7 +105,7 @@ export function SplitButton({
             )}
             <ToolbarButton
               {...chevron}
-              glyph="chevron-down"
+              glyph={arrow}
               glyphOnly
               joined="right"
               tone={cannotPress ? "quiet" : "filled"}

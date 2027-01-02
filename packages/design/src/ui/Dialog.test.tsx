@@ -48,9 +48,14 @@ test("a full sheet covers the window, leaves the room at its edges to its parts,
 });
 
 test("a narrow side sheet leaves some of the page beside it at every size", () => {
-  const sheet = classesOf({ placement: "right", width: "2xs" });
-  expect(sheet).toContain("max-w-[min(var(--spacing)*60,100%_-_var(--spacing)*8)]");
-  expect(sheet.filter((name) => name.startsWith("md:"))).toEqual([]);
+  for (const [width, steps] of [
+    ["2xs", 60],
+    ["xs", 80],
+  ] as const) {
+    const sheet = classesOf({ placement: "right", width });
+    expect(sheet).toContain(`max-w-[min(var(--spacing)*${steps},100%_-_var(--spacing)*8)]`);
+    expect(sheet.filter((name) => name.startsWith("md:"))).toEqual([]);
+  }
 });
 
 test("a popup without the package's padding carries none of it", () => {

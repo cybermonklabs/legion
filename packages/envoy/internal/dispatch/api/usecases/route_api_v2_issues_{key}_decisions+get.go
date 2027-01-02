@@ -40,7 +40,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"uncertainty, uncertainty_reason, kept_by and kept_text_sum, decided_by (the far end of its decided_by tuple, " +
 			"{kind, id, title?}: title is a session's, the newest title it stamped on anything it wrote, absent for a person " +
 			"and for a session that stamped none), from_ask (a decision's, the id of each ask its from_ask tuples reach; [] " +
-			"on an ask), replaced, kept, waiting_review, changed_version and changed_at (the version its own words last " +
+			"on an ask), replaced, kept (of the agreements with the decision the newest with its present words, or the newest " +
+			"of all where none has them), waiting_review, changed_version and changed_at (the version its own words last " +
 			"changed in, readings left out), shaped (one link for each spec node a shaped tuple reaches, with the tuple's " +
 			"event, the event that wrote the version the node's text last changed in, text_changed_event, stale, true when " +
 			"the decision's own words changed after the tuple and the node's text has not changed since they did, and " +
