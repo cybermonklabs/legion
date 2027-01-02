@@ -42,7 +42,7 @@ export function PersonPage(): ReactNode {
     queryFn: ({ pageParam, signal }) =>
       api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }, signal),
     initialPageParam: 0,
-    getNextPageParam: ({ items, offset, total }) => nextOffsetPage({ offset, rows: items, total }),
+    getNextPageParam: ({ items, offset, total }) => nextOffsetPage({ offset: offset ?? 0, rows: items, total }),
   });
 
   if (nodes.isError) {
@@ -75,7 +75,7 @@ export function PersonPage(): ReactNode {
                 key={`${row.kind}:${row.id}`}
               >
                 <div className={`flex flex-wrap items-center gap-2 text-xs ${textMutedOnCanvas}`}>
-                  <Timestamp at={row.created_at} />
+                  {row.created_at === null ? null : <Timestamp at={row.created_at} />}
                   <span>
                     {row.kind}
                     <EditedMark at={row.edited_at} deleted={deleted} />
@@ -100,7 +100,7 @@ export function PersonPage(): ReactNode {
                   )}
                   surface="person-node-title"
                   tree={row.title_tree}
-                  wholeText={!row.title_piece}
+                  wholeText
                 />
                 <Link
                   className={`mt-2 inline-block min-h-11 py-2 text-sm ${linkText} ${linkHoverText}`}

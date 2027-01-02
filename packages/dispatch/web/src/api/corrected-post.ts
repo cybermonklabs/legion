@@ -15,7 +15,6 @@ import type {
   MyRepliesResponse,
 } from "@legion/contracts";
 import type {
-  PageOfPersonNode,
   ReferencedByRowsV2,
   SearchResultsV2,
 } from "@legion/contracts/dispatch-api-v2";
@@ -64,6 +63,7 @@ import {
   withRenamedVersion,
 } from "./corrected-post-marks";
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
+import type { NodePage } from "./node-list";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { keepingUnanswered, replaceQueryData } from "./query-client";
 import { byViewer } from "./write-events";
@@ -130,7 +130,7 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
         ? markedThreadPage(answer, post)
         : undefined,
   people: (answer, post) =>
-    isPages<PageOfPersonNode>(answer)
+    isPages<NodePage>(answer)
       ? markedPages(answer, (page) => markedPersonPage(page, post))
       : undefined,
   "reference-targets": (answer, post) =>

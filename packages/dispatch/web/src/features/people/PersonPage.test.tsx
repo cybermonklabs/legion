@@ -1,6 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { AuthenticatedUser, IssueReferenceSummary } from "@legion/contracts";
-import type { PageOfPersonNode, PersonNode } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -11,6 +10,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
+import type { ListedNode, NodePage } from "../../api/node-list";
 import { PERSON_PATH } from "../../lib/app-route-paths";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
@@ -28,12 +28,17 @@ const named: IssueReferenceSummary = {
   title: "Warm the cache",
 };
 
-const node: PersonNode = {
+const node: ListedNode = {
+  address: "dispatch://CORE-1/comment/comment-1",
+  author: { id: "alice", kind: "person" },
   created_at: "2026-11-20T09:00:00Z",
+  document: null,
   href: "/issues/CORE-1/comments/comment-1",
   id: "comment-1",
+  issue_key: "CORE-1",
   kind: "comment",
   relations: ["authored_by"],
+  state: "live",
   title: "Ask **dispatch://CORE-9** first.",
 };
 
@@ -41,6 +46,7 @@ test("a node's line is drawn through the renderer, its marks drawn and a referen
   const listPersonNodes = spyOn(api, "listPersonNodes").mockResolvedValue({
     items: [node],
     limit: 50,
+    next: null,
     offset: 0,
     total: 1,
   });
@@ -86,6 +92,7 @@ test("a role the line's issue records reads as that role, read by the issue its 
   const listPersonNodes = spyOn(api, "listPersonNodes").mockResolvedValue({
     items: [{ ...node, title: "Ask dispatch://role/legion-p-core-1-reviewer first." }],
     limit: 50,
+    next: null,
     offset: 0,
     total: 1,
   });
@@ -136,20 +143,31 @@ test("a role the line's issue records reads as that role, read by the issue its 
   }
 });
 
-function commentNode(id: string, overrides: Partial<PersonNode> = {}): PersonNode {
+function commentNode(id: string, overrides: Partial<ListedNode> = {}): ListedNode {
   return {
+    address: `dispatch://CORE-1/comment/${id}`,
+    author: { id: "alice", kind: "person" },
     created_at: "2026-11-20T00:00:00Z",
+    document: null,
     href: `/issues/CORE-1/comments/${id}`,
     id,
+    issue_key: "CORE-1",
     kind: "comment",
     relations: ["authored_by"],
+    state: "live",
     title: "Agreed.",
     ...overrides,
   };
 }
 
-function renderPage(items: PersonNode[]) {
-  const answer: PageOfPersonNode = { items, limit: 50, offset: 0, total: items.length };
+function renderPage(items: ListedNode[]) {
+  const answer: NodePage = {
+    items,
+    limit: 50,
+    next: null,
+    offset: 0,
+    total: items.length,
+  };
   const listPersonNodes = spyOn(api, "listPersonNodes").mockResolvedValue(answer);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
@@ -242,51 +260,39 @@ test("a row whose comment its author deleted keeps its place as the deleted line
   }
 });
 
-for (const whole of [true, false]) {
-  test(`a ${whole ? "whole" : "piece"} node's line reads its references by the extent the person nodes read names`, async () => {
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-      documents: [],
-      key: "CORE-1",
-      project: "CORE",
-      status: "in_progress",
-      title: "Cut the release",
-    });
-    const title = "\ufeffCORE-1 ships Friday.";
-    const id = whole ? "comment-whole" : "comment-piece";
-    const page = renderPage([
-      commentNode(id, {
-        title,
-        ...(whole
-          ? { title_tree: displayTree("CORE-1 ships Friday.") }
-          : { title_piece: true, title_tree: displayTree(`\n${title}`) }),
-      }),
-    ]);
-    try {
-      if (whole) {
-        await waitFor(() => {
-          const drawn = page.row(id);
-          if (!(drawn instanceof HTMLElement)) throw new Error("the page drew no row for the node");
-          expect(
-            within(drawn).getByRole("link", { name: "CORE-1, In progress, Cut the release" })
-          ).toHaveAttribute("href", "/issues/CORE-1");
-        });
-        expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
-      } else {
-        await waitFor(() => expect(page.row(id)?.textContent).toContain("ships Friday."));
-        expect(getIssueSummary).not.toHaveBeenCalled();
-        expect(page.row(id)?.querySelector("[data-dispatch-ref]")).toBeNull();
-      }
-    } finally {
-      page.restore();
-      getIssueSummary.mockRestore();
-    }
+test("a node's line reads its references past the byte order mark that its text starts with", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Cut the release",
   });
-}
+  const page = renderPage([
+    commentNode("comment-marked", {
+      title: "\ufeffCORE-1 ships Friday.",
+      title_tree: displayTree("CORE-1 ships Friday."),
+    }),
+  ]);
+  try {
+    await waitFor(() => {
+      const drawn = page.row("comment-marked");
+      if (!(drawn instanceof HTMLElement)) throw new Error("the page drew no row for the node");
+      expect(
+        within(drawn).getByRole("link", { name: "CORE-1, In progress, Cut the release" })
+      ).toHaveAttribute("href", "/issues/CORE-1");
+    });
+    expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
+  } finally {
+    page.restore();
+    getIssueSummary.mockRestore();
+  }
+});
 
 test("Show more is busy and takes no second press while the next page is out, and leaves its focus on the page once the last one is in", async () => {
   const user = userEvent.setup();
-  const next = Promise.withResolvers<PageOfPersonNode>();
-  const first: PageOfPersonNode = { items: [node], limit: 1, offset: 0, total: 2 };
+  const next = Promise.withResolvers<NodePage>();
+  const first: NodePage = { items: [node], limit: 1, next: null, offset: 0, total: 2 };
   const listPersonNodes = spyOn(api, "listPersonNodes").mockImplementation(async (_login, page) =>
     page?.offset === 0 ? first : next.promise
   );
@@ -336,6 +342,7 @@ test("Show more pressed without a connection leaves its focus on the page once t
     async (_login, page) => ({
       items: [page?.offset === 0 ? node : { ...node, id: "comment-2" }],
       limit: 1,
+      next: null,
       offset: page?.offset ?? 0,
       total: 2,
     })
@@ -374,7 +381,7 @@ test("Show more pressed without a connection leaves its focus on the page once t
 const reader: AuthenticatedUser = { event_head: "0", kind: "user", login: "alice" };
 const EMPTY_PAGE = "Nothing this person wrote and nothing delivered to them is recorded yet.";
 
-function openPerson(login: string, nodes: readonly PersonNode[]) {
+function openPerson(login: string, nodes: readonly ListedNode[]) {
   const asked: string[] = [];
   answerRequests(
     http.get("/api/v2/nodes", ({ request }) => {
