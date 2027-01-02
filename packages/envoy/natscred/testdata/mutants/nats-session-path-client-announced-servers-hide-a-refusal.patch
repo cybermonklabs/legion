@@ -3,8 +3,8 @@
 # must fail: TestAServersRefusalIsNotHiddenByTheServersThatItAnnounces
 --- a/packages/envoy/internal/bus/connect.go
 +++ b/packages/envoy/internal/bus/connect.go
-@@ -366,7 +366,6 @@
- 		}
+@@ -561,7 +561,6 @@
+ 		next.AsyncErrorCB = hearingPublishRefusals(next.AsyncErrorCB)
  		if oneByOne {
  			next.Servers = pools[try%len(pools)]
 -			next.IgnoreDiscoveredServers = true
