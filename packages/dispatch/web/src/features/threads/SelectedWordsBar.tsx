@@ -13,6 +13,7 @@ import {
   selectionBarText,
 } from "../../theme/classes";
 import {
+  onTextQuotable,
   type QuotableSelection,
   quotableSelection,
   quoteSelection,
@@ -144,6 +145,7 @@ export function SelectedWordsBar(): ReactNode {
       schedule();
     };
     redraws.add(read);
+    const stopWatching = onTextQuotable(schedule);
     document.addEventListener("selectionchange", schedule);
     document.addEventListener("pointerdown", down, true);
     document.addEventListener("pointerup", up, true);
@@ -154,6 +156,7 @@ export function SelectedWordsBar(): ReactNode {
     return () => {
       window.clearTimeout(timer);
       redraws.delete(read);
+      stopWatching();
       document.removeEventListener("selectionchange", schedule);
       document.removeEventListener("pointerdown", down, true);
       document.removeEventListener("pointerup", up, true);

@@ -126,6 +126,22 @@ export interface QuoteTarget {
 }
 
 const targets = new WeakMap<Element, QuoteTarget | null>();
+const quotableWatchers = new Set<() => void>();
+
+export function onTextQuotable(changed: () => void): () => void {
+  quotableWatchers.add(changed);
+  return () => {
+    quotableWatchers.delete(changed);
+  };
+}
+
+function useTellQuotable(target: QuoteTarget | null): void {
+  const quotable = target !== null;
+  useLayoutEffect(() => {
+    if (!quotable) return;
+    for (const changed of quotableWatchers) changed();
+  }, [quotable]);
+}
 
 export function useQuoteTarget(ref: RefObject<Element | null>, target: QuoteTarget | null): void {
   useLayoutEffect(() => {
@@ -136,6 +152,7 @@ export function useQuoteTarget(ref: RefObject<Element | null>, target: QuoteTarg
       if (targets.get(element) === target) targets.delete(element);
     };
   });
+  useTellQuotable(target);
 }
 
 export type QuoteRef = (element: Element | null) => () => void;
@@ -147,6 +164,7 @@ export function useQuoteTargetRef(target: QuoteTarget | null): QuoteRef {
   useLayoutEffect(() => {
     for (const element of elements.current) targets.set(element, target);
   });
+  useTellQuotable(target);
   return useCallback((element: Element | null) => {
     const held = elements.current;
     if (element !== null) {
