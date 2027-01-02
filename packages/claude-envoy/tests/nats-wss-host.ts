@@ -8,6 +8,7 @@ const opened = await dialChannelNats(
     natsServersSetting: "NATS_TEST_URL",
     natsCredential: { kind: "seed", seed: { value: seed, source: "test" } },
   },
+  () => "ses_claude_wss",
   "claude-wss-test",
   (message) => console.error(message),
   undefined,
