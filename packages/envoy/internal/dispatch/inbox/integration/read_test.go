@@ -343,14 +343,12 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 			insert into comments (direct_session_id, author, body)
 			select agent, $1::jsonb, 'Was the deploy fine?' from unnest(array['core', 'secret-1']) agent
 			returning id, direct_session_id
-		), replied as (
-			insert into comments (direct_session_id, author, body, reply_to, answers)
-			select direct_session_id, jsonb_build_object('kind', 'session', 'id', direct_session_id), 'It was.', id, id from asked
-			returning reply_to, direct_session_id, created_at
 		)
-		insert into user_threads (login, thread_id, kind, agent_session_id, read_through)
-		select $2, reply_to, 'comment', direct_session_id, created_at from replied`,
-		map[string]string{"kind": "user", "id": alice}, alice)
+		insert into comments (direct_session_id, author, body, reply_to, answers)
+		select direct_session_id, jsonb_build_object('kind', 'session', 'id', direct_session_id), 'It was.', id, id from asked`,
+		map[string]string{"kind": "user", "id": alice})
+	exec(t, s.db, `insert into user_threads (login, thread_id, kind, agent_session_id, read_through)
+		select $1, reply_to, 'comment', direct_session_id, created_at from comments where body = 'It was.'`, alice)
 	var dismissed string
 	if err := s.db.Pool.QueryRow(t.Context(), `insert into comments (direct_session_id, author, body) values ('core', $1::jsonb, 'Which port is it?') returning id::text`,
 		map[string]string{"kind": "user", "id": alice}).Scan(&dismissed); err != nil {
