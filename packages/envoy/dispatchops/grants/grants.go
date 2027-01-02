@@ -62,7 +62,8 @@ var End = routing.Declare(Operations, routing.Operation[EndInput, EndAnswer]{
 			"The grant of a secret is ended by its approver or by the person whose session holds it. A restricted member ends none: 403 RESTRICTED_MEMBER. " +
 			"A service's login is ended by any member, and a person's machine login by that person. The sessions that it enrolled end with it. " +
 			"A sign-in is ended by its person, and the access tokens made under it end too. " +
-			"The id is the one that GET /me/grants gives, as it came. Any other is 404. " +
+			"The id is the one that GET /me/grants gives, with its kind in front: `credential.`, `machine_login.` or `sign_in.` before the broker's own id. " +
+			"An id with no such kind in front, such as one from an older list, is 400 INVALID_INPUT, and one that names no grant is 404. " +
 			"Needs the scopes person and approve, and an approve-only token may. " + brokercall.RelayText + ".",
 	},
 	Policy: routing.Policy{
@@ -74,6 +75,7 @@ var End = routing.Declare(Operations, routing.Operation[EndInput, EndAnswer]{
 		ApproveOnly: true,
 		Refusals: brokercall.Refusals([]apicode.Refusal{
 			{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown},
+			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 			{Condition: apicode.RestrictedMemberEndsSecretGrant, Code: apicode.RestrictedMember},
 		}, EndCredential, EndMachineLogin, EndSignIn),
 	},

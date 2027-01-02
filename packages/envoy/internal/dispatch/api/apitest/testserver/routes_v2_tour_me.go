@@ -386,7 +386,7 @@ func credentialTourSteps() []TourStep {
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{Path: map[string]string{"id": "credential." + uuid.NewString()}, As: alice}
 			},
-			Missing: []TourMissing{{Param: "id", Value: "no-such-grant", Code: apicode.CredentialGrantNotFound}},
+			Missing: []TourMissing{{Param: "id", Value: "credential.no-such-grant", Code: apicode.CredentialGrantNotFound}},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/me/signins", Status: http.StatusOK,
