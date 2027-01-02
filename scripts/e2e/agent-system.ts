@@ -118,12 +118,9 @@ function builtOver(): Record<string, string> {
 }
 
 /** With --without-plugins, no pod has the plugins for whose tools an agent has the commands dispatch and envoy. */
-function pluginsOver(): Record<string, string> {
-  const names = values["without-plugins"]
-    ? ["pi-envoy", "pi-legion", "claude-envoy", "codex-envoy"]
-    : [];
-  return Object.fromEntries(names.map((name) => [`/opt/legion/${name}`, ""]));
-}
+const gone = (
+  values["without-plugins"] ? ["pi-envoy", "pi-legion", "claude-envoy", "codex-envoy"] : []
+).map((name) => `/opt/legion/${name}`);
 
 const imageEnv = {
   PATH: "/opt/legion/bin:/opt/omp/bin:/opt/codegraph/bin:/usr/local/bin:/usr/bin:/bin",
@@ -230,7 +227,8 @@ async function start() {
     processes,
     built,
     directory,
-    over: { ...builtOver(), ...doorsOver(built), ...github.over, ...pluginsOver() },
+    over: { ...builtOver(), ...doorsOver(built), ...github.over },
+    gone,
     podEnv: { ...imageEnv, ...github.podEnv },
     hosts: outside,
   };
