@@ -33,6 +33,17 @@ After each run:
 
 No agreement was lost or changed, and both servers showed them alike. Most rows of `decision_keeps` stay without keys then, as the change intends. The pace of the fill was lowered from just before the migration until the old server left, so that the migration met an open step. The run is marked red, because my test wrongly demanded open steps in the second case too.
 
+**The old tables can go while people use Dispatch and the fill runs: no fault.** This is the draft [#22929](https://github.com/cybermonklabs/legion/pull/22929) at `1cab19a2d3df`, before its join with `main`. A server of #22250 (`ec4ef1a3907c`) served 12 people, 4 agents that edited documents and 4 people who read decisions without a pause. This is no result for the checks of #22929.
+
+| The migration of #22929 came | It took | What it did | Refused meanwhile | Longest write | Longest read |
+|---|---|---|---|---|---|
+| with one decision that differs between the old table and `agreements` | 1.0 s | stopped, named the one decision, and changed nothing | 0 | 0.47 s | 0.10 s |
+| with all equal, while the fill worked on `agreements` | 2.6 s | took away the table, the view, and every old link and value of the graph | 0 | 0.70 s | 0.43 s |
+
+- In the whole run there were 17,268 writes and 4,953 reads, 0 refused, 0 over 3 s and 0 deadlocks. The longest was 0.87 s. Both releases then served together for 20 s, and the new one alone at the end. No agreement was lost or changed.
+- The first file of the migration was refused its lock 6 times and got it at the 7th try, after about 1.4 s. It may try for 3 minutes. So warnings "was refused a lock" are normal in the log of this deploy.
+- Not shown: several servers of #22250 at once, a long transaction that holds `agreements` or `artifacts`, and the new server taking over a running fill. The old server ended the fill before it left.
+
 **Not shown:**
 
 - **The same for a person's old row of `decision_keeps`.** The test looked for missing keys only in `agreements`. The step `decision_keeps` filled 30,000 of the 30,800 rows. The other 800 got their keys in another way, and the test did not record when, or whether somebody changed one of them before that. All 30,800 were right at the end.
@@ -48,7 +59,7 @@ No agreement was lost or changed, and both servers showed them alike. Most rows 
 
 **The first two runs stopped at the step `embedding_issue_sources`, and that was the test's fault.** It had opened a step that Dispatch closes for good when it drops that table. In production that step is closed (read at 04:12Z). The same stop would follow if somebody opened every step again after a restore. Logs: [the two stopped runs](dispatch://INFRA-10514/artifact/tester-first-fill-runs-tar-gz).
 
-**To run it again:** take the branch `wip/INFRA-10514-tester` and see `tester-runs/README.md`, or apply [the test as a patch](dispatch://INFRA-10514/artifact/tester-fill-test-patch). One run is `legion-remote-test.sh --ref <commit> --bazel //packages/envoy/cmd/dispatch:tester_fill_full_test --cpus 12 --mem 24Gi --test-disk 32Gi`, with `tester_fill_pace_test` for the default pace `tester_fill_rollback_test` for the paused fill, and `tester_fill_rollout_test` with `--two-builds-previous <older release>` for the roll-out. The logs are in `gs://theorem-build-io-us-central1/results/legion/<run>/artifacts.tar.gz`:
+**To run it again:** take the branch `wip/INFRA-10514-tester` and see `tester-runs/README.md`, or apply [the test as a patch](dispatch://INFRA-10514/artifact/tester-fill-test-patch). One run is `legion-remote-test.sh --ref <commit> --bazel //packages/envoy/cmd/dispatch:tester_fill_full_test --cpus 12 --mem 24Gi --test-disk 32Gi`, with `tester_fill_pace_test` for the default pace, `tester_fill_rollback_test` for the paused fill, and `tester_fill_rollout_test` or `tester_fill_drop_test` with `--two-builds-previous <older release>` for the roll-out and for the deletion. As long as the older release is not on `main`, its build also needs the check "is no commit of main" taken out of `packages/envoy/scripts/release-source.sh`, on a scratch branch only. The logs are in `gs://theorem-build-io-us-central1/results/legion/<run>/artifacts.tar.gz`:
 
 | Run | Id |
 |---|---|
@@ -60,3 +71,4 @@ No agreement was lost or changed, and both servers showed them alike. Most rows 
 | `c1d2d269b0fa`, full pace | `20270102T041434Z-a00b60623f13-1f93` |
 | 103.0.0 paused, with `42f3fd732fbc` beside it | `20270102T041821Z-c85e7b260496-07cb` |
 | #22250 rolled out into the fill of 103.0.0 | `20270102T071542Z-1489b1176679-cd96` |
+| The old tables deleted by #22929 beside a server of #22250 | `20270102T084731Z-12b64e33141a-efbb` |
