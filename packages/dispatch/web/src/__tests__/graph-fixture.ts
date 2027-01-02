@@ -1,4 +1,4 @@
-import type { GraphEdge, GraphReferences } from "../api/types";
+import type { GraphEdge, GraphReferences } from "@legion/contracts";
 import { edgesBySource } from "../features/refs/referenced-by-keys";
 import {
   REFERENCED_BY_PAGE_ROWS,

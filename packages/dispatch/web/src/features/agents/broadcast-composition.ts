@@ -1,6 +1,5 @@
+import type { Agent, MessageDeliveryMode } from "@legion/contracts";
 import { type RefObject, useRef, useState } from "react";
-
-import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { newSendKey } from "../../lib/send-key";
 import { broadcastDelivery, deliveryCapabilities } from "../conversation/delivery";
