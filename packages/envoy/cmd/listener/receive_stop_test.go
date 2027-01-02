@@ -356,7 +356,7 @@ func TestAStoppedSessionsWakeIsStoredOnceWhenTheStandbyTakesItsWaitingCopy(t *te
 		t.Fatalf("the stream holds %d wake reports after the standby decided the waiting copy, want one", got)
 	}
 	cfg := harness.config
-	if err := cfg.wakeStore.storeAgentWake(cfg.clk(), cfg.client, cfg.logger, target, bus.MsgIDKey(item), wakeProject{}); err != nil {
+	if err := cfg.wakeStore().storeAgentWake(cfg.clk(), cfg.client, cfg.logger, target, bus.MsgIDKey(item), wakeProject{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := storedWakeCount(t, harness.client); got != 1 {

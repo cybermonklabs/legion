@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_SEARCH_INDEX_JOINS=steps` and several workers, one worker could give the old pages of
+  another worker's large join back at once, where that join ended while the first one still asked whether
+  the index has segments to join. A worker now takes no step on counts from before another worker's join,
+  and counts again. After each join that made a segment of more than 64 MB there are now up to 256 short
+  steps, and every eighth of the first 32 has five seconds. With `writes`, the default, nothing changes.
+time: 2027-01-02T00:45:00Z
+custom:
+  Issue: INFRA-7302

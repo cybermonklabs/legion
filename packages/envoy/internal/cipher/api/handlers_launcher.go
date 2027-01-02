@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -59,6 +60,8 @@ type tokenLoginResponse struct {
 // since the address's bucket guards the verifier's fetches of the issuer's keys, and a check or
 // login that fails after its caller hung up. So a token the
 // check refuses keeps its address's request whatever else is down, the database included.
+// A login of a pod that the operator has ended, 403 service_ended, spends its address's request alone, so it takes
+// nothing of its account's ceiling from the account's other pods.
 // A token that has expired is 401 TOKEN_EXPIRED, one that does not verify 401 TOKEN_INVALID, one
 // that lives longer than an hour from its issue 401 TOKEN_TOO_LONG_LIVED, one whose account
 // BROKER_SERVICE_LOGINS does not name for the requested service 403 ACCOUNT_NOT_LISTED, and for a
@@ -92,8 +95,20 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recorder.NoteCaller(caller{service: account}.principal(authService).record())
+	ended, unread := s.serviceEnded(r.Context(), serviceends.Origin{Pod: account.PodUID})
+	if writeServiceEnded(w, ended, nil) {
+		return
+	}
 	giveBackLogin, refused := s.launcherLimiter.refuseLogin(w, account.Subject, account.PodUID)
 	if refused {
+		return
+	}
+	if unread != nil {
+		if !tokenLoginEnded(w, r) {
+			writeServiceEnded(w, false, unread)
+			giveBackLogin()
+			giveBackAddress()
+		}
 		return
 	}
 	cred, err := login.TokenLogin(r.Context(), account, body.Request)
@@ -129,6 +144,7 @@ func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete 
 		return unavailable
 	}
 	switch {
+	case refuseEndedRight(w, err):
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the token login's ServiceAccount token", err)
 		return true

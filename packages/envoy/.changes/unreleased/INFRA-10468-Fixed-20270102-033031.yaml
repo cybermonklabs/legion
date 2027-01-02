@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A failed landing no longer shows the text of an error on the public merge-bot check run. The
+  check run names the member and the fact: `member #N issue facts are unreadable`, `the merge
+  call of #N did not reach GitHub`, or `the stack merge of #N has no recorded request`. The
+  server's `landing failed` warning holds the error in its `error` field. Before, the check run
+  title and summary held the whole error, such as a database or proxy error. An answer the
+  airlock proxy wrote itself to a merge call, at any status, is no longer posted as GitHub's
+  refusal: with `Cipher-Proxy-Forwarded: false` the call did not reach GitHub, and with
+  `unknown` its outcome is unknown. GitHub's own message about the pull request can still appear.
+time: 2027-01-02T03:30:31Z
+custom:
+  Issue: INFRA-10468

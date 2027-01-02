@@ -54,8 +54,8 @@ const sections = [
 ] as const;
 
 const INBOX_WITH_COLUMN_READS = [
-  `/api/v1/agents/states?id=${sessionIds.planner}`,
-  `/api/v1/agents/states?id=${sessionIds.tester}`,
+  `/api/v2/agents/states?id=${sessionIds.planner}`,
+  `/api/v2/agents/states?id=${sessionIds.tester}`,
   "/api/v1/credential-requests?approver=me",
   "/api/v1/issues/CORE-1/summary",
   "/api/v1/issues/OPS-1/summary",
@@ -70,7 +70,7 @@ const INBOX_WITH_COLUMN_READS = [
 function eachRead(url: URL): string[] {
   if (url.pathname === "/api/v1/reference-reads") return url.searchParams.getAll("read");
   const ids = url.searchParams.getAll("id");
-  if (url.pathname === "/api/v1/agents/states" && ids.length > 0) {
+  if (url.pathname === "/api/v2/agents/states" && ids.length > 0) {
     return ids.map((id) => `${url.pathname}?${new URLSearchParams({ id })}`);
   }
   return [url.pathname + url.search];
@@ -238,7 +238,7 @@ function navigationCases() {
         await retrySent.promise;
         await expect(button).toBeFocused();
         await expect(button).toHaveAttribute("aria-busy", "true");
-        await expect(section.getByRole("status")).toBeVisible();
+        await expect(section.getByRole("alert")).toBeVisible();
       } finally {
         release.resolve();
       }
@@ -247,7 +247,6 @@ function navigationCases() {
       if (label === "Projects")
         await expect(section.locator('a[href="/projects/CORE"]')).toBeVisible();
       await expect(button).toHaveCount(0);
-      await expect(section.getByRole("status")).toHaveCount(0);
       await expect(loading).toHaveCount(0);
       await expect(section.getByRole("alert")).toHaveCount(0);
       expect(reads).toBeGreaterThan(before);
@@ -360,7 +359,7 @@ function navigationCases() {
       "/api/v1/issues?pinned=true",
     ]);
     const made = reads.flatMap((read) => eachRead(new URL(read, page.url())));
-    const plannerAgain = width < 1280 ? [`/api/v1/agents/states?id=${sessionIds.planner}`] : [];
+    const plannerAgain = width < 1280 ? [`/api/v2/agents/states?id=${sessionIds.planner}`] : [];
     const openQuestion =
       width < 1024 ? [] : ["/api/v2/issues/WEB-1/subscribers?limit=200&offset=0&sort=session_id"];
     expect(made.sort()).toEqual(
