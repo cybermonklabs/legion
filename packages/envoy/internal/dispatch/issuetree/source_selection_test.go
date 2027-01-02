@@ -434,7 +434,7 @@ func TestStoreSourceReadsBlockTextAtIndexedVersion(t *testing.T) {
 			tx, source := selectionFixture(t, database)
 			doc := selectionDoc(t, tx, "spec", "", true)
 			selectionIndex(t, tx, doc, selectionBlock{"need", "requirement", first})
-			selectionExec(t, tx, `insert into document_block_texts (artifact_id,block_id,version,text)
+			selectionExec(t, tx, `insert into document_block_texts (artifact_id,block_id,version,kept_text)
 				values ($1,'need',2,$2)`, doc.id, second)
 			selectionExec(t, tx, index.sql, doc.id)
 			sets, err := source.Children(t.Context(), []Position{{Kind: "issue", ID: "TREE-1"}}, MaxChildren)
