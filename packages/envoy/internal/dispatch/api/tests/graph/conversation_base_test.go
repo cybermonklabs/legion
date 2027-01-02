@@ -26,6 +26,8 @@ var conversationAtBase = filepath.Join("testdata", "conversation-base")
 
 var conversationCursor = regexp.MustCompile(`"cursor":"([A-Za-z0-9_-]+)"`)
 
+var conversationRank = regexp.MustCompile(`"rank":"[^"]+"`)
+
 // TestAConversationWithNoCriterionReadsAsTheBase holds GET /api/v2/issues/{key}/tree?view=conversation
 // of an issue that holds no criterion to the two pages testdata/conversation-base holds, which the
 // server at the merge base of the change that added criteria answered: the first page's body, its
@@ -39,7 +41,8 @@ var conversationCursor = regexp.MustCompile(`"cursor":"([A-Za-z0-9_-]+)"`)
 // first page holds 200 and the second 17, the message's among them. Each write's times are set to
 // an instant of the write's own once it returns (stampSeedWrite), and pmdoc's block ids come from a
 // counter of the test's own. The comparison replaces the uuid of each comment, message and node
-// with `<uuid-n>`, numbered in the order of its first appearance, and writes each cursor as the JSON
+// with `<uuid-n>`, and each rank, which a write makes from its own clock and the node's id, with
+// `<rank-n>`, each numbered in the order of its first appearance, and writes each cursor as the JSON
 // it encodes, so the ids in it are replaced too.
 func TestAConversationWithNoCriterionReadsAsTheBase(t *testing.T) {
 	// Not parallel: it sets pmdoc's block ID generator for the whole process
@@ -132,9 +135,17 @@ func TestAConversationWithNoCriterionReadsAsTheBase(t *testing.T) {
 		nodes("alice's requirement under the message", "alice", map[string]any{"op": "create", "kind": "requirement", "text": "A message keeps its order too.", "under": message})
 	})
 
-	uuids := map[string]string{}
+	uuids, ranks := map[string]string{}, map[string]string{}
 	shown := func(what string, body []byte) []byte {
 		t.Helper()
+		body = conversationRank.ReplaceAllFunc(body, func(rank []byte) []byte {
+			placeholder, ok := ranks[string(rank)]
+			if !ok {
+				placeholder = fmt.Sprintf(`"rank":"<rank-%d>"`, len(ranks)+1)
+				ranks[string(rank)] = placeholder
+			}
+			return []byte(placeholder)
+		})
 		body = conversationCursor.ReplaceAllFunc(body, func(field []byte) []byte {
 			raw, err := base64.RawURLEncoding.DecodeString(string(conversationCursor.FindSubmatch(field)[1]))
 			if err != nil {
