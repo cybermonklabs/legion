@@ -2571,9 +2571,9 @@ test("the shortcut help lists q on the ask card and on the page", async ({ page 
   await expect(helpKey(help, "Issue", "Quote selected words in a reply")).toHaveText("q");
 });
 
-for (const slow of [1, 4, 10]) for (const boundary of ["both", "both with empty paragraphs"] as ("start" | "end" | "both" | "both with empty paragraphs")[]) {
+for (const wait of ["before Enter", "after Enter"]) for (const slow of [1, 4]) for (const boundary of ["both", "both with empty paragraphs"] as ("start" | "end" | "both" | "both with empty paragraphs")[]) {
   // SLOW(>=2s): select at an editor boundary, submit the exact range and follow its source.
-  test(`PROBE11 slow ${slow} ${boundary} @phone`, async ({
+  test(`PROBE13 ${wait} slow ${slow} ${boundary} @phone`, async ({
     page,
   }) => {
     await seedProject();
@@ -2706,10 +2706,14 @@ for (const slow of [1, 4, 10]) for (const boundary of ["both", "both with empty 
       };
       for (const kind of ["focusin", "focusout", "keydown", "click"] as const)
         document.addEventListener(kind, (event) => say(`${kind} ${event instanceof KeyboardEvent ? event.key : ""} ${name(event.target)}`), true);
+      let button: Element | null = null;
       let was = "";
       new MutationObserver(() => {
         const card = [...document.querySelectorAll("[data-testid^=margin-comment-]")].map((node) => `${node.getAttribute("aria-expanded")} w=${Math.round(node.getBoundingClientRect().width)}`).join("; ");
         const now = `cards[${card}] form=${document.querySelector("[data-margin-composer]") !== null}`;
+        const current = document.querySelector("[data-testid^=margin-comment-] button[aria-expanded=false]");
+        if (current !== button) say(`BUTTON ${button === null ? "none" : button.isConnected ? "kept" : "gone"} -> ${current === null ? "none" : "new"}`);
+        button = current;
         if (now !== was) say(now);
         was = now;
       }).observe(document.body, { attributes: true, childList: true, subtree: true });
@@ -2742,11 +2746,30 @@ for (const slow of [1, 4, 10]) for (const boundary of ["both", "both with empty 
     expect(stored.anchor.mark_id).toEqual(expect.any(String));
     const mark = paragraph.locator(`[data-id="${stored.anchor.mark_id}"]`);
     await expect.poll(async () => (await mark.allTextContents()).join("")).toBe(selection.text);
-    const link = await postedSourceLink(page, stored.id);
-    const shown = await expect(link).toHaveAttribute("href", `${path}#b-${block}`, { timeout: 8_000 }).then(() => true, () => false);
+    const reads: string[] = [];
+    const began = Date.now();
+    page.on("response", (response) => {
+      const at = new URL(response.url());
+      if (at.pathname.startsWith("/api/")) reads.push(`${Date.now() - began} ${response.request().method()} ${at.pathname.replace(/[0-9a-f]{8}-[0-9a-f-]+/g, "ID")} ${response.status()}`);
+    });
+    const card = page.getByTestId(`margin-comment-${stored.id}`).filter({ visible: true });
+    const reopen = page.getByRole("button", { name: /^Open review panel/ });
+    const state = await settledState("posted quote in the review panel", [["visible", card], ["closed", reopen]]);
+    if (state === "closed") await reopen.click();
+    await expect(card).toBeVisible();
+    const say = (words: string) => page.evaluate((told) => (window as unknown as { probe: string[] }).probe.push(`-- ${told}`), words);
+    const fold = card.getByRole("button", { expanded: false });
+    await fold.focus();
+    await say("focused");
+    if (wait === "before Enter") await page.waitForTimeout(4_000);
+    const focus = await page.evaluate(() => document.activeElement?.closest("[data-testid^=margin-comment-]") !== null);
+    await say("Enter next");
+    await page.keyboard.press("Enter");
+    if (wait === "after Enter") await page.waitForTimeout(4_000);
+    const link = card.getByRole("link", { name: "Source document", exact: true });
+    const shown = await expect(link).toHaveAttribute("href", `${path}#b-${block}`, { timeout: 3_000 }).then(() => true, () => false);
     const log = await page.evaluate(() => (window as unknown as { probe: string[] }).probe);
-    const texts = await editor.locator("p").allTextContents();
-    console.log(`PROBE11 ${shown ? "shown" : "MISSING"} slow=${slow} ${boundary} ${JSON.stringify({ focus: await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 160)), texts, log })}`);
+    console.log(`PROBE13 ${shown ? "shown" : "MISSING"} ${wait} slow=${slow} ${boundary} focusKept=${focus} ${JSON.stringify({ log: log.slice(6), reads, card: shown ? "" : await card.first().evaluate((node) => node.outerHTML.slice(0, 1500)).catch(() => "no card") })}`);
     expect(shown).toBe(true);
     await pulses.forget();
     await link.click();
