@@ -496,14 +496,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	if wakePacer != nil && plan.agentRuns != nil {
 		plan.agentRuns.useCapacityTurnEnds(func(receiveCtx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, received time.Time) (bool, error) {
-			refusal := wakepace.CapacityRefusal{
-				Claim: string(token), Status: capacityStatus(ended.End.Error.Code), At: received,
-			}
-			return st.SaveCapacityTurnEnd(receiveCtx, token, ended, received, func() {
-				if ctx.Err() == nil {
-					wakePacer.ReportReceivedCapacityRefusal(refusal)
-				}
-			})
+			return st.SaveCapacityTurnEnd(receiveCtx, token, ended, received, nil)
 		})
 	}
 	if workflow != nil {
