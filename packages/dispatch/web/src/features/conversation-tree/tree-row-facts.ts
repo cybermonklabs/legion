@@ -1,15 +1,11 @@
 import { useEffect, useRef } from "react";
-import { type FocusedNode, useSetFocusedNode } from "../issue-page/focused-node";
-import { DETAILS_OR_PHONE_THREAD } from "../issue-page/margin-slot";
+import { type FocusedNode, useSetFocusedNode, watchFocusLeaving } from "../issue-page/focused-node";
 import { NODE_STATE_WORDS, NODE_TYPE_NAMES, type NodeType } from "../issue-page/page-words";
-import { PAGE_FOOT_ATTRIBUTE } from "../refs/page-foot";
 import { textSourceOf } from "../refs/text-references";
 import type { AssembledTree } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { rowReference } from "./tree-reference";
-
-const PAGE_FOOT = `[${PAGE_FOOT_ATTRIBUTE}]`;
 
 function isNodeType(kind: string): kind is NodeType {
   return Object.hasOwn(NODE_TYPE_NAMES, kind);
@@ -45,10 +41,6 @@ function focusedNodeOf(node: ConversationNode, issueKey: string): FocusedNode | 
   };
 }
 
-function inside(box: Element, target: EventTarget | null): boolean {
-  return target instanceof Node && box.contains(target);
-}
-
 export function useTreeRowFacts(
   list: HTMLElement | null,
   tree: AssembledTree,
@@ -68,44 +60,14 @@ export function useTreeRowFacts(
   useEffect(() => {
     if (list === null) return undefined;
     const listening = new AbortController();
-    let inFoot: AbortController | undefined;
     const letGo = () => {
       if (shown.current === undefined) return;
       shown.current = undefined;
       setFocusedNode(undefined);
     };
-    const keep = (to: EventTarget | null) => {
-      inFoot?.abort();
-      if (inside(list, to)) return;
-      if (to instanceof Element && to.closest(DETAILS_OR_PHONE_THREAD) !== null) return;
-      const foot = to instanceof Element ? to.closest<HTMLElement>(PAGE_FOOT) : null;
-      if (foot === null) {
-        letGo();
-        return;
-      }
-      const watch = new AbortController();
-      inFoot = watch;
-      foot.addEventListener(
-        "focusout",
-        (event) => {
-          const next = event.relatedTarget;
-          if (inside(foot, next)) return;
-          if (next !== null) {
-            keep(next);
-            return;
-          }
-          queueMicrotask(() => {
-            const settled = document.activeElement;
-            if (!watch.signal.aborted && !inside(foot, settled)) keep(settled);
-          });
-        },
-        { signal: watch.signal }
-      );
-    };
     list.addEventListener(
       "focusin",
       (event) => {
-        inFoot?.abort();
         const at =
           event.target instanceof Element ? event.target.closest(`[${ROW_ATTRIBUTE}]`) : null;
         const id = at?.getAttribute(ROW_ATTRIBUTE);
@@ -116,12 +78,9 @@ export function useTreeRowFacts(
       },
       { signal: listening.signal }
     );
-    list.addEventListener("focusout", (event) => keep(event.relatedTarget), {
-      signal: listening.signal,
-    });
+    watchFocusLeaving(list, (to) => list.contains(to), letGo, listening.signal);
     return () => {
       listening.abort();
-      inFoot?.abort();
       letGo();
     };
   }, [issueKey, list, setFocusedNode]);
