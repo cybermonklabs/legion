@@ -877,7 +877,7 @@ func TestSetAskBlockTextRefusalOfATwoListAskQuotesEveryBlock(t *testing.T) {
 		ids = append(ids, strconv.Quote(child.ID()))
 	}
 	want := `block: ask block "ask-lists", asking "Should we ship?", holds a second bullet list where its content rule, paragraph+ bullet_list?, allows one or more paragraphs and then at most one bullet list, last; ` +
-		`the ask-edit route does not rebuild a decision that breaks its content rule, so delete the blocks to drop, all in one document edit (dispatch doc-edit, deleting a block by its id; one edit holding one delete per block), which keeps the question's paragraphs and the first list after them, and keeps the same of every decision nested in the blocks it keeps, deleting whole a nested decision the rule leaves nothing of; ` +
+		`the ask-edit route does not rebuild a decision that breaks its content rule, so delete the blocks to drop, all in one document edit (dispatch doc-edit, deleting a block by its id, with the document token of a read; one edit holding one delete per block), which keeps the question's paragraphs and the first list after them, and keeps the same of every decision nested in the blocks it keeps, deleting whole a nested decision the rule leaves nothing of; ` +
 		`the blocks to delete are ` + ids[2] + `; then edit the ask; its blocks are: ` +
 		`block ` + ids[0] + ` (paragraph) reads "Should we ship?"; ` +
 		`block ` + ids[1] + ` (bullet_list) reads "- Ship: Release it\n- Hold: Wait for review"; ` +
@@ -2828,7 +2828,7 @@ func TestAskOptionsEditRefusesDroppingAnItemHoldingContent(t *testing.T) {
 				`and the ask-edit route does not delete what a person wrote under an option; its item reads ` +
 				strconv.Quote(askOptionItemMarkdown(t, list, list.Children[1])) +
 				`; send that option back with this edit, or remove what the item holds with a document edit ` +
-				`first (dispatch doc-edit, deleting a block by its id)`
+				`first (dispatch doc-edit, deleting a block by its id, with the document token of a read)`
 			if err.Error() != want {
 				t.Fatalf("refusal =\n%v\nwant\n%s", err, want)
 			}
@@ -3157,7 +3157,7 @@ func TestAskOptionsEditRefusesDroppingALineHoldingMarkup(t *testing.T) {
 		`and the ask-edit route does not delete what a person wrote under an option; its item reads ` +
 		strconv.Quote(askOptionItemMarkdown(t, list, list.Children[1])) +
 		`; send that option back with this edit, or remove what the item holds with a document edit ` +
-		`first (dispatch doc-edit, deleting a block by its id)`
+		`first (dispatch doc-edit, deleting a block by its id, with the document token of a read)`
 	if err.Error() != want {
 		t.Fatalf("refusal =\n%v\nwant\n%s", err, want)
 	}
@@ -3218,7 +3218,7 @@ func TestAskOptionsEditRefusesDroppingATaskOption(t *testing.T) {
 				`and the ask-edit route does not delete what a person wrote under an option; its item reads ` +
 				strconv.Quote(askOptionItemMarkdown(t, list, list.Children[0])) +
 				`; send that option back with this edit, or remove what the item holds with a document edit ` +
-				`first (dispatch doc-edit, deleting a block by its id)`
+				`first (dispatch doc-edit, deleting a block by its id, with the document token of a read)`
 			if err.Error() != want {
 				t.Fatalf("refusal =\n%v\nwant\n%s", err, want)
 			}

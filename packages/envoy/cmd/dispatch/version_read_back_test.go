@@ -1218,6 +1218,7 @@ func TestReadBackAllowsOnlyTheSpecFormSuccessorLink(t *testing.T) {
 	}
 }
 
+// kept for one release: changes-shared-code
 func giveTheSharedCode(route string, previous, current any) {
 	before, _ := previous.(map[string]any)
 	now, _ := current.(map[string]any)
