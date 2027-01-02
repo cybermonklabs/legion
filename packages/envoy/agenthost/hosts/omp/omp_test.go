@@ -39,7 +39,9 @@ type peer struct {
 	next    int
 	replies map[string]chan line
 	notes   chan line
-	served  chan error
+	ended   chan struct{}
+	drained chan struct{}
+	err     error
 }
 
 func start(t *testing.T, options omp.Options) *peer {
@@ -47,11 +49,12 @@ func start(t *testing.T, options omp.Options) *peer {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &peer{t: t, in: inW, replies: map[string]chan line{}, notes: make(chan line, 64), served: make(chan error, 1)}
+	p := &peer{t: t, in: inW, replies: map[string]chan line{}, notes: make(chan line, 64), ended: make(chan struct{}), drained: make(chan struct{})}
 	go func() {
-		err := omp.Serve(ctx, inR, outW, options)
+		p.err = omp.Serve(ctx, inR, outW, options)
+		close(p.ended)
+		_ = inR.CloseWithError(errors.New("Serve ended"))
 		_ = outW.Close()
-		p.served <- err
 	}()
 	go p.read(outR)
 	t.Cleanup(func() {
@@ -62,6 +65,7 @@ func start(t *testing.T, options omp.Options) *peer {
 }
 
 func (p *peer) read(r io.Reader) {
+	defer close(p.drained)
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 1<<16), 1<<24)
 	for scanner.Scan() {
@@ -91,8 +95,19 @@ func (p *peer) send(v any) {
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	if _, err := p.in.Write(append(data, '\n')); err != nil {
-		p.t.Fatal(err)
+	written := make(chan error, 1)
+	go func() {
+		_, err := p.in.Write(append(data, '\n'))
+		written <- err
+	}()
+	select {
+	case err := <-written:
+		if err != nil {
+			<-p.ended
+			p.t.Fatalf("the server did not read the line: Serve returned %v", p.err)
+		}
+	case <-time.After(wait):
+		p.t.Fatal("the server did not read the line")
 	}
 }
 
@@ -113,10 +128,18 @@ func (p *peer) answer(reply chan line) line {
 	select {
 	case l := <-reply:
 		return l
+	case <-p.drained:
+		select {
+		case l := <-reply:
+			return l
+		default:
+		}
+		<-p.ended
+		p.t.Fatalf("Serve returned %v before it answered", p.err)
 	case <-time.After(wait):
 		p.t.Fatal("no answer from the server")
-		return line{}
 	}
+	return line{}
 }
 
 func (p *peer) call(method string, params any) line {
@@ -135,10 +158,18 @@ func (p *peer) note() line {
 	select {
 	case l := <-p.notes:
 		return l
+	case <-p.drained:
+		select {
+		case l := <-p.notes:
+			return l
+		default:
+		}
+		<-p.ended
+		p.t.Fatalf("Serve returned %v before it sent a notification", p.err)
 	case <-time.After(wait):
 		p.t.Fatal("no notification from the server")
-		return line{}
 	}
+	return line{}
 }
 
 func (p *peer) quiet() {
@@ -508,9 +539,9 @@ func TestOneOhMyPiPipeServesItsSessions(t *testing.T) {
 	s2 := h.session(t, "s2")
 	_ = p.in.Close()
 	select {
-	case err := <-p.served:
-		if err != nil {
-			t.Fatalf("Serve ended with %v after its input ended", err)
+	case <-p.ended:
+		if p.err != nil {
+			t.Fatalf("Serve returned %v after its input ended", p.err)
 		}
 	case <-time.After(wait):
 		t.Fatal("Serve did not end after its input ended")
