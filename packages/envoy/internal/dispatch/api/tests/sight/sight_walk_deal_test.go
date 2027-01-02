@@ -29,37 +29,47 @@ import (
 // the route list that the deal cannot cover fails the walk rather than leaving a row unwalked.
 
 // sightWalkParts is how many parts the sight walk deals its rows to: the tests
-// TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 to Part12. Each runs in a target of its own,
-// sight_walk_1_test to sight_walk_12_test, whose limit is 60 s.
-const sightWalkParts = 12
+// TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 to Part16. Each runs in a target of its own,
+// sight_walk_1_test to sight_walk_16_test, whose limit is 60 s.
+const sightWalkParts = 16
 
-var sightTurns = []int{3, 4, 5, 6, 7, 8, 9, 0, 2, 3, 4, 5, 6, 7, 8, 9, 1, 3, 4, 5, 6, 7, 8, 9, 0, 2, 3, 4, 5, 6, 7, 8, 9}
+var sightTurns = []int{3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 0, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 1}
 
 var sightHeavyRows = map[string]int{
-	"GET /api/v1/agents/{session_id}/answers": 1,
-	"GET /api/v1/artifacts/{id}/events":       3,
-	"GET /api/v1/artifacts/{id}/references":   9,
-	"GET /api/v1/artifacts/{id}/text":         9,
-	"GET /api/v1/asks/{id}":                   7,
-	"GET /api/v1/comments/{id}":               6,
-	"GET /api/v1/events":                      5,
-	"GET /api/v1/events/log":                  4,
-	"GET /api/v1/issues":                      6,
-	"GET /api/v1/issues/{key}":                5,
-	"GET /api/v1/issues/{key}/artifacts":      9,
-	"GET /api/v1/issues/{key}/asks":           8,
-	"GET /api/v1/issues/{key}/comments":       9,
-	"GET /api/v1/issues/{key}/decisions":      7,
-	"GET /api/v1/issues/{key}/events":         8,
-	"GET /api/v1/issues/{key}/messages":       6,
-	"GET /api/v1/issues/{key}/references":     12,
-	"GET /api/v1/issues/{key}/tree":           12,
-	"GET /api/v1/messages/{id}":               8,
-	"GET /api/v1/messages/{id}/history":       1,
-	"GET /api/v1/openapi":                     10,
-	"GET /api/v1/reference-reads":             7,
-	"GET /api/v1/reference-rows":              1,
-	"GET /api/v1/references":                  9,
+	"GET /api/v1/agents/states":                  13,
+	"GET /api/v1/agents/{session_id}/answers":    7,
+	"GET /api/v1/artifacts/{id}":                 13,
+	"GET /api/v1/artifacts/{id}/asks":            10,
+	"GET /api/v1/artifacts/{id}/comments":        1,
+	"GET /api/v1/artifacts/{id}/events":          14,
+	"GET /api/v1/artifacts/{id}/references":      14,
+	"GET /api/v1/artifacts/{id}/reviews":         3,
+	"GET /api/v1/artifacts/{id}/text":            15,
+	"GET /api/v1/asks/{id}":                      1,
+	"GET /api/v1/block-links":                    1,
+	"GET /api/v1/comments/{id}":                  4,
+	"GET /api/v1/events":                         10,
+	"GET /api/v1/events/log":                     5,
+	"GET /api/v1/events/pages":                   4,
+	"GET /api/v1/inbox":                          13,
+	"GET /api/v1/issues":                         9,
+	"GET /api/v1/issues/{key}":                   8,
+	"GET /api/v1/issues/{key}/artifacts":         16,
+	"GET /api/v1/issues/{key}/asks":              15,
+	"GET /api/v1/issues/{key}/comments":          14,
+	"GET /api/v1/issues/{key}/decisions":         16,
+	"GET /api/v1/issues/{key}/events":            10,
+	"GET /api/v1/issues/{key}/messages":          16,
+	"GET /api/v1/issues/{key}/messages/{id}":     9,
+	"GET /api/v1/issues/{key}/reference-summary": 5,
+	"GET /api/v1/issues/{key}/references":        6,
+	"GET /api/v1/messages/{id}":                  16,
+	"GET /api/v1/openapi":                        7,
+	"GET /api/v1/projects/{key}/issues":          13,
+	"GET /api/v1/reference-reads":                6,
+	"GET /api/v1/reference-rows":                 8,
+	"GET /api/v1/references":                     15,
+	"GET /api/v2":                                9,
 }
 
 func sightPartName(part int) string {
@@ -92,7 +102,7 @@ var (
 	sightOwnRows    = regexp.MustCompile(`/search-records|/me(/|$)|/going-|/unsubscribe-requests`)
 )
 
-const sightSearchPart, sightOwnPart = sightWalkParts - 2, sightWalkParts - 1
+const sightSearchPart, sightOwnPart = 10, 11
 
 func sightHeldPart(route core.ApiRouteForTest) (part int, held bool) {
 	switch {
