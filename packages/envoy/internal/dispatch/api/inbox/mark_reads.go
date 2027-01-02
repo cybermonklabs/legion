@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -69,7 +70,15 @@ func defaultMark(kind, id string) MarkV2 {
 
 type pagedMarks struct {
 	id, idType, columns, from string
+	listed                    func(viewer string) string
 	seen                      func(id, listed, viewer string) string
+}
+
+func (marks pagedMarks) list(viewer string) string {
+	if marks.listed == nil {
+		return marks.from
+	}
+	return marks.listed(viewer)
 }
 
 func seenWhere(clause func(id, viewer string) string) func(id, listed, viewer string) string {
@@ -99,13 +108,15 @@ var pagedMarksOf = map[string]pagedMarks{
 	},
 	"message": {
 		id: "r.comment_id", idType: "uuid", columns: "dismissed_at",
-		from: `from user_agent_comment_thread_dismissed r where r.login = $1`,
+		from:   `from user_agent_comment_thread_dismissed r where r.login = $1`,
+		listed: func(viewer string) string { return `from ` + inboxsql.AgentDismissals(viewer) + ` r where true` },
 		seen: func(id, listed, viewer string) string {
 			return `marked as materialized (
 		` + access.FirstPostsSQL(`select `+id+` `+listed) + `
 	),
 	` + access.AskedSessions(access.FirstPostSessions("marked"), viewer) + `,
-	seen as materialized (select id from marked where ` + access.ConversationClauseAmongAsked("marked", viewer) + `)`
+	seen as materialized (select id from marked where ` + access.ConversationClauseAmongAsked("marked", viewer) + `
+		and ` + inboxsql.MyAgentRootAnswered("marked", viewer) + `)`
 		},
 	},
 	"ask": {
@@ -151,14 +162,16 @@ func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, 
 	if kind == "issue" {
 		login = actor.ID
 	}
-	args, list := []any{login, limit, offset}, stored.from
+	args, asked := []any{login, limit, offset}, ""
 	if ids != nil {
 		args = append(args, slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
 			return stored.idType == "uuid" && uuid.Validate(id) != nil
 		}))
-		list += ` and ` + stored.id + ` = any($4::` + stored.idType + `[])`
+		asked = ` and ` + stored.id + ` = any($4::` + stored.idType + `[])`
 	}
-	statement, args := core.HeldStatement(ctx, stored.pageOf(list, stored.id), stored.pageOfSeen(list, fmt.Sprintf("$%d", len(args)+1)), args...)
+	viewer := fmt.Sprintf("$%d", len(args)+1)
+	statement, args := core.HeldStatement(ctx,
+		stored.pageOf(stored.list(inboxsql.EveryRow)+asked, stored.id), stored.pageOfSeen(stored.list(viewer)+asked, viewer), args...)
 	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read a page of the %s marks: %w", kind, err)
