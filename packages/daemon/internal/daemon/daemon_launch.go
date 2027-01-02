@@ -127,7 +127,7 @@ func noPluginInstall(cfg config.Config) func(supervise.Claim) bool {
 // under a launcher, Kubernetes and actors, as noPluginInstall reads the configured backend there.
 func noPluginInstallWithAdmission(cfg config.Config, policy *codexIssuePolicy) func(supervise.Claim) bool {
 	configured := noPluginInstall(cfg)
-	if !cfg.Runtime.RunsLaunchers() || policy == nil {
+	if cfg.Runtime.Name != "kubernetes" || policy == nil {
 		return configured
 	}
 	return func(c supervise.Claim) bool {
