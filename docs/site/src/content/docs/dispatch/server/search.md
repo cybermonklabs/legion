@@ -586,6 +586,9 @@ The header `Dispatch-Meaning-Vector-Arms` asks for arms for its own search of th
 `on` does for that search what the setting does for every search.
 `all` finds comments and documents through `meaning_vectors` too, and a search of them alone then waits for a slot as any other search does.
 Any other value asks for nothing, and no value turns off the arms that the setting runs.
+With `all`, the header `Dispatch-Meaning-Exact-Rows` takes a number above 0.
+The search then compares only so many pieces of documents, and as many of comments, by every number of their vectors, and leaves out the other pieces that its walks found.
+It chooses the nearest by a score: the sum of the search's first 1,024 numbers, each with the sign that the piece's vector has at its place.
 Neither the setting nor the header changes a search at a past time: it compares every embedded text, because a walk of a graph can miss a text, and it finds comments and documents by their words alone.
 The related-item check does not read the header.
 Each arm then reads only the vectors of the projects that the reader may read, so a row that the reader may not read changes no result by meaning.

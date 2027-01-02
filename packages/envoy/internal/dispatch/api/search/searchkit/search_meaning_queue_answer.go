@@ -53,6 +53,9 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 			q.queue(&meaningItem{kind: meaningExactItem, arm: item.arm, project: item.project, copies: item.copies})
 			return nil
 		}
+		if q.scoresSigns(item.arm) {
+			q.scoreWalk(read)
+		}
 		rows.walks[item.project] = read
 		if len(read) < q.walkDepth(item.arm) {
 			q.shortWalks.add(item.arm.graph.Key, item.project)
@@ -138,7 +141,11 @@ func (q *meaningQueue) nearestWalked(arm *meaningVectorArmKind, rows *meaningArm
 	}
 	slices.SortFunc(walk, meaningRowOrder)
 	walk = meaningRowsOnce(walk, rows.exact)
-	return walk[:min(len(walk), q.mergeDepth(arm))]
+	depth := q.mergeDepth(arm)
+	if q.scoresSigns(arm) {
+		depth = min(depth, q.parameters.ExactRows)
+	}
+	return walk[:min(len(walk), depth)]
 }
 
 func meaningRowsOnce(rows, taken []meaningRow) []meaningRow {

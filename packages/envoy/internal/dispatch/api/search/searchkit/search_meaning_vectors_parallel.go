@@ -77,6 +77,7 @@ type meaningRow struct {
 	Project  *string  `json:"meaning_project"`
 	Distance float64  `json:"meaning_distance"`
 	Exact    *float64 `json:"meaning_exact"`
+	Signs    []byte   `json:"meaning_signs"`
 	project  string
 }
 
@@ -133,6 +134,7 @@ type meaningQueue struct {
 	mu                      sync.Mutex
 	changed                 *sync.Cond
 	vector                  []float32
+	signScore               *meaningSignScore
 	arguments               []any
 	readerSet, readerFailed bool
 	reader                  core.MeaningRole

@@ -201,6 +201,7 @@ type meaningItemArm struct {
 	opener string
 	window searchWindow
 	seen   int
+	signs  bool
 }
 
 func meaningItemArmOf(arm *meaningVectorArmKind, window searchWindow, projects searchProjectScope) meaningItemArm {
@@ -216,16 +217,19 @@ type meaningItemFormKey struct {
 	kind     core.MeaningItemKind
 	window   searchWindow
 	projects searchProjectScope
+	signs    bool
 }
 
 var meaningItemForms sync.Map
 
-func meaningItemSQL(arm *meaningVectorArmKind, kind core.MeaningItemKind, window searchWindow, projects searchProjectScope) meaningItemStatement {
-	key := meaningItemFormKey{arm: arm, kind: kind, window: window, projects: projects}
+func meaningItemSQL(arm *meaningVectorArmKind, kind core.MeaningItemKind, window searchWindow, projects searchProjectScope, signs bool) meaningItemStatement {
+	key := meaningItemFormKey{arm: arm, kind: kind, window: window, projects: projects, signs: signs}
 	if built, ok := meaningItemForms.Load(key); ok {
 		return built.(meaningItemStatement)
 	}
-	built, _ := meaningItemForms.LoadOrStore(key, meaningItemArmOf(arm, window, projects).statement(kind))
+	form := meaningItemArmOf(arm, window, projects)
+	form.signs = signs
+	built, _ := meaningItemForms.LoadOrStore(key, form.statement(kind))
 	return built.(meaningItemStatement)
 }
 
@@ -257,6 +261,10 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 		columns, reads := row("("+order+")::float8"), k.reads+source+`, q`
 		if meaningVectorInRow(k.kind) {
 			columns += ", " + distance + " as meaning_exact"
+		}
+		if a.signs {
+			// bit_send puts the number of bits, in 4 bytes, before the bits.
+			columns += ", encode(substring(bit_send(v." + k.graph.Column + ") from 5), 'base64') as meaning_signs"
 		}
 		if kind == meaningUntestedWalkItem {
 			reads, tests = "", ""

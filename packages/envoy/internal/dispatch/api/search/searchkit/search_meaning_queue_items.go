@@ -209,7 +209,7 @@ func (q *meaningQueue) statement(item *meaningItem) meaningItemStatement {
 	case item.untested:
 		kind = meaningUntestedExactItem
 	}
-	return meaningItemSQL(item.arm, kind, q.window, q.form)
+	return meaningItemSQL(item.arm, kind, q.window, q.form, item.kind == meaningWalkItem && q.scoresSigns(item.arm))
 }
 
 func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meaningItem) []any {

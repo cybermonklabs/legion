@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -74,6 +75,18 @@ func TestTheVectorReadsOfASearchReadTheCopiesAlone(t *testing.T) {
 			}
 		}
 	}
+}
+
+func commentArm(t *testing.T) *searchkit.MeaningVectorArmKindForTest {
+	t.Helper()
+	arms := *searchkit.MeaningVectorArmKindsForTest()
+	at := slices.IndexFunc(arms, func(arm *searchkit.MeaningVectorArmKindForTest) bool {
+		return searchkit.MeaningVectorArmKindGraphForTest(arm).Key == "comment"
+	})
+	if at < 0 {
+		t.Fatal("the search has no arm of comments")
+	}
+	return arms[at]
 }
 
 type cutFirstWorld struct {
@@ -276,10 +289,7 @@ func TestTheNearestCommentsAreTestedWhereTheCutReachesThem(t *testing.T) {
 		return kind
 	}
 	searchkit.NewMeaningVectorResidency().Prewarm(t.Context(), w.database, time.Minute)
-	arms := slices.DeleteFunc(slices.Clone(*searchkit.MeaningVectorArmKindsForTest()), func(arm *searchkit.MeaningVectorArmKindForTest) bool {
-		return searchkit.MeaningVectorArmKindGraphForTest(arm).Key != "comment"
-	})
-	c := &cutFirstWorld{vectorArmWorld: w, arm: arms[0], kind: "comment_block", query: query}
+	c := &cutFirstWorld{vectorArmWorld: w, arm: commentArm(t), kind: "comment_block", query: query}
 	parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
 	for _, row := range []struct {
 		name       string
@@ -301,6 +311,67 @@ func TestTheNearestCommentsAreTestedWhereTheCutReachesThem(t *testing.T) {
 		}
 		if items["walk"] != row.walks || items["exact"] != 2 || items["rows"] == 0 || items["candidates"] != 0 {
 			t.Errorf("%s: the search ran %v, want %d walks, 2 exact reads, reads of the nearest rows and no candidate statement", row.name, items, row.walks)
+		}
+	}
+}
+
+// TestASearchComparesTheCommentsThatTheirSignsScoreNearest asks for 60 comments to be compared with
+// every number. In the query's first 1,024 numbers the first 100 are large. The 60 nearest comments
+// differ from it in the signs of 40 small numbers, and 150 others in those of 20 large ones, so a count
+// of the differing signs puts those 150 first. That count is the control.
+func TestASearchComparesTheCommentsThatTheirSignsScoreNearest(t *testing.T) {
+	t.Parallel()
+	const asked, walkDepth = 60, 250
+	w := newVectorArmWorld(t, "VCSA")
+	apitest.SeedExec(t, w.database, "comments", `insert into comments (issue_key, author, body) select $1, '{"kind":"user","id":"alice"}', 'note ' || n from generate_series(1, 1250) n`, w.issue)
+	query := make([]float32, 1536)
+	for index := range query {
+		query[index] = 0.5
+		if index < 100 {
+			query[index] = 5
+		}
+	}
+	apitest.SeedExec(t, w.database, "the comments' vectors", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers, project_key)
+		select 'comment_block', 'comment/' || m.id || '#b1', m.body, md5(m.body), md5(m.body),
+		       (select array_agg(($1::real[])[u.n] * case when u.n between turned.first and turned.last then -1 else 1 end order by u.n) from generate_series(1, 1536) u(n))::vector,
+		       $2, now(), '{}', 'VCSA'
+		  from (select c.id, c.body, substr(c.body, 6)::int as n from comments c where c.body like 'note %') m
+		 cross join lateral (select case when m.n <= 60 then 200 + m.n when m.n <= 210 then 1 + m.n % 80 else 1 end as first,
+		                            case when m.n <= 60 then 239 + m.n when m.n <= 210 then 20 + m.n % 80 else 90 + m.n % 800 end as last) turned`,
+		query, w.embedder.Identity())
+	graphs(t, w.database)
+	apitest.SeedExec(t, w.database, "statistics", `analyze meaning_vectors`)
+	cut := walkDepth
+	w.served.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+		kind.ExactBound, kind.L, kind.D = 1210, walkDepth, cut
+		return kind
+	}
+	searchkit.NewMeaningVectorResidency().Prewarm(t.Context(), w.database, time.Minute)
+	c := &cutFirstWorld{vectorArmWorld: w, arm: commentArm(t), kind: "comment_block", query: query}
+	near := c.nearest(t, "VCSA", asked)
+	found := func(parameters searchkit.SearchParameters) (rows, nearest int) {
+		t.Helper()
+		answer, _ := c.answer(t, parameters, false)
+		for _, row := range answer {
+			if slices.Contains(near, row.WindowID) {
+				nearest++
+			}
+		}
+		return len(answer), nearest
+	}
+	parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
+	scored := parameters
+	scored.ExactRows = searchkit.MeaningExactRowsAsked(http.Header{searchkit.MeaningExactRowsHeader: {"60"}})
+	if rows, nearest := found(scored); rows != asked || nearest != asked {
+		t.Errorf("a search that compares %d comments finds %d, %d of them among the nearest, want %d and all", asked, rows, nearest, asked)
+	}
+	cut = asked
+	if rows, nearest := found(parameters); rows != asked || nearest != 0 {
+		t.Errorf("control: the %d comments with the fewest differing signs are %d, %d of them among the nearest, want none", asked, rows, nearest)
+	}
+	for _, value := range []string{"", "-60", "some"} {
+		if asked := searchkit.MeaningExactRowsAsked(http.Header{searchkit.MeaningExactRowsHeader: {value}}); asked != 0 {
+			t.Errorf("the header %q asks for %d rows, want none", value, asked)
 		}
 	}
 }

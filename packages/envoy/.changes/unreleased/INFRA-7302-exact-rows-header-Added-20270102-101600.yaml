@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The header `Dispatch-Meaning-Exact-Rows` takes a number. A search that also sends
+  `Dispatch-Meaning-Vector-Arms: all` then compares only so many pieces of documents, and as many of
+  comments, by every number of their vectors. It chooses them by a score that reads the signs of each
+  vector beside the numbers of the search.
+time: 2027-01-02T10:16:00Z
+custom:
+    Issue: INFRA-7302

@@ -55,6 +55,7 @@ go_library(
         "search_meaning_queue_time.go",
         "search_meaning_queue_trace.go",
         "search_meaning_row_reads.go",
+        "search_meaning_sign_score.go",
         "search_meaning_snapshot.go",
         "search_meaning_testhooks.go",
         "search_meaning_vector_arms.go",

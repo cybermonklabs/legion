@@ -41,6 +41,7 @@ type SearchParameters struct {
 	WaitForMeaning bool                   `json:"-" dispatch:"private"`
 	Trees          bool                   `json:"-" dispatch:"private"`
 	VectorArms     core.MeaningVectorArms `json:"-" dispatch:"private"`
+	ExactRows      int                    `json:"-" dispatch:"private"`
 	RerankAsked    bool                   `json:"-" dispatch:"private"`
 	Display        bool                   `json:"-" dispatch:"private"`
 	ownKeys        []string
