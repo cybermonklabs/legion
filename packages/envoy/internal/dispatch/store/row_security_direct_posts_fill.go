@@ -81,7 +81,7 @@ func (l RowSecurityList) directPostsStep() keyFill {
 // eventsOfDirectPostsSQL stamps the events again that a direct post wrote while no rule said who reads them: they are marked
 // for readers of every project.
 func (l RowSecurityList) eventsOfDirectPostsSQL() (string, error) {
-	keys, stale, err := l.staleKeys("events", false)
+	keys, stale, err := l.staleKeys("events")
 	if err != nil {
 		return "", err
 	}

@@ -257,7 +257,7 @@ func TestAWriteBehindAHeldRowIsHandedBackWhenItsWaitEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			pid := store.BackendPID(tx)
+			pid := storetest.ConnOf(tx).PgConn().PID()
 			applyCtx, cancel := context.WithCancel(ctx)
 			type answer struct {
 				result Result

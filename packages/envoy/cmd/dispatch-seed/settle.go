@@ -39,7 +39,7 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 
 func (r *seedRun) settleKeywordFill(ctx context.Context) error {
 	started := time.Now()
-	if err := filltest.ToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool), r.form); err != nil {
+	if err := filltest.ToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool), r.form.Form); err != nil {
 		return fmt.Errorf("run the keyword fill: %w", err)
 	}
 	cursor, newest, err := r.keywordFillStanding(ctx)
@@ -107,7 +107,7 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 		var batch store.SearchItemsBatch
 		if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			batch, err = store.DrainSearchItemsQueueIn(ctx, tx, r.form, true, store.SearchItemsAsk{Rows: store.SearchItemsQueueBatch, Files: store.SearchItemsQueueBatch})
+			batch, err = store.DrainSearchItemsQueueIn(ctx, tx, r.form.Form, true, store.SearchItemsAsk{Rows: store.SearchItemsQueueBatch, Files: store.SearchItemsQueueBatch})
 			return err
 		}); err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)

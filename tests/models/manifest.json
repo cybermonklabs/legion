@@ -238,7 +238,7 @@
         { "name": "mayHaveRunMarked", "kind": "witness" },
         { "name": "checkpointCoversCall", "kind": "witness" },
         { "name": "cancelKilledRunning", "kind": "witness" },
-        { "name": "attachedWhileStarting", "kind": "witness" },
+        { "name": "attachedWhileStarting", "kind": "witness", "depths": ["deep"] },
         { "name": "notStartedReported", "kind": "witness" }
       ],
       "faults": [
@@ -405,7 +405,7 @@
             {
               "name": "witness-one",
               "part": "witness",
-              "members": ["attachedWhileStarting", "duplicateAcknowledged"]
+              "members": ["duplicateAcknowledged"]
             },
             {
               "name": "witness-two",
@@ -474,6 +474,35 @@
         }
       },
       "inputs": []
+    },
+    {
+      "id": "agentsession-liveness",
+      "kind": "quint",
+      "protocol": "A started harness turn ends or the driver sets the session aside with a recorded reason, under fair progress and recovery.",
+      "owner": "INFRA-9156",
+      "dir": "tests/models/agentsession-liveness",
+      "code": [
+        "packages/daemon/internal/agentsession/driver",
+        "packages/daemon/internal/agentsession/executor"
+      ],
+      "quint": { "main": "liveness.qnt", "module": "liveness", "tests": [] },
+      "properties": [
+        { "name": "TurnEventuallyEnds", "kind": "hold", "temporal": true }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "25s", "timeouts": { "transpile": "25s" } }
+        },
+        "deep": {
+          "limit": "55s",
+          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "25s", "timeouts": { "transpile": "25s" } }
+        }
+      },
+      "inputs": [
+        { "path": "tests/models/agentsession/protocol.qnt", "depth": "deep", "use": "quint-test" }
+      ]
     },
     {
       "id": "revocation",
@@ -795,6 +824,7 @@
         "packages/daemon/internal/intake/giveup.go",
         "packages/daemon/internal/workflow/engine_dispatch.go",
         "packages/envoy/internal/dispatch/api/core/status_change.go",
+        "packages/envoy/internal/dispatch/api/core/wirekit/status_change.go",
         "packages/envoy/internal/dispatch/api/issues/issuekit/status_change.go",
         "packages/envoy/internal/dispatch/api/issues/status_change.go"
       ],
@@ -986,12 +1016,13 @@
       "dir": "tests/models/role-service",
       "code": ["packages/envoy/rolelease"],
       "quint": {
-        "main": "role_service_checks.qnt",
+        "main": "role_service_ci.qnt",
         "module": "role_service_ci",
         "tests": ["role_service_test.qnt"]
       },
       "properties": [
         { "name": "noMessageEndsUntold", "kind": "hold" },
+        { "name": "theFirstEndDecides", "kind": "hold" },
         { "name": "noEffectOfAFormerHolder", "kind": "hold" },
         { "name": "noActOfAFormerHolder", "kind": "hold" },
         { "name": "noSuspendedRoleLost", "kind": "hold" },
@@ -1078,6 +1109,30 @@
           "patch": "tests/models/role-service/faults/delete-of-a-newer-copy.patch",
           "violates": "noMessageEndsUntold",
           "tests": ["slowEndOfAnOldCopyTest"]
+        },
+        {
+          "name": "notice-before-the-end-is-decided",
+          "patch": "tests/models/role-service/faults/notice-before-the-end-is-decided.patch",
+          "violates": "theFirstEndDecides",
+          "tests": ["receiptWhileThePassEndsItsCopyTest"]
+        },
+        {
+          "name": "end-of-an-earlier-copy-is-ignored",
+          "patch": "tests/models/role-service/faults/end-of-an-earlier-copy-is-ignored.patch",
+          "violates": "theFirstEndDecides",
+          "tests": ["storedAgainAfterItsReceiptTest"]
+        },
+        {
+          "name": "end-without-the-copy-check",
+          "patch": "tests/models/role-service/faults/end-without-the-copy-check.patch",
+          "violates": "noMessageEndsUntold",
+          "tests": ["lateReceiptOfAnOldCopyTest"]
+        },
+        {
+          "name": "standing-end-is-not-finished",
+          "patch": "tests/models/role-service/faults/standing-end-is-not-finished.patch",
+          "violates": "noMessageEndsUntold",
+          "tests": ["receiptLeftUndoneTest", "refusalLeftUndoneTest"]
         }
       ],
       "depths": {
@@ -1091,7 +1146,12 @@
           "exhaustive": { "workers": 4, "heap": "3G", "view": "view" }
         },
         "deep": {
-          "simulate": { "samples": 100000, "steps": 60, "module": "role_service_deep" }
+          "simulate": {
+            "samples": 100000,
+            "steps": 60,
+            "main": "role_service_checks.qnt",
+            "module": "role_service_deep"
+          }
         }
       },
       "inputs": []

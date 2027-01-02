@@ -202,16 +202,16 @@ func (w *numericSnapshotWorld) Read(t *testing.T, arm numericSnapshotArm, route,
 		t.Errorf("%s ran shape %q, degraded=%q; want shape %q, degraded=%q",
 			target, record.Shape, answer.Degraded, arm.shape, arm.degraded)
 	}
-	if arm.timeout && (core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackMeaningTimeoutForTest ||
-		!slices.ContainsFunc(record.Steps, func(step searchkit.SearchStepForTest) bool {
-			return step.Name == searchkit.SearchStepKeywordFallbackForTest && step.Outcome == core.SearchOutcomeOKForTest
+	if arm.timeout && (core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackMeaningTimeout ||
+		!slices.ContainsFunc(record.Steps, func(step searchkit.SearchStep) bool {
+			return step.Name == searchkit.SearchStepKeywordFallbackForTest && step.Outcome == core.SearchOutcomeOK
 		})) {
 		t.Errorf("%s records fallback=%q steps=%+v; want a successful keyword fallback after meaning_timeout",
 			target, core.DerefForTest(record.FallbackReason), record.Steps)
 	}
-	if arm.embedderError && (core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedFailedForTest ||
-		!slices.ContainsFunc(record.Steps, func(step searchkit.SearchStepForTest) bool {
-			return step.Name == searchkit.SearchStepEmbedForTest && step.Outcome == searchkit.SearchOutcomeFailedForTest
+	if arm.embedderError && (core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedFailed ||
+		!slices.ContainsFunc(record.Steps, func(step searchkit.SearchStep) bool {
+			return step.Name == searchkit.SearchStepEmbedForTest && step.Outcome == core.SearchOutcomeFailed
 		})) {
 		t.Errorf("%s records fallback=%q steps=%+v; want the embedder-error keyword answer", target, core.DerefForTest(record.FallbackReason), record.Steps)
 	}
@@ -245,7 +245,7 @@ func (w *numericSnapshotWorld) requireBranch(t *testing.T, arm numericSnapshotAr
 	}
 	meaningStarted, meaningEnded := statementTraceAt(events, w.meaning, false), statementTraceAt(events, w.meaning, true)
 	if arm.timeout {
-		if meaningEnded < meaningStarted || !searchkit.SearchStatementEndedForTest(events[meaningEnded].Err) {
+		if meaningEnded < meaningStarted || !searchkit.SearchStatementEnded(events[meaningEnded].Err) {
 			t.Fatalf("branch %s did not end its meaning statement at its bound: %+v", arm.name, events)
 		}
 		if keywordStarted <= meaningEnded {

@@ -103,7 +103,7 @@ func (s *Service) takesHandedOn(p *logins) (stop func(), err error) {
 }
 
 func (s *Service) answersFor(ctx context.Context, p *logins, msg *nats.Msg) (again time.Duration) {
-	judged := p.connections()
+	judged := p.connectionsUnlessEnded(ctx)
 	caller, request, reply, err := handedOnIn(msg)
 	if err != nil {
 		s.sayAtTimes("handed_on", "catch-up refuses a question that another replica hands on", "session", caller.Session, "error", err)

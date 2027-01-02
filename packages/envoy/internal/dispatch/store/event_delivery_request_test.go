@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -8,19 +10,19 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// TestTheDeliveryViewsReadTheEventLogByItsRule reads each view of the deliveries as a request does, before the events of an
-// earlier release have a delivery of their own: the views read those from the log.
+// TestTheDeliveryViewsReadTheEventLogByItsRule reads the events behind each view of the deliveries as a request does. No
+// policy judges the ids, owners and times that event_delivery_outstanding and event_delivery_published give, so a request
+// takes an event of theirs from event_delivery, where the policy of events hides it.
 func TestTheDeliveryViewsReadTheEventLogByItsRule(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
-	changeRow(t, database, `insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-		select key, n, 'ask.resolved', '{"kind":"user","id":"carol"}', '{}', false, case when n = 2 then now() end
-		from issues cross join generate_series(1, 2) n`)
-	for _, table := range []string{"event_delivery_queue", "event_delivery_publications", "event_delivery_state"} {
-		changeRow(t, database, "delete from "+table)
-	}
-	changeRow(t, database, `update event_delivery_rollout set seeded = false`)
+	changeRow(t, database, `with written as (
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select key, n, 'ask.resolved', '{"kind":"user","id":"carol"}', '{}', false
+			from issues cross join generate_series(1, 2) n returning id, seq
+		)
+		insert into event_delivery_state (id, published_at) select id, case when seq = 2 then now() end from written`)
 	changeRow(t, database, `update projects set visibility = 'private', owner = 'carol' where key = 'SEEDB'`)
 	views := map[string]string{
 		"event_delivery":             "true",
@@ -32,10 +34,10 @@ func TestTheDeliveryViewsReadTheEventLogByItsRule(t *testing.T) {
 		"a full member outside":           {"SEEDA"},
 	} {
 		for view, of := range views {
-			want := readNames(t, database.Pool, `select e.id::text from events e join issues i on i.key = e.issue_key
+			want := readNames(t, database.Pool, `select e.id::text from event_delivery e join issues i on i.key = e.issue_key
 				where `+of+` and i.project_key in ('`+strings.Join(sees, "', '")+`')`)
 			readAsTextSearcher(t, database, Viewer{Person: "dave", Sees: sees, Open: true}, func(tx pgx.Tx) {
-				if got := readNames(t, tx, "select id::text from "+view); len(want) == 0 || !slices.Equal(got, want) {
+				if got := readNames(t, tx, "select e.id::text from "+view+" join event_delivery e using (id)"); len(want) == 0 || !slices.Equal(got, want) {
 					t.Errorf("%s reads the events %q in %s, want %q", who, got, view, want)
 				}
 			})

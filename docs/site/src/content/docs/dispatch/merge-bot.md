@@ -107,7 +107,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   label to a held pull request and removes it from a free or unread one, also where another
   writer changed it, through the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile, on the
   session the bot's writes use; a write GitHub refused is sent again by the next pass. The window
-  leaves a pull request's label alone until its peer-read deadline has passed. A pass
+  leaves a pull request's label alone until its peer-read deadline has passed: 15 minutes from the
+  first pass that waits for the peer's read, or from the time a read the peer owes became owed,
+  whichever is sooner, so the label changes in the same pass as the check. A pass
   spends at most 20 seconds on label writes, because it holds the merge-window lease meanwhile; a write left over then is sent by the next pass. A gated
   start with no broker, or whose broker refuses that profile or serves it with a token that does
   not read each gated repository, refuses startup; one whose broker does not answer waits, as the
@@ -189,8 +191,14 @@ If GitHub definitively refuses readiness, the window still posts a verdict but d
 the pull request to the group's admission list.
 A pull request holds others by rank only if the bot would take it at its current head, or GitHub's
 merge queue holds it. A member of a group in flight on the default branch holds a conflicting pull
-request outside its stack at any rank, unless it is a draft. A place in GitHub's merge queue holds
-nobody by itself. The check's summary names other conflicts with pull requests of higher rank as
+request outside its stack at any rank, unless it is a draft. A member last read as a draft whose
+state is not read now (its last state read failed, or a read it owes is past
+`mergewindow.GitHubReadBound`) may be no draft, so a pull request that it conflicts with is Not
+judged, at any rank, and the bot reads that member's state as a fact not read, not as a draft: at
+a staging's conclusion the member leaves `not_ready` with the fact `fact_not_read: state`, not
+`draft`, and a landing with it waits for the state as for any fact not read. A place in
+GitHub's merge queue holds nobody by itself. The check's summary names other conflicts with pull
+requests of higher rank as
 information only, after the pull request's line, as far as the conflict worker has answered and
 the summary has room, and they hold nothing. The line that the bot keeps as a group's evidence
 holds no information. An unread issue result or design gate leaves the verdicts it could change
@@ -248,10 +256,10 @@ first merge of a landing step, and for each later unit before its merge.
 A head whose required gate does not read open stays out of the group as
 `design_gate_not_open`. An absent or unknown publication holds the head too. If the
 bot cannot read the gate, it leaves the issue's facts unread and holds the head.
-Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
-holds `legion-status` and proves the daemon's session). Any other publication, a shared token that
-names the daemon's session included, records one with `open` absent where the issue has none, and
-else replaces the stored gate list but keeps `open`, the daemon's closed verdict included.
+Dispatch takes a publication only from the Legion daemon of the issue's project, on the daemon's own
+broker token (it names the project, holds `legion-status` and proves the daemon's session). It refuses
+any other publication with `403` (`STEP_WRITER` where no other rule refuses it first), a shared token
+that names the daemon's session included, and the stored gate list and `open` stay as they are.
 
 The same [Ready](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/ready.go)
 facts reach [Build](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/group.go)
@@ -356,6 +364,28 @@ There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair
 asks GitHub again 5 seconds later. An observation on another head or target
 branch cannot authorize work. A complete
 sweep can be of any age. Events keep each pull request’s facts current.
+A sweep of one repository may run for 6m30s and 0.5 s more for each open pull
+request Dispatch holds of it; where Dispatch cannot count them, the sweep takes
+6m30s and logs `dispatch: merge window readiness read could not count its open
+pull requests and takes the fixed bound`. Where pull requests open or close while the sweep
+lists them again to confirm its full read, it lists them again, up to three
+times, and keeps the full read; a list that fails is tried again in the same
+way, and the sweep returns the error of each list that failed. It then reads on its own each pull request that any list names at another
+head or target branch, and each one only the full read names where the count
+still moves. Where a confirming list names a pull request that the full read did
+not answer at that head, and Dispatch holds no open record of it, the sweep
+records it. Each sweep that ends its full read renews the repository's
+completion: also where GitHub leaves a pull request out of its answer, where
+the count still moves, or where the sweep reaches its bound after its full
+read. The write of the completion has its own limit of 30 seconds, so a bound
+that runs out while the write waits for a lock does not stop it. Each open pull request whose
+facts are older than the sweep and that the sweep did not answer then has its
+facts made unread and its draft flag unknown, and the sweep wakes the readiness
+repair, which reads both again. Where a confirming list sees the count hold,
+only the pull requests GitHub left out are made unread. The log line
+`dispatch: merge window readiness census` names whether the sweep renewed the
+completion (`renewed`), how many pull requests it made unread
+(`made_unread`), and the error of each confirming list that failed (`error`).
 
 ## Exact groups and staging refs
 
@@ -632,7 +662,9 @@ A known hold, base conflict, or other readiness failure ends the entire staging 
 regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
 fact that held it. The departure does not exclude the member from another group once it is ready.
-A member the window holds, or that its tree made a draft again, leaves the same way.
+A member the window holds, or that its tree made a draft again, leaves the same way. A member last
+read as a draft whose state is not read now leaves the same way too, with the fact
+`fact_not_read: state`, not `draft`.
 
 For any departure, including an unknown or stalled ending, the bot uses the evaluated issue
 claim only if it is known at the staged head. Otherwise it keeps the claim recorded at staging.
@@ -700,12 +732,95 @@ not discarded merely because its deadline passed. [stagingStallReason](https://g
 uses **30 database-time minutes** for the initial build/first-send budget from staging start,
 each later push's send budget from its own intent time, and a concluded-run verdict budget from
 its first persisted completion observation. Completed jobs alone do not start the last budget.
+A staging tested on GitHub also has 30 minutes from its send until its run is found.
+A staging tested on the build service also ends while every pass of its tester fails, such as
+where the bot has no build tester or the manager gives no answer: a build that has not started ends
+stalled 30 minutes after the send or the last good read (buildStallReason, below), and a build that
+started ends as lost at its test limit (below). Set `DISPATCH_MERGE_BOT_NEW_STAGING_TESTER` to
+`build` only after every replica runs this release: a replica of the release before writes no
+stamp of a good read (`build_read_at`), so a build that only it reads can end as stalled.
+
+A staging tested on the build service has one more stall, [buildStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go).
+Each pass of any bot whose read of the push's build gives no error stamps the push with the
+database time (`merge_bot_staging_pushes.build_read_at`); the store keeps a stamp less than a
+minute old. A read that is not due counts: it gives no error only while that process's last due
+read gave none, and its watch saw no change. A pass that fails, on a push that is sent and that no
+bot stamped for **30 minutes** after the send or the last stamp, ends the staging stalled. So the
+end comes at the first such failed pass after those 30 minutes, which the staging interval and the
+longer claim below can put a few minutes later. Where the manager stops answering just after a good
+read of a Job that waits for admission, with no change for the watch to see, the stamps go on until
+that Job's next due read, at its admission limit, and the 30 minutes count from there. A bot whose
+every read fails, because it has no build tester or no worker reader, its Job template does not
+decode or the manager does not answer it, so does not end a build that another bot reads. While
+that bot's last pass on the staging failed, it waits two step intervals longer than the staging
+interval before it claims the next staging step (4 minutes at the defaults), so a bot that can read
+the build, and that reaches the repository in each of its steps, claims the step first and keeps
+stamping it. This is a priority, not a promise: a bot whose steps run long can still come after the
+failing one. The longer wait ends with the staging. The stamp and the end have one order: a stamp
+takes the staging's row until its write commits, and the end holds the row while it compares the
+stamp, so the end refuses a stamp that committed first, and a stamp that waited for an end that
+ended the staging stamps nothing. The end refuses a push whose build
+journal holds a start of a Job: the manager's admission (`job_admitted`), a worker's copy of the Job
+(`job_worker`) or a pod of it (`pod_seen`, `pod_end`). The store writes such a start of a staging
+in flight only while no end holds the staging's row, and holds the row until the write commits, so
+a start that another bot writes after the read that judged the stall still refuses the end. A start
+that a bot sees on the build service while the end holds the row is written after the end: no
+lock of the store holds the build service back. A Job that is only intended or created has not
+started. This rule does not end a started build whose reads fail.
+
+A test that started has a test limit, which the bot checks only after a pass that failed: a pass
+whose reads answer ends no test. A GitHub run bound to its push that the bot has not observed
+complete has **6 hours 30 minutes** from its push's stored send time: 30 minutes to bind, then the
+6 hours after which GitHub stops a job on its own runners. A push whose run is still unbound
+30 minutes after its send ends its staging as stalled before that. A build's limit is the latest of three
+times. The first is counted from the send: for the plan Job and then for the part Jobs, the
+admission limit, the deadline and two end graces, and then 30 minutes for the verdict,
+2 × (`admit_limit` + `deadline` + 2 × `end_grace`) + 30 minutes, **9 hours 30 minutes** at the
+default limits. The second is 30 minutes after the last good read of any bot, so a bot whose reads
+fail does not end a build that another bot reads. The third is the time by which each Job of the
+push's journal reaches its own end, 30 minutes more for the verdict: its admission, or, where the
+journal holds no admission, its creation, or its intent where it holds no creation, and the
+admission limit; then its deadline and end grace. A deleted Job does not count. A Job counts with
+the limits its intent recorded, so a bot with other limits, or with no build tester, counts the
+Job's own. A Job whose intent recorded no limits, from a release before the intents recorded them,
+counts with the longer of the bot's limits and the default ones; a bot with no build tester has no
+limits of its own and counts the default ones, so it can lose such a Job that ran with longer
+limits at the default limit. A test that has no result at its
+limit ends as lost work with no result, and the push runs again at once. The lost work is
+`workflow (no result within its limit)` for a GitHub run and `build-service` for a build. A lost
+build records a result of none in the same transaction as the lost work, where the push's journal
+holds no result, and the bot then deletes its running Jobs where the manager answers. The bot reads the lost run no more, and the third run with no result ends the
+staging `cancelled_three_times`.
+
+Another bot can write after the bot judged the limit reached, so the store judges again in the
+loss's transaction, under the staging's row, from what the database holds then. It refuses the loss
+where another bot observed the run complete; where the staging has a verdict, as a passing staging
+that lands stays in flight; where any bot read the build within the last 30 minutes; where a Job of
+the push's journal has not reached its own end; and where the journal's first result was written,
+by the database's clock, within the last 30 minutes. A bot with a
+build tester acts on that result at its next pass, and its read renews the 30 minutes. A result
+that no bot read or acted on within 30 minutes stays the push's result, and the push runs again. A
+result, a start of a Job or a read written while the loss holds the staging's row comes after the
+lost work, and the store then refuses the push's verdict. A Job's intent and its create take the
+staging's row too, and the store refuses both, writing nothing, where the push's lost work is
+stored, a newer push replaced it, or the staging ended, as the third run with no result or a
+stalled end ends it: a bot that read the push before starts no Job of it, and deletes a Job whose
+create it made before its refused write. A main build, whose push comes after the staging's last,
+is not refused. A Job whose refused create's delete fails has its intent in the journal but no
+record of its creation, so no cleanup deletes it: it stops at its own deadline once it runs. After the loss commits, the bot
+reads the push's journal again and deletes each Job of it that the manager still runs, so a Job
+created between its first read and the loss's commit is deleted with the others. A bot with no
+build tester deletes no Job, and neither does a bot whose reads of the journal both failed, though
+the store still reads the journal in the loss's transaction: each Job stops at its own deadline (`activeDeadlineSeconds`) once
+it runs, and a suspended Job that the bot did not delete can still run later, as Kubernetes counts
+the deadline only while the Job runs.
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
-SHA, push number, run, send time, completion time, and the number of the push's stored lost works
-and whether it holds a stored timeout. Another process's progress, a recovery or a timeout it stored
-included, prevents a stale stall result. Other transitions compare their expected phase. A lost conditional build
-write requests a fresh state read instead of ending the old snapshot stalled.
+SHA, push number, run, send time, completion time, the last good read of its build, and the number
+of the push's stored lost works and whether it holds a stored timeout. Another process's progress,
+a recovery, a timeout or a good read it stored included, prevents a stale stall result. Other
+transitions compare their expected phase. A lost conditional build write requests a fresh state
+read instead of ending the old snapshot stalled.
 
 ## Holds and cooldowns
 
@@ -1060,8 +1175,19 @@ The newest read with entries is the repository's current queue.
 Database compatibility writes keep the earlier judgement, claim and current-queue tables synchronized while an earlier build can serve; those tables remain until a later release proves the copies equal and no deployed build needs them.
 [recordQueueRead](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_queue.go)
 prunes that repository's reads older than **30 days** when recording a new read.
+Writing a new proposal prunes older proposals only from UTC days wholly before the same cutoff.
+An old proposal stays if it can still answer a retained shadow lookup or if a staging or its
+pending reports need it. Dispatch keeps the first readiness time, source
+proposal, delivery rank and earlier unread evidence for each pull request until it has been closed or
+merged for more than 30 days. A pull request reopened after that evidence expires has incomplete
+first-readiness history.
 `pull_request_window_facts.github_readiness` stores the observed head, target base and readiness;
 the ordinary mergeability fields remain for rollback.
+`pull_request_window_facts` also stores when the pull request got its first approving or change-requesting review (`first_review_at`),
+from the first such review a webhook reports while Dispatch knows of no review of that pull request;
+a later report of an earlier review moves that time back.
+It also stores whether Dispatch has seen such a review at all (`review_seen`), from a webhook or from a reconcile read that shows GitHub's decision approved or changes requested, or a single opinion.
+So Dispatch can know that a review happened without knowing when the first one was: where a reconcile read shows a review before any webhook does, `first_review_at` stays empty, and a later webhook does not fill it.
 
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 `merge_bot_stagings.departure_issues` records the issues selected for departure notices.
@@ -1070,16 +1196,25 @@ infrastructure retry deadline; the current staging API does not return those dea
 `GET /api/v2/merge-bot/staging` returns GitHub base comparisons in each push's `base_runs`, with the run and attempt numbers.
 For a build-service comparison, `build.result.base_runs` names each source by staging UUID and push number.
 An absent build-result list or an empty GitHub list means the verdict compared no base evidence.
+Each push also gives how it ended.
+`completed_at` is the database time at which the bot first saw the push's GitHub run end (`merge_bot_staging_pushes.completed_at`), or null.
+A build-service push never gets `completed_at`: its end is `build.result.recorded_at`.
+`timed_out` is the jobs of the run that GitHub ended at their time limit, stored with the run's end; an empty list means the bot stored none.
+`cancel` is the lost work the bot stored for the push (`merge_bot_staging_cancels`), or null: its `reason`, the pull requests its departures name (`named`), and each lost work with its run and the time the bot stored it (`observed_at`), ordered by work.
+`reason` is the reason of the push after it as stored (`merge_bot_staging_pushes.cancel_reason`), null where an earlier build stored the lost work with no reason.
+`named` is as stored (`merge_bot_staging_pushes.cancel_named_pull_requests`): null means Dispatch stored no list (not known), and an empty list means the departures name no pull request.
+For a staging that holds a pull request the reader does not see, these works and jobs have empty names, as the staging's `cancels` do.
+Each staging gives `tested_at`, the database time at which the bot stored a `passed` or `lands` verdict (`merge_bot_stagings.tested_at`), as stored.
+It is null for a staging with any other verdict, and for a `passed` or `lands` staging that an earlier build ended before it stored this time.
 
 Each staging records the tester that started it, `github` or `build` (`merge_bot_stagings.tester`),
 and a restart tests the same commit under that tester.
 The build-service tester journals each Job's run token and output prefix before submitting it and saves the name and unique identifier that the manager returns.
 The tester keeps watches open while Dispatch runs: one on Dispatch's Jobs on the manager, and two on each worker that `workers` in its settings names, one on the Jobs' copies and one on their pods, each selected by the run-token label.
 When Dispatch starts, the tester reads from the journal the Jobs of each run that has no result before it opens the worker watches, so the end of a Job that a worker removes before the bot's first read of the run is still journaled.
-Until each worker's first read of its Jobs and of its pods after the start has ended, a run whose Jobs ended with no worker evidence waits, up to its Jobs' deadline and the grace after it; the end of each such read wakes the bot. A read of a run counts only the worker reads that had ended when it took its view of the workers' Jobs and pods.
 Kubernetes sends each change, and a change of a Job or pod of a run that the bot reads wakes the bot.
 After a lost connection, each watch reads its objects once and opens again after the last change it delivered, so a change made while the watch was closed still arrives, deletes included; where the cluster can no longer resume there, the watch opens after that read, and a worker's Job or pod that the watch saw and that this read lacks counts as deleted. A watch that the cluster did not open, also one whose request had no connection, TLS handshake or response headers within 60 seconds, or whose refusal's text did not arrive within 60 seconds, opens again from the same place, with no new read; a watch that opened has no time limit. After a failed read, a watch that did not open, or a watch that ends with no change, it waits before the next try; the wait grows from one second to one minute.
-A run reads the manager only on its first read in a process, after the manager's Jobs were read again or a worker's Jobs or pods were read for the first time, after a change of one of its Jobs or pods, after a read of the run that failed or that started its part Jobs, or when one of its Jobs reaches a limit: its admission limit, its deadline and the grace after it, or the grace after a manager end whose pod end the tester has not seen. A read at the time that the tester gave for its next read applies the limit of that time.
+A run reads the manager only on its first read in a process, after the manager's Jobs were read again, after a change of one of its Jobs or pods, after a read of the run that failed or that started its part Jobs, or when one of its Jobs reaches a limit: its admission limit, or its deadline and the grace after it. A read at the time that the tester gave for its next read applies the limit of that time.
 When a staging ends while its run waits, also while Dispatch starts, the tester stops reading that run's Jobs and pods; it also stops once the run's result is saved, and not before, so a save that fails keeps what the watches saw for the next read.
 The tester keeps the last version of each Job that the manager's watch delivered, so a Job that the manager removes after the watch saw it complete keeps its result; the tester reads that version only after the manager answers that the Job is gone. Each read of the manager's Jobs counts a kept Job that it lacks as deleted: the tester keeps that Job's last version only for a run that it reads.
 A version in which the Job is complete or failed stays against a later version of the same Job that is neither, since a watch that opens again after a read can first deliver older changes.
@@ -1089,16 +1224,14 @@ A Job that the manager places on a cluster that `workers` does not name is refus
 The tester journals the worker's copy of the Job, each pod it sees with the unique identifier of the pod's owner, and each pod's end with its containers' exit codes and termination messages, and journals the end again at each later change of the pod's phase or of its `test` container's end, so the record outlives the worker's cleanup.
 PostgreSQL's `jsonb` holds no NUL character, so the journal keeps each NUL in the text of an event's payload, such as a termination message or the log a cause copies, as U+FFFD.
 A pod's end that differs from the journaled one only there is the same end.
-After that same Job completes, the tester ties the result to one pod that it saw on the Job's worker, owned by the worker's copy of the Job, with a journaled end.
-For a Job whose `test` container sets `RT_ONE_SHOT=1`, that is the pod that the run's `one-shot-claim` object names, and its last journaled phase is not `Failed`; for any other Job, it is the one pod that succeeded.
-The pod's `test` container must exit 0 with the termination message `LEGION_REMOTE_TEST_EXIT=0`, then `LEGION_REMOTE_TEST_MANIFEST_SHA256=` and a lowercase hex SHA-256, then optionally `LEGION_REMOTE_TEST_DISPATCHED=1`, one per line.
-The run's manifest must have that digest and name the pod (`pod`, `pod_uid`) and the worker's copy of the Job (`job_uid`).
-The tester then reads the manifest and result objects under the submitted prefix.
-It checks the objects' generations and digests and reads the build verdict from those results.
-A failed manager Job, a manager Job marked for deletion before it completed or removed before the watch saw it complete, a worker's copy of the Job deleted before it completed while no pod it owns succeeded (its phase is `Succeeded`, or its `test` container exited 0 and its phase is not `Failed`) and the manager's Job is not complete, or a result that the tester cannot tie to its pod in this way, yields a lost run. Where the manager's Job is complete, the tester waits for the pod end up to the grace after the manager end, as for any run.
-The bot's command writes those manifest fields from `PROOF_POD_NAME`, `PROOF_POD_UID` and `PROOF_JOB_UID`, and the digest to `$RUNNER_TEMP/legion-remote-test-manifest.sha256`, which the launcher puts in the termination message.
-A Kata template's fixed entrypoint must write the same fields and digest.
-Dispatch's identity needs to create, read, list, watch and delete Jobs and read Workloads in the namespace on the manager, and to read, list and watch Jobs and pods there on each worker.
+After that same Job completes, the tester reads the manifest and result objects under the submitted prefix. It does not wait for a worker pod's end: each read of the run journals what the watches saw until then, so a pod end that arrives after the run's last read is not journaled.
+It reads each object at the generation that the manifest gives and takes the build verdict from those results as they are: the tester does not check which pod wrote them.
+Each object read has a time limit of five minutes.
+While reads fail, the bot reads the run again at each step, until `end_grace` (default 15 minutes) after the last Job completed, or `end_grace` after a Job's `deadline` where the manager gives no completion time.
+A read that fails after that makes the run lost, with the bucket's error as its reason, unless the journal then holds a result or another number of part Jobs: another Dispatch process stepped the run while the read waited, and the bot reads the run again.
+After a lost run, the bot tests a staging again. It does not repeat a landed commit's full run, and goes on to the next one.
+A failed manager Job, a manager Job marked for deletion before it completed or removed before the watch saw it complete, or a worker's copy of the Job deleted before it completed while no pod it owns succeeded (its phase is `Succeeded`, or its `test` container exited 0 and its phase is not `Failed`) and the manager's Job is not complete, yields a lost run.
+Dispatch's identity needs to create, read, list, watch and delete Jobs and list Workloads in the namespace on the manager, and to list and watch Jobs and pods there on each worker.
 `remote_cache` in the build tester's settings is optional. When it names a Bazel cache URL, the
 native and Arm builder scripts read from that cache and upload local results. Where Bazel
 authenticates directly, set `cache_credential_helper` to its credential-helper argument and supply
@@ -1141,6 +1274,16 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   A run's cause comes from its run-cause record. Agreement needs the same base and ordered member
   heads. Missing membership, entry evidence or tests does not imply agreement. A reader who does not
   see every project reads no test name there: no record proves which pull requests a run tested.
+  Both `/groups` and `/shadow` return HTTP 410 `MERGE_BOT_DAY_NOT_KEPT` for a UTC day wholly before the
+  cutoff.
+- `GET /api/internal/merge-bot/first-readiness`, for `merge-bot-check` alone, reads retained
+  first-readiness evidence in `repo` for 1 to 100 comma-separated pull request `numbers`; both keys
+  are required. The answer is `{items, total, next}`: one item for each requested pull request with
+  a record, and `next` is always null. Ranks follow the same visibility as the day routes.
+- `GET /api/internal/merge-bot/state`, for `merge-bot-check` alone, reads what the merge bot held
+  in `repo` at `at`, an RFC 3339 time (both keys required): the first group's pass time, the
+  proposal at that time and the stagings in progress. A time before the cutoff returns HTTP 410
+  `MERGE_BOT_DAY_NOT_KEPT`.
 - `GET /api/v2/merge-bot/staging` reads stagings started on that day, including later pushes and
   terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
   day they started. It returns an empty list when none started (or ended). Departure test details

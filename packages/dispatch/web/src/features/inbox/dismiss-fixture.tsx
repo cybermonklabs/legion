@@ -46,7 +46,7 @@ export function seedInbox(
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails)
   );
   restores.push(spyOn(api, "getComment").mockImplementation(() => new Promise<never>(() => {})));
-  restores.push(spyOn(api, "getIssueSubscribers").mockResolvedValue([]));
+  restores.push(spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }));
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(inboxQuery().queryKey, [...asks]);
   client.setQueryData(inboxThreadsQuery().queryKey, threadsRead(rows));
