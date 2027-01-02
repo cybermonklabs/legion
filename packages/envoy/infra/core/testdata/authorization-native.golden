@@ -12,6 +12,7 @@ accounts {
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["CLIENTS", "DAEMON"], "service": "$JS.ACK.ENVOY_NOTIFICATIONS.>"}
       {"accounts": ["CLIENTS", "DAEMON"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*"}
+      {"accounts": ["CLIENTS", "READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
       {"accounts": ["CLIENTS"], "service": "notifications.agent.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.dispatch.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.github.>"}
@@ -166,7 +167,6 @@ accounts {
       {"accounts": ["CLICKHOUSE"], "service": "$JS.ACK.ENVOY_NOTIFICATIONS.clickhouse-notifications.>"}
       {"accounts": ["WAKES"], "service": "$JS.FC.ENVOY_NOTIFICATIONS.>"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
-      {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.LIST"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.INFO.*"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.NAMES.*"}
@@ -588,6 +588,7 @@ accounts {
       {"service": {"account": "CISTATE", "subject": "$JS.FC.KV_envoy_dpop_proofs.>"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>"}, "share": true}
       {"service": {"account": "CISTATE", "subject": "$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>"}, "share": true}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.NAMES"}, "share": true}
       {"service": {"account": "JETSTREAM", "subject": "notifications.agent.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.dispatch.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.github.>"}}
