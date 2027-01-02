@@ -3,12 +3,12 @@
 # must fail: TestTheFamiliesAtNativeFollowItsStoresAndPlaces
 --- a/packages/envoy/natslayout/reviewed/native.json
 +++ b/packages/envoy/natslayout/reviewed/native.json
-@@ -794,7 +794,7 @@
+@@ -1478,7 +1478,7 @@
      },
      {
        "pattern": "$KV.envoy_role_leases.>",
--      "writer_accounts": ["ROLE", "ROLELEASES"],
-+      "writer_accounts": ["FANOUT", "ROLELEASES"],
+-      "writer_accounts": ["ROLE", "ROLELEASES", "ROLE_MOVE"],
++      "writer_accounts": ["FANOUT", "ROLELEASES", "ROLE_MOVE"],
        "capture_account": "ROLELEASES"
      },
      {

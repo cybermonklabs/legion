@@ -78,8 +78,6 @@ func (in ClaimInput) replaces(h *Holder) bool {
 		in.By.Principal != "" && h.Principal == in.principal()
 }
 
-// principal is the caller's, or behind a listener of some projects a digest of it and those projects. A claim
-// that names nobody leaves the one that its session had for the role.
 func (in ClaimInput) principal() string {
 	if in.By.Principal == "" {
 		if h := in.Lease.Holder; h != nil && h.Session == in.By.Session {
@@ -152,7 +150,7 @@ type ReleaseDecision struct {
 // Release decides a release or a hand-back, by the word of mode. Both keep the epoch, so the next
 // holder gets a higher one.
 func Release(f Facts, by Caller, epoch uint64, mode string) ReleaseDecision {
-	switch MayAct(f, by, epoch) {
+	switch MayDecide(f, by, epoch) {
 	case StandingSuperseded:
 		return ReleaseDecision{Answer: native.RoleEndAnswer{Result: native.RoleEndResultSuperseded}}
 	case StandingClaimAgain:

@@ -359,12 +359,38 @@ before a push to the default branch counts until a newer one replaces it. To
 land a member, and for a stacked layer, the observation must also name the
 target branch's current commit.
 
+A conflict result that keeps a staged member out (`CONFLICTING`, or no answer)
+counts only where Dispatch's worker finds the conflict too. At a staging's end,
+and before a landing merges, the worker merges that member's head on the target
+branch's commit and pushes nothing. A conflict makes the member leave as
+`not_mergeable`. A clean merge stands for `MERGEABLE`, with the checks at the
+head in place of the checks of GitHub's test merge. The window gives no
+admission to a pull request whose conflict result keeps it out. After a clean
+merge, the member's window verdict at its head then stands for the admission,
+where that conflict result is the only reason that the window gave none: Free,
+Held, or a wait for the queue cap or a lower layer as the window gives it, and
+Not judged as Free where the one fact the window has not read is that conflict
+result. With no such verdict, an unanswered result keeps the member as a fact not
+read, so a landing waits for the next step, and a `CONFLICTING` one makes the
+member leave with no window admission. The bot merges one head on one base once
+and keeps the answer. Where the worker does not answer, the member neither leaves nor
+lands, and a later step merges again.
+
 The bot waits for a complete readiness read of a repository before it accepts
 that repository's snapshot.
 There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair
 asks GitHub again 5 seconds later: a sweep's read that stores the `UNKNOWN` wakes
 the repair in the same transaction, so a read that its sweep cuts short does not
-lose that wake, and the repair's own read sets the time of its next run. An
+lose that wake, and the repair's own read sets the time of its next run. The
+repair reads only pull requests whose head Dispatch holds as open. Where a read
+that leaves the repair another read to make (an `UNKNOWN` is one) comes before that
+head, the head write that records the pull request as open wakes the repair, and
+so does the move of an open head that Dispatch held under a fork's name to its
+parent repository. A read's write holds the pull request's head lock shared, beside
+a task launch, and a head write holds it alone, so either the head write sees what
+the read owes or the repair sees the open head. Facts that an event or the sweep
+made unread before the head was open wake nobody when it opens: the repair reads
+them when it next runs for another reason, or the next sweep does. An
 observation on another head or target branch cannot authorize work. A complete
 read can be of any age. Events keep each pull request’s facts current.
 The readiness sweep reads each repository of the merge window on its own, at
@@ -382,7 +408,7 @@ repository, and a slow second read does not hold the sweep. At start, while a
 repository fails its read and
 holds no completed read, the read at start tries again after waits that double
 up to five minutes, and it tries again sooner when a repository whose last read
-was complete is due again.
+renewed its coverage is due again.
 One Dispatch process at a time holds the sweep's lease, and a process that the
 lease refuses tries again at the start of the next five-minute period. Each
 process keeps its own due times, so a process's sweep reads at once each
@@ -393,6 +419,11 @@ request by request. After each answer, a read waits so that its GitHub time
 comes to about 18 seconds in each minute; two repositories of one owner that
 read at the same time aim at about 36 seconds of each minute of that
 installation's bulk GraphQL time, and a long request can take more in one minute.
+A request waits at most 20 seconds for its turn, and a request that did not go to GitHub is not tried
+again: that read of the repository ends with the error `wait for installation <id>'s GraphQL slot`,
+and the repository is read again five minutes after that read began. Where three or more repositories
+of one owner read at the same time, or other bulk reads of that installation hold their turns long,
+a request can reach that limit.
 A read of one repository may run for 6m30s and 0.5 s more for each open pull
 request Dispatch holds of it. The count of those pull requests has its own
 limit of 10 seconds; where Dispatch cannot count them in that time, the read

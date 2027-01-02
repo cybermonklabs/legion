@@ -49,6 +49,7 @@ func TestRecordsOfOthers(t *testing.T) {
 	t.Run("a kept answer", func(t *testing.T) { answerIsKept(t, r) })
 	t.Run("notices", func(t *testing.T) { noticeWithoutItsStream(t, r, r.open(t, client).Notices) })
 	t.Run("a cutoff", func(t *testing.T) { cutoffStands(t, r) })
+	t.Run("the number of a cutoff", func(t *testing.T) { cutoffIsRead(t, r) })
 	t.Run("open", func(t *testing.T) { openRefuses(t, r, client) })
 	t.Run("a stream that is away", func(t *testing.T) { refusalWritesItsLine(t, r) })
 }
@@ -151,8 +152,8 @@ func groupRecords(t *testing.T, r *rig, client *nats.Conn) {
 		"the rest was deleted":                  {small: small, rest: "-", fails: true},
 		"the small group has none":              {rest: rest},
 		"the small group was deleted":           {small: "-", rest: rest, fails: true},
-		"a later release wrote the small group": {small: `{"v":2}`, rest: rest},
-		"a later release wrote the rest":        {small: small, rest: `{"v":2,"side":"service"}`, want: roleservice.Groups{Small: service, InSmall: inSmall}},
+		"a later release wrote the small group": {small: `{"v":3}`, rest: rest},
+		"a later release wrote the rest":        {small: small, rest: `{"v":3,"side":"service"}`, want: roleservice.Groups{Small: service, InSmall: inSmall}},
 		"the small group is unreadable":         {small: rest, rest: rest, fails: true},
 		"the rest is unreadable":                {small: small, rest: small, fails: true},
 	} {
@@ -524,6 +525,18 @@ func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 		_, _, err := rolestore.Open(testwait.Context(t), client, r.calls, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
 		if err == nil || !strings.Contains(err.Error(), strings.TrimPrefix(stream, "KV_")) || !strings.Contains(err.Error(), why) {
 			t.Errorf("Open says %v, want an error that names %s and says %q", err, stream, why)
+		}
+		stores, _, err := rolestore.OpenLog(testwait.Context(t), client, r.calls, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
+		if err == nil {
+			_, _, err = rolestore.OpenNative(testwait.Context(t), stores, client, r.calls, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
+		}
+		set, unnamed := topology.ServersOf(stream)
+		if unnamed != nil {
+			t.Fatal(unnamed)
+		}
+		where := map[topology.ServerSet]string{topology.LogServers: "the servers of the log: ", topology.NativeServers: "the native servers: "}[set]
+		if err == nil || !strings.Contains(err.Error(), where) || set == topology.NativeServers && !rolestore.Unfit(err) {
+			t.Errorf("for %s OpenLog or OpenNative says %v, want an error that names %q, and a definite one for a store on the native servers", stream, err, where)
 		}
 	}
 	for stream, config := range rolestoretest.Configs() {

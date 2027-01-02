@@ -3,7 +3,7 @@ import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { DISPATCH_WRITE_RETRY, DispatchClient, type DispatchWriteRetry } from "../dispatch-http";
 
-const ISSUE_COMMENTS = "/api/v1/issues/DSP-1/comments";
+const ISSUE_COMMENTS = "/api/v2/issues/DSP-1/comments";
 
 const REFUSED = "http://127.0.0.1:1";
 
@@ -43,7 +43,7 @@ function keyedStore() {
         };
       }
       const input = (await request.json()) as { body: string };
-      const made = routeAnswer("POST /api/v1/issues/{key}/comments", {
+      const made = routeAnswer("POST /api/v2/issues/{key}/comments", {
         id: `comment-${comments.length + 1}`,
         issue_key: "DSP-1",
         body: input.body,

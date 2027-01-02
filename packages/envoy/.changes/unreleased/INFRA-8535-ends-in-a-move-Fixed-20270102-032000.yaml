@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  While a group of roles moves, the minute pass of the role service finishes the end of a message that was written
+  before: it deletes the message, and it tells the sender of a refusal or of an end by age. It left such a message
+  until the move was finished.
+time: 2027-01-02T03:20:00Z
+custom:
+  Issue: INFRA-8535
