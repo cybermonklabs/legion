@@ -75,15 +75,17 @@ func TestAServiceOfTheHubSignsInAsItsOwnTaskRole(t *testing.T) {
 			program, writer := containers[0], containers[1]
 			require.Equal(t, []string{"/usr/local/bin/" + row.program}, program.EntryPoint)
 
+			file := program.env(t)[row.tokenSetting]
+			token := filepath.Join(t.TempDir(), "token")
+			require.NoError(t, os.WriteFile(token, []byte("a-token"), 0o600))
 			var environ []string
 			for name, value := range program.env(t) {
-				environ = append(environ, name+"="+value)
+				environ = append(environ, name+"="+strings.ReplaceAll(value, file, token))
 			}
 			urls, err := row.natsURLs(environ)
 			require.NoError(t, err, "the program takes the environment it gets")
 			require.Equal(t, []string{hubServiceNATS}, urls)
 
-			file := program.env(t)[row.tokenSetting]
 			require.Equal(t, []string{"--audience", "fixture-nats-login", "--file", file}, writer.Command[:4])
 			require.True(t, writer.Essential)
 			require.Equal(t, path.Dir(file), program.MountPoints[0].ContainerPath)

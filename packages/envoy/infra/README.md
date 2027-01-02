@@ -321,13 +321,12 @@ It signs in to the hub as a task role of its own, which ECS alone can take on an
 Do these steps in this order:
 
 1. Make the stores with the hub's `topology` input: `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout`, `envoy_fanout_liveness` and `envoy_private_projects`.
-   The listener makes the log, `ENVOY_NOTIFICATIONS`.
-2. Set `syncAlways` on a hub with a single server, so that a power loss takes no stored mail.
-3. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<role>` and `fanout-answer/-/*=<role>`.
+   That input needs a hub of three servers, and the listener makes the log, `ENVOY_NOTIFICATIONS`.
+2. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<role>` and `fanout-answer/-/*=<role>`.
    The `<role>` is the ARN of `<namePrefix><component name>-task-role` under `iamPath`, so it is known before the role exists.
    The component's output `taskRoleArn` holds it.
-4. Update the auth service, and then the read service, as on Google.
-5. Deploy the component.
+3. Update the auth service, and then the read service, as on Google.
+4. Deploy the component.
 
 The inputs `image`, `natsUrls`, `natsAudience`, `instructionsFrom`, `quietCopies` and `replicas` are those of `gcp:Fanout`.
 One hub holds the log and the mailboxes, so there is no `nativeNatsUrls`.
