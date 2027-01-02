@@ -113,6 +113,11 @@ func newSidesRigOn(t *testing.T, config string, small, rest roles.Group) *sidesR
 	hub, url := testnats.StartConfig(t, config, []string{"-js"}, true)
 	cluster := &testnats.Cluster{Servers: []*testnats.Server{hub}}
 	rig := &sidesRig{serviceLogs: &logtest.Buffer{}}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the role service: %s", rig.serviceLogs)
+		}
+	})
 	rig.privateRig = newPrivateRigWith(t, privateRigOptions{
 		url: url, now: func() time.Time { return time.Now().Add(time.Duration(rig.listAge.Load())) },
 	})
