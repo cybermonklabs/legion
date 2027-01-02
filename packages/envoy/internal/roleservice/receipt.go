@@ -14,7 +14,7 @@ import (
 func (e *Engine) Receipt(ctx context.Context, by rolelease.Caller, ask native.RoleReceiptRequest) native.RoleEndAnswer {
 	return e.settle(ctx, by, ask, native.RoleCallVerbReceipt,
 		func(ctx context.Context, of rolemailbox.Name, r *reader, ends rolemailbox.Ender, ref rolemailbox.Ref) error {
-			_, err := e.mail.Confirm(ctx, of, r, ends, ref)
+			err := e.mail.Confirm(ctx, of, r, ends, ref)
 			return err
 		})
 }
@@ -23,7 +23,7 @@ func (e *Engine) Receipt(ctx context.Context, by rolelease.Caller, ask native.Ro
 func (e *Engine) Refuse(ctx context.Context, by rolelease.Caller, ask native.RoleRefuseRequest) native.RoleEndAnswer {
 	return e.settle(ctx, by, ask.RoleReceiptRequest, native.RoleCallVerbRefuse,
 		func(ctx context.Context, of rolemailbox.Name, r *reader, ends rolemailbox.Ender, ref rolemailbox.Ref) error {
-			_, err := e.mail.Refuse(ctx, of, r, ends, ref, loggedCase(ask.Reason))
+			err := e.mail.Refuse(ctx, of, r, ends, ref, loggedCase(ask.Reason))
 			return err
 		})
 }

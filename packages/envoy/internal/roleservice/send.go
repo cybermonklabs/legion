@@ -113,8 +113,7 @@ func (e *Engine) try(ctx context.Context, group Group, role rolelease.Role, m me
 				return rolelease.SendAnswer{}, false, err
 			}
 		}
-		heard := answer.Result != rolelease.SendRefused && answer.Result != rolelease.SendUnavailable
-		if recorded.EndedIn(in.Mailbox) && (heard || in.Found) {
+		if recorded.EndedIn(in.Mailbox) {
 			if err := e.finish(ctx, group, role, m); err != nil && taken {
 				return rolelease.SendAnswer{}, false, err
 			}
@@ -159,10 +158,8 @@ func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolele
 }
 
 func finds(in *rolelease.SendInput, role rolelease.Role, there rolemailbox.Copy) {
-	in.Found, in.There = true, wordsOf(role, there.Body)
-	if item, err := storedText(there.Body); err == nil {
-		in.ThereEventID = item.EventID
-	}
+	in.Found = true
+	in.ThereEventID, in.There = identityOf(role, there.Body)
 }
 
 func (e *Engine) finish(ctx context.Context, group Group, role rolelease.Role, m message) error {

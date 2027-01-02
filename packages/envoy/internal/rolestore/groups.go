@@ -271,7 +271,6 @@ func (s *groupStore) clock(ctx context.Context, bucket *Bucket) (time.Time, erro
 	return info.TimeStamp, nil
 }
 
-// record calls finds at the first value of key that a client wrote, before the store has said whether its records count.
 func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string, finds func()) (storedGroup, error) {
 	var newest, readAt, refusedAt uint64
 	var read roles.Group

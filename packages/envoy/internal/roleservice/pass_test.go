@@ -835,6 +835,38 @@ func TestAProcessTellsOfAnOldGapOnceOverAllItsConnections(t *testing.T) {
 	}
 }
 
+// An old gap costs no read of its role while no record says that its holder is there, since there can be one for
+// each role of a group. The holder is told once its record is back.
+func TestAPassReadsNothingOfAnOldGapWhoseHolderHasNoPresence(t *testing.T) {
+	s := newPassScene(t)
+	s.holder()
+	s.stores("reviewer", "m1")
+	s.passAt(rolelease.CopyAge)
+	before := len(s.world.Pushes())
+	s.startsProcess()
+	s.world.LosePresence()
+	s.world.Pass(10 * time.Minute)
+	s.pass()
+	var reads atomic.Int64
+	s.engine = s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name == "Leases.Read" || call.Name == "Presence.Read" {
+			reads.Add(1)
+		}
+		return do()
+	}))
+	s.world.Pass(time.Minute)
+	s.pass()
+	if told := len(s.world.Pushes()) - before; told != 0 || reads.Load() != 0 {
+		t.Errorf("without a record of the holder a pass makes %d reads, and the holder was told %d times, want none", reads.Load(), told)
+	}
+	for range 3 {
+		s.passAt(time.Minute)
+	}
+	if told := len(s.world.Pushes()) - before; told != 1 {
+		t.Errorf("the holder is told %d times once its record is back, want once", told)
+	}
+}
+
 // Two receipts of one copy land at once: both find its end recorded before either deletes it. The copy
 // counts once.
 func TestTwoReceiptsOfOneCopyCountItOnce(t *testing.T) {

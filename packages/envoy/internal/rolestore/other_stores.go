@@ -19,7 +19,6 @@ func askForStores(ctx context.Context, conn *nats.Conn, streams []string) []erro
 	for i, stream := range streams {
 		asked.Go(func() {
 			_, err := askStreamInfo(ctx, conn, stream)
-			// A hub without a role service has none of these streams, and each listener asks it every few seconds.
 			if !bus.BucketMissing(err) {
 				eventline.APIError("askForStores", "STREAM.INFO", err)
 			}

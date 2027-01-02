@@ -4196,11 +4196,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A message ends by its age also where a listener serves its role: it stays behind when the group of the role goes back, no holder reads it there, and its sender would never hear of it.
   There the service writes no lease, since the listener keeps the holders of its roles itself.
   While the move of a group is not finished, no message of its roles ends by its age, since a copy can lie on the other side and be read there.
+  A pass also leaves an end that stands already unfinished until then.
 
 - The push that tells a running holder of its mail leaves on the role service's login for calls (`natsgrant.RoleService`).
   The login that writes the stores (`natsgrant.RoleStorage`) has no right on the live subject of a session.
   It also tells of a gap where no mail waits: for 5 minutes after the gap was noted, and once for each gap of the last 72 hours that the process has told nobody of, since the process that noted it can have stopped before it pushed.
+  After those 5 minutes it reads such a role only where the holder has a presence record, by one list for all roles: a restore gives every role a gap at once, and reading each one every minute would take a large part of the minute and of the leader's time.
   What a process has told is shared by its connections (`roleservice.Signals`), so no new connection tells it again.
+  Two lost messages share one gap where the second end was decided, by its replica's clock, no later than the gap that the first one noted.
+  Two replicas' clocks can differ by 20 seconds, so a message that ends up to 20 seconds after another can leave the gap as it is: the holder still gets the pushes of those 5 minutes, and each page shows the earlier loss's time.
 
 - What a role's holder reads goes by the person behind its session (`member` in its token), not by the listener that stands before it.
   A session whose token lacks the word counts as a limited one: a word that is missing opens nothing.
@@ -4223,7 +4227,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Another text under the id of a message hears that the id is taken (`key_taken`), also once that message has ended, and one from Dispatch hears what became of the first.
   A copy of such a text that was stored after that end reaches no holder.
   Its sender hears `key_taken` only once that copy is gone, and `maybe_stored` until then: a loss of the outcomes would else hand out a text that was refused.
-  Once a mailbox is lost, the id of a message that lay there stays taken for other words: a new mailbox can give a copy the number of a lost one, and a late receipt could then confirm a text that nobody read.
+  Once a mailbox is lost, the id of a message that lay there stays taken for other words of each sender but Dispatch: a new mailbox can give a copy the number of a lost one, and a late receipt could then confirm a text that nobody read.
+  For Dispatch one id is one message whatever its words, so its next try is stored in the new mailbox, and a late receipt or refusal of the lost copy can end it.
 
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.
@@ -4242,11 +4247,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Which side serves a role is such a thing too: a service without its stores hands no send to a listener, and a new process takes no request before it has opened them.
 
 - Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the outcome of an end before its notice, its gap and the delete.
-  The next try of the caller, a repeat of the send, the first pass of a process and each pass in the last hour before a copy's 72 hours are over finish what is missing, so a role message can come twice and never ends in silence.
+  The next try of the caller, a repeat of the send, the first pass of an engine and each pass in the last hour before a copy's 72 hours are over finish what is missing, so a role message can come twice and never ends in silence.
   That rests on a pass in that hour, because the outcome, and with it the end, is kept for 72 hours after it was written.
   A copy that cannot be deleted for 72 hours after its end is told again, under the same notice id, and notes a second gap.
 
 - Each release reads only outcomes with its own fields, and an outcome that another release wrote is unreadable to it.
+  The digest of the words and the event id alone can be missing: then nobody knows them, and another text under that id hears the answer of the first.
   A repeat of such a send hears that nobody can say, and the copy cannot end until the outcome is 72 hours old.
   A read passes over that copy, since nobody can say how it ended, and hands out the other messages of the role.
   So all replicas of the role service run releases with the same fields of the outcome.
@@ -4287,6 +4293,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each stream says in its metadata which one it is and of how many, and the service serves no role from a stream with another count, since mail that waits would not be found.
 
 - A minute pass lists all waiting mail and reads only the copies that it does not know yet and those that are 72 hours old, since a copy never changes.
+  It reads the outcome of each waiting copy once for each engine, and at each pass in the last hour of its 72 hours, since an end can stand whose copy was not deleted.
   The clean-up of the leases and the links reads all of them, so it runs once an hour for each process (`roleservice.Signals`) and not once for each new engine.
 
 - The role service serves no role on a connection that the hub never ends, or ends later than `natsgrant.MailLoginLife`.

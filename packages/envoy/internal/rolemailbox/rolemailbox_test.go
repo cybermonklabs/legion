@@ -156,6 +156,7 @@ func TestPage(t *testing.T) {
 		name  string
 		put   string
 		see   map[rolemailbox.ID]rolemailbox.Answer
+		fails map[string]error
 		bytes int
 		after uint64
 		ids   string
@@ -173,6 +174,10 @@ func TestPage(t *testing.T) {
 			see: map[rolemailbox.ID]rolemailbox.Answer{"aa": rolemailbox.No, "bb": rolemailbox.Unknown}, next: 1, more: true},
 		{name: "the next copy is one that nobody can judge", put: "aa bb cc", after: 1,
 			see: map[rolemailbox.ID]rolemailbox.Answer{"bb": rolemailbox.Unknown}, err: rolemailbox.ErrTryAgain},
+		{name: "a copy whose end cannot be read now ends the page too", put: numbered(1, 3),
+			fails: map[string]error{"stands 002": errOwner}, ids: "001", next: 1, more: true},
+		{name: "the next copy is one whose end cannot be read now", put: "aa bb cc", after: 1,
+			fails: map[string]error{"stands bb": errOwner}, err: rolemailbox.ErrTryAgain},
 		{name: "the bytes of a page", put: "aa bb cc", bytes: 4, ids: "aa bb", next: 2, more: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -184,7 +189,7 @@ func TestPage(t *testing.T) {
 			if row.bytes > 0 {
 				f.PageBytes = row.bytes
 			}
-			page, err := f.Page(t.Context(), inbox, &owner{see: row.see}, &owner{}, row.after)
+			page, err := f.Page(t.Context(), inbox, &owner{see: row.see}, &owner{fails: row.fails}, row.after)
 			var ids []string
 			for _, c := range page.Copies {
 				ids = append(ids, string(c.Body))
@@ -231,9 +236,9 @@ func TestEndings(t *testing.T) {
 		f.put(t, inbox, "b", "x")
 		o := &owner{still: func(rolemailbox.ID) bool { return f.ids(t) == "a b" }}
 		row.change(f, o, &ref)
-		ended, err := f.Refuse(t.Context(), inbox, o, o, ref, "no form for it")
-		if left := f.ids(t); ended != (left == "b") || !errors.Is(err, row.err) || left != row.left {
-			t.Errorf("%s: ended %t, %v, with %q left; want %v and %q", row.name, ended, err, left, row.err, row.left)
+		err := f.Refuse(t.Context(), inbox, o, o, ref, "no form for it")
+		if left := f.ids(t); len(f.ended) == 1 != (left == "b") || !errors.Is(err, row.err) || left != row.left {
+			t.Errorf("%s: ended %+v, %v, with %q left; want %v and %q", row.name, f.ended, err, left, row.err, row.left)
 		}
 		if log := strings.Join(o.log, ", "); log != row.log {
 			t.Errorf("%s: the owner heard %q, want %q", row.name, log, row.log)
@@ -241,8 +246,8 @@ func TestEndings(t *testing.T) {
 	}
 	f := newFixture()
 	ref := f.put(t, inbox, "a", "x")
-	if ended, err := f.Confirm(t.Context(), inbox, &owner{}, &owner{}, ref); !ended || err != nil || f.ids(t) != "" {
-		t.Errorf("a receipt: %t, %v, with %q left", ended, err, f.ids(t))
+	if err := f.Confirm(t.Context(), inbox, &owner{}, &owner{}, ref); len(f.ended) != 1 || !f.ended[0].Confirmed || err != nil || f.ids(t) != "" {
+		t.Errorf("a receipt: ended %+v, %v, with %q left", f.ended, err, f.ids(t))
 	}
 }
 
@@ -303,8 +308,8 @@ func TestTheFirstEndOfACopyStandsAndAPageHidesACopyItsAgeMayEnd(t *testing.T) {
 		t.Errorf("once another clock may end them, a page gives %d copies up to %d, %v", len(page.Copies), page.Next, err)
 	}
 
-	if ended, err := f.Confirm(t.Context(), inbox, o, o, old); ended || err != nil {
-		t.Errorf("a receipt of a copy whose age ended it first: %t, %v", ended, err)
+	if err := f.Confirm(t.Context(), inbox, o, o, old); err != nil {
+		t.Errorf("a receipt of a copy whose age ended it first: %v", err)
 	}
 	f.now = f.now.Add(2 * f.Skew)
 	if unreadable, err := f.Expire(t.Context(), inbox, o); unreadable != 0 || err != nil {
@@ -425,8 +430,8 @@ func TestWaiting(t *testing.T) {
 	}
 	end := func(ref rolemailbox.Ref) {
 		t.Helper()
-		if ended, err := f.Confirm(t.Context(), inbox, &owner{}, &owner{}, ref); !ended || err != nil {
-			t.Fatalf("confirm %s: %t, %v", ref.ID, ended, err)
+		if err := f.Confirm(t.Context(), inbox, &owner{}, &owner{}, ref); err != nil {
+			t.Fatalf("confirm %s: %v", ref.ID, err)
 		}
 		store.reads()
 	}
@@ -559,8 +564,8 @@ func TestACopyThatWasStoredAgainComesAtItsNewPlace(t *testing.T) {
 	a := f.put(t, inbox, "a", "old")
 	f.put(t, inbox, "b", "b")
 	f.page(t, inbox, 0)
-	if ended, err := f.Confirm(t.Context(), inbox, &owner{}, &owner{}, a); !ended || err != nil {
-		t.Fatalf("a receipt: %t, %v", ended, err)
+	if err := f.Confirm(t.Context(), inbox, &owner{}, &owner{}, a); err != nil {
+		t.Fatalf("a receipt: %v", err)
 	}
 	f.put(t, inbox, "a", "new")
 	if got := f.page(t, inbox, 0); got != "b new, next 3, more false" {

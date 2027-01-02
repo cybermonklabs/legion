@@ -108,17 +108,23 @@ type toldGaps struct {
 	of map[rolelease.Role]time.Time
 }
 
-func (t *toldGaps) last(role rolelease.Role) time.Time {
-	t.Lock()
-	defer t.Unlock()
-	return t.of[role]
+func (s *Signals) gapTold(role rolelease.Role) time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	s.told.Lock()
+	defer s.told.Unlock()
+	return s.told.of[role]
 }
 
-func (t *toldGaps) note(role rolelease.Role, gap, now time.Time) {
-	t.Lock()
-	defer t.Unlock()
-	maps.DeleteFunc(t.of, func(_ rolelease.Role, at time.Time) bool { return now.Sub(at) >= rolelease.CopyAge })
-	t.of[role] = gap
+func (s *Signals) tellsGap(role rolelease.Role, gap, now time.Time) {
+	if s == nil {
+		return
+	}
+	s.told.Lock()
+	defer s.told.Unlock()
+	maps.DeleteFunc(s.told.of, func(_ rolelease.Role, at time.Time) bool { return now.Sub(at) >= rolelease.CopyAge })
+	s.told.of[role] = gap
 }
 
 func (s *Signals) endedBy(end rolemailbox.End) {

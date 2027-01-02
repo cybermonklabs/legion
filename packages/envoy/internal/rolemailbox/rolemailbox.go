@@ -130,8 +130,6 @@ type End struct {
 	At        time.Time
 }
 
-func (e End) sameAs(o End) bool { return e.Confirmed == o.Confirmed && e.Expired == o.Expired }
-
 // Answer is an owner's word. The zero value refuses nothing and ends nothing.
 type Answer uint8
 
@@ -336,18 +334,16 @@ func (b *Box) Page(ctx context.Context, of Name, r Reader, e Ender, after uint64
 	late := b.Now().Add(2 * b.Skew)
 judge:
 	for i, c := range copies {
-		answer := No
+		answer, unread := No, error(nil)
 		if c.Sequence > 0 && !b.due(c.First, late) {
 			answer = r.MaySee(ctx, c)
 		}
 		if answer == Yes {
 			switch _, ended, err := e.Stands(ctx, c.Ref); {
-			case errors.Is(err, ErrUnreadable):
+			case errors.Is(err, ErrUnreadable), err == nil && ended:
 				answer = No
 			case err != nil:
-				return Page{}, fmt.Errorf("%w: the end of copy %s: %w", ErrTryAgain, c.ID, err)
-			case ended:
-				answer = No
+				answer, unread = Unknown, fmt.Errorf("the end of copy %s: %w", c.ID, err)
 			}
 		}
 		switch answer {
@@ -361,7 +357,7 @@ judge:
 		case No:
 		default:
 			if page.Next == after {
-				return Page{}, fmt.Errorf("%w: nobody can say whether the reader may see copy %s", ErrTryAgain, c.ID)
+				return Page{}, fmt.Errorf("%w: %w", ErrTryAgain, cmp.Or(unread, fmt.Errorf("nobody can say whether the reader may see copy %s", c.ID)))
 			}
 			page.More = true
 			break judge
@@ -588,54 +584,50 @@ func (b *Box) check(subject string, sequence uint64) {
 	}
 }
 
-// Confirm ends a copy by its receipt. It is true only where the receipt decides the end: where an end of
-// its age or a refusal stands already, it finishes that end instead. It is false without an error for a
-// copy that is gone, and for one that the reader may not see, which stays.
-func (b *Box) Confirm(ctx context.Context, of Name, r Reader, e Ender, c Ref) (ended bool, err error) {
+// Confirm ends a copy by its receipt. Where an end of its age or a refusal stands already, it finishes that
+// end instead. It does nothing for a copy that is gone, and for one that the reader may not see, which stays.
+func (b *Box) Confirm(ctx context.Context, of Name, r Reader, e Ender, c Ref) error {
 	return b.settle(ctx, of, r, e, c, End{Confirmed: true})
 }
 
 // Refuse ends a copy that its reader can never take, and tells its sender. It answers as Confirm.
-func (b *Box) Refuse(ctx context.Context, of Name, r Reader, e Ender, c Ref, why string) (ended bool, err error) {
+func (b *Box) Refuse(ctx context.Context, of Name, r Reader, e Ender, c Ref, why string) error {
 	return b.settle(ctx, of, r, e, c, End{Reason: why})
 }
 
-func (b *Box) settle(ctx context.Context, of Name, r Reader, e Ender, c Ref, how End) (bool, error) {
+func (b *Box) settle(ctx context.Context, of Name, r Reader, e Ender, c Ref, how End) error {
 	if err := r.MayAct(ctx); err != nil {
-		return false, err
+		return err
 	}
 	subject, err := subjectOf(of, c.ID)
 	if err != nil {
-		return false, err
+		return err
 	}
 	stored, err := b.Store.Read(ctx, subject)
 	if err == nil && stored.Sequence == c.Sequence {
 		switch r.MaySee(ctx, stored) {
 		case Yes:
-			var stands End
-			if stands, err = b.end(ctx, e, subject, stored, how); err == nil {
-				return stands.sameAs(how) && stands.Sequence == stored.Sequence, nil
-			}
+			err = b.end(ctx, e, subject, stored, how)
 		case No:
 		default:
 			err = fmt.Errorf("%w: nobody can say whether the reader may see copy %s", ErrTryAgain, c.ID)
 		}
 	}
 	if errors.Is(err, ErrGone) {
-		return false, nil
+		return nil
 	}
-	return false, err
+	return err
 }
 
-func (b *Box) end(ctx context.Context, e Ender, subject string, c Copy, how End) (End, error) {
+func (b *Box) end(ctx context.Context, e Ender, subject string, c Copy, how End) error {
 	stands, err := e.Decide(ctx, c, how)
 	switch {
 	case errors.Is(err, ErrGone):
-		return End{}, err
+		return err
 	case err != nil:
-		return End{}, fmt.Errorf("%w: the end of copy %s was not recorded: %w", ErrTryAgain, c.ID, err)
+		return fmt.Errorf("%w: the end of copy %s was not recorded: %w", ErrTryAgain, c.ID, err)
 	}
-	return stands, b.finish(ctx, e, subject, c, stands)
+	return b.finish(ctx, e, subject, c, stands)
 }
 
 func (b *Box) finish(ctx context.Context, e Ender, subject string, c Copy, stands End) error {
@@ -731,8 +723,7 @@ func (b *Box) expire(ctx context.Context, e Ender, subject string, now time.Time
 	case !b.due(c.First, now):
 		return b.finishStanding(ctx, e, subject, c)
 	}
-	_, err = b.end(ctx, e, subject, c, End{Expired: true})
-	return err
+	return b.end(ctx, e, subject, c, End{Expired: true})
 }
 
 func (b *Box) due(first, now time.Time) bool { return !now.Before(first.Add(b.MaxAge)) }
