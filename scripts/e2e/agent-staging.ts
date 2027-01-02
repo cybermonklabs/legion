@@ -2051,8 +2051,8 @@ async function selfTest() {
   };
   await settled();
   const notice = { at: 1, to: "t", key: "k", text: "no final answer yet", payload: { a: 1 } };
-  const before = [{ ...notice, status: 200 }, { ...notice, text: "done", status: 200 }];
-  same("a copy of a notice", copyOf(before, "final answer"), {
+  const earlier = [{ ...notice, status: 200 }, { ...notice, text: "done", status: 200 }];
+  same("a copy of a notice", copyOf(earlier, "final answer"), {
     topic: "t",
     message: "no final answer yet",
     payload: '{"a":1}',
