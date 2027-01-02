@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -1487,7 +1488,7 @@ func cutOthersRead(t *testing.T, group json.RawMessage) cutOthers {
 
 func cutExpectedAbsent(t *testing.T, served *api.ServerForTest, cut asof.Cut, page displaymodel.SearchResponse) string {
 	t.Helper()
-	answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: httptest.NewRecorder(), Route: cutSearchRoute, Absent: testserver.DeclaredAbsent(cutSearchRoute), Cut: cut, Misnamed: requestkit.MisnamedAbsentForTest})
+	answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: httptest.NewRecorder(), Route: cutSearchRoute, Absent: apptest.TableRoute(t, cutSearchRoute).AbsentFields, Cut: cut, Misnamed: requestkit.MisnamedAbsentForTest})
 	ctx := asof.WithLeaver(asof.WithCut(t.Context(), cut), core.PastAnswerLeaveFuncForTest(answer))
 	if err := searchkit.LeaveOutAsksAtTheCutForTest(ctx, api.ServerDepsForTest(served).Store.Pool, page.Results, searchkit.PageItemsAsksForTest(page.Results), false); err != nil {
 		t.Fatalf("read the asks of main's page at the cut: %v", err)
