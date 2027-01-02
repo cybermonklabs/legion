@@ -301,7 +301,7 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 			_, err := tx.Exec(ctx, `delete from processed_events where source = $1 and event_id = $2`, unsavedBeganSource, event)
 			return err
 		}
-		if len(together) > unsavedArchitectsHear {
+		if len(together) >= unsavedArchitectsHear {
 			kind = record.OutboxKindControllerNotice
 			held, kept, err = u.keepForController(ctx, tx, issue, event, together, unsaved)
 			if held {
