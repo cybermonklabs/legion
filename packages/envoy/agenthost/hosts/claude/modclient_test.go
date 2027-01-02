@@ -2,6 +2,7 @@ package claude
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -99,6 +100,7 @@ type modClient struct {
 	path     string
 	batches  int
 	polls    int
+	pollWait time.Duration
 }
 
 func newMod(t *testing.T, instance, path string) *modClient {
@@ -164,7 +166,7 @@ func (c *modClient) post(route string, body any, number *int) reply {
 	}
 	wait := 2 * time.Second
 	if route == mod.RouteRequests {
-		wait = 4 * testHold
+		wait = cmp.Or(c.pollWait, 4*testHold)
 	}
 	return ask(c.t, c.path, http.MethodPost, route, header, text, wait)
 }
