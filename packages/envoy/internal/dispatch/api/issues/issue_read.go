@@ -302,6 +302,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 	if err := projection.Apply(ctx, s.Deps.Store.Pool, false); err != nil {
 		return IssueRead{}, err
 	}
+	core.NameNeedsOnce(ctx, &read.Issue.BlockedBy)
 	if err := withoutUnseenPlanNeeds(ctx, s.Deps.Store.Pool, read.PlanNeeds, read.PlanNeededBy); err != nil {
 		return IssueRead{}, err
 	}

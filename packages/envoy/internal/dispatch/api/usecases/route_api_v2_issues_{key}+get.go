@@ -32,9 +32,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"issue, the waiting task's key and the need as that plan stores it, sorted by issue then task, [] when none; " +
 			"plan_needs, the stored qualified plan needs of this issue's selected task-form plan into other issues, as " +
 			"{issue, task, reference}, the issue needed, the waiting task's key and the need as stored, sorted by issue " +
-			"then task, [] when none. The issue's own needs is every issue that it needs, done ones included, and its " +
-			"blocked_by is the same list under an older name. Both hold issue links alone: a plan need is in neither of them nor in " +
-			"blocks. plan_needs and plan_needed_by leave out a need whose other issue the caller cannot see; " +
+			"then task, [] when none. The issue's own needs is every issue that it needs, done ones included. " +
+			"It holds issue links alone: a plan need is neither in it nor in blocks. plan_needs and plan_needed_by leave out a need whose other issue the caller cannot see; " +
 			"comment_count, how many comments GET /api/v2/issues/{key}/comments lists with no " +
 			"artifact=, 0 when it holds none; progress, {tasks, children}: its spec's task-list items (`- [ ]` and " +
 			"`- [x]`, nested lists included) and its direct children that the caller can see, each as {done, total} and null when it has none; " +

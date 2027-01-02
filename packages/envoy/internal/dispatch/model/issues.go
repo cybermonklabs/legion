@@ -59,7 +59,7 @@ type Issue struct {
 	Rank             string   `json:"rank"`
 	Labels           []string `json:"labels"`
 	Parent           *string  `json:"parent"`
-	BlockedBy        []string `json:"blocked_by"`
+	BlockedBy        []string `json:"blocked_by,omitzero"`
 	Needs            []string `json:"needs"`
 	IssueEligibility
 	Advances               []IssueAdvance  `json:"advances"`
@@ -192,8 +192,9 @@ const IssueEventCauseRank = "rank"
 // see it gets neither.
 const IssueEventCauseStatus = "status"
 
-// NormalizeIssueDependencies derives both response spellings from the stored blocked_by list.
-// An issue with no stored dependencies answers two empty arrays, never null.
+// NormalizeIssueDependencies derives both response spellings from the stored blocked_by list, which
+// an answer of /api/v2 leaves out (core.NameNeedsOnce). An issue with no stored dependencies has two
+// empty lists, never nil.
 func NormalizeIssueDependencies(blockedBy, needs *[]string) {
 	if *blockedBy == nil {
 		*blockedBy = []string{}

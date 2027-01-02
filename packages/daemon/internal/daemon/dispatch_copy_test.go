@@ -360,7 +360,7 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 
 func boardSummary(key, status string, seq int64, labels []string, rank string, blockedBy ...string) map[string]any {
 	return map[string]any{"key": key, "title": key, "status": status, "rank": rank, "labels": labels, "parent": nil,
-		"blocked_by": append([]string{}, blockedBy...), "last_seq": seq, "claim": nil, "resolved_repo": "acme/widgets"}
+		"needs": append([]string{}, blockedBy...), "last_seq": seq, "claim": nil, "resolved_repo": "acme/widgets"}
 }
 
 func boardIssue(key, status string, seq int64, labels []string, rank string, blockedBy ...string) map[string]any {

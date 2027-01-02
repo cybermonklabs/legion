@@ -1039,7 +1039,7 @@ func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 		}
 		writeJSON(t, w, map[string]any{
 			"key": "LEGION-4", "title": "Widget", "status": "in_progress", "parent": "LEGION-1", "rank": "B", "labels": []string{"Legion"},
-			"last_seq": 12, "resolved_repo": "acme/widgets", "blocked_by": []string{"LEGION-2"}, "claim": nil,
+			"last_seq": 12, "resolved_repo": "acme/widgets", "needs": []string{"LEGION-2"}, "claim": nil,
 			"advice": map[string]any{"suggestions": []any{}},
 		})
 	}))
@@ -1052,34 +1052,6 @@ func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 	if written.Key != "LEGION-4" || written.Status != "in_progress" || written.LastSeq != 12 || written.Parent == nil || *written.Parent != "LEGION-1" ||
 		!written.HandedOver || written.ResolvedRepo != "acme/widgets" || len(written.BlockedBy) != 1 || written.Claim != nil || written.ClaimUnread {
 		t.Fatalf("written issue = %#v, want LEGION-4 as the PATCH answered it, at sequence 12", written)
-	}
-}
-
-func TestAnIssuesAnswerSaysWhatTheIssueNeedsUnderEitherName(t *testing.T) {
-	for _, tc := range []struct {
-		answer string
-		want   []string
-	}{
-		{`{"needs":["ACME-2"]}`, []string{"ACME-2"}},
-		{`{"needs":["ACME-2"],"blocked_by":["ACME-2"]}`, []string{"ACME-2"}},
-		{`{"needs":[],"blocked_by":["ACME-3"]}`, []string{}},
-		{`{"blocked_by":["ACME-3"]}`, []string{"ACME-3"}},
-		{`{"blocked_by":[]}`, []string{}},
-		{`{}`, nil},
-	} {
-		var row issueSummaryResponse
-		var issue issueResponse
-		var tree TreeIssue
-		for _, into := range []any{&row, &issue, &tree} {
-			if err := json.Unmarshal([]byte(tc.answer), into); err != nil {
-				t.Fatalf("read %s: %v", tc.answer, err)
-			}
-		}
-		for reader, got := range map[string][]string{"a list's row": row.summary().BlockedBy, "an issue": issue.issue().BlockedBy, "a tree's issue": tree.NeededIssues()} {
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("%s read from %s needs %#v, want %#v", reader, tc.answer, got, tc.want)
-			}
-		}
 	}
 }
 

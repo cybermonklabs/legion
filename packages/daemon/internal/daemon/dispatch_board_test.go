@@ -875,7 +875,7 @@ func (b *liveDispatch) issueBody(key string) map[string]any {
 		maps.Copy(body, issue.priority.fields())
 	}
 	if issue.blockedBy != nil {
-		body["blocked_by"] = slices.Clone(issue.blockedBy)
+		body["needs"], body["blocked_by"] = slices.Clone(issue.blockedBy), slices.Clone(issue.blockedBy)
 	}
 	if issue.primary != "" {
 		body["primary_artifact_id"] = issue.primary

@@ -119,7 +119,6 @@ describe("issue blocker add and remove", () => {
   test("add sends one PATCH of needs_add and the actor, and prints the list, the keys added and the keys it held", async () => {
     answer = {
       needs: ["ACME-2", "ACME-3", "ACME-4"],
-      blocked_by: ["ACME-2", "ACME-3", "ACME-4"],
       needs_change: { added: ["ACME-2"], removed: [] },
     };
 
@@ -143,7 +142,6 @@ describe("issue blocker add and remove", () => {
   test("remove sends one PATCH of needs_remove and the actor, and prints the list, the keys removed and the keys it did not hold", async () => {
     answer = {
       needs: ["ACME-2"],
-      blocked_by: ["ACME-2"],
       needs_change: { added: [], removed: ["ACME-3"] },
     };
 
@@ -166,7 +164,7 @@ describe("issue blocker add and remove", () => {
 
   // If this test fails because it is brittle, delete it.
   test("a write that changes no link prints none changed, and a list left empty as none", async () => {
-    answer = { needs: [], blocked_by: [], needs_change: { added: [], removed: [] } };
+    answer = { needs: [], needs_change: { added: [], removed: [] } };
 
     const { code, stdout } = await run([...REMOVE, "--blocked-by", "ACME-2"]);
 
@@ -174,19 +172,6 @@ describe("issue blocker add and remove", () => {
     expect(stdout.split("\n")[0]).toBe(
       "ACME-1: blocked by none; removed none; not blocked by ACME-2"
     );
-  });
-
-  test("the list is the answer's needs where it holds one", async () => {
-    answer = {
-      blocked_by: [],
-      needs: ["ACME-2", "ACME-5"],
-      needs_change: { added: ["ACME-5"], removed: [] },
-    };
-
-    const { code, stdout } = await run([...ADD, "--blocked-by", "ACME-5"]);
-
-    expect(code, stdout).toBe(0);
-    expect(stdout.split("\n")[0]).toBe("ACME-1: blocked by ACME-2, ACME-5; added ACME-5");
   });
 });
 

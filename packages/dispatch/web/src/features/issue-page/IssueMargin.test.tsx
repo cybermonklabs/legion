@@ -1032,26 +1032,6 @@ test("Escape on the blocked-by Save or Cancel closes its editor alone, with the 
   }
 });
 
-test("the issues an issue waits on are drawn from its needs, and from blocked_by where it holds no needs", async () => {
-  const { getIssue, restore } = stubIssueApi();
-  const { queryClient, unmount } = renderDetails();
-
-  try {
-    await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) });
-    drawIssue(getIssue, queryClient, { ...issue, blocked_by: null, needs: ["CORE-2"] });
-    await screen.findByRole("button", { name: blockedByControlName("CORE-1", 1) });
-    within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", { name: "CORE-2" });
-
-    drawIssue(getIssue, queryClient, { ...issue, blocked_by: ["CORE-3"], needs: null });
-    await waitFor(() =>
-      within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", { name: "CORE-3" })
-    );
-  } finally {
-    unmount();
-    restore();
-  }
-});
-
 test("leaving the blocked-by editor gives the focus back to its Add or Edit", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();

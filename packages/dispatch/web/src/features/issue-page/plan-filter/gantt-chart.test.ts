@@ -177,7 +177,7 @@ const CAPTURED_NOW = Date.parse("2026-11-30T14:00:00Z");
 /** One issue as an issue listing row gives it to `issueRows`: open and blocked by nothing, unless
  *  `extra` says otherwise. */
 function issue(key: string, extra: Partial<GanttIssue> = {}): GanttIssue {
-  return { blocked_by: [], closed_at: null, key, title: `Issue ${key}`, ...extra };
+  return { needs: [], closed_at: null, key, title: `Issue ${key}`, ...extra };
 }
 
 /** The chart over `rows` in `planOrder`'s order, at `NOW` in Los Angeles with 12 ticks allowed and
@@ -278,7 +278,7 @@ const blockOf = (label: string): string => label.toLowerCase();
 function asIssues(sketches: readonly Sketch[]): readonly GanttRow[] {
   return issueRows(
     sketches.map((one) => ({
-      blocked_by: (one.blockedBy ?? []).map(issueKey),
+      needs: (one.blockedBy ?? []).map(issueKey),
       closed_at: one.end === undefined ? null : clock(one.end),
       key: issueKey(one.label),
       title: one.label,
@@ -350,13 +350,13 @@ function bothCharts(sketches: readonly Sketch[]): readonly GanttLayout[] {
 }
 
 // R1: each adapter's rows carry the key, the label, the estimate, the actual times and the
-// dependencies: an issue's `blocked_by` keys, and the tasks a plan task needs.
+// dependencies: an issue's `needs` keys, and the tasks a plan task needs.
 test("rows of both adapters carry their key, label, estimate, times and dependencies", () => {
   expect(
     issueRows(
       [
         issue("CORE-5", {
-          blocked_by: ["CORE-3"],
+          needs: ["CORE-3"],
           closed_at: clock("18:00"),
           title: "Ship the chart",
         }),
@@ -513,13 +513,13 @@ test("each adapter given the same input twice answers equal rows", () => {
   }
 });
 
-test("issue rows that carry `blocked_by`", () => {
+test("issue rows that carry `needs`", () => {
   const layout = chartOf(
     issueRows(
       [
         issue("CORE-1", { title: "Y" }),
-        issue("CORE-2", { blocked_by: undefined, needs: ["CORE-1"], title: "X" }),
-        issue("CORE-3", { blocked_by: ["CORE-1"], title: "W" }),
+        issue("CORE-2", { needs: ["CORE-1"], title: "X" }),
+        issue("CORE-3", { needs: ["CORE-1"], title: "W" }),
       ],
       new Map([
         ["CORE-1", { estimate: 60 }],
@@ -662,7 +662,7 @@ test("X blocked by an open issue row", () => {
     issueRows(
       [
         issue("CORE-9", { title: "The open issue" }),
-        issue("CORE-X", { blocked_by: ["CORE-9"], title: "X" }),
+        issue("CORE-X", { needs: ["CORE-9"], title: "X" }),
       ],
       new Map([["CORE-X", { estimate: 30 }]])
     )
@@ -720,7 +720,7 @@ test("an issue row with a close and no start draws no shape and no arrow", () =>
     issueRows(
       [
         issue("CORE-9", { closed_at: clock("18:00"), title: "The closed issue" }),
-        issue("CORE-X", { blocked_by: ["CORE-9"], title: "X" }),
+        issue("CORE-X", { needs: ["CORE-9"], title: "X" }),
       ],
       new Map([["CORE-X", { estimate: 30 }]])
     )

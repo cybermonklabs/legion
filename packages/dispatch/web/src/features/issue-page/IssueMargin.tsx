@@ -61,7 +61,6 @@ import { IssuePins } from "./IssuePins";
 import { IssueRouteControl } from "./IssueRouteControl";
 import { useMarginDrawer, useMarginDrawsSlot } from "./margin-slot";
 import { NoTooltips, PAGE_WORDS } from "./NoTooltips";
-import { neededIssues } from "./needed-issues";
 import { PageButton } from "./PageButton";
 import { authorText, pageChrome } from "./page-structure";
 import {
@@ -198,7 +197,7 @@ export function IssueMarginPanel({
   const issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
   const reading = useMarginDrawer()?.open === true;
   const readingDevelopment = reading && sections.isOpen("development");
-  const blockers = neededIssues(issue);
+  const blockers = issue.needs ?? [];
   const queryClient = useQueryClient();
   const blockerRead = referenceTargetsQuery(
     blockers.map((key) => buildDispatchReference({ key, kind: "issue" }))

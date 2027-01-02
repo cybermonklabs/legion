@@ -157,16 +157,16 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"sort=-closed_at alike. created is fixed: an issue that matches the filters, and that "+
 	"the reader may see, from the first page to the last comes exactly once. status, rank and closed_at are moving: an issue whose "+
 	"status, rank, close or place in the board order changes during the read can come twice or not at all. "+
-	"Each is one row: its own fields (%s; needs, every issue that it needs, done ones included; and blocked_by, the same list "+
-	"under an older name), last_event_id (the id of the issue's newest event, null with none), "+
+	"Each is one row: its own fields (%s; and needs, every issue that it needs, done ones "+
+	"included), last_event_id (the id of the issue's newest event, null with none), "+
 	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. To its reader a row's parent is null where "+
 	"the reader may not see it, so the row reads as a root; its route reads no_holder where the reader may not see "+
 	"the session that it reaches or the project of its role, which route_status= reads alike; of such a session that holds its claim, last_seen "+
 	"is null, holder_state is gone and takeable_at is now if the claim can be taken now, and else holder_state is "+
-	"unknown; blocked_by and needs list only the blockers the reader may "+
-	"see; progress counts only the children it may see; resolved_priority is the priority the row resolves to "+
+	"unknown; needs lists only the blockers the reader may see; "+
+	"progress counts only the children it may see; resolved_priority is the priority the row resolves to "+
 	"whatever project the issue it comes from, or any issue between, is in, which priority= reads alike, and "+
 	"priority_from is null where the reader may not see the project of the issue it names; and advances lists no "+
 	"entry inherited from, or through, an issue the reader may not see, which advances= and own= read alike (none "+

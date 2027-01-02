@@ -22,15 +22,18 @@ func (s *Server) WriteStatusChangeAnswer(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *Server) projectStatusChange(ctx context.Context, named string, issue *model.Issue, changed []core.StatusChangeEntry) []core.StatusChangeEntry {
-	if core.ContextAPIVersion(ctx) == core.ApiV1 {
-		if issue != nil {
-			issue.IssueEligibility = model.IssueEligibility{}
+	answered := []*model.Issue{issue}
+	for _, entry := range changed {
+		answered = append(answered, entry.Issue)
+	}
+	for _, each := range answered {
+		if each == nil {
+			continue
 		}
-		for _, entry := range changed {
-			if entry.Issue != nil {
-				entry.Issue.IssueEligibility = model.IssueEligibility{}
-			}
+		if core.ContextAPIVersion(ctx) == core.ApiV1 {
+			each.IssueEligibility = model.IssueEligibility{}
 		}
+		core.NameNeedsOnce(ctx, &each.BlockedBy)
 	}
 	if (issue == nil && len(changed) == 0) || !core.ViewerHidesRows(ctx) {
 		return changed

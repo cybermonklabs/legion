@@ -12,7 +12,6 @@ import { compareTimestamps } from "../../../lib/timestamps";
 import { drawnLine, firstLineOf } from "../first-line";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import { nodeWords, type TreeNode } from "../issue-tree";
-import { neededIssues } from "../needed-issues";
 import { PLAN_WORDS } from "../page-words";
 import { type GanttRow, neededIds } from "./plan-order";
 
@@ -48,7 +47,6 @@ export function estimateWords(minutes: number): string {
 }
 
 export interface GanttIssue {
-  readonly blocked_by?: readonly string[] | null;
   readonly closed_at: string | null;
   readonly key: string;
   readonly needs?: readonly string[] | null;
@@ -67,7 +65,7 @@ export function issueRows(
   return issues.map((issue) => {
     const held = times.get(issue.key);
     return {
-      dependsOn: neededIssues(issue),
+      dependsOn: issue.needs ?? [],
       ...(issue.closed_at === null ? {} : { end: Date.parse(issue.closed_at) }),
       ...(held?.estimate === undefined ? {} : { estimate: held.estimate }),
       key: issue.key,

@@ -9,7 +9,6 @@ import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";
 import { FormActions, formHelp } from "./IssueFieldForms";
-import { neededIssues } from "./needed-issues";
 import { PageButton } from "./PageButton";
 import { PageField } from "./PageField";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
@@ -45,7 +44,7 @@ export function BlockedByControl({
   titleOf: (key: string) => string | undefined;
   write: BlockedByWrite;
 }): ReactNode {
-  const blockers = neededIssues(issue);
+  const blockers = issue.needs ?? [];
   const input = useRef<HTMLInputElement>(null);
   const control = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLDivElement>(null);

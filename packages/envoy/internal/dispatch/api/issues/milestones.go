@@ -242,6 +242,7 @@ func (s *Server) commitMilestones(ctx context.Context, issue string, writer core
 	if err := projection.Apply(ctx, tx, false); err != nil {
 		return result, err
 	}
+	core.NameNeedsOnce(ctx, &result.BlockedBy)
 	records, err := workflowstore.IssueMilestones(ctx, tx, issue, nil)
 	if err != nil {
 		return result, err

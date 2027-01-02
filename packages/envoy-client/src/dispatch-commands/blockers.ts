@@ -46,7 +46,7 @@ function blockerCommand(change: BlockerChange) {
       throw refusalWithCode(error);
     });
     const moved = needsChangeFrom(command, after, change.member);
-    const links = (after.needs === undefined ? after.blocked_by : after.needs) ?? [];
+    const links = after.needs ?? [];
     const changed = moved[change.changed] ?? [];
     const unchanged = named.filter((key) => !changed.includes(key)).sort();
     const parts = [

@@ -29,7 +29,6 @@ type issueSummaryResponse struct {
 	CreatedAt         IssueCreationTime `json:"created_at"`
 	ResolvedRepo      *string           `json:"resolved_repo"`
 	Needs             []string          `json:"needs"`
-	BlockedBy         []string          `json:"blocked_by"`
 	Claim             *claimResponse    `json:"claim"`
 	PrimaryArtifactID string            `json:"primary_artifact_id"`
 }
@@ -51,7 +50,7 @@ func (r issueSummaryResponse) summary() IssueSummary {
 		CancelledCloseSeq: r.CancelledCloseSeq,
 		RankRevision:      r.RankRevision,
 		ResolvedRepo:      deref(r.ResolvedRepo),
-		BlockedBy:         neededIssues(r.Needs, r.BlockedBy),
+		BlockedBy:         r.Needs,
 		ClaimedBy:         r.Claim.holder(),
 		ClaimUnread:       r.Claim.unread(),
 	}
@@ -76,7 +75,6 @@ type issueResponse struct {
 	RankRevision           *int64            `json:"rank_revision"`
 	ResolvedRepo           *string           `json:"resolved_repo"`
 	Needs                  []string          `json:"needs"`
-	BlockedBy              []string          `json:"blocked_by"`
 	Claim                  *claimResponse    `json:"claim"`
 	ExternalLinks          []IssueLink       `json:"external_links"`
 }
@@ -100,19 +98,12 @@ func (r issueResponse) issue() Issue {
 		CancelledCloseSeq:      r.CancelledCloseSeq,
 		RankRevision:           r.RankRevision,
 		ResolvedRepo:           deref(r.ResolvedRepo),
-		BlockedBy:              neededIssues(r.Needs, r.BlockedBy),
+		BlockedBy:              r.Needs,
 		Claim:                  r.Claim.claim(),
 		ClaimUnread:            r.Claim.unread(),
 		Links:                  r.ExternalLinks,
 		LinksKnown:             r.ExternalLinks != nil,
 	}
-}
-
-func neededIssues(needs, blockedBy []string) []string {
-	if needs != nil {
-		return needs
-	}
-	return blockedBy
 }
 
 type IssueCreationTime struct{ time.Time }

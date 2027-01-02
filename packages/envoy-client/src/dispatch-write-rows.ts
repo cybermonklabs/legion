@@ -213,7 +213,6 @@ const updatedIssue = /* @__PURE__ */ lazySchema("updatedIssue", () =>
     resolved_repo: issueFields.resolved_repo.optional(),
     due_date: issueFields.due_date,
     labels: issueFields.labels.nullish(),
-    blocked_by: issueFields.blocked_by.nullish(),
     needs: issueFields.needs.nullish(),
     needs_change: needsChange.optional(),
     advances: z.array(advance).nullable().optional(),

@@ -253,7 +253,7 @@ func (q *treeWaitQuery) report(root, delivery, ref, noteIssue, noteID, compare s
 	var open []string
 	incomplete := false
 	seen := make(map[string]bool)
-	for _, key := range target.NeededIssues() {
+	for _, key := range target.Needs {
 		if seen[key] {
 			continue
 		}
@@ -291,10 +291,10 @@ func (q *treeWaitQuery) report(root, delivery, ref, noteIssue, noteID, compare s
 }
 
 func treeDependenciesKnown(i *dispatch.TreeIssue) bool {
-	if i == nil || i.NeededIssues() == nil {
+	if i == nil || i.Needs == nil {
 		return false
 	}
-	for _, key := range i.NeededIssues() {
+	for _, key := range i.Needs {
 		if !treeIssueKey.MatchString(key) {
 			return false
 		}
@@ -309,11 +309,11 @@ func (q *treeWaitQuery) compare(root string, target *dispatch.TreeIssue, key str
 		out.Reason = reason
 		return out
 	}
-	if slices.Contains(target.NeededIssues(), key) {
+	if slices.Contains(target.Needs, key) {
 		out.Relation = "recorded_direct_prerequisite"
 	} else if other := q.issue(key); treeDependenciesKnown(other) {
 		out.Relation = "not_a_recorded_direct_prerequisite"
-		if slices.Contains(other.NeededIssues(), target.Key) {
+		if slices.Contains(other.Needs, target.Key) {
 			out.Relation = "downstream"
 		}
 	}

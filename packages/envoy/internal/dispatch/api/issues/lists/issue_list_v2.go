@@ -70,6 +70,7 @@ func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 	}
 	for index := range page.Items {
 		core.WithholdPriorities(r.Context(), &page.Items[index].Advances, &page.Items[index].AdvancesRevision)
+		core.NameNeedsOnce(r.Context(), &page.Items[index].BlockedBy)
 	}
 	if link != "" {
 		w.Header().Add("Link", link)

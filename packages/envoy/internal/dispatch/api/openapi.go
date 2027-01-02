@@ -371,7 +371,8 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		return jsonschema.ErrSkipProperty
 	}
 	if !p.Processed {
-		if e.version == core.ApiV1 && openAPIIssueEligibility(openAPIStructOf(p.ParentSchema.ReflectType), p.Field) {
+		if e.version == core.ApiV1 && openAPIIssueEligibility(openAPIStructOf(p.ParentSchema.ReflectType), p.Field) ||
+			e.version == core.ApiV2 && openAPIIssueBlockedBy(p.Field) {
 			return jsonschema.ErrSkipProperty
 		}
 		return nil
@@ -398,7 +399,7 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	if err := openAPIEnumOntoItems(p.PropertySchema, p.Field); err != nil {
 		return err
 	}
-	if !openAPIOmitsEmpty(p.Field.Tag.Get("json")) {
+	if !openAPIOmitsEmpty(p.Field.Tag.Get("json")) || openAPIIssueBlockedBy(p.Field) {
 		parent := openAPIStructOf(p.ParentSchema.ReflectType)
 		throughPointer := openAPIThroughPointer(parent, p.Field)
 		leftOut := e.leftOutAtACut[rawFieldKeyOf{Owner: parent, Field: p.Name}]
@@ -434,6 +435,13 @@ func openAPIIssueEligibility(parent reflect.Type, field reflect.StructField) boo
 	issue := reflect.TypeFor[model.Issue]()
 	embedded, embeds := parent.FieldByName(issue.Name())
 	return parent == issue || embeds && embedded.Anonymous && embedded.Type == issue
+}
+
+// openAPIIssueBlockedBy tells the field blocked_by of an issue, which each answer of /api/v1 has and no
+// answer of /api/v2 (core.NameNeedsOnce).
+func openAPIIssueBlockedBy(field reflect.StructField) bool {
+	blockedBy, _ := reflect.TypeFor[model.Issue]().FieldByName("BlockedBy")
+	return field.Name == blockedBy.Name && field.Tag == blockedBy.Tag
 }
 
 func openAPIStatesItsSchema(goType reflect.Type) bool {

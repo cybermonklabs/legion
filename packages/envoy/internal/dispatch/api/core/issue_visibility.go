@@ -20,6 +20,13 @@ func (p *IssueKeyProjection) Issue(issue *model.Issue) {
 	p.Lists = append(p.Lists, &issue.BlockedBy, &issue.Needs, &issue.UnmetBlockers)
 }
 
+// NameNeedsOnce leaves blocked_by out of an issue that /api/v2 answers, where needs says the same.
+func NameNeedsOnce(ctx context.Context, blockedBy *[]string) {
+	if ContextAPIVersion(ctx) == ApiV2 {
+		*blockedBy = nil
+	}
+}
+
 // WithholdPriorities empties the strategic priorities of an issue for a limited member: a priority belongs to no project, so no project
 // of theirs shows it. The revision goes too, since it would tell that there is a priority.
 func WithholdPriorities(ctx context.Context, advances *[]model.IssueAdvance, revision *int64) {

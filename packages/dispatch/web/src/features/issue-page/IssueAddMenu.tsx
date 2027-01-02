@@ -23,7 +23,6 @@ import { addPriorityControlName } from "../priorities/IssuePriorityLine";
 import { blockedByControlName } from "./details-names";
 import type { IssueField } from "./IssueFieldForms";
 import { useMarginDrawer } from "./margin-slot";
-import { neededIssues } from "./needed-issues";
 import { PageButton } from "./PageButton";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -230,7 +229,7 @@ export function IssueAddMenu({
         ),
       });
     }
-    if (neededIssues(details).length === 0) {
+    if ((details.needs ?? []).length === 0) {
       fields.push({
         label: PROPERTY_LABELS.blocked_by,
         ...atControl(blockedByControlName(details.key, 0)),

@@ -16,7 +16,7 @@ type IssueSummary struct {
 	Rank             string                    `json:"rank"`
 	Labels           []string                  `json:"labels"`
 	Parent           *string                   `json:"parent"`
-	BlockedBy        []string                  `json:"blocked_by"`
+	BlockedBy        []string                  `json:"blocked_by,omitzero"`
 	Needs            []string                  `json:"needs"`
 	Advances         []model.IssueAdvance      `json:"advances"`
 	AdvancesRevision int64                     `json:"advances_revision"`
