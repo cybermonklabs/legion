@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -19,6 +20,8 @@ import (
 
 type askedOfStore struct {
 	Role    string   `json:"role"`
+	Begun   string   `json:"begun"`
+	Own     string   `json:"own"`
 	Sees    []string `json:"sees"`
 	Person  string   `json:"person"`
 	Session string   `json:"session"`
@@ -30,7 +33,8 @@ type askedOfStore struct {
 // store of its request who it works as. With the field, the database has the request role and everything of the caller: the
 // projects that they see, the person, the session, and the one project that their token writes to. A private project's own
 // daemon sees that project there although its person doesn't, and a token that names no project sees no private one although
-// its person does. Without the field, the handler gets the tables' owner.
+// its person does. Without the field, the handler gets the tables' owner. A transaction that the handler begins has the role of
+// its store, unless it asks for the owner's (core.WithoutRequestPool).
 func TestARouteOnTheRequestPoolAsksAsItsCaller(t *testing.T) {
 	t.Parallel()
 	const ownDaemon, ownScope = "the private project's own daemon", "a token under its person's own scope"
@@ -60,6 +64,7 @@ func TestARouteOnTheRequestPoolAsksAsItsCaller(t *testing.T) {
 				Scan(&asked.Role, &asked.Sees, &asked.Person, &asked.Session, &asked.HeldTo, &asked.Open); err != nil {
 				t.Errorf("ask the store of the request: %v", err)
 			}
+			asked.Begun, asked.Own = beginsAs(t, rig.Served, r.Context()), beginsAs(t, rig.Served, core.WithoutRequestPool(r.Context()))
 			routing.WriteJSON(w, http.StatusOK, asked)
 		}
 		return api.ServerRouteHandlerForTest(rig.Served, route)
@@ -71,7 +76,7 @@ func TestARouteOnTheRequestPoolAsksAsItsCaller(t *testing.T) {
 		apitest.RequireTaken(t, "ask the store", answer, http.StatusOK)
 		return apitest.DecodeBody[askedOfStore](t, answer)
 	}
-	moved, stays := serve(true), serve(false)
+	moved, stays, owner := serve(true), serve(false), storetest.Login(t, rig.Database)
 	for _, caller := range []struct {
 		name, token, person, session, heldTo string
 		seesPrivate                          bool
@@ -90,8 +95,25 @@ func TestARouteOnTheRequestPoolAsksAsItsCaller(t *testing.T) {
 			t.Errorf("%s works as %+v, want the role %s, %s in the session %s, held to %q, seeing the private project: %t",
 				caller.name, got, store.RequestRole, caller.person, caller.session, caller.heldTo, caller.seesPrivate)
 		}
-		if want := storetest.Login(t, rig.Database); ask(stays, request()).Role != want {
-			t.Errorf("%s works as %s on a route without OnRequestPool, want %s", caller.name, ask(stays, request()).Role, want)
+		if got.Begun != store.RequestRole || got.Own != owner {
+			t.Errorf("%s begins a transaction as %s, want %s, and one without the request pool as %s, want %s", caller.name, got.Begun, store.RequestRole, got.Own, owner)
+		}
+		if got := ask(stays, request()); got.Role != owner || got.Begun != owner {
+			t.Errorf("%s works as %s and begins a transaction as %s on a route without OnRequestPool, want %s", caller.name, got.Role, got.Begun, owner)
 		}
 	}
+}
+
+func beginsAs(t *testing.T, served *api.ServerForTest, ctx context.Context) (role string) {
+	t.Helper()
+	tx, err := served.Begin(ctx)
+	if err != nil {
+		t.Errorf("begin a transaction: %v", err)
+		return ""
+	}
+	defer tx.Rollback(ctx)
+	if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil {
+		t.Errorf("ask the transaction for its role: %v", err)
+	}
+	return role
 }
