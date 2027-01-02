@@ -161,8 +161,7 @@ func waitForNoItemOwedWindows(t *testing.T, b *twoBuilds) {
 
 func requireVectorsOfTheNewestTexts(t *testing.T, b *twoBuilds, items []embeddedItem) {
 	t.Helper()
-	embedder := embed.NewDev()
-	apitest.ProcessAllPending(t, b.database, embedder)
+	apitest.ProcessAllPending(t, b.database, embed.NewDev())
 	var waiting []string
 	if err := b.database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(format('%s %s: %s', kind, id, text_snapshot)), '{}') from embedding_queue`).Scan(&waiting); err != nil {
 		t.Fatalf("read the queue of texts without a vector: %v", err)
@@ -170,11 +169,16 @@ func requireVectorsOfTheNewestTexts(t *testing.T, b *twoBuilds, items []embedded
 	if len(waiting) > 0 {
 		t.Errorf("once the queue was worked off it holds\n%s", strings.Join(waiting, "\n"))
 	}
+	requireNewestVectors(t, b, items)
+}
+
+func requireNewestVectors(t *testing.T, b *twoBuilds, items []embeddedItem) {
+	t.Helper()
 	texts := make([]string, len(items))
 	for i, item := range items {
 		texts[i] = item.newest
 	}
-	vectors, err := embedder.Embed(t.Context(), texts, embed.InputDocument)
+	vectors, err := embed.NewDev().Embed(t.Context(), texts, embed.InputDocument)
 	if err != nil {
 		t.Fatalf("embed the newest texts: %v", err)
 	}
