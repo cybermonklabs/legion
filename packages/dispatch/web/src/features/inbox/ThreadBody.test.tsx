@@ -490,7 +490,7 @@ test.each([
   {
     attempt: "was withdrawn",
     first: { withdrawn_at: "2026-10-12T01:00:02Z" },
-    words: "A stop withdrew this message before it ran.",
+    words: "This message was withdrawn. The agent does not have it.",
   },
   {
     attempt: "was accepted and answered",

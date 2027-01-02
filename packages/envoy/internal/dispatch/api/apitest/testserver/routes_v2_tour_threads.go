@@ -355,6 +355,7 @@ func threadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/agents/{session_id}/rewinds", Status: http.StatusOK,
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidInput,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{
 					Path: map[string]string{"session_id": apitest.InterruptTestSession},
@@ -364,6 +365,7 @@ func threadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/agents/{session_id}/rewinds", Name: "a take back that withdraws a message", Status: http.StatusOK,
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidInput,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				message := SendWithdrawalMessage(t, tour.Handler, "", apitest.TourRecipient)
 				apitest.SeedExec(t, tour.Database, "the session the message reached", `update comment_deliveries set session_id = $2 where comment_id = $1::uuid`,
