@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "sqltimes_test",
+    size = "enormous",
+    srcs = ["sqltimes_test.go"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
