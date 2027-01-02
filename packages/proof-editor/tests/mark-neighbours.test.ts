@@ -158,6 +158,15 @@ const READS_BACK = {
     "# **(x)**&#x1D400;**(y)**",
     "**(x)**\\\\&#x1D400;**(y)**",
   ],
+  "colons behind a character that no reference reads as": [
+    "\u000b\\::note x",
+    "\u000b\\:::note",
+    "\u000b\\::: a",
+    "a\\\n\u000b\\::note x",
+    "- \u000b\\::note x",
+    "> a\\\n> \u000b\\::note x",
+    "**(x)**\u000b\\\n\u000b\\::note x",
+  ],
   "a code that stands as text in code": [
     "**(x)**&#x1D400;**(y)** `&#xD835;&#xDC00;` `&#x92;` `&#xDC02;`",
     "**(x)**`&#xD835;&#xDC00;`**(y)**",
@@ -214,6 +223,14 @@ test.each(Object.entries(READS_BACK))("%s is written so that it reads back", asy
 test("a control character beside a mark stays plain, since its reference reads as another", async () => {
   await onThePage((written) => {
     for (const text of ["***Don***\u0092t", "a\u0092***b***"]) {
+      expect(written(parsed(text)).trim()).toBe(text);
+    }
+  });
+});
+
+test("a heading's underline is as long as its last line", async () => {
+  await onThePage((written) => {
+    for (const text of ["x\\\n🐂\n==", "x\\\n[🐂](u)\n=======", "x\\\n𠮷b𠮷\n-----"]) {
       expect(written(parsed(text)).trim()).toBe(text);
     }
   });

@@ -171,6 +171,7 @@ const COPIES: readonly (readonly [string, number, number, string])[] = [
   ["a **b**&#x20;\n\n&#x20;c **d** e", 2, 12, " **b**\n\nc **d** "],
   ["a&#x20;\\\n&#x20;**b** c", 1, 7, "a\\\n**b** "],
   ["a **b** `c `", 3, 7, "**b** `c `"],
+  ["| hello **world** foo |\n| - |", 10, 16, "| **world** |\n| --------- |"],
   ["a **b**\n\n```\n c \n```", 3, 9, "**b**\n\n```\n c \n```"],
   [`foo ${COMMENT_OPENS} bar</span>`, 4, 6, "  "],
   [`foo ${COMMENT_OPENS} bar</span>`, 3, 7, "o  b"],

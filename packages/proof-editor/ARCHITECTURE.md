@@ -42,7 +42,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   The plain one goes out where the engines read both alike, or where it alone reads back as what the block holds, because stored texts hold it and the server's own spelling is nearer to it.
   The escaped one goes out everywhere else, also where neither reads back whole and where the reading fails, since it loses less.
   The two are read in their place alone (`src/trial-reading.ts`), a list item, a table cell and the footnotes they name, since a write reads no more of the document than that.
-  The root handler notes those footnotes first, so a root handler of another's own goes in through `preparedRoot`, and without it the writer throws.
+  The root handler notes those footnotes first and holds the characters beside marks (`holdCodedNeighbours`), so a root handler of another's own goes in through `preparedRoot`, and without it the writer throws.
 
 - The characters beside the delimiters of bold, italic and struck words are classified whole, in the reader and in the writer (`src/whole-characters.ts`), as the server does: micromark looks at one UTF-16 unit and takes half an emoji for a letter.
   The reader and the writer change together, because the writer codes the letter that would keep a mark from opening or closing.
