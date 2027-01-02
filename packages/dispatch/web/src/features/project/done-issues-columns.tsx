@@ -42,14 +42,13 @@ function WholeOnPress({
 }): ReactNode {
   const [open, setOpen] = useState(false);
   return (
-    <span className="flex min-w-0">
+    <span
+      className={`flex w-fit max-w-full any-pointer-coarse:-mt-2 any-pointer-coarse:-mb-4 ${FACT} ${linkHoverText}`}
+    >
       <PanelTrigger
-        appearance={{
-          className: `min-w-0 cursor-pointer text-left any-pointer-coarse:-my-3 any-pointer-coarse:min-h-11 ${FACT} ${linkHoverText}`,
-          kind: "class",
-        }}
+        appearance={{ kind: "text" }}
         label={
-          <span className="block min-w-0 truncate underline decoration-dotted underline-offset-2">
+          <span className="block min-w-0 truncate underline decoration-dotted underline-offset-2 any-pointer-coarse:h-11 any-pointer-coarse:pt-2">
             {strong === undefined ? null : (
               <strong className={textPrimaryOnCanvas}>{strong} </strong>
             )}
@@ -204,7 +203,7 @@ export function TwoLineTitle({ issue }: { issue: Item["issue"] }): ReactNode {
           <>
             <span aria-hidden className="float-right h-5 w-0" />
             <span className="clear-both float-right flex h-5 max-w-full items-center justify-end gap-1 pl-2">
-              <span className="flex h-5 min-w-0 flex-wrap items-center gap-x-1 overflow-hidden before:h-5 before:content-[''] *:h-5 *:py-0 empty:hidden">
+              <span className="flex h-5 min-w-0 flex-wrap items-center gap-x-1 overflow-hidden before:h-5 before:content-[''] *:h-5 *:min-h-0 *:py-0 empty:hidden">
                 {issue.open_asks > 0 ? <Count attention value={issue.open_asks} /> : null}
                 <ProgressChips progress={issue.progress} />
               </span>

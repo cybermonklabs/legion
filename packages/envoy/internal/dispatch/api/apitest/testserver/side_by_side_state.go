@@ -40,6 +40,10 @@ func (w WorldParts) Set(t *testing.T, state sidebyside.State) {
 		w.Secrets.Put(*state.Secret)
 	case state.History != nil:
 		w.Stream.SetHistory(state.History.Session, state.History.Before, agentstream.Frame(state.History.Frame))
+	case state.Stop != nil:
+		w.Stream.SetInterrupt(state.Stop.Session, agentstream.Frame(state.Stop.Frame))
+	case state.Successors != nil:
+		w.Listener.SetSuccessorsPending(state.Successors.Session, state.Successors.Pending)
 	case state.Receiving != nil:
 		of := state.Receiving
 		arriving := io.NopCloser(strings.NewReader(strings.Repeat("a", int(of.Length))))

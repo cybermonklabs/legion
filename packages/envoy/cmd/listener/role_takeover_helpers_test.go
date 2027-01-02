@@ -52,18 +52,23 @@ func grantRoleClaim(t testing.TB, handler http.Handler, sessionID, role, instanc
 	}
 }
 
-func releaseRoleThrough(t testing.TB, handler http.Handler, registry *store.Registry, sessionID, role, instance string) {
-	t.Helper()
+func postRoleRelease(handler http.Handler, sessionID, role, instance string) *httptest.ResponseRecorder {
 	body, err := json.Marshal(map[string]any{
 		"session_id":         sessionID,
 		"topics":             []string{contracts.RoleTopicPrefix + role},
 		"client_instance_id": instance,
 	})
 	if err != nil {
-		t.Fatal(err)
+		panic(err)
 	}
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, postJSON("/v1/interests/unsubscribe", string(body)))
+	return recorder
+}
+
+func releaseRoleThrough(t testing.TB, handler http.Handler, registry *store.Registry, sessionID, role, instance string) {
+	t.Helper()
+	recorder := postRoleRelease(handler, sessionID, role, instance)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("%s releases %s: status %d %s; want 200", sessionID, role, recorder.Code, recorder.Body.String())
 	}

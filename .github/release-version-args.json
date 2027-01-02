@@ -238,6 +238,7 @@
       "packages/envoy/internal/cipher/oauthwire/",
       "packages/envoy/internal/cipher/proof/",
       "packages/envoy/internal/cipher/record/",
+      "packages/envoy/internal/cipher/sessionproof/",
       "packages/envoy/internal/cipher/wire/",
       "packages/envoy/internal/cipherclient/",
       "packages/envoy/internal/buildversion/",
