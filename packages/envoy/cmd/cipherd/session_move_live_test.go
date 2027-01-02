@@ -279,7 +279,7 @@ func (m *realMover) mail(t *testing.T, text string) uint64 {
 	t.Helper()
 	event := "evt-" + id.New()
 	raw, err := json.Marshal(contracts.Envelope{
-		EventID: event, Source: "example", SourceEventID: event, Topic: m.follows, DedupeKey: event, IssuedAt: contracts.NowMillis(),
+		EventID: event, Source: "agent", SourceEventID: event, Topic: m.follows, DedupeKey: event, IssuedAt: contracts.NowMillis(),
 		PayloadSummary: text, Payload: text, TraceID: event,
 	})
 	if err != nil {

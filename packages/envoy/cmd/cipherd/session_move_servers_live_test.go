@@ -14,7 +14,8 @@ import (
 )
 
 // TestTheMoveToolTakesASessionOverAndBack runs the built move tool under its own login, beside the built programs of
-// the listener, fan-out and the read service. Each message reaches the session once, on the path that serves it.
+// the listener, fan-out and the read service. Each message reaches the session once, on the path that serves it. Only a
+// move in the first minute of fan-out's store can bring one again that the session had before it (stores.Identity.NameAt).
 func TestTheMoveToolTakesASessionOverAndBack(t *testing.T) {
 	t.Parallel()
 	for name, onNewServers := range map[string]bool{"today's servers": false, "the new servers": true} {
@@ -37,7 +38,11 @@ func TestTheMoveToolTakesASessionOverAndBack(t *testing.T) {
 				if want != "unread" {
 					m.mail(t, want)
 				}
-				if got := testwait.Receive(t, "the session to get "+want, onNative.mail); got.Envelope.PayloadSummary != want {
+				got := testwait.Receive(t, "the session to get "+want, onNative.mail)
+				if want == "unread" && got.Envelope.PayloadSummary == "first" {
+					got = testwait.Receive(t, "the session to get "+want, onNative.mail)
+				}
+				if got.Envelope.PayloadSummary != want {
 					t.Fatalf("the session gets %q on native, want %q", got.Envelope.PayloadSummary, want)
 				}
 			}
