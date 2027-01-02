@@ -258,7 +258,34 @@ func newWritersIssueSeed(t *testing.T) writersIssueSeed {
 	if mark := api.ServerBootMarkForTest(served); mark != nil {
 		testwait.Receive(t, "the answers fixture server's boot mark", mark)
 	}
+	before, err := writersFixtureRows(t.Context(), database)
+	if err != nil {
+		t.Fatalf("read the live answers fixture: %v", err)
+	}
 	stop()
+	if err := checkWritersFixtureRows(t.Context(), database, before); err != nil {
+		t.Fatalf("stopping the answers fixture changes its state: %v", err)
+	}
+	name := database.Pool.Config().ConnConfig.Database
+	database.Pool.Close()
+	copy := storetest.OpenSnapshot(t, name)
+	var oldID, changedID int64
+	if err := copy.Pool.QueryRow(t.Context(), `select last_value from public.events_id_seq`).Scan(&oldID); err != nil {
+		t.Fatalf("read the events sequence in the control clone: %v", err)
+	}
+	if err := copy.Pool.QueryRow(t.Context(), `select setval('public.events_id_seq', $1, true)`, oldID+1).Scan(&changedID); err != nil || changedID != oldID+1 {
+		t.Fatalf("advance the events sequence in the control clone from %d: got %d, %v", oldID, changedID, err)
+	}
+	if err := checkWritersFixtureRows(t.Context(), copy, before); err == nil || !strings.Contains(err.Error(), "relation public.events_id_seq differs") {
+		t.Fatalf("the fixture reader missed the changed events sequence: %v", err)
+	}
+	t.Logf("answers-fixture-control caught events_id_seq %d -> %d", oldID, changedID)
+	copy.Pool.Close()
+	intact := storetest.OpenSnapshot(t, name)
+	if err := checkWritersFixtureRows(t.Context(), intact, before); err != nil {
+		t.Fatalf("the intact answers fixture clone: %v", err)
+	}
+	t.Logf("answers-fixture-equivalent %d relations before stop, after stop, and in a fresh clone", len(before))
 	if t.Failed() {
 		t.FailNow()
 	}
@@ -302,7 +329,7 @@ func (seed writersIssueSeed) newRig(t *testing.T, options writersRigOptions) *wr
 	}
 	server := options.serverOptions(envoyURL)
 	issue, document := seed.issue, seed.document
-	if options.clock == nil && options.agentStream == nil && options.envoyURL == "" && options.session == "" && !options.atSend {
+	if seed.database != "" && options.clock == nil && options.agentStream == nil && options.envoyURL == "" && options.session == "" && !options.atSend {
 		server.Store = storetest.OpenSnapshot(t, seed.database)
 		server.LeavesOwedSettlements = true
 	}
@@ -439,8 +466,10 @@ func (rig *writersRig) checkWith(t *testing.T, step string, repeats repeatRule) 
 		rig.last[reader] = rig.applyAfterRead(t, step, reader)
 		full := rig.fullRead(t, reader)
 		rig.requireClientHolds(t, step, reader, full)
+		t.Logf("answers-fixture-list-opportunity %q %q eligible=%t", step, reader.String(), settled)
 		if settled {
 			rig.requireListAgrees(t, step, reader, full)
+			t.Logf("answers-fixture-list-checked %q %q", step, reader.String())
 		}
 	}
 	rig.CatchUpAnswers(t)
@@ -2224,6 +2253,7 @@ func (seed writersIssueSeed) otherWriterRows() []answersWriterRow {
 func TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWhole(t *testing.T) {
 	t.Parallel()
 	seed := newWritersIssueSeed(t)
+	auditSeedCurrentLists(t, seed)
 	eachWriterKeepsAfterReadsWhole(t, slices.Concat(seed.directMessageRows(), seed.otherWriterRows()))
 }
 
@@ -2232,6 +2262,7 @@ func TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWhole(t *testing.T) {
 func TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWholeWhenAnAttemptChanges(t *testing.T) {
 	t.Parallel()
 	seed := newWritersIssueSeed(t)
+	auditSeedCurrentLists(t, seed)
 	eachWriterKeepsAfterReadsWhole(t, slices.Concat(seed.relaySettlementRows(), seed.attemptChangeRows()))
 }
 
@@ -2243,4 +2274,109 @@ func eachWriterKeepsAfterReadsWhole(t *testing.T, rows []answersWriterRow) {
 			row.run(t)
 		})
 	}
+}
+
+func auditSeedCurrentLists(t *testing.T, seed writersIssueSeed) {
+	t.Helper()
+	for _, arm := range []struct {
+		name string
+		seed writersIssueSeed
+	}{{"original", writersIssueSeed{}}, {"seeded", seed}} {
+		rig := arm.seed.newRig(t, writersRigOptions{})
+		rig.publishEveryEvent(t, "the audit fixture's initial events to publish")
+		rig.CatchUpAnswers(t)
+		rig.auditQuietLists(t, arm.name, "initial", writersPost{})
+
+		rig.listener.answerSends(rig.session, sendTaken)
+		message := rig.DirectMessage(t, "Please look at the shard.", "btw")
+		rig.requireAttempts(t, message.id, model.DeliveryStatePending)
+		rig.runOutbox(t, "the audit fixture's direct attempt to settle", rig.settled(t, message.id))
+		rig.requireAttempts(t, message.id, model.DeliveryStateSent)
+		rig.publishEveryEvent(t, "the audit fixture's direct message to publish")
+		rig.CatchUpAnswers(t)
+		rig.auditQuietLists(t, arm.name, "published-message", message)
+	}
+}
+
+func (rig *writersRig) auditQuietLists(t *testing.T, arm, phase string, message writersPost) {
+	t.Helper()
+	if !rig.nothingInFlight(t) || len(rig.readers) != 2 {
+		t.Fatalf("%s fixture %s: expected two readers and no work in flight", arm, phase)
+	}
+	for _, reader := range rig.readers {
+		full := rig.fullRead(t, reader)
+		want := 0
+		if phase == "published-message" && reader.session == rig.session {
+			want = 1
+			if _, ok := full.items[model.SessionAnswerRef{Kind: message.kind, ID: message.id}]; !ok {
+				t.Fatalf("%s fixture %s: %s has no direct message", arm, phase, reader)
+			}
+		}
+		if len(full.items) != want {
+			t.Fatalf("%s fixture %s: %s saw %d items, want %d", arm, phase, reader, len(full.items), want)
+		}
+		rig.requireListAgrees(t, phase, reader, full)
+		t.Logf("answers-fixture-quiet arm=%s phase=%s reader=%q items=%d", arm, phase, reader.String(), len(full.items))
+	}
+}
+
+type writersFixtureRelation struct {
+	name, kind, settings, values string
+}
+
+func writersFixtureRows(ctx context.Context, database *store.Store) ([]writersFixtureRelation, error) {
+	rows, err := database.Pool.Query(ctx, `
+		select quote_ident(n.nspname) || '.' || quote_ident(c.relname), c.relkind::text,
+		       coalesce((to_jsonb(s) - 'seqrelid')::text, '')
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		left join pg_sequence s on s.seqrelid = c.oid
+		where n.nspname not like 'pg\_%' escape '\' and n.nspname <> 'information_schema'
+		  and c.relkind in ('r', 'm', 'S')
+		order by n.nspname, c.relname`)
+	if err != nil {
+		return nil, err
+	}
+	relations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (writersFixtureRelation, error) {
+		var relation writersFixtureRelation
+		err := row.Scan(&relation.name, &relation.kind, &relation.settings)
+		return relation, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(relations) == 0 {
+		return nil, fmt.Errorf("the session-answer fixture has no tables or sequences")
+	}
+	var batch pgx.Batch
+	for i := range relations {
+		relation := &relations[i]
+		if relation.kind == "S" {
+			batch.Queue("select jsonb_build_array(last_value, is_called)::text from " + relation.name).
+				QueryRow(func(row pgx.Row) error { return row.Scan(&relation.values) })
+			continue
+		}
+		batch.Queue(`select coalesce(string_agg(encode(value, 'hex'), ',' order by value), '')
+			from (select record_send(held.*) as value from only ` + relation.name + ` held) values_in_order`).
+			QueryRow(func(row pgx.Row) error { return row.Scan(&relation.values) })
+	}
+	if err := database.Pool.SendBatch(ctx, &batch).Close(); err != nil {
+		return nil, err
+	}
+	return relations, nil
+}
+
+func checkWritersFixtureRows(ctx context.Context, database *store.Store, want []writersFixtureRelation) error {
+	got, err := writersFixtureRows(ctx, database)
+	if err != nil {
+		return err
+	}
+	if len(got) != len(want) {
+		return fmt.Errorf("got %d relations, want %d", len(got), len(want))
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return fmt.Errorf("relation %s differs from the route fixture's %s", got[i].name, want[i].name)
+		}
+	}
+	return nil
 }
