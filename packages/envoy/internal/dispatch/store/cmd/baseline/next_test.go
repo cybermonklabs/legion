@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -259,13 +261,18 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	c.goesOn([]string{choices}, nil)
 }
 
-const (
-	addItsFile     = "Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt."
-	testsTheChange = `
-Test your change with the same server:
-     DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
-`
-)
+const addItsFile = "Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt."
+
+var testsTheChange = "\nTest your change. These tests need no server, and CI runs the others:\n     go -C packages/envoy test -tags testhooks -run '^(" + strings.Join([]string{
+	nameOf(TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt),
+	nameOf(TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold),
+	nameOf(TestAColumnTakesTheKindThatCoversEveryOtherKindItsSourcesCall),
+}, "|") + ")$' ./internal/dispatch/store/cmd/baseline\n"
+
+func nameOf(test func(*testing.T)) string {
+	name := runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name()
+	return name[strings.LastIndex(name, ".")+1:]
+}
 
 const whereFresh = "if exists (select from schema_migrations where name = '" + nextName + "') then"
 

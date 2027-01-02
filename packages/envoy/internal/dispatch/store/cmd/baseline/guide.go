@@ -30,8 +30,8 @@ const (
 	readsFile      = `"${TMPDIR:-/tmp}/next-baseline-rows/reads.txt"`
 	newerBaseline  = "starts from a newer baseline"
 	entryOf        = "the changelog entry of "
-	testAndRerun   = `Test your change with the same server:
-     DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
+	testAndRerun   = `Test your change. These tests need no server, and CI runs the others:
+     go -C packages/envoy test -tags testhooks -run '^(TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt|TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold|TestAColumnTakesTheKindThatCoversEveryOtherKindItsSourcesCall)$' ./internal/dispatch/store/cmd/baseline
 You do not have to commit your change now. Step 1 of the list that follows the cut commits it together with the new baseline.
 Run this command again.`
 	needsRepo            = "--repo" + holdsLogin + ". Give the checkout to make the cut in."
