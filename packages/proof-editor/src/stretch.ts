@@ -1,3 +1,4 @@
+import type { TextCounts } from "@legion/contracts/dispatch-editor-text";
 import { Fragment, type Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { firstMisread, withoutUnwrittenMarks } from "./read-back.js";
 import type { ServerText } from "./server-text.js";
@@ -28,14 +29,22 @@ export interface ChangedStretch {
   readonly words: NewWords;
 }
 
+export interface StretchCounts {
+  readonly before: TextCounts;
+  readonly after: TextCounts;
+}
+
 export interface WrittenStretch {
   readonly line: ProseMirrorNode;
   readonly markdown: string;
+  readonly counts: StretchCounts;
 }
 
 type Ends = Pick<Inside, "starts" | "ends">;
 
-const END = "x";
+const FIRST = "x";
+
+const LAST = "x x";
 
 const MARK_SIGNS: Readonly<Record<string, readonly string[]>> = {
   strong: ["*", "_"],
@@ -44,17 +53,17 @@ const MARK_SIGNS: Readonly<Record<string, readonly string[]>> = {
 };
 
 function held(text: string, { starts, ends }: Ends): string {
-  return `${starts ? "" : END}${text}${ends ? "" : END}`;
+  return `${starts ? "" : FIRST}${text}${ends ? "" : LAST}`;
 }
 
 function heldLine(line: ProseMirrorNode, { starts, ends }: Ends): ProseMirrorNode {
-  const end = (open: boolean) =>
-    open ? Fragment.from(line.type.schema.text(END)) : Fragment.empty;
-  return line.copy(end(!starts).append(line.content).append(end(!ends)));
+  const beside = (words: string, held: boolean) =>
+    held ? Fragment.from(line.type.schema.text(words)) : Fragment.empty;
+  return line.copy(beside(FIRST, !starts).append(line.content).append(beside(LAST, !ends)));
 }
 
 function wordsOf(line: ProseMirrorNode, { starts, ends }: Ends): ProseMirrorNode {
-  return line.cut(starts ? 0 : END.length, line.content.size - (ends ? 0 : END.length));
+  return line.cut(starts ? 0 : FIRST.length, line.content.size - (ends ? 0 : LAST.length));
 }
 
 function staysInItsPlace(text: string, { starts, ends, nested, cell }: Inside): boolean {
@@ -74,20 +83,20 @@ function lineOf(
   markdown: string,
   { inside, footnotes }: Pick<StoredStretch, "inside" | "footnotes">,
   source: "sent" | "stored"
-): ProseMirrorNode | undefined {
+): { readonly line: ProseMirrorNode; readonly counts: TextCounts } | undefined {
   if (!staysInItsPlace(markdown, inside)) return undefined;
   const [read] = text.readPieces([
     { markdown: held(markdown, inside), source, place: "inside", footnotes },
   ]);
   if (read.kind !== "answered" || read.blocks.length !== 1) return undefined;
-  const [block] = read.blocks;
-  return block.type.name === "paragraph" ? block : undefined;
+  const [line] = read.blocks;
+  return line.type.name === "paragraph" ? { line, counts: read.counts } : undefined;
 }
 
-function stands(text: ServerText, stored: StoredStretch): boolean {
+function countsWhereItStands(text: ServerText, stored: StoredStretch): TextCounts | undefined {
   const read = lineOf(text, stored.markdown, stored, "stored");
   const line = withoutUnwrittenMarks(heldLine(stored.line, stored.inside));
-  return read !== undefined && firstMisread(line, read) === undefined;
+  return read && firstMisread(line, read.line) === undefined ? read.counts : undefined;
 }
 
 function isCode(node: ProseMirrorNode): boolean {
@@ -196,6 +205,8 @@ function writtenAlone(
   { stored, words }: ChangedStretch,
   inside: Inside
 ): WrittenStretch | undefined {
+  const before = countsWhereItStands(text, stored);
+  if (before === undefined) return undefined;
   const line = withoutUnwrittenMarks(words.line);
   const run = {
     blocks: [heldLine(line, inside)],
@@ -206,13 +217,13 @@ function writtenAlone(
   if (written.kind !== "written" || !written.same || escaped.kind !== "written") return undefined;
   const whole = written.markdown.replace(/\n$/, "");
   const own = whole.slice(
-    inside.starts ? 0 : END.length,
-    whole.length - (inside.ends ? 0 : END.length)
+    inside.starts ? 0 : FIRST.length,
+    whole.length - (inside.ends ? 0 : LAST.length)
   );
   const texts = words.sent === undefined ? [own] : [own, words.sent];
   const given = { was: stored.line, line, texts, everyEscape: escaped.markdown };
   if (!staysInItsPlace(own, inside) || pairsOutside(given, inside)) return undefined;
-  return { line: words.line, markdown: own };
+  return { line: words.line, markdown: own, counts: { before, after: written.counts } };
 }
 
 export function readStretch(
@@ -220,8 +231,8 @@ export function readStretch(
   stored: StoredStretch,
   sent: string
 ): NewWords | undefined {
-  const line = lineOf(text, sent, stored, "sent");
-  return line && { line: wordsOf(line, stored.inside), sent };
+  const read = lineOf(text, sent, stored, "sent");
+  return read && { line: wordsOf(read.line, stored.inside), sent };
 }
 
 export function writeStretches(
@@ -236,13 +247,11 @@ export function writeStretches(
   for (const [at, changed] of ofOneParagraph.entries()) {
     const { inside } = changed.stored;
     const others = brought.filter((_, index) => index !== at);
-    const own = stands(text, changed.stored)
-      ? writtenAlone(text, changed, {
-          ...inside,
-          signs: [...inside.signs, ...others.flatMap(({ signs }) => signs)],
-          marks: [...inside.marks, ...others.flatMap(({ marks }) => marks)],
-        })
-      : undefined;
+    const own = writtenAlone(text, changed, {
+      ...inside,
+      signs: [...inside.signs, ...others.flatMap(({ signs }) => signs)],
+      marks: [...inside.marks, ...others.flatMap(({ marks }) => marks)],
+    });
     if (own === undefined) return undefined;
     written.push(own);
   }

@@ -1,11 +1,11 @@
 import { type DocumentJSON, documentFromJSON } from "./document-json.js";
-import type { Counts } from "./markdown-counts.js";
 import type { ServerText } from "./server-text.js";
 import {
   type ChangedStretch,
   type Inside,
   readStretch,
   type StoredStretch,
+  type StretchCounts,
   writeStretches,
 } from "./stretch.js";
 
@@ -25,7 +25,7 @@ export interface UploadStretchesRequest {
 export interface UploadedStretch {
   readonly line: unknown;
   readonly markdown: string;
-  readonly counts: { readonly before: Counts; readonly after: Counts };
+  readonly counts: StretchCounts;
 }
 
 export interface UploadStretchesAnswer {
@@ -46,14 +46,7 @@ function uploadParagraph(
   }
   const written = writeStretches(text, changed);
   if (written === undefined) return null;
-  return written.map(({ line, markdown }, at) => ({
-    line: line.toJSON(),
-    markdown,
-    counts: {
-      before: text.countsOf(changed[at].stored.markdown, "inside"),
-      after: text.countsOf(markdown, "inside"),
-    },
-  }));
+  return written.map(({ line, ...own }) => ({ line: line.toJSON(), ...own }));
 }
 
 export function uploadStretches(

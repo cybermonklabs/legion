@@ -266,21 +266,22 @@ func (e wordsEditor) Edit(ctx context.Context, encoded []byte) ([]byte, error) {
 				e.t.Errorf("the request hands over %+v", one)
 			}
 			read, err := e.Codec.Read(ctx, []doctext.Piece{
-				{Markdown: one.Markdown, Source: doctext.Stored, Place: doctext.Inside},
+				{Markdown: "x" + one.Markdown + "x x", Source: doctext.Stored, Place: doctext.Inside},
+				{Markdown: "x" + one.Sent + "x x", Source: doctext.Stored, Place: doctext.Inside},
 				{Markdown: one.Sent, Source: doctext.Sent, Place: doctext.Inside, WriteBack: true},
 			})
 			if err != nil {
 				return nil, err
 			}
-			words := read[1].Blocks[0].Children
+			words := read[2].Blocks[0].Children
 			lead, tail := one.Sent[:len(one.Sent)-len(strings.TrimLeft(one.Sent, " "))], one.Sent[len(strings.TrimRight(one.Sent, " ")):]
 			words[0].Text = lead + words[0].Text
 			words[len(words)-1].Text += tail
-			answer := written{Markdown: lead + strings.TrimSuffix(read[1].Written.Markdown, "\n") + tail}
-			if answer.Line, err = (pmdoc.ValidDocument{}).BlockJSON(read[1].Blocks[0]); err != nil {
+			answer := written{Markdown: lead + strings.TrimSuffix(read[2].Written.Markdown, "\n") + tail}
+			if answer.Line, err = (pmdoc.ValidDocument{}).BlockJSON(read[2].Blocks[0]); err != nil {
 				return nil, err
 			}
-			answer.Counts.Before, answer.Counts.After = read[0].Counts, read[1].Written.Counts
+			answer.Counts.Before, answer.Counts.After = read[0].Counts, read[1].Counts
 			paragraphs[index] = append(paragraphs[index], answer)
 		}
 	}

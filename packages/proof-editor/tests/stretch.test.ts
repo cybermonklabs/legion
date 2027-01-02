@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test";
+import type { TextCounts } from "@legion/contracts/dispatch-editor-text";
 import { type Node as ProseMirrorNode, Slice } from "@milkdown/prose/model";
 import type { DocumentJSON } from "../src/document-json.js";
 import { firstMisread } from "../src/read-back.js";
@@ -69,15 +70,30 @@ describe("a stretch of a paragraph", () => {
     expect(upload(sent, given, stored, line)?.markdown).toBe(markdown);
   });
 
-  test("counts its words before and after", () => {
-    expect(upload(" two **three** ")).toMatchObject({
-      line: { type: "paragraph" },
-      counts: {
-        before: text.countsOf("one", "inside"),
-        after: text.countsOf("two **three** ", "inside"),
-      },
-    });
-  });
+  test.each([" two **three** ", " **two** ", " **two** three ", " two[^a] ", " `two`, a\\* "])(
+    "grows by as much as its paragraph: %p",
+    (sent) => {
+      const footnotes = ["a"];
+      const countsOf = (words: string) => {
+        const markdown = `The words before it${words}and the words after it.`;
+        const [read] = text.readPieces([
+          { markdown, source: "stored", place: "inside", footnotes },
+        ]);
+        return read.kind === "answered" ? read.counts : undefined;
+      };
+      const grew = (before?: TextCounts, after?: TextCounts) =>
+        before && after && [after.elements - before.elements, after.nodes - before.nodes];
+      const stretch = { line: lineOf(" one "), markdown: " one ", inside: inside(), sent };
+      const { paragraphs } = uploadStretches(text, {
+        op: "upload stretches",
+        paragraphs: [[{ ...stretch, footnotes }]],
+      });
+      const counts = paragraphs[0]?.[0].counts;
+      const whole = grew(countsOf(" one "), countsOf(sent));
+      expect(whole).toBeDefined();
+      expect(grew(counts?.before, counts?.after)).toEqual(whole);
+    }
+  );
 
   test.each([
     ["a line break in a list", " one\ntwo ", {}],
