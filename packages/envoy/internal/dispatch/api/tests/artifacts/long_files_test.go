@@ -204,6 +204,7 @@ func TestAQuoteAndAMinusHoldOverAWholeLongFile(t *testing.T) {
 		{"an excluded quote in the first part", longText("error disk full", "quokka"), `quokka -"error disk full"`, false},
 		{"an excluded quote behind", longText("", "quokka error disk full"), `quokka -"error disk full"`, false},
 		{"the words of an excluded quote apart", longText("disk", "quokka error full"), `quokka -"error disk full"`, true},
+		{"the words of an excluded quote apart behind", longText("", "quokka error one full two disk"), `quokka -"error disk full"`, true},
 		{"an exclusion alone", longText("", "quokka"), "-wallaby", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -415,5 +416,39 @@ func TestTheLongFilesSayHowFarTheyWereRead(t *testing.T) {
 	rig.database.FileSearch = store.FileSearchOff
 	if results := rig.find(t, "alice", "quokka", ""); results.State != search.LongFilesOff || len(results.Items) != 0 {
 		t.Errorf("the list of a server that searches no files is %q in state %q, want none and %q", longFileNames(results), results.State, search.LongFilesOff)
+	}
+}
+
+// TestTheListShowsTheBestPassageOfALongFile: the passage is the one with the most of the words that the first
+// 64 KiB lack, and a quote's passage holds the quote, also where an earlier part holds some of the words.
+func TestTheListShowsTheBestPassageOfALongFile(t *testing.T) {
+	t.Parallel()
+	rig := newLongFilesRig(t)
+	between := "\n" + strings.Repeat("a line of padding between the two\n", 2000)
+	rig.upload(t, "words.log", longText("", "the wallaby alone"+between+"the quokka beside the wallaby"))
+	rig.upload(t, "quote.log", longText("", "error one full two disk"+between+"an error disk full here"))
+	for q, want := range map[string]string{
+		"wallaby quokka":    "<mark>quokka</mark> beside the <mark>wallaby</mark>",
+		`"error disk full"`: "an <mark>error</mark> <mark>disk</mark> <mark>full</mark> here",
+	} {
+		results := rig.find(t, "alice", q, "")
+		if len(results.Items) != 1 || !strings.Contains(results.Items[0].Snippet, want) {
+			t.Errorf("the long files of %s are %+v, want one with the passage %q", q, results.Items, want)
+		}
+	}
+}
+
+// TestAFullPageOfAQuoteSaysThatMoreFilesCanMatch: a page of a quote that is full before every file is read says so.
+func TestAFullPageOfAQuoteSaysThatMoreFilesCanMatch(t *testing.T) {
+	t.Parallel()
+	rig := newLongFilesRig(t)
+	for at := range 9 {
+		rig.upload(t, fmt.Sprintf("file-%d.log", at), longText("", "an error disk full here"))
+	}
+	if page := rig.find(t, "alice", `"error disk full"`, "&limit=1"); len(page.Items) != 1 || !page.TotalCapped {
+		t.Errorf("the first page of the quote holds %d files, capped %t, want 1 and capped", len(page.Items), page.TotalCapped)
+	}
+	if all := rig.find(t, "alice", `"error disk full"`, "&limit=20"); all.Total != 9 || all.TotalCapped {
+		t.Errorf("the whole list says total %d, capped %t, want 9 and not capped", all.Total, all.TotalCapped)
 	}
 }
