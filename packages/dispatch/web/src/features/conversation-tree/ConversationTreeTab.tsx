@@ -124,7 +124,6 @@ import { useTreeLines } from "./useTreeLines";
 import { rowWordsOf } from "./views/tree-views";
 
 const TAP_TWICE = "(max-width: 79.99rem)";
-const TOUCH_FIRST = "(pointer: coarse)";
 
 function scrollerOf(element: HTMLElement): HTMLElement | null {
   const box = whatScrollsAt(element);
@@ -543,7 +542,7 @@ function ReadersTree({
     setOnOthersAtOpening(onOthers);
     if (tree.rows.size === 0 && lines.lines.length === 0 && mayWrite) {
       stopWatching.current();
-      if (!window.matchMedia(TOUCH_FIRST).matches) lines.open({ after: null, parent: null });
+      if (first.opensLine()) lines.open({ after: null, parent: null });
       return;
     }
     const id =

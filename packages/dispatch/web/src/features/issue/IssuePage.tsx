@@ -40,6 +40,10 @@ import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
 import { opensIssueDocumentQuote } from "../conversation/composer-model";
+import {
+  TreeReplacesListContext,
+  useTreeReplacesList,
+} from "../conversation-tree/tree-replaces-list";
 import { TreeReplyProvider } from "../conversation-tree/tree-reply";
 import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
 import type { EditorHandle } from "../doc/editor";
@@ -546,6 +550,9 @@ function IssueDetail({
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
   const documentsDrawn = useDocumentsDrawn(conversationPage, drawn, activatedTabs);
+  const treeReplacesList = useTreeReplacesList(
+    activatedTabs.conversation === true && conversationTree === false
+  );
   const issueRead = pageIssueRead(route.key, whole, documentAddressesOf);
   const issueFailure = useReadFailure(issueRead.queryKey, issue);
   const documentAddresses = useQuery(issueRead).data;
@@ -813,14 +820,16 @@ function IssueDetail({
               <p className={textMutedOnCanvas}>Loading conversation…</p>
             ) : conversationTree ? (
               <React.Suspense fallback={null}>
-                <ConversationTreeTab
-                  contentsInSheet={contentsInSheet}
-                  isClosed={isClosed}
-                  issueKey={issueKey}
-                  target={treeRowOf(search)}
-                  {...(isItemRoute(route) ? { turn: route } : {})}
-                  visible={activeTab === "conversation"}
-                />
+                <TreeReplacesListContext.Provider value={treeReplacesList}>
+                  <ConversationTreeTab
+                    contentsInSheet={contentsInSheet}
+                    isClosed={isClosed}
+                    issueKey={issueKey}
+                    target={treeRowOf(search)}
+                    {...(isItemRoute(route) ? { turn: route } : {})}
+                    visible={activeTab === "conversation"}
+                  />
+                </TreeReplacesListContext.Provider>
               </React.Suspense>
             ) : (
               <ConversationTab

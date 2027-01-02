@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  When an issue loses its parent during a visit, the issue page draws the Conversation tree in the
+  place of the list it drew, and the focus now stays where the reader has it. Before, the new tree
+  landed as if the page had just opened: it put the caret in an empty first line, or focused its
+  first row, and took the focus from the header, from Details or from the page.
+time: 2027-01-02T11:37:13Z
+custom:
+  Issue: INFRA-1253
