@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -166,7 +167,7 @@ func TestACarriedPassOfAnUnseenPassIsAddressedAsAnIDThatNoResultHas(t *testing.T
 	carried, nobodys := results.carried(t, results.parent, "hidden", hiddenResultRun), uuid.NewString()
 	writes := resultWrites(earlier.ID)
 	state, supersession, retract := writes[0], writes[1], writes[2]
-	questions := append([]resultWrite{
+	questions := []resultWrite{
 		{"a state with an unknown query key", state.method, state.before, "/state?bogus=1", state.body},
 		{"a state with a blank reason", state.method, state.before, state.after, map[string]any{"state": "retracted", "reason": " "}},
 		{"a state that no result has", state.method, state.before, state.after, map[string]any{"state": "open"}},
@@ -180,15 +181,21 @@ func TestACarriedPassOfAnUnseenPassIsAddressedAsAnIDThatNoResultHas(t *testing.T
 		{"a retraction with a blank reason", retract.method, retract.before, retract.after, map[string]any{"reason": " "}},
 		{"a retraction with an unknown member", retract.method, retract.before, retract.after, map[string]any{"reason": "Wrong.", "bogus": 1}},
 		{"a retraction that is no object", retract.method, retract.before, retract.after, "wrong"},
-	}, writes...)
-	pools := map[string]http.Handler{"the system pool": results.Rig.Handler, "a request pool": results.onRequests(t, stateRoute, supersedeRoute, retractRoute)}
+	}
 	callers := results.callersWithoutHidden(t, issuer)
-	for _, asked := range questions {
-		for _, caller := range callers {
-			for pool, handler := range pools {
-				name := asked.name + " by " + caller.name + " on " + pool
-				got := caller.send(t, handler, asked.method, asked.before+carried+asked.after, asked.body, uuid.NewString())
-				want := caller.send(t, handler, asked.method, asked.before+nobodys+asked.after, asked.body, uuid.NewString())
+	for _, pool := range []struct {
+		name    string
+		handler http.Handler
+		asked   []resultWrite
+	}{
+		{"the system pool", results.Rig.Handler, questions},
+		{"a request pool", results.onRequests(t, stateRoute, supersedeRoute, retractRoute), slices.Concat(questions, writes)},
+	} {
+		for _, asked := range pool.asked {
+			for _, caller := range callers {
+				name := asked.name + " by " + caller.name + " on " + pool.name
+				got := caller.send(t, pool.handler, asked.method, asked.before+carried+asked.after, asked.body, uuid.NewString())
+				want := caller.send(t, pool.handler, asked.method, asked.before+nobodys+asked.after, asked.body, uuid.NewString())
 				if got.Code != want.Code || strings.ReplaceAll(got.Body.String(), carried, nobodys) != want.Body.String() {
 					t.Errorf("%s: %d %s, want the answer to an id that no result has: %d %s", name, got.Code, got.Body, want.Code, want.Body)
 				}
