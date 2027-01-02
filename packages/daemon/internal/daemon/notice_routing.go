@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -38,7 +39,26 @@ func (r *outbox) readVerificationCloseState(ctx context.Context, issue, result s
 func (r *outbox) readOutstandingDeliveryChecks(ctx context.Context, issue string, trigger record.OutstandingDeliveryCheckRead) error {
 	state, err := r.readVerificationCloseState(ctx, issue, trigger.Result)
 	if err != nil {
+		r.log.Info("DIAG outstanding read failed", "issue", issue, "trigger", fmt.Sprintf("%+v", trigger), "error", err)
 		return err
+	}
+	{
+		var deliveries []string
+		if state.Verification != nil {
+			for _, d := range state.Verification.Deliveries {
+				has := "nil"
+				if d.HasResult != nil {
+					has = fmt.Sprint(*d.HasResult)
+				}
+				deliveries = append(deliveries, fmt.Sprintf("%s#%d@%s has=%s checks=%+v", d.Repository, d.PullRequest, d.MergeCommit, has, d.Checks))
+			}
+		}
+		var blockers []string
+		for _, b := range state.Blockers {
+			blockers = append(blockers, fmt.Sprintf("%s:%+v", b.Rule, b.Checks))
+		}
+		r.log.Info("DIAG outstanding read", "issue", issue, "trigger", fmt.Sprintf("%+v", trigger), "state", state.State,
+			"verificationNil", state.Verification == nil, "deliveries", deliveries, "blockers", blockers)
 	}
 	if state.Issue != issue || state.State != "open" {
 		return nil
@@ -64,6 +84,7 @@ func (r *outbox) readOutstandingDeliveryChecks(ctx context.Context, issue string
 				continue
 			}
 		}
+		r.log.Info("DIAG outstanding queue", "issue", issue, "reason", outstandingDeliveryNoticeReason(delivery))
 		if err := queueOutstandingDeliveryChecks(ctx, r.pool, r.records, state, delivery, r.now(), r.wake); err != nil {
 			return err
 		}
@@ -141,6 +162,7 @@ func queueOutstandingDeliveryChecks(ctx context.Context, pool *store.Pool, recor
 			return err
 		}
 		id, err := record.EnqueueMarkedVerificationNotice(ctx, tx, records, row, source, mark)
+		slog.Info("DIAG verification notice enqueue", "issue", state.Issue, "source", source, "mark", mark, "id", id, "error", err)
 		queued = id != 0
 		return err
 	})

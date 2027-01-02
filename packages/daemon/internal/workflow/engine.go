@@ -224,6 +224,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		}
 		return intake.Result{}, e.readDeliveryChecks(ctx, tx, fact.Key, record.OutstandingDeliveryCheckRead{Result: fact.ResultID})
 	case intake.DispatchPullRequestFinalized:
+		e.log.Info("DIAG pull finalized fact", "issue", fact.Key, "repository", fact.Repository, "pull", fact.PullRequest, "merge", fact.MergeCommit)
 		return intake.Result{}, e.readDeliveryChecks(ctx, tx, fact.Key, record.OutstandingDeliveryCheckRead{
 			Repository: fact.Repository, PullRequest: fact.PullRequest, MergeCommit: fact.MergeCommit, OnlyWithResult: true,
 		})
