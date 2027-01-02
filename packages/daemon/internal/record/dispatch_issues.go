@@ -203,6 +203,31 @@ func (s *Postgres) TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project st
 	return removed, true, nil
 }
 
+// ForgetDispatchIssue takes key, an issue of another project that Dispatch no longer shows to project, out of what
+// project's issues wait on: the copy's row of it, its name among their blockers, and its name in a wait on children. The
+// sequences of those blockers stay, so that no reading from before brings the name back. The row stays too where the
+// issue's own project keeps records in this database, since the daemon of that project reads it.
+func (s *Postgres) ForgetDispatchIssue(ctx context.Context, tx pgx.Tx, project, key string) error {
+	const childNamed = `'\m' || $2::text || ' \([a-z_]+\)'`
+	for _, statement := range []string{
+		`delete from dispatch_issues held where held.key = $2 and held.project <> $1
+			and not exists (select from issues own where own.project = held.project)`,
+		`update dispatch_issues set blockers = array_remove(blockers, $2) where project = $1 and $2 = any(blockers)`,
+		`update issues set row_version = row_version + 1, children_wait_children = array_remove(children_wait_children, $2),
+			children_wait_reason = regexp_replace(regexp_replace(children_wait_reason,
+				', while these Dispatch children of \S+ were open: ' || ` + childNamed + ` || '$', ''),
+				` + childNamed + ` || ', |, ' || ` + childNamed + `, '', 'g')
+			where project = $1 and $2 = any(children_wait_children)`,
+	} {
+		tag, err := tx.Exec(ctx, statement, project, key)
+		if err != nil {
+			return fmt.Errorf("take %s out of what %s waits on: %w", key, project, err)
+		}
+		noteRowsWritten(ctx, tag)
+	}
+	return nil
+}
+
 func (s *Postgres) PutDispatchClaim(ctx context.Context, tx pgx.Tx, key, holder string, seq int64) error {
 	if seq <= 0 {
 		return nil
