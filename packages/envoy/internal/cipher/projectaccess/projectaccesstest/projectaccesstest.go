@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 const (
@@ -105,6 +107,7 @@ func newServer(t testing.TB, rows map[string]Row, people map[string]string, rele
 	return s
 }
 
+// Calls counts the questions that Dispatch was asked. The record of a login is none.
 func (s *Server) Calls() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -236,6 +239,10 @@ func (s *Server) answerTo(w http.ResponseWriter, r *http.Request) {
 			path = "/api/v2/" + route
 		}
 	}
+	if r.Method == http.MethodPost && path == oauthwire.IssuedLoginPath {
+		s.takeLogin(w, r)
+		return
+	}
 	s.mu.Lock()
 	s.calls++
 	projectRoute := strings.HasPrefix(path, membershipPrefix) || strings.HasPrefix(path, repositoriesPath)
@@ -323,6 +330,20 @@ func (s *Server) answerTo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, answer)
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND", "error": r.URL.Path})
+	}
+}
+
+func (s *Server) takeLogin(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	down := s.down
+	s.mu.Unlock()
+	switch {
+	case down:
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "the stand-in is down"})
+	case r.Header.Get("Authorization") != "Bearer "+s.Token:
+		writeJSON(w, http.StatusForbidden, map[string]any{"code": "ACCESS_ACCOUNT_REQUIRED", "error": "the stand-in takes its own bearer alone"})
+	default:
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
