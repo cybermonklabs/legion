@@ -26,7 +26,7 @@ def target_rules(checks, queue):
 
 
 class LegionRulesTest(unittest.TestCase):
-    """The profile legion judges a target with the rules of required-set's profile cutover."""
+    """The profile legion judges a target with the rules of Legion's cutover: ci from its App, merge-bot from App 5341240 and merge-window from App 5341305."""
 
     def phase(self, checks, *, post=BOT_APP, queue=False):
         candidate = {'rules': {'main': target_rules(checks, queue)}, 'actor_app_ids': {'post': post},

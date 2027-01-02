@@ -20,7 +20,7 @@ bash "$probe" --repo "$GITHUB_PROBE_DISPOSABLE_REPO" --profile legion --candidat
 
 `--profile` selects the rules that the judge reads, and judging requires it:
 
-- `legion` has the rules of `required-set`'s profile `cutover`: the required checks are `ci`, `merge-bot` from App 5341240 and `merge-window` from App 5341305, and no target has a merge queue.
+- `legion` has the rules of Legion's cutover: the required checks are `ci` from its App, `merge-bot` from App 5341240 and `merge-window` from App 5341305, and no target has a merge queue.
   The judge refuses a target that lacks one of the three, requires `ci` from no App, requires `merge-bot` or `merge-window` from another App, or requires any other check, such as `ci-ok`.
   The candidate's posting identity (`actor_app_ids.post`) must be App 5341240, so the judged `merge-bot` is the one that identity posts.
   It runs every arm but `queue`, and records `queue` as not applicable, with its reason.
