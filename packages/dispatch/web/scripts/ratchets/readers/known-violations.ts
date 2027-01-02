@@ -23,7 +23,12 @@ async function entriesOf(root: string, file: string): Promise<RatchetEntry[] | n
     if (typeof rule !== "string" || typeof from !== "string" || typeof to !== "string") {
       throw new Error(`${file} entry ${index} lacks a string rule, from or to`);
     }
-    return { rule, owner: typeof owner === "string" ? owner : null, key: key({ rule, from, to }) };
+    return {
+      rule,
+      owner: typeof owner === "string" ? owner : null,
+      key: key({ rule, from, to }),
+      place: { files: [from, to], rest: "" },
+    };
   });
 }
 

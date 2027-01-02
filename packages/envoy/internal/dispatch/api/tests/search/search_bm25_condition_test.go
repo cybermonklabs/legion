@@ -44,7 +44,7 @@ func newConditionWorld(t *testing.T, project string, matches int) *searchAtCutWo
 	return w
 }
 
-func seedUnreadableConditionMatches(t *testing.T) (f testserver.ProjectAccessFixture, open []string, vault string, parameters searchkit.SearchParametersForTest) {
+func seedUnreadableConditionMatches(t *testing.T) (f testserver.ProjectAccessFixture, open []string, vault string, parameters searchkit.SearchParameters) {
 	t.Helper()
 	f = testserver.SeedProjectAccess(t, true)
 	open = []string{
@@ -56,20 +56,20 @@ func seedUnreadableConditionMatches(t *testing.T) (f testserver.ProjectAccessFix
 	if err != nil {
 		t.Fatalf("resolve bob: %v", err)
 	}
-	return f, open, vault, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: conditionPhrase, Limit: searchkit.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
+	return f, open, vault, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: conditionPhrase, Limit: searchkit.SearchDefaultLimit, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
 }
 
 func requireConditionFirstCTEs(t *testing.T, read string) {
 	t.Helper()
-	for _, kind := range searchkit.SearchIndexedKindsForTest {
+	for _, kind := range searchkit.SearchIndexedKinds {
 		if !strings.Contains(read, "condition_"+kind+" as materialized") {
 			t.Errorf("the narrow read holds no condition-first rows of %s, so this test checks nothing of them:\n%s", kind, read)
 		}
 	}
 }
 
-func conditionSearch(text string) searchkit.SearchParametersForTest {
-	return *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Limit: searchkit.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+func conditionSearch(text string) searchkit.SearchParameters {
+	return *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Limit: searchkit.SearchDefaultLimit, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 }
 
 func withRescore(d searchkit.SearchBM25DepthsForTest, rescore int) searchkit.SearchBM25DepthsForTest {
@@ -87,7 +87,7 @@ func withCandidates(d searchkit.SearchBM25DepthsForTest, candidates int) searchk
 	return d
 }
 
-func bm25ReadWithoutConditionFirst(t testing.TB, kinds searchkit.SearchKindsForTest, depths searchkit.SearchBM25DepthsForTest) string {
+func bm25ReadWithoutConditionFirst(t testing.TB, kinds searchkit.SearchKinds, depths searchkit.SearchBM25DepthsForTest) string {
 	t.Helper()
 	read, _ := searchkit.SearchBM25ReadSQLForTest(searchkit.SearchOneProjectForTest, searchkit.SearchSinceForTest, kinds, countIndexMissing(t), searchkit.SearchBM25NarrowForTest, depths)
 	if strings.Contains(read, "condition_") {
@@ -120,7 +120,7 @@ func bm25CommentTextOrder(t testing.TB, ctx context.Context, database *store.Sto
 	return order
 }
 
-func bm25ReadOfParameters(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParametersForTest) searchkit.SearchBM25ReadForTest {
+func bm25ReadOfParameters(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters) searchkit.SearchBM25ReadForTest {
 	t.Helper()
 	apitest.DrainSearchItems(t, ctx, database)
 	tx, err := database.Pool.Begin(ctx)
@@ -128,7 +128,7 @@ func bm25ReadOfParameters(t testing.TB, ctx context.Context, database *store.Sto
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := testserver.ReadBM25ForTest(ctx, tx, parameters, searchkit.SearchStatementBoundForTest)
+	read, err := testserver.ReadBM25ForTest(ctx, tx, parameters, searchkit.SearchStatementBoundForAPI)
 	if err != nil {
 		t.Fatalf("read the bm25 candidates of %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
 	}
@@ -166,7 +166,7 @@ func bm25ConditionRuns(t testing.TB, plan json.RawMessage) map[string]bm25Condit
 	}
 	runs := map[string]bm25ConditionRun{}
 	for at, node := range nodes {
-		for _, kind := range searchkit.SearchIndexedKindsForTest {
+		for _, kind := range searchkit.SearchIndexedKinds {
 			run := runs[kind]
 			switch {
 			case node.SubplanName == "CTE condition_"+kind:
@@ -197,10 +197,10 @@ func bm25ConditionRuns(t testing.TB, plan json.RawMessage) map[string]bm25Condit
 	return runs
 }
 
-func requireConditionFirstBodies(tb testing.TB, name string, plan json.RawMessage, kinds searchkit.SearchKindsForTest) {
+func requireConditionFirstBodies(tb testing.TB, name string, plan json.RawMessage, kinds searchkit.SearchKinds) {
 	tb.Helper()
 	runs := bm25ConditionRuns(tb, plan)
-	for index, kind := range searchkit.SearchIndexedKindsForTest {
+	for index, kind := range searchkit.SearchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
@@ -422,7 +422,7 @@ func TestASearchWithNoConditionRunsTheReadBefore(t *testing.T) {
 	w := newConditionWorld(t, "CONDPLAIN", 3)
 	ctx := context.Background()
 	parameters := conditionSearch("lantern keeper")
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, w.database.Pool, (*searchkit.SearchParametersTextForTest(&parameters)))
+	engine, err := searchkit.ReadSearchEngine(ctx, w.database.Pool, (*searchkit.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,7 +434,7 @@ func TestASearchWithNoConditionRunsTheReadBefore(t *testing.T) {
 	before := bm25ReadWithoutConditionFirst(t, kinds, searchkit.SearchBM25ProductionDepthsForTest)
 	requireConditionFirstCTEs(t, read)
 
-	explain := func(read string, parameters searchkit.SearchParametersForTest) json.RawMessage {
+	explain := func(read string, parameters searchkit.SearchParameters) json.RawMessage {
 		return testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", read, searchkit.SearchBM25NarrowForTest, parameters)
 	}
 	plan := explain(read, parameters)
@@ -509,7 +509,7 @@ func TestTheKindsReadTheConditionOnce(t *testing.T) {
 
 	control := read
 	must := searchkit.SearchParamForTest(searchkit.SearchBM25ParamsMustOfForTest(searchkit.SearchBM25ReadParamsForTest(searchkit.SearchSinceForTest)))
-	for _, kind := range searchkit.SearchIndexedKindsForTest {
+	for _, kind := range searchkit.SearchIndexedKinds {
 		planted := strings.Replace(control, searchkit.SearchBM25CandidatesOfForTest(kind), "s.search @@ "+searchkit.SearchBM25ConditionWordsQueryForTest(must), 1)
 		if planted == control {
 			t.Fatalf("the read holds no ctid test of %s's candidates to plant the control in:\n%s", kind, read)
@@ -545,7 +545,7 @@ func TestAConditionWithMoreCandidatesThanTheLimitReadsTheOrderedScans(t *testing
 		control, func(tb testing.TB) { requireOrderedBody(tb, "the control", control, "comment") })
 }
 
-func requireTheOrderedScansAnswer(t *testing.T, name string, ctx context.Context, database *store.Store, read, before string, parameters searchkit.SearchParametersForTest) json.RawMessage {
+func requireTheOrderedScansAnswer(t *testing.T, name string, ctx context.Context, database *store.Store, read, before string, parameters searchkit.SearchParameters) json.RawMessage {
 	t.Helper()
 	plan := testserver.ExplainBM25Read(t, ctx, database, "explain (analyze, format json) ", read, searchkit.SearchBM25NarrowForTest, parameters)
 	runs := bm25ConditionRuns(t, plan)

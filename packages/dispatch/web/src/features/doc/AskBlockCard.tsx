@@ -1,5 +1,6 @@
-import type { Ask } from "@legion/contracts";
 import { memo, type ReactNode, useLayoutEffect, useMemo, useState } from "react";
+
+import type { Ask } from "../../api/types";
 import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { BlockQuestionSlot } from "../ask-body/block-question";

@@ -339,7 +339,8 @@ func TestAWorkerStoppedAtItsLastFailedTryReadsTheMessageAtItsNextLaunch(t *testi
 }
 
 // A person stops the turn after the message came into the conversation. No turn starts by itself then, over a
-// compaction and a restart too. When the turn that the person starts fails for good, the message is as unread as before.
+// compaction, a failed turn that the program started itself and a restart too. When the turn that the person starts
+// fails for good, the message is as unread as before.
 func TestAStopHoldsTheTurnForAnUnreadMessageUntilTheNextTurnEnded(t *testing.T) {
 	t.Parallel()
 	for name, fails := range map[string]bool{"the next turn answers": false, "the next turn fails": true} {
@@ -371,6 +372,8 @@ func TestAStopHoldsTheTurnForAnUnreadMessageUntilTheNextTurnEnded(t *testing.T) 
 				v.stop(r.running())
 				pass(time.Hour)
 				r.compact()
+				pass(time.Hour)
+				r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
 				pass(time.Hour)
 				v = afterRestart(t, r)
 				pass(time.Hour)

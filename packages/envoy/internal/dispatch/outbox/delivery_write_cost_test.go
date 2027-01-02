@@ -60,7 +60,6 @@ type deliveryWriteSnapshot struct {
 }
 
 type deliveryWriteInterval struct {
-	Mode      string
 	History   int
 	Phase     string
 	Before    deliveryWriteSnapshot
@@ -130,33 +129,29 @@ func (r *deliveryWriteTracer) take() []deliveryWriteStatement {
 }
 
 //nolint:paralleltest // WAL covers the exclusive PostgreSQL server.
-func TestDeliveryWriteCostAcrossStorageModesAtCurrentHistory(t *testing.T) {
+func TestDeliveryWriteCostAtCurrentHistory(t *testing.T) {
 	deliveryWriteCostAt(t, 1000)
 }
 
 //nolint:paralleltest // WAL covers the exclusive PostgreSQL server.
-func TestDeliveryWriteCostAcrossStorageModesAtTenTimesHistory(t *testing.T) {
+func TestDeliveryWriteCostAtTenTimesHistory(t *testing.T) {
 	deliveryWriteCostAt(t, 10000)
 }
 
 func deliveryWriteCostAt(t *testing.T, history int) {
 	t.Helper()
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			var statements []deliveryWriteStatement
-			var written []model.Event
-			t.Run("physical", func(t *testing.T) {
-				statements, written = deliveryWritePhysical(t, mode, history)
-			})
-			if t.Failed() {
-				return
-			}
-			deliveryWriteRequireFamilies(t, statements)
-			for _, planMode := range []string{"force_custom_plan", "force_generic_plan"} {
-				t.Run(planMode, func(t *testing.T) {
-					deliveryWritePlans(t, mode, history, planMode, statements, written)
-				})
-			}
+	var statements []deliveryWriteStatement
+	var written []model.Event
+	t.Run("physical", func(t *testing.T) {
+		statements, written = deliveryWritePhysical(t, history)
+	})
+	if t.Failed() {
+		return
+	}
+	deliveryWriteRequireFamilies(t, statements)
+	for _, planMode := range []string{"force_custom_plan", "force_generic_plan"} {
+		t.Run(planMode, func(t *testing.T) {
+			deliveryWritePlans(t, history, planMode, statements, written)
 		})
 	}
 }
@@ -180,22 +175,19 @@ func deliveryWriteOpen(t *testing.T, trace *deliveryWriteTracer) *store.Store {
 	return database
 }
 
-func deliveryWritePhysical(t *testing.T, mode string, history int) ([]deliveryWriteStatement, []model.Event) {
+func deliveryWritePhysical(t *testing.T, history int) ([]deliveryWriteStatement, []model.Event) {
 	t.Helper()
 	trace := &deliveryWriteTracer{}
 	database := deliveryWriteOpen(t, trace)
 	deliveryWriteRequireAlone(t, database)
 	beforeSchema := deliveryWriteSchema(t, database)
-	deliveryWriteMeasure(t, database, mode, history, "history_import", func() {
+	deliveryWriteMeasure(t, database, history, "history_import", func() {
 		deliveryWriteHistory(t, database, history)
-	})
-	deliveryWriteMeasure(t, database, mode, history, "bounded_seed_and_activation", func() {
-		deliveryWriteActivate(t, database, mode)
 	})
 	deliveryWriteAnalyze(t, database)
 	broker := events.NewBroker()
 	var written []model.Event
-	deliveryWriteMeasure(t, database, mode, history, "broker_append_and_insert_bridge", func() {
+	deliveryWriteMeasure(t, database, history, "broker_append_and_insert_bridge", func() {
 		trace.during("append", func() {
 			for index := range 40 {
 				issue := fmt.Sprintf("T-%d", index%20+1)
@@ -206,7 +198,7 @@ func deliveryWritePhysical(t *testing.T, mode string, history int) ([]deliveryWr
 			}
 		})
 	})
-	deliveryWriteMeasure(t, database, mode, history, "fixture_timestamp_setup", func() {
+	deliveryWriteMeasure(t, database, history, "fixture_timestamp_setup", func() {
 		trace.during("fixture_pin_timestamps", func() {
 			for index, event := range written {
 				at := fixtureTime.Add(time.Duration(index) * time.Microsecond)
@@ -224,7 +216,7 @@ func deliveryWritePhysical(t *testing.T, mode string, history int) ([]deliveryWr
 		}
 		_, _ = digest.Write(data)
 	}
-	deliveryWriteLog(t, map[string]any{"kind": "fixture", "mode": mode, "history": history,
+	deliveryWriteLog(t, map[string]any{"kind": "fixture", "history": history,
 		"workload_sha256": hex.EncodeToString(digest.Sum(nil)), "owners": 20, "events": 40})
 	var box *Outbox
 	trace.during("holder_setup", func() { box = holding(t, Deps{Store: database}) })
@@ -273,9 +265,9 @@ func deliveryWritePhysical(t *testing.T, mode string, history int) ([]deliveryWr
 		})
 	}
 	claim("claim_fresh_and_owner_window", 40)
-	deliveryWriteMeasure(t, database, mode, history, "settlement_partial_ack_and_backoff", func() { record("settlement_partial", partial) })
-	deliveryWriteAssertEvents(t, database, mode, original, written)
-	deliveryWriteMeasure(t, database, mode, history, "claims_and_catch_up", func() {
+	deliveryWriteMeasure(t, database, history, "settlement_partial_ack_and_backoff", func() { record("settlement_partial", partial) })
+	deliveryWriteAssertEvents(t, database, original, written)
+	deliveryWriteMeasure(t, database, history, "claims_and_catch_up", func() {
 		claim("claim_future_retry", 0)
 		trace.during("retry", func() { deliveryWriteRetry(t, box) })
 		trace.during("oldest", func() {
@@ -306,28 +298,28 @@ func deliveryWritePhysical(t *testing.T, mode string, history int) ([]deliveryWr
 			}
 		})
 	})
-	trace.during("fixture_make_retry_due", func() { deliveryWriteMakeDue(t, database, mode) })
+	trace.during("fixture_make_retry_due", func() { deliveryWriteMakeDue(t, database) })
 	claim("claim_due_retry_and_owner_window", 40)
-	deliveryWriteMeasure(t, database, mode, history, "settlement_release_due_retry", func() { record("settlement_release", releases) })
-	deliveryWriteAssertEvents(t, database, mode, original, written)
-	beforeUnchanged := deliveryWriteVersions(t, database, mode, written)
-	unchanged := deliveryWriteMeasure(t, database, mode, history, "settlement_unchanged_release_and_owed_snapshot", func() {
+	deliveryWriteMeasure(t, database, history, "settlement_release_due_retry", func() { record("settlement_release", releases) })
+	deliveryWriteAssertEvents(t, database, original, written)
+	beforeUnchanged := deliveryWriteVersions(t, database, written)
+	unchanged := deliveryWriteMeasure(t, database, history, "settlement_unchanged_release_and_owed_snapshot", func() {
 		record("settlement_unchanged_release", releases)
 		record("settlement_unchanged_owed", noOp)
 	})
-	if mode != "baseline" && deliveryWriteChanges(unchanged.Totals) != 0 {
+	if deliveryWriteChanges(unchanged.Totals) != 0 {
 		t.Fatalf("unchanged settlement wrote delivery or bookkeeping rows: %+v", unchanged.Totals)
 	}
-	if mode != "baseline" && !reflect.DeepEqual(beforeUnchanged, deliveryWriteVersions(t, database, mode, written)) {
+	if !reflect.DeepEqual(beforeUnchanged, deliveryWriteVersions(t, database, written)) {
 		t.Fatal("unchanged settlement changed an authoritative delivery row's xmin or ctid")
 	}
-	deliveryWriteMeasure(t, database, mode, history, "settlement_final_ack_and_completion", func() { record("settlement_complete", complete) })
-	deliveryWriteAssertEvents(t, database, mode, original, written)
-	late := deliveryWriteMeasure(t, database, mode, history, "settlement_repeat_completed_outcome", func() { record("settlement_repeat_complete", complete) })
+	deliveryWriteMeasure(t, database, history, "settlement_final_ack_and_completion", func() { record("settlement_complete", complete) })
+	deliveryWriteAssertEvents(t, database, original, written)
+	late := deliveryWriteMeasure(t, database, history, "settlement_repeat_completed_outcome", func() { record("settlement_repeat_complete", complete) })
 	if deliveryWriteChanges(late.Totals) != 0 {
 		t.Fatalf("repeating a completed outcome wrote rows: %+v", late.Totals)
 	}
-	deliveryWriteAssertComplete(t, database, mode, written)
+	deliveryWriteAssertComplete(t, database, written)
 	if afterSchema := deliveryWriteSchema(t, database); afterSchema != beforeSchema {
 		t.Fatalf("measurement changed table storage settings: before=%s after=%s", beforeSchema, afterSchema)
 	}
@@ -419,13 +411,13 @@ func deliveryWriteRead(t *testing.T, database *store.Store) deliveryWriteSnapsho
 	return snapshot
 }
 
-func deliveryWriteMeasure(t *testing.T, database *store.Store, mode string, history int, phase string, run func()) deliveryWriteInterval {
+func deliveryWriteMeasure(t *testing.T, database *store.Store, history int, phase string, run func()) deliveryWriteInterval {
 	t.Helper()
 	before := testwait.Until(t, "a quiet Before snapshot for "+phase, func() (deliveryWriteSnapshot, bool) {
 		snapshot := deliveryWriteRead(t, database)
 		return snapshot, snapshot.OtherBackends == 0
 	})
-	interval := deliveryWriteInterval{Mode: mode, History: history, Phase: phase, Before: before}
+	interval := deliveryWriteInterval{History: history, Phase: phase, Before: before}
 	started := time.Now()
 	run()
 	interval.ElapsedNS = time.Since(started).Nanoseconds()
@@ -459,8 +451,8 @@ func deliveryWriteMeasure(t *testing.T, database *store.Store, mode string, hist
 		if delta.Inserted < 0 || delta.Updated < 0 || delta.Deleted < 0 || delta.HOT < 0 || delta.NewPage < 0 {
 			t.Fatalf("table statistics reset inside %s: %+v", phase, delta)
 		}
-		if mode == "state-only" && row.Name == "events" && strings.HasPrefix(phase, "settlement_") && deliveryWriteChanges(delta) != 0 {
-			t.Errorf("state-only settlement changed indexed events in %s: %+v", phase, delta)
+		if row.Name == "events" && strings.HasPrefix(phase, "settlement_") && deliveryWriteChanges(delta) != 0 {
+			t.Errorf("a settlement changed events in %s: %+v", phase, delta)
 		}
 	}
 	if err := database.Pool.QueryRow(t.Context(), `select pg_wal_lsn_diff($1::pg_lsn, $2::pg_lsn)::bigint`, interval.After.LSN, interval.Before.LSN).Scan(&interval.ServerWAL); err != nil {
@@ -477,16 +469,12 @@ func deliveryWriteChanges(table deliveryWriteTable) int64 {
 	return table.Inserted + table.Updated + table.Deleted
 }
 
-func deliveryWriteVersions(t *testing.T, database *store.Store, mode string, written []model.Event) map[int64][2]string {
+func deliveryWriteVersions(t *testing.T, database *store.Store, written []model.Event) map[int64][2]string {
 	t.Helper()
-	relation := "events"
-	if mode != "baseline" {
-		relation = "event_delivery_state"
-	}
 	versions := map[int64][2]string{}
 	for _, event := range written {
 		var version [2]string
-		if err := database.Pool.QueryRow(t.Context(), `select xmin::text, ctid::text from `+relation+` where id = $1`, event.ID).Scan(&version[0], &version[1]); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), `select xmin::text, ctid::text from event_delivery_state where id = $1`, event.ID).Scan(&version[0], &version[1]); err != nil {
 			t.Fatal(err)
 		}
 		versions[event.ID] = version
@@ -494,17 +482,13 @@ func deliveryWriteVersions(t *testing.T, database *store.Store, mode string, wri
 	return versions
 }
 
-func deliveryWriteAssertComplete(t *testing.T, database *store.Store, mode string, written []model.Event) {
+func deliveryWriteAssertComplete(t *testing.T, database *store.Store, written []model.Event) {
 	t.Helper()
-	relation := "events"
-	if mode != "baseline" {
-		relation = "event_delivery"
-	}
 	for _, event := range written {
 		var completed bool
 		var attempts int
 		var reached, owed []string
-		if err := database.Pool.QueryRow(t.Context(), `select published_at is not null, attempt_count, published_destinations, owed_keys from `+relation+` where id = $1`, event.ID).Scan(&completed, &attempts, &reached, &owed); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), `select published_at is not null, attempt_count, published_destinations, owed_keys from event_delivery where id = $1`, event.ID).Scan(&completed, &attempts, &reached, &owed); err != nil {
 			t.Fatal(err)
 		}
 		if !completed || attempts != 1 || !slices.Equal(reached, []string{"notifications.agent.first", "notifications.agent.second"}) || owed == nil || len(owed) != 0 {
@@ -513,17 +497,16 @@ func deliveryWriteAssertComplete(t *testing.T, database *store.Store, mode strin
 	}
 }
 
-func deliveryWritePlans(t *testing.T, storage string, history int, mode string, statements []deliveryWriteStatement, written []model.Event) {
+func deliveryWritePlans(t *testing.T, history int, mode string, statements []deliveryWriteStatement, written []model.Event) {
 	t.Helper()
 	database := deliveryWriteOpen(t, &deliveryWriteTracer{})
 	deliveryWriteHistory(t, database, history)
-	deliveryWriteActivate(t, database, storage)
 	deliveryWriteAnalyze(t, database)
-	deliveryWriteReplay(t, database, storage, history, mode, statements, written)
-	deliveryWriteAssertComplete(t, database, storage, written)
+	deliveryWriteReplay(t, database, history, mode, statements, written)
+	deliveryWriteAssertComplete(t, database, written)
 }
 
-func deliveryWriteReplay(t *testing.T, database *store.Store, storage string, history int, mode string, statements []deliveryWriteStatement, written []model.Event) {
+func deliveryWriteReplay(t *testing.T, database *store.Store, history int, mode string, statements []deliveryWriteStatement, written []model.Event) {
 	t.Helper()
 	connection, err := database.Pool.Acquire(t.Context())
 	if err != nil {
@@ -604,7 +587,7 @@ func deliveryWriteReplay(t *testing.T, database *store.Store, storage string, hi
 		}
 		explainedQueries[key] = true
 		plannedFamilies[statement.Family] = true
-		deliveryWriteLog(t, map[string]any{"kind": "plan", "mode": storage, "history": history, "family": statement.Family,
+		deliveryWriteLog(t, map[string]any{"kind": "plan", "history": history, "family": statement.Family,
 			"ordinal": index, "plan_mode": mode, "sql": statement.SQL, "args": args, "plan": json.RawMessage(explained), "effects": "committed in separate plan fixture"})
 		if err := connection.Conn().Deallocate(t.Context(), name); err != nil {
 			t.Fatal(err)
@@ -619,7 +602,7 @@ func deliveryWriteReplay(t *testing.T, database *store.Store, storage string, hi
 	if original == nil {
 		t.Fatal("plan replay never reached settlement")
 	}
-	deliveryWriteAssertEvents(t, database, storage, original, written)
+	deliveryWriteAssertEvents(t, database, original, written)
 }
 
 func deliveryWriteRequireFamilies(t *testing.T, statements []deliveryWriteStatement) {
@@ -639,13 +622,17 @@ func deliveryWriteAnalyze(t *testing.T, database *store.Store) {
 }
 
 func deliveryWriteHistorySQL() string {
-	return `insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
-		select 'T-' || (1 + (n - 1) % 20), 1 + (n - 1) / 20,
-			case when n % 10 = 0 then 'message.created' else 'issue.updated' end,
-			'{"kind":"user","id":"alice"}'::jsonb,
-			jsonb_build_object('id', 'history-' || n, 'body', repeat('same history body ', 32)), false,
-			$2::timestamptz + n * interval '1 microsecond', $2::timestamptz + interval '1 hour', array['notifications.agent.history']
-		from generate_series(1, $1::int) n`
+	return `with written as (
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			select 'T-' || (1 + (n - 1) % 20), 1 + (n - 1) / 20,
+				case when n % 10 = 0 then 'message.created' else 'issue.updated' end,
+				'{"kind":"user","id":"alice"}'::jsonb,
+				jsonb_build_object('id', 'history-' || n, 'body', repeat('same history body ', 32)), false,
+				$2::timestamptz + n * interval '1 microsecond'
+			from generate_series(1, $1::int) n
+			returning id
+		)
+		insert into event_delivery_state (id, published_at, published_destinations) select id, $2::timestamptz + interval '1 hour', array['notifications.agent.history'] from written`
 }
 
 func deliveryWriteHistory(t *testing.T, database *store.Store, count int) {
@@ -662,10 +649,7 @@ func deliveryWriteHistory(t *testing.T, database *store.Store, count int) {
 	if _, err := database.Pool.Exec(t.Context(), `update issues set last_seq = $1 where project_key = 'TT'`, count/20); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_rollout
-		set cursor_id = 0, through_id = (select max(id) from events), seeded = false`); err != nil {
-		t.Fatal(err)
-	}
+
 }
 
 func deliveryWriteRetry(t *testing.T, box *Outbox) {
@@ -675,9 +659,9 @@ func deliveryWriteRetry(t *testing.T, box *Outbox) {
 	}
 }
 
-func deliveryWriteMakeDue(t *testing.T, database *store.Store, mode string) {
+func deliveryWriteMakeDue(t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `update `+deliveryWriteRelation(mode)+`
+	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state
 		set next_attempt_at = now() - interval '1 second' where published_at is null`); err != nil {
 		t.Fatal(err)
 	}

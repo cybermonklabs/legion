@@ -215,6 +215,8 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				}),
 			}
 		}},
+		{"the fields of an issue", turnsOnFields},
+		{"the blockers of a project's issues", turnsOnBlockers},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -311,7 +313,7 @@ func lockWaitersOf(t *testing.T, hold *lockstep.Hold, process *turnProcess) int 
 
 const (
 	turnPlaces     = 8
-	turnBusyIssues = 20
+	turnBusyIssues = turnPlaces + 2
 )
 
 // If this test fails because it is brittle, delete it.

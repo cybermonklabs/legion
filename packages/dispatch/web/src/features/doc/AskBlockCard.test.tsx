@@ -8,20 +8,13 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type {
-  AnswerAskInput,
-  Ask,
-  AskRead,
-  Comment,
-  CreateCommentInput,
-  TextAsk,
-} from "@legion/contracts";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the answer form's own submit, which user-event has no form for
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
   answerArtifactComments,
@@ -29,6 +22,14 @@ import {
   answerIssueComments,
 } from "../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../api/client";
+import type {
+  AnswerAskInput,
+  Ask,
+  AskRead,
+  Comment,
+  CreateCommentInput,
+  TextAsk,
+} from "../../api/types";
 import { AskCard } from "../inbox/AskCard";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReadTogether } from "../refs/reference-reads-together";

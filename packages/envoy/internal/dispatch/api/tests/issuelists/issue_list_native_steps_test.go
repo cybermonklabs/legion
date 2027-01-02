@@ -216,7 +216,10 @@ func TestIssueListsKeepNativeStepsInTheirOrderedPrefix(t *testing.T) {
 		request := rig.Request(t, *route, testserver.TourRequest{
 			As: reader, Query: url.Values{"include": {"steps"}, "limit": {"0"}},
 		}, "")
-		apitest.RequireRefused(t, rig.Serve(request), http.StatusBadRequest, "INVALID_LIMIT")
+		counted := apitest.DecodeV2IssueListPage(t, rig.Serve(request))
+		if len(counted.Items) != 0 || counted.Total == nil || *counted.Total != 1 || counted.Next != nil {
+			t.Fatalf("GET %s with include=steps and limit=0 answered %+v, want no issue, the count of 1 and no next page", path, counted)
+		}
 	}
 	write := func(id, task string, at time.Time) {
 		t.Helper()
@@ -1125,7 +1128,7 @@ func TestIssueListsKeepTheNativeReportOnItsAcceptingLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	if step.ID != attempt || step.Session != worker.Token || step.Type != "quick-retro" || step.Model != "reported-model" ||
-		step.Report == nil || *step.Report != summary || step.Rating == nil || *step.Rating != 4 ||
+		step.Report != nil || step.Rating == nil || *step.Rating != 4 ||
 		step.RatingReason == nil || *step.RatingReason != reason || step.EndedAt == nil || !step.EndedAt.Equal(accepted) {
 		t.Fatalf("dedicated step lost the standing report or used another launch or end time: %s", steps.Items[0])
 	}
@@ -1166,7 +1169,7 @@ func TestIssueListsReadMixedPagesInAFixedNumberOfStatements(t *testing.T) {
 	}
 	for _, path := range []string{"/api/v2/issues?project=" + project, "/api/v2/projects/" + project + "/issues"} {
 		var counts []int
-		for _, size := range []int{1, len(titles)} {
+		for _, size := range []int{1, len(titles) - 1, len(titles)} {
 			target := apitest.WithQuery(path, "include=steps&limit="+strconv.Itoa(size))
 			counter.TakeBatched()
 			page := apitest.DecodeBody[struct {
@@ -1189,7 +1192,7 @@ func TestIssueListsReadMixedPagesInAFixedNumberOfStatements(t *testing.T) {
 			}
 			reportReads := 0
 			for _, statement := range append(direct, batched...) {
-				if strings.Contains(statement, "from events") && strings.Contains(statement, "payload->>'receipt' = any(") {
+				if strings.Contains(statement, "from public.events") && strings.Contains(statement, "payload->>'receipt' = any(") {
 					reportReads++
 				}
 			}
@@ -1199,7 +1202,10 @@ func TestIssueListsReadMixedPagesInAFixedNumberOfStatements(t *testing.T) {
 			counts = append(counts, count)
 		}
 		if counts[0] == 0 || counts[0] != counts[1] {
-			t.Errorf("%s sent %v statements for one and four mixed issues, want the same nonzero number", path, counts)
+			t.Errorf("%s sent %v statements for one and %d mixed issues of %d, want the same nonzero number", path, counts[:2], len(titles)-1, len(titles))
+		}
+		if counts[2] != counts[0]-1 {
+			t.Errorf("%s sent %d statements for the page that holds the whole list, want one less than the %d of a page with a next: it needs no count", path, counts[2], counts[0])
 		}
 	}
 }

@@ -25,17 +25,16 @@ func findBlock(doc *Node, blockID string) ([]int, Range, bool) {
 }
 
 func (d ValidDocument) findBlock(blockID string) ([]int, Range, bool) {
-	for index := range d.doc.Children {
-		if !slices.Contains(d.blockIDs(index), blockID) {
-			continue
-		}
-		start := d.blockStarts()[index]
-		if path, r, found := findBlock(&Node{Type: "doc", Children: d.doc.Children[index : index+1 : index+1]}, blockID); found {
-			path[0] = index
-			return path, Range{From: r.From + start, To: r.To + start}, true
-		}
+	index, held := d.blockHolding(blockID)
+	if !held {
+		return nil, Range{}, false
 	}
-	return nil, Range{}, false
+	start := d.blockStarts()[index]
+	path, r, found := findBlock(&Node{Type: "doc", Children: d.doc.Children[index : index+1 : index+1]}, blockID)
+	if found {
+		path[0] = index
+	}
+	return path, Range{From: r.From + start, To: r.To + start}, found
 }
 
 func (d ValidDocument) BlockRange(blockID string) (Range, error) {

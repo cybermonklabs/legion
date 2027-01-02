@@ -1,17 +1,17 @@
-import type { InboxThreadKind } from "@legion/contracts";
-import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-
 import type {
   ApprovalGateLine,
   Artifact,
   Ask,
   AskUrgency,
   InboxRow,
+  InboxThreadKind,
   InboxThreadType,
   MyAnswerRow,
   MyReplyRow,
   OpenAskOwner,
-} from "../../api/types";
+} from "@legion/contracts";
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+
 import { askUrgency } from "../../components/list/urgency-words";
 import { issueProject } from "../../lib/issue-key";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
@@ -147,7 +147,8 @@ export function threadType(thread: MyReplyRow): InboxThreadType {
   const row = inboxThreadRow(thread);
   if (row.kind === "agent") return "agent";
   if (row.kind === "ask") return row.ask_type ?? "question";
-  return row.kind === "message" ? "message" : "comment";
+  if (row.kind === "message") return "message";
+  return thread.check_in === undefined ? "comment" : "check-in";
 }
 
 export function threadKind(thread: MyReplyRow): InboxThreadKind {

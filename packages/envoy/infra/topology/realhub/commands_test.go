@@ -3,6 +3,7 @@
 package realhub_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -108,11 +109,35 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			t.Fatal("seeded apply failed")
 		}
 		t.Run("step_09_refuse_other_stream_update", func(t *testing.T) {
+			const other = "KV_" + bus.InterestBucket
+			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+other, nats.StreamConfig{Name: other, MaxMsgs: 1})
+		})
+		t.Run("step_09_add_the_named_lanes_to_the_log_alone", func(t *testing.T) {
 			admin := h.open(t, user("admin"))
-			var stream nats.StreamInfo
-			admin.api(t, jsAPI+"STREAM.INFO."+bus.Stream, nil, &stream)
-			stream.Config.MaxMsgs = 1
-			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+bus.Stream, stream.Config)
+			held := func() map[string]json.RawMessage {
+				t.Helper()
+				var answer struct {
+					Config map[string]json.RawMessage `json:"config"`
+				}
+				admin.api(t, jsAPI+"STREAM.INFO."+bus.Stream, nil, &answer)
+				return answer.Config
+			}
+			own, lanes := bus.StreamCarriedSubjects(), []string{"notifications.envoy.list.*", "notifications.envoy.notice.>"}
+			run := func(word string) result {
+				t.Helper()
+				args := []string{"topology", word, "--set", "one", "--servers", strings.Join(h.urls, ","), "--seed-file", h.seeds["topology"]}
+				return runCommand(t, h.bin.infra, args, append(cleanEnvironment(), "ENVOY_TOPOLOGY_ADD_LANES="+strings.Join(lanes, ",")), nil)
+			}
+			before := held()
+			run("check").want(t, 1, "stream ENVOY_NOTIFICATIONS lacks the lane "+lanes[0], "stream ENVOY_NOTIFICATIONS lacks the lane "+lanes[1])
+			run("apply").want(t, 0, fmt.Sprintf("stream ENVOY_NOTIFICATIONS: set subjects from %q to %q", own, append(slices.Clone(own), lanes...)))
+			after := held()
+			require.NotEqual(t, before["subjects"], after["subjects"])
+			delete(before, "subjects")
+			delete(after, "subjects")
+			require.Equal(t, before, after)
+			run("apply").want(t, 0)
+			run("check").want(t, 0)
 		})
 	})
 	t.Run("step_12_apply_waits_while_a_peers_route_pool_registers_again", func(t *testing.T) {

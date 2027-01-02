@@ -127,6 +127,8 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "artifact_deletions", "artifact_retirements", "artifact_version_counts", "file_text", "doc_checkpoints", "doc_closed_edit_sources", "doc_room_state",
 		"document_block_versions", "document_edit_notices", "document_search", "reference_excerpt_freshness", "reference_excerpt_owed":
 		fixture.row = map[string]string{"artifact_id": keyFillSource("artifacts", "n")}
+	case "agreements":
+		fixture.row = map[string]string{"login": `'fill-' || n`}
 	case "document_indexed_versions":
 		fixture.row = map[string]string{"artifact_id": keyFillSource("artifacts", "n"), "version": `1`}
 	case "artifact_version_forms":
@@ -214,6 +216,20 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		later["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, fmt.Sprint(place)) + `, 'target', 'role:tester', 'attempt', 1)`
 		fixture.beside = []keyFillClone{{relation: "events", row: receipt}}
 		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: later}}
+		fixture.sources = 1
+	case replyPreviewsStep:
+		const silent = 1000
+		reply := keyFillID(fill.progress, "n")
+		fixture.row = map[string]string{"id": reply, "in_reply_to": keyFillSource("messages", "n"), "body": keyFillWords}
+		shows := maps.Clone(event)
+		shows["type"] = `'message.answered'`
+		shows["payload"] = `jsonb_build_object('id', ` + reply + `, 'in_reply_to', ` + keyFillSource("messages", "n") + `, 'reply_body', ` + keyFillWords + `)`
+		shows["subject_project"], shows["copied_project_keys"], shows["target_project_keys"] = `'SEEDB'`, `'{}'::text[]`, `'{}'::text[]`
+		edited := maps.Clone(shows)
+		edited["type"] = `'message.edited'`
+		edited["payload"] = `jsonb_build_object('id', ` + keyFillID(fill.progress, fmt.Sprint(place)) + `, 'body', ` + keyFillWords + `)`
+		fixture.beside = []keyFillClone{{relation: "events", row: shows}}
+		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: edited}}
 		fixture.sources = 1
 	case directPostBroadcastsStep, directPostRequestKeysStep, directPostsStep:
 		const nothing = `'{}'::text[]`

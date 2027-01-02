@@ -638,7 +638,7 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 				changeRow(t, database, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
 				changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
 				if state.ended {
-					changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select step, now(), now() from unnest($1::text[]) step where step not like 'direct\_posts%' on conflict (table_name) do nothing`, keyFillSteps())
+					changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select case step when 'agreements' then 'answer_agreements' else step end, now(), now() from unnest($1::text[]) step where step not like 'direct\_posts%' on conflict (table_name) do nothing`, keyFillSteps())
 				}
 				changeRow(t, database, unpauseKeyFill)
 				writeOlderDirectPosts(t, database)
@@ -772,7 +772,7 @@ func TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished(t *testing.
 			if state.post {
 				changeRow(t, database, `insert into comments (author, body, direct_session_id) values ($1, 'Words.', 'direct-unknown')`, carolWrites)
 			}
-			migrateAbove(t, database, before, latestVersion)
+			migrateAbove(t, database, before, migrationBefore(t, 20270101160000))
 			if begun := readNames(t, database.Pool, `select table_name from key_fills where done_at is null and started_at is not null and next_block = 0 order by table_name`); !slices.Equal(begun, state.again) {
 				t.Errorf("the steps %v begin again, want %v", begun, state.again)
 			}

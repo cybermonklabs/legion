@@ -164,7 +164,7 @@ func TestTheHolderRetriesAStandbysFailedDeleteAfterItsEmptyTermListBeforeItsLoop
 		refused:                    func(err error) { t.Errorf("the holder refused its durable: %v", err) },
 		logger:                     holder.harness.config.logger,
 		timing:                     testReceiveTiming(),
-	})
+	}, nil)
 	startLoops := make(chan struct{})
 	loopsReached := make(chan struct{})
 	loopsStarted := make(chan struct{})

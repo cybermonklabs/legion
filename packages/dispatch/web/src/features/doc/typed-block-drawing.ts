@@ -1,4 +1,3 @@
-import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "@legion/contracts";
 import {
   askOpenerAttributes,
   askOpenerLines,
@@ -6,6 +5,8 @@ import {
   parseBlockPointerValue,
 } from "@legion/contracts/dispatch-block-ref";
 import type { DOMOutputSpec, ProseMirrorNode } from "@legion/proof-editor/display";
+
+import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
 import {
   URGENCY_LABELS,
   type UrgencyMarks,

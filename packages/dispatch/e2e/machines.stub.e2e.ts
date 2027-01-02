@@ -363,7 +363,7 @@ test.describe("@machines-honesty", () => {
     await toAgents.click();
     await expect(page).toHaveURL(/\/agents\?machine=cluster-pool$/);
     await openAgentFilters(page);
-    await expect(agentFilter(page, "machine")).toContainText("1");
+    await expect(agentFilter(page, "machine")).toHaveText(`Machine${host}`);
     await expect(page.locator(`[data-agent-row="${scene.elsewhere}"]`)).toBeHidden();
     await expect(page.locator(`[data-agent-row="${scene.kubeOne}"]`)).toBeAttached();
   });

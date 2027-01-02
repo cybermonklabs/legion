@@ -61,7 +61,6 @@ test("the API root itself is read against the contract", () => {
 });
 
 test("a method picks the route that declares it, as Go's router does", () => {
-  // GET /api/v1/asks/open is a literal route; PATCH on that path is PATCH /api/v1/asks/{id}.
   expect(offContract("PATCH", "/api/v1/asks/open", 200, false)).toMatch(
     /^PATCH \/api\/v1\/asks\/open 200: the answer fails the contract's schema - /u
   );

@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -61,20 +63,41 @@ func (c *hourClock) pass(d time.Duration) {
 	c.shift += d
 }
 
+func (c *hourClock) passBeyond(at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if now := time.Now().Add(c.shift); !now.After(at.Add(time.Second)) {
+		c.shift += at.Add(time.Second).Sub(now) + time.Millisecond
+	}
+}
+
 func (c *hourClock) passTheHold(until time.Time) {
 	c.mu.Lock()
-	if now := time.Now().Add(c.shift); !now.After(until.Add(time.Second)) {
-		c.shift += until.Add(time.Second).Sub(now) + time.Millisecond
-	}
 	var due []*hourTimer
 	for _, t := range c.timers {
-		if !t.stopped && !t.due.Before(until) && t.due.Before(until.Add(time.Second)) {
-			t.stopped = true
+		if !t.stopped && !t.due.Before(until) && t.due.Before(until.Add(time.Minute)) {
 			due = append(due, t)
 		}
 	}
+	slices.SortFunc(due, func(a, b *hourTimer) int { return cmp.Compare(a.due.UnixNano(), b.due.UnixNano()) })
+	ends := until
+	if len(due) > 0 {
+		ends = due[0].due
+	}
+	due = slices.DeleteFunc(due, func(t *hourTimer) bool { return !t.due.Before(ends.Add(time.Second)) })
+	for _, t := range due {
+		t.stopped = true
+	}
 	c.mu.Unlock()
+	c.passBeyond(ends)
 	for _, t := range due {
 		t.f()
 	}
+}
+
+func countOnlyPassesFrom(timer *owedPassTimer, now time.Time) {
+	timer.mu.Lock()
+	timer.cycle, timer.sum = append(timer.cycle[:0], now), 0
+	timer.mu.Unlock()
+	timer.wake()
 }

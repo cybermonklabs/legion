@@ -187,9 +187,9 @@ const PriorityShown = memo(function PriorityShown({
                 value={owner}
               />
             ) : owner.trim() === "" ? (
-              <ChipText label={ownerOf(item)} wrap />
+              <ChipText label={ownerOf(item)} size="page" wrap />
             ) : (
-              <ChipText label="Owner" value={{ value: ownerOf(item) }} wrap />
+              <ChipText label="Owner" size="page" value={{ value: ownerOf(item) }} wrap />
             )}
           </div>
           <div className="empty:hidden" ref={setOwnerNoticeAt} />

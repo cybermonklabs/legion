@@ -1,6 +1,7 @@
-import type { Artifact, Version } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useState } from "react";
+
+import type { Artifact, Version } from "../../api/types";
 import { borderDefault } from "../../theme/shell-classes";
 import { dataAddress } from "./data-address";
 import { FileLine } from "./FileLine";

@@ -1,12 +1,13 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import type { Artifact, ArtifactReview, Version } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { answerVersionReviews } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import type { Artifact, ArtifactReview, Version } from "../../api/types";
 import { highlightRing } from "../../theme/classes";
 import { ArtifactHeader } from "./ArtifactHeader";
 
@@ -168,6 +169,11 @@ test("a document's page of an old version reviews nothing and says how to review
     await user.click(button);
     expect(button).toHaveFocus();
     await user.keyboard("{Enter}");
+    act(() => button.blur());
+    act(() => {
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    });
+    expect(button, `${name}: a press in Safari, which gives a button no focus`).toHaveFocus();
   }
   expect(screen.getByText(reason)).toBeVisible();
   expect(screen.queryByRole("dialog")).toBeNull();

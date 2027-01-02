@@ -42,7 +42,8 @@ const (
 	// as gone.
 	snapshotGap = 10 * time.Second
 	// eventBudget is how long after its receipt an event may still make a request: past it the
-	// event is handed to CI's own act, whose run started with the group.
+	// event is decided failed and left to CI's own act, whose run started with the group, until a
+	// repeat of its delivery reopens it.
 	eventBudget = 5 * time.Minute
 	// defaultClaimSpan is how long a claim, and the request deadline beside it, lasts from its
 	// claim or its last renewal, and from the next due time of an event its pass leaves waiting

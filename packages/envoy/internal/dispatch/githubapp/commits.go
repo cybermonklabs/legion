@@ -501,7 +501,7 @@ var errStatusListCapped = errors.New("githubapp: the status list reached its pag
 // last page; a read that stopped once it saw every wanted context, or at maxPages, did not. A page
 // GitHub refuses, or one that does not decode, ends the read with its error, beside the statuses
 // the pages before it held.
-func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha string, want map[string]bool, maxPages int, before func()) (statuses []github.RepoStatus, end bool, err error) {
+func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha string, want map[string]bool, maxPages int, before func() error) (statuses []github.RepoStatus, end bool, err error) {
 	if c == nil {
 		return nil, false, ErrNoAppKey
 	}
@@ -510,7 +510,9 @@ func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha s
 	unseen := maps.Clone(want)
 	err = c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, capped: errStatusListCapped}, func(target string, _ int) (*github.Response, bool, error) {
 		if before != nil {
-			before()
+			if err := before(); err != nil {
+				return nil, false, err
+			}
 		}
 		page, response, err := readCommitPage(ctx, c, token, target, repoFull, "statuses", decodeStatusList, missingStatusMember)
 		if err != nil {

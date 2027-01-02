@@ -155,7 +155,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 				if tc.badPart {
 					parts = append(parts, mergebot.BuildFailedPart{Job: "mbb-ahead-1-test-p3", DecodeError: "unreadable failed-target file"})
 				}
-				result := mergebot.BuildEvent{Staging: baseID, Push: 1, Kind: mergebot.BuildResult, Result: tc.baseOutcome, Bound: true, FailedParts: parts}
+				result := mergebot.BuildEvent{Staging: baseID, Push: 1, Kind: mergebot.BuildResult, Result: tc.baseOutcome, FailedParts: parts}
 				if tc.via == viaMain {
 					result.MainCommit, result.MainBase, result.MainTree = sha, "earlier-main", "base-tree"
 				}
@@ -171,7 +171,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 						MainCommit: sha, MainBase: "earlier-main", MainTree: "base-tree"})
 					other := wholeTreeLegFile(t)
 					other.Targets[0].Records = append(other.Targets[0].Records, "one more record from the full run on main")
-					appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: otherID, Push: 1, Kind: mergebot.BuildResult, Result: "failed", Bound: true,
+					appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: otherID, Push: 1, Kind: mergebot.BuildResult, Result: "failed",
 						MainCommit: sha, MainBase: "earlier-main", MainTree: "base-tree",
 						FailedParts: []mergebot.BuildFailedPart{{Job: baseJob, File: other}}})
 					mainRuns[sha] = append(mainRuns[sha], mergebot.BuildRunRef{Staging: otherID, Push: 1})
@@ -183,7 +183,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 			if tc.name == "main_full_run_used" || tc.notParent {
 				tester.MainRunsAt = r.s.MainBuildRunsAt
 			}
-			appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: staging.ID, Push: 1, Kind: mergebot.BuildResult, Result: "failed", Bound: true,
+			appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: staging.ID, Push: 1, Kind: mergebot.BuildResult, Result: "failed",
 				TargetReportsDigest: "c4f4cf9ca930cc49fa45fc6b5f3f0c0a65f12ba4d91ece0eaa762287b80126a2",
 				FailedParts:         []mergebot.BuildFailedPart{{Job: currentJob, File: group}}})
 			r.step(t)

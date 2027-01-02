@@ -2,7 +2,11 @@
 
 package testserver
 
-import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+import (
+	"regexp"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+)
 
 const referenceRowsQuery = "?to=$issueRef&surface=header&kind=mentions,child_of,attached_to&node_kind=artifact,block,issue,comment&session=$session"
 
@@ -13,14 +17,14 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 			"&read=%2Fapi%2Fv1%2Fasks%2F$ask" +
 			"&read=%2Fapi%2Fv1%2Fcomments%2F$comment" +
 			"&read=%2Fapi%2Fv1%2Freferences%2Fquestions%3Fkind%3Dartifact%26id%3D$spec",
-		Statement:     apitest.StatementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`),
-		AlsoStatement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`),
+		Statement:      apitest.StatementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`),
+		AlsoStatements: []*regexp.Regexp{apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
 	},
 	"GET /api/v2/lens-kinds": {Target: "/api/v2/lens-kinds", Statement: apitest.StatementOf(`\bfrom\s+graph_nodes\s+catalogued\b`)},
 	"GET /api/v2/reference-rows": {Target: "/api/v2/reference-rows" + referenceRowsQuery,
-		Statement: apitest.StatementOf(`\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key\)`)},
+		Statement: apitest.StatementOf(`\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key,\s*item\)`)},
 	"GET /api/v2/reference-row-count": {Target: "/api/v2/reference-row-count" + referenceRowsQuery,
-		Statement: apitest.StatementOf(`\bselect\s+count\(\*\)\s+from\s+\(.*\bfrom\s+graph_edges\s+g\b.*\)\s+as\s+e\s+where\b`)},
+		Statement: apitest.StatementOf(`\bselect\s+count\(\*\)\s+from\s+\(.*\)\s+as\s+e\s+\(kind,\s*other_kind,\s*other_id,\s*created_at,\s*ref_key,\s*item\)\s+where\b`)},
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{

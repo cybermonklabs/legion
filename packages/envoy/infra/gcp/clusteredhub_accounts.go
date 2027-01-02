@@ -25,15 +25,18 @@ func keepFormOfFirstStart(ctx *pulumi.Context, urn string, s clusteredHubSetting
 			had, known = statefulSetHasAccounts(recorded)
 		}
 		const rule = "a hub has its accounts from its first start or never"
+		var problem string
 		switch {
 		case !known:
-			return fmt.Errorf("accountLayout: Pulumi's record of %s does not show whether this hub runs with accounts, and %s (docs/nats-hub.md, \"A file with accounts comes by a restart\")", object, rule)
+			problem = fmt.Sprintf("Pulumi's record of %s does not show whether this hub runs with accounts, and %s", object, rule)
 		case wanted && !had:
-			return fmt.Errorf("accountLayout: this hub runs without accounts, as Pulumi's record of %s shows, and this deploy would give it some: %s, so unset accountLayout here and make a new hub to have them", object, rule)
+			problem = fmt.Sprintf("Pulumi's record of %s shows this hub without accounts, and this deploy would give it some: %s. To have accounts, make a new hub, and unset accountLayout here only where this hub's servers run without accounts. Where they run with accounts and %s still holds auth.conf, do not unset it, and follow the guide", object, rule, hubfile.SharedConfigMapName(s.name))
 		case had && !wanted:
-			return fmt.Errorf("accountLayout: this hub runs with accounts, as Pulumi's record of %s shows, and this deploy would take them away: %s, so set accountLayout again", object, rule)
+			problem = fmt.Sprintf("this hub runs with accounts, as Pulumi's record of %s shows, and this deploy would take them away: %s, so set accountLayout again", object, rule)
+		default:
+			return nil
 		}
-		return nil
+		return fmt.Errorf("accountLayout: %s (docs/nats-hub.md, \"A file with accounts comes by a restart\")", problem)
 	}, &pulumi.ResourceHookOptions{OnDryRun: true})
 	if err != nil {
 		return nil, err

@@ -76,8 +76,16 @@ func TestASessionReleasesTheClaimItMade(t *testing.T) {
 
 func TestAListOfIssuesHoldsEveryPage(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	want := apitest.CreateListedIssues(t, handler, "PAGES", contracts.MaxIssuePageLimit+1)
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateTestProject(t, handler, "PAGES")
+	want := make([]string, contracts.MaxIssuePageLimit+1)
+	for index := range want {
+		want[index] = fmt.Sprintf("PAGES-%d", index+1)
+	}
+	apitest.SeedExec(t, database, "one issue more than a page holds", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'PAGES-' || n, 'PAGES', n, 'Listed issue ' || n, '{"kind":"user","id":"alice"}', 'm' || lpad(n::text, 4, '0') || 'U'
+		from generate_series(1, $1::int) n`, len(want))
 	apitest.CreateListedIssues(t, handler, "OTHER", 1)
 	var got []string
 	for _, listed := range apitest.ListIssues(t, handler, "project=PAGES", "alice") {
