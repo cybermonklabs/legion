@@ -1231,6 +1231,7 @@ function meAnswer(scopes: readonly string[], memberKind = "full") {
     project_scope: null,
     service: null,
     session: null,
+    left_out: ["github_account"],
     sign_in_required: false,
   };
 }

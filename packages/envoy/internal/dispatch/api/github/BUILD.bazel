@@ -30,6 +30,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchops/me",
         "//packages/envoy/dispatchwire/github",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",

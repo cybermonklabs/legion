@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A person ends the link of their GitHub account with `PATCH /api/v2/me` and the body `{"github_account": null}`.
+  `GET /api/v2/me` gives the linked account in `github_account` to a browser with a verified sign-in. Every answer of it has `left_out`, which names `github_account` for each other caller.
+  `GET` and `DELETE /api/v2/me/github-account` stay.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: INFRA-10470

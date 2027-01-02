@@ -40,6 +40,7 @@ const shellHandlers: RequestHandler[] = [
       project_scope: null,
       service: null,
       session: null,
+      left_out: ["github_account"],
       sign_in_required: false,
     })
   ),

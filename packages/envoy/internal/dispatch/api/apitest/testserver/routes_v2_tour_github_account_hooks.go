@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -12,7 +13,17 @@ import (
 func init() { addTourSteps("github-account", githubAccountTourSteps) }
 
 func githubAccountTourSteps() []TourStep {
-	return []TourStep{{
+	ends := func(change TourStep) []TourStep {
+		patch := change
+		patch.Method, patch.Pattern = http.MethodPatch, "/me"
+		patch.Setup = func(t *testing.T, tour *RouteTour) TourRequest {
+			request := change.Setup(t, tour)
+			request.Body = map[string]any{"github_account": nil}
+			return request
+		}
+		return []TourStep{change, patch}
+	}
+	steps := []TourStep{{
 		Method: http.MethodGet, Pattern: "/me/github-account", Status: http.StatusOK,
 		Setup: func(*testing.T, *RouteTour) TourRequest {
 			return TourRequest{As: tourVerifiedPerson()}
@@ -38,6 +49,7 @@ func githubAccountTourSteps() []TourStep {
 			return TourRequest{As: TourPerson(apitest.TourGitHubGranted)}
 		},
 	}}
+	return slices.Concat(steps[:1], ends(steps[1]), ends(steps[2]))
 }
 
 func tourVerifiedPerson() TourCaller { return TourPerson(apitest.TourPrincipalLogin) }

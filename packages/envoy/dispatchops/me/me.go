@@ -7,6 +7,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -67,11 +68,49 @@ const readDescription = "Who the server takes the caller for. " +
 	"including a job's token, an exchange entry's token naming its account and every read-only credential. " +
 	"admin is true only when the caller's own browser sign-in is authorized to manage members. " +
 	"origins is the origins this Dispatch answers at and reads dashboard links of, the canonical one first, " +
-	"absent where the server is configured with no other."
+	"absent where the server is configured with no other. " +
+	"github_account is the GitHub account linked to the verified sign-in of the caller's browser. left_out names it where the " +
+	"request has no such sign-in: every token, and a browser whose sign-in names no verified account."
+
+var Change = routing.Declare(Operations, routing.Operation[ChangeInput, ReadAnswer]{
+	Huma: huma.Operation{Method: http.MethodPatch, Path: "/me", Description: changeDescription},
+	Policy: routing.Policy{
+		Kind:        routing.KindSingleton,
+		Caller:      routing.Caller{Kind: routing.CallerBrowser},
+		Sight:       routing.SightOwn,
+		Scope:       routing.ScopeSession,
+		OwnerRules:  []ownerrule.Rule{ownerrule.EndsReaderProofs},
+		GoingExempt: "only the signed-in person ends their own GitHub account link",
+		Refusals: []apicode.Refusal{
+			{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown},
+			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
+			{Condition: apicode.BrowserPrincipalMissing, Code: apicode.BrowserSignInRequired},
+		},
+	},
+})
+
+const changeDescription = "Change what Dispatch holds of the caller. A body that names no member of these is 400 INVALID_INPUT. " +
+	"`github_account: null` ends the link of the GitHub account of the browser's verified sign-in: its sealed tokens and " +
+	"the proofs that it gave are deleted, and connection_generation goes up by one. An account that is not linked stays as it is, and so does the " +
+	"link of every other sign-in. Any other value is 400 INVALID_INPUT, since an account is linked by GitHub's own sign-in. " +
+	"Needs a request from the same origin. A token, and a browser whose sign-in names no verified account, are " +
+	"403 BROWSER_SIGN_IN_REQUIRED. Answers as GET /me does."
 
 type ReadInput struct{ routing.Chain }
 
 type ReadAnswer struct{ Body MeV2 }
+
+type ChangeInput struct {
+	routing.Chain
+	Body MeChange
+}
+
+type MeChange struct {
+	GitHubAccount *NoGitHubAccount `json:"github_account" ornull:"true" doc:"null ends the link. No other value is taken."`
+}
+
+// NoGitHubAccount has no member, because a request can give the account no value but null.
+type NoGitHubAccount struct{}
 
 type MeV2 struct {
 	Kind           string   `json:"kind" enum:"user,agent"`
@@ -87,4 +126,15 @@ type MeV2 struct {
 	SignInRequired bool     `json:"sign_in_required"`
 	Admin          bool     `json:"admin"`
 	Origins        []string `json:"origins,omitempty" description:"The origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS). Absent where the server is configured with neither list. A link at any of these origins names the item its path names."`
+
+	GitHubAccount *GitHubAccountStatus `json:"github_account,omitempty" doc:"The GitHub account linked to the browser's verified sign-in. Absent where left_out names it."`
+	LeftOut       []string             `json:"left_out" nullable:"false" enum:"github_account" doc:"The parts that this request's credential may not read, which the answer does not hold."`
+}
+
+// The states of a linked GitHub account are dispatchgithub's.
+type GitHubAccountStatus struct {
+	State                string  `json:"state" enum:"connected,reconnect_required,unlinked"`
+	GitHubUserID         *string `json:"github_user_id"`
+	GitHubLogin          *string `json:"github_login"`
+	ConnectionGeneration string  `json:"connection_generation"`
 }

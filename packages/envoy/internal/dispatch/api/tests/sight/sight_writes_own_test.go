@@ -170,6 +170,7 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 		}
 	}
 	ask("an own GitHub account removed", remove, "/api/v2/me/github-account", "/api/v2/me/github-account", nil)
+	ask("an own GitHub account removed from the own entry", patch, "/api/v2/me", "/api/v2/me", map[string]any{"github_account": nil})
 	const push = "/api/v2/me/push-subscriptions"
 	w.try(writer, "", sightWrite{step: "an own push address", method: post, pattern: push, path: push, body: apitest.PushTestBody(apitest.PushTestEndpoint, "Phone"), headers: map[string]string{"Origin": apitest.TestServerURL}})
 	ask("the own push address removed", remove, push+"/{id}", push+"/"+apitest.PushTestEndpointID, nil)
@@ -219,6 +220,7 @@ func (w *sightWalk) walkOwn() {
 			w.t.Errorf("seed a verified sign-in: %d %.300s", signedIn.Code, signedIn.Body.String())
 		}
 		w.try(verified, "", sightWrite{step: "a verified person's GitHub account removed", method: http.MethodDelete, pattern: "/api/v2/me/github-account", path: "/api/v2/me/github-account"})
+		w.try(verified, "", sightWrite{step: "a verified person's GitHub account removed from their entry", method: http.MethodPatch, pattern: "/api/v2/me", path: "/api/v2/me", body: map[string]any{"github_account": nil}})
 	}
 	w.reset()
 }

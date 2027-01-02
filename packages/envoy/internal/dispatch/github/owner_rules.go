@@ -22,5 +22,5 @@ const OwnerPublishesSnippetRead ownerrule.Rule = "store one claimed read of GitH
 // No route declares it.
 const OwnerReadsSnippetGenerations ownerrule.Rule = "find the cached GitHub files that an event ended"
 
-// OwnerEndsReaderProofs deletes what one person's GitHub account proved, in the transaction that disconnects it.
-const OwnerEndsReaderProofs ownerrule.Rule = "delete the proofs of a GitHub account that its person disconnects"
+// OwnerEndsReaderProofs is ownerrule.EndsReaderProofs, for the queries that run as the owner.
+const OwnerEndsReaderProofs = ownerrule.EndsReaderProofs
