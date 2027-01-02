@@ -198,6 +198,7 @@ func (copy staleWorkspace) startCollectedRecovery(recorded string, steps Steps, 
 		}
 	}
 	if state.Merge == "" {
+		log(fmt.Sprintf("Searching Git for a retained merge of %s (up to %s)", copy.ws.Dir, mergeScanTimeout))
 		match, err := copy.findCollectedMerge(recorded, head)
 		if err != nil {
 			if copy.ctx.Err() != nil {

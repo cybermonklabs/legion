@@ -1,8 +1,12 @@
 package workspace
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -13,8 +17,7 @@ import (
 )
 
 const (
-	mergeScanTimeout = 15 * time.Second
-	mergeScanObjects = 500_000
+	mergeScanTimeout = 2 * time.Minute
 	mergeScanCommits = 100_000
 )
 
@@ -49,39 +52,45 @@ func (copy staleWorkspace) findCollectedMerge(recorded, head string) (string, er
 
 	bounded, cancel := context.WithTimeout(copy.ctx, mergeScanTimeout)
 	defer cancel()
-	scan := func(stdin string, limit int64, args ...string) (string, error) {
-		argv := append([]string{"git", "--git-dir=" + filepath.Join(copy.ws.Clone, ".git")}, args...)
-		cmd := Command{Argv: argv, Dir: copy.ws.Dir, Timeout: copy.run.Timeout(), Stdin: stdin, stdoutLimit: limit,
-			Env: []string{"GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1"}}
+	scan := func(cmd Command, args ...string) (string, error) {
+		cmd.Argv = append([]string{"git", "--git-dir=" + filepath.Join(copy.ws.Clone, ".git")}, args...)
+		cmd.Dir, cmd.Timeout = copy.ws.Dir, mergeScanTimeout
+		cmd.Env = []string{"GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1"}
 		result, err := copy.run.Run(bounded, cmd)
-		result, err = checkedResult(argv, result, err)
+		if errors.Is(bounded.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("the Git merge search exceeded %s", mergeScanTimeout)
+		}
+		result, err = checkedResult(cmd.Argv, result, err)
 		return string(result.stdoutBytes), err
 	}
-	objects, err := scan("", mergeScanObjects*80, "cat-file", "--batch-all-objects", "--unordered", "--batch-check=%(objecttype) %(objectname)")
-	if err != nil {
-		return "", err
-	}
 	var commits strings.Builder
-	var count, listed int
-	for line := range strings.Lines(objects) {
-		listed++
-		if listed > mergeScanObjects {
-			return "", fmt.Errorf("Git would scan more than %d objects", mergeScanObjects)
+	var count int
+	readCommits := func(stdout io.Reader) error {
+		scanner := bufio.NewScanner(stdout)
+		for scanner.Scan() {
+			line, ok := bytes.CutPrefix(scanner.Bytes(), []byte("commit "))
+			if !ok {
+				continue
+			}
+			count++
+			if count > mergeScanCommits {
+				return fmt.Errorf("Git listed more than %d commits", mergeScanCommits)
+			}
+			if !commitid.Valid(string(line)) {
+				return fmt.Errorf("Git listed an invalid commit ID")
+			}
+			commits.Write(line)
+			commits.WriteByte('\n')
 		}
-		commit, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "commit ")
-		if !ok {
-			continue
-		}
-		count++
-		if count > mergeScanCommits || !commitid.Valid(commit) {
-			return "", fmt.Errorf("Git did not list at most %d valid commit IDs", mergeScanCommits)
-		}
-		commits.WriteString(commit + "\n")
+		return scanner.Err()
+	}
+	if _, err := scan(Command{readStdout: readCommits}, "cat-file", "--batch-all-objects", "--unordered", "--batch-check=%(objecttype) %(objectname)"); err != nil {
+		return "", err
 	}
 	if count == 0 {
 		return "", nil
 	}
-	rows, err := scan(commits.String(), mergeScanCommits*350, "rev-list", "--stdin", "--no-walk=unsorted", "--no-commit-header", "--format=%H %T %P")
+	rows, err := scan(Command{Stdin: commits.String(), stdoutLimit: mergeScanCommits * 350}, "rev-list", "--stdin", "--no-walk=unsorted", "--no-commit-header", "--format=%H %T %P")
 	if err != nil {
 		return "", err
 	}
@@ -97,7 +106,7 @@ func (copy staleWorkspace) findCollectedMerge(recorded, head string) (string, er
 		candidates = append(candidates, fields[0])
 	}
 	if len(trees) > 1 && len(candidates) != 0 {
-		objects, err := scan(strings.Join(candidates, "\n")+"\n", mergeScanCommits*350, "cat-file", "--batch")
+		objects, err := scan(Command{Stdin: strings.Join(candidates, "\n") + "\n", stdoutLimit: mergeScanCommits * 350}, "cat-file", "--batch")
 		if err != nil {
 			return "", err
 		}

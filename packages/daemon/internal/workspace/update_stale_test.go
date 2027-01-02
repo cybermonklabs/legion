@@ -372,7 +372,7 @@ func TestAnExistingTaskLaunchesWhenItsMetadataEditFails(t *testing.T) {
 }
 
 func TestProvisionRecoversAnExpiredWorkingCopyOperation(t *testing.T) {
-	for _, cut := range []string{"no cut", "after native update", "without restoring HEAD"} {
+	for _, cut := range []string{"no cut", "after native update", "after saving the join", "without restoring HEAD"} {
 		t.Run(cut, func(t *testing.T) {
 			t.Parallel()
 			checkAnExpiredWorkingCopyOperation(t, cut)
@@ -394,6 +394,20 @@ func checkAnExpiredWorkingCopyOperation(t *testing.T, cut string) {
 	parent := commitOf(t, working.Dir, "@-")
 	rewriteWorkspaceParent(t, writer)
 	runSetup(t, writer, "jj", "op", "abandon", "..@-")
+	keeper := staleWorkspace{t.Context(), run, working}
+	if cut == "after saving the join" {
+		recorded, err := keeper.checkoutOperation()
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFiles(t, working.Dir, map[string]string{"early.txt": "edited before interruption\n"})
+		interruptRecoveryAfter(t, run, req, "before integrate")
+		if got, err := keeper.readRecovery(copyRecoveryFile); err != nil || got != (copyRecovery{Operation: recorded}) {
+			t.Fatalf("checkpoint before the join = %+v (%v), want operation %s alone", got, err, recorded)
+		}
+		runSetup(t, writer, "jj", "describe", "-m", "rewrite after the interruption")
+		runSetup(t, writer, "jj", "op", "abandon", "..@-")
+	}
 	runSetup(t, writer, "jj", "util", "gc", "--expire=now")
 	cmd := exec.CommandContext(t.Context(), "jj", "--color=never", "status")
 	cmd.Dir, cmd.Env = working.Dir, setupEnvironment()
@@ -402,6 +416,9 @@ func checkAnExpiredWorkingCopyOperation(t *testing.T, cut string) {
 	}
 	edits := map[string]string{"tracked.txt": "edited after expiry\n", "new.txt": "added after expiry\n"}
 	writeFiles(t, working.Dir, edits)
+	if cut == "after saving the join" {
+		edits["early.txt"] = "edited before interruption\n"
+	}
 	file := filepath.Join(working.Dir, "tracked.txt")
 	inode, err := os.Stat(file)
 	if err != nil {
@@ -420,6 +437,9 @@ func checkAnExpiredWorkingCopyOperation(t *testing.T, cut string) {
 	}
 	if _, err := Provision(t.Context(), run, req); err != nil {
 		t.Fatalf("provision the expired copy: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(working.Dir, ".jj", copyRecoveryFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the recovered working copy still has a checkpoint: %v", err)
 	}
 	if cut == "no cut" && !slices.ContainsFunc(run.Calls()[start:], func(call Command) bool {
 		return commandWith(call.Argv, "jj", "workspace", "update-stale")
@@ -470,6 +490,8 @@ func TestHelperInterruptWorkspaceRecovery(t *testing.T) {
 	probe := answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
 		var match bool
 		switch cut {
+		case "before integrate":
+			match = command.Argv[0] == "jj" && slices.Contains(command.Argv, "integrate")
 		case "update-stale":
 			match = commandWith(command.Argv, "jj", "workspace", cut)
 		case "status", "squash", "edit":
@@ -482,9 +504,11 @@ func TestHelperInterruptWorkspaceRecovery(t *testing.T) {
 		if !match {
 			return Result{}, false
 		}
-		result, err := run.Run(t.Context(), command)
-		if err != nil || result.ExitCode != 0 {
-			t.Fatalf("run %q before interruption: %+v (%v)", command.Argv, result, err)
+		if cut != "before integrate" {
+			result, err := run.Run(t.Context(), command)
+			if err != nil || result.ExitCode != 0 {
+				t.Fatalf("run %q before interruption: %+v (%v)", command.Argv, result, err)
+			}
 		}
 		if err := syscall.Kill(os.Getpid(), syscall.SIGKILL); err != nil {
 			t.Fatal(err)
@@ -597,6 +621,8 @@ func TestProvisionRecoversCollectedMerges(t *testing.T) {
 		{name: "after squashing the dirty contents", cut: "squash"},
 		{name: "after making the successor the working copy", cut: "edit"},
 		{name: "a later merge remains in Git", scan: "find"},
+		{name: "a later merge in a large object inventory", scan: "large"},
+		{name: "the commit details exceed the stdout limit", scan: "overflow"},
 		{name: "a conflicted later merge remains in Git", scan: "conflict"},
 		{name: "a later merge was physically pruned", scan: "pruned"},
 		{name: "a later merge with the scan omitted", scan: "omit"},
@@ -707,21 +733,37 @@ func TestProvisionRecoversCollectedMerges(t *testing.T) {
 			}
 			var logged []string
 			req.Log = func(line string) { logged = append(logged, line) }
-			runner := Runner(run)
-			if row.scan == "omit" {
-				runner = answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
-					return Result{}, slices.Contains(command.Argv, "--batch-all-objects")
-				}}
-			}
+			run.tools["sh"] = "/bin/sh"
+			runner := answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
+				inventory := slices.Contains(command.Argv, "--batch-all-objects")
+				switch {
+				case row.scan == "omit" && inventory:
+					return Result{}, true
+				case row.scan == "large" && inventory:
+					command.Argv = append([]string{"sh", "-ec", `awk 'BEGIN { for (i = 0; i < 920000; i++) printf "blob %040d\n", i }'; exec "$@"`, "inventory", run.tools["git"]}, command.Argv[1:]...)
+				case row.scan == "overflow" && slices.Contains(command.Argv, "--no-walk=unsorted"):
+					command.stdoutLimit = 1
+				default:
+					return Result{}, false
+				}
+				result, err := run.Run(t.Context(), command)
+				if err != nil {
+					return Result{ExitCode: 1, Stderr: err.Error()}, true
+				}
+				return result, true
+			}}
 			if _, err := Provision(t.Context(), runner, req); err != nil {
 				t.Fatalf("reopen the merge after collecting its operation: %v", err)
+			}
+			if row.scan == "overflow" && !strings.Contains(strings.Join(logged, "\n"), errCommandStdoutTooLarge.Error()) {
+				t.Errorf("the provision did not report the exceeded stdout limit: %q", logged)
 			}
 			if got := commitOf(t, copy.Dir, "@"); !strings.Contains(strings.Join(logged, "\n"), " at commit "+got) {
 				t.Errorf("the provision did not name the commit with the edit %s: %q", got, logged)
 			}
 			parents := strings.Fields(runSetup(t, copy.Dir, "jj", "--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", `parents.map(|p| p.commit_id()).join(" ")`))
 			want := []string{left, right}
-			foundMerge := row.scan == "" || row.scan == "find" || row.scan == "conflict"
+			foundMerge := row.scan == "" || row.scan == "find" || row.scan == "conflict" || row.scan == "large"
 			if !foundMerge {
 				want = []string{left}
 			}

@@ -36,7 +36,15 @@ func updateRetainedWorkspace(ctx context.Context, run Runner, ws Workspace, step
 	}
 	if pending.Operation != "" {
 		if err := copy.joinAndRestore(pending.Operation, steps); err != nil {
-			return err
+			if !operationWasCollected(err, pending.Operation) {
+				return err
+			}
+			if pending.Operation == recorded {
+				return copy.startCollectedRecovery(recorded, steps, log)
+			}
+			if err := copy.writeRecovery(copyRecoveryFile, copyRecovery{}); err != nil {
+				return err
+			}
 		}
 	}
 	head, err := copy.read("op", "log", "--limit=1", "--no-graph", "-T", "id")
@@ -51,7 +59,7 @@ func updateRetainedWorkspace(ctx context.Context, run Runner, ws Workspace, step
 	}
 	before, err := copy.commitAt(recorded)
 	if err != nil {
-		if strings.Contains(err.Error(), `No operation ID matching "`+recorded+`"`) {
+		if operationWasCollected(err, recorded) {
 			return copy.startCollectedRecovery(recorded, steps, log)
 		}
 		return err
@@ -71,6 +79,9 @@ func updateRetainedWorkspace(ctx context.Context, run Runner, ws Workspace, step
 			return err
 		}
 		if err := copy.joinAndRestore(recorded, steps); err != nil {
+			if operationWasCollected(err, recorded) {
+				return copy.startCollectedRecovery(recorded, steps, log)
+			}
 			return err
 		}
 	}
@@ -78,6 +89,10 @@ func updateRetainedWorkspace(ctx context.Context, run Runner, ws Workspace, step
 		return err
 	}
 	return copy.keepMerge(recorded)
+}
+
+func operationWasCollected(err error, operation string) bool {
+	return strings.Contains(err.Error(), `No operation ID matching "`+operation+`"`)
 }
 
 func (copy staleWorkspace) keepTree(commit string, steps Steps) error {
