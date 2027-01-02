@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
+	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -176,21 +180,66 @@ func TestTheStorageLoginReadsTheLastMarkAlone(t *testing.T) {
 	})
 }
 
+// More reads at once than the storage login has readers each give the last mark: a read that finds the
+// name of every reader in use asks again until one is free.
+func TestReadsBeyondTheReadersEachGiveTheLastMark(t *testing.T) {
+	r := start(t)
+	r.empty(t, bus.Stream)
+	storage := testnats.Connect(t, r.cluster.URL(), testnats.SeedOption(t, r.storage), nats.CustomInboxPrefix(natsgrant.RoleStorageInbox))
+	listener := bustest.Client(t, r.cluster.URL())
+	const role = "legion-acme-reviewer"
+	at := time.UnixMilli(time.Now().UnixMilli())
+	mark, err := listener.WriteHolderMarker(t.Context(), bus.HolderMove{Role: role, Previous: "ses_a", Next: "ses_b", MovedAt: at.UnixMilli(), GiveUpAt: at.Add(time.Minute).UnixMilli()}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	reads := 3 * len(natsgrant.RoleStorageMarkReaders())
+	failures := make(chan error, reads)
+	var all sync.WaitGroup
+	for range reads {
+		all.Go(func() {
+			got, err := rolestore.LastHolderMark(ctx, storage, role)
+			if err == nil && (got.Sequence != mark || got.Next != "ses_b") {
+				err = fmt.Errorf("the read gives %+v, want the mark at %d to ses_b", got, mark)
+			}
+			failures <- err
+		})
+	}
+	all.Wait()
+	close(failures)
+	for err := range failures {
+		if err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 func markReaders(t *testing.T, r *rig) []string {
 	t.Helper()
+	query := url.Values{"acc": {"$G"}, "streams": {"true"}, "consumers": {"true"}, "direct-consumers": {"true"}, "config": {"true"}}
 	var readers []string
 	for _, server := range r.cluster.Servers {
-		detail, err := server.NATSServer().JszAccount(&natsserver.JSzOptions{Account: "$G", Streams: true, Consumer: true, DirectConsumer: true, Config: true})
+		answer, err := http.Get(server.MonitorURL() + "/jsz?" + query.Encode())
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, stream := range detail.Streams {
-			if stream.Name != bus.Stream {
-				continue
-			}
-			for _, consumer := range slices.Concat(stream.Consumer, stream.DirectConsumer) {
-				if consumer.Config != nil && strings.HasPrefix(consumer.Config.DeliverSubject, natsgrant.RoleStorageMarkInbox+".") {
-					readers = append(readers, server.Name()+"/"+consumer.Name)
+		var info natsserver.JSInfo
+		err = json.NewDecoder(answer.Body).Decode(&info)
+		_ = answer.Body.Close()
+		if err != nil {
+			t.Fatalf("read the consumers of %s on %s: %v", bus.Stream, server.Name(), err)
+		}
+		for _, account := range info.AccountDetails {
+			for _, stream := range account.Streams {
+				if stream.Name != bus.Stream {
+					continue
+				}
+				for _, consumer := range slices.Concat(stream.Consumer, stream.DirectConsumer) {
+					if consumer.Config != nil && strings.HasPrefix(consumer.Config.DeliverSubject, natsgrant.RoleStorageMarkInbox+".") {
+						readers = append(readers, server.Name()+"/"+consumer.Name)
+					}
 				}
 			}
 		}
