@@ -116,6 +116,10 @@ func (s *MarkSplits) Of(doc *Node) map[MarkRef]bool {
 	return splits
 }
 
+func (r *NodeReads) marksIn(unit *Node) blockMarkRuns {
+	return r.of(unit, readMarks, func(kept *nodeRead) { kept.marks = (&MarkSplits{reads: r}).joined(unit) }).marks
+}
+
 func (s *MarkSplits) joined(node *Node) blockMarkRuns {
 	if !holdsUnits(node) {
 		return markRunsOf(node)
@@ -123,7 +127,7 @@ func (s *MarkSplits) joined(node *Node) blockMarkRuns {
 	var runs blockMarkRuns
 	seen := map[MarkRef]int{}
 	for _, child := range node.Children {
-		inside := s.reads.of(child, readMarks, func(kept *nodeRead) { kept.marks = s.joined(child) }).marks
+		inside := s.reads.marksIn(child)
 		for _, mark := range inside.marks {
 			mark.first, mark.last = mark.first+runs.texts, mark.last+runs.texts
 			at, held := seen[mark.MarkRef]
@@ -137,13 +141,15 @@ func (s *MarkSplits) joined(node *Node) blockMarkRuns {
 			span.last = mark.last
 		}
 		runs.texts += inside.texts
+		runs.unnamed = runs.unnamed || inside.unnamed
 	}
 	return runs
 }
 
 type blockMarkRuns struct {
-	texts int
-	marks []markRunSpan
+	texts   int
+	marks   []markRunSpan
+	unnamed bool
 }
 
 type markRunSpan struct {
@@ -156,6 +162,7 @@ func markRunsOf(node *Node) blockMarkRuns {
 	seen := map[MarkRef]int{}
 	Walk(node, func(node *Node) bool {
 		if node.Type != "text" {
+			runs.unnamed = runs.unnamed || isTextblock(node.Type) && node.ID() == ""
 			return true
 		}
 		runs.texts++

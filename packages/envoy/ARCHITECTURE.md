@@ -777,6 +777,22 @@ The six share one module, which pins their dependency versions, and one image; t
   For an inserted suggestion it never looks for the quote.
   In each paragraph that it changes, it looks for all the text from the first marked piece to the last, and where that text has no certain place, the pieces lose their mark: a mark on words of somebody else would let a reject remove them.
 
+- An agent's edit and an accepted suggestion give new text only the marks that covered all of the text it replaces, so `pmdoc.KeepPlaces` puts the mark of a comment, a suggestion or an ask back on words that the new text holds again.
+  It runs after each operation.
+  The mark goes back only where its words stood exactly once in their block before the operation, and stand exactly once after it in the block with that id and the blocks that the operation made.
+  It goes back on all its words or on none, and never on a part of a longer word.
+  Where the block with that id has the same text before and after the operation, the mark keeps its offset in it, also where its words stand there twice.
+  Where one operation of an edit takes the words out and a later one writes them again, `pmdoc.KeepLostPlaces` puts the mark back after the last operation, by the same rule and only in the block that held it.
+  A mark over several blocks comes back there in the block that lost its words where each other block that still holds the mark holds all its words of it.
+  An accept changes the words that a suggestion stands on, so a suggestion goes back only in the block that held it, and only where its whole sentence there is the same before and after, white space apart.
+  A sentence ends at a word that ends in `.`, `!` or `?`, or at the edge of its textblock.
+  A comment or an ask can come to stand on the same words in another sentence, or in a block that the operation made.
+  In every other case the mark stays as the operation left it.
+  A comment can stand in two blocks: where a page types inside the commented words at the same moment as an agent's edit moves these words to another block, the typed letters keep the mark in the old block, and the words have it in the new one.
+  Both search only the textblocks that changed, and those beside them that hold another part of the same mark, so the cost of an operation follows what it changes.
+  They search each changed top-level block whole where the document repeats a block id or has a block without one, and where text beside the change has no block id: an id must name one block for the smaller search to answer as the whole one does.
+  An upload has a rule of its own, above, because it has to find the block first.
+
 - Request-time diagnostic writes and access lines never wait for the log pipe.
   Their bounded queues keep separate accounting, so diagnostic loss cannot appear as a lost access line.
   The default logger's queue carries the ERROR lines of 500s, those of recovered panics among them.
@@ -906,8 +922,10 @@ The six share one module, which pins their dependency versions, and one image; t
   Footnotes reach past their blocks, so a block that refers to one is read beside a short definition of each label that it names and the document defines elsewhere, and an edit that changes the labels reads the whole text.
   A first rule that a reader would take for front matter reaches past its block too: an edit of a document with one reads the whole text, as does one after an install of another block schema and one whose changed blocks read back otherwise, which gives a refusal the words it always had.
   The version that an edit or an upload writes stores that reading beside it (`document_version_totals`), and the next edit of a document that no room holds starts from it where the text, the block schema and `pmdoc.RendererVersion` are the same.
+  A room that loads the document takes it under the same conditions, so the first edit after a person opens the document starts from it too.
   Two documents can have one text that only one of them reads back as, so a stored reading holds for the document at one update of its history and for no later one.
-  Where another write lands between the edit's load and its lock, the edit reads the blocks that this write changed in the same way, and goes on from there.
+  Where nothing says that an open document's text reads back, as after a person typed, an edit reads the whole text once before it takes the lock.
+  Where another write or a person's typing lands between the edit's load and its lock, the edit reads the blocks that it changed in the same way, and goes on from there.
   Only a comment's own write moves it along: one that sets or takes a comment's mark, or that only records a comment's change beside the text.
   A settlement that its timer or the last page to close starts ends with the document's reading in place: where none stands at the document's last update, as after a person's typing, an accepted suggestion or a reworded question, it reads the text back once after its commit, with no lock held, and its reading stays out where a newer one stands.
   One that a request, a page's first edit or a shutdown waits for stores no reading, so where none stands the next edit of that document reads the whole text.
@@ -915,6 +933,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - An operation that writes blocks, an `insert` or a `replace` whose text is blocks, is also judged on its own, against the document before it, so that a refusal names the operation.
   That check reads the blocks changed since the last tree of the batch that is known to read back (`pmdoc.ReadBacksOf`), each with the next block that is written on both sides.
+  Where nothing says that the document reads back, the first such check reads the whole text, and the batch goes on from the tree that it read.
   An edit keeps what it has read until that is longer than the document, so the check of the whole edit, or an operation that brings a text back, does not read it again.
   One function chooses the blocks, rows and children for both (`changedPlaces` in `internal/dispatch/pmdoc/changed_reading.go`), and the check of the whole edit compares to the byte the text that it does not read.
   Both read the whole text where those blocks read back otherwise, where all that the edit has changed so far holds half of the document or more, and where the marker of a list that the edit left alone turns with the list before it.

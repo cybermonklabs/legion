@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A comment, a suggestion or a question in a Dispatch document keeps its place in two more cases when an
+  agent edits the text around it. Where a `doc-edit` leaves the text of a block as it was, the place stays
+  also on words that stand twice in that block. Where one operation takes the commented words out and a
+  later one of the same edit writes them again, a comment over two rows of a table or two items of a list
+  comes back on all its words. A suggestion keeps its place only where its whole sentence also stays the
+  same, so an accept changes no other sentence. The refusal of a block without text in place of quoted
+  words names the comment, suggestion or question that quotes them.
+time: 2027-01-02T07:00:00Z
+custom:
+  Issue: INFRA-7430

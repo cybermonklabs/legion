@@ -112,6 +112,25 @@ func runTornRows(t *testing.T, rows []tornRow) {
 	}
 }
 
+func TestTheHalfOfATornSuggestionGoesBackOnlyInItsOwnSentence(t *testing.T) {
+	t.Parallel()
+	d := newOnePlaceText(t, newOnePlaceService(t), onePlaceText)
+	d.anchorOn(t, "blue sky", onePlaceReplace)
+	d.settle(t)
+	for _, step := range []tornStep{
+		{[]tornWrite{tearWords()}, tornApart},
+		{[]tornWrite{byAgent(model.EditOp{Op: "replace", Find: "sky.", With: "sky now."})}, onePlaceWant{drawn: "Intro. | A [blue] | Between. | [ ]sky now. | Other. | Tail.", quote: "blue", names: "block 1"}},
+		{[]tornWrite{deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | A [blue] | [ ]sky now. | Other. | Tail.", quote: "blue", names: "block 1"}},
+	} {
+		for _, write := range step.writes {
+			write(t, d)
+		}
+		d.settle(t)
+		d.require(t, step.want)
+	}
+	d.requireRefusedAccept(t, tornBob)
+}
+
 func TestTornWordsAreOnePlaceAgainOnceTheyStandTogether(t *testing.T) {
 	t.Parallel()
 	tear := tornStep{[]tornWrite{tearWords()}, tornApart}
@@ -129,6 +148,10 @@ func TestTornWordsAreOnePlaceAgainOnceTheyStandTogether(t *testing.T) {
 		{"the paragraph between written and deleted by an agent", onePlaceText, "blue sky", nil, []tornStep{
 			{[]tornWrite{onPage(splitBlock(1, " sky")), byAgent(model.EditOp{Op: "insert", After: "A blue", Markdown: "Between."})}, tornApart},
 			{[]tornWrite{byAgent(model.EditOp{Op: "delete", Find: "Between."})}, tornWhole}}, tornAccepted},
+		{"the second half written again by an agent, with more behind it", onePlaceText, "blue sky", nil, []tornStep{tear,
+			{[]tornWrite{byAgent(model.EditOp{Op: "replace", Find: "sky.", With: "sky. It holds."})}, onePlaceWant{drawn: "Intro. | A [blue] | Between. | [ sky]. It holds. | Other. | Tail.", quote: "blue", names: "block 1"}},
+			{[]tornWrite{deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | A [blue] | [ sky]. It holds. | Other. | Tail.", quote: "blue sky", names: "block 1"}}},
+			"Intro. | A green. It holds. | Other. | Tail."},
 		{"the second half moved up to the first", onePlaceText, "blue sky", nil, []tornStep{tear,
 			{[]tornWrite{onPage(moveBlock(3, 2))}, onePlaceWant{drawn: "Intro. | A [blue] | [ sky]. | Between. | Other. | Tail.", quote: "blue sky", names: "block 1"}}},
 			"Intro. | A green. | Between. | Other. | Tail."},
@@ -383,8 +406,8 @@ func TestAnEditedCopyIsNoPartOfTornWords(t *testing.T) {
 			{copyWithTheSameID, beside("A [blue] | [ sea]. | Between. | [ sky].", "blue", "block 1")}}, ""},
 		{"between the halves, with the block id of the second, and the accept before a settlement", onePlaceText, "blue sky", nil, []tornStep{tear, {writes: copyWithTheSameID}}, ""},
 		{"white space that an agent leaves of the second half", onePlaceText, "blue sky", nil, []tornStep{tear,
-			{[]tornWrite{byAgent(model.EditOp{Op: "replace", Find: "sky.", With: "sky now."})}, beside("A [blue] | Between. | [ ]sky now.", "blue", "block 1")},
-			{[]tornWrite{deleteBlockAt(2)}, beside("A [blue] | [ ]sky now.", "blue", "block 1")}}, ""},
+			{[]tornWrite{byAgent(model.EditOp{Op: "replace", Find: "sky.", With: "snow now."})}, beside("A [blue] | Between. | [ ]snow now.", "blue", "block 1")},
+			{[]tornWrite{deleteBlockAt(2)}, beside("A [blue] | [ ]snow now.", "blue", "block 1")}}, ""},
 		{"an exact copy of the quote loses its mark, though the second item holds its words", "Intro.\n\n- Check pump\n- Check pump twice\n\nTail.\n", "", []int{1, 2}, []tornStep{
 			{[]tornWrite{onPage(moveOutOfTheList(1))}, onePlaceWant{drawn: "Intro. | [Check pump] | Between. | [Check pump twice] | Tail.", quote: "Check pump", names: "bullet_list"}},
 			{[]tornWrite{onPage(pasteFirstItem)}, onePlaceWant{drawn: "Intro. | [Check pump] | Between. | [Check pump twice] | Tail. | Check pump", quote: "Check pump", names: "bullet_list"}}}, ""},

@@ -201,19 +201,32 @@ func TestABatchAnswersAsWhereEachOperationReadsADocumentOfItsOwn(t *testing.T) {
 	}
 }
 
+func TestABatchReadsNoNewBlockBeforeItHasItsID(t *testing.T) {
+	t.Parallel()
+	tree := &pmdoc.Node{Type: "doc"}
+	for index, text := range []string{"alpha beta", "one", "two", "three"} {
+		block := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: text}}}
+		block.SetID(fmt.Sprint("p", index+1))
+		tree.Children = append(tree.Children, block)
+	}
+	requireTheBatchOfDocumentsOfItsOwn(t, "moves, and a block that a replace splits", tree, []model.EditOp{
+		{Op: "move", Block: "p3", After: "block:p4"},
+		{Op: "move", Block: "p3", Before: "block:p4"},
+		{Op: "move", Block: "p4", After: "block:p2"},
+		{Op: "replace", Find: "alpha beta", With: "delta\n\n- item"},
+		{Op: "insert", After: "block:p1", Markdown: "omega"},
+	}, map[string]int{})
+}
+
 func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[string]int) {
 	t.Helper()
 	g := &batchGen{Rand: rand.New(rand.NewPCG(20261231, seed))}
 	tree := g.document(t)
-	started := tree.Clone()
 	var ops []model.EditOp
-	apart := func(ops []model.EditOp, backs *blockReadBacks) (editBatch, error) {
-		return runBatch(newBatchTree(started.Clone()), ops, onADocumentOfItsOwn, backs, notInTransaction)
-	}
-	latest := started
+	latest := tree
 	for range 1 + g.IntN(8) {
 		op := g.operation(latest)
-		batch, err := apart(append(slices.Clone(ops), op), nil)
+		batch, err := runBatch(newBatchTree(tree.Clone()), append(slices.Clone(ops), op), onADocumentOfItsOwn, nil, notInTransaction)
 		if err != nil && g.IntN(12) > 0 {
 			continue
 		}
@@ -222,18 +235,27 @@ func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[
 		}
 		latest = batch.tree
 	}
+	requireTheBatchOfDocumentsOfItsOwn(t, fmt.Sprint("seed ", seed), tree, ops, done)
+}
+
+func requireTheBatchOfDocumentsOfItsOwn(t *testing.T, name string, tree *pmdoc.Node, ops []model.EditOp, done map[string]int) {
+	t.Helper()
+	started := tree.Clone()
+	apart := func(ops []model.EditOp, backs *blockReadBacks) (editBatch, error) {
+		return runBatch(newBatchTree(started.Clone()), ops, onADocumentOfItsOwn, backs, notInTransaction)
+	}
 	valid, err := pmdoc.ValidateDocument(tree, "test")
 	if err != nil {
-		t.Fatalf("seed %d: the generated document is not valid: %v", seed, err)
+		t.Fatalf("%s: the generated document is not valid: %v", name, err)
 	}
 	described, _ := json.Marshal(ops)
 	same := func(what, got, want string) {
 		t.Helper()
 		if got != want {
-			t.Fatalf("seed %d: %s of %s answers\n%s\nwant\n%s", seed, what, described, got, want)
+			t.Fatalf("%s: %s of %s answers\n%s\nwant\n%s", name, what, described, got, want)
 		}
 		if !tree.EqualWithBlockIDs(started) {
-			t.Fatalf("seed %d: %s of %s changed the document it started from", seed, what, described)
+			t.Fatalf("%s: %s of %s changed the document it started from", name, what, described)
 		}
 	}
 	type heldTree struct{ node, copied *pmdoc.Node }
@@ -245,7 +267,7 @@ func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[
 	batch, err := runBatch(newBatchTree(tree), ops, holdTree, nil, notInTransaction)
 	for index, held := range trees {
 		if !held.node.EqualWithBlockIDs(held.copied) {
-			t.Fatalf("seed %d: an operation of %s changed the document before operation %d", seed, described, index)
+			t.Fatalf("%s: an operation of %s changed the document before operation %d", name, described, index)
 		}
 	}
 	same("a batch that reads nothing back", describedBatch(batch, err), describedBatch(apart(ops, nil)))

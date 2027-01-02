@@ -778,7 +778,6 @@
 ["TestApplyOpsReplaceWithAListKeepsAnOpenCommentsQuote"]	300
 ["TestApplyOpsReportsABatchThatWroteNoUpdatesAsUnchanged"]	300
 ["TestApplyOpsReportsABatchThatWroteUpdatesAndNoMarkdownAsUnchanged"]	300
-["TestApplyOpsReportsAnEditThatOnlyDropsAnAnchorMarkAsChanged"]	300
 ["TestApplyOpsResolvesAgainstDocumentInsideApply"]	300
 ["TestApplyingACommittedUpdateTwiceOntoAStoredDocumentChangesNothing"]	300
 ["TestApprovalAskSummaryRoundTripsATwoDocumentQuestion"]	300

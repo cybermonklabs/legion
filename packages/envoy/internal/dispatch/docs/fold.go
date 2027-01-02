@@ -142,12 +142,12 @@ func readStoredLog(ctx context.Context, q store.Queryer, room string) (storedLog
 	return readStoredLogThrough(ctx, q, room, math.MaxInt64, false)
 }
 
-func readStoredLogThrough(ctx context.Context, q store.Queryer, room string, bound int64, forEdit bool) (storedLog, error) {
+func readStoredLogThrough(ctx context.Context, q store.Queryer, room string, bound int64, withReading bool) (storedLog, error) {
 	var stored storedLog
 	into := []any{&stored.stamp.Version, &stored.stamp.Row, &stored.through, &stored.rows, &stored.bytes, &stored.oldest, &stored.marked,
 		&stored.clients, &stored.generation}
 	reading, totals := "", ""
-	if forEdit {
+	if withReading {
 		reading = `,
 			k.text_sha256, coalesce(k.schema_digest, ''), coalesce(k.renderer_version, 0),
 			coalesce(k.elements, 0), coalesce(k.nodes, 0), coalesce(k.cells, 0)`
