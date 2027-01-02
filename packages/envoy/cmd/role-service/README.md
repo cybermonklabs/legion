@@ -715,6 +715,14 @@ After a loss of the whole bucket ("When one store is lost"), each role that a pr
 A process that has just started has seen nothing, and believes what the leader names.
 So does one that could not follow the leases for 50 minutes, since a role can have been released and its lease deleted by then.
 
+The list of holders, the minute pass and the hourly clean-up find the leases in a copy that follows the bucket.
+Where a server cannot load a newer lease, it can bring that copy the later ones and say nothing of the gap.
+The list then names the role's former holder until the service reads the whole bucket again, a minute after the last time.
+From then on it names the newest holder, or calls the role's lease unreadable where the leader cannot read it.
+While the server still cannot load the lease, each of these reads takes at least 10 seconds.
+Meanwhile the list is `unavailable`, and a minute pass is not whole.
+A claim, a release and a send never use the copy.
+
 ### An older record of a group
 
 A damaged NATS server can name an older record of a group than the newest, or none.
