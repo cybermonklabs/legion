@@ -189,9 +189,12 @@ func testerWaitNoticeBody(workflow *workflowstore.TaskWorkflow, a *workflowstore
 	case !wait.Bound:
 		missing = append(missing, fmt.Sprintf("Dispatch cannot yet tell which pull requests the tested revision `%s` belongs to", wait.Head))
 	}
+	// A tester whose launch names a pull request checks that one alone, and an attested input at
+	// another revision is none of its targets (visitTestingCheckTargets), so only an attested input
+	// at the tested revision holds the tester back by the pull requests that it cannot choose among.
 	for _, edge := range a.Inputs {
 		input := workflow.Attempt(edge.Attempt)
-		if !edge.Attests || input == nil {
+		if placement.PullRequest > 0 || !edge.Attests || input == nil || input.Report == nil || input.Report.Commit != wait.Head {
 			continue
 		}
 		if choices := workflow.BranchPullChoices(input); len(choices) > 1 {

@@ -7,9 +7,11 @@ body: |-
   whose pull request has other IDs. Before, the plugin answered a different report with the kept
   receipt, so the agent took its new report as accepted, and an exact repeat could get the answer of
   another report. A waiting report that a different one replaces keeps its request key: a later call
-  with its input and pull request takes it back, so Dispatch's answer to it can be read again. The
-  completion guidance now tells the agent to name the open pull request of its task's branch at the
-  reported head.
+  with its input and pull request takes it back, also from a checkout that has moved on and before a
+  later waiting report that names the same pull request, so Dispatch's answer to it can be read
+  again. Once Dispatch refuses such a replaced report for good, a call with it again gets the same
+  answer and leaves the report that replaced it waiting. The completion guidance now tells the agent
+  to name the open pull request of its task's branch at the reported head.
 time: 2027-01-01T21:57:17Z
 custom:
   Issue: INFRA-4843

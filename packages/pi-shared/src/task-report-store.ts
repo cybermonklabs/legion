@@ -196,10 +196,11 @@ function pullFields(pull: ReportPull): string {
 
 // A refusal answers the same caller input again. A kept receipt answers only the report it was for,
 // also while a different report of the launch waits: that one goes to Dispatch, which keeps one report
-// for each launch and says whether it took it. A pending report takes a new call that names the same
-// pull request with the same IDs. A report that a different one replaced before Dispatch answered it
-// keeps its request key: a later call with its input and pull request takes it back (replaced), so
-// Dispatch's answer to it can be read again.
+// for each launch and says whether it took it. A report that a different one replaced before Dispatch
+// answered it keeps its request key: a later call with its input and pull request takes it back
+// (replaced), so Dispatch's answer to it can be read again, before a pending report that names the
+// same pull request. A pending report takes a new call that names the same pull request with the
+// same IDs.
 function savedReportFor(
   store: Database,
   identity: string,
@@ -214,16 +215,16 @@ function savedReportFor(
        SELECT identity, submission, 1 AS settled, 1 AS preference FROM settled_reports
          WHERE identity = ?1
        UNION ALL
-       SELECT identity, submission, 0 AS settled, 2 AS preference FROM pending_reports
-         WHERE identity = ?1
-       UNION ALL
-       SELECT identity, submission, 0 AS settled, 3 AS preference FROM replaced_reports
+       SELECT identity, submission, 0 AS settled, 2 AS preference FROM replaced_reports
          WHERE identity = ?1 AND caller_input = ?2
+       UNION ALL
+       SELECT identity, submission, 0 AS settled, 3 AS preference FROM pending_reports
+         WHERE identity = ?1
        ORDER BY preference`
     )
     .all(identity, callerInput);
   for (const { preference, ...report } of reports) {
-    const replaced = preference === 3;
+    const replaced = preference === 2;
     if (preference === 0) return { ...report, replaced };
     const saved = parseSavedReport(report.submission);
     if (pullFields(saved.submission.pull_request) !== pullFields(pull)) continue;
@@ -302,18 +303,32 @@ export class TaskReportStore {
     }
   }
 
+  // find answers the saved report that a call takes (savedReportFor). It takes a replaced report back
+  // as save does, so the call sends that report under its key without building it again from a
+  // checkout that can have moved on.
   find(
     identity: TaskReportIdentity,
     callerInput: string,
     pull: WorkflowRunReportInput["pull_request"]
   ): SavedReport | undefined {
     if (statSync(this.#file, { throwIfNoEntry: false }) === undefined) return undefined;
-    return withStore(this.#file, (store) => {
-      const saved = savedReportFor(store, JSON.stringify(identity), callerInput, pull);
-      if (saved === undefined || saved.replaced) return undefined;
-      const { replaced: _, ...report } = saved;
-      return report;
+    const key = JSON.stringify(identity);
+    let restored = false;
+    const found = withStore(this.#file, (store) => {
+      const take = store.transaction((): SavedReport | undefined => {
+        const saved = savedReportFor(store, key, callerInput, pull);
+        if (saved === undefined) return undefined;
+        const { replaced, ...report } = saved;
+        if (replaced) {
+          pend(store, key, report.submission);
+          restored = true;
+        }
+        return report;
+      });
+      return take.immediate();
     });
+    if (restored) this.#notifyPendingChange();
+    return found;
   }
 
   save(
@@ -439,12 +454,18 @@ export class TaskReportStore {
           answer.message ===
             "RUN_REPORT_CONFLICT: this submission already holds different report facts"
         ) {
-          withStore(this.#file, (store) =>
-            store.run("DELETE FROM pending_reports WHERE identity = ? AND submission = ?", [
-              identity,
-              saved,
-            ])
-          );
+          // A report that a different one replaced keeps no key once Dispatch refused it for good: a
+          // call with it again answers the same conflict and leaves its replacement pending.
+          if (settled === 0 && !this.#isPending(report)) {
+            this.#refuseReplaced(report, savedReport.caller_input ?? "");
+          } else {
+            withStore(this.#file, (store) =>
+              store.run("DELETE FROM pending_reports WHERE identity = ? AND submission = ?", [
+                identity,
+                saved,
+              ])
+            );
+          }
           this.#notifyPendingChange();
           if (!agentWaits) await tellAgent?.(REPORT_CONFLICT.error);
           return REPORT_CONFLICT;
@@ -600,6 +621,27 @@ export class TaskReportStore {
     } finally {
       refusalsBeingTold.delete(key);
     }
+  }
+
+  // refuseReplaced keeps a replaced report that Dispatch refused for good as a refusal of its caller
+  // input, where it is still among the replaced reports.
+  #refuseReplaced(report: SavedReport, callerInput: string): void {
+    withStore(this.#file, (store) => {
+      const refuse = store.transaction(() => {
+        const removed = store.run(
+          "DELETE FROM replaced_reports WHERE identity = ? AND submission = ?",
+          [report.identity, report.submission]
+        );
+        if (removed.changes > 0) {
+          store.run("INSERT OR IGNORE INTO refused_reports VALUES (?, ?, ?)", [
+            report.identity,
+            callerInput,
+            report.submission,
+          ]);
+        }
+      });
+      refuse.immediate();
+    });
   }
 
   #settle(report: SavedReport, refusedInput?: string): void {

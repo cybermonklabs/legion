@@ -438,9 +438,10 @@ func isTaskSlug(id string) bool {
 	return taskBranchSlug.MatchString(id) && !slices.Contains([]string{"lock", "removing", "join"}, id)
 }
 
-// taskSlug is how the id of a task stands in its branch: id where it is a task slug (isTaskSlug)
-// that is not "t-" and 12 hex digits; else "t-" and the first 6 bytes of the SHA-256 of id in hex.
-func taskSlug(id string) string {
+// TaskSlug is how the id of a task stands in its branch, for the daemon and Dispatch alike
+// (packages/daemon/internal/plan.TaskSlug returns it): id where it is a task slug (isTaskSlug) that
+// is not "t-" and 12 hex digits; else "t-" and the first 6 bytes of the SHA-256 of id in hex.
+func TaskSlug(id string) string {
 	digits, hashed := strings.CutPrefix(id, "t-")
 	if isTaskSlug(id) && !(hashed && len(digits) == 12 && strings.Trim(digits, "0123456789abcdef") == "") {
 		return id
@@ -450,10 +451,10 @@ func taskSlug(id string) string {
 }
 
 // TaskBranch is the branch that the task id of issue gives in the plan of generation, as the daemon
-// names it (packages/daemon/internal/taskbranch.Of returns it): legion/<issue>.<slug> (taskSlug),
+// names it (packages/daemon/internal/taskbranch.Of returns it): legion/<issue>.<slug> (TaskSlug),
 // with ".<generation>" after it from generation 2 on.
 func TaskBranch(issue, id string, generation int64) string {
-	branch := "legion/" + issue + "." + taskSlug(id)
+	branch := "legion/" + issue + "." + TaskSlug(id)
 	if generation > 1 {
 		branch += "." + strconv.FormatInt(generation, 10)
 	}
@@ -478,7 +479,7 @@ func IsIssueBranch(issue, branch string) bool {
 }
 
 // IsTaskBranch reports whether branch can hold the work of the task id of issue: the issue's own
-// branch legion/<issue>, or a branch of issue (IsIssueBranch) whose slug is the task's (taskSlug) in
+// branch legion/<issue>, or a branch of issue (IsIssueBranch) whose slug is the task's (TaskSlug) in
 // any generation.
 func IsTaskBranch(issue, id, branch string) bool {
 	if branch == "legion/"+issue {
@@ -488,13 +489,14 @@ func IsTaskBranch(issue, id, branch string) bool {
 		return false
 	}
 	slug, _, _ := strings.Cut(strings.TrimPrefix(branch, "legion/"+issue+"."), ".")
-	return slug == taskSlug(id)
+	return slug == TaskSlug(id)
 }
 
 // TaskBranchStart is one launch of a task of an issue, as the daemon names the task's branch at it
 // (packages/daemon/internal/taskbranch.Choose): the task's key and plan, its id and its plan's
-// generation at that launch, the place that the launch was confirmed on, and whether that
-// placement assigns a pull request, whose head branch the launch then works on.
+// generation at that launch, the place that the launch was confirmed on, whether that placement
+// assigns a pull request, whose head branch the launch then works on, and whether the task pushes
+// work (IsProducerTask), as the daemon names a branch only for such a task.
 type TaskBranchStart struct {
 	TaskKey     string
 	Plan        string
@@ -513,10 +515,11 @@ type TaskBranchOwner struct {
 
 // TaskBranches names the branch of each task of issue from its launches, in the order they
 // started, as the daemon names it. A task that a launch was placed on a branch of the issue
-// (IsIssueBranch) keeps that branch. Else the first launch of the task in its plan that works on no
-// assigned pull request gives it the branch of its id at that launch (TaskBranch), or the branch of
-// its key where another task already holds that branch, as after a rename gave a new task the old
-// task's id. So a rename, a later launch and a task added later move no task to another branch.
+// (IsIssueBranch) keeps that branch. Else the first launch of the task in its plan that pushes work
+// on no assigned pull request gives it the branch of its id at that launch (TaskBranch), or the
+// branch of its key where another task already holds that branch, as after a rename gave a new task
+// the old task's id. So a rename, a later launch and a task added later move no task to another
+// branch. A task that pushes no work, such as a tester, holds no branch but one it was placed on.
 func TaskBranches(issue string, starts []TaskBranchStart) map[TaskBranchOwner]string {
 	branches := make(map[TaskBranchOwner]string)
 	held := make(map[string]string)
@@ -534,7 +537,7 @@ func TaskBranches(issue string, starts []TaskBranchStart) map[TaskBranchOwner]st
 	}
 	for _, start := range starts {
 		owner := TaskBranchOwner{start.TaskKey, start.Plan}
-		if _, named := branches[owner]; named || start.PullRequest {
+		if _, named := branches[owner]; named || start.PullRequest || !start.Produces {
 			continue
 		}
 		branch := TaskBranch(issue, start.ID, start.Generation)

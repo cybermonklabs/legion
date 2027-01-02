@@ -359,14 +359,21 @@ func (w *TaskWorkflow) branchPullRepository(a *TaskAttempt) (string, int64) {
 // the issue (report.IsIssueBranch) that the reporting launch was placed on is the task's branch
 // alone. Else it is the branch that the launches of the issue's tasks, in the order they started,
 // give a's task in its plan (report.TaskBranches): the one that the task's first launch got, which
-// a rename, a later launch and a task added later do not move. And a pull request that an earlier
-// attempt of the task in its plan reported can hold the work, as the daemon places a later attempt
-// on the newest one still open.
+// a rename, a later launch and a task added later do not move. A launch started when Dispatch
+// confirmed it (ConfirmedAt), as an attempt can be taken long before its first launch; a launch
+// with no time, confirmed before Dispatch kept one or brought by an import, came before each launch
+// with one, in the order of the attempts. And a pull request that an earlier attempt of the task in
+// its plan reported can hold the work, as the daemon places a later attempt on the newest one still
+// open.
 func (w *TaskWorkflow) branchPullPlaces(a *TaskAttempt, repository string, generations map[string]int64) (branches []string, pulls []int) {
 	if placement := reportPlacement(a); placement != nil && report.IsIssueBranch(w.Issue, placement.PlaceKey) {
 		return []string{placement.PlaceKey}, nil
 	}
-	var starts []report.TaskBranchStart
+	type timedStart struct {
+		start report.TaskBranchStart
+		at    *time.Time
+	}
+	var timed []timedStart
 	var earlier []*TaskAttempt
 	before := true
 	for i := range w.Attempts {
@@ -378,12 +385,24 @@ func (w *TaskWorkflow) branchPullPlaces(a *TaskAttempt, repository string, gener
 		}
 		for _, launch := range other.Launches {
 			start := report.TaskBranchStart{TaskKey: other.TaskKey, Plan: other.PlanID, ID: cmp.Or(other.Definition.ID, other.Task),
-				Generation: generations[other.PlanID]}
+				Generation: generations[other.PlanID], Produces: PlanTask(other.Definition).ProducesWork()}
 			if placement := launch.Placement; placement != nil {
 				start.Place, start.PullRequest = placement.PlaceKey, placement.PullRequest > 0
 			}
-			starts = append(starts, start)
+			timed = append(timed, timedStart{start, launch.ConfirmedAt})
 		}
+	}
+	slices.SortStableFunc(timed, func(x, y timedStart) int {
+		switch {
+		case x.at == nil || y.at == nil:
+			return cmp.Compare(timeKnown(x.at), timeKnown(y.at))
+		default:
+			return x.at.Compare(*y.at)
+		}
+	})
+	starts := make([]report.TaskBranchStart, len(timed))
+	for i, t := range timed {
+		starts[i] = t.start
 	}
 	for _, attempt := range slices.Backward(earlier) {
 		if r := attempt.Report; r != nil && r.PullRequest != nil && strings.EqualFold(r.PullRequest.Repository, repository) &&
@@ -396,6 +415,14 @@ func (w *TaskWorkflow) branchPullPlaces(a *TaskAttempt, repository string, gener
 		branch = report.TaskBranch(w.Issue, cmp.Or(a.Definition.ID, a.Task), generations[a.PlanID])
 	}
 	return []string{branch}, pulls
+}
+
+// timeKnown is 1 for a time and 0 for none, so a launch with no time sorts first (branchPullPlaces).
+func timeKnown(at *time.Time) int {
+	if at == nil {
+		return 0
+	}
+	return 1
 }
 
 // planGenerations reads the generation of each plan that an attempt of the issue belongs to.
