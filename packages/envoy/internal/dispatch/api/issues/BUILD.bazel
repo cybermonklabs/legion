@@ -237,7 +237,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/attributiontext",
-        "//packages/envoy/ciphertoken",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchbody/lineending",
