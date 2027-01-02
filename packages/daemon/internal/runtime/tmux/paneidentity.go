@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,6 +49,9 @@ const paneRegistrationFile = "registration.json"
 type paneBroker struct {
 	client *cipher.Client
 	url    string
+
+	registrarMu sync.Mutex
+	registrar   string
 }
 
 func newPaneBroker(environ []string, log *slog.Logger) (*paneBroker, error) {
@@ -190,8 +194,133 @@ func (r *Runtime) codexPaneBrokerPairs(token claim.Token, generation uint64) ([]
 	return append(r.paneBroker.pairs("", codexPaneKeyDir(dir, generation)), codexPaneReceiptVar+"="+filepath.Join(dir, paneRegistrationFile)), nil
 }
 
-// PrepareSessionAdoption verifies a Codex pane's native thread and returns the broker write for that launch.
+func (r *Runtime) paneRegistrar(ctx context.Context, token claim.Token) (string, error) {
+	b := r.paneBroker
+	b.registrarMu.Lock()
+	defer b.registrarMu.Unlock()
+	if b.registrar != "" {
+		return b.registrar, nil
+	}
+	_, thumbprint, err := cipher.NewPaneKey()
+	if err != nil {
+		return "", err
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return "", fmt.Errorf("choose a session to learn the registrar of the panes: %w", err)
+	}
+	reg := paneRegistration{Session: id.String(), Thumbprint: thumbprint, Generation: 1}
+	row, err := r.writePaneRegistration(ctx, reg)
+	if err != nil {
+		return "", fmt.Errorf("learn the registrar of this daemon's panes at the secrets broker: %w", err)
+	}
+	r.releasePane(token, reg)
+	b.registrar = row.Machine
+	return row.Machine, nil
+}
+
+func launchKeyDir(dir string, generation uint64) string {
+	return filepath.Join(dir, "launch-"+strconv.FormatUint(generation, 10))
+}
+
+func (r *Runtime) writeLaunchKey(token claim.Token, generation uint64) (string, error) {
+	if generation == 0 || generation > math.MaxInt64 {
+		return "", errors.New("a launcher pane under dispatch_token_broker requires a positive broker registration generation")
+	}
+	key, _, err := cipher.NewPaneKey()
+	if err != nil {
+		return "", err
+	}
+	dir := runtime.AgentSecretsDir(r.stateDir, token)
+	modes := r.pane.Modes()
+	if err := modes.MakeDir(dir, modes.Dir()); err != nil {
+		return "", fmt.Errorf("the pane's agent-secrets directory: %w", err)
+	}
+	earlier, _ := filepath.Glob(filepath.Join(dir, "launch-*"))
+	for _, each := range earlier {
+		if err := os.RemoveAll(each); err != nil {
+			return "", fmt.Errorf("remove the key of an earlier launch: %w", err)
+		}
+	}
+	keyDir := launchKeyDir(dir, generation)
+	if err := modes.MakeDir(keyDir, modes.Dir()); err != nil {
+		return "", fmt.Errorf("the launch's key directory: %w", err)
+	}
+	if err := modes.WriteFile(filepath.Join(keyDir, cipherclient.RoleKeyFile), modes.File(), string(key)); err != nil {
+		return "", fmt.Errorf("write the launch's agent-secrets key: %w", err)
+	}
+	return keyDir, nil
+}
+
+func (r *Runtime) launcherPaneAdoption(adoption runtime.SessionAdoption) (bool, func(context.Context) error, error) {
+	loc := adoption.Locator
+	if r.paneBroker == nil || loc.Runtime != runtime.RuntimeTmux || loc.Tmux == nil || loc.Tmux.Generation == 0 {
+		return false, nil, nil
+	}
+	generation := loc.Tmux.Generation
+	r.paneMu.Lock()
+	held := r.paneSessions[loc.Claim]
+	r.paneMu.Unlock()
+	if held != nil && held.incarnation == loc.Incarnation && held.registration.Session == adoption.Session &&
+		held.registration.Generation == int64(generation) && adoption.Generation == generation {
+		return true, nil, nil
+	}
+	raw, err := os.ReadFile(filepath.Join(launchKeyDir(runtime.AgentSecretsDir(r.stateDir, loc.Claim), generation), cipherclient.RoleKeyFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil, nil
+	}
+	if err != nil {
+		return true, nil, fmt.Errorf("read the key of the pane's launch: %w", err)
+	}
+	if adoption.Generation != generation || adoption.Session == "" {
+		return true, nil, fmt.Errorf("the pane's agent registers the conversation %q of generation %d, and the pane runs generation %d",
+			adoption.Session, adoption.Generation, generation)
+	}
+	thumbprint, err := cipher.PaneKeyThumbprint(raw)
+	if err != nil {
+		return true, nil, fmt.Errorf("the key of the pane's launch: %w", err)
+	}
+	reg := paneRegistration{Session: adoption.Session, Thumbprint: thumbprint, Generation: int64(generation), Incarnation: loc.Incarnation}
+	return true, func(ctx context.Context) error { return r.registerLauncherPane(ctx, loc, reg) }, nil
+}
+
+func (r *Runtime) registerLauncherPane(ctx context.Context, loc runtime.Locator, reg paneRegistration) error {
+	r.launchMu.Lock()
+	defer r.launchMu.Unlock()
+	if !r.tracksCodexPane(loc) {
+		return errors.New("the registering launcher pane is no longer tracked")
+	}
+	r.paneMu.Lock()
+	held := r.paneSessions[loc.Claim]
+	r.paneMu.Unlock()
+	if held != nil && held.incarnation == loc.Incarnation && held.registration.Session == reg.Session &&
+		held.registration.Generation == reg.Generation && held.registration.Thumbprint == reg.Thumbprint {
+		return nil
+	}
+	r.endPaneSession(loc.Claim, "")
+	row, err := r.writePaneRegistration(ctx, reg)
+	if err != nil {
+		return fmt.Errorf("register the conversation %s of the pane's agent at the secrets broker: %w", reg.Session, err)
+	}
+	reg.Registrar = row.Machine
+	if err := r.writePaneRecord(runtime.AgentSecretsDir(r.stateDir, loc.Claim), reg); err != nil {
+		r.releasePane(loc.Claim, reg)
+		return err
+	}
+	if !r.keepPaneSession(loc.Claim, loc.Incarnation, reg, false) {
+		return errors.New("the launcher pane stopped during its registration")
+	}
+	r.log.Info("tmux runtime: registered the conversation of the pane's agent at the secrets broker",
+		"claim", loc.Claim, "session", reg.Session, "generation", reg.Generation, "registrar", row.Machine)
+	return nil
+}
+
+// PrepareSessionAdoption returns the broker write of the session that the agent of a pane registers: for a launcher
+// pane its conversation (launcherPaneAdoption), for a Codex pane its verified native thread.
 func (r *Runtime) PrepareSessionAdoption(ctx context.Context, adoption runtime.SessionAdoption) (func(context.Context) error, error) {
+	if launched, activate, err := r.launcherPaneAdoption(adoption); launched {
+		return activate, err
+	}
 	loc := adoption.Locator
 	if adoption.Backend != runtime.BackendCodex || loc.Runtime != runtime.RuntimeTmux {
 		return nil, nil
@@ -448,9 +577,13 @@ func (r *Runtime) keepAdoptedPaneSessions(located []runtime.Locator, known []run
 				"claim", loc.Claim, "error", err)
 			continue
 		}
-		launch := launches[loc.Claim]
-		if launch.Backend == runtime.BackendCodex {
-			if reg.Incarnation != loc.Incarnation || reg.Registrar == "" || reg.Generation <= 0 || uint64(reg.Generation) != launch.Generation {
+		launch, launcher := launches[loc.Claim], loc.Tmux != nil && loc.Tmux.Generation != 0
+		if launch.Backend == runtime.BackendCodex || launcher {
+			generation := launch.Generation
+			if launcher {
+				generation = loc.Tmux.Generation
+			}
+			if reg.Incarnation != loc.Incarnation || reg.Registrar == "" || reg.Generation <= 0 || uint64(reg.Generation) != generation {
 				continue
 			}
 		} else if reg.Incarnation != "" {

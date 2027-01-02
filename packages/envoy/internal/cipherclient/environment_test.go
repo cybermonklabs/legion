@@ -51,6 +51,28 @@ func TestMachineKeyIsTheRolesKey(t *testing.T) {
 		}
 	})
 
+	t.Run("a tmux pane trades with the key its daemon registered, and refuses with no key directory", func(t *testing.T) {
+		pane := map[string]string{IdentityVar: IdentityPane, PaneRegistrarVar: "account:legion-daemon", KeyDirVar: dir}
+		key, err := MachineKey(getenvOf(pane))
+		if err != nil {
+			t.Fatalf("MachineKey for a pane with %s: %v", filepath.Join(dir, RoleKeyFile), err)
+		}
+		if got, want := tradeThumbprint(t, key), keyThumbprint(t, roleKey); got != want {
+			t.Fatalf("a pane's trade embeds the key of thumbprint %s, want the pane's key.pem's %s, the one its daemon registered", got, want)
+		}
+		source, err := MachineIdentity(getenvOf(pane))
+		if err != nil {
+			t.Fatalf("MachineIdentity for a pane: %v", err)
+		}
+		if token, tokenType, err := source.Token(context.Background()); err != nil || token != "account:legion-daemon" || tokenType != oauthwire.SubjectTokenTypePaneSession {
+			t.Fatalf("a pane's subject token = %q of type %q, %v; want its registrar as %s", token, tokenType, err, oauthwire.SubjectTokenTypePaneSession)
+		}
+		key, err = MachineKey(getenvOf(map[string]string{IdentityVar: IdentityPane, PaneRegistrarVar: "account:legion-daemon"}))
+		if want := KeyDirVar + " is required by " + IdentityVar + "=" + IdentityPane; err == nil || err.Error() != want || key != nil {
+			t.Fatalf("MachineKey for a pane with no key directory = %v, %v; want no key and exactly %q: a fresh key is one no daemon registered", key != nil, err, want)
+		}
+	})
+
 	t.Run("a role key that cannot be read or holds no key refuses the trade, naming the variable and not the path", func(t *testing.T) {
 		const pasted = "madeUpKeyDirToken0123456789abcdef"
 		root := t.TempDir()

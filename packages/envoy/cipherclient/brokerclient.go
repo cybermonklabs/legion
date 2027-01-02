@@ -52,6 +52,8 @@ const (
 	IdentityMetadata              = internal.IdentityMetadata
 	IdentityPool                  = internal.IdentityPool
 	IdentityGitHubActions         = internal.IdentityGitHubActions
+	IdentityPane                  = internal.IdentityPane
+	PaneRegistrarVar              = internal.PaneRegistrarVar
 )
 
 const (
@@ -74,6 +76,11 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	return internal.MachineKey(getenv)
+}
+
+// NewMachineClient trades the identity that the environment names for a login of one session.
+func NewMachineClient(getenv func(string) string, session string) (*Client, error) {
+	return internal.NewMachineClient(getenv, session)
 }
 
 func TradeSession(getenv func(string) string, own string) string {
