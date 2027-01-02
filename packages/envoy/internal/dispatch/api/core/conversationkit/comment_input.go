@@ -9,26 +9,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func checkMentionRoute(target string) error {
+// CheckMentionRoute is the refusal of a mention target that a caller writes, or nil for one that a post may store.
+func CheckMentionRoute(target string) error {
 	if login, person := strings.CutPrefix(target, "person:"); person && text.IsPersonLogin(login) {
 		return nil
 	}
-	if _, err := model.ParseRoute(target); err != nil {
-		return core.Errorf(apicode.MentionInput, "mention target must be role:<name>, session:<id>, or person:<login>")
-	}
-	return nil
+	_, err := core.WrittenRoute(target, apicode.MentionInput, "mention target must be role:<name>, session:<id>, or person:<login>")
+	return err
 }
 
 func commentPartiesOf(input core.CommentInput, body []text.Located) (threads.Parties, error) {
 	parties := threads.Parties{Targets: make([]string, 0, len(input.Mentions)+len(body))}
 	seen := make(map[string]struct{}, len(input.Mentions)+len(body))
 	for _, mention := range input.Mentions {
-		if err := checkMentionRoute(mention.Target); err != nil {
+		if err := CheckMentionRoute(mention.Target); err != nil {
 			return threads.Parties{}, err
 		}
 		if _, duplicate := seen[mention.Target]; duplicate {
@@ -43,8 +41,14 @@ func commentPartiesOf(input core.CommentInput, body []text.Located) (threads.Par
 		}
 	}
 	parties.Named = len(input.Mentions) > 0
+	listed := len(parties.Targets)
 	if firstUnroutable, unroutable := threads.ReadParties(&parties, seen, body); unroutable {
-		return threads.Parties{}, checkMentionRoute(firstUnroutable)
+		return threads.Parties{}, CheckMentionRoute(firstUnroutable)
+	}
+	for _, target := range parties.Targets[listed:] {
+		if err := CheckMentionRoute(target); err != nil {
+			return threads.Parties{}, err
+		}
 	}
 	return parties, nil
 }

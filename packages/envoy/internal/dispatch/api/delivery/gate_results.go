@@ -177,7 +177,6 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 				results.NotCompleted = slices.DeleteFunc(results.NotCompleted, func(id string) bool { return id == check.BlockID })
 			}
 		}
-		results.NotCompletedRuns = slices.DeleteFunc(results.NotCompletedRuns, func(run string) bool { return slices.Contains(failed, run) })
 	}
 	for _, u := range unread {
 		g.S.Log().Info("dispatch: merge gate: a read that failed decides a check, so the issue's results are not read",
@@ -500,9 +499,6 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 			results.Failing = append(results.Failing, check.BlockID)
 			if answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult && check.CI != nil && check.CI.Case == delivery.CICaseNotCompleted {
 				results.NotCompleted = append(results.NotCompleted, check.BlockID)
-				if run := check.CI.Run; run != "" && strings.EqualFold(check.CI.Repo, repo) && !slices.Contains(results.NotCompletedRuns, run) {
-					results.NotCompletedRuns = append(results.NotCompletedRuns, run)
-				}
 			}
 			if !readable {
 				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
@@ -518,7 +514,7 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 
 func restsOnCI(check displaymodel.CheckBlock) bool {
 	return checkkit.ValidCICheck(check, slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
-		return !result.CIAbsent && !strings.HasPrefix(result.ID, core.CiResultIDPrefix)
+		return checkkit.OrdinaryResult(result) && !strings.HasPrefix(result.ID, core.CiResultIDPrefix)
 	}))
 }
 

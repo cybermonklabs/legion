@@ -401,10 +401,10 @@ func TestADaemonCutBeforeTheAdmissionsStatusWriteWritesItOnceUnderItsKey(t *test
 	})
 	cut.cut.armed.Store(true)
 	var issue createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": "An issue the daemon admits",
+	r.person(http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": r.cfg.Project, "title": "An issue the daemon admits",
 		"spec": "The issue's change, as its owner states it.\n"}, http.StatusCreated, &issue)
 	var moved createdIssue
-	r.person(http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, &moved)
+	r.person(http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, &moved)
 	r.relayIssueEvent(issue.Key, "todo", "issue.updated", moved)
 	testwait.Receive(t, "the move of "+issue.Key+" to in_progress at its cut", cut.cut.reached)
 	held := cut.heldKey()
@@ -421,7 +421,7 @@ func TestADaemonCutBeforeTheAdmissionsStatusWriteWritesItOnceUnderItsKey(t *test
 		var shown struct {
 			Status string `json:"status"`
 		}
-		return r.personRead("/api/v1/issues/"+issue.Key, &shown) == nil && shown.Status == "in_progress"
+		return r.personRead("/api/v2/issues/"+issue.Key, &shown) == nil && shown.Status == "in_progress"
 	})
 	if sent := cut.sentKeys(); len(sent) == 0 || slices.ContainsFunc(sent, func(key string) bool { return key != held }) {
 		t.Fatalf("the daemon sent the admission's move under the keys %v, want each %s, the key it held at the cut", sent, held)
@@ -467,8 +467,8 @@ func (a *admissionCut) sentKeys() []string {
 
 func statusMoves(t *testing.T, r *tasksRig, key, status string) int {
 	t.Helper()
-	var feed []json.RawMessage
-	if err := r.personRead("/api/v1/issues/"+key+"/events?after=0", &feed); err != nil {
+	var feed wholeList[json.RawMessage]
+	if err := r.personRead("/api/v2/issues/"+key+"/events?after=0&limit=200", &feed); err != nil {
 		t.Fatalf("read the events of %s: %v", key, err)
 	}
 	moves := 0

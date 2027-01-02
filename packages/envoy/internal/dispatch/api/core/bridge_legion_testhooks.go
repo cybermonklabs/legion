@@ -28,8 +28,6 @@ func DeliverySubscriptionReaderEpochForTest(v *DeliverySubscription) *<-chan str
 	return &v.ReaderEpoch
 }
 
-type GoingMutationKeyForTest = GoingMutationKey
-
 const ReportSessionRefusalForTest = reportSessionRefusal
 
 const TelemetryNotConfiguredForTest = telemetryNotConfigured

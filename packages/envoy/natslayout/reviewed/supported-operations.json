@@ -290,6 +290,12 @@
   {
     "kind": "listener",
     "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_roles",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
     "subject": "$JS.API.STREAM.PURGE.KV_envoy_merge_state",
     "crosses": true
   },
@@ -315,6 +321,12 @@
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_presence",
     "crosses": true
   },
   {
@@ -1987,6 +1999,18 @@
     "crosses": true
   },
   {
+    "kind": "daemon",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.state",
+    "crosses": true
+  },
+  {
+    "kind": "daemon",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.worker",
+    "crosses": true
+  },
+  {
     "kind": "session",
     "operation": "core-publish",
     "subject": "agentstream.s1.frames",
@@ -2627,6 +2651,12 @@
   {
     "kind": "session-move",
     "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_known_sessions",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
     "crosses": true
   },
@@ -2826,7 +2856,25 @@
   {
     "kind": "role-storage",
     "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
     "crosses": true
   },
   {
@@ -2880,13 +2928,49 @@
   {
     "kind": "role-storage",
     "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0",
     "crosses": true
   },
   {
     "kind": "role-storage",
     "operation": "request",
-    "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_3",
     "crosses": true
   },
   {
@@ -2958,7 +3042,25 @@
   {
     "kind": "role-storage",
     "operation": "stored-publish",
-    "subject": "notifications.envoy.mailbox.role.P1.r1.m1",
+    "subject": "notifications.envoy.mailbox.role.0.P1.r1.m1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.role.1.P1.r1.m1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.role.2.P1.r1.m1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.role.3.P1.r1.m1",
     "crosses": true
   },
   {
@@ -3000,7 +3102,25 @@
   {
     "kind": "role-storage",
     "operation": "stored-publish",
-    "subject": "notifications.envoy.mailbox.role.hold.barrier",
+    "subject": "notifications.envoy.mailbox.role.0.hold.barrier",
+    "crosses": false
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.role.1.hold.barrier",
+    "crosses": false
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.role.2.hold.barrier",
+    "crosses": false
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.mailbox.role.3.hold.barrier",
     "crosses": false
   },
   {

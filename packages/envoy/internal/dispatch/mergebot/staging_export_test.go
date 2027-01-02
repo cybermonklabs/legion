@@ -128,7 +128,8 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := Bot{Tokens: stagingRequestTestTokens{}, StagingGitHub: memberChanges{}}
-			request, ok := b.stagingRequest(t.Context(), Staging{Repo: "acme/widgets", BaseSHA: "base", Members: tc.members})
+			request, _, outcome := b.stagingRequest(t.Context(), Staging{Repo: "acme/widgets", BaseSHA: "base", Members: tc.members})
+			ok := outcome == accessGiven
 			if ok != tc.ok {
 				t.Fatalf("staging request accepted=%t, want %t: %+v", ok, tc.ok, request)
 			}
