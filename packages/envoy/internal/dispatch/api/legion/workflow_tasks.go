@@ -479,6 +479,14 @@ func retryHeldTask(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, work
 			return nil, false, core.Errorf(apicode.RunReportConflict, "the request identifier already names another take")
 		}
 		if refusal != nil {
+			if _, retryErr := workflow.RetryTask(ctx, tx, task, writer.CallerProject.Key(), input, func(attempt *workflowstore.TaskAttempt, definition workflowstore.PlanTask) error {
+				return authorizeTaskReturn(ctx, tx, workflow, attempt, definition, input.ArchitectSession, false)
+			}); retryErr != nil {
+				var recomputed *apicode.Refused
+				if errors.As(legionkit.TaskWriteError(retryErr), &recomputed) {
+					refusal.Code, refusal.Reason = recomputed.Code.Name(), recomputed.Message
+				}
+			}
 			return *refusal, false, nil
 		}
 		return kept, false, nil
