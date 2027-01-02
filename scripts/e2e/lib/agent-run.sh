@@ -18,7 +18,9 @@ agents_in() {
   jq -r '[.attempts[] | select(.definition.role == "implementer") | .launches[].agent_key // empty] | unique | join(" ")' "$1"
 }
 
-works_now() { staging read "$issue" work >"$dir/work.json" && agents=$(agents_in "$dir/work.json") && [ -n "$agents" ]; }
+# The default plan can start an implementer before the plan of the architect replaces it. No case is about that one.
+of_plan() { jq '.attempts |= map(select(.task_key != "default/implementer"))'; }
+works_now() { staging read "$issue" work | of_plan >"$dir/work.json" && agents=$(agents_in "$dir/work.json") && [ -n "$agents" ]; }
 program_now() { staging read "$issue" agents | program_in "$agents"; }
 # Before the agent program starts, other programs run in its name. The plan of the architect can replace the launch that
 # was read first, so the agent is read again each time.
