@@ -919,10 +919,14 @@ func (w *TaskWorkflow) pendingMergeChecks(task PlanTask, source *TaskAttempt) []
 			return true
 		}
 		result := w.TaskResultAttempt(slot)
-		if pull == nil || !commitid.Valid(pull.Head) || result == nil || !result.PassStands || checkedCommit(result) != pull.Head {
+		switch {
+		case pull == nil || result == nil || !result.PassStands || result.Report == nil:
 			return false
-		}
-		if check.Role == RoleAcceptance {
+		case slices.Contains(w.pullFacts(pull).carriedReceipts, result.Report.ID):
+			return true
+		case !commitid.Valid(pull.Head) || checkedCommit(result) != pull.Head:
+			return false
+		case check.Role == RoleAcceptance:
 			return true
 		}
 		if contributors == nil {
