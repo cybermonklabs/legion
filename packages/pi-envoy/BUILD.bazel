@@ -559,3 +559,15 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+[bun_test(
+    name = "measure_role_topics_%d" % copy,
+    size = "small",
+    srcs = ["extensions/role-topics.test.ts"],
+    bun_args = _TIMEOUT,
+    data = _STACK_DATA,
+    env = _STACK_ENV,
+    script = None,
+    tags = ["cpu:4"],
+    tools = ["envoy_stack"],
+) for copy in range(32)]
