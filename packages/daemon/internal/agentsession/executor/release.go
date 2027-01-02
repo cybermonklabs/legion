@@ -554,9 +554,7 @@ func (e *Executor) settleDrain(session uuid.UUID, s *sessionState) {
 	s.closing = nil
 	close(closing)
 	if err != nil {
-		if !errors.Is(err, errGenerationBusy) {
-			e.cfg.Logf("executor: finish session %s's drain of generation %d: %v", session, gen.number, err)
-		}
+		e.retryDrain(session, err)
 		return
 	}
 	s.gen = nil
@@ -763,7 +761,7 @@ func (e *Executor) removeReaperState(session uuid.UUID, gen *generation) {
 	dir, work := reaperStateDir(e.cfg.Dir, session, reporter.Incarnation, gen.number), reaperDir(e.cfg.Dir, session)
 	if err := e.removeAll(dir); err != nil {
 		e.cfg.Logf("executor: remove the state of session %s's ended reaper of generation %d, to retry: %v", session, gen.number, err)
-		e.queueLeftover(dir)
+		e.queueLeftover(dir, leftoverTree)
 	}
 	if err := os.Remove(work); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
 		e.cfg.Logf("executor: remove session %s's reaper working directory: %v", session, err)
@@ -776,24 +774,38 @@ func (e *Executor) removeGenerationCgroup(session uuid.UUID, number int64) {
 		return
 	}
 	dir := generationCgroup(e.cfg.CgroupRoot, session, reporter.Incarnation, number)
-	err = os.Remove(dir)
+	err = removeCgroup(dir)
 	switch {
-	case err == nil || errors.Is(err, fs.ErrNotExist):
+	case err == nil:
 	case errors.Is(err, syscall.EBUSY) || errors.Is(err, syscall.ENOTEMPTY):
 		e.cfg.Logf("executor: remove session %s's cgroup of generation %d, to retry: %v", session, number, err)
-		e.queueLeftover(dir)
+		e.queueLeftover(dir, leftoverCgroup)
 	default:
 		e.cfg.Logf("executor: remove session %s's cgroup of generation %d: %v", session, number, err)
 	}
 }
 
-func (e *Executor) queueLeftover(dir string) {
+func removeCgroup(dir string) error {
+	if err := os.Remove(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+type leftoverKind int
+
+const (
+	leftoverTree leftoverKind = iota
+	leftoverCgroup
+)
+
+func (e *Executor) queueLeftover(dir string, kind leftoverKind) {
 	e.generationsMu.Lock()
 	defer e.generationsMu.Unlock()
 	if e.leftovers == nil {
-		e.leftovers = map[string]struct{}{}
+		e.leftovers = map[string]leftoverKind{}
 	}
-	e.leftovers[dir] = struct{}{}
+	e.leftovers[dir] = kind
 }
 
 func (e *Executor) removeAll(dir string) error {
@@ -803,12 +815,19 @@ func (e *Executor) removeAll(dir string) error {
 	return os.RemoveAll(dir)
 }
 
+func (e *Executor) removeLeftover(dir string, kind leftoverKind) error {
+	if kind == leftoverCgroup {
+		return removeCgroup(dir)
+	}
+	return e.removeAll(dir)
+}
+
 func (e *Executor) retryLeftovers() {
 	e.generationsMu.Lock()
-	left := slices.Collect(maps.Keys(e.leftovers))
+	left := maps.Clone(e.leftovers)
 	e.generationsMu.Unlock()
-	for _, dir := range left {
-		if e.removeAll(dir) != nil {
+	for dir, kind := range left {
+		if e.removeLeftover(dir, kind) != nil {
 			continue
 		}
 		e.generationsMu.Lock()

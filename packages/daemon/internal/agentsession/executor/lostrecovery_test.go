@@ -70,7 +70,9 @@ import (
 // after the challenge is retried while a call waits for the generation, so the call runs in the
 // next generation instead of waiting for ever. Each way to finish it is also tested alone: the
 // idle sweep's retry answers the same challenge while a turn is open and no call waits, and a
-// waiting call answers it while the sweep is parked.
+// waiting call answers it while the sweep is parked. When the log refuses a waiting call's answer
+// too and the call then gives up, the idle sweep still finishes the drain, although it dropped its
+// entry while the call was answering.
 //
 // A stop's own drain of the generation this process holds ends that generation the same way. The
 // log records it drained and never lost, its reaper and state directory go, and the executor keeps
@@ -282,6 +284,10 @@ func TestLostIncarnationRecovery(t *testing.T) {
 	t.Run("a_refused_idle_answer_is_finished_by_a_waiting_call_while_the_sweep_is_parked", func(t *testing.T) {
 		t.Parallel()
 		waitingCallFinishesARefusedIdleAnswer(t, root)
+	})
+	t.Run("a_drain_a_cancelled_call_failed_to_finish_is_finished_by_the_sweep", func(t *testing.T) {
+		t.Parallel()
+		sweepFinishesADrainACancelledCallFailed(t, root)
 	})
 	t.Run("a_sealed_generation_is_hidden_after_a_failed_stop_report", func(t *testing.T) {
 		t.Parallel()

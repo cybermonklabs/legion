@@ -622,16 +622,27 @@ type refusedIdleAnswer struct {
 
 func newRefusedIdleAnswer(t *testing.T, root string) *refusedIdleAnswer {
 	t.Helper()
+	return newRefusedIdleAnswerThen(t, root, nil)
+}
+
+func newRefusedIdleAnswerThen(t *testing.T, root string, later func() error) *refusedIdleAnswer {
+	t.Helper()
 	var refused atomic.Bool
 	failing, held := make(chan uuid.UUID, 1), make(chan struct{})
 	r := newDelegatedIdleRig(t, root, func(p *pgLog) Log {
 		return &evidenceRefusingLog{pgLog: p, refuse: func(body event.ProcessesEnded) error {
-			if body.RequestSeq != 0 || body.DrainID == nil || !refused.CompareAndSwap(false, true) {
+			switch {
+			case body.RequestSeq != 0 || body.DrainID == nil:
+				return nil
+			case refused.CompareAndSwap(false, true):
+				failing <- *body.DrainID
+				<-held
+				return errors.New("test: the log refuses the first idle answer")
+			case later != nil:
+				return later()
+			default:
 				return nil
 			}
-			failing <- *body.DrainID
-			<-held
-			return errors.New("test: the log refuses the first idle answer")
 		}}
 	})
 	var once sync.Once
@@ -749,6 +760,51 @@ func waitingCallFinishesARefusedIdleAnswer(t *testing.T, root string) {
 	a.ranNext(t, "two", ran, "with the idle sweep parked, only the waiting call can finish the drain")
 	a.answeredOnce(t)
 	resume()
+	leafRemoved(t, a.first)
+}
+
+func sweepFinishesADrainACancelledCallFailed(t *testing.T, root string) {
+	t.Helper()
+	var second atomic.Bool
+	reached, refuse := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	refuseNow := func() { once.Do(func() { close(refuse) }) }
+	a := newRefusedIdleAnswerThen(t, root, func() error {
+		if !second.CompareAndSwap(false, true) {
+			return nil
+		}
+		close(reached)
+		<-refuse
+		return errors.New("test: the log refuses the waiting call's idle answer")
+	})
+	t.Cleanup(refuseNow)
+	dir := a.stateDir(a.sid, a.first)
+	parked, resume := a.armSweepPause(t)
+	a.proceed()
+	testwait.Receive(t, "the idle sweep to park after the refused answer", parked)
+
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	opened := make(chan error, 1)
+	go func() {
+		_, err := a.e.openGeneration(ctx, a.e.sessionState(a.sid), a.sid, a.epoch)
+		opened <- err
+	}()
+	testwait.Receive(t, "the waiting call's own idle answer to reach the log", reached)
+	if !a.pending(a.sid) {
+		t.Fatal("the draining generation has no idle entry while the waiting call answers; the sweep has no entry to drop")
+	}
+	resume()
+	testwait.Eventually(t, "the idle sweep to find the waiting call's drain and drop its entry", func() bool { return !a.pending(a.sid) })
+	cancel()
+	refuseNow()
+	if err := testwait.Receive(t, "the cancelled call to give up its wait", opened); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the waiting call answered %v; want its cancellation", err)
+	}
+	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond,
+		"the idle sweep to finish generation 1's drain after the waiting call's answer failed and the call gave up",
+		func() bool { return a.drained(t, a.sid, a.first, dir) })
+	a.answeredOnce(t)
 	leafRemoved(t, a.first)
 }
 
@@ -1004,7 +1060,7 @@ func (r *idleRig) armSweepPause(t *testing.T) (parked <-chan struct{}, resume fu
 		return nil
 	}
 	r.e.generationsMu.Lock()
-	r.e.leftovers = map[string]struct{}{mark: {}}
+	r.e.leftovers = map[string]leftoverKind{mark: leftoverTree}
 	r.e.generationsMu.Unlock()
 	return reached, resume
 }
@@ -1118,5 +1174,54 @@ func TestAStateDirectoryThatCouldNotBeRemovedIsRetried(t *testing.T) {
 	if next.number != gen.number+1 || !reaperAlive(next) || !fileExists(work) || !fileExists(r.stateDir(r.sid, next)) {
 		t.Fatalf("after the retry generation %d (want %d) has a live reaper %t, working directory %t and state %t",
 			next.number, gen.number+1, reaperAlive(next), fileExists(work), fileExists(r.stateDir(r.sid, next)))
+	}
+}
+
+// A generation's cgroup directory whose rmdir failed is retried by an rmdir of that directory
+// alone, never by a recursive removal, which would also remove every cgroup below it. A child
+// directory stands for such a cgroup: while it is there, each retry leaves it and the directory in
+// place and keeps the directory queued; once it is gone, a retry removes the directory and ends
+// its retries, and the root above it stays.
+func TestACgroupDirectoryIsRetriedOnlyByAnRmdirOfItself(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	root := t.TempDir()
+	r.e.cfg.CgroupRoot = root
+	reporter, err := r.e.credential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const number = 1
+	dir := generationCgroup(root, r.sid, reporter.Incarnation, number)
+	below := filepath.Join(dir, "below")
+	if err := os.MkdirAll(below, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	queued := func() (leftoverKind, bool) {
+		r.e.generationsMu.Lock()
+		defer r.e.generationsMu.Unlock()
+		kind, held := r.e.leftovers[dir]
+		return kind, held
+	}
+
+	r.e.removeGenerationCgroup(r.sid, number)
+	if kind, held := queued(); !held || kind != leftoverCgroup || !fileExists(below) {
+		t.Fatalf("after its rmdir failed the directory is queued %t as kind %d, with the child kept %t; want it queued as a cgroup and the child kept",
+			held, kind, fileExists(below))
+	}
+	for range 2 {
+		r.e.retryLeftovers()
+		if _, held := queued(); !held || !fileExists(below) {
+			t.Fatalf("a retry of %s kept the child %t and the directory queued %t; want both, as an rmdir of a directory with a child fails",
+				dir, fileExists(below), held)
+		}
+	}
+	if err := os.Remove(below); err != nil {
+		t.Fatal(err)
+	}
+	r.e.retryLeftovers()
+	if _, held := queued(); held || fileExists(dir) || !fileExists(root) {
+		t.Fatalf("once empty the directory is kept %t and queued %t, and the root kept %t; want the directory removed and no longer queued, and the root kept",
+			fileExists(dir), held, fileExists(root))
 	}
 }
