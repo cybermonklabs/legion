@@ -1,5 +1,5 @@
 Fault: parent-waits.sh declares its earlier testing-echoes part again, whose selectors TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive and TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive match no test, and Bazel runs it as //scripts:parent_waits_testing_echoes_test
-Expect: TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive'\] : these test names of a script that a Bazel test runs match no test of SCRIPT_PACKAGES
+Expect: TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive'\] : these test names of a script that a Bazel test runs match no test of SCRIPT_PACKAGES|TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive.*Bazel proof selector has no definition in its driver package
 diff --git a/scripts/e2e/lib/proofs.bzl b/scripts/e2e/lib/proofs.bzl
 index f6279d23819..f72fe5c1d0d 100644
 --- a/scripts/e2e/lib/proofs.bzl
