@@ -85,8 +85,10 @@ by_launch() {
     FILENAME == ARGV[2] { pid = $1; sub(/^[^ ]* /, ""); is[pid] = $0; next }
     NF {
       split($1, id, ":")
-      new = id[1] in is && !(is[id[1]] in was)
-      if (side == "new" ? new : !new && (id[1] in is || index(seen, " " $1 " "))) print
+      if (index(seen, " " $1 " ")) old = 1
+      else if (id[1] in is) old = is[id[1]] in was
+      else next
+      if (old == (side == "old")) print
     }' "$2" "$3" -
 }
 
@@ -105,11 +107,12 @@ wrote_until() { awk -v at="$1" '$1 > at - 5 && $1 <= at { n++ } END { exit !n }'
 started_once() {
   jq -nr --slurpfile before "$1" --slurpfile after "$2" '
     def attempts($agent): [.attempts[] | select(.definition.agent == $agent) | {id, starts: (.launches | length)}];
-    [("turn", "job") as $agent | ($before[0] | attempts($agent)) as $was |
-      [$after[0] | attempts($agent)[] | select(.id | IN($was[].id) | not)] as $new |
+    [("turn", "job") as $agent | ($before[0] | attempts($agent)) as $was | ($after[0] | attempts($agent)) as $is |
+      [$is[] | select(.id | IN($was[].id) | not)] as $new |
       if $was == [] then "UNKNOWN Dispatch had no attempt of \($agent) before the stop"
       elif ($new | length) != 1 then "the task of \($agent) has \($new | length) new attempts, want one"
       elif $new[0].starts != 1 then "the new attempt of \($agent) started \($new[0].starts) times, want once"
+      elif $is - $was != $new then "an old attempt of \($agent) was launched again"
       else empty end] | sort | reverse | join("; ")' ||
     echo "UNKNOWN nobody can compare the work before the stop with the work after it"
 }
@@ -120,8 +123,9 @@ is_cancelled() {
     any(.tasks[]; .cancelled and (.key | IN($keys[])))' >/dev/null
 }
 
-# ran prints the processes of an agent, and its conversation: from its name in the plan, its place in the
-# pod, a file with the agents that run, and one with the work of the issue. The file can have either name.
+# ran prints the processes of an agent, and its conversation: from its name in the plan, its name in the
+# pod, a file with the agents that run, and one with the work of the issue. A pod that was built before the
+# plan gives an agent of the plan the name of a free place.
 ran() {
   jq -nc --arg agent "$1" --arg place "$2" --slurpfile agents "$3" --slurpfile work "$4" '
     [$work[0].attempts[] | select(.definition.agent == $agent) | .launches[] | .session // empty] as $sessions |
@@ -142,8 +146,8 @@ went_on() {
     else empty end'
 }
 
-# may_not_run prints the agents that may not run after the stop: each one, or, where the agent with the given
-# place and name goes on, each other implementer.
+# may_not_run prints the agents that may not run after the stop: each one, or, where the agent in the given
+# place goes on, each other implementer.
 may_not_run() {
   jq -c --arg place "$1" --arg agent "${2:-$1}" '.[] |
     select($place == "" or (.role == "implementer" and (.agent | IN($place, $agent) | not)))'
@@ -271,9 +275,10 @@ self_test() {
     8/environ:LEGION_GENERATION=1 9/environ:LEGION_GENERATION=1 | launches_in | sort)
   same "the launches of two agents" "$known" "$(printf '%s\n' '3 2 /s/architect' '8 1 /s/place 1')"
   now_run=$(printf '%s\n' "$known" '12 2 /s/place 1' '13 1 /s/place-2' '14 1 /s/place 1')
-  listing=$(printf '%s\n' '3:1 omp' '8:1 claude' '12:5 claude' '13:5 claude' '14:5 sleep' '15:5 sh' '16:2 sh')
-  launched() { by_launch "$1" <(echo "$known") <(echo "$now_run") 8:1 16:2 <<<"$listing" | cut -d ' ' -f 1 | tr '\n' ' '; }
-  same "the processes of the old launches" "$(launched old)" "3:1 8:1 14:5 16:2 "
+  now_run=$(printf '%s\n' "$now_run" '17 1 /s/another')
+  listing=$(printf '%s\n' '3:1 omp' '8:1 claude' '12:5 claude' '13:5 claude' '14:5 sleep' '15:5 sh' '16:2 sh' '17:2 sh')
+  launched() { by_launch "$1" <(echo "$known") <(echo "$now_run") 8:1 16:2 17:2 <<<"$listing" | cut -d ' ' -f 1 | tr '\n' ' '; }
+  same "the processes of the old launches" "$(launched old)" "3:1 8:1 14:5 16:2 17:2 "
   same "the processes of the new launches" "$(launched new)" "12:5 13:5 "
   same "no process" "$(by_launch old <(echo "$known") <(echo "$now_run") <<<'')" ''
   work() {
@@ -284,6 +289,7 @@ self_test() {
   same "one task does not start again" "$(started_once <(work '[1]' '[1]') <(work '[1,1]' '[1]'))" "the task of job has 0 new attempts, want one"
   same "one task starts twice" "$(started_once <(work '[1]' '[1]') <(work '[1,2]' '[1,1,1]'))" \
     "the task of job has 2 new attempts, want one; the new attempt of turn started 2 times, want once"
+  same "an old attempt starts beside the new one" "$(started_once <(work '[1]' '[1]') <(work '[2,1]' '[1,1]'))" "an old attempt of turn was launched again"
   same "no work was known" "$(started_once <(work '[]' '[1]') <(work '[1]' '[1,1]'))" "UNKNOWN Dispatch had no attempt of turn before the stop"
   same "no launch after the stop" "$(launched_again <(work '[1]' '[2]') <(work '[1]' '[2]') '')" ''
   same "a launch of each kind after the stop" "$(launched_again <(work '[1]' '[2]') <(work '[1,1]' '[3]') '')" \
@@ -830,7 +836,8 @@ else
     started=$(processes)
     if [ -z "$started" ] && [ -n "$case" ]; then
       keep agents now
-      started=$(may_not_run "$stays" turn <"$evidence/agents-now")
+      started=$(may_not_run "$stays" turn <"$evidence/agents-now") ||
+        unknown "nobody can read which agents of $issue run; see $evidence/agents-now"
     fi
     if [ -n "$started" ]; then
       printf '%s\n' "$started" >"$evidence/processes-after"
