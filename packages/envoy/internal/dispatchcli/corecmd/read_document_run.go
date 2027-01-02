@@ -126,6 +126,9 @@ func readDocument(ctx context.Context, x dispatchcli.Exec, target readTarget, op
 		}
 	}
 	content := *record.Markdown
+	if options.output == "-" {
+		return printReadContent(x, []byte(content))
+	}
 	if options.output != "" {
 		if err := saveReadOutput(options.output, []byte(content)); err != nil {
 			return err
@@ -265,6 +268,9 @@ func readUploadedArtifact(ctx context.Context, x dispatchcli.Exec, record artifa
 	}
 	out.File = &readFileOutput{Name: record.Name, MIME: mime, Version: *version}
 	content := string(answer.Body)
+	if options.output == "-" {
+		return printReadContent(x, answer.Body)
+	}
 	if options.output != "" {
 		if err := saveReadOutput(options.output, answer.Body); err != nil {
 			return err
@@ -306,6 +312,10 @@ func saveReadOutput(path string, body []byte) error {
 		return readFailure("OUTPUT_FAILED", err.Error())
 	}
 	return nil
+}
+
+func printReadContent(x dispatchcli.Exec, body []byte) error {
+	return x.Print(clikit.Bytes, body, string(body))
 }
 
 func printReadDocument(x dispatchcli.Exec, out documentReadOutput, text string) error {
