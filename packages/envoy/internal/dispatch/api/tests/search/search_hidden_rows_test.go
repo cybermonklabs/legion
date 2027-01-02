@@ -211,8 +211,7 @@ func hiddenRowsVectorBaseFilled(t testing.TB, base storetest.Filled) storetest.F
 		Key:  "the hidden-rows base with its meaning vector fill done and graphs built",
 		From: &base,
 		Fill: func(_ context.Context, database *store.Store) error {
-			apitest.SeedExec(t, database, "the meaning vector fill done",
-				`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+			apitest.MarkMeaningVectorsFillDone(t, database)
 			graphs(t, database)
 			return nil
 		},

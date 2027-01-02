@@ -46,9 +46,7 @@ func vectorPartsDatabase(t *testing.T) *store.Store {
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`); err != nil {
-		t.Fatal(err)
-	}
+	apitest.MarkMeaningVectorsFillDone(t, db)
 	if _, err := db.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 		t.Fatal(err)
 	}

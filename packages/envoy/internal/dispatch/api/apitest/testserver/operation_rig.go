@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -76,7 +77,7 @@ func (r *OperationRig) Send(t *testing.T, route core.Route, handler http.Handler
 // server with deps.
 func ServedOperationPolicy(t *testing.T, deps core.Deps, name string) routing.Policy {
 	t.Helper()
-	served := api.RegisterForTest(http.NewServeMux(), t.Context(), deps)
+	served := app.MountForTest(http.NewServeMux(), t.Context(), deps)
 	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
 	operation, held := api.ServerOperationsForTest(served)[name]
 	if !held {
