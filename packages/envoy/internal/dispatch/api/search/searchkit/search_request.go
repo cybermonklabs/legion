@@ -131,6 +131,11 @@ func (p SearchParameters) ranksFirstAtACut() bool {
 	return !p.filtered() && len(p.queryReading().words) > 0 && !p.stopWordsOnly
 }
 
+func (p SearchParameters) sharesItsWordsAtACut() bool {
+	const documents = SearchKinds(1 << searchDocumentKind)
+	return p.Versions != nil && p.ranksFirstAtACut() && p.Kinds&documents == 0 && p.Kinds|documents != SearchNoKind
+}
+
 func (p SearchParameters) wordsAloneAtACut() bool {
 	return p.Versions != nil && !p.Kinds.hasMeaningArm()
 }

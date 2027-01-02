@@ -341,15 +341,26 @@ func (s *Server) runKeywordFallback(ctx context.Context, parameters SearchParame
 
 func (s *Server) runKeywordsOnly(ctx context.Context, parameters SearchParameters) (searchPage, error) {
 	parameters.noteShape(ctx, searchShapeKeyword)
-	return s.RunKeywordSearch(ctx, parameters, s.StatementBound())
+	return s.runKeywordSearchOn(ctx, parameters, s.StatementBound(), parameters.sharesItsWordsAtACut())
 }
 
 func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParameters, bound time.Duration) (searchPage, error) {
+	return s.runKeywordSearchOn(ctx, parameters, bound, false)
+}
+
+func (s *Server) runKeywordSearchOn(ctx context.Context, parameters SearchParameters, bound time.Duration, beside bool) (searchPage, error) {
 	if err := requireSearchViewer(parameters.Viewer); err != nil {
 		return searchPage{}, err
 	}
+	apart := ctx
+	if beside {
+		var err error
+		if apart, err = poolguard.ForConcurrentRead(ctx); err != nil {
+			return searchPage{}, err
+		}
+	}
 	started := time.Now()
-	tx, err := s.BeginKeywordRead(ctx, parameters, bound)
+	tx, snapshot, err := s.beginKeywordSearch(ctx, parameters, bound, beside)
 	if err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
@@ -379,11 +390,37 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 		}
 		arguments = searchBM25StatementArguments(arguments, parameters.beforeCount(read), s.Deps.SearchAddedIssues)
 	}
+	var words rankedWords
+	var shared *sharedReads
+	if snapshot != "" {
+		until := clock.Now().Add(bound)
+		if shared, err = s.shareKeywordReads(ctx, apart, snapshot, parameters, arguments, func() time.Duration { return until.Sub(clock.Now()) }); err != nil {
+			return searchPage{}, SearchEndedAt(err, bound)
+		}
+	}
+	if shared != nil {
+		defer shared.end(ctx)
+		step := trace.startRead(SearchStepWordsRead)
+		words, err = s.rankWordsAtACut(ctx, tx, parameters, parameters.Kinds|1<<searchDocumentKind)
+		step.finishRead(ctx, SearchFailed(ctx, SearchEndedAt(err, bound)), "")
+		if err == nil {
+			err = shared.readOn(ctx, tx, nil)
+		}
+		if err == nil {
+			tx, err = shared.join(ctx, tx)
+		}
+		if err != nil {
+			return searchPage{}, SearchEndedAt(err, bound)
+		}
+	}
 	pageStarted := clock.Now()
 	var rows pgx.Rows
-	if parameters.Versions != nil {
+	switch {
+	case shared != nil:
+		rows, err = shared.readPage(ctx, words)
+	case parameters.Versions != nil:
 		rows, err = s.queryAtACut(ctx, tx, bound, statement, arguments)
-	} else {
+	default:
 		rows, err = querySearchPage(ctx, tx, parameters, read, statement, arguments, 0)
 	}
 	if err != nil {

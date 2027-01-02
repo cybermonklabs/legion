@@ -31,7 +31,11 @@ func searchAsOfMeaningTexts(versions store.TextVersions, ranksFirst bool, kinds 
 	if !ranksFirst {
 		return searchAsOfVersions(versions, false, searchMeaningSeenParam, kinds)
 	}
-	return "text_versions as not materialized " + versions.SQL() + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts + searchAsOfIssues(searchAsOfLiteral(versions), true, kinds.candidateKinds())
+	return searchAsOfHeldTexts(versions, searchWordsParam, kinds)
+}
+
+func searchAsOfHeldTexts(versions store.TextVersions, words int, kinds SearchKinds) string {
+	return "text_versions as not materialized " + versions.SQL() + ",\n" + searchAsOfWordsHeld(words) + searchAsOfKeptTexts + searchAsOfIssues(searchAsOfLiteral(versions), true, kinds.candidateKinds())
 }
 
 func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
@@ -299,20 +303,23 @@ func searchAsOfWordsArguments(parameters SearchParameters) []any {
 	return append(arguments, refs.VisibilityArg(parameters.Who), access.VisibilityArgument(parameters.Viewer))
 }
 
-var searchAsOfWordsHeld = `text_standing as materialized (
-  select w.kind, w.id, w.r from json_to_recordset(` + searchParam(searchWordsParam) + `::json->'standing') as w(kind text, id text, r real)
+func searchAsOfWordsHeld(param int) string {
+	words := searchParam(param) + `::json`
+	return `text_standing as materialized (
+  select w.kind, w.id, w.r from json_to_recordset(` + words + `->'standing') as w(kind text, id text, r real)
 ),
 document_matched as materialized (
   select d.id, d.issue_key, d.project_key, d.slug, d.name, d.created_at, d.r
-    from json_to_recordset(` + searchParam(searchWordsParam) + `::json->'documents') as d(id uuid, issue_key text, project_key text, slug text, name text, created_at timestamptz, r real)
+    from json_to_recordset(` + words + `->'documents') as d(id uuid, issue_key text, project_key text, slug text, name text, created_at timestamptz, r real)
 ),
 text_bounds as materialized (
-  select b.kind, b.r from json_to_recordset(` + searchParam(searchWordsParam) + `::json->'bounds') as b(kind text, r real)
+  select b.kind, b.r from json_to_recordset(` + words + `->'bounds') as b(kind text, r real)
 ),
 text_others as materialized (
-  select o.kind, string_to_table(o.ids, ' ') as id from json_to_recordset(` + searchParam(searchWordsParam) + `::json->'others') as o(kind text, ids text)
+  select o.kind, string_to_table(o.ids, ' ') as id from json_to_recordset(` + words + `->'others') as o(kind text, ids text)
 ),
 `
+}
 
 var searchAsOfStandingIssues = `  select v.kind, v.id, v.id, null::timestamptz, v.r
     from text_matched v
@@ -576,8 +583,14 @@ func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds 
 	if ranksFirst {
 		legs = "select * from (" + legs + ") kept\n  union all\n" + searchAsOfBoundedTail
 	}
-	return searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
-		searchQueryBodyReading(legs, searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
+	return searchQOpener(searchKeywordOwnKeysParam, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
+		searchQueryBodyReading(legs, searchFusedSQL, kinds.exclusion(), "", searchAsOfTexts, searchAsOfShown, searchSeenParam)
+}
+
+func searchAsOfHeldKeywordQuery(versions store.TextVersions, kinds SearchKinds) string {
+	return searchQOpener(searchKeywordOwnKeysParam, true) + searchAsOfHeldTexts(versions, searchKeywordWordsParam, kinds) +
+		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), true, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(),
+			" + (select count(*) from text_others)", searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
 func searchAsOfVisibleItem(kind, id string, seen int) string {

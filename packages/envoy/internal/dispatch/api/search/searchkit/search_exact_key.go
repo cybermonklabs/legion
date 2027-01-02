@@ -27,7 +27,7 @@ text_matched as (
   select ''::text as kind, ''::text as id, 0::real as r where false
 ),
 ` + searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), false, searchIssuesAlone), searchFusedSQL,
-		searchIssuesAlone.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
+		searchIssuesAlone.exclusion(), "", searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
 func (p SearchParameters) issueKeyStatement(ctx context.Context) (statement string, arguments []any) {

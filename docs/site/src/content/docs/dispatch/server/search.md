@@ -778,6 +778,10 @@ A statement planned ahead holds its known arguments in its text, which PostgreSQ
 So that text, and with it PostgreSQL's log, can hold the caller's login, the keys of the projects that the caller may read, the project that the search names and the time that it asks for, but none of the search's words.
 A search by status, author or written time plans no statement ahead.
 At most four searches by meaning run in a process at a time (`MeaningSearchLimit`), so they take at most four connections more.
+A search for words alone at a past time (`keywords_only`, or kinds that have no vectors) with no status, author or `updated_since` shares its reads the same way where it reads documents and another kind: one connection ranks the documents while the other ranks the rest, and the page's statement takes both rankings as a parameter (`searchAsOfHeldKeywordQuery`).
+Its total adds the texts that the ranking left below the hundredth of their kind (`text_others`): the one statement counts them among its own rows.
+No slot bounds these searches, so each of them can hold one connection more until its page starts; one that finds none free within `searchBesideWait` runs its one statement as before, with the same answer.
+Both of its connections can sit idle for as long as its statement may run, so both take `store.AllowIdleSetting`.
 A search that names only projects its reader may not see answers as one of a project that does not exist, before it runs any step of the search, so that its time tells nothing of the project.
 The words of a long document stand outside its row, and PostgreSQL counts no cost for reading them there.
 Where many documents hold the words of a search, the whole table therefore looks cheaper than the word index, and the search would read the words of every document.

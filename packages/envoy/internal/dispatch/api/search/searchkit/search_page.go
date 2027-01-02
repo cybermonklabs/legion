@@ -283,10 +283,10 @@ var (
 )
 
 func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {
-	return searchQueryBodyReading(keywordLegs, fused, exclude, searchPresentTexts, "", seen)
+	return searchQueryBodyReading(keywordLegs, fused, exclude, "", searchPresentTexts, "", seen)
 }
 
-func searchQueryBodyReading(keywordLegs, fused, exclude, texts, shown string, seen int) string {
+func searchQueryBodyReading(keywordLegs, fused, exclude, beyond, texts, shown string, seen int) string {
 	return searchKindsCTE(keywordLegs, exclude, seen) + `ranked as (
   select *, row_number() over (partition by kind order by own desc, r desc, updated_at desc, id) as pos,
          count(*) over (partition by kind) as matches
@@ -296,7 +296,7 @@ legs as (
   select * from ranked where pos <= $7
 ),
 ` + fused + `totals as (
-  select (select coalesce(sum(matches), 0) from (select max(matches) as matches from legs group by kind) each_kind) as total,
+  select (select coalesce(sum(matches), 0) from (select max(matches) as matches from legs group by kind) each_kind)` + beyond + ` as total,
          (select count(*) from fused) as reachable,
          false as capped
 ),

@@ -243,12 +243,15 @@ func (p *textsPlannedAhead) Write(message []byte) (int, error) {
 	return p.texts.Write(message)
 }
 
-func newBesideWorld(t *testing.T, project string) (w *searchAtCutWorld, statements *textsPlannedAhead, cut asof.Cut) {
+func newBesideWorld(t *testing.T, project string, more ...func(w *searchAtCutWorld)) (w *searchAtCutWorld, statements *textsPlannedAhead, cut asof.Cut) {
 	t.Helper()
 	statements = &textsPlannedAhead{StatementCounter: &apitest.StatementCounter{}}
 	w = newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: apitest.PastTheRun}, project, "Trim the "+searchAtCutQuery, "The trimming notes of a lantern.")
 	w.Comment(t, `it's a lantern: $1 and \' "$2" -- E'\\'`)
 	w.Message(t, "The lantern keeper's rota.")
+	for _, write := range more {
+		write(w)
+	}
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	cut = w.Cut(t)
 	w.Fill(t, cut)
@@ -321,22 +324,131 @@ func TestASearchAtACutOnTwoConnectionsAnswersAsOnOne(t *testing.T) {
 func TestASearchAtACutReadsOnOneConnectionWhereNoOtherIsFree(t *testing.T) {
 	t.Parallel()
 	w, statements, cut := newBesideWorld(t, "FULL")
-	target := testserver.WithAsOf(t, "/api/v1/search/results?q=lantern", cut)
-	want := answerOnTwoConnections(t, w.served, w.handler, statements.StatementCounter, target)
-	(*api.ServerSearchBesideWaitForTest(w.served)) = 20 * time.Millisecond
-	defer holdConnections(t, w.database.Pool, int(w.database.Pool.Stat().MaxConns())-1)()
-	mark := statements.Mark()
-	var response *httptest.ResponseRecorder
-	testwait.Returns(t, "the search on the pool's last connection to answer", func() {
-		response = apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice")
-	})
-	if took := statements.Containing(mark, secondConnection); took != 0 {
-		t.Errorf("a search took %d more connections of a pool that had one left", took)
+	for name, query := range map[string]url.Values{"by meaning": meaning("lantern"), "by words alone": apitest.Keywords("lantern")} {
+		t.Run(name, func(t *testing.T) {
+			target := testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
+			want := answerOnTwoConnections(t, w.served, w.handler, statements.StatementCounter, target)
+			(*api.ServerSearchBesideWaitForTest(w.served)) = 20 * time.Millisecond
+			testserver.AwaitBackgroundWrites(t, w.served)
+			defer holdConnections(t, w.database.Pool, int(w.database.Pool.Stat().MaxConns())-1)()
+			mark := statements.Mark()
+			var response *httptest.ResponseRecorder
+			testwait.Returns(t, "the search on the pool's last connection to answer", func() {
+				response = apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice")
+			})
+			if took := statements.Containing(mark, secondConnection); took != 0 {
+				t.Errorf("a search took %d more connections of a pool that had one left", took)
+			}
+			got, whole := apitest.DecodeBody[displaymodel.SearchResponse](t, response), apitest.DecodeBody[displaymodel.SearchResponse](t, want)
+			got.TookMS, whole.TookMS, got.SearchID, whole.SearchID = 0, 0, "", ""
+			if len(got.Results) == 0 || !reflect.DeepEqual(got, whole) {
+				t.Errorf("the search on the pool's last connection answers %+v, want %+v", got, whole)
+			}
+		})
 	}
-	got, whole := apitest.DecodeBody[displaymodel.SearchResponse](t, response), apitest.DecodeBody[displaymodel.SearchResponse](t, want)
-	got.TookMS, whole.TookMS, got.SearchID, whole.SearchID = 0, 0, "", ""
-	if len(got.Results) == 0 || !reflect.DeepEqual(got, whole) {
-		t.Errorf("the search on the pool's last connection answers %+v, want %+v", got, whole)
+}
+
+const documentsOfLanterns = `
+	with document as (
+		insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+		select $1, 'lantern-' || lanterns.n, 'lantern-' || lanterns.n || '.md', 'doc', '{"kind":"user","id":"alice"}', now() - lanterns.n * interval '1 minute'
+		from unnest($2::int[]) with ordinality as lanterns (times, n)
+		returning id, slug, created_at
+	)
+	insert into artifact_versions (artifact_id, number, markdown, created_at)
+	select document.id, 1, repeat('lantern ', lanterns.times) || 'lies aft.', document.created_at
+	from document join unnest($2::int[]) with ordinality as lanterns (times, n) on document.slug = 'lantern-' || lanterns.n`
+
+// TestASearchForWordsAloneAtACutOnTwoConnectionsAnswersAsOnOne: a search for words alone at a past time
+// that ranks its documents on a second connection answers each page as on one connection: the same
+// results in the same order, with the same total and the same reach. More documents and more comments
+// hold the word than the hundred of each kind that the pages can reach. Ten of each share the rank at that
+// border and eight stand below it, so the total counts texts that no page holds. A project that the reader
+// may not see holds as many documents. A search that a status, an author or a time narrows takes no second
+// connection.
+func TestASearchForWordsAloneAtACutOnTwoConnectionsAnswersAsOnOne(t *testing.T) {
+	t.Parallel()
+	const below, atTheBorder, above = 8, 10, contracts.SearchKindDepth - 6
+	times := slices.Concat(slices.Repeat([]int{1}, below), slices.Repeat([]int{2}, atTheBorder), slices.Repeat([]int{3}, above))
+	w, statements, cut := newBesideWorld(t, "ALONE", func(w *searchAtCutWorld) {
+		apitest.CreateInteractionIssue(t, w.handler, "ALONEH", "Trim the other lantern", "The other notes of a lantern.")
+		for _, count := range times {
+			w.Comment(t, strings.TrimSpace(strings.Repeat("lantern ", count)))
+		}
+		for _, project := range []string{"ALONE", "ALONEH"} {
+			apitest.SeedExec(t, w.database, "the documents of "+project, documentsOfLanterns, project, times)
+		}
+		storetest.MakeVersionWords(t, w.database)
+		testserver.MakeProjectPrivateFor(t, w.database, *api.ServerDepsForTest(w.served), "ALONEH", "bob")
+	})
+	onOne := func(t *testing.T, query url.Values, offset int) (target string, one *httptest.ResponseRecorder) {
+		t.Helper()
+		query.Set("limit", strconv.Itoa(searchkit.SearchMaxLimit))
+		query.Set("offset", strconv.Itoa(offset))
+		target = testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
+		mark := statements.Mark()
+		one = apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice")
+		if took := statements.Containing(mark, secondConnection); one.Code != http.StatusOK || took != 0 {
+			t.Fatalf("GET %s on one connection answers %d %s and took %d more", target, one.Code, one.Body.String(), took)
+		}
+		return target, one
+	}
+	for name, search := range map[string]struct {
+		query   url.Values
+		finds   bool
+		outside int
+	}{
+		"every kind":                 {apitest.Keywords("lantern"), true, 2 * (len(times) - contracts.SearchKindDepth)},
+		"one project":                {url.Values{"q": {"lantern"}, "keywords_only": {"true"}, "project": {"ALONE"}}, true, 2 * (len(times) - contracts.SearchKindDepth)},
+		"documents and issues":       {url.Values{"q": {"lantern"}, "keywords_only": {"true"}, "kind": {"document", "issue"}}, true, len(times) - contracts.SearchKindDepth},
+		"documents and comments":     {url.Values{"q": {"lantern"}, "kind": {"document", "comment"}}, true, 2 * (len(times) - contracts.SearchKindDepth)},
+		"a word and an issue's key":  {apitest.Keywords("lantern ALONE-1"), true, 0},
+		"a phrase and a word to not": {apitest.Keywords(`"lantern keeper" -wick`), true, 0},
+		"no word of the project":     {apitest.Keywords("zeppelin"), false, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			found := 0
+			for offset := 0; ; offset += searchkit.SearchMaxLimit {
+				target, one := onOne(t, search.query, offset)
+				page := requireSameAnswerOnTwoConnections(t, w.served, w.handler, statements.StatementCounter, target, one)
+				if len(page.Results) > 0 {
+					found += len(page.Results)
+					continue
+				}
+				if found != page.Reachable || found > 0 != search.finds || page.Total-page.Reachable < search.outside {
+					t.Errorf("the pages hold %d results, of %d in reach and %d in all, want each in reach, results: %t, and at least %d out of reach", found, page.Reachable, page.Total, search.finds, search.outside)
+				}
+				return
+			}
+		})
+	}
+	t.Run("a project that its reader may not see", func(t *testing.T) {
+		hidden := apitest.Keywords("lantern")
+		hidden.Set("project", "ALONEH")
+		if answer := w.searchAt(t, hidden, cut); len(answer.Results) != 0 || answer.Total != 0 {
+			t.Errorf("the search answers %+v, want nothing of a project that its reader may not see", answer.Results)
+		}
+	})
+	for name, filter := range map[string]url.Values{
+		"a status":  {"status": {"triage"}},
+		"an author": {"author": {"alice"}},
+		"a time":    {"updated_since": {cut.Time().Add(-time.Hour).UTC().Format(time.RFC3339Nano)}},
+	} {
+		t.Run("narrowed by "+name, func(t *testing.T) {
+			query := apitest.Keywords("lantern")
+			for key, values := range filter {
+				query[key] = values
+			}
+			target, one := onOne(t, query, searchkit.SearchMaxLimit)
+			wait := api.ServerSearchBesideWaitForTest(w.served)
+			defer func(was time.Duration) { *wait = was }(*wait)
+			*wait = apitest.PastTheRun
+			mark := statements.Mark()
+			requireSameSearchAnswer(t, target, apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice"), one)
+			if took := statements.Containing(mark, secondConnection); took != 0 {
+				t.Errorf("GET %s took %d more connections, want none", target, took)
+			}
+		})
 	}
 }
 
@@ -363,11 +475,11 @@ func TestASearchAtACutThatEndsEarlyLeavesNoReadOfItsConnections(t *testing.T) {
 	(*api.ServerSearchBesideWaitForTest(w.served)) = apitest.PastTheRun
 	testserver.AwaitBackgroundWrites(t, w.served)
 	const theLockAndTheSearch = 1 + 2
-	search := func(ctx context.Context) <-chan *httptest.ResponseRecorder {
+	search := func(ctx context.Context, more ...string) <-chan *httptest.ResponseRecorder {
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			recorder := httptest.NewRecorder()
-			w.handler.ServeHTTP(recorder, apitest.AliceSearch(ctx, "/api/v1/search/results", query))
+			w.handler.ServeHTTP(recorder, apitest.AliceSearch(ctx, "/api/v1/search/results", query+strings.Join(more, "")))
 			answered <- recorder
 		}()
 		return answered
@@ -392,6 +504,34 @@ func TestASearchAtACutThatEndsEarlyLeavesNoReadOfItsConnections(t *testing.T) {
 		leave()
 		testwait.Receive(t, "the search whose client left to end", answered)
 		testwait.Eventually(t, "the search to give both connections back while the embeddings are held", func() bool { return w.database.Pool.Stat().AcquiredConns() <= 1 })
+		if err := holder.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		requireSearchLeavesNoneOpen(t, w)
+	})
+	t.Run("the client of a search for words alone leaves", func(t *testing.T) {
+		holdConnections(t, w.database.Pool, theLockAndTheSearch)()
+		holder, err := w.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holder.Rollback(context.Background()) }()
+		if _, err := holder.Exec(t.Context(), `lock table search_text_versions in access exclusive mode`); err != nil {
+			t.Fatal(err)
+		}
+		_, before := statements.searched()
+		ctx, leave := context.WithCancel(t.Context())
+		defer leave()
+		answered := search(ctx, "&keywords_only=true")
+		second := testwait.Until(t, "the search to take its second connection", func() (uint32, bool) {
+			_, seconds := statements.searched()
+			return seconds[len(seconds)-1], len(seconds) > len(before)
+		})
+		firsts, _ := statements.searched()
+		storetest.WaitForEachQueuedBehind(t, holder, firsts[len(firsts)-1], second)
+		leave()
+		testwait.Receive(t, "the search whose client left to end", answered)
+		testwait.Eventually(t, "the search to give both connections back while the texts are held", func() bool { return w.database.Pool.Stat().AcquiredConns() <= 1 })
 		if err := holder.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
 		}

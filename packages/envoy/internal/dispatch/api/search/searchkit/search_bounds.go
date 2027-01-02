@@ -171,6 +171,10 @@ func (s *Server) BeginMeaningRead(ctx context.Context, parameters SearchParamete
 	return s.BeginSearchScan(ctx, append(slices.Clip(parameters.readScan(searchMeaningScan)), store.AllowIdleSetting(bound)), bound)
 }
 
+func searchSharedKeywordScan(bound time.Duration) []string {
+	return append(slices.Clip(searchKeywordScan), core.SearchCustomPlans, store.AllowIdleSetting(bound))
+}
+
 func (p SearchParameters) readScan(scan []string) []string {
 	if p.Versions != nil {
 		return scan
