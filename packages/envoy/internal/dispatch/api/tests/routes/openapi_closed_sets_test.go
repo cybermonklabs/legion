@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	askops "github.com/sjawhar/envoy/dispatchops/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -208,7 +209,7 @@ func TestEachAskListTakesTheStatesInItsOwnOrder(t *testing.T) {
 		query any
 		want  []string
 	}{
-		{askroutes.AskListV2Query{}, slices.Concat(pmdoc.AskStateChoices, []string{asks.StateAll})},
+		{askops.List.Facts().Query, slices.Concat(pmdoc.AskStateChoices, []string{asks.StateAll})},
 		{askroutes.IssueAsksV2Query{}, slices.Concat([]string{asks.StateAll}, pmdoc.AskStateChoices)},
 	} {
 		schema, err := core.CompileV2Query(list.query)

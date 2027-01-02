@@ -89,6 +89,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchops/asks",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/contracts",
