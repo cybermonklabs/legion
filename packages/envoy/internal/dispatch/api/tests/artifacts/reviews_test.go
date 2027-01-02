@@ -1024,8 +1024,9 @@ func TestAReviewBodyNamesTheActingSessionWithoutChangingThePerson(t *testing.T) 
 // TestAReviewThatNamesTheDocumentsItReadRecordsThemOnlyAtThoseVersions: a request names the spec
 // and its Verification document, and its approval records a review of each. The read names both
 // with their versions. After a new Verification version is handed back, a review that sends the
-// documents it read before is 409 REVIEW_VERSION_MOVED and records nothing; one that sends the
-// documents the read names now records each at its version.
+// documents it read before is 409 REVIEW_VERSION_MOVED and records nothing, and so is one that sends
+// the documents the read names now with another name or another document in place of one; one that
+// sends the documents the read names now records each at its version.
 func TestAReviewThatNamesTheDocumentsItReadRecordsThemOnlyAtThoseVersions(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
@@ -1071,6 +1072,14 @@ func TestAReviewThatNamesTheDocumentsItReadRecordsThemOnlyAtThoseVersions(t *tes
 	if moved := review(before); moved.Code != http.StatusConflict || !strings.Contains(moved.Body.String(), apicode.ReviewVersionMoved.Name()) || len(reviewed()) != 0 {
 		t.Fatalf("a review of the documents as read before the new version: status=%d body=%s, reviews %v; want 409 %s and none",
 			moved.Code, moved.Body.String(), reviewed(), apicode.ReviewVersionMoved.Name())
+	}
+	for _, changed := range []struct{ member, value string }{{"name", "notes.md"}, {"artifact_id", issue.PrimaryArtifactID}} {
+		sent := documents()
+		sent[1][changed.member] = changed.value
+		if refused := review(sent); refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), apicode.ReviewVersionMoved.Name()) || len(reviewed()) != 0 {
+			t.Fatalf("a review of the documents the read names now with %s %s: status=%d body=%s, reviews %v; want 409 %s and none",
+				changed.member, changed.value, refused.Code, refused.Body.String(), reviewed(), apicode.ReviewVersionMoved.Name())
+		}
 	}
 	if recorded := review(documents()); recorded.Code != http.StatusCreated || !slices.Equal(reviewed(), []int{1, 2}) {
 		t.Fatalf("a review of the documents the read names now: status=%d body=%s, reviews %v; want 201 and the spec at 1, the Verification document at 2",

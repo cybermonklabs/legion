@@ -34,6 +34,10 @@ var OpenApprovalAsksAtCutStatementForTest = openApprovalAsksAtCutStatement
 
 var OpenApprovalAsksStatementForTest = openApprovalAsksStatement
 
+func OpenApprovalRequestAskedForTest(v *OpenApprovalRequest) *[]model.AskApprovalDocument {
+	return &v.asked
+}
+
 func OpenApprovalRequestDocumentsForTest(v *OpenApprovalRequest) *[]model.AskApprovalDocument {
 	return &v.documents
 }

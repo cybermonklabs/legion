@@ -185,7 +185,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		return
 	}
 	requested := core.ReviewedDocuments(request)
-	if readDocuments != nil && !sameDocumentVersions(requested, readDocuments) {
+	if readDocuments != nil && !sameReadDocuments(requested, readDocuments) {
 		core.WriteError(w, r, apicode.ReviewVersionMoved, fmt.Sprintf(
 			"the review would record %s, not %s: read the document again and review it",
 			documentVersionWords(requested), documentVersionWords(readDocuments)))
@@ -225,15 +225,15 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	routing.WriteJSON(w, http.StatusCreated, *review)
 }
 
-func sameDocumentVersions(requested, read []model.AskApprovalDocument) bool {
-	versions := func(documents []model.AskApprovalDocument) map[string]int {
-		held := make(map[string]int, len(documents))
+func sameReadDocuments(requested, read []model.AskApprovalDocument) bool {
+	named := func(documents []model.AskApprovalDocument) map[string]model.AskApprovalDocument {
+		held := make(map[string]model.AskApprovalDocument, len(documents))
 		for _, document := range documents {
-			held[document.ArtifactID] = document.Version
+			held[document.ArtifactID] = model.AskApprovalDocument{Name: document.Name, Version: document.Version}
 		}
 		return held
 	}
-	return len(requested) == len(read) && maps.Equal(versions(requested), versions(read))
+	return len(requested) == len(read) && maps.Equal(named(requested), named(read))
 }
 
 func documentVersionWords(documents []model.AskApprovalDocument) string {
