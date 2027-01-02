@@ -238,7 +238,7 @@ func (t *BuildTester) observe(cluster, resource string, manager bool, batch Buil
 		}
 		if manager {
 			w.seeManager(o)
-			if j := o.Job; j != nil && (o.Deleted || j.Complete || j.Failed || !j.DeletionAt.IsZero()) {
+			if j := o.Job; j != nil && (o.Deleted || !j.holdsSlot()) {
 				w.ends++
 				changed = changed || w.holdsLocked()
 			}

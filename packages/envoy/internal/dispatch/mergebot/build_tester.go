@@ -522,7 +522,7 @@ func (t *BuildTester) runningParts(ctx context.Context) (int, error) {
 	}
 	running := 0
 	for _, o := range listed.Objects {
-		if j := o.Job; j != nil && o.Token != "" && !plans[o.Token] && !j.Complete && !j.Failed && j.DeletionAt.IsZero() {
+		if j := o.Job; j != nil && o.Token != "" && !plans[o.Token] && j.holdsSlot() {
 			running++
 		}
 	}
