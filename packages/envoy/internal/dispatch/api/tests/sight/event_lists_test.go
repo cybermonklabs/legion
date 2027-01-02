@@ -755,7 +755,7 @@ func TestAnIssuesEventsKeepWhatAHiddenIssueRecordedToThemselves(t *testing.T) {
 	recorded := func(result, issue string) map[string]any {
 		return with(with(check, attempt), map[string]any{"result_id": result, "issue": issue, "verdict": "fail", "role": "tester", "commit_sha": commit})
 	}
-	own := recorded(uuid.NewString(), f.Seen.Issue)
+	own := recorded(f.Seen.Result, f.Seen.Issue)
 	undelivered := map[string]any{"event_id": 902, "event_type": "issue.updated", "role": "a-role", "reason": "copy_gone"}
 	rows := []struct {
 		plantedEvent
