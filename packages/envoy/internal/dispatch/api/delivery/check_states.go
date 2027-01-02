@@ -293,7 +293,7 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 			return false, err
 		}
 		if c.taskGate != nil && len(marks) != 0 {
-			err := c.taskGate.settleJoinedTaskMerges(outsideSchema, issue)
+			err := c.hooks.RunAfterJoined(issue, c.taskGate.settleJoinedTaskMerges(outsideSchema, issue))
 			switch {
 			case errors.Is(err, core.ErrReportStale):
 				computed.recheckJoined = true

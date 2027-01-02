@@ -15,6 +15,9 @@ func (CheckStatesHooks) RunAfterMarks(string) {}
 // RunAfterCompute does nothing.
 func (CheckStatesHooks) RunAfterCompute(string) {}
 
+// RunAfterJoined returns the error unchanged.
+func (CheckStatesHooks) RunAfterJoined(_ string, err error) error { return err }
+
 // RunAfterPart does nothing.
 func (CheckStatesHooks) RunAfterPart(string) {}
 
