@@ -3088,7 +3088,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			if err != nil {
 				return err
 			}
-			next.CreatedAt = row.CreatedAt
+			if !reroute {
+				next.CreatedAt = row.CreatedAt
+			}
 			if upgrade {
 				next.NextAt = row.NextAt
 				next.Attempts, next.Refusals, next.LastError = row.Attempts, row.Refusals, row.LastError
