@@ -176,6 +176,8 @@ const serviceCases = new Set([
   "controller-feed",
   "claimed-listener-at-listener",
   "claimed-listener-at-service",
+  "young-listener-at-listener",
+  "young-listener-at-service",
 ]);
 const nativeCases = new Set([
   "native-running",
@@ -184,6 +186,8 @@ const nativeCases = new Set([
   "native-role",
   "claimed-envoy-at-listener",
   "claimed-envoy-at-service",
+  "young-envoy-at-listener",
+  "young-envoy-at-service",
 ]);
 /** The stand-ins' one NATS connection, as a plugin mints one string per connection of its own. */
 const epoch = `dintents-${process.pid}`;
@@ -1924,7 +1928,11 @@ async function onceWithClaim(key: string, marker: string): Promise<string | unde
   return stored.length === 1 ? undefined : `${marker}: ${stored.length} stored messages, want 1`;
 }
 
-const claimedCase = async (name: string, atService: boolean): Promise<string | undefined> => {
+const claimedCase = async (
+  name: string,
+  atService: boolean,
+  young: boolean
+): Promise<string | undefined> => {
   if (atService) await moveRolesTo("service");
   await startRoleService();
   await claimRole(sessionA, claimedRole);
@@ -1943,12 +1951,15 @@ const claimedCase = async (name: string, atService: boolean): Promise<string | u
     );
   note(`${key} is claimed by ${sessionA}; the listener says of the role: ${await holder()}`);
   const delivered = await onceWithClaim(key, markerFor(`${name}-delivered`));
-  const info = await streamCall("INFO", {}, "KV_envoy_presence");
-  const ofAge = Date.parse(String(info.created)) + 5 * 60_000 + 15_000;
-  note(`the store of presences is from ${String(info.created)}`);
-  while (Date.now() < ofAge) await Bun.sleep(1_000);
-  note(`${sessionA} is silent; the listener says of the role: ${await holder()}`);
-  const silent = await onceWithClaim(key, markerFor(`${name}-silent`));
+  const grown = async () => {
+    const info = await streamCall("INFO", {}, "KV_envoy_presence");
+    const ofAge = Date.parse(String(info.created)) + 5 * 60_000 + 15_000;
+    note(`the store of presences is from ${String(info.created)}`);
+    while (Date.now() < ofAge) await Bun.sleep(1_000);
+    note(`${sessionA} is silent; the listener says of the role: ${await holder()}`);
+    return onceWithClaim(key, markerFor(`${name}-silent`));
+  };
+  const silent = young ? undefined : await grown();
   await atListener("DELETE", `/v1/sessions/${encodeURIComponent(sessionA)}`);
   note(`${sessionA} has stopped; the listener says of the role: ${await holder()}`);
   const kept = await onceWithClaim(key, markerFor(`${name}-kept`));
@@ -1956,13 +1967,18 @@ const claimedCase = async (name: string, atService: boolean): Promise<string | u
   return faults.length === 0 ? undefined : faults.join("; ");
 };
 
-for (const [name, atService] of [
-  ["claimed-listener-at-listener", false],
-  ["claimed-listener-at-service", true],
-  ["claimed-envoy-at-listener", false],
-  ["claimed-envoy-at-service", true],
+for (const [name, atService, young] of [
+  ["claimed-listener-at-listener", false, false],
+  ["claimed-listener-at-service", true, false],
+  ["claimed-envoy-at-listener", false, false],
+  ["claimed-envoy-at-service", true, false],
+  ["young-listener-at-listener", false, true],
+  ["young-listener-at-service", true, true],
+  ["young-envoy-at-listener", false, true],
+  ["young-envoy-at-service", true, true],
+  ["today", false, false],
 ] as const) {
-  await runCase(name, () => claimedCase(name, atService));
+  await runCase(name, () => claimedCase(name, atService, young));
 }
 
 await runCase("back-at-listener", async () => {

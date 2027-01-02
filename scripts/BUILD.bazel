@@ -556,6 +556,11 @@ DELIVERY_INTENTS_CASES = [
     "claimed-listener-at-service",
     "claimed-envoy-at-listener",
     "claimed-envoy-at-service",
+    "young-listener-at-listener",
+    "young-listener-at-service",
+    "young-envoy-at-listener",
+    "young-envoy-at-service",
+    "today",
     "back-at-listener",
 ]
 
