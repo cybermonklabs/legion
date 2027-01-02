@@ -47,6 +47,7 @@ go_library(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natsurl",
+        "//packages/envoy/rolefront",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -81,6 +82,7 @@ go_test(
         "project_repositories_settings_test.go",
         "proxy_chain_test.go",
         "result_entry_test.go",
+        "role_front_test.go",
     ],
     data = [
         "config_test.go",  # keep

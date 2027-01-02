@@ -26,6 +26,7 @@ go_library(
         "//packages/envoy/internal/cipher/settingsfields",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/rolefront",
         "@com_github_go_jose_go_jose_v4//jwt",
     ],
 )
@@ -36,9 +37,11 @@ go_test(
     srcs = [
         "contract_test.go",
         "machine_test.go",
+        "role_front_test.go",
         "settings_test.go",
         "subject_test.go",
         "verify_test.go",
+        "workload_principal_test.go",
     ],
     embed = [":google"],
     deps = [
@@ -48,5 +51,6 @@ go_test(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/rolefront",
     ],
 )

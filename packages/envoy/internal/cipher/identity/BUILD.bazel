@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "identity",
     srcs = [
+        "front_roles.go",
         "identity.go",
         "registration.go",
         "registry.go",
@@ -12,7 +13,9 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/rolefront",
     ],
 )
 
