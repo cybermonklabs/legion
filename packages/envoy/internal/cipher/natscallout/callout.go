@@ -1,6 +1,7 @@
 package natscallout
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,6 +37,8 @@ const maxWaiting = 1024
 
 const maxRefusing = 1024
 
+const maxCommitting = 1024
+
 // maxRequestBytes bounds a request as it arrives, sealed. nats-server writes a client's name into it
 // twice, and JSON takes up to six bytes for one, so a client with no credential could else send about
 // 1 MiB, and those that the replica holds would fill its memory.
@@ -56,7 +59,9 @@ const drainBound = 5 * time.Second
 const minimumDecision = 100 * time.Millisecond
 
 type Settings struct {
-	URLs                                   []string
+	URLs []string
+	// URLsSetting is the setting that gave URLs, for the error of a dial, and BROKER_NATS_URLS where it is "".
+	URLsSetting                            string
 	SeedFile, IssuerSeedFile, XKeySeedFile string
 	Services                               []config.NATSService
 	Protected                              *natsgrant.ProtectedConsumers
@@ -71,7 +76,7 @@ type Service struct {
 	stopLogin            context.CancelFunc
 	loginStopped         chan struct{}
 	answer               *answerer
-	slots                chan struct{}
+	slots, commits       chan struct{}
 	clock                clock.Clock
 	wait                 sync.WaitGroup
 	waiting, refusing    atomic.Int64
@@ -84,17 +89,17 @@ type Service struct {
 }
 
 type replicaSettings struct {
-	tick, bound, budget            time.Duration
-	maxWaiting, maxRefusing, slots int
-	holdDelivery                   func()
-	refusalWork                    func()
-	redialWait                     func(pass int, wait time.Duration) time.Duration
+	tick, bound, budget                     time.Duration
+	maxWaiting, maxRefusing, slots, commits int
+	holdDelivery                            func()
+	refusalWork                             func()
+	redialWait                              func(pass int, wait time.Duration) time.Duration
 }
 
 func deployed() replicaSettings {
 	return replicaSettings{
 		tick: livenessTick, bound: livenessBound, budget: decideBudget,
-		maxWaiting: maxWaiting, maxRefusing: maxRefusing, slots: concurrentDecisions,
+		maxWaiting: maxWaiting, maxRefusing: maxRefusing, slots: concurrentDecisions, commits: maxCommitting,
 	}
 }
 
@@ -125,9 +130,9 @@ func (s *Service) beatWhileTurning() {
 	}
 }
 
-func Livez(service func() *Service) http.Handler {
+func Livez(running func() []*Service) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if s := service(); s != nil {
+		for _, s := range running() {
 			if age := s.clock.Now().Sub(time.Unix(0, s.beat.Load())); age > s.settings.bound {
 				http.Error(w, fmt.Sprintf("the NATS auth service's loop last turned %s ago", age.Round(time.Second)), http.StatusServiceUnavailable)
 				return
@@ -205,7 +210,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	}
 	dial, err := bus.PrepareDial(loginName(offered), settings.URLs, lookup, options...)
 	if err != nil {
-		return nil, connectError(settings.URLs, err)
+		return nil, connectError(settings, err)
 	}
 	s := &Service{
 		hub:   hub,
@@ -217,6 +222,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		offered:      offered,
 		loginStopped: make(chan struct{}),
 		slots:        make(chan struct{}, rs.slots),
+		commits:      make(chan struct{}, rs.commits),
 		done:         make(chan struct{}),
 		beaten:       make(chan struct{}),
 		counted:      make(chan struct{}),
@@ -228,7 +234,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	hub.start(func() (*nats.Conn, error) {
 		conn, err := dial()
 		if err != nil {
-			return nil, connectError(settings.URLs, err)
+			return nil, connectError(settings, err)
 		}
 		return conn, nil
 	}, s.deliver)
@@ -244,10 +250,11 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	return s, nil
 }
 
-func connectError(urls []string, err error) error {
-	entries := fmt.Sprintf("%d BROKER_NATS_URLS entries", len(urls))
-	if len(urls) == 1 {
-		entries = "1 BROKER_NATS_URLS entry"
+func connectError(settings Settings, err error) error {
+	setting := cmp.Or(settings.URLsSetting, "BROKER_NATS_URLS")
+	entries := fmt.Sprintf("%d %s entries", len(settings.URLs), setting)
+	if len(settings.URLs) == 1 {
+		entries = "1 " + setting + " entry"
 	}
 	return fmt.Errorf("natscallout: connect to the hub's %s: %w", entries, err)
 }
@@ -269,20 +276,16 @@ func (s *Service) deliver(msg *nats.Msg) {
 	}
 	received := receipt{at: s.clock.Now(), now: s.answer.deps.now()}
 	if s.waiting.Add(1) <= int64(s.settings.maxWaiting) {
-		deadline := received.at.Add(s.settings.budget)
-		ctx, cancel := s.clock.WithDeadline(context.Background(), deadline)
+		turn := &turn{deciding: s.slots, committing: s.commits, ends: received.at.Add(s.settings.budget)}
+		ctx, cancel := s.clock.WithDeadline(context.Background(), turn.ends)
 		s.wait.Add(1)
 		go func() {
 			defer s.wait.Done()
 			defer cancel()
-			select {
-			case s.slots <- struct{}{}:
-				s.waiting.Add(-1)
-				defer func() { <-s.slots }()
-			case <-ctx.Done():
-				s.waiting.Add(-1)
-			}
-			s.answer.answer(msg, received, s.answer.decideWithin(ctx, deadline))
+			defer turn.leave()
+			_ = turn.take(ctx, turn.deciding)
+			s.waiting.Add(-1)
+			s.answer.answer(msg, received, s.answer.decideWithin(ctx, turn))
 		}()
 		return
 	}
@@ -345,12 +348,12 @@ type answerer struct {
 
 type settle func(req Request) (Decision, *Refusal)
 
-func (a *answerer) decideWithin(ctx context.Context, deadline time.Time) settle {
+func (a *answerer) decideWithin(ctx context.Context, turn *turn) settle {
 	return func(req Request) (Decision, *Refusal) {
-		if deadline.Sub(a.clock.Now()) < minimumDecision {
+		if turn.ends.Sub(a.clock.Now()) < minimumDecision {
 			return Decision{}, budgetRefusal("the wait for a decision slot")
 		}
-		decision, err := a.decide(ctx, a.deps, a.services, req)
+		decision, err := a.decide(context.WithValue(ctx, turnKey{}, turn), a.deps, a.services, req)
 		refused := asRefusal(err)
 		if refused == nil && ctx.Err() != nil {
 			refused = budgetRefusal("the answer")

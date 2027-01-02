@@ -66,21 +66,6 @@ export function useReadPress(reading: boolean, read: () => unknown): ReturnType<
   });
 }
 
-export function heldOrDisabled(
-  held: boolean,
-  idle: boolean
-): {
-  "aria-disabled": true | undefined;
-  disabled: boolean;
-  onClickCapture: ((event: MouseEvent<HTMLElement>) => void) | undefined;
-} {
-  return {
-    "aria-disabled": held || undefined,
-    disabled: !held && idle,
-    onClickCapture: held || idle ? undefined : armHeldClick,
-  };
-}
-
 export function refusedFor<Reason>(reason: Reason | undefined): {
   refused: Reason | undefined;
   tabIndex: -1 | undefined;

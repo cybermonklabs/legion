@@ -1,11 +1,17 @@
-import { clearAnswerQuestionBack } from "../inbox/answer-drafts";
-import { clarificationOf } from "../inbox/clarification-write";
+import type { WriteRequest } from "../../api/client";
 import type { Write, Writes } from "./write-store";
 
+type DiscardListener = (row: Write, request: WriteRequest | undefined) => void;
+
+const listeners = new Set<DiscardListener>();
+
+export function onDiscardByReader(listener: DiscardListener): void {
+  listeners.add(listener);
+}
+
 export function discardWrite(writes: Writes, row: Write): boolean {
-  const body = writes.requestOf(row.id)?.body;
+  const request = writes.requestOf(row.id);
   if (!writes.discard(row.id)) return false;
-  const sent = clarificationOf(row, body);
-  if (sent !== undefined) clearAnswerQuestionBack(sent.askId, sent.words, row.login);
+  for (const listener of listeners) listener(row, request);
   return true;
 }

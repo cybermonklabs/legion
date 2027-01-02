@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const mailboxStreamMaxBytes = 1 << 20
@@ -108,17 +109,35 @@ func newMailWire(t *testing.T) *mailWire {
 	return w
 }
 
+func declaredMailboxStream(t *testing.T) json.RawMessage {
+	t.Helper()
+	for _, row := range topology.Declared() {
+		if row.Stream != nil && row.Stream.Name == native.MailboxStream {
+			raw, err := json.Marshal(row.Stream)
+			if err != nil {
+				t.Fatalf("write the row of the mailbox stream: %v", err)
+			}
+			return raw
+		}
+	}
+	var file struct {
+		Config json.RawMessage `json:"config"`
+	}
+	raw, err := os.ReadFile("testdata/mailbox-stream.json")
+	if err = errors.Join(err, json.Unmarshal(raw, &file)); err != nil {
+		t.Fatalf("read the declaration of the mailbox stream: %v", err)
+	}
+	return file.Config
+}
+
 func createsMailboxStream(t *testing.T, hub *nats.Conn) {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/mailbox-stream.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var declared, held struct {
+	declared := declaredMailboxStream(t)
+	var held struct {
 		Config json.RawMessage `json:"config"`
 	}
 	var config nats.StreamConfig
-	if err := errors.Join(json.Unmarshal(raw, &declared), json.Unmarshal(declared.Config, &config)); err != nil {
+	if err := json.Unmarshal(declared, &config); err != nil {
 		t.Fatalf("read the declaration of the mailbox stream: %v", err)
 	}
 	config.Replicas, config.MaxBytes = 1, mailboxStreamMaxBytes
@@ -130,7 +149,7 @@ func createsMailboxStream(t *testing.T, hub *nats.Conn) {
 	if err := json.Unmarshal(answer.Data, &held); err != nil {
 		t.Fatalf("read the stream %s: %v: %s", config.Name, err, answer.Data)
 	}
-	want, got := streamSettings(t, declared.Config), streamSettings(t, held.Config)
+	want, got := streamSettings(t, declared), streamSettings(t, held.Config)
 	want["num_replicas"], want["max_bytes"] = float64(1), float64(mailboxStreamMaxBytes)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the server holds the mailbox stream with %v, and its declaration says %v", got, want)

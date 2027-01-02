@@ -3,11 +3,16 @@ package transform_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/splittest"
@@ -104,6 +109,84 @@ func TestSplitTransform(t *testing.T) {
 		got, err := transform.Apply(ctx, r, tree, m)
 		if err != nil || got != tree {
 			t.Fatalf("Apply = %s, %v; want the tree %s as it was", got, err, tree)
+		}
+	})
+
+	t.Run("a program built once for its source", func(t *testing.T) {
+		goCommand, err := exec.LookPath("go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+		script := fmt.Sprintf("#!/bin/sh\necho \"$1\" >>'%s'\nexec '%s' \"$@\"\n", calls, goCommand)
+		if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		programs, remove, err := transform.WithGoPrograms(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := remove(); err != nil {
+				t.Error(err)
+			}
+		}()
+		otherLine := strings.ReplaceAll(splittest.Splitter, "@entry ", "@part ")
+		embeds := strings.Replace(splittest.Splitter, "import (\n", "import (\n\t_ \"embed\"\n", 1) + "\n//go:embed split.go\nvar _ string\n"
+		names := splittest.Splitter + "\nvar _ = \"//go:embed split.go\"\n"
+		for _, step := range []struct {
+			name, shared, source, skeleton, refusal string
+			ctx                                     context.Context
+			calls                                   []string
+		}{
+			{"each map runs go without the programs", "docs/guide.md", splittest.Splitter, splitSkel, "", ctx, []string{"run"}},
+			{"the first map builds the program", "docs/guide.md", splittest.Splitter, splitSkel, "", programs, []string{"run", "build"}},
+			{"a second map takes it", "docs/other.md", splittest.Splitter, splitSkel, "", programs, []string{"run", "build"}},
+			{"another source is another program", "docs/guide.md", otherLine, strings.ReplaceAll(splitSkel, "@entry ", "@part "), "", programs,
+				[]string{"run", "build", "build"}},
+			{"a program that embeds a file stays with go run", "docs/guide.md", embeds, splitSkel, "", programs,
+				[]string{"run", "build", "build", "run"}},
+			{"a program that names the directive in a string is built", "docs/guide.md", names, splitSkel, "", programs,
+				[]string{"run", "build", "build", "run", "build"}},
+			{"go run says why a program does not build", "docs/guide.md", "package main\n\nfunc main() { split }\n", "", "undefined: split", programs,
+				[]string{"run", "build", "build", "run", "build", "build", "run"}},
+			{"go run says that a test file is no program", "docs/guide.md", splittest.Splitter, "", "cannot run *_test.go files", programs,
+				[]string{"run", "build", "build", "run", "build", "build", "run", "run"}},
+		} {
+			r, _, tree := repo(t, map[string]string{step.shared: splitGuide})
+			tree, m := splittest.WithRegistry(t, r, tree, splittest.SourceMap("20261201120000-guide", step.shared, "docs/guide", "^entry "))
+			source, err := r.HashBlob(ctx, []byte(step.source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(step.refusal, "_test.go") {
+				m.Splitter[2] = "split_test.go"
+			}
+			dir := manifest.RegistryDir + "/" + m.ID
+			if tree, err = r.EditTree(ctx, tree, []gitx.Edit{{Path: dir + "/" + m.Splitter[2], Mode: "100644", OID: source}}); err != nil {
+				t.Fatal(err)
+			}
+			if m.Registry, err = r.Line(ctx, "rev-parse", "--verify", tree+":"+dir); err != nil {
+				t.Fatal(err)
+			}
+			got, err := transform.Apply(step.ctx, r, tree, m)
+			if step.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), step.refusal) {
+					t.Fatalf("%s: Apply = %v, want a refusal that says %q", step.name, err, step.refusal)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("%s: %v", step.name, err)
+				}
+				if out, err := r.Run(ctx, nil, "cat-file", "blob", got+":"+step.shared); err != nil || string(out) != step.skeleton {
+					t.Fatalf("%s: the skeleton is %q (%v), want %q", step.name, out, err, step.skeleton)
+				}
+			}
+			ran, err := os.ReadFile(calls)
+			if err != nil || !slices.Equal(strings.Fields(string(ran)), step.calls) {
+				t.Fatalf("%s: go ran for %q (%v), want %q", step.name, strings.Fields(string(ran)), err, step.calls)
+			}
 		}
 	})
 

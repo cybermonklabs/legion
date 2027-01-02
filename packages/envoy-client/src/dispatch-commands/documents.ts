@@ -41,6 +41,7 @@ import {
   type ReadingContext,
   type ResolvedArtifact,
   stringArg,
+  textWithStored,
 } from "./context";
 import {
   OPEN_BLOCK_ASK_THE_HUMAN,
@@ -411,12 +412,15 @@ export async function docReadCommand(
     ...(approval === undefined ? [] : [approval]),
   ];
   return {
-    text: [
+    ...textWithStored(
+      "",
       document.markdown,
-      ...(trailer.length === 0 ? [] : [trailer.join("\n")]),
-      ...(threads.length === 0 ? [] : ["Open anchored threads:", ...threads]),
-    ].join("\n\n"),
-    stored: document.markdown,
+      [
+        "",
+        ...(trailer.length === 0 ? [] : [trailer.join("\n")]),
+        ...(threads.length === 0 ? [] : ["Open anchored threads:", ...threads]),
+      ].join("\n\n")
+    ),
     details:
       resolved.owner.kind === "project"
         ? {

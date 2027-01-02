@@ -16,6 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -117,13 +119,13 @@ func requireAwarenessQueries(t *testing.T, payloads <-chan string, pair processP
 	}
 }
 
-func newCutProcessPair(t *testing.T, serviceClock clock.Clock) (pair processPair, busOfA *testnats.Proxy) {
+func newCutProcessPair(t *testing.T, serviceClock clock.Clock, optionsOfA ...envoybustest.ConnectOption) (pair processPair, busOfA *testnats.Proxy) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	busServer, url := testnats.Start(t)
 	busOfA = testnats.StartProxy(t, url)
-	roomsA, roomsB := newBusRooms(t, busOfA.URL(), "process-a"), newBusRooms(t, url, "process-b")
+	roomsA, roomsB := newBusRooms(t, busOfA.URL(), "process-a", optionsOfA...), newBusRooms(t, url, "process-b")
 	taskA := newBusServiceOnClock(t, database, roomsA, serviceClock)
 	taskB := newBusServiceOnClock(t, storetest.SecondProcess(t, database), roomsB, serviceClock)
 	pair = processPair{
@@ -252,10 +254,13 @@ type switchedTransport struct {
 	watching chan struct{}
 }
 
-func (s *switchedTransport) Connected() bool {
+func (s *switchedTransport) Connection() envoybus.RoomConnection {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.up
+	if s.up {
+		return envoybus.RoomConnected
+	}
+	return envoybus.RoomCut
 }
 
 func (s *switchedTransport) ConnectionChanged() <-chan struct{} {
@@ -285,14 +290,9 @@ type outageRelayHost struct {
 
 const outageRoom = "00000000-0000-0000-0000-000000000008"
 
-func (h *outageRelayHost) roomBusDown() bool { return !h.Connected() }
+func (h *outageRelayHost) roomBusDown() bool { return h.Connection() == envoybus.RoomCut }
 
-func (h *outageRelayHost) roomsWithReaders() []string {
-	if h.readers.Load() {
-		return []string{outageRoom}
-	}
-	return nil
-}
+func (h *outageRelayHost) roomNames() []string { return []string{outageRoom} }
 
 func (h *outageRelayHost) tryLocalConnection(room string) (connected, free bool) {
 	return room == outageRoom && h.readers.Load(), true
@@ -341,6 +341,14 @@ func TestOnlyPostgresAwarenessMarksStartOutageResponses(t *testing.T) {
 			service.AwarenessHeard(context.Background(), outageRoom, payload)
 			require([]string{"bus"}, "after a marked bus message")
 			postgres := newRoomSync(service).awareness
+			for _, unreadable := range []string{
+				`{"r":"` + outageRoom + `","q":true,"o":true}`,
+				`{"s":"another-process","r":"` + outageRoom + `","o":true,"d":"not base64"}`,
+				`{"s":"another-process","r":"` + outageRoom + `","o":true,"d":"/w=="}`,
+			} {
+				postgres(context.Background(), unreadable)
+				require([]string{"bus"}, "after the unreadable marked Postgres message "+unreadable)
+			}
 			postgres(context.Background(), string(payload))
 			require([]string{"bus", "postgres"}, "after the same marked message arrived on Postgres")
 			now.Advance(25*time.Second - time.Nanosecond)

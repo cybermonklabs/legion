@@ -168,8 +168,7 @@ func runTogether(t *testing.T, rig *dependencyRig, writes []drawnWrite) []*httpt
 	holder := hold(t, rig.Database, issuekit.LockDeploymentIssueDependenciesForTest)
 	running := make([]*writing, len(writes))
 	for i, write := range writes {
-		running[i] = start(t, rig.Handler, write.request, nil)
-		running[i].settles(t, rig.Database)
+		running[i] = startSettled(t, rig, write.request)
 	}
 	holder.release(t)
 	answers := make([]*httptest.ResponseRecorder, len(writes))

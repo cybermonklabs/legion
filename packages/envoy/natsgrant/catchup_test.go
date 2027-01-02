@@ -46,7 +46,7 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 		PublishDeny: []string{"$KV.envoy_presence.hold.barrier", "$KV.envoy_session_records.hold.barrier"},
 	}, natsgrant.CatchupStore())
 	require.Equal(t, natsgrant.Permissions{
-		Publish: []string{"_INBOX_envoy.session.*.*.catchup.>", "$SYS.REQ.USER.INFO", "envoy.catchup.v1.old_mail.service.*.*", "_INBOX_envoy._catchup_answer.>"},
+		Publish: []string{"_INBOX_envoy.session.*.*.catchup.>", "_INBOX_envoy._operator.catchup.>", "_INBOX_envoy._session_move.catchup.>", "$SYS.REQ.USER.INFO", "envoy.catchup.v1.old_mail.service.*.*", "_INBOX_envoy._catchup_answer.>"},
 		Subscribe: []string{
 			"envoy.catchup.v1.heartbeat.session.*.*",
 			"envoy.catchup.v1.heartbeat.session.*.* envoy-catchup",
@@ -56,6 +56,10 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 			"envoy.catchup.v1.receipt.session.*.* envoy-catchup",
 			"envoy.catchup.v1.refuse.session.*.* envoy-catchup",
 			"envoy.catchup.v1.read.session.*.* envoy-catchup",
+			"envoy.catchup.v1.report.operator envoy-catchup",
+			"envoy.catchup.v1.give_again.operator envoy-catchup",
+			"envoy.catchup.v1.set_place.operator envoy-catchup",
+			"envoy.catchup.v1.move_end.tool.* envoy-catchup",
 			"_INBOX_envoy._catchup_answer.>",
 		},
 	}, natsgrant.CatchupAnswer())
@@ -130,6 +134,16 @@ func TestNoAnswerOfTheReadServiceReachesAStore(t *testing.T) {
 		grant := natsgrant.CatchupAnswer()
 		grant.Publish = append(grant.Publish, kept)
 		require.Equal(t, []string{kept}, reachesAStore(grant), "control: a grant that reaches a store")
+	}
+}
+
+func TestOnlyTheOperatorAsksTheReadService(t *testing.T) {
+	t.Parallel()
+	for name, grant := range grantTable(t) {
+		for _, call := range natsgrant.CatchupOperatorCalls() {
+			asks := slices.ContainsFunc(grant.Publish, func(entry string) bool { return natsgrant.SubjectsOverlap(entry, call) })
+			require.Equal(t, strings.HasPrefix(name, "Operator(") || name == "HeldClientsOperator()", asks, "%s publishes %s", name, call)
+		}
 	}
 }
 

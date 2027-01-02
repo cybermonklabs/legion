@@ -57,6 +57,21 @@ type Judgement struct {
 	Live   HolderLiveness    `json:"-" dispatch:"private"`
 }
 
+type heldJudgementKey struct{}
+
+// WithHeldJudgement returns a context under which a claim write does not ask the listener whether the
+// holder still works, because its caller has a transaction open and asked before it. judged is the answer
+// to that question, and is zero where the caller had no question.
+func WithHeldJudgement(ctx context.Context, judged Judgement) context.Context {
+	return context.WithValue(ctx, heldJudgementKey{}, judged)
+}
+
+// HeldJudgement is the judgement that WithHeldJudgement gave ctx, if it did.
+func HeldJudgement(ctx context.Context) (Judgement, bool) {
+	judged, held := ctx.Value(heldJudgementKey{}).(Judgement)
+	return judged, held
+}
+
 func ClaimBlockedBy(
 	current *model.IssueClaim, actor model.Actor, rule PersonRule, judged Judgement, now time.Time,
 ) error {
@@ -89,11 +104,13 @@ func ClaimBlockedBy(
 	}
 }
 
+// SameHolder is whether left and right are one claim: the same actor, who took it at the same time. An
+// answer about the holder of one says nothing about a claim that the same session made anew.
 func SameHolder(left, right *model.IssueClaim) bool {
 	if left == nil || right == nil {
 		return left == right
 	}
-	return left.Actor.SameAs(right.Actor)
+	return left.Actor.SameAs(right.Actor) && left.At.Equal(right.At)
 }
 
 const issueClaimedNow = "greatest(updated_at, now())"

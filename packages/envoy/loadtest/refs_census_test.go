@@ -138,11 +138,11 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	now := time.Now()
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
-		Kind: graphstore.KindConstraint, ID: privateSource, Supertag: graphstore.KindConstraint, Project: "CENS",
+		Type: graphstore.TypeConstraint, ID: privateSource, Project: "CENS",
 		Attributes: graphstore.ConstraintAttributes{Standard: "Her own standard."},
 		Visibility: visibility, State: graphstore.StateLive, MadeAt: now, MadeBy: author, SourceEvent: graphstore.NoEvent,
 	}}, []graphstore.Tuple{{
-		FromKind: graphstore.KindConstraint, FromID: privateSource, Kind: graphstore.TupleChangedByRun,
+		FromKind: graphstore.KindConstraint, FromID: privateSource, Kind: graphstore.LinkChangedByRun,
 		ToKind: graphstore.KindComment, ToID: privateTarget, At: now, Who: author, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
 		t.Fatalf("write author-private graph node: %v", err)

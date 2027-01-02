@@ -87,7 +87,7 @@ func (verdict frameVerdict) data(data []byte) []byte {
 func lastFrameStep(verdict frameVerdict, data []byte, toSession bool, sessionID string, logger *logging.Logger) frameVerdict {
 	if verdict.action == framePass && toSession {
 		passed := verdict.data(data)
-		shown, err := frameprojects.WithoutListenerFields(passed)
+		shown, _, err := frameprojects.WithoutListenerFields(passed)
 		if err != nil {
 			verdict = frameUnread(err)
 		} else if !bytes.Equal(shown, passed) {

@@ -115,10 +115,7 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 				obs.Kind, obs.Detail, name, loc.Sandbox.PodUID, err)
 		}
 		switch {
-		case names(current, loc):
-			v = r.viewOf(name, current)
-			obs = r.verdict(ctx, loc, v)
-		case obs.PodEnd == "" && endedPod(current, loc) != "":
+		case names(current, loc), frozenPod(current, loc), obs.PodEnd == "" && endedPod(current, loc) != "":
 			v = r.viewOf(name, current)
 			obs = r.verdict(ctx, loc, v)
 		case current == nil:
@@ -198,6 +195,17 @@ func withEndedPod(obs observation, s *sandbox, loc runtime.Locator) observation 
 		obs.PodEnd = end
 		obs.Detail += fmt.Sprintf("; pod %s had ended before a launch replaced it: %s", loc.Sandbox.PodUID, end)
 	}
+	return withFrozenPod(obs, s, loc)
+}
+
+func frozenPod(s *sandbox, loc runtime.Locator) bool {
+	return s != nil && s.Annotations[frozenPodAnnotation] == loc.Sandbox.PodUID
+}
+
+func withFrozenPod(obs observation, s *sandbox, loc runtime.Locator) observation {
+	if frozenPod(s, loc) {
+		obs.Cause.Kind = runtime.DeathPodFroze
+	}
 	return obs
 }
 
@@ -231,7 +239,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		ended.initFailed = initExit != nil && pod.DeletionTimestamp == nil
 		ended.markOutOfMemory(pod, ranOutOfMemory)
 		ended.PodEnd = runtime.PodEnd(pod.Status.Reason, pod.Status.Message)
-		return ended
+		return withFrozenPod(ended, v.sandbox, loc)
 	}
 	if endAskedFor(v.sandbox, loc) {
 		return withEndedPod(observe(runtime.Gone, "the daemon asked for the end of pod %s (uid %s)", name, pod.UID), v.sandbox, loc)

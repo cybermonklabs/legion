@@ -132,6 +132,10 @@ func theReasoningRoutesWriteEachNodeAndAnswerItsShapeOn(t *testing.T, routes api
 	if got := rig.Current(refs.BlockNodeKind, rig.RequirementNode, graphstore.TupleConstrainedBy); !slices.Equal(got, []string{"constraint/" + constraint.ID}) {
 		t.Errorf("the requirement holds constrained_by %v, want the constraint", got)
 	}
+	undeclared := rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"), map[string]any{
+		"kind": "covers", "action": issuekit.PointerAppendForTest, "to": constraint.Address,
+	}, "alice")
+	apitest.RequireRefusedNaming(t, "a pointer of a kind that nothing declares", undeclared, http.StatusBadRequest, "POINTER_INPUT", "covers")
 	measured := rig.Post("/constraints", map[string]any{"measurement": "p99 write latency", "value": "41 ms", "taken_where": "staging, 2026-11-15"}, "alice")
 	if measured.Code != http.StatusCreated {
 		t.Fatalf("write a measurement: status=%d body=%s", measured.Code, measured.Body.String())

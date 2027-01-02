@@ -97,7 +97,7 @@ func TestAPartOfOrOnTupleWiderThanItsParentIsRefused(t *testing.T) {
 
 	t.Run("WriteArms, a part_of at a kind that takes a node reserved for its author", func(t *testing.T) {
 		claim := Claim{
-			FromKind: KindLens, FromID: lensInversion, Kind: TuplePartOf, ToKind: KindConstraint, ToID: constraintHidden,
+			FromKind: KindLens, FromID: lensInversion, Kind: LinkPartOf, ToKind: KindConstraint, ToID: constraintHidden,
 			At: pointerAt, Who: pointerWho, SourceEvent: NoEvent,
 		}
 		if _, _, err := WriteArms(1, nil, nil, []Claim{claim}); !errors.Is(err, errPointerInArms) {

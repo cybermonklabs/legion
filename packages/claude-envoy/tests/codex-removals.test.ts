@@ -72,6 +72,26 @@ test.each(["as a message", "in Dispatch's list at the start"] as const)(
   },
 )
 
+test("a topic that one of two Codex programs on a thread left is not put back by the other", async () => {
+  useRowGuard(ROW_MS)
+  const run = openConversation(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  await run.callTool("envoy_subscribe", { topics: [TEAM] })
+  const beside = await run.startBeside(journal)
+  await beside("envoy_subscribe", { topics: [OTHER_TEAM] })
+  await run.until("both topics at the listener", () =>
+    [TEAM, OTHER_TEAM].every((topic) => run.listed().includes(topic)),
+  )
+  const [first] = run.registrations
+  await run.callTool("envoy_unsubscribe", { topics: [TEAM] })
+  const before = run.registrations.length
+  const later = () =>
+    run.registrations.slice(before).filter(({ instance }) => instance !== first?.instance)
+  await run.until("two registrations of the second program", () => later().length > 1)
+  expect(later().at(-1)?.topics).not.toContain(TEAM)
+})
+
 async function cutOff() {
   useRowGuard(ROW_MS)
   const run = openConversation(THREAD, { follows: FORMS })

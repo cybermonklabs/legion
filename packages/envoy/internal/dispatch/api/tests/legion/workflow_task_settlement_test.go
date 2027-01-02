@@ -636,6 +636,25 @@ func TestTaskProducerConsumesCIRecordedBeforeItsReport(t *testing.T) {
 	if len(unchanged.CIFailures) != 1 || len(unchanged.FailureRounds) != 0 || len(unchanged.Attempts) != 2 {
 		t.Fatalf("the same reported revision and check started a second fix: %+v", unchanged)
 	}
+	for i, result := range []struct{ state, reason, ci string }{
+		{state: "yes", ci: "success"},
+		{state: "no", reason: "fail", ci: "failure"},
+	} {
+		f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{
+			Check: "build", State: result.state, Reason: result.reason, CiCase: result.ci, Version: i + 2,
+		}))
+		view := f.Workflow(t)
+		if !slices.ContainsFunc(view.Checks, func(set report.TaskCheckSet) bool {
+			return set.Head == apitest.TaskWorkflowHead && set.Repository == apitest.SettlementRepo &&
+				slices.ContainsFunc(set.Checks, func(check report.TaskCheck) bool { return check.ID == "build" && check.State == result.state })
+		}) {
+			t.Fatalf("build at %s did not record %s: %+v", apitest.TaskWorkflowHead, result.state, view.Checks)
+		}
+		if len(view.CIFailures) != 1 || view.CIFailures[0].Fix != fix || len(view.Attempts) != 2 {
+			t.Fatalf("build at the same revision recorded %s and changed the fix: %+v", result.state, view.CIFailures)
+		}
+		t.Logf("build at %s is %s with one fix %s", apitest.TaskWorkflowHead, result.state, fix)
+	}
 }
 
 func TestAnUnchangedCIFixKeepsTheAuthoredTestPass(t *testing.T) {

@@ -194,6 +194,58 @@ func TestARowInsertThatReadsBackOtherwiseIsRefused(t *testing.T) {
 	}
 }
 
+func TestABatchIsRefusedAtTheRowThatReadsBackOtherwiseThoughALaterOperationDeletesIt(t *testing.T) {
+	t.Parallel()
+	beside := strings.Repeat("A paragraph that no operation names.\n\n", 20)
+	tree, err := parseInput(beside + "- item\n\n  | h1 | h2 | h3 |\n  | --: | --: | --- |\n  | r1c1 | r1c2 | r1c3 |\n  | r2c1 | r2c2 | r2c3 |\n\n" + beside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pmdoc.EnsureBlockIDs(tree)
+	valid, err := pmdoc.ValidateDocument(tree, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "table" {
+			table = node.ID()
+		}
+		return table == ""
+	})
+	ops := []model.EditOp{
+		{Op: "insert", After: "r1c1", Markdown: "| good | row | here |"},
+		{Op: "insert", After: "h3", Markdown: "| `c`*__>__`a\\|b`* |"},
+		{Op: "delete_row", Block: table, Index: []byte("1")},
+	}
+	for _, test := range []struct {
+		name  string
+		known bool
+	}{{"a document that nobody has read back", false}, {"a document that is known to read back", true}} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			start := validatedBatchTree(valid)
+			if test.known {
+				start.rendered = renderingThatReadsBack(t, valid)
+			}
+			first, err := runBatch(start, ops[:1], nil, blockReadBacks{}, notInTransaction)
+			if err != nil {
+				t.Fatalf("the first operation is refused: %v", err)
+			}
+			if whole := first.kept.Tree != nil; whole == test.known {
+				t.Fatalf("the first operation read the whole document: %t, want %t", whole, !test.known)
+			}
+
+			_, err = runBatch(start, ops, nil, blockReadBacks{}, notInTransaction)
+
+			var invalid *ErrInvalidOp
+			if !errors.As(err, &invalid) || invalid.operation == nil || *invalid.operation != 1 || invalid.Field != "markdown" || !strings.Contains(invalid.Reason, pmdoc.ErrMisreadRendering.Error()) {
+				t.Fatalf("the batch answered %v, want its second operation refused as reading back otherwise", err)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestARowInsertIntoATableWithNoAlignmentStoresWhatMainStores(t *testing.T) {
 	t.Parallel()

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    The daemon reads Envoy's report `delivery_ready`, which says that messages reach a session again
+    after they may not have. An agent that has a task it did not read is then told of that task at
+    once. Before, a lost message about a task was said again only after a gap that grows from 30
+    seconds to 5 minutes. An agent that read its task hears nothing, except one that asked to start
+    it and got no leave yet. No release of Envoy sends the report yet.
+time: 2027-01-01T14:04:29Z
+custom:
+    Issue: INFRA-8609

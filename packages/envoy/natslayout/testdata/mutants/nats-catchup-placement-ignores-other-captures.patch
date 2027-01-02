@@ -1,7 +1,6 @@
-# nats-catchup-placement-ignores-other-captures: only the notification stream's captures place a publish of the storage grant, so a bucket's key and a control record do not reach the stream that captures them.
+# nats-catchup-placement-ignores-other-captures: only the notification stream's captures place a publish of the storage grant, so a bucket's key does not reach the stream that captures it.
 # package: ./natslayout/
 # must fail: TestEachCatchupPublishGoesToTheStreamWhoseCaptureHoldsIt/a-buckets-key
-# must fail: TestEachCatchupPublishGoesToTheStreamWhoseCaptureHoldsIt/the-control-store
 # must fail: TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go

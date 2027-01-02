@@ -15,9 +15,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -114,7 +117,15 @@ var relatedTermRowOwn = `(coalesce(s.issue_key = $3, false)
 
 const relatedTermRowWorded = `pg_column_size(s.search) > pg_column_size(''::tsvector)`
 
-var relatedTermCountsSQL = `
+var relatedTermCountsSQL = relatedTermCountsOf("", "")
+
+var relatedTermShownCountsSQL = relatedTermCountsOf("with "+relatedHiddenKeysSQL, `
+       and (not `+relatedHiddenStatusRow+`
+            or exists (select from comments c where c.id = `+store.CastableUUID("s.id")+`
+                         and `+relatedStatusCountedVector("c.body")+` @@ quote_literal(l.lexeme)::tsquery))`)
+
+func relatedTermCountsOf(with, shown string) string {
+	return with + `
 select l.lexeme, case when l.lexeme is null then (
   select count(*)::int from (
     select 1 from search_items s
@@ -124,17 +135,72 @@ select l.lexeme, case when l.lexeme is null then (
   select count(*)::int from (
     select 1 from search_items s
      where s.search @@ quote_literal(l.lexeme)::tsquery and s.project_key = $2
-       and not ` + relatedTermRowOwn + `
+       and not ` + relatedTermRowOwn + shown + `
      limit ` + strconv.Itoa(relatedMatchBudget+1) + `) held)
   end
   from unnest(array_append($1::text[], null)) l(lexeme)`
+}
+
+const relatedViewer = "$5"
+
+var relatedHiddenKeyWordsSQL = `
+select coalesce(array_agg(distinct k.lexeme) filter (where k.lexeme is not null), '{}'),
+       coalesce(bool_or(k.lexeme is null), false)
+  from projects p
+  left join lateral unnest(tsvector_to_array(to_tsvector('english', p.key))) k (lexeme) on true
+ where not ` + access.ProjectClause("p.key", "$1")
+
+const relatedHiddenKeysSQL = `hidden_keys as materialized (
+  select (select string_agg(quote_literal(w.lexeme), ' | ')::tsquery from unnest($6::text[]) w (lexeme)) as query,
+         $7::boolean as keyless
+)`
+
+var relatedHiddenStatusRow = `(s.kind = 'comment' and ` + refs.StatusCommentAuthorSQL("s.author") + `
+              and (coalesce(s.search @@ (select h.query from hidden_keys h), false) or (select h.keyless from hidden_keys h)))`
+
+func readRelatedHiddenKeyWords(ctx context.Context, q core.Queryer, viewer model.Viewer) (words []string, keyless bool, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(ctx, relatedHiddenKeyWordsSQL, access.VisibilityArgument(viewer)).Scan(&words, &keyless)
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("read the words of the keys of the projects that the reader does not see: %w", err)
+	}
+	return words, keyless, nil
+}
+
+func relatedStatusCountedVector(body string) string {
+	return searchStatusCommentVectorSQL(refs.StatusCommentCountedSQL(body, relatedViewer))
+}
 
 func relatedTermPickedOf(lexemes string) string {
 	const picked = `array_to_tsvector($1::text[])`
 	return `tsvector_to_array(ts_delete(` + picked + `, tsvector_to_array(ts_delete(` + picked + `, ` + lexemes + `))))`
 }
 
-var relatedTermSetSQL = `
+var relatedTermSetSQL = relatedTermSetOf("", "")
+
+var relatedTermShownSetSQL = relatedTermSetOf(`,
+`+relatedHiddenKeysSQL+`,
+unread as materialized (
+  select tsvector_to_array(s.search) as stored, c.body
+    from search_items s
+    join comments c on c.id = `+store.CastableUUID("s.id")+`
+   where s.project_key = $2 and s.kind = 'comment'
+     and (s.`+store.FilteredPassAuthorIDSQL+`) = `+store.QuoteLiteral(contracts.DispatchStatusCommentActor)+`
+     and s.search @@ (select case when h.keyless then picked.query else picked.query && h.query end
+                        from hidden_keys h
+                       cross join (select string_agg(quote_literal(l.lexeme), ' | ')::tsquery as query from unnest($1::text[]) l (lexeme)) picked)
+     and `+relatedHiddenStatusRow+`
+     and not (exists (select from held h where h.kind = s.kind and h.id = s.id) and `+relatedTermRowOwn+`)
+)`, `
+  union all
+  select u.lexeme, -1 from unread r cross join lateral unnest(`+relatedTermPickedOf("r.stored")+`) u (lexeme)
+  union all
+  select u.lexeme, 1 from unread r
+   cross join lateral unnest(`+relatedTermPickedOf("tsvector_to_array("+relatedStatusCountedVector("r.body")+")")+`) u (lexeme)`)
+
+func relatedTermSetOf(unread, changes string) string {
+	return `
 with kept as materialized (
   select not coalesce(p.listed, false) as answers,
          coalesce(p.items, 0) as items
@@ -162,11 +228,11 @@ owned as materialized (
   select ` + relatedTermPickedOf("tsvector_to_array(s.search)") + ` as held
     from held h join search_items s on s.kind = h.kind and s.id = h.id
    where s.project_key = $2 and ` + relatedTermRowOwn + `
-),
+)` + unread + `,
 changed (lexeme, delta) as (
   select w.word, w.items from search_word_counts w where w.project_key = $2 and w.word = any($1::text[])
   union all
-  select u.lexeme, -1 from owned r cross join lateral unnest(r.held) u (lexeme)
+  select u.lexeme, -1 from owned r cross join lateral unnest(r.held) u (lexeme)` + changes + `
 )
 select null::text, case when k.answers then k.items end from kept k
 union all
@@ -174,6 +240,7 @@ select c.lexeme, sum(c.delta)::int
   from changed c
  where (select k.answers from kept k)
  group by c.lexeme`
+}
 
 var (
 	relatedDigitsLexeme = regexp.MustCompile(`^[0-9[:punct:]]+$`)
@@ -262,22 +329,30 @@ func readRelatedTermCounts(
 	if !viewer.Reads(project) {
 		return core.RelatedTermCounts{}, nil
 	}
+	set, live := relatedTermSetSQL, relatedTermCountsSQL
 	arguments := []any{pgx.QueryExecModeCacheDescribe, lexemes, project, exclude.issueKey, exclude.artifact()}
-	items, df, err := queryRelatedTermCounts(ctx, q, relatedTermSetSQL, arguments...)
+	if !access.SeesEveryRow(viewer) {
+		words, keyless, err := readRelatedHiddenKeyWords(ctx, q, viewer)
+		if err != nil {
+			return core.RelatedTermCounts{}, err
+		}
+		set, live, arguments = relatedTermShownSetSQL, relatedTermShownCountsSQL, append(arguments, access.VisibilityArgument(viewer), words, keyless)
+	}
+	items, df, err := queryRelatedTermCounts(ctx, q, set, arguments...)
 	switch {
 	case err != nil:
 		return core.RelatedTermCounts{}, err
 	case items == nil:
-		return countRelatedTerms(ctx, q, arguments)
+		return countRelatedTerms(ctx, q, live, arguments)
 	}
 	return core.RelatedTermCounts{Items: *items, Df: df}, nil
 }
 
-func countRelatedTerms(ctx context.Context, q core.RelatedTermReader, arguments []any) (core.RelatedTermCounts, error) {
+func countRelatedTerms(ctx context.Context, q core.RelatedTermReader, statement string, arguments []any) (core.RelatedTermCounts, error) {
 	var items *int
 	var df map[string]int
 	cut, err := core.ReadWithin(ctx, q, core.RelatedCountBound, func(tx pgx.Tx) (err error) {
-		items, df, err = queryRelatedTermCounts(ctx, tx, relatedTermCountsSQL, arguments...)
+		items, df, err = queryRelatedTermCounts(ctx, tx, statement, arguments...)
 		return err
 	})
 	switch {

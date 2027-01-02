@@ -86,9 +86,9 @@ export type Harness =
   | "wrote it as a step began and has not named its row"
   | "wrote it behind a busy reply"
 
-const running = new Set<{ readonly kill: () => Promise<void> }>()
+const running = new Map<{ readonly kill: () => Promise<void> }, ReturnType<typeof storeCalls>>()
 afterEach(async () => {
-  for (const process of running) await process.kill()
+  for (const process of [...running.keys()].reverse()) await process.kill()
 })
 
 const directories = temporaryDirectories("stopped-session")
@@ -850,6 +850,8 @@ export async function claudeProcess(
   let refusesRegistrations = false
   let refusesOpening = false
   let refusedOpenings = 0
+  let refusedRegistrations = 0
+  let acceptedAfterRefusal = 0
   let openingHeld: () => Promise<void> = async () => undefined
   let lockTried: () => void = () => undefined
   const shared = {
@@ -863,7 +865,11 @@ export async function claudeProcess(
     heartbeatMs: options.heartbeatMs ?? 60_000,
     client: recordingClient([], {
       async subscribe({ sessionID }) {
-        if (!refusesRegistrations) return noInterest(sessionID)
+        if (!refusesRegistrations) {
+          if (refusedRegistrations > 0) acceptedAfterRefusal += 1
+          return noInterest(sessionID)
+        }
+        refusedRegistrations += 1
         throw new EnvoyApiError({
           method: "POST",
           url: "http://listener/v1/interests/subscribe",
@@ -1065,6 +1071,12 @@ export async function claudeProcess(
     refuseRegistrations(refused: boolean) {
       refusesRegistrations = refused
     },
+    get registrationRefusals() {
+      return refusedRegistrations
+    },
+    get registrationRecoveries() {
+      return acceptedAfterRefusal
+    },
     startTurn() {
       turn = claude.startTurn()
     },
@@ -1086,6 +1098,7 @@ export async function claudeProcess(
     },
     nextPlugin: claude.nextPlugin,
     async kill(part: Part = "the process"): Promise<void> {
+      const stores = [...running.values()]
       if (!running.delete(live)) return
       for (const opening of openings) opening.refuses = "everything"
       claude.end(part)
@@ -1096,16 +1109,18 @@ export async function claudeProcess(
         const ending = session.shutdown().finally(() => {
           hasEnded = true
         })
-        await turnsUntil("the killed process to end", () => hasEnded, {
-          each: store.passTime(100),
-        })
+        await turnsUntil(
+          "the killed process to end, with no call of a store left on the fake clock",
+          () => hasEnded && stores.every(({ areOver }) => areOver()),
+          { each: store.passTime(100) },
+        )
         await ending
       } finally {
         jest.useRealTimers()
       }
     },
   }
-  running.add(live)
+  running.set(live, store)
   return live
 }
 

@@ -53,6 +53,7 @@ func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
 
 var rowsWithSecondProjects = map[string]map[string]any{
 	"check_results":        {"commit_sha": strings.Repeat("0", 40), "verdict": "pass", "role": ""},
+	"comments":             {"direct_session_id": "worker", "author": map[string]any{"kind": "user", "id": "carol"}},
 	"definitions":          {"ask_id": firstKeysOne},
 	"events":               {"type": "issue.updated", "issue_key": "KEYCASE-1", "actor": map[string]any{"kind": "user", "id": "carol"}},
 	"going_plan_rows":      {"state": "waiting"},
@@ -86,7 +87,11 @@ func TestOnlyTheFirstSecondProjectsOfARowLeaveItFreeForTheRowsThatNameIt(t *test
 			row := map[string]any{home: "ALPHA"}
 			maps.Copy(row, rowsWithSecondProjects[name])
 			plant(t, database, name, row)
-			for _, trigger := range []string{"zz_row_security_stamp", "zz_row_security_stamp_unfilled"} {
+			stamps := readNames(t, database.Pool, `select tgname::text from pg_trigger where tgrelid = 'public.`+name+`'::regclass and tgname like 'zz\_row\_security\_stamp%'`)
+			if len(stamps) < 2 {
+				t.Fatalf("%s has the stamps %v, want one for a write and one for a row without keys", name, stamps)
+			}
+			for _, trigger := range stamps {
 				changeRow(t, database, `alter table `+name+` disable trigger `+trigger)
 			}
 			type lockedChange struct {

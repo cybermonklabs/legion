@@ -117,7 +117,7 @@ func TestProductionReadWorkerRefusalDoesNotRunOrKeepObservationBusy(t *testing.T
 	served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
 	served.ReadWork.Stop()
 	called := false
-	if served.GoReadWorker(func() { called = true }) {
+	if served.GoReadWorker(t.Context(), func() { called = true }) {
 		t.Fatal("a stopped production read owner admitted a worker")
 	}
 	if called {
@@ -184,7 +184,7 @@ func TestTheStopOfAdmissionRefusesEveryServerWorkerAndSettlesItsResult(t *testin
 		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
 		api.ServerBackgroundForTest(served).Stop()
 		ran := false
-		if served.GoReadWorker(func() { ran = true }) {
+		if served.GoReadWorker(t.Context(), func() { ran = true }) {
 			t.Fatal("the stop of admission left production read admission open")
 		}
 		for _, counted := range []*duty.Work{&served.Subscriptions, &served.AgentSubscriptions} {

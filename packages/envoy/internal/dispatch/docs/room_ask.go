@@ -18,7 +18,7 @@ import (
 const (
 	roomQueryWait      = 500 * time.Millisecond
 	roomShareLimit     = 64 << 10
-	roomQuestionWindow = 2 * roombus.SealWindow
+	roomQuestionWindow = roombus.ReplayWindow
 	roomQuestionLimit  = 1024
 )
 

@@ -1,16 +1,9 @@
 import type { UnsentChange } from "../shell/sign-in-channel";
 import { entryNames, readEntry, removeEntry } from "../writes/tab-storage";
 import type { Line, StoredNode } from "./tree-lines";
+import { holdsUnsaved, keptLinesEntry, prefixOf, trimmed } from "./unsaved-line";
 
-const KEPT_PREFIX = "dispatch.tree-lines.v2:";
-
-function prefixOf(login: string): string {
-  return `${KEPT_PREFIX}${encodeURIComponent(login)}:`;
-}
-
-export function keptLinesEntry(login: string, issueKey: string): string {
-  return `${prefixOf(login)}${issueKey}`;
-}
+export { keptLinesEntry } from "./unsaved-line";
 
 export const LINE_PREFIX = "line:";
 
@@ -61,8 +54,6 @@ export function dropMadeRows(login: string): void {
   }
 }
 
-const trimmed = (words: string | undefined) => (words ?? "").trim();
-
 export type EarlierEditPlace = "row" | "saved" | "none";
 
 export function keepEarlierEdit(login: string, issueKey: string, line: Line): EarlierEditPlace {
@@ -88,13 +79,6 @@ function isOnItsWay({ create, edit, failed, negative, stored, text }: Line): boo
   const out = stored === undefined ? create : edit;
   if (failed !== undefined || out === undefined) return false;
   return trimmed(text) === trimmed(out.text) && trimmed(negative) === trimmed(out.negative);
-}
-
-function holdsUnsaved({ guess, negative, savedNegative, savedText, text }: Line): boolean {
-  if (trimmed(text) === "" && trimmed(negative) === "") return false;
-  if (guess?.typedOver !== undefined) return true;
-  const saved = guess ?? { negative: savedNegative, text: savedText };
-  return trimmed(text) !== trimmed(saved.text) || trimmed(negative) !== trimmed(saved.negative);
 }
 
 function unsavedLines(login: string): { readonly entry: string; readonly line: Line }[] {

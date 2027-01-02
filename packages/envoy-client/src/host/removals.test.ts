@@ -12,7 +12,13 @@ import {
 } from "../transport";
 import { FollowedTopics, removalTopics } from "./followed-topics";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
-import { type HostRecord, hostRecord, projectRecords, type RecordView } from "./records";
+import {
+  type FollowPayload,
+  type HostRecord,
+  hostRecord,
+  projectRecords,
+  type RecordView,
+} from "./records";
 import { BINDING, T0 } from "./records-test-fixtures";
 import {
   createFollowWriter,
@@ -70,7 +76,7 @@ const followRecords = (
   now: () => T0,
   inOrder: (write) => write(),
   saved: async () => savedFollows(viewOf(records)).state,
-  current: async () => savedFollows(viewOf(records)).state,
+  current: async () => savedFollows(viewOf(records)),
   append: async (change) => add([hostRecord(BINDING, "follow-change", change, T0)]),
   async appendIf(batch, may) {
     const isAllowed = may(viewOf(records));
@@ -1250,6 +1256,18 @@ describe("the save of a request", () => {
     expect(savedFollows(again).state).toEqual({ topics: [TOPIC] });
   });
 
+  test.each([
+    ["was asked for", T0 - HOUR_MS, T0 - HOUR_MS],
+    ["is saved, where Dispatch's clock is ahead", T0 + HOUR_MS, T0],
+    ["is saved, where it does not say when it was asked for", undefined, T0],
+  ])("ends its topics at the time at which it %s", async (_when, askedAt, leftAt) => {
+    const saved: HostRecord[] = [followed];
+    const records = followRecords(saved, (batch) => saved.push(...batch));
+    await createFollowWriter(records).claim({ ...REQUEST, askedAt });
+    expect(savedFollows(viewOf(saved)).leftAt.get(TOPIC)).toBe(leftAt);
+    expect(saved.at(-1)).toMatchObject({ kind: "removal", recordedAt: T0 });
+  });
+
   test("leaves a topic that the agent asked for by a name that no save holds yet", async () => {
     const saved: HostRecord[] = [followRecord([ISSUE, TOPIC])];
     const writer = createFollowWriter({
@@ -1272,6 +1290,65 @@ describe("the save of a request", () => {
     const cut = viewOf([followed, ...records.slice(0, 1)]);
     expect(savedFollows(cut).state?.topics).toEqual([]);
     expect(savedRemovals(cut).size).toBe(0);
+  });
+});
+
+describe("the save of a list beside another process of the session", () => {
+  function beside(...topics: readonly string[]) {
+    const saved: HostRecord[] = [followRecord(topics)];
+    let writes: Promise<unknown> = Promise.resolve();
+    const writer = createFollowWriter({
+      ...followRecords(saved, (batch) => saved.push(...batch)),
+      saved: async (known) => known ?? { topics: [...topics] },
+      inOrder(write) {
+        const written = writes.then(write);
+        writes = written;
+        return written;
+      },
+    });
+    const read = () => writer.takeChanges(() => ({ topics: [] }));
+    const other = (kind: "added" | "removed", topic: string) => {
+      const lists = { added: {}, removed: {}, [kind]: { topics: [topic] } };
+      const change: FollowPayload = { operation: "change", ...lists };
+      saved.push(hostRecord(BINDING, "follow-change", change, T0));
+    };
+    return { writer, read, other, topics: () => savedFollows(viewOf(saved)).state?.topics };
+  }
+
+  test("leaves a topic that a read before it finds, where the list was made before that read", async () => {
+    const { writer, read, other, topics } = beside(TOPIC);
+    other("added", TEAM);
+    await Promise.all([read(), writer.save({ topics: [TOPIC, OTHER_TOPIC] })]);
+    expect(topics()).toEqual([TOPIC, TEAM, OTHER_TOPIC]);
+  });
+
+  test("leaves a topic that the other one left, and followed again after this one read that", async () => {
+    const { writer, read, other, topics } = beside(TOPIC, TEAM);
+    other("removed", TEAM);
+    await read();
+    other("added", TEAM);
+    await writer.save({ topics: [TOPIC, OTHER_TOPIC] });
+    expect(topics()).toEqual([TOPIC, TEAM, OTHER_TOPIC]);
+  });
+
+  test("gives its line the time at which the save was asked for, where the save waits", async () => {
+    const times: unknown[] = [];
+    const turn = Promise.withResolvers<void>();
+    let now = T0;
+    const writer = createFollowWriter({
+      ...followRecords([followRecord([TOPIC])], () => undefined),
+      now: () => now,
+      inOrder: async (write) => {
+        await turn.promise;
+        return await write();
+      },
+      append: async (_change, askedAt) => times.push(askedAt),
+    });
+    const saved = writer.save({ topics: [] });
+    now += 5_000;
+    turn.resolve();
+    await saved;
+    expect(times).toEqual([T0]);
   });
 });
 
