@@ -31,7 +31,8 @@ var roleHolderVerbs = []string{
 // hand-over of a send to a listener and the question to one who holds a role, which no listener takes, so
 // the role service hears at once that none does, for each caller kind the prefix of its role replies
 // (native.RoleServiceReplyPrefix) and no other reply, since a program can take a message on its inbox for a
-// stream's confirmation, and LoginSubject. It holds no JetStream call and no notification topic.
+// stream's confirmation, the live subject of each session, where the push says that role mail waits, and
+// LoginSubject. It holds no JetStream call and no notification topic.
 func RoleService() Permissions {
 	subscribe := []string{RoleServiceInbox + ".>"}
 	for _, verb := range append([]string{native.RoleSendVerb, native.RoleHoldersVerb, native.RoleChainVerb}, roleHolderVerbs...) {
@@ -50,6 +51,7 @@ func RoleService() Permissions {
 			ReplyRoot + "." + native.RoleCallerDispatch + ".*." + native.RoleReplyToken + ".>",
 			ReplyRoot + "." + native.RoleCallerDaemon + ".*." + native.RoleReplyToken + ".>",
 			ReplyRoot + "." + native.RoleCallerOperator + ".*." + native.RoleReplyToken + ".>",
+			native.SessionLivePrefix + "*.*",
 			LoginSubject,
 		},
 		Subscribe: subscribe,

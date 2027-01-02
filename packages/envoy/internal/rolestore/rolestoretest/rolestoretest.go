@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const projectsStream = "KV_" + bus.PrivateProjectsBucket
@@ -38,13 +39,16 @@ func Buckets() []string {
 // Configs are the streams of all stores, as the provisioning has to make them.
 func Configs() map[string]nats.StreamConfig {
 	configs := map[string]nats.StreamConfig{
-		native.RoleMailboxStream: {
-			Subjects: []string{"notifications.envoy.mailbox.role.>"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, DiscardNewPerSubject: true, AllowDirect: true,
-		},
 		bus.Stream: {
 			Subjects: append(bus.StreamCarriedSubjects(), bus.RoleNoticeSubjects),
 			MaxAge:   72 * time.Hour, Duplicates: 72 * time.Hour,
 		},
+	}
+	for n := range topology.RoleMailStreams {
+		configs[n.Name()] = nats.StreamConfig{
+			Subjects: []string{n.Prefix() + ">"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, DiscardNewPerSubject: true, AllowDirect: true,
+			Metadata: n.Metadata(),
+		}
 	}
 	for _, bucket := range Buckets() {
 		config := nats.StreamConfig{
@@ -95,7 +99,7 @@ func awaitWriters(t testing.TB, cluster *testnats.Cluster, config nats.StreamCon
 }
 
 // Provision makes every store that rolestore.Open wants, and the stream of the notices. The groups have no
-// record and the private projects no list yet: Serve and Private write them.
+// record, the private projects no list and the presences no writer yet: Serve, Private and WriterBack write them.
 func Provision(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
 	t.Helper()
 	for _, config := range Configs() {
@@ -261,8 +265,18 @@ func PutGroup(t testing.TB, conn *nats.Conn, bucket, key string, group roles.Gro
 	Put(t, conn, bucket, key, value)
 }
 
-// Private writes the whole list of the private projects with its marker, and a delete marker for a project that
-// is public again.
+// WriterBack writes that the read service has written the presences for this long without a break.
+func WriterBack(t testing.TB, conn *nats.Conn, ago time.Duration) {
+	t.Helper()
+	value, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: time.Now().Add(-ago), Previous: time.Now().Add(-time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	Put(t, conn, native.PresenceBucket, native.ReadServiceKey, value)
+}
+
+// Private writes the whole list of the private projects with its marker, as Dispatch does, and a delete marker for a
+// project that is public again.
 func Private(t testing.TB, conn *nats.Conn, projects ...string) {
 	t.Helper()
 	prefix := "$KV." + bus.PrivateProjectsBucket + "."
@@ -282,3 +296,6 @@ func Private(t testing.TB, conn *nats.Conn, projects ...string) {
 		t.Fatal(err)
 	}
 }
+
+// Synced is a value of the marker that Dispatch writes when the list is whole.
+func Synced() []byte { return []byte(time.Now().UTC().Format(time.RFC3339Nano)) }

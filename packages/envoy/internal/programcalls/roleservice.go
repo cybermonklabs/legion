@@ -362,7 +362,7 @@ func (h roleHolder) seen() *int64 {
 
 func (f *Front) readHolders(ctx context.Context) (map[string][]string, error) {
 	for range roleListReads {
-		holders, whole, err := f.roles.allHolders(ctx)
+		all, whole, err := f.roles.allHolders(ctx)
 		if err != nil {
 			f.logger.Warn("listener could not read who holds the roles", slog.String("error", err.Error()))
 			return nil, err
@@ -370,9 +370,21 @@ func (f *Front) readHolders(ctx context.Context) (map[string][]string, error) {
 		if !whole {
 			continue
 		}
-		held := map[string][]string{}
-		for _, holder := range holders {
-			held[holder.Session] = append(held[holder.Session], contracts.RoleClaimKey(holder.Project, holder.Role))
+		held, unread := map[string][]string{}, map[string]bool{}
+		for _, role := range all.Unreadable {
+			unread[contracts.RoleClaimKey(role.Project, role.Role)] = true
+		}
+		for _, holder := range all.Holders {
+			key := contracts.RoleClaimKey(holder.Project, holder.Role)
+			held[holder.Session] = append(held[holder.Session], key)
+			delete(unread, key)
+		}
+		for session, keys := range f.holders.newest() {
+			for _, key := range keys {
+				if unread[key] {
+					held[session] = append(held[session], key)
+				}
+			}
 		}
 		for _, keys := range held {
 			slices.Sort(keys)
@@ -382,22 +394,21 @@ func (f *Front) readHolders(ctx context.Context) (map[string][]string, error) {
 	return nil, f.roles.later("", 0, "the groups of roles changed their side during each read of who holds a role")
 }
 
-func (s *roleService) allHolders(ctx context.Context) (holders []native.RoleHeldBy, whole bool, err error) {
-	first, err := s.page(ctx, "")
-	for page := first; ; {
+func (s *roleService) allHolders(ctx context.Context) (all native.RoleHoldersAnswer, whole bool, err error) {
+	all, err = s.page(ctx, "")
+	for page := all; ; {
 		switch {
 		case err != nil:
-			return nil, false, s.silent("", err)
+			return all, false, s.silent("", err)
 		case page.Result != native.RoleHoldersResultPage:
-			return nil, false, s.later("", time.Duration(page.RetryAfterMs)*time.Millisecond, "it cannot list the held roles now")
-		case page.Small != first.Small, page.Rest != first.Rest, page.ListenerServesAll != first.ListenerServesAll:
-			return nil, false, nil
-		}
-		holders = append(holders, page.Holders...)
-		if page.Next == "" {
-			return holders, true, nil
+			return all, false, s.later("", time.Duration(page.RetryAfterMs)*time.Millisecond, "it cannot list the held roles now")
+		case page.Small != all.Small, page.Rest != all.Rest, page.ListenerServesAll != all.ListenerServesAll:
+			return all, false, nil
+		case page.Next == "":
+			return all, true, nil
 		}
 		page, err = s.page(ctx, page.Next)
+		all.Holders, all.Unreadable = append(all.Holders, page.Holders...), append(all.Unreadable, page.Unreadable...)
 	}
 }
 

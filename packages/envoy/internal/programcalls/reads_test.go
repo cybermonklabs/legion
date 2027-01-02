@@ -345,6 +345,46 @@ func TestTheHeldRolesAreReadOnceInTenSeconds(t *testing.T) {
 	require.Equal(t, 2, h.roles.asked(native.RoleHoldersVerb))
 }
 
+func TestARoleWhoseLeaseCannotBeReadStaysWithItsLastKnownHolder(t *testing.T) {
+	h := newHub(t)
+	h.heard()
+	h.privateProjects()
+	for _, session := range []string{"ses_a", "ses_b"} {
+		h.follows(session, nil)
+		h.runs(session, session)
+	}
+	now := clocktest.New(time.Now())
+	h.open(func(config *Config) { config.Clock = now })
+	holders := func() map[string][]string {
+		t.Helper()
+		got := h.get(script, sessionsRoute)
+		require.Equal(t, http.StatusOK, got.status, got.body)
+		var rows []said
+		require.NoError(t, json.Unmarshal([]byte(got.body), &rows), got.body)
+		held := map[string][]string{}
+		for _, row := range rows {
+			held[row.SessionID] = row.Roles
+		}
+		now.Advance(sharedServes)
+		return held
+	}
+	triage := []string{contracts.RoleClaimKey("CORE", "triage")}
+
+	onTwoPages := []string{contracts.RoleClaimKey("CORE", "build"), contracts.RoleClaimKey("CORE", "deploy")}
+
+	h.roles.holds("ses_a", "CORE", "triage", native.HolderLive)
+	h.roles.holds("ses_b", "CORE", "build", native.HolderLive)
+	h.roles.holds("ses_b", "CORE", "deploy", native.HolderLive)
+	require.Equal(t, map[string][]string{"ses_a": triage, "ses_b": onTwoPages}, holders())
+	h.roles.cannotRead(native.RoleName{Project: "CORE", Role: "review"}, native.RoleName{Project: "CORE", Role: "triage"})
+	for range 2 {
+		require.Equal(t, map[string][]string{"ses_a": triage, "ses_b": onTwoPages}, holders())
+	}
+	h.roles.cannotRead()
+	h.roles.holds("ses_b", "CORE", "triage", native.HolderLive)
+	require.Equal(t, map[string][]string{"ses_a": {}, "ses_b": append(onTwoPages, triage...)}, holders())
+}
+
 func TestAFailedReadOfTheHeldRolesIsAskedAgainAtOnce(t *testing.T) {
 	h := newHub(t)
 	h.heard()

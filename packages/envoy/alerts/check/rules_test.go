@@ -26,12 +26,13 @@ import (
 )
 
 var (
-	rulesFile     = filepath.Join("..", "delivery.rules.yaml")
-	ruleTestsFile = filepath.Join("..", "delivery.rules.test.yaml")
-	probeSeries   = filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt")
-	catchupSeries = filepath.Join("..", "..", "cmd", "catchup", "testdata", "served-series.txt")
-	fanoutSeries  = filepath.Join("..", "..", "cmd", "fanout", "testdata", "served-series.txt")
-	ciTools       = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
+	rulesFile      = filepath.Join("..", "delivery.rules.yaml")
+	ruleTestsFile  = filepath.Join("..", "delivery.rules.test.yaml")
+	probeSeries    = filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt")
+	catchupSeries  = filepath.Join("..", "..", "cmd", "catchup", "testdata", "served-series.txt")
+	roleSeries     = filepath.Join("..", "..", "internal", "roleservice", "server", "testdata", "served-series.txt")
+	fanoutSeries   = filepath.Join("..", "..", "cmd", "fanout", "testdata", "served-series.txt")
+	ciTools        = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
 )
 
 var deploymentSeries = []string{"kube_deployment_spec_replicas", "kube_deployment_status_replicas_available"}
@@ -45,6 +46,7 @@ const evaluationInterval = 30 * time.Second
 var scrapeIntervals = map[string]time.Duration{
 	"probe":          10 * time.Second,
 	"read service":   30 * time.Second,
+	"role service":   time.Minute,
 	"fan-out":        30 * time.Second,
 	kubeStateMetrics: 30 * time.Second,
 }
@@ -100,7 +102,8 @@ func servedSeries(t *testing.T) map[string]*servedBy {
 	}
 	for _, list := range []servedBy{
 		{program: "probe", file: probeSeries},
-		{program: "read service", file: catchupSeries}, {program: "fan-out", file: fanoutSeries},
+		{program: "read service", file: catchupSeries}, {program: "role service", file: roleSeries},
+		{program: "fan-out", file: fanoutSeries},
 	} {
 		raw, err := os.ReadFile(list.file)
 		if err != nil {
@@ -167,7 +170,7 @@ func selectorProblems(rule string, vs *parser.VectorSelector, served map[string]
 	case !named:
 		return []string{fmt.Sprintf("%s: the selector %s names its series by other than exactly one %s matcher, an equality", rule, vs, labels.MetricName)}
 	case !ok:
-		return []string{fmt.Sprintf("%s: it names the series %s, which none of the probe (%s), the read service (%s) and fan-out (%s) serves", rule, name, probeSeries, catchupSeries, fanoutSeries)}
+		return []string{fmt.Sprintf("%s: it names the series %s, which none of the probe (%s), the read service (%s), the role service (%s) and fan-out (%s) serves", rule, name, probeSeries, catchupSeries, roleSeries, fanoutSeries)}
 	case slices.Contains(deploymentSeries, name):
 		return deploymentProblems(rule, vs, name)
 	}
@@ -207,7 +210,7 @@ func matcherProblems(rule string, vs *parser.VectorSelector, name string, by *se
 }
 
 // Each series a rule's expression names, by exactly one __name__ matcher of its selector, an
-// equality, is one the probe, the read service or fan-out serves, or
+// equality, is one the probe, the read service, the role service or fan-out serves, or
 // one that kube-state-metrics serves of a Deployment (deploymentSeries). Each value a label matcher
 // of it selects or excludes is that label's value on a sample the program's list holds for the series,
 // from its scrape, where a sample without the label reads "", and each rule's thresholds are its

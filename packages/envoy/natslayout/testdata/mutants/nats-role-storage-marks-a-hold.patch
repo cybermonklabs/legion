@@ -4,12 +4,26 @@
 # must fail: TestTheRoleServicesStorageWorksAcrossTheAccounts/containment/mail
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -141,7 +141,7 @@
+@@ -145,7 +145,7 @@
  		family(native.RoleMailboxPrefix+"*.*.*.>", writerRoleStorage, writerRoleMove),
  		family(native.RoleMailboxPrefix+"*."+roleCutoffs, writerRoleMove),
- 		family(bus.RoleMailboxHoldBarrier, writerHeldOperator, writerStoreOperator),
+ 		family(levelFourRoleBarrier, writerHeldOperator, writerStoreOperator),
 -		family(native.RoleMailboxPrefix+"*.hold.barrier", writerHeldOperator, writerStoreOperator),
 +		family(native.RoleMailboxPrefix+"*.hold.barrier", writerRoleStorage, writerHeldOperator, writerStoreOperator),
  		family(kvSubjects+native.PresenceBucket+".>", writerCatchupStore, writerHeldOperator, writerStoreOperator),
  		family(kvSubjects+native.PresenceBucket+"."+native.ReadServiceKey, writerCatchupStore, writerHeldOperator, writerStoreOperator),
  		family(kvSubjects+native.PresenceBucket+"._listeners", writerHeldOperator, writerStoreOperator),
+--- a/packages/envoy/natsgrant/role_storage.go
++++ b/packages/envoy/natsgrant/role_storage.go
+@@ -66,9 +66,8 @@
+ 		LoginSubject,
+ 	)
+ 	return built(Permissions{
+-		Publish:     publish,
+-		Subscribe:   []string{RoleStorageInbox + ".>"},
+-		PublishDeny: RoleMailBarriers(),
++		Publish:   publish,
++		Subscribe: []string{RoleStorageInbox + ".>"},
+ 	})
+ }
+ 

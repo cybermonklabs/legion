@@ -352,6 +352,7 @@ type roleServiceFake struct {
 	mu      sync.Mutex
 	held    []native.RoleHeldBy
 	states  map[string]native.HolderState
+	unread  []native.RoleName
 	nobody  native.LeaseResult
 	answer  native.RoleSendAnswer
 	garbled bool
@@ -374,7 +375,7 @@ func startRoleService(t *testing.T, conn *nats.Conn) *roleServiceFake {
 func (s *roleServiceFake) holds(session, project, role string, state native.HolderState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.held = append(s.held, native.RoleHeldBy{
+	s.held = append(slices.DeleteFunc(s.held, func(held native.RoleHeldBy) bool { return held.Project == project && held.Role == role }), native.RoleHeldBy{
 		HeldRole: native.HeldRole{Role: role, Project: project, HolderEpoch: 3}, Session: session, ClientInstanceID: session + "-1",
 	})
 	slices.SortFunc(s.held, func(a, b native.RoleHeldBy) int {
@@ -405,6 +406,12 @@ func (s *roleServiceFake) saysOfARoleThatNobodyHolds(result native.LeaseResult) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.nobody = result
+}
+
+func (s *roleServiceFake) cannotRead(roles ...native.RoleName) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unread = roles
 }
 
 func (s *roleServiceFake) asked(verb string) int {
@@ -462,10 +469,23 @@ func (s *roleServiceFake) answerTo(verb string, question *nats.Msg) ([]byte, err
 	}
 	switch verb {
 	case native.RoleHoldersVerb:
-		side := native.RoleGroupState{Side: native.RoleGroupSideService, Number: 1}
-		return native.EncodeRoleHoldersAnswer(native.RoleHoldersAnswer{
-			Result: native.RoleHoldersResultPage, Small: side, Rest: side, Holders: s.held,
+		asked, err := native.DecodeRoleHoldersRequest(question.Data)
+		if err != nil {
+			return nil, err
+		}
+		keyOf := func(held native.RoleHeldBy) string { return contracts.RoleClaimKey(held.Project, held.Role) }
+		readable := slices.DeleteFunc(slices.Clone(s.held), func(held native.RoleHeldBy) bool {
+			return slices.Contains(s.unread, native.RoleName{Project: held.Project, Role: held.Role})
 		})
+		rest := readable[1+slices.IndexFunc(readable, func(held native.RoleHeldBy) bool { return keyOf(held) == asked.After }):]
+		side := native.RoleGroupState{Side: native.RoleGroupSideService, Number: 1}
+		page := native.RoleHoldersAnswer{
+			Result: native.RoleHoldersResultPage, Small: side, Rest: side, Unreadable: s.unread, Holders: rest[:min(1, len(rest))],
+		}
+		if len(rest) > 1 {
+			page.Next = keyOf(rest[0])
+		}
+		return native.EncodeRoleHoldersAnswer(page)
 	case native.RoleCallVerbRead:
 		asked, err := native.DecodeRoleLeaseReadRequest(question.Data)
 		if err != nil {

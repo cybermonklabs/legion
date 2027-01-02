@@ -52,7 +52,7 @@ func eachActAfterAStop(t *testing.T, connection string) {
 	admin, err := testnats.ConnectSeed(t, living, p.adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
-	p.admin, holder.conn = admin, connect(t, living, holder.credential, holder.inbox)
+	p.admin, holder.conn = admin, connect(t, living, holder.credential)
 	mail, item := p.mailboxes(t), p.open.message(held)
 
 	answers := make(map[string]string)
