@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -81,7 +83,8 @@ func readSealedTestFacts(t *testing.T, dsn string) map[string]string {
 // TestASealedDumpRestoresTheSameDatabaseAsItsDirectory restores one dump of a Dispatch database from
 // its directory and from its sealed objects, each of whose ranges breaks once, and compares the two
 // databases: each table's row count and the checksum of its whole rows, and each sequence, index,
-// constraint and trigger. Each keeps the source's projects, a private one too, in the form that
+// constraint and trigger. The sealed restore brings the largest table's rows over more than one session,
+// and a small table's over one. Each keeps the source's projects, a private one too, in the form that
 // -public-projects takes, and neither a later shift of their times nor a second write changes them.
 func TestASealedDumpRestoresTheSameDatabaseAsItsDirectory(t *testing.T) {
 	t.Parallel()
@@ -144,6 +147,18 @@ func TestASealedDumpRestoresTheSameDatabaseAsItsDirectory(t *testing.T) {
 			t.Errorf("%s is %q, want it to start with %q", name, got[name], start)
 		}
 	}
+	conn, err := pgx.Connect(t.Context(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	var large, small int
+	if err := conn.QueryRow(t.Context(), `select (select count(distinct xmin::text) from sealed_notes), (select count(distinct xmin::text) from sealed_small_5)`).Scan(&large, &small); err != nil {
+		t.Fatal(err)
+	}
+	if large < 2 || small != 1 {
+		t.Errorf("the rows of sealed_notes came over %d sessions and those of sealed_small_5 over %d, want more than one and one", large, small)
+	}
 	record, recorded := sealedTestSource(t, target)
 	if !recorded || record.Kind != copySourceDump || record.DumpPrefix != sealedTestPrefix || record.ManifestSHA256 != sealed.ManifestSHA256 {
 		t.Errorf("the source record is %+v (recorded %t), want the dump of %s", record, recorded, sealedTestPrefix)
@@ -175,6 +190,61 @@ func TestASealedDumpRestoresTheSameDatabaseAsItsDirectory(t *testing.T) {
 			}
 			requireRestoreProjectsWrittenOnce(t, conn, projects, snapshot)
 		})
+	}
+}
+
+// TestASplitTableIsTakenWholeOrTheRestoreEnds gives copySplit the text that pg_restore writes for one table. A text
+// that ends early, a pg_restore that fails after its last row and a row that the server refuses leave no row
+// behind, and a row that the server leaves out is counted.
+func TestASplitTableIsTakenWholeOrTheRestoreEnds(t *testing.T) {
+	t.Parallel()
+	conn, err := pgx.Connect(t.Context(), restoreTestTarget(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	for _, statement := range []string{
+		`create table split_rows (id integer, title text)`,
+		`create function split_leaves_out() returns trigger language plpgsql as 'begin if new.id = 7 then return null; end if; return new; end'`,
+		`create trigger split_left_out before insert on split_rows for each row execute function split_leaves_out()`,
+	} {
+		if _, err := conn.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	const (
+		settings = "--\n-- PostgreSQL database dump\n--\n\n\\restrict token\n\nSET row_security = off;\nSELECT pg_catalog.set_config('search_path', '', false);\n\n"
+		start    = settings + "COPY public.split_rows (id, title) FROM stdin;\n"
+		end      = "\\.\n\n\n\\unrestrict token\n\n"
+	)
+	for _, tc := range []struct {
+		name, text string
+		fails      error
+		want       string
+		kept       int
+	}{
+		{"a whole text", start + "1\tone\n2\t\\N\n3\ttwo\\nlines\n" + end, nil, "", 3},
+		{"no COPY", settings, nil, "pg_restore's text ends before its rows", 0},
+		{"no end mark", start + "1\tone\n2\ttwo\n", nil, "pg_restore's text ends within its rows", 0},
+		{"pg_restore fails after its last row", start + "1\tone\n" + end, errors.New("exit status 1"), "exit status 1", 0},
+		{"a row that the server refuses", start + "1\tone\n" + sealedTestRow + "\ttwo\n" + end, nil, "database error (SQLSTATE 22P02) at COPY split_rows, line 2, column id", 0},
+		{"a row that the server leaves out", start + "1\tone\n7\tseven\n" + end, nil, "pg_restore gave 2 rows, and the target took 1", 1},
+	} {
+		text := io.Reader(strings.NewReader(tc.text))
+		if tc.fails != nil {
+			text = io.MultiReader(text, iotest.ErrReader(tc.fails))
+		}
+		err := copySplit(t.Context(), conn.Config(), text)
+		if (err == nil) != (tc.want == "") || !strings.Contains(fmt.Sprint(err), tc.want) || strings.Contains(fmt.Sprint(err), sealedTestRow) {
+			t.Errorf("%s gives %v, want %q and no text of a row", tc.name, err, tc.want)
+		}
+		var kept int
+		if err := conn.QueryRow(t.Context(), `with gone as (delete from split_rows returning 1) select count(*) from gone`).Scan(&kept); err != nil {
+			t.Fatal(err)
+		}
+		if kept != tc.kept {
+			t.Errorf("%s leaves %d rows, want %d", tc.name, kept, tc.kept)
+		}
 	}
 }
 
