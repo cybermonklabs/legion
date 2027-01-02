@@ -788,16 +788,16 @@ describe("createCodexDelivery", () => {
     const contents = async (): Promise<readonly string[]> =>
       (await waitingItems(directory)).map(({ item }) => item.content)
 
-    await tell("the listener does not answer", "listener")
+    await tell("no place answers", "places")
     await tell("the file is damaged", "records")
     await tell("the file is gone", "records")
-    expect(await contents()).toEqual(["the listener does not answer", "the file is gone"])
+    expect(await contents()).toEqual(["no place answers", "the file is gone"])
     await tell("the records answer", "records", true)
-    expect(await contents()).toEqual(["the listener does not answer"])
+    expect(await contents()).toEqual(["no place answers"])
 
     expect(await takeInbox(directory, "hook")).toHaveLength(1)
-    await tell("the listener answers", "listener", true)
-    expect(await contents()).toEqual(["the listener answers"])
+    await tell("the places answer", "places", true)
+    expect(await contents()).toEqual(["the places answer"])
     delivery.stop()
   })
 

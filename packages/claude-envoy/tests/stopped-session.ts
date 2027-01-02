@@ -235,7 +235,7 @@ export class Machine {
 type SavedBatch = Parameters<DeliveryRecords["append"]>[1]
 
 interface Opening {
-  refuses: "nothing" | "saves" | "everything"
+  refuses: "nothing" | "reads" | "saves" | "everything"
   beforeSave?: (batch: SavedBatch) => Promise<void>
 }
 
@@ -251,7 +251,7 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
       return refused.includes(opening.refuses) ? down : await call(...args)
     }
   const saves = ["saves", "everything"] as const
-  const reads = ["everything"] as const
+  const reads = ["reads", "everything"] as const
   return {
     capability: records.capability,
     read: unless(reads, records.read),
@@ -683,8 +683,7 @@ export async function claudeProcess(
   const { envoy = new StandInEnvoy() } = options
   const openings: Opening[] = []
   const store = storeCalls()
-  let refusesOpening = false
-  let refusedOpenings = 0
+  let refusedSession: string | undefined
   let openingHeld: () => Promise<void> = async () => undefined
   let lockTried: () => void = () => undefined
   const shared = {
@@ -704,8 +703,7 @@ export async function claudeProcess(
         file: (sessionId) => claudeHostRecordsFile(machine.configDir, sessionId),
         async open({ binding, listenerTopics, steps }) {
           await openingHeld()
-          if (refusesOpening) {
-            refusedOpenings += 1
+          if (binding.sessionId === refusedSession) {
             return { kind: "unavailable", reason: "the records' store did not open" }
           }
           const { configDir } = machine
@@ -817,6 +815,9 @@ export async function claudeProcess(
       }
       return { reached: reached.promise, letIn: letIn.resolve }
     },
+    refuseOpeningOf(session: string) {
+      refusedSession = session
+    },
     async lockRecords() {
       const taken = Promise.withResolvers<void>()
       const held = Promise.withResolvers<void>()
@@ -893,11 +894,6 @@ export async function claudeProcess(
     async leaveAndReturn(): Promise<void> {
       await live.leave()
       await live.comeBack()
-    },
-    async leaveWithoutRecords(): Promise<void> {
-      refusesOpening = true
-      await writeSessionHandoff(handoff, ELSEWHERE)
-      await until("the next session's records to stay closed", () => refusedOpenings > 0)
     },
     async kill(): Promise<void> {
       const stores = [...running.values()]

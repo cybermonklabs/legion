@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises"
 import { legacyAgentSubject } from "@legion/contracts"
 import { digestOfWords } from "@legion/envoy-client/host/identity"
 import type { HostRecord } from "@legion/envoy-client/host/records"
+import { systemClock } from "@legion/envoy-client/native/clock"
 import { until } from "@legion/test-fixtures/wait"
 import { type ClaudeHostRecords, createClaudeHostRecords } from "../src/claude-host-records"
 import {
@@ -15,6 +16,7 @@ import { agentMailTo } from "./agent-mail"
 import { useScratchState } from "./channel-session-harness"
 import { agentMail, type NativeRun, startNative, wordsOf } from "./native-session"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { StandInEnvoy } from "./stand-in-envoy"
 import { claudeProcess, ELSEWHERE, type Machine, SESSION } from "./stopped-session"
 
 isolatePaneEnvironment()
@@ -22,6 +24,7 @@ isolatePaneEnvironment()
 const OTHER = "77777777-7777-4777-8777-777777777777"
 const CARDS = Array.from({ length: 10 }, (_, index) => `card-${index}`)
 const SAVED = CARDS.slice(0, 2)
+const TIMES_FASTER = 10
 
 async function shownIn(machine: Machine, session: string): Promise<readonly string[]> {
   return (await machine.texts(session)).flatMap((text) =>
@@ -32,8 +35,8 @@ async function shownIn(machine: Machine, session: string): Promise<readonly stri
 const savedIn = async (machine: Machine, session: string): Promise<readonly string[]> =>
   (await machine.owed(session)).map(({ identity }) => identity.eventId ?? "")
 
-async function tenCards() {
-  const run = await startNative()
+async function tenCards(options: Parameters<typeof startNative>[0] = {}) {
+  const run = await startNative(options)
   run.process.harness("took it and lost its row")
   const words = CARDS.map((name, index) =>
     run.envoy.library.give(`m-${index}`, agentMail(name)).catch(() => "refused"),
@@ -128,11 +131,9 @@ test.each([
     const run = await tenCards()
     const { machine, process } = run
     await writeFile(machine.transcript(OTHER), "")
-    const opening = process.holdOpening()
+    process.refuseOpeningOf(ELSEWHERE)
     await process.change(ELSEWHERE, "clear")
-    await opening.reached
-    await process.change(next, "resume")
-    await opens(run, next, async () => opening.letIn())
+    await resumes(run, next)
     expect(await givesNewer(run, next)).toBe("handled")
     expect(await shownIn(machine, next)).toEqual([...shown, "newer"])
     expect(await shownIn(machine, ELSEWHERE)).toEqual([])
@@ -141,9 +142,14 @@ test.each([
 )
 
 test("an old record that no longer answers holds up the new session's mail for some seconds only", async () => {
-  const run = await tenCards()
+  const envoy = new StandInEnvoy()
+  envoy.clock = {
+    now: systemClock.now,
+    setTimer: (ms, run) => systemClock.setTimer(ms / TIMES_FASTER, run),
+  }
+  const run = await tenCards({ envoy })
   const { machine, process } = run
-  const comesBack = process.refuses("everything")
+  const comesBack = process.refuses("reads")
   await clears(run)
   expect(await givesNewer(run, ELSEWHERE)).toBe("handled")
   expect(await shownIn(machine, ELSEWHERE)).toEqual(["newer"])

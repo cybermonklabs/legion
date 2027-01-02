@@ -16,7 +16,6 @@ import {
   discardWaiting,
   HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
-  putGapLine,
   putInbox,
 } from "../src/codex/codex-inbox"
 import { processStarted } from "../src/codex/codex-process-reads"
@@ -353,7 +352,7 @@ test("cleanup keeps shell output and missed notices across a killed prompt hook"
   const own = codexInboxDirectory(data, SOURCE)
   const input = { transcript_path: source.path }
   await putInbox(own, { content: "shell before cleanup", status: true, shell: true })
-  await putGapLine(own, "lost-before", "notice before cleanup")
+  await putInbox(own, { content: "notice before cleanup", status: true, retentionGap: true })
   await putInbox(own, UNAVAILABLE)
   expect(await discardWaiting(own)).toBe(1)
   await killBeforeOutput("prompt", data, input, async () => {

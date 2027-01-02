@@ -1,4 +1,5 @@
 import { appendFileSync } from "node:fs"
+import { setTimeout as delay } from "node:timers/promises"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { NativeBuild } from "@legion/envoy-client/host/native-build"
 import type {
@@ -204,7 +205,10 @@ export interface NativeAnswer {
 class RecordedLibrary extends StandInLibrary {
   override async close(): Promise<void> {
     note({ kind: "closed", process: this.options.process, session: this.options.session })
-    await super.close()
+    const closed = super.close().then(() => "closed" as const)
+    await this.closesAfter
+    while ((await Promise.race([closed, delay(STEP_MS)])) !== "closed")
+      await clock.runUntil(clock.now() + STEP_MS)
   }
 }
 

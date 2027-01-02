@@ -1028,44 +1028,6 @@ test("a person's message whose hook ended without its note reaches the running t
   expect(run.recorded()).toMatchObject([{ attempt: 1, kind: "conversation" }])
 })
 
-const REFUSED_ANSWER = "Dispatch did not store the outcome of this command"
-
-async function withRefusedAnswer() {
-  const run = openConversation(THREAD)
-  const journal = run.rollout({ made: 1 })
-  journal.append(turnStarted, toolCallRow())
-  run.dispatch.refusesReplies = { status: 403, code: "FORBIDDEN" }
-  await run.start(journal)
-  run.send(run.person("019c0000-0000-7000-8000-000000000001", "/compact"))
-  return { run, journal }
-}
-
-test("a notice whose hook ended without its note is told again, and no more once its row is there", async () => {
-  const { run, journal } = await withRefusedAnswer()
-  expect(await run.postToolUse()).toContain(REFUSED_ANSWER)
-  rmSync(join(codexInboxDirectory(run.state, THREAD), "finished"), { recursive: true })
-  const context = await run.postToolUse()
-  expect(context).toContain(REFUSED_ANSWER)
-  journal.append(hookContextRow(context))
-
-  await run.kill()
-  await run.start(journal)
-  run.send(run.mail("evt-after", "The branch is merged."))
-  const next = await run.postToolUse()
-  expect(next).toContain("The branch is merged.")
-  expect(next).not.toContain(REFUSED_ANSWER)
-  expect(run.queuedRuns()).toBe(0)
-})
-
-test("a notice whose finished hook's output Codex dropped is told again in the next turn", async () => {
-  const { run, journal } = await withRefusedAnswer()
-  expect(await run.postToolUse()).toContain(REFUSED_ANSWER)
-  journal.append(turnEnded)
-  journal.append(turnStarted, toolCallRow())
-  expect(await run.postToolUse()).toContain(REFUSED_ANSWER)
-  expect(run.queuedRuns()).toBe(0)
-})
-
 test("a card that comes again after only the server started again shows once, by the row of its first hook", async () => {
   const run = openConversation(THREAD)
   const journal = run.rollout({ made: 1 })

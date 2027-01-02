@@ -67,6 +67,7 @@ export type { TokenPathRequest } from "./transport-path";
 const END_WITHIN_MS = 5_000;
 const CLAIM_WITHIN_MS = 5_000;
 const MOVE_WITHIN_MS = 10_000;
+const READ_WITHIN_MS = 5_000;
 
 type SignIn = SessionMailOpening["signIn"];
 type Start = TransportFactoryInput<undefined>;
@@ -309,13 +310,17 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     },
   });
 
-  const settlesWithin = async (work: Promise<unknown>, ms: number): Promise<boolean> => {
-    const { promise, resolve } = Promise.withResolvers<false>();
-    const cancel = clock.setTimer(ms, () => resolve(false));
-    const isSettled = await Promise.race([work.then(() => true), promise, closing.promise]);
-    cancel();
-    return isSettled;
+  const within = async <T>(work: Promise<T>, ms: number): Promise<T | undefined> => {
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+    const cancel = clock.setTimer(ms, () => resolve(undefined));
+    try {
+      return await Promise.race([work, promise]);
+    } finally {
+      cancel();
+    }
   };
+  const settlesWithin = async (work: Promise<unknown>, ms: number): Promise<boolean> =>
+    (await within(Promise.race([work.then(() => true), closing.promise]), ms)) ?? false;
   const chainOf = async (
     session: SessionTransport,
     held: SessionTransport
@@ -622,7 +627,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     },
     async chain() {
       if (leaving !== undefined) await settlesWithin(leaving, MOVE_WITHIN_MS);
-      const view = await setup.view().catch((error: unknown) => {
+      const view = await within(setup.view(), READ_WITHIN_MS).catch((error: unknown) => {
         warn("the record of a session that another one replaces was not read", error);
         return undefined;
       });

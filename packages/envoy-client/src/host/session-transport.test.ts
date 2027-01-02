@@ -1088,6 +1088,31 @@ describe("a session that another one replaces", () => {
     await next.transport.close();
   });
 
+  test("a session whose record gives no answer holds the new one back for five seconds, and is named", async () => {
+    let isSilent = false;
+    const between = new NextWorld();
+    const records = between.relayRecords();
+    const silent = new Promise<never>(() => undefined);
+    const desk = await replace(
+      await open(),
+      { view: () => (isSilent ? silent : records.view()) },
+      "native",
+      between
+    );
+    isSilent = true;
+    const world = new ProtoWorld();
+    const next = await replace(desk, {}, "native", world);
+    await between.pass(4_000);
+    expect(next.requests).toEqual([]);
+    await between.pass(2_000);
+    await world.settle();
+    expect(next.requests).toEqual([
+      { paths: ["native"], replaces: [between.binding.sessionId, SESSION] },
+    ]);
+    await next.transport.close();
+    await desk.transport.close();
+  });
+
   test("a session that an ended process left is named before the token is asked for, with what its record says, and is not saved twice", async () => {
     const saved = {
       topics: ["alerts"],

@@ -30,7 +30,7 @@ test("a stopped hook returns its status line to the same thread until another ho
   const journal = run.rollout({ made: 1 })
   const directory = codexInboxDirectory(run.state, THREAD)
   await run.start(journal)
-  await putInbox(directory, { status: true, content: "First status" })
+  await putInbox(directory, { status: true, shell: true, content: "First status" })
   const hook = Bun.spawn(["cat"], { stdin: "pipe", stdout: "ignore" })
   try {
     const take = {

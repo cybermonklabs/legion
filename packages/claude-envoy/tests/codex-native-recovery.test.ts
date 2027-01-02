@@ -8,6 +8,7 @@ import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { agentMailTo, wordsOf } from "./agent-mail"
 import {
   cardTo,
+  during,
   type Given,
   give,
   NATIVE_ROW_MS,
@@ -42,7 +43,7 @@ async function moveToOldPath(run: NativeRun): Promise<void> {
 
 async function startOnNative(run: NativeRun, journal: Rollout): Promise<Given> {
   await run.kill()
-  await run.start(journal)
+  await run.start(journal, { preload: run.clockAhead() })
   return give(run, THREAD, "m-1", raw)
 }
 
@@ -54,7 +55,7 @@ test("a card that waits for the hook when the session leaves the native path goe
   const given = give(run, THREAD, "m-1", raw)
   await run.until("the card to wait for the hook", () => run.waiting() === 1)
   await moveToOldPath(run)
-  expect(await given.word()).toBe("not-now")
+  expect(await during(run, "the card to go back", given.word())).toBe("not-now")
 
   const again = await startOnNative(run, journal)
   const context = await run.postToolUse()
@@ -65,7 +66,7 @@ test("a card that waits for the hook when the session leaves the native path goe
   expect(run.queuedRuns()).toBe(0)
 })
 
-test("a card that Codex's queue holds when the session leaves the native path is taken out of it, and shows once after its return", async () => {
+test("a card that Codex's queue holds when the session leaves the native path is taken out of it, and the next process shows it once as a possible repeat", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
   await run.start(journal)
@@ -73,13 +74,13 @@ test("a card that Codex's queue holds when the session leaves the native path is
   const queued = await run.nextRun()
   queued.end()
   await moveToOldPath(run)
-  expect(await given.word()).toBe("not-now")
+  expect(await during(run, "the card to go back", given.word())).toBe("not-now")
   expect(queued.waits()).toBe(false)
 
   const again = await startOnNative(run, journal)
   const shown = await runNext(run, journal)
   expect(shown.message).toContain(wordsOf(CARD))
-  expect(shown.message).not.toContain(MAY_BE_A_REPEAT)
+  expect(shown.message).toContain(MAY_BE_A_REPEAT)
   expect(await again.word()).toBe("handled")
   expect(run.queuedRuns()).toBe(2)
 })
@@ -94,11 +95,12 @@ test("a card that Codex's queue lets go only after the plugin stopped waiting go
   queued.end()
   const letAnswer = run.holdQueueRemovals()
   await moveToOldPath(run)
-  await run.until("the plugin to stop waiting for Codex", () =>
-    readFileSync(codexHostRecordsFile(run.state, THREAD), "utf8").includes('"hand-over"'),
-  )
+  await run.until("the plugin to stop waiting for Codex", async () => {
+    await run.native.look()
+    return readFileSync(codexHostRecordsFile(run.state, THREAD), "utf8").includes('"hand-over"')
+  })
   letAnswer()
-  expect(await given.word()).toBe("not-now")
+  expect(await during(run, "the card to go back", given.word())).toBe("not-now")
 
   const again = await startOnNative(run, journal)
   const shown = await runNext(run, journal)

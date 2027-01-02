@@ -42,7 +42,6 @@ export interface CodexInboxItem {
   readonly shell?: true
   readonly githubWithheld?: true
   readonly retentionGap?: true
-  readonly gapShown?: true
   readonly line?: StatusLine
   readonly cameBy?: CameBy
   readonly mayBeRepeat?: true
@@ -143,30 +142,6 @@ export async function hookTakeState(
   if (taken !== undefined) return taken
   if (await isThere(join(directory, "waiting", name))) return "waiting"
   return await takenBy(directory, name)
-}
-
-const gapName = (eventId: string): string => `0-retention-${inputDigest(eventId)}.json`
-
-export async function putGapLine(
-  directory: string,
-  eventId: string,
-  content: string,
-): Promise<void> {
-  const name = gapName(eventId)
-  if ((await hookTakeState(directory, name)) !== undefined) return
-  await putInbox(directory, { eventId, content, status: true, retentionGap: true }, name)
-}
-
-export async function gapLineShown(directory: string, eventId: string): Promise<boolean> {
-  const item = await readKeptFile(join(directory, TAKEN_DIRECTORY.hook, gapName(eventId)), asItem)
-  return item?.gapShown === true && item.eventId === eventId
-}
-
-export function statusLineShown(directory: string, name: string, item: CodexInboxItem): void {
-  if (item.retentionGap === true) {
-    writeRecord(join(directory, TAKEN_DIRECTORY.hook), name, { ...item, gapShown: true })
-  }
-  forgetHookTakes(directory, name)
 }
 
 export async function withdrawWaiting(directory: string, name: string): Promise<boolean> {
@@ -356,7 +331,7 @@ async function dropWhereOver(
   directory: string,
   { name, item: { line } }: NamedItem,
 ): Promise<boolean> {
-  if (line === undefined || line.of === "listener" || line.isOver) return false
+  if (line === undefined || line.isOver) return false
   const isEnd = (other: { readonly line: StatusLine }): boolean =>
     other.line.isOver && other.line.outage === line.outage
   const ends = (await outageLines(directory, "waiting", line)).filter(isEnd)
@@ -376,14 +351,6 @@ async function returnLostLines(directory: string): Promise<void> {
       const takes = await hookTakes(directory, lost.name)
       const ended = await Promise.all(takes.map(({ hook }) => hasProcessEnded(hook)))
       if (ended.length === 0 || !ended.every(Boolean)) continue
-      if (
-        lost.item.retentionGap &&
-        lost.item.eventId &&
-        (await gapLineShown(directory, lost.item.eventId))
-      ) {
-        forgetHookTakes(directory, lost.name)
-        continue
-      }
       if (!(await dropWhereOver(directory, lost))) retryHookTake(directory, lost.name)
     }
   } catch (error) {

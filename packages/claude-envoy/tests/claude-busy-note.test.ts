@@ -2,7 +2,6 @@ import { afterEach, expect, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
-import { readCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { projectRecords, type RecordView } from "@legion/envoy-client/host/records"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -377,10 +376,10 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     },
   }
   processes.add(process)
-  let given = 0
   const give = async (raw: string): Promise<void> => {
     await opened
-    const word = await envoy.library.give(`m-${++given}`, raw)
+    const { event_id } = JSON.parse(raw) as { readonly event_id: string }
+    const word = await envoy.library.give(`m-${event_id}`, raw)
     if (word !== "handled" && word !== "handled-before") throw new Error(`Envoy heard ${word}`)
   }
   const view = async (): Promise<RecordView> => {
@@ -544,13 +543,13 @@ test("of two equal messages, a row whose UUID was not saved goes to the one that
   await first.end()
 
   const second = busyProcess(at)
-  await Promise.all([second.send(SECOND).settled, second.send(FIRST).settled])
+  const both = [second.send(SECOND), second.send(FIRST)]
+  await Promise.all(both.map((sent) => sent.settled))
+  expect(both.map(({ state }) => state.done)).toEqual([true, true])
   const rows = await at.showing(WORDS)
   expect(rows).toHaveLength(2)
-  expect(rows.map(({ text }) => readCardMarks(text))).toEqual([undefined, undefined])
-  expect([await second.named(FIRST), await second.named(SECOND)]).toEqual(
-    rows.map(({ uuid }) => uuid),
-  )
+  expect(await second.named(FIRST)).toBe(rows[0]?.uuid)
+  expect(await second.named(SECOND)).not.toBe(rows[0]?.uuid)
   expect(await second.outcomes()).toEqual(["conversation", "conversation"])
 })
 
@@ -572,6 +571,7 @@ test("a message that was never written does not take the row of a later equal on
   const third = busyProcess(at)
   const both = [third.send(FIRST), third.send(SECOND)]
   await Promise.all(both.map((sent) => sent.settled))
+  expect(both.map(({ state }) => state.done)).toEqual([true, true])
   const rows = await at.showing(WORDS)
   expect(rows).toHaveLength(2)
   expect(await third.named(SECOND)).toBe(rows[0]?.uuid)
@@ -936,7 +936,7 @@ test.each([
   expect(await second.outcomes()).toEqual(["conversation", "conversation"])
 })
 
-test("a message that waited when a release without records ended shows once after the upgrade, as the person's own words", async () => {
+test("a message that waited when a release without records ended shows once after the upgrade", async () => {
   const at = await conversation()
   at.accepted.set(FIRST, WORDS)
   const stateDirectory = temp()
@@ -957,14 +957,12 @@ test("a message that waited when a release without records ended shows once afte
   expect((await takeOverClaudeRecords({ binding, records, stateDirectory })).kind).toBe("found")
 
   const running = busyProcess(at, ENTERS)
-  const sent = running.send(FIRST)
-  await until("the message to wait for the turn", () => running.prompts.length === 1)
-  expect(running.prompts[0]?.text).toBe(WORDS)
-  await running.prompts[0]?.enter()
-  await sent.settled
-  expect(await at.showing(WORDS)).toHaveLength(1)
-  await running.send(FIRST).settled
-  expect(running.prompts).toHaveLength(1)
+  for (let sends = 1; sends <= 2; sends += 1) {
+    const sent = running.send(FIRST)
+    await sent.settled
+    expect(sent.state.done).toBe(true)
+    expect(await at.showing(WORDS)).toHaveLength(1)
+  }
 })
 
 test("a message that waits for the running turn is not handled before its row, and holds back no later card", async () => {
@@ -1015,7 +1013,7 @@ test("a retry in the other mode that shows as a card while the first send waits 
   expect(await running.named(FIRST)).toBe(rows[1]?.uuid)
 })
 
-test("a process that ends while the message waits shows it once after the restart, as the person's own words", async () => {
+test("a process that ends while the message waits shows it once after the restart", async () => {
   const at = await conversation()
   const first = busyProcess(at, ENTERS)
   first.send(FIRST)
@@ -1025,9 +1023,6 @@ test("a process that ends while the message waits shows it once after the restar
 
   const second = busyProcess(at, ENTERS)
   const again = second.send(FIRST)
-  await until("the message to wait again", () => second.prompts.length === 1)
-  expect(second.prompts[0]?.text).toBe(WORDS)
-  await second.prompts[0]?.enter()
   await again.settled
   expect(again.state.done).toBe(true)
   expect(await at.showing(WORDS)).toHaveLength(1)
@@ -1065,7 +1060,7 @@ test("a process that ends between an entered message's row and its record does n
   expect(await at.showing(WORDS)).toHaveLength(1)
 })
 
-test("a process that ends once the UUID is saved, but not the row, still shows the message as the person's own words, and says that it may be a repeat", async () => {
+test("a process that ends once the UUID is saved, but not the row, still shows the message, and says that it may be a repeat", async () => {
   const at = await conversation()
   const cut = Promise.withResolvers<void>()
   const first = busyProcess(at, {
@@ -1084,19 +1079,15 @@ test("a process that ends once the UUID is saved, but not the row, still shows t
 
   const second = busyProcess(at, ENTERS)
   const again = second.send(FIRST)
-  await until("the message to wait again", () => second.prompts.length === 1)
-  expect(second.prompts[0]?.text).toBe(`${WORDS}\n${MAY_BE_A_REPEAT}`)
-  await second.prompts[0]?.enter()
   await again.settled
-  const rows = await at.showing(WORDS)
-  expect(rows).toHaveLength(1)
-  expect(await second.named(FIRST)).toBe(rows[0]?.uuid)
+  expect(again.state.done).toBe(true)
+  expect((await at.showing(WORDS)).map(saysRepeat)).toEqual([true])
   expect(await second.outcomes()).toEqual(["conversation"])
   await second.end()
 
   const third = busyProcess(at, ENTERS)
   await third.send(FIRST).settled
-  expect(third.prompts).toEqual([])
+  expect(await at.showing(WORDS)).toHaveLength(1)
 })
 
 test("a waiting message that an Escape drops becomes one row that names the user, and is handled by that row", async () => {
@@ -1232,6 +1223,11 @@ async function overARestart() {
   }
 }
 
+const timesTold = (rows: readonly StoredRow[], prompt: string): number => {
+  const text = rows.find(({ uuid }) => uuid === prompt)?.text ?? ""
+  return text.split("ship the release").length - 1
+}
+
 test.each(["once its turn has ended", "while the model's request is still open"] as const)(
   "a message whose line comes while the plugin's server is down, and that Envoy sends again %s, is in the next request once",
   async (when) => {
@@ -1264,14 +1260,11 @@ test.each(["once its turn has ended", "while the model's request is still open"]
     await until("the message to come again", () => host.writes() > 0)
     if (when === "while the model's request is still open") await ends()
     await until("the prompt of the next turn", () => host.waiting.length > 0)
-    await host.enters("prompt")
+    const prompt = await host.enters("prompt")
     await mod.run("turn.start", { text: "next", turnId: "next" })
     const rows = await at.showing(WORDS)
-    const inTheLine = rows.filter(({ uuid }) => uuid === line)
-    expect({ copies: rows.length, inTheLine: inTheLine.length }).toEqual({
-      copies: 1,
-      inTheLine: 0,
-    })
+    expect(timesTold(rows, prompt)).toBe(1)
+    expect(rows.map(({ uuid }) => uuid)).not.toContain(line)
     await mod.request("next")
     await again.settled
     expect(again.state.done).toBe(true)
@@ -1322,10 +1315,10 @@ test.each([
       await until("the message to come again", () => host.writes() > 0 || !host.isLinked())
       await host.ends(TURN)
     }
-    await until("the prompt of the next turn", () => host.waiting.length > 0 || !host.isLinked())
-    if (host.waiting.length > 0) await host.enters("prompt")
+    await until("the prompt of the next turn", () => host.waiting.length > 0)
+    const prompt = await host.enters("prompt")
     await mod.run("turn.start", { text: "next", turnId: "next" })
-    expect({ copies: (await at.showing(WORDS)).length }).toEqual({ copies: 1 })
+    expect(timesTold(await at.showing(WORDS), prompt)).toBe(1)
     await mod.request("next")
     await again.settled
     expect(again.state.done).toBe(true)
@@ -1433,6 +1426,13 @@ test.each([
       version,
       clock,
       beside: first,
+      async append({ message }) {
+        const uuid = crypto.randomUUID()
+        const text = claudeRowText(message.content)
+        await at.add(storedRow("2.1.358", "card", { sessionId, uuid, text }))
+        isShown = true
+        return { uuid, message: { ...message, isMeta: true, role: "user" } }
+      },
       async submit({ text }, { enters }) {
         const uuid = crypto.randomUUID()
         const said = await enters({ text, uuid })

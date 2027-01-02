@@ -1,6 +1,6 @@
 import type { NativePath, TokenPathRequest } from "@legion/envoy-client/host/session-transport"
 import type { DeliveryModes } from "@legion/envoy-client/host/transport-path"
-import { systemClock } from "@legion/envoy-client/native/clock"
+import { type NativeClock, systemClock } from "@legion/envoy-client/native/clock"
 import type { NatsServers } from "@legion/envoy-client/nats-connection"
 import type { NatsToken } from "@legion/envoy-client/nats-credential"
 import { NATIVE_SERVERS, pathToken } from "@legion/envoy-client/test/path-token"
@@ -19,6 +19,7 @@ export class StandInEnvoy {
   stream: ChannelConnection = NO_CONNECTION
   servers: NatsServers = NATIVE_SERVERS
   dial: ReturnType<typeof nativeDial> | undefined
+  clock: NativeClock | undefined
   #path: "native" | "legacy" = "native"
   #held: NatsToken | undefined
   #tokens = 0
@@ -53,7 +54,7 @@ export class StandInEnvoy {
     removalRequestsAndReports: true,
     servers: this.servers,
     harness,
-    clock: this.desk?.clock ?? systemClock,
+    clock: this.clock ?? this.desk?.clock ?? systemClock,
     deliveryModes: () => this.modes,
     useStream: (connection) => {
       this.stream = connection

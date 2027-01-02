@@ -14,7 +14,7 @@ import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { processRunning } from "@legion/test-fixtures/process-end"
 import { span } from "@legion/test-fixtures/wait"
-import { codexInboxDirectory, inboxContext, inboxDeliveries } from "../src/codex/codex-inbox"
+import { codexInboxDirectory, inboxContext } from "../src/codex/codex-inbox"
 import { QUEUE_RUN_MAX_MS } from "../src/codex/codex-run-claims"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
@@ -119,6 +119,7 @@ test.each(ANSWERED)(
       told: run.dispatch.replies.map(({ body }) => body["command_outcome"]),
       handled: run.completions().length,
     })
+    await run.until("the session to open its mail", run.subscribed)
     const frame = { ...made(run), storedAt: new Date().toISOString() }
     const sent = run.send(frame)
     if (once.queued > 0) {
@@ -127,6 +128,7 @@ test.each(ANSWERED)(
       journal.append(...inputRows(queued.message, queued.clientId))
     }
     await run.until("the message's answer", () => sent.isHandled())
+    await run.until("the record of its end", () => effects().handled === once.handled)
     expect(effects()).toEqual(once)
 
     expect(await run.relayOnce(frame)).toBe("done")
@@ -313,7 +315,7 @@ test("the lines of an outage start no turn and leave no record, and a restart th
   queued.end()
   journal.append(...inputRows(queued.message, queued.clientId))
   await run.until("the message's answer", () => sent.isHandled())
-  expect(run.waiting()).toBe(0)
+  expect(run.waiting()).toBe(1)
 
   await run.kill()
   await run.start(journal)
@@ -440,7 +442,7 @@ handles.sync = async function () {
   await run.end()
 })
 
-test("an outage during a turn leaves no notice in the hook, and only the message behind it is recorded", async () => {
+test("the line of an outage during a turn shows in the hook, and only the message behind it is recorded", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
   journal.append(turnStarted)
@@ -448,10 +450,9 @@ test("an outage during a turn leaves no notice in the hook, and only the message
   await run.silence()
   const asked = run.person(FIRST_SEND, "Ship it.")
   const sent = run.send(asked)
-  await run.until("the message to wait for the hook", () => run.waiting() === 1)
+  await run.until("the line and the message to wait for the hook", () => run.waiting() === 2)
   const context = await run.postToolUse()
-  expect(context).toMatch(/Ship it\.$/)
-  expect(context).not.toMatch(/Messages may not have reached/)
+  expect(context).toMatch(/Messages may not have reached[^]*Ship it\.$/)
   journal.append(hookContextRow(context))
   await run.until("the message's answer", () => sent.isHandled())
 
@@ -545,6 +546,7 @@ test.each([
 )
 
 test.each([
+  ["accept", "before it"],
   ["accept", "with its answer lost"],
   ["reply", "before it"],
   ["reply", "with its answer lost"],
@@ -562,16 +564,15 @@ test.each([
     run.dispatch.silent = true
     run.dispatch.refusesReplies = { status: 503, code: "UNAVAILABLE" }
     const waiting = run.send(asked)
+    const isAskedAgain = step === "accept" && at === "with its answer lost"
     await run.until("the command to wait for Dispatch", () =>
-      step === "accept"
-        ? waiting.isGivenBack()
-        : run.dispatch.refusedReplies.length > 0,
+      isAskedAgain ? waiting.isGivenBack() : run.dispatch.refusedReplies.length > 0,
     )
-    expect(waiting.isHandled()).toBe(false)
+    expect(run.completions()).toEqual([])
     run.dispatch.silent = false
     run.dispatch.refusesReplies = undefined
-    if (step === "accept") expect(await run.relay(asked)).toBe("done")
-    else await run.until("the saved answer to be stored", () => waiting.isHandled())
+    if (isAskedAgain) expect(await run.relay(asked)).toBe("done")
+    await run.until("the answer to be recorded", () => run.completions().length > 0)
     expect(run.queuedRuns()).toBe(0)
     expect(run.recorded()).toEqual([{ attempt: 1, kind: "answered-command" }])
     expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
@@ -599,7 +600,7 @@ test("the plugin's process does not end at its stop before an answer on its way 
   expect(run.recorded()).toEqual([{ attempt: 1, kind: "answered-command" }])
 })
 
-test("a message that showed as a card shows as a card again when its person sends it in the other mode", async () => {
+test("a message that showed as a card shows again when its person sends it in the other mode", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
   await run.start(journal)
@@ -613,30 +614,9 @@ test("a message that showed as a card shows as a card again when its person send
   await run.until("the message's answer", () => first.isHandled())
 
   run.send(run.person(FIRST_SEND, "Ship it.", { attempt: 2, mode: "aside" }))
-  const card = await run.nextRun()
-  card.end()
-  expect(card.message).toContain("Ship it.")
-  expect(card.message).not.toBe("Ship it.")
-})
-
-test("a command whose take never reached Dispatch shows as a card with its whole body, and nobody is told that it was refused", async () => {
-  const run = open(THREAD)
-  const journal = run.rollout({ made: 1 })
-  await run.start(journal)
-  const asked = run.person(FIRST_SEND, `/compact ${"word ".repeat(1_000)}and keep the plan`)
-  await run.killAt(asked, "accept", "before it")
-
-  await run.start(journal)
-  run.dispatch.silent = true
-  expect(await run.relayOnce(asked)).toBe("given back")
-  run.dispatch.silent = false
-  expect(await run.relayOnce(asked)).toBe("queued")
-  const card = await run.nextRun()
-  card.end()
-  expect(card.message).toContain("and keep the plan")
-  const { queued } = inboxDeliveries(codexInboxDirectory(join(run.root, "plugin-data"), THREAD))
-  expect(queued(card.message, card.clientId)).toMatchObject({ cardDispatchMessageId: FIRST_SEND })
-  expect(run.dispatch.replies).toEqual([])
+  const again = await run.nextRun()
+  again.end()
+  expect(again.message).toBe("Ship it.")
 })
 
 test("a /new outside a pod shows the next session no message that waits for the old one, and each is answered once, also after a resume", async () => {
@@ -752,9 +732,11 @@ test.each([
     await run.killAt(asked, "accept", at)
 
     await run.start(journal)
-    run.dispatch.silent = true
-    expect(await run.relayOnce(asked)).toBe("given back")
-    run.dispatch.silent = false
+    if (at !== "before it") {
+      run.dispatch.silent = true
+      expect(await run.relayOnce(asked)).toBe("given back")
+      run.dispatch.silent = false
+    }
     expect(await run.relay(asked)).toBe("done")
     expect(run.queuedRuns()).toBe(0)
     expect(run.recorded()).toEqual([{ attempt: 1, kind: "withdrawn" }])

@@ -4,7 +4,7 @@ import type { Unavailable } from "./records";
 const TOLD_AFTER_MS = 60_000;
 
 export interface StatusLine {
-  readonly of: "listener" | "places" | "records";
+  readonly of: "places" | "records";
   readonly session: string;
   readonly outage: number;
   readonly isOver: boolean;
