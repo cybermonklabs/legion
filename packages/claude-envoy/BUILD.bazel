@@ -311,6 +311,7 @@ _RECORD_TESTS = [
 
 _NATIVE_TESTS = [
     "tests/claude-native-mail.test.ts",
+    "tests/claude-native-moves.test.ts",
     "tests/claude-native-roles.test.ts",
     "tests/native-channel.test.ts",
 ]
