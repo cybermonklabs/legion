@@ -151,7 +151,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintf(errOut, "ci-backfill: load NATS configuration: %v\n", err)
 		return 1
 	}
-	database, err := store.Open(ctx, databaseURL, store.WithRoles(roles.API), store.WithPoolSizes(store.PoolSizes{Shared: new(ciBackfillConnections)}))
+	database, err := store.Open(ctx, databaseURL, store.WithRoles(roles.Set(roles.API)), store.WithPoolSizes(store.PoolSizes{Shared: new(ciBackfillConnections)}))
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: open database: %v\n", err)
 		return 1
