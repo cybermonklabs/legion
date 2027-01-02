@@ -20,12 +20,14 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -117,8 +119,14 @@ func sourceMapETag(content string) string {
 
 func requireSourceMapRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code apicode.Code) {
 	t.Helper()
-	if got, _ := testserver.RefusalOf(t, response); response.Code != status || got != code.Name() {
+	problem := apitest.DecodeBody[dispatchwire.Problem](t, response)
+	if response.Code != status || problem.Code != code.Name() {
 		t.Fatalf("%s: answered %d %s, want %d %s", what, response.Code, response.Body.String(), status, code.Name())
+	}
+	if media := response.Header().Get("Content-Type"); media != apirefusal.ProblemContentType || problem.Status != status ||
+		problem.Type != dispatchwire.ProblemType(problem.Code) || problem.Title != apirefusal.Title(code, status) ||
+		problem.Detail == "" || problem.Detail != problem.Error {
+		t.Errorf("%s: answered %s as %q, want the whole problem of %d %s as %s", what, response.Body.String(), media, status, code.Name(), apirefusal.ProblemContentType)
 	}
 	if kept := response.Header().Get("Cache-Control"); status != http.StatusUnauthorized && kept != knownCallersRefusalCache {
 		t.Errorf("%s: the refusal carries Cache-Control %q, want %s", what, kept, knownCallersRefusalCache)

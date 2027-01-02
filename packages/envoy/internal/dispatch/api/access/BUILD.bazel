@@ -46,7 +46,6 @@ go_library(
         "live_socket_testhooks.go",
         "live_subscriptions.go",
         "members.go",
-        "ownerless_comment_guard.go",
         "project_access.go",
         "project_default_assignee.go",
         "project_default_repository.go",
@@ -156,6 +155,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipherclient",
+        "//packages/envoy/ciphercontrol",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/cipherwire",
