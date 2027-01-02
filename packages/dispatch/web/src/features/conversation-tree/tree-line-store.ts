@@ -42,6 +42,7 @@ import {
   inPlace,
   isAtRest,
   isLineKey,
+  keptText,
   type Line,
   type LineKind,
   type LineWords,
@@ -464,7 +465,7 @@ function createStore(login: string, issueKey: string): HeldStore {
 
   const keep = (next: readonly Line[]) => {
     const kept = withoutRested(next.filter(({ key }) => !putAway.has(key)));
-    const raw = kept.length === 0 ? null : JSON.stringify(kept);
+    const raw = kept.length === 0 ? null : keptText(kept);
     if (raw === written) return;
     for (const makeRoom of [undefined, dropRowRecords]) {
       try {
@@ -626,7 +627,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const isOver =
       row !== undefined &&
       !isOlder(row, known) &&
-      over.some((each) => rowHolds(row, each, line.clashed));
+      over.some((each) => rowHolds(row, each, stillClashed(line)));
     const revision = isOver ? (revisionOf(row) ?? known) : known;
     if (revision === undefined && (row === undefined || revisionOf(row) !== undefined)) {
       heldOver(line, row);
@@ -980,11 +981,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (pages.size === 0) return;
     const newer = lineOf(key);
     const isNext =
-      outright &&
-      !creating &&
-      !(error instanceof ApiError && error.beforeKey) &&
-      newer?.typed?.left === true &&
-      wordsPastBoth(newer, frozen);
+      outright && !creating && newer?.typed?.left === true && wordsPastBoth(newer, frozen);
     if ((askedAgain || isNext) && changed === undefined) {
       save(key);
       return;

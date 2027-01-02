@@ -145,13 +145,6 @@ function server(answer: Answer) {
         given = { ...given, words_revision: String(revision) };
       }
     }
-    const isMade =
-      request.method === "POST" &&
-      typeof given === "object" &&
-      given !== null &&
-      typeof Reflect.get(given, "id") === "string" &&
-      Reflect.get(given, "words_revision") === undefined;
-    if (isMade) given = { ...(given as object), words_revision: "1" };
     answered.set(bounds.key, given);
     return given;
   }) as never);
