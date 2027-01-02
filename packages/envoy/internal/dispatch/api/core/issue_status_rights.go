@@ -38,7 +38,7 @@ cross join lateral (
 		array_agg(c.key) filter (where ` + childStatusHolderEligibleSQL + `) as architect_on,
 		bool_or(c.depth = 1 and h.daemon_proven) as proven_parent
 	from chain c join issue_role_session_holders h on h.issue_key = c.key
-	where c.depth between 1 and root.depth and h.session = $4 and h.role = $5
+	where c.depth between 0 and root.depth and h.session = $4 and (h.role = $5 or c.depth = 0 and h.works_step)
 ) holder`
 
 type ChildStatusScope struct {
