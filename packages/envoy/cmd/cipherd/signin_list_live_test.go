@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/signinlist"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -53,6 +55,8 @@ func (s *rightsStand) listed(t *testing.T, kind string) (holder, other rightHold
 		holder = s.login(t, name, "first-machine")
 		return holder, s.login(t, "beside-"+name, "second-machine"), func(string) string { return strings.ToUpper(holder.person) }
 	case "service":
+		s.dispatch.SetRow(fleetProject, projectaccesstest.Row{Visibility: "public"})
+		s.dispatch.SetMemberKind(fleetPerson, projectaccess.MemberFull)
 		holder = rightHolder{rightsStand: s, key: proofKey(t), asks: func(session string) url.Values {
 			return machineForm(mintMachineToken(t, s.google, s.googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName), session)
 		}}
