@@ -98,7 +98,7 @@ func (m *sessionRelays) answeredBefore(run *relayRun, held relayHeldMessage, msg
 	key := session.ExpiryKey{StreamID: streamID, Sequence: msg.StreamSeq}
 	m.expiryWithheld(run.sessionID, key, msg.ConsumerSeq)
 	m.repeatAnswered(run.sessionID, key)
-	if err := acker.ackSync(); err != nil {
+	if err := acker.AckSync(); err != nil {
 		m.logger.Warn(relayAnsweredBeforeUnacked, append(attrs, slog.String("error", err.Error()))...)
 		return true
 	}

@@ -221,7 +221,7 @@ func (a termAcker) NakWithDelay(delay time.Duration) error {
 	return a.within(func() error { return a.SessionAcker.NakWithDelay(delay) })
 }
 
-func (a termAcker) ackSync() error {
+func (a termAcker) AckSync() error {
 	return a.within(func() error { return ackAnswered(a.SessionAcker) })
 }
 
