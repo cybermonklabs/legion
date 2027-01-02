@@ -456,6 +456,60 @@ func TestAnActorsRoleIsToldTheSecretsBrokerItEnrollsWith(t *testing.T) {
 	}
 }
 
+// An enrolled role's clients trade the actor token for their Dispatch token at Cipher's token
+// exchange, as a pod's role trades its projected token (sandbox manifest): its start tells
+// cipher-client's AGENT_SECRETS_MACHINE_IDENTITY=oidc, since the actor token is a JWT, and
+// AGENT_SECRETS_MACHINE_TOKEN_FILE, the file where the actor's launcher keeps the actor token for
+// Cipher's audience and the one its shim reads, and under the daemon's dispatch_token_broker
+// DISPATCH_TOKEN_BROKER=1, for every backend and the controller. A broker and a machine identity are
+// what envoy-client's brokerRouteConfigured counts as a traded route. A start that does not enroll
+// is told none of them, one whose daemon brokers no Dispatch token no DISPATCH_TOKEN_BROKER, and a
+// spec may set none of them itself. The control is a start with no trade variables: the enrolled
+// start then names no machine identity, and the test fails there.
+func TestAnEnrolledActorRoleTradesTheActorTokenForItsDispatchToken(t *testing.T) {
+	t.Parallel()
+	trade := []string{"AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE", shimwire.DispatchTokenBrokerVariable}
+	for _, tc := range []struct {
+		name string
+		spec runtime.SpawnSpec
+	}{
+		{"an Oh My Pi tester", issueSpec(t, claim.RoleTester, runtime.BackendOmp)},
+		{"a Claude Code tester", issueSpec(t, claim.RoleTester, runtime.BackendClaude)},
+		{"a Codex implementer", issueSpec(t, claim.RoleImplementer, runtime.BackendCodex)},
+		{"the controller", controllerSpec(t)},
+	} {
+		in := input(t, tc.spec)
+		in.DispatchBroker = true
+		for _, name := range trade {
+			if env := frameOf(t, in).Env; hasVariable(env, name) {
+				t.Errorf("%s: a start that does not enroll sets %s=%q, want none", tc.name, name, shimwire.EnvValue(env, name))
+			}
+		}
+		in.AgentSecretsURL, in.AgentSecretsKeyDir, in.DispatchBroker = "https://cipher.legion.example:8443", "/var/run/legion/agent-secrets", false
+		frame := frameOf(t, in)
+		if got := shimwire.EnvValue(frame.Env, "AGENT_SECRETS_MACHINE_IDENTITY"); got != "oidc" {
+			t.Errorf("%s: AGENT_SECRETS_MACHINE_IDENTITY=%q, want oidc: the actor token is a JWT", tc.name, got)
+		}
+		if got := shimwire.EnvValue(frame.Env, "AGENT_SECRETS_MACHINE_TOKEN_FILE"); got != actorstart.PodTokenFile {
+			t.Errorf("%s: AGENT_SECRETS_MACHINE_TOKEN_FILE=%q, want %s, where the launcher keeps the actor token for Cipher", tc.name, got, actorstart.PodTokenFile)
+		}
+		if hasVariable(frame.Env, shimwire.DispatchTokenBrokerVariable) {
+			t.Errorf("%s: a start whose daemon brokers no Dispatch token sets %s", tc.name, shimwire.DispatchTokenBrokerVariable)
+		}
+		in.DispatchBroker = true
+		if got := shimwire.EnvValue(frameOf(t, in).Env, shimwire.DispatchTokenBrokerVariable); got != "1" {
+			t.Errorf("%s: %s=%q, want 1 under dispatch_token_broker", tc.name, shimwire.DispatchTokenBrokerVariable, got)
+		}
+		for _, name := range trade {
+			owned := in
+			owned.Spec.Env = map[string]string{name: "spec"}
+			if _, err := actorstart.Frame(owned); err == nil {
+				t.Errorf("%s: a spec that sets %s itself was taken, want it refused: the start sets it", tc.name, name)
+			}
+		}
+	}
+}
+
 // Each start of an actor's role that runs the worker shim hands it a --connect that the shim's own
 // parser takes as a WSS stream, the one the launcher dials, and the CA file the shim trusts for it in
 // LEGION_WORKER_STREAM_CA_FILE. Only an agent program runs no shim, and it is told no such file.

@@ -86,6 +86,7 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 		LeakCheck:             cfg.LeakCheck,
 		AgentSecretsURL:       block.CipherAudience(),
 		AgentSecretsKeyDir:    sandbox.AgentSecretsKeyDir,
+		DispatchBroker:        cfg.DispatchTokenBroker,
 		OMPRules:              true,
 		ModelToken:            actorstart.ModelToken{Route: block.TokenRoutes.ModelGateway},
 		StreamCAFile:          block.WorkerStreamCAFile,
