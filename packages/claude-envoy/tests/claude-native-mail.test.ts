@@ -2661,6 +2661,102 @@ test("after a move back to the relay, a copy that waits for the native path's en
   for (const card of WAITING_CARDS) expect(await machine.shown(wordsOf(card))).toBe(1)
 })
 
+const savedPlace = async ({ configDir }: Machine): Promise<number | undefined> => {
+  const binding = { sessionId: SESSION, journalId: SESSION }
+  const read = await createClaudeHostRecords({ binding, configDir }).read(binding)
+  return read.kind === "found" ? read.value.native.pathAnswer?.place : undefined
+}
+
+const missingWords = async (machine: Machine): Promise<readonly string[]> =>
+  (await machine.texts()).filter((text) =>
+    /Messages to this session (since .+ )?may be missing\./.test(text),
+  )
+
+test.each([
+  { number: "the number 0", place: 0, hears: 1 },
+  { number: "the number 1", place: 1, hears: 0 },
+  { number: "no number", place: null, hears: 0 },
+])(
+  "a session that was on the native path and starts on the relay with $number reads $hears times that messages may be missing",
+  async ({ place, hears }) => {
+    const machine = await new Machine().create()
+    const before = await startNative({ machine })
+    expect(await before.envoy.library.give("m-1", agentMail("card-1"))).toBe("handled")
+    await before.process.kill()
+
+    const envoy = new StandInEnvoy("legacy")
+    envoy.place = place
+    await startSession({ envoy, machine })
+    await relayOpens(envoy)
+    await until(
+      "the word about the lost mail",
+      async () => (await missingWords(machine)).length >= hears,
+    )
+    const copy = { subject: legacyAgentSubject(SESSION), seq: 1, raw: agentMail("card-2") }
+    envoy.relay.emitRelay(SESSION, { ...copy, reply: "_INBOX.copy" })
+    expect(await envoy.relay.settled("_INBOX.copy")).toBe("done")
+    expect(await missingWords(machine)).toHaveLength(hears)
+  },
+)
+
+test.each([
+  { first: "native", later: [["legacy", 0]], lines: 1 },
+  { first: "native", later: [["legacy", 1]], lines: 1 },
+  { first: "native", later: [["legacy", 3]], lines: 0 },
+  { first: "native", later: [["legacy", null]], lines: 0 },
+  {
+    first: "native",
+    later: [
+      ["legacy", 3],
+      ["native", 1],
+    ],
+    lines: 1,
+  },
+  {
+    first: "native",
+    later: [
+      ["legacy", 3],
+      ["legacy", 0],
+    ],
+    lines: 0,
+  },
+  { first: "native", later: [["native", 1]], lines: 0 },
+  { first: "legacy", later: [["native", 1]], lines: 1 },
+] as const)(
+  "a session that stood on $first with the number 2, and that starts again with $later, reads $lines times that messages may be missing",
+  async ({ first, later, lines }) => {
+    const machine = await new Machine().create()
+    for (const [path, place] of [[first, 2], ...later] as const) {
+      const envoy = new StandInEnvoy(path)
+      envoy.place = place
+      const { process } = await startSession({ envoy, machine })
+      await until("the path to open", () => envoy.libraries.length + envoy.relays.length > 0)
+      await until(
+        "the number to be saved",
+        async () => place === null || (await savedPlace(machine)) === place,
+      )
+      await process.kill()
+    }
+    const envoy = new StandInEnvoy("legacy")
+    await startSession({ envoy, machine })
+    await relayOpens(envoy)
+    await until(
+      "the word about the lost mail",
+      async () => (await missingWords(machine)).length >= lines,
+    )
+    expect(await missingWords(machine)).toHaveLength(lines)
+  },
+)
+
+test("a running session that Envoy puts back on the relay with the number 0 reads that messages may be missing", async () => {
+  const { envoy, machine } = await startNative()
+  expect(await envoy.library.give("m-1", agentMail("card-1"))).toBe("handled")
+  envoy.place = 0
+  await envoy.moveToRelay()
+  await relayOpens(envoy)
+  await until("the word about the lost mail", async () => (await missingWords(machine)).length > 0)
+})
+
 test("a saved card that another session handled shows on the relay after a restart, once, and says so", async () => {
   const machine = await new Machine().create()
   const killed = await startNative({ machine })

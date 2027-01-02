@@ -51,7 +51,12 @@ export function wssServers() {
   };
 }
 
-export function pathToken(accessToken: string, path: string, pathProblem = ""): NatsToken {
+export function pathToken(
+  accessToken: string,
+  path: string,
+  pathProblem = "",
+  pathPlace: number | null = null
+): NatsToken {
   return {
     key,
     session: SESSION,
@@ -65,7 +70,7 @@ export function pathToken(accessToken: string, path: string, pathProblem = ""): 
       scope: "",
       approveRequest: null,
       path,
-      pathPlace: null,
+      pathPlace,
       pathProblem,
       listDiffers: "",
       authority: rightsTo("ACME"),

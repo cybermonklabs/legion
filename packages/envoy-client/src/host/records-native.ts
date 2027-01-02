@@ -36,6 +36,7 @@ export type MissingSince =
 export type ReplacedSession = MissingMailFacts & {
   readonly session: string;
   readonly path: SessionPath;
+  readonly owesNoLoss?: true | undefined;
   readonly answer?: Omit<ReplacedAnswer, "session"> | undefined;
 };
 export type ReplacedAnswer = {
@@ -44,6 +45,7 @@ export type ReplacedAnswer = {
   readonly by?: string | undefined;
   readonly since?: number | undefined;
 };
+export type PathAnswer = { readonly path: SessionPath; readonly place: number };
 export type Notice = {
   readonly id: string;
   readonly text: string;
@@ -61,6 +63,7 @@ export type NativeSessionPayload = {
   readonly connectedAtEnvoy?: number | undefined;
   readonly connectedAtUnsure?: true | undefined;
   readonly recordLostAt?: number | undefined;
+  readonly pathAnswer?: PathAnswer | undefined;
   readonly repeats?: readonly string[] | undefined;
   readonly replaces?: readonly ReplacedSession[] | undefined;
   readonly replaced?: readonly ReplacedAnswer[] | undefined;
@@ -75,6 +78,7 @@ export type NativeSession = MissingMailFacts & {
   readonly connectedAtEnvoy?: number | undefined;
   readonly pathChangeSaved?: string | undefined;
   readonly recordLostAt?: number | undefined;
+  readonly pathAnswer?: PathAnswer | undefined;
   readonly messageIds: ReadonlySet<string>;
   readonly replaced: readonly ReplacedSession[];
   readonly projectRecord?: string | undefined;
@@ -140,6 +144,10 @@ export const NativeSessionPayloadSchema = /* @__PURE__ */ lazySchema(
         connectedAtEnvoy: time.optional(),
         connectedAtUnsure: z.literal(true).optional(),
         recordLostAt: time.optional(),
+        pathAnswer: z
+          .object({ path: z.enum(["native", "relay"]), place: time })
+          .passthrough()
+          .optional(),
         repeats: z.array(text).optional(),
         replaces: z
           .array(
@@ -147,6 +155,7 @@ export const NativeSessionPayloadSchema = /* @__PURE__ */ lazySchema(
               .object({
                 session: text,
                 path: z.enum(["native", "relay"]),
+                owesNoLoss: z.literal(true).optional(),
                 connectedAt: z.union([time, z.literal("not-known")]).optional(),
                 connectedAtUnsure: z.literal(true).optional(),
                 lastHandledStoredAt: time.optional(),
@@ -235,6 +244,7 @@ export function createNativeProjection(): NativeProjection {
       native.replaced = native.replaced.map((earlier) =>
         earlier.session === session ? { ...earlier, answer } : earlier
       );
+    if (news.pathAnswer !== undefined) native.pathAnswer = news.pathAnswer;
     if (news.projectRecord !== undefined) native.projectRecord = news.projectRecord;
     for (const id of news.gaps ?? []) gapIds.add(id);
     for (const notice of news.notices ?? []) {
@@ -315,6 +325,8 @@ export function missingSince({
   return { since: Math.min(caughtUpAt, listConfirmedAt ?? caughtUpAt) - LOSS_MARGIN_MS, orEarlier };
 }
 
+export const PATH_LOSS = "path-loss:";
+
 const REPLACED_SESSIONS_KEPT = 1_000;
 
 export function replacedChain(
@@ -324,16 +336,23 @@ export function replacedChain(
   const { connectedAt, connectedAtUnsure, list } = native;
   const mayHaveConnected =
     list !== undefined || connectedAt === "not-known" || connectedAtUnsure === true;
+  const isLossTold =
+    native.pathAnswer?.path === "relay" &&
+    ![...native.notices.keys()].some((id) => id.startsWith(PATH_LOSS));
+  const owesNoLoss = isLossTold ? ({ owesNoLoss: true } as const) : {};
   return [
     {
       session: binding.sessionId,
       path,
+      ...owesNoLoss,
       connectedAt: mayHaveConnected ? connectedAt : undefined,
       connectedAtUnsure,
       lastHandledStoredAt: native.lastHandledStoredAt,
       oldestOpenStoredAt: native.oldestOpenStoredAt,
       listConfirmedAt: native.listConfirmedAt,
     },
-    ...native.replaced.slice(0, REPLACED_SESSIONS_KEPT - 1),
+    ...native.replaced
+      .slice(0, REPLACED_SESSIONS_KEPT - 1)
+      .map((earlier) => ({ ...earlier, ...owesNoLoss })),
   ];
 }
