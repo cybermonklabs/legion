@@ -108,7 +108,7 @@ func gitHubRefusedTell(err error) bool {
 		return true
 	}
 	var status *githubapp.StatusError
-	if !errors.As(err, &status) || status.ProxyNotForwarded {
+	if !errors.As(err, &status) || status.ProxyNotForwarded || status.ProxyOutcomeUnknown {
 		return false
 	}
 	switch status.Status {
