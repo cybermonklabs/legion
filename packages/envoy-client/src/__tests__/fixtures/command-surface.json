@@ -2233,7 +2233,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/merge-bot/shadow?day=2026-12-07&repo=cybermonklabs/legion",
+          "path": "/api/internal/merge-bot/shadow?day=2026-12-07&repo=cybermonklabs/legion",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
