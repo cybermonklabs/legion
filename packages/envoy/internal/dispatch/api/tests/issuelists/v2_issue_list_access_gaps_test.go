@@ -101,8 +101,8 @@ func TestHistoricalIssueListReadsAccessInItsSnapshot(t *testing.T) {
 				return
 			}
 			apitest.WantStatus(t, target, response, http.StatusOK)
-			page := apitest.DecodeV2IssueListPage(t, response)
-			if page.Total == nil || *page.Total != 1 || len(page.Items) != 1 || page.Items[0].Key != seen {
+			page := apitest.DecodeBody[issuePageAtCut](t, response)
+			if page.Total != 1 || !slices.Equal(page.keys(), []string{seen}) {
 				t.Fatalf("GET %s must list only %s after revoking access to %s, got %s", target, seen, hidden, response.Body.String())
 			}
 		})
