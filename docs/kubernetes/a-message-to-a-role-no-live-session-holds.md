@@ -46,8 +46,9 @@ What the daemon's own messages do without `role_service` in its `legion.yaml`:
   So a row with no report by the end of its wait ends with no word whether it was delivered, with the reason that Envoy sent neither a take receipt nor a dead letter for the copy, and a report that comes after that changes nothing.
   An Envoy listener before `legion-envoy-v40.56.0` stores no report of a daemon's message, so each such message ends this way.
   Where an earlier attempt got no decision, or Envoy's cause is not that it found no live holder after the hour, the ending also says that the daemon does not know whether a session received the message, and which of the two is why.
-  While it waits, such a row does not keep the issue's pod from its idle release.
-  A daemon with an `envoy_token_file` names no sender session, so Envoy keeps none of them and each one's outbox row keeps it instead (`publishKeptToRole`, `internal/daemon/kept_role_message.go`).
+  While it waits, such a row does not keep the issue's pod from its idle release;
+
+- a daemon with an `envoy_token_file` names no sender session, so Envoy keeps none of those three messages, and each one's outbox row keeps it instead (`publishKeptToRole`, `internal/daemon/kept_role_message.go`).
   Such a row tries again on its backoff, about once a minute, until a session holds the role, for one hour from the later of the row's making and the role's last ready (`keptRoleMessageHoldBound`).
   The daemon tests that hour on the listener's answer: past it, a refusal of the message or no holder of the role ends the row.
   No answer, an answer that cannot be read, or an error that refuses nothing (401, 421, 429 or any 5xx) does not.
