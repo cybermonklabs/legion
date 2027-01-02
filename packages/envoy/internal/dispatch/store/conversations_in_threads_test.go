@@ -85,6 +85,25 @@ func TestDismissedConversationsMoveIntoThreads(t *testing.T) {
 	}
 }
 
+func TestACopyThatChangesADismissalStopsTheMigration(t *testing.T) {
+	t.Parallel()
+	database := store.OpenMigratedTestStoreForTest(t, storetest.MigrationBefore(t, conversationsVersion))
+	seedConversationAgent(t, database)
+	writeConversation(t, database, `insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ('alice', $1, '2026-12-02Z')`,
+		firstPostOf(t, database, "alice"))
+	writeConversation(t, database, `create function an_hour_later() returns trigger language plpgsql as $$
+		begin new.dismissed_at := new.dismissed_at + interval '1 hour'; return new; end $$`)
+	writeConversation(t, database, `create trigger an_hour_later before insert on user_threads for each row execute function an_hour_later()`)
+
+	err := storetest.MigrateThrough(t.Context(), database, conversationsLastVersion)
+	if err == nil || !strings.Contains(err.Error(), "1 dismissed conversations differ") {
+		t.Errorf("the migration ends with %v, want it stopped by the one dismissal that the copy changes", err)
+	}
+	if kept := queryOne[bool](t, t.Context(), database, "the older row", `select dismissed_at = '2026-12-02Z' from user_agent_comment_thread_dismissed`); !kept {
+		t.Error("the older table lost the time of the dismissal")
+	}
+}
+
 const (
 	olderDismiss = `
 		insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at)
