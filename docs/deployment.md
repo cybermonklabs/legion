@@ -1514,7 +1514,7 @@ worker_backends:
 
 Each key is one of Legion's issue roles (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`) or `controller`.
 A role left out runs on Oh My Pi, and so does a controller that a person starts.
-Each value is `omp`, `claude`, or `codex`.
+Each value is `omp`, `claude`, `codex`, or the name of [a program of your own](#a-role-on-a-program-of-your-own).
 Claude Code runs the phase workers under either runtime, and the architect and the controller where `acp_roles` names them.
 Its Kubernetes worker image carries the claude-envoy plugin and the pin from which the pod installs and verifies Claude Code at launch.
 Codex runs the implementer alone.
@@ -1691,6 +1691,49 @@ Where neither the database nor, under tmux, a file has the conversation, the rol
 The claim keeps the ID of the conversation, and its failure names it.
 Legion never replaces the conversation on its own: only `legion claims retry --claim <claim> --fresh-session` starts the role in a new one.
 Under tmux there is one exception, as in the worker shim: where the file of a conversation from the worker shim is gone, the role starts in a new one.
+
+## A role on a program of your own
+
+Any program that speaks the Agent Client Protocol (ACP) on its standard input and output can run a role in a pod.
+`agent_programs` in `legion.yaml` gives the program a name and names its file, `worker_backends` gives the name to a role, and `acp_roles` must name that role:
+
+```yaml
+agent_programs:
+  helper: helper.yaml   # a relative path counts from the directory of legion.yaml
+worker_backends:
+  implementer: helper
+acp_roles: [implementer]
+```
+
+The file says how the program starts and what it can do:
+
+```yaml
+command: [/usr/local/bin/helper, acp]   # the first word is an absolute path in the worker image
+environment:                            # optional
+  HELPER_ROOT: $XDG_STATE_HOME/helper
+capabilities:
+  session/load: true                    # it loads an earlier conversation
+  role-text: HELPER_ROLE_FILE           # the variable that tells it which file has the text of its role
+  skills: $HELPER_ROOT/skills           # the directory from which it reads its skills
+```
+
+Each role needs all three capabilities.
+When the file lacks one that a role needs, the daemon does not start, and its message names the role, the program, the file and the missing capability.
+The daemon also does not start with a file that it cannot read, or that has an unknown key or a value of the wrong kind.
+
+A value of `environment` can name a variable of the role as `$NAME`, `skills` can also name one of `environment`, and `$$` stands for `$`.
+The roles of a pod share their home directory, and `$XDG_STATE_HOME` is the role's own directory on the pod's volume, so let the program keep its conversations and its skills below that.
+When that volume is gone, the role starts a new conversation.
+Legion puts one directory with a `SKILL.md` into the directory of `skills` for each skill of the role.
+
+The program gets its model key from `provider_keys`, or from the shell command in the file that `LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE` names, which is the command of `model_key_command`.
+`environment` takes no credential, and no variable that Legion's runtime sets itself.
+When the role has a model of its own, the launcher chooses it with the program's ACP setting of the category `model`, and refuses the start of a program that offers none.
+
+The program needs Kubernetes, and `NATS_AUTH: broker` in the environment of the pods, because only Envoy's own program brings it its messages.
+ACP has no field that proves which message the model read, so the launcher counts a message as read when the program answers it with a word, a thought, a plan or a tool call, or completes its turn.
+A turn that fails before that gets the same message again.
+A message that comes during a turn waits for the end of that turn.
 
 ## No limit on a session's GitHub REST calls
 

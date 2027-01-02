@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `agent_programs` in `legion.yaml` names agent programs of your own beside Oh My Pi, Claude Code and Codex, each with the path of a file that gives its command, its variables and its capabilities.
+  The program must speak the Agent Client Protocol (ACP), and a role in `acp_roles` runs it when `worker_backends` gives the role its name.
+  The daemon does not start with a wrong file, or when a role's program lacks `session/load`, `role-text` or `skills`: the message names the role, the program and the missing capability.
+  It needs Kubernetes and `NATS_AUTH: broker` in the environment of the pods.
+time: 2027-01-02T10:26:47Z
+custom:
+  Issue: INFRA-8609
