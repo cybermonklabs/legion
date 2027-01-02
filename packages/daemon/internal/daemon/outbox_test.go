@@ -1915,6 +1915,10 @@ func TestAMessageWhoseDocumentIsNotOnTheIssueIsLeftToRunAgain(t *testing.T) {
 			uploadErr: &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused, Message: "the key was used for another request", Echoed: true}}},
 		{name: "a key whose upload landed", want: "already committed", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			uploadErr: &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the key's request already committed", Echoed: true}}},
+		{name: "a Dispatch that serves no upload", want: "waits for a Dispatch that serves the route", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+			uploadErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for POST /api/v2/issues/LEGION-208/artifacts"}}},
+		{name: "a Dispatch that serves no list of documents", want: "waits for a Dispatch that serves the route", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
+			slugsErr: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for GET /api/v2/issues/LEGION-208/artifacts"}}},
 		{name: "filed under another slug", want: "filed it under rescue-pod-9d3f0c7a-2", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			filedAs: "rescue-pod-9d3f0c7a-2"}},
 	} {
@@ -3240,12 +3244,14 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		status       int
+		code         string
 		retry        bool
 		queueAnother bool
 		want         []string
 	}{
 		{name: "timeout retries", retry: true},
 		{name: "404 retires", status: http.StatusNotFound},
+		{name: "404 without the route retries", status: http.StatusNotFound, code: "NO_ROUTE", retry: true},
 		{name: "410 retires", status: http.StatusGone},
 		{name: "500 retries", status: http.StatusInternalServerError, retry: true},
 		{name: "persistent 500 allows the later notice through", status: http.StatusInternalServerError, retry: true, queueAnother: true, want: []string{following}},
@@ -3264,7 +3270,8 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 				if tc.status == 0 {
 					return nil, context.DeadlineExceeded
 				}
-				return &http.Response{StatusCode: tc.status, Status: http.StatusText(tc.status), Body: http.NoBody}, nil
+				body := io.NopCloser(strings.NewReader(fmt.Sprintf(`{"code":%q,"error":"the read of the close"}`, tc.code)))
+				return &http.Response{StatusCode: tc.status, Status: http.StatusText(tc.status), Body: body}, nil
 			}))
 
 			now := runner.now()

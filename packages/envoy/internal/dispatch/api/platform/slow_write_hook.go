@@ -39,13 +39,10 @@ func (s *Server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 			"want {method: POST or PATCH, path: a request path, delay_ms: 0 to disarm, at most the keyed handler's limit}")
 		return
 	}
-	if input.RefuseNotice {
-		key, ownPrefix := strings.CutPrefix(input.Path, "/api/v2/issues/")
-		key, notice := strings.CutSuffix(key, "/notice-comments")
-		if input.Method != http.MethodPost || !ownPrefix || !notice || key == "" || strings.Contains(key, "/") {
-			core.WriteError(w, r, apicode.InvalidBody, "refuse_notice takes only POST /api/v2/issues/<key>/notice-comments")
-			return
-		}
+	if input.RefuseNotice && (input.Method != http.MethodPost || !noticePath(input.Path)) {
+		core.WriteError(w, r, apicode.InvalidBody,
+			"refuse_notice takes only POST /api/internal/issues/<key>/notices or POST /api/v2/issues/<key>/notice-comments")
+		return
 	}
 	route := input.Method + " " + input.Path
 	s.Hooks.SlowWritesArming.Lock()
@@ -64,6 +61,17 @@ func (s *Server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Hooks.SlowWritesArming.Unlock()
 	routing.WriteJSON(w, http.StatusOK, core.TestHookOK{OK: true})
+}
+
+func noticePath(path string) bool {
+	for prefix, suffix := range map[string]string{"/api/internal/issues/": "/notices", "/api/v2/issues/": "/notice-comments"} {
+		rest, under := strings.CutPrefix(path, prefix)
+		key, notice := strings.CutSuffix(rest, suffix)
+		if under && notice && key != "" && !strings.Contains(key, "/") {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) SlowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {

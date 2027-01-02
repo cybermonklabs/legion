@@ -53,7 +53,7 @@ func ReadGoalPlan(ctx context.Context, reader WorkflowSnapshotReader, key, proje
 		return GoalPlan{Source: GoalPlanOwn}
 	}
 	snapshot, err := reader.WorkflowSnapshot(ctx, key)
-	if Missing(err) {
+	if Missing(err) || !imported && NoRoute(err) {
 		if imported {
 			reason := fmt.Sprintf("Dispatch holds no workflow for %s, an issue imported into Dispatch's task workflow", key)
 			return GoalPlan{Source: GoalPlanUnread, Reason: reason, Cause: fmt.Errorf("%s: %w", reason, err)}

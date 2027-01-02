@@ -84,7 +84,7 @@ func holdDispatchReport(t *testing.T) (url string, received <-chan string, answe
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if r.Method != http.MethodPut || r.URL.Path != podUpdateReportPath || r.Header.Get("Authorization") != "Bearer report-test" {
+		if r.Method != http.MethodPost || r.URL.Path != internalPath(podUpdateReportPath) || r.Header.Get("Authorization") != "Bearer report-test" {
 			t.Errorf("unexpected report request %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
 			return
