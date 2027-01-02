@@ -164,9 +164,10 @@ To go back, set `listener`: what waits goes out that way. Dispatch gives a messa
 
 `DISPATCH_NATIVE_FOLLOWERS=on` tells Dispatch that sessions can be on Envoy's native path, which no listener knows. It is `off` by default, and Dispatch stops at startup when it is `on` without `DISPATCH_SESSION_DELIVERY=envoy`.
 Envoy's read service writes the presence of these sessions. While it is away, and for 5 minutes after it is back, an old presence does not say that an agent stopped.
-In that time Dispatch frees no claim for an old or missing presence: another agent that claims the issue gets a 503 and can try again, and a person can still take it. The state of each agent that is not live reads `unknown`.
-The read service keeps a record of itself that says whether it runs. While Dispatch cannot read that record, it acts as if the service were away, and it logs one warning when its lists of agents begin to fail on it.
-Turn it on only once fan-out and the read service serve the stack. Without fan-out every list of followers answers 503, and without the read service no stopped agent's claim gets free.
+In that time Dispatch frees no claim for an old or missing presence: another agent that claims the issue gets a 503 and can try again, and a person can still take it. An agent that may not see the holder gets the 409 of a running one. The state of each agent that is not live reads `unknown`.
+The read service keeps a record of itself that says whether it runs. While Dispatch cannot read that record, it acts as if the service were away, and it logs one warning when it first cannot read it.
+Turn it on only once fan-out and the read service serve the stack: without the read service no stopped agent's claim gets free.
+While a change to `on` rolls out, a list can still say `gone` of an agent that runs, until 5 seconds after the last process without the setting stops, since all processes share one copy of the list of agents.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the

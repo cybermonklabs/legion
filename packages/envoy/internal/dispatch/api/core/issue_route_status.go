@@ -74,12 +74,25 @@ func (r RouteRoster) Lists(sessionID string) bool {
 	return held
 }
 
-func (r RouteRoster) state(sessionID string) string {
-	index, held := r.entries[sessionID]
-	if !held {
-		return envoy.StateGone
+// StateOf is the state of the session as a reader is told it: gone where the roster lacks it, and unknown
+// where the listener gave no roster.
+func (r RouteRoster) StateOf(sessionID string) string {
+	if !r.Answered {
+		return AgentStateUnknown
 	}
-	return r.Sessions[index].State
+	state := envoy.StateGone
+	if index, held := r.entries[sessionID]; held {
+		state = r.Sessions[index].State
+	}
+	return StateTold(state, r.AbsenceUnknown())
+}
+
+// StateTold is state, or unknown where the session is not live and no absence is known.
+func StateTold(state string, absenceUnknown bool) string {
+	if absenceUnknown && state != envoy.StateLive {
+		return AgentStateUnknown
+	}
+	return state
 }
 
 var errListenerSilence = fmt.Errorf("%w: the listener did not answer Dispatch's last read of its sessions", envoy.ErrUnavailable)
@@ -684,44 +697,27 @@ func (r RouteRoster) Reach(route *string) model.IssueRouteReach {
 	if route == nil {
 		return model.IssueRouteReach{}
 	}
-	if !r.Answered {
-		return r.reachUnknown()
-	}
-	parsed, err := model.ParseRoute(*route)
-	if err != nil {
-		return r.reachNobody()
-	}
 	holder := ""
-	switch parsed.Kind {
-	case "role":
-		holder = r.Holders[parsed.ID]
-	case "session":
-		holder = parsed.ID
+	if parsed, err := model.ParseRoute(*route); err == nil {
+		switch parsed.Kind {
+		case "role":
+			holder = r.Holders[parsed.ID]
+		case "session":
+			holder = parsed.ID
+		}
 	}
 	if r.hidden[holder] {
-		return r.reachNobody()
+		holder = ""
 	}
-	switch r.state(holder) {
+	switch r.StateOf(holder) {
 	case envoy.StateLive:
 		return model.IssueRouteReach{RouteStatus: new(model.RouteLive), RouteHolder: &holder}
 	case envoy.StateUnresponsive:
-		if r.AbsenceUnknown() {
-			return r.reachUnknown()
-		}
 		return model.IssueRouteReach{
 			RouteStatus: new(model.RouteHolderUnresponsive), RouteHolder: &holder,
 		}
-	}
-	return r.reachNobody()
-}
-
-func (r RouteRoster) reachUnknown() model.IssueRouteReach {
-	return model.IssueRouteReach{RouteStatus: new(model.RouteUnknown), RouteStatusReason: new(r.Reason)}
-}
-
-func (r RouteRoster) reachNobody() model.IssueRouteReach {
-	if r.AbsenceUnknown() {
-		return r.reachUnknown()
+	case AgentStateUnknown:
+		return model.IssueRouteReach{RouteStatus: new(model.RouteUnknown), RouteStatusReason: new(r.Reason)}
 	}
 	return model.IssueRouteReach{RouteStatus: new(model.RouteNoHolder)}
 }
@@ -730,29 +726,21 @@ func (r RouteRoster) ClaimLiveness(claim *model.IssueClaim, now time.Time) model
 	if claim == nil || claim.Actor.Kind != "session" {
 		return model.IssueClaimLiveness{}
 	}
-	if !r.Answered {
-		return model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
-	}
-	held := r.state(claim.Actor.ID)
+	state := r.StateOf(claim.Actor.ID)
 	var lastSeen int64
 	if index, found := r.entries[claim.Actor.ID]; found {
 		lastSeen = r.Sessions[index].LastSeen
 	}
-	judged := JudgeClaim(held, lastSeen, now)
-	unjudged := held != envoy.StateLive && r.AbsenceUnknown()
+	judged := JudgeClaim(state, lastSeen, now)
 	if r.hidden[claim.Actor.ID] {
-		if !judged.Takeable || unjudged {
+		if !judged.Takeable {
 			return model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
 		}
 		return model.IssueClaimLiveness{HolderState: new(envoy.StateGone), TakeableAt: new(now.UTC())}
 	}
-	liveness := model.IssueClaimLiveness{HolderState: new(held)}
+	liveness := model.IssueClaimLiveness{HolderState: new(state)}
 	if !judged.LastSeen.IsZero() {
 		liveness.LastSeen = &judged.LastSeen
-	}
-	if unjudged {
-		liveness.HolderState = new(model.ClaimHolderUnknown)
-		return liveness
 	}
 	if !judged.TakeableAt.IsZero() {
 		liveness.TakeableAt = &judged.TakeableAt

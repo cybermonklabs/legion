@@ -4302,7 +4302,7 @@ describe("executeDispatchTool", () => {
     states = { ...states, absence_unknown: true };
     const unjudged = await read();
     expect(unjudged.text).toContain(
-      "Claimed by: Live registry title since 2026-09-24T06:00:00Z · liveness unknown (Envoy can't tell right now whether it is running, so no other agent can take the claim; try again in a few minutes)\n"
+      "Claimed by: Live registry title since 2026-09-24T06:00:00Z · liveness unknown (Envoy can't tell right now whether it is running, so the claim may not be free; try again in a few minutes)\n"
     );
   });
 
@@ -4743,7 +4743,7 @@ describe("executeDispatchTool", () => {
         moreThanOneRead.map(({ claim }) =>
           claim.actor.id === "ses-0"
             ? "claimed by Running ses-0 since 2026-09-24T06:00:00Z"
-            : `claimed by ${claim.actor.id === "ses-7" ? "Stamped" : "Running"} ${claim.actor.id} since 2026-09-24T06:00:00Z · liveness unknown (Envoy can't tell right now whether it is running, so no other agent can take the claim; try again in a few minutes)`
+            : `claimed by ${claim.actor.id === "ses-7" ? "Stamped" : "Running"} ${claim.actor.id} since 2026-09-24T06:00:00Z · liveness unknown (Envoy can't tell right now whether it is running, so the claim may not be free; try again in a few minutes)`
         )
       );
     });
