@@ -304,7 +304,7 @@ func TestAReadOnAConnectionNoClientOwnsIsSentAgainForItsDefiniteRefusal(t *testi
 
 func TestARepeatForADefiniteRefusalLogsInAsItsConnectionDid(t *testing.T) {
 	t.Parallel()
-	const subject = "logins.asked"
+	const subject = "$JS.API.STREAM.INFO.LOGINS"
 	refused, allowed := loginGrants(subject)
 	for name, dial := range map[string]func(servers []string) (*nats.Conn, error){
 		"a connection the caller dialed": func(servers []string) (*nats.Conn, error) {
@@ -326,7 +326,6 @@ func TestARepeatForADefiniteRefusalLogsInAsItsConnectionDid(t *testing.T) {
 				t.Fatalf("the connection logged in as %q, want refused, the one user of its servers that the server knew", user)
 			}
 			server.Regrant(t, testnats.GrantedUser{User: "refused", Password: "refused", Grant: refused}, testnats.GrantedUser{User: "allowed", Password: "allowed", Grant: allowed})
-			answerOn(t, server.AdminURL, subject)
 			_, err = RequestConfirmedOnConn(testwait.Context(t), conn, subject, nil)
 			if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
 				t.Fatalf("the request that the connection's user may not send says %v, want ErrPublishDenied from a repeat that logs in as the connection did, not the answer to a repeat as the other user of its servers", err)
@@ -340,7 +339,7 @@ func TestARepeatForADefiniteRefusalLogsInAsItsConnectionDid(t *testing.T) {
 
 func TestARepeatForADefiniteRefusalKeepsTheLoginItsConnectionGave(t *testing.T) {
 	t.Parallel()
-	const subject = "logins.asked"
+	const subject = "$JS.API.STREAM.INFO.LOGINS"
 	refused, allowed := loginGrants(subject)
 	for _, row := range []struct {
 		name    string
@@ -373,7 +372,6 @@ func TestARepeatForADefiniteRefusalKeepsTheLoginItsConnectionGave(t *testing.T) 
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(conn.Close)
-			answerOn(t, server.AdminURL, subject)
 			if row.changed {
 				next := "allowed"
 				user.Store(&next)
