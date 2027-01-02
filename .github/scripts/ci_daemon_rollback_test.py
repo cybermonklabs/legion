@@ -1429,6 +1429,8 @@ func TestReads(t *testing.T) {
 		filepath.Join("", "..", "..", "..", "contracts", "empty-first.json"),
 		filepath.Join /* the contracts */ ("..", "..", "..", "contracts", "commented.json"),
 		`../../../contracts/<CR>bare.json`,
+		// Reviewer19718's R4-L2 of round 4: a literal path that holds a pattern character.
+		"../[v1]/x.json",
 	} {
 		if _, err := os.ReadFile(path); err != nil {
 			t.Fatal(err)
@@ -1437,6 +1439,8 @@ func TestReads(t *testing.T) {
 	for _, pattern := range []string{
 		filepath.Join("..", "..", "..", "contracts", "globbed", "*.json"),
 		"../../../contracts/patterns/?.txt",
+		// Reviewer19718's R4-L2 of round 4: a pattern whose directory is above the package's.
+		"../../../*.json",
 	} {
 		if matches, err := filepath.Glob(pattern); err != nil || matches == nil {
 			t.Fatal(pattern, err)
@@ -1444,6 +1448,33 @@ func TestReads(t *testing.T) {
 	}
 }
 '''.replace("<CR>", "\r")
+# A program that prints, as JSON, the paths filepath.Glob matches for each pattern it is given, from the
+# directory its first argument names; none for a malformed pattern, where Glob matches nothing.
+GLOB_PROGRAM = """package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+)
+
+func main() {
+	if err := os.Chdir(os.Args[1]); err != nil {
+		panic(err)
+	}
+	globbed := [][]string{}
+	for _, pattern := range os.Args[2:] {
+		matches, err := filepath.Glob(pattern)
+		if err != nil || matches == nil {
+			matches = []string{}
+		}
+		globbed = append(globbed, matches)
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(globbed); err != nil {
+		panic(err)
+	}
+}
+"""
 # Non-test code of testdb that returns the path of a file of its own testdata, from its own directory.
 SEED_SOURCE = """package testdb
 
@@ -1972,13 +2003,20 @@ class ReplayClosureTest(unittest.TestCase):
             "a Join over lines with a comment": "packages/envoy/text/testdata/cases.json",
             "a literal in a package the replay runs no test of": "packages/contracts/seed.sql",
             "a .gitattributes above a named file": "packages/contracts/.gitattributes",
-            # Reviewer19718's R3-L3 of round 3: a pattern of filepath.Glob names the files that match it.
+            # Reviewer19718's R3-L3 of round 3 and R4-L2 of round 4: a pattern of filepath.Glob names the paths
+            # it matches, element by element as Glob matches them, also where its directory is above the
+            # package's; and a literal path names itself, also where it holds a pattern character.
             "a file a pattern of a Join matches": "packages/contracts/globbed/one.json",
             "a file a pattern in one literal matches": "packages/contracts/patterns/a.txt",
             # Reviewer19718's n2 of round 3.
             "a Join whose first element is empty": "packages/contracts/empty-first.json",
             "a Join with a comment before its (": "packages/contracts/commented.json",
             "a raw literal with a carriage return": "packages/contracts/bare.json",
+            # Reviewer19718's R4-L2 of round 4.
+            "a literal path with a pattern character": "packages/daemon/internal/[v1]/x.json",
+            "a file a pattern above the package matches": "packages/payload.json",
+            "a file in a directory a pattern matches": "packages/daemon/internal/v/x.json",
+            "a .gitattributes in a directory a pattern matches": "packages/daemon/internal/v/.gitattributes",
         }
         for form, path in named.items():
             with self.subTest(form=form):
@@ -1990,9 +2028,48 @@ class ReplayClosureTest(unittest.TestCase):
         # the directory above record that the test's ".." names before it joins more.
         for path in ("packages/contracts/fixtures/other.json", "packages/contracts/notes/two.txt",
                      "packages/envoy/text/testdata/other.json", "packages/contracts/other/.gitattributes",
-                     "packages/daemon/internal/unrelated/testdata/golden.txt", "packages/contracts/unglobbed/one.json"):
+                     "packages/daemon/internal/unrelated/testdata/golden.txt", "packages/contracts/unglobbed/one.json",
+                     "packages/payload.txt", "packages/daemon/internal/w/x.json", "packages/daemon/internal/w/.gitattributes"):
             with self.subTest(path=path):
                 self.assertSelectsNothing(reads, {path: "changed\n"})
+
+    def test_a_pattern_holds_the_paths_go_s_glob_matches(self):
+        # Reviewer19718's R4-L2 of round 4: plan matches a pattern element by element, below the directory
+        # that its elements before the first pattern element name, as filepath.Glob does. The expected matches
+        # come from Glob itself, which go runs over a tree of files from record's directory, where record's
+        # tests run. A file below a matched directory counts, as a file below a named path does.
+        files = ["packages/payload.json", "packages/payload.txt", "packages/contracts/a.json", "packages/contracts/b.txt",
+                 "packages/contracts/.hidden.json", "packages/contracts/[ab].json", "packages/contracts/star*.json",
+                 "packages/contracts/é.json", "packages/contracts/sub/deep.json", "packages/daemon/internal/x.json",
+                 "packages/daemon/internal/[v1]/x.json", "packages/daemon/internal/v/x.json", "packages/daemon/internal/1/x.json",
+                 "packages/daemon/internal/w/x.json", RECORD + "r.json", "README.md", "docs/a.md", "docs/b.mdx"]
+        patterns = ["../../../*.json", "../*.json", "../../../../*.md", "../../../contracts/*.json", "../[v1]/x.json",
+                    "../[^v]/x.json", "../../../contracts/?.json", "../../../contracts/*/deep.json", "../../../contracts/\\[ab\\].json",
+                    "../../../contracts/star\\*.json", "../../../contracts/[a-c].*", "../../../../docs/*.md*", "*.json", "../../*",
+                    # Malformed patterns, and elements that no entry of a directory has: Glob matches nothing.
+                    "../../../contracts/[", "../[]]/x.json", "../[v-]/x.json", "../../../contracts/*.json\\",
+                    "../../../*/..", "../../../contracts/*/"]
+        tree = Path(self.scratch, "globbed")
+        for path in files:
+            Path(tree, path).parent.mkdir(parents=True, exist_ok=True)
+            Path(tree, path).write_text("globbed\n")
+        program = Path(self.scratch, "glob")
+        program.mkdir()
+        (program / "go.mod").write_text("module glob\n\ngo 1.21\n")
+        (program / "main.go").write_text(GLOB_PROGRAM)
+        ran = subprocess.run(["go", "run", ".", str(tree / RECORD), *patterns], cwd=program, env=os.environ | {"GOWORK": "off"},
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(0, ran.returncode, ran.stderr[-2000:])
+        globbed = json.loads(ran.stdout)
+        # Control: Glob matched something for each of the first 14 patterns, and nothing for the others.
+        self.assertEqual([True] * 14 + [False] * 6, [bool(matches) for matches in globbed])
+        record = RECORD.rstrip("/")
+        for pattern, matches in zip(patterns, globbed):
+            matched = {posixpath.normpath(posixpath.join(record, match)) for match in matches}
+            want = {path for path in files if any(path == match or path.startswith(match + "/") for match in matched)}
+            with self.subTest(pattern=pattern):
+                named = rollback.named_pattern(pattern, record)
+                self.assertEqual(want, {path for path in files if named and rollback.pattern_holds(path, *named)})
 
     def test_data_of_a_replayed_package_and_the_files_it_builds_with_select_the_template_replay(self):
         for path, text in ((STORE + "testdata/golden.txt", "changed\n"),

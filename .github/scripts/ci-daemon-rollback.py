@@ -13,7 +13,6 @@ wait              in ci.yaml's ci job: when the tested merge needs a check, wait
 import collections
 import datetime
 import http.client
-import itertools
 import json
 import os
 import posixpath
@@ -195,11 +194,12 @@ GO_ESCAPE = re.compile(r"""\\(?:([abfnrtv\\"])|([0-7]{3})|x([0-9a-fA-F]{2})|u([0
 GO_ESCAPED = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
 # The characters that make a path element a pattern of filepath.Match, as filepath.Glob reads it.
 GLOB_PATTERN = re.compile(r"[*?\[\\]")
-# The files and directories of a closure, and what it reads, as frozensets of repository paths: the
-# directories of its packages; the files it embeds or builds with (go.mod, go.sum, go.work, go.work.sum); the
-# directories of the packages whose tests the replay builds and runs; and the paths its Go files name, which
-# those tests may read when they run (named_paths).
-Closure = collections.namedtuple("Closure", "directories files tested reads")
+# The files and directories of a closure, and what it reads, as frozensets: the directories of its packages;
+# the files it embeds or builds with (go.mod, go.sum, go.work, go.work.sum); the directories of the packages
+# whose tests the replay builds and runs; the paths its Go files name, which those tests may read when they
+# run (named_paths); and the patterns its Go files name, which a test may match with filepath.Glob, each as
+# (a directory, the patterns of the path elements below it) (named_pattern).
+Closure = collections.namedtuple("Closure", "directories files tested reads patterns")
 
 
 def git(*args, env=None, data=None):
@@ -347,19 +347,176 @@ def named_paths(source):
 def named_path(name, directory):
     """The repository path that name, taken from directory, names. None for directory itself or a directory
     above it, to which a test joins more before it reads a file, and for a path outside the repository. A
-    pattern, such as filepath.Glob's, names the directory above its first element that holds a pattern
-    character (Reviewer19718's R3-L3); a string with one in its first element, such as "select * from
-    claims", names directory itself."""
+    name that holds a pattern character names this path too, for a test that reads it as it is; as a
+    pattern it names what named_pattern gives."""
     if not name or name.startswith("/") or "\0" in name:
-        return None
-    parts = name.split("/")
-    name = "/".join(itertools.takewhile(lambda part: not GLOB_PATTERN.search(part), parts))
-    if not name:
         return None
     path = posixpath.normpath(posixpath.join(directory, name))
     if path in (".", "..") or path.startswith("../") or path == directory or directory.startswith(path + "/"):
         return None
     return path
+
+
+def named_pattern(name, directory):
+    """(the directory, the patterns of the path elements below it) that name, taken from directory, names as
+    a pattern of filepath.Glob (Reviewer19718's R4-L2 of round 4). Glob reads the directory that the elements
+    before the first pattern element name, which may be directory itself or one above it, and matches each
+    element from there on against the names in one directory, as filepath.Match does (pattern_holds). None
+    for a name that holds no pattern element, an absolute one, one outside the repository, or one that Glob
+    matches nothing with: a malformed pattern, or an empty, . or .. element after a pattern element, which
+    no entry of a directory has."""
+    if name.startswith("/") or "\0" in name or not GLOB_PATTERN.search(name):
+        return None
+    parts = name.split("/")
+    first = next(at for at, part in enumerate(parts) if GLOB_PATTERN.search(part))
+    patterns = tuple(parts[first:])
+    if any(part in ("", ".", "..") for part in patterns):
+        return None
+    try:
+        go_match(name, "")
+    except ValueError:
+        return None
+    path = posixpath.normpath(posixpath.join(directory, *(part for part in parts[:first] if part)))
+    if path == ".." or path.startswith("../"):
+        return None
+    return "" if path == "." else path, patterns
+
+
+def pattern_holds(path, directory, patterns, partial=False):
+    """Whether a Glob of patterns below directory (named_pattern) matches path, or a directory above it. With
+    partial, whether a file that the Glob matches may be in or below the directory path: path is at or above
+    directory, or below it with each of its elements there that patterns reach matched."""
+    if directory and path != directory and not path.startswith(directory + "/"):
+        return partial and (not path or directory.startswith(path + "/"))
+    rest = path[len(directory):].lstrip("/")
+    elements = rest.split("/") if rest else []
+    if len(elements) < len(patterns) and not partial:
+        return False
+    return all(go_match(pattern, element) for pattern, element in zip(patterns, elements))
+
+
+def go_match(pattern, name):
+    """Go's filepath.Match on Linux (path/filepath/match.go): whether name matches the shell pattern, each
+    read as the UTF-8 bytes go holds. Raise ValueError where go gives ErrBadPattern, as it does for the whole
+    pattern also when an earlier part fails to match."""
+    pattern, name = (text.encode("utf-8", "surrogateescape") for text in (pattern, name))
+    while pattern:
+        star, chunk, pattern = scan_chunk(pattern)
+        if star and not chunk:
+            # A trailing * matches the rest of the name unless it holds a /.
+            return b"/" not in name
+        rest, ok = match_chunk(chunk, name)
+        # The last chunk must use up the name; else a star before it may match it further on.
+        if ok and (not rest or pattern):
+            name = rest
+            continue
+        skipped = False
+        if star:
+            # The star takes one byte more each time, but no /.
+            for at in range(len(name)):
+                if name[at:at + 1] == b"/":
+                    break
+                rest, ok = match_chunk(chunk, name[at + 1:])
+                if ok and (pattern or not rest):
+                    name, skipped = rest, True
+                    break
+        if skipped:
+            continue
+        while pattern:
+            _, chunk, pattern = scan_chunk(pattern)
+            match_chunk(chunk, b"")
+        return False
+    return not name
+
+
+def scan_chunk(pattern):
+    """Go's scanChunk: (whether stars start pattern, the chunk after them up to the next star outside a
+    class, the rest)."""
+    star = False
+    while pattern[:1] == b"*":
+        pattern, star = pattern[1:], True
+    inside, end = False, 0
+    while end < len(pattern):
+        byte = pattern[end:end + 1]
+        if byte == b"\\":
+            end += end + 1 < len(pattern)
+        elif byte == b"[":
+            inside = True
+        elif byte == b"]":
+            inside = False
+        elif byte == b"*" and not inside:
+            break
+        end += 1
+    return star, pattern[:end], pattern[end:]
+
+
+def match_chunk(chunk, text):
+    """Go's matchChunk: (the rest of text, True) when chunk, which holds no star, matches its start, else
+    (b"", False). Raise ValueError for a malformed chunk, which it reads to its end also after a mismatch."""
+    failed = False
+    while chunk:
+        failed = failed or not text
+        byte = chunk[:1]
+        if byte == b"[":
+            rune = 0
+            if not failed:
+                rune, size = decode_rune(text)
+                text = text[size:]
+            chunk = chunk[1:]
+            negated = chunk[:1] == b"^"
+            chunk = chunk[negated:]
+            matched, ranges = False, 0
+            while not (chunk[:1] == b"]" and ranges):
+                low, chunk = class_rune(chunk)
+                high = low
+                if chunk[:1] == b"-":
+                    high, chunk = class_rune(chunk[1:])
+                matched = matched or low <= rune <= high
+                ranges += 1
+            chunk = chunk[1:]
+            failed = failed or matched == negated
+        elif byte == b"?":
+            if not failed:
+                failed = text[:1] == b"/"
+                text = text[decode_rune(text)[1]:]
+            chunk = chunk[1:]
+        else:
+            if byte == b"\\":
+                chunk = chunk[1:]
+                if not chunk:
+                    raise ValueError("a pattern that ends in a backslash")
+            if not failed:
+                failed = chunk[:1] != text[:1]
+                text = text[1:]
+            chunk = chunk[1:]
+    return (b"", False) if failed else (text, True)
+
+
+def class_rune(chunk):
+    """Go's getEsc: (the rune, the rest of chunk) of one end of a range in a class, or ValueError."""
+    if chunk[:1] in (b"", b"-", b"]"):
+        raise ValueError("a class with an empty range")
+    if chunk[:1] == b"\\":
+        chunk = chunk[1:]
+        if not chunk:
+            raise ValueError("a class that ends in a backslash")
+    rune, size = decode_rune(chunk)
+    if (rune == 0xFFFD and size == 1) or not chunk[size:]:
+        raise ValueError("a class that does not end")
+    return rune, chunk[size:]
+
+
+def decode_rune(data):
+    """Go's utf8.DecodeRune: (the rune that data starts with, its size in bytes); (U+FFFD, 1) where data
+    starts with no valid UTF-8 sequence, and (U+FFFD, 0) for no data."""
+    if not data:
+        return 0xFFFD, 0
+    for size in (1, 2, 3, 4):
+        try:
+            return ord(data[:size].decode("utf-8")), size
+        except UnicodeDecodeError:
+            continue
+    return 0xFFFD, 1
 
 
 def seconds_left(deadline):
@@ -778,19 +935,21 @@ def replay_closure(tree, checkout, deadline):
     # A test binary runs in the directory of its replayed package, and code finds the directory of its own
     # file with runtime.Caller: plan takes each name from both.
     reads = {path for named, places in names.items() for place in places | tested if (path := named_path(named, place))}
-    return Closure(frozenset(directories), frozenset(files), frozenset(tested), frozenset(reads))
+    patterns = {pattern for named, places in names.items() for place in places | tested if (pattern := named_pattern(named, place))}
+    return Closure(frozenset(directories), frozenset(files), frozenset(tested), frozenset(reads), frozenset(patterns))
 
 
 def holds(path, packages, modules, closure):
     """Whether closure holds path: a file it embeds or builds with; a path its Go files name, or a file below
-    one; a file in or below the directory of a replayed package, where the replay runs its test binary, also
-    in a package below it that is not in the closure (Reviewer19718's R3-L3); a file in or below the
-    directory of another closure package, but for its test files and its testdata, which by go's convention
-    only its tests read, and the replay runs none of them; or a .gitattributes that git archive applies to
-    such a file, or to a file in a directory at or below it that holds a closure package, an embedded file
-    or a named path (Reviewer19718's fix). go reads no Bazel file. go compiles none of those test files, but
-    it parses the package clause and imports of each: one it cannot parse makes go list fail, and the closure
-    is unknown."""
+    one; a path a pattern its Go files name matches, or a file below one (Reviewer19718's R4-L2); a file in
+    or below the directory of a replayed package, where the replay runs its test binary, also in a package
+    below it that is not in the closure (Reviewer19718's R3-L3); a file in or below the directory of another
+    closure package, but for its test files and its testdata, which by go's convention only its tests read,
+    and the replay runs none of them; or a .gitattributes that git archive applies to such a file, or to a
+    file in a directory at or below it that holds a closure package, an embedded file, a named path or a
+    file a named pattern may match (Reviewer19718's fix). go reads no Bazel file. go compiles none of those
+    test files, but it parses the package clause and imports of each: one it cannot parse makes go list
+    fail, and the closure is unknown."""
     if path in closure.files:
         return True
     above = path
@@ -798,6 +957,8 @@ def holds(path, packages, modules, closure):
         if above in closure.reads:
             return True
         above = posixpath.dirname(above)
+    if any(pattern_holds(path, *pattern) for pattern in closure.patterns):
+        return True
     name = posixpath.basename(path)
     if name in ("BUILD.bazel", "BUILD") or name.endswith(".bzl"):
         return False
@@ -810,7 +971,8 @@ def holds(path, packages, modules, closure):
     if name == GIT_ATTRIBUTES:
         above = posixpath.dirname(path)
         places = closure.directories | closure.reads | {posixpath.dirname(file) for file in closure.files}
-        if any(not above or place == above or place.startswith(above + "/") for place in places):
+        if (any(not above or place == above or place.startswith(above + "/") for place in places)
+                or any(pattern_holds(above, *pattern, partial=True) for pattern in closure.patterns)):
             return True
     if directory not in closure.directories or name.endswith("_test.go"):
         return False
