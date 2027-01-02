@@ -100,11 +100,12 @@ func TestAnArchitectureImportBesideACreateThatLinksItsComponentBothSucceed(t *te
 				return "not yet run", false
 			})
 			beside := second()
-			testwait.Until(t, "the second write to answer or to wait on a lock (the waiting sessions)", func() (int, bool) {
+			testwait.Until(t, "the second write to answer, or to wait on a lock or for its turn in memory (the waiting writers)", func() (int, bool) {
 				waiting, err := storetest.CountLockWaits(context.Background(), database, "%")
 				if err != nil {
 					t.Fatal(err)
 				}
+				waiting += database.Pool.WritersInMemoryForTest()
 				return waiting, waiting > 0 || len(beside) > 0
 			})
 			tracer.Let()
