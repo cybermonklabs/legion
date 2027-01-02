@@ -83,7 +83,7 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	login := s.deps.MachineLogin
-	account, err := login.VerifyServiceToken(s.withSubjectRoles(r).Context(), body.Token)
+	account, err := login.VerifyServiceToken(s.withSubjectRoles(r, identity.RoleServices).Context(), body.Token)
 	if err != nil {
 		if tokenLoginEnded(w, r) {
 			return

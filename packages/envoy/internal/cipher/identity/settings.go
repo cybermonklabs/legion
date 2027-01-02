@@ -13,11 +13,13 @@ type Shared struct {
 	NATSServices []NATSService
 	ProfilesFile string
 	PersonPods   PersonPods
-	// RolesDecide is a broker whose role front enforces (BROKER_ROLE_FRONT, config.Config.RoleFront):
-	// a provider whose exchange or registration a role decides reads the role front's headers the
-	// API put on the request's context (FrontRolesOf) in place of its lists, and refuses a request
-	// that carries none (ErrNoFrontReading). It is no setting of its own.
-	RolesDecide bool
+	// RoleFront is the broker's role front and the families it decides (config.Config.RoleFront):
+	// a provider whose exchange or registration a family the front decides (RoleFront.Decides)
+	// covers reads the role front's headers the API put on the request's context (FrontRolesOf) in
+	// place of its lists, and refuses a request that carries none (ErrNoFrontReading). Under an
+	// enforcing front, a provider that verifies a Google-issued credential itself refuses one of a
+	// workload principal (RefuseWorkloadCredential), whatever the families.
+	RoleFront RoleFront
 }
 
 type PersonPods interface {

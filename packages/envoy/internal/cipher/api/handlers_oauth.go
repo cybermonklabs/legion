@@ -173,7 +173,7 @@ func (s *server) oauthToken(w http.ResponseWriter, r *http.Request) {
 	if !readOAuthForm(w, r) {
 		return
 	}
-	s.deps.OAuth.Token(w, s.atPublicURL(s.withSubjectRoles(r)), s.deps.TokenHooks)
+	s.deps.OAuth.Token(w, s.atPublicURL(s.withSubjectRoles(r, identity.RoleExchange, identity.RoleVMs)), s.deps.TokenHooks)
 }
 
 // maxOAuthFormBytes caps an OAuth route's form body: a device authorization or token request is

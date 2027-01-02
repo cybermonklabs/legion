@@ -217,16 +217,18 @@ type Config struct {
 	// WithShared stores): the exchange of a pod no entry lists asks it (personPod). nil exchanges
 	// no person's pod.
 	PersonPods identity.PersonPods
-	// RolesDecide is a broker whose role front enforces (identity.Shared.RolesDecide): a pod's
+	// RolesDecide is a broker whose role front decides the exchange family
+	// (identity.Shared.RoleFront, identity.RoleExchange): a pod's
 	// exchange takes its scope, person, session and issuer from the role front's headers of its
 	// token (rolePod), and neither Registration nor IssuerNamed reads an entry. It is no setting.
 	RolesDecide bool
 }
 
 // WithShared is this configuration carrying the broker's decision of whom a person's pod acts
-// for (identity.Shared.PersonPods) and whether its role front decides (identity.Shared.RolesDecide).
+// for (identity.Shared.PersonPods) and whether its role front decides a pod's exchange
+// (identity.Shared.RoleFront, identity.RoleExchange).
 func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
-	c.PersonPods, c.RolesDecide = shared.PersonPods, shared.RolesDecide
+	c.PersonPods, c.RolesDecide = shared.PersonPods, shared.RoleFront.Decides(identity.RoleExchange)
 	return c
 }
 

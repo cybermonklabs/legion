@@ -4,12 +4,12 @@
 # must fail: TestOnlyAListenerSaysThatItServesASession/a-reader-that-serves
 --- a/packages/envoy/internal/cipher/api/handlers_introspect.go
 +++ b/packages/envoy/internal/cipher/api/handlers_introspect.go
-@@ -74,7 +74,7 @@
+@@ -77,7 +77,7 @@
  	asksForThePath := r.PostForm.Get(oauthwire.FormPath) == oauthwire.FormPathStored
  	switch {
  	case r.PostForm.Has(oauthwire.FormServes):
--		if refuseWithoutPower(w, listed, servesSessions, "POST "+introspectionPath+" with "+oauthwire.FormServes) {
-+		if refuseWithoutPower(w, listed, readsTokensBack, "POST "+introspectionPath+" with "+oauthwire.FormServes) {
+-		if s.refuseWithoutPower(w, listed, servesSessions, "POST "+introspectionPath+" with "+oauthwire.FormServes) {
++		if s.refuseWithoutPower(w, listed, readsTokensBack, "POST "+introspectionPath+" with "+oauthwire.FormServes) {
  			return
  		}
  		if !asksForThePath || r.PostForm.Get(oauthwire.FormServes) != oauthwire.FormServesLegacy {

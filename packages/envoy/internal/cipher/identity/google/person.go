@@ -17,6 +17,12 @@ func (p *Provider) person(token, actor map[string]any, session string, projects 
 	if machine.Account == "" {
 		return exchange.Claims{}, fmt.Errorf("%w: the actor token carries no email claim, so it names no machine (ask for it with format=full)", exchange.ErrClaimMissing)
 	}
+	if err := refuseWorkloadCredential(p.config.RoleFront, machine.Account); err != nil {
+		return exchange.Claims{}, err
+	}
+	if err := refuseWorkloadCredential(p.config.RoleFront, ReadIdentity(token).Account); err != nil {
+		return exchange.Claims{}, err
+	}
 	entry, listed := p.machines[machine.Account]
 	if !listed {
 		return exchange.Claims{}, fmt.Errorf("%w: no entry lists the Google account %s, which the actor token names as the machine", exchange.ErrNoEntry, machine.Account)

@@ -207,16 +207,16 @@ type providerConfig struct {
 	paneEntries    []string
 	jobAccounts    string
 	googlePanes    bool
-	rolesDecide    bool
+	roleFront      identity.RoleFront
 
 	dispatchReadLimit time.Duration
 }
 
-// WithRolesDecide builds the provider's registry as a broker whose role front enforces builds its
-// own (identity.Shared.RolesDecide): a pod's trade and registration read the role front's headers
-// the API puts on the request, and no exchange entry.
-func WithRolesDecide() ProviderOption {
-	return func(c *providerConfig) { c.rolesDecide = true }
+// WithRoleFront builds the provider's registry as a broker with the role front front builds its
+// own (identity.Shared.RoleFront): where front decides the exchange family, a pod's trade and
+// registration read the role front's headers the API puts on the request, and no exchange entry.
+func WithRoleFront(front identity.RoleFront) ProviderOption {
+	return func(c *providerConfig) { c.roleFront = front }
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -751,8 +751,8 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if accessLifetime == 0 {
 		accessLifetime = 15 * time.Minute
 	}
-	if config.identities != nil && (config.google != nil || config.secondCluster != nil || len(config.paneEntries) > 0 || config.jobAccounts != "" || config.rolesDecide) {
-		t.Fatal("ciphertest.WithGoogleIssuer, WithSecondCluster, WithPaneRegistrar, WithJobAccounts or WithRolesDecide beside a registry NewRig built: that registry holds none of them")
+	if config.identities != nil && (config.google != nil || config.secondCluster != nil || len(config.paneEntries) > 0 || config.jobAccounts != "" || config.roleFront.Enforced()) {
+		t.Fatal("ciphertest.WithGoogleIssuer, WithSecondCluster, WithPaneRegistrar, WithJobAccounts or WithRoleFront beside a registry NewRig built: that registry holds none of them")
 	}
 	identities := config.identities
 	if identities == nil {
@@ -764,7 +764,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		if config.googlePanes {
 			settings["BROKER_VM_EXCHANGE_ACCOUNTS"] = GoogleMachineAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + GoogleMachineSession
 		}
-		shared := identity.Shared{SignInDomain: SignInDomain, RolesDecide: config.rolesDecide}
+		shared := identity.Shared{SignInDomain: SignInDomain, RoleFront: config.roleFront}
 		identities = newIdentitiesWith(t, shared, issuer, config.google, config.secondCluster, config.keysWaitArm, panes, settings).Registry
 	}
 	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
