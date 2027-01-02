@@ -105,6 +105,7 @@ go_library(
         "//packages/envoy/internal/redirects",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_feature_rds_auth//:auth",
         "@com_github_aws_smithy_go//:smithy-go",
@@ -242,6 +243,7 @@ _NATS_SETS_LIVE_TESTS = [
     "TestNewServersThatRefuseTheServiceKeepNoPodOut",
     "TestOneSetAwayStopsNothingOnTheOther",
     "TestProgramsSignInOnBothSets",
+    "TestTheNewServersAloneAnswerUnderTheFirstSetting",
     "TestTodaysStopStopsNobodyOnTheNewServers",
     "TestWithoutTheListTodaysServersLetInBoth",
     "TestWithoutTheSettingTheBrokerHasOneSet",
@@ -257,6 +259,7 @@ _NATS_SETS_BOTH_CUT_TESTS = [
 
 _NATS_SETS_CUT_TESTS = [
     "TestASignInThatWasJudgedBeforeTheEndIsCutWithASecondSet",
+    "TestTheNewServersAloneFinishAnEnd",
     "TestTodaysServersAloneFinishNothing",
 ]
 
