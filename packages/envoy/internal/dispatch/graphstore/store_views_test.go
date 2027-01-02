@@ -65,6 +65,48 @@ func TestAnAnswerThatOnlyTheOldColumnHoldsKeepsTheOldTable(t *testing.T) {
 	}
 }
 
+func TestTheChangeSignalsEachIssueWrittenWithinTheLastMinute(t *testing.T) {
+	t.Parallel()
+	database := storeWithProvedCopy(t)
+	ctx := testwait.Context(t)
+	copyRun(t, database,
+		`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('step', 's1', 'model', 'value', 'now', now(), `+copyMaker+`, 0), ('plan', 'plan1', 'version', 'value', '9', now(), `+copyMaker+`, 0)`,
+		`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('step', 's4', 'step', 'project', 'live', '{"issue": "CORE-2"}', '2026-12-02Z', `+copyMaker+`, 0)`,
+		`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select 'step', 's4', 'part_of', 'issue', 'CORE-2', '2026-12-02Z'::timestamptz, `+copyMaker+`, 0
+			union all select 'step', 's4', 'model', 'value', 'late ' || n, '2026-12-02Z', `+copyMaker+`, 0 from generate_series(1, 20) n`)
+
+	listener, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close(ctx) }()
+	if _, err := listener.Exec(ctx, `listen dispatch_workflow_runs; listen dispatch_workflow_plans`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	copyRun(t, database, `select pg_notify('dispatch_workflow_runs', 'the end')`)
+	var heard []string
+	for {
+		signal, err := listener.WaitForNotification(ctx)
+		if err != nil {
+			t.Fatalf("after %v: %v", heard, err)
+		}
+		if signal.Payload == "the end" {
+			break
+		}
+		heard = append(heard, signal.Channel+" "+signal.Payload)
+	}
+	slices.Sort(heard)
+	if want := []string{"dispatch_workflow_plans CORE-1", "dispatch_workflow_runs CORE-1"}; !slices.Equal(heard, want) {
+		t.Errorf("the change signals %q, want %q", heard, want)
+	}
+}
+
 func TestTheViewsGiveEachOldRowAndTakeTheWritesOfTheReleaseBefore(t *testing.T) {
 	t.Parallel()
 	database := storeWithProvedCopy(t)
