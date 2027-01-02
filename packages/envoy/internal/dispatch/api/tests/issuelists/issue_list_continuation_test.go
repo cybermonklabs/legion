@@ -34,7 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -348,16 +348,19 @@ func oracleKeys(issues map[string]apitest.StoredIssueMeta, keep func(apitest.Sto
 
 type continuationCorpus struct {
 	issuelistseed.Corpus
-	issues     map[string]apitest.StoredIssueMeta
-	subtree    map[string]bool
-	keys       []string
-	keySet     map[string]bool
-	pinned     map[string]bool
-	linked     map[string]bool
-	ghRef      string
-	stated     map[string][]string
-	advanced   string
-	level      int16
+	issues   map[string]apitest.StoredIssueMeta
+	subtree  map[string]bool
+	keys     []string
+	keySet   map[string]bool
+	pinned   map[string]bool
+	linked   map[string]bool
+	ghRef    string
+	stated   map[string][]string
+	advanced string
+	level    int16
+	// levelBelow is the level that most of the issues below the issue that states advanced resolve to.
+	// They get advanced from that issue, so a row that asks for this level lists some of them. Under
+	// level it might list none, and then a read that ignores the parents would pass.
 	levelBelow int16
 }
 
@@ -601,8 +604,8 @@ func storedKeyStatementName(prefix string, pinned, drops, routes bool) string {
 }
 
 func isKeyStatementName(name string) bool {
-	for _, order := range issues.V2OrdersForTest {
-		if base, ok := strings.CutSuffix(name, issues.V2OrderNameForTest(order)); ok && order != issues.V2OrderStatusForTest {
+	for _, order := range lists.V2OrdersForTest {
+		if base, ok := strings.CutSuffix(name, lists.V2OrderNameForTest(order)); ok && order != lists.V2OrderStatusForTest {
 			name = base
 			break
 		}
@@ -674,7 +677,7 @@ func requireStoredPrioritySide(t testing.TB, database *store.Store, name string,
 	t.Helper()
 	arguments := slices.Clone(statement.Arguments)
 	if !strings.Contains(name, "_routes_") {
-		arguments[len(arguments)-issues.IssueContinuationRowArgumentCountForTest] = uuid.NewString()
+		arguments[len(arguments)-lists.IssueContinuationRowArgumentCountForTest] = uuid.NewString()
 	}
 	plan := explaintest.AnalyzedPlanUnder(t, t.Context(), database.Pool, statement.Sql, nil, arguments...)
 	read := 0.0
@@ -704,9 +707,9 @@ func aroundKeyStatement(texts map[string]string, name string) []string {
 	case !strings.HasPrefix(name, "plain"):
 		return []string{texts[name]}
 	case strings.Contains(name, "_index_"):
-		return []string{issues.KeyStatementSettingsSetForTest(&issues.IssueKeyStatementPinsForTest), texts[name], issues.KeyStatementSettingsRestoreForTest(&issues.IssueKeyStatementPinsForTest)}
+		return []string{lists.KeyStatementSettingsSetForTest(&lists.IssueKeyStatementPinsForTest), texts[name], lists.KeyStatementSettingsRestoreForTest(&lists.IssueKeyStatementPinsForTest)}
 	default:
-		return []string{issues.KeyStatementSettingsSetForTest(&issues.IssueKeyStatementPlannerForTest), texts[name], issues.KeyStatementSettingsRestoreForTest(&issues.IssueKeyStatementPlannerForTest)}
+		return []string{lists.KeyStatementSettingsSetForTest(&lists.IssueKeyStatementPlannerForTest), texts[name], lists.KeyStatementSettingsRestoreForTest(&lists.IssueKeyStatementPlannerForTest)}
 	}
 }
 
@@ -750,11 +753,12 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 // both sides of the stored priority, the pins, ref=, and the ancestor= set, alone and with key=. It
 // has no row for each key statement of the builder, since
 // TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead reads every one of them and holds its
-// keys, its order, its total and the reads of its plan. That test reads the ancestor= sets with no
-// project, so here they stand on the project route: a tree's list that lost its project would
-// answer the tree's issues of other projects. It also reads them with no named priority beside
-// own=true, so one row here has both: a list that took any priority for the one asked for would
-// answer every issue that states one.
+// keys, its order and its total, and
+// TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements the reads of its plan.
+// The first of the two reads the ancestor= sets with no project, so here they stand on the project
+// route: a tree's list that lost its project would answer the tree's issues of other projects. It
+// also reads them with no named priority beside own=true, so one row here has both: a list that
+// took any priority for the one asked for would answer every issue that states one.
 //
 // Each row reads the list without continuation=true whole by offset pages, then a first page with
 // continuation=true over continuationCorpus, and holds: the list read whole, the Go oracle's keys
@@ -774,7 +778,8 @@ func requireOneRead(t testing.TB, label string, statements []apitest.SpeedStatem
 // statement reads a summary of a key past the page: no statement but the read by key names a
 // summary term, the read by key asks for the page's keys and no other, and its own rows read
 // through issues_pkey (issueScanReport's page_item scans) are at most the page's length. Every row
-// sends the same read by key, so one row of each page length explains it.
+// sends the same read by key, so one row of each page length explains it. For pages of 20 that row's
+// page holds claimed issues, whose newest event a read for their claim could read again.
 func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 	t.Parallel()
 	roster := &apitest.FakeRoster{}
@@ -814,14 +819,14 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 	everyProject := listRoute{"/api/v2/issues", "GET /api/v2/issues", ""}
 	oneProject := listRoute{"/api/v2/projects/" + corpus.PublicProject + "/issues", "GET /api/v2/projects/{key}/issues", corpus.PublicProject}
 	const limit, closedLimit = 20, 5
-	explained := map[int]bool{}
 	for _, r := range []struct {
 		listRoute
-		name, label   string
-		query         url.Values
-		limit         int
-		crossesChunk  bool
-		inherits      bool
+		name, label  string
+		query        url.Values
+		limit        int
+		crossesChunk bool
+		// explains is set on one row of each page length: its read by key is explained.
+		explains      bool
 		keep          func(apitest.StoredIssueMeta) bool
 		compare       func(a, b apitest.StoredIssueMeta) int
 		stored, drops bool
@@ -836,13 +841,13 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 		},
 		{
 			listRoute: everyProject, name: "plain_project_index_continued", label: " by project and status",
-			query: url.Values{"project": {corpus.PublicProject}, "status": {"todo", "in_progress"}}, limit: limit,
+			query: url.Values{"project": {corpus.PublicProject}, "status": {"todo", "in_progress"}}, limit: limit, explains: true,
 			keep: func(m apitest.StoredIssueMeta) bool {
 				return m.Project == corpus.PublicProject && (m.Status == "todo" || m.Status == "in_progress")
 			},
 		},
 		{
-			listRoute: everyProject, name: "plain_index_continued" + issues.V2OrderNameForTest(issues.V2OrderRankReversedForTest),
+			listRoute: everyProject, name: "plain_index_continued" + lists.V2OrderNameForTest(lists.V2OrderRankReversedForTest),
 			query: url.Values{"sort": {"-rank"}}, limit: limit, crossesChunk: true, keep: everyIssue,
 			compare: func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) },
 		},
@@ -862,7 +867,7 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 		},
 		{
 			listRoute: everyProject, name: "plain_continued", label: " closed_from",
-			query: url.Values{"closed_from": {closedBound}}, limit: closedLimit,
+			query: url.Values{"closed_from": {closedBound}}, limit: closedLimit, explains: true,
 			keep: func(m apitest.StoredIssueMeta) bool { return m.ClosedAt != nil && !closedBefore(m) },
 		},
 		{
@@ -880,7 +885,7 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 		},
 		{
 			listRoute: oneProject, name: "plain_project_stored_drops_continued", stored: true, drops: true,
-			query: url.Values{"priority": {below}, "advances": {corpus.advanced}}, limit: limit, inherits: true,
+			query: url.Values{"priority": {below}, "advances": {corpus.advanced}}, limit: limit,
 			keep: func(m apitest.StoredIssueMeta) bool { return prioritizedBelow(m) && advances(m, false) },
 		},
 		{
@@ -910,14 +915,14 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 		},
 		{
 			listRoute: oneProject, name: "ancestor_key_pinned_priority_advances_continued",
-			query: url.Values{"ancestor": {corpus.Root}, "key": corpus.keys, "pinned": {"true"}, "priority": {below}, "advances": {corpus.advanced}}, limit: limit, inherits: true,
+			query: url.Values{"ancestor": {corpus.Root}, "key": corpus.keys, "pinned": {"true"}, "priority": {below}, "advances": {corpus.advanced}}, limit: limit,
 			keep: func(m apitest.StoredIssueMeta) bool {
 				return corpus.subtree[m.Key] && corpus.keySet[m.Key] && corpus.pinned[m.Key] && prioritizedBelow(m) && advances(m, false)
 			},
 		},
 		{
 			listRoute: everyProject, name: "key_continued", label: " by ref",
-			query: url.Values{"ref": {corpus.ghRef}}, limit: 1,
+			query: url.Values{"ref": {corpus.ghRef}}, limit: 1, explains: true,
 			keep: func(m apitest.StoredIssueMeta) bool { return corpus.linked[m.Key] },
 		},
 	} {
@@ -946,7 +951,7 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			if r.crossesChunk && len(want) <= continuation.ChunkSize {
 				t.Fatalf("the row lists %d issues, too few to cross a chunk of %d", len(want), continuation.ChunkSize)
 			}
-			if r.inherits && !slices.ContainsFunc(want, func(key string) bool { return !slices.Contains(corpus.stated[key], corpus.advanced) }) {
+			if r.query.Has("advances") && !r.query.Has("own") && !slices.ContainsFunc(want, func(key string) bool { return !slices.Contains(corpus.stated[key], corpus.advanced) }) {
 				t.Fatalf("each of the row's %d issues states %s itself, so none gets it from an issue above", len(want), corpus.advanced)
 			}
 			whole := r.path
@@ -957,7 +962,12 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 					}
 				}
 			}
-			listed, listedTotal := apitest.FetchAllV2IssuePages(t, func(target string) *httptest.ResponseRecorder { return rig.serve(t, reader, target) }, whole, 250)
+			// A page that holds the whole list answers its own length as the total and runs no count.
+			pageSize := 250
+			if len(want) < pageSize {
+				pageSize = 100
+			}
+			listed, listedTotal := apitest.FetchAllV2IssuePages(t, func(target string) *httptest.ResponseRecorder { return rig.serve(t, reader, target) }, whole, pageSize)
 			if got := v2ItemKeys(listed); !slices.Equal(got, want) || listedTotal != len(want) {
 				t.Fatalf("the list without continuation=true answers %d keys of total %d, want the oracle's %d:\n%v\n%v", len(got), listedTotal, len(want), got, want)
 			}
@@ -1023,11 +1033,11 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 				if sent < 0 {
 					t.Fatalf("the first page sent no key statement %s", r.name)
 				}
-				asked := corpus.level
-				if r.query.Get("priority") == below {
-					asked = corpus.levelBelow
+				asked, err := strconv.ParseInt(r.query.Get("priority"), 10, 16)
+				if err != nil {
+					t.Fatalf("the row asks for a priority that is no level: %v", err)
 				}
-				requireStoredPrioritySide(t, database, r.name, answer.statements[sent], asked, r.drops)
+				requireStoredPrioritySide(t, database, r.name, answer.statements[sent], int16(asked), r.drops)
 			}
 
 			for _, text := range inTransaction {
@@ -1050,24 +1060,32 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 					t.Errorf("the read by key asks for other keys than the page's %d", r.limit)
 				}
 			}
-			if explained[r.limit] {
-				return
-			}
-			explained[r.limit] = true
-			rep := analyzeStatementsIssuesScans(t, database, measured, true)
-			for _, kind := range []string{"custom", "generic"} {
-				own, children, blockers, lastEvent := pageItemRows(rep, kind)
-				if own > float64(len(page.Items)) {
-					t.Errorf("(%s) the statements read %.0f page items' own rows through issues_pkey, more than the page's %d: a summary past the page\n%s",
-						kind, own, len(page.Items), rep.summary())
+			if r.explains {
+				if r.limit == limit && !slices.ContainsFunc(want[:r.limit], func(key string) bool { return corpus.issues[key].Claimed }) {
+					t.Fatalf("the page of %d whose read by key is explained holds no claimed issue", r.limit)
 				}
-				if lastEvent > float64(len(page.Items)) {
-					t.Errorf("(%s) the statements read %.0f rows of issue_last_event for the page's items, more than the page's %d: a last_event_id past the page\n%s",
-						kind, lastEvent, len(page.Items), rep.summary())
-				}
-				t.Logf("(%s) page items' own rows %.0f, their children for progress %.0f, their blockers' rows %.0f, their rows of issue_last_event %.0f, the page %d", kind, own, children, blockers, lastEvent, len(page.Items))
+				requirePageItemReads(t, database, measured, len(page.Items))
 			}
 		})
+	}
+}
+
+// requirePageItemReads explains the read by key that a page sent and holds that it reads no issue's
+// row and no newest event more than once for each of the page's items.
+func requirePageItemReads(t *testing.T, database *store.Store, sent []apitest.SpeedStatement, items int) {
+	t.Helper()
+	rep := analyzeStatementsIssuesScans(t, database, sent, true)
+	for _, kind := range []string{"custom", "generic"} {
+		own, children, blockers, lastEvent := pageItemRows(rep, kind)
+		if own > float64(items) {
+			t.Errorf("(%s) the statements read %.0f page items' own rows through issues_pkey, more than the page's %d: a summary past the page\n%s",
+				kind, own, items, rep.summary())
+		}
+		if lastEvent > float64(items) {
+			t.Errorf("(%s) the statements read %.0f rows of issue_last_event for the page's items, more than the page's %d: a last_event_id past the page\n%s",
+				kind, lastEvent, items, rep.summary())
+		}
+		t.Logf("(%s) page items' own rows %.0f, their children for progress %.0f, their blockers' rows %.0f, their rows of issue_last_event %.0f, the page %d", kind, own, children, blockers, lastEvent, items)
 	}
 }
 
@@ -1300,7 +1318,7 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 			t.Fatalf("the builder writes no ancestor_continued text, the key statement the control runs")
 		}
 		filters := "limit=5&ancestor=" + corpus.ThreeBelowRoot + "&route_status=" + model.RouteLive
-		routesText := issues.V2IssueListBuiltByKeyForTest[(*issues.NewV2IssueListTextKeyForTest(issues.V2IssueListTextKeyFieldsForTest{Filters: issues.V2IssueFilterSetForTest{Ancestor: true}, Routes: true}))]
+		routesText := lists.V2IssueListBuiltByKeyForTest[(*lists.NewV2IssueListTextKeyForTest(lists.V2IssueListTextKeyFieldsForTest{Filters: lists.V2IssueFilterSetForTest{Ancestor: true}, Routes: true}))]
 		plain := rig.get(t, reader, "/api/v2/issues?"+filters)
 		ran := false
 		rig.trace.setHook(func(_ context.Context, _ *pgx.Conn, sql string, arguments []any) {
@@ -1308,8 +1326,8 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 				return
 			}
 			rig.trace.setHook(nil)
-			row := issues.NewIssueContinuationRowForTest(uuid.New(), model.CanonicalLogin(reader), "GET /api/v2/issues", "", strings.Repeat("0", 64), []string{corpus.PublicProject, corpus.PrivateProject})
-			keyArguments := append(append(slices.Clone(arguments[:issues.IssueListFiltersV2WithAccessParametersForTest+1]), 5), issues.IssueContinuationRowArgumentsForTest(row)...)
+			row := lists.NewIssueContinuationRowForTest(uuid.New(), model.CanonicalLogin(reader), "GET /api/v2/issues", "", strings.Repeat("0", 64), []string{corpus.PublicProject, corpus.PrivateProject})
+			keyArguments := append(append(slices.Clone(arguments[:lists.IssueListFiltersV2WithAccessParametersForTest+1]), 5), lists.IssueContinuationRowArgumentsForTest(row)...)
 			var total int
 			var pageKeys []string
 			var expires *time.Time
@@ -2908,8 +2926,8 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 	}
 
 	const window = "&updated_from=2000-01-01T00:00:00Z"
-	pins := [2]string{issues.KeyStatementSettingsSetForTest(&issues.IssueKeyStatementPinsForTest), issues.KeyStatementSettingsRestoreForTest(&issues.IssueKeyStatementPinsForTest)}
-	planner := [2]string{issues.KeyStatementSettingsSetForTest(&issues.IssueKeyStatementPlannerForTest), issues.KeyStatementSettingsRestoreForTest(&issues.IssueKeyStatementPlannerForTest)}
+	pins := [2]string{lists.KeyStatementSettingsSetForTest(&lists.IssueKeyStatementPinsForTest), lists.KeyStatementSettingsRestoreForTest(&lists.IssueKeyStatementPinsForTest)}
+	planner := [2]string{lists.KeyStatementSettingsSetForTest(&lists.IssueKeyStatementPlannerForTest), lists.KeyStatementSettingsRestoreForTest(&lists.IssueKeyStatementPlannerForTest)}
 	project := "/api/v2/projects/" + corpus.PublicProject + "/issues"
 	for _, row := range []struct {
 		name, target, keyName string
@@ -3010,12 +3028,12 @@ func TestTheKeyStatementSettingsPutBackTheirEarlierValues(t *testing.T) {
 	}()
 	session := keyPlanSettings{seqScan: "off", bitmapScan: "on", sort: "on", workMem: "5MB", randomPageCost: "2"}
 	pinned := keyPlanSettings{seqScan: "off", bitmapScan: "off", sort: "off", workMem: "5MB", randomPageCost: "2"}
-	planner := keyPlanSettings{seqScan: "off", bitmapScan: "on", sort: "on", workMem: issues.IssueKeyStatementWorkMemForTest, randomPageCost: issues.IssueKeyStatementRandomPageCostForTest}
-	requireSettingsPutBack(t, ctx, connection.Conn(), "the plan pins", issues.KeyStatementSettingsSetForTest(&issues.IssueKeyStatementPinsForTest), issues.KeyStatementSettingsRestoreForTest(&issues.IssueKeyStatementPinsForTest), session, pinned)
-	requireSettingsPutBack(t, ctx, connection.Conn(), "the planner's settings", issues.KeyStatementSettingsSetForTest(&issues.IssueKeyStatementPlannerForTest), issues.KeyStatementSettingsRestoreForTest(&issues.IssueKeyStatementPlannerForTest), session, planner)
+	planner := keyPlanSettings{seqScan: "off", bitmapScan: "on", sort: "on", workMem: lists.IssueKeyStatementWorkMemForTest, randomPageCost: lists.IssueKeyStatementRandomPageCostForTest}
+	requireSettingsPutBack(t, ctx, connection.Conn(), "the plan pins", lists.KeyStatementSettingsSetForTest(&lists.IssueKeyStatementPinsForTest), lists.KeyStatementSettingsRestoreForTest(&lists.IssueKeyStatementPinsForTest), session, pinned)
+	requireSettingsPutBack(t, ctx, connection.Conn(), "the planner's settings", lists.KeyStatementSettingsSetForTest(&lists.IssueKeyStatementPlannerForTest), lists.KeyStatementSettingsRestoreForTest(&lists.IssueKeyStatementPlannerForTest), session, planner)
 
 	failures := &collectedFailures{TB: t}
-	requireSettingsPutBack(failures, ctx, connection.Conn(), "the control", issues.KeyStatementSettingsSetForTest(&issues.IssueKeyStatementPinsForTest), `select 1`, session, pinned)
+	requireSettingsPutBack(failures, ctx, connection.Conn(), "the control", lists.KeyStatementSettingsSetForTest(&lists.IssueKeyStatementPinsForTest), `select 1`, session, pinned)
 	if len(failures.failures) == 0 {
 		t.Errorf("requireSettingsPutBack passed a restore that sets nothing")
 	}
@@ -3054,7 +3072,7 @@ func requireContinuedIndexPlan(t testing.TB, label string, plan json.RawMessage,
 // first page's key statement as a first page runs it: with its values, in a transaction with the
 // page's own settings (issueContinuationTransactionStatement, which plans each statement for its
 // values) and the three plan pins (issueKeyStatementPins). On both project shapes it reads issues
-// once, by an Index Only Scan of issues_list_order (every project) or issues_project_list_order (one
+// once, by an Index Only Scan of issues_status_list_order (every project) or issues_project_status_list_order (one
 // project) with no Sort node over issues, and across every project in sort=rank and sort=-rank by
 // one of issues_rank_list_order, forward or backward. Its negative control explains the lean plain
 // form (plain_continued, which names columns no index holds) without the pins and verifies that the
@@ -3081,11 +3099,11 @@ func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T
 		projects                              []string
 	}{
 		{
-			name: "every project", keyName: "plain_index_continued", wantIndex: "issues_list_order",
+			name: "every project", keyName: "plain_index_continued", wantIndex: "issues_status_list_order",
 			route: "GET /api/v2/issues", path: "", projects: []string{},
 		},
 		{
-			name: "one project", keyName: "plain_project_index_continued", wantIndex: "issues_project_list_order",
+			name: "one project", keyName: "plain_project_index_continued", wantIndex: "issues_project_status_list_order",
 			route: "GET /api/v2/projects/{key}/issues", path: corpus.PublicProject, projects: []string{corpus.PublicProject},
 		},
 		{
@@ -3102,9 +3120,9 @@ func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T
 			if !ok {
 				t.Fatalf("builder wrote no key statement %q", row.keyName)
 			}
-			kept := issues.NewIssueContinuationRowForTest(uuid.New(), model.CanonicalLogin(corpus.Member), row.route, row.path, strings.Repeat("0", 64), viewer.Sees)
-			args := append([]any{row.projects, []string{}, viewerArg, 40}, issues.IssueContinuationRowArgumentsForTest(kept)...)
-			plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, text, []string{issues.IssueContinuationTransactionStatementForTest, issues.KeyStatementSettingsSetForTest(&issues.IssueKeyStatementPinsForTest)}, args...)
+			kept := lists.NewIssueContinuationRowForTest(uuid.New(), model.CanonicalLogin(corpus.Member), row.route, row.path, strings.Repeat("0", 64), viewer.Sees)
+			args := append([]any{row.projects, []string{}, viewerArg, 40}, lists.IssueContinuationRowArgumentsForTest(kept)...)
+			plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, text, []string{lists.IssueContinuationTransactionStatementForTest, lists.KeyStatementSettingsSetForTest(&lists.IssueKeyStatementPinsForTest)}, args...)
 			t.Logf("%s (%s, under the page's settings and pins):\n%s", row.name, row.keyName, explaintest.Outline(t, plan))
 			requireContinuedIndexPlan(t, row.name, plan, row.wantIndex)
 		})
@@ -3122,14 +3140,14 @@ func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T
 			t.Fatalf("a first page with open=true sent no plain_continued: status=%d", answer.resp.Code)
 		}
 		args := slices.Clone(answer.statements[at].Arguments)
-		args[len(args)-issues.IssueContinuationRowArgumentCountForTest] = uuid.NewString()
-		plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, text, []string{issues.IssueContinuationTransactionStatementForTest}, args...)
+		args[len(args)-lists.IssueContinuationRowArgumentCountForTest] = uuid.NewString()
+		plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, text, []string{lists.IssueContinuationTransactionStatementForTest}, args...)
 		t.Logf("negative control (plain_continued, under the page's settings without pins):\n%s", explaintest.Outline(t, plan))
 		if !explaintest.SeqScansRelation(t, plan, issuesTable) {
 			t.Errorf("negative control: plain_continued without pins did not Seq Scan issues:\n%s", explaintest.Outline(t, plan))
 		}
 		failures := &collectedFailures{TB: t}
-		requireContinuedIndexPlan(failures, "negative control", plan, "issues_list_order")
+		requireContinuedIndexPlan(failures, "negative control", plan, "issues_status_list_order")
 		if len(failures.failures) == 0 {
 			t.Errorf("requireContinuedIndexPlan passed the unpinned lean plain form")
 		} else {

@@ -30,11 +30,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -97,7 +100,7 @@ func request(t *testing.T, reader, waitingOn, state string) inbox.Request {
 	t.Helper()
 	return inbox.Request{
 		Reader: reader, Who: model.Actor{Kind: "user", ID: reader}, State: state, WaitingOn: waitingOn,
-		Credential: credentialFor(t, model.BrowserActor(reader)), RewriteBound: time.Minute,
+		Credential: credentialFor(t, modeltest.BrowserActor(reader)), RewriteBound: time.Minute,
 	}
 }
 
@@ -154,7 +157,7 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 	holdsAsk := func(page inbox.Page, id string) bool {
 		return slices.ContainsFunc(page.Asks, func(row inbox.AskRow) bool { return row.ID == id })
 	}
-	coreOnly, browser := aliceCredential(t, "CORE"), credentialFor(t, model.BrowserActor(alice))
+	coreOnly, browser := aliceCredential(t, "CORE"), credentialFor(t, modeltest.BrowserActor(alice))
 	for _, waitingOn := range []string{inbox.WaitingOnAnyone, bob} {
 		for _, test := range []struct {
 			name       string
@@ -192,6 +195,71 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 	}
 }
 
+// TestReadLabelsOfThePagesIssues: the labels the read answers are those of the issues its asks and
+// threads name, under state inbox and unread, one record an issue that carries any; an issue of a
+// project the viewer does not read answers none, and an issue with no label has no record.
+func TestReadLabelsOfThePagesIssues(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	var threads string
+	if err := s.db.Pool.QueryRow(t.Context(), `select issue_key from user_threads where login = $1 and thread_id = $2::uuid`, alice, s.unread).Scan(&threads); err != nil {
+		t.Fatal(err)
+	}
+	unlabeled := issueKey(t, s.handler, "Unlabeled")
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+unlabeled+"/asks", map[string]any{
+		"question": "No label here?", "asked_of": alice, "actor": sessionActor,
+	}, ""))
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SECRET", "name": "Secret"}, alice))
+	secret, _ := created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "SECRET", "title": "Hidden"}, alice))["key"].(string)
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+secret+"/asks", map[string]any{
+		"question": "Hidden for you?", "asked_of": alice, "actor": sessionActor,
+	}, ""))
+	carried := map[string][]string{s.issue: {"Frontend", "ops"}, threads: {"Backend"}, secret: {"Secret"}}
+	for key, labels := range carried {
+		if response := send(t, s.handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"labels": labels}, alice); response.Code != http.StatusOK {
+			t.Fatalf("label %s: status=%d body=%s", key, response.Code, response.Body.String())
+		}
+	}
+	makeSecretPrivate(t, s.db)
+	coreOnly, browser := aliceCredential(t, "CORE"), credentialFor(t, modeltest.BrowserActor(alice))
+	for _, state := range []string{inbox.StateInbox, inbox.StateUnread} {
+		for _, test := range []struct {
+			name       string
+			credential []byte
+			sees       bool
+		}{{"a token that lists only CORE", coreOnly, false}, {"Alice's browser", browser, true}} {
+			r := request(t, alice, inbox.WaitingOnMe, state)
+			r.Credential = test.credential
+			want := map[string][]string{s.issue: carried[s.issue], threads: carried[threads]}
+			if test.sees {
+				want[secret] = carried[secret]
+			}
+			if got := pageLabels(t, read(t, s.db.Pool, r)); !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s, state %s: labels %v, want %v", test.name, state, got, want)
+			}
+		}
+	}
+}
+
+// pageLabels is each issue's labels as the page's records give them; an issue whose records of the
+// two halves disagree fails the test.
+func pageLabels(t *testing.T, page inbox.Page) map[string][]string {
+	t.Helper()
+	got := map[string][]string{}
+	for _, record := range page.Labels {
+		var key string
+		var labels []string
+		if err := record.Scan(&key, &labels); err != nil {
+			t.Fatal(err)
+		}
+		if _, twice := got[key]; twice && !slices.Equal(got[key], labels) {
+			t.Fatalf("issue %s answers two sets of labels: %v and %v", key, got[key], labels)
+		}
+		got[key] = labels
+	}
+	return got
+}
+
 // TestTheCountsAreTheListsCounts: for each viewer, state and waiting_on the fixtures cover, a
 // private project's ask and thread included, the counts alone (CountsOnly) answer the counts the
 // list answers beside its entries: the two shapes read the counts by different statements, and
@@ -226,7 +294,7 @@ func TestTheCountsAreTheListsCounts(t *testing.T) {
 		// SECRET too.
 		{"a token that lists only CORE", aliceCredential(t, "CORE"),
 			inbox.Counts{AsksWaiting: 2, ThreadsUnread: 1, NeedsYou: 3, ByType: map[string]int{"question": 2, "thread": 1}}},
-		{"Alice's browser", credentialFor(t, model.BrowserActor(alice)),
+		{"Alice's browser", credentialFor(t, modeltest.BrowserActor(alice)),
 			inbox.Counts{AsksWaiting: 3, ThreadsUnread: 3, NeedsYou: 6, ByType: map[string]int{"question": 3, "thread": 3}}},
 	} {
 		for _, state := range []string{inbox.StateInbox, inbox.StateUnread} {
@@ -459,9 +527,9 @@ func TestSeenConversationsAreTheMessageRules(t *testing.T) {
 		name  string
 		actor model.Actor
 	}{
-		{"alice", model.BrowserActor(alice)},
-		{"carol, who is listed on SECRET", model.BrowserActor(carol)},
-		{"dan, a restricted member", model.BrowserActor(dan)},
+		{"alice", modeltest.BrowserActor(alice)},
+		{"carol, who is listed on SECRET", modeltest.BrowserActor(carol)},
+		{"dan, a restricted member", modeltest.BrowserActor(dan)},
 		{"alice's agent on CORE", agent("elsewhere", alice, "CORE")},
 		{"the agent core itself, which began one with secret", agent("core", alice, "CORE")},
 		{"the agent core-2, which began one with core", agent("core-2", alice, "CORE")},
@@ -652,6 +720,30 @@ func TestReadCounts(t *testing.T) {
 	}
 }
 
+func TestAPageAnswersTheTreeOfARepeatedTextOnce(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	question := "Which way, " + alice + "?"
+	if err := texttrees.For(s.db).Store(t.Context(), pmdoc.DisplayLatest, question); err != nil {
+		t.Fatal(err)
+	}
+	r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
+	r.Trees, r.Schema = true, pmdoc.ServedSchema()
+	trees := 0
+	for _, record := range read(t, s.db.Pool, r).Trees {
+		var held []byte
+		if err := record.Scan(&held, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if sum := pmdoc.TextSum(question); bytes.Equal(held, sum[:]) {
+			trees++
+		}
+	}
+	if trees != 1 {
+		t.Fatalf("a page with two asks of one question answers %d trees of it, want one", trees)
+	}
+}
+
 // TestCountReadJoinsNoEntryColumns: the counts alone are plain counts: neither half's statement
 // plans an entry, a table only an entry draws, or the thread and agent rows the entries rest on.
 func TestCountReadJoinsNoEntryColumns(t *testing.T) {
@@ -765,7 +857,7 @@ func TestReadPriorityRank(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
 	for _, priority := range []string{"first", "second"} {
-		created(t, send(t, s.handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
+		created(t, send(t, s.handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
 	}
 	issue := func(title string, fields map[string]any) string {
 		fields["project"], fields["title"] = "CORE", title
@@ -811,7 +903,7 @@ func TestReadPriorityRankOfAViewer(t *testing.T) {
 	s := seedInbox(t)
 	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SECRET", "name": "Secret"}, alice))
 	for _, priority := range []string{"first", "second"} {
-		created(t, send(t, s.handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
+		created(t, send(t, s.handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
 	}
 	issue := func(project, parent string, advances ...string) string {
 		fields := map[string]any{"project": project, "title": "Ranked", "force": true}
@@ -959,6 +1051,9 @@ func TestReadAtACut(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
 	citeAsk(t, s, s.mine[1])
+	if response := send(t, s.handler, http.MethodPatch, "/api/v1/issues/"+s.issue, map[string]any{"labels": []string{"Before"}}, alice); response.Code != http.StatusOK {
+		t.Fatalf("label the issue before the cut: status=%d body=%s", response.Code, response.Body.String())
+	}
 	var at time.Time
 	if err := s.db.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
 		t.Fatal(err)
@@ -978,6 +1073,9 @@ func TestReadAtACut(t *testing.T) {
 	later := idOf(created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+s.issue+"/asks", map[string]any{
 		"question": "After the cut?", "asked_of": alice, "actor": sessionActor,
 	}, "")))
+	if response := send(t, s.handler, http.MethodPatch, "/api/v1/issues/"+s.issue, map[string]any{"labels": []string{"After"}}, alice); response.Code != http.StatusOK {
+		t.Fatalf("label the issue after the cut: status=%d body=%s", response.Code, response.Body.String())
+	}
 	ctx := asof.WithCut(t.Context(), asof.CutAt(at))
 	r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
 	r.Credential = aliceCredential(t)
@@ -1001,12 +1099,18 @@ func TestReadAtACut(t *testing.T) {
 	if strings.Join(page.Absent, ",") != strings.Join(inbox.AbsentAtACut, ",") || !page.AsOf.Equal(asof.CutAt(at).Time()) {
 		t.Fatalf("at the cut: absent %v as of %s; want %v as of the cut", page.Absent, page.AsOf, inbox.AbsentAtACut)
 	}
+	if got := pageLabels(t, page); !reflect.DeepEqual(got, map[string][]string{s.issue: {"Before"}}) {
+		t.Fatalf("at the cut: labels %v; want the issue's labels then, Before", got)
+	}
 	present := read(t, s.db.Pool, r)
 	if len(present.Asks) != 2 || present.Absent != nil {
 		t.Fatalf("at the present: %d asks, absent %v; want 2 and none", len(present.Asks), present.Absent)
 	}
 	if !slices.ContainsFunc(present.Asks, func(row inbox.AskRow) bool { return row.ID == s.mine[1] && row.Backlinks.Held() }) {
 		t.Fatalf("at the present: the read answers no reference count of ask %s, which a comment cites", s.mine[1])
+	}
+	if got := pageLabels(t, present); !reflect.DeepEqual(got, map[string][]string{s.issue: {"After"}}) {
+		t.Fatalf("at the present: labels %v; want the issue's labels now, After", got)
 	}
 	countRequest := r
 	countRequest.CountsOnly = true

@@ -523,7 +523,7 @@ func TestOnlyRetirementTakesAnIndexOutOfTheOwedSet(t *testing.T) {
 	}
 }
 
-// An index an operator built by hand is not owed: graph_tuples_current_in, dropped and built again
+// An index an operator built by hand is not owed: graph_tuples_person_nodes_in, dropped and built again
 // by its own definition without concurrently, is not in OwedIndexes, and BuildOwedIndexes builds
 // nothing. While it is dropped, the control, OwedIndexes holds it.
 func TestAnIndexBuiltByHandIsNotOwed(t *testing.T) {
@@ -531,23 +531,56 @@ func TestAnIndexBuiltByHandIsNotOwed(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
 	var definition string
-	if err := store.Pool.QueryRow(ctx, "select pg_get_indexdef('graph_tuples_current_in'::regclass)").Scan(&definition); err != nil {
+	if err := store.Pool.QueryRow(ctx, "select pg_get_indexdef('graph_tuples_person_nodes_in'::regclass)").Scan(&definition); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Pool.Exec(ctx, "drop index graph_tuples_current_in"); err != nil {
+	if _, err := store.Pool.Exec(ctx, "drop index graph_tuples_person_nodes_in"); err != nil {
 		t.Fatal(err)
 	}
-	if got := owedNames(t, store); !slices.Equal(got, []string{"public.graph_tuples_current_in"}) {
-		t.Fatalf("with graph_tuples_current_in dropped OwedIndexes answered %v, want it alone", got)
+	if got := owedNames(t, store); !slices.Equal(got, []string{"public.graph_tuples_person_nodes_in"}) {
+		t.Fatalf("with graph_tuples_person_nodes_in dropped OwedIndexes answered %v, want it alone", got)
 	}
 	if _, err := store.Pool.Exec(ctx, definition); err != nil {
-		t.Fatalf("build graph_tuples_current_in by hand: %v", err)
+		t.Fatalf("build graph_tuples_person_nodes_in by hand: %v", err)
 	}
 	if got := owedNames(t, store); len(got) != 0 {
-		t.Errorf("with graph_tuples_current_in built by hand OwedIndexes answered %v, want none", got)
+		t.Errorf("with graph_tuples_person_nodes_in built by hand OwedIndexes answered %v, want none", got)
 	}
 	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || len(built) != 0 {
 		t.Errorf("BuildOwedIndexes answered %q, %v; want nothing built", built, err)
+	}
+}
+
+// A build of an index on a table that is a view by now is not owed: its rows moved into another table,
+// and no index can stand on the view. The table is the control, and so is a name that has no relation
+// at all, which a person has to look at.
+func TestAnIndexOnATableThatBecameAViewIsNotOwed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _ := owedStore(t, map[string]string{
+		"0001_tables.up.sql": "create table t (k integer); insert into t values (1); create table u (k integer)",
+		"0002_ib_x.up.sql":   markedSQL("ib_x", "t (k)"),
+	})
+	want := func(when string, names ...string) {
+		t.Helper()
+		if got := owedNames(t, store); !slices.Equal(got, names) {
+			t.Errorf("%s OwedIndexes answers %v, want %v", when, got, names)
+		}
+		if got := declaredNames(t, store); !slices.Equal(got, names) {
+			t.Errorf("%s DeclaredIndexes answers %v, want %v", when, got, names)
+		}
+	}
+	want("while t is a table", "public.ib_x")
+	if _, err := store.Pool.Exec(ctx, "drop table t"); err != nil {
+		t.Fatal(err)
+	}
+	want("with no t", "public.ib_x")
+	if _, err := store.Pool.Exec(ctx, "create view t as select k from u"); err != nil {
+		t.Fatal(err)
+	}
+	want("with t a view")
+	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || len(built) != 0 {
+		t.Errorf("BuildOwedIndexes answers %q, %v; want nothing built", built, err)
 	}
 }
 

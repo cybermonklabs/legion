@@ -15,7 +15,12 @@ import {
   text,
   time,
 } from "./record-model.ts";
-import { dispatchAnswerRoutes, judgeSessionId } from "./request-evidence.ts";
+import {
+  dispatchAnswerMatchesEvent,
+  dispatchAnswerRequestItem,
+  isRecordedDispatchAnswer,
+  judgeSessionId,
+} from "./request-evidence.ts";
 
 interface NativeAnswer {
   at: string;
@@ -86,30 +91,28 @@ function answerEvent(row: Row | undefined, issue: string, item: string, label: s
 function recordedRequest(
   requests: readonly Row[],
   item: string,
-  answer: NativeAnswer,
+  event: { event_id: number; answer: NativeAnswer },
   expected: string | null,
   requireRecorded: boolean
 ) {
+  const { answer } = event;
   const nativeSession = text(answer.act?.session);
   const hits: { id: string; judge_session: string | null }[] = [];
   for (const request of requests) {
     if (
-      request.phase !== "response" ||
-      request.service !== "dispatch" ||
-      request.method !== "POST" ||
-      typeof request.status !== "number" ||
-      request.status < 200 ||
-      request.status >= 300 ||
-      typeof request.route !== "string" ||
-      !dispatchAnswerRoutes.includes(request.route) ||
-      request.idempotency_replayed === true ||
+      !isRecordedDispatchAnswer(request) ||
       (requireRecorded && request.idempotency_replayed !== false) ||
       request.reply == null
     ) {
       continue;
     }
     const reply = object(request.reply, "recorded Dispatch reply");
-    if (reply.schema !== "dispatch-answer" || (request.item !== item && reply.item !== item)) {
+    const requestItem = dispatchAnswerRequestItem(request, reply);
+    if (
+      reply.schema !== "dispatch-answer" ||
+      !dispatchAnswerMatchesEvent(request.route, reply, String(event.event_id)) ||
+      (requestItem !== item && reply.item !== item)
+    ) {
       continue;
     }
     if (compareTime(time(reply.at, "recorded Dispatch reply time"), answer.at) !== 0) {
@@ -117,7 +120,7 @@ function recordedRequest(
     }
     const session = judgeSessionId(request.judge_session);
     if (
-      request.item !== item ||
+      requestItem !== item ||
       reply.item !== item ||
       (requireRecorded && session === null) ||
       (request.judge_session != null && session === null) ||
@@ -192,17 +195,11 @@ export async function readDispatchAnswerReplacement(
     throw new SourceError("Scoped Dispatch replacement did not match the original answer");
   }
 
-  const priorRequest = recordedRequest(
-    requests,
-    item,
-    prior.answer,
-    original.request_id,
-    requireRecorded
-  );
+  const priorRequest = recordedRequest(requests, item, prior, original.request_id, requireRecorded);
   const nextRequest = recordedRequest(
     requests,
     item,
-    next.event.answer,
+    next.event,
     replacement.request_id,
     requireRecorded
   );

@@ -35,8 +35,7 @@ genrule(
         data = _DATA + [
             ":dispatch_mounted_paths",
             "//packages/contracts:dispatch_openapi_paths",
-            "//packages/envoy/internal/cipher/api:handlers_ordinary_grade.go",
-            "//packages/envoy/internal/cipher/api:routes_table.go",
+            "//packages/envoy/internal/cipher/api:go_files",
         ],
         directory = "",
         script = None,

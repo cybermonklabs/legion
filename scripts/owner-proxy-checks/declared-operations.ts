@@ -12,7 +12,10 @@ const openAPIPaths = [
   "packages/contracts/schemas/dispatch-openapi-v2/paths",
 ];
 const brokerTable = "packages/envoy/internal/cipher/api/routes_table.go";
-const brokerRouteDefinitions = "packages/envoy/internal/cipher/api/handlers_ordinary_grade.go";
+const brokerRouteDefinitions = [
+  "packages/envoy/internal/cipher/api/handlers_ordinary_grade.go",
+  "packages/envoy/internal/cipher/api/handlers_nats_ends.go",
+];
 const httpMethods: Readonly<Record<string, true>> = {
   CONNECT: true,
   DELETE: true,
@@ -186,13 +189,15 @@ function readDispatchMounts(): Operation[] {
 }
 
 function readBrokerRoutes(): Operation[] {
-  const definitions = join(checkout, brokerRouteDefinitions);
   const constants = new Map<string, string>();
-  const declarations = readFileSync(definitions, "utf8").matchAll(
-    /^const (ordinary(?:Install|Observation)Route)[ \t]*=[ \t]*(.+)$/gm
-  );
-  for (const [, name, value] of declarations) {
-    constants.set(name, goPath(value.match(goToken) ?? [], definitions, constants));
+  for (const path of brokerRouteDefinitions) {
+    const definitions = join(checkout, path);
+    const declarations = readFileSync(definitions, "utf8").matchAll(
+      /^const (ordinary(?:Install|Observation)Route|natsEndsRoute)[ \t]*=[ \t]*(.+)$/gm
+    );
+    for (const [, name, value] of declarations) {
+      constants.set(name, goPath(value.match(goToken) ?? [], definitions, constants));
+    }
   }
   const file = join(checkout, brokerTable);
   const tokens = readGoTokens(file);

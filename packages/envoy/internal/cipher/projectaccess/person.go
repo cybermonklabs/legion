@@ -31,7 +31,8 @@ type cachedPerson struct {
 }
 
 // personUse is what one reader takes from a person's answer: how long an answer is young, whether it
-// refuses the person what the reader asks for, and whether no loss of access can make it untrue.
+// refuses the person what the reader asks for, and whether one from before a loss of access does no harm
+// there, since the loss does not concern it.
 type personUse struct {
 	keep      func(cachedPerson) time.Duration
 	refuses   func(cachedPerson) bool
@@ -75,8 +76,7 @@ func (c *Client) MemberKind(ctx context.Context, person string) (string, error) 
 			}
 			return CacheTTL
 		},
-		refuses:   func(answer cachedPerson) bool { return answer.kind == MemberRestricted },
-		lossproof: endedWithToken(ctx),
+		refuses: func(answer cachedPerson) bool { return answer.kind == MemberRestricted },
 	})
 	if err == nil && !knownKind(answer.kind) {
 		err = fmt.Errorf("%w: %q for %s", ErrUnknownMemberKind, answer.kind, person)

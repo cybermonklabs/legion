@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -10,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
 func TestARequestsTransactionTakesItsStepsAsTheRequestRole(t *testing.T) {
@@ -28,10 +32,10 @@ func TestARequestsTransactionTakesItsStepsAsTheRequestRole(t *testing.T) {
 			return err
 		}
 	}
-	viewed := WithOwnerRules(WithViewer(background, Viewer{Sees: []string{"PUB"}}), "PATCH /probe", []OwnerRule{probeRule})
+	viewed := WithOwnerRules(WithViewer(background, Viewer{Sees: []string{"PUB"}}), "PATCH /probe", []ownerrule.Rule{probeRule})
 	ctx := WithBeforeCommit(
 		WithFenceStep(viewed, step("fence", `select project_key, epoch from legion_fences for share`)),
-		step("mark", `update request_keys set committed_at = now() where login = 'nobody'`),
+		step("mark", `update request_invocations set digest = digest where login = 'nobody'`),
 	)
 	insert := func(id int, project string) func(pgx.Tx) error {
 		return func(tx pgx.Tx) error {
@@ -197,7 +201,7 @@ func TestAnOwnersReadThatEndsATransactionIsNeverSent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := WithOwnerRules(WithViewer(t.Context(), Viewer{}), "GET /probe", []OwnerRule{probeRule})
+	ctx := WithOwnerRules(WithViewer(t.Context(), Viewer{}), "GET /probe", []ownerrule.Rule{probeRule})
 	for name, read := range map[string]func(Queryer) error{
 		"Query": func(q Queryer) error {
 			rows, err := q.Query(ctx, `commit`)

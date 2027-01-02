@@ -32,7 +32,7 @@ type Client interface {
 	PostNoticeComment(ctx context.Context, key, rawBody, idempotencyKey string, refusal *dispatchbody.ArtifactRefusal) error
 	NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error)
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
-	UploadArtifact(ctx context.Context, key, name, content string) (slug string, err error)
+	UploadArtifact(ctx context.Context, key, name, content, idempotencyKey string) (slug string, err error)
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
 	EventsPage(ctx context.Context, key string, after int64) (EventPage, error)
 	IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
@@ -632,18 +632,17 @@ const ProjectNotFound = "PROJECT_NOT_FOUND"
 func NoRoute(err error) bool {
 	var refusal *Error
 	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound &&
-		(refusal.Code == noRouteCodeV1 || refusal.Code == noRouteCodeV2) &&
+		refusal.Code == noRouteCode &&
 		strings.HasPrefix(refusal.Message, noRouteMessagePrefix)
 }
 
 func NoRouteAtV2(err error) bool {
 	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteCodeV2
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteCode
 }
 
 const (
-	noRouteCodeV1        = "NOT_FOUND"
-	noRouteCodeV2        = "NO_ROUTE"
+	noRouteCode          = "NO_ROUTE"
 	noRouteMessagePrefix = "no route for "
 )
 

@@ -29,7 +29,7 @@ const (
 )
 
 // RoleEnvironment returns, as NAME=value, the variables that put the slot's XDG homes, temporary
-// files and Go and Bun caches on the tree.
+// files and Go and Bun caches on the tree, and that name the pod's one CodeGraph build lock.
 func RoleEnvironment(slot claim.Agent) []string {
 	return []string{
 		"XDG_CONFIG_HOME=" + ConfigHome,
@@ -40,6 +40,7 @@ func RoleEnvironment(slot claim.Agent) []string {
 		"GOCACHE=" + goBuildCache,
 		"GOMODCACHE=" + goModCache,
 		"BUN_INSTALL_CACHE_DIR=" + ScratchRoot + "/bun/install/cache",
+		"CODEGRAPH_BUILD_LOCK=" + launcher.CodegraphBuildLock,
 	}
 }
 

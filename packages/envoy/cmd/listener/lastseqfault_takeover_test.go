@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/roleholder"
 )
 
-// The named outcomes of rows A1 and A2, and where their owner names them.
+// The named outcomes of rows A1 and A2, and where their issue names them.
 const (
 	lsfTakeoverOutcome = "duplicates and a delay (inferred), as the inventory gives them"
 	lsfHandoverOutcome = "a skipped role message with no gap told, through the pass's drop of a message stored before the record's base less its keep window (runTakeoverPass, cmd/listener/role_takeover.go) (inferred)"
@@ -129,7 +129,7 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 		Row:                "A1",
 		Writer:             asks.WriterListener,
 		Record:             "a role's takeover record (bus.Client.WriteTakeoverRecord, internal/bus/takeover.go)",
-		Owner:              "INFRA-7052",
+		Issue:              "INFRA-7052",
 		NamedOutcome:       lsfTakeoverOutcome,
 		NamedOutcomeSource: lsfOutcomeSource,
 		ControlsShow:       "skipped",
@@ -208,7 +208,7 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 		Row:                "A2",
 		Writer:             asks.WriterListener,
 		Record:             "a claim's handover record (bus.Client.WriteHandoverRecord, internal/bus/takeover.go)",
-		Owner:              "INFRA-7052",
+		Issue:              "INFRA-7052",
 		NamedOutcome:       lsfHandoverOutcome,
 		NamedOutcomeSource: lsfOutcomeSource,
 		ControlsShow:       "skipped",
@@ -289,7 +289,7 @@ func TestLastSeqFaultTheTakeoverRecordInFlight(t *testing.T) {
 		Row:                "A1",
 		Writer:             asks.WriterListener,
 		Record:             "a role's takeover record, the in-flight shape: a resend sent while the first send is unanswered (bus.Client.WriteTakeoverRecord, internal/bus/takeover.go)",
-		Owner:              "INFRA-7052",
+		Issue:              "INFRA-7052",
 		NamedOutcome:       lsfTakeoverOutcome,
 		NamedOutcomeSource: lsfOutcomeSource,
 		NoRead:             lsfNoRead,
@@ -357,7 +357,7 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 		Row:                "A2",
 		Writer:             asks.WriterListener,
 		Record:             "a claim's handover record, the in-flight shape: two claims' writes at once from two listeners (bus.Client.WriteHandoverRecord, internal/bus/takeover.go)",
-		Owner:              "INFRA-7052",
+		Issue:              "INFRA-7052",
 		NamedOutcome:       lsfHandoverOutcome,
 		NamedOutcomeSource: lsfOutcomeSource,
 		NoRead:             lastseqfault.NoReadBeforeLanding,

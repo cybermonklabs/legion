@@ -23,7 +23,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/weborigin"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 var (
@@ -70,15 +72,19 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
-// Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace,
+// Caller is who presents a token, as the broker's answer names them. StoredPath, StoredPathPlace, OnlyPath,
 // PathProblem, PathInstall and ListDiffers are the answer's members of the same names
 // (oauthwire.Introspection), "" and nil from a verifier that does not ask for them and from a broker
 // built before them.
 type Caller struct {
-	Session       string
-	Person        string
-	PersonPod     bool
-	SandboxUID    string
+	Session    string
+	Person     string
+	PersonPod  bool
+	SandboxUID string
+	// Instance is the answer's member of the same name (oauthwire.Introspection): the instance an
+	// OIDC issuer's token named, for which the broker registered the session, "" for every other
+	// token.
+	Instance      string
 	BoxMachine    string
 	KeyThumbprint string `json:"-"`
 	Service       string
@@ -106,12 +112,18 @@ type Caller struct {
 	IssueCreate       bool
 	StoredPath        string
 	StoredPathPlace   *int64
+	OnlyPath          string
 	PathProblem       string
 	PathInstall       string
 	ListDiffers       string
 
 	IssuedProjects    []string
 	ProjectsCheckedAt int64
+
+	// Authority is what the token may do, in the values that its trade answered and that its session states to the
+	// role service. It is nil for a token of a login that no exchange decided, and from a broker that does not say it.
+	Authority *native.TokenAnswer `json:"-"`
+
 	// SessionHeldByAnother is the answer's member of that name. A kept answer can be older than a
 	// handover of the session's name, whichever way the name went, so a holder of this Caller asks
 	// the broker again (RecheckCurrent) before it decides by it.
@@ -119,8 +131,14 @@ type Caller struct {
 }
 
 // Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for
-// the stored mail path of the token's session. It holds for the verifier's whole life, since the
-// verifier keeps and shares each answer by its token alone.
+// the stored mail path of the token's session.
+//
+// ServesSession reports whether its holder is about to serve the token's session for a request, which
+// the introspection of that request then tells the broker (oauthwire.FormServes). Only an answer to a
+// question with that word decides such a request. The checks of a request that was admitted before
+// (LiveUntil, LiveKeptUntil, RecheckCurrent) never say it. It needs AsksStoredPath. ServesUntold is
+// called for each such request that the broker answered only without the word, since the holder's
+// account may not say it.
 type Options struct {
 	BrokerURL    string
 	Account      Account
@@ -141,6 +159,8 @@ type Options struct {
 	ServesDeploys       bool
 	AsksStoredPath      bool
 	AsksCurrentProjects bool
+	ServesSession       func(r *http.Request) bool
+	ServesUntold        func()
 }
 
 type Verifier struct {
@@ -171,6 +191,8 @@ type Verifier struct {
 	servesDeploys       bool
 	asksStoredPath      bool
 	asksCurrentProjects bool
+	servesSession       func(r *http.Request) bool
+	servesUntold        func()
 }
 
 type proofOrigin struct {
@@ -195,6 +217,9 @@ func New(options Options) (*Verifier, error) {
 	if len(options.Origins) == 0 {
 		return nil, errors.New("brokertoken: at least one origin is required")
 	}
+	if options.ServesSession != nil && !options.AsksStoredPath {
+		return nil, errors.New("brokertoken: a verifier that serves sessions must ask for their stored path")
+	}
 	origins := make([]proofOrigin, len(options.Origins))
 	for i, raw := range options.Origins {
 		origin, err := url.Parse(raw)
@@ -215,10 +240,11 @@ func New(options Options) (*Verifier, error) {
 	}
 	client := options.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: introspectTimeout}
-		if options.WaitArm != nil {
-			client = &http.Client{}
-		}
+		client = &http.Client{Transport: NewTransport()}
+	}
+	arm := options.WaitArm
+	if arm == nil {
+		arm = context.WithTimeout
 	}
 	now := options.Now
 	if now == nil {
@@ -233,8 +259,8 @@ func New(options Options) (*Verifier, error) {
 		brokerURL: strings.TrimRight(options.BrokerURL, "/"),
 		account:   options.Account,
 		origins:   origins,
-		http:      client,
-		arm:       options.WaitArm,
+		http:      redirects.Refused(client),
+		arm:       arm,
 		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
 		address:   options.Address,
 		addresses: ratelimit.NewKeyed(limit),
@@ -251,7 +277,31 @@ func New(options Options) (*Verifier, error) {
 		servesDeploys:       options.ServesDeploys,
 		asksStoredPath:      options.AsksStoredPath,
 		asksCurrentProjects: options.AsksCurrentProjects,
+		servesSession:       options.ServesSession,
+		servesUntold:        options.ServesUntold,
 	}, nil
+}
+
+const (
+	keptConnections = 1024
+	sendableAgain   = "Idempotency-Key"
+)
+
+var goTransport = http.DefaultTransport.(*http.Transport)
+
+// NewTransport is the transport of a Verifier's questions to the broker: Go's default one, which keeps
+// two open connections to a host, with room for keptConnections. A question past the kept ones opens a
+// connection of its own, which costs a handshake and holds a port for a minute after the close. Go's
+// default is read as the process starts, since a test binary can put a transport of another type in its
+// place (testtransport.Install).
+//
+// A broker that stops closes its kept connections, also under a question that has just gone out on one.
+// The transport asks such a question again on another connection only where the request has an entry
+// sendableAgain, since it is a POST. An entry without a value puts no header on the wire.
+func NewTransport() *http.Transport {
+	transport := goTransport.Clone()
+	transport.MaxIdleConns, transport.MaxIdleConnsPerHost = keptConnections, keptConnections
+	return transport
 }
 
 func (v *Verifier) RetryAfter() time.Duration { return v.addresses.Every() }
@@ -287,7 +337,7 @@ func (v Verified) Expires() time.Time { return expiryOf(v.kept.answer) }
 
 // VerifyHeld is Verify for a holder that needs the answer it decided the caller on. One runs a
 // step of its own between deciding the caller and admitting it, such as Dispatch's record of the
-// session the caller names (api.recordSessionToken), which can wait on a lock, and checks that
+// session the caller names (core.recordSessionToken), which can wait on a lock, and checks that
 // answer's deadline once more after its step (Recheck). Another reads the token's expiry from that
 // answer (Expires), such as the listener's relay socket upgrade, and asks the broker nothing more.
 func (v *Verifier) VerifyHeld(ctx context.Context, r *http.Request) (Verified, error) {
@@ -346,7 +396,7 @@ func (v *Verifier) RecheckCurrent(ctx context.Context, r *http.Request, keyThumb
 	if keyThumbprint == "" {
 		return Caller{}, ErrKeyMismatch
 	}
-	answer, sent, err := v.introspect(ctx, token)
+	answer, sent, err := v.introspect(ctx, token, false)
 	if err != nil {
 		return Caller{}, err
 	}
@@ -404,7 +454,8 @@ func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (strin
 	if !ok {
 		return "", timedAnswer{}, Caller{}, ErrNotPresented
 	}
-	kept, read, err := v.known(ctx, r, token, spend)
+	asked := question{token: token, key: sha256.Sum256([]byte(token)), serves: spend && v.servesSession != nil && v.servesSession(r)}
+	kept, read, err := v.known(ctx, r, asked, spend)
 	if err != nil {
 		return "", timedAnswer{}, Caller{}, err
 	}
@@ -426,6 +477,20 @@ func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (strin
 type timedAnswer struct {
 	answer   Introspection
 	deadline time.Duration
+	served   bool
+}
+
+type question struct {
+	token  string
+	key    [sha256.Size]byte
+	serves bool
+}
+
+func (q question) flight() string {
+	if q.serves {
+		return string(q.key[:]) + servesFlight
+	}
+	return string(q.key[:])
 }
 
 // check is nil while now is before the answer's deadline, and otherwise the error of an answer
@@ -489,15 +554,13 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 // stand behind is ErrBrokerUnreachable for every request of the flight and is never remembered.
 // An answer is remembered only while its deadline is ahead (answerCache.remember), so an answer
 // that ran out in flight, or that holds for no time, admits nobody even once (live).
-func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (timedAnswer, time.Duration, error) {
-	key := sha256.Sum256([]byte(token))
-	if kept, read, ok := v.cached(key); ok {
+func (v *Verifier) known(ctx context.Context, r *http.Request, asked question, spend bool) (timedAnswer, time.Duration, error) {
+	if kept, read, ok := v.cached(asked); ok {
 		return kept, read, nil
 	}
-	flight := string(key[:])
-	kept, err := v.join(ctx, r, token, key, flight, spend)
+	kept, err := v.join(ctx, r, asked, asked.flight(), spend)
 	if !spend && errors.Is(err, ErrRateLimited) {
-		kept, err = v.join(ctx, r, token, key, flight+unspentFlight, false)
+		kept, err = v.join(ctx, r, asked, asked.flight()+unspentFlight, false)
 	}
 	if err != nil {
 		return timedAnswer{}, 0, err
@@ -505,9 +568,12 @@ func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spe
 	return kept, v.elapsed(), nil
 }
 
-const unspentFlight = "/unspent"
+const (
+	servesFlight  = "/serves"
+	unspentFlight = "/unspent"
+)
 
-func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key [sha256.Size]byte, flight string, spend bool) (timedAnswer, error) {
+func (v *Verifier) join(ctx context.Context, r *http.Request, asked question, flight string, spend bool) (timedAnswer, error) {
 	if err := ctx.Err(); err != nil {
 		return timedAnswer{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
 	}
@@ -520,7 +586,7 @@ func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key 
 				err = fmt.Errorf("%w: the introspection panicked: %v\n%s", ErrBrokerUnreachable, recovered, stack)
 			}
 		}()
-		if kept, _, ok := v.cached(key); ok {
+		if kept, _, ok := v.cached(asked); ok {
 			return kept, nil
 		}
 		giveBack := func(time.Time) {}
@@ -531,7 +597,7 @@ func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key 
 			}
 			giveBack = back
 		}
-		answer, sent, err := v.introspect(context.WithoutCancel(ctx), token)
+		answer, sent, err := v.introspect(context.WithoutCancel(ctx), asked.token, asked.serves)
 		if err != nil {
 			return timedAnswer{}, err
 		}
@@ -543,8 +609,8 @@ func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key 
 		if err != nil {
 			return timedAnswer{}, err
 		}
-		kept := timedAnswer{answer: answer, deadline: sent + validFor}
-		v.cache.remember(key, kept, v.elapsed())
+		kept := timedAnswer{answer: answer, deadline: sent + validFor, served: asked.serves}
+		v.cache.remember(asked.key, kept, v.elapsed())
 		return kept, nil
 	})
 	select {
@@ -563,9 +629,10 @@ func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key 
 // drops what ended by the reading taken before it, and it can wait on the cache's lock past a
 // hit's deadline. Such a hit ran out before it reached this request and is no answer for it, so it
 // is a miss: the outer lookup's request joins the flight, and the flight's own lookup introspects.
-func (v *Verifier) cached(key [sha256.Size]byte) (timedAnswer, time.Duration, bool) {
-	kept, ok := v.cache.lookup(key, v.elapsed())
-	if !ok {
+// So is, for a question that says that the holder serves the session, an answer to one that did not.
+func (v *Verifier) cached(asked question) (timedAnswer, time.Duration, bool) {
+	kept, ok := v.cache.lookup(asked.key, v.elapsed())
+	if !ok || asked.serves && !kept.served {
 		return timedAnswer{}, 0, false
 	}
 	read := v.elapsed()

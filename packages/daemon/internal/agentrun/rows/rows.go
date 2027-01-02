@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"iter"
 	"slices"
+	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"golang.org/x/sys/unix"
@@ -26,9 +28,14 @@ func Read[Row any](path string, from int64, marks []string, visit func(Row) bool
 	if _, err := file.Seek(from, io.SeekStart); err != nil {
 		return from, err
 	}
-	reader := bufio.NewReaderSize(file, 1<<16)
+	return Scan(file, from, marks, visit)
+}
+
+// Scan is Read of the lines that reader gives, which begin at the byte from of the conversation.
+func Scan[Row any](reader io.Reader, from int64, marks []string, visit func(Row) bool) (int64, error) {
+	lines := bufio.NewReaderSize(reader, 1<<16)
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, err := lines.ReadBytes('\n')
 		if errors.Is(err, io.EOF) {
 			return from, nil
 		}
@@ -44,4 +51,40 @@ func Read[Row any](path string, from int64, marks []string, visit func(Row) bool
 			return from, nil
 		}
 	}
+}
+
+// Disk puts the messages of a conversation onto the disk, so that a hard end of the machine takes none of which the
+// launcher said that it is saved. Sync is the function Sync, except in a test.
+type Disk struct {
+	Sync func(path string) error
+
+	mu   sync.Mutex
+	kept map[string]bool
+}
+
+// Keep syncs the file in which a reader found this message, once for all messages that were in it then.
+func (d *Disk) Keep(path, message string, there iter.Seq[string]) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.kept[message] {
+		return nil
+	}
+	if err := d.Sync(path); err != nil {
+		return err
+	}
+	if d.kept == nil {
+		d.kept = make(map[string]bool)
+	}
+	for each := range there {
+		d.kept[each] = true
+	}
+	return nil
+}
+
+func Sync(path string) error {
+	file, err := rolefile.OpenFile(path, unix.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(file.Sync(), file.Close())
 }

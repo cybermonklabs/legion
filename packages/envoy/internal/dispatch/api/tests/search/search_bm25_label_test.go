@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,7 +35,7 @@ func newLabelWorld(t *testing.T) *store.Store {
 	return database
 }
 
-func withoutLabel(t *testing.T, read string, parameters searchkit.SearchParametersForTest) string {
+func withoutLabel(t *testing.T, read string, parameters searchkit.SearchParameters) string {
 	t.Helper()
 	label := searchkit.SearchBM25LabelForTest(searchkit.SearchParametersProjectScopeForTest(parameters)) + " and "
 	scans := strings.Count(read, "from search_items s\n")
@@ -66,11 +65,11 @@ func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbesOnTh
 	theBM25ReadRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t, oneList)
 }
 
-func theBM25ReadRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *testing.T, lists core.SearchKeywordListsForTest) {
+func theBM25ReadRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	database := newLabelWorld(t)
 	ctx := context.Background()
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists})
 	for path := range searchkit.SearchBM25PathsForTest {
 		parameters := authorOnItsPath(parameters, path, "alice")
@@ -113,7 +112,7 @@ func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordLis
 	} {
 		for path := range searchkit.SearchBM25PathsForTest {
 			t.Run(fmt.Sprintf("%s on path %d", row.name, path), func(t *testing.T) {
-				parameters := onLists(t, database, authorOnItsPath(*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: searchkit.SearchDefaultLimitForTest,
+				parameters := onLists(t, database, authorOnItsPath(*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: searchkit.SearchDefaultLimit,
 					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), path, "alice"), oneList)
 				read := testserver.Bm25ReadOn(parameters, path)
 				got := bm25ReadAnswerOf(t, ctx, database, read, path, parameters)
@@ -141,7 +140,7 @@ func TestTheBM25ReadComparisonSeesAStaleLabelOnTheOneKeywordList(t *testing.T) {
 		returning id`).Scan(&stale); err != nil {
 		t.Fatal(err)
 	}
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: oneList})
 	holds := func(answer searchkit.SearchBM25ReadForTest) bool {
 		return slices.ContainsFunc(bm25ReadRows(answer), func(row string) bool { return strings.HasSuffix(row, " issue "+stale) })

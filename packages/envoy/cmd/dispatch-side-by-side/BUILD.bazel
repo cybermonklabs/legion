@@ -30,7 +30,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-side-by-side",
     visibility = ["//visibility:private"],
     deps = [
-        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/cipherclient",
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/sidebyside",
         "//packages/envoy/internal/dispatch/sidebyside/comparison",

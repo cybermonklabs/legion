@@ -1,16 +1,9 @@
 import type { UnsentChange } from "../shell/sign-in-channel";
 import { entryNames, readEntry, removeEntry } from "../writes/tab-storage";
 import type { Line, StoredNode } from "./tree-lines";
+import { holdsUnsaved, keptLinesEntry, prefixOf, trimmed } from "./unsaved-line";
 
-const KEPT_PREFIX = "dispatch.tree-lines.v2:";
-
-function prefixOf(login: string): string {
-  return `${KEPT_PREFIX}${encodeURIComponent(login)}:`;
-}
-
-export function keptLinesEntry(login: string, issueKey: string): string {
-  return `${prefixOf(login)}${issueKey}`;
-}
+export { keptLinesEntry } from "./unsaved-line";
 
 export const LINE_PREFIX = "line:";
 
@@ -54,14 +47,47 @@ export function madeRowOf(login: string, issueKey: string, key: string): StoredN
   }
 }
 
-export function dropMadeRows(login: string): void {
-  const storage = window.localStorage;
-  for (const entry of entryNames(storage, prefixOf(login))) {
-    if (entry.endsWith(MADE_ENDING)) removeEntry(storage, entry);
+const ANSWERED_ENDING = ":answered";
+
+export interface AnsweredWords {
+  readonly revision: string;
+  readonly text: string;
+  readonly negative?: string;
+}
+
+type AnsweredRow = readonly [row: string, words: AnsweredWords];
+
+export function answeredEntry(login: string, issueKey: string): string {
+  return `${keptLinesEntry(login, issueKey)}${ANSWERED_ENDING}`;
+}
+
+export function answeredIn(raw: string | null): ReadonlyMap<string, AnsweredWords> {
+  try {
+    const held: unknown = JSON.parse(raw ?? "[]");
+    return new Map(Array.isArray(held) ? (held as readonly AnsweredRow[]) : []);
+  } catch {
+    return new Map();
   }
 }
 
-const trimmed = (words: string | undefined) => (words ?? "").trim();
+export function keepAnswered(login: string, issueKey: string, row: string, words: AnsweredWords) {
+  try {
+    const entry = answeredEntry(login, issueKey);
+    const others = [...answeredIn(window.localStorage.getItem(entry))].filter(
+      ([each]) => each !== row
+    );
+    window.localStorage.setItem(entry, JSON.stringify([...others, [row, words]].slice(-MADE_KEPT)));
+  } catch {
+    return;
+  }
+}
+
+export function dropRowRecords(login: string): void {
+  const storage = window.localStorage;
+  for (const entry of entryNames(storage, prefixOf(login))) {
+    if (entry.endsWith(MADE_ENDING) || entry.endsWith(ANSWERED_ENDING)) removeEntry(storage, entry);
+  }
+}
 
 export type EarlierEditPlace = "row" | "saved" | "none";
 
@@ -88,13 +114,6 @@ function isOnItsWay({ create, edit, failed, negative, stored, text }: Line): boo
   const out = stored === undefined ? create : edit;
   if (failed !== undefined || out === undefined) return false;
   return trimmed(text) === trimmed(out.text) && trimmed(negative) === trimmed(out.negative);
-}
-
-function holdsUnsaved({ guess, negative, savedNegative, savedText, text }: Line): boolean {
-  if (trimmed(text) === "" && trimmed(negative) === "") return false;
-  if (guess?.typedOver !== undefined) return true;
-  const saved = guess ?? { negative: savedNegative, text: savedText };
-  return trimmed(text) !== trimmed(saved.text) || trimmed(negative) !== trimmed(saved.negative);
 }
 
 function unsavedLines(login: string): { readonly entry: string; readonly line: Line }[] {

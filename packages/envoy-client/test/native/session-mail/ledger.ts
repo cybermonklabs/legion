@@ -4,7 +4,7 @@ import type {
   SessionMailPageGap,
   SessionPlace,
 } from "@legion/contracts/envoy-native";
-import { asOne, hasRoom, type Loss, noteGap, noteLostList } from "./gaps";
+import { asOne, type GapWords, hasRoom, type Loss, noteGap, noteLostList } from "./gaps";
 import { growLog } from "./log";
 import { expired, freshRecord, gone, newestSeen, RETAIN_MS, unknownLoss } from "./recovery-view";
 import type { Clock, Entry, Presence, ServiceState, SessionRecord, StoredList } from "./types";
@@ -82,11 +82,8 @@ export class Ledger {
     return listInForce(this.state, session, this.clock.now()).current;
   }
 
-  note(
-    session: string,
-    { kind = "lost", ...loss }: Partial<Loss> & { readonly kind?: string } = {}
-  ): SessionMailPageGap {
-    return noteGap(this.record(session), this.#named(session, loss, kind), () => this.gapId());
+  note(session: string, words: GapWords = {}): SessionMailPageGap {
+    return noteGap(this.record(session), this.#named(session, words), () => this.gapId());
   }
 
   /** @internal What one call finds at once for one mailbox is one gap. */
@@ -111,39 +108,44 @@ export class Ledger {
     return (++this.state.gapSerial).toString(16).padStart(32, "0");
   }
 
-  #named(session: string, loss: Partial<Loss>, kind = "lost"): SessionMailPageGap {
+  #named(session: string, words: GapWords): SessionMailPageGap {
     const known =
-      loss.open_start === true ? unknownLoss(this.clock.now()) : { since: this.clock.now() };
+      words.open_start === true ? unknownLoss(this.clock.now()) : { since: this.clock.now() };
     return {
       gap_id: this.gapId(),
-      kind,
+      kind: "lost",
       session,
       mailbox_id: this.state.mailboxes.id,
       ...known,
-      ...loss,
+      ...words,
     };
   }
 
   /** @internal The log takes a write only once it has reached every number known for the session, and only while it holds
    * the list in force. A refused write shows that it lacks that list: it goes back in with its gap, and the writer has to try
    * again. */
+  #admits(session: string): boolean {
+    const { current, isOutOfPlace, isLogClosed, canNote } = this.view(session);
+    if (isLogClosed) return false;
+    if (current === undefined || !isOutOfPlace) return true;
+    if (canNote) {
+      this.noteLostList(session);
+      this.#putBack(session, current);
+    }
+    return false;
+  }
+
   write(
     session: string,
     list: SessionList,
     prior: Pick<StoredList, "context" | "scope" | "waiting" | "came_back">,
     ended = false
   ): StoredList | undefined {
-    const { log } = this.state;
-    const { current, isOutOfPlace, isLogClosed, canNote } = this.view(session);
-    if (isLogClosed) return undefined;
-    if (current !== undefined && isOutOfPlace) {
-      if (!canNote) return undefined;
-      this.noteLostList(session);
-      this.#putBack(session, current);
-      return undefined;
-    }
+    if (!this.#admits(session)) return undefined;
+    const { log, records } = this.state;
+    const left = records.names.get(session);
     const log_seq = growLog(this.state, this.clock.now());
-    const writing = this.#newEntry(current ?? log.lists.get(session));
+    const writing = this.#newEntry(this.current(session) ?? log.lists.get(session));
     const entry: StoredList = {
       ...prior,
       log_seq,
@@ -153,6 +155,9 @@ export class Ledger {
         log_id: log.id,
         list_seq: log_seq,
         write: writing.write_id,
+        ...(left === undefined || left.left_out === 0
+          ? {}
+          : { left_out: BigInt(left.left_out), left_out_since: left.left_out_since }),
         leaves_out: list.topics.flatMap((topic) => {
           const rule = this.state.topicRules.get(topic);
           return rule !== undefined && "leaves_out" in rule
@@ -164,10 +169,29 @@ export class Ledger {
       ...this.#writtenNow(),
       since: this.state.writeSerial,
       first_write: undefined,
+      handover: undefined,
       ended,
     };
     this.#append(session, entry);
     return entry;
+  }
+
+  /** @internal The last entry of a replaced session once more, with the word that its direct mail goes to another one. */
+  handOver(session: string, to: string): boolean {
+    if (!this.settle(session) || !this.#admits(session)) return false;
+    const current = this.current(session);
+    if (current === undefined) return false;
+    const now = this.clock.now();
+    this.#append(session, {
+      ...current,
+      ...this.#newEntry(current),
+      ...this.#writtenNow(),
+      since: this.state.writeSerial,
+      first_write: current.list.write,
+      log_seq: growLog(this.state, now),
+      handover: { to, since: now, storedAt: now },
+    });
+    return true;
   }
 
   #append(session: string, entry: StoredList): void {
@@ -268,6 +292,9 @@ export class Ledger {
       log_seq,
       first_write: current.list.write,
       list: { ...current.list, log_id: this.state.log.id, list_seq: log_seq },
+      ...(current.handover === undefined
+        ? {}
+        : { handover: { ...current.handover, storedAt: this.clock.now() } }),
     });
   }
 

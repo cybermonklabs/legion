@@ -41,7 +41,7 @@ func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 		var lock store.OwnerLock
 		var closed bool
 		err = s.Deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
-			Name: "issue-ask-repair", Subject: issueKey, Hold: -1,
+			Name: "issue-ask-repair", Subject: issueKey,
 			Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
 				fenced = docs.FenceTransactionSchema(ctx, tx)
 				lock, err = store.HoldOwnerAndRead(ctx, fenced, store.IssueOwner(issueKey), `
@@ -66,25 +66,26 @@ func (s *Server) repairIssueAsksTx(ctx context.Context, tx pgx.Tx, lock store.Ow
 	var repair IssueAskRepair
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	var owesSettlement bool
 	var open, withdrawn int
+	var owing []string
 	if err := tx.QueryRow(ctx, `
 		select
 			count(*) filter (where a.row_open),
 			count(*) filter (where a.restorable),
-			exists (
-				select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
+			array(
+				select d.id::text from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
 				where d.issue_key = $1 and d.kind = 'doc'
 					and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = d.id and deletion.deleted_at is not null)
+				order by d.id
 			)
 		from `+askrows.Unchecked(askrows.IssueKey, askrows.RowOpen, askrows.Restorable)+` a where a.issue_key = $1
-	`, issueKey).Scan(&open, &withdrawn, &owesSettlement); err != nil {
+	`, issueKey).Scan(&open, &withdrawn, &owing); err != nil {
 		return repair, fmt.Errorf("read the issue's asks: %w", err)
 	}
 	var events []*model.Event
 	var restored []string
 	switch {
-	case closed && (open > 0 || owesSettlement):
+	case closed && open > 0:
 		closer, found, err := latestIssueEventActor(ctx, tx, `
 			select actor from events where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1
 		`, issueKey)
@@ -93,10 +94,10 @@ func (s *Server) repairIssueAsksTx(ctx context.Context, tx pgx.Tx, lock store.Ow
 		}
 		if !found {
 			s.Log().Warn("dispatch: leave the asks of a closed issue with no issue.closed event as they are",
-				"issue", issueKey, "open_asks", open, "owes_settlement", owesSettlement)
+				"issue", issueKey, "open_asks", open, "owes_settlement", len(owing) > 0)
 			return repair, nil
 		}
-		ended, err := s.AskReads().In(tx).EndedUnchecked(documentCtx, issueKey, nil)
+		ended, err := s.AskReads().In(tx).EndedUnchecked(documentCtx, issueKey)
 		if err != nil {
 			return repair, err
 		}
@@ -104,7 +105,7 @@ func (s *Server) repairIssueAsksTx(ctx context.Context, tx pgx.Tx, lock store.Ow
 		if err != nil {
 			return repair, err
 		}
-		if _, events, err = withdrawal.Write(documentCtx, ledger); err != nil {
+		if events, err = withdrawal.Write(documentCtx, ledger); err != nil {
 			return repair, err
 		}
 		repair.Withdrawn = len(events)
@@ -129,13 +130,18 @@ func (s *Server) repairIssueAsksTx(ctx context.Context, tx pgx.Tx, lock store.Ow
 		}
 		events, restored = restoration.Events, restoration.Restored
 		repair.Restored, repair.LeftResolved = len(restored), len(restoration.LeftResolved)
+	case closed:
+		for _, document := range owing {
+			s.Deps.Docs.ScheduleSettlement(document)
+		}
+		return repair, nil
 	default:
 		return repair, nil
 	}
 	if err := ledger.Commit(ctx); err != nil {
 		return IssueAskRepair{}, err
 	}
-	s.Publish(ctx, core.AppendedEvents(events...)...)
+	s.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(events...)...)
 	s.Hooks.AfterAskRepair(ctx, restored)
 	if repair.Changed() {
 		s.Log().Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)

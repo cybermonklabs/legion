@@ -22,14 +22,15 @@ type dispatchEvent struct {
 	Quiet    *bool            `json:"quiet"`
 	Delivery *json.RawMessage `json:"-"`
 	Payload  struct {
-		ID          string  `json:"id"`
-		SessionID   string  `json:"session_id"`
-		Body        string  `json:"body"`
-		Truncated   bool    `json:"body_truncated"`
-		Omitted     bool    `json:"payload_omitted"`
-		AskID       *string `json:"ask_id"`
-		AskQuestion string  `json:"ask_question"`
-		Question    string  `json:"question"`
+		ID          string   `json:"id"`
+		SessionID   string   `json:"session_id"`
+		Topics      []string `json:"topics"`
+		Body        string   `json:"body"`
+		Truncated   bool     `json:"body_truncated"`
+		Omitted     bool     `json:"payload_omitted"`
+		AskID       *string  `json:"ask_id"`
+		AskQuestion string   `json:"ask_question"`
+		Question    string   `json:"question"`
 		Answer      *struct {
 			Selected []string `json:"selected"`
 			Text     string   `json:"text"`
@@ -189,7 +190,7 @@ func cardText(e listenerwire.Envelope, topic string) string {
 
 	body, reply := firstOf(e.Payload, e.PayloadSummary), ""
 	if fromAgent(e) {
-		reply = "envoy send --message-file <file> " + e.SourceSession
+		reply = fmt.Sprintf(`{"tool":"envoy_send","args":{"session_id":%q,"in_reply_to":%q,"message":"..."}}`, e.SourceSession, e.EventID)
 	}
 	event := dispatchEvent{}
 	if e.Source == sourceDispatch {

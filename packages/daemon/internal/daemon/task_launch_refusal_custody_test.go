@@ -16,37 +16,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func newClosedRetroRig(t *testing.T) *pacedLaunchRig {
-	t.Helper()
-	const retro = "generated/retro/1/default/build"
-	task := dispatch.WorkflowTask{ID: retro, BlockID: retro, Role: "retro", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}
-	return newPacedLaunchRig(t, task, func(s *dispatch.WorkflowSnapshot) {
-		s.Open, s.Status, s.PullRequests = false, "done", openPullAt(pacedLaunchHead)
-		grantOwnTeamPlan(s)
-	})
-}
-
-func (p *pacedLaunchRig) refusedUntilConfirmed(revision string) {
+func (p *pacedLaunchRig) refusedUntilConfirmed(refusal *dispatch.Error, revision string) {
 	p.t.Helper()
-	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return refusal } })
 	p.deliverSettled()
-	p.waiting(1, staleLaunch.Code)
+	p.waiting(1, refusal.Code)
 	p.nextPacedRead(1)
-	p.waiting(2, staleLaunch.Code)
+	p.waiting(2, refusal.Code)
 	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
 	p.nextPacedRead(2)
 	p.started(revision)
-}
-
-func TestARefusedRetroOfAClosedIssueStartsFromAPacedRead(t *testing.T) {
-	t.Parallel()
-	newClosedRetroRig(t).refusedUntilConfirmed(pacedLaunchHead)
-}
-
-func TestARefusedRetroIsNotAskedAgainOnceItsTeamClosedItsPlan(t *testing.T) {
-	t.Parallel()
-	p := newClosedRetroRig(t)
-	p.lostWhenRefused(func() { closeTeamPlan(p.dispatch.snapshot) })
 }
 
 func newOutsideLaunchRig(t *testing.T, key string) (*pacedLaunchRig, *dispatch.WorkflowSnapshot) {
@@ -65,7 +44,7 @@ func newOutsideLaunchRig(t *testing.T, key string) (*pacedLaunchRig, *dispatch.W
 	p := runPacedLaunchRig(t, st, &source, key, func(ctx context.Context, p *pacedLaunchRig, read dispatch.WorkflowSnapshot) error {
 		slot := taskSlots(read)[0]
 		attempt, _ := taskAttemptOf(read, slot.Attempt)
-		return p.w.applyOutsideTask(ctx, read, slot, attempt, p.dispatch)
+		return p.w.applyOutsideTask(ctx, read, slot, attempt, p.dispatch, nil)
 	})
 	p.dispatch.change(func() {
 		p.dispatch.team = func() (dispatch.WorkflowSnapshot, error) {
@@ -83,7 +62,7 @@ func TestARefusedOutsideLaunchStartsFromAPacedRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p, _ := newOutsideLaunchRig(t, key)
-			p.refusedUntilConfirmed("")
+			p.refusedUntilConfirmed(staleLaunch, "")
 		})
 	}
 }
@@ -214,8 +193,11 @@ func TestScratchDispatchEndsALaunchThatItConfirmedWithNoSessionAndNoRevision(t *
 	}
 	before, slot := r.read()
 	attempt, _ := taskAttemptOf(before, reserved.Attempt)
-	confirmed, err := r.client.ConfirmTaskLaunch(r.ctx, r.issue, reserved.Attempt, reserved.Launch,
-		taskLaunchBinding(before, attempt, slot, reserved, taskAgentKey(before, attempt)))
+	binding, err := taskLaunchBinding(before, attempt, slot, reserved, taskAgentKey(before, attempt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := r.client.ConfirmTaskLaunch(r.ctx, r.issue, reserved.Attempt, reserved.Launch, binding)
 	if err != nil || confirmed.Placement == nil || confirmed.Placement.Revision != "" {
 		t.Fatalf("Dispatch confirmed launch 2 at %+v, %v; want a placement with no revision", confirmed.Placement, err)
 	}

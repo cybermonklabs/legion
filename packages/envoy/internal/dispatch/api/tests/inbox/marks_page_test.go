@@ -12,30 +12,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func seedMarks(t *testing.T, database *store.Store, statements ...string) {
-	t.Helper()
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		for _, statement := range append([]string{`set local session_replication_role = replica`}, statements...) {
-			if _, err := tx.Exec(t.Context(), statement); err != nil {
-				return fmt.Errorf("%s: %w", statement, err)
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed the marks: %v", err)
-	}
-}
 
 func marksListed(t *testing.T, handler http.Handler, login, query string) (marks []string, total int) {
 	t.Helper()
@@ -45,19 +26,6 @@ func marksListed(t *testing.T, handler http.Handler, login, query string) (marks
 		marks = append(marks, string(mark))
 	}
 	return marks, page.Total
-}
-
-func rowsOfTableRead(plan apitest.AnalyzedNode, table string) (rows float64) {
-	for _, node := range plan.EveryNode() {
-		switch {
-		case node.RelationName != table:
-		case node.NodeType == "Index Only Scan":
-			rows += node.HeapFetches
-		default:
-			rows += node.Loops * (node.Rows + node.RemovedByFilter + node.RemovedByRecheck)
-		}
-	}
-	return rows
 }
 
 func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
@@ -74,7 +42,7 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 	targets := fmt.Sprintf(` from generate_series(1, %d) n`, held)
 	marks := fmt.Sprintf(` from (select '%[1]s' as login, n from generate_series(1, %[2]d) n
 		union all select 'person ' || p, n from generate_series(1, %[3]d) p, generate_series(1, %[2]d) n) marks`, seenReader, held, others)
-	seedMarks(t, rig.database,
+	storetest.PastTheTriggers(t, rig.database, "seed the marks",
 		`alter table artifacts disable trigger artifacts_scope_marks`,
 		`alter table asks disable trigger asks_scope_marks`,
 		`insert into artifacts (id, slug, name, kind, created_by, project_key, subject_project)
@@ -89,7 +57,7 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 	for _, table := range append(slices.Sorted(maps.Values(tableOf)), "artifacts", "asks") {
 		apitest.VacuumUntilAllVisible(t, rig.database, table)
 	}
-	require := func(when string, seen int, viewer ...any) {
+	require := func(when string, seen int) {
 		t.Helper()
 		for kind, table := range tableOf {
 			before, reads := sent.StatementCount(), 0
@@ -105,8 +73,8 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 					t.Errorf("%s, a page of %d %s marks takes %d rows from the database", when, limit, kind, statement.Rows)
 					continue
 				}
-				plan, raw := apitest.AnalyzePlan(t, rig.database, statement.SQL, append([]any{seenReader, limit, offset}, viewer...)...)
-				if rows := rowsOfTableRead(plan, table); rows > limit {
+				plan, raw := apitest.AnalyzeSent(t, rig.database, statement)
+				if rows := plan.RowsRead(table); rows > limit {
 					t.Errorf("%s, a page of %d %s marks from %d on reads %.0f rows of %s: %s", when, limit, kind, offset, rows, table, raw)
 				}
 				for _, node := range plan.EveryNode() {
@@ -120,14 +88,14 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 			}
 		}
 	}
-	seeing := func(projects ...string) any {
-		return string(access.VisibilityArgument(model.Viewer{Open: true, Sees: projects, AnyPrivate: true, Person: seenReader}))
-	}
 	require("with no private project", held)
 	rig.makePrivate(t)
-	require("for a member of the private project", held, seeing(countsPrivateProject, countsPublicProject))
+	require("for a member of the private project", held)
 	rig.revoke(t)
-	require("for a person outside the private project", held/2, seeing(countsPublicProject))
+	require("for a person outside the private project", held/2)
+
+	storetest.LetThreadRowsLackAPart(t, rig.database)
+	require("where a row may have no part", held/2)
 }
 
 func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
@@ -138,7 +106,7 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 		message                  = "0000000f-0000-4000-8000-00000000000a"
 	)
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	seedMarks(t, database,
+	storetest.PastTheTriggers(t, database, "seed the marks",
 		`insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq) values
 			('alice', 'MARK-2', false, 0, '[]', 0), ('alice', 'MARK-1', true, 3, '["event:7"]', 5), ('Alice', 'MARK-3', true, 0, '[]', 0), ('bob', 'MARK-4', true, 0, '[]', 0)`,
 		`insert into user_agent_pin (login, session_id, pinned_at) values ('alice', 'ses-b', '2026-01-02T03:04:05Z'), ('alice', 'ses-a', '2026-01-02T03:04:06Z')`,

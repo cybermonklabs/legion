@@ -34,6 +34,7 @@ go_library(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/envoy/cicase",
         "//packages/envoy/commitid",
@@ -109,6 +110,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
+        "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workerevent",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/envoy/dispatchwire/documents",
@@ -133,7 +135,7 @@ go_srcs(
     name = "test_go_srcs",
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
-    deps = [":workflow_test"],
+    deps = [":workflow_test_shard_1"],
 )
 
 # keep

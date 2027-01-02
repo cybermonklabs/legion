@@ -2,7 +2,9 @@ import { appendFileSync, closeSync, constants, fstatSync, openSync } from "node:
 import { loadRequestConfig, type RequestConfig, services, startupMessage } from "./request-config";
 import {
   deploymentReviewEvidence,
-  dispatchAnswerRoutes,
+  dispatchAnswerRequest,
+  dispatchAnswerStatus,
+  dispatchArtifactReviewRoute,
   githubPendingDeploymentsRoute,
   githubReviewRoute,
   idempotencyKey,
@@ -259,7 +261,8 @@ function serverFor(config: RequestConfig, fd: number) {
           );
         }
         const supportedPath = brokerApproval
-          ? route.path === "/api/v1/artifacts/{id}/versions/{version}/reviews"
+          ? route.path === "/api/v1/artifacts/{id}/versions/{version}/reviews" ||
+            route.path === dispatchArtifactReviewRoute
           : brokerGitHub && githubWriteRoutes.includes(route.path);
         const perCall =
           supportedPath &&
@@ -300,6 +303,11 @@ function serverFor(config: RequestConfig, fd: number) {
           log("failed", { reason: "client-closed-before-forward", status: null });
           return errorResponse(400, "Recorder client disconnected");
         }
+        const answerWriteStatus =
+          service === "dispatch" ? dispatchAnswerStatus(route.path, request.method) : undefined;
+        const answerRequest =
+          answerWriteStatus === undefined ? undefined : dispatchAnswerRequest(route, body);
+        if (answerRequest?.item !== undefined) fields.item = answerRequest.item;
         const headers = forwardedHeaders(request.headers);
         headers.delete("host");
         headers.delete("content-length");
@@ -377,23 +385,33 @@ function serverFor(config: RequestConfig, fd: number) {
             { status: 502, headers: requestIdHeader }
           );
         }
-        let projected: { schema: string; reviewId?: string; items_mismatch?: boolean } = {
+        let projected: {
+          schema: string;
+          requestItem?: string;
+          reviewId?: string;
+          items_mismatch?: boolean;
+        } = {
           schema: payload?.byteLength ? "uninspected" : "no-body",
         };
-        if (payload?.byteLength && recordsBody(service, route.path, status)) {
+        if (
+          payload?.byteLength &&
+          recordsBody(service, route.path, status, answerRequest ? answerWriteStatus : undefined)
+        ) {
           try {
             projected = projectReply(
               service,
               route.path,
               JSON.parse(new TextDecoder().decode(payload)),
               config.names,
-              fields.params.shape?.[0]
+              fields.params.shape?.[0],
+              answerRequest
             );
           } catch {
             projected = { schema: "invalid-json" };
           }
         }
-        const { reviewId, ...reply } = projected;
+        const { reviewId, requestItem, ...reply } = projected;
+        if (requestItem !== undefined) fields.item = requestItem;
         const answerReplay = answer.headers.get("Idempotency-Replayed");
         const successfulDeployment = deployment && answer.ok;
         const afterAttempt =
@@ -411,8 +429,7 @@ function serverFor(config: RequestConfig, fd: number) {
             run_attempt: beforeAttempt === afterAttempt ? (beforeAttempt ?? null) : null,
           }),
           ...(service === "dispatch" &&
-            request.method === "POST" &&
-            (route.dispatchNoticeCreate || dispatchAnswerRoutes.includes(route.path)) && {
+            (route.dispatchNoticeCreate || answerWriteStatus !== undefined) && {
               idempotency_replayed:
                 answerReplay === "?1"
                   ? true

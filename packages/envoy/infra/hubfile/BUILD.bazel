@@ -25,6 +25,7 @@ go_test(
     deps = [
         ":hubfile",
         "//packages/envoy/natslayout",
+        "//packages/envoy/roundtrip",
         "@com_github_stretchr_testify//require",
         "@io_k8s_api//apps/v1:apps",
         "@io_k8s_api//core/v1:core",

@@ -81,6 +81,38 @@ func TestAWaitForAPodRoundIsNotChargedToTheClaim(t *testing.T) {
 	h.wantBudgets(Budgets{LaunchFailures: 2})
 }
 
+func TestATaskStartThatWaitsIsNotChargedToTheClaim(t *testing.T) {
+	t.Parallel()
+	for name, refusal := range map[string]error{
+		"another tree holds the issue's Sandbox":     runtime.ErrPreviousTreeInUse,
+		"the launch names a tree its issue has left": runtime.ErrLaunchOfLeftTree,
+		"the pod waits for its update round":         &runtime.AwaitingPodRound{Reason: "pod legion-legion-legion-208 carries no exchange identity"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newBareHarness(t)
+			h.store.PutClaim(h.ctx, queuedClaim())
+			h.start(queuedClaim())
+			var began time.Time
+			for try := range 2 {
+				h.rt.ScriptSpawn(fake.SpawnResult{Err: refusal})
+				if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); !errors.Is(err, refusal) {
+					t.Fatalf("the task's start answered %v, want %v", err, refusal)
+				}
+				h.wantState(StateQueued)
+				h.wantBudgets(Budgets{})
+				_, since := h.m.AwaitsPod()
+				if try == 0 {
+					began = since
+				} else if !since.Equal(began) {
+					t.Fatalf("the next try of the task's start gives the wait the beginning %s, want %s", since, began)
+				}
+				h.advance(time.Minute)
+			}
+		})
+	}
+}
+
 func TestAWaitForAPodRoundNamesThePodItWaitsOn(t *testing.T) {
 	t.Parallel()
 	const podUID = "6b0f2d4e-8a17-4c39-b5e2-1d9a7c3f0e58"
@@ -230,6 +262,8 @@ func TestAWaitForAPodRoundTellsItsReasonAgainWhenItChanges(t *testing.T) {
 
 // podRoundAsks records what a machine asks of the daemon about its pod's update round.
 type podRoundAsks struct {
+	landed func() bool
+	then   func()
 	mu     sync.Mutex
 	wanted []string
 	due    int
@@ -238,13 +272,33 @@ type podRoundAsks struct {
 }
 
 func watchPodRoundAsks(h *harness) *podRoundAsks {
-	asks := &podRoundAsks{}
+	asks := &podRoundAsks{landed: func() bool { return true }}
 	h.deps.PodRoundWanted = func(issue string) {
 		asks.mu.Lock()
-		defer asks.mu.Unlock()
 		asks.wanted = append(asks.wanted, issue)
+		first := len(asks.wanted) == 1
+		asks.mu.Unlock()
+		if want := h.m.View().Claim.Issue; issue != want {
+			h.t.Errorf("the wake asked for the round of %q, want %q", issue, want)
+		}
+		if decision := h.m.Deciding(); decision != nil {
+			h.t.Errorf("the wake saw the machine deciding %T, want no decision", decision)
+		}
+		if !h.m.mu.TryLock() {
+			h.t.Error("the wake ran while the machine still held its lock")
+			return
+		}
+		h.m.mu.Unlock()
+		if !asks.landed() {
+			stored := h.store.load(h.token)
+			h.t.Errorf("the wake came before the machine held what the walk reads: published round %q, published wait %+v, claim writes %d, stored round %q, stored answer %q",
+				h.m.View().Claim.UpdateRound, h.m.View().AwaitsPod, len(h.store.history()), stored.UpdateRound, stored.UpdateHead)
+		}
+		if first && asks.then != nil {
+			asks.then()
+		}
 	}
-	h.deps.TaskStartDue = func(Claim) {
+	h.deps.TaskStartDue = func(Claim, func()) {
 		asks.mu.Lock()
 		defer asks.mu.Unlock()
 		asks.due++
@@ -253,6 +307,15 @@ func watchPodRoundAsks(h *harness) *podRoundAsks {
 		}
 	}
 	return asks
+}
+
+func (a *podRoundAsks) wantWakes(t *testing.T, n int, when string) {
+	t.Helper()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.wanted) != n {
+		t.Fatalf("%s the machine woke the pod round walk %d times, want %d", when, len(a.wanted), n)
+	}
 }
 
 func (a *podRoundAsks) want(t *testing.T, wanted, due int, when string) {
@@ -292,7 +355,7 @@ func TestATaskStartThatWaitsForItsPodsRoundAsksForItOnceChargesNothingAndIsDueAt
 	h.rt.ScriptSpawn(fake.SpawnResult{Err: roundRefusal(testRoundPod)}, fake.SpawnResult{Err: roundRefusal(testRoundPod)})
 
 	for n := 1; n <= 2; n++ {
-		if err := h.m.StartTaskProcess(h.ctx, "", nil); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); !errors.Is(err, runtime.ErrAwaitingPodRound) {
 			t.Fatalf("start %d answered %v, want the runtime's wait for the pod's round", n, err)
 		}
 		h.wantState(StateQueued)
@@ -310,7 +373,7 @@ func TestATaskStartThatWaitsForItsPodsRoundAsksForItOnceChargesNothingAndIsDueAt
 	if awaited, _ := h.m.AwaitsPod(); awaited != nil {
 		t.Fatalf("after the round the claim still waits for %+v", awaited)
 	}
-	if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+	if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
 		t.Fatalf("the start after the round answered %v", err)
 	}
 	h.wantCalls("Spawn", 3)

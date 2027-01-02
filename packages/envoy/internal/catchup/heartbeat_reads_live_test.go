@@ -43,31 +43,40 @@ const (
 	streamRead = "$JS.API.STREAM.INFO."
 )
 
-func mailStores(t *testing.T, h *hub) {
+var followerScope = native.CanonicalScope{Scope: native.RoleScopePublic, Projects: []string{"ALPHA"}, Owner: "legion", BindingGeneration: 1, OnBehalfOf: "person:alex@example.com"}
+
+func mailStores(t *testing.T, log, mail *hub) {
 	t.Helper()
-	files := func(name, subjects string, perSubject int64) natsgo.StreamConfig {
-		return natsgo.StreamConfig{Name: name, Subjects: []string{subjects}, Storage: natsgo.FileStorage, Replicas: 3, MaxMsgsPerSubject: perSubject}
+	emptyStores(t, log, mail)
+	for store, stream := range map[string]string{native.FanoutLossStoreLog: "log-a", native.FanoutLossStoreMailboxes: "mail-a"} {
+		mail.putFanout(t, lossKey(t, store), native.FanoutLoss{Value: lossValue, At: 1, StreamID: stream}.Encode)
+	}
+	mail.fanoutPasses(t, 0)
+}
+
+func emptyStores(t *testing.T, log, mail *hub) {
+	t.Helper()
+	files := func(name string, perSubject int64, subjects ...string) natsgo.StreamConfig {
+		return natsgo.StreamConfig{Name: name, Subjects: subjects, Storage: natsgo.FileStorage, Replicas: 3, MaxMsgsPerSubject: perSubject}
 	}
 	for _, made := range []struct {
+		on       *hub
 		identity string
 		config   natsgo.StreamConfig
 	}{
-		{"log-a", files(bus.Stream, "notifications.>", 0)},
-		{"mail-a", files(native.MailboxStream, "mailbox.>", 0)},
-		{recordsID, topology.SessionRecords().Config()},
-		{fanoutID, files("KV_"+native.FanoutBucket, fanoutKey+">", 1)},
-		{"private-a", files("KV_"+bus.PrivateProjectsBucket, "$KV."+bus.PrivateProjectsBucket+".>", 1)},
-		{"transfers-a", files("KV_"+native.TransfersBucket, "$KV."+native.TransfersBucket+".>", 1)},
+		{log, "log-a", files(bus.Stream, 0, append(bus.StreamSubjects(), native.SessionListPrefix+">", native.DeadLetterPrefix+">")...)},
+		{mail, "mail-a", files(native.MailboxStream, 0, native.SessionMailboxPrefix+">")},
+		{mail, recordsID, topology.SessionRecords().Config()},
+		{mail, fanoutID, files("KV_"+native.FanoutBucket, 1, fanoutKey+">")},
+		{log, "private-a", files("KV_"+bus.PrivateProjectsBucket, 1, "$KV."+bus.PrivateProjectsBucket+".>")},
+		{log, "transfers-a", files("KV_"+native.TransfersBucket, 1, "$KV."+native.TransfersBucket+".>")},
 	} {
 		made.config.Metadata = map[string]string{bus.StreamIDMetadataKey: made.identity}
-		h.store.CreateStream(t, made.config)
-		h.store.AwaitStream(t, made.config.Name, strings.TrimSuffix(made.config.Subjects[0], ">")+"settled")
+		testnats.CreateStreamOn(t, made.on.admin, made.config)
+		made.on.store.AwaitStreamApplied(t, "$G", made.config.Name)
+		made.on.store.AwaitInterest(t, strings.TrimSuffix(made.config.Subjects[0], ">")+"settled")
 	}
-	for store, stream := range map[string]string{native.FanoutLossStoreLog: "log-a", native.FanoutLossStoreMailboxes: "mail-a"} {
-		h.putFanout(t, lossKey(t, store), native.FanoutLoss{Value: lossValue, At: 1, StreamID: stream}.Encode)
-	}
-	h.fanoutPasses(t, 0)
-	_, err := kvpublish.Update(testnats.Context(t), h.admin, "$KV."+bus.PrivateProjectsBucket+"."+bus.PrivateProjectsSyncedKey, []byte("2026-12-30T00:00:00Z"), 0)
+	_, err := kvpublish.Update(testnats.Context(t), log.admin, "$KV."+bus.PrivateProjectsBucket+"."+bus.PrivateProjectsSyncedKey, []byte("2026-12-30T00:00:00Z"), 0)
 	require.NoError(t, err)
 }
 
@@ -127,10 +136,9 @@ func behindKey(t *testing.T, session string) string {
 
 func (h *hub) follow(t *testing.T, session, to string, newest uint64) {
 	t.Helper()
-	scope := native.CanonicalScope{Scope: native.RoleScopePublic, Projects: []string{"ALPHA"}, Owner: "legion", BindingGeneration: 1, OnBehalfOf: "person:alex@example.com"}
-	id, err := native.ContextID(session, scope.Authority())
+	id, err := native.ContextID(session, followerScope.Authority())
 	require.NoError(t, err)
-	rights, err := native.EncodeTokenAnswer(scope)
+	rights, err := native.EncodeTokenAnswer(followerScope)
 	require.NoError(t, err)
 	list := listentry.List{
 		ContextID: id, Scope: rights, ListID: newRequestID(), Topics: []string{"notifications.dispatch.issue.ALPHA.>"},
@@ -160,8 +168,9 @@ func (h *hub) follow(t *testing.T, session, to string, newest uint64) {
 func startWithoutDuties(t *testing.T, url string) *replica {
 	t.Helper()
 	c := clocktest.New(time.Now())
-	r := &replica{clock: c, waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, serviceToken), ended: make(chan error, 1)}
+	r := &replica{clock: c, list: clocktest.New(time.Now()), waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, serviceToken), ended: make(chan error, 1)}
 	r.service = catchup.New(catchup.Values{NATSURLs: strings.Split(url, ","), TokenFile: r.token}, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits)
+	r.service.ListPrivateBy(r.list)
 	r.service.KeepDutiesBy(func(ctx context.Context, _ duties.Settings, _ string, _ duties.Work) { <-ctx.Done() })
 	ctx, end := context.WithCancel(context.Background())
 	r.end = end
@@ -222,10 +231,10 @@ func ofFanout(values []string) (kept []string) {
 	return kept
 }
 
-func TestAHeartbeatReadsSixValuesAndFiveForEachReplacedSession(t *testing.T) {
+func TestAHeartbeatReadsOnlyWhatItNeeds(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
-	mailStores(t, h)
+	mailStores(t, h, h)
 	const alone, successor = string(sessionA), string(sessionB)
 	replaced := []string{"ses_c", "ses_d", "ses_e"}
 	h.follow(t, alone, "", 4)
@@ -248,7 +257,7 @@ func TestAHeartbeatReadsSixValuesAndFiveForEachReplacedSession(t *testing.T) {
 			rowKey(t, session), recordsKey + "list." + session, recordsKey + "session." + session,
 		}
 	}
-	inherited := ownReads(successor)
+	inherited := append(ownReads(successor), recordsKey+"replaced."+successor)
 	for _, session := range replaced {
 		inherited = append(inherited, recordsKey+"list."+session, recordsKey+"session."+session,
 			placeKey(t, topology.FanoutSliceOf(session)), behindKey(t, session), rowKey(t, session))
@@ -262,7 +271,7 @@ func TestAHeartbeatReadsSixValuesAndFiveForEachReplacedSession(t *testing.T) {
 		count  int
 	}{
 		{sessionA, map[string]uint64{alone: 4}, ownReads(alone), 6},
-		{sessionB, map[string]uint64{successor: 0, "ses_c": 1, "ses_d": 2, "ses_e": 3}, inherited, 21},
+		{sessionB, map[string]uint64{successor: 0, "ses_c": 1, "ses_d": 2, "ses_e": 3}, inherited, 22},
 	} {
 		t.Run(string(row.sid), func(t *testing.T) {
 			c := h.signIn(t, row.sid)

@@ -10,12 +10,15 @@ go_library(
         "file_entry.go",
         "graph_digest.go",
         "layout.go",
+        "native.go",
         "prepare_conf.go",
         "step.go",
     ],
     importpath = "github.com/sjawhar/envoy/natslayout",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/acprelay",
+        "//packages/envoy/cievidence",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
@@ -38,6 +41,7 @@ go_test(
         "graph_digest_test.go",
         "launcher_conforacle_linux_test.go",
         "layout_test.go",
+        "native_test.go",
         "prepare_conf_test.go",
         "prepare_conforacle_linux_test.go",
         "step_test.go",
@@ -53,6 +57,7 @@ go_test(
         "//packages/envoy/infra/core:testdata/authorization-no-callout-before-timeout.golden",  # keep
     ],
     embed = [":natslayout"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/listenerwire/native",

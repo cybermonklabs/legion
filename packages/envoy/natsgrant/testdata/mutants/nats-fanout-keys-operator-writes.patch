@@ -4,9 +4,9 @@
 # must fail: TestLoginLevelRecordNewest
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -144,7 +144,7 @@
+@@ -159,7 +159,7 @@
  		family(kvSubjects+bus.PrivateProjectsBucket+".>", "Dispatch", writerHeldOperator, writerStoreOperator),
- 		family(kvSubjects+topology.PrivacyAnswerBucket+".>", "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
+ 		family(levelFourPrivacyAnswer, "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
  	}
 -	for _, keys := range fanoutServiceKeys() {
 +	for _, keys := range []string{} {

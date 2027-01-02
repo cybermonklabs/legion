@@ -7,7 +7,7 @@ ARG JJ_TOOL=github:sjawhar/jj@0.48.0-sami.20261222-110855
 
 ARG GH_TOOL=gh@2.98.0
 ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
-ARG OMP_SHA256=fbc9e0361cd3f8f0b3223b0420b06d8a1fdaeafe11d29387d7432ac82fff7fc7
+ARG OMP_SHA256=cb47ca15cb453cd2171f20c0dcd33358c75d2772ca19a2e6f0099eb828365083
 
 ARG JJ_SHA256=2928a06abb81dbb1924b992792789f3b6851dd2d191fadba4852a9b05c1bdd3f
 
@@ -314,6 +314,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 FROM go-base AS go-modules
 ENV GOMODCACHE=/gomodcache
 COPY go.work go.work.sum ./
+COPY dispatch/internal/go.mod dispatch/internal/go.sum dispatch/internal/
 COPY packages/atefake/go.mod packages/atefake/go.sum packages/atefake/
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
@@ -330,6 +331,7 @@ RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ \
     github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier
 
 FROM go-modules AS go-source
+COPY dispatch dispatch
 COPY packages/daemon packages/daemon
 COPY packages/envoy packages/envoy
 COPY tools tools
@@ -344,7 +346,8 @@ RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-harness ./cmd/legion-harness \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-toolwrap ./cmd/legion-toolwrap \
     && (cd /src/packages/envoy \
-      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher) \
+      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-agent-secrets ./cmd/cipher \
+      && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-envoy-agent ./cmd/envoy-agent) \
     && (cd /src/tools \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-carry ./moves/cmd/legion-carry \
         github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier)
@@ -366,6 +369,7 @@ RUN test -n "$LEGION_REVISION" \
     && CGO_ENABLED=0 go build -ldflags "-X main.revision=${LEGION_REVISION}" -o /out/legion-harness ./cmd/legion-harness \
     && CGO_ENABLED=0 go build -o /out/legion-toolwrap ./cmd/legion-toolwrap \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/agent-secrets ./cmd/cipher \
+    && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/envoy-agent ./cmd/envoy-agent \
     && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
 
 FROM docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS toolchain
@@ -386,7 +390,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker/language-servers/package-lock.json /opt/language-servers/
 COPY packages/daemon/docker/claude-code-acp/package.json packages/daemon/docker/claude-code-acp/package-lock.json /opt/claude-code-acp/
+COPY packages/daemon/docker/codex-acp/package.json packages/daemon/docker/codex-acp/package-lock.json /opt/codex-acp/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    --mount=type=bind,source=packages/daemon/docker/change-acp-adapter.sh,target=/tmp/change-acp-adapter.sh \
     set -eu; \
     t=/tmp/toolchain; mkdir -p "$t" /out/bin /opt/node; \
     curl --retry 1 --retry-all-errors -fsSLo "$t/uv.tar.gz" \
@@ -412,9 +418,13 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     done; \
     (cd /opt/language-servers \
       && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --no-audit --no-fund); \
-    (cd /opt/claude-code-acp \
-      && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund); \
+    for adapter in claude-code-acp codex-acp; do \
+      (cd "/opt/$adapter" \
+        && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund); \
+    done; \
     test -s /opt/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js; \
+    test -s /opt/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js; \
+    for adapter in claude-code-acp codex-acp; do sh /tmp/change-acp-adapter.sh "/opt/$adapter"; done; \
     for tool in typescript-language-server tsc tsserver pyright pyright-langserver; do \
       ln -s "/opt/language-servers/node_modules/.bin/$tool" "/out/bin/$tool"; \
     done; \
@@ -721,7 +731,7 @@ RUN install -d -m 0755 /etc/apt/keyrings \
     && chmod g-s /usr/bin/ssh-agent \
     && groupadd --gid 1000 legion \
     && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash legion \
-    && install -d -m 0755 -o root -g root /opt/legion /opt/legion/bin /opt/legion/githooks \
+    && install -d -m 0755 -o root -g root /opt/legion /opt/legion/bin \
     && install -d -m 0755 -o root -g root /var/run/legion /var/run/legion/gh /var/run/legion/private \
       /var/run/legion/state /var/run/legion/agent-secrets \
     && install -d -m 0700 -o 1000 -g 1000 /var/run/legion/watchman
@@ -775,6 +785,7 @@ COPY --from=plugin-deps /out/codegraph-node-version /in/codegraph-node-version.b
 COPY packages/daemon/docker/language-servers/package.json /in/language-servers/package.json
 COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
 COPY packages/daemon/docker/claude-code-acp/package.json /in/claude-code-acp/package.json
+COPY packages/daemon/docker/codex-acp/package.json /in/codex-acp/package.json
 RUN --network=none set -eu; \
     test -s /in/worker-notice-pins; \
     while IFS='=' read -r name pinned; do \
@@ -797,10 +808,11 @@ RUN --network=none set -eu; \
     typescript_version=$(pin language-servers typescript); tsls_version=$(pin language-servers typescript-language-server); pyright_version=$(pin language-servers pyright); \
     codegraph_version=$(pin codegraph @colbymchenry/codegraph); \
     acp_version=$(pin claude-code-acp @agentclientprotocol/claude-agent-acp); \
-    : "${typescript_version:?typescript pin not read from /in/language-servers/package.json}"; : "${tsls_version:?typescript-language-server pin not read from /in/language-servers/package.json}"; : "${pyright_version:?pyright pin not read from /in/language-servers/package.json}"; : "${codegraph_version:?@colbymchenry/codegraph pin not read from /in/codegraph/package.json}"; : "${acp_version:?@agentclientprotocol/claude-agent-acp pin not read from /in/claude-code-acp/package.json}"; \
-    printf 'omp_repo=%s\nomp_tag=%s\njj_repo=%s\njj_tag=%s\ngh_tag=%s\nstack_repo=%s\nstack_tag=%s\nwatchman_repo=%s\nwatchman_tag=%s\ncodegraph_node_tag=%s\ncodegraph_version=%s\ntypescript_version=%s\ntsls_version=%s\npyright_version=%s\nacp_version=%s\n' \
+    codex_acp_version=$(pin codex-acp @agentclientprotocol/codex-acp); \
+    : "${typescript_version:?typescript pin not read from /in/language-servers/package.json}"; : "${tsls_version:?typescript-language-server pin not read from /in/language-servers/package.json}"; : "${pyright_version:?pyright pin not read from /in/language-servers/package.json}"; : "${codegraph_version:?@colbymchenry/codegraph pin not read from /in/codegraph/package.json}"; : "${acp_version:?@agentclientprotocol/claude-agent-acp pin not read from /in/claude-code-acp/package.json}"; : "${codex_acp_version:?@agentclientprotocol/codex-acp pin not read from /in/codex-acp/package.json}"; \
+    printf 'omp_repo=%s\nomp_tag=%s\njj_repo=%s\njj_tag=%s\ngh_tag=%s\nstack_repo=%s\nstack_tag=%s\nwatchman_repo=%s\nwatchman_tag=%s\ncodegraph_node_tag=%s\ncodegraph_version=%s\ntypescript_version=%s\ntsls_version=%s\npyright_version=%s\nacp_version=%s\ncodex_acp_version=%s\n' \
       "$omp_repo" "$omp_tag" "$jj_repo" "$jj_tag" "$gh_tag" "$stack_repo" "$stack_tag" "$watchman_repo" "$watchman_tag" "$codegraph_node_tag" "$codegraph_version" \
-      "$typescript_version" "$tsls_version" "$pyright_version" "$acp_version" > /in/tags.env; \
+      "$typescript_version" "$tsls_version" "$pyright_version" "$acp_version" "$codex_acp_version" > /in/tags.env; \
     sed -n '1,/^ \*\/$/p' /in/agent-browser-installHook.js > /in/agent-browser-react-devtools-LICENSE; \
     grep -qx ' \*/' /in/agent-browser-react-devtools-LICENSE; grep -q 'MIT license' /in/agent-browser-react-devtools-LICENSE; \
     rm /in/agent-browser-installHook.js; \
@@ -836,6 +848,7 @@ COPY --from=go-notices /out/go-notices-legion /in/go-notices-legion
 COPY --from=go-notices /out/go-notices-legion-harness /in/go-notices-legion-harness
 COPY --from=go-notices /out/go-notices-legion-toolwrap /in/go-notices-legion-toolwrap
 COPY --from=go-notices /out/go-notices-agent-secrets /in/go-notices-agent-secrets
+COPY --from=go-notices /out/go-notices-envoy-agent /in/go-notices-envoy-agent
 COPY --from=go-notices /out/go-notices-legion-carry /in/go-notices-legion-carry
 COPY --from=plugin /out/pi-envoy/dist/THIRD_PARTY_NOTICES /in/pi-envoy-notices
 COPY --from=plugin /out/pi-dispatch/dist/THIRD_PARTY_NOTICES /in/pi-dispatch-notices
@@ -859,6 +872,8 @@ COPY --from=toolchain /opt/language-servers/node_modules/pyright/dist/typeshed-f
 COPY --from=toolchain /opt/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/LICENSE /in/claude-agent-acp-LICENSE
 COPY --from=toolchain /opt/claude-code-acp/node_modules/@agentclientprotocol/sdk/LICENSE /in/acp-sdk-LICENSE
 COPY --from=toolchain /opt/claude-code-acp/node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md /in/claude-agent-sdk-LICENSE.md
+COPY --from=toolchain /opt/codex-acp/node_modules/@agentclientprotocol/codex-acp/LICENSE /in/codex-acp-LICENSE
+COPY --from=toolchain /opt/codex-acp/node_modules/@agentclientprotocol/sdk/LICENSE /in/codex-acp-sdk-LICENSE
 COPY --from=virtual-git /out/opt/legion/virtual-git/source.txt /in/virtual-git-source
 COPY --from=plugin-deps --chmod=0644 /out/biome-LICENSE-MIT /in/biome-LICENSE-MIT
 RUN set -eu; mkdir -p /out; . /in/tags.env; \
@@ -888,6 +903,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "Go modules compiled into /opt/legion/bin/legion-harness" /in/go-notices-legion-harness \
       "Go modules compiled into /opt/legion/bin/legion-toolwrap" /in/go-notices-legion-toolwrap \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
+      "Go modules compiled into /opt/legion/bin/envoy-agent" /in/go-notices-envoy-agent \
       "Go modules compiled into /opt/legion/bin/legion-carry, buildozer and buildifier" /in/go-notices-legion-carry \
       "Biome 2.5.15, /opt/legion/bin/biome: LICENSE-MIT from @biomejs/biome npm package (Biome is offered under Apache-2.0 or MIT)" /in/biome-LICENSE-MIT \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
@@ -945,9 +961,11 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "typescript-language-server ${tsls_version}, /opt/language-servers/node_modules/typescript-language-server (/usr/local/bin/typescript-language-server): the LICENSE its npm package ships" /in/typescript-language-server-LICENSE \
       "pyright ${pyright_version}, /opt/language-servers/node_modules/pyright (pyright and pyright-langserver at /usr/local/bin): the LICENSE.txt its npm package ships" /in/pyright-LICENSE.txt \
       "pyright: the LICENSE of the typeshed stubs it bundles, /opt/language-servers/node_modules/pyright/dist/typeshed-fallback" /in/pyright-typeshed-LICENSE \
-      "claude-agent-acp ${acp_version}, /opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp: the LICENSE its npm package ships" /in/claude-agent-acp-LICENSE \
+      "claude-agent-acp ${acp_version}, /opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp, in which Legion changed dist/v1/acp-agent.js: the LICENSE its npm package ships" /in/claude-agent-acp-LICENSE \
       "Agent Client Protocol SDK, /opt/legion/claude-code-acp/node_modules/@agentclientprotocol/sdk, which that adapter speaks: the LICENSE its npm package ships" /in/acp-sdk-LICENSE \
-      "Claude Agent SDK, /opt/legion/claude-code-acp/node_modules/@anthropic-ai/claude-agent-sdk, which that adapter runs Claude Code through: the LICENSE.md its npm package ships" /in/claude-agent-sdk-LICENSE.md; \
+      "Claude Agent SDK, /opt/legion/claude-code-acp/node_modules/@anthropic-ai/claude-agent-sdk, which that adapter runs Claude Code through: the LICENSE.md its npm package ships" /in/claude-agent-sdk-LICENSE.md \
+      "codex-acp ${codex_acp_version}, /opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp, in which Legion changed dist/index.js: the LICENSE its npm package ships" /in/codex-acp-LICENSE \
+      "Agent Client Protocol SDK, /opt/legion/codex-acp/node_modules/@agentclientprotocol/sdk, which that adapter speaks: the LICENSE its npm package ships" /in/codex-acp-sdk-LICENSE; \
     for line in "https://github.com/cybermonklabs/legion at commit ${LEGION_REVISION}." "are in https://github.com/cybermonklabs/legion at commit ${LEGION_REVISION}."; do \
       grep -Fqx "$line" /out/THIRD_PARTY_NOTICES || { echo "notices: no line of /out/THIRD_PARTY_NOTICES reads: $line" >&2; exit 1; }; \
     done; \
@@ -1030,14 +1048,14 @@ RUN set -eu; \
 FROM scratch AS dist-direct
 COPY --from=bun /usr/local/bin/bun /rootfs/usr/local/bin/bun
 COPY --from=dist-runtime /bun-links/ /rootfs/usr/local/bin/
-COPY --from=go /out/legion /out/legiond /out/legion-harness /out/legion-toolwrap /out/agent-secrets /out/legion-carry /rootfs/opt/legion/bin/
-COPY --chmod=0755 packages/daemon/docker/gh packages/daemon/docker/git packages/daemon/docker/jj /rootfs/opt/legion/bin/
-COPY --chmod=0755 packages/daemon/docker/githooks/pre-push packages/daemon/docker/githooks/prepush-check packages/daemon/docker/githooks/prepush-work /rootfs/opt/legion/githooks/
+COPY --from=go /out/legion /out/legiond /out/legion-harness /out/legion-toolwrap /out/agent-secrets /out/envoy-agent /out/legion-carry /rootfs/opt/legion/bin/
+COPY --chmod=0755 packages/daemon/docker/dispatch packages/daemon/docker/gh packages/daemon/docker/git packages/daemon/docker/jj /rootfs/opt/legion/bin/
+COPY packages/pi-legion/preload/not-dumpable.ts /rootfs/opt/legion/preload/
 COPY packages/daemon/docker/claude-code/package.json packages/daemon/docker/claude-code/package-lock.json /rootfs/opt/legion/claude-code/
 COPY --chmod=0555 packages/daemon/docker/gh-stock.sh /rootfs/usr/local/bin/gh
 COPY --chmod=0555 packages/daemon/docker/legion-testpg /rootfs/usr/local/bin/legion-testpg
 COPY --from=worker-notice-sources /bun-LICENSE.md /omp-LICENSE /omp-coding-agent-THIRD-PARTY-NOTICES.txt /omp-natives-THIRD-PARTY-NOTICES.txt /rootfs/usr/share/doc/legion-dist/
-COPY --from=go-notices /out/go-notices-legion /out/go-notices-legion-harness /out/go-notices-legion-toolwrap /out/go-notices-agent-secrets /out/go-notices-legion-carry /rootfs/usr/share/doc/legion-dist/
+COPY --from=go-notices /out/go-notices-legion /out/go-notices-legion-harness /out/go-notices-legion-toolwrap /out/go-notices-agent-secrets /out/go-notices-envoy-agent /out/go-notices-legion-carry /rootfs/usr/share/doc/legion-dist/
 COPY LICENSE /rootfs/usr/share/doc/legion-dist/LICENSE
 
 FROM dist-runtime AS dist-direct-inventory
@@ -1071,6 +1089,7 @@ RUN set -eu; \
 COPY --from=toolchain /opt/node /opt/node
 COPY --from=toolchain /opt/language-servers /opt/language-servers
 COPY --from=toolchain /opt/claude-code-acp /opt/legion/claude-code-acp
+COPY --from=toolchain /opt/codex-acp /opt/legion/codex-acp
 COPY --from=toolchain /opt/go /opt/go
 COPY --from=toolchain /opt/aws-cli /opt/aws-cli
 COPY --from=toolchain /opt/google-cloud-sdk /opt/google-cloud-sdk
@@ -1129,8 +1148,23 @@ RUN /usr/bin/git config --system core.packedGitWindowSize 32m \
     && /usr/bin/git config --system pack.windowMemory 64m \
     && /usr/bin/git config --system core.deltaBaseCacheLimit 64m \
     && /usr/bin/git config --system core.preloadIndex false
-RUN rm -f /opt/codegraph/node \
-    && ln -s /opt/node/bin/node /opt/codegraph/node
+# codegraph on PATH takes the pod's full-build lock for init, index and install --init, as @bopstack/pi-codegraph and a
+# session's warm-up do (codegraph/codegraph-launcher.sh), and runs CodeGraph's own launcher from libexec, whose bundle
+# directory is still /opt/codegraph. The same RUN relinks the bundle's node, so the lock adds no layer.
+RUN --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-launcher.sh,target=/tmp/codegraph-launcher.sh \
+    --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-build-lock.py,target=/tmp/codegraph-build-lock.py \
+    set -eu; \
+    rm -f /opt/codegraph/node; \
+    ln -s /opt/node/bin/node /opt/codegraph/node; \
+    test ! -e /opt/codegraph/libexec/codegraph; \
+    install -d -m 0755 -o 0 -g 0 /opt/codegraph/libexec; \
+    mv /opt/codegraph/bin/codegraph /opt/codegraph/libexec/codegraph; \
+    install -m 0555 -o 0 -g 0 /tmp/codegraph-launcher.sh /opt/codegraph/bin/codegraph; \
+    install -m 0444 -o 0 -g 0 /tmp/codegraph-build-lock.py /opt/codegraph/libexec/codegraph-build-lock.py; \
+    python3 -I -c 'import ctypes, sys; ctypes.CDLL(None).prctl; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' \
+      /opt/codegraph/libexec/codegraph-build-lock.py; \
+    flock --version > /dev/null; \
+    /opt/codegraph/bin/codegraph --version
 ENV OMP_PROFILE=legion \
     LEGION_OMP_PATH=/opt/omp/bin/omp \
     HOME=/home/legion \
@@ -1225,7 +1259,8 @@ COPY --from=codex /out/codex /opt/legion/codex
 # Role files: stage each role's skills per host into /opt/legion/role-files/<role>/<host>/skills/
 # and role text into /opt/legion/roles/. Each role's directory is isolated — no cross-role union.
 # Community skills come from the pi-legion build output (bundled superpowers and compound-engineering).
-# At launch, the selected role's staged skills are linked to the host's discovery directory.
+# At launch, the selected role's staged skills are linked to the host's discovery directory, and for
+# Claude Code its task agents beside them.
 # This has no dependency on pi-legion extensions, only its bundled community packages.
 USER root
 RUN --mount=type=bind,source=.legion/roles,target=/tmp/role-text-src \
@@ -1258,6 +1293,8 @@ RUN --mount=type=bind,source=packages/pi-shared/src/role-skills.json,target=/tmp
           --community-root "superpowers=$sp" \
           --community-root "compound-engineering=$ce"; \
       done; \
+      cp -R "/opt/legion/claude-envoy/legion/roles/$role/agents" "/opt/legion/role-files/$role/claude/agents"; \
+      test -s "/opt/legion/role-files/$role/claude/agents/fresh-reader.md"; \
     done; \
     echo "role-files: staged skills for 7 roles x 3 hosts"
 COPY --from=go /out/legion /opt/legion/bin/legion
@@ -1265,6 +1302,7 @@ COPY --from=go /out/legiond /opt/legion/bin/legiond
 COPY --from=go /out/legion-harness /opt/legion/bin/legion-harness
 COPY --from=go /out/legion-toolwrap /opt/legion/bin/legion-toolwrap
 COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
+COPY --from=go /out/envoy-agent /opt/legion/bin/envoy-agent
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
 COPY --from=plugin-deps --chmod=0755 /out/biome /opt/legion/bin/biome
@@ -1285,16 +1323,13 @@ RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/check.sh,target=
     printf 'capabilities\n\n' | "$git" remote-https fixture https://example.invalid > /tmp/virtual-git-capabilities; \
     grep -Fx fetch /tmp/virtual-git-capabilities; \
     rm /tmp/virtual-git-capabilities
+COPY --chmod=0755 packages/daemon/docker/dispatch /opt/legion/bin/dispatch
 COPY --chmod=0755 packages/daemon/docker/gh /opt/legion/bin/gh
 COPY --chmod=0755 packages/daemon/docker/git /opt/legion/bin/git
 COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
-COPY --chmod=0755 packages/daemon/docker/githooks/pre-push /opt/legion/githooks/pre-push
-COPY --chmod=0755 packages/daemon/docker/githooks/prepush-check /opt/legion/githooks/prepush-check
-COPY --chmod=0755 packages/daemon/docker/githooks/prepush-work /opt/legion/githooks/prepush-work
+COPY packages/pi-legion/preload/not-dumpable.ts /opt/legion/preload/
 ARG LEAK_CHECK_TAG
 ENV LEGION_LEAK_CHECK_TAG=${LEAK_CHECK_TAG}
-ARG LEAK_CHECK_READ_TARGET=
-ENV LEAK_CHECK_READ_TARGET=${LEAK_CHECK_READ_TARGET}
 ARG GH_STACK_TOOL
 RUN --mount=type=bind,source=packages/daemon/docker/legion-carry-check/check.sh,target=/tmp/legion-carry-check.sh \
     sh /tmp/legion-carry-check.sh
@@ -1323,7 +1358,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       have="$(jq -er '.version | strings' "/opt/legion/$plugin/package.json")"; \
       echo "$plugin: /opt/legion/$plugin $have, $source $want"; test "$have" = "$want"; \
     done; \
-    for dir in /opt/legion /opt/legion/bin /opt/legion/githooks /var/run/legion /var/run/legion/gh /var/run/legion/private \
+    for dir in /opt/legion /opt/legion/bin /opt/legion/preload /var/run/legion /var/run/legion/gh /var/run/legion/private \
       /var/run/legion/state /var/run/legion/agent-secrets; do \
       owner="$(stat -c '%u:%g %a' "$dir")"; echo "$dir: $owner"; test "$owner" = "0:0 755"; \
     done; \
@@ -1338,8 +1373,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       /usr/share/postgresql/18/extension/pg_textsearch.control /usr/share/postgresql/18/extension/pg_textsearch--*.sql; do \
       owner="$(stat -c '%u:%g %a' "$file")"; echo "$file: $owner"; test "$owner" = "0:0 644"; \
     done; \
-    plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-dispatch /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/gh-extensions \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
-    echo "plugin and gh extension files not root's alone: ${plugins:-none}"; test -z "$plugins"; \
+    plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-dispatch /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/gh-extensions /opt/legion/preload \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    echo "plugin, gh extension and preload files not root's alone: ${plugins:-none}"; test -z "$plugins"; test -r /opt/legion/preload/not-dumpable.ts; \
     kubectl="$(command -v kubectl)"; test "$kubectl" = /usr/local/bin/kubectl; \
     stat -c '%a %n' /usr/lib/openssh/ssh-keysign /usr/bin/ssh-agent; \
     setid="$(find /usr/lib/openssh /usr/bin/ssh-agent -perm /6000)"; echo "set-id bits: ${setid:-none}"; test -z "$setid"; \
@@ -1355,12 +1390,6 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     echo "watchman: $watchman $watchman_file"; test "$watchman" = /usr/local/bin/watchman; test "$watchman_file" = "0:0 755"; \
     watchman_version="$(/usr/local/bin/watchman --version)"; echo "watchman --version: $watchman_version"; \
     test "$watchman_version" = 20261214.024058.0; \
-    hook="$(stat -c '%u:%g %a' /opt/legion/githooks/pre-push)"; echo "pre-push hook: $hook"; \
-    test "$hook" = "0:0 755"; test -x /opt/legion/githooks/pre-push; \
-    prepush="$(stat -c '%u:%g %a' /opt/legion/githooks/prepush-check)"; echo "prepush-check: $prepush"; \
-    test "$prepush" = "0:0 755"; test -x /opt/legion/githooks/prepush-check; \
-    prepush_work="$(stat -c '%u:%g %a' /opt/legion/githooks/prepush-work)"; echo "prepush-work: $prepush_work"; \
-    test "$prepush_work" = "0:0 755"; test -x /opt/legion/githooks/prepush-work; \
     flock="$(command -v flock)"; echo "flock: $flock"; test "$flock" = /usr/bin/flock; \
     nc="$(command -v nc)"; echo "nc: $nc"; test "$nc" = /usr/bin/nc; \
     tar="$(command -v tar)"; echo "tar: $tar"; test "$tar" = /usr/bin/tar; \
@@ -1395,9 +1424,10 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       /opt/legion/pi-envoy/bin/dispatch --help > /tmp/dispatch-help; \
     echo "dispatch: $(sed -n 1p /tmp/dispatch-help)"; grep -q '^Usage: dispatch ' /tmp/dispatch-help; \
     rm /tmp/dispatch-help; \
+    dispatch="$(command -v dispatch)"; echo "dispatch on PATH: $dispatch"; test "$dispatch" = /opt/legion/bin/dispatch; \
     DISPATCH_HOST=omp DISPATCH_SESSION_ID=image-check HOME=/tmp \
-      /opt/legion/pi-dispatch/bin/dispatch --help > /tmp/dispatch-help; \
-    first="$(sed -n 1p /tmp/dispatch-help)"; echo "pi-dispatch dispatch: $first"; \
+      dispatch --help > /tmp/dispatch-help; \
+    first="$(sed -n 1p /tmp/dispatch-help)"; echo "dispatch of the image: $first"; \
     case "$first" in "Usage: dispatch "*) ;; *) exit 1 ;; esac; \
     rm /tmp/dispatch-help; \
     agent_secrets="$(command -v agent-secrets)"; test "$agent_secrets" = /opt/legion/bin/agent-secrets; \
@@ -1422,6 +1452,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$(printf '%s\n' "$daemon_contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$expected"; \
     legion probe-image --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy --claude-root /opt/legion/claude-envoy --claude-code-pin /opt/legion/claude-code --skip-agent-models; \
     agent-secrets --help >/dev/null; \
+    /opt/legion/bin/envoy-agent -h 2>/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
     test -s /home/legion/.omp/profiles/legion/agent/agent.db
 RUN --network=none --mount=type=tmpfs,target=/run/codex-home set -eu; \
@@ -1429,6 +1460,8 @@ RUN --network=none --mount=type=tmpfs,target=/run/codex-home set -eu; \
     codex_version="$(HOME=/run/codex-home CODEX_HOME=/run/codex-home /opt/legion/codex/bin/codex --version)"; echo "$codex_version"; \
     test "$codex_version" = "codex-cli $(cat /opt/legion/codex/version)"; \
     test -x /opt/legion/codex/bin/codex-code-mode-host; \
+    codex_acp_version="$(node /opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js --version)"; echo "$codex_acp_version"; \
+    test "$codex_acp_version" = "@agentclientprotocol/codex-acp $(jq -r '.dependencies["@agentclientprotocol/codex-acp"]' /opt/legion/codex-acp/package.json)"; \
     test -s /opt/legion/claude-envoy/legion/codex-role-server.js; \
     DISPATCH_HOST=codex DISPATCH_SESSION_ID=image-check HOME=/tmp \
       /opt/legion/codex-envoy/bin/dispatch --help >/dev/null; \

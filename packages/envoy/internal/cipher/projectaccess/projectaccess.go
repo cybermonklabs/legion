@@ -72,9 +72,11 @@ var (
 	ErrUnknownVisibility = errors.New("projectaccess: dispatch answered a project visibility this broker does not know")
 	ErrUnchecked         = errors.New("projectaccess: dispatch could not be asked, so the empty list is allowed unchecked")
 	ErrKeptLimited       = errors.New("projectaccess: dispatch gave no usable answer, and last answered that the person is a restricted member")
-	ErrNoHeldField       = errors.New("projectaccess: dispatch's answer for a person names no held")
-	errUnavailable       = errors.New("projectaccess: dispatch is unavailable")
-	errStillAsking       = errors.New("projectaccess: dispatch has not answered a call already in flight")
+	// ErrKeptUnread is no ErrUnchecked: the person can be a restricted member.
+	ErrKeptUnread  = errors.New("projectaccess: the member kind kept for the person cannot be read")
+	ErrNoHeldField = errors.New("projectaccess: dispatch's answer for a person names no held")
+	errUnavailable = errors.New("projectaccess: dispatch is unavailable")
+	errStillAsking = errors.New("projectaccess: dispatch has not answered a call already in flight")
 )
 
 var outageCodes = []string{"DATABASE_UNAVAILABLE", "DATABASE_BUSY", "OIDC_ISSUER_UNAVAILABLE"}
@@ -247,13 +249,7 @@ func (cached cachedAnswer) refuses(basis basis) bool {
 	return !cached.answer.Visible && (basis.decision != nil || !cached.projectNotFound)
 }
 
-func (key accessKey) names() []accesscount.Name {
-	names := []accesscount.Name{accesscount.Project(key.project)}
-	if key.person != "" {
-		names = append(names, accesscount.Person(key.person))
-	}
-	return names
-}
+func (key accessKey) names() []accesscount.Name { return accesscount.Question(key.project, key.person) }
 
 func New(baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
 	return NewOn(nil, baseURL, account, httpClient)
@@ -292,6 +288,8 @@ func isAskedNow(ctx context.Context) bool {
 	return marked || fresh(ctx)
 }
 
+type membershipSinceKey struct{}
+
 // MembershipPath is the path of the broker's read of a project's membership.
 func MembershipPath(project string) string {
 	return "/api/v2/projects/" + url.PathEscape(project) + "/membership"
@@ -301,7 +299,8 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 	key := accessKey{project: project, person: record.CanonicalLogin(person)}
 	ctx = Expect(ctx, key.person, project)
 	basis := c.basisOf(ctx, key.names()...)
-	if cached, ok := c.cachedAnswer(key); ok && !fresh(ctx) && basis.takes(cached.counts, cached.refuses(basis)) {
+	since, _ := ctx.Value(membershipSinceKey{}).(time.Time)
+	if cached, ok := c.cachedAnswer(key); ok && !fresh(ctx) && !cached.at.Before(since) && basis.takes(cached.counts, cached.refuses(basis)) {
 		if cached.projectNotFound {
 			return Answer{}, &ProjectNotFoundError{Project: project, AskedAt: cached.at}
 		}
@@ -318,9 +317,12 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		SlackChannels *[]string `json:"slack_channels"`
 	}
 	status, err := c.get(ctx, MembershipPath(project), query, &wire)
+	whole, marked := orKeptPublic(ctx)
 	switch {
 	case err != nil && c.kept != nil && orKept(ctx) && Unanswered(err):
 		return c.keptProject(ctx, key, err)
+	case err != nil && c.kept != nil && marked && Unanswered(err):
+		return c.keptPublicForFull(whole, key, err)
 	case err != nil:
 		return Answer{}, err
 	case status == http.StatusNotFound:
@@ -454,6 +456,15 @@ func Visible(ctx context.Context, a Access, person string, projects []string) er
 }
 
 func VisibleAsOf(ctx context.Context, a Access, person string, projects []string) (time.Time, error) {
+	return visibleAsOf(ctx, a, person, projects, false)
+}
+
+// SecretMembershipAsOf checks membership as of the project status read and refuses restricted members.
+func SecretMembershipAsOf(ctx context.Context, a Access, person, project string, statusAskedAt time.Time) (time.Time, error) {
+	return visibleAsOf(context.WithValue(ctx, membershipSinceKey{}, statusAskedAt), a, person, []string{project}, true)
+}
+
+func visibleAsOf(ctx context.Context, a Access, person string, projects []string, rejectRestricted bool) (time.Time, error) {
 	asked := make(map[string]time.Time, len(projects))
 	ctx = Expect(ctx, person, projects...)
 	pending := projects
@@ -469,7 +480,7 @@ func VisibleAsOf(ctx context.Context, a Access, person string, projects []string
 			if err != nil {
 				return time.Time{}, err
 			}
-			if !answer.Visible {
+			if !answer.Visible || rejectRestricted && answer.MemberKind == MemberRestricted {
 				return time.Time{}, &NotVisibleError{Project: project}
 			}
 			asked[project] = answer.AskedAt
@@ -516,7 +527,7 @@ func ListAllowed(ctx context.Context, a Access, person string, projects []string
 	}
 	kind, err := a.MemberKind(AskedNow(ctx), person)
 	switch {
-	case errors.Is(err, dispatchread.ErrBrokerRefused), errors.Is(err, ErrUnknownMemberKind), errors.Is(err, ErrKeptLimited):
+	case errors.Is(err, dispatchread.ErrBrokerRefused), errors.Is(err, ErrUnknownMemberKind), errors.Is(err, ErrKeptLimited), errors.Is(err, ErrKeptUnread):
 		return err
 	case err != nil:
 		return fmt.Errorf("%w: %w", ErrUnchecked, err)

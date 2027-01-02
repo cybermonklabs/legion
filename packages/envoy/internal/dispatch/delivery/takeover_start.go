@@ -39,6 +39,9 @@ func (d *heldDurable) settleStart(ctx context.Context, plan startPlan, stream bu
 	case wentBack:
 		d.tuning.log.Error("dispatch delivery: the stream lost messages that a NATS consumer was handed; the take-over creates it at created_at",
 			append(place, "handed_seq", plan.handed, "created_at", start)...)
+		if start != plan.start {
+			d.tuning.metrics.startedPastEnd(d.name)
+		}
 	}
 	return start, wentBack, err == nil
 }

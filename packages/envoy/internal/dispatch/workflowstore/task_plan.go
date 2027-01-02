@@ -217,13 +217,17 @@ func taskNeeds(task PlanTask) []string {
 	return *task.Needs
 }
 
-func validateTaskPlan(tasks []PlanTask) error {
+func validateTaskPlan(issue string, tasks []PlanTask) error {
 	byID := make(map[string]PlanTask, len(tasks))
 	keys := make(map[string]bool, len(tasks))
 	pulls := make(map[StepPullRequest]bool)
 	for _, task := range tasks {
 		if !taskForm.MatchString(task.ID) || byID[task.ID].ID != "" || keys[task.TaskKey()] || task.TaskKey() == PlanningTaskKey {
 			return refusal(ErrPlanInput, "task %q needs a valid, unique id and block identity", task.ID)
+		}
+		if strings.HasPrefix(task.TaskKey(), generatedTaskPrefix) {
+			return refusal(ErrPlanInput, "task %s has the key %q, and only a task that Dispatch makes itself has a key that begins with %s",
+				task.ID, task.TaskKey(), generatedTaskPrefix)
 		}
 		if !roleForm.MatchString(task.Role) || task.Steps != nil || task.Attesters != nil {
 			return refusal(ErrPlanInput, "task %s needs one role and no positional steps or attesters", task.ID)
@@ -287,7 +291,111 @@ func validateTaskPlan(tasks []PlanTask) error {
 			return err
 		}
 	}
-	return validateTaskMergeWaits(tasks, byID)
+	return validateTaskMergeWaits(issue, tasks)
+}
+
+// ValidateTaskPlanModels refuses two named models for the same explicit agent key.
+func ValidateTaskPlanModels(tasks []PlanTask) error {
+	byAgent := make(map[string]*PlanTask)
+	for i := range tasks {
+		task := &tasks[i]
+		if task.Agent == "" || task.Model == "" {
+			continue
+		}
+		if other := byAgent[task.Agent]; other != nil && other.Model != task.Model {
+			return refusal(ErrPlanInput, "task %s assigns agent %q model %q, but task %s assigns it model %q",
+				task.ID, task.Agent, task.Model, other.ID, other.Model)
+		}
+		byAgent[task.Agent] = task
+	}
+	return nil
+}
+
+const singleTaskMergeRemedy = "Name a separate merge task for the work and make sure the next task depends on the work or the merge task."
+
+// DuplicateTaskPullBindingReason identifies both tasks and the change that resolves their binding.
+func DuplicateTaskPullBindingReason(task, other, repository string, number int) string {
+	return fmt.Sprintf("task %s duplicates the binding of pull request %s#%d by task %s. %s", task, repository, number, other, singleTaskMergeRemedy)
+}
+
+// ValidateSavedTaskPullBindings checks whether a selection introduces two bindings to one pull request.
+func ValidateSavedTaskPullBindings(ctx context.Context, q store.Queryer, previous, selected *Plan, prior *TaskWorkflow) error {
+	if len(selected.Tasks) < 2 {
+		return nil
+	}
+	continuesSelected := previous.TaskForm() && previous.ID == selected.ID && previous.Generation == selected.Generation
+	previousDeclaration := func(task PlanTask) *PlanTask {
+		held := previous.TaskByKey(task.TaskKey())
+		if held == nil || held.TaskKey() != task.TaskKey() ||
+			!continuesSelected && (task.BlockID == "" || task.BlockID != held.BlockID) ||
+			held.PullRequest != task.PullRequest || !strings.EqualFold(held.Repository, task.Repository) {
+			return nil
+		}
+		return held
+	}
+	owns := func(task PlanTask, identity ReportPullIdentity) bool {
+		if prior != nil {
+			if attempt := prior.TaskResultAttempt(prior.Slot(task.TaskKey())); attempt != nil {
+				if attempt.Delivered && prior.savedResultPullIdentity(attempt) == identity {
+					return false
+				}
+				task = task.withRoleTypeFrom(attempt)
+			}
+		}
+		return task.canBindResultPull()
+	}
+	type declaration struct {
+		PlanTask
+		owner, retained, retainedOwner bool
+	}
+	declared := make(map[ReportPullIdentity][]declaration)
+	for _, task := range selected.Tasks {
+		if task.PullRequest == 0 {
+			continue
+		}
+		identity, err := TaskBoundPullIdentity(ctx, q, selected.Issue, task.TaskKey(), task.Repository, task.PullRequest)
+		if err != nil {
+			return err
+		}
+		if identity.Known() {
+			held := previousDeclaration(task)
+			next := declaration{PlanTask: task, owner: owns(task, identity), retained: held != nil,
+				retainedOwner: held != nil && owns(*held, identity)}
+			for _, other := range declared[identity] {
+				if !next.retained || !other.retained ||
+					next.owner && other.owner && (!next.retainedOwner || !other.retainedOwner) {
+					return refusal(ErrPlanInput, "%s", DuplicateTaskPullBindingReason(task.ID, other.ID, task.Repository, task.PullRequest))
+				}
+			}
+			declared[identity] = append(declared[identity], next)
+		}
+	}
+	if len(declared) == 0 || prior == nil {
+		return nil
+	}
+	workflow := *prior
+	workflow.Plan = selected
+	for _, task := range selected.Tasks {
+		attempt := prior.TaskResultAttempt(prior.Slot(task.TaskKey()))
+		if attempt == nil || attempt.Report == nil || attempt.Delivered {
+			continue
+		}
+		pull := ResultPullRequest(attempt)
+		if pull == nil || !workflow.resultBindsPull(attempt, pull.Repository, pull.Number) {
+			continue
+		}
+		identity := prior.savedResultPullIdentity(attempt)
+		for _, other := range declared[identity] {
+			if other.TaskKey() == task.TaskKey() || !other.owner {
+				continue
+			}
+			if other.retainedOwner && prior.resultBindsPull(attempt, pull.Repository, pull.Number) {
+				continue
+			}
+			return refusal(ErrPlanInput, "%s", DuplicateTaskPullBindingReason(task.ID, other.ID, other.Repository, other.PullRequest))
+		}
+	}
+	return nil
 }
 
 // ValidateArchitectPlanAttestations checks new selections made under a held plan attempt.
@@ -302,7 +410,12 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
 	var reasons []string
 	var omitted int
 	for _, task := range selected.Tasks {
-		if task.ChildIssue != "" || !w.NeedsIndependentPass(task) || attested[task.ID] {
+		if slices.Contains(task.Attests, task.ID) {
+			return refusal(ErrPlanInput, "task %s cannot attest itself", task.ID)
+		}
+		launched, recorded := prior.launchedTask(task.TaskKey())
+		recordedWork := recorded && launched.ProducesWork() && !task.ProducesWork()
+		if task.ChildIssue != "" || !w.NeedsIndependentPass(task) && !recordedWork || attested[task.ID] {
 			continue
 		}
 		if prior != nil {
@@ -312,8 +425,10 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
 				if unchanged && prior.cancelsRunningAttester(old.ID, cancellations) {
 					continue
 				}
+				owesOwnMerge := recordedWork && prior.Plan != nil && prior.Plan.SeparatelyMerges(launched) &&
+					prior.Slot(task.TaskKey()).DeliveryReady == nil
 				// A new ID can keep this key only through a validated transfer of the same work.
-				if (unchanged || old.ID != task.ID) && prior.attestedWorkFinished(*old, selected) {
+				if (unchanged || old.ID != task.ID) && !owesOwnMerge && prior.attestedWorkFinished(*old, selected) {
 					continue
 				}
 			}
@@ -332,6 +447,17 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
 		reasons = append(reasons, fmt.Sprintf("This answer names the first 20 tasks without a check. It omits %d.", omitted))
 	}
 	return refusal(ErrPlanInput, "%s", strings.Join(reasons, " "))
+}
+
+func (w *TaskWorkflow) launchedTask(key string) (PlanTask, bool) {
+	if w == nil {
+		return PlanTask{}, false
+	}
+	a := w.TaskResultAttempt(w.Slot(key))
+	if a == nil || a.RoleType == "" {
+		return PlanTask{}, false
+	}
+	return w.TaskForAttempt(a), true
 }
 
 func planAttestations(plan *Plan) map[string]bool {
@@ -410,16 +536,16 @@ type taskWait struct {
 }
 
 func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
-	return !task.Checking() && !task.Joins() && w.SeparatelyMerges(input)
+	return !task.Checking() && !task.Joins() && w.sourceSeparatelyMerges(input)
 }
 
-func validateTaskMergeWaits(tasks []PlanTask, byID map[string]PlanTask) error {
-	workflow := TaskWorkflow{Plan: &Plan{Tasks: tasks}}
+func validateTaskMergeWaits(issue string, tasks []PlanTask) error {
+	workflow := TaskWorkflow{Plan: &Plan{Issue: issue, Tasks: tasks}}
 	graph := make(map[taskWait][]taskWait, len(tasks))
 	for _, task := range tasks {
 		ready := taskWait{id: task.ID}
-		for _, id := range taskNeeds(task) {
-			graph[ready] = append(graph[ready], taskWait{id: id, delivered: workflow.needsTaskDelivery(task, byID[id])})
+		for _, input := range workflow.Plan.sameIssueNeeds(task) {
+			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: !task.Checking() && !task.Joins() && workflow.SeparatelyMerges(input)})
 		}
 		for _, id := range task.Attests {
 			graph[ready] = append(graph[ready], taskWait{id: id})
@@ -479,18 +605,36 @@ func taskWaitName(wait taskWait) string {
 // SyncTaskPlan updates task slots for a selected plan while the caller holds the issue lock.
 // It preserves attempts, reports and archives, and refuses to reopen custody that has not ended.
 // reasons gives the cancel reason of each removed task by its id.
+//
+// Each slot this sync cancels is stamped with the write that cancelled it: the selected plan and
+// its version, zero for a plan with no document (report.TaskCancellation). A plan node changes its
+// tasks only at a higher version (PutPlan), and the plan an issue selects only moves to a newer node
+// (MadePlan.compare), so no two removals of one slot share the pair, and a replay of the write,
+// which changes no slot, names the same pair. A removal without a reason is stamped as one with.
+// The stamp is set only here, where the slot is cancelled, so a slot already cancelled keeps the one
+// it has whatever later plan versions say. A restore clears it: the trigger of migration
+// 20261229185330 clears it on every write that leaves a slot not cancelled.
 func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan, reasons map[string]string) error {
 	if !selected.TaskForm() {
 		return nil
 	}
-	generated := selected.generatedTasks()
+	workflow := &TaskWorkflow{Plan: selected}
+	if previous.TaskForm() && slices.ContainsFunc(selected.Tasks, defaultMergeNeedsAttempt) {
+		retained, err := readTaskWorkflowFacts(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		workflow = retained
+		workflow.Plan = selected
+	}
+	generated := workflow.generatedTasks()
 	keys := make([]string, len(selected.Tasks), len(selected.Tasks)+len(generated))
 	slugs := make([]string, len(selected.Tasks), len(selected.Tasks)+len(generated))
 	defects := make([]string, len(selected.Tasks), len(selected.Tasks)+len(generated))
 	merges := make([]bool, len(selected.Tasks), len(selected.Tasks)+len(generated))
 	for i, task := range selected.Tasks {
 		keys[i], slugs[i], defects[i] = task.TaskKey(), task.ID, task.FixesDefect
-		merges[i] = selected.SeparatelyMerges(task)
+		merges[i] = workflow.sourceSeparatelyMerges(task)
 	}
 	for _, task := range generated {
 		key := task.key()
@@ -520,24 +664,20 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		}
 		if reopened[key] || old[key] != string(body) {
 			changed = append(changed, task.ID)
+			before := previous.TaskByKey(key)
+			if before != nil && len(task.Attests) != 0 && !task.ProducesWork() &&
+				(before.PullRequest != task.PullRequest || !strings.EqualFold(before.Repository, task.Repository)) {
+				if err := updateUnstartedCheckPull(ctx, tx, issue, task); err != nil {
+					return err
+				}
+			}
 		}
 		delete(old, key)
 	}
-	_, err = tx.Exec(ctx, `
-		insert into workflow_task_slots as slot (issue_key, task_key, task_id, fixes_defect, merges)
-		select $1, t.key, t.slug, nullif(t.defect, '')::uuid, t.merges
-		from unnest($2::text[], $3::text[], $4::text[], $5::boolean[]) t(key, slug, defect, merges)
-		on conflict (issue_key, task_key) do update
-		set task_id = excluded.task_id, fixes_defect = excluded.fixes_defect, merges = excluded.merges,
-		    cancelled = false, cancel_reason = null,
-		    attempt = case when slot.cancelled then null else slot.attempt end,
-		    result_attempt = case when slot.cancelled then null else slot.result_attempt end,
-		    closed_at = case when slot.cancelled then null else slot.closed_at end,
-		    release_id = case when slot.cancelled then null else slot.release_id end
-		where slot.cancelled or slot.cancel_reason is not null or slot.task_id <> excluded.task_id
-			or slot.fixes_defect is distinct from excluded.fixes_defect or slot.merges is distinct from excluded.merges
-	`, issue, keys, slugs, defects, merges)
-	if err != nil {
+	// A restore sets cancelled false, and the trigger clears the slot's cancellation stamp with it.
+	// The trigger, not this statement, clears it, so the release before, whose restore names no
+	// stamp column, clears it too.
+	if err := upsertTaskPlanSlots(ctx, tx, issue, keys, slugs, defects, merges); err != nil {
 		return err
 	}
 	if len(old) > 0 {
@@ -549,11 +689,15 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		if err != nil {
 			return err
 		}
+		version := 0
+		if selected.Document != nil {
+			version = selected.Document.Version
+		}
 		_, err = tx.Exec(ctx, `
 			update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1,
-				cancel_reason = $3::jsonb->>task_id
+				cancel_reason = $3::jsonb->>task_id, cancellation_plan_id = $4::uuid, cancellation_plan_version = $5
 			where issue_key = $1 and not cancelled and task_key = any($2::text[])
-		`, issue, removed, given)
+		`, issue, removed, given, selected.ID, version)
 		if err != nil {
 			return err
 		}
@@ -566,6 +710,60 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		}
 	}
 	return TaskReadinessChanged(ctx, tx, selected, changed)
+}
+
+func (w *TaskWorkflow) syncMergeDutySlots(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt) error {
+	task := w.Plan.TaskByKey(attempt.TaskKey)
+	if task == nil || len(task.Attests) == 0 || w.TaskResultAttempt(w.Slot(attempt.TaskKey)) != attempt ||
+		!w.sourceSeparatelyMerges(*task) {
+		return nil
+	}
+	keys, slugs, defects, merges := []string{attempt.TaskKey}, []string{task.ID}, []string{task.FixesDefect}, []bool{true}
+	for _, duty := range w.generatedTasks() {
+		if duty.serves != attempt.TaskKey || w.Slot(duty.key()) != nil {
+			continue
+		}
+		key := duty.key()
+		keys, slugs, defects, merges = append(keys, key), append(slugs, key), append(defects, ""), append(merges, false)
+	}
+	return upsertTaskPlanSlots(ctx, tx, w.Issue, keys, slugs, defects, merges)
+}
+
+func upsertTaskPlanSlots(ctx context.Context, tx pgx.Tx, issue string, keys, slugs, defects []string, merges []bool) error {
+	_, err := tx.Exec(ctx, `
+		insert into workflow_task_slots as slot (issue_key, task_key, task_id, fixes_defect, merges)
+		select $1, t.key, t.slug, nullif(t.defect, '')::uuid, t.merges
+		from unnest($2::text[], $3::text[], $4::text[], $5::boolean[]) t(key, slug, defect, merges)
+		on conflict (issue_key, task_key) do update
+		set task_id = excluded.task_id, fixes_defect = excluded.fixes_defect, merges = excluded.merges,
+		    cancelled = false,
+		    attempt = case when slot.cancelled then null else slot.attempt end,
+		    result_attempt = case when slot.cancelled then null else slot.result_attempt end,
+		    closed_at = case when slot.cancelled then null else slot.closed_at end,
+		    release_id = case when slot.cancelled then null else slot.release_id end
+		where slot.cancelled or slot.task_id <> excluded.task_id
+			or slot.fixes_defect is distinct from excluded.fixes_defect or slot.merges is distinct from excluded.merges
+	`, issue, keys, slugs, defects, merges)
+	return err
+}
+
+const retireLaunchesSQL = `update workflow_run_launches l set retired = true from workflow_task_attempts a
+	where a.issue_key = $1 and a.task_key = any($2::text[]) and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`
+
+func updateUnstartedCheckPull(ctx context.Context, tx pgx.Tx, issue string, task PlanTask) error {
+	_, err := tx.Exec(ctx, `
+		update workflow_task_attempts a
+		set task = a.task || jsonb_build_object('repository', $3::text, 'pull_request', $4::int)
+		from workflow_task_slots s
+		where s.issue_key = $1 and s.task_key = $2 and not s.cancelled and s.closed_at is null
+		  and a.issue_key = s.issue_key and a.id = s.attempt and a.task->>'role' = $5
+		  and coalesce(a.task->>'type', '') = $6 and a.task->'attests'->>0 is not null
+		  and not exists (select 1 from workflow_run_launches l
+		      where l.issue_key = a.issue_key and l.run_id = a.id)
+		  and not exists (select 1 from workflow_run_reports r
+		      where r.issue_key = a.issue_key and r.run_id = a.id)`,
+		issue, task.TaskKey(), task.Repository, task.PullRequest, task.Role, task.Type)
+	return err
 }
 
 // A plan edit is not proof that a worker has stopped. An exact launch end (or
@@ -610,16 +808,22 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
 			}
 		}
 	}
-	_, err = tx.Exec(ctx, `update workflow_run_launches l set retired = true
-		from workflow_task_attempts a
-		where a.issue_key = $1 and a.task_key = any($2::text[]) and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`,
-		issue, cancelled)
+	_, err = tx.Exec(ctx, retireLaunchesSQL, issue, cancelled)
 	return reopening, err
 }
 
 func TaskReadinessChanged(ctx context.Context, tx pgx.Tx, plan *Plan, changed []string) error {
+	_, err := TaskReadinessMoved(ctx, tx, plan, changed)
+	return err
+}
+
+// TaskReadinessMoved advances the readiness revision of each slot of the plan's issue that the changed tasks reach:
+// the changed tasks, the tasks that need or attest them, and the generated merger and retro checks of the
+// separately merging tasks among them. It answers the id of each slot it moved, in that order: a plan task's
+// id, or a generated task's key, which is its id. A task with no slot moves nothing and is not answered.
+func TaskReadinessMoved(ctx context.Context, tx pgx.Tx, plan *Plan, changed []string) ([]string, error) {
 	if len(changed) == 0 || !plan.TaskForm() {
-		return nil
+		return nil, nil
 	}
 	affected := make(map[string]bool, len(changed))
 	for _, task := range changed {
@@ -666,12 +870,26 @@ func TaskReadinessChanged(ctx context.Context, tx pgx.Tx, plan *Plan, changed []
 			duty.role = generatedRetro
 			keys = append(keys, duty.key())
 		}
-		if affected[source.ID] {
-			duty.role = generatedProduction
-			keys = append(keys, duty.key())
+	}
+	rows, err := tx.Query(ctx, `update workflow_task_slots set readiness_revision = readiness_revision + 1
+		where issue_key = $1 and task_key = any($2::text[]) returning task_key, task_id`, plan.Issue, keys)
+	if err != nil {
+		return nil, err
+	}
+	slotID := make(map[string]string, len(keys))
+	var key, id string
+	if _, err := pgx.ForEachRow(rows, []any{&key, &id}, func() error {
+		slotID[key] = id
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	moved := make([]string, 0, len(slotID))
+	for _, key := range keys {
+		if id, found := slotID[key]; found {
+			moved = append(moved, id)
+			delete(slotID, key)
 		}
 	}
-	_, err := tx.Exec(ctx, `update workflow_task_slots set readiness_revision = readiness_revision + 1
-		where issue_key = $1 and task_key = any($2::text[])`, plan.Issue, keys)
-	return err
+	return moved, nil
 }

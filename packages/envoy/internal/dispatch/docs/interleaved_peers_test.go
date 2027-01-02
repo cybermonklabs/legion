@@ -103,7 +103,7 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	if err := crdt.ApplyUpdateV1(restarted, base, nil); err != nil {
 		t.Fatalf("send the predecessor after restart: %v", err)
 	}
-	if got := restarted.GetText(marksMapName).ToString(); got != "base later" {
+	if got := marksAsText(t, restarted); got != "base later" {
 		t.Fatalf("the restart then predecessor holds %q, want the parked successor too", got)
 	}
 	if report := assertStoredOrder(t, service, artifactID); report.UpdatesAwaitingPredecessor != 1 {
@@ -170,6 +170,15 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	}
 }
 
+func marksAsText(t *testing.T, doc *crdt.Doc) string {
+	t.Helper()
+	plain := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(plain, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
+		t.Fatalf("copy the document: %v", err)
+	}
+	return plain.GetText(marksMapName).ToString()
+}
+
 func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -227,7 +236,7 @@ func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing
 	if err := crdt.ApplyUpdateV1(restarted, predecessor, nil); err != nil {
 		t.Fatalf("send the predecessor after the restart: %v", err)
 	}
-	if got, want := restarted.GetText(marksMapName).ToString(), "nowbase later"; got != want {
+	if got, want := marksAsText(t, restarted), "nowbase later"; got != want {
 		t.Fatalf("after a restart and the predecessor, the document holds %q, want %q: the edit that the room took in, and the parked one", got, want)
 	}
 	assertStoredOrder(t, service, artifactID)

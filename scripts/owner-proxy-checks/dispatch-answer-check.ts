@@ -9,7 +9,12 @@ import {
   text,
   time,
 } from "./record-model";
-import { dispatchAnswerRoutes, judgeSessionId } from "./request-evidence";
+import {
+  dispatchAnswerMatchesEvent,
+  dispatchAnswerRequestItem,
+  isRecordedDispatchAnswer,
+  judgeSessionId,
+} from "./request-evidence";
 
 interface AttributionIdentities {
   owner: string;
@@ -67,21 +72,9 @@ async function readJsonLines(path: string, label: string) {
 function byReceipt(requests: Row[]) {
   const index = new Map<string, Row[]>();
   for (const request of requests) {
-    if (
-      request.phase !== "response" ||
-      request.service !== "dispatch" ||
-      request.method !== "POST" ||
-      typeof request.status !== "number" ||
-      request.status < 200 ||
-      request.status >= 300 ||
-      typeof request.route !== "string" ||
-      !dispatchAnswerRoutes.includes(request.route) ||
-      (request.idempotency_replayed !== undefined && request.idempotency_replayed !== false) ||
-      request.reply == null
-    )
-      continue;
+    if (!isRecordedDispatchAnswer(request) || request.reply == null) continue;
     const reply = object(request.reply, "recorder reply");
-    const item = text(request.item);
+    const item = dispatchAnswerRequestItem(request, reply);
     const at = text(reply.at);
     if (reply.schema !== "dispatch-answer" || !item || item !== reply.item || !at) continue;
     const key = JSON.stringify([item, at]);
@@ -213,7 +206,9 @@ function attribute(
   if (act.session === config.cover && act.has_personal_token === false && act.token_id === null)
     return { ...location, attribution: "cover" as const };
   if (act.has_personal_token !== true) return other;
-  const matches = receipts.get(JSON.stringify([item, at])) ?? [];
+  const matches = (receipts.get(JSON.stringify([item, at])) ?? []).filter((request) =>
+    dispatchAnswerMatchesEvent(request.route, object(request.reply, "recorder reply"), event)
+  );
   if (matches.length !== 1) return other;
   const [request] = matches;
   const session = judgeSessionId(request.judge_session);

@@ -2,11 +2,12 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins";
-import { SUBJECT_TOKEN_TYPE_KUBERNETES } from "@legion/cipher-client/wire";
+import { SUBJECT_TOKEN_TYPE_JWT, SUBJECT_TOKEN_TYPE_KUBERNETES } from "@legion/cipher-client/wire";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { span } from "@legion/test-fixtures/wait";
+import { CODEX_ROLE_IDENTITY_REFUSAL } from "../codex-pane";
 import { runDispatchCli } from "../dispatch-cli";
 import type { ActiveDispatchConfig, DispatchConfigResolution } from "../dispatch-config";
 import type { SectionOff } from "../envoy-config";
@@ -190,8 +191,13 @@ async function nativePod() {
   return { broker, dispatch, env, home, file, receipt };
 }
 
-test("the native Kubernetes Codex thread trades its projected identity for Dispatch, Envoy and NATS", async () => {
-  const { broker, env, home, file } = await nativePod();
+test.each([
+  ["kubernetes", SUBJECT_TOKEN_TYPE_KUBERNETES],
+  ["oidc", SUBJECT_TOKEN_TYPE_JWT],
+])("the native %s Codex thread trades its token file, sending %s", async (identity, tokenType) => {
+  const pod = await nativePod();
+  const { broker, home, file } = pod;
+  const env = { ...pod.env, AGENT_SECRETS_MACHINE_IDENTITY: identity };
   const options = { cwd: home, session: nativeThread };
   const settings = await sessionSettings(file, env, options);
   const { dispatch } = await sessionDispatchSettings(file, env, { ...options, tokenFiles: true });
@@ -201,7 +207,7 @@ test("the native Kubernetes Codex thread trades its projected identity for Dispa
       throw new Error("expected a credential");
     expect(result.credential.scheme).toBe("DPoP");
     const headers = await result.credential.headers("GET", result.url);
-    expect(headers.Authorization).toStartWith("DPoP ");
+    expect(headers["Authorization"]).toStartWith("DPoP ");
   }
   if (
     !envoy.enabled ||
@@ -214,7 +220,7 @@ test("the native Kubernetes Codex thread trades its projected identity for Dispa
   expect(broker.trades.length).toBeGreaterThan(0);
   for (const { form } of broker.trades) {
     expect(form.get("session")).toBe(nativeThread);
-    expect(form.get("subject_token_type")).toBe(SUBJECT_TOKEN_TYPE_KUBERNETES);
+    expect(form.get("subject_token_type")).toBe(tokenType);
     expect(form.get("subject_token")).toBe(nativeBroker.projectedToken);
   }
   if (!dispatch.enabled) throw new Error("expected Dispatch");
@@ -245,6 +251,11 @@ test("the native Kubernetes Codex paths refuse unbound sessions and unsupported 
     { session: nativeThread, env: { ...env, DISPATCH_TOKEN_BROKER: "0" } },
     { session: nativeThread, env: { ...env, AGENT_SECRETS_MACHINE_TOKEN_FILE: undefined } },
     { session: nativeThread, env: { ...env, AGENT_SECRETS_MACHINE_IDENTITY: "token-file" } },
+    { session: nativeThread, env: { ...env, AGENT_SECRETS_MACHINE_IDENTITY: "telepathy" } },
+    {
+      session: nativeThread,
+      env: { ...env, AGENT_SECRETS_MACHINE_IDENTITY: "oidc", AGENT_SECRETS_KEY_DIR: undefined },
+    },
   ]) {
     const options = { cwd: home, session: row.session };
     const settings = await sessionSettings(file, row.env, options);
@@ -253,6 +264,17 @@ test("the native Kubernetes Codex paths refuse unbound sessions and unsupported 
     expect((await sessionDispatchSettings(file, row.env, options)).dispatch.enabled).toBe(false);
     expect((await sessionEnvoySettings(file, row.env, options)).enabled).toBe(false);
   }
+  for (const identity of ["telepathy", "metadata", undefined]) {
+    const settings = await sessionSettings(
+      file,
+      { ...env, AGENT_SECRETS_MACHINE_IDENTITY: identity },
+      { cwd: home, session: nativeThread }
+    );
+    expect(settings.notice).toBe(CODEX_ROLE_IDENTITY_REFUSAL);
+  }
+  expect(CODEX_ROLE_IDENTITY_REFUSAL).toBe(
+    "the Codex role requires a kubernetes or oidc machine identity with its token file and key directory, and Dispatch broker settings"
+  );
   writeFileSync(
     receipt,
     JSON.stringify({ threadId: foreignThread, claimToken: "different-claim" })
@@ -353,7 +375,7 @@ describe("sessionSettings", () => {
     });
     const settings = await sessionSettings(
       { path: file, error: null },
-      { HOME: home, PATH: process.env.PATH },
+      { HOME: home, PATH: process.env["PATH"] },
       { cwd: tempDir() }
     );
     expect(withToken(settings.dispatch)).toMatchObject({ enabled: true, token: dispatchToken });
@@ -608,6 +630,21 @@ describe("sessionSettings", () => {
     expect(noNats.notice).toBeNull();
   });
 
+  test("inbound messages that Envoy's program receives are no fault to tell of", async () => {
+    const file = writeFile(path.join(tempDir(), "envoy.json"), {
+      dispatch: dispatchOn,
+      envoy: { url: envoyOn.url },
+    });
+    const at = (inbound: string) =>
+      sessionSettings({ path: file, error: null }, { ENVOY_INBOUND: inbound }, { cwd: tempDir() });
+    const off = await at("off");
+    expect(off.envoy).toMatchObject({ enabled: true, inbound: { chosen: true } });
+    expect(off.notice).toBeNull();
+    expect((await at("of")).notice).toBe(
+      "Envoy's inbound messages are off: ENVOY_INBOUND is none of nats, listener and off; the Envoy tools still work"
+    );
+  });
+
   // If this test fails because it is brittle, delete it.
   test("a refused NATS seed turns off inbound messages alone, and the notice says why", async () => {
     const listenerToken = fixtureSecret("listener");
@@ -740,7 +777,7 @@ describe("sessionDispatchSettings", () => {
       dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; echo ${keptToken}` },
     });
     const chosen = { path: file, error: null } as const;
-    const env = { HOME: home, PATH: process.env.PATH };
+    const env = { HOME: home, PATH: process.env["PATH"] };
     expect(
       (await sessionDispatchSettings(chosen, env, { cwd: tempDir(), commands: "kept" })).dispatch
     ).toEqual({

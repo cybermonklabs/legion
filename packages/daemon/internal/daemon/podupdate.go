@@ -85,7 +85,7 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 		}
 		if round != "" {
 			pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
-			if reason := s.podUpdateVolumeBlock(issue, pod, group, round, now); reason != "" {
+			if reason := s.sweptRoundVolumeBlock(issue, pod, group, round, now); reason != "" {
 				s.settleBlockedPodRound(ctx, issue, group, round, podDeparture{diskBlocked: reason})
 				continue
 			}
@@ -475,8 +475,8 @@ func runsInItsPod(c supervise.Claim) bool {
 // stays from turn to turn until Dispatch takes the report (supervise's settle keeps a task launch's
 // delivery). A task the agent has not begun holds no pod: an open round keeps it for the new pod
 // (supervise's podRoundHoldsNextTask). The agent the launcher runs holds no such delivery, since its
-// task comes by command; it began the task this daemon let it start (taskwayRuns.unfinishedTask). For
-// both, whether the task ended is what the task reconcile last read of Dispatch's attempt (taskEnds).
+// task comes by command; taskwayRuns.unfinishedTask says what it has begun. For both, whether the task
+// ended is what the task reconcile last read of Dispatch's attempt (taskEnds).
 func unfinishedTask(c supervise.Claim, runs *taskwayRuns, ends *taskEnds) bool {
 	if !runsInItsPod(c) {
 		return false
@@ -640,13 +640,26 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		if unsent := s.unsentReports(issue, pod); unsent != "" {
 			return fmt.Errorf("%w: %s", errReplacementNotDue, unsent)
 		}
+		// due reads the pause before the writes that follow it: the members' holds that replacementDue
+		// writes, and the ends of the outside task scopes below. A pause that lands during them holds the
+		// pod, so the pause is read again after the holds, before any scope is ended, and again after the
+		// last scope end; only the runtime's act on the pod follows that last read.
+		pauseHolds := func() error {
+			if !s.roundClockNow().held() {
+				return nil
+			}
+			return errors.Join(pauseHoldsPod(issue), s.releaseRoundMembers(ctx, issue, recorded.Operation))
+		}
 		if err := due(ctx); err != nil {
+			return err
+		}
+		if err := pauseHolds(); err != nil {
 			return err
 		}
 		if scopeErr = s.endOutsideTaskScopesBeforeReplacement(ctx, pod, s.machinesGroup(issue)); scopeErr != nil {
 			return fmt.Errorf("%w: %w", errReplacementNotDue, errors.Join(scopeErr, s.releaseRoundMembers(ctx, issue, recorded.Operation)))
 		}
-		return nil
+		return pauseHolds()
 	}
 	if err := rc.call(limited, s.recordedDue(recorded, &asked, check)); err != nil {
 		switch {
@@ -831,6 +844,11 @@ func (s *supervision) roundWithNoProcessInItsPod(ctx context.Context, issue stri
 
 var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 
+// pauseHoldsPod refuses a replacement whose last word reads that a project's pause holds the pod.
+func pauseHoldsPod(issue string) error {
+	return fmt.Errorf("%w: a project's pause holds the pod of %s", errReplacementNotDue, issue)
+}
+
 func (s *supervision) replacementDue(issue, round, operation string, at time.Time) func(context.Context) error {
 	return func(ctx context.Context) error {
 		members, err := s.readReplacementEligibility(ctx, issue, round, at)
@@ -849,7 +867,7 @@ func (s *supervision) readReplacementEligibility(ctx context.Context, issue, rou
 	group := s.noticeGroup(claimsOf(claims, issue))
 	clock := s.roundClockNow()
 	if clock.held() {
-		return nil, fmt.Errorf("%w: a project's pause holds the pod of %s", errReplacementNotDue, issue)
+		return nil, pauseHoldsPod(issue)
 	}
 	if turned := turnsSince(group, at); len(turned) > 0 {
 		return nil, fmt.Errorf("%w: %s started a turn after the replacement decision began", errReplacementNotDue, strings.Join(turned, ", "))
@@ -1486,6 +1504,17 @@ func (s *supervision) podUpdateVolumeBlock(issue, pod string, group []supervise.
 	return s.livePodVolumeBlock(issue, pod, now)
 }
 
+func (s *supervision) sweptRoundVolumeBlock(issue, pod string, group []supervise.Claim, round string, now time.Time) string {
+	volumes, ok := s.runtime.(runtime.IssueVolumeRecoveryReader)
+	if !ok || readIssuePod(s.runtime, issue, pod) == podGone {
+		return ""
+	}
+	if opened := roundOpenedAt(group, round); opened != nil && !opened.IsZero() {
+		now = *opened
+	}
+	return volumes.IssueVolumeRecovery(issue, now).BlockedBy
+}
+
 func readIssuePod(rt runtime.Runtime, issue, pod string) podReading {
 	pods, ok := rt.(runtime.IssuePodReader)
 	if !ok || pod == "" {
@@ -1538,6 +1567,7 @@ type podOpeningStep struct {
 	opened           bool
 	held             podUpdateLimit
 	heldSet          int
+	heldNext         string
 }
 
 func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUpdateSweep, issue string,
@@ -1554,8 +1584,8 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 		s.openPodUpdate(ctx, issue, told, pod, inFlight.reasons, repository, clock)
 		return podOpeningStep{reasons: inFlight.reasons}
 	}
-	if limit, set, held := sweep.holds(issue); held {
-		return podOpeningStep{held: limit, heldSet: set}
+	if limit, reached, held := sweep.holds(issue); held {
+		return podOpeningStep{held: limit, heldSet: reached.set, heldNext: reached.next}
 	}
 	if !controllerAskedRound(reasons) {
 		wait, unread := s.podUpdateCacheWait(ctx, issue, repository, false)

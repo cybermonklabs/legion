@@ -22,6 +22,7 @@ export function endsSession(world: World, isStop = false, withinMs = BOUND_MS): 
     world.judge.ends(now, now + withinMs, isStop);
   } else world.ended = { ...ended, isStop: false };
   world.take({ kind: isStop ? "close" : "end", withinMs });
+  world.take({ kind: "roles-ended" });
   world.settle();
   return true;
 }

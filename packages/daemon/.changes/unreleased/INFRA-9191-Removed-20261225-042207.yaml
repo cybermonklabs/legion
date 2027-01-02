@@ -1,7 +1,7 @@
 kind: Removed
 body: |-
-  The leak guard's private-name passes are gone: `legion leak-check pre-push`, `legion leak-check
-  text`, `legion gh` and the daemon's gh tool run the shared public leak check and nothing more. No
+  The leak guard's private-name passes are gone: `legion leak-check text`, `legion gh` and the
+  daemon's gh tool run the shared public leak check and nothing more. No
   rule file is read from `LEGION_PRIVATE_NAME_RULES_FILE` or `PRIVATE_NAMES_GITLEAKS_CONFIG`, no
   write to Legion is refused for a private name, and no launch carries the launch secret
   `LEGION_PRIVATE_NAME_RULES`. Credentials stay refused by the shared check and by `legion

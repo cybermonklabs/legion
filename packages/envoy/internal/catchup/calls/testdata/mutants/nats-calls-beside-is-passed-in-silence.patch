@@ -1,0 +1,17 @@
+# nats-calls-beside-is-passed-in-silence: a copy beside the chain is passed without a word.
+# package: ./internal/catchup/calls/
+# must fail: TestEachNumberBesideTheChainHasItsOwnRange
+--- a/packages/envoy/internal/catchup/calls/losses.go
++++ b/packages/envoy/internal/catchup/calls/losses.go
+@@ -105,11 +105,6 @@
+ 		j.verdict.Losses, j.verdict.Expired = nil, nil
+ 		return j
+ 	}
+-	for _, number := range f.Run.Beside {
+-		since, open := j.beginOf(number)
+-		j.loses(number-1, number, since, open)
+-		j.found(CopyBesideChain)
+-	}
+ 	return j
+ }
+ 

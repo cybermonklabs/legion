@@ -71,11 +71,12 @@ function fixture(signal?: AbortSignal) {
               .slice(0, Number(params.get("limit"))),
             { headers }
           );
-        case "/api/v1/asks/ask-a":
-        case "/api/v1/asks/ask-b":
-        case "/api/v1/asks/other": {
-          const ask = asOf && historical.get(`${url.pathname.split("/").at(-1)}:${asOf}`);
-          return ask ? Response.json({ ask }, { headers }) : new Response(null, { status: 404 });
+        case "/api/v2/asks/ask-a":
+        case "/api/v2/asks/ask-b":
+        case "/api/v2/asks/other": {
+          const ask = historical.get(`${url.pathname.split("/").at(-1)}:${asOf ?? ""}`);
+          if (ask instanceof Response) return ask.clone();
+          return ask ? Response.json(ask, { headers }) : new Response(null, { status: 404 });
         }
         case "/user":
           return Response.json({ login: "owner" });
@@ -316,14 +317,15 @@ test("Dispatch answer attribution separates the owner, cover and proxy", async (
         requests.push({
           id: crypto.randomUUID(),
           service: "dispatch",
-          route: "/api/v1/asks/{id}/answer",
+          route: "/api/v2/answers",
           item,
           phase: "response",
           method: "POST",
-          status: 200,
+          status: 201,
+          idempotency_replayed: false,
           credential: "owner-write",
           judge_session: sample.request,
-          reply: { schema: "dispatch-answer", item, at: answerAt },
+          reply: { schema: "dispatch-answer", item, at: answerAt, event_ids: [String(opened + 1)] },
         });
       }
       expected.push([item, sample.want]);
@@ -624,6 +626,102 @@ test.each([
   } finally {
     f.stop();
   }
+});
+
+test("Dispatch historical human turn with no named person is outside the owner's queue", async () => {
+  const f = fixture();
+  f.dispatch(8, "issue.created", {});
+  expect(await f.run("--poll")).toMatchObject({ code: 0 });
+  const cut: string = f.read().find((row) => row.type === "window").observed_at;
+  const afterCut = (microseconds: number) => `${cut.slice(0, -1)}00${microseconds}Z`;
+  const actor = { kind: "user", id: owner };
+  const ask = { id: "ask-a", kind: "question", state: "open", waiting_on: "human" };
+  f.dispatch(12, "ask.opened", ask, actor, afterCut(1));
+  f.setHistoricalAsk(ask.id, afterCut(1), ask);
+  f.dispatch(14, "ask.asked_of", ask, actor, afterCut(2));
+  f.setHistoricalAsk(ask.id, afterCut(2), { ...ask, waiting_on_person: owner });
+  f.dispatch(16, "ask.asked_of", ask, actor, afterCut(3));
+  f.setHistoricalAsk(ask.id, afterCut(3), ask);
+
+  expect(await f.runCLI("--poll")).toMatchObject({ code: 0, stderr: "" });
+  expect(
+    f
+      .read()
+      .filter((row) => row.type === "event")
+      .map((row) => [row.event_id, row.action])
+  ).toEqual([
+    ["14", "arrival"],
+    ["16", "close"],
+  ]);
+});
+
+test.each([
+  ["a v1 wrapper", "did not match the event item and kind"],
+  ["a mismatched cut", "did not confirm the historical cut"],
+  ["a missing cut", "Dispatch historical response"],
+  ["QUERY_KEY_UNKNOWN", "HTTP 400"],
+  ["a malformed waiting person", "historical Dispatch waiting person"],
+  ["an unavailable waiting person", "historical Dispatch waiting person"],
+  ["unavailable approval documents", "historical Dispatch approval documents"],
+  ["a missing turn", "no authoritative open state and waiting turn"],
+])("Dispatch historical ask fails closed on %s", async (label, error) => {
+  const f = fixture();
+  f.dispatch(8, "issue.created", {});
+  expect(await f.run("--poll")).toMatchObject({ code: 0 });
+  const cut: string = f.read().find((row) => row.type === "window").observed_at;
+  const at = `${cut.slice(0, -1)}001Z`;
+  const actor = { kind: "user", id: owner };
+  const ask = {
+    id: "ask-a",
+    kind: label === "unavailable approval documents" ? "approval" : "question",
+    state: "open",
+    waiting_on: "human",
+    waiting_on_person: owner,
+  };
+  f.dispatch(12, "ask.opened", { id: ask.id, kind: ask.kind }, actor, at);
+  f.setHistoricalAsk(ask.id, "", ask);
+  switch (label) {
+    case "a v1 wrapper":
+      f.setHistoricalAsk(ask.id, at, { ask });
+      break;
+    case "a mismatched cut":
+      f.setHistoricalAsk(ask.id, at, Response.json(ask, { headers: { "Dispatch-As-Of": cut } }));
+      break;
+    case "a missing cut":
+      f.setHistoricalAsk(ask.id, at, Response.json(ask));
+      break;
+    case "QUERY_KEY_UNKNOWN":
+      f.setHistoricalAsk(ask.id, at, Response.json({ code: label }, { status: 400 }));
+      break;
+    case "a malformed waiting person":
+      f.setHistoricalAsk(ask.id, at, { ...ask, waiting_on_person: null });
+      break;
+    case "an unavailable waiting person":
+      f.setHistoricalAsk(
+        ask.id,
+        at,
+        Response.json(
+          { ...ask, waiting_on_person: undefined },
+          { headers: { "Dispatch-As-Of": at, "Dispatch-As-Of-Absent": "/waiting_on_person" } }
+        )
+      );
+      break;
+    case "unavailable approval documents":
+      f.setHistoricalAsk(
+        ask.id,
+        at,
+        Response.json(
+          { ...ask, approval: { version: 2 } },
+          { headers: { "Dispatch-As-Of": at, "Dispatch-As-Of-Absent": "/approval/documents" } }
+        )
+      );
+      break;
+    case "a missing turn":
+      f.setHistoricalAsk(ask.id, at, { ...ask, waiting_on: undefined });
+      break;
+  }
+  expect(await f.run("--poll")).toMatchObject({ code: 1, stderr: expect.stringContaining(error) });
+  expect(f.read().filter((row) => row.type === "event" && row.item === ask.id)).toEqual([]);
 });
 
 test("a full recording requires a source for the deployment population", async () => {

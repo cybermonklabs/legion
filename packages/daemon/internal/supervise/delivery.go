@@ -251,7 +251,7 @@ func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 		text += guidance
 	}
 	if !relaunch && MergerRulesApply(c.Role, d.Phase) {
-		text = mergingTask(text, c.Issue, comment, d.TaskLaunch != nil)
+		text = mergingTask(text, c.Issue, comment, mergeReportOf(d.TaskLaunch != nil))
 	}
 	again := !relaunch && c.sentAgain(d)
 	var prefix string
@@ -291,10 +291,33 @@ func (c Claim) ReviewContract(comment bool) string {
 }
 
 func MergingTask(task, issue string, comment bool) string {
-	return mergingTask(task, issue, comment, false)
+	return mergingTask(task, issue, comment, mergeHandoff)
 }
 
-func mergingTask(task, issue string, comment, native bool) string {
+// MergingTaskByCommand is the same text for a merger that reads its task and reports it with dispatch
+// commands. The end of its task's text says how it reports the merge.
+func MergingTaskByCommand(task, issue string, comment bool) string {
+	return mergingTask(task, issue, comment, mergeReportByCommand)
+}
+
+// mergeReport is how a merger tells Legion of its work: with a handoff before the merge and a report
+// after it, with the report alone, or with the report command.
+type mergeReport int
+
+const (
+	mergeHandoff mergeReport = iota
+	mergeReportAlone
+	mergeReportByCommand
+)
+
+func mergeReportOf(native bool) mergeReport {
+	if native {
+		return mergeReportAlone
+	}
+	return mergeHandoff
+}
+
+func mergingTask(task, issue string, comment bool, how mergeReport) string {
 	names := "the pull request, the head and any review that a base merge of yours asked for"
 	freshReview := "After pushing a base merge, ask the reviewer for a fresh review of the new head only if the repository requires it or the pull request holds changes that the earlier review did not cover. " +
 		"If you resolved a conflict by hand, give the architect the pull request and the head, and wait for a passing review of that resolution before you enqueue or submit the head. "
@@ -308,18 +331,27 @@ func mergingTask(task, issue string, comment, native bool) string {
 		"Record it before a direct merge or submission to a repository or deployment merge route. " +
 		"If `HANDOFF_ALREADY_RECORDED` is followed by another phase reminder, tell the architect that the completion was refused.\n\n"
 	enqueued := "After GitHub accepts an enqueue, record the ordinary handoff and declare a wait on the queue entry.\n\n"
-	if native {
+	if how != mergeHandoff {
 		queued = ""
 		handoff = ""
 		enqueued = "After GitHub accepts an enqueue, declare a wait on the queue entry.\n\n"
 	}
-	return task + "\n\nRead GitHub for each assigned pull request. " +
-		"Read it in the same turn after a direct merge or when asked to check a possibly missed merge. " +
-		"If GitHub confirms the merge, use the `merged_pull_request` form of `handoff_complete`.\n\n" +
+	confirmed := "If GitHub confirms the merge, use the `merged_pull_request` form of `handoff_complete`.\n\n" +
 		"If Legion says the merge report's run is not current or the completion was already recorded, read the task record. " +
 		"End the turn if it records that pull request merged at the reported head or shows the run ended. Otherwise tell the architect. " +
 		"If Legion cannot verify the merge on a current run, read GitHub again. " +
-		"Retry the same report once only if GitHub still shows that exact merge. Tell the architect if you cannot confirm it or the retry fails.\n\n" +
+		"Retry the same report once only if GitHub still shows that exact merge. Tell the architect if you cannot confirm it or the retry fails.\n\n"
+	entryWait, routeWait := "Declare a wait on that entry. ", "Declare a wait on the route and head until GitHub confirms the merge. "
+	if how == mergeReportByCommand {
+		enqueued = "After GitHub accepts an enqueue, wait for the next event of the queue entry.\n\n"
+		confirmed = "If GitHub confirms the merge, report it as the end of this text says.\n\n" +
+			"If Dispatch says that your task was replaced or stopped, read `dispatch steps --issue " + issue + "`. " +
+			"End the turn if it shows that the task has passed or ended. Otherwise tell the architect.\n\n"
+		entryWait, routeWait = "Wait for the next event of that entry. ", "Wait for the next event of the route or the head until GitHub confirms the merge. "
+	}
+	return task + "\n\nRead GitHub for each assigned pull request. " +
+		"Read it in the same turn after a direct merge or when asked to check a possibly missed merge. " +
+		confirmed +
 		"For an open pull request, read its head, base rules, checks and queue. " +
 		"Apply the repository's and deployment's routing instructions before choosing a merge route. Follow their checks and refusals before any native GitHub operation. " +
 		"Tell the architect if the change cannot build or run without another change or if only a person can give a required review.\n\n" +
@@ -330,7 +362,7 @@ func mergingTask(task, issue string, comment, native bool) string {
 		"Diagnose genuine required CI failures even while a merge check holds the head. " +
 		queued +
 		"Leave queued entries in place. If an entry stays `UNMERGEABLE` on a merge group, tell the architect once with its pull request, head, base commit and state. " +
-		"Declare a wait on that entry. If GitHub holds a clean entry `UNMERGEABLE` with no merge group, take it out and enter it again, once for each head. " +
+		entryWait + "If GitHub holds a clean entry `UNMERGEABLE` with no merge group, take it out and enter it again, once for each head. " +
 		"Confirm a reported base conflict with `git merge-tree` before treating it as a conflict.\n\n" +
 		"A head that left the queue goes in again only in the cases below, whatever the enqueue steps later in this task or in a repository role file say. " +
 		"Before you enter it again, read its removals on GitHub and your own `dispatch comment`s on the issue. " +
@@ -349,7 +381,7 @@ func mergingTask(task, issue string, comment, native bool) string {
 		"When none below is open, use GitHub's `unstack`. Tell the architect which pull requests it removed, then read the pull request again.\n\n" +
 		handoff +
 		"If the repository or deployment names an alternative route for this base, use that route. Bind the submission to the exact head. " +
-		"Do not fall back to a native call if that route refuses. Declare a wait on the route and head until GitHub confirms the merge. " +
+		"Do not fall back to a native call if that route refuses. " + routeWait +
 		"If a native merge queue applies and the routing instructions permit enqueueing, call `enqueuePullRequest` with `expectedHeadOid` set to that head. " +
 		"If `squash_merge_commit_message` is `PR_BODY`, first put `Dispatch: " + issue + "` in the pull request body. " +
 		enqueued +
@@ -605,6 +637,10 @@ func (c Claim) podRoundHoldsNextTask() bool {
 	return c.InOpenPodRound() && p != nil && p.TaskLaunch != nil && !p.Begun()
 }
 
+func (m *Machine) podRoundHoldsNextTask() bool {
+	return m.claim.podRoundHoldsNextTask() && (m.deps.PodRoundYields == nil || !m.deps.PodRoundYields(m.claim.Issue))
+}
+
 // Begun says that the daemon has begun to send this delivery to its agent, or that the agent has it.
 func (d *Delivery) Begun() bool {
 	return d != nil && (d.Prompted || !d.DeliveredAt.IsZero() || !d.ConfirmedAt.IsZero())
@@ -624,7 +660,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if m.deps.ProjectReleaseHolds != nil && m.deps.ProjectReleaseHolds() {
 		return nil
 	}
-	if m.claim.answeredOpenRound() || m.claim.podRoundHoldsNextTask() {
+	if m.claim.answeredOpenRound() || m.podRoundHoldsNextTask() {
 		return nil
 	}
 	p := m.claim.Pending
@@ -1412,6 +1448,9 @@ func (m *Machine) retirementLanded(ctx context.Context, state ClaimState) {
 	}
 	m.settleOwedWrite(ctx, "RetireDelivery")
 	m.recorded(ctx, nil)
+	if state == StateIdle && m.claim.ServedEntry > 0 && claim.IsTreeArchitect(m.claim.Role, m.claim.Issue, m.claim.Tree) {
+		m.report(m.current(), state)
+	}
 }
 
 func (m *Machine) saved(err error) error {
@@ -1807,9 +1846,13 @@ func abandonedTask(c Claim, d *Delivery, last bool) string {
 	if c.Role == claim.RoleController {
 		return controllerAbandonedTask(c, last)
 	}
-	read := fmt.Sprintf("read the issue, then your branch %s and the handoff records its phases wrote on "+
+	branch := ""
+	if d == nil || d.RetroRun == 0 {
+		branch = "your branch " + d.BranchOf(c.Issue) + " and "
+	}
+	read := fmt.Sprintf("read the issue, then %sthe handoff records its phases wrote on "+
 		"the issue, which `dispatch handoff-read --issue %s --phase <word>` reads (%s)",
-		d.BranchOf(c.Issue), c.Issue, handoffWords())
+		branch, c.Issue, handoffWords())
 	another := c.Abandoned.OfAnotherAgent(c.SessionAgent)
 	var sentence string
 	if another {

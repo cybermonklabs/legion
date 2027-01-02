@@ -1,18 +1,19 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { AuthenticatedUser, DisplayTree } from "@legion/contracts";
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import type { ChangeDecorations, DocumentJSON } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
-
+import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { issueSummary } from "../../__tests__/issue-picks";
 import { answerRequests } from "../../__tests__/network";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { ApiError, api } from "../../api/client";
-import type { AuthenticatedUser, Definition, DisplayTree } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FORMS, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
@@ -35,6 +36,7 @@ function createQueryClient(): QueryClient {
 const signedIn: AuthenticatedUser = { event_head: "7", kind: "user", login: "alice" };
 
 function renderVersionView({
+  address = "/",
   changeBaseline,
   createEditor,
   definePlace,
@@ -43,6 +45,7 @@ function renderVersionView({
   markdownTree,
   whoAmI = signedIn,
 }: {
+  address?: string;
   changeBaseline?: ChangeBaseline;
   createEditor?: (inner: CreateEditor) => CreateEditor;
   definePlace?: DefinitionPlace;
@@ -72,7 +75,7 @@ function renderVersionView({
     summary: null,
   });
   const tree = (shown: { by: string; id: string; quote: string } | undefined) => (
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={queryClient}>
         <DocumentRuntime.Provider value={runtime.runtime}>
           <VersionView
@@ -323,6 +326,27 @@ test("VersionView reveals the editor's root once the past version is drawn", asy
     view.unmount();
   }
 });
+
+for (const cameBack of [false, true]) {
+  test(`VersionView ${cameBack ? "leaves the reader where they came back to, not at" : "goes to"} the block its address names`, async () => {
+    jest.useFakeTimers();
+    const leave = cameBack ? comeBackFromAnotherPage() : undefined;
+    const { editors, view } = renderVersionView({
+      address: "/#b-block-1",
+      highlight: undefined,
+      markdown: "Read the past specification",
+    });
+    try {
+      await waitFor(() => expect(editors[0]?.revealed).toBe(true));
+      await tick(20);
+      expect(editors[0]?.focusedBlocks.includes("block-1")).toBe(!cameBack);
+    } finally {
+      realClock();
+      view.unmount();
+      leave?.();
+    }
+  });
+}
 
 for (const { error, refused } of [
   { error: new ApiError(403, { error: "You no longer see this document." }), refused: true },

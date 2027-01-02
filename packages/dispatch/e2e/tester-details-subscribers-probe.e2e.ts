@@ -67,7 +67,7 @@ test("tester probe replacing a subscriber in one live read leaves the lost Unsub
       const before = await offsets();
       const release = Promise.withResolvers<void>();
       let held = 0;
-      const readPath = `/api/v1/issues/${seeded.key}/subscribers`;
+      const readPath = `/api/v2/issues/${seeded.key}/subscribers`;
       await page.route(
         (url) => url.pathname === readPath,
         async (route) => {
@@ -80,10 +80,10 @@ test("tester probe replacing a subscriber in one live read leaves the lost Unsub
       );
       const bob = await asUser(browser, "bob");
       try {
-        const removed = await bob.request.delete(`${readPath}/${seeded.first}`, {
-          data: {},
-          headers: { Origin: new URL(page.url()).origin },
-        });
+        const removed = await bob.request.delete(
+          `/api/v2/issues/${seeded.key}/subscribers/${seeded.first}`,
+          { data: {}, headers: { Origin: new URL(page.url()).origin } }
+        );
         expect(removed.ok(), `another session's unsubscribe answered ${removed.status()}`).toBe(
           true
         );

@@ -1,5 +1,23 @@
+import type {
+  AuthenticatedUser,
+  DeliveryLiveView,
+  InboxRow,
+  IssueCheckResults,
+  IssueDetails,
+  LegionIssueResponse,
+  MyAgreementRow,
+  MyAgreementsResponse,
+  MyRepliesResponse,
+  ReferenceTarget,
+} from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
-
+import type {
+  ArtifactV2,
+  PageOfArtifactV2,
+  PrioritiesV2,
+  PriorityAct,
+  PriorityRow,
+} from "@legion/contracts/dispatch-api-v2";
 import {
   hashKey,
   infiniteQueryOptions,
@@ -11,18 +29,9 @@ import {
   replaceEqualDeep,
   skipToken,
 } from "@tanstack/react-query";
-
-import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
-import {
-  INBOX_WAITING_ON_ME,
-  inboxAsksOf,
-  inboxThreadsOf,
-  readsOnePerson,
-  withoutAsks,
-} from "../features/inbox/one-read";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
-
+import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
 import {
   ApiError,
   api,
@@ -33,28 +42,21 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
+import { noteDispatchTime } from "./dispatch-clock";
+import {
+  INBOX_WAITING_ON_ME,
+  inboxAsksOf,
+  inboxThreadsOf,
+  readsOnePerson,
+  withoutAsks,
+} from "./inbox-one-read";
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
+import { ASK_THREAD_KEY } from "./item-refusals";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
 import { type ReadContext, readContext, readingAs, sameRead, sharedRead } from "./read-purpose";
-import type {
-  ArtifactV2,
-  AuthenticatedUser,
-  DeliveryLiveView,
-  InboxRow,
-  IssueCheckResults,
-  IssueDetails,
-  LegionIssueResponse,
-  MyAgreementRow,
-  MyAgreementsResponse,
-  MyRepliesResponse,
-  PageOfArtifactV2,
-  PrioritiesV2,
-  PriorityAct,
-  PriorityRow,
-  ReferenceTarget,
-} from "./types";
+import type { ShownArtifact } from "./read-shapes";
 import { WALKS, wholeList } from "./whole-list";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
@@ -69,7 +71,7 @@ function signedInUser({ event_head: _eventHead, ...user }: AuthenticatedUser): S
 export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
-    queryFn: () => api.whoAmI(),
+    queryFn: ({ signal }) => api.whoAmI(signal),
     select: signedInUser,
   });
 
@@ -248,6 +250,16 @@ function olderIssue(next: unknown, cached: unknown): boolean {
   );
 }
 
+function refusedJustNow({
+  state,
+}: {
+  readonly state: Pick<QueryState, "error" | "errorUpdatedAt">;
+}): boolean {
+  return (
+    isReadRefusal(state.error) && Date.now() - state.errorUpdatedAt < APP_QUERY_DEFAULTS.staleTime
+  );
+}
+
 export const issueQuery = (key: string | undefined, full = false) =>
   queryOptions({
     queryKey: full ? ["issue", key, "full"] : ["issue", key],
@@ -260,6 +272,12 @@ export const issueQuery = (key: string | undefined, full = false) =>
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
+    // A refusal is the server's answer: the issue page leaves the issue at the first one
+    // (`hasNothingToShow` in features/issue/IssuePage.tsx). A retry of a background read waits for
+    // a start from the background budget, behind the retries of every other refused read, so after
+    // a loss of access it would keep the issue on screen for many seconds.
+    retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
+    retryOnMount: (query) => !refusedJustNow(query),
   });
 
 export function heldIssueQuery(client: QueryClient, key: string | undefined) {
@@ -380,6 +398,25 @@ export const issueStepsQuery = (key: string) =>
     meta: { discardOnAccessRefusal: true },
   });
 
+export const issueTimelineQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "timeline"],
+    queryFn: async () => {
+      const read = await api.getIssueTimeline(key);
+      const asOf = Date.parse(read.as_of);
+      if (Number.isFinite(asOf)) noteDispatchTime(asOf);
+      return read;
+    },
+    meta: { discardOnAccessRefusal: true },
+  });
+
+export const issueMilestonesQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "milestones"],
+    queryFn: () => api.getIssueMilestones(key),
+    meta: { discardOnAccessRefusal: true },
+  });
+
 export const issueCommentsKey = (key: string) => ["comments", key] as const;
 
 export const issueAsksQuery = (key: string) =>
@@ -472,13 +509,19 @@ export const myRepliesKey = ["me", "replies"] as const;
 
 export const artifactQueryOptions = (artifactId: string) =>
   queryOptions({
-    queryFn: () => api.getArtifact(artifactId),
+    queryFn: () => api.getArtifactWithVersions(artifactId),
     queryKey: ["artifact", artifactId],
+  });
+
+export const artifactRowQuery = (artifactId: string) =>
+  queryOptions({
+    queryFn: (): Promise<ShownArtifact> => api.getArtifact(artifactId),
+    queryKey: ["artifact", artifactId, "row"],
   });
 
 export const askThreadQuery = (threadId: string) =>
   queryOptions({
-    queryKey: ["ask-thread", threadId],
+    queryKey: [ASK_THREAD_KEY, threadId],
     queryFn: () => api.getAsk(threadId),
     staleTime: Number.POSITIVE_INFINITY,
   });
@@ -593,14 +636,6 @@ export const projectArchitectureSourcesQuery = (project: string) =>
   queryOptions({
     queryKey: ["architecture-sources", project],
     queryFn: () => api.listProjectArchitectureSources(project),
-  });
-
-export const projectPlansQuery = (project: string, offset: number) =>
-  queryOptions({
-    queryKey: ["project-plans", project, offset],
-    queryFn: ({ signal }) => api.listProjectPlans(project, offset, signal),
-    meta: { discardOnAccessRefusal: true },
-    retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
   });
 
 export const projectDefaultAssigneesQuery = () =>
@@ -807,12 +842,6 @@ function subscribeLive<K extends keyof DeliveryLiveBodies>(
 }
 
 export { GITHUB, LIVE, subscribeLive };
-
-export const deliverySettingsQuery = () =>
-  queryOptions({
-    queryKey: ["delivery-settings"],
-    queryFn: () => api.getDeliverySettings(),
-  });
 
 export const nextOffsetPage = (last: {
   offset: number;

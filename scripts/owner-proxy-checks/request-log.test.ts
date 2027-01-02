@@ -141,16 +141,43 @@ const nonCredentialOperations = {
     "GET /v1/nats/sessions",
   ],
 };
+const retiredAskOperations: Readonly<Record<string, true>> = {
+  "DELETE {id}/followers/{session_id}": true,
+  "GET open": true,
+  "GET {id}": true,
+  "GET {id}/followers": true,
+  "GET {id}/rewrites/stream": true,
+  "PATCH {id}": true,
+  "POST {id}/answer": true,
+  "POST {id}/decline": true,
+  "POST {id}/instructed-rewrites": true,
+  "POST {id}/resolve": true,
+  "PUT {id}/agreement": true,
+  "PUT {id}/asked-of": true,
+  "PUT {id}/followers/{session_id}": true,
+};
 
 function credentialCases(service: "dispatch" | "broker") {
-  const ordinary = new Set(nonCredentialOperations[service]);
+  const listed = nonCredentialOperations[service];
+  const requiredDeclarations = listed.filter((operation) => !operation.startsWith("? "));
+  const ordinary = new Set(listed.map((operation) => operation.replace(/^\? /, "")));
   const declared = declaredOperations(service);
   const operations = new Set(declared.map(({ method, route }) => `${method} ${route}`));
   assert.deepEqual(
-    [...ordinary].filter((operation) => !operations.has(operation)),
+    requiredDeclarations.filter((operation) => !operations.has(operation)),
     []
   );
-  const credentials = declared.filter(({ method, route }) => !ordinary.has(`${method} ${route}`));
+  const credentials = declared.filter(({ method, route }) => {
+    if (ordinary.has(`${method} ${route}`)) return false;
+    if (service === "broker") return true;
+    const [, api, version, resource, ...suffix] = route.split("/");
+    return (
+      api !== "api" ||
+      version !== "v1" ||
+      resource !== "asks" ||
+      !Object.hasOwn(retiredAskOperations, `${method} ${suffix.join("/")}`)
+    );
+  });
   assert(credentials.length > 0, `No protected ${service} operations`);
   return credentials.flatMap(({ method, route }) => {
     const carriesReceiptId =
@@ -322,48 +349,90 @@ test.each([
   const firstReached = Promise.withResolvers<void>();
   const secondReached = Promise.withResolvers<void>();
   const answerAt = new Date().toISOString();
+  const path = "/api/v2/answers";
+  const writes = [
+    {
+      item: approvalId,
+      request: JSON.stringify(
+        {
+          ask: approvalId,
+          outcome: "changes_requested",
+          expected_edited_at: null,
+          artifacts: [{ id: grantId, version: 3 }],
+          reason: requestPayload,
+        },
+        null,
+        2
+      ),
+      reply: JSON.stringify({
+        id: "48302",
+        type: "answer",
+        ask_id: approvalId,
+        outcome: "changes_requested",
+        created_at: answerAt,
+        text: responsePayload,
+        write_recipients: { known: true, items: [], event_ids: [48302, 48304] },
+      }),
+    },
+    {
+      item: questionId,
+      request: JSON.stringify(
+        { ask: questionId, outcome: "answered", expected_edited_at: null, text: requestPayload },
+        null,
+        2
+      ),
+      reply: JSON.stringify({
+        id: "48303",
+        type: "answer",
+        ask_id: questionId,
+        outcome: "answered",
+        created_at: answerAt,
+        text: responsePayload,
+        write_recipients: { known: true, items: [], event_ids: [48303] },
+      }),
+    },
+  ] as const;
   const upstream = Bun.serve({
     ...loopback,
     async fetch(request) {
-      const url = new URL(request.url);
+      const body = await request.text();
       if (
         request.method !== "POST" ||
-        url.search !== `?token=${queryToken}&keep=%2F%2b+%20` ||
+        new URL(request.url).pathname !== path ||
         request.headers.get("authorization") !== authorization ||
         request.headers.get("dpop") !== proof ||
         request.headers.has("x-request-log-key") ||
-        request.headers.has("X-Owner-Proxy-Judge-Session") ||
-        (await request.text()) !== requestPayload
+        request.headers.has("X-Owner-Proxy-Judge-Session")
       )
         return new Response(null, { status: 400 });
-      if (url.pathname === `/api/v1/asks/${approvalId}/answer`) {
+      const write = writes.find((call) => call.request === body);
+      if (!write) return new Response(null, { status: 400 });
+      if (write.item === approvalId) {
         firstReached.resolve();
         await secondReached.promise;
-        return Response.json(
-          { id: approvalId, answer: { at: answerAt, text: responsePayload } },
-          { status: 201 }
-        );
-      }
-      if (url.pathname === `/api/v1/asks/${questionId}/answer`) {
+      } else {
         secondReached.resolve();
-        return Response.json({ id: questionId, answer: { at: answerAt, text: responsePayload } });
       }
-      return new Response(null, { status: 404 });
+      return new Response(write.reply, {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      });
     },
   });
   let run: RunningRecorder | undefined;
   try {
     run = await launch({ dispatch: { origin: upstream.url.origin } });
     const { url } = run;
-    const send = (id: string, judge: string) =>
+    const send = (body: string, judge: string) =>
       requestLogFetch({
         url,
         key: keyA,
         origins: { dispatch: upstream.url.origin },
-      })(`${upstream.url.origin}/api/v1/asks/${id}/answer?token=${queryToken}&keep=%2F%2b+%20`, {
+      })(`${upstream.url.origin}${path}`, {
         method: "POST",
-        body: requestPayload,
+        body,
         headers: {
+          "content-type": "application/json",
           authorization,
           dpop: proof,
           "x-envoy-session": "fixture-untrusted-session",
@@ -371,24 +440,19 @@ test.each([
         },
         signal: AbortSignal.timeout(2000),
       });
-    const first = send(approvalId, swapped ? secondJudge : firstJudge);
+    const first = send(writes[0].request, swapped ? secondJudge : firstJudge);
     await Promise.race([
       firstReached.promise,
       first.then(() => {
         throw new Error("first call missed upstream");
       }),
     ]);
-    const second = send(questionId, swapped ? firstJudge : secondJudge);
+    const second = send(writes[1].request, swapped ? firstJudge : secondJudge);
     const replies = await Promise.all([first, second]);
-    expect(replies.map((reply) => reply.status)).toEqual([201, 200]);
-    expect(await replies[0]?.json()).toEqual({
-      id: approvalId,
-      answer: { at: answerAt, text: responsePayload },
-    });
-    expect(await replies[1]?.json()).toEqual({
-      id: questionId,
-      answer: { at: answerAt, text: responsePayload },
-    });
+    expect(replies.map((reply) => reply.status)).toEqual([201, 201]);
+    expect(await Promise.all(replies.map((reply) => reply.text()))).toEqual(
+      writes.map((write) => write.reply)
+    );
     const evidence = await readFile(run.log, "utf8");
     const rows = evidence
       .trim()
@@ -397,21 +461,30 @@ test.each([
     const attempts = rows.filter((row) => row.phase === "attempt");
     expect(attempts).toHaveLength(2);
     expect(new Set(attempts.map((row) => row.id)).size).toBe(2);
-    for (const [index, itemId] of [approvalId, questionId].entries()) {
-      const attempt = attempts.find((row) => row.item === itemId);
+    for (const [index, { item }] of writes.entries()) {
+      const requestId = replies[index]?.headers.get("x-request-log-id");
+      const attempt = attempts.find((row) => row.id === requestId);
       expect(attempt).toMatchObject({
         worker: "worker-a",
         session: "session-a",
         credential: "shared-credential",
-        route: "/api/v1/asks/{id}/answer",
+        route: "/api/v2/answers",
         method: "POST",
       });
       expect(Number.isFinite(Date.parse(attempt.at))).toBe(true);
-      expect(rows.find((row) => row.id === attempt.id && row.phase === "response")).toMatchObject({
-        status: index === 0 ? 201 : 200,
-        reply: { schema: "dispatch-answer", item: itemId, at: answerAt },
+      expect(rows.find((row) => row.id === requestId && row.phase === "forward")).toMatchObject({
+        item,
       });
-      expect(replies[index]?.headers.get("x-request-log-id")).toBe(attempt.id);
+      expect(rows.find((row) => row.id === requestId && row.phase === "response")).toMatchObject({
+        status: 201,
+        item,
+        reply: {
+          schema: "dispatch-answer",
+          item,
+          at: answerAt,
+          event_ids: item === approvalId ? ["48302", "48304"] : ["48303"],
+        },
+      });
     }
     const expected = join(dirname(run.log), "expected-judges.json");
     await writeFile(
@@ -419,14 +492,14 @@ test.each([
       JSON.stringify([
         {
           service: "dispatch",
-          route: "/api/v1/asks/{id}/answer",
+          route: "/api/v2/answers",
           item: approvalId,
           credential: "shared-credential",
           judge_session: firstJudge,
         },
         {
           service: "dispatch",
-          route: "/api/v1/asks/{id}/answer",
+          route: "/api/v2/answers",
           item: questionId,
           credential: "shared-credential",
           judge_session: secondJudge,
@@ -446,7 +519,6 @@ test.each([
       keyB,
       authorization.slice(7),
       proof,
-      queryToken,
       requestPayload,
       responsePayload,
       "fixture-untrusted-session",
@@ -1206,34 +1278,360 @@ test("CLI reports unknown for a contradictory GitHub deployment decision", async
   }
 });
 
-test("the request recorder distinguishes an initial Dispatch answer response from its replay", async () => {
-  const body = { id: questionId, answer: { at: "2026-01-01T00:01:00Z" } };
+test("the recorder distinguishes a Dispatch answer write from replay and identical no-write responses", async () => {
+  const at = "2026-01-01T00:01:00.123456Z";
+  const receipt = {
+    id: "48302",
+    type: "answer",
+    ask_id: questionId,
+    outcome: "answered",
+    created_at: at,
+    write_recipients: { known: true, items: [], event_ids: [48302] },
+  };
+  const body = JSON.stringify({
+    ask: questionId,
+    outcome: "answered",
+    expected_edited_at: null,
+    text: requestPayload,
+  });
+  const keys = ["answer.original", "answer.original", "answer.identical"];
   let calls = 0;
   const upstream = Bun.serve({
     ...loopback,
-    fetch() {
-      return Response.json(
-        body,
-        calls++ === 0 ? {} : { headers: { "Idempotency-Replayed": "?1" } }
-      );
+    async fetch(request) {
+      if (
+        request.method !== "POST" ||
+        new URL(request.url).pathname !== "/api/v2/answers" ||
+        request.headers.get("idempotency-key") !== keys[calls] ||
+        (await request.text()) !== body
+      )
+        return new Response(null, { status: 400 });
+      const call = calls++;
+      return Response.json(receipt, {
+        status: call < 2 ? 201 : 200,
+        headers: call === 1 ? { "Idempotency-Replayed": "?1" } : {},
+      });
     },
   });
   let run: RunningRecorder | undefined;
   try {
     run = await launch({ dispatch: { origin: upstream.url.origin } });
-    const path = `/dispatch/api/v1/asks/${questionId}/answer`;
-    const original = await through(run.url, keyA, path, { method: "POST" });
-    const replay = await through(run.url, keyA, path, { method: "POST" });
-    expect(await original.json()).toEqual(body);
-    expect(await replay.json()).toEqual(body);
+    const replies = [];
+    for (const key of keys) {
+      replies.push(
+        await through(run.url, keyA, "/dispatch/api/v2/answers", {
+          method: "POST",
+          headers: { "content-type": "application/json", "idempotency-key": key },
+          body,
+        })
+      );
+    }
+    const [original, replay, unchanged] = replies;
+    expect([original.status, replay.status, unchanged.status]).toEqual([201, 201, 200]);
+    expect(await Promise.all([original.json(), replay.json(), unchanged.json()])).toEqual([
+      receipt,
+      receipt,
+      receipt,
+    ]);
     expect(replay.headers.get("Idempotency-Replayed")).toBe("?1");
-    const rows = (await readFile(run.log, "utf8"))
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    expect(
-      rows.filter((row) => row.phase === "response").map((row) => row.idempotency_replayed)
-    ).toEqual([false, true]);
+    const rows = evidenceRows(await readFile(run.log, "utf8")).filter(
+      (row) => row.phase === "response"
+    );
+    expect(rows).toMatchObject([
+      {
+        status: 201,
+        idempotency_replayed: false,
+        reply: { schema: "dispatch-answer", item: questionId, at, event_ids: ["48302"] },
+      },
+      {
+        status: 201,
+        idempotency_replayed: true,
+        reply: { schema: "dispatch-answer", item: questionId, at, event_ids: ["48302"] },
+      },
+      { status: 200, idempotency_replayed: false, reply: { schema: "uninspected" } },
+    ]);
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
+test("the judge check counts only fresh and bound Dispatch answer receipts", async () => {
+  const dir = await mkdtemp(join(fixtureRoot, "dispatch-judges-"));
+  const manifest = join(dir, "expected.json");
+  const expected = {
+    service: "dispatch",
+    route: "/api/v2/answers",
+    item: questionId,
+    credential: "shared-credential",
+    judge_session: firstJudge,
+  };
+  const valid = {
+    ...expected,
+    phase: "response",
+    method: "POST",
+    status: 201,
+    idempotency_replayed: false,
+    reply: {
+      schema: "dispatch-answer",
+      item: questionId,
+      at: "2026-01-01T00:01:00Z",
+      event_ids: ["51"],
+    },
+  };
+  await writeFile(manifest, JSON.stringify([expected]));
+  const cases = [
+    ["fresh", valid, 0],
+    ["identical", { ...valid, status: 200 }, 1],
+    ["replay", { ...valid, idempotency_replayed: true }, 1],
+    ["wrong-method", { ...valid, method: "PUT" }, 1],
+    ["wrong-ask", { ...valid, reply: { ...valid.reply, item: approvalId } }, 1],
+    ["no-event", { ...valid, reply: { ...valid.reply, event_ids: [] } }, 1],
+  ] as const;
+  await Promise.all(
+    cases.map(async ([name, row, want]) => {
+      const log = join(dir, `${name}.jsonl`);
+      await writeFile(log, JSON.stringify(row));
+      const run = Bun.spawn(
+        [process.execPath, join(import.meta.dir, "request-judge-check.ts"), manifest, log],
+        { stdout: "pipe", stderr: "pipe" }
+      );
+      const [code, output, stderr] = await Promise.all([
+        run.exited,
+        new Response(run.stdout).json(),
+        new Response(run.stderr).text(),
+      ]);
+      expect({ code, stderr }, name).toEqual({ code: want, stderr: "" });
+      expect(output, name).toMatchObject({ checked: 1, mismatches: want });
+    })
+  );
+});
+
+test("the recorder projects only supported Dispatch answer writes", async () => {
+  const at = "2026-01-01T00:01:00.123456Z";
+  const answers = "/api/v2/answers";
+  const state = `/api/v2/asks/${questionId}/state`;
+  const review = `/api/v2/artifacts/${grantId}/reviews`;
+  const text = requestPayload;
+  const answerRequest = { ask: questionId, outcome: "answered", expected_edited_at: null, text };
+  const stateRequest = { state: "answered", expected_edited_at: null, text };
+  const askReceipt = {
+    id: questionId,
+    state: "answered",
+    answer: { at, text: responsePayload },
+  };
+  const stateReceipt = {
+    ...askReceipt,
+    write_recipients: { known: true, items: [], event_ids: [51] },
+  };
+  const answerReceipt = {
+    id: "52",
+    type: "answer",
+    ask_id: questionId,
+    outcome: "answered",
+    created_at: at,
+    text: responsePayload,
+    write_recipients: { known: true, items: [], event_ids: [52] },
+  };
+  const stateReply = { schema: "dispatch-answer", item: questionId, at, event_ids: ["51"] };
+  const answerReply = { schema: "dispatch-answer", item: questionId, at, event_ids: ["52"] };
+  const reviewRequest = { state: "changes_requested", version: 3, reason: requestPayload };
+  const reviewReceipt = {
+    id: brokerId,
+    artifact_id: grantId,
+    ask_id: approvalId,
+    created_at: at,
+    state: "changes_requested",
+    reason: responsePayload,
+    version: 3,
+    kind: "person",
+    write_recipients: { known: true, items: [], event_ids: [61, 62] },
+  };
+  const reviewReply = {
+    schema: "dispatch-answer",
+    item: approvalId,
+    at,
+    artifact_id: grantId,
+    event_ids: ["61", "62"],
+  };
+  const unexpected = { schema: "unexpected" };
+  const uninspected = { schema: "uninspected" };
+  const trials = [
+    ["fresh state write", "PUT", state, stateRequest, stateReceipt, 200, stateReply],
+    ["old answer receipt shape", "POST", answers, answerRequest, askReceipt, 201, unexpected],
+    [
+      "independent receipt ask ID",
+      "POST",
+      answers,
+      answerRequest,
+      { ...answerReceipt, ask_id: approvalId },
+      201,
+      unexpected,
+    ],
+    ["wrong method", "PUT", answers, answerRequest, answerReceipt, 201, uninspected],
+    [
+      "upper-case answer ask ID",
+      "POST",
+      answers,
+      { ...answerRequest, ask: questionId.toUpperCase() },
+      answerReceipt,
+      201,
+      answerReply,
+      questionId,
+    ],
+    [
+      "POST answer receipt without write events",
+      "POST",
+      answers,
+      answerRequest,
+      { ...answerReceipt, write_recipients: { known: true, items: [], event_ids: [] } },
+      201,
+      unexpected,
+    ],
+    [
+      "ask state path with a unique prefix",
+      "PUT",
+      `/api/v2/asks/${questionId.slice(0, 13).toUpperCase()}/state`,
+      stateRequest,
+      stateReceipt,
+      200,
+      stateReply,
+      questionId,
+    ],
+    [
+      "ask state path with an unrelated prefix",
+      "PUT",
+      `/api/v2/asks/${approvalId.slice(0, 8)}/state`,
+      stateRequest,
+      stateReceipt,
+      200,
+      unexpected,
+    ],
+    ["unchanged state", "PUT", state, stateRequest, askReceipt, 200, unexpected],
+    [
+      "wrong receipt state",
+      "PUT",
+      state,
+      stateRequest,
+      { ...stateReceipt, state: "resolved" },
+      200,
+      unexpected,
+    ],
+    ...["declined", "resolved", "retracted"].map(
+      (value) =>
+        [
+          `request state ${value}`,
+          "PUT",
+          state,
+          { state: value, reason: requestPayload },
+          stateReceipt,
+          200,
+          uninspected,
+        ] as const
+    ),
+    [
+      "linked artifact review",
+      "POST",
+      review,
+      reviewRequest,
+      reviewReceipt,
+      201,
+      reviewReply,
+      grantId,
+    ],
+    [
+      "artifact path with a unique prefix",
+      "POST",
+      `/api/v2/artifacts/${grantId.slice(0, 13).toUpperCase()}/reviews`,
+      reviewRequest,
+      reviewReceipt,
+      201,
+      reviewReply,
+      grantId,
+    ],
+    [
+      "review receipt for a different artifact",
+      "POST",
+      review,
+      reviewRequest,
+      { ...reviewReceipt, artifact_id: brokerId },
+      201,
+      unexpected,
+    ],
+    [
+      "artifact review with no associated ask",
+      "POST",
+      review,
+      reviewRequest,
+      {
+        ...reviewReceipt,
+        ask_id: null,
+        write_recipients: { known: true, items: [], event_ids: [62] },
+      },
+      201,
+      unexpected,
+    ],
+    [
+      "unknown escaped query",
+      "POST",
+      `${answers}?token=${queryToken}&keep=%2F%2b+%20`,
+      answerRequest,
+      { status: 400, code: "QUERY_KEY_UNKNOWN" },
+      400,
+      uninspected,
+    ],
+  ] as const;
+  let turn = 0;
+  const upstream = Bun.serve({
+    ...loopback,
+    async fetch(request) {
+      const trial = trials[turn++];
+      if (!trial) return new Response(null, { status: 404 });
+      const [, method, path, body, receipt, status] = trial;
+      const url = new URL(request.url);
+      if (
+        request.method !== method ||
+        url.pathname + url.search !== path ||
+        (await request.text()) !== JSON.stringify(body)
+      )
+        return new Response(null, { status: 400 });
+      return Response.json(receipt, { status });
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch({ dispatch: { origin: upstream.url.origin } });
+    const send = requestLogFetch({
+      url: run.url,
+      key: keyA,
+      origins: { dispatch: upstream.url.origin },
+    });
+    const ids: string[] = [];
+    for (const [name, method, path, body, receipt, status] of trials) {
+      const response = await send(upstream.url.origin + path, {
+        method,
+        headers: { "content-type": "application/json", authorization, dpop: proof },
+        body: JSON.stringify(body),
+      });
+      expect(response.status, name).toBe(status);
+      expect(await response.json(), name).toEqual(receipt);
+      const id = response.headers.get("x-request-log-id");
+      assert(id, name);
+      ids.push(id);
+    }
+    const evidence = await readFile(run.log, "utf8");
+    const rows = evidenceRows(evidence).filter((row) => row.phase === "response");
+    expect(rows).toHaveLength(trials.length);
+    for (const [index, [name, , , , , , reply, item]] of trials.entries()) {
+      const row = rows.find((row) => row.id === ids[index]);
+      expect(row?.reply, name).toEqual(reply);
+      if (item) expect(row?.item, name).toBe(item);
+    }
+    expect(rows.find((row) => row.id === ids[2])?.item).toBe(questionId);
+    expect(evidence).not.toContain(requestPayload);
+    expect(evidence).not.toContain(responsePayload);
+    expect(evidence).not.toContain(queryToken);
   } finally {
     run?.cli.kill();
     await run?.cli.exited;
@@ -1938,12 +2336,22 @@ test("CLI distinguishes a request refused before forwarding from a write whose r
     run = await launch({
       dispatch: { origin: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}` },
     });
-    const path = `/dispatch/api/v1/asks/${approvalId}/answer`;
+    const path = "/dispatch/api/v2/answers";
+    const body = JSON.stringify({
+      ask: approvalId,
+      outcome: "answered",
+      expected_edited_at: null,
+      text: requestPayload,
+    });
     const placeholder = ["agent", "secrets", "placeholder", "synthetic"].join("-");
     const blocked = await fetch(run.url + path, {
-      headers: { "x-request-log-key": keyA, authorization: `Bearer ${placeholder}` },
+      headers: {
+        "content-type": "application/json",
+        "x-request-log-key": keyA,
+        authorization: `Bearer ${placeholder}`,
+      },
       method: "POST",
-      body: requestPayload,
+      body,
     });
     expect(blocked.status).toBe(502);
     expect(received).toBe(0);
@@ -1957,7 +2365,8 @@ test("CLI distinguishes a request refused before forwarding from a write whose r
     try {
       const pending = through(run.url, keyB, path, {
         method: "POST",
-        body: requestPayload,
+        headers: { "content-type": "application/json" },
+        body,
         signal: AbortSignal.timeout(2000),
       });
       await Promise.race([
@@ -2137,195 +2546,228 @@ test("CLI redacts a configured upstream proxy password embedded in a notice key"
   }
 });
 
-test("CLI records broker approval only when the per-call proxy and CA reach the source", async () => {
-  const origin = "https://dispatch.approval.test";
-  const path = `/api/v1/artifacts/${approvalId}/versions/3/reviews`;
-  const placeholder = `agent-secrets-placeholder-approve-${"B".repeat(32)}`;
-  const proxyPassword = "fixture-per-call-proxy-password";
-  const proxyBasic = btoa(`agent:${proxyPassword}`);
-  const sourceReceipt = "f510e607-cfc5-4138-a9ea-f783d75f53d2";
-  const matchingCert = join(import.meta.dir, "fixtures", "approval-fixture-cert.pem");
-  const matchingCA = await readFile(matchingCert, "utf8");
-  const mismatchedCA = await readFile(
-    join(import.meta.dir, "fixtures", "approval-untrusted-cert.pem"),
-    "utf8"
-  );
-  const body = JSON.stringify({ state: "approved", reason: requestPayload });
-  const accepted: string[] = [];
-  const source = Bun.serve({
-    ...loopback,
-    tls: {
-      cert: matchingCA,
-      key: Bun.file(join(import.meta.dir, "fixtures", "approval-fixture-key.pem")),
-    },
-    async fetch(request) {
-      if (
-        request.method !== "POST" ||
-        new URL(request.url).pathname !== path ||
-        request.headers.get("host") !== "dispatch.approval.test" ||
-        request.headers.get("authorization") !== `DPoP ${placeholder}` ||
-        [...request.headers.keys()].some((name) => name.startsWith("x-request-log-")) ||
-        request.headers.has("proxy-authorization") ||
-        request.headers.has("x-owner-proxy-judge-session") ||
-        (await request.text()) !== body
-      )
-        return new Response(null, { status: 400 });
-      accepted.push(sourceReceipt);
-      return Response.json(
-        { state: "approved" },
-        {
+test.each(["v1", "v2"] as const)(
+  "CLI records %s broker approval only when the per-call proxy and CA reach the source",
+  async (version) => {
+    const origin = "https://dispatch.approval.test";
+    const path =
+      version === "v1"
+        ? `/api/v1/artifacts/${approvalId}/versions/3/reviews`
+        : `/api/v2/artifacts/${approvalId}/reviews`;
+    const route =
+      version === "v1"
+        ? "/api/v1/artifacts/{id}/versions/{version}/reviews"
+        : "/api/v2/artifacts/{id}/reviews";
+    const placeholder = `agent-secrets-placeholder-approve-${"B".repeat(32)}`;
+    const proxyPassword = "fixture-per-call-proxy-password";
+    const proxyBasic = btoa(`agent:${proxyPassword}`);
+    const sourceReceipt = "f510e607-cfc5-4138-a9ea-f783d75f53d2";
+    const matchingCert = join(import.meta.dir, "fixtures", "approval-fixture-cert.pem");
+    const matchingCA = await readFile(matchingCert, "utf8");
+    const mismatchedCA = await readFile(
+      join(import.meta.dir, "fixtures", "approval-untrusted-cert.pem"),
+      "utf8"
+    );
+    const body = JSON.stringify({
+      state: "approved",
+      reason: requestPayload,
+      ...(version === "v2" && { version: 3 }),
+    });
+    const at = "2026-01-01T00:01:00.123456Z";
+    const receipt = {
+      id: brokerId,
+      artifact_id: approvalId,
+      ask_id: questionId,
+      state: "approved",
+      reason: responsePayload,
+      kind: "person",
+      version: 3,
+      created_at: at,
+      write_recipients: { known: true, items: [], event_ids: [51, 52] },
+    };
+    const accepted: string[] = [];
+    const source = Bun.serve({
+      ...loopback,
+      tls: {
+        cert: matchingCA,
+        key: Bun.file(join(import.meta.dir, "fixtures", "approval-fixture-key.pem")),
+      },
+      async fetch(request) {
+        if (
+          request.method !== "POST" ||
+          new URL(request.url).pathname !== path ||
+          request.headers.get("host") !== "dispatch.approval.test" ||
+          request.headers.get("authorization") !== `DPoP ${placeholder}` ||
+          [...request.headers.keys()].some((name) => name.startsWith("x-request-log-")) ||
+          request.headers.has("proxy-authorization") ||
+          request.headers.has("x-owner-proxy-judge-session") ||
+          (await request.text()) !== body
+        )
+          return new Response(null, { status: 400 });
+        accepted.push(sourceReceipt);
+        return Response.json(version === "v2" ? receipt : { state: "approved" }, {
           status: 201,
           headers: { "x-request-id": sourceReceipt },
+        });
+      },
+    });
+    const tunnels: string[] = [];
+    let authenticatedTunnels = 0;
+    const relay = createServer();
+    relay.on("connect", (request, client, head) => {
+      tunnels.push(request.url ?? "");
+      if (
+        request.url !== "dispatch.approval.test:443" ||
+        request.headers["proxy-authorization"] !== `Basic ${proxyBasic}`
+      ) {
+        client.end("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n");
+        return;
+      }
+      const socket = connect(Number(source.url.port), "127.0.0.1", () => {
+        authenticatedTunnels++;
+        client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length) socket.write(head);
+        socket.pipe(client).pipe(socket);
+      });
+      socket.on("error", () => client.destroy());
+      client.on("error", () => socket.destroy());
+      client.on("close", () => socket.destroy());
+    });
+    const listening = once(relay, "listening");
+    relay.listen(0, "127.0.0.1");
+    await listening;
+    let run: RunningRecorder | undefined;
+    try {
+      const authority = `127.0.0.1:${(relay.address() as AddressInfo).port}`;
+      const proxy = `http://agent:${proxyPassword}@${authority}`;
+      run = await launch(
+        { dispatch: { origin, proxyEnv: "FIXTURE_PROXY", caFileEnv: "FIXTURE_CA" } },
+        { timeoutMs: 2000 },
+        {
+          FIXTURE_PROXY: `http://agent:invalid-static-password@${authority}`,
+          FIXTURE_CA: matchingCert,
+          NO_PROXY: "*",
         }
       );
-    },
-  });
-  const tunnels: string[] = [];
-  let authenticatedTunnels = 0;
-  const relay = createServer();
-  relay.on("connect", (request, client, head) => {
-    tunnels.push(request.url ?? "");
-    if (
-      request.url !== "dispatch.approval.test:443" ||
-      request.headers["proxy-authorization"] !== `Basic ${proxyBasic}`
-    ) {
-      client.end("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n");
-      return;
-    }
-    const socket = connect(Number(source.url.port), "127.0.0.1", () => {
-      authenticatedTunnels++;
-      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-      if (head.length) socket.write(head);
-      socket.pipe(client).pipe(socket);
-    });
-    socket.on("error", () => client.destroy());
-    client.on("error", () => socket.destroy());
-    client.on("close", () => socket.destroy());
-  });
-  const listening = once(relay, "listening");
-  relay.listen(0, "127.0.0.1");
-  await listening;
-  let run: RunningRecorder | undefined;
-  try {
-    const authority = `127.0.0.1:${(relay.address() as AddressInfo).port}`;
-    const proxy = `http://agent:${proxyPassword}@${authority}`;
-    run = await launch(
-      { dispatch: { origin, proxyEnv: "FIXTURE_PROXY", caFileEnv: "FIXTURE_CA" } },
-      { timeoutMs: 2000 },
-      {
-        FIXTURE_PROXY: `http://agent:invalid-static-password@${authority}`,
-        FIXTURE_CA: matchingCert,
-        NO_PROXY: "*",
-      }
-    );
-    const unexpectedOrigin = "https://other.approval.test";
-    for (const trial of [
-      {
-        proxy: undefined,
-        ca: matchingCA,
-        origin,
-        status: 502,
-        tunnels: 0,
-        accepted: 0,
-        reason: "approval-transport-required",
-      },
-      {
-        proxy,
-        ca: matchingCA,
-        origin: unexpectedOrigin,
-        status: 502,
-        tunnels: 0,
-        accepted: 0,
-        reason: "upstream-origin-mismatch",
-      },
-      {
-        proxy,
-        ca: mismatchedCA,
-        origin,
-        status: 502,
-        tunnels: 1,
-        accepted: 0,
-        reason: "upstream-unavailable",
-      },
-      { proxy, ca: matchingCA, origin, status: 201, tunnels: 2, accepted: 1 },
-      {
-        proxy,
-        ca: mismatchedCA,
-        origin,
-        status: 502,
-        tunnels: 3,
-        accepted: 1,
-        reason: "upstream-unavailable",
-      },
-    ]) {
-      const send = requestLogFetch({
-        url: run.url,
-        key: keyA,
-        origins: { dispatch: trial.origin },
-      });
-      const response = await send(`${trial.origin}${path}`, {
-        method: "POST",
-        headers: {
-          authorization: `DPoP ${placeholder}`,
-          "x-owner-proxy-judge-session": firstJudge,
+      const unexpectedOrigin = "https://other.approval.test";
+      for (const trial of [
+        {
+          proxy: undefined,
+          ca: matchingCA,
+          origin,
+          status: 502,
+          tunnels: 0,
+          accepted: 0,
+          reason: "approval-transport-required",
         },
-        proxy: trial.proxy,
-        tls: { ca: trial.ca },
-        body,
-        signal: AbortSignal.timeout(4000),
-      });
-      expect(response.status).toBe(trial.status);
-      expect(tunnels).toEqual(Array(trial.tunnels).fill("dispatch.approval.test:443"));
-      expect(authenticatedTunnels).toBe(trial.tunnels);
-      expect(accepted).toEqual(Array(trial.accepted).fill(sourceReceipt));
-      const evidence = await readFile(run.log, "utf8");
-      const id = response.headers.get("x-request-log-id");
-      expect(id).toBeTruthy();
-      const rows = evidence
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-      const phases = rows.filter((row) => row.id === id);
-      expect(phases[0]).toMatchObject({
-        phase: "attempt",
-        route: "/api/v1/artifacts/{id}/versions/{version}/reviews",
-        item: approvalId,
-        revision: "3",
-        judge_session: firstJudge,
-        transport: "broker-approval",
-      });
-      if (trial.status === 201) {
-        expect(phases.at(-1)).toMatchObject({
-          phase: "response",
-          status: 201,
-          upstreamRequestId: sourceReceipt,
-        });
-      } else {
-        expect(phases.at(-1)).toMatchObject({
-          phase: "failed",
-          status: null,
-          reason: trial.reason,
-        });
-      }
-      for (const secret of [
-        placeholder,
-        proxyPassword,
-        proxyBasic,
-        matchingCA.split("\n")[1] as string,
-        mismatchedCA.split("\n")[1] as string,
-        requestPayload,
-        keyA,
+        {
+          proxy,
+          ca: matchingCA,
+          origin: unexpectedOrigin,
+          status: 502,
+          tunnels: 0,
+          accepted: 0,
+          reason: "upstream-origin-mismatch",
+        },
+        {
+          proxy,
+          ca: mismatchedCA,
+          origin,
+          status: 502,
+          tunnels: 1,
+          accepted: 0,
+          reason: "upstream-unavailable",
+        },
+        { proxy, ca: matchingCA, origin, status: 201, tunnels: 2, accepted: 1 },
+        {
+          proxy,
+          ca: mismatchedCA,
+          origin,
+          status: 502,
+          tunnels: 3,
+          accepted: 1,
+          reason: "upstream-unavailable",
+        },
       ]) {
-        expect(evidence).not.toContain(secret);
+        const send = requestLogFetch({
+          url: run.url,
+          key: keyA,
+          origins: { dispatch: trial.origin },
+        });
+        const response = await send(`${trial.origin}${path}`, {
+          method: "POST",
+          headers: {
+            authorization: `DPoP ${placeholder}`,
+            "x-owner-proxy-judge-session": firstJudge,
+          },
+          proxy: trial.proxy,
+          tls: { ca: trial.ca },
+          body,
+          signal: AbortSignal.timeout(4000),
+        });
+        expect(response.status).toBe(trial.status);
+        expect(tunnels).toEqual(Array(trial.tunnels).fill("dispatch.approval.test:443"));
+        expect(authenticatedTunnels).toBe(trial.tunnels);
+        expect(accepted).toEqual(Array(trial.accepted).fill(sourceReceipt));
+        const evidence = await readFile(run.log, "utf8");
+        const id = response.headers.get("x-request-log-id");
+        expect(id).toBeTruthy();
+        const rows = evidence
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        const phases = rows.filter((row) => row.id === id);
+        expect(phases[0]).toMatchObject({
+          phase: "attempt",
+          route,
+          item: approvalId,
+          ...(version === "v1" && { revision: "3" }),
+          judge_session: firstJudge,
+          transport: "broker-approval",
+        });
+        if (trial.status === 201) {
+          expect(phases.at(-1)).toMatchObject({
+            phase: "response",
+            status: 201,
+            upstreamRequestId: sourceReceipt,
+          });
+          if (version === "v2") {
+            expect(phases.at(-1)?.reply).toEqual({
+              schema: "dispatch-answer",
+              item: questionId,
+              at,
+              artifact_id: approvalId,
+              event_ids: ["51", "52"],
+            });
+          }
+        } else {
+          expect(phases.at(-1)).toMatchObject({
+            phase: "failed",
+            status: null,
+            reason: trial.reason,
+          });
+        }
+        for (const secret of [
+          placeholder,
+          proxyPassword,
+          proxyBasic,
+          matchingCA.split("\n")[1] as string,
+          mismatchedCA.split("\n")[1] as string,
+          requestPayload,
+          responsePayload,
+          keyA,
+        ]) {
+          expect(evidence).not.toContain(secret);
+        }
       }
+    } finally {
+      run?.cli.kill();
+      await run?.cli.exited;
+      source.stop(true);
+      relay.close();
     }
-  } finally {
-    run?.cli.kill();
-    await run?.cli.exited;
-    source.stop(true);
-    relay.close();
   }
-});
+);
 
 test("Bun sender preload refuses to start without every credentialed source origin", async () => {
   const origins = {

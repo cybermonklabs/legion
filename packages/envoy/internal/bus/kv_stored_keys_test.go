@@ -1,17 +1,21 @@
 package bus
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,6 +39,224 @@ func TestAListOfSubjectsTakesNoAnswerToAnotherRequest(t *testing.T) {
 		if _, err := decodeSubjectsPage([]byte(row.answer), "S"); !errors.Is(err, row.want) || errors.Is(err, nats.ErrStreamNotFound) && row.want == ErrOtherAnswer {
 			t.Errorf("%s: the list of S's subjects answered %v, want %v", name, err, row.want)
 		}
+	}
+}
+
+func TestTheStateOfABucketTakesNoAnswerAboutAnotherStream(t *testing.T) {
+	t.Parallel()
+	const asked, other = "kv_answer_asked", "kv_answer_other"
+	uri, _ := leaderReadBucket(t, asked)
+	leaderReadBucket(t, other)
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("STREAM.INFO", "KV_"+asked))
+	client, err := Connect([]string{relay.URL()})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	misled, err := OpenKeyValue(ctx, client.Conn, client.JS(), asked)
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
+	relay.Misdirect(0, math.MaxInt, jsAPI("STREAM.INFO", "KV_"+other))
+	if state, err := misled.ReadStreamState(ctx); !errors.Is(err, ErrOtherAnswer) || !strings.Contains(err.Error(), "KV_"+other) {
+		t.Fatalf("the read answered %+v, %v; want ErrOtherAnswer that names the other stream", state, err)
+	}
+}
+
+func TestNoReadTakesTheAnswerAboutAnotherStream(t *testing.T) {
+	t.Parallel()
+	const asked, other = "kv_read_asked", "kv_read_other"
+	uri, _ := leaderReadBucket(t, asked)
+	leaderReadBucket(t, other)
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	if err != nil {
+		t.Fatalf("create %s: %v", Stream, err)
+	}
+	t.Cleanup(owner.Close)
+	open := func(ctx context.Context, client *Client) error {
+		_, err := OpenKeyValue(ctx, client.Conn, client.JS(), asked)
+		return err
+	}
+	for name, row := range map[string]struct {
+		stream string
+		right  int
+		read   func(ctx context.Context, client *Client) error
+	}{
+		"the open of a bucket":        {stream: "KV_" + asked, read: open},
+		"the open of a second handle": {stream: "KV_" + asked, right: 1, read: open},
+		"StreamInfo of the JetStream": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := client.JS().StreamInfo(Stream, nats.Context(ctx))
+			return err
+		}},
+		"StreamEpochFromLeader": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, _, err := StreamEpochFromLeader(ctx, client.Conn, Stream)
+			return err
+		}},
+		"CIStreamInfo": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := client.CIStreamInfo(ctx, Stream)
+			return err
+		}},
+		"readStreamState": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := client.readStreamState(ctx)
+			return err
+		}},
+		"ExpiryStream": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := client.ExpiryStream(ctx)
+			return err
+		}},
+		"ServedStreamConfig": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := ServedStreamConfig(ctx, client.Conn, Stream)
+			return err
+		}},
+		"readStreamServed": {stream: Stream, read: func(ctx context.Context, client *Client) error {
+			_, err := readStreamServed(ctx, client.Conn, Stream)
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("STREAM.INFO", row.stream))
+			client := serverClient(t, relay.URL())
+			ctx := testwait.Context(t)
+			if err := row.read(ctx, client); err != nil {
+				t.Fatalf("control: the read of %s: %v", row.stream, err)
+			}
+			relay.Misdirect(row.right, math.MaxInt, jsAPI("STREAM.INFO", "KV_"+other))
+			if err := row.read(ctx, client); !errors.Is(err, ErrOtherAnswer) || !strings.Contains(err.Error(), other) {
+				t.Fatalf("the read of %s, answered with KV_%s, ended with %v; want ErrOtherAnswer that names the other stream", row.stream, other, err)
+			}
+		})
+	}
+}
+
+func TestNoReadTakesAnotherMessage(t *testing.T) {
+	t.Parallel()
+	const bucket, topic = "kv_message_asked", "notifications.agent.ses_asked"
+	const starred, literal = "notifications.dispatch.agent.*.ses_asked", "notifications.dispatch.agent.>.ses_asked"
+	uri, _ := leaderReadBucket(t, bucket)
+	answers := testnats.Connect(t, uri)
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	if _, err := owner.JS().Publish(literal, nil); err != nil {
+		t.Fatalf("publish on %s: %v", literal, err)
+	}
+	type message struct {
+		Subject  string    `json:"subject"`
+		Sequence uint64    `json:"seq"`
+		Time     time.Time `json:"time"`
+	}
+	key, anotherKey := subjectsPrefix(bucket)+"asked", subjectsPrefix(bucket)+"another"
+	inBucket := func(read func(ctx context.Context, kv KeyValue) error) func(context.Context, *Client) error {
+		return func(ctx context.Context, client *Client) error {
+			kv, err := OpenKeyValue(ctx, client.Conn, client.JS(), bucket)
+			if err != nil {
+				return err
+			}
+			return read(ctx, kv)
+		}
+	}
+	nextKey := inBucket(func(ctx context.Context, kv KeyValue) error {
+		_, err := kv.NextFromLeader(ctx, "asked", 7)
+		return err
+	})
+	next := func(ctx context.Context, client *Client) error {
+		_, err := client.NextStoredMessage(ctx, topic, 7)
+		return err
+	}
+	for name, row := range map[string]struct {
+		stream, subject string
+		answer          message
+		read            func(ctx context.Context, client *Client) error
+	}{
+		"valueFromLeader, of another key": {"KV_" + bucket, key, message{Subject: anotherKey, Sequence: 7}, inBucket(func(ctx context.Context, kv KeyValue) error {
+			_, err := kv.valueFromLeader(ctx, "asked", 0)
+			return err
+		})},
+		"valueFromLeader, before the asked number": {"KV_" + bucket, key, message{Subject: key, Sequence: 6}, inBucket(func(ctx context.Context, kv KeyValue) error {
+			_, err := kv.valueFromLeader(ctx, "asked", 7)
+			return err
+		})},
+		"NextFromLeader, of another key":             {"KV_" + bucket, key, message{Subject: anotherKey, Sequence: 7}, nextKey},
+		"NextFromLeader, before the asked number":    {"KV_" + bucket, key, message{Subject: key, Sequence: 6}, nextKey},
+		"NextStoredMessage, of another subject":      {Stream, topic, message{Subject: topic + "_other", Sequence: 7}, next},
+		"NextStoredMessage, before the asked number": {Stream, topic, message{Subject: topic, Sequence: 6}, next},
+		"NextStoredMessage under a star, whose own message has a literal > there": {Stream, literal, message{Subject: literal + "_other", Sequence: 7}, func(ctx context.Context, client *Client) error {
+			_, err := client.NextStoredMessage(ctx, starred, 7)
+			return err
+		}},
+		"LastStoredSequence under a star, whose own message has a literal > there": {Stream, literal, message{Subject: literal + "_other", Sequence: 7}, func(ctx context.Context, client *Client) error {
+			_, err := client.LastStoredSequence(ctx, starred)
+			return err
+		}},
+		"LastStoredMessage, of another subject": {Stream, topic, message{Subject: topic + "_other", Sequence: 7}, func(ctx context.Context, client *Client) error {
+			_, err := client.LastStoredMessage(ctx, topic)
+			return err
+		}},
+		"FirstStoredAfter, not above the number": {Stream, topic, message{Subject: topic, Sequence: 6}, func(ctx context.Context, client *Client) error {
+			_, _, err := client.FirstStoredAfter(ctx, 6, []string{topic})
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("STREAM.MSG.GET", row.stream))
+			client := serverClient(t, relay.URL())
+			readAnsweredWith := func(answer message) error {
+				t.Helper()
+				answer.Time = time.Unix(1, 0)
+				body, err := json.Marshal(map[string]message{"message": answer})
+				if err != nil {
+					t.Fatal(err)
+				}
+				answerer := nats.NewInbox()
+				testnats.RespondOn(t, answers, answerer, string(body))
+				relay.Misdirect(0, math.MaxInt, answerer)
+				return row.read(testwait.Context(t), client)
+			}
+			if err := readAnsweredWith(message{Subject: row.subject, Sequence: 7}); err != nil {
+				t.Fatalf("control: the read answered with its own message: %v", err)
+			}
+			if err := readAnsweredWith(row.answer); !errors.Is(err, ErrOtherAnswer) {
+				t.Fatalf("the read for message 7 of %s, answered with %d of %s, ended with %v; want ErrOtherAnswer", row.subject, row.answer.Sequence, row.answer.Subject, err)
+			}
+		})
+	}
+}
+
+func TestAMessageFromBeforeTheTimeIsPassedBy(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.agent.ses_passed_by"
+	uri, ctx := testnats.URL(t), testwait.Context(t)
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	var stored [2]StoredMessage
+	for i := range stored {
+		if _, err := owner.JS().Publish(topic, nil); err != nil {
+			t.Fatalf("publish on %s: %v", topic, err)
+		}
+		if stored[i], err = owner.LastStoredMessage(ctx, topic); err != nil {
+			t.Fatalf("read the newest message on %s: %v", topic, err)
+		}
+	}
+	early, since := stored[0], stored[1].Time
+	body, err := json.Marshal(map[string]any{"message": map[string]any{"subject": early.Subject, "seq": early.Sequence, "time": early.Time}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answerer := nats.NewInbox()
+	testnats.RespondOn(t, testnats.Connect(t, uri), answerer, string(body))
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("STREAM.MSG.GET", Stream))
+	client := serverClient(t, relay.URL())
+	relay.Misdirect(0, 1, answerer)
+	if got, err := client.FirstStoredMessageSince(ctx, topic, since); err != nil || got.Sequence != stored[1].Sequence {
+		t.Fatalf("the first message since %s, after an answer with message %d of %s, is %d (%v); want %d", since, early.Sequence, early.Time, got.Sequence, err, stored[1].Sequence)
 	}
 }
 
@@ -223,6 +445,56 @@ func TestStoredKeysListsABucketPastOnePageWhileItChanges(t *testing.T) {
 			t.Fatalf("the list asked %d times, want a step back past the removed subject", asks)
 		}
 	})
+}
+
+func TestStoredKeysGivesEachPageTheLimitOfABucketRead(t *testing.T) {
+	t.Parallel()
+	const bucket, limit = "scripted", time.Second
+	want := []string{"a", "b", "c", "d", "e"}
+	_, url := testnats.StartConfig(t, "", nil, true)
+	hub, err := nats.Connect(url)
+	if err != nil {
+		t.Fatalf("connect the server by hand: %v", err)
+	}
+	t.Cleanup(hub.Close)
+	fake, store := clocktest.New(time.Now()), newPagedStore(t, subjectsPrefix(bucket), 2, want...)
+	if _, err := hub.Subscribe(jsAPI("STREAM.INFO", "KV_"+bucket), func(request *nats.Msg) {
+		var asked struct {
+			Offset int `json:"offset"`
+		}
+		if err := json.Unmarshal(request.Data, &asked); err != nil {
+			t.Errorf("read the request %s: %v", request.Data, err)
+			return
+		}
+		fake.Advance(limit - time.Millisecond)
+		page, err := store.read(asked.Offset)
+		if err != nil {
+			t.Errorf("read the page at %d: %v", asked.Offset, err)
+			return
+		}
+		body, err := json.Marshal(page)
+		if err != nil {
+			t.Errorf("render the page at %d: %v", asked.Offset, err)
+			return
+		}
+		_ = request.Respond(body)
+	}); err != nil {
+		t.Fatalf("answer the list by hand: %v", err)
+	}
+	if err := hub.Flush(); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+	streams, err := jetstream.New(serverClient(t, url, WithClock(fake), WithBucketReadTimeout(limit)).Connection())
+	if err != nil {
+		t.Fatalf("open the jetstream context: %v", err)
+	}
+	keys, err := NewKeyValue(namedBucket{name: bucket}, nil, streams).StoredKeys(context.Background(), ">", 3)
+	if err != nil || !slices.Equal(keys, want) {
+		t.Fatalf("StoredKeys whose pages each take just under the limit = %v, %v after %d pages; want %v", keys, err, store.asks, want)
+	}
+	if store.asks < 2 {
+		t.Fatalf("the list took %d pages, want several", store.asks)
+	}
 }
 
 func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *testing.T) {

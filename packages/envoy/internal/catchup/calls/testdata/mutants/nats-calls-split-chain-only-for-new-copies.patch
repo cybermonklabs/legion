@@ -1,0 +1,14 @@
+# nats-calls-split-chain-only-for-new-copies: a split chain is not looked for where the reader brings the copies.
+# package: ./internal/catchup/calls/
+# must fail: TestAPageBesideASplitChainReadsItsStartOnce
+--- a/packages/envoy/internal/catchup/calls/losses.go
++++ b/packages/envoy/internal/catchup/calls/losses.go
+@@ -152,7 +152,7 @@
+ }
+ 
+ func (j *lossJudge) splitChain() {
+-	if len(j.Run.Entries) == 0 {
++	if len(j.Run.Entries) == 0 || j.Run.First != 0 {
+ 		return
+ 	}
+ 	first := j.Run.Entries[0]

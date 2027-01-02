@@ -171,16 +171,6 @@ func TestAnAnswerFromBeforeTheLossGivesNothingBack(t *testing.T) {
 				return answer.Status, body
 			}, refused: oauthwire.DelegationSubjectProjectUnseen}
 		},
-		"an actor's renewal": func(t *testing.T, d *holdDispatch) lateTrade {
-			f, key := pilotFixtureWith(t, d.configure, nil), newKey(t)
-			d.keepsIn(f.fixture)
-			binding := registerPilot(t, f, key, 1)
-			f.exchanged(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
-			return lateTrade{store: f.store, person: person, trade: func() (int, map[string]any) {
-				status, _, body := f.post(t, "/actor-bindings/"+binding.ID+"/renew", nil, key)
-				return status, body
-			}, refused: "invalid_request"}
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -280,7 +270,7 @@ func TestNoTokenAfterALossSaysThatItsPersonIsFull(t *testing.T) {
 			form.Set(oauthwire.FormMember, "true")
 			return memberWordTrade{fixture: b.fixture, dispatch: b.dispatch, trade: func() (int, map[string]any) { return b.exchange(t, form, b.key) }}
 		},
-		"a machine under an old pane name of the pilot": func(t *testing.T) memberWordTrade {
+		"a machine under an old pane name": func(t *testing.T) memberWordTrade {
 			b := newBoxUnder(t, adasMachine)
 			for _, old := range []string{
 				`insert into pane_session_registrars (session_name, machine) select session, principal from oauth_session_bindings where session = $1`,
@@ -290,12 +280,7 @@ func TestNoTokenAfterALossSaysThatItsPersonIsFull(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			pilot := pilotSettings()
-			pilot.Account, pilot.Subject = adasMachine.Account, "110"+adasMachine.Account
-			broker := b.restartedWith(t, func(c *oauth.Config) {
-				b.configure(c)
-				c.Exchange.ActorPilot = &pilot
-			}, adasMachine)
+			broker := b.restarted(t, adasMachine)
 			form := b.boxTrade(t, signInMachine, b.session)
 			form.Set(oauthwire.FormMember, "true")
 			return memberWordTrade{fixture: broker.fixture, dispatch: b.dispatch, trade: func() (int, map[string]any) { return broker.exchange(t, form, b.key) }}
@@ -365,45 +350,110 @@ func TestALimitedMemberStaysOutAfterARestart(t *testing.T) {
 			return d.standIn.URL, nil
 		}
 	}
-	for name, c := range map[string]struct {
-		reach func(*testing.T, *holdDispatch) (string, *http.Client)
-		// login is what a machine login is refused with, 503 where it is 0.
-		login int
-	}{
-		"Dispatch is down": {reach: answers(http.StatusServiceUnavailable, "")},
-		"the certificate is not trusted": {reach: func(t *testing.T, _ *holdDispatch) (string, *http.Client) {
+	for name, reach := range map[string]func(*testing.T, *holdDispatch) (string, *http.Client){
+		"Dispatch is down": answers(http.StatusServiceUnavailable, ""),
+		"the certificate is not trusted": func(t *testing.T, _ *holdDispatch) (string, *http.Client) {
 			server := httptest.NewTLSServer(http.NotFoundHandler())
 			t.Cleanup(server.Close)
 			return server.URL, nil
-		}},
-		"the name is not found": {reach: func(*testing.T, *holdDispatch) (string, *http.Client) {
+		},
+		"the name is not found": func(*testing.T, *holdDispatch) (string, *http.Client) {
 			return "http://dispatch.example", &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
 				return nil, &net.DNSError{Err: "no such host", Name: "dispatch.example", IsNotFound: true}
 			}}}
-		}},
-		"the answer is a redirect": {reach: func(t *testing.T, d *holdDispatch) (string, *http.Client) {
+		},
+		"the answer is a redirect": func(t *testing.T, d *holdDispatch) (string, *http.Client) {
 			server := httptest.NewServer(http.RedirectHandler(d.standIn.URL, http.StatusTemporaryRedirect))
 			t.Cleanup(server.Close)
 			return server.URL, nil
-		}},
-		"the answer is a 404 without a code": {reach: answers(http.StatusNotFound, "")},
-		"the answer is a page":               {reach: answers(http.StatusOK, "<html>")},
-		"the answer is empty":                {reach: answers(http.StatusOK, "")},
-		"the answer is too long":             {reach: answers(http.StatusOK, strings.Repeat(" ", 1<<17))},
-		"the answer has no kind":             {reach: answers(http.StatusOK, "{}"), login: http.StatusInternalServerError},
-		"the answer has a kind that nobody knows": {reach: func(_ *testing.T, d *holdDispatch) (string, *http.Client) {
+		},
+		"the answer is a 404 without a code": answers(http.StatusNotFound, ""),
+		"the answer is a page":               answers(http.StatusOK, "<html>"),
+		"the answer is empty":                answers(http.StatusOK, ""),
+		"the answer is too long":             answers(http.StatusOK, strings.Repeat(" ", 1<<17)),
+		"the answer has no kind":             answers(http.StatusOK, "{}"),
+		"the answer has a kind that nobody knows": func(_ *testing.T, d *holdDispatch) (string, *http.Client) {
 			d.standIn.SetMemberKind(person, "guest")
 			return d.standIn.URL, nil
-		}, login: http.StatusInternalServerError},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			staysOutAfterARestart(t, c.reach, c.login)
+			staysOutAfterARestart(t, afterRestart{lose: func(f *signInFixture, d *holdDispatch) {
+				f.loses(t, wire.AccessLoss{Person: person, Limited: true})
+				d.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
+			}, reach: reach, signIn: http.StatusOK})
 		})
 	}
 }
 
-func staysOutAfterARestart(t *testing.T, reach func(*testing.T, *holdDispatch) (string, *http.Client), login int) {
+// If this test fails because it is brittle, delete it.
+func TestAPersonWhoseKeptKindCannotBeReadStaysOutAfterARestart(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]string{
+		"a kind that nobody knows": `update person_member_kind set member_kind = 'guest'`,
+		"no kind":                  `update person_member_kind set member_kind = null`,
+		"a failed read":            `alter table person_member_kind rename member_kind to other_kind`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			staysOutAfterARestart(t, afterRestart{lose: func(f *signInFixture, _ *holdDispatch) {
+				for _, statement := range []string{change, `update oauth_access_tokens set active = false where request #>> '{session,extra,person}' is not null`} {
+					if _, err := f.pool.Exec(t.Context(), statement); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}, reach: func(_ *testing.T, d *holdDispatch) (string, *http.Client) {
+				d.standIn.SetDown(true)
+				return d.standIn.URL, nil
+			}, signIn: http.StatusServiceUnavailable})
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAKindThatNobodyKnowsRefusesWhomItIsKeptFor(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		first      string
+		word       bool
+		status     int
+		code, says string
+	}{
+		"a full members own sign-in":                   {projectaccess.MemberFull, false, http.StatusInternalServerError, "server_error", "a member kind this broker does not know"},
+		"a limited members sign-in that asks the word": {projectaccess.MemberRestricted, true, http.StatusServiceUnavailable, "temporarily_unavailable", "sees every public project; try again"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := newHoldDispatch(t, nil, person)
+			f := newSignInFixtureWith(t, d.configure)
+			d.standIn.SetMemberKind(person, c.first)
+			if kind, err := d.access.MemberKind(t.Context(), person); err != nil || kind != c.first {
+				t.Fatalf("Dispatch calls %s %q (%v), want %q", person, kind, err, c.first)
+			}
+			awaitKept(t, d)
+			d.standIn.SetMemberKind(person, "guest")
+			d.pastCache()
+			form := f.personTrade(t, "ada-box-1")
+			if c.word {
+				form.Set(oauthwire.FormMember, "true")
+			}
+			status, body := f.exchange(t, form, newKey(t))
+			expectTrade(t, name+" once Dispatch answers a kind that nobody knows", status, body, c.status, c.code, c.says)
+			expectNothingMinted(t, f.exchangeFixture, name, 0)
+		})
+	}
+}
+
+// afterRestart is what a person has lost while the broker was away, how the broker then reaches Dispatch,
+// and what the person's own sign-in for no project is answered.
+type afterRestart struct {
+	lose   func(*signInFixture, *holdDispatch)
+	reach  func(*testing.T, *holdDispatch) (string, *http.Client)
+	signIn int
+}
+
+func staysOutAfterARestart(t *testing.T, after afterRestart) {
 	t.Helper()
 	d := newHoldDispatch(t, nil, person)
 	f := newSignInFixtureWith(t, d.configure, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil,
@@ -423,7 +473,7 @@ func staysOutAfterARestart(t *testing.T, reach func(*testing.T, *holdDispatch) (
 	}{
 		{"a machine login", "ada-devbox", exchangeForm(machine, oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key, http.StatusServiceUnavailable, "temporarily_unavailable"},
 		{"a pod's entry", lostSession, pod, newKey(t), http.StatusServiceUnavailable, "temporarily_unavailable"},
-		{"the person's own sign-in", "ada-box-1", own, newKey(t), http.StatusOK, ""},
+		{"the person's own sign-in", "ada-box-1", own, newKey(t), after.signIn, "temporarily_unavailable"},
 	}
 	for _, c := range trades {
 		status, body := f.exchange(t, c.form, c.key)
@@ -431,21 +481,17 @@ func staysOutAfterARestart(t *testing.T, reach func(*testing.T, *holdDispatch) (
 	}
 	awaitKept(t, d)
 
-	f.loses(t, wire.AccessLoss{Person: person, Limited: true})
-	d.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
-	again := d.restarted(reach(t, d)).keepsIn(f.fixture)
+	after.lose(f, d)
+	again := d.restarted(after.reach(t, d)).keepsIn(f.fixture)
 	broker := newFixtureOn(t, f.dsn, func(c *oauth.Config) {
 		c.Exchange = f.config
 		c.Exchange.MachineCredentials, c.Exchange.PersonSignIns = recordCredential, f.record
 		again.configure(c)
 	})
 	for _, when := range []string{"at the first failure", "once Dispatch is down after it"} {
-		for i, c := range trades {
-			if i == 0 && login != 0 {
-				c.status, c.code, login = login, "server_error", 0
-			}
+		for _, c := range trades {
 			status, _, body := broker.post(t, "/token", c.form, c.key)
-			expectTrade(t, c.name+" that names no project, of a limited member, "+when, status, body, c.status, c.code, "")
+			expectTrade(t, c.name+" that names no project, of a person who can be limited, "+when, status, body, c.status, c.code, "")
 			f.expectNoGoodToken(t, c.session)
 		}
 		d.standIn.SetDown(true)

@@ -24,7 +24,12 @@ import (
 // program. PreviousSession is the session that this one replaces in the same process, or empty. Roles are the
 // roles that the host wants from the start. Presence is what the session's heartbeat says of it. The session
 // sets the two ids. It is called for each heartbeat and returns at once: while it does not, no heartbeat goes
-// out. Clock and Log are clock.Real and slog.Default where they are nil.
+// out. Clock and Log are clock.Real and slog.Default where they are nil. Mail is what the host has stored of the
+// session's own mail, and Host is a SessionMailHost then. Where it is nil, the session takes no mail of its own.
+//
+// NewerWanted is for a program of which one process at a time does the work under the session: each heartbeat
+// then asks whether a newer process of the session runs, and NewerCopy says it. ClientInstanceID is a UUID of
+// version 7 then (native.OrderedInstanceID).
 type Config struct {
 	Session          string
 	ClientInstanceID string
@@ -37,10 +42,16 @@ type Config struct {
 	Times            Times
 	Clock            clock.Clock
 	Log              *slog.Logger
+	Mail             *SessionMail
+	NewerWanted      bool
 }
 
+// ErrNoEnd says that End did not end the list of the session's topics, since a Stop or a Close came before it.
+var ErrNoEnd = errors.New("nativeclient: the session was stopped before, so its topics stay")
+
 // Session is a session of an agent on the native path: it stays present, holds the roles that its host
-// wants and gives the host their mail. It ends by End or Close alone.
+// wants, takes in its own mail where Config.Mail says so, and gives the host their mail and its own. It ends by
+// Stop, End or Close alone.
 type Session struct {
 	cfg    Config
 	clock  clock.Clock
@@ -51,11 +62,15 @@ type Session struct {
 	work   sync.WaitGroup
 	turn   chan struct{}
 	beaten chan struct{}
+	linked chan struct{}
 	said   chan struct{}
 	words  []Word
+	mail   *ownMail
 
 	sending sync.Mutex
 	modes   atomic.Pointer[[]string]
+
+	unpushed atomic.Bool
 
 	mu          sync.Mutex
 	roles       map[Role]*holder
@@ -70,12 +85,18 @@ type Session struct {
 	finished    map[*holder]bool
 	allDone     chan struct{}
 	shown       bool
+	leaving     bool
 	saidEnd     bool
+	lingering   bool
+	forGood     bool
 	openBeat    chan struct{}
 	openAtEnd   chan struct{}
 	beatRefused string
 	silentSince time.Time
+	mailUntil   time.Time
 	repairs     map[string]bool
+	lastShown   *native.Presence
+	copies      copies
 }
 
 // Start starts a session. It refuses an id that the contracts do not allow before it sends anything.
@@ -85,8 +106,17 @@ func Start(cfg Config) (*Session, error) {
 		return nil, fmt.Errorf("nativeclient: %q is not a session id of the native path", cfg.PreviousSession)
 	case cfg.ClientInstanceID == "":
 		return nil, errors.New("nativeclient: a session needs an id of its process")
+	case cfg.NewerWanted && !native.OrderedInstanceID(cfg.ClientInstanceID):
+		return nil, fmt.Errorf("nativeclient: %q is no UUID of version 7, so nobody can say which process of the session is newer", cfg.ClientInstanceID)
 	case cfg.Host == nil || cfg.Dial == nil || cfg.Presence == nil:
 		return nil, errors.New("nativeclient: a session needs a host, a dial and a presence")
+	}
+	mailHost, takesMail := cfg.Host.(SessionMailHost)
+	switch {
+	case cfg.Mail != nil && !takesMail:
+		return nil, errors.New("nativeclient: a session with mail of its own needs a SessionMailHost")
+	case cfg.Mail != nil && cfg.Mail.ListConfirmedAt.IsZero():
+		return nil, errors.New("nativeclient: a session with mail of its own needs the time since when mail can be missing")
 	}
 	if _, err := native.PresenceKey(cfg.Session, cfg.ClientInstanceID); err != nil {
 		return nil, err
@@ -97,9 +127,9 @@ func Start(cfg Config) (*Session, error) {
 		}
 	}
 	s := &Session{
-		cfg: cfg, clock: cfg.Clock, times: cfg.Times.withDefaults(), log: cfg.Log, turn: make(chan struct{}, 1), beaten: make(chan struct{}, 1), said: make(chan struct{}, 1),
+		cfg: cfg, clock: cfg.Clock, times: cfg.Times.withDefaults(), log: cfg.Log, turn: make(chan struct{}, 1), beaten: make(chan struct{}, 1), linked: make(chan struct{}, 1), said: make(chan struct{}, 1),
 		roles: map[Role]*holder{}, rights: cfg.Rights, finished: map[*holder]bool{}, allDone: make(chan struct{}), shortened: make(chan struct{}, 1), back: make(chan struct{}, 1),
-		repairs: map[string]bool{},
+		repairs: map[string]bool{}, copies: newCopies(),
 	}
 	if s.clock == nil {
 		s.clock = clock.Real()
@@ -109,6 +139,14 @@ func Start(cfg Config) (*Session, error) {
 	}
 	s.log = s.log.With("session", cfg.Session)
 	s.ctx, s.cancel = context.WithCancel(context.Background())
+	if cfg.Mail != nil {
+		s.mail = newOwnMail(s, *cfg.Mail, mailHost)
+		s.work.Go(s.mail.run)
+		s.work.Go(s.mail.serve)
+		if before := cfg.Mail.HandledBefore; before != nil {
+			s.work.Go(func() { s.mail.takesOver(before) })
+		}
+	}
 	for _, role := range cfg.Roles {
 		_ = s.Claim(role, false)
 	}
@@ -167,7 +205,10 @@ func (s *Session) holders() []*holder {
 // word only another Claim brings it back, or one that had no answer yet: WordHeld can follow WordLost.
 // After a Release or HandBack that has gone out and has no answer yet, the claim waits for that answer.
 // A held answer still counts by its epoch after a repeat has gone out. It does not end a later Claim.
-// byForce takes the role from whoever holds it at that moment. Claim fails once End or Close was called.
+// byForce takes the role from the holder that the service names once it is asked. Where it names none, the
+// claim goes softly first: a session that has got the role by then keeps it, and the host hears WordLost with
+// it. One that this session may not see is the exception, and loses the role. Claim fails once End or Close
+// was called.
 func (s *Session) Claim(role Role, byForce bool) error {
 	if err := checkRole(role); err != nil {
 		return err
@@ -225,7 +266,7 @@ func (s *Session) Status() []RoleStatus {
 
 // SetRights gives the session what a new sign-in gave it. Where the rights are other ones, the session
 // goes on over a new connection, and nothing of the old one goes over to it. Where they are the same, the
-// connection stays, and the next one signs in with the new options.
+// connection stays, and the next one signs in with the new options. It answers a WordRightsWanted in both cases.
 func (s *Session) SetRights(rights Rights) {
 	s.mu.Lock()
 	same := rights.Context == s.rights.Context && rights.Authority == s.rights.Authority
@@ -236,11 +277,34 @@ func (s *Session) SetRights(rights Rights) {
 			h.row.stop()
 			h.post(h.changesRights)
 		}
+		if s.mail != nil {
+			s.mail.cut(s.changes)
+		}
 	}
 	s.mu.Unlock()
-	if !same {
+	switch {
+	case !same:
 		s.nudge()
+	case s.mail != nil:
+		s.mail.renewed(rights)
 	}
+}
+
+// Change hands on changes of topics that the host has stored, in the order in which it has stored them. A change
+// whose id the session has already is passed over, and a session without Config.Mail takes none.
+func (s *Session) Change(changes ...TopicChange) {
+	if s.mail != nil {
+		changes = slices.Clone(changes)
+		s.mail.post(func() { s.mail.changes(changes) })
+	}
+}
+
+// MailStatus is how the session's own mail stands, the zero value for a session without Config.Mail.
+func (s *Session) MailStatus() SessionMailStatus {
+	if s.mail == nil {
+		return SessionMailStatus{}
+	}
+	return s.mail.status()
 }
 
 func (s *Session) tell(w Word) {
@@ -298,13 +362,21 @@ func (s *Session) present() (Rights, int) {
 }
 
 func (s *Session) stayConnected() {
-	tries, given := 0, true
+	tries, slow, given := 0, 0, true
+	told := map[string]bool{}
 	for s.ctx.Err() == nil {
+		select {
+		case <-s.turn:
+		default:
+		}
 		rights, change := s.present()
 		if has := rights.Context != ""; has != given {
 			given = has
 			for _, h := range s.holders() {
 				h.post(func() { h.given(has) })
+			}
+			if s.mail != nil {
+				s.mail.post(func() { s.mail.given(has) })
 			}
 			if !has {
 				s.log.Error("the session has no rights, so none of its roles gets mail")
@@ -317,8 +389,7 @@ func (s *Session) stayConnected() {
 		}
 		lost := make(chan error, 1)
 		l := &link{s: s, rights: rights, change: change, failures: map[string]bool{}}
-		ctx, cancel := s.clock.WithTimeout(s.ctx, s.times.Dial)
-		conn, err := s.cfg.Dial(ctx, rights, Events{
+		events := Events{
 			Push: s.pushed,
 			Lost: func(err error) {
 				select {
@@ -327,16 +398,38 @@ func (s *Session) stayConnected() {
 				}
 			},
 			Failed: func(err error) { l.warnOnce("NATS reports an error", err) },
-		})
+		}
+		if s.mail != nil {
+			events.Live = func(header nats.Header, body []byte) {
+				s.mail.post(func() { s.mail.arrives(liveText{l, header, body}) })
+			}
+		}
+		ctx, cancel := s.clock.WithTimeout(s.ctx, s.times.Dial)
+		conn, err := s.cfg.Dial(ctx, rights, events)
 		cancel()
+		if errors.Is(err, ErrOldPath) {
+			s.leavesThePath()
+			return
+		}
 		if err != nil {
 			if s.ctx.Err() == nil {
 				s.log.Warn("the session cannot connect", "error", err)
+			}
+			if word, once := refusedBy(err); once != "" {
+				if !told[once] {
+					told[once] = true
+					s.tell(word)
+				}
+				s.await(nil, s.spread(doubled(s.times.Repeat, slow, s.times.RepeatMost)))
+				slow++
+				continue
 			}
 			s.await(nil, s.quickWait(tries))
 			tries++
 			continue
 		}
+		slow = 0
+		clear(told)
 		l.conn = conn
 		began, broken := s.clock.Now(), false
 		s.up(l)
@@ -359,6 +452,34 @@ func (s *Session) stayConnected() {
 			tries++
 		}
 	}
+}
+
+func refusedBy(err error) (word Word, once string) {
+	if held, is := errors.AsType[*ListHeldError](err); is {
+		return Word{Kind: WordSignInRefused, Reason: held.reason()}, string(WordSignInRefused)
+	}
+	if !errors.Is(err, ErrPathUnknown) {
+		return Word{}, ""
+	}
+	word.Kind = WordPathUnknown
+	if unknown, is := errors.AsType[*PathUnknownError](err); is {
+		word.Reason = unknown.Reason
+	}
+	return word, string(word.Kind) + " " + word.Reason
+}
+
+func (s *Session) leavesThePath() {
+	s.log.Info("the session is on the old path, so it opens no connection any more")
+	for _, h := range s.holders() {
+		h.post(func() { h.given(false) })
+	}
+	if s.mail != nil {
+		s.mail.post(func() {
+			s.mail.given(false)
+			s.mail.isOnOldPath = true
+		})
+	}
+	s.tell(Word{Kind: WordOldPath})
 }
 
 func (s *Session) await(lost <-chan error, d time.Duration) (err error, broken bool) {
@@ -386,9 +507,18 @@ func (s *Session) quickWait(tries int) time.Duration {
 func (s *Session) up(l *link) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	l.stop = cancel
-	sent := make(chan struct{})
-	l.work.Go(func() { s.beat(ctx, l, sent) })
-	<-sent
+	isUp := make(chan struct{})
+	l.work.Go(func() {
+		s.beat(ctx, l, sync.OnceFunc(func() {
+			s.connects(l)
+			close(isUp)
+		}))
+	})
+	<-isUp
+	l.work.Go(func() { s.tick(ctx) })
+}
+
+func (s *Session) connects(l *link) {
 	s.mu.Lock()
 	s.link = l
 	holders := make([]*holder, 0, len(s.roles))
@@ -403,6 +533,10 @@ func (s *Session) up(l *link) {
 		s.rolesUntil = until
 	}
 	s.mu.Unlock()
+	select {
+	case s.linked <- struct{}{}:
+	default:
+	}
 	for _, h := range holders {
 		h.post(func() { h.connected(l, until) })
 	}
@@ -412,7 +546,9 @@ func (s *Session) up(l *link) {
 		default:
 		}
 	}
-	l.work.Go(func() { s.tick(ctx) })
+	if s.mail != nil {
+		s.mail.post(func() { s.mail.connected(l) })
+	}
 }
 
 func (s *Session) down(l *link, lasted bool) {
@@ -423,6 +559,9 @@ func (s *Session) down(l *link, lasted bool) {
 	for _, h := range s.holders() {
 		h.row.stop()
 		h.post(func() { h.disconnected(lasted) })
+	}
+	if s.mail != nil {
+		s.mail.post(s.mail.disconnected)
 	}
 	l.conn.Close()
 	l.work.Wait()
@@ -454,10 +593,10 @@ func (s *Session) roleEnded(h *holder) {
 	}
 }
 
-// End ends the session in order. It starts no item any more, waits for the host's answers to those that
+// Stop stops the program in order. It starts no item any more, waits for the host's answers to those that
 // it has and for their receipts, and says goodbye. It releases a role that the host has given up or that the
 // rights refuse, and an epoch that has come back with a restore. A later session of the agent takes the others over
-// at once.
+// at once. The topics of the session's own mail stay, so that mail waits for its next program.
 //
 // A claim that went out and has no answer can still win. So where something is owed, or the host has given the
 // role up, it asks the service who has the role until such a claim is settled, and gives up what one wins.
@@ -471,21 +610,48 @@ func (s *Session) roleEnded(h *holder) {
 // It ends in Close, so no method of the host may call it, and one that does not return holds it up beyond every
 // bound.
 //
-// A second End waits for the first one, or cuts it off when its own ctx is cancelled. A sooner deadline of its
+// A second Stop or End waits for the first one, or cuts it off when its own ctx is cancelled. A sooner deadline of its
 // ctx shortens the first one, and the goodbye keeps its share of what is left. A later one changes nothing.
-func (s *Session) End(ctx context.Context) {
+func (s *Session) Stop(ctx context.Context) { s.ends(ctx, false, false) }
+
+// End ends the session for good: it does what Stop does, and ends the list of the session's topics too, so the
+// service keeps no mail for it any more. For a session without Config.Mail the two are the same. During and
+// after a Stop, and after a Close, it ends no list and says ErrNoEnd: the host then starts the session again and
+// calls End.
+//
+// A nil does not say that the list has ended. It still stands where no try of its end was answered in time, for
+// example if no connection came, and the service then goes on keeping mail for it.
+func (s *Session) End(ctx context.Context) error {
+	s.ends(ctx, true, false)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mail != nil && !s.forGood {
+		return ErrNoEnd
+	}
+	return nil
+}
+
+func (s *Session) ends(ctx context.Context, forGood, handsOver bool) {
 	now, wait, farewell := s.clock.Now(), s.times.End, s.times.Farewell
+	if handsOver {
+		wait, farewell = min(wait, handOverWait), min(farewell, handOverEnds)
+	}
 	by, named := ctx.Deadline()
 	if named {
 		left := by.Sub(now)
 		farewell = min(farewell, left/2)
-		wait = left - farewell
+		if wait = left - farewell; handsOver {
+			wait = min(wait, handOverWait)
+		}
 	}
 	until := now.Add(wait)
 	by = until.Add(farewell)
 	s.mu.Lock()
 	first := !s.ending
 	shorter := !first && named && by.Before(s.endsBy)
+	if first {
+		s.forGood = forGood && s.ctx.Err() == nil
+	}
 	if first || shorter {
 		if first || until.Before(s.rolesUntil) {
 			s.rolesUntil = until
@@ -494,10 +660,24 @@ func (s *Session) End(ctx context.Context) {
 	}
 	none := len(s.roles) == 0
 	s.mu.Unlock()
-	defer s.Close()
+	isLate := false
+	defer func() {
+		if !isLate {
+			s.Close()
+		}
+	}()
 	if first || shorter {
+		bound := wait + farewell
 		for _, h := range s.holders() {
-			h.post(func() { h.finish(until, wait+farewell) })
+			h.post(func() { h.finish(until, bound) })
+		}
+	}
+	if s.mail != nil {
+		switch {
+		case first:
+			s.mail.finish(forGood, !none, handsOver)
+		case shorter:
+			s.mail.endsSooner()
 		}
 	}
 	if !first {
@@ -516,7 +696,48 @@ func (s *Session) End(ctx context.Context) {
 	if !none {
 		s.waitForTheRoles(ctx)
 	}
-	s.farewell(ctx, farewell)
+	if s.mail != nil {
+		farewell = s.endsTheMail(ctx, farewell, named && !handsOver)
+	}
+	isGone := s.farewell(ctx, farewell)
+	if s.mail == nil || !forGood {
+		return
+	}
+	s.within(ctx, &s.endsBy, s.mail.over)
+	if !handsOver {
+		return
+	}
+	s.awaitsIDs(ctx, now)
+	if _, isOver := s.mail.lateLists(); s.ctx.Err() == nil && (!isGone || !isOver) {
+		isLate = true
+		go s.lingers(isGone)
+	}
+}
+
+func (s *Session) endsTheMail(ctx context.Context, farewell time.Duration, isNamed bool) (share time.Duration) {
+	s.mail.rolesAreThrough()
+	s.within(ctx, &s.rolesUntil, s.mail.ready)
+	s.leaves()
+	if isNamed {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.endsBy.Sub(s.clock.Now())
+	}
+	return farewell
+}
+
+func (s *Session) leaves() {
+	s.sending.Lock()
+	defer s.sending.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.leaving, s.saidEnd = true, s.saidEnd || !s.shown || len(s.finished) == len(s.roles)
+}
+
+func (s *Session) endBounds() (until time.Time, share time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rolesUntil, s.endsBy.Sub(s.rolesUntil)
 }
 
 func (s *Session) waitForTheRoles(ctx context.Context) {
@@ -600,13 +821,27 @@ func (l *link) call(verb string, body []byte) (Pending, error) {
 	if err != nil {
 		return nil, err
 	}
+	return l.send(subject, newRequestID(), body, func() bool {
+		return l.s.saidEnd || l.s.ending && verb == native.RoleCallVerbClaim
+	})
+}
+
+func (l *link) sessionCall(verb, id string, body []byte, isEnd bool) (Pending, error) {
+	subject, err := native.SessionServiceSubject(verb, l.s.cfg.Session, l.rights.Context)
+	if err != nil {
+		return nil, err
+	}
+	return l.send(subject, id, body, func() bool { return l.s.saidEnd && !isEnd })
+}
+
+func (l *link) send(subject, id string, body []byte, isLate func() bool) (Pending, error) {
 	l.s.sending.Lock()
 	defer l.s.sending.Unlock()
 	l.s.mu.Lock()
-	over := l.s.saidEnd || l.change != l.s.changes || l.s.ending && verb == native.RoleCallVerbClaim
+	over := isLate() || l.change != l.s.changes
 	l.s.mu.Unlock()
 	if over {
 		return nil, errOver
 	}
-	return l.conn.Send(subject, nats.Header{native.RoleAuthorityHeader: {l.rights.Authority}}, body, newRequestID())
+	return l.conn.Send(subject, nats.Header{native.RoleAuthorityHeader: {l.rights.Authority}}, body, id)
 }

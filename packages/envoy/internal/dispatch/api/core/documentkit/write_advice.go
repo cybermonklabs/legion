@@ -15,7 +15,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -44,11 +43,7 @@ func (e *adviceQueryError) Unwrap() error {
 
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
 
-var cadenceRecordLineForms = []string{
-	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at ` + commitid.EitherCasePattern() + `$`,
-}
-
-var cadenceRecordLinePattern = regexp.MustCompile(strings.Join(cadenceRecordLineForms, "|"))
+var cadenceRecordLinePattern = regexp.MustCompile(strings.Join(store.CadenceRecordLineForms, "|"))
 
 func IsCadenceRecord(body string) bool {
 	firstLine, _, _ := strings.Cut(body, "\n")
@@ -61,11 +56,18 @@ var sessionWritesSinceHumanQuery = `
 		where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
 		  and type in (` + store.QuoteLiterals(sessionWriteTypes) + `)
 		  and (type <> 'comment.created' or not coalesce(
-			split_part(payload->>'body', E'\n', 1) ~ any(array[` + store.QuoteLiterals(cadenceRecordLineForms) + `]), false
+			split_part(payload->>'body', E'\n', 1) ~ any(array[` + store.QuoteLiterals(store.CadenceRecordLineForms) + `]), false
 		  ))
-		  and id > (
-			select coalesce(max(id), 0) from events
-			where issue_key = $1 and actor->>'kind' = 'user'
+		  and id > greatest(
+			(select coalesce(max(id), 0) from events
+			where issue_key = $1 and actor->>'kind' = 'user'),
+			(select coalesce(max(reminder.id), 0)
+			from check_ins ci cross join lateral (
+				select id from events
+				where type = 'check_in.reminded' and payload->>'check_in_id' = ci.id::text
+				  and payload->>'session_id' = $2 and id > ci.event_id_before_creation
+				order by (payload->>'inserted_at') collate "C" desc, id desc limit 1
+			) reminder where ci.issue_key = $1)
 		  )
 		order by id desc
 		limit ` + strconv.Itoa(contracts.SessionWritesSinceHumanMax) + `

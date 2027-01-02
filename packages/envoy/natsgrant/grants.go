@@ -7,7 +7,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonAccount string) (map[string]Permissions, error) {
+// Grants is every grant this package builds, keyed by the call that builds it. storeWords are the
+// words of the store accounts (natslayout.StoreAccountWords) and jetStreamWord the word of the one
+// that holds the notification stream (natslayout.AccountWord of JETSTREAM), which this package
+// cannot call, since natslayout imports it. The wake-advisories subscriber's grant enrolls every
+// wake reader of projects (WakeReaders).
+func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStreamWord, daemonAccount string) (map[string]Permissions, error) {
 	session, err := Session(sessionID)
 	if err != nil {
 		return nil, err
@@ -25,6 +30,10 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 	if err != nil {
 		return nil, err
 	}
+	program, err := Program(sessionID, contextID)
+	if err != nil {
+		return nil, err
+	}
 	list := strings.Join(projects, ", ")
 	grants := map[string]Permissions{
 		"SessionPattern()":    SessionPattern(),
@@ -36,6 +45,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		"StepDown()":          StepDown(),
 		"OSSVFind()":          OSSVFind(),
 		"OSSVFindConsumers()": OSSVFindConsumers(),
+		"SessionWatch()":      SessionWatch(),
 		"Topology()":          Topology(),
 		"Fanout()":            Fanout(),
 		"FanoutAnswer()":      FanoutAnswer(),
@@ -63,18 +73,29 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 
 		"HeldClientsOperator()":              HeldClientsOperator(),
 		"OperatorHeldIn(" + bus.Stream + ")": OperatorHeldIn([]string{bus.Stream}),
+		"OperatorReleasedIn(released)":       OperatorReleasedIn(RoleServiceStores()),
 		"WithFlowControlDeny(HoldProbe())":   WithFlowControlDeny(HoldProbe()),
 		"WithRoleLeaseKeyDeny(HoldProbe())":  WithRoleLeaseKeyDeny(HoldProbe()),
 	}
 	grants["Session("+sessionID+")"] = session
 	grants["RoleSession("+sessionID+", "+contextID+")"] = roleSession
 	grants["NativeSession("+sessionID+", "+contextID+")"] = nativeSession
+	grants["Program("+sessionID+", "+contextID+")"] = program
 	grants["ProofFrontier("+list+")"] = frontier
 	scoped, err := WithinProjects(Daemon(), projects, daemonAccount)
 	if err != nil {
 		return nil, err
 	}
 	grants["WithinProjects(Daemon(), "+list+", "+daemonAccount+")"] = scoped
+	readers, err := WakeReaders(projects)
+	if err != nil {
+		return nil, err
+	}
+	wakes, err := WakeAdvisories(jetStreamWord, readers)
+	if err != nil {
+		return nil, err
+	}
+	grants["WakeAdvisories("+jetStreamWord+", "+strings.Join(readers, ", ")+")"] = wakes
 	for _, phase := range OperatorPhases() {
 		grants[operatorBuilder(phase)] = Operator(phase)
 	}

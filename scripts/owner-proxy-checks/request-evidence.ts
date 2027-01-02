@@ -1,10 +1,18 @@
 import { IDEMPOTENCY_KEY_PATTERN } from "../../packages/contracts/src/dispatch-api-limits";
 import { ISSUE_KEY_PATTERN } from "../../packages/contracts/src/dispatch-block-ref";
-import { time } from "./record-model";
+import { type Row, time } from "./record-model";
 
 export type Service = "dispatch" | "github" | "broker";
 
-export const dispatchAnswerRoutes = ["/api/v1/asks/{id}/answer", "/api/v2/asks/{id}/answer"];
+const dispatchAnswersRoute = "/api/v2/answers";
+const dispatchAskStateRoute = "/api/v2/asks/{id}/state";
+export const dispatchArtifactReviewRoute = "/api/v2/artifacts/{id}/reviews";
+const historicalDispatchAnswerRoute = "/api/v1/asks/{id}/answer";
+type DispatchAnswerOutcome = "answered" | "approved" | "changes_requested";
+interface DispatchAnswerRequest {
+  item: string;
+  outcome: DispatchAnswerOutcome;
+}
 export const githubReviewRoute = "/repos/{repository}/pulls/{number}/reviews";
 export const githubPendingDeploymentsRoute =
   "/repos/{repository}/actions/runs/{id}/pending_deployments";
@@ -115,6 +123,127 @@ function id(value: unknown) {
   if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return String(value);
 }
 
+function dispatchUUID(value: unknown) {
+  if (typeof value !== "string") return;
+  const lower = value.toLowerCase();
+  if (uuid.test(lower)) return lower;
+  if (/^[0-9a-f]{32}$/.test(lower)) {
+    return `${lower.slice(0, 8)}-${lower.slice(8, 12)}-${lower.slice(12, 16)}-${lower.slice(16, 20)}-${lower.slice(20)}`;
+  }
+  const wrapped = /^(?:urn:uuid:([0-9a-f-]+)|\{([0-9a-f-]+)\})$/.exec(lower);
+  const unwrapped = wrapped?.[1] ?? wrapped?.[2];
+  if (unwrapped && uuid.test(unwrapped)) return unwrapped;
+}
+
+function dispatchPathTarget(segment: string) {
+  try {
+    const value = decodeURIComponent(segment).toLowerCase();
+    const full = dispatchUUID(value);
+    if (full) return full;
+    const template = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx";
+    if (
+      /^[0-9a-f][0-9a-f-]{7,34}$/.test(value) &&
+      [...value].every((char, index) => (char === "-") === (template[index] === "-"))
+    ) {
+      return value;
+    }
+  } catch {
+    return;
+  }
+}
+
+export function isDispatchAnswerRoute(route: unknown) {
+  return (
+    route === dispatchAnswersRoute ||
+    route === dispatchAskStateRoute ||
+    route === dispatchArtifactReviewRoute
+  );
+}
+
+export function dispatchAnswerStatus(route: unknown, method: unknown) {
+  if (route === dispatchAskStateRoute && method === "PUT") return 200;
+  if (
+    (route === dispatchAnswersRoute || route === dispatchArtifactReviewRoute) &&
+    method === "POST"
+  )
+    return 201;
+}
+
+export function dispatchAnswerRequest(
+  route: Route,
+  body: ArrayBuffer | undefined
+): DispatchAnswerRequest | undefined {
+  if (!body?.byteLength) return;
+  try {
+    const root = object(JSON.parse(new TextDecoder().decode(body)));
+    if (route.path === dispatchAskStateRoute && route.item && root?.state === "answered") {
+      return { item: route.item, outcome: "answered" };
+    }
+    if (
+      route.path === dispatchArtifactReviewRoute &&
+      route.item &&
+      typeof root?.state === "string"
+    ) {
+      const outcome = root.state.trim();
+      if (outcome === "approved" || outcome === "changes_requested") {
+        return { item: route.item, outcome };
+      }
+    }
+    if (route.path === dispatchAnswersRoute) {
+      const item = dispatchUUID(root?.ask);
+      const outcome = root?.outcome;
+      if (
+        item &&
+        (outcome === "answered" || outcome === "approved" || outcome === "changes_requested")
+      ) {
+        return { item, outcome };
+      }
+    }
+  } catch {
+    return;
+  }
+}
+
+export function isRecordedDispatchAnswer(request: Row) {
+  if (request.phase !== "response" || request.service !== "dispatch") return false;
+  if (request.route === historicalDispatchAnswerRoute) {
+    return (
+      request.method === "POST" &&
+      typeof request.status === "number" &&
+      request.status >= 200 &&
+      request.status < 300 &&
+      (request.idempotency_replayed === undefined || request.idempotency_replayed === false)
+    );
+  }
+  const status = dispatchAnswerStatus(request.route, request.method);
+  const reply = object(request.reply);
+  const eventIds = reply?.event_ids;
+  return (
+    status !== undefined &&
+    request.status === status &&
+    request.idempotency_replayed === false &&
+    reply?.schema === "dispatch-answer" &&
+    Array.isArray(eventIds) &&
+    eventIds.some((value) => typeof value === "string" && value !== "0" && decimal.test(value))
+  );
+}
+
+export function dispatchAnswerMatchesEvent(route: unknown, reply: Row, event: string) {
+  return (
+    route === historicalDispatchAnswerRoute ||
+    (Array.isArray(reply.event_ids) && reply.event_ids.includes(event))
+  );
+}
+
+export function dispatchAnswerRequestItem(request: Row, reply: Row) {
+  if (request.route === dispatchArtifactReviewRoute) {
+    const artifact = dispatchUUID(request.item);
+    if (artifact && artifact === reply.artifact_id) return dispatchUUID(reply.item);
+    return;
+  }
+  return typeof request.item === "string" ? request.item : undefined;
+}
+
 function kind(value: unknown) {
   if (value === "approval" || value === "question" || value === "ask") return value;
   return "unknown";
@@ -157,6 +286,7 @@ const dispatchCredentialEndpoints = new Set([
   "/api/v2/me/agent-tokens",
   "/api/v2/me/github-account",
   "/api/v2/settings/credential-broker",
+  "/api/v2/snippets",
 ]);
 
 const dispatchCredentialIdRoutes = [
@@ -181,6 +311,7 @@ const brokerCredentialPaths = new Set([
   "/v1/github/app-operations",
   "/v1/grant-log",
   "/v1/grants",
+  "/v1/groups",
   "/v1/launcher-credentials",
   "/v1/launcher-credentials/token",
   "/v1/machine-logins/lookup",
@@ -199,6 +330,7 @@ const brokerCredentialPaths = new Set([
   "/v1/operator/grants",
   "/v1/operator/machines",
   "/v1/pending",
+  "/v1/pending/count",
   "/v1/person-signins",
   "/v1/person-subjects/revoke",
   "/v1/requests",
@@ -252,6 +384,13 @@ export function routeFor(
     const credential = dispatchCredentialRoute(path);
     if (credential) return credential;
     const normalized = pathLiterals(path);
+    if (normalized === dispatchAnswersRoute) return { path: dispatchAnswersRoute };
+    const askState = /^\/api\/v2\/asks\/([^/]+)\/state$/.exec(normalized);
+    if (askState) return { path: dispatchAskStateRoute, item: dispatchPathTarget(askState[1]) };
+    const artifactReview = /^\/api\/v2\/artifacts\/([^/]+)\/reviews$/.exec(normalized);
+    if (artifactReview) {
+      return { path: dispatchArtifactReviewRoute, item: dispatchPathTarget(artifactReview[1]) };
+    }
     if (normalized === dispatchInboxV2Route)
       return { path: dispatchInboxV2Route, queryProjection: "dispatch-filters" };
     const issueNotice =
@@ -282,11 +421,11 @@ export function routeFor(
         item: id(event[1]),
         queryProjection: "dispatch-filters",
       };
-    const ask = /^\/api\/(v[12])\/asks\/([^/]+)(\/answer)?$/.exec(path);
+    const ask = /^\/api\/v2\/asks\/([^/]+)$/.exec(normalized);
     if (ask)
       return {
-        path: `/api/${ask[1]}/asks/{id}${ask[3] ?? ""}`,
-        item: id(ask[2]),
+        path: "/api/v2/asks/{id}",
+        item: id(ask[1]),
         queryProjection: "dispatch-filters",
       };
     const artifact =
@@ -458,17 +597,24 @@ export function replyId(service: Service, headers: Headers) {
     return requestId;
 }
 
-export function recordsBody(service: Service, path: string, status: number) {
+export function recordsBody(
+  service: Service,
+  path: string,
+  status: number,
+  answerWriteStatus: number | undefined
+) {
   if (status < 200 || status >= 300) return false;
   if (service === "dispatch")
-    return [
-      "/api/v1/inbox",
-      dispatchInboxV2Route,
-      "/api/v1/events/log",
-      "/api/v2/events",
-      "/api/v2/events/{id}",
-      ...dispatchAnswerRoutes,
-    ].includes(path);
+    return (
+      status === answerWriteStatus ||
+      [
+        "/api/v1/inbox",
+        dispatchInboxV2Route,
+        "/api/v1/events/log",
+        "/api/v2/events",
+        "/api/v2/events/{id}",
+      ].includes(path)
+    );
   if (service === "broker") return path === "/v1/requests" || path === "/v1/requests/{id}";
   return (
     path === "/search/issues" ||
@@ -510,29 +656,51 @@ function inboxV2Reply(root: Record<string, unknown> | undefined, shape: string |
   };
 }
 
+function dispatchAnswerReply(path: string, root: Row | undefined, request: DispatchAnswerRequest) {
+  const stateWrite = path === dispatchAskStateRoute;
+  const artifactReview = path === dispatchArtifactReviewRoute;
+  const item = dispatchUUID(stateWrite ? root?.id : root?.ask_id);
+  const artifact = artifactReview ? dispatchUUID(root?.artifact_id) : undefined;
+  const requestItem = artifactReview ? artifact : item;
+  const outcome = stateWrite || artifactReview ? root?.state : root?.outcome;
+  if (!item || !requestItem?.startsWith(request.item) || outcome !== request.outcome) {
+    return { schema: "unexpected" };
+  }
+  const ids = object(root?.write_recipients)?.event_ids;
+  if (!Array.isArray(ids)) return { schema: "unexpected" };
+  const eventIds = ids
+    .filter((value) => typeof value === "number" && Number.isSafeInteger(value) && value > 0)
+    .map(String);
+  if (!eventIds.length) return { schema: "unexpected" };
+  try {
+    return {
+      schema: "dispatch-answer",
+      requestItem,
+      item,
+      at: time(
+        stateWrite ? object(root?.answer)?.at : root?.created_at,
+        "Dispatch answer receipt time"
+      ),
+      ...(artifact && { artifact_id: artifact }),
+      event_ids: eventIds,
+    };
+  } catch {
+    return { schema: "unexpected" };
+  }
+}
+
 export function projectReply(
   service: Service,
   path: string,
   value: unknown,
   names: EvidenceNames,
-  inboxShape: string | undefined
+  inboxShape: string | undefined,
+  answerRequest?: DispatchAnswerRequest
 ) {
   const root = object(value);
   const items = Array.isArray(value) ? value : Array.isArray(root?.items) ? root.items : undefined;
-  if (service === "dispatch" && dispatchAnswerRoutes.includes(path)) {
-    const item = id(root?.id);
-    if (item) {
-      try {
-        return {
-          schema: "dispatch-answer",
-          item,
-          at: time(object(root?.answer)?.at, "Dispatch answer receipt time"),
-        };
-      } catch {
-        return { schema: "unexpected" };
-      }
-    }
-    return { schema: "unexpected" };
+  if (service === "dispatch" && answerRequest !== undefined) {
+    return dispatchAnswerReply(path, root, answerRequest);
   }
   if (service === "dispatch" && path === dispatchInboxV2Route)
     return inboxV2Reply(root, inboxShape);

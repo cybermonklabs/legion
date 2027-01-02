@@ -25,6 +25,7 @@ type roleCommand struct {
 	Directory  string
 	Stdout     io.Writer
 	Stderr     io.Writer
+	Leave      <-chan struct{}
 }
 
 const roleCommandDrain = 2 * time.Second
@@ -179,6 +180,9 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		switch {
 		case reported != nil:
 			return exitedRoleCommand(command, exitOfStatus(*reported, generation))
+		case process.cmd.ProcessState != nil && process.cmd.ProcessState.Exited() &&
+			process.cmd.ProcessState.ExitCode() == RoleInitMissingCheckoutExit:
+			return exitedRoleCommand(command, shimwire.LauncherExit{Generation: generation, Code: shimwire.LauncherExitMissingCheckout})
 		case waitErr != nil:
 			return fmt.Errorf("%s for role %s: %w", command.Argv[0], m.role, waitErr)
 		}
@@ -218,6 +222,15 @@ func (m *manager) runInGroup(ctx context.Context, command roleCommand) error {
 	}
 	defer started()
 	group := cmd.Process.Pid
+	ended := make(chan struct{})
+	defer close(ended)
+	go func() {
+		select {
+		case <-command.Leave:
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+		case <-ended:
+		}
+	}()
 	return m.awaitRoleCommand(ctx, command, func() error {
 		waitErr := waitForGroup(cmd)
 		if waitErr == nil {
@@ -292,6 +305,9 @@ func (m *manager) awaitRoleCommand(ctx context.Context, command roleCommand, wai
 	go func() { done <- wait() }()
 	select {
 	case err := <-done:
+		if err != nil && ctx.Err() != nil && !errors.Is(err, errCommandLeft) {
+			return ctx.Err()
+		}
 		return err
 	case <-ctx.Done():
 	}

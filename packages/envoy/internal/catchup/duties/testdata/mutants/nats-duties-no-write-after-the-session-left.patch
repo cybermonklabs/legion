@@ -4,13 +4,13 @@
 # must fail: TestASessionStartsAgainWithTheTopicsThatItFollowed
 --- a/packages/envoy/internal/catchup/duties/renewal.go
 +++ b/packages/envoy/internal/catchup/duties/renewal.go
-@@ -176,6 +176,9 @@
- 	if err != nil {
- 		here = lists.Attendance{Present: true}
- 	}
-+	if !here.Present {
-+		return false, nil
+@@ -186,6 +186,9 @@
+ func renewOne(ctx context.Context, c clock.Clock, k renewer, seen lists.Seen, store *stores.Store, session string, replaced bool) (lists.Outcome, error) {
+ 	ctx, cancel := clock.WithShownTimeout(c, ctx, stepLimit)
+ 	defer cancel()
++	if here, err := seen(ctx, session); err == nil && !here.Present {
++		return lists.Outcome{}, nil
 +	}
- 	here.Replaced = replaced
- 	return k.Renew(ctx, store, session, here)
+ 	return k.Renew(ctx, store, session, seen, replaced)
  }
+ 

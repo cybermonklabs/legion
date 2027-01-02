@@ -22,13 +22,25 @@ const receipt = {
   phase: "response",
   service: "dispatch",
   method: "POST",
-  status: 200,
+  status: 201,
   idempotency_replayed: false,
-  route: "/api/v1/asks/{id}/answer",
+  route: "/api/v2/answers",
   item,
   credential,
   judge_session: judge,
-  reply: { schema: "dispatch-answer", item, at: answerAt },
+  reply: { schema: "dispatch-answer", item, at: answerAt, event_ids: ["51"] },
+};
+const stateReceipt = {
+  ...receipt,
+  route: "/api/v2/asks/{id}/state",
+  method: "PUT",
+  status: 200,
+};
+const artifactReceipt = {
+  ...receipt,
+  route: "/api/v2/artifacts/{id}/reviews",
+  item: grantId,
+  reply: { ...receipt.reply, artifact_id: grantId, event_ids: ["51", "52"] },
 };
 const release = {
   id: 42,
@@ -76,6 +88,83 @@ interface Case {
 const cases: Case[] = [
   { name: "broker release and unique answer receipt", want: "proxy" },
   { name: "source omits the session field", sourceSession: undefined, want: "proxy" },
+  {
+    name: "replays a saved v1 answer log",
+    requests: [
+      {
+        ...receipt,
+        route: "/api/v1/asks/{id}/answer",
+        status: 200,
+        reply: { schema: "dispatch-answer", item, at: answerAt },
+      },
+    ],
+    want: "proxy",
+  },
+  {
+    name: "the ask state write names this native answer event",
+    requests: [stateReceipt],
+    want: "proxy",
+  },
+  {
+    name: "the ask state receipt names a different event",
+    requests: [{ ...stateReceipt, reply: { ...stateReceipt.reply, event_ids: ["52"] } }],
+    want: "other",
+  },
+  {
+    name: "an identical ask state response carries no write evidence",
+    requests: [{ ...stateReceipt, reply: { schema: "dispatch-answer", item, at: answerAt } }],
+    want: "other",
+  },
+  {
+    name: "an answer receipt for the same ask and time names another event",
+    requests: [{ ...receipt, reply: { ...receipt.reply, event_ids: ["52"] } }],
+    want: "other",
+  },
+  {
+    name: "an answer receipt without a native event does not prove the write",
+    requests: [{ ...receipt, reply: { schema: "dispatch-answer", item, at: answerAt } }],
+    want: "other",
+  },
+  {
+    name: "the reviewed artifact matches and the review names this native answer event",
+    requests: [artifactReceipt],
+    want: "proxy",
+  },
+  {
+    name: "an approval receipt names a different artifact from the request",
+    requests: [{ ...artifactReceipt, reply: { ...artifactReceipt.reply, artifact_id: otherItem } }],
+    want: "other",
+  },
+  {
+    name: "an approval receipt names the review event alone",
+    requests: [{ ...artifactReceipt, reply: { ...artifactReceipt.reply, event_ids: ["52"] } }],
+    want: "other",
+  },
+  {
+    name: "an identical answer response with HTTP 200 proves no write",
+    requests: [{ ...receipt, status: 200 }],
+    want: "other",
+  },
+  {
+    name: "a no-write response does not obscure the fresh write",
+    requests: [receipt, { ...competingReceipt, status: 200 }],
+    want: "proxy",
+  },
+  {
+    name: "a successful response from the obsolete v2 ask answer route proves no write",
+    requests: [{ ...receipt, route: "/api/v2/asks/{id}/answer" }],
+    want: "other",
+  },
+  {
+    name: "the answers route requires POST",
+    requests: [{ ...receipt, method: "PUT" }],
+    want: "other",
+  },
+  {
+    name: "the ask state route requires PUT",
+    requests: [{ ...stateReceipt, method: "POST" }],
+    want: "other",
+  },
   { name: "missing broker log", audit: null, want: "other" },
   {
     name: "the binding cites a nonexistent native control event",
@@ -94,7 +183,7 @@ const cases: Case[] = [
     want: "other",
   },
   {
-    name: "the legacy capture cannot distinguish an initial response from a replay",
+    name: "the capture cannot distinguish an initial response from a replay",
     requests: [{ ...receipt, idempotency_replayed: undefined }],
     want: "other",
   },
@@ -147,6 +236,16 @@ const cases: Case[] = [
   {
     name: "receipt for another ask at the same time",
     requests: [{ ...receipt, item: otherItem, reply: { ...receipt.reply, item: otherItem } }],
+    want: "other",
+  },
+  {
+    name: "the response names the event's ask but the request names another",
+    requests: [{ ...receipt, item: otherItem }],
+    want: "other",
+  },
+  {
+    name: "the request names the event's ask but the response names another",
+    requests: [{ ...receipt, reply: { ...receipt.reply, item: otherItem } }],
     want: "other",
   },
   {

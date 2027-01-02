@@ -42,7 +42,7 @@ func (s *Server) SubscriberIssueProject(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *Server) PathDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
-	artifact, err := s.LoadArtifact(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	artifact, err := LoadArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Artifact{}, false

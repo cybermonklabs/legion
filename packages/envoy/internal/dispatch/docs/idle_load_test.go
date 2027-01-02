@@ -212,19 +212,20 @@ func testAWriteBehindALoad(t *testing.T, name string, write func(ctx context.Con
 		t.Parallel()
 		database := storetest.Open(t)
 		artifactID := createDocument(t, database, "Alpha paragraph.\n\nBravo paragraph.\n")
+		seeding := newReadCacheService(t, database, NewPgVersioned(database))
+		seedServiceText(t, seeding, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n")
+		if err := joinedWrite(seeding, func(ctx context.Context) error {
+			_, err := seeding.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: quotedForTheLoad, By: alice}, "Alpha", nil)
+			return err
+		}); err != nil {
+			t.Fatalf("mark the comment's quote: %v", err)
+		}
+		closeDocumentRoom(t, seeding, artifactID)
 		impatient := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 			config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "400"
 		})
 		versioned := NewPgVersioned(impatient)
 		service := newReadCacheService(t, impatient, versioned)
-		seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n")
-		if err := joinedWrite(service, func(ctx context.Context) error {
-			_, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: quotedForTheLoad, By: alice}, "Alpha", nil)
-			return err
-		}); err != nil {
-			t.Fatalf("mark the comment's quote: %v", err)
-		}
-		closeDocumentRoom(t, service, artifactID)
 		release := hold(t, versioned)
 		testcleanup.Add(t, release)
 		wrote := make(chan error, 1)
@@ -333,7 +334,7 @@ func TestAWriteThatLosesItsSessionDuringALoadFailsNoRoom(t *testing.T) {
 	go func() {
 		wrote <- joinedWrite(service, func(ctx context.Context) error {
 			tx, _ := txFromContext(ctx)
-			waiting <- store.BackendPID(tx)
+			waiting <- store.ConnForTest(tx).PgConn().PID()
 			_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Bravo"}}, model.Actor{Kind: "user", ID: "alice"}, nil)
 			return err
 		})
@@ -442,6 +443,28 @@ func TestALoadPastItsLimitIsServiceUnavailableAndFailsNoRoom(t *testing.T) {
 	}
 	if reported := linesHolding(logs.String(), "reached its own limit"); !strings.Contains(reported, "docs.(*PgVersioned).loadStored (persistence.go:") {
 		t.Errorf("the loads that passed their limit logged %q, want a line with the place", reported)
+	}
+}
+
+//nolint:paralleltest // it writes the package variable coldReadTimeout.
+func TestAnEditThatGetsNoConnectionBeforeItsLockIsServiceUnavailable(t *testing.T) {
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Alpha paragraph.\n")
+	versioned := NewPgVersioned(database)
+	service := newReadCacheService(t, database, versioned)
+	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+	usual := coldReadTimeout
+	testcleanup.Add(t, func() { coldReadTimeout = usual })
+	coldReadTimeout = 300 * time.Millisecond
+	release := holdRoomsPool(t, versioned)
+	testcleanup.Add(t, release)
+	if _, err := loadEdit(testwait.Context(t), service, artifactID); !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("an edit's preparation with every connection held = %v, want ErrServiceUnavailable and not the deadline of its wait", err)
+	}
+	release()
+	coldReadTimeout = usual
+	if _, err := loadEdit(testwait.Context(t), service, artifactID); err != nil {
+		t.Fatalf("the preparation once a connection is free: %v", err)
 	}
 }
 

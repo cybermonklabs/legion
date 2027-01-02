@@ -1,5 +1,3 @@
-import { http } from "msw";
-
 import type {
   Artifact,
   ArtifactText,
@@ -7,10 +5,42 @@ import type {
   GraphReferences,
   IssueCoverage,
   IssueReferences,
-} from "../api/types";
+} from "@legion/contracts";
+import type { IssueTimeline } from "@legion/contracts/dispatch-api-v2";
+import { http, type RequestHandler } from "msw";
+import { documentReadHandler } from "./document-rows";
 import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerRequests } from "./network";
 import { artifactRecordHandler, decisionsAndReadMarkHandlers } from "./proof-document";
+
+export function emptyTimelineHandler(): RequestHandler {
+  return http.get("/api/v2/issues/:key", ({ params, request }) => {
+    const include = new URL(request.url).searchParams
+      .getAll("include")
+      .flatMap((value) => value.split(","));
+    if (!include.includes("timeline")) return undefined;
+    return Response.json({
+      timeline: {
+        as_of: "2026-09-09T00:00:00Z",
+        child_issues: [],
+        closed_at: null,
+        due_date: null,
+        estimate_ratio: null,
+        folded_agent_spans: [],
+        folded_outside_writes: [],
+        issue_key: String(params.key),
+        omitted_child_issues: 0,
+        omitted_folded_agent_spans: 0,
+        omitted_folded_outside_writes: 0,
+        omitted_outside_writes: 0,
+        omitted_tasks: 0,
+        outputs: [],
+        outside_writes: [],
+        tasks: [],
+      } satisfies IssueTimeline,
+    });
+  });
+}
 
 export function answerIssuePageReads(
   recordOf: (id: string) => Artifact | undefined,
@@ -43,7 +73,8 @@ export function answerIssuePageReads(
         node: resolve?.(to) ?? graphNode({ id: to, kind: "artifact" }),
       } satisfies GraphReferences);
     }),
-    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
+    emptyTimelineHandler(),
+    documentReadHandler(recordOf),
     http.get("/api/v1/artifacts/:id/text", () =>
       Response.json({
         markdown: "",

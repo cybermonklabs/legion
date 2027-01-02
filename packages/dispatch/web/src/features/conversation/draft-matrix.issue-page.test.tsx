@@ -1,11 +1,11 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import type { Comment, IssueDetails } from "@legion/contracts";
 import { type MutationKey, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import {
@@ -26,7 +26,6 @@ import {
 import { answerRequests } from "../../__tests__/network";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
-import type { Comment, IssueDetails } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { IssuePage } from "../issue-page/IssuePage";
 import { MarginProvider } from "../margin/margin-context";
@@ -157,7 +156,7 @@ async function openIssuePage(
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjects").mockResolvedValue([]),
   ];
   answerRequests(
@@ -212,6 +211,7 @@ async function listed(): Promise<void> {
 async function leaveTheIssueAndComeBack(user: UserEvent, ownerRedirect = false): Promise<void> {
   await user.click(
     screen.getByRole("button", {
+      hidden: true,
       name: ownerRedirect ? "Follow the wrong-owner link" : "Open the other issue",
     })
   );
@@ -230,7 +230,7 @@ async function leaveTheIssueAndComeBack(user: UserEvent, ownerRedirect = false):
   } else {
     await screen.findByText("No conversations yet.");
   }
-  await user.click(screen.getByRole("button", { name: "Back to the first issue" }));
+  await user.click(screen.getByRole("button", { hidden: true, name: "Back to the first issue" }));
   await listed();
 }
 
@@ -269,7 +269,7 @@ async function sendAfterOwnerRedirect(
 }
 
 async function openAnotherTabAndComeBack(user: UserEvent): Promise<void> {
-  await user.click(screen.getByRole("button", { name: "Open the Activity tab" }));
+  await user.click(screen.getByRole("button", { hidden: true, name: "Open the Activity tab" }));
   await waitFor(() =>
     expect(document.getElementById("issue-conversation-panel")?.hidden).toBe(true)
   );

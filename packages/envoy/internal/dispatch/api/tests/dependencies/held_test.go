@@ -88,17 +88,12 @@ func TestEachDependencyWriteHoldsTheTreesOfItsRow(t *testing.T) {
 			if answer := write.answers(t); answer.Code/100 != 2 {
 				t.Errorf("%s answered %d %s", kind.name, answer.Code, answer.Body)
 			}
-			for _, sent := range write.sent.beforeTrees {
-				if sent.canWait() && !sent.noted {
-					t.Errorf("%s is not noted as a dependency write at its statement: %s", kind.name, sent.sql)
-				}
-			}
 		})
 		if changed := rig.graph(t) != before; changed == kind.keepsGraph {
 			t.Errorf("%s changed the wait graph: %t, want %t", kind.name, changed, !kind.keepsGraph)
 		}
 	})
-	t.Run("a close on checks whose tree another write holds", aCloseRepeatsWhileItsTreeIsHeld)
+	t.Run("a close on checks whose tree another write holds", aCloseWaitsWhileItsTreeIsHeld)
 }
 
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.

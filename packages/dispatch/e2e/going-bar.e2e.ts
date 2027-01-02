@@ -2,7 +2,7 @@
  *  answer, and one writes in the live document editor */
 import { createIssue, createProject, createProjectDocument } from "./api";
 import { documentEditor, holdFirstRequest, placeCaret } from "./editor";
-import { pressOnceTheShellListens } from "./keyboard";
+import { pressChord, pressOnceTheShellListens } from "./keyboard";
 import { modKey } from "./keyboard-palette";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -37,9 +37,7 @@ function scope(page: Page): Locator {
 }
 
 async function openBar(page: Page, keys: readonly string[]): Promise<void> {
-  for (const key of keys) {
-    await page.keyboard.press(key);
-  }
+  await pressChord(page, ...keys);
   await expect(bar(page)).toBeVisible();
 }
 
@@ -88,7 +86,7 @@ test("Ctrl+K (Cmd+K on a Mac) opens the bar from the issue list, an issue, a doc
     await expect(documentEditor(page)).toContainText(paragraph);
 
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await openBar(page, [`${await modKey(page)}+k`]);
     await closeBar(page);
@@ -180,7 +178,7 @@ test("the chip names what the bar will act on, and nothing where the page names 
     await closeBar(page);
 
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await openBar(page, [`${await modKey(page)}+k`]);
     await expect.soft(scope(page), "elsewhere, nothing").toHaveCount(0);

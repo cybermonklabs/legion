@@ -10,7 +10,26 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
+import type {
+  Actor,
+  Agent,
+  Artifact,
+  Ask,
+  Comment,
+  CommentDelivery,
+  CommentThreadPage,
+  DispatchEvent,
+  DisplayTree,
+  Handoff,
+  IssueAskRow,
+  IssueAskThreadRow,
+  IssueReferenceSummary,
+  Message,
+  MessageDelivery,
+  MessageRead,
+  UserIssueState,
+  UserState,
+} from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import {
@@ -23,7 +42,7 @@ import {
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
@@ -64,41 +83,28 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
-import { accessSensitiveReads } from "../../api/event-refresh";
+import { lostConnectionReads } from "../../api/event-refresh";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
-import type {
-  Actor,
-  Agent,
-  Artifact,
-  Ask,
-  Comment,
-  CommentDelivery,
-  DispatchEvent,
-  DisplayTree,
-  Handoff,
-  IssueAskRow,
-  IssueAskThreadRow,
-  Message,
-  MessageDelivery,
-  MessageRead,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
+import { useDocumentQuoteReply } from "../doc/document-quote";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { answerBoxReads } from "../issue-page/composer-fixture";
+import { IssueComposer } from "../issue-page/IssueComposer";
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { OutlineWriterProvider } from "../issue-page/outline-writer";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
-import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import { DESKTOP_WIDTH, PHONE_WIDTH, specArtifact, stubViewport } from "../margin/margin-fixture";
 import { LOST_ACCEPT_WORDS } from "../margin/useCommentActionQueue";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as postBody from "../refs/PostBody";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ConversationTab } from "./ConversationTab";
 import { conversationCommentsQuery } from "./conversation-comments";
 import { answeredWithErrorGuidance, duplicateText, safeRetryGuidance } from "./delivery";
@@ -529,6 +535,183 @@ test("Conversation holds Reply while its composer sends", async () => {
     ]);
   } finally {
     view.unmount();
+    createComment.mockRestore();
+    stub.restore();
+  }
+});
+
+function QuoteFromSpec(): ReactNode {
+  const source = useRef<HTMLParagraphElement>(null);
+  const quote = useDocumentQuoteReply(specArtifact, true, undefined, () => {});
+  return (
+    <>
+      <p ref={source}>Change the audit order</p>
+      <button
+        onClick={() => {
+          const dom = source.current;
+          if (dom === null) throw new Error("The Spec is missing");
+          const selection = dom.ownerDocument.createRange();
+          selection.selectNodeContents(dom);
+          quote({ dom } as unknown as Parameters<typeof quote>[0], selection);
+        }}
+        type="button"
+      >
+        Quote from Spec
+      </button>
+    </>
+  );
+}
+
+function quoteViewerClient() {
+  const client = newQueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData<IssueReferenceSummary>(["issue-summary", "CORE-1"], {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Audit order",
+  });
+  return client;
+}
+
+test.each([
+  { pending: false, situation: "with an unsent agent reply" },
+  { pending: true, situation: "while sending an agent reply" },
+])("a document quote posts an issue comment $situation", async ({ pending }) => {
+  const user = userEvent.setup();
+  const stub = stubLists({ messages: [thread(message("message-1", { body: "Agent message" }))] });
+  const client = quoteViewerClient();
+  client.setQueryData(userStateQuery().queryKey, { "CORE-1": issueState() });
+  const oldDraft = "Draft intended for the agent";
+  const quote = "> Change the audit order\n>\n> [Source document](dispatch://CORE-1/spec)\n\n";
+  const quotedDraft = pending ? quote + quote : quote;
+  const oldSend = Promise.withResolvers<Message>();
+  const createMessage = spyOn(api, "createMessage").mockReturnValue(oldSend.promise);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(comment("quoted"));
+  const createAsk = spyOn(api, "createAsk");
+  const view = render(
+    <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+      <KeymapProvider>
+        <QueryClientProvider client={client}>
+          <QuoteFromSpec />
+          <ConversationTab
+            issueArtifacts={NO_ARTIFACTS}
+            isClosed={false}
+            issueKey="CORE-1"
+            state={{ "CORE-1": issueState() }}
+            visible
+          />
+        </QueryClientProvider>
+      </KeymapProvider>
+    </MemoryRouter>
+  );
+  try {
+    const reply = await screen.findByRole("button", { name: /^Reply$/ });
+    const composer = () => within(screen.getByRole("form", { name: "Comment composer" }));
+    const field = () => composer().getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(reply);
+    expect(composer().getByRole("button", { name: "Cancel reply" })).toBeInTheDocument();
+    await user.clear(field());
+    await user.paste(oldDraft);
+    if (pending) {
+      await user.click(composer().getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(createMessage).toHaveBeenCalledTimes(1));
+    }
+    await user.click(screen.getByRole("button", { name: "Quote from Spec" }));
+    if (pending) {
+      await user.click(screen.getByRole("button", { name: "Quote from Spec" }));
+      const whileSending = field().value;
+      await act(async () => oldSend.resolve(message("sent", { in_reply_to: "message-1" })));
+      await waitFor(() => expect(field()).toHaveValue(quotedDraft), { timeout: 1_000 });
+      expect(whileSending).toBe(oldDraft);
+      expect(createMessage.mock.calls).toEqual([
+        ["CORE-1", { body: oldDraft, in_reply_to: "message-1" }, keyedAttempt],
+      ]);
+    } else {
+      await waitFor(() => expect(field()).toHaveValue(quote), { timeout: 1_000 });
+      expect(createMessage).not.toHaveBeenCalled();
+    }
+    expect(composer().queryByRole("button", { name: "Cancel reply" })).not.toBeInTheDocument();
+    expect(field()).toHaveFocus();
+    await user.keyboard("What prompted this?");
+    await user.click(composer().getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(createComment.mock.calls).toEqual([
+        ["CORE-1", { body: `${quotedDraft}What prompted this?` }, keyedAttempt],
+      ])
+    );
+    expect(createAsk).not.toHaveBeenCalled();
+    if (!pending) {
+      await user.click(reply);
+      expect(composer().getByRole("button", { name: "Cancel reply" })).toBeInTheDocument();
+      expect(field()).toHaveValue(oldDraft);
+    }
+  } finally {
+    await act(async () => oldSend.resolve(message("sent")));
+    view.unmount();
+    createAsk.mockRestore();
+    createComment.mockRestore();
+    createMessage.mockRestore();
+    stub.restore();
+  }
+});
+
+test("a document quote posts an issue comment without replacing an outline question", async () => {
+  const user = userEvent.setup();
+  const stub = answerBoxReads({ asks: [], comments: [] });
+  const createComment = spyOn(api, "createComment").mockResolvedValue(comment("quoted"));
+  const createAsk = spyOn(api, "createAsk");
+  const client = quoteViewerClient();
+  const view = render(
+    <MemoryRouter
+      future={{ v7_relativeSplatPath: true, v7_startTransition: true }}
+      initialEntries={["/issues/CORE-1/spec?issue_page=new"]}
+    >
+      <KeymapProvider>
+        <QueryClientProvider client={client}>
+          <NoTooltips>
+            <OutlineWriterProvider issueKey="CORE-1" openAsks={[]}>
+              <QuoteFromSpec />
+              <IssueComposer
+                documentOpen={false}
+                isClosed={false}
+                issueKey="CORE-1"
+                tree={undefined}
+                viewOn={false}
+              />
+            </OutlineWriterProvider>
+          </NoTooltips>
+        </QueryClientProvider>
+      </KeymapProvider>
+    </MemoryRouter>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.composer_question }));
+    const question = screen.getByRole("textbox", { name: CONTROL_LABELS.composer_question });
+    await user.type(question, "Which order should we use?");
+    await user.click(screen.getByRole("button", { name: "Quote from Spec" }));
+    const field = await screen.findByRole(
+      "textbox",
+      { name: CONTROL_LABELS.composer_comment },
+      { timeout: 1_000 }
+    );
+    const quote = "> Change the audit order\n>\n> [Source document](dispatch://CORE-1/spec)\n\n";
+    await waitFor(() => expect(field).toHaveValue(quote), { timeout: 1_000 });
+    expect(field).toHaveFocus();
+    await user.keyboard("What prompted this?");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send }));
+    await waitFor(() =>
+      expect(createComment.mock.calls).toEqual([
+        ["CORE-1", { body: `${quote}What prompted this?` }, keyedAttempt],
+      ])
+    );
+    expect(createAsk).not.toHaveBeenCalled();
+    const restored = await screen.findByRole("textbox", { name: CONTROL_LABELS.composer_question });
+    expect(restored).toHaveValue("Which order should we use?");
+  } finally {
+    view.unmount();
+    createAsk.mockRestore();
     createComment.mockRestore();
     stub.restore();
   }
@@ -1417,6 +1600,7 @@ test("showing a hidden Conversation after losing handoff access reads only the n
     const ask = id === near.id ? near : far;
     return { ask, ...ask.thread };
   });
+  const getMyState = spyOn(api, "getMyState").mockResolvedValue({ "CORE-1": issueState() });
   const client = newQueryClient();
   setPageHidden(true);
   const view = render(tab({ "CORE-1": issueState() }, true, client));
@@ -1428,7 +1612,7 @@ test("showing a hidden Conversation after losing handoff access reads only the n
 
     stub.lists.handoffs = [];
     await act(async () => {
-      refreshQueries(client, accessSensitiveReads);
+      refreshQueries(client, lostConnectionReads);
       refreshQueries(client);
     });
     expect(client.getQueryData(["handoffs", "CORE-1"])).toBeUndefined();
@@ -1455,6 +1639,7 @@ test("showing a hidden Conversation after losing handoff access reads only the n
     view.unmount();
     client.clear();
     setPageHidden(false);
+    getMyState.mockRestore();
     getAsk.mockRestore();
     stub.restore();
     viewport.restore();
@@ -1478,7 +1663,7 @@ test("a reopened Conversation draws its comments while a discarded handoff list 
     await user.click(await screen.findByRole("button", { name: "Retry loading the handoffs" }));
     await screen.findByText("implement handoff, version 1");
     view.unmount();
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(client.getQueryData(handoffsKey)).toBeUndefined();
     expect(client.getQueryState(handoffsKey)?.errorUpdateCount).toBe(0);
 
@@ -1509,7 +1694,7 @@ test("a Conversation with only a handoff waits for its new list before saying it
     const handoffName = "implement handoff, version 1";
     await screen.findByText(handoffName);
     setPageHidden(true);
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(screen.queryByText(handoffName)).not.toBeInTheDocument());
     expect(screen.queryByText("No conversations yet.")).not.toBeInTheDocument();
     stub.lists.handoffs = [];
@@ -1598,7 +1783,7 @@ test("a handoff card opened after the connection was lost shows the fields read 
     await screen.findByText("Read before");
 
     stub.lists.handoffs = [{ ...record, body: '{"summary":"Read again"}' }];
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(screen.queryByText("Read before")).not.toBeInTheDocument());
     await user.click(await screen.findByRole("button", { name: "Show fields" }));
     expect(await screen.findByText("Read again")).toBeInTheDocument();
@@ -4062,6 +4247,40 @@ test("a comment-delivery retry disables when the target no longer advertises the
   }
 });
 
+test("a comment-delivery retry stays offered when the target is known by its record alone and lists no capabilities", async () => {
+  const stub = stubLists({
+    agents: [{ ...agent("worker-session", "Worker"), from_record: true, state: "unresponsive" }],
+    comments: [
+      comment("comment-1", {
+        body: "@Worker take a look",
+        deliveries: [mentionAttempt({ error: `${NO_LIVE_SESSION} worker` })],
+        mentions: [
+          { delivery: "steer", session_id: "worker-session", target: "session:worker-session" },
+        ],
+      }),
+    ],
+  });
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} worker`));
+    await waitFor(() =>
+      expect(
+        queryClient.getQueriesData({ queryKey: ["agent-states"] }).map(([, rows]) => rows)
+      ).toContainEqual([
+        expect.objectContaining({ from_record: true, session_id: "worker-session" }),
+      ])
+    );
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText(/no longer supports Send/)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a change of the delivery targets' rows draws no text of a targeted message or its replies", async () => {
   const stub = stubLists({
@@ -4804,7 +5023,7 @@ test("while the handoffs are read again, and after that read failed, an older co
     await screen.findByText("implement handoff, version 1");
     const again = Promise.withResolvers<Handoff[]>();
     listHandoffs.mockImplementation(() => again.promise);
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(screen.queryByText("implement handoff, version 1")).toBeNull());
     await dwellOnFakeClock(viewport, card("comment:comment-1"));
     expect(putIssueState).not.toHaveBeenCalled();

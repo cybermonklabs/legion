@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_SEARCH_KEYWORD_LIST=one`, a keyword search that names a status, an author, a date or
+  kinds other than comments scores the keyword index less often. The scan of a kind took 1,000 scored
+  rows first and scored the whole index again for each doubling, and such a search passes many rows
+  before it has its hundred. It now takes 16,000 rows at first, and 100,000 where it names both such
+  a kind and a status, an author or a date. The list, its order and the total stay the same. With
+  `kinds`, the default, nothing changes.
+time: 2027-01-01T07:58:00Z
+custom:
+  Issue: INFRA-7302

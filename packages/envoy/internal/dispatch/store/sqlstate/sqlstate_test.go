@@ -67,16 +67,17 @@ func TestSQLStateReadsEachClassAsThePrefixDid(t *testing.T) {
 		members  []string
 		unlisted string
 	}{
+		{pgerrcode.CardinalityViolation, State.CardinalityViolation, pgerrcode.IsCardinalityViolation, []string{pgerrcode.CardinalityViolation}, "ZZZ"},
 		{pgerrcode.DataException, State.DataException, pgerrcode.IsDataException, []string{pgerrcode.InvalidTextRepresentation}, "P07"},
 		{pgerrcode.IntegrityConstraintViolation, State.IntegrityConstraintViolation, pgerrcode.IsIntegrityConstraintViolation, []string{pgerrcode.UniqueViolation}, "ZZZ"},
 		{pgerrcode.TransactionRollback, State.TransactionRollback, pgerrcode.IsTransactionRollback, []string{pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected}, "ZZZ"},
+		{pgerrcode.ProgramLimitExceeded, State.ProgramLimitExceeded, pgerrcode.IsProgramLimitExceeded, []string{pgerrcode.ProgramLimitExceeded, pgerrcode.StatementTooComplex}, "ZZZ"},
 		{pgerrcode.ObjectNotInPrerequisiteState, State.ObjectNotInPrerequisiteState, pgerrcode.IsObjectNotInPrerequisiteState, []string{pgerrcode.LockNotAvailable, pgerrcode.ObjectInUse}, "ZZZ"},
 		{pgerrcode.ConnectionException, State.ConnectionException, pgerrcode.IsConnectionException, []string{pgerrcode.ConnectionFailure}, "ZZZ"},
 		{pgerrcode.InsufficientResources, State.InsufficientResources, pgerrcode.IsInsufficientResources, []string{pgerrcode.TooManyConnections}, "ZZZ"},
 		{pgerrcode.OperatorIntervention, State.OperatorIntervention, pgerrcode.IsOperatorIntervention, []string{pgerrcode.QueryCanceled, pgerrcode.AdminShutdown}, "ZZZ"},
 		{pgerrcode.SystemError, State.SystemError, pgerrcode.IsSystemError, []string{pgerrcode.IOError}, "P03"},
 		{pgerrcode.SyntaxErrorOrAccessRuleViolation, State.SyntaxErrorOrAccessRuleViolation, pgerrcode.IsSyntaxErrororAccessRuleViolation, []string{pgerrcode.UndefinedColumn, pgerrcode.InsufficientPrivilege}, "ZZZ"},
-		{pgerrcode.ProgramLimitExceeded, State.ProgramLimitExceeded, pgerrcode.IsProgramLimitExceeded, []string{pgerrcode.ProgramLimitExceeded, pgerrcode.StatementTooComplex}, "ZZZ"},
 		{pgerrcode.PLpgSQLError, State.PLpgSQLError, pgerrcode.IsPLpgSQLError, []string{pgerrcode.RaiseException}, "ZZZ"},
 	} {
 		t.Run(tt.class, func(t *testing.T) {

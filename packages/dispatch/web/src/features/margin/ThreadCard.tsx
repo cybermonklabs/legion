@@ -1,9 +1,9 @@
+import type { Actor } from "@legion/contracts";
 import { Button, TextButton } from "@legion/design/ui";
 import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefCallback, useRef, useState } from "react";
+import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
-import type { Actor } from "../../api/types";
 import { ownStopOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -29,9 +29,11 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { CommentDeliveryList, type MentionRetry } from "../conversation/CommentDeliveryList";
 import { commentReplyMentions } from "../conversation/composer-draft";
 import { composerNameOf } from "../conversation/composer-names";
 import { DECIDED_REPLY_WORDS } from "../conversation/composer-words";
+import type { CommentDeliveryAttempt } from "../conversation/delivery";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
 import { KeptReplyOffer, KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { KeptReply } from "../conversation/KeptReply";
@@ -69,12 +71,18 @@ const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
 
 const NO_REPLY_SEND: MutationKey = ["thread-card", "no-reply-composer"];
 
+export interface ThreadDeliveries {
+  readonly of: (commentId: string) => readonly CommentDeliveryAttempt[];
+  readonly retry: MentionRetry;
+}
+
 export interface ThreadCardProps {
   actionFailure: CommentActionFailure | undefined;
   artifactSlug: string | undefined;
   className?: string;
   currentReplyId?: string;
   composerClassName?: string;
+  deliveries?: ThreadDeliveries;
   hideReplyComposer?: boolean;
   expanded: boolean;
   hovered: boolean;
@@ -88,7 +96,6 @@ export interface ThreadCardProps {
   onQuoteReply?: ((blocks: readonly string[]) => void) | null;
   owner: MarginOwner;
   pendingAction: boolean;
-  renderDeliveries?(comment: ThreadComment): ReactNode;
   reopenControl?: string;
   reply?: MarginReply;
   replyBoxRef?: RefCallback<HTMLElement>;
@@ -101,6 +108,25 @@ export interface ThreadCardProps {
   editingCommentId: string | undefined;
   savingCommentEditId: string | undefined;
   onEditingChange(id: string | undefined): void;
+}
+
+function DeliveriesOf({
+  comment,
+  deliveries,
+}: {
+  comment: ThreadComment;
+  deliveries: ThreadDeliveries | undefined;
+}): ReactNode {
+  const attempts = deliveries?.of(comment.id) ?? [];
+  return deliveries === undefined || attempts.length === 0 ? null : (
+    <CommentDeliveryList
+      comment={comment}
+      deleted={postDeletion(comment)}
+      deliveries={attempts}
+      onRetry={deliveries.retry.press}
+      retrying={deliveries.retry.retrying}
+    />
+  );
 }
 
 function CollapsedRootPreview({
@@ -191,7 +217,7 @@ function CommentBody({
   }
   return (
     <>
-      {anchor === null ? null : (
+      {anchor === null || suggestion !== null ? null : (
         <blockquote className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}>
           {}
           {anchor.quote}
@@ -238,25 +264,35 @@ function CommentBody({
 }
 
 function CommentByline({
+  above = false,
   comment,
   deleted,
+  edited = true,
   elementTiming,
+  name,
   reference,
   staticActor = false,
 }: {
+  above?: boolean;
   comment: ThreadComment;
   deleted: PostDeletion | null;
+  edited?: boolean;
   elementTiming?: string;
+  name?: string;
   reference?: PagedReferenceRoute;
   staticActor?: boolean;
 }): ReactNode {
   return (
-    <p className={`mt-2 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
+    <p
+      className={`${above ? "mb-2" : "mt-2"} flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}
+    >
       {}
-      <span {...{ elementtiming: elementTiming }}>
-        <AgentName actor={comment.author} inline kind={staticActor ? "static" : undefined} /> ·{" "}
-        <Timestamp at={comment.created_at} />
-        <EditedMark at={comment.edited_at} deleted={deleted} />
+      <span key={elementTiming ?? ""} {...{ elementtiming: elementTiming }}>
+        {name ?? (
+          <AgentName actor={comment.author} inline kind={staticActor ? "static" : undefined} />
+        )}{" "}
+        · <Timestamp at={comment.created_at} />
+        {edited ? <EditedMark at={comment.edited_at} deleted={deleted} /> : null}
       </span>
       {reference === undefined ? null : <CopyRefButton route={reference} />}
     </p>
@@ -318,18 +354,13 @@ function KeptReplyToDecided({
   mutationKey: MutationKey;
 }): ReactNode {
   return (
-    <KeptReplyOffer
-      lead={
-        <>
-          {DECIDED_REPLY_WORDS.before}
-          <AgentName actor={actor} inline />
-          {DECIDED_REPLY_WORDS.answered}
-          {DECIDED_REPLY_WORDS.decided[accepted ? "accepted" : "rejected"]}
-          {DECIDED_REPLY_WORDS.kept}
-        </>
-      }
-      mutationKey={mutationKey}
-    />
+    <KeptReplyOffer mutationKey={mutationKey}>
+      {DECIDED_REPLY_WORDS.before}
+      <AgentName actor={actor} inline />
+      {DECIDED_REPLY_WORDS.answered}
+      {DECIDED_REPLY_WORDS.decided[accepted ? "accepted" : "rejected"]}
+      {DECIDED_REPLY_WORDS.kept}
+    </KeptReplyOffer>
   );
 }
 
@@ -370,6 +401,7 @@ export function ThreadCard({
   className,
   currentReplyId,
   composerClassName,
+  deliveries,
   hideReplyComposer = false,
   expanded,
   hovered,
@@ -386,7 +418,6 @@ export function ThreadCard({
   showReference = true,
   pendingAction,
   pulseOrphanBlock = true,
-  renderDeliveries,
   reopenControl,
   reply,
   replyBoxRef,
@@ -426,6 +457,7 @@ export function ThreadCard({
     (proseHasWords
       ? root.anchor !== null
       : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim()));
+  const foldedWords = proseHasWords || showSuggestionDiff;
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
   const offered = isClosed ? [] : offeredActions(root, actionFailure);
   const resolutionLabel =
@@ -533,6 +565,8 @@ export function ThreadCard({
   const decidedWithNoSend =
     decided !== undefined && (heldReply === undefined || replyDeleted !== null);
   const showsReplyComposer = expanded && replyOpen && replyDeleted === null && !decidedWithNoSend;
+  const focusTaken = showsReplyComposer ? reply?.focusTaken : undefined;
+  useEffect(() => focusTaken?.(), [focusTaken]);
   const canOpenReply =
     (!replyOpen || (onOpenReply !== undefined && decided === undefined)) &&
     takesReply &&
@@ -565,7 +599,7 @@ export function ThreadCard({
           box="margin-thread-reply"
           closed={isClosed}
           finishing={terminalSuggestion}
-          focusOnReply={reply?.focus}
+          focusOnReply={reply === undefined || reply.focusTaken !== undefined}
           frame={composerClassName}
           inline
           key={`${replyParent.id}:${replyMentions !== undefined}`}
@@ -756,7 +790,7 @@ export function ThreadCard({
                   showReference={showReference}
                 />
                 {rootDeleted === null ? null : <DeletedCommentEdit commentId={root.id} />}
-                {renderDeliveries?.(root)}
+                <DeliveriesOf comment={root} deliveries={deliveries} />
               </>
             )}
             {otherKeptReply(root)}
@@ -765,7 +799,15 @@ export function ThreadCard({
                 className={`mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3 ${pressClearance}`}
               >
                 {offered.includes("reopen") ? (
-                  <Button key="reopen" onClick={() => onAction(root.id, "reopen")} variant="link">
+                  <Button
+                    key="reopen"
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      onAction(root.id, "reopen");
+                    }}
+                    pending={pendingAction}
+                    variant="link"
+                  >
                     Reopen
                   </Button>
                 ) : offered.includes("resolve") ? (
@@ -868,7 +910,7 @@ export function ThreadCard({
                           {postDeletion(reply) === null ? null : (
                             <DeletedCommentEdit commentId={reply.id} />
                           )}
-                          {renderDeliveries?.(reply)}
+                          <DeliveriesOf comment={reply} deliveries={deliveries} />
                         </>
                       )}
                       {otherKeptReply(reply)}
@@ -904,6 +946,19 @@ export function ThreadCard({
             >
               {}
               <span className="block">
+                <CommentByline
+                  above
+                  comment={root}
+                  deleted={rootDeleted}
+                  edited={!showProsePreview}
+                  elementTiming={foldedWords ? undefined : elementtiming}
+                  name={
+                    foldedWords && root.author.kind === "session"
+                      ? authorText.byline(root.author)
+                      : undefined
+                  }
+                  staticActor
+                />
                 {showSuggestionDiff ? (
                   <>
                     {root.anchor?.orphaned ? (
@@ -940,14 +995,6 @@ export function ThreadCard({
                     onTextPaint={onTextPaint}
                   />
                 ) : null}
-                {proseHasWords || showSuggestionDiff ? null : (
-                  <CommentByline
-                    comment={root}
-                    deleted={rootDeleted}
-                    elementTiming={elementtiming}
-                    staticActor
-                  />
-                )}
                 {thread.replies.length === 0 ? null : (
                   <p className={`mt-2 text-xs ${textMutedOnSurfaceMuted}`}>
                     {thread.replies.length} {thread.replies.length === 1 ? "reply" : "replies"} ·
@@ -965,7 +1012,7 @@ export function ThreadCard({
         {keptReplyToDeleted}
         {keptReplyToDecided}
         {composerFirst ? null : replyComposer}
-        {expanded ? null : renderDeliveries?.(root)}
+        {expanded ? null : <DeliveriesOf comment={root} deliveries={deliveries} />}
         {actionFailure === undefined ? null : (
           <div className="mt-2" ref={failureLeft}>
             <QueryError

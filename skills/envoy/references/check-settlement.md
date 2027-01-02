@@ -37,8 +37,9 @@ A later settlement can carry `superseded_settlement: "true"`. An exact copy can 
 - **Know when a head publishes.** At least one check must have a positive run ID; a status alone never causes publication.
   A legacy check without a positive run ID appears in its status group, and in `failing_checks` if it failed. It is absent from `check_runs` and `check_run_details`, and the run-level result is then unknown.
   Where the listener's own run list is incomplete, the other runs are listed as unresolved instead and `failing_checks` is empty.
-- **Read unfinished runs.** `check_runs` and `check_runs_by_app` carry no `status`, since a settlement goes out only when nothing runs: `check_run_details` has the status of a run whose end is missing.
-  A settlement of an earlier listener can give an entry the `status` `queued` or `in_progress`.
+- **Read unfinished runs.** `check_runs` and `check_runs_by_app` carry no `status`, since a settlement goes out only when nothing runs.
+  `check_run_details` has the status of a job whose rerun ended without its result, and `superseded_run_ids` names a run that another run replaced.
+  A settlement of an earlier listener can give an entry GitHub's word for a run that has not completed, such as `queued` or `in_progress`.
   An entry without `status` supplies no evidence that another check is running.
 - **Read commit statuses.** `statuses` carries `{context, state, created_at}`.
   The listener records `success`, `failure` and `error` from its own App (`ENVOY_MERGE_WINDOW_APP_ID`) on each record of the status's commit.
@@ -82,8 +83,10 @@ A renamed run counts under its last name.
 Where GitHub's times do not show which name is the last, the run replaces nothing.
 A posted run or a run of another App is then replaced only by newer runs under each name that can be the last, of the same App and, for a posted run, in the same suite.
 A job is then replaced by a rerun of its own workflow run, or once the jobs of each name that can be the last are replaced by those of another workflow run.
+Where a write by an earlier listener erased a renamed run's new name, an older failure can be named as replaced until a full listing from GitHub brings that name back.
 A posted run with no recorded suite replaces nothing and is not replaced.
 A GitHub Actions run with no recorded link or attempt is `unresolved`, since it can be a job or a posted run: `failing_checks` does not name it when it failed, but its entry has the group `failed`.
+A later result of a run that has no completion time is not recorded over a result of that run that has one.
 Across workflow runs, the runs of one check name replace those of another workflow run only with the same workflow file and event, when that workflow run's newest attempt started later, every replacing run started later than every replaced one, none was skipped or neutral, the record shows no attempt of either workflow run that it does not know, and the last name of at least one replacing job is known.
 Earlier listeners send none of these fields, and earlier readers ignore them.
 

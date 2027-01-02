@@ -48,7 +48,7 @@ func (p proofs) Update(ctx context.Context, object natsproof.ConfigMap) (natspro
 	return natsproof.ConfigMap{Version: held.ResourceVersion, Data: held.Data}, nil
 }
 
-// Withdraw takes the proofs of namespace's hub away, as natsproof.Withdraw does, before the hub's
+// Withdraw takes the proof of namespace's hub away, as natsproof.Withdraw does, before the hub's
 // StatefulSet is written. Where there is no ConfigMap natsproof.ProofsConfigMap, no proof stands. It ends
 // within a minute, also where the cluster does not answer.
 func Withdraw(ctx context.Context, kubeconfig, namespace string, now clock.Clock) error {
@@ -64,7 +64,7 @@ func Withdraw(ctx context.Context, kubeconfig, namespace string, now clock.Clock
 	if cause := context.Cause(bounded); cause != nil {
 		err = cause
 	}
-	return fmt.Errorf("take the proofs of the hub's accounts out of the ConfigMap %s/%s, for which the account of this deploy needs get and update on it: %w", namespace, natsproof.ProofsConfigMap, err)
+	return fmt.Errorf("take the proof of the hub's accounts out of the ConfigMap %s/%s, for which the account of this deploy needs get and update on it: %w", namespace, natsproof.ProofsConfigMap, err)
 }
 
 func withdraw(ctx context.Context, held proofs) error {

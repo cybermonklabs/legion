@@ -161,7 +161,11 @@ func TestTwoRoomsCatchUpWhileSettlementsHoldBothSharedConnections(t *testing.T) 
 
 	locked, proceed := make(chan string, len(rooms)), make(chan struct{})
 	service.afterSettleLock = func(room string) {
-		locked <- room
+		select {
+		case locked <- room:
+		case <-ctx.Done():
+			return
+		}
 		select {
 		case <-proceed:
 		case <-ctx.Done():
@@ -175,7 +179,6 @@ func TestTwoRoomsCatchUpWhileSettlementsHoldBothSharedConnections(t *testing.T) 
 		releaseCatchUps()
 		releaseSettlements()
 		workers.Wait()
-		service.afterSettleLock = nil
 	})
 	type settledRoom struct {
 		room    string
@@ -368,7 +371,7 @@ func TestACatchUpThatAppliesALiveWritesRowBeforeItsPublishLeavesTheRoomWriting(t
 func TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect(t *testing.T) {
 	t.Parallel()
 	pair := newResidentProcessPair(t)
-	setRoomFaults(t, pair.taskA, roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindSignal}})
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadTicksOff: true, DropReceived: []roombus.Kind{roombus.KindSignal}})
 	hub := newListenerHub(pair.taskA)
 	up := make(chan struct{})
 	var dials atomic.Int32
@@ -542,7 +545,7 @@ func TestAStepThatPanicsAfterACommitLeavesTheRoomCurrentAndItsWritersFree(t *tes
 			if err := write("First, edited.", "First, edited again.", func() {}); err != nil {
 				t.Fatalf("the next write of the issue and of the document: %v", err)
 			}
-			if text := readText(t, service, artifactID); text != "First, edited again.\n" {
+			if text := storedMarkdownOf(t, service, artifactID); text != "First, edited again.\n" {
 				t.Errorf("the document reads %q after the next write, want its text", text)
 			}
 		})

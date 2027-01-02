@@ -1,18 +1,17 @@
 import { afterEach, expect, type Mock, spyOn, test } from "bun:test";
+import type { Agent, UserAgentStates } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
-import { installCountingStorage } from "../../__tests__/counting-storage";
+import { refuseToStore } from "../../__tests__/counting-storage";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Agent, UserAgentStates } from "../../api/types";
 import { useAgentWorkspace } from "../agent-view/agent-workspace";
 import { liveViewsOf } from "../agent-view/live-views";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -211,6 +210,14 @@ test("a first read of the pinned agents that fails stands in place of the rows, 
   const retry = within(region).getByRole("button", { name: "Retry agents" });
   expect(document.getElementById("rail-pinned-agents")).toContainElement(retry);
 
+  const words = within(region).getByText("Could not load pinned agents.");
+  await userEvent.setup().click(retry);
+  await waitFor(() => expect(retry).not.toHaveAttribute("aria-busy"));
+  expect(
+    within(region).getByText("Could not load pinned agents."),
+    "the second failure was not drawn afresh, so a screen reader would not say it"
+  ).not.toBe(words);
+
   const answer = Promise.withResolvers<UserAgentStates>();
   getMyAgentState.mockReturnValue(answer.promise);
   act(() => retry.focus());
@@ -218,11 +225,21 @@ test("a first read of the pinned agents that fails stands in place of the rows, 
   expect(retry).toBeInTheDocument();
   expect(document.activeElement).toBe(retry);
   expect(retry).toHaveAttribute("aria-busy", "true");
-  expect(within(region).getByRole("status")).toHaveTextContent("Loading pinned agents…");
+  expect(within(region).getByRole("alert")).toHaveTextContent("Could not load pinned agents.");
 
   await act(async () => answer.resolve(pins));
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
   expect(within(region).queryByRole("alert")).toBeNull();
+});
+
+test("pinned agents that Dispatch refuses are named, with no Retry", async () => {
+  renderRail({ agentState: new ApiError(403, { code: "FORBIDDEN", error: "no" }) });
+
+  const region = await screen.findByRole("region", { name: "Pinned agents" });
+  expect(await within(region).findByRole("alert")).toHaveTextContent(
+    "Could not load pinned agents."
+  );
+  expect(within(region).queryByRole("button", { name: "Retry agents" })).toBeNull();
 });
 
 test("a pinned session Dispatch no longer lists reads as not running", async () => {
@@ -298,19 +315,11 @@ test("a list that another tab folds hands the focus inside it to its own fold bu
   expect(document.activeElement).toBe(away);
 });
 
-function refuseToStore(): void {
-  const storage = installCountingStorage();
-  spies.push({ mockRestore: storage.restore });
-  window.localStorage.setItem = () => {
-    throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
-  };
-}
-
 test("a list folds and opens when the browser refuses to store the choice", async () => {
   const user = userEvent.setup();
   renderRail({ agentState: pins });
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
-  refuseToStore();
+  spies.push(refuseToStore());
 
   await user.click(screen.getByRole("button", { name: "Hide pinned agents" }));
   expect(document.getElementById("rail-pinned-agents")).toBeNull();
@@ -323,7 +332,7 @@ test("a list whose fold could not be stored follows what another tab stores late
   const user = userEvent.setup();
   renderRail({ agentState: pins });
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
-  refuseToStore();
+  spies.push(refuseToStore());
 
   await user.click(screen.getByRole("button", { name: "Hide pinned agents" }));
   expect(document.getElementById("rail-pinned-agents")).toBeNull();
@@ -335,7 +344,7 @@ test("a list whose fold could not be stored follows what another tab stores late
 
 test("a list whose fold could not be stored opens when another tab stores it as open for the first time", async () => {
   const user = userEvent.setup();
-  refuseToStore();
+  spies.push(refuseToStore());
   renderRail({ agentState: pins });
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
 
@@ -392,6 +401,14 @@ test("a rail row unpins its agent", async () => {
   expect(putAgentState.mock.calls.map(([session, input]) => [session, input])).toEqual([
     [REVIEWER, { pinned: false }],
   ]);
+});
+
+test("a rail row's Unpin is an action: it is not marked pressed, and its pin stays filled", async () => {
+  renderRail({ agentState: pins });
+
+  const unpin = await screen.findByRole("button", { name: "Unpin Reviewer from the sidebar" });
+  expect(unpin.getAttribute("aria-pressed")).toBeNull();
+  expect(unpin.querySelector('svg[data-icon="pin"]')?.getAttribute("fill")).toBe("currentColor");
 });
 
 test("Unpin hands the focus on at its press", async () => {

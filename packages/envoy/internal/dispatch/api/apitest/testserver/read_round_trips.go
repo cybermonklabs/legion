@@ -6,7 +6,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -61,10 +61,11 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"inboxsql.GateOpenAsks": inboxsql.GateOpenAsks, "inboxsql.GateOpenAsksAtCut": inboxsql.GateOpenAsksAtCut,
 		"itemBlockRowsQueries(comment)": conversations.ItemBlockRowsQueriesForTest[refs.ItemComment],
 		"asks.ThreadPageStatements":     asks.ThreadPageStatements[asks.StateAll],
-		"issueHeldQuery":                core.IssueHeldQueryForTest,
 		"asks.SnapshotTime":             asks.SnapshotTime,
 		"myRepliesCountQuery":           inbox.MyRepliesCountQueryForTest, "myRepliesPageQuery": inbox.MyRepliesPageQueryForTest,
 		"myAgentPageQuery": inbox.MyAgentPageQueryForTest(inbox.MyRepliesStateUnreadForTest, nil, true), "inboxsql.MyReplyAnswers": inboxsql.MyReplyAnswers,
+		"inboxsql.PageCheckIns":                        inboxsql.PageCheckIns,
+		"labelfold.IssueLabelsQuery":                   labelfold.IssueLabelsQuery,
 		"artifactByIDStatement":                        core.ArtifactByIDStatementForTest,
 		"asof.AsksWordingUnknownStatement":             asof.AsksWordingUnknownStatement,
 		"asof.AskAnchorBlocksNotGivenStatement":        asof.AskAnchorBlocksNotGivenStatement,
@@ -75,6 +76,8 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"pastWaitingOnStatement":                       core.PastWaitingOnStatementForTest,
 		"seenAskStatement":                             core.SeenAskStatementForTest,
 		"sightIssueStatement":                          core.SightIssueStatementForTest,
+		"sightIssueNowStatement":                       core.SightIssueNowStatementForTest,
+		"sightArtifactNowStatement":                    core.SightArtifactNowStatementForTest,
 	} {
 		add(name, sql)
 	}
@@ -83,7 +86,7 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 			select (select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1),
 			       exists (select 1 from public.messages m where m.id = $1)
 		`)
-	add(apitest.ClockRead, apiMoveAccess.SelectNowQueryForTest)
+	add(apitest.ClockRead, apiaccess.SelectNowQueryForTest)
 	for _, sql := range []string{apitest.BeginRead, apitest.BeginSnapshot, apitest.CommitRead, apitest.RollbackRead} {
 		add(sql, sql)
 	}
@@ -127,6 +130,8 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	add("access.VisibleProjectsSQL", access.VisibleProjectsSQL)
 	add("access.RosterSessionsSQL", access.RosterSessionsSQL)
 	add("store.LocalSettingSQL", store.LocalSettingSQL)
+	add("store.SavePlanCacheMode", store.SavePlanCacheMode)
+	add("store.RestorePlanCacheMode", store.RestorePlanCacheMode)
 	return names, descriptions
 }
 
@@ -180,11 +185,13 @@ func (r ReadWireRig) Request(t *testing.T, target string, trees bool) (*httptest
 	var read apitest.SentRead
 	for _, trip := range r.sent.RoundTripsSince(before) {
 		unprepared := r.prepared.Add(trip)
-		if strings.HasSuffix(trip.ApplicationName, apitest.DocumentStorePool) {
-			read.Documents = append(read.Documents, trip)
-			continue
-		}
 		if trip.ApplicationName != r.application {
+			switch apitest.PoolUseOf(trip.ApplicationName) {
+			case apitest.DocumentPool:
+				read.Documents = append(read.Documents, trip)
+			case apitest.UnknownPool:
+				t.Errorf("GET %s ran beside a round trip on the pool %q, and apitest.PoolUseOf does not say whether a read waits for it: %v", target, trip.ApplicationName, trip)
+			}
 			continue
 		}
 		if len(trip.Statements) == 1 && trip.Statements[0].SQL == storetest.PoolPing {

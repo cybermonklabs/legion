@@ -1,4 +1,8 @@
 import {
+  DISPATCH_AS_OF_ABSENT_HEADER,
+  parseAsOfAbsent,
+} from "../../packages/contracts/src/dispatch-api-limits";
+import {
   type Actor,
   type Cursor,
   compareTime,
@@ -198,36 +202,51 @@ export class DispatchRecorder {
       (prior === undefined || payload.previous_answer != null || payload.restored === true)
     )
       return undefined;
-    const askRef = `/api/v1/asks/${encodeURIComponent(item)}`;
     let evidence = payload;
     let action: HistoryEvent["action"] = "close";
     let capture = prior;
     if (!terminal) {
+      let absent: string[] = [];
       if (text(payload.waiting_on) === null || text(payload.waiting_on_person) === null) {
-        const atCut = object(
-          (await this.client.get(askRef, event.at)).body,
-          "historical Dispatch ask"
-        );
-        evidence = object(atCut.ask, "historical Dispatch ask row");
+        const path = `/api/v2/asks/${encodeURIComponent(item)}`;
+        const { body, headers } = await this.client.get(path, event.at);
+        evidence = object(body, "historical Dispatch ask");
         if (evidence.id !== item || evidence.kind !== payload.kind) {
-          throw new SourceError("Dispatcher historical ask did not match the event item and kind");
+          throw new SourceError("historical Dispatch ask did not match the event item and kind");
         }
+        absent = parseAsOfAbsent(headers.get(DISPATCH_AS_OF_ABSENT_HEADER));
       }
       if (
         event.type === "ask.edited" &&
         (evidence.state === "answered" || evidence.state === "resolved")
       )
         return undefined;
-      if (evidence.state !== "open" || !["agent", "human"].includes(String(evidence.waiting_on))) {
+      if (
+        evidence.state !== "open" ||
+        (evidence.waiting_on !== "agent" && evidence.waiting_on !== "human")
+      ) {
         throw new SourceError(
           "historical Dispatch ask has no authoritative open state and waiting turn"
         );
       }
-      if (evidence.waiting_on === "human")
-        required(evidence.waiting_on_person, "historical Dispatch waiting person");
+      if (evidence.waiting_on === "human" && absent.includes("/waiting_on_person")) {
+        throw new SourceError("historical Dispatch waiting person was unavailable at the cut");
+      }
+      if (
+        evidence.waiting_on === "human" &&
+        evidence.waiting_on_person !== undefined &&
+        (typeof evidence.waiting_on_person !== "string" || evidence.waiting_on_person.trim() === "")
+      ) {
+        throw new SourceError("historical Dispatch waiting person was invalid");
+      }
       const eligible =
         evidence.waiting_on === "human" && matching(evidence.waiting_on_person, this.config.owner);
       if (eligible) {
+        if (kind === "approvals" && absent.includes("/approval/documents")) {
+          throw new SourceError(
+            "historical Dispatch approval documents were unavailable at the cut"
+          );
+        }
         capture = itemOf(evidence, this.config.owner);
         if (
           prior !== undefined &&

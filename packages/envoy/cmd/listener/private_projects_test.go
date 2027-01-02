@@ -122,6 +122,8 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
 	rig.deps.delivery.privateProjects = private.current
+	rig.deps.delivery.takeoverFaults = rig.harness.config.takeoverFaults
+	recordFreedRoles(rig.deps.registry, *rig.deps.delivery)
 	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	rig.deps.dispatchPrincipal = listenerListedSubject
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
@@ -253,10 +255,15 @@ func (p *privateRig) callShared(t *testing.T, method, path, body string) *httpte
 
 func (p *privateRig) callDispatch(t *testing.T, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
+	return p.callIdentity(t, listenerListedSubject, method, path, body)
+}
+
+func (p *privateRig) callIdentity(t *testing.T, subject, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	request.Host = "127.0.0.1:9020"
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+p.issuer.token(t, listenerListedSubject))
+	request.Header.Set("Authorization", "Bearer "+p.issuer.token(t, subject))
 	recorder := httptest.NewRecorder()
 	p.identity.ServeHTTP(recorder, request)
 	return recorder

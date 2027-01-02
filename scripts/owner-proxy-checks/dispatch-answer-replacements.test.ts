@@ -105,18 +105,18 @@ function answered(
   );
 }
 
-function request(id: string, judge_session: string, at: string) {
+function request(id: string, judge_session: string, at: string, eventId: string) {
   return {
     id,
     judge_session,
     phase: "response",
     service: "dispatch",
-    route: "/api/v1/asks/{id}/answer",
+    route: "/api/v2/answers",
     method: "POST",
-    status: 200,
+    status: 201,
     idempotency_replayed: false,
     item,
-    reply: { schema: "dispatch-answer", item, at },
+    reply: { schema: "dispatch-answer", item, at, event_ids: [eventId] },
   };
 }
 
@@ -178,8 +178,15 @@ test("captures an exact native replacement without changing the waiting-item lif
     const { events } = await recorder.poll(cursor, new Map(), start, null);
     return events.map((row) => [row.event_id, row.action]);
   };
-  const firstRequest = request(originalRequest, judge, originalAt);
-  const repairRequest = request(replacementRequest, repairer, replacementAt);
+  const firstRequest = request(originalRequest, judge, originalAt, "108");
+  const repairRequest = request(replacementRequest, repairer, replacementAt, "132");
+  const stateRepair = {
+    ...repairRequest,
+    route: "/api/v2/asks/{id}/state",
+    method: "PUT",
+    status: 200,
+    reply: { ...repairRequest.reply, event_ids: ["132"] },
+  };
   const controller = new AbortController();
   onTestFinished(() => controller.abort());
 
@@ -298,8 +305,20 @@ test("captures an exact native replacement without changing the waiting-item lif
       ["119", "close"],
     ];
     expect(await lifecycle()).toEqual(population);
-    const [captured, nativeOnly] = await Promise.all([
+    const [captured, withStateWrite, nativeOnly] = await Promise.all([
       capture("complete"),
+      capture("complete-with-state-write", {
+        requests: [
+          {
+            ...firstRequest,
+            route: "/api/v2/artifacts/{id}/reviews",
+            item: otherItem,
+            reply: { ...firstRequest.reply, artifact_id: otherItem },
+          },
+          stateRepair,
+        ],
+        inProcess: true,
+      }),
       capture("native-only", {
         scope: { ...expected, original: { event_id: 108 }, replacement: { event_id: 132 } },
         allowUnrecorded: true,
@@ -325,6 +344,13 @@ test("captures an exact native replacement without changing the waiting-item lif
         request: { id: replacementRequest, judge_session: repairer },
       },
     });
+    expect({ code: withStateWrite.code, stderr: withStateWrite.stderr }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    expect(JSON.parse(readFileSync(withStateWrite.path, "utf8"))).toMatchObject({
+      replacement: { event_id: 132, request: { id: replacementRequest, judge_session: repairer } },
+    });
     expect(nativeOnly.code).toBe(0);
     expect(JSON.parse(readFileSync(nativeOnly.path, "utf8"))).toMatchObject({
       original: { event_id: 108, request: null },
@@ -344,9 +370,54 @@ test("captures an exact native replacement without changing the waiting-item lif
         { requests: [{ ...firstRequest, judge_session: null }, repairRequest] },
       ],
       [
+        "wrong-state-event",
+        /matching recorded request/,
+        {
+          requests: [
+            firstRequest,
+            { ...stateRepair, reply: { ...stateRepair.reply, event_ids: ["108"] } },
+          ],
+        },
+      ],
+      [
+        "wrong-answer-event",
+        /matching recorded request/,
+        {
+          requests: [
+            firstRequest,
+            { ...repairRequest, reply: { ...repairRequest.reply, event_ids: ["108"] } },
+          ],
+        },
+      ],
+      [
         "replayed-repair",
         /matching recorded request/,
         { requests: [firstRequest, { ...repairRequest, idempotency_replayed: true }] },
+      ],
+      [
+        "identical-without-write",
+        /matching recorded request/,
+        { requests: [firstRequest, { ...repairRequest, status: 200 }] },
+      ],
+      [
+        "wrong-method",
+        /matching recorded request/,
+        { requests: [firstRequest, { ...repairRequest, method: "PUT" }] },
+      ],
+      [
+        "obsolete-route",
+        /matching recorded request/,
+        { requests: [firstRequest, { ...repairRequest, route: "/api/v2/asks/{id}/answer" }] },
+      ],
+      [
+        "receipt-for-a-different-ask",
+        /matching recorded request/,
+        {
+          requests: [
+            firstRequest,
+            { ...repairRequest, reply: { ...repairRequest.reply, item: otherItem } },
+          ],
+        },
       ],
       [
         "other-ask",

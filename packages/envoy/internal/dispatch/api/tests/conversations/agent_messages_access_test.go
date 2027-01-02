@@ -26,8 +26,6 @@ func makeVaultPrivateBesideItsAgent(t *testing.T, handler http.Handler, deps cor
 	apitest.CreateInteractionIssue(t, handler, "OPEN", "Public review", "Review in the open.")
 	apitest.SeedExec(t, deps.Store, "the marker of the filled session projects", `insert into session_projects_filled default values`)
 	apitest.SeedExec(t, deps.Store, "place s1 in OPEN", `insert into session_projects (session_id, project_key) values ('s1', 'OPEN')`)
-	apitest.SeedExec(t, deps.Store, "the listener's list of s1's projects", `insert into route_roster (answered, sessions, sent_at, expires_at)
-		values (true, '[{"session_id":"s1","projects":["OPEN"]}]', now(), now() + interval '1 hour')`)
 }
 
 func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {

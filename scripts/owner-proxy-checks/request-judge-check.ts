@@ -3,8 +3,11 @@ import {
   canonicalEnvironmentId,
   canonicalReviewId,
   canonicalRunAttempt,
+  dispatchAnswerRequestItem,
   githubPendingDeploymentsRoute,
   githubReviewRoute,
+  isDispatchAnswerRoute,
+  isRecordedDispatchAnswer,
   judgeSessionId,
 } from "./request-evidence";
 
@@ -153,6 +156,12 @@ async function main(): Promise<number> {
       (isGithubDeployment(row) && row.method !== "POST")
     )
       continue;
+    if (row.service === "dispatch" && isDispatchAnswerRoute(row.route)) {
+      if (!isRecordedDispatchAnswer(row)) continue;
+      const reply = rowOf(row.reply);
+      const item = dispatchAnswerRequestItem(row, reply);
+      if (!item || item !== reply.item) continue;
+    }
     const deployment = isGithubDeployment(row);
     const attempt = deployment ? canonicalRunAttempt(row.run_attempt) : undefined;
     const environments = deployment ? responseEnvironmentIds(row) : undefined;

@@ -1,21 +1,11 @@
-import { githubAddressURL, parseGitHubAddress } from "@legion/contracts/github-addresses";
+import type { ExternalLink } from "@legion/contracts";
+import { ownRepoLabel, repoLabelKey } from "@legion/contracts/own-repo-label";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
-
 import { projectLabelsQuery } from "../../api/queries";
-import type { ExternalLink } from "../../api/types";
 import { EditorLabels, type LabelChipShape } from "../../components/list/labels";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import { pagePaperBg } from "../../theme/classes";
-import {
-  pageLineBorder,
-  pageMutedText,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
 
 const maxLabelLength = 40;
 const maxLabels = 20;
@@ -38,21 +28,6 @@ function uniqueLabels(labels: readonly string[]): string[] {
 
 function includesLabel(labels: readonly string[], label: string): boolean {
   return labels.some((current) => labelKey(current) === labelKey(label));
-}
-
-function ownRepoLabelKey(
-  labels: readonly string[],
-  externalLinks: readonly ExternalLink[]
-): string | undefined {
-  const repoKeys = new Set(
-    externalLinks.flatMap((link) => {
-      const address = parseGitHubAddress(link.url);
-      return address?.kind === "issue" && githubAddressURL(address) === link.url
-        ? [labelKey(`repo:${address.owner}/${address.name}`)]
-        : [];
-    })
-  );
-  return labels.map(labelKey).find((key) => repoKeys.has(key));
 }
 
 function labelsMatch(left: readonly string[], right: readonly string[]): boolean {
@@ -129,7 +104,7 @@ export function IssueLabels({
   const [removed, setRemoved] = useState<string[]>([]);
   const [inputError, setInputError] = useState<string | null>(null);
   const projectLabels = useQuery({ ...projectLabelsQuery(project), enabled: open && !removeOnly });
-  const ownLabelKey = ownRepoLabelKey(labels, externalLinks);
+  const ownLabelKey = ownRepoLabel(labels, externalLinks);
   const selected = useMemo(
     () => (removeOnly ? labels.filter((label) => !includesLabel(removed, label)) : draft),
     [draft, labels, removeOnly, removed]
@@ -138,7 +113,8 @@ export function IssueLabels({
     () =>
       uniqueLabels(removeOnly ? labels : [...draft, ...labels, ...(projectLabels.data ?? [])])
         .filter(
-          (label) => removeOnly || label.length <= maxLabelLength || labelKey(label) === ownLabelKey
+          (label) =>
+            removeOnly || label.length <= maxLabelLength || repoLabelKey(label) === ownLabelKey
         )
         .sort((left, right) => {
           const selectedOrder =
@@ -182,7 +158,10 @@ export function IssueLabels({
     [disabled, draft, labels, noLabelsToRemove, onSave, open, removeOnly, saving, selected]
   );
   const changeDraft = (next: string[]) => {
-    if (!removeOnly && next.filter((label) => labelKey(label) !== ownLabelKey).length > maxLabels) {
+    if (
+      !removeOnly &&
+      next.filter((label) => repoLabelKey(label) !== ownLabelKey).length > maxLabels
+    ) {
       setInputError(`An issue can have at most ${maxLabels} labels.`);
       return;
     }
@@ -203,43 +182,37 @@ export function IssueLabels({
     changeDraft([...draft, label]);
   };
   return (
-    <>
-      <div
-        className={
-          variant === "rail"
-            ? "relative flex min-w-0 flex-wrap items-center gap-1"
-            : "relative mt-2 flex flex-wrap items-center gap-2"
+    <div
+      className={
+        variant === "rail"
+          ? "relative flex min-w-0 flex-wrap items-center gap-1"
+          : "relative mt-2 flex flex-wrap items-center gap-2"
+      }
+      data-testid="issue-labels"
+    >
+      <EditorLabels chip={chip} labels={displayLabels} />
+      <MultiSelect
+        ariaDisabled={saving || (noLabelsToRemove && !open)}
+        disabled={disabled}
+        emptyMessage="No labels yet."
+        error={
+          inputError ??
+          (!removeOnly && projectLabels.isError ? "Could not load project labels." : null)
         }
-        data-testid="issue-labels"
+        label="Labels"
+        onChange={changeDraft}
+        {...(removeOnly ? {} : { onCreate: createLabel })}
+        onOpenChange={setOpenState}
+        onQueryChange={() => setInputError(null)}
+        open={open}
+        options={options}
+        searchLabel={removeOnly ? "Search labels" : "Search or create label"}
+        selected={selected}
+        triggerAriaLabel={triggerName}
+        triggerLook="compact"
       >
-        <EditorLabels chip={chip} labels={displayLabels} />
-        <MultiSelect
-          ariaDisabled={saving || (noLabelsToRemove && !open)}
-          disabled={disabled}
-          emptyMessage="No labels yet."
-          error={
-            inputError ??
-            (!removeOnly && projectLabels.isError ? "Could not load project labels." : null)
-          }
-          label="Labels"
-          onChange={changeDraft}
-          {...(removeOnly ? {} : { onCreate: createLabel })}
-          onOpenChange={setOpenState}
-          onQueryChange={() => setInputError(null)}
-          open={open}
-          options={options}
-          searchLabel={removeOnly ? "Search labels" : "Search or create label"}
-          selected={selected}
-          triggerAriaLabel={triggerName}
-          triggerClassName={`min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${
-            page === null
-              ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`
-              : `${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`
-          }`}
-        >
-          {page === null ? triggerText : <span {...page.pageChrome}>{triggerText}</span>}
-        </MultiSelect>
-      </div>
-    </>
+        {page === null ? triggerText : <span {...page.pageChrome}>{triggerText}</span>}
+      </MultiSelect>
+    </div>
   );
 }

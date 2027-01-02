@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -19,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
+func TestAnIssueEventIsStoredOnceUnderItsProjectsName(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
@@ -87,8 +88,14 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 	}
 
 	holding(t, Deps{Store: database, Publisher: client, Broker: broker}).scan(ctx, unfenced{})
-	if got := storedCopies(t, client, "notifications.dispatch.issue.>"); got != 7 {
-		t.Fatalf("the stream holds %d issue copies, want two each for the three issue events and one for the orphan", got)
+	if got := storedCopies(t, client, "notifications.dispatch.issue.>"); got != 3 {
+		t.Fatalf("the stream holds %d issue copies, want one for each of the three issue events whose issue has a project", got)
+	}
+	if row := readEventRow(t, database, orphanID); row.publishedAt != nil || row.attempts != 1 || len(row.destinations) != 0 {
+		t.Fatalf("the issue event with no project = %+v, want it backed off with nothing sent", row)
+	}
+	if _, failure, _ := eventState(t, database, orphanID); failure == nil || !strings.Contains(*failure, "requires a project") {
+		t.Fatalf("the issue event with no project failed with %q, want the missing project named", publishFailure(failure))
 	}
 
 	type delivery struct {
@@ -99,22 +106,16 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 		name, filter string
 		want         []delivery
 	}{
-		{"legacy", "notifications.dispatch.issue.T-1.>", []delivery{
-			{"notifications.dispatch.issue.T-1.issue.updated", issue.ID},
-			{"notifications.dispatch.issue.T-1.artifact.version", document.ID},
-		}},
 		{"project-keyed", "notifications.dispatch.issue.TT.>", []delivery{
 			{"notifications.dispatch.issue.TT.T-1.issue.updated", issue.ID},
 			{"notifications.dispatch.issue.TT.T-1.artifact.version", document.ID},
 		}},
 		{"other-project", "notifications.dispatch.issue.QQ.>", []delivery{{"notifications.dispatch.issue.QQ.Q-1.issue.updated", other.ID}}},
-		{"other-legacy", "notifications.dispatch.issue.Q-1.>", []delivery{{"notifications.dispatch.issue.Q-1.issue.updated", other.ID}}},
 		{"project", "notifications.dispatch.project.TT.>", []delivery{
 			{"notifications.dispatch.project.TT.project.updated", project.ID},
 			{accessSubject, visibility.ID},
 		}},
 		{"unlinked-document", "notifications.dispatch.document.TT.>", []delivery{{"notifications.dispatch.document.TT.notes.artifact.version", projectDoc.ID}}},
-		{"orphan-legacy", "notifications.dispatch.issue.ORPH-1.>", []delivery{{"notifications.dispatch.issue.ORPH-1.issue.updated", orphanID}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			js := client.JS()
@@ -150,6 +151,9 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 				if msg.Subject != want.subject || item.Topic != msg.Subject || item.Source != "dispatch" ||
 					item.EventID != wantID || item.DedupeKey != wantID || sourceEventID(t, item) != want.id {
 					t.Fatalf("message %d on %s: subject %q, envelope %+v; want %s for %s", index, tc.filter, msg.Subject, item, want.subject, wantID)
+				}
+				if got, want := msg.Header.Get(natsgo.MsgIdHdr), wantID+":"+want.subject; got != want {
+					t.Fatalf("%s is stored under the message id %q, want %q", msg.Subject, got, want)
 				}
 				if err := msg.AckSync(natsgo.Context(ctx)); err != nil {
 					t.Fatalf("acknowledge %s on %s: %v", wantID, tc.filter, err)

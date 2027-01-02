@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A launcher from v41.31.0 to v49.2.0 that gives the daemon a report that its agent saved keeps its connection.
+    Before, the daemon ended the connection at that frame, and a stop or a start that waited for the launcher's
+    answer failed. The daemon takes no report: it answers with an error and logs which report waits, and the
+    launcher keeps the file on its disk and sends it again. This happens only where an agent ran through ACP
+    (`acp_roles`). The hello of a later launcher says `sendsReports`, so that the daemon can tell which launcher
+    sends its reports to Dispatch itself.
+time: 2027-01-01T10:29:33Z
+custom:
+    Issue: INFRA-8609

@@ -3,10 +3,10 @@
 # must fail: TestLiveAccountsAreProvedByTheRunThatBeganLast/with_no_proof
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -217,7 +217,7 @@
- 	for _, key := range keys {
- 		delete(data, key)
- 	}
+@@ -213,7 +213,7 @@
+ 	data := map[string]string{}
+ 	maps.Copy(data, object.Data)
+ 	delete(data, LayoutKey)
 -	data[LayoutRunKey] = rand.Text()
 +	_ = rand.Text
  	return proofs.Update(ctx, ConfigMap{Version: object.Version, Data: data})

@@ -95,7 +95,7 @@ func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
 	passCallWaitOnceParked(t, row.callClock, stopping, "the first hand-back's publish", 1, handBackPublish...)
 	testwait.Until(t, "the second hand-back to pass its connection check while the live write is held", func() (string, bool) {
 		row.delivery.mu.Lock()
-		pending, allowed := row.delivery.publishing, row.delivery.handBackAllowed
+		pending, allowed := row.delivery.handBacks.Running(), row.delivery.handBackAllowed
 		row.delivery.mu.Unlock()
 		if !allowed {
 			t.Fatal("the second hand-back was withheld because a write held the lock on a live connection")

@@ -98,9 +98,10 @@ func countsOf(line backfillLastLine) stepCounts {
 // Before either run B8-B13 read not whole, B6's second context by the activation rule. The
 // --statuses-only run reads only the status lists of the open heads whose record holds a row and
 // reads not whole: B2's listed status then has a row and B3's context reads complete, while B8-B13
-// stay not whole. A second lane gap then makes B7's context incomplete. The full run reads B1, B2,
-// B3, B7, B8 (its list to its end), B9 (10 pages, not the 11th) and B10-B13, never B4, B5 or B6;
-// then each head but B9 reads whole, each context as GitHub's newest status. After
+// stay not whole. A second lane gap then makes B7's context incomplete. The full run reads B1 to
+// B4, which reads whole but which no backfill covered, B7, B8 (its list to its end), B9 (10 pages,
+// not the 11th) and B10-B13, never B5 or B6; then each head but B9 reads whole, each context as
+// GitHub's newest status. After
 // a suspension and a second activation B6's third context reads incomplete by the rule, and a third
 // full run reads every open head again, B4 among them, never B5 or B6. Each row a run adds or
 // rewrites holds one of that run's own lane messages (backfill:<kind>:…), and every call counts
@@ -116,7 +117,7 @@ func countsOf(line backfillLastLine) stepCounts {
 // before either run; a margin of no time, so B12 reads whole before the full run; the open heads
 // Dispatch held at the activation taken as the rule, so B11 reads whole before the full run; a full
 // run of the heads with no row alone; --statuses-only skipping B3, whose context a lane gap made
-// incomplete; a full run of B4, which is whole; B5, merged 31 days before, read; merge-group heads
+// incomplete; a full run that skips B4 because it reads whole; B5, merged 31 days before, read; merge-group heads
 // listed, so B6 is read; a full run skipping heads whose only gaps are lane gaps (B3, B7); an answer
 // equal to the held status ending no incomplete read (B3); no activation rule at a merge-group head
 // (B6's second context).
@@ -276,7 +277,7 @@ func TestTheBackfillStep(t *testing.T) {
 		recorder := newBackfillCallerTransport(t, rig.github.url)
 		rig.network = recorder
 		seen, held, started := len(rig.github.seen()), rig.deliveries(), rig.clock.Now().UTC()
-		code, out := rig.run(append(args, "--steady-hour", "acme=5400")...)
+		code, out := rig.run(args...)
 		if code != 0 {
 			t.Fatalf("%s exited %d:\n%s", name, code, out)
 		}
@@ -289,14 +290,12 @@ func TestTheBackfillStep(t *testing.T) {
 				if caller != ciBackfillCaller {
 					t.Errorf("%s: %s counted under %q, want %q", name, request, caller, ciBackfillCaller)
 				}
-				if request != "GET /rate_limit" {
-					counted++
-				}
+				counted++
 			}
 		}
 		recorder.mu.Unlock()
 		if run.line.calls != counted || counted == 0 {
-			t.Errorf("%s: the last line counts %d GitHub calls, want the %d the transport saw, GET /rate_limit left out", name, run.line.calls, counted)
+			t.Errorf("%s: the last line counts %d GitHub calls, want the %d the transport saw", name, run.line.calls, counted)
 		}
 		own := ":" + strconv.FormatInt(started.UnixNano(), 10)
 		for key, delivery := range rig.deliveries() {
@@ -374,12 +373,12 @@ func TestTheBackfillStep(t *testing.T) {
 
 	rig.clock.Advance(time.Hour)
 	full := backfill("the full run")
-	for _, sha := range []string{b1, b2, b3, b7, b8, b9, b10, b11, b12, b13} {
+	for _, sha := range open {
 		if !listsRead(full.requests, sha) {
 			t.Errorf("the full run did not read each list of %s: %v", sha, headRequests(full.requests, sha))
 		}
 	}
-	notRead("the full run", full.requests, b4, b5, b6)
+	notRead("the full run", full.requests, b5, b6)
 	wrote("the full run", full, "check_run:101", "check_suite:11", "workflow_run:901:1", "check_run:202", status(b7, "ci/b7"),
 		status(b8, "ci/b8-page2"), status(b9, "ci/b9-page2"))
 	if got := statusPages(full.requests, b8); fmt.Sprint(got) != "[1 2]" {
@@ -388,7 +387,7 @@ func TestTheBackfillStep(t *testing.T) {
 	if got := statusPages(full.requests, b9); fmt.Sprint(got) != "[1 2 3 4 5 6 7 8 9 10]" {
 		t.Errorf("the full run read pages %v of B9's status list, want 1 to 10 and not the 11th", got)
 	}
-	for _, sha := range []string{b1, b2, b3, b7, b8, b10, b11, b12, b13} {
+	for _, sha := range []string{b1, b2, b3, b4, b7, b8, b10, b11, b12, b13} {
 		if !rig.whole(sha) {
 			t.Errorf("after the full run head %s reads not whole", sha)
 		}
@@ -410,7 +409,7 @@ func TestTheBackfillStep(t *testing.T) {
 			t.Errorf("after the full run %s's %s is held as %+v, want %+v", c.sha, c.name, got, c.want)
 		}
 	}
-	if got, want := countsOf(full.line), (stepCounts{listed: 11, read: 10, covered: 5, held: 1, published: 30, notWhole: 1, capped: 1}); got != want {
+	if got, want := countsOf(full.line), (stepCounts{listed: 11, read: 11, covered: 10, held: 1, published: 37, notWhole: 1, capped: 1}); got != want {
 		t.Errorf("the full run's last line counts %+v, want %+v", got, want)
 	}
 	for _, name := range []string{b6Gapped, b6Before} {

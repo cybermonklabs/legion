@@ -5,6 +5,7 @@
       "type": "integer"
     },
     "ask_options": {
+      "description": "Maximum number of options of an ask.",
       "type": "integer"
     },
     "ask_question_units": {
@@ -12,24 +13,31 @@
       "type": "integer"
     },
     "ask_units": {
+      "description": "Maximum length in UTF-16 code units of an ask's question and its options' labels and descriptions together.",
       "type": "integer"
     },
     "block_units": {
+      "description": "Maximum length in UTF-16 code units of one block of a body.",
       "type": "integer"
     },
     "document_bytes": {
+      "description": "Maximum size in bytes of a Markdown document.",
       "type": "integer"
     },
     "event_body_units": {
+      "description": "Maximum length in UTF-16 code units of a body that an event carries whole.",
       "type": "integer"
     },
     "handoff_bytes": {
+      "description": "Maximum size in bytes of the decoded body of a handoff.",
       "type": "integer"
     },
     "item_blocks": {
+      "description": "Maximum number of blocks in a body.",
       "type": "integer"
     },
     "request_bytes": {
+      "description": "Maximum size in bytes of a JSON request body, where the route sets no limit of its own.",
       "format": "int64",
       "type": "integer"
     }

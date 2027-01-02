@@ -503,16 +503,18 @@ Route the actor issuer host to `ate-idp-server`.
 Make its HTTPS discovery document and signing keys reachable from Dispatch, the broker, and the listener.
 Read the EKS cluster's issuer with `aws eks describe-cluster --name legion --region us-west-2 --query cluster.identity.oidc.issuer --output text`.
 
-For Kubernetes and actor tokens, use comma-separated `name=https://issuer` entries, for example `eks=https://oidc.eks.us-west-2.amazonaws.com/id/EXAMPLE,substrate=https://actors.example.com`.
+For the listener and Dispatch, list the Kubernetes and actor issuers as comma-separated `name=https://issuer` entries, for example `eks=https://oidc.eks.us-west-2.amazonaws.com/id/EXAMPLE,substrate=https://actors.example.com`.
 Set each audience to the value the clients request for that service.
 
 | Service | Issuer setting | Audience setting |
 | --- | --- | --- |
-| Broker | `BROKER_K8S_OIDC_ISSUER` | `BROKER_K8S_OIDC_AUDIENCE` |
+| Broker | `BROKER_K8S_OIDC_ISSUER` (EKS only) and `BROKER_OIDC_ISSUERS` (actors) | `BROKER_K8S_OIDC_AUDIENCE`, and the audience field of the `BROKER_OIDC_ISSUERS` entry |
 | Listener | `ENVOY_OIDC_ISSUER` | `ENVOY_OIDC_AUDIENCE` |
 | Dispatch | `DISPATCH_OIDC_ISSUER` | `DISPATCH_OIDC_AUDIENCE` |
 
-With both issuers configured and `BROKER_EXCHANGE_K8S_AUDIENCE` set, list the issuer names allowed to exchange tokens in `BROKER_EXCHANGE_K8S_ISSUER`.
+The broker's `BROKER_K8S_OIDC_ISSUER` names the EKS issuer alone. Put the actor issuer in `BROKER_OIDC_ISSUERS`, with the claims that name an actor's account and instance, map each actor account to its project and person in `BROKER_OIDC_ACCOUNTS`, and pair the registrar with each actor account in `BROKER_POD_REGISTRARS` ([Accept an OIDC workload issuer](/legion/broker/operate/#accept-an-oidc-workload-issuer)).
+The broker refuses to start when both settings name one issuer URL.
+With `BROKER_EXCHANGE_K8S_AUDIENCE` set, list the Kubernetes issuer names allowed to exchange tokens in `BROKER_EXCHANGE_K8S_ISSUER`.
 Use `<subject>=<issuer name>` entries for projected-token callers in `ENVOY_OIDC_ACCOUNTS` and in Dispatch's service-account route lists.
 
 Configure AWS program and machine identities using the broker documentation for the release that provides those Amazon components.

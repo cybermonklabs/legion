@@ -3,7 +3,6 @@ package searchkit
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,7 +38,7 @@ var (
 func relatedMeaningBoundQuery(exclude string, seen int) string {
 	vectors := meaningVectorParams{first: seen + 4}
 	return relatedOpener(12, seen) + meaningArmsBoundSQL(vectors, vectors.next(), searchMeaningVectorArms) +
-		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, exclude, searchPresentTexts, "", seen, searchMeaningUnindexedKinds, searchOwnWindowLegs(0, seen, 0, core.SearchKindLists), "kinds")
+		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, exclude, searchPresentTexts, "", seen, searchMeaningUnindexedKinds, searchOwnWindowLegs(0, seen, 0, SearchKindLists), "kinds")
 }
 
 func relatedOpener(matches, seen int) string {
@@ -61,7 +60,7 @@ func relatedKeywordMatches(seen int) string {
   select s.kind, s.id, s.written_at, s.c as r
     from (` + relatedKeywordCoordination() + `) s, q
    where ` + searchBM25OwnerFilter(searchOneProject, searchViewer) + `
-     and ` + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(seen)) + `
+     and ` + refs.VisibleEndGated(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(seen)) + `
 )
 `
 }

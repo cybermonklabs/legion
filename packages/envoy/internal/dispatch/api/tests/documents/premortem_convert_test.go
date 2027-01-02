@@ -4,7 +4,6 @@ package documents_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -212,6 +211,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 			return change(rig.PremortemMap())
 		}
 		unheld := "dispatch://" + rig.Issue + "/artifact/verification-md#b-k404"
+		path := "/api/v1/issues/" + rig.Issue + "/artifacts/" + rig.Slug + "/premortem-convert"
 		for _, refused := range []struct {
 			name        string
 			entries     []documents.PremortemEntry
@@ -244,13 +244,17 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 				return entries
 			}), 1, 0, []string{rig.Check}},
 		} {
-			_, err := rig.Convert(refused.entries, false)
-			t.Logf("%s: %v", refused.name, err)
-			var mapError *documents.PremortemMapError
-			if !errors.As(err, &mapError) || mapError.Entry != refused.entry || mapError.Risk != refused.risk ||
-				!graphstoretest.NamesAsAWord(mapError.Problem, refused.names...) {
-				t.Errorf("%s is refused %v, want entry %d, risk %d, naming %q", refused.name, err, refused.entry, refused.risk, refused.names)
-			}
+			response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, map[string]any{"prevented_by": refused.entries}, "alice")
+			t.Run(refused.name, func(t *testing.T) {
+				answer := apitest.RequireRefused(t, response, http.StatusBadRequest, "ARTIFACT_INPUT")
+				opening := fmt.Sprintf("prevented_by entry %d (risk %d): ", refused.entry, refused.risk)
+				if refused.entry == 0 {
+					opening = fmt.Sprintf("risk %d has no entry in prevented_by: ", refused.risk)
+				}
+				if problem, opens := strings.CutPrefix(answer.Error, opening); !opens || !graphstoretest.NamesAsAWord(problem, refused.names...) {
+					t.Errorf("%s is refused %q, want it opening with %q and then naming %q", refused.name, answer.Error, opening, refused.names)
+				}
+			})
 			if after := rig.StoreCounts(); after != before {
 				t.Errorf("%s left %v nodes and tuples, want the %v it found", refused.name, after, before)
 			}
@@ -258,10 +262,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 	})
 
 	t.Run("a dry run answers what it would write and writes nothing", func(t *testing.T) {
-		report, err := rig.Convert(rig.PremortemMap(), true)
-		if err != nil {
-			t.Fatalf("the dry run: %v", err)
-		}
+		report := rig.Convert(rig.PremortemMap(), true)
 		t.Logf("the dry run: %s", report.Summary)
 		if !report.DryRun || report.AlreadyConverted || report.Lens.Address != nil || report.Document.MovedTo != nil ||
 			report.Document.Address != rig.Address || report.Lens.Kind != graphstore.LensKindPreMortem ||
@@ -290,10 +291,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 	})
 
 	apitest.CreateReferenceAPIComment(t, rig.Handler, rig.OtherIssue, "As "+rig.Address+" warns.")
-	report, err := rig.Convert(rig.PremortemMap(), false)
-	if err != nil {
-		t.Fatalf("convert the pre-mortem: %v", err)
-	}
+	report := rig.Convert(rig.PremortemMap(), false)
 	t.Logf("the conversion: %s", report.Summary)
 	if report.DryRun || report.AlreadyConverted || report.Lens.Address == nil || report.Document.MovedTo == nil ||
 		*report.Document.MovedTo != *report.Lens.Address || len(report.Risks) != 11 {
@@ -370,7 +368,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 		t.Errorf("the issue's document list is %v, which holds the converted document %s", ids, report.Document.ID)
 	}
 	ops := map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "More."}}, "summary": "edit"}
-	apitest.RequireRefusedNaming(t, "an edit of the converted document", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
 		"/api/v1/issues/"+rig.Issue+"/artifacts/"+rig.Slug+"/edits", ops, "alice"), http.StatusConflict, "DOCUMENT_RETIRED", rig.Slug, report.Document.ID)
 	if retirements, want := rig.Retirements(report.Document.ID), "converted into the pre-mortem lens "+*report.Lens.Address; len(retirements) != 1 || retirements[0] != want {
 		t.Errorf("the converted document holds the document.retired events %q, want one whose reason is %q", retirements, want)
@@ -398,16 +396,16 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 	}
 
 	converted := rig.StoreCounts()
-	again, err := rig.Convert(rig.PremortemMap(), false)
-	if err != nil {
-		t.Fatalf("convert the pre-mortem again: %v", err)
-	}
+	again := rig.Convert(rig.PremortemMap(), false)
 	t.Logf("the second call: %s", again.Summary)
 	if !again.AlreadyConverted || again.Lens.Address == nil || *again.Lens.Address != *report.Lens.Address || len(again.Risks) != 0 {
 		t.Errorf("the second call answers %+v, want the document already converted into %s", again, *report.Lens.Address)
 	}
 	if after := rig.StoreCounts(); after != converted {
 		t.Errorf("the second call left %v nodes and tuples, want the %v the conversion left", after, converted)
+	}
+	if retirements := rig.Retirements(report.Document.ID); len(retirements) != 1 {
+		t.Errorf("after the second call the document holds the document.retired events %q, want the one of its conversion", retirements)
 	}
 }
 
@@ -418,14 +416,14 @@ func TestThePremortemRouteRefusesAnEntryNamingItsPosition(t *testing.T) {
 	before := rig.StoreCounts()
 
 	withRisk11 := append(rig.PremortemMap(), documents.PremortemEntry{Risk: 11, Checks: []string{}, Reason: "A risk the document lacks."})
-	apitest.RequireRefusedNaming(t, "an entry for risk 11", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
 		map[string]any{"prevented_by": withRisk11}, "alice"),
 		http.StatusBadRequest, "ARTIFACT_INPUT", "prevented_by", "12", "11")
 	mistyped := []any{map[string]any{"risk": 0, "checks": []string{}, "reason": "None."}, map[string]any{"risk": "x", "checks": []string{}, "reason": "None."}}
-	apitest.RequireRefusedNaming(t, "an entry whose risk is no number", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
 		map[string]any{"prevented_by": mistyped}, "alice"),
 		http.StatusBadRequest, "ARTIFACT_INPUT", "prevented_by", "2", "risk")
-	apitest.RequireRefusedNaming(t, "an entry without its checks", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
 		map[string]any{"prevented_by": []any{map[string]any{"risk": 3, "reason": "None."}}}, "alice"),
 		http.StatusBadRequest, "ARTIFACT_INPUT", "prevented_by", "1", "3", "checks")
 	notJSON := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"prevented_by": [`))
@@ -433,7 +431,7 @@ func TestThePremortemRouteRefusesAnEntryNamingItsPosition(t *testing.T) {
 	notJSON.Header.Set("X-Dispatch-User", "alice")
 	answered := httptest.NewRecorder()
 	rig.Handler.ServeHTTP(answered, notJSON)
-	apitest.RequireRefusedNaming(t, "a body that is not JSON", answered, http.StatusBadRequest, "INVALID_JSON")
+	apitest.RequireRefused(t, answered, http.StatusBadRequest, "INVALID_JSON")
 	if after := rig.StoreCounts(); after != before {
 		t.Errorf("the refused calls left %v nodes and tuples, want the %v they found", after, before)
 	}
@@ -459,7 +457,7 @@ func TestThePremortemRouteCountsItsRetirementsEventOnceItCommits(t *testing.T) {
 	rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{Metrics: registry})
 	testserver.AwaitSettledDocuments(t, rig.Database)
 	path := "/api/v1/issues/" + rig.Issue + "/artifacts/" + rig.Slug + "/premortem-convert"
-	rig.Deps.Events.Count(registry)
+	t.Cleanup(rig.Deps.Events.Count(registry, rig.Database.Pool))
 	beforeRows := apitest.EventTypeRows(t, rig.Database)
 
 	previewed := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, map[string]any{"prevented_by": rig.PremortemMap(), "dry_run": true}, "alice")
@@ -486,7 +484,7 @@ func TestThePremortemRouteCountsItsRetirementsEventOnceItCommits(t *testing.T) {
 // commit the retirement's event has them as every other write's has.
 func TestTheRetirementOfAConvertedPremortemRecordsItsRecipientsAtTheCommit(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{RecipientsAtCommit: true})
+	rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{})
 	testserver.AwaitSettledDocuments(t, rig.Database)
 	w := &testserver.AtCommitWorld{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps}
 	w.Route(t, rig.Issue, "session:"+apitest.AtCommitRouted)
@@ -528,20 +526,11 @@ func TestAConversionMapNamingACheckOfAnotherProjectWritesNothing(t *testing.T) {
 	}
 
 	for _, dryRun := range []bool{true, false} {
-		name := fmt.Sprintf("the conversion with dry run %t", dryRun)
-		_, err := rig.Convert(entries, dryRun)
-		t.Logf("%s: %v", name, err)
-		var mapError *documents.PremortemMapError
-		if !errors.As(err, &mapError) || !errors.Is(err, graphstore.ErrInvalidPointer) || mapError.Entry != 6 || mapError.Risk != 5 ||
-			!graphstoretest.NamesAsAWord(err.Error(), names...) {
-			t.Errorf("%s is refused %v, want the store's refusal of entry 6, risk 5, naming %q", name, err, names)
-		}
-		unchanged(name)
-
-		name = fmt.Sprintf("the route with dry_run %t", dryRun)
-		apitest.RequireRefusedNaming(t, name, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
-			map[string]any{"prevented_by": entries, "dry_run": dryRun}, "alice"), http.StatusBadRequest, "INVALID_POINTER",
-			append([]string{"6", "5"}, names...)...)
+		name := fmt.Sprintf("the conversion with dry_run %t", dryRun)
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, map[string]any{"prevented_by": entries, "dry_run": dryRun}, "alice")
+		t.Run(name, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_POINTER", append([]string{"6", "5"}, names...)...)
+		})
 		unchanged(name)
 	}
 }
@@ -577,13 +566,14 @@ func TestAPreventionsCheckIsLookedUpWithItsReader(t *testing.T) {
 		refused    int
 		code       string
 		taken      int
+		converts   bool
 	}{
-		{"a risk", "/risks", riskBody, http.StatusNotFound, "NOT_FOUND", http.StatusCreated},
+		{"a risk", "/risks", riskBody, http.StatusNotFound, "NOT_FOUND", http.StatusCreated, false},
 		{"an append", apitest.NodePath(apitest.DecodeBody[issues.RiskWrittenForTest](t, written).Address, "pointers"), func(check string) map[string]any {
 			return map[string]any{"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": check}
-		}, http.StatusNotFound, "NOT_FOUND", http.StatusOK},
-		{"a dry run", convertPath, conversion(true), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK},
-		{"a conversion", convertPath, conversion(false), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK},
+		}, http.StatusNotFound, "NOT_FOUND", http.StatusOK, false},
+		{"a dry run", convertPath, conversion(true), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK, false},
+		{"a conversion", convertPath, conversion(false), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK, true},
 	}
 	setVisibility := func(t *testing.T, visibility string) {
 		t.Helper()
@@ -591,56 +581,84 @@ func TestAPreventionsCheckIsLookedUpWithItsReader(t *testing.T) {
 			update projects set owner = 'alice', visibility = $1 where key = (select project_key from issues where key = $2)
 		`, visibility, foreignIssue)
 	}
+	project, _, _ := strings.Cut(rig.Issue, "-")
+	token := apitest.MintListingToken(t, rig.Handler, "alice", "lists one project", []string{project})
+	answeredAfterWaiting := func(t *testing.T, write, held string, request *http.Request, whileItWaits func()) *httptest.ResponseRecorder {
+		t.Helper()
+		_, handler, pid := testserver.OneConnectionServerOn(t, rig.Deps, rig.Database.Pool.Config())
+		hold := apitest.HoldKeyOwner(t, rig.Database, held)
+		defer hold.Release()
+		answered := apitest.StartResultRequest(handler, request)
+		if early, answeredEarly := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); answeredEarly {
+			t.Fatalf("%s answered %d %s before it held the issue %s", write, early.Code, early.Body, held)
+		}
+		whileItWaits()
+		hold.Release()
+		return testwait.Receive(t, write+"'s answer", answered)
+	}
 	for _, write := range writes {
-		words := map[string]string{}
-		for _, lookup := range []struct {
-			name, check, held string
-			appears           bool
-		}{
-			{name: "absent", check: absent, held: foreignIssue},
-			{name: "another reader's", check: foreign, held: foreignIssue},
-			{name: "another reader's until the write holds its owners", check: foreign, held: rig.Issue, appears: true},
+		type lookup struct {
+			name, check, token string
+			appears            bool
+		}
+		refusedAs := func(t *testing.T, lookup lookup) string {
+			t.Helper()
+			setVisibility(t, "private")
+			path, body := "/api/v1/issues/"+rig.Issue+write.path, write.body(lookup.check)
+			request := apitest.NewDispatchRequest(t, http.MethodPost, path, body, "bob")
+			if lookup.token != "" {
+				body["actor"] = map[string]any{"kind": "session", "id": apitest.UnreadableRowSession}
+				request = apitest.BrokerRequest(t, http.MethodPost, path, body, "Bearer "+lookup.token, "")
+			}
+			var answer *httptest.ResponseRecorder
+			if lookup.appears {
+				answer = answeredAfterWaiting(t, write.name, rig.Issue, request, func() { setVisibility(t, "public") })
+			} else {
+				_, handler, pid := testserver.OneConnectionServerOn(t, rig.Deps, rig.Database.Pool.Config())
+				hold := apitest.HoldKeyOwner(t, rig.Database, foreignIssue)
+				defer hold.Release()
+				answer = apitest.AnsweredAtOnce(t, hold, handler, pid, request, write.name)
+			}
+			refusal := apitest.RequireRefused(t, answer, write.refused, write.code, lookup.check)
+			return strings.ReplaceAll(refusal.Error, lookup.check, "<check>")
+		}
+		want := refusedAs(t, lookup{name: "absent", check: absent})
+		for _, lookup := range []lookup{
+			{name: "another reader's", check: foreign},
+			{name: "outside its token's projects", check: foreign, token: token},
+			{name: "another reader's until the write holds its owners", check: foreign, appears: true},
 		} {
 			t.Run(write.name+" with a check "+lookup.name, func(t *testing.T) {
-				setVisibility(t, "private")
-				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+write.path, write.body(lookup.check), "bob")
-				_, handler, pid := testserver.OneConnectionServerOn(t, rig.Deps, rig.Database.Pool.Config())
-				hold := apitest.HoldKeyOwner(t, rig.Database, lookup.held)
-				defer hold.Release()
-				var answer *httptest.ResponseRecorder
-				if lookup.appears {
-					answered := apitest.StartResultRequest(handler, request)
-					if early, answeredEarly := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); answeredEarly {
-						t.Fatalf("%s answered %d %s before it held its issue", write.name, early.Code, early.Body)
-					}
-					setVisibility(t, "public")
-					hold.Release()
-					answer = testwait.Receive(t, write.name+"'s answer", answered)
-				} else {
-					answer = apitest.AnsweredAtOnce(t, hold, handler, pid, request, write.name)
-				}
-				refusal := apitest.RequireRefusedNaming(t, write.name, answer, write.refused, write.code, lookup.check)
-				words[lookup.name] = strings.ReplaceAll(refusal.Error, lookup.check, "<check>")
-				if words[lookup.name] != words["absent"] {
-					t.Errorf("%s is refused %q, want an absent check's %q", write.name, words[lookup.name], words["absent"])
+				if got := refusedAs(t, lookup); got != want {
+					t.Errorf("%s is refused %q, want an absent check's %q", write.name, got, want)
 				}
 			})
 		}
 	}
-	for _, write := range writes {
+	taken := func(t *testing.T, index int, check, held string, whileItWaits func()) {
+		t.Helper()
+		write := writes[index]
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+write.path, write.body(check), "bob")
+		if answer := answeredAfterWaiting(t, write.name, held, request, whileItWaits); answer.Code != write.taken {
+			t.Errorf("%s answers %d %s, want %d", write.name, answer.Code, answer.Body, write.taken)
+		}
+	}
+	for index, write := range writes {
+		if !write.converts {
+			t.Run(write.name+" with a check that appears while the write waits", func(t *testing.T) {
+				document := fmt.Sprintf("late-%d", index)
+				check := refs.BlockRef("dispatch://"+rig.OtherIssue+"/artifact/"+document+"-md", "k9")
+				taken(t, index, check, rig.Issue, func() {
+					uploaded := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.OtherIssue, document+".md",
+						apitest.CheckServing("k9", refs.BlockRef("dispatch://"+rig.OtherIssue+"/spec", "r9")))
+					if made := refs.BlockRef("dispatch://"+rig.OtherIssue+"/artifact/"+uploaded.Artifact.Slug, "k9"); made != check {
+						t.Fatalf("the uploaded check is %s, want the %s that the write names", made, check)
+					}
+				})
+			})
+		}
 		t.Run(write.name+" with a check its reader finds", func(t *testing.T) {
-			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+write.path, write.body(rig.OtherIssueCheck), "bob")
-			_, handler, pid := testserver.OneConnectionServerOn(t, rig.Deps, rig.Database.Pool.Config())
-			hold := apitest.HoldKeyOwner(t, rig.Database, rig.OtherIssue)
-			defer hold.Release()
-			answered := apitest.StartResultRequest(handler, request)
-			if early, answeredEarly := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); answeredEarly {
-				t.Fatalf("%s answered %d %s before it held the check's issue", write.name, early.Code, early.Body)
-			}
-			hold.Release()
-			if answer := testwait.Receive(t, write.name+"'s answer", answered); answer.Code != write.taken {
-				t.Errorf("%s answers %d %s, want %d", write.name, answer.Code, answer.Body, write.taken)
-			}
+			taken(t, index, rig.OtherIssueCheck, rig.OtherIssue, func() {})
 		})
 	}
 }
