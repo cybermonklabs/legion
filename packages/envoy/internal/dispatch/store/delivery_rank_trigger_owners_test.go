@@ -42,7 +42,7 @@ var deliveryRankWrites = []deliveryRankWrite{
 		before: `insert into issue_links (issue_key, kind, target_key) values ('PUB-1', 'blocked_by', 'PUB-2')`,
 		write:  `update issue_links set issue_key = 'PUB-2', target_key = 'PUB-1' where issue_key = 'PUB-1'`, stored: "PUB-1=1 PUB-2=1"},
 	{name: "a visibility is counted", function: "delivery_rank_visibility_revision()",
-		write: `update projects set visibility = 'private' where key = 'PUB'`, stored: "PUB=1"},
+		write: `update projects set visibility = 'private' where key = 'PUB'`, stored: "PUB=1 wake:PUB:staged"},
 	{name: "a task leaves the plan", function: "delivery_rank_queue_inputs()",
 		write: `update workflow_task_slots set cancelled = true where issue_key = 'PUB-1'`, stored: bothOrdersMoved},
 	{name: "a task gets a pull request", function: "delivery_rank_queue_inputs()",

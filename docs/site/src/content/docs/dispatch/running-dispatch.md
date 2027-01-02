@@ -1989,8 +1989,9 @@ It is a new-table migration: the release before it neither reads nor writes the 
 
 **Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
-Step 5 of them runs `legion-envoy-v91.0.0`.
-Any other database that `legion-envoy-v91.0.0` or a later release does not serve yet, or on which a query of step 5 still shows work, takes those steps without steps 3 and 4.
+Step 5 of them runs `legion-envoy-v91.0.0`, step 6 runs `legion-envoy-v102.0.0`, and step 7 runs `legion-envoy-v9990.0.0`.
+Any other database that `legion-envoy-v102.0.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that `legion-envoy-v102.0.0` serves while a query of step 5 still shows work.
+A database that a release from `legion-envoy-v102.0.0` on and before `legion-envoy-v9990.0.0` serves takes step 7 first.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
@@ -2070,7 +2071,7 @@ A failed release pass fails `migrate` or that start in the same way, and during 
 A database that `legion-envoy-v79.6.0` or a later release created needs none of steps 3 and 4.
 This version does none of the work that they finish, and reads what that work wrote as complete.
 
-1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 6.
+1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 8.
    Its next pass replaces an older release with the newest image, even while the work is unfinished.
 
 2. Take a backup of the database.
@@ -2114,7 +2115,8 @@ This version does none of the work that they finish, and reads what that work wr
 4. Run `legion-envoy-v79.6.0` on every server until its one-time work is done.
 
    If a later release last served the database, run the query below first: where it answers `0`, only the command of the last item below is left.
-   Each later release before this one has it too, so run it with the release that serves, as below, and go on with step 5.
+   Where the query fails because `task_run_starts_fill_unreadable` does not exist, a release that needs the query's work done has already served the database, so there too only that command is left.
+   Each later release before `legion-envoy-v9990.0.0` has that command, so run it with the release that serves, as below, and go on with step 5.
 
    Before `legion-envoy-v79.6.0` migrates the database, stop every server of a release before `legion-envoy-v64.4.0`.
    Those servers learn from a trigger that an issue closed or reopened, and `legion-envoy-v79.6.0` drops that trigger.
@@ -2168,7 +2170,6 @@ This version does none of the work that they finish, and reads what that work wr
 
 5. Run `legion-envoy-v91.0.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
 
-   This version stores rows that a server of an earlier release cannot read, so no such server may run beside this version or after it.
    A server of that release whose roles include `worker` does all three.
    Go on once `/healthz` of every server names a commit that begins with `9e0815693078`, `select activated_at from search_upkeep_state` answers a time, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
 
@@ -2180,14 +2181,22 @@ This version does none of the work that they finish, and reads what that work wr
          and i.indisvalid and i.indisready and i.indislive and (i.indisunique or not d.unique_build));
    ```
 
-   Where a later release before this one already runs on every server, keep it, and go on once the three queries answer so.
+   Where a release after that one and before `legion-envoy-v102.0.0` already runs on every server, keep it, and go on once the three queries answer so.
+   No release from `legion-envoy-v100.0.0` on moves the text that waits in the tables of the older search upkeep ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)), and none from `legion-envoy-v102.0.0` on copies the delivery of older events.
+   So where such a release runs and the first two queries do not come to answer so, go back to `legion-envoy-v91.0.0` for this step.
 
-6. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
-   Its migrations drop tables and columns that a server of a release before `legion-envoy-v9990.0.0` uses, so first stop every such server, or run `legion-envoy-v9990.0.0` or a later release before this one on every server.
+6. Upgrade every Dispatch process to `legion-envoy-v102.0.0`.
+   Where the copy of step 5 has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing: take step 5 again.
 
-This version reads how far the delivery of an event is from `event_delivery_state` alone, and copies nothing there from older events.
-Where that copy has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing.
-Going back to an earlier release that the [rollback floor](/legion/dispatch/server/processes/#running-more-than-one-process) allows needs no step for the delivery state.
+7. Upgrade every Dispatch process to `legion-envoy-v9990.0.0` or a later release before this version.
+   That release removes the columns of `events` that held how far the delivery of an event is.
+   A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts.
+   Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take step 5 again.
+
+8. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
+   The migrations `20270102042000` to `20270102042003` drop tables and columns that a process of a release before `legion-envoy-v9990.0.0` uses.
+
+This version goes back to `legion-envoy-v9990.0.0` with no step, and to nothing older: that needs the backup from before the upgrade.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 
@@ -2256,7 +2265,7 @@ Stop the auto-deployer's service, which starts Dispatch as soon as a newer image
 The release that you start next is the first one that the upgrade steps above have you run on the restored database, or this version where they have you run none.
 An email can hold a `'`: write it twice in the SQL statements below, and as `'\''` in the command of step 5.
 
-A backup from before the migration `20261201141645_project_rank_order` lacks a table that these steps use, and an older one lacks more.
+A backup from before the migration `20261121150000_session_reached_projects` lacks a table that these steps use, and an older one lacks more.
 On such a backup, take step 4 first, run `envoy-dispatch migrate` from the release that you start next, and then begin with step 1.
 
 1. Where you can still read the database that the backup replaces, run this query there and on the restored database, and compare the answers:
@@ -2666,22 +2675,7 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v9990.0.0` (`999099909990`), the rollback floor, for three reasons ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)):
-
-- The migrations `20270102030620` to `20270102030627` and `20270102042000` to `20270102042003` drop tables, columns and functions that only earlier releases use.
-
-- A build without cybermonklabs/legion#20100 and cybermonklabs/legion#20803 cannot read a row of `graph_tuples` that leaves out its writer, and this version stores such rows.
-
-- This version keeps the delivery of an event in `event_delivery_state` alone, and the migrated database refuses the record of a send by a build before `legion-envoy-v88.0.0`, which lacks that table.
-
-From this version on, an insert of an event or of a row of the search queue no longer notifies the PostgreSQL channel `dispatch_events`: the migrations `20270101082500` and `20270101082501` drop the triggers that did.
-Each build from the rollback floor on reads the event log without that notification.
-Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
-Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
-These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
-Such a build stays excluded there until its own deployment release record links an independent check, at its actual source, that it finds each named issue before it locks it: a task write's path issue, a task take's `team_issue` and an issue update's `folded_into`.
-A missing or incomplete record allows no such build, also after the first repaired release.
-Where no release with #6846 serves, this rule forbids none of these builds.
+Do not roll Dispatch back past `legion-envoy-v9990.0.0` (`999099909990`), the rollback floor: an older build uses tables and columns that this version has dropped.
 
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some

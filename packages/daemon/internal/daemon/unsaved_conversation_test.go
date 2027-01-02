@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -457,5 +459,87 @@ func TestOnlyTheRunOfNowIsToldAsUnsavedAndAStateBeforeTheStartIsKept(t *testing.
 	rig.heard(saved, 0)
 	if marks := rig.marks(); marks != 1 {
 		t.Errorf("the store keeps %d told failures, want the one of the run of now", marks)
+	}
+}
+
+func TestAnUnsavedConversationOfTheControllerRaisesOneAlertAnHour(t *testing.T) {
+	t.Parallel()
+	rig := newUnsavedRig(t, taskCustodyTestStore(t))
+	var notices *unsavedConversations
+	var alerts []alertline.Alert
+	refuse := errors.New("the topic is away")
+	boot := func() {
+		notices = (&workflowRuntime{life: t.Context(), log: quietLogger(), dispatchProject: "LEGION"}).unsavedConversations(rig.st)
+		notices.alert = func(_ context.Context, alert alertline.Alert) error {
+			if notices.raising.TryLock() {
+				t.Error("an alert is raised while another one can be decided, want one after the other")
+				notices.raising.Unlock()
+			}
+			alerts = append(alerts, alert)
+			return refuse
+		}
+	}
+	boot()
+	token, run := claim.ControllerToken("legion"), taskway.Run{Generation: 3, PodUID: "controller-pod"}
+	since := time.Date(2026, 12, 31, 19, 29, 0, 0, time.UTC)
+	next := since.Add(time.Minute)
+	raise := func(when string, since time.Time, wantHeld bool, want int) {
+		t.Helper()
+		held, err := notices.raise(t.Context(), token, unsavedEvent(unsavedRunPrefix(token, run), since), shimwire.LauncherUnsaved{Since: since, Error: "the store is away"})
+		if !errors.Is(err, refuse) {
+			t.Fatalf("%s the alert ends with %v, want %v", when, err, refuse)
+		}
+		if held != wantHeld || len(alerts) != want {
+			t.Errorf("%s the alert is held back = %t and %d were raised, want %t and %d", when, held, len(alerts), wantHeld, want)
+		}
+	}
+	raise("while the topic is away", since, false, 1)
+	refuse = nil
+	raise("when the topic is back", since, false, 2)
+	raise("at the next failure within the hour", next, true, 2)
+	boot()
+	raise("at the same failure after a restart", since, false, 2)
+	raise("at the next failure after a restart within the hour", next, true, 2)
+	rig.ages("61 minutes")
+	raise("an hour later", next, false, 3)
+	alert := alerts[1]
+	if alert.Project != "LEGION" || alert.Role != string(claim.RoleController) || alert.Key != alerts[0].Key || alert.Key == alerts[2].Key {
+		t.Errorf("the alerts are %+v, want one key for each failure, the project and the role", alerts)
+	}
+	for _, part := range []string{"the controller", string(token), "2026-12-31T19:29:00Z", "the store is away"} {
+		if !strings.Contains(alert.Text, part) {
+			t.Errorf("the alert says %q, want it to name %q", alert.Text, part)
+		}
+	}
+	refuse = alertline.ErrNoTopic
+	rig.ages("61 minutes")
+	for range 2 {
+		if _, err := notices.raise(t.Context(), token, unsavedEvent(unsavedRunPrefix(token, run), next.Add(time.Minute)), shimwire.LauncherUnsaved{Since: next.Add(time.Minute), Error: "x"}); err != nil {
+			t.Errorf("a daemon without an alert topic tries the alert again: %v", err)
+		}
+	}
+	if len(alerts) != 4 {
+		t.Errorf("a daemon without an alert topic wrote the alert %d times, want once", len(alerts)-3)
+	}
+}
+
+func TestTheDaemonRaisesTheAlertOfTheControllersUnsavedConversation(t *testing.T) {
+	t.Parallel()
+	raised := make(chan alertline.Alert, 2)
+	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(taskCustodyTestStore(t))
+	notices.alert = func(_ context.Context, alert alertline.Alert) error {
+		raised <- alert
+		return nil
+	}
+	token := claim.ControllerToken("legion")
+	unsaved := shimwire.LauncherUnsaved{Since: time.Now(), Error: "the store is away"}
+	notices.tell(token, taskway.Run{Generation: 3, PodUID: "controller-pod"}, unsaved)
+	select {
+	case alert := <-raised:
+		if alert.Kind != unsavedNoticeSource || !strings.Contains(alert.Text, string(token)) {
+			t.Errorf("the alert is %+v, want the kind %s and the agent %s", alert, unsavedNoticeSource, token)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no alert was raised for the controller's conversation")
 	}
 }
