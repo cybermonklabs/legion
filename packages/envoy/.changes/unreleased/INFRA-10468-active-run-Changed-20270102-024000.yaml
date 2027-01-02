@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The Steps tab of an issue's page no longer says `running` as the models that answered a run that has a result and no end, such as a stopped run that no agent started.
+  The Steps tab of an issue's page no longer says `running` as the models that answered a run that has a result and no end.
   It says `unknown`.
 time: 2027-01-02T02:40:00Z
 custom:

@@ -61,13 +61,21 @@ test("answeredText keeps the record's order and rounds each share to a whole per
 });
 
 test("a run with no end and no result reads running, whatever answers it holds", () => {
-  const active = { ended_at: null, result: "", answers: [{ model: "A", calls: 1 }] } as const;
+  const active: StepRecordModels = {
+    ended_at: null,
+    result: "",
+    answers: [{ model: "A", calls: 1 }],
+  };
   expect(isActiveRun(active)).toBe(true);
   expect(answeredText(active)).toBe("running");
 });
 
-test("a run that has a result, and a run whose result is left out, is not active without an end", () => {
-  for (const run of [{ ended_at: null, result: "stopped" }, { ended_at: null }] as const) {
+test("a run with a result, a run whose result is left out and a run with an end are not active", () => {
+  for (const run of [
+    { ended_at: null, result: "stopped" },
+    { ended_at: null },
+    { ended_at: ENDED, result: "" },
+  ] as const) {
     expect(isActiveRun(run)).toBe(false);
     expect(answeredText(run)).toBe("unknown");
   }
