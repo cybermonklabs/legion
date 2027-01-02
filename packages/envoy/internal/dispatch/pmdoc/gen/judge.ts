@@ -334,11 +334,71 @@ function shorter(a: Side, b: Side): boolean {
   return one.length === other.length ? one < other : one.length < other.length;
 }
 
+const named: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', nbsp: "\u00a0" };
+const spelled = /&#x([0-9a-f]{1,6});|&#(\d{1,7});|&([a-z]+);|\\([!-/:-@[-`{-~])|[^]/giu;
+
+interface Spelling {
+  written: string;
+  how: "reference" | "backslash" | "itself";
+  character: string;
+}
+
+function spellings(text: string): Spelling[] {
+  return [...text.matchAll(spelled)].map(([written, hex, decimal, name, escaped]) => {
+    if (escaped) return { written, how: "backslash", character: escaped };
+    const code = hex ? Number.parseInt(hex, 16) : Number(decimal);
+    if (code <= 0x10ffff)
+      return { written, how: "reference", character: String.fromCodePoint(code) };
+    return { written, how: name ? "reference" : "itself", character: named[name] ?? written };
+  });
+}
+
+const otherTexts = [
+  "a reference in the server's text where the editor writes a backslash",
+  "another spelling of a character",
+  "another layout",
+] as const;
+
+function otherText(server: string, editor: string): (typeof otherTexts)[number] | undefined {
+  if (server === editor) return undefined;
+  const other = spellings(editor);
+  const pairs = spellings(server).map((own, index) => ({ own, its: other[index] }));
+  if (pairs.length !== other.length) return "another layout";
+  if (pairs.some(({ own, its }) => own.character !== its.character)) return "another layout";
+  return pairs.every(
+    ({ own, its }) =>
+      own.written === its.written || (own.how === "reference" && its.how === "backslash")
+  )
+    ? "a reference in the server's text where the editor writes a backslash"
+    : "another spelling of a character";
+}
+
+interface Group {
+  count: number;
+  shortest: Side;
+}
+
+function countIn(groups: Map<string, Group>, name: string, text: Side): void {
+  const group = groups.get(name);
+  if (!group) groups.set(name, { count: 1, shortest: text });
+  else {
+    group.count++;
+    if (shorter(text, group.shortest)) group.shortest = text;
+  }
+}
+
+function groupLine(name: string, group?: Group): string {
+  if (!group) return `${name}: 0 texts`;
+  const { count, shortest } = group;
+  return `${name}: ${counted(count)}, the shortest ${printed(shortest)} (${shortest.id})`;
+}
+
 export function summarize(
   pairs: Iterable<Pair>,
   options: { failOnFound: boolean; found?: (verdict: Verdict, pair: Pair) => void }
 ) {
-  const groups = new Map<string, { count: number; shortest: Side }>();
+  const groups = new Map<string, Group>();
+  const others = new Map<string, Group>();
   const changes = { reads: 0, writes: 0, rewrites: 0 };
   let texts = 0;
   let storedTexts = 0;
@@ -355,13 +415,11 @@ export function summarize(
       if (state === "NEW" || missingAnswers.has(kind)) failed = true;
       if (state === "FOUND" && (base || options.failOnFound)) failed = true;
       const name = `${state} ${kind}${before ? `, which was: ${before}` : ""}`;
-      const group = groups.get(name);
-      if (!group) {
-        groups.set(name, { count: 1, shortest: head });
-        continue;
-      }
-      group.count++;
-      if (shorter(head, group.shortest)) group.shortest = head;
+      countIn(groups, name, head);
+    }
+    if (head.text !== null && typeof head.written?.text === "string" && judge(head).length === 0) {
+      const other = otherText(head.text, head.written.text);
+      if (other) countIn(others, other, head);
     }
     if (!base?.stored || judge(base.editor ? base : head).length > 0) continue;
     if (!head.stored || !same(base.stored, head.stored, head.md)) changes.reads++;
@@ -372,13 +430,13 @@ export function summarize(
   }
   const report = [`judged ${counted(texts)}, of which the server stores ${storedTexts}`];
   if (readTexts === 0) report.push("FAILED: no text has a document from each reader");
-  for (const [name, { count, shortest }] of [...groups].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    report.push(`${name}: ${counted(count)}, the shortest ${printed(shortest)} (${shortest.id})`);
-  }
+  const sortedGroups = [...groups].sort(([a], [b]) => (a < b ? -1 : 1));
+  report.push(...sortedGroups.map(([name, group]) => groupLine(name, group)));
   report.push(
     `REPORTED the server reads otherwise than the base: ${counted(changes.reads)}`,
     `REPORTED the server writes otherwise than the base: ${counted(changes.writes)}`,
-    `REPORTED the server no longer writes the text as it was sent: ${counted(changes.rewrites)}`
+    `REPORTED the server no longer writes the text as it was sent: ${counted(changes.rewrites)}`,
+    ...otherTexts.map((name) => groupLine(`REPORTED ${name}`, others.get(name)))
   );
   return { lines: report, failed: failed || readTexts === 0 };
 }

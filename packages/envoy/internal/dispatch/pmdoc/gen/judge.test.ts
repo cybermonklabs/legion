@@ -746,6 +746,43 @@ const answer = (id: string): Row => ({
   display_version: read,
 });
 
+describe("what both read alike and write otherwise", () => {
+  const counts = (text: string, editorText: string, changed: Partial<Side> = {}) =>
+    summarize(
+      [{ head: side(read, { text, written: wrote(read, { text: editorText }), ...changed }) }],
+      {
+        failOnFound: true,
+      }
+    );
+  const reference = "REPORTED a reference in the server's text where the editor writes a backslash";
+  const spelling = "REPORTED another spelling of a character";
+  const layout = "REPORTED another layout";
+
+  for (const [what, server, editor, counted] of [
+    ["a reference against a backslash", "&#42;a\n", "\\*a\n", reference],
+    ["a named reference against a backslash", "a &amp; b\n", "a \\& b\n", reference],
+    ["a reference against the character", "a&#32;\n", "a \n", spelling],
+    ["a backslash that one writes alone", "\\*a\n", "*a\n", spelling],
+    ["a reference against a backslash and another spelling", "&#42;a \\_\n", "\\*a _\n", spelling],
+    ["another sign of an item", "- a\n", "* a\n", layout],
+    ["another sign and a reference", "- &#42;a\n", "* \\*a\n", layout],
+  ]) {
+    test(`counts ${what}`, () => {
+      const { lines, failed } = counts(server, editor);
+      const found = lines.filter((line) => !line.endsWith(": 0 texts"));
+      expect(found.slice(1)).toEqual([`${counted}: 1 text, the shortest "a\\n" (one)`]);
+      expect(failed).toBe(false);
+    });
+  }
+
+  test("counts none for one text, and none for a text with a fault", () => {
+    const all = [reference, spelling, layout].map((name) => `${name}: 0 texts`);
+    expect(counts("a\n", "a\n").lines).toEqual(expect.arrayContaining(all));
+    const fault = counts("- a\n", "* a\n", { stored: other });
+    expect(fault.lines).toEqual(expect.arrayContaining(all));
+  });
+});
+
 describe("the files of a run", () => {
   const files = (): Record<string, Row[]> => ({
     "corpus.jsonl": ["a", "b"].map((id) => ({ id, md: `${id}\n` })),
