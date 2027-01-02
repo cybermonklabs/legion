@@ -16,11 +16,11 @@ const checkRunTitleBytes = 255
 
 // DecidedPR is one deciding pull request at a head, as the check run names it.
 type DecidedPR struct {
-	Repo     string // owner/name, lower case
+	Repo     string
 	Number   int
-	Issue    string // "" where no issue owns the pull request
-	Private  bool   // the issue's project is private (projects.visibility = 'private')
-	Revision int64  // its stored decision's revision
+	Issue    string
+	Private  bool
+	Revision int64
 	Decision Decision
 }
 

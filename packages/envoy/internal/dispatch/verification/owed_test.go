@@ -284,8 +284,8 @@ func owedNode(kind string) string {
 			'{"issue": "OWE-1", "verdict": "fail"}', now(), '{"kind":"system","id":"test"}', 0)`
 }
 
-// TestAnInputWriteMarksTheIssueOwed writes each input that a decision reads, and reads the issue
-// marked owed in the write's transaction. A title-only update of a head row marks nothing.
+// TestAnInputWriteMarksTheIssueOwed checks the committed marks of the writer's input triggers.
+// A title-only update of a head row marks nothing.
 func TestAnInputWriteMarksTheIssueOwed(t *testing.T) {
 	t.Parallel()
 	r := newOwedRig(t)

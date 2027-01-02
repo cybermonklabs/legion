@@ -229,11 +229,9 @@ func TestRepeatedInputWritesKeepOneMarkPerIssue(t *testing.T) {
 	}
 }
 
-// TestAnInputDuringARoundStaysOwedAfterItsSettlement: a round reads the mark of #1's issue, and
-// after both reads of the evidence a failing check lands on another connection, whose write marks
-// the issue again. The write moves the round's row rather than adding one. Whether the round served
-// the issue or failed it, its settlement leaves the new version due at once with no failure, and
-// the next round posts the failure.
+// TestAnInputDuringARoundStaysOwedAfterItsSettlement commits a new input while the writer is
+// reading evidence or about to send a success. Settlement leaves the new generation due, and
+// the retry publishes the failure.
 func TestAnInputDuringARoundStaysOwedAfterItsSettlement(t *testing.T) {
 	t.Parallel()
 	t.Run("a round that served the issue", func(t *testing.T) {
@@ -513,9 +511,8 @@ func TestEachHeadThatReturnsToTheScopeIsDecidedAgain(t *testing.T) {
 	})
 }
 
-// TestABootCatchUpServesAnIssueThatIsAlreadyOwed: a writer's first pass marks every open pull
-// request of its scope through the one upsert that input writes use, so an issue that is already
-// owed keeps its one row, and the pass serves it.
+// TestABootCatchUpServesAnIssueThatIsAlreadyOwed checks that catch-up and the same pass can serve
+// a mark that was already due at startup.
 func TestABootCatchUpServesAnIssueThatIsAlreadyOwed(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t)
