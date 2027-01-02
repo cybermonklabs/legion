@@ -6,11 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -19,10 +24,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -30,11 +37,87 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+func takeNamedMerger(r *tasksRig, client *dispatch.HTTPClient, id, head string, pull int) attestationTask {
+	t := r.t
+	t.Helper()
+	var task attestationTask
+	var received shimwire.Prompt
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the native "+id+" prompt", func() bool {
+		r.attach()
+		for _, c := range r.claims {
+			if c.issue != r.key || c.role != claim.RoleMerger {
+				continue
+			}
+			select {
+			case p := <-c.prompts:
+				text, body, ok := strings.Cut(p.Message, "\n\nTask report identity: ")
+				if !ok || !strings.HasPrefix(text, "Work on task ") {
+					if before, begun := c.begunAt(p); begun {
+						c.awaitTurn(p, before)
+					} else {
+						c.startTurn(p)
+					}
+					c.endTurn()
+					continue
+				}
+				var identity reportTaskIdentity
+				if err := json.NewDecoder(strings.NewReader(body)).Decode(&identity); err != nil || identity.Run == "" ||
+					identity.Launch == 0 || identity.BindingID != p.DeliveryID {
+					t.Fatalf("native %s delivery lacks its launch identity: %+v (%v)", id, p, err)
+				}
+				view := readTypedPlan(t, client, r.key)
+				attempt := attestationAttempt(t, view, identity.Run)
+				if attempt.Definition.ID != id {
+					c.prompts <- p
+					continue
+				}
+				slot := typedPlanSlot(t, view, id)
+				if !attempt.Current || slot.Attempt != identity.Run || attempt.Definition.Role != string(claim.RoleMerger) {
+					t.Fatalf("the %s prompt names a different selected attempt: %+v, slot %+v", id, attempt, slot)
+				}
+				for _, launch := range attempt.Launches {
+					if launch.Number != identity.Launch {
+						continue
+					}
+					if launch.Retired || launch.BindingID != "" || launch.Session != c.session ||
+						launch.ReportWriteRoute != report.DurableWriteRoute || launch.Placement == nil ||
+						!strings.EqualFold(launch.Placement.Repository, liveRepo) ||
+						launch.Placement.Revision != head || launch.Placement.PullRequest != pull {
+						t.Fatalf("the %s prompt lacks the exact durable binding for %s#%d at %s: %+v, placement %+v", id, liveRepo, pull, head, launch, launch.Placement)
+					}
+					task.placement = *launch.Placement
+					break
+				}
+				if task.placement.Repository == "" {
+					t.Fatalf("the %s prompt names no confirmed launch: %+v", id, attempt)
+				}
+				saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, slot.Key, identity.Run)
+				if err != nil || !found || saved.Launch != identity.Launch || saved.BindingID != identity.BindingID ||
+					saved.Claim != c.token || saved.Session != c.session || saved.ProcessLocator == nil || saved.ProcessGeneration == 0 {
+					t.Fatalf("the %s prompt lacks its exact saved process: %+v (%v)", id, saved, err)
+				}
+				task.worker, task.start, task.saved, task.message, received = c, identity, saved, p.Message, p
+				return true
+			default:
+			}
+		}
+		return false
+	})
+	if before, begun := task.worker.begunAt(received); begun {
+		task.worker.awaitTurn(received, before)
+	} else {
+		task.worker.startTurn(received)
+	}
+	return task
+}
+
 const (
 	outstandingSmoke   = "merge-smoke"
 	outstandingStorage = "merge-storage"
 	outstandingDocs    = "merge-docs"
 	outstandingWait    = 30 * time.Second
+
+	productionVerificationEnded record.NoticeKind = "production-verification-ended"
 )
 
 var errCloseHeld = errors.New("Dispatch holds the close request and never answers it")
@@ -87,7 +170,7 @@ func outstandingList(repo string, pull int, merge, check string) string {
 func productionEnded(notices []record.Notice) []record.Notice {
 	var ended []record.Notice
 	for _, notice := range notices {
-		if notice.Kind == record.ProductionVerificationEndedNotice {
+		if notice.Kind == productionVerificationEnded {
 			ended = append(ended, notice)
 		}
 	}
@@ -180,26 +263,107 @@ type settledCheckTask struct {
 	receipt string
 }
 
+func activateOutstandingDispatch(t *testing.T, board *scratchDispatch) {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, board.database)
+	if err != nil {
+		t.Fatalf("connect to the isolated Dispatch database: %v", err)
+	}
+	defer conn.Close(ctx)
+	fence := uuid.NewString()
+	var known []string
+	if err := conn.QueryRow(ctx, `select public.begin_named_merge_activation($1)::text[]`, fence).Scan(&known); err != nil || known == nil || len(known) != 0 {
+		t.Fatalf("fence the named-merge rollout of the isolated Dispatch database: %v, %v", known, err)
+	}
+	var activated bool
+	if err := conn.QueryRow(ctx, `select public.finish_named_merge_activation($1, array[]::uuid[])`, fence).Scan(&activated); err != nil || !activated {
+		t.Fatalf("activate named merges with the one compatible serving Dispatch: %t, %v", activated, err)
+	}
+}
+
+func newHeldCloseAttestationRig(t *testing.T, closes *heldCloseRequests) (*tasksRig, *dispatch.HTTPClient) {
+	t.Helper()
+	nats := workflowNATS(t)
+	proof := newLiveProofOn(t, nats)
+	r := newTasksPodRig(t, &proof, false)
+	r.repo.Identify(attestationRepositoryID)
+
+	repository := "/repos/" + liveRepo
+	app := newRigGitHubCore(t, r.repo.Head(t, "main"))
+	routes := http.NewServeMux()
+	app.registerRoutes(routes, repository)
+	routes.HandleFunc("GET "+repository+"/contents/"+repositoryRolePath(claim.RolePlanner), func(w http.ResponseWriter, _ *http.Request) {
+		app.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+	})
+	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if r.repo.Handler(w, req) {
+			return
+		}
+		if ref, commit := strings.CutPrefix(req.URL.Path, repository+"/commits/"); req.Method == http.MethodGet && commit {
+			out, err := r.git.Try(r.repo.Dir(), "git", "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
+			if err != nil {
+				http.NotFound(w, req)
+				return
+			}
+			sha := strings.TrimSpace(out)
+			if strings.Contains(req.Header.Get("Accept"), "vnd.github.sha") {
+				_, _ = fmt.Fprint(w, sha)
+				return
+			}
+			app.write(w, http.StatusOK, map[string]string{"sha": sha})
+			return
+		}
+		routes.ServeHTTP(w, req)
+	}})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: createsStaged})
+	upstream, err := url.Parse(board.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(upstream)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if issue, closing := strings.CutSuffix(strings.TrimPrefix(req.URL.EscapedPath(), "/api/v2/issues/"), "/close"); req.Method == http.MethodPost &&
+			closing && strings.HasPrefix(req.URL.EscapedPath(), "/api/v2/issues/") && !strings.Contains(issue, "/") {
+			var request dispatch.CloseRequest
+			_ = json.NewDecoder(req.Body).Decode(&request)
+			_, held := closes.request(req.Context(), issue, request)
+			http.Error(w, held.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		forward.ServeHTTP(w, req)
+	}))
+	t.Cleanup(front.Close)
+	t.Cleanup(closes.letGo)
+	board.acceptProofsAt(front.URL)
+	activateOutstandingDispatch(t, board)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
+	r.cfg.DispatchTokenBroker = true
+	r.cfg.DispatchTokenFile = ""
+	r.cfg.DispatchURL = front.URL
+	client := typedPlanDispatchClient(t, r.cfg)
+	r.boot()
+	r.registerArchitects()
+	return r, client
+}
+
 func newDeliveryCheckRun(t *testing.T, checks []string, assigned [][2]string) *deliveryCheckRun {
 	t.Helper()
 	closes := newHeldCloseRequests()
-	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
-		r.tune = func(o *overrides) {
-			o.taskQueue = func(queue *taskIssueQueue) { queue.work.requestClose = closes.request }
-		}
-	}, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
-	t.Cleanup(closes.letGo)
+	r, client := newHeldCloseAttestationRig(t, closes)
 	recordOutboxWrites(t, r.st.Pool())
 	d := &deliveryCheckRun{t: t, r: r, client: client, closes: closes, signed: &provenSessionsRun{stepRecordsRig: r.stepRecordsRig},
 		topic: notify.RoleTopicPrefix + string(r.worker(claim.RoleArchitect).token), subject: "notifications.dispatch.issue." + r.cfg.Project + "." + r.key + "."}
 	verification := r.document("verification.md", verificationChecks(checks...))
 	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
 
-	work := "dispatch://" + r.key + "/artifact/plan-md#b-work"
-	plan := ":::plan_task{#work role=\"implementer\" merges=\"true\" workspace=\"worktree\"}\nImplement the change.\n:::\n"
+	planRef := "dispatch://" + r.key + "/artifact/plan-md#b-"
+	plan := ":::plan_task{#work role=\"implementer\" workspace=\"worktree\"}\nImplement the change.\n:::\n\n" +
+		fmt.Sprintf(":::plan_task{#review role=\"reviewer\" needs=%q attests=%q}\nReview the change independently.\n:::\n\n", planRef+"work", planRef+"work") +
+		fmt.Sprintf(":::plan_task{#deliver role=\"merger\" merge_of=\"work\" needs=%q}\nDeliver the reviewed change.\n:::\n", planRef+"review")
 	for _, task := range assigned {
 		plan += fmt.Sprintf("\n:::plan_task{#%s role=\"tester\" needs=%q check=%q}\nRun the approved check %s on the protected delivery of work and record its result.\n:::\n",
-			task[0], work, "dispatch://"+r.key+"/artifact/verification-md#b-"+task[1], task[1])
+			task[0], planRef+"deliver "+planRef+"review", "dispatch://"+r.key+"/artifact/verification-md#b-"+task[1], task[1])
 	}
 	status, answer := r.dispatchRequest(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts",
 		map[string]string{"name": "plan.md", "content": plan}, "X-Dispatch-User", "step-records")
@@ -225,16 +389,27 @@ func newDeliveryCheckRun(t *testing.T, checks []string, assigned [][2]string) *d
 	}
 	head := r.repo.Commit(t, named[1], map[string]string{"change.txt": "the change\n"}, "Implement the change")
 	provider, pull := attestationPull(r, named[1], head, base)
+	protectedBase := func(sha string) {
+		t.Helper()
+		if _, err := provider.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+			values ($1, 'main', $2, '{}', now())
+			on conflict (repo) do update set default_branch = excluded.default_branch, base_sha = excluded.base_sha, read_at = excluded.read_at`,
+			liveRepo, sha); err != nil {
+			t.Fatalf("stage merge: record the provider's default branch at %s: %v", sha, err)
+		}
+	}
+	protectedBase(base)
 	producer.submit(t, client, report.Facts{Summary: "Implemented the change.", Commit: head, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull}})
+	producer.worker.endTurn()
 
+	reviewer := takeAttestationTask(r, client, "review", claim.RoleReviewer, head, pull)
+	reviewer.submit(t, client, report.Facts{Summary: "Reviewed the change.", Commit: head, Verdict: "pass", Body: "{}"})
+	reviewer.worker.endTurn()
+
+	merger := takeNamedMerger(r, client, "deliver", head, pull)
 	landed := mergeAttestationInput(r, "main", named[1])
-	if _, err := provider.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())
-		on conflict (repo) do update set default_branch = excluded.default_branch, base_sha = excluded.base_sha, read_at = excluded.read_at`,
-		liveRepo, landed); err != nil {
-		t.Fatalf("stage merge: record the provider's default branch at %s: %v", landed, err)
-	}
+	protectedBase(landed)
 	var mergedAt time.Time
 	if err := provider.QueryRow(t.Context(), `update pull_request_heads
 		set state = 'merged', merge_commit_sha = $4, merged_at = now(), event_at = now(), checked_at = now(),
@@ -243,6 +418,9 @@ func newDeliveryCheckRun(t *testing.T, checks []string, assigned [][2]string) *d
 		returning merged_at`, liveRepo, pull, head, landed).Scan(&mergedAt); err != nil {
 		t.Fatalf("stage merge: record the provider's protected merge of %s#%d at %s: %v", liveRepo, pull, landed, err)
 	}
+	merger.submit(t, client, report.Facts{Summary: "Delivered the reviewed change.", Commit: head,
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull, MergeCommit: landed}})
+	merger.worker.endTurn()
 	testwait.WithinPolling(t, outstandingWait, testwait.Poll, "stage merge: Dispatch to confirm the protected delivery", func() bool {
 		view := readTypedPlan(t, client, r.key)
 		return attestationAttempt(t, view, producer.start.Run).Delivered && containsPull(view.PullRequests, pull, landed)
@@ -278,7 +456,7 @@ func (d *deliveryCheckRun) lists() []record.Notice {
 
 func (d *deliveryCheckRun) written() []record.Notice {
 	d.t.Helper()
-	return writtenNotices(d.t, d.r.st.Pool(), d.r.key, record.ProductionVerificationEndedNotice)
+	return writtenNotices(d.t, d.r.st.Pool(), d.r.key, productionVerificationEnded)
 }
 
 func (d *deliveryCheckRun) requireNoList(stage string) {
@@ -359,10 +537,28 @@ func (d *deliveryCheckRun) replay(stage, kind, field, value string) {
 		if json.Unmarshal(raw, &event) != nil || event.Type != kind || json.Unmarshal(event.Payload, &payload) != nil || payload[field] != value {
 			continue
 		}
-		publishTaskIssueEventAgain(d.t, d.r, event.ID, event.Type, raw)
+		d.publishAgain(stage, event.ID, event.Type, raw)
 		return
 	}
 	d.t.Fatalf("stage %s: Dispatch's issue log holds no %s event with %s %s to replay", stage, kind, field, value)
+}
+
+func (d *deliveryCheckRun) publishAgain(stage string, id int64, kind string, raw json.RawMessage) {
+	d.t.Helper()
+	topic := d.subject + kind
+	d.r.publishEnvelope(topic, "dispatch", intake.DispatchEventID(id), string(raw))
+	stream, err := d.r.js.Stream(d.t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	replayed, err := stream.GetLastMsgForSubject(d.t.Context(), topic)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	testwait.WithinPolling(d.t, outstandingWait, testwait.Poll, "stage "+stage+": the daemon to settle the replayed "+kind+" event", func() bool {
+		consumer, err := stream.Consumer(d.t.Context(), "legion-go-"+d.r.cfg.Project+"-dispatch")
+		return err == nil && consumer.CachedInfo().AckFloor.Stream >= replayed.Sequence
+	})
 }
 
 func (d *deliveryCheckRun) replaySettled(stage string, settled settledCheckTask) {
@@ -374,7 +570,7 @@ func (d *deliveryCheckRun) replaySettled(stage string, settled settledCheckTask)
 func (d *deliveryCheckRun) settle(id, check string) settledCheckTask {
 	d.t.Helper()
 	t, r := d.t, d.r
-	task := takeAttestationTask(r, d.client, id, claim.RoleTester, d.merge, 0, d.pull)
+	task := takeAttestationTask(r, d.client, id, claim.RoleTester, d.merge, 0)
 	before := d.streamLast()
 	status, answer := d.signed.provenAs(task.saved.Session, http.MethodPost, "/api/v2/issues/"+r.key+"/results",
 		map[string]any{"check": check, "verdict": "pass", "commit": d.merge, "observed": "The approved procedure ran on a build that contains the merge.",
@@ -392,7 +588,7 @@ func (d *deliveryCheckRun) settle(id, check string) settledCheckTask {
 	d.requireNoList(id + "-result")
 
 	before = d.streamLast()
-	receipt := task.submit(t, d.client, report.Facts{Summary: "Ran " + check + " on the protected delivery.", Commit: d.merge, Body: "{}"})
+	receipt := task.submit(t, d.client, report.Facts{Summary: "Ran " + check + " on the protected delivery.", Commit: d.merge, Verdict: "pass", Body: "{}"})
 	testwait.WithinPolling(t, outstandingWait, testwait.Poll, "stage "+id+"-decision: Dispatch to settle task "+id+" on the pass of "+check, func() bool {
 		return attestationAttempt(t, readTypedPlan(t, d.client, r.key), task.start.Run).Decision == string(report.TaskPass)
 	})
@@ -505,7 +701,7 @@ func TestTaskDecisionTellsTheOriginalArchitectWhatStillLacksAPass(t *testing.T) 
 				t.Fatalf("stage %s: apply stored result event %d: %+v, %v", label, hint.Event, result, err)
 			}
 			done := make(chan error, 1)
-			if !work.offerIssueWithVerification(ctx, hint, nil, func(err error) { done <- err }) {
+			if !queue.offerIssue(ctx, hint, nil, func(err error) { done <- err }) {
 				t.Fatalf("stage %s: the issue worker refused the result event", label)
 			}
 			held := false
