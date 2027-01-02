@@ -1168,8 +1168,8 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await expect(bobsApproval).toContainText("Awaiting approval");
     await expect(
       bobsApproval.getByRole("button", { name: /^(Approve|Request changes)$/ }),
-      "Details draws Approve or Request changes on a request that waits on bob"
-    ).toHaveCount(0);
+      "Details does not keep Approve and Request changes on a primary document that waits on bob"
+    ).toHaveText(["Approve", "Request changes"]);
     await reopen(two);
     const approval = detailsRow(page, PROPERTY_LABELS.approval);
     await expect(approval.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
