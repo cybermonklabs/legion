@@ -12,9 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -201,5 +205,95 @@ func TestCommandBarClearsAProjectsControllerOnlyAfterThePersonApproves(t *testin
 				t.Fatalf("after the approved clear the project's controller is %q, want none", now)
 			}
 		})
+	}
+}
+
+// goingComputations are the served routes that compute an answer and store nothing, which a
+// person's own sign-in may call.
+var goingComputations = []string{
+	"POST /api/v2/delivery-rank", "POST /api/v2/projects/{key}/delivery-rank", "POST /api/v2/markdown-round-trips",
+	"POST /api/v2/projects/{key}/related-searches", "POST /api/v2/issues/{key}/results/dry-run", "POST /api/v2/issues/{key}/result-carries/dry-run",
+}
+
+// TestTheGoingCatalogueOffersTheRoutesThatComputeAsReads: a route's kind decides whether a call of
+// it is a read, so each route that computes its answer is offered as a read the bar may run at
+// once, a route added with that kind and no declaration of its own too, and a route that makes the
+// same act as another under a second name is left out with that reason.
+func TestTheGoingCatalogueOffersTheRoutesThatComputeAsReads(t *testing.T) {
+	t.Parallel()
+	served := servedV2Routes()
+	added := goingRouteNamed(t, served, goingIssueComment)
+	added.Pattern, added.Kind, added.Going = "/api/v2/_test/ferry-fares", core.KindComputationForTest, goingapi.Declared{}
+	catalogue, err := api.BuildGoingAPIForTest(append(slices.Clone(served), added))
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	for _, name := range append(slices.Clone(goingComputations), "POST /api/v2/_test/ferry-fares") {
+		if operation, offered := catalogue.Named(name); !offered || operation.Writes() || operation.Waits() != "" {
+			t.Errorf("the catalogue offers %s %t, writing %t, waiting %q; want a read the bar runs at once", name, offered, operation.Writes(), operation.Waits())
+		}
+	}
+	if comment, _ := catalogue.Named(goingIssueComment); !comment.Writes() {
+		t.Errorf("%s is offered as a read beside the route of its kind that computes", goingIssueComment)
+	}
+	for _, name := range []string{"POST /api/v2/asks/{id}/instructed-rewrites", "POST /api/v2/asks/{id}/rewrites", "POST /api/v2/markdown-file-round-trips"} {
+		left := slices.IndexFunc(catalogue.LeftOut(), func(out goingapi.LeftOut) bool { return out.Name == name })
+		if left < 0 || !strings.Contains(catalogue.LeftOut()[left].Reason, "one act takes one name") {
+			t.Errorf("the catalogue leaves out %s (%t) without the route that makes the same act", name, left >= 0)
+		}
+	}
+}
+
+// TestCommandBarAnswersWhyAnIssueRanksAboveAnotherFromTheDeliveryRank: the delivery rank is a route
+// that computes, so a question of why one issue ranks above another reads it at once with the two
+// issues the words name, and the answer is written from what it answered: the issue that lends its
+// rank.
+func TestCommandBarAnswersWhyAnIssueRanksAboveAnotherFromTheDeliveryRank(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	lender := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Harbour crane inspection")
+	other := apitest.CreateIssue(t, w.Alice, map[string]any{"project": apitest.CommandWitnessProject, "title": "Winter timetable"}, "").Key
+	asked := apitest.CreateIssue(t, w.Alice, map[string]any{"project": apitest.CommandWitnessProject, "title": "Ferry ramp repair"}, "").Key
+	apitest.ChangeIssue(t, w.Alice, lender, map[string]any{"blocked_by": []string{asked}}, "")
+	writer := &apitest.RecordedWriter{Answer: "[" + asked + "](1) takes its rank from the issue it blocks."}
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
+		Yes:   []string{"records"},
+		Picks: map[string]string{"read_group": "delivery-rank", "route": "POST /api/v2/delivery-rank"},
+	}, "", testserver.AgentWrites(writer))
+	run := w.Settled(t, w.Ask(t, going.GoingRunInputForTest{Words: "why does " + asked + " rank above " + other, Line: "ask", Level: "fast"}))
+	if run.State != "done" {
+		t.Fatalf("the question ended %s %q; want it answered", run.State, testserver.StopReason(run))
+	}
+	if read := writer.Since(0); !strings.Contains(read, "rank_source: "+lender) {
+		t.Fatalf("the answer was written from %q; want the delivery rank of %s and %s, which names %s as the source of the rank", read, asked, other, lender)
+	}
+}
+
+// TestCommandBarAsksForARewriteOfASideQuestionOnlyAfterThePersonApproves: a person asks the bar to
+// rewrite a side question for its reader; the row waits, says that the question stays sent, and
+// after approval the rewrite runs as that person.
+func TestCommandBarAsksForARewriteOfASideQuestionOnlyAfterThePersonApproves(t *testing.T) {
+	t.Parallel()
+	stand := modeltest.New(t, modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t)}})
+	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) {
+		options.RewriteDefine = requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules})
+	})
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	ask := w.SessionAsk(t, issue, "Should the ferry timetable ship with the winter sailings?")
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
+		Yes:   []string{"instructs"},
+		Picks: map[string]string{"group": "asks", "route": "PUT /api/v2/asks/{id}/rewrite", "path:id": ask.ID},
+	}, `{}`)
+	path := w.Ask(t, going.GoingRunInputForTest{Words: "rewrite the side question on " + issue + " so that its reader understands it", Line: "do"})
+	plan := w.Reaches(t, path, "waiting").Plan
+	if len(plan.Rows) != 1 || !strings.HasPrefix(plan.Rows[0].Says, "Rewrite for its reader") || plan.Rows[0].Undoable {
+		t.Fatalf("plan = %+v and reply %q; want the rewrite's one row, which has no Undo", plan, w.Replies(t, path))
+	}
+	w.Approve(t, path)
+	w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
+	res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/asks/"+ask.ID+"/rewrite", nil, "")
+	apitest.RequireCommandStatus(t, "read the rewrite", res, http.StatusOK)
+	if by := apitest.DecodeBody[struct{ By string }](t, res).By; by != apitest.CommandWitnessAlice {
+		t.Fatalf("the rewrite was asked by %q, want %s", by, apitest.CommandWitnessAlice)
 	}
 }
