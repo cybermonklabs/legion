@@ -126,7 +126,8 @@ func (w FanoutWorkload) Env(natsURLs, nativeURLs []string, tokenFile string) ([]
 	return env, nil
 }
 
-// CheckTokenURLs refuses the hub's addresses of a service that signs in with its own token alone.
+// CheckTokenURLs checks the hub's addresses of a service that signs in with its own token alone, and refuses an
+// address that holds a credential.
 func CheckTokenURLs(input string, urls []string) error {
 	for i, server := range urls {
 		at := fmt.Sprintf("%s[%d]", input, i)
