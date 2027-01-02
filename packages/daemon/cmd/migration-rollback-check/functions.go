@@ -16,6 +16,8 @@ import (
 
 	pgquery "github.com/pganalyze/pg_query_go/v6"
 	"google.golang.org/protobuf/reflect/protoreflect"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // PostgreSQL analyzes the queries of a PL/pgSQL or SQL function body when it runs them, and keeps no
@@ -286,8 +288,9 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 		}
 		functions.read(tree, files[name])
 		tables.read(tree)
-		back := wayBackOf(files[name])
-		if back == "" {
+		// WayBackOf errs for a header whose last paragraph ends with no ";": it holds no way back.
+		back, err := migrations.WayBackOf(migrations.Migration{Name: path.Base(name), SQL: files[name]})
+		if err != nil {
 			continue
 		}
 		tree, err = pgquery.Parse(back)
@@ -349,28 +352,6 @@ func functionNameChanges(previous string, paths, sqls []string) ([][]columnChang
 		}
 	}
 	return changes, nil
-}
-
-// wayBackOf returns the way back of a migration: the last paragraph of the comment lines that start its
-// text, without the comment marks, where that paragraph's last line ends with ";". It returns "" for a
-// migration without a way back. It reads a header as wayBackOf in the store's migrations package does.
-func wayBackOf(sql string) string {
-	var paragraph []string
-	for line := range strings.SplitSeq(sql, "\n") {
-		comment, isComment := strings.CutPrefix(line, "--")
-		if !isComment {
-			break
-		}
-		if strings.TrimSpace(comment) == "" {
-			paragraph = paragraph[:0]
-			continue
-		}
-		paragraph = append(paragraph, strings.TrimPrefix(comment, " "))
-	}
-	if len(paragraph) == 0 || !strings.HasSuffix(strings.TrimSpace(paragraph[len(paragraph)-1]), ";") {
-		return ""
-	}
-	return strings.Join(paragraph, "\n")
 }
 
 // addedNames returns the columns that a statement adds to a table or renames to a new name.
