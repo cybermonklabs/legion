@@ -94,14 +94,14 @@ test('records an authorized gzip task answer without changing the response to th
     binding_id: 'binding', text: 'Stored assignment. '.repeat(80), read_at: '2027-01-01T00:00:00Z',
   };
   const dispatch = http.createServer((_req, res) => {
-    res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' });
+    res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'GZip' });
     res.end(gzipSync(JSON.stringify(task)));
   });
   try {
     const [door] = await traceDoors([{ ...await endpoint(dispatch), name: 'dispatch' }]);
     const path = '/api/internal/agents/compressed-worker/task';
-    const response = await fetch(door.url + path, { headers: { 'accept-encoding': 'gzip' } });
-    expect(response.headers.get('content-encoding')).toBe('gzip');
+    const response = await fetch(door.url + path + '?fixture=excluded', { headers: { 'accept-encoding': 'gzip' } });
+    expect(response.headers.get('content-encoding')).toBe('GZip');
     expect(await response.json()).toEqual(task);
     const wire = (await readFile(join(root, 'wire.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     expect(wire.find(row => row.kind === 'dispatch-task-read' && row.session === 'compressed-worker')).toMatchObject({

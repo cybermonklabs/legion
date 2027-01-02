@@ -71,6 +71,7 @@ function workerStream(upstream: URL) {
 function requests(door: string, upstream: URL) {
   return http.createServer((request, response) => {
     const path = request.url ?? '/';
+    const pathname = path.split('?', 1)[0];
     const claim = door === 'daemon' && /^\/legion\/v1\/claims\/(task(?:\/permission)?|wait|wait-news)$/.test(path);
     const start = door === 'dispatch' && request.method === 'GET' &&
       /^\/api\/internal\/agents\/[^/]+\/task(?:\?|$)/.test(path);
@@ -103,14 +104,19 @@ function requests(door: string, upstream: URL) {
         answer.on('end', () => {
           const sent = object(body);
           const bytes = Buffer.concat(returned);
-          const encoding = answer.headers['content-encoding'] ?? 'identity';
+          const encoding = answer.headers['content-encoding']?.trim().toLowerCase() ?? 'identity';
+          const recordedEncoding = encoding === 'gzip' || encoding === 'identity' ? encoding : 'unsupported';
           let got;
-          try {
-            if (encoding !== 'identity' && encoding !== 'gzip') throw new Error(`unsupported content encoding ${encoding}`);
-            got = JSON.parse((encoding === 'gzip' ? gunzipSync(bytes) : bytes).toString('utf8')) ?? {};
-          } catch (error) {
-            record('http-trace-decode-error', { asked, path, encoding, bytes: bytes.length, error: String(error) });
+          if (recordedEncoding === 'unsupported') {
             got = {};
+          } else {
+            try {
+              got = bytes.length ? JSON.parse((encoding === 'gzip' ? gunzipSync(bytes) : bytes).toString('utf8')) ?? {} : {};
+            } catch {
+              got = {};
+              record('http-trace-decode-error', { asked, path: pathname, status: answer.statusCode,
+                encoding: recordedEncoding, bytes: bytes.length });
+            }
           }
           const status = answer.statusCode;
           if (claim) {
@@ -125,10 +131,16 @@ function requests(door: string, upstream: URL) {
               record('relay-plugin-recovered', { asked, session: sent.sessionId, claim: sent.claimToken, delivery: got.deliveryId });
             }
           } else if (start) {
-            record('dispatch-task-read', { asked, path, status, encoding, bytes: bytes.length,
-              session: decodeURIComponent(path.split('/')[4].split('?')[0]),
-              issue: got.issue, key: got.task_key, attempt: got.attempt, launch: got.launch,
-              binding: got.binding_id, text: got.text, readAt: got.read_at, code: got.code, reason: got.detail ?? got.error });
+            const segment = pathname.split('/')[4];
+            let session = segment;
+            try {
+              session = decodeURIComponent(segment);
+            } catch {
+              record('http-trace-path-error', { asked, status });
+            }
+            record('dispatch-task-read', { asked, path: pathname, status, encoding: recordedEncoding, bytes: bytes.length,
+              session, issue: got.issue, key: got.task_key, attempt: got.attempt, launch: got.launch,
+              binding: got.binding_id, text: got.text, readAt: got.read_at, code: got.code });
           } else if (binding) {
             record('dispatch-binding', { asked, status, issue: binding[1], attempt: binding[2],
               launch: Number(binding[3]), session: sent.session, binding: sent.binding_id,

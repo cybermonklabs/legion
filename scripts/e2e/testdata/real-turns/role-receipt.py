@@ -124,20 +124,24 @@ def git_head(repo, pull_before, pull):
     require(git(repo, "show", f"{head}:words/one.txt") == "amber" and
             git(repo, "show", f"{head}:words/base-marker.txt") == "advanced",
             "base-merge-content: the merged head lost the work or actual base marker")
-    require(git(repo, "show", f"{old}:.legion/roles/reviewer.md") == "issue-branch-reviewer-fixture",
+    require(git(repo, "show", f"{old}:.legion/roles/reviewer.md") == "issue-branch-reviewer-3570",
             "prompt-source-fixture: the old issue head did not carry the conflicting reviewer file")
     return head
 
 
-def role_sessions(workflow, role, pull):
+def role_sessions(workflow, role, pull, heads):
     sessions = set()
     for attempt in workflow["attempts"]:
+        if attempt.get("plan_id") != workflow["plan"]["id"]:
+            continue
         if (attempt.get("definition") or {}).get("role") != role and (attempt.get("step") or {}).get("role") != role:
             continue
         for launch in attempt.get("launches", []):
             placement = launch.get("placement", {})
             recorded_pull = placement.get("pull_request") or (attempt.get("step") or {}).get("pull_request")
             if (recorded_pull is not None or role == "merger") and recorded_pull != pull:
+                continue
+            if role == "tester" and recorded_pull is None and placement.get("revision") not in heads:
                 continue
             if (placement.get("repository") == "acme/widgets" and
                     launch.get("session") and
@@ -146,9 +150,9 @@ def role_sessions(workflow, role, pull):
     return sessions
 
 
-def history_session(workflow, transcript, role, pull):
+def history_session(workflow, transcript, role, pull, heads):
     session = transcript.get("session")
-    need(session in role_sessions(workflow, role, pull), f"ACP history does not match a Dispatch launch of {role}")
+    need(session in role_sessions(workflow, role, pull, heads), f"ACP history does not match a Dispatch launch of {role}")
     need(transcript.get("program") and transcript.get("log") and isinstance(transcript.get("lines"), list),
          f"missing ACP program or history for {role}")
     return session
@@ -177,6 +181,9 @@ def pushed_head(transcript, branch, old, head):
             continue
         commands = [shlex.split(command) for command in line.get("runs", [])
                     if re.match(r"^(?:git push|jj git push)(?: |$)", command)]
+        if any(word == "-n" or (word.startswith("--dr") and "--dry-run".startswith(word))
+               for cmd in commands for word in cmd):
+            continue
         if not any(ref in refs or ref.partition(":")[2] in refs for cmd in commands for ref in cmd):
             continue
         text = line.get("text", "")
@@ -194,8 +201,8 @@ def launch_prompts(args, roles):
         need(records, f"no {role} process with an appended system prompt was read")
         for record in records:
             text = record["text"]
-            marker = f"default-branch-{role}-fixture"
-            require(marker in text and "issue-branch-reviewer-fixture" not in text,
+            marker = f"default-branch-{role}-3570"
+            require(marker in text and "issue-branch-reviewer-3570" not in text,
                     f"prompt-source: {role} did not use the default-branch repository instructions")
             built_in = re.search(rf"^# {role.title()}$", text, re.MULTILINE)
             if args.mode == "replace":
@@ -255,22 +262,23 @@ def judge(args):
     pull = read(evidence / "pull.json")
     pull_before = read(evidence / "pull-before.json")
     head = git_head(args.repo, pull_before, pull)
+    heads = (pull_before["head"]["sha"], head)
     merge_role, decide_role, tester = CASES[args.case]
     planned = {task["role"] for task in workflow["plan"]["tasks"]}
     require(("tester" in planned) == tester, f"plan-roles: expected tester assigned={tester}")
-    require(bool(role_sessions(workflow, "tester", args.pull)) == tester,
+    require(bool(role_sessions(workflow, "tester", args.pull, heads)) == tester,
             f"plan-roles: expected tester launch present={tester}")
     roles = ["implementer", "reviewer", "merger"]
     if tester:
         roles.append("tester")
     merge_history = read(evidence / f"{merge_role}-history.json")
-    history_session(workflow, merge_history, merge_role, args.pull)
+    history_session(workflow, merge_history, merge_role, args.pull, heads)
     branch = pull["head"]["ref"]
     require(pushed_head(merge_history, branch, pull_before["head"]["sha"], head) and
             command_seen(merge_history, r"^git rev-parse HEAD$", output=head),
             f"base-merge-actor: {merge_role} history lacks the push and head of the verified merge {head}")
     decision_history = read(evidence / f"{decide_role}-history.json")
-    session = history_session(workflow, decision_history, decide_role, args.pull)
+    session = history_session(workflow, decision_history, decide_role, args.pull, heads)
     rows = results_at(read(evidence / "results.json"), args.issue, head)
     if not rows:
         raise NoAgentResult(f"result-missing: no stored {CHECK} result at {head}")
@@ -300,10 +308,12 @@ def snapshot(args):
 
 def harness_control(args):
     dispatch, token, pull, _ = fetch_state(args)
-    head = git_head(args.repo, read(args.evidence / "pull-before.json"), pull)
+    pull_before = read(args.evidence / "pull-before.json")
+    head = git_head(args.repo, pull_before, pull)
+    heads = (pull_before["head"]["sha"], head)
     decide_role = CASES[args.case][1]
     session = history_session(read(args.evidence / "workflow.json"),
-                              read(args.evidence / f"{decide_role}-history.json"), decide_role, args.pull)
+                              read(args.evidence / f"{decide_role}-history.json"), decide_role, args.pull, heads)
     endpoint = f"{dispatch}/api/v2/issues/{args.issue}/results"
     status, wrote = request(endpoint, token, {
         "actor": {"kind": "session", "id": session}, "check": CHECK, "commit": head,
