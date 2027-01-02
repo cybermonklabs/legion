@@ -7,6 +7,7 @@ const BOX =
 
 export const ICONS = {
   clock: [RING_6, "M8 4.75V8l2.25 1.5"],
+  "clock-paused": [RING_6, "M6.75 5.75v4.5M9.25 5.75v4.5"],
   "chevron-down": ["M4.5 6.25 8 9.75l3.5-3.5"],
   more: ["M3.5 8h.01M8 8h.01M12.5 8h.01"],
   pin: ["M5 2h6v3l1.5 2v1H9v4.75L8 14.5l-1-1.75V8H3.5V7L5 5.5z"],
@@ -75,6 +76,10 @@ export const ICONS = {
   shift: ["M8 2.75 13.25 8H10.5v5.25h-5V8H2.75z"],
   inbox: ["m2.4 8.8 1.6-5.6h8l1.6 5.6v4H2.4z", "M2.4 8.8h3.2l.8 1.6h3.2l.8-1.6h3.2"],
   agents: [KIND_SIGNS.agent],
+  people: [
+    "M3.75 5.5a2.25 2.25 0 1 0 4.5 0a2.25 2.25 0 1 0-4.5 0",
+    "M2 13c.5-2.1 2-3.25 4-3.25S9.5 10.9 10 13M10.5 3.5a2.25 2.25 0 0 1 0 4M12 9.9c1 .5 1.7 1.5 2 3.1",
+  ],
   priorities: ["M4 13.6V2.4", "M4 3.2h8L10 6l2 2.8H4"],
   project: ["M2.4 4.8h4l1.2 1.6h6v6.4H2.4z"],
   settings: [
