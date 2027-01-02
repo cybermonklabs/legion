@@ -22,6 +22,7 @@ import { writeVarUint, writeVarUint8Array } from "lib0/encoding";
 import { logFields } from "../scripts/dispatch-log-line";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
+import { PHASE_WORDS } from "../web/src/features/issue-page/page-words";
 import { plannerMention, plannerSession, reviewerSession, setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -61,6 +62,8 @@ import {
   servesThisTree,
   webDistOf,
 } from "./harness-processes";
+import { openDetails } from "./issue-page";
+import { legionLine } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import {
   keptEditsPanel,
@@ -83,6 +86,7 @@ import {
   watchRoutedAnswers,
   watchWrites,
 } from "./keyed-writes";
+import { seedLegionState } from "./legion-state-seed";
 import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
 import {
   processLogLines,
@@ -441,6 +445,15 @@ for (const pageProcess of dispatchProcesses) {
           );
         })
         .toBe(true);
+
+      await openDetails(page);
+      for (const phase of ["implementing", "testing"] as const) {
+        await seedLegionState(issue.key, { phase });
+        await expect(
+          legionLine(page, "phase"),
+          `an open page of ${builds[pageProcess]} shows a change that ${builds[server]} sends`
+        ).toContainText(PHASE_WORDS.steps[phase]);
+      }
 
       const assets = (await proxiedRequests()).filter((request) =>
         request.path.startsWith("/assets/")
