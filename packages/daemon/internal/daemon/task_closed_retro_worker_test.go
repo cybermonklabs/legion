@@ -527,10 +527,11 @@ func TestEachEndOfTheRetroAfterTheCloseEndsItsWorkersKeep(t *testing.T) {
 // unpromptedTurnEnded, providerErrorTurnEnded, then fail). The rig wires no workflow engine, so the retro after the
 // close stays open here. In production the claim's failure reaches the workflow only to end that retro, as a
 // ClaimFailed marked RetroOnly (claimDurableState, failsAnOpenRetro): its task observation handles the rest. The
-// test hands the failed claim to claimDurableState, as the supervisor does after the durable
-// write, and requires the task observation to wake the done issue's task reconcile, since nothing else reads a done
-// issue again. The keep ends anyway, since it keeps no claim that failed or ran out of tries: that reconcile
-// releases the task in Dispatch and records its launch's end.
+// test hands the failed claim to claimDurableState, as the supervisor does after the durable write, and requires
+// the task observation to wake the done issue's task reconcile: without it the task waits for the roster's next
+// pass, which reads each issue with a task launch on record (HeldTaskIssues), a done one too, and which the next
+// controller tick asks for at the latest. The keep ends anyway, since it keeps no claim that failed or ran out of
+// tries: that reconcile releases the task in Dispatch and records its launch's end.
 func TestTheFailureOfTheRetroAgentsClaimReleasesItsTask(t *testing.T) {
 	t.Parallel()
 	rig := newRetroWorkerRig(t, nil)
@@ -572,8 +573,9 @@ func TestTheFailureOfTheRetroAgentsClaimReleasesItsTask(t *testing.T) {
 			t.Fatalf("the failure of the retro's agent's claim woke the task reconcile of %s, want %s", got, custodyTestIssue)
 		}
 	case <-time.After(30 * time.Second):
-		t.Fatalf("the failure of the retro's agent's claim woke no task reconcile of %s within 30s: nothing else reads a done "+
-			"issue again, so Dispatch keeps the failed worker's task held", custodyTestIssue)
+		t.Fatalf("the failure of the retro's agent's claim woke no task reconcile of %s within 30s: Dispatch keeps "+
+			"the failed worker's task held until the roster's next pass, which reads an issue with a task launch on "+
+			"record (HeldTaskIssues) and which the next controller tick asks for at the latest", custodyTestIssue)
 	}
 	why := "the reconcile the failure of the retro's agent's claim woke, with the retro after the close still open"
 	rig.reconcile()
@@ -726,8 +728,9 @@ func requireRetroWorkerEndReleasesItsTask(t *testing.T, what string, end func(*r
 			t.Fatalf("%s woke the task reconcile of %s, want %s", what, got, custodyTestIssue)
 		}
 	case <-time.After(30 * time.Second):
-		t.Fatalf("%s woke no task reconcile of %s within 30s: nothing else reads a done issue again, so Dispatch "+
-			"keeps the ended worker's task held", what, custodyTestIssue)
+		t.Fatalf("%s woke no task reconcile of %s within 30s: Dispatch keeps the ended worker's task held until the "+
+			"roster's next pass, which reads an issue with a task launch on record (HeldTaskIssues) and which the next "+
+			"controller tick asks for at the latest", what, custodyTestIssue)
 	}
 	why := "the reconcile after " + what + ", with the retro after the close still open"
 	rig.reconcile()
@@ -950,8 +953,9 @@ func (c *retroWorkerRig) changeSlot(key string, change func(*dispatch.WorkflowTa
 
 // TestTheRetrosEndWakesTheReleaseOfItsWorkersTask follows the retro's end to the daemon's own trigger of the
 // release. When the last open retro of a claim on a done issue ends, workflow's stopIssueAfterRetro queues an
-// issue_close that names the claim by its role alone (workflow/retro.go:660-666), and nothing else reads the
-// done issue then. The outbox the daemon wires (workflowRuntime.newOutbox) wakes, with that issue_close, the
+// issue_close that names the claim by its role alone (workflow/retro.go:660-666), and that end raises no task
+// observation, so the done issue is read again only at the roster's next pass (HeldTaskIssues), at the latest at
+// the next controller tick. The outbox the daemon wires (workflowRuntime.newOutbox) wakes, with that issue_close, the
 // task reconcile of the issue, and that reconcile releases the task in Dispatch.
 func TestTheRetrosEndWakesTheReleaseOfItsWorkersTask(t *testing.T) {
 	t.Parallel()
@@ -986,8 +990,9 @@ func TestTheRetrosEndWakesTheReleaseOfItsWorkersTask(t *testing.T) {
 			t.Fatalf("the retro's issue_close woke the task reconcile of %s, want %s", got, custodyTestIssue)
 		}
 	case <-time.After(30 * time.Second):
-		t.Fatalf("the retro's issue_close woke no task reconcile of %s within 30s: nothing else wakes a done issue's reconcile "+
-			"once its last retro after the close ends, so Dispatch keeps the retro worker's task held", custodyTestIssue)
+		t.Fatalf("the retro's issue_close woke no task reconcile of %s within 30s: without that wake Dispatch keeps the "+
+			"retro worker's task held until the roster's next pass, which reads an issue with a task launch on record "+
+			"(HeldTaskIssues) and which the next controller tick asks for at the latest", custodyTestIssue)
 	}
 	// The issue_close itself ended the worker's process, so the woken reconcile stops nothing; it closes the
 	// task in Dispatch and records the launch's end.

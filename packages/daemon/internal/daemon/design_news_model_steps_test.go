@@ -583,6 +583,7 @@ func (m *newsModel) readmit() {
 func (m *newsModel) relaunch(step record.RunningStep) {
 	m.t.Helper()
 	token := mustClaimToken(m.t, pathChild, step.Role)
+	m.reserveLaunch(token)
 	held, err := m.claims.Store.TaskClaimLaunches(m.r.ctx, token)
 	if err != nil || len(held) != 1 {
 		m.fail("%s's %s holds the task launches %+v (%v), want the one its task workflow gave it", pathChild, step.Role, held, err)
@@ -645,6 +646,28 @@ func (m *newsModel) relaunch(step record.RunningStep) {
 		m.fail("the relaunch of %s's %s from the read of its tasks left the records of the agents %v, where it found %v: only the entry of a step writes them",
 			pathChild, step.Role, wrote, records)
 	}
+}
+
+func (m *newsModel) reserveLaunch(token claim.Token) {
+	m.t.Helper()
+	m.r.inTx(func(tx pgx.Tx) error {
+		_, err := tx.Exec(m.r.ctx, `insert into task_agent_launches (issue, task_key, team_run, attempt, launch, claim_token)
+			select issue, task_key, team_run, attempt, launch + 1, claim_token from task_agent_launches
+			where claim_token = $1
+			  and not exists (select 1 from task_agent_launches open where open.claim_token = $1 and open.ended_at is null)
+			order by launch desc limit 1`, string(token))
+		return err
+	})
+}
+
+func (m *newsModel) taskBound(token claim.Token) bool {
+	m.t.Helper()
+	var binding taskClaimBinding
+	m.r.inTx(func(tx pgx.Tx) (err error) {
+		binding, err = taskClaimBindingTx(m.r.ctx, tx, token)
+		return err
+	})
+	return binding.active
 }
 
 func (m *newsModel) agentRecords() []string {

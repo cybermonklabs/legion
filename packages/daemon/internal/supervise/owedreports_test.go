@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 type reported struct {
@@ -178,6 +179,93 @@ func TestAnEndIsReportedWhereItLeavesTheClaimOver(t *testing.T) {
 				t.Fatal("the owed write is still owed after a decision that repairs it")
 			}
 			requireOverReport(t, reports(), done)
+		})
+	}
+}
+
+// TestTheDaemonsEndOverAProcessItFoundGoneIsReportedWhereItLeavesTheClaimOver: the daemon's end of a session over a
+// process the daemon already found gone (deadEnd) leaves the claim queued with no process, as the daemon's other end
+// does. The process is found gone by a death whose take-back the store did not write (the death then reported
+// nothing), or by a read of the process that no death judged. On a done issue the end reports the queued state with
+// the over mark, so the daemon's task observation can wake the issue's task reconcile; on an open issue it reports
+// nothing.
+func TestTheDaemonsEndOverAProcessItFoundGoneIsReportedWhereItLeavesTheClaimOver(t *testing.T) {
+	t.Parallel()
+	for _, found := range []struct {
+		name string
+		gone func(t *testing.T) *harness
+	}{
+		{"a death whose take-back the store did not write", func(t *testing.T) *harness {
+			h, _ := workingOverADeadProcessTheTakeBackMissed(t)
+			return h
+		}},
+		{"a read that found the process gone", func(t *testing.T) *harness {
+			h := newHarness(t)
+			h.reach(StateWorking)
+			h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+			if got := h.m.ReadProcess(h.ctx); got != ProcessGone {
+				t.Fatalf("the read of the claim's process answered %q, want %q", got, ProcessGone)
+			}
+			return h
+		}},
+	} {
+		for _, done := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, issue done %t", found.name, done), func(t *testing.T) {
+				t.Parallel()
+				h := found.gone(t)
+				if done {
+					h.store.leaveWorkflow(h.claim().Issue)
+				}
+				if !h.m.deadTurn() {
+					t.Fatalf("the claim is %s over a process gone %t, want a turn over a process the daemon found gone",
+						h.claim().State, h.m.processGone)
+				}
+				reports := watchReports(h)
+				h.must(RequestEnd{Claim: h.token, Reason: "the issue left the workflow"})
+				h.wantState(StateQueued)
+				if c := h.claim(); c.Locator != nil {
+					t.Fatalf("the ended claim records the process %+v, want it let go", c.Locator)
+				}
+				requireOverReport(t, reports(), done)
+			})
+		}
+	}
+}
+
+// TestAFreshSessionOverAProcessTheDaemonFoundGoneReportsTheEndWhereItLeavesTheClaimOver: a person's fresh session of
+// a claim whose process a read found gone ends that session through the daemon's end over a dead process
+// (freshSessionOf, deadEnd) before it launches the new agent. On a done issue that end reports the queued, over
+// claim first, as the fresh session of an idle claim does through the daemon's end; on an open issue no report
+// names an over claim.
+func TestAFreshSessionOverAProcessTheDaemonFoundGoneReportsTheEndWhereItLeavesTheClaimOver(t *testing.T) {
+	t.Parallel()
+	for _, done := range []bool{true, false} {
+		t.Run(fmt.Sprintf("issue done %t", done), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateWorking)
+			h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+			if got := h.m.ReadProcess(h.ctx); got != ProcessGone {
+				t.Fatalf("the read of the claim's process answered %q, want %q", got, ProcessGone)
+			}
+			if done {
+				h.store.leaveWorkflow(h.claim().Issue)
+			}
+			reports := watchReports(h)
+			h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
+			seen := reports()
+			over := slices.IndexFunc(seen, func(r reported) bool { return ClaimOver(&r.claim) })
+			if !done {
+				if over >= 0 {
+					t.Fatalf("the fresh session on an open issue told the daemon %v, with an over claim at %d; want none over",
+						states(seen), over)
+				}
+				return
+			}
+			if over != 0 || seen[0].state != StateQueued {
+				t.Fatalf("the fresh session on a done issue told the daemon %v, over claim at %d; want the queued, over end first",
+					states(seen), over)
+			}
 		})
 	}
 }

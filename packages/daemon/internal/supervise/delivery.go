@@ -1733,14 +1733,23 @@ func (m *Machine) confirmInDoubt(ctx context.Context, news []byte, event string)
 }
 
 func (m *Machine) settle(ctx context.Context) error {
-	if p := m.claim.Pending; m.endUnreported && p != nil && (p.TaskLaunch != nil || p.Relaunch() || p.ID == m.passedTask) {
-		m.endWakes = true
+	if p := m.claim.Pending; m.endUnreported && p != nil && !m.endWakes {
+		m.endWakes = p.TaskLaunch != nil || p.Relaunch() || p.ID == m.passedTask || m.taskPathHoldsClaim(ctx, p.ID)
 	}
 	if err := m.retireEndedDelivery(ctx); err != nil {
 		return err
 	}
 	m.reportEnd()
 	return nil
+}
+
+func (m *Machine) taskPathHoldsClaim(ctx context.Context, delivery string) bool {
+	held, err := m.claimHoldsTask(ctx)
+	if err != nil {
+		m.log.Warn("supervise: the task custody of the claim cannot be read at the end of a delivery's turn; the end is reported, and each reader of the report reads the custody again",
+			"delivery", delivery, "error", err)
+	}
+	return held || err != nil
 }
 
 func (m *Machine) reportEnd() {

@@ -304,8 +304,9 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 }
 
 const (
-	newsTaskOwnedLine   = "outbox design_changes queued no news-only start of a worker the task workflow owns"
-	newsTaskOwnedReason = "the task path holds no launch of the claim; its news waits for the claim's next start"
+	newsTaskOwnedLine         = "outbox design_changes queued no news-only start of a worker the task workflow owns"
+	newsTaskOwnedReason       = "the task path holds no launch of the claim; its news waits for the claim's next start"
+	newsTaskClaimApprovalLine = "outbox design_changes queued no news-only start of a worker whose claim holds an active task binding; the told row stays owed"
 )
 
 // taskClaimHeldTx reports whether the task path holds a launch of the claim (store.TaskClaimHeld).
@@ -313,6 +314,29 @@ func taskClaimHeldTx(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, e
 	var held bool
 	err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, token).Scan(&held)
 	return held, err
+}
+
+type taskClaimBinding struct{ held, active bool }
+
+func taskClaimBindingTx(ctx context.Context, tx pgx.Tx, token claim.Token) (taskClaimBinding, error) {
+	var binding taskClaimBinding
+	err := tx.QueryRow(ctx, `select count(*) > 0, count(*) filter (where ended_at is null) > 0
+		from task_agent_launches where claim_token = $1`, token).Scan(&binding.held, &binding.active)
+	return binding, err
+}
+
+// QueueTaskClaimApprovalNews is the task path's seam for the news of an approved design that a worker is owed while its
+// claim holds an active task binding. settleNews calls it in its transaction for each such holder, before it judges a
+// legacy start, and for no architect and no merger: a merger's gate-opening notice rides its legacy news-only start
+// (workflow/gate.go openingDelivery). The task workflow owns the worker's step, so a legacy start would duplicate it.
+// The seam queues no start and no message and takes no delivery credit, so the holder's told row stays owed: the worker
+// hears the news at its claim's next start that carries news (a supervise start; a task launch carries none).
+func (r *outbox) QueueTaskClaimApprovalNews(ctx context.Context, tx pgx.Tx, holder record.OwedHolder) error {
+	pg.OnCommit(ctx, func() {
+		r.log.Info(newsTaskClaimApprovalLine, "tree", holder.Issue.Tree, "issue", holder.Issue.Key, "role", holder.Role,
+			"claim", holder.Token)
+	})
+	return nil
 }
 
 func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree string) error {
@@ -385,6 +409,18 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 		}
 		var owned []record.OwedHolder
 		for _, start := range starts {
+			var binding taskClaimBinding
+			if start.Role != claim.RoleArchitect {
+				if binding, err = taskClaimBindingTx(ctx, tx, start.Token); err != nil {
+					return err
+				}
+				if binding.active && start.Role != claim.RoleMerger {
+					if err := r.QueueTaskClaimApprovalNews(ctx, tx, start); err != nil {
+						return err
+					}
+					continue
+				}
+			}
 			held, byCommand, waits := start.Run.Claim, r.takesTasksByCommand(start), false
 			if byCommand {
 				if waits, _, err = waitingStarts(ctx, tx, start.Issue.Key, start.Token, 0); err != nil {
@@ -399,18 +435,12 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 				(!byCommand && record.HoldsUntakenTask(held) || !record.RecordedClaimTakesNews(held, start.Role, start.Entry)) {
 				continue
 			}
-			if start.Role != claim.RoleArchitect {
-				held, err := taskClaimHeldTx(ctx, tx, start.Token)
-				if err != nil {
-					return err
-				}
-				if !held {
-					// The task workflow owns the worker's step, and the task path holds no launch of
-					// this claim: it is a session an earlier release left. A legacy start would serve a
-					// step the task workflow does not stand at, so the news waits for the claim's next start.
-					owned = append(owned, start)
-					continue
-				}
+			if start.Role != claim.RoleArchitect && !binding.held {
+				// The task workflow owns the worker's step, and the task path holds no launch of
+				// this claim: it is a session an earlier release left. A legacy start would serve a
+				// step the task workflow does not stand at, so the news waits for the claim's next start.
+				owned = append(owned, start)
+				continue
 			}
 			request := record.SuperviseRequest{Op: "start", Tree: start.Issue.Tree, Role: start.Role,
 				Generation: start.Issue.GenerationOf("start", start.Role), News: true}

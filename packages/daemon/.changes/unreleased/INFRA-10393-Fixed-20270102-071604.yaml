@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  When a news-only start or a person's message ends on a claim the task path holds, the daemon now
+  reports the claim idle, so the task's pass runs. Before, such an end reported nothing, and the
+  task could stand still until some other event of its issue came. If the daemon cannot read
+  whether the task path holds the claim, it reports the claim idle.
+time: 2027-01-02T07:16:04Z
+custom:
+  Issue: INFRA-10393

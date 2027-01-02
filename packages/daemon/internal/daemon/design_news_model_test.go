@@ -182,8 +182,9 @@ const newsModelCISeed = 35
 const newsModelReplacementSeed = 5
 
 // newsModelReadmissionSeed re-admits the tree while the reviewer holds the task of its entry untaken, then
-// approves newer versions: the reviewer's step runs on through a task launch, and the news reaches it only
-// once that launch takes the step's entry.
+// approves newer versions: the reviewer's step runs on through a task launch, which binds its claim, so from
+// then the news of a newer version waits for the task path (QueueTaskClaimApprovalNews), and the checks hold
+// that nothing credits the reviewer with news it was not told.
 const newsModelReadmissionSeed = 2
 
 var errModelWrite = errors.New("the claim store refused this write")
@@ -354,6 +355,7 @@ type newsModelRow struct {
 	run      int
 	records  []*newsModelRecord
 	prompts  map[string]*newsModelPrompt
+	sends    map[string][]*newsModelPrompt
 }
 
 type newsModelRecord struct {
@@ -416,7 +418,8 @@ type newsModelAgent struct {
 }
 
 func newNewsModelRow(name, issue string, audience record.DesignAudience, agents ...claim.Agent) *newsModelRow {
-	row := &newsModelRow{name: name, issue: issue, audience: audience, prompts: map[string]*newsModelPrompt{}}
+	row := &newsModelRow{name: name, issue: issue, audience: audience, prompts: map[string]*newsModelPrompt{},
+		sends: map[string][]*newsModelPrompt{}}
 	for _, agent := range agents {
 		row.record(agent)
 	}
@@ -846,6 +849,7 @@ func (m *newsModel) observeAgent(a *newsModelAgent) {
 		told.process = a.machine.Claim().Generation
 		earlier := row.prompts[prompt.DeliveryID]
 		row.prompts[prompt.DeliveryID] = told
+		row.sends[prompt.DeliveryID] = append(row.sends[prompt.DeliveryID], told)
 		a.next = prompt.DeliveryID
 		if told.tells() {
 			m.ran["prompts that told news"]++
@@ -971,9 +975,15 @@ func (m *newsModel) quiesce() {
 		m.trace = append(m.trace, "quiesce round → "+m.state()+"; outbox "+m.outboxRows())
 		told := m.r.toldOf(pathChild, record.AudienceHolder)
 		took, _ := told.Took(record.DesignStepSpec)
-		if rev.turn == "" && rev.next == "" && rev.machine.Claim().Pending == nil && took == m.latest && !told.OpeningOwed {
-			if upper := m.truth(rev.reads(), m.child.toldPrompts(rev.reads(), false), true); upper != m.latest {
-				m.fail("at quiescence the record says version %d and the model %d", took, upper)
+		toldLatest := took == m.latest && !told.OpeningOwed
+		bound := !toldLatest && m.taskBound(rev.token) && !m.launchOwed &&
+			rev.machine.Claim().GivenEntryOf(claim.RoleReviewer) >= rolePhaseRow(m.t, m.r.pool, pathChild, claim.RoleReviewer).Entry &&
+			!slices.ContainsFunc(m.r.observe(), reviewerStarts)
+		if rev.turn == "" && rev.next == "" && rev.machine.Claim().Pending == nil && (toldLatest || bound) {
+			if toldLatest {
+				if upper := m.truth(rev.reads(), m.child.toldPrompts(rev.reads(), false), true); upper != m.latest {
+					m.fail("at quiescence the record says version %d and the model %d", took, upper)
+				}
 			}
 			m.rest()
 			return
