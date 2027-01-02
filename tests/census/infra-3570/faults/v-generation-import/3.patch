@@ -1,0 +1,21 @@
+Fault: the selector drops the newest-generation cutoff for a task when the newest generation's report no longer matches its passed head, so a changed head falls back to the older generation's result
+Expect: generation 2 run [0-9a-f-]+ imported as .*Result:true.*want historical task default with result=false
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index fe2227631671..f6a2191f8693 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -581,2 +581,9 @@ func (s legacyTaskWorkflow) selectEarlierImportResults(runs []importedTaskRun, a
+ 	results := make(map[string]int)
++	changed := make(map[string]bool)
++	for i, attempt := range attempts {
++		changed[attempt.Task] = changed[attempt.Task] || runs[i].historical && attempt.Report != nil &&
++			runs[i].run.Generation == generations[attempt.Task] && !slices.ContainsFunc(s.Tasks, func(task store.LegacyTaskState) bool {
++			return task.Generation == runs[i].run.Generation && task.PassedHead == attempt.Report.Commit
++		})
++	}
+ 	for i, attempt := range attempts {
+@@ -586,3 +593,3 @@ func (s legacyTaskWorkflow) selectEarlierImportResults(runs []importedTaskRun, a
+ 		}
+-		if !runs[i].historical || runs[i].run.Generation != generations[attempt.Task] || attempt.Current || attempt.Decision != "pass" ||
++		if !runs[i].historical || runs[i].run.Generation != generations[attempt.Task] && !changed[attempt.Task] || attempt.Current || attempt.Decision != "pass" ||
+ 			attempt.Report == nil || attempt.Report.HandoffID == "" || attempt.Report.PullRequest == nil {
