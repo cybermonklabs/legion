@@ -569,7 +569,7 @@ func TestACutDeleteCloseDoesNotOutliveARestore(t *testing.T) {
 				t.Fatalf("the room of %s has no instance", artifactID)
 			}
 			markDocumentDeleted(t, database, issueKey, artifactID)
-			instance.closeSocketsForDelete(false)
+			instance.closeSocketsForDelete(nil)
 			awaitServerClose(t, across, "the browser of the room whose close was cut before its eviction")
 			if !instance.markedDeleted() {
 				t.Fatal("the cut close did not mark its room instance, so this test proves nothing")
