@@ -253,6 +253,8 @@ marked, and `Enter` picks it.
 
 These work while the focus is in an issue's conversation tree: the Conversation tab wherever it draws the tree.
 `Enter`, the digits, `a`, `e` and `r` act on the selected row.
+`Tab`, `Shift+Tab`, the move keys and `Delete` act on the selected row, or on every row taken in with `Shift+↓` and `Shift+↑`; when one of those rows may not take the act, none does.
+The keys written "in a row's words" or "in an option" work while you write there.
 The `t` chords of the [Issue](#issue) keys and the `g` chords of the [Global](#global) keys work from a row too; any other letter that the tree does not use does nothing there.
 
 | Keys | Action |
@@ -263,19 +265,36 @@ The `t` chords of the [Issue](#issue) keys and the `g` chords of the [Global](#g
 | `←` | Fold the row, or go to the row above it |
 | `→` | Unfold the row, or go to the first row under it |
 | `o` | Fold the row, or unfold it |
+| `Shift+←` | Fold each row under the row that has rows under it |
+| `Shift+→` | Unfold the row and every row under it |
 | `z` | Unfold every row you folded |
-| `Enter` | Answer the open question; on a post, write a new row beside it; on any other row, write a new row under it |
-| `Tab` / `Shift+Tab` | Put the row, or the row being written, one level in / one level out |
 | `.` / `,` | Zoom into the row / zoom back out one level |
 | `n` / `q` | Next proposal that waits for you / next open question |
-| `f` | Go to the next link in the row: in its words, then a check's **Serves** link and the decisions under a statement; after the last, the first again. `Enter` opens the focused link |
-| `Escape` | From a link or control in a row, go back to the row; from the row, leave the tree for the next control after it |
+| `f` | Go to the next link in the row: in its words, then in a question's options, a check's **Serves** link and the decisions under a statement; after the last, the first again. `Enter` opens the focused link |
+| `Shift+↓` / `Shift+↑` | Take in the row below / the row above as well. After `Shift+↓`, `Shift+↑` gives back the last row taken in. Each row taken in has the ground of the selected row, and the focus stays on the first |
+| `Enter` | Answer the open question; on a post, write a new row beside it; on any other row, write a new row under it |
+| `Tab` / `Shift+Tab` | Put the row, the rows taken in, or the row being written, one level in / one level out |
+| `Alt+Shift+↑` / `Alt+Shift+↓` (`⌘+Shift+↑` / `⌘+Shift+↓` on a Mac) | Move the row, or the rows taken in, up past the row above / down past the row below, among the rows under the same parent. In a row's words, the row moves with its words and the caret. At the first or the last row nothing moves, and in a row's words the key is the field's |
+| `Delete` or `Backspace` | Delete the row, or every row taken in |
 | `1` – `9`, `0` | Pick a numbered option of the question |
 | `a` | Accept the proposal |
 | `e` | Edit the proposal's words in place |
 | `r` | Reject the proposal; a requirement's own checks go with it. On any other row, write a new row under it, as **Write under it** in the row's menu does; where no row may stand under it, nothing |
-| `Ctrl+Z` or `u` | Undo your last accept, reject, edit or new row |
-| `Enter`, `Ctrl+Enter` or `Escape` | Save the proposal's words and stop editing |
+| `Ctrl+Z` or `u` | Undo your last accept, reject, edit, new row, move, cut, join or delete. An act on several rows is one undo |
+| `Shift+F10` or the Menu key | Open the row's menu, with the focus on its first item; `Escape` closes it and gives the focus back to the row |
+| `Escape` | With several rows taken in, keep only the first. Else, from a link or control in a row, go back to the row; from the row, leave the tree for the next control after it |
+| `Enter` in a row's words | Cut the row in two at the caret: the row keeps the words before it, and a new row below, at the same level, takes the words after it, with the caret at its start. At the end of the words, start the next row. At the start of the words, open an empty row above. Selected words go first |
+| `Backspace` at the start of a row's words | Give the words to the end of the row above, with one space between, and remove the row, with the caret at the joint. Only your own post or plain requirement joins, with no row under it and no answer beside it; else nothing happens |
+| `↓` on the last line of your open question's words | Go into the question's first option |
+| `Enter`, `Ctrl+Enter` or `Escape` in a proposal's words | Save the proposal's words and stop editing |
+| `Tab` on a new line right after your open question, or `Enter` after `#option` at the end of its words | Make the line the question's last option |
+| `Enter` in an option of your open question | Cut the option in two at the caret; at its end, open a new empty option under it |
+| `Backspace` at the start of an option | Remove an empty option and go to the end of the option above. An option with words becomes a post right after the question; an option with a description stays an option |
+| `↑` / `↓` in an option | The option above / below. From the first option, `↑` goes into the question's words; from the last, `↓` goes to the row below the question |
+| `Escape` in an option | Close the option, save the list, and go back to the question's row |
+
+A row's menu, under its bullet, offers **Move up**, **Move down**, **Indent** and **Outdent**, also on a row still being written.
+The author of an open question also writes its options with a press on one of them.
 
 ## Document
 
@@ -291,6 +310,38 @@ These work in an issue's documents and in a project's documents.
 it opens a comment on the text you selected and puts the cursor in it. It works while the cursor is
 in the document and text is selected. With nothing selected, in a comment you are writing, or on a
 document you cannot edit, it does nothing.
+
+Press `Escape` while writing to select the current outline row.
+Press `Enter` or `e` to put the caret at the end of its words.
+The letter shortcuts below work while a row is selected.
+
+| Keys | Action |
+| --- | --- |
+| `j` or `↓` / `k` or `↑` | Select the next or previous visible row |
+| `Home` / `End` | Select the first or last visible row |
+| `Shift+↓` / `Shift+↑` | Extend or shrink the selection while the first selected row stays selected |
+| `←` / `→` | Fold or select the parent row / unfold or select the first child row |
+| `Shift+←` | Fold each child row that has rows under it |
+| `Shift+→` | Unfold the selected row and every row under it |
+| `o` / `z` | Toggle the fold for this row / clear all your folds in this document |
+| `f` | Focus the next link in the row |
+| `Escape` | Keep the first selected row if more than one is selected. Otherwise move to the next control after the editor |
+| `Tab` / `Shift+Tab` | Indent or outdent the selected rows |
+| `Alt+Shift+↑` / `Alt+Shift+↓` (`⌘+Shift` on Mac) | Move the selected rows with their descendants |
+| `Delete` or `Backspace` | Delete the selected rows |
+| `Ctrl+Z` or `u` | Undo the previous edit in one step |
+
+While writing, `Tab` and `Shift+Tab` change a heading's level or a list item's nesting.
+On a paragraph below another paragraph, `Tab` stores both as list items and nests the second under the first.
+In a table, `Tab` and `Shift+Tab` move between cells.
+
+`Enter` splits the row at the caret.
+At the start of a row with words, it inserts a blank row above and keeps the caret and the address with the original words.
+From the middle or end of a list item's first paragraph, `Enter` puts the words after the caret into a new item below its children.
+When you split a heading in the middle, the words after the caret go into a new heading below its section.
+A split in a later paragraph of a list item adds a paragraph inside the same item.
+`Backspace` at the start joins the words without adding a space.
+`Ctrl+Alt+F` toggles a fold while the caret is in the document.
 
 ## Threads
 

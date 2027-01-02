@@ -78,7 +78,7 @@ export function taskFromBox(state: EditorState, at: number): Transaction | null 
   });
 }
 
-export function outlinerActionsPlugin(manifest?: BlockSchema) {
+export function outlinerActionsPlugin(manifest?: BlockSchema, outlineRows = false) {
   const canLink = () => mayCreate(manifest, "mark", "link");
   return $prose(
     () =>
@@ -119,9 +119,10 @@ export function outlinerActionsPlugin(manifest?: BlockSchema) {
               readThePage(view);
               let handled = false;
               if (fold) {
-                const pos = foldAtSelection(view.state);
+                const outlined = view.dom.closest("[data-outline-rows]") !== null;
+                const pos = foldAtSelection(view.state, outlined);
                 handled = pos !== undefined && toggleFold(view, pos);
-              } else if (view.editable && move !== undefined) {
+              } else if (view.editable && move !== undefined && !outlineRows) {
                 const tr = moveSelectedOutline(view.state, move, visibleSiblings(view.state));
                 if (tr) dispatchAsOwnUndoStep(view, tr);
                 handled = true;

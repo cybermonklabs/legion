@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A row of the conversation tree is dragged by its bullet with a mouse. A line shows where the row
+  would go, and the pointer's distance to the right sets how deep. On the drop the row stands there
+  at once and one move goes to the server, as the move keys send it, so one undo takes it back.
+  `Escape` ends a drag with nothing moved. A press that does not move still opens the bullet's
+  menu, and a touch on the bullet drags nothing.
+time: 2027-01-02T06:12:39Z
+custom:
+    Issue: INFRA-1253

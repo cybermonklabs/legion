@@ -769,8 +769,13 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
       if (event.key === "Escape" && anchor !== undefined) {
         const part = document.activeElement?.closest(`[${PANEL_ATTRIBUTE}]`) ?? null;
         if (part !== null && !part.contains(anchor)) return;
-        event.preventDefault();
-        event.stopPropagation();
+        const outlineLink =
+          event.target instanceof Element &&
+          event.target.closest("[data-outline-row-mode] a[href]") !== null;
+        if (!outlineLink) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
         closeRefPreview();
         dismissed.add(anchor);
       }

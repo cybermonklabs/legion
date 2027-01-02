@@ -106,11 +106,15 @@ function nativeDispatchLinkSchema(resolve: NativeLinkPath) {
 
 export function configureDispatchLinks(
   ctx: Ctx,
-  webLinkReference: ((href: string) => string | undefined) | undefined
+  webLinkReference: ((href: string) => string | undefined) | undefined,
+  holdOutlineLinks: () => boolean
 ): void {
   ctx.set(linkAttr.key, (mark) => {
     const href: unknown = mark.attrs.href;
-    const attributes = dispatchHrefAttribute(href);
+    const attributes = {
+      ...dispatchHrefAttribute(href),
+      ...(holdOutlineLinks() ? { tabindex: "-1" } : {}),
+    };
     const reference =
       typeof href === "string" && /^https?:\/\//iu.test(href)
         ? webLinkReference?.(href)

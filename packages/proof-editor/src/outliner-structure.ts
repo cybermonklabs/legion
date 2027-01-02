@@ -9,6 +9,7 @@ import {
 } from "@milkdown/kit/prose/state";
 import { maxBlockNesting } from "./block-nesting";
 import { withKeptIds } from "./editor/schema/kept-block-ids";
+import { firstChildRow, isHostBlock } from "./outliner-row-types";
 
 export interface OutlineNode {
   node: Node;
@@ -165,9 +166,17 @@ export function moveOutlineRange(
   if (destination >= from && destination <= to) return false;
   const $dest = tr.doc.resolve(destination);
   for (let depth = 1; depth <= $dest.depth; depth++) {
-    if (!isOutlineContainer($dest.node(depth)) && $dest.node(depth).type.name !== "list_item") {
+    const ancestor = $dest.node(depth);
+    if (isOutlineContainer(ancestor) || ancestor.type.name === "list_item") continue;
+    if (
+      !isHostBlock(ancestor) ||
+      ancestor.type.name === "ask" ||
+      depth > $from.depth ||
+      $from.start(depth) !== $dest.start(depth)
+    )
       return false;
-    }
+    const first = firstChildRow(ancestor);
+    if ($dest.index(depth) < first || $from.index(depth) < first) return false;
   }
   const content = withKeptIds(tr.doc.slice(from, to).content, () => true);
   const wrapper = options?.wrapper;
@@ -245,21 +254,42 @@ export function landingAt(doc: Node, pos: number, siblings: SiblingView): number
 export function moveSelectedOutline(
   state: EditorState,
   direction: -1 | 1,
-  siblings: SiblingView = unfolded
+  siblings: SiblingView = unfolded,
+  outline?: {
+    selected: readonly OutlineNode[];
+    visible: readonly (OutlineNode & { parent?: OutlineNode })[];
+  }
 ): Transaction | undefined {
   const { doc } = state;
-  const nodes = selectedOutlineNodes(state);
+  const nodes = outline
+    ? [...outline.selected].sort((a, b) => a.pos - b.pos)
+    : selectedOutlineNodes(state);
+  const parents = new Map(outline?.visible.map((row) => [row.pos, row.parent?.pos]));
   const runs: { from: number; to: number; destination: number }[] = [];
   for (let index = 0; index < nodes.length; ) {
     const first = nodes[index];
     const $first = doc.resolve(first.pos);
+    const parent = parents.get(first.pos);
     let end = sectionEnd(doc, first.pos);
     let last = index;
-    while (last + 1 < nodes.length && nodes[last + 1].pos <= end) {
+    while (last + 1 < nodes.length) {
+      const next = nodes[last + 1].pos;
+      if (next > end || (outline && next === end && parents.get(next) !== parent)) break;
       last++;
       end = Math.max(end, sectionEnd(doc, nodes[last].pos));
     }
-    if ($first.sameParent(doc.resolve(end))) {
+    const before = runs.length;
+    if (outline) {
+      const peers = outline.visible.filter(({ pos }) => parents.get(pos) === parent);
+      const neighbor =
+        direction === 1
+          ? peers.find(({ pos }) => pos >= end)
+          : peers[peers.findIndex(({ pos }) => pos >= first.pos) - 1];
+      if (neighbor && $first.sameParent(doc.resolve(neighbor.pos))) {
+        const destination = direction === 1 ? sectionEnd(doc, neighbor.pos) : neighbor.pos;
+        runs.push({ from: first.pos, to: end, destination });
+      }
+    } else if ($first.sameParent(doc.resolve(end))) {
       if (direction === 1) {
         const next = visibleBelow(doc, end, siblings);
         if (next) {
@@ -285,16 +315,18 @@ export function moveSelectedOutline(
         }
       }
     }
+    if (outline && runs.length === before) return undefined;
     index = last + 1;
   }
   const tr = state.tr;
   for (const run of direction === 1 ? runs.reverse() : runs) {
-    moveOutlineRange(
+    const moved = moveOutlineRange(
       tr,
       tr.mapping.map(run.from, 1),
       tr.mapping.map(run.to, -1),
       tr.mapping.map(run.destination, direction)
     );
+    if (outline && !moved) return undefined;
   }
   if (!tr.docChanged) return undefined;
   // ProseMirror's selection-scroll flag follows the reader's moved text, not page place-keeping.

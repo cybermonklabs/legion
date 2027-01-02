@@ -34,10 +34,10 @@ func (s *Server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.deleteCommentAs(w, r, actor)
+	s.deleteCommentAs(w, r, actor, nil)
 }
 
-func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, wordsRevision *string) {
 	if !s.requireCommentReads(w, r) {
 		return
 	}
@@ -45,7 +45,7 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if !ok {
 		return
 	}
-	answer, err := s.deleteCommentAttempt(r, actor)
+	answer, err := s.deleteCommentAttempt(r, actor, wordsRevision)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -53,12 +53,17 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	conversationkit.AnswerPost(w, r, http.StatusOK, answer)
 }
 
-func (s *Server) deleteCommentAttempt(r *http.Request, actor model.Actor) (model.Comment, error) {
+func (s *Server) deleteCommentAttempt(r *http.Request, actor model.Actor, wordsRevision *string) (model.Comment, error) {
 	tx, comment, err := s.beginCommentCorrection(r.Context(), r.PathValue("id"), actor, "delete")
 	if err != nil {
 		return model.Comment{}, err
 	}
 	defer tx.Rollback(r.Context())
+	if wordsRevision != nil {
+		if err := refs.RefuseChangedWords(r.Context(), tx, refs.ItemComment, comment.ID, *wordsRevision); err != nil {
+			return model.Comment{}, err
+		}
+	}
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	documentCtx = docs.WithCommentMarks(documentCtx)

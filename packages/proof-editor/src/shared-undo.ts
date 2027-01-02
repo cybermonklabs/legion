@@ -30,6 +30,7 @@ import {
   stepAfterOutlineMove,
 } from "./outliner-structure";
 import { readThePage } from "./progressive-build";
+import { relocateRows, selectedRows, setRowSelection } from "./row-selection";
 import { hasFrozenTables } from "./table-frame-protection";
 import { type UndoAction, undoKeyOf } from "./textarea-history";
 import { transferOf, withTransfer } from "./transfers";
@@ -125,12 +126,26 @@ function dispatchMove(
   const before = moves.map((move) => placeBefore(tr.docs[move.step], move));
   const folds = captureFolds(view.state);
   closeSharedUndoStep(view);
-  let first: Transaction | undefined;
-  for (let index = 0; index < tr.steps.length; index++) {
-    const part = movePart(view.state, tr, index, localHistory, first);
-    view.dispatch(part);
-    first ??= part;
-  }
+  const selected = selectedRows(view.state);
+  if (
+    selected.length &&
+    !view.hasFocus() &&
+    view.dom.contains(view.dom.ownerDocument.activeElement)
+  )
+    view.focus();
+  const apply = () => {
+    let first: Transaction | undefined;
+    for (let index = 0; index < tr.steps.length; index++) {
+      const part = movePart(view.state, tr, index, localHistory, first);
+      if (index === tr.steps.length - 1 && selected.length)
+        setRowSelection(part, relocateRows(part.doc, selected));
+      view.dispatch(part);
+      first ??= part;
+    }
+  };
+  const binding = ySyncPluginKey.getState(view.state)?.binding;
+  if (binding && !localHistory) binding.doc.transact(apply, ySyncPluginKey);
+  else apply();
   restoreFolds(view, folds);
   const { doc } = view.state;
   return moves
@@ -249,6 +264,11 @@ function runWithSavedCaret(view: EditorView, manager: Y.UndoManager, action: Und
 function runLocalUndo(view: EditorView, action: UndoAction): boolean {
   (action === "undo" ? undo : redo)(view.state, view.dispatch);
   return true;
+}
+
+export function undoEditor(view: EditorView): void {
+  readThePage(view);
+  if (!runSharedUndo(view, "undo")) runLocalUndo(view, "undo");
 }
 
 function undoKeyAction(view: EditorView, event: KeyboardEvent): UndoAction | null {

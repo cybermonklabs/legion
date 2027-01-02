@@ -1115,11 +1115,17 @@ function nestingGates(mode: "count" | "remove" | "restore"): string {
     store.__nestingGatesTaken = [];
     return JSON.stringify({ count: taken.length, selectors: taken.map((one) => one.selector) });
   }
-  const sides = ["margin-left", "margin-inline-start", "padding-left", "padding-inline-start"];
+  const properties = [
+    "margin-left",
+    "margin-inline-start",
+    "padding-left",
+    "padding-inline-start",
+    "--proof-quote-step-back",
+  ];
   const isGate = (rule: CSSRule): rule is CSSStyleRule =>
     rule instanceof CSSStyleRule &&
-    sides.some((side) => {
-      const value = rule.style.getPropertyValue(side);
+    properties.some((property) => {
+      const value = rule.style.getPropertyValue(property);
       return value.includes("%") && value.includes("ch");
     });
   const found: Taken[] = [];
