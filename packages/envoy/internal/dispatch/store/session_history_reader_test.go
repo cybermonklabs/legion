@@ -79,7 +79,8 @@ func sendMessage(t *testing.T, q Queryer, viewer Viewer, author, target string, 
 	return id
 }
 
-// TestASessionsPersonIsAStoredReaderUnlessItWasUsedBeforeItsRow: the person sees no project, as a limited person can.
+// TestASessionsPersonIsAStoredReaderUnlessItWasUsedBeforeItsRow: the person sees no project, as a limited person can. They
+// read the row of each session of their own, whether or not its stored readers name them.
 func TestASessionsPersonIsAStoredReaderUnlessItWasUsedBeforeItsRow(t *testing.T) {
 	t.Parallel()
 	database, request := openSessionHistoryStore(t)
@@ -87,10 +88,11 @@ func TestASessionsPersonIsAStoredReaderUnlessItWasUsedBeforeItsRow(t *testing.T)
 		name       string
 		person     any
 		seenBefore bool
+		stored     bool
 		reads      int
 	}{
-		{name: "used by one person", person: "carol", reads: 1},
-		{name: "older than its row", person: "carol", seenBefore: true},
+		{name: "used by one person", person: "carol", stored: true, reads: 1},
+		{name: "older than its row", person: "carol", seenBefore: true, reads: 1},
 		{name: "used by no one person"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -98,7 +100,7 @@ func TestASessionsPersonIsAStoredReaderUnlessItWasUsedBeforeItsRow(t *testing.T)
 			message := sendMessage(t, request, Viewer{Person: "frank", Open: true}, `{"kind":"user","id":"frank"}`, "session:"+row.name, nil)
 
 			sessionParties, messageParties := `{}`, `{person:frank}`
-			if row.reads > 0 {
+			if row.stored {
 				sessionParties, messageParties = `{person:carol}`, `{person:carol,person:frank}`
 			}
 			wantStoredText(t, database, `select parties::text from agent_sessions where id = $1`, row.name, sessionParties)

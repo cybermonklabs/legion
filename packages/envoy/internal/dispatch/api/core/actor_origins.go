@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // SessionHidden tells which of ids the caller of ctx does not see. A caller sees itself, and one whose request
@@ -29,7 +30,17 @@ func (s *Server) SeenSessionTitles(ctx context.Context, q Queryer, ids []string)
 	if err != nil {
 		return nil, err
 	}
-	return delivery.ResolveSessionTitles(ctx, q, slices.DeleteFunc(slices.Clone(ids), hidden))
+	return JudgedSessionTitles(ctx, q, slices.DeleteFunc(slices.Clone(ids), hidden))
+}
+
+// JudgedSessionTitles reads the titles of agents that the server has already found the reader to see. It reads as the tables'
+// owner, because the policy of session_titles would look for every agent that is hidden from the reader once more.
+func JudgedSessionTitles(ctx context.Context, q Queryer, seen []string) (titles map[string]string, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		titles, err = delivery.ResolveSessionTitles(ctx, q, seen)
+		return err
+	})
+	return titles, err
 }
 
 // HiddenAgents tells which of agents viewer does not see: each that names a project hidden from

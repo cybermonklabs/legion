@@ -123,6 +123,8 @@ func (table requestTable) everyRow(held int64) rowsReached {
 // none until the key fill reaches it. While no project is private, a full member reads and writes such a row on each
 // table that a request reaches, and a limited member never does. Beside a private project only the policies that demand
 // a row's keys are asked, since their rows copy words; the event of a run is such a row only where it names an item.
+//
+// A mark on an agent is its person's alone, whatever keys it has, and the rows here are of neither reader.
 func TestAFullMemberReachesARowWithoutKeysOnEveryTableAndALimitedMemberOnNone(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t)
@@ -172,6 +174,9 @@ func TestAFullMemberReachesARowWithoutKeysOnEveryTableAndALimitedMemberOnNone(t 
 	}
 	for _, table := range tables {
 		want := table.everyRow(catalog.protected[table.Name].held)
+		if store.RowSecurityClasses[table.Name].OwnMark == "true" {
+			want = rowsReached{}
+		}
 		if got := reached(table, full); got != want {
 			t.Errorf("%s: a full member reaches %+v of the rows without keys, want %+v", table.Name, got, want)
 		}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -198,6 +199,55 @@ func TestIssueTimelineOutsideWritesShowNoHiddenIssuesWritesAndNoHiddenSessionsTi
 			"not see, and the recorder's span, as his feed shows that result with its actor", got,
 			strings.Contains(body, "Crossing helper"), strings.Contains(feed, recorder))
 	}
+}
+
+// A reader is shown an agent, and its title with it, as a full member where no private project hides it, and as a member of
+// named projects where it is theirs. An agent reads what its person reads, and itself.
+func TestIssueTimelineOutsideWritesTitleEachSessionThatTheReaderSees(t *testing.T) {
+	t.Parallel()
+	const dave = "dave@d.example"
+	rig := testserver.NewBrokerTokenRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, apitest.BrokerTestProject, "Three agents write here", "What they do.").Key
+	apitest.CreateInteractionIssue(t, rig.Handler, apitest.PrivateTestProject, "A private issue", "Who reads it.")
+	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
+	testserver.SeedMember(t, rig.Database, rig.Deps, dave, "restricted", apitest.BrokerTestProject)
+	start := apitest.DatabaseClock(t, rig.Database).Add(-time.Hour)
+	words := map[string]string{}
+	for index, agent := range []struct{ name, person, project string }{
+		{"dave's", dave, apitest.BrokerTestProject},
+		{"bob's", "bob", apitest.BrokerTestProject},
+		{"the private project's", "alice", apitest.PrivateTestProject},
+	} {
+		session := "session-" + strconv.Itoa(index)
+		words[session] = agent.name
+		apitest.InsertEventRow(t, rig.Database, issue, "comment.created", `{"kind":"session","id":"`+session+`","origin":{"session_title":"Helper"}}`, `{}`, start)
+		apitest.SeedSession(t, rig.Database, session, agent.project)
+		apitest.SeedExec(t, rig.Database, "the person of "+session, `insert into session_owners (session_id, login) values ($1, $2)`, session, agent.person)
+	}
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, apitest.PrivateTestProject)
+
+	require := func(reader string, response *httptest.ResponseRecorder, want ...string) {
+		t.Helper()
+		answer := timelineOf[timelineOutsideAnswer](t, apitest.WantStatus(t, "read the timeline as "+reader, response, http.StatusOK))
+		var titled []string
+		for _, span := range answer.OutsideWrites {
+			if span.Title != nil {
+				titled = append(titled, words[span.Session])
+			}
+		}
+		slices.Sort(titled)
+		if slices.Sort(want); len(answer.OutsideWrites) != len(words) || !slices.Equal(titled, want) {
+			t.Errorf("%s reads the titles of %q among %d sessions, want %q among %d", reader, titled, len(answer.OutsideWrites), want, len(words))
+		}
+	}
+	for reader, want := range map[string][]string{
+		"alice": {"bob's", "dave's", "the private project's"}, "bob": {"bob's", "dave's"}, dave: {"dave's"},
+	} {
+		require(reader, rig.Serve(timelineRequest(t, issue, reader)), want...)
+	}
+	path := "/api/v2/issues/" + issue + "?exclude=artifacts&include=timeline"
+	require("an agent of bob", rig.AgentOf(t, "bob", apitest.BrokerTestProject)(http.MethodGet, path, nil), "bob's", "dave's")
+	require("dave's agent", rig.Agent(t, "session-0", dave, "the-token-of-daves-agent")(http.MethodGet, path, nil), "dave's")
 }
 
 // The issue's event feed shows the reader as Dispatch the actor of a workflow or document event

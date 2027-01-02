@@ -92,3 +92,4 @@
 20270102061502_pins_stand_alone.up.sql
 20270102062003_conversations_stand_in_user_threads.up.sql
 20270102062005_conversations_agree.up.sql
+20270102120007_agent_rows_policy_other.up.sql

@@ -36,6 +36,9 @@ const (
 	NobodyTarget       = "!"
 )
 
+// everyRow is the condition that holds for each row of a table.
+const everyRow = "true"
+
 // RowSecurityParent is a table a row takes its project from, and how the row names its row there.
 //
 // On is the SQL condition that joins the row, t, to its parent's row, p. An id that the row gives as text is compared
@@ -205,6 +208,12 @@ type RowSecurityParent struct {
 //
 // Surface identifies the work surface that owns the relation; it does not decide access.
 //
+// AboutAgent names the column of the agent that a row is about. A request reads the row where it is shown that agent,
+// whatever keys the row holds.
+//
+// OwnMark is the SQL condition on the rows that are a person's mark on an agent, everyRow where each is. A request reads and
+// writes such a row for its own person alone, and the keys decide about the others.
+//
 // Activated says the surface's migration installs this relation's row-security contract.
 //
 // FixedKeys says why no write, request or background, changes a row's keys after its first ones. Such a row passes
@@ -318,6 +327,8 @@ type RowSecurityTable struct {
 	CustomKeyColumns                []RowSecurityColumn
 	CopyChanges                     []string
 	Surface                         string
+	AboutAgent                      string
+	OwnMark                         string
 	Activated                       bool
 	FixedKeys                       string
 	StoredAgain                     bool

@@ -146,8 +146,10 @@ func protectionValues(t *testing.T, column RowSecurityColumn) []string {
 		return []string{"'" + formRun + "'", "'0a000000-0000-4000-8000-0000000000ff'"}
 	case column.Name == "search_id":
 		return []string{"'" + formSearch + "'", "'0a000000-0000-4000-8000-0000000000ff'"}
-	case column.Name == "acting_session":
+	case column.Name == "acting_session", column.Name == "agent_session_id":
 		return []string{"null", "'reader-session'", "'writer-session'"}
+	case column.Name == "login":
+		return []string{"'reader'", "'writer'"}
 	}
 	t.Fatalf("no values for the protection column %s %s", column.Name, column.Type)
 	return nil

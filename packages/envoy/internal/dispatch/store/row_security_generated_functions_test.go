@@ -320,6 +320,7 @@ func generatedStatements(t *testing.T) []string {
 		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses["user_agent_read"].Leaving) },
 		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[askSnoozes].Leaving) },
 		func() (string, error) { return RowSecurityLeavingSQL(dismissedConversationsLeave) },
+		func() (string, error) { return RowSecurityAgentRowFunctionsSQL(), nil },
 	} {
 		text, err := render()
 		if err != nil {

@@ -4241,6 +4241,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - While a project is private, a person who may not see it finds no agent that worked there, by the pairs of session and project in `session_projects` (`access.SessionClause`).
   `session_projects` and `session_reached_projects` are closed to a request, so the server asks about an agent as the tables' owner and gets back ids or a yes or no alone (`store.OwnerReadsAccess`).
   The statement that lists an agent's answers asks about more agents while it runs, where the role cannot change, so there the function `dispatch_session_hidden` reads the tables (`access.HiddenSessionOfRequestClause`).
+  The rows of `agent_sessions`, `session_owners` and `session_titles` follow that function: a request reads the rows of an agent exactly where the function does not hide the agent from it.
+  A mark that a person made on an agent, in `user_agents` or `user_threads`, is for that person alone, also once they no longer see the agent.
   Two triggers write the pairs, from the actor of an event and the issue, project or document in its columns.
   Two kinds of acts leave no pair.
   An act of a session for its person names the session only in `actor.act.session`.

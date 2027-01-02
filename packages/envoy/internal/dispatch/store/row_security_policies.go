@@ -27,6 +27,7 @@ func rowSecurityPolicies(classes RowSecurityList, name string) ([]RowSecurityPol
 	if err != nil {
 		return nil, err
 	}
+	predicate = classes[name].requestRule(predicate)
 	requests := RowSecurityPolicy{Name: RowSecurityPolicyName, Command: "ALL", Permissive: true,
 		Roles: []string{RequestRole}, Using: predicate, WithCheck: predicate}
 	if predicate == "false" {

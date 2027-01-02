@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -379,20 +380,24 @@ const sessionsHeldStatement = `
 	select id, held_count, held_reason from public.agent_sessions
 	where id = any($1::text[]) and held_count is not null`
 
-func (s *Server) heldOfSessions(ctx context.Context, ids []string) (map[string]*core.HeldMessages, error) {
-	if len(ids) == 0 {
+// heldOfSessions reads as the tables' owner for the reason that core.JudgedSessionTitles gives: a list holds seen agents alone.
+func (s *Server) heldOfSessions(ctx context.Context, seen []string) (map[string]*core.HeldMessages, error) {
+	if len(seen) == 0 {
 		return nil, nil
 	}
-	read, err := s.Database().Query(ctx, sessionsHeldStatement, ids)
-	if err != nil {
-		return nil, fmt.Errorf("read what the listed sessions hold: %w", err)
-	}
 	byID := map[string]*core.HeldMessages{}
-	var id string
-	var held core.HeldMessages
-	if _, err := pgx.ForEachRow(read, []any{&id, &held.Count, &held.Reason}, func() error {
-		byID[id] = &core.HeldMessages{Count: held.Count, Reason: held.Reason}
-		return nil
+	if err := store.AsOwnerIn(ctx, s.Database(), store.OwnerReadsAccess, func(q store.Queryer) error {
+		read, err := q.Query(ctx, sessionsHeldStatement, seen)
+		if err != nil {
+			return err
+		}
+		var id string
+		var held core.HeldMessages
+		_, err = pgx.ForEachRow(read, []any{&id, &held.Count, &held.Reason}, func() error {
+			byID[id] = &core.HeldMessages{Count: held.Count, Reason: held.Reason}
+			return nil
+		})
+		return err
 	}); err != nil {
 		return nil, fmt.Errorf("read what the listed sessions hold: %w", err)
 	}

@@ -5,7 +5,7 @@ package store
 import "testing"
 
 // TestAConversationHasTheKeysOfItsFirstPost: the row of a person's conversation has the readers of its first post, also after
-// these change, and who may not read the post can neither read nor write the row.
+// these change. It is a mark on an agent, so the person alone reads and writes it.
 func TestAConversationHasTheKeysOfItsFirstPost(t *testing.T) {
 	t.Parallel()
 	database, request := openDirectPostStore(t)
@@ -62,12 +62,13 @@ func TestAConversationHasTheKeysOfItsFirstPost(t *testing.T) {
 				if !sees {
 					hidden++
 				}
-				if reads := readsRow(t, request, viewer, "user_threads", row, conversation.root); reads != sees {
-					t.Errorf("%s, %s reads the conversation %s %t and its first post %t", when, name, conversation.name, reads, sees)
+				own := viewer.Person == writer.Person
+				if reads := readsRow(t, request, viewer, "user_threads", row, conversation.root); reads != own {
+					t.Errorf("%s, %s reads the person's mark on the conversation %s: %t, want %t", when, name, conversation.name, reads, own)
 				}
 				for _, statement := range []string{restore, dismiss} {
-					if written, err := request.Exec(WithViewer(t.Context(), viewer), statement, conversation.root); err != nil || (written.RowsAffected() == 1) != sees {
-						t.Errorf("%s, %s writes %d rows of the conversation %s (%v), and reads its first post %t", when, name, written.RowsAffected(), conversation.name, err, sees)
+					if written, err := request.Exec(WithViewer(t.Context(), viewer), statement, conversation.root); err != nil || (written.RowsAffected() == 1) != own {
+						t.Errorf("%s, %s writes %d of the person's marks on the conversation %s (%v), want it: %t", when, name, written.RowsAffected(), conversation.name, err, own)
 					}
 				}
 			}

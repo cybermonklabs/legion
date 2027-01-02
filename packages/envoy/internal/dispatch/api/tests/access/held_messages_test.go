@@ -110,6 +110,15 @@ func (rig heldRig) read(t *testing.T, target string) (*httptest.ResponseRecorder
 	t.Helper()
 	response := testserver.ListRead(t, rig.Handler, target, apitest.ListReadOptions{})
 	apitest.ListETagOf(t, response, "GET "+target)
+	byID := agentsByID(t, response)
+	if !slices.Equal(slices.Sorted(maps.Keys(byID)), []string{heldIdle, heldSession}) {
+		t.Fatalf("GET %s lists %v, want both sessions", target, slices.Sorted(maps.Keys(byID)))
+	}
+	return response, byID
+}
+
+func agentsByID(t *testing.T, response *httptest.ResponseRecorder) map[string]map[string]any {
+	t.Helper()
 	var items []map[string]any
 	if bytes.HasPrefix(response.Body.Bytes(), []byte("[")) {
 		items = apitest.DecodeBody[[]map[string]any](t, response)
@@ -120,10 +129,7 @@ func (rig heldRig) read(t *testing.T, target string) (*httptest.ResponseRecorder
 	for _, item := range items {
 		byID[item["session_id"].(string)] = item
 	}
-	if !slices.Equal(slices.Sorted(maps.Keys(byID)), []string{heldIdle, heldSession}) {
-		t.Fatalf("GET %s lists %v, want both sessions", target, slices.Sorted(maps.Keys(byID)))
-	}
-	return response, byID
+	return byID
 }
 
 func (rig heldRig) requireShown(t *testing.T, what string, count int) {
@@ -203,6 +209,41 @@ func TestTheListsShowNoHeldMessagesOfASessionThatIsNotLive(t *testing.T) {
 	for _, target := range heldReads {
 		if _, items := rig.read(t, target); items[heldSession]["held_messages"] != nil {
 			t.Errorf("GET %s shows held_messages %v for the reporter, which is %s", target, items[heldSession]["held_messages"], envoy.StateUnresponsive)
+		}
+	}
+}
+
+// TestTheListsOfAgentsLookForNoHiddenAgentAgain reads the lists on a request pool whose role may not run the functions of the
+// policies on rows about an agent, so a read of such a row in that role fails.
+func TestTheListsOfAgentsLookForNoHiddenAgentAgain(t *testing.T) {
+	t.Parallel()
+	const ended, title = "ses_held_ended", "An agent that ended"
+	rig := newHeldRig(t)
+	rig.report(t, "the report", rig.reporter, 2, model.HeldRecordUnsaved)
+	apitest.SeedExec(t, rig.Database, "record an agent that ended", `insert into agent_sessions (id, person) values ($1, $2)`, ended, apitest.BrokerTestPerson)
+	apitest.SeedExec(t, rig.Database, "give it a title", `insert into session_titles (session_id, title, titled_at) values ($1, $2, now())`, ended, title)
+	lists := testserver.RoutesOnRequests(t, rig.Database, rig.Served,
+		"GET /api/v1/agents", "GET /api/v2/agents", "GET /api/v1/agents/states", "GET /api/v2/agents/states")
+	apitest.SeedExec(t, rig.Database, "keep requests from the policies' functions",
+		`revoke execute on function public.dispatch_agents_hidden(), public.dispatch_agents_own() from `+store.RequestRole)
+	asRequest := store.WithViewer(t.Context(), store.Viewer{Person: apitest.BrokerTestPerson, Open: true})
+	requests := storetest.Request(t, rig.Database).Pool
+	if _, err := requests.Exec(asRequest, `select from session_titles`); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+		t.Fatalf("a request that reads a title itself answered %v, want SQLSTATE %s", err, pgerrcode.InsufficientPrivilege)
+	}
+	titles, err := rig.Served.SeenSessionTitles(asRequest, requests, []string{ended})
+	if err != nil || titles[ended] != title {
+		t.Errorf("the titles of seen agents = %v (%v), want %q of %s", titles, err, title, ended)
+	}
+	for _, target := range heldReads {
+		response := testserver.ListRead(t, lists, target, apitest.ListReadOptions{})
+		if response.Code != http.StatusOK {
+			t.Errorf("GET %s: %d %s", target, response.Code, response.Body)
+			continue
+		}
+		held := agentsByID(t, response)[heldSession]["held_messages"]
+		if want := map[string]any{"count": 2.0, "reason": model.HeldRecordUnsaved}; !reflect.DeepEqual(held, want) {
+			t.Errorf("GET %s shows held_messages %v, want %v", target, held, want)
 		}
 	}
 }

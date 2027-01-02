@@ -8,14 +8,18 @@ import (
 	"strings"
 )
 
-// leftThrough gives each table that leaves the key fill with a later migration than this one its place in it back.
+// leftThrough is the list as of a migration: a table that leaves the key fill later has its place in it back, and none has an
+// AboutAgent or an OwnMark before agentRowsPolicies.
 func leftThrough(source RowSecurityList, migration string) RowSecurityList {
 	classes := cloneRowSecurityClasses(source)
 	for name, table := range classes {
 		if table.Leaving > migration {
 			table.Leaving = ""
-			classes[name] = table
 		}
+		if agentRowsPolicies.First > migration {
+			table.AboutAgent, table.OwnMark = "", ""
+		}
+		classes[name] = table
 	}
 	return classes
 }

@@ -424,14 +424,16 @@ func beforeEventTypes(classes RowSecurityList, kinds ...string) RowSecurityList 
 
 const checkInTableMigration = "20270101114856_check_ins"
 
-func checkInRowSecuritySQL() (string, error) { return newTableRowSecuritySQL("check_ins", "issues") }
+func checkInRowSecuritySQL() (string, error) {
+	return newTableRowSecuritySQL(checkInTableMigration, "check_ins", "issues")
+}
 
 // newTableRowSecuritySQL renders the keys, the stamp and the policies of a table for the migration that creates it. parents are
 // the tables that its keys come from.
-func newTableRowSecuritySQL(name string, parents ...string) (string, error) {
-	classes := RowSecurityList{}
+func newTableRowSecuritySQL(migration, name string, parents ...string) (string, error) {
+	newest, classes := leftThrough(RowSecurityClasses, migration), RowSecurityList{}
 	for _, table := range append([]string{name}, parents...) {
-		classes[table] = RowSecurityClasses[table]
+		classes[table] = newest[table]
 	}
 	statements, err := rowSecuritySQL(classes, []string{name})
 	if err != nil {
@@ -457,7 +459,9 @@ const (
 	userAgentsRowSecurityEnd   = "\n-- The triggers that carry each mark to the older tables and back.\n"
 )
 
-func userAgentsRowSecuritySQL() (string, error) { return newTableRowSecuritySQL("user_agents") }
+func userAgentsRowSecuritySQL() (string, error) {
+	return newTableRowSecuritySQL(userAgentsMigration, "user_agents")
+}
 
 const checkInEventsMigration = "20270101114857_events_check_in_judged"
 

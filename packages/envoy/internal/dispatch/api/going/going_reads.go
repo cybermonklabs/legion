@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -147,7 +146,7 @@ func (s *Server) goingRosterTold(ctx context.Context, reader model.Actor, listed
 	}
 	const maxSessions = 50
 	kept := gone[:min(len(gone), maxSessions)]
-	titles, err := delivery.ResolveSessionTitles(ctx, s.Deps.Store.Pool, kept)
+	titles, err := core.JudgedSessionTitles(ctx, s.Deps.Store.Pool, kept)
 	if err != nil {
 		return agentwire.CallAnswer{}, err
 	}

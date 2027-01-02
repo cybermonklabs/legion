@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The database gives a request the stored entries of an agent by the rule that Dispatch's server already answers with,
+  and a person's marks on agents to that person.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: agent-rows-by-agent

@@ -22,6 +22,16 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		rendered[path] = true
 		matchContentMigration(t, path, migration.Up)
 	}
+	agentRows, err := RowSecurityAgentRowMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range agentRows {
+		path := "migrations/" + migration.Name + ".up.sql"
+		rendered[path] = true
+		matchContentMigration(t, path, migration.Up)
+	}
+	matchContentMigration(t, "migrations/"+agentRowFunctionsMigration+".up.sql", RowSecurityAgentRowFunctionsSQL())
 	requireNoOtherContentFile(t, rendered)
 	for name, render := range map[string]func() (string, error){
 		"20270101140020_direct_post_stamps":           RowSecurityDirectPostStampsSQL,
@@ -106,7 +116,7 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 		files = os.DirFS(".")
 	}
 	var held []string
-	for _, step := range []string{contentPolicies.Step, directPostColumns.Step, directPostPolicies.Step} {
+	for _, step := range []string{contentPolicies.Step, directPostColumns.Step, directPostPolicies.Step, agentRowsPolicies.Step} {
 		found, err := fs.Glob(files, "migrations/*_"+step+"*.up.sql")
 		if err != nil {
 			t.Fatal(err)

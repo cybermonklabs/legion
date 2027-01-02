@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -149,7 +150,9 @@ func wantHistoricalSession(t *testing.T, database *Store, session, want string) 
 	}
 }
 
-func wantTranscript(t *testing.T, database *Store, session string, outside bool) {
+// wantTranscript asks as a member of the private project and as a full member outside it. row is whether the one outside reads
+// the session's row, which its projects decide, and outside whether they read its transcript.
+func wantTranscript(t *testing.T, database *Store, session string, row, outside bool) {
 	t.Helper()
 	turnRowSecurityOnForTest(t, database)
 	request, err := openRequestPoolAtItsShare(context.Background(), database.Pool)
@@ -157,23 +160,23 @@ func wantTranscript(t *testing.T, database *Store, session string, outside bool)
 		t.Fatalf("open the request pool: %v", err)
 	}
 	for _, reader := range []struct {
-		person string
-		sees   []string
-		want   bool
+		person    string
+		sees      []string
+		row, want bool
 	}{
-		{"outside", []string{"HISTP"}, outside},
-		{"inside", []string{"HISTP", "HISTQ"}, true},
+		{"outside", []string{"HISTP"}, row, outside},
+		{"inside", []string{"HISTP", "HISTQ"}, true, true},
 	} {
 		var role string
-		var listed, row, transcript bool
+		var listed, read, transcript bool
 		if err := request.QueryRow(WithViewer(context.Background(), Viewer{Person: reader.person, Sees: reader.sees, Open: true}), `
 			select current_user::text, public.dispatch_session_visible($1),
 				exists (select from public.agent_sessions held where held.id = $1), public.dispatch_session_content_visible($1)`,
-			session).Scan(&role, &listed, &row, &transcript); err != nil {
+			session).Scan(&role, &listed, &read, &transcript); err != nil {
 			t.Fatalf("read the session %s as %s: %v", session, reader.person, err)
 		}
-		if role != RequestRole || !listed || !row {
-			t.Errorf("%s reads the session %s as %s: in the directory=%t, its row=%t; want %s, true, true", reader.person, session, role, listed, row, RequestRole)
+		if role != RequestRole || !listed || read != reader.row {
+			t.Errorf("%s reads the session %s as %s: in the directory=%t, its row=%t; want %s, true, %t", reader.person, session, role, listed, read, RequestRole, reader.row)
 		}
 		if transcript != reader.want {
 			t.Errorf("%s, who sees %v, reads the transcript of %s: %t, want %t", reader.person, reader.sees, session, transcript, reader.want)
@@ -193,9 +196,9 @@ func TestAnOlderSessionKeepsTheProjectsItReached(t *testing.T) {
 	fillSessions(t, database)
 	wantHistoricalSession(t, database, "older", "- - - {HISTQ} seen before")
 	wantHistoricalSession(t, database, "held", "HISTP broker inside {HISTP,HISTQ} new")
-	wantTranscript(t, database, "older", false)
-	wantTranscript(t, database, "no pair", true)
-	wantTranscript(t, database, "held", false)
+	wantTranscript(t, database, "older", false, false)
+	wantTranscript(t, database, "no pair", true, true)
+	wantTranscript(t, database, "held", false, false)
 }
 
 func TestTheMigrationCopiesTheProjectsThatASessionReached(t *testing.T) {
@@ -406,7 +409,7 @@ func TestAccessLostAfterTheSwitchHidesNoTranscript(t *testing.T) {
 	// The pair that the listener's list and a project made private still record.
 	changeRow(t, database, `insert into session_reached_projects (session_id, project_key) values ('later', 'HISTQ')`)
 	wantHistoricalSession(t, database, "later", "- - outside {} new")
-	wantTranscript(t, database, "later", true)
+	wantTranscript(t, database, "later", false, true)
 }
 
 func TestAnOlderSessionThatResumesIsMarked(t *testing.T) {
@@ -538,23 +541,26 @@ func TestARequestThatCannotSeeTheEarlierEventStillMarksTheRow(t *testing.T) {
 	database := openHistoricalSessions(t, openTestStore(t))
 	changeRow(t, database, `insert into events (project_key, seq, type, actor, payload, notify) values ('HISTQ', 1, 'project.access_changed',
 		'{"kind":"session","id":"hidden"}', '{"project":"HISTQ","change":"person_removed","visibility":"private"}', false)`)
-	ctx := testwait.Context(t)
-	tx, err := database.Pool.Begin(ctx)
+	turnRowSecurityOnForTest(t, database)
+	ctx := WithOwnerRules(WithViewer(testwait.Context(t), Viewer{Person: "outside", Sees: []string{"HISTP"}, Open: true}), "POST /probe", []ownerrule.Rule{OwnerRecordsSessionUse})
+	request, err := OpenRequestPoolForTest(ctx, database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(context.Background())
-	if err := SetViewer(ctx, tx, Viewer{Person: "outside", Sees: []string{"HISTP"}, Open: true}); err != nil {
-		t.Fatal(err)
+	if err := pgx.BeginFunc(ctx, request, func(tx pgx.Tx) error {
+		var visible bool
+		if err := tx.QueryRow(ctx, `select exists (select from public.events where actor ->> 'id' = 'hidden')`).Scan(&visible); err != nil || visible {
+			t.Errorf("the request sees the private project's event: %t (%v), want false", visible, err)
+		}
+		return AsOwner(ctx, tx, OwnerRecordsSessionUse, func(tx pgx.Tx) error {
+			_, err := RecordSessionUse(ctx, tx, SessionUse{Session: "hidden", Person: "outside"})
+			return err
+		})
+	}); err != nil {
+		t.Fatalf("record the session's use in the request: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
-		t.Fatal(err)
-	}
-	var visible, seen bool
-	if err := tx.QueryRow(ctx, `select exists (select from public.events where actor ->> 'id' = 'hidden')`).Scan(&visible); err != nil || visible {
-		t.Fatalf("the request sees the private project's event: %t (%v), want false", visible, err)
-	}
-	if err := tx.QueryRow(ctx, `insert into public.agent_sessions (id, person) values ('hidden', 'outside') returning seen_before`).Scan(&seen); err != nil || !seen {
+	var seen bool
+	if err := database.Pool.QueryRow(ctx, `select seen_before from agent_sessions where id = 'hidden'`).Scan(&seen); err != nil || !seen {
 		t.Errorf("the row that the request made is marked: %t (%v), want true", seen, err)
 	}
 }

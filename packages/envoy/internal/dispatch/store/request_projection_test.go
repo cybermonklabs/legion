@@ -201,6 +201,8 @@ func TestRequestEventsKeepAHiddenSessionTitle(t *testing.T) {
 		values ('PRIV-1', 1, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false)`); !refusedByPolicy(err) {
 		t.Fatalf("an event on the hidden issue answered %v, want SQLSTATE 42501", err)
 	}
+	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(session_id order by session_id), '{}') from session_titles`, nil)
+	execFixture(t, ctx, system, "tie the session to its reader", `insert into session_owners (session_id, login) values ('hidden-title-session', 'alice@example.com')`)
 	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(session_id order by session_id), '{}') from session_titles`, []string{"hidden-title-session"})
 	requireProjectionKeys(t, viewer, request, `select coalesce(array_agg(distinct issue_key order by issue_key), '{}') from events`, []string{"PUB-1"})
 }

@@ -453,6 +453,17 @@ func ownerCalls(statements ...string) []OwnerFunctionCall {
 }
 
 var ownerFunctionProofs = map[string]OwnerFunctionProof{
+	"dispatch_agents_hidden": {
+		Rows: []string{catalogueProject, cataloguePrivateProject, catalogueSession, catalogueReachedProject,
+			`insert into public.session_projects (session_id, project_key) values ('cat-session', 'CAT') on conflict do nothing`},
+		Calls: []OwnerFunctionCall{{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_agents_hidden()`}},
+	},
+	"dispatch_agents_own": {
+		Rows: []string{catalogueProject, cataloguePrivateProject, catalogueSession, catalogueTiedSession, catalogueReachedProject,
+			`insert into public.session_projects (session_id, project_key) values ('cat-session', 'CAT') on conflict do nothing`,
+			`insert into public.session_projects_filled default values on conflict do nothing`},
+		Calls: []OwnerFunctionCall{{Setup: []string{catalogueLimitedViewer, catalogueSeesNothing, `select set_config('dispatch.viewer_person', 'a', true)`}, SQL: `select public.dispatch_agents_own()`}},
+	},
 	"dispatch_agent_standings": {
 		Rows: []string{catalogueProject, catalogueSession},
 		Calls: []OwnerFunctionCall{{

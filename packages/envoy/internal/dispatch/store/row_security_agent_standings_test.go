@@ -12,7 +12,7 @@ import (
 // TestAnAgentStandsByTheProjectThatDispatchStoresForIt: the function says of each asked agent whether its stored project
 // is hidden from the reader. An agent without a row has no title where any project is hidden, and the function says nothing
 // of one whose uses hide nothing. The table alone shows an outsider neither a hidden agent nor one without a row, so it
-// cannot tell them apart. In the same way a hidden project is told from a name that no project has.
+// cannot tell them apart. To a limited member it shows no agent of somebody else. In the same way a hidden project is told from a name that no project has.
 func TestAnAgentStandsByTheProjectThatDispatchStoresForIt(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -31,7 +31,7 @@ func TestAnAgentStandsByTheProjectThatDispatchStoresForIt(t *testing.T) {
 		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "erin", Open: true},
 			[]string{"agent-of-seeda " + AgentPlaced, "agent-of-seedb " + AgentHidden, "agent-without-a-row " + AgentUntitled}, []string{"SEEDB"}, []string{"agent-nowhere", "agent-of-seeda"}},
 		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "erin"},
-			[]string{"agent-of-seeda " + AgentPlaced, "agent-of-seedb " + AgentHidden, "agent-without-a-row " + AgentUntitled}, []string{"SEEDB"}, []string{"agent-of-seeda"}},
+			[]string{"agent-of-seeda " + AgentPlaced, "agent-of-seedb " + AgentHidden, "agent-without-a-row " + AgentUntitled}, []string{"SEEDB"}, nil},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			readAsTextSearcher(t, database, reader.viewer, func(tx pgx.Tx) {

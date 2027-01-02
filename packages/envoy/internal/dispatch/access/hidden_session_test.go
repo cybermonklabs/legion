@@ -12,22 +12,23 @@ import (
 )
 
 // TestEachPlacementOfASessionInBothRules judges each placement with row security on, and with it off and nobody limited. Both
-// forms of the hidden rule answer alike, whoever asks.
+// forms of the hidden rule answer alike, whoever asks. With it on, a request reads the title of a session exactly where the
+// rule does not hide the session.
 func TestEachPlacementOfASessionInBothRules(t *testing.T) {
 	t.Run("row security on", func(t *testing.T) {
 		database := seedAccess(t)
-		judgeEachPlacement(t, database, storetest.Request(t, database))
+		judgeEachPlacement(t, database, storetest.Request(t, database), true)
 	})
 	t.Run("row security off and nobody limited", func(t *testing.T) {
 		database := seedAccessAsReleased(t)
 		if _, err := database.Pool.Exec(t.Context(), `update people set member_kind = 'full'`); err != nil {
 			t.Fatalf("make bob a full member: %v", err)
 		}
-		judgeEachPlacement(t, database, storetest.RequestAsReleased(t, database))
+		judgeEachPlacement(t, database, storetest.RequestAsReleased(t, database), false)
 	})
 }
 
-func judgeEachPlacement(t *testing.T, database, requests *store.Store) {
+func judgeEachPlacement(t *testing.T, database, requests *store.Store, rowSecurity bool) {
 	t.Helper()
 	ctx := t.Context()
 	const tie = `insert into session_owners (session_id, login) values ($1, $2)`
@@ -96,6 +97,9 @@ func judgeEachPlacement(t *testing.T, database, requests *store.Store) {
 					t.Fatalf("place the session: %s: %v", statement, err)
 				}
 			}
+			if _, err := database.Pool.Exec(ctx, `insert into session_titles (session_id, title, titled_at) values ($1, 'A title', now())`, test.session); err != nil {
+				t.Fatalf("title the session: %v", err)
+			}
 			for person, want := range map[string][3]bool{
 				alice: {test.hidden.alice, test.content.alice, test.hidden.alice || test.unfound.alice},
 				carol: {test.hidden.carol, test.content.carol, test.hidden.carol || test.unfound.carol},
@@ -155,6 +159,13 @@ func judgeEachPlacement(t *testing.T, database, requests *store.Store) {
 				hidden(reader.name+", asked as the owner", database.Pool, HiddenSessionClause, viewer, want)
 				hidden(reader.name+", asked as the owner by the request's form", database.Pool, HiddenSessionOfRequestClause, viewer, want)
 				hidden(reader.name+", asked in a request", requests.Pool, HiddenSessionOfRequestClause, viewer, want)
+				var titled bool
+				if err := requests.Pool.QueryRow(store.WithViewer(ctx, requestViewer(viewer)), `select exists (select from session_titles where session_id = $1)`, test.session).Scan(&titled); err != nil {
+					t.Fatalf("%s: read the title in a request: %v", reader.name, err)
+				}
+				if titled == (rowSecurity && want) {
+					t.Errorf("%s: a request reads the title = %t, and the session is hidden = %t", reader.name, titled, want)
+				}
 				if err := store.AsOwnerIn(ctx, requests.Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
 					hidden(reader.name+", asked as the owner for a request", q, HiddenSessionClause, viewer, want)
 					return nil

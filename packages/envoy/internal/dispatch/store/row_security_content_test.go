@@ -249,7 +249,8 @@ func TestCopiedOwnerProtectionIsConjoinedWithDestinationProject(t *testing.T) {
 }
 
 // TestTheSessionFunctionsAnswerForTheViewerOfTheTransaction: a caller names a session and no viewer, so a wrong argument
-// shows nobody a title. A title is given where the policy of session_titles shows its row.
+// shows nobody a title. The policy of session_titles follows dispatch_session_hidden, so it shows a limited member the titles
+// of their own agents alone.
 func TestTheSessionFunctionsAnswerForTheViewerOfTheTransaction(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -262,18 +263,18 @@ func TestTheSessionFunctionsAnswerForTheViewerOfTheTransaction(t *testing.T) {
 		`insert into session_titles (session_id, title, titled_at, project_key, owner, parties) values
 				('carols', 'Her own', now(), null, 'session:carols', '{person:carol}'), ('hidden', 'A secret', now(), 'SEEDB', null, null), ('open', 'A plan', now(), 'SEEDA', null, null)`)
 	for _, reader := range []struct {
-		name                        string
-		viewer                      Viewer
-		titled, listed, transcripts []string
+		name                                 string
+		viewer                               Viewer
+		titled, policed, listed, transcripts []string
 	}{
 		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true},
-			[]string{"carols", "hidden", "open"}, []string{"carols", "hidden", "open"}, []string{"carols", "hidden", "open"}},
+			[]string{"carols", "hidden", "open"}, []string{"carols", "hidden", "open"}, []string{"carols", "hidden", "open"}, []string{"carols", "hidden", "open"}},
 		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true},
-			[]string{"carols", "open"}, []string{"carols", "open"}, []string{"carols", "open"}},
-		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, []string{"open"}, []string{"open"}, []string{}},
-		{"a limited member with a session of her own", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"carols", "open"}, []string{"carols", "open"}, []string{"carols"}},
-		{"a session of no project", Viewer{Session: "carols"}, []string{}, []string{"carols"}, []string{}},
-		{"no viewer", Viewer{}, []string{}, []string{}, []string{}},
+			[]string{"carols", "open"}, []string{"carols", "open"}, []string{"carols", "open"}, []string{"carols", "open"}},
+		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, []string{"open"}, []string{}, []string{"open"}, []string{}},
+		{"a limited member with a session of her own", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"carols", "open"}, []string{"carols"}, []string{"carols", "open"}, []string{"carols"}},
+		{"a session of no project", Viewer{Session: "carols"}, []string{}, []string{"carols"}, []string{"carols"}, []string{}},
+		{"no viewer", Viewer{}, []string{}, []string{}, []string{}, []string{}},
 	} {
 		readAsTextSearcher(t, database, reader.viewer, func(tx pgx.Tx) {
 			var titled, policed, listed, transcripts []string
@@ -285,8 +286,8 @@ func TestTheSessionFunctionsAnswerForTheViewerOfTheTransaction(t *testing.T) {
 				from unnest(array['carols', 'hidden', 'open']) asked(id)`).Scan(&titled, &policed, &listed, &transcripts); err != nil {
 				t.Fatalf("%s: %v", reader.name, err)
 			}
-			if !slices.Equal(titled, reader.titled) || !slices.Equal(policed, reader.titled) {
-				t.Errorf("%s gets the titles of %q, and the policy shows those of %q, want %q from both", reader.name, titled, policed, reader.titled)
+			if !slices.Equal(titled, reader.titled) || !slices.Equal(policed, reader.policed) {
+				t.Errorf("%s gets the titles of %q, and the policy shows those of %q, want %q and %q", reader.name, titled, policed, reader.titled, reader.policed)
 			}
 			if !slices.Equal(listed, reader.listed) || !slices.Equal(transcripts, reader.transcripts) {
 				t.Errorf("%s sees the sessions %q and the transcripts of %q, want %q and %q", reader.name, listed, transcripts, reader.listed, reader.transcripts)
