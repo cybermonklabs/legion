@@ -38,6 +38,9 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/going/card/useGoingAnswer.test.ts": ["../envoy/going/testdata/answer-text.json"],
     "web/src/features/inbox/AskCard.test.tsx": ["../contracts/fixtures/decision-blocks/"],
     "web/src/features/inbox/inbox-counts.test.ts": [_API + "inbox-counts.json"],
+    "web/src/features/issue-page/timeline/check-in/waiting-on-you.test.ts": [
+        "../envoy/internal/dispatch/checkinreport/testdata/from-you-needs-reader.json",
+    ],
     "web/src/features/issue-page/words-scroll-fixtures.ts": _STYLES,
     "web/src/features/issue/parent-status/status-change-fixtures.ts": [_API + "status-change/"],
     "web/src/features/issue/useIssueDrafts.exploration.test.ts": [],

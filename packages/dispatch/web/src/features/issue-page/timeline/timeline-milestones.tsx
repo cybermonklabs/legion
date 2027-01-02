@@ -4,20 +4,24 @@ import { Link } from "react-router-dom";
 import { statusText } from "../../../lib/issue-status";
 import {
   pageMarkBg,
+  pagePaperBg,
   pageTimelineDocument,
   pageTimelineExpected,
   pageTimelineExpectedLate,
   pageTimelineLate,
 } from "../../../theme/classes";
 import { focusVisibleRing } from "../../../theme/shell-classes";
+import { buildInboxPath } from "../../inbox/inbox-route";
 import { actorLabelText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
 import { MilestoneWaitLabels } from "../milestone-wait-labels";
 import { authorText, pageChrome } from "../page-marks";
 import { iso } from "../plan-filter/GanttTimeMarks";
 import { MINUTE } from "../plan-filter/gantt-time";
+import { type CourseLateness, stepLateness } from "./issue-course";
 import { asksForReader, type MilestoneAsk, NeedsYouLink, useReader } from "./milestone-asks";
 import { MilestoneDueControl } from "./milestone-due-control";
+import { compactMilestoneWords } from "./milestone-owner-dates";
 import { milestonePieces, pieceLook } from "./milestone-pieces";
 import { type MilestoneSign, SignGlyph, signLook } from "./milestone-sign";
 import { childIssueHref, type Frame, type RowParts, share } from "./TimelineRows";
@@ -41,6 +45,96 @@ const MILESTONE_LATE_DUE_LOOK = `${DUE_SHAPE} border-page-failed ${pageTimelineL
 
 function askPath(ask: MilestoneAsk): string {
   return buildIssuePath({ id: ask.id, key: ask.issue_key, kind: "ask" });
+}
+
+/** Where a question asked of the reader opens from a pane in the Inbox: its own row there. */
+function inboxAskPath(ask: MilestoneAsk): string {
+  return buildInboxPath({ item: ask.id });
+}
+
+/** The words a milestone's row in a pane says beside its bar. */
+const PANE_FACT_WORDS = {
+  blocked: "Blocked",
+  waiting_on_you: "Waiting on you",
+  late: (day: string) => `Late: due ${day}`,
+  late_expected: (day: string) => `Late: ${day}`,
+  likely_late: (day: string) => `Likely late: ${day}`,
+} as const;
+
+/** How far past a bar's end, in px, the words after it need the track to reach; nearer the
+ *  track's end they stand before the bar's end. */
+const PANE_FACTS_ROOM = 160;
+
+/** A milestone's lateness in a pane by the rule of the issue's course (`stepLateness`), from the
+ *  owner's dates alone, so that the track, the row and the pane's head say the same. */
+function paneLateness(item: MilestoneItem, now: number): CourseLateness | undefined {
+  if (item.standing.state.kind === "done") return undefined;
+  return stepLateness({ due: item.standing.due, expected: item.estimate?.at }, now);
+}
+
+/** A milestone's words in a pane, right after its bar's end on its track, and only for what needs
+ *  the reader: "Waiting on you" while it waits for a question asked of the reader, as a link that
+ *  opens the question in the Inbox; "Late" or "Likely late" with its day, in red; "Blocked". Near
+ *  the track's end they stand before the bar's end. The row's dates stay for a screen reader
+ *  (`compactMilestoneWords`), and its open details say them. */
+function CompactFacts({ frame, item }: { frame: Frame; item: MilestoneItem }) {
+  const { sign, spans, standing } = item;
+  const asks = asksForReader(item.milestone, standing, useReader());
+  const { words } = compactMilestoneWords(item, frame.now, frame.day);
+  const lateness = paneLateness(item, frame.now);
+  const blocked = sign.kind === "blocked";
+  const heard = <span className="sr-only">{words}</span>;
+  if (asks.length === 0 && lateness === undefined && !blocked) return heard;
+  const end = Math.max(
+    ...[spans.expected?.to, spans.worked?.to, standing.due].flatMap((at) => at ?? [])
+  );
+  const place = Number.isFinite(end) ? Math.min(100, Math.max(0, share(frame.axis, end))) : 0;
+  const before = ((100 - place) / 100) * frame.room < PANE_FACTS_ROOM;
+  const lateDay = item.estimate?.at ?? standing.due;
+  const firstAsk = asks[0];
+  return (
+    <>
+      {heard}
+      <span
+        className={`pointer-events-auto absolute top-1/2 inline-flex -translate-y-1/2 items-center gap-2 px-1 whitespace-nowrap ${pagePaperBg}`}
+        data-timeline-milestone-facts=""
+        style={before ? { right: `${100 - place}%` } : { left: `${place}%` }}
+        {...pageChrome}
+      >
+        {firstAsk === undefined ? null : (
+          <Link
+            aria-label={TIMELINE_WORDS.needs_you_title(firstAsk.title)}
+            className={`font-semibold text-page-step underline-offset-2 hover:underline ${focusVisibleRing}`}
+            data-timeline-milestone-needs-you={firstAsk.id}
+            tabIndex={-1}
+            to={inboxAskPath(firstAsk)}
+          >
+            {PANE_FACT_WORDS.waiting_on_you}
+          </Link>
+        )}
+        {lateness === undefined || lateDay === undefined ? null : (
+          <span
+            className="font-semibold text-page-failed"
+            data-timeline-milestone-late={lateness === "late" ? "late" : "likely-late"}
+          >
+            {lateness === "likely_late"
+              ? PANE_FACT_WORDS.likely_late(frame.day(lateDay))
+              : standing.due === undefined
+                ? PANE_FACT_WORDS.late_expected(frame.day(lateDay))
+                : PANE_FACT_WORDS.late(frame.day(standing.due - 1))}
+          </span>
+        )}
+        {blocked ? (
+          <span
+            className={`font-semibold ${signLook(sign).tone}`}
+            data-timeline-milestone-blocked=""
+          >
+            {PANE_FACT_WORDS.blocked}
+          </span>
+        ) : null}
+      </span>
+    </>
+  );
 }
 
 function Facts({ frame, item }: { frame: Frame; item: MilestoneItem }) {
@@ -120,6 +214,16 @@ function Question({ ask, tabbable }: { ask: MilestoneAsk; tabbable: boolean }) {
   );
 }
 
+/** A blocked milestone's whole note in a pane's opened row, where the row's facts cut it; who
+ *  marked it blocked and when follow in its status lines (`StatusLines`). */
+function BlockedNote({ sign }: { sign: Extract<MilestoneSign, { by: "owner" }> }) {
+  return (
+    <span className={`block ${signLook(sign).tone}`} data-timeline-milestone-blocked-note="">
+      {TIMELINE_WORDS.milestone_blocked(sign.note)}
+    </span>
+  );
+}
+
 function Details({
   frame,
   item,
@@ -137,6 +241,9 @@ function Details({
       data-timeline-milestone-details=""
       {...pageChrome}
     >
+      {frame.compact && item.sign.kind === "blocked" && item.sign.by === "owner" ? (
+        <BlockedNote sign={item.sign} />
+      ) : null}
       <span className="block">
         {TIMELINE_WORDS.milestone_tasks(standing.done, standing.found.length + standing.unseen)}
         {standing.unseen > 0 ? TIMELINE_WORDS.milestone_unseen(standing.unseen) : null}
@@ -171,7 +278,7 @@ function Details({
           )}
         </span>
       )}
-      {frame.closed ? null : (
+      {frame.closed || frame.compact ? null : (
         <MilestoneDueControl issueKey={frame.issueKey} milestone={milestone} tabbable={tabbable} />
       )}
       {milestone.due_date_by === null || setAt === undefined ? null : (
@@ -275,7 +382,8 @@ function Piece({
   return (
     <span
       aria-hidden="true"
-      className={`${BAR} ${look}`}
+      // A bar that goes on past the axis's end has no end line there.
+      className={`${BAR} ${look} ${span.to > frame.axis.to ? "rounded-r-none border-r-0" : ""}`}
       data-from={iso(span.from)}
       data-plan-actual=""
       data-timeline-milestone-part={mark}
@@ -357,8 +465,28 @@ export function milestoneParts({
   const { milestone, sign } = item;
   return {
     details: open ? <Details frame={frame} item={item} tabbable={focused} /> : null,
-    facts: <Facts frame={frame} item={item} />,
-    label: (
+    facts: frame.compact ? (
+      <CompactFacts frame={frame} item={item} />
+    ) : (
+      <Facts frame={frame} item={item} />
+    ),
+    label: frame.compact ? (
+      <span className="block min-w-0" data-timeline-milestone-name="" {...pageChrome}>
+        <DisclosureButton dense onClick={onToggle} open={open} tabIndex={-1} title={milestone.name}>
+          <span
+            className={`min-w-0 ${
+              open
+                ? "break-words"
+                : "truncate max-[761px]:line-clamp-2 max-[761px]:whitespace-normal"
+            }`}
+          >
+            <SignGlyph sign={sign} />
+            <span className="sr-only">{`${signLook(sign).state}: `}</span>
+            {milestone.name}
+          </span>
+        </DisclosureButton>
+      </span>
+    ) : (
       <span
         className="min-w-0 text-sm font-semibold"
         data-timeline-milestone-name=""

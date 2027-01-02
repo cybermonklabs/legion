@@ -1,6 +1,10 @@
 {
   "additionalProperties": false,
   "properties": {
+    "from_you": {
+      "description": "True when the latest report is visible to the reader and has a From you item asking them to do something.",
+      "type": "boolean"
+    },
     "id": {
       "type": "string"
     },

@@ -614,7 +614,7 @@ func buildThreadParts(sh shape, login, visibility string) []string {
 					       kept.replied_at, kept.dismissed_at, kept.last_reply_id,
 					       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread, kept.version, kept.muted
 					from ` + pageRowsOf(sh, login, "kept") + `kept.thread_id = any(` + pageThreads + `)
-				),` + bindFragment(inboxsql.MyRepliesPageRestFor("$2"), login, visibility) + `
+				),` + bindFragment(inboxsql.MyRepliesPageRestFor("$2", "$3"), login, visibility, viewer) + `
 				order by array_position(` + pageThreads + `, p.thread_id)
 			) listed)`,
 		`array(select row(answer.*) from (` + bindFragment(inboxsql.MyReplyAnswers, answered) + `) answer)`,
@@ -622,7 +622,7 @@ func buildThreadParts(sh shape, login, visibility string) []string {
 			`u.thread_id = any(` + pageThreads + `))`,
 		agents,
 		titles,
-		`array(select row(checked.*) from (` + bindFragment(inboxsql.PageCheckIns, pageThreads) + `) checked)`,
+		`array(select row(checked.*) from (` + bindFragment(inboxsql.PageCheckIns, pageThreads, viewer, visibility) + `) checked)`,
 	}
 }
 

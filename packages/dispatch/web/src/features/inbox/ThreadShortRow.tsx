@@ -1,6 +1,7 @@
 import type { MyReplyRow } from "@legion/contracts";
 import type { ComponentProps, ReactNode } from "react";
 import { ShortRowFrame, type ShortRowPart } from "../../components/list/InboxRowFrame";
+import { UnreadDot } from "../../components/list/UnreadDot";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
@@ -11,8 +12,11 @@ import { REPLY_WORDS, replyRefusal, replySubject } from "./AskThread";
 import type { AskOrdinal } from "./ask-name";
 import { type HeldRefusal, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { CheckInMark } from "./check-ins/CheckInMark";
+import { CheckInStandingChips } from "./check-ins/CheckInStandingChips";
+import { checkInFromYou, checkInReportLine } from "./check-ins/report-line";
 import { DismissControl } from "./DismissControl";
 import {
+  drawnThreadGate,
   type InboxListRow,
   rowApprovalGate,
   rowId,
@@ -27,7 +31,7 @@ import { ThreadMarkCheckbox } from "./MarkCheckbox";
 import { AskReplyWritesContext } from "./outstanding-answers";
 import { RowApprovalMark, RowKindIcon } from "./RowMarks";
 import type { InboxSection } from "./sections";
-import { ThreadTitle } from "./ThreadTitle";
+import { CheckInReportPreview, ThreadTitle } from "./ThreadTitle";
 
 /** What every row layout is given: the row, where it sits, and the reader's marks on it. */
 export interface InboxRowProps {
@@ -106,10 +110,25 @@ export function shortRowMark(
   withinIssue?: string
 ): ReactNode {
   if (part === "approval") {
+    const checked =
+      row.kind === "thread" && row.thread.check_in !== undefined && row.thread.kind === "comment"
+        ? row.thread
+        : undefined;
     return (
       <>
+        {checked?.issue === undefined ? null : (
+          <CheckInStandingChips
+            closed={checked.issue_status === "done"}
+            fromYou={checkInFromYou(checked)}
+            issueKey={checked.issue.key}
+            threadId={checked.thread_id}
+          />
+        )}
         <CheckInMark checkIn={row.kind === "thread" ? row.thread.check_in : undefined} />
-        <RowApprovalMark gate={rowApprovalGate(row)} tooltip={withinIssue === undefined} />
+        <RowApprovalMark
+          gate={row.kind === "thread" ? drawnThreadGate(row.thread) : rowApprovalGate(row)}
+          tooltip={withinIssue === undefined}
+        />
       </>
     );
   }
@@ -155,6 +174,8 @@ export function ThreadShortRow({
   // the one alert only when a Retry of the composer was refused and no composer is drawn for the
   // subject (`HeldRefusal.alert`).
   // A remounted composer may announce instead. Later row and composer displays are plain text.
+  const report = checkInReportLine(thread);
+  const marks = shortRowMarks(row);
   const replies = useInboxWrites(AskReplyWritesContext);
   const reply = replies.of(thread.thread_id);
   const replyRefused = useHeldRefusalOf(replies, replySubject(thread.thread_id));
@@ -177,7 +198,9 @@ export function ThreadShortRow({
   return (
     <ShortRowFrame
       age="relative"
-      {...shortRowMarks(row)}
+      {...marks}
+      // A check-in row's age is that of the agent's message whose words and name it shows.
+      at={report?.at ?? marks.at}
       context={!inIssue}
       group={groupKey}
       onRelease={onRelease}
@@ -188,7 +211,8 @@ export function ThreadShortRow({
       {(part) => {
         switch (part) {
           case "actions":
-            return (
+            // A check-in row on a phone keeps a question row's form; its pane holds the Dismiss.
+            return phone && report !== undefined ? null : (
               <>
                 {copy("max-md:-mr-2 max-md:-ml-2")}
                 <DismissControl shown={selected} thread={thread} />
@@ -222,21 +246,44 @@ export function ThreadShortRow({
               />
             );
           case "text":
-            return phone && thread.kind !== "agent" ? (
+            // On a phone a check-in row reads as a question's does: who reports over the report.
+            return phone && report !== undefined ? (
+              <div data-inbox-check-in-report="">
+                <CheckInReportPreview fullTitle={report.line} lines={2} markdown={report.line} />
+              </div>
+            ) : phone && thread.kind !== "agent" ? (
               <p className="truncate">
                 <AgentName actor={thread.reply.author} className="font-semibold" kind="static" />{" "}
                 replied
               </p>
             ) : null;
-          case "title":
+          case "title": {
+            if (phone && report !== undefined) {
+              return (
+                <>
+                  <AgentName
+                    actor={report.author}
+                    className="min-w-0 grow truncate text-sm font-semibold"
+                    kind="static"
+                  />
+                  {thread.unread ? <UnreadDot /> : null}
+                </>
+              );
+            }
             return (
               <ThreadTitle
                 className="min-w-0 grow truncate text-sm"
                 href={thread.ref}
-                onOpen={titleOpensRow ? (event) => onSelect(rowId(row), event) : undefined}
+                onOpen={
+                  titleOpensRow || report !== undefined
+                    ? (event) => onSelect(rowId(row), event)
+                    : undefined
+                }
+                report={report}
                 thread={thread}
               />
             );
+          }
           default:
             return shortRowMark(row, part, withinIssue);
         }
