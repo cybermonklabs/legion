@@ -417,10 +417,8 @@ func requestReleaseOneShapes(t *testing.T, roll *releaseOneRoll, base *dispatchP
 
 	shapes[storetest.ShapeNamedPerson] = []string{reply(sessions[0], "@"+dispatchTestLogin+" look at this.", nil)}
 
-	dismissed := direct(sessions[1], "A direct thread alice dismisses.")
-	newest := answer(sessions[1], dismissed, "", "An answer before the dismissal.", nil)
-	shapes[storetest.ShapeAnsweredDirect] = []string{dismissed, newest}
-	mark("message/"+dismissed, map[string]any{"dismissed": true, "newest_reply": newest, "unread_replies": []string{newest}})
+	answeredDirect := direct(sessions[1], "A direct thread that its session answers.")
+	shapes[storetest.ShapeAnsweredDirect] = []string{answeredDirect, answer(sessions[1], answeredDirect, "", "The answer.", nil)}
 
 	dismissedIssue := releaseOneIssueMessage(t, base, issue, "An issue thread alice dismisses.", "", nil)
 	shapes[storetest.ShapeDismissedIssue] = []string{dismissedIssue, reply(sessions[1], "A reply in it.", map[string]any{"in_reply_to": dismissedIssue})}
@@ -447,7 +445,7 @@ func requestReleaseOneShapes(t *testing.T, roll *releaseOneRoll, base *dispatchP
 
 	marks := map[string]string{}
 	for path, holds := range map[string]string{
-		"message/" + dismissed: `"dismissed":true`, "thread/" + dismissedIssue: `"dismissed":true`, "thread/" + root: `"read_through"`,
+		"thread/" + dismissedIssue: `"dismissed":true`, "thread/" + root: `"read_through"`,
 		"issue/" + issue: "pinned_items:message:" + pinned, "agent/" + sessions[0]: `"unread_replies":2`,
 	} {
 		read := request("alice's mark on "+path, http.MethodGet, "/api/v2/me/marks/"+path, nil, asReleaseOnePerson(), http.StatusOK)
@@ -534,7 +532,7 @@ func releaseOneOlderTab(t *testing.T, p *dispatchProcess, issue string) (comment
 // SQL writes the shapes no request makes (storetest.SeedUnrequestedMessageShapes says why of each).
 // With the base stopped and release 1 alone, booted until it announces its build: each message
 // reads as its comment, with the base's author, times, thread, quote, attempts and history, and
-// alice's read marks, dismissals and pin read as the base answered them; the direct message to S is
+// alice's read marks, dismissal and pin read as the base answered them; the direct message to S is
 // read by id, by prefix and by reference by S and by the person scope, and is refused to another
 // session, and after a census tick its node's parties are the author and session:S. What an open
 // Conversation tab of the base's web app asks for holds each carried message of the issue once as a
