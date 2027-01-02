@@ -397,7 +397,7 @@ describe("DispatchClient's writes", () => {
     expect(keys.slice(7)).toEqual([undefined, undefined, undefined]);
   });
 
-  test("send a key of its call with each PUT and DELETE to /api/internal and to each of /api/v2 whose route reads one, and none with another", async () => {
+  test("send a key of its call with each PUT and DELETE to /api/v2 and /api/internal whose route reads one, and none with another", async () => {
     const calls: Record<ClientMethod, (client: DispatchClient) => Promise<unknown>> = {
       ...CALLS,
       sendRoute: (dispatch) =>
@@ -422,13 +422,8 @@ describe("DispatchClient's writes", () => {
       await call(client(recording, pacing().retry)).catch(() => undefined);
     }
 
-    expect(
-      changes.filter(
-        ({ key, route }) => (key !== null) !== (route === undefined || readsKey(route))
-      )
-    ).toEqual([]);
-    const unlisted = changes.filter(({ route }) => route === undefined).map(({ by }) => by);
-    expect([...new Set(unlisted)].sort()).toEqual(["reportUnsubscribeRequest", "writePersonWait"]);
+    expect(changes.filter(({ route }) => route === undefined)).toEqual([]);
+    expect(changes.filter(({ key, route = "" }) => (key !== null) !== readsKey(route))).toEqual([]);
     const keys = changes.flatMap(({ key }) => (key === null ? [] : [key]));
     expect(new Set(keys).size).toBe(keys.length);
     expect([...new Set(changes.map(({ by }) => by))].sort()).toEqual([
