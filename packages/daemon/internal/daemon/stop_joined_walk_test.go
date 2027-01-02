@@ -37,8 +37,12 @@ func joinedAfterBoard() (*gcBoard, int64) {
 }
 
 func (b *gcBoard) storeStatus(key, parent, status string, changed ...string) {
+	b.storeStatusBy(gcPerson, key, parent, status, changed...)
+}
+
+func (b *gcBoard) storeStatusBy(actor dispatch.Actor, key, parent, status string, changed ...string) {
 	b.setStatus(key, status)
-	b.store(key, "issue.updated", gcPerson, map[string]any{"key": key, "title": key, "status": status, "rank": "Y", "labels": []string{},
+	b.store(key, "issue.updated", actor, map[string]any{"key": key, "title": key, "status": status, "rank": "Y", "labels": []string{},
 		"resolved_repo": gcRepo, "changed": changed, "parent": parent})
 }
 
@@ -71,26 +75,32 @@ func TestTheStopWalkLeavesOutWhatJoinedBeneathTheStoppedIssueAfterTheStop(t *tes
 	}
 }
 
-// TestTheStopWalkLeavesAloneAChildThatWasClosedAtTheStop reopens two children after the stop: the
-// intermediate that was closed when the stop was made, and sjaBefore, which was open then and closed
-// later. The stop reached only the second, and the grandchild beneath the first.
-func TestTheStopWalkLeavesAloneAChildThatWasClosedAtTheStop(t *testing.T) {
+// TestTheStopWalkLeavesAloneAChildWhoseRunIsLaterThanTheStop opens four issues again after the stop:
+// the intermediate, which was closed when the stop was made, and three that were open then and closed
+// later. A person sets sjaBefore to todo, moves sjaEarly to in_progress alone, and a session sets the
+// grandchild to todo. Of those three moves only the person's todo lifts a stop, so the stop still
+// holds sjaEarly and the grandchild.
+func TestTheStopWalkLeavesAloneAChildWhoseRunIsLaterThanTheStop(t *testing.T) {
 	t.Parallel()
 	board, move := joinedAfterBoard()
 	board.storeStatus(gcMiddle, gcStopped, "todo", "status", "closed_at")
 	board.storeStatus(sjaBefore, gcStopped, record.DoneStatus, "status", "closed_at")
 	board.storeStatus(sjaBefore, gcStopped, "todo", "status", "closed_at")
+	board.storeStatus(sjaEarly, gcStopped, record.DoneStatus, "status", "closed_at")
+	board.storeStatus(sjaEarly, gcStopped, "in_progress", "status", "closed_at")
+	board.storeStatus(gcGrandchild, gcMiddle, record.DoneStatus, "status", "closed_at")
+	board.storeStatusBy(gcManager, gcGrandchild, gcMiddle, "todo", "status", "closed_at")
 	targets, walked, joined, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, true, move)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := sortedKeys([]string{sjaEarly, sjaBefore, gcStopped, gcGrandchild}); !slices.Equal(sortedKeys(targets), want) {
-		t.Errorf("the stop of %s at event %d marks %v, want %v: it reached no child that was closed then", gcStopped, move, sortedKeys(targets), want)
+	if want := sortedKeys([]string{sjaEarly, gcStopped, gcGrandchild}); !slices.Equal(sortedKeys(targets), want) {
+		t.Errorf("the stop of %s at event %d marks %v, want %v: it holds no later run", gcStopped, move, sortedKeys(targets), want)
 	}
-	if want := sortedKeys([]string{sjaEarly, sjaBefore, gcGrandchild}); !slices.Equal(sortedKeys(walked), want) {
+	if want := sortedKeys([]string{sjaEarly, gcGrandchild}); !slices.Equal(sortedKeys(walked), want) {
 		t.Errorf("the stop of %s at event %d walks %v, want %v", gcStopped, move, sortedKeys(walked), want)
 	}
-	if want := sortedKeys([]string{gcMiddle, sjaLate, sjaLateBelow, sjaLateChild}); !slices.Equal(sortedKeys(joined), want) {
+	if want := sortedKeys([]string{gcMiddle, sjaBefore, sjaLate, sjaLateBelow, sjaLateChild}); !slices.Equal(sortedKeys(joined), want) {
 		t.Errorf("the stop of %s at event %d leaves %v as they stand, want %v", gcStopped, move, sortedKeys(joined), want)
 	}
 }
