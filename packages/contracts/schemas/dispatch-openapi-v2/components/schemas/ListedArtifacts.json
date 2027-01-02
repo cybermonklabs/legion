@@ -1,0 +1,35 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/ListedArtifact"
+      },
+      "type": "array"
+    },
+    "next": {
+      "description": "The address of the next page, to be sent as it stands. It is null on the last page and with limit=0.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "sources": {
+      "description": "The document of each source= of the request, in the order sent. It is there with source= alone.",
+      "items": {
+        "$ref": "#/components/schemas/TextDocument"
+      },
+      "type": "array"
+    },
+    "total": {
+      "description": "How many things the filters keep, of those that the caller may see.",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "next"
+  ],
+  "type": "object"
+}

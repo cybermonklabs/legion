@@ -50,6 +50,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListOutput]{
 			{Name: "project", Of: routing.ProjectPathProject},
 			{Name: "agent", Of: routing.ProjectPathSession, FullMembersOnly: true},
 			{Name: "ids", HandlerChecks: true},
+			{Name: "source", HandlerChecks: true, Repeats: true},
 		}},
 		Judge:        &routing.JudgeAdmission{Varies: []string{"issue"}, Queries: []url.Values{{"slug": {"spec"}, "include": {"text"}}}},
 		CrossProject: true,
@@ -83,7 +84,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListOutput]{
 	Answers: routing.AnswerForm{Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: wire.OutsideSchemaText{}}}},
 })
 
-const listText = "List documents, files and images, the oldest first, of exactly one of issue=, project=, agent= and ids=. " +
+const listText = "List documents, files and images, the oldest first, of exactly one of issue=, project=, agent=, ids= and source=. " +
 	"Each artifact is one row: latest_version is the number of its newest version, latest_version_at and latest_version_size are when " +
 	"that version was written and how many bytes it stores, and version_count is how many versions there are. A document has its " +
 	"approval too. The versions themselves are GET /api/v2/artifacts/{id}/versions. " +
@@ -92,16 +93,24 @@ const listText = "List documents, files and images, the oldest first, of exactly
 	"An issue or a project that does not exist, or that the caller may not see, is 404. An agent's conversation that Dispatch holds no file " +
 	"of, or that the caller may not read, is an empty list. " +
 	"Without slug=, agent= needs the person scope, and no restricted member may send it. " +
+	"source= names texts, as <kind>:<id>, and lists the document that each belongs to, once. The answer then has sources: for each source=, " +
+	"in the order sent, the id of its document, or null and a code. ARTIFACT_NOT_FOUND is a text that does not exist, that the caller may not " +
+	"see, or that belongs to no document that the caller may see, and ARTIFACT_DELETED a text of a deleted document, without include_deleted=true. " +
+	"sources covers each source=, also those whose documents are on another page. " +
+	"include=questions, with source= alone, gives each document that is not deleted the questions in its text that the caller may see, in the order of the text. " +
 	"total counts the whole list on every page."
 
 const atACut = "At a cut the list holds the artifacts that its owner held then, each with its name, its versions and its approval of then. " +
 	"include=blocks gives the blocks of the newest version at the cut, and is refused with 500 FILE_MISSING or 503 FILE_STORE_UNCONFIGURED where that " +
-	"version stores nothing that can be read. include=text and reference= are 400 AS_OF_NOT_SERVED, and so is agent= without slug=. " +
+	"version stores nothing that can be read. include=text, include=questions, reference= and source= are 400 AS_OF_NOT_SERVED, and so is agent= without slug=. " +
 	"A document deleted at the cut is listed only with include_deleted=true. An artifact whose delete kept no row of it is not listed. " +
 	"An issue or a project made after the cut is 404."
 
 // IDsMax is the most ids that one request names.
 const IDsMax = 256
+
+// SourcesMax is the most texts that one request names.
+const SourcesMax = 200
 
 // ListInput is what a request for the list names.
 type ListInput struct {
@@ -113,15 +122,42 @@ type ListInput struct {
 	Project routing.Optional[string] `query:"project" doc:"The key of the project whose artifacts are listed, its own and those of its issues."`
 	Agent   routing.Optional[string] `query:"agent" doc:"The session id of the agent whose conversation's files and images are listed."`
 	IDs     []string                 `query:"ids" doc:"The ids of the artifacts that are listed, at most 256, with a comma and no space between two. It takes whole ids: an id that is shortened or malformed, that no artifact has, or whose artifact the caller may not see, is left out of items and of total."`
+	Sources []string                 `query:"source,explode" doc:"A text whose document is listed, as <kind>:<id>: the kind is artifact, ask, comment or message, and the id is a whole id. Send source= again for each further text, at most 200 times."`
 
 	IssueSpecs     routing.Optional[bool]   `query:"issue_specs" doc:"With project= alone: false leaves the specs of its issues out. They are listed where it is not sent."`
 	Slug           routing.Optional[string] `query:"slug" doc:"Keeps the artifacts at this slug, and the standing documents of exactly this file name. Not with ids=."`
 	Reference      routing.Optional[string] `query:"reference" doc:"With project= alone: keeps the standing artifacts whose id, slug or file name is this text."`
 	IncludeDeleted routing.Optional[bool]   `query:"include_deleted" doc:"Lists deleted documents too. Not with agent=."`
-	Include        []string                 `query:"include" enum:"text,blocks" doc:"text adds to each document its markdown, its token, its asks and delete_count, and blocks adds its blocks. A page then holds at most 20 rows, and 20 where limit is not sent. A document outside the document schema refuses the whole page with 409 DOC_SCHEMA. Not with agent=."`
+	Include        []string                 `query:"include" enum:"text,blocks,questions" doc:"text adds to each document its markdown, its token, its asks and delete_count, and blocks adds its blocks. With either, a page holds at most 20 rows, and 20 where limit is not sent, and a document outside the document schema refuses the whole page with 409 DOC_SCHEMA. questions adds the questions in the text, with source= alone. Not with agent=."`
 }
 
 // ListOutput is one page of the list.
 type ListOutput struct {
-	Body dispatchwire.List[displaymodel.ArtifactV2]
+	Body ListedArtifacts
+}
+
+// ListedArtifacts is one page of the list, and the document of each text that the request named.
+type ListedArtifacts struct {
+	dispatchwire.List[ListedArtifact]
+	Sources []TextDocument `json:"sources,omitzero" doc:"The document of each source= of the request, in the order sent. It is there with source= alone."`
+}
+
+// ListedArtifact is one artifact of the list.
+type ListedArtifact struct {
+	displaymodel.ArtifactV2
+	Questions []TextQuestion `json:"questions,omitzero" doc:"The questions in the text, in the order of the text. It is there with include=questions, on each artifact that is not deleted."`
+}
+
+// TextQuestion is a block that asks something, and its ask.
+type TextQuestion struct {
+	BlockID   string  `json:"question_block_id" doc:"The id of the block in the text."`
+	Ask       string  `json:"id" doc:"The id of the ask."`
+	Reference *string `json:"ref" doc:"The reference of the ask, and null for an ask that no reference names."`
+}
+
+// TextDocument is the document that one text belongs to.
+type TextDocument struct {
+	Source   string  `json:"source" doc:"The source= as it was sent."`
+	Artifact *string `json:"artifact" doc:"The id of its document, and null where the list has none for it."`
+	Code     string  `json:"code,omitempty" enum:"ARTIFACT_NOT_FOUND,ARTIFACT_DELETED" doc:"Why artifact is null."`
 }

@@ -28,6 +28,7 @@ go_library(
         "artifact_version_stream.go",
         "artifact_versions.go",
         "artifacts.go",
+        "artifacts_of_texts.go",
         "artifacts_testhooks.go",
         "ask_kit.go",
         "block_cut_hook.go",

@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "The id of the ask.",
+      "type": "string"
+    },
+    "question_block_id": {
+      "description": "The id of the block in the text.",
+      "type": "string"
+    },
+    "ref": {
+      "description": "The reference of the ask, and null for an ask that no reference names.",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "question_block_id",
+    "id",
+    "ref"
+  ],
+  "type": "object"
+}

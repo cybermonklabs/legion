@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  GET /api/v2/artifacts takes source=<kind>:<id>, which names a text: an artifact, an ask, a comment or a message, by its whole id. It may be sent up to 200 times. The list then holds the document that each text belongs to, once, and sources says for each text, in the order sent, which document that is, or null with the code ARTIFACT_NOT_FOUND or ARTIFACT_DELETED. include=questions, with source= alone, adds to each document the questions in its text, in the order of the text: question_block_id, id and ref, which is null for an ask that no reference names. At a past time both are refused with 400 AS_OF_NOT_SERVED.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10572

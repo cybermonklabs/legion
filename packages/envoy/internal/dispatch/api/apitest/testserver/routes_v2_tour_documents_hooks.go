@@ -81,6 +81,14 @@ func documentsTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/artifacts", Name: "the documents of texts, with their questions", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				ask := tour.QuestionBlock(t, issue)
+				return TourRequest{Query: url.Values{"source": {"ask:" + ask, "artifact:" + apitest.MissingReadID}, "include": {"questions"}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Status: http.StatusOK, Unowned: true,
 			Setup: agentFiles(func(string) url.Values { return nil }),
 		},
