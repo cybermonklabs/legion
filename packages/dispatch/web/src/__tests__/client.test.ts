@@ -86,6 +86,20 @@ async function withFetchResponse(
   }
 }
 
+function stubPages(rows: readonly unknown[]): ReturnType<typeof stubFetch> {
+  return stubFetch(({ path }) => {
+    const query = new URL(path, "http://dispatch.test").searchParams;
+    const offset = Number(query.get("offset"));
+    const limit = Number(query.get("limit"));
+    return Response.json({
+      items: rows.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: rows.length,
+    });
+  });
+}
+
 function heldFetch(): {
   answer: (response: Response) => void;
   fetch: FetchImplementation;
@@ -1922,17 +1936,7 @@ test("API client reads the default assignee of every project, page by page", asy
     default_assignee: `person-${index}@example.com`,
     key: `P${index}`,
   }));
-  const stub = stubFetch(({ path }) => {
-    const query = new URL(path, "http://dispatch.test").searchParams;
-    const offset = Number(query.get("offset"));
-    const limit = Number(query.get("limit"));
-    return Response.json({
-      items: projects.slice(offset, offset + limit),
-      limit,
-      offset,
-      total: projects.length,
-    });
-  });
+  const stub = stubPages(projects);
 
   expect(await createApiClient(stub.fetch).listProjectDefaultAssignees()).toEqual(
     projects.map((row) => ({ assignee: row.default_assignee, project: row.key }))
@@ -1951,17 +1955,7 @@ test.each([
     default_repository: `acme/repo-${index}`,
     key: `P${index}`,
   }));
-  const stub = stubFetch(({ path }) => {
-    const query = new URL(path, "http://dispatch.test").searchParams;
-    const offset = Number(query.get("offset"));
-    const limit = Number(query.get("limit"));
-    return Response.json({
-      items: projects.slice(offset, offset + limit),
-      limit,
-      offset,
-      total: projects.length,
-    });
-  });
+  const stub = stubPages(projects);
 
   const listed: readonly object[] = await createApiClient(stub.fetch).listProjects();
   expect(listed).toEqual(projects);
@@ -1972,17 +1966,7 @@ test.each([
 
 test("API client reads every agent token of the reader, page by page", async () => {
   const tokens = Array.from({ length: 201 }, (_, index) => ({ id: `token-${index}` }));
-  const stub = stubFetch(({ path }) => {
-    const query = new URL(path, "http://dispatch.test").searchParams;
-    const offset = Number(query.get("offset"));
-    const limit = Number(query.get("limit"));
-    return Response.json({
-      items: tokens.slice(offset, offset + limit),
-      limit,
-      offset,
-      total: tokens.length,
-    });
-  });
+  const stub = stubPages(tokens);
 
   const listed = await createApiClient(stub.fetch).listAgentTokens();
   expect(listed.map(({ id }) => id)).toEqual(tokens.map(({ id }) => id));
@@ -1994,17 +1978,7 @@ test("API client reads every agent token of the reader, page by page", async () 
 
 test("API client reads every live grant of the reader, page by page", async () => {
   const grants = Array.from({ length: 201 }, (_, index) => ({ grant_id: `grant-${index}` }));
-  const stub = stubFetch(({ path }) => {
-    const query = new URL(path, "http://dispatch.test").searchParams;
-    const offset = Number(query.get("offset"));
-    const limit = Number(query.get("limit"));
-    return Response.json({
-      items: grants.slice(offset, offset + limit),
-      limit,
-      offset,
-      total: grants.length,
-    });
-  });
+  const stub = stubPages(grants);
 
   const listed = await createApiClient(stub.fetch).getCredentialGrants();
   expect(listed.map(({ grant_id }) => grant_id)).toEqual(grants.map(({ grant_id }) => grant_id));
@@ -2126,17 +2100,7 @@ test("API client reads every person who can sign in, page by page", async () => 
   const people = Array.from({ length: 201 }, (_, index) => ({
     login: `person-${index}@example.com`,
   }));
-  const stub = stubFetch(({ path }) => {
-    const query = new URL(path, "http://dispatch.test").searchParams;
-    const offset = Number(query.get("offset"));
-    const limit = Number(query.get("limit"));
-    return Response.json({
-      items: people.slice(offset, offset + limit),
-      limit,
-      offset,
-      total: people.length,
-    });
-  });
+  const stub = stubPages(people);
 
   expect(await createApiClient(stub.fetch).listUsers()).toEqual(people);
   expect(stub.requests.map(({ path }) => path)).toEqual([
