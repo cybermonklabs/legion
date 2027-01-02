@@ -198,7 +198,12 @@
       ],
       "outcome": "result",
       "text": [
-        "[]"
+        "{",
+        "  \"items\": [],",
+        "  \"total\": 0,",
+        "  \"limit\": 200,",
+        "  \"offset\": 0",
+        "}"
       ]
     },
     {
@@ -2916,7 +2921,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/events?after=0&limit=10",
+          "path": "/api/v2/issues/DSP-1/events?after=0&limit=10",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3766,7 +3771,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/search?q=astrolabe",
+          "path": "/api/v2/search-results?q=astrolabe",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

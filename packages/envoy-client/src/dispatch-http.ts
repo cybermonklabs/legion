@@ -100,7 +100,6 @@ import {
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
   DISPATCH_INVALID_AS_OF,
-  everyBuildReadsSearch,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_HEADER,
@@ -180,6 +179,7 @@ import {
   type RequestKeyReceived,
   type ResolveAskStateInput,
   type SchemaRead,
+  type SearchResultsV2,
   type SessionCheckInsView,
   type SpecSource,
   type StepTask,
@@ -876,6 +876,8 @@ export interface IssuePageRequest {
   readonly limit: number;
   readonly offset: number;
 }
+
+export type SearchRead = Omit<SearchResponse, "filters">;
 
 export interface SearchOptions {
   readonly project?: string;
@@ -2154,12 +2156,17 @@ export class DispatchClient {
     query: string,
     options: SearchOptions = {},
     read: AsOfRead = {}
-  ): Promise<SearchResponse> {
+  ): Promise<SearchRead> {
     const request = { q: query, ...options };
-    const path = everyBuildReadsSearch({ ...request, as_of: read.asOf })
-      ? ["api", "v1", "search"]
-      : ["api", "v1", "search", "results"];
-    return this.#read(path, request, read);
+    if (read.asOf !== undefined) {
+      return this.#read(["api", "v1", "search", "results"], request, read);
+    }
+    const { items, ...answer } = await this.#read<SearchResultsV2>(
+      ["api", "v2", "search-results"],
+      request,
+      read
+    );
+    return { ...answer, results: items };
   }
 
   async related(project: string, input: RelatedCheckInput): Promise<Suggestions> {
@@ -2342,11 +2349,27 @@ export class DispatchClient {
     limit = ISSUE_EVENTS_PAGE_MAX,
     read: AsOfRead = {}
   ): Promise<DispatchEvent[]> {
-    return this.#read(
-      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "events"],
+    return this.#eventPage(
+      ["issues", await this.#resolveIssue(issue, read)],
       { after, limit },
       read
     );
+  }
+
+  async #eventPage(
+    owner: readonly ["issues" | "artifacts", string],
+    query: { readonly after: number; readonly limit: number },
+    read: AsOfRead
+  ): Promise<DispatchEvent[]> {
+    if (read.asOf !== undefined) {
+      return this.#read(["api", "v1", ...owner, "events"], query, read);
+    }
+    const page = await this.#read<{ readonly items: DispatchEvent[] | null }>(
+      ["api", "v2", ...owner, "events"],
+      query,
+      read
+    );
+    return page.items ?? [];
   }
 
   async read<Part extends IssuePart>(
@@ -2373,9 +2396,7 @@ export class DispatchClient {
       const last = page.at(-1);
       if (page.length < limit || last === undefined || events.length >= count) break;
       if (last.seq <= after) {
-        throw new Error(
-          `GET /api/v1/issues/${issueKey}/events?after=${after} answered no event after seq ${after}`
-        );
+        throw new Error(`the event log of ${issueKey} answered no event after seq ${after}`);
       }
       after = last.seq;
     }
@@ -3399,7 +3420,7 @@ export class DispatchClient {
     limit = 200,
     read: AsOfRead = {}
   ): Promise<DispatchEvent[]> {
-    return this.#read(["api", "v1", "artifacts", id, "events"], { after, limit }, read);
+    return this.#eventPage(["artifacts", id], { after, limit }, read);
   }
 
   async getArtifactReviews(id: string): Promise<ArtifactReviewRead[]> {

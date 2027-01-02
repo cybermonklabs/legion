@@ -1060,7 +1060,8 @@ describe("reading pictures", () => {
           last_seq: events.length,
         });
       }
-      if (pathname === "/api/v1/issues/DSP-41/events") return json(events);
+      if (pathname === "/api/v2/issues/DSP-41/events")
+        return json({ items: events, total: events.length, limit: 200, offset: 0 });
       const slug = pathname.match(/^\/api\/v1\/issues\/DSP-41\/artifacts\/(p\d-png)$/)?.[1];
       if (slug !== undefined) {
         return json({
@@ -1144,7 +1145,8 @@ describe("reading pictures", () => {
           last_seq: events.length,
         });
       }
-      if (pathname === "/api/v1/issues/DSP-41/events") return json(events);
+      if (pathname === "/api/v2/issues/DSP-41/events")
+        return json({ items: events, total: events.length, limit: 200, offset: 0 });
       if (pathname === `/api/v1/comments/${id(3)}`) {
         return json({ comment: { ...deleted(3), anchor: null }, replies: [] });
       }
@@ -1266,7 +1268,8 @@ describe("reading pictures", () => {
             advances_revision: 0,
           });
         }
-        if (pathname === "/api/v1/issues/DSP-41/events") return json(events);
+        if (pathname === "/api/v2/issues/DSP-41/events")
+          return json({ items: events, total: events.length, limit: 200, offset: 0 });
         if (pathname === "/api/v2/references") {
           return json({ code: "NOT_FOUND", error: "missing" }, 404);
         }
