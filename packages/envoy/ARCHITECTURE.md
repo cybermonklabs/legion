@@ -587,9 +587,9 @@ The six share one module, which pins their dependency versions, and one image; t
   The command knows Envoy through `nativeclient` alone and holds no rule on topics, so what the read service answers says which topics count.
   It keeps nothing on a disk, and confirms a message or a gap to Envoy only once the program has answered its POST with a 2xx status.
   A topic that comes onto the list brings a gap after it, since what was sent on it before, or while another copy had taken it off, did not come.
-  That gap is kept nowhere: a command that ends before the program has taken it hands it on no more.
-  Where the read service asks for the whole list, as at a program's first start, it owes the program a gap itself, and the command adds none.
-  A message of a topic that is not the command's own waits until the list has lost that topic, so that the version that follows it finds it gone and brings its gap.
+  Where the read service asks for the whole list, as at a program's first start, it owes the program that gap itself, and the command adds none.
+  The command keeps the gap nowhere: a start brings it again where the program has handled no message since the run before signed in or last changed the list.
+  So it hands on no message before it knows the list under which the message came, and none while the list holds a topic of another copy: a handled message proves that its list's gap was taken, and a copy that comes back finds its topic gone or its mail untouched.
   Of two copies of one program only the one that started last works, as the read service's answers to their heartbeats say.
   The older one confirms nothing and leaves the list of topics alone, since both share one place and one list: what it confirms never reaches the newer one.
   It goes on once it hears that the newer one has ended, and ends after ten minutes, also while the read service is away.
