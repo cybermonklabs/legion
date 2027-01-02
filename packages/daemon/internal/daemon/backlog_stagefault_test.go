@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -247,6 +249,110 @@ func TestBacklogHeldStartUsesTheOriginalOutboxRowAndRealLauncher(t *testing.T) {
 				t.Fatalf("worker process exists without the claim of original queued row %d", row.ID)
 			}
 			t.Logf("the no-new-worker assertion rejected the real process launched by original outbox row %d", row.ID)
+		})
+	}
+}
+
+// Not parallel: the staging daemon has one active fault file.
+func TestBacklogStagefaultTracesTheNativeTaskWaitDeadline(t *testing.T) {
+	const consumed = "stagefault: backlog wait due consumed"
+	const disposition = "stagefault: backlog wait due disposition"
+	for _, tc := range []struct {
+		name    string
+		status  string
+		edit    func(*dispatch.WorkflowSnapshot, time.Time)
+		outcome string
+		sent    int
+	}{
+		{"stopped launch", "backlog", func(s *dispatch.WorkflowSnapshot, _ time.Time) {
+			s.Attempts[0].Launches[0].Retired = true
+		}, "wake_suppressed", 0},
+		{"stopped scope", "backlog", func(s *dispatch.WorkflowSnapshot, stopped time.Time) {
+			s.Attempts[0].Launches[0].ScopeEndedAt = &stopped
+		}, "wake_suppressed", 0},
+		{"already ended", "backlog", func(s *dispatch.WorkflowSnapshot, ended time.Time) {
+			s.People.Waits[0].TaskWait.EndedAt = &ended
+		}, "already_ended", 0},
+		{"eligible wake", "in_progress", func(*dispatch.WorkflowSnapshot, time.Time) {}, "wake_sent", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newTaskWaitDeadlineRig(t)
+			row := g.deadlineRow()
+			log := &testlog.Buffer{}
+			logger := slog.New(slog.NewJSONHandler(log, nil))
+			g.runner.log = logger
+			path := filepath.Join(t.TempDir(), "faults.json")
+			if err := os.WriteFile(path, fmt.Appendf(nil, `{"backlog_freeze":{"issue":%q,"dispatch_seq":2}}`, custodyTestIssue), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stagefault.SetActive(stagefault.New(path, logger))
+			t.Cleanup(func() { stagefault.SetActive(nil) })
+
+			stopped := g.deadline.Add(-time.Minute)
+			g.client.edit(func(s *dispatch.WorkflowSnapshot) {
+				s.Status, s.Revision = tc.status, 3
+				s.People.Status = dispatch.WorkflowStatus{Value: tc.status, IssueRevision: 3,
+					Changed: &dispatch.WorkflowPeopleSource{Sequence: 2, EventID: 1002, At: stopped}}
+				tc.edit(s, stopped)
+				other := report.TaskWait{ID: "2d2555f5-27a8-4a32-ae6b-b4ac454dd489", Task: "another-task",
+					Attempt: "a3a42597-ab3d-4be3-b4ab-90316e1c9bf5", Launch: 4, Session: "another-session", WakeAt: g.deadline}
+				s.People.Waits = append([]dispatch.WorkflowWait{{ID: other.ID, TaskWait: &other}}, s.People.Waits...)
+			})
+			g.now = g.deadline
+			if err := g.runner.runRow(t.Context(), row); err != nil {
+				t.Fatalf("execute exact WaitDue outbox row %d: %v", row.ID, err)
+			}
+			if count, _ := g.deadlineRows(); count != 0 || len(g.sent) != tc.sent {
+				t.Fatalf("deadline row %d still has %d outbox rows and sent %d wakes, want 0 and %d", row.ID, count, len(g.sent), tc.sent)
+			}
+
+			type identity struct {
+				Issue   string    `json:"issue"`
+				Row     int64     `json:"outbox_row"`
+				Wait    string    `json:"wait"`
+				Attempt string    `json:"attempt"`
+				Launch  uint64    `json:"launch"`
+				Session string    `json:"session"`
+				WakeAt  time.Time `json:"wake_at"`
+			}
+			type frame struct {
+				identity
+				Msg            string    `json:"msg"`
+				At             time.Time `json:"time"`
+				Status         string    `json:"status"`
+				Revision       int64     `json:"revision"`
+				StatusRevision int64     `json:"status_revision"`
+				Event          int64     `json:"dispatch_event"`
+				Seq            int64     `json:"dispatch_seq"`
+				Source         string    `json:"source"`
+				Outcome        string    `json:"outcome"`
+			}
+			var frames []frame
+			for _, line := range strings.Split(strings.TrimSpace(log.String()), "\n") {
+				if line == "" {
+					continue
+				}
+				var got frame
+				if err := json.Unmarshal([]byte(line), &got); err != nil {
+					t.Fatal(err)
+				}
+				if got.Msg == consumed || got.Msg == disposition {
+					frames = append(frames, got)
+				}
+			}
+			if len(frames) != 2 {
+				t.Fatalf("native WaitDue row %d has %d trace frames, want the matching consumption and disposition:\n%s", row.ID, len(frames), log.String())
+			}
+			if frames[0].Msg != consumed || frames[1].Msg != disposition || !frames[0].At.Before(frames[1].At) || frames[1].Outcome != tc.outcome {
+				t.Fatalf("want ordered consumption and %s disposition, got %+v", tc.outcome, frames)
+			}
+			want := identity{custodyTestIssue, row.ID, taskWaitDeadlineID, custodyTestAttempt, 1, g.session, g.deadline}
+			for _, got := range frames {
+				if got.identity != want || got.Status != tc.status || got.Revision != 3 || got.StatusRevision != 3 ||
+					got.Event != 1002 || got.Seq != 2 || got.Source != "task_wait_due" {
+					t.Fatalf("want identity %+v and Dispatch status %s at revision 3, event 1002, sequence 2, got %+v", want, tc.status, got)
+				}
+			}
 		})
 	}
 }
