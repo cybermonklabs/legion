@@ -1291,6 +1291,10 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     dir = opendir(directory);
     if (!dir) goto failed;
     index_fd = dirfd(dir);
+    /* The directory inode survives pointer replacement. Keep other attaches
+     * out from staging until the obsolete generations have been retired. */
+    phase = "lock index directory";
+    if (flock(index_fd, LOCK_EX)) goto failed;
     phase = "check destination";
     struct stat dest;
     if (fstatat(index_fd, leaf, &dest, AT_SYMLINK_NOFOLLOW) == 0) {
