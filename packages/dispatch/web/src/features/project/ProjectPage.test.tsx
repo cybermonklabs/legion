@@ -1194,7 +1194,7 @@ const keptAdd: KeptChange = {
 const keptRemove: KeptChange = {
   change: "Remove",
   person: "guest@example.com",
-  refusal: { code: "LOGIN_CHANGED", error: "the person has another login now" },
+  refusal: { code: "PROJECT_OWNER_REQUIRED", error: "only the owner does that", status: 403 },
   reversed: "PUT guest@example.com",
   saved: [],
 };

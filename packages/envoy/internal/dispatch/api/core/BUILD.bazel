@@ -217,6 +217,7 @@ go_library(
         "project_controller.go",
         "project_gated_steps.go",
         "project_named_people.go",
+        "project_privacy_state.go",
         "project_repositories.go",
         "project_scope.go",
         "read_classes.go",

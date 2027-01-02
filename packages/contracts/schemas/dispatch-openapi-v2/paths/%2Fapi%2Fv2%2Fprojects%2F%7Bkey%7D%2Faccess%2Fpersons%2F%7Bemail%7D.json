@@ -187,7 +187,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Take the person {email} off the project's list, as its owner or an administrator (DISPATCH_ADMINS), each a full member; an administrator's agent credential writes only a project its own list names. A person the list does not name leaves it as it was. Taking off a restricted member owes the revocation of their machine logins, which commits with the removal; while an approval of theirs is being relayed to the secrets broker the removal is 409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT and changes nothing. Appends project.access_changed naming the caller, and answers the project's access.",
+    "description": "Take the person {email} off the project's list, as its owner or an administrator (DISPATCH_ADMINS), each a full member; an administrator's agent credential writes only a project its own list names. A person the list does not name leaves it as it was. Appends project.access_changed naming the caller, and answers the project's access.",
     "operationId": "deleteApiV2ProjectsByKeyAccessPersonsByEmail",
     "parameters": [
       {
@@ -345,7 +345,6 @@
       "KEY_IN_FLIGHT": 409,
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
-      "MACHINE_LOGIN_APPROVAL_IN_FLIGHT": 409,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
       "OAUTH_SCOPE_REQUIRED": 403,

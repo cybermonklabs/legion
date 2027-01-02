@@ -74,9 +74,10 @@ func (w *sightWalk) accounts(route core.ApiRouteForTest) {
 		return
 	}
 	call, response := ask(w.tour.ServiceTokens.MintAs(w.t, listed.account), listed)
-	if refusal := apitest.GateRefusalOf(response).Code; !taken(response) && !apitest.AnswersCode(refusal, listed.refused) || taken(response) && listed.refused.Name() != "" {
-		w.t.Errorf("%s answers %s %d %.300s, want it as sightListedRoutes says: refused with %q, or taken where that is empty", name, listed.account, response.Code, response.Body.String(), listed.refused.Name())
+	if !taken(response) {
+		w.t.Errorf("%s answers %s %d %.300s, want it taken: %s", name, listed.account, response.Code, response.Body.String(), listed.reason)
 	}
+
 	var shows []string
 	for _, leak := range apitest.SightLeaks(response.Body.String(), w.judge.markers, call) {
 		if field := sightStableField(leak.Field); !slices.Contains(shows, field) {
