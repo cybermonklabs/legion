@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -157,28 +158,49 @@ func TestAFenceOfNoMarkerRefusesACopyAfterTheFirstMarker(t *testing.T) {
 	}
 }
 
-// The listener sends a review copy again under the message id of the first send. NATS checks a
-// message id against its duplicate window before the expected sequence of the subject, so a copy the
-// stream already stored answers Duplicate under a stale fence and is not refused as moved: the
-// listener does not deliver the copy to a second holder, and does not report a stored copy as lost.
-func TestARepeatOfAStoredCopyUnderAStaleFenceAnswersDuplicate(t *testing.T) {
+func onEachHub(t *testing.T, check func(t *testing.T, client *bus.Client)) {
+	t.Run("one server", func(t *testing.T) {
+		t.Parallel()
+		check(t, keptClient(t))
+	})
+	t.Run("three servers", func(t *testing.T) {
+		t.Parallel()
+		cluster := testnats.StartCluster(t, 3)
+		client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
+		if err != nil {
+			t.Fatalf("connect to the cluster: %v", err)
+		}
+		t.Cleanup(client.Close)
+		check(t, client)
+	})
+}
+
+// NATS checks the expected last sequence of the marker subject before the message id. A repeat of a
+// stored copy under a fence that a marker moved past is refused as moved and stores nothing, though
+// the stream holds the first copy. Under the fence read again, the message id answers Duplicate of
+// the first copy.
+func TestARepeatOfAStoredCopyIsMovedUnderAStaleFenceAndDuplicateUnderAFreshOne(t *testing.T) {
 	t.Parallel()
-	client := keptClient(t)
-	const role = "fence-kept-repeat"
-	first := writeMarker(t, client, bus.HolderMove{Role: role, Next: "ses_a", MovedAt: 1, GiveUpAt: 2}, 0)
-	fence := readFence(t, client, role)
-	stored, err := fencedKept(t, client, role, "repeat-1", fence)
-	if err != nil || stored.Sequence == 0 {
-		t.Fatalf("the first copy = %+v, %v", stored, err)
-	}
-	writeMarker(t, client, bus.HolderMove{Role: role, Previous: "ses_a", Next: "ses_b", MovedAt: 3, GiveUpAt: 4}, first)
-	repeat, err := fencedKept(t, client, role, "repeat-1", fence)
-	if err != nil || !repeat.Duplicate || repeat.Sequence != stored.Sequence {
-		t.Fatalf("the repeat under the stale fence = %+v, %v; want Duplicate of sequence %d", repeat, err, stored.Sequence)
-	}
-	if held := storedOn(t, client, bus.KeptRoleSubject(role)); held != 1 {
-		t.Fatalf("the stream holds %d copies on %s, want 1", held, bus.KeptRoleSubject(role))
-	}
+	onEachHub(t, func(t *testing.T, client *bus.Client) {
+		const role = "fence-kept-repeat"
+		first := writeMarker(t, client, bus.HolderMove{Role: role, Next: "ses_a", MovedAt: 1, GiveUpAt: 2}, 0)
+		fence := readFence(t, client, role)
+		stored, err := fencedKept(t, client, role, "repeat-1", fence)
+		if err != nil || stored.Sequence == 0 {
+			t.Fatalf("the first copy = %+v, %v", stored, err)
+		}
+		writeMarker(t, client, bus.HolderMove{Role: role, Previous: "ses_a", Next: "ses_b", MovedAt: 3, GiveUpAt: 4}, first)
+		if repeat, err := fencedKept(t, client, role, "repeat-1", fence); !errors.Is(err, bus.ErrHolderMoved) {
+			t.Fatalf("the repeat under the stale fence = %+v, %v; want a refusal wrapping ErrHolderMoved", repeat, err)
+		}
+		repeat, err := fencedKept(t, client, role, "repeat-1", readFence(t, client, role))
+		if err != nil || !repeat.Duplicate || repeat.Sequence != stored.Sequence {
+			t.Fatalf("the repeat under the fresh fence = %+v, %v; want Duplicate of sequence %d", repeat, err, stored.Sequence)
+		}
+		if held := storedOn(t, client, bus.KeptRoleSubject(role)); held != 1 {
+			t.Fatalf("the stream holds %d copies on %s, want 1", held, bus.KeptRoleSubject(role))
+		}
+	})
 }
 
 func fencedSend(t *testing.T, client *bus.Client, session, event string, fence bus.HolderFence) (bus.StoredAck, error) {
@@ -236,19 +258,26 @@ func TestAFencedDirectSendFollowsTheMarkers(t *testing.T) {
 	}
 }
 
-func TestARepeatOfAStoredDirectSendUnderAStaleFenceAnswersDuplicate(t *testing.T) {
+func TestARepeatOfAStoredDirectSendIsMovedUnderAStaleFenceAndDuplicateUnderAFreshOne(t *testing.T) {
 	t.Parallel()
-	client := keptClient(t)
-	const role, session = "fence-send-repeat", "ses_send_repeat"
-	first := writeMarker(t, client, bus.HolderMove{Role: role, Next: session, MovedAt: 1, GiveUpAt: 2}, 0)
-	fence := readFence(t, client, role)
-	stored, err := fencedSend(t, client, session, "send-repeat", fence)
-	if err != nil || stored.Sequence == 0 {
-		t.Fatalf("the first send = %+v, %v", stored, err)
-	}
-	writeMarker(t, client, bus.HolderMove{Role: role, Previous: session, Next: "ses_other", MovedAt: 3, GiveUpAt: 4}, first)
-	repeat, err := fencedSend(t, client, session, "send-repeat", fence)
-	if err != nil || !repeat.Duplicate || repeat.Sequence != stored.Sequence {
-		t.Fatalf("the repeat under the stale fence = %+v, %v; want Duplicate of sequence %d", repeat, err, stored.Sequence)
-	}
+	onEachHub(t, func(t *testing.T, client *bus.Client) {
+		const role, session = "fence-send-repeat", "ses_send_repeat"
+		first := writeMarker(t, client, bus.HolderMove{Role: role, Next: session, MovedAt: 1, GiveUpAt: 2}, 0)
+		fence := readFence(t, client, role)
+		stored, err := fencedSend(t, client, session, "send-repeat", fence)
+		if err != nil || stored.Sequence == 0 {
+			t.Fatalf("the first send = %+v, %v", stored, err)
+		}
+		writeMarker(t, client, bus.HolderMove{Role: role, Previous: session, Next: "ses_other", MovedAt: 3, GiveUpAt: 4}, first)
+		if repeat, err := fencedSend(t, client, session, "send-repeat", fence); !errors.Is(err, bus.ErrHolderMoved) {
+			t.Fatalf("the repeat under the stale fence = %+v, %v; want a refusal wrapping ErrHolderMoved", repeat, err)
+		}
+		repeat, err := fencedSend(t, client, session, "send-repeat", readFence(t, client, role))
+		if err != nil || !repeat.Duplicate || repeat.Sequence != stored.Sequence {
+			t.Fatalf("the repeat under the fresh fence = %+v, %v; want Duplicate of sequence %d", repeat, err, stored.Sequence)
+		}
+		if held := storedOn(t, client, contracts.LegacyAgentSubject(session)); held != 1 {
+			t.Fatalf("the stream holds %d sends to %s, want 1", held, session)
+		}
+	})
 }
