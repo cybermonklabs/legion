@@ -1242,18 +1242,14 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	var below []string
 	var err error
 	if !in.Alone {
-		if stop, ok := ctx.Value(dispatchStopKey{}).(dispatchStop); ok && stop.source == in.Issue {
-			root, reached, trees, below, err = e.dispatchStopTrees(ctx, tx, issue, in, stop.targets)
-		} else {
-			var roots []record.Issue
-			root, reached, err = e.openStopMembers(ctx, tx, issue)
-			if err == nil {
-				roots, err = e.store.RootsBeneath(ctx, tx, issue.Project, issue.Key)
-			}
-			if err == nil {
-				roots = slices.DeleteFunc(roots, func(below record.Issue) bool { return below.Tree == issue.Tree })
-				trees, below, err = e.treeStops(ctx, tx, roots, in)
-			}
+		var roots []record.Issue
+		root, reached, err = e.openStopMembers(ctx, tx, issue)
+		if err == nil {
+			roots, err = e.store.RootsBeneath(ctx, tx, issue.Project, issue.Key)
+		}
+		if err == nil {
+			roots = slices.DeleteFunc(roots, func(below record.Issue) bool { return below.Tree == issue.Tree })
+			trees, below, err = e.treeStops(ctx, tx, roots, in)
 		}
 		if err != nil {
 			return nil, nil, err
