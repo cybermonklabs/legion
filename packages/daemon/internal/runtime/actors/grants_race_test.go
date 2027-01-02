@@ -233,6 +233,36 @@ func TestASweepKeepsAStartAndAnEndThatAnotherDaemonWritesDuringIt(t *testing.T) 
 	}
 }
 
+// A delete whose removal finds no user writes nothing, so a sweep that read the actor live before
+// it updates the binding at the version it read. The sweep reads the records again after its
+// writes and takes that actor out.
+func TestASweepTakesOutAnActorWhoseDeleteFoundNoUserDuringIt(t *testing.T) {
+	t.Parallel()
+	user := actorUserPrefix + "legion-208-aaaaaaaa"
+	kube := versionedKube(t)
+	holding(t, kube)
+	var mu sync.Mutex
+	live := []string{user}
+	var removeErr error
+	writer := twoWriters(t, kube, func(other *actorGrants) {
+		mu.Lock()
+		live = nil
+		mu.Unlock()
+		removeErr = other.remove(context.Background(), user)
+	})
+	err := writer.sweep(context.Background(), func(context.Context) ([]string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(live), nil
+	})
+	if err != nil || removeErr != nil {
+		t.Fatalf("the sweep: %v; the delete's remove: %v", err, removeErr)
+	}
+	if got := subjectNames(t, kube, "eval-site", evalSiteBinding); len(got) != 0 {
+		t.Fatalf("after the sweep the binding holds %q, want no one: the actor's delete began during the sweep", got)
+	}
+}
+
 // A start whose actor's delete closes the record between the start's writes and its second read of
 // the record takes its user out again: that delete's remove read the binding before the start
 // wrote it, so it had no user to take out. The second read and the undo run when the start's

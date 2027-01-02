@@ -51,6 +51,12 @@ func (f *fakeOwners) failing(call string) error {
 	return f.fail[call]
 }
 
+func (f *fakeOwners) failCall(call string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fail[call] = err
+}
+
 func (f *fakeOwners) next() int64 {
 	f.revision++
 	return f.revision
@@ -228,6 +234,9 @@ func (f *fakeOwners) MarkDeleting(ctx context.Context, uid string, revision int6
 func (f *fakeOwners) MarkDeleted(ctx context.Context, uid string, reason DeleteReason) (Owner, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.fail["MarkDeleted"]; err != nil {
+		return Owner{}, err
+	}
 	row := f.byUID(uid)
 	switch {
 	case row == nil:

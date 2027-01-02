@@ -143,9 +143,9 @@ func TestEachLiveIssueActorHoldsEveryGrantOfItsProjectUntilItIsDeleted(t *testin
 	check("after the first actor was deleted", []string{actorUserPrefix + second.Name})
 }
 
-// The sweep sets each binding to the users of the open owner records: it takes out a user with no
-// open record and a subject that is no User, puts back a live one, and keeps the user of a record
-// marked for delete, whose actor runs until its delete is confirmed.
+// The sweep sets each binding to the users of the live records: it takes out a user with no open
+// record, the user of a record marked for delete and a subject that is no User, and puts back a
+// live one.
 func TestTheGrantSweepSetsEachBindingToTheLiveActors(t *testing.T) {
 	t.Parallel()
 	g, dispatch, central := grantRig(t)
@@ -162,8 +162,7 @@ func TestTheGrantSweepSetsEachBindingToTheLiveActors(t *testing.T) {
 	if _, err := g.owners.MarkDeleting(g.ctx, deleting.UID, deleting.Revision, DeleteRescued); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{actorUserPrefix + live.Name, actorUserPrefix + deleting.Name}
-	slices.Sort(want)
+	want := []string{actorUserPrefix + live.Name}
 
 	held, err := dispatch.RbacV1().RoleBindings("eval-site").Get(g.ctx, evalSiteBinding, metav1.GetOptions{})
 	if err != nil {
@@ -191,7 +190,7 @@ func TestTheGrantSweepSetsEachBindingToTheLiveActors(t *testing.T) {
 		namespace, name string
 	}{{dispatch, "eval-site", evalSiteBinding}, {dispatch, "", prodReadBinding}, {central, "builds-linux", leanTreeBinding}} {
 		if got := subjectNames(t, b.kube, b.namespace, b.name); !slices.Equal(got, want) {
-			t.Errorf("after the sweep the binding %s/%s holds %q, want the two actors of open records %q", b.namespace, b.name, got, want)
+			t.Errorf("after the sweep the binding %s/%s holds %q, want the live actor alone %q", b.namespace, b.name, got, want)
 		}
 	}
 }
@@ -279,43 +278,55 @@ func TestADeleteClosesTheRecordWhenTheDeploymentRetiredAGrantsBinding(t *testing
 	}
 }
 
-// Once Agent Substrate confirms the actor gone, its delete closes the record and takes the actor
-// out of its grants, when the delete of its workloads RoleBinding fails; the workloads sweep
-// deletes that RoleBinding later.
-func TestADeleteWhoseRoleBindingCleanupFailsClosesTheRecordAndRevokesTheGrants(t *testing.T) {
+// An actor loses its grants once its record is marked for delete, before Agent Substrate deletes
+// it: a delete that stops later, at the read of its workloads RoleBinding or at the close of its
+// record, leaves the record open and marked, and the sweep gives the grants no one back.
+func TestAnActorMarkedForDeleteLosesItsGrantsWhenItsDeleteStopsLater(t *testing.T) {
 	t.Parallel()
-	var refuse atomic.Bool
-	g, dispatch, central := grantRig(t, func(kube *fake.Clientset, _ *Options) {
-		kube.PrependReactor("get", "rolebindings", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
-			if refuse.Load() {
-				return true, nil, errors.New("the rig fails this read of the actor's RoleBinding")
+	for name, stop := range map[string]func(*rig, *atomic.Bool){
+		"at the read of its RoleBinding": func(_ *rig, refuse *atomic.Bool) { refuse.Store(true) },
+		"at the close of its record": func(g *rig, _ *atomic.Bool) {
+			g.owners.failCall("MarkDeleted", errors.New("the rig fails this close of the record"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var refuse atomic.Bool
+			g, dispatch, central := grantRig(t, func(kube *fake.Clientset, _ *Options) {
+				kube.PrependReactor("get", "rolebindings", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+					if refuse.Load() {
+						return true, nil, errors.New("the rig fails this read of the actor's RoleBinding")
+					}
+					return false, nil, nil
+				})
+			})
+			loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+			if err != nil {
+				t.Fatal(err)
 			}
-			return false, nil, nil
+			g.rolesConnected(g.owner(testIssue).UID)
+			g.stopRole(loc)
+			stop(g, &refuse)
+			if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err == nil {
+				t.Fatal("the delete that stops = nil, want its error")
+			}
+			if held, open, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || !open || !held.Deleting() {
+				t.Fatalf("the owner record after the delete stopped: %+v open %t (%v), want it open and marked for delete", held, open, err)
+			}
+			check := func(when string) {
+				t.Helper()
+				for _, b := range []struct {
+					kube            *fake.Clientset
+					namespace, name string
+				}{{dispatch, "eval-site", evalSiteBinding}, {dispatch, "", prodReadBinding}, {central, "builds-linux", leanTreeBinding}} {
+					if got := subjectNames(t, b.kube, b.namespace, b.name); len(got) != 0 {
+						t.Errorf("%s: the binding %s/%s holds %q, want no one", when, b.namespace, b.name, got)
+					}
+				}
+			}
+			check("after the delete stopped")
+			g.r.sweepGrants(g.ctx)
+			check("after the sweep")
 		})
-	})
-	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	owner := g.owner(testIssue)
-	g.rolesConnected(owner.UID)
-	g.stopRole(loc)
-	refuse.Store(true)
-	err = g.r.DeleteRescuedIssueActor(g.ctx, testIssue)
-	refuse.Store(false)
-	if err != nil {
-		t.Fatalf("DeleteRescuedIssueActor = %v, want the actor deleted", err)
-	}
-	if _, open, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || open {
-		t.Fatalf("the owner record after the delete: open %v, %v; want it closed", open, err)
-	}
-	g.r.sweepGrants(g.ctx)
-	for _, b := range []struct {
-		kube            *fake.Clientset
-		namespace, name string
-	}{{dispatch, "eval-site", evalSiteBinding}, {dispatch, "", prodReadBinding}, {central, "builds-linux", leanTreeBinding}} {
-		if got := subjectNames(t, b.kube, b.namespace, b.name); len(got) != 0 {
-			t.Errorf("the binding %s/%s holds %q after the delete, want no one", b.namespace, b.name, got)
-		}
 	}
 }
