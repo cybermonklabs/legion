@@ -3,11 +3,14 @@ package dispatchcli
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/envoysettings"
 	"github.com/sjawhar/envoy/listenerclient"
 )
@@ -15,6 +18,23 @@ import (
 func (x *commandExec) DryRun() bool {
 	dry, _ := x.cmd.Flags().GetBool("dry-run")
 	return dry
+}
+
+func (x *commandExec) Written(line string) {
+	machine, _ := x.cmd.Flags().GetBool("json")
+	if machine || flagValue(x.cmd, "fields") != "" || x.writtenErr != nil || line == "" {
+		return
+	}
+	if utf8.RuneCountInString(line) > clikit.HostTextLimit/2 {
+		if host := x.Getenv("DISPATCH_HOST"); host == "claude" || host == "codex" {
+			return
+		}
+	}
+	if !strings.HasSuffix(line, "\n") {
+		line += "\n"
+	}
+	_, x.writtenErr = io.WriteString(x.stdout, line)
+	x.writtenLine = line
 }
 
 func (x *commandExec) Warn(line string) {
