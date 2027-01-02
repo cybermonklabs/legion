@@ -357,9 +357,9 @@ function wholeBase(stored) {
 //                                        reserved and c's generation is held until release().
 //   { state: "skip", limitBytes }        c does not fit the store limit and a cached copy is left to try.
 //   { state: "disk-low", needBytes }     the free-space test (R7) fails after gc.
-// A download first runs gc, then evicts the bases that c leaves unused, oldest first, until c fits the limit. With no
-// cached copy left, c is downloaded even when it does not fit (R19's exception); gc then brings the store back within
-// the limit once the holds end.
+// A download first runs gc, then evicts the bases that no read holds, those of c's engine older than c first and then
+// those of other engines, each oldest first, until c fits the limit. With no cached copy left, c is downloaded even when
+// it does not fit (R19's exception); gc then brings the store back within the limit once the holds end.
 export async function claimCandidate({
   root,
   repo,
@@ -399,16 +399,16 @@ export async function claimCandidate({
         2 * Math.max(state.largestRaw, ...candidates.map((x) => x.entry.raw?.size ?? 0));
       const bytes = c.entry.raw.size + (c.entry.database?.size ?? 0);
       let usage = state.bytes;
-      // The bases c leaves unused: of c's engine, older than c and not held. The newest base of another engine stays.
+      // The bases c may evict, in the order it evicts them: first the bases of c's engine that are older than c, then the
+      // bases of other engines (R19 counts every engine; R5 binds gc, not the pod step), each group oldest first. A base
+      // that a read holds, and a base of c's engine that is newer than c, stay.
+      const other = (b) => (b.engineHash === engineHash ? 0 : 1);
       const evictable = state.bases
         .filter(
           (b) =>
-            b.engineHash === engineHash &&
-            b.generation !== generation &&
-            newerFirst(c.entry, b.entry) < 0 &&
-            !b.held
+            !b.held && b.generation !== generation && (other(b) || newerFirst(c.entry, b.entry) < 0)
         )
-        .sort((a, b) => newerFirst(b.entry, a.entry));
+        .sort((x, y) => other(x) - other(y) || newerFirst(y.entry, x.entry));
       let evict = [];
       if (usage + bytes > limitBytes) {
         for (const b of evictable) {
