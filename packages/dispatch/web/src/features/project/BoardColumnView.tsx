@@ -53,18 +53,18 @@ function columnPlace(column: HTMLElement): { near: boolean; onScreen: boolean } 
   };
 }
 
-function useColumnPlace(column: RefObject<HTMLElement | null>): {
+function useColumnPlace(columnRef: RefObject<HTMLElement | null>): {
   near: boolean;
   onScreen: boolean;
 } {
   const [near, setNear] = useState(true);
   const [onScreen, setOnScreen] = useState(true);
   const measure = useCallback(() => {
-    if (column.current === null) return;
-    const place = columnPlace(column.current);
+    if (columnRef.current === null) return;
+    const place = columnPlace(columnRef.current);
     setNear(place.near);
     setOnScreen(place.onScreen);
-  }, [column]);
+  }, [columnRef]);
   useLayoutEffect(measure);
   useEffect(() => {
     let frame: number | undefined;

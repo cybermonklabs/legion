@@ -283,7 +283,11 @@ export function ReferencedByToggle({
   );
 }
 
-export type RowAt = (index: number) => Element | null | undefined;
+export function rowAt(list: HTMLElement | null, index: number): Element | null | undefined {
+  const row = [...(list?.querySelectorAll("[data-reference-rows]") ?? [])].at(index);
+  const card = row?.closest("[data-reference-card]");
+  return card?.querySelector("[data-reference-rows]") === row ? card : row;
+}
 
 export interface ListPlace {
   className?: string;
@@ -299,12 +303,14 @@ export function ReferencedBy({ reference, ...drawing }: ReferencedByProps): Reac
   const query = useQuery({ ...referencesQuery(reference), ...freshness });
   const edges = query.data?.edges?.filter(drawsEdge);
   const unavailable = standsFailed(query) || query.isError;
+  const list = useRef<HTMLElement>(null);
   return (
     <ListDrawing
       {...drawing}
       edges={edges}
       empty={edges?.length === 0}
       heading={edges?.length}
+      listRef={list}
       loading={query.isPending && !unavailable}
       page={false}
       retry={() => query.refetch({ cancelRefetch: false }).then((answer) => !answer.isError)}
@@ -313,7 +319,7 @@ export function ReferencedBy({ reference, ...drawing }: ReferencedByProps): Reac
   );
 }
 
-type ListFooter =
+export type ListFooter =
   | { readonly kind: "details"; readonly more: ListMoreValue | null }
   | {
       readonly kind: "app";
@@ -369,7 +375,7 @@ function ListFooterControl({ footer, page }: { footer: ListFooter; page: boolean
 interface ListPart {
   readonly rows: number;
   readonly sizeOf: (key: string) => SourceSize | undefined;
-  readonly under: (rowAt: RowAt) => ListFooter;
+  readonly footer: ListFooter;
 }
 
 export function ListDrawing({
@@ -377,6 +383,7 @@ export function ListDrawing({
   edges,
   empty,
   heading,
+  listRef,
   loading,
   filling = loading,
   page,
@@ -391,6 +398,7 @@ export function ListDrawing({
   empty: boolean;
   filling?: boolean;
   heading?: number;
+  listRef: RefObject<HTMLElement | null>;
   loading: boolean;
   page: boolean;
   part?: ListPart;
@@ -410,12 +418,6 @@ export function ListDrawing({
     });
     groups.splice(0, groups.length, ...drawnGroups);
   }
-  const list = useRef<HTMLElement>(null);
-  const rowAt: RowAt = (index) => {
-    const row = [...(list.current?.querySelectorAll("[data-reference-rows]") ?? [])].at(index);
-    const card = row?.closest("[data-reference-card]");
-    return card?.querySelector("[data-reference-rows]") === row ? card : row;
-  };
   const pressRetry = () => {
     if (retried !== undefined) retried.current = true;
     return retry().then((answered) => {
@@ -425,7 +427,7 @@ export function ListDrawing({
   const retryPress = useReadPress(unavailable?.retrying === true, pressRetry);
   const focus = useReadAgainFocus({
     attribute: "data-reference-row",
-    holder: list,
+    holder: listRef,
     readingAgain: filling,
   });
 
@@ -435,7 +437,7 @@ export function ListDrawing({
       aria-label="Referenced by"
       className={`space-y-2 outline-none ${className ?? ""}`}
       id={toggle?.id}
-      ref={list}
+      ref={listRef}
       tabIndex={-1}
     >
       {toggle === undefined ? (
@@ -548,7 +550,7 @@ export function ListDrawing({
           ))}
         </ul>
       )}
-      {part === undefined ? null : <ListFooterControl footer={part.under(rowAt)} page={page} />}
+      {part === undefined ? null : <ListFooterControl footer={part.footer} page={page} />}
     </section>
   );
 }

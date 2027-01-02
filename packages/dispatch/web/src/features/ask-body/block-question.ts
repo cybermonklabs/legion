@@ -555,8 +555,9 @@ export function useBlockQuestionPlacement({
     };
   }, [locksOptions, optionBox]);
 
+  const redrawn = original !== undefined || (received !== undefined && received !== null);
   useLayoutEffect(() => {
-    if (!handedBack || hasBox || locksOptions || frame === null) return undefined;
+    if (!handedBack || hasBox || redrawn || frame === null) return undefined;
     const heights = returnedHeights.current;
     returnedHeights.current = undefined;
     if (reducedMotion || heights === undefined) return undefined;
@@ -582,7 +583,7 @@ export function useBlockQuestionPlacement({
       stopQuestion?.();
       stopOptions?.();
     };
-  }, [frame, handedBack, hasBox, locksOptions, optionBox, options, reducedMotion]);
+  }, [frame, handedBack, hasBox, optionBox, options, redrawn, reducedMotion]);
 
   useLayoutEffect(() => {
     if (showSaved || (handedBack && !hasBox)) scroll.restore();

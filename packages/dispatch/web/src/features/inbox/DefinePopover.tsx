@@ -2,7 +2,7 @@ import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import { Skeleton } from "@legion/design/ui";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { sameRead } from "../../api/read-purpose";
@@ -253,8 +253,9 @@ export function DefinePopover({
     agent?.session !== undefined &&
     (agent.state === "answered" || agentAnswerDue(definition, pressedAt));
 
-  const [scrolled, setScrolled] = useState<{ box: DOMRect; press: DOMRect } | null>(null);
-  const at = scrolled?.press === rect ? scrolled.box : rect;
+  const [stands, setStands] = useState(() => ({ box: shownBox(range), press: rect }));
+  if (stands.press !== rect) setStands({ box: shownBox(range), press: rect });
+  const at = stands.box ?? rect;
   const anchor = useMemo(() => {
     const width = Math.min(WIDTH, window.innerWidth - 32);
     const low = Math.max(16, column.left);
@@ -293,16 +294,12 @@ export function DefinePopover({
       document.removeEventListener("pointerdown", onPointer, true);
     };
   }, []);
-  useLayoutEffect(() => {
-    const opened = shownBox(range);
-    if (opened !== null) setScrolled({ box: opened, press: rect });
-  }, [range, rect]);
   useEffect(() => {
     const follow = (event: Event) => {
       if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
       const box = shownBox(range);
       if (box === null) close.current();
-      else setScrolled({ box, press: rect });
+      else setStands({ box, press: rect });
     };
     window.addEventListener("resize", follow);
     window.addEventListener("scroll", follow, true);

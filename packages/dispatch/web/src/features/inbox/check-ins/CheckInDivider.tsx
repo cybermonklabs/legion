@@ -2,7 +2,7 @@ import type { CheckInReminderView } from "@legion/contracts/dispatch-api-v2";
 import { TextButton } from "@legion/design/ui";
 import { type ReactNode, useId, useState } from "react";
 
-import { Timestamp, timeTitle, useRelativeTimeTick } from "../../../components/list/age";
+import { Timestamp, timeTitle, useTickedReading } from "../../../components/list/age";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { AgentName } from "../../refs/AgentName";
 import { DividerLine } from "./DividerLine";
@@ -26,10 +26,10 @@ function samePrompts(
 }
 
 function Unanswered({ at }: { at: string }): ReactNode {
-  useRelativeTimeTick();
+  const words = useTickedReading((now) => durationWords(now - Date.parse(at)));
   return (
     <time dateTime={at} title={timeTitle(new Date(at))}>
-      {durationWords(Date.now() - Date.parse(at))}
+      {words}
     </time>
   );
 }

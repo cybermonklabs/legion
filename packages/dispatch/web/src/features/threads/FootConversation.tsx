@@ -5,6 +5,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
@@ -25,7 +26,7 @@ import type { PostDeletion } from "../refs/post-marks";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { conversationOpens, openRepliesCap, repliesWords } from "./foot-conversation";
 import { useFootReplySent } from "./held-foot-context";
-import { useRepliesPlace } from "./replies-place";
+import { PlaceBeforeReplies, useRepliesPlace } from "./replies-place";
 import type { ThreadOrder } from "./thread-order";
 
 export interface FootReply {
@@ -64,53 +65,71 @@ function typingIn(foot: HTMLElement): boolean {
 }
 
 interface FootParts {
-  readonly area: RefObject<HTMLElement | null>;
-  readonly line: RefObject<HTMLElement | null>;
+  readonly areaRef: RefObject<HTMLElement | null>;
+  readonly lineRef: RefObject<HTMLElement | null>;
 }
 
-function handFocusToTheLine({ area, line }: FootParts): void {
-  if (area.current?.contains(document.activeElement)) line.current?.focus({ preventScroll: true });
+function handFocusToTheLine({ areaRef, lineRef }: FootParts): void {
+  if (areaRef.current?.contains(document.activeElement))
+    lineRef.current?.focus({ preventScroll: true });
+}
+
+interface PaneAround {
+  readonly column: HTMLElement;
+  readonly drawn: HTMLElement;
+  readonly foot: HTMLElement;
+  readonly scroller: HTMLElement;
+}
+
+function paneAround(root: HTMLElement): PaneAround | undefined {
+  const foot = root.closest<HTMLElement>("[data-held-foot]");
+  const column = root.closest("[data-held-foot-slot]")?.parentElement;
+  const scroller = column?.querySelector<HTMLElement>(":scope > [data-inbox-pane-scroller]");
+  const drawn = scroller?.firstElementChild;
+  if (foot == null || column == null || scroller == null || !(drawn instanceof HTMLElement)) {
+    return undefined;
+  }
+  return { column, drawn, foot, scroller };
+}
+
+function footIn(pane: PaneAround | undefined, replies: HTMLElement | null): FootState {
+  if (pane === undefined) return { cap: 0, decided: true, open: false };
+  const style = getComputedStyle(pane.scroller);
+  const padding =
+    (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
+  const height = pane.column.clientHeight;
+  return {
+    cap: openRepliesCap(height),
+    decided: true,
+    open: conversationOpens({
+      foot: pane.foot.offsetHeight - (replies?.offsetHeight ?? 0),
+      item: pane.drawn.offsetHeight + padding,
+      pane: height,
+    }),
+  };
 }
 
 function useFootOpen(
   root: HTMLElement | null,
-  parts: FootParts,
+  { areaRef, lineRef }: FootParts,
   { sent, threadId }: { sent: boolean; threadId: string }
 ): [FootState, (open: boolean) => void] {
-  const { area } = parts;
-  const choice = useRef<Choice | undefined>(undefined);
-  const chosen = useCallback(
-    () => (choice.current?.threadId === threadId ? choice.current.open : undefined),
-    [threadId]
-  );
-  const [state, setState] = useState<FootState>({ cap: 0, decided: false, open: false });
+  const [choice, setChoice] = useState<Choice>();
+  const [sentTo, setSentTo] = useState<string>();
+  const [measured, setMeasured] = useState<FootState>({ cap: 0, decided: false, open: false });
+  const sending = sent ? threadId : undefined;
+  if (sending !== sentTo) {
+    setSentTo(sending);
+    if (sending !== undefined) setChoice({ open: true, threadId: sending });
+  }
+  const chosen = choice?.threadId === threadId ? choice.open : undefined;
+  const resize = useEffectEvent((next: FootState) => {
+    if (!(chosen ?? next.open)) handFocusToTheLine({ areaRef, lineRef });
+    setMeasured(next);
+  });
   useLayoutEffect(() => {
     if (root === null) return;
-    const foot = root.closest<HTMLElement>("[data-held-foot]");
-    const column = root.closest("[data-held-foot-slot]")?.parentElement;
-    const scroller = column?.querySelector<HTMLElement>(":scope > [data-inbox-pane-scroller]");
-    const drawn = scroller?.firstElementChild;
-    if (foot == null || column == null || scroller == null || !(drawn instanceof HTMLElement)) {
-      setState({ cap: 0, decided: true, open: chosen() ?? false });
-      return;
-    }
-    const read = (): FootState => {
-      const style = getComputedStyle(scroller);
-      const padding =
-        (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
-      const pane = column.clientHeight;
-      return {
-        cap: openRepliesCap(pane),
-        decided: true,
-        open:
-          chosen() ??
-          conversationOpens({
-            foot: foot.offsetHeight - (area.current?.offsetHeight ?? 0),
-            item: drawn.offsetHeight + padding,
-            pane,
-          }),
-      };
-    };
+    const pane = paneAround(root);
     let decided = false;
     let waiting: MutationObserver | undefined;
     let bound: ReturnType<typeof setTimeout> | undefined;
@@ -118,12 +137,17 @@ function useFootOpen(
       decided = true;
       waiting?.disconnect();
       clearTimeout(bound);
-      setState(read());
+      setMeasured(footIn(pane, areaRef.current));
     };
-    if (chosen() !== undefined || drawn.querySelector(DRAWING) === null) {
+    if (pane === undefined) {
+      decide();
+      return;
+    }
+    const { column, drawn, foot } = pane;
+    if (drawn.querySelector(DRAWING) === null) {
       decide();
     } else {
-      setState({ cap: openRepliesCap(column.clientHeight), decided: false, open: false });
+      setMeasured({ cap: openRepliesCap(column.clientHeight), decided: false, open: false });
       waiting = new MutationObserver(() => {
         if (drawn.querySelector(DRAWING) === null) decide();
       });
@@ -136,13 +160,12 @@ function useFootOpen(
       if (column.clientWidth === width && column.clientHeight === height) return;
       width = column.clientWidth;
       height = column.clientHeight;
-      const next = read();
+      const next = footIn(pane, areaRef.current);
       if (!decided || typingIn(foot)) {
-        setState((was) => ({ ...was, cap: next.cap }));
+        setMeasured((was) => ({ ...was, cap: next.cap }));
         return;
       }
-      if (!next.open) handFocusToTheLine(parts);
-      setState(next);
+      resize(next);
     });
     paneSizes.observe(column);
     return () => {
@@ -150,19 +173,22 @@ function useFootOpen(
       waiting?.disconnect();
       clearTimeout(bound);
     };
-  }, [area, chosen, parts, root]);
+  }, [areaRef, root, threadId]);
   const choose = useCallback(
     (open: boolean) => {
-      if (!open) handFocusToTheLine(parts);
-      choice.current = { open, threadId };
-      setState((was) => ({ ...was, decided: true, open }));
+      if (!open) handFocusToTheLine({ areaRef, lineRef });
+      setChoice({ open, threadId });
     },
-    [parts, threadId]
+    [areaRef, lineRef, threadId]
   );
-  useLayoutEffect(() => {
-    if (sent) choose(true);
-  }, [choose, sent]);
-  return [state, choose];
+  return [
+    {
+      cap: measured.cap,
+      decided: measured.decided || chosen !== undefined,
+      open: chosen ?? measured.open,
+    },
+    choose,
+  ];
 }
 
 function UnreadDot(): ReactNode {
@@ -207,21 +233,22 @@ export function FootConversation({
 }): ReactNode {
   useRelativeTimeTick();
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  const area = useRef<HTMLDivElement>(null);
-  const line = useRef<HTMLButtonElement>(null);
-  const [parts] = useState<FootParts>({ area, line });
+  const areaRef = useRef<HTMLDivElement>(null);
+  const lineRef = useRef<HTMLButtonElement>(null);
   const sent = useFootReplySent();
-  const [{ cap, decided, open }, choose] = useFootOpen(root, parts, { sent, threadId });
+  const [{ cap, decided, open }, choose] = useFootOpen(
+    root,
+    { areaRef, lineRef },
+    { sent, threadId }
+  );
   const areaId = useId();
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const names = useAgentText(newest.author);
   const mine = isViewer(newest.author, viewer);
   const [seen, setSeen] = useState(newest.id);
-  useEffect(() => {
-    if (open || mine) setSeen(newest.id);
-  }, [mine, newest.id, open]);
+  if ((open || mine) && seen !== newest.id) setSeen(newest.id);
   const fresh = !open && !mine && (unread || newest.id !== seen);
-  useRepliesPlace(area, { count, mine, open, order, sent, unread });
+  const seePlace = useRepliesPlace(areaRef, { count, mine, open, order, sent, unread });
   useEffect(() => {
     if (root === null || !open) return;
     const heard = (event: KeyboardEvent) => {
@@ -235,12 +262,13 @@ export function FootConversation({
   }, [choose, open, root]);
   return (
     <div data-foot-conversation={decided ? (open ? "open" : "line") : "waiting"} ref={setRoot}>
+      <PlaceBeforeReplies count={count} order={order} see={seePlace} />
       {open ? (
         <div
           className="overflow-y-auto px-4 pt-3 pb-2 max-md:px-3"
           data-foot-replies=""
           id={areaId}
-          ref={area}
+          ref={areaRef}
           style={cap > 0 ? { maxHeight: `${cap}px` } : undefined}
         >
           <div className="space-y-4">{children}</div>
@@ -254,7 +282,7 @@ export function FootConversation({
             data-foot-line-unread={fresh ? "" : undefined}
             onClick={() => choose(!open)}
             open={open}
-            ref={line}
+            ref={lineRef}
             row
           >
             {open ? (

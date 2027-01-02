@@ -16,7 +16,7 @@ import { createPortal } from "react-dom";
 import type { IssueCheckIn } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
 import { focusLost, focusOwnStop } from "../../../components/focus-place";
-import { useRelativeTimeTick } from "../../../components/list/age";
+import { useTickedReading } from "../../../components/list/age";
 import { QueryError } from "../../../components/QueryError";
 import { pageMenu, pageMenuItem } from "../../../theme/classes";
 import { pageMutedText } from "../../../theme/shell-classes";
@@ -221,8 +221,7 @@ export function CheckInFoot({
   issueKey: string;
 }): ReactNode {
   const viewer = useQuery(whoAmIQuery()).data;
-  useRelativeTimeTick();
-  const words = footWords(checkIn, Date.now());
+  const words = useTickedReading((now) => footWords(checkIn, now));
   const owns = viewer?.kind === "user" && viewer.login === checkIn.owner;
   return (
     <div className={`text-sm ${pageMutedText}`} data-check-in-foot-line={checkIn.state}>

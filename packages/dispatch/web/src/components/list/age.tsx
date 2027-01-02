@@ -117,8 +117,10 @@ export function Timestamp({
   const tooltips = useTooltips();
   const page = usePageWords();
   const date = new Date(at);
-  const readWords = () => wordsAt(date, now ?? Date.now(), shortUnder !== undefined);
-  const words = useSyncExternalStore(now === undefined ? subscribe : noTick, readWords, readWords);
+  const words = useTickedReading(
+    (clock) => wordsAt(date, now ?? clock, shortUnder !== undefined),
+    now === undefined
+  );
   const shownClassName =
     page === null
       ? className
