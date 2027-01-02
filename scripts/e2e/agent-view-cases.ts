@@ -965,6 +965,14 @@ const strangerText = "A stranger wrote this.";
 
 const sameTime = 2000;
 
+// The live view dates an answer of the agent by its first words, and the saved session by the moment the model was asked. The model can be slow to start, so after a new start the answer may stand earlier, but not before the row ahead of it.
+function moved(was: AgentStreamMessage, is: AgentStreamMessage, ahead?: AgentStreamMessage) {
+  const from = was.role === "assistant" && ahead ? Math.min(ahead.at, was.at) : was.at;
+  return is.at < from - sameTime || is.at > was.at + sameTime
+    ? Math.round(is.at - was.at)
+    : undefined;
+}
+
 function firstPiece(row: AgentStreamMessage): string | undefined {
   return pieces(row).find((key) => !key.startsWith("the message "));
 }
@@ -981,7 +989,7 @@ function changed(tape: Tape): string[] {
       for (const row of lasting(rows))
         for (const key of new Set(pieces(row))) places.set(key, [...(places.get(key) ?? []), row]);
       const faults = { writer: [] as string[], message: [] as string[], time: [] as string[] };
-      for (const was of old) {
+      for (const [index, was] of old.entries()) {
         const key = firstPiece(was) ?? "";
         const is = places.get(key)?.shift();
         if (!is) continue;
@@ -993,8 +1001,8 @@ function changed(tape: Tape): string[] {
           if (is.dispatchMessageId !== was.dispatchMessageId)
             note("message", `${is.dispatchMessageId}`);
         }
-        const moved = Math.round(is.at - was.at);
-        if (Math.abs(moved) > sameTime) note("time", `${moved} ms later`);
+        const by = moved(was, is, old[index - 1]);
+        if (by !== undefined) note("time", `${by} ms later`);
       }
       return Object.entries(faults).flatMap(([fault, rows]) =>
         rows.length > 0
