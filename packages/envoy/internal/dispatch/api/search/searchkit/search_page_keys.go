@@ -19,7 +19,7 @@ import (
 var searchRankedKeyColumns = []struct{ name, kind string }{
 	{"kind", "text"}, {"id", "text"}, {"score", "numeric"}, {"passage_id", "text"}, {"block_id", "text"},
 	{"covers", "text[]"}, {"place", "bigint"}, {"own_lead", "boolean"}, {"passage_score", "numeric"},
-	{"updated_at", "timestamptz"}, {"unmatched", "boolean"}, {"labeled", "boolean"},
+	{"updated_at", "timestamptz"}, {"unmatched", "boolean"}, {"labeled", "boolean"}, {"issue_title", "text"},
 }
 
 func searchRankedKeysObject(alias string) string {
@@ -48,7 +48,7 @@ func searchRankKeysSQL(projects searchProjectScope, window searchWindow, kinds S
          $%d::boolean as origins, $%d::timestamptz as cut%s
 ),
 `, p.seen+2, p.seen+3, matched) + searchBM25Fused(kinds&(1<<searchIssueKind) == 0, window) + searchBM25LegsUnique + `ranked_keys as (
-  select l.kind, l.id, l.block_id, l.covers, l.updated_at, f.score, f.own_lead, f.passage_id, f.passage_score,
+  select l.kind, l.id, l.block_id, l.covers, l.updated_at, l.issue_title, f.score, f.own_lead, f.passage_id, f.passage_score,
          exists (select from fused_lists listed where listed.kind = f.kind and listed.id = f.id) as listed
     from legs_unique l join fused f using (kind, id)
 ),
