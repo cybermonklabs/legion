@@ -238,14 +238,14 @@ read -ra shims < <(sed -n 's#^COPY --chmod=0755 \(packages/.*\) /rootfs/opt/legi
   fail "worker.Dockerfile names no files of the checkout for /opt/legion/bin"
 (cd "$root" && install -m 0755 "${shims[@]}" "$work/layer/opt/legion/bin/") || fail "the files for /opt/legion/bin were not copied"
 if [ -n "$omp" ]; then
-  IFS='@' read -r repository version < <(sed 's/^github://' "$root/.omp-pin")
-  kind_sandbox_deadline 600 curl -fsSLo "$work/omp.tar.gz" "https://github.com/$repository/releases/download/v$version/omp-v$version-linux-x64.tar.gz"
+  IFS='@' read -r omp_repository omp_version < <(sed 's/^github://' "$root/.omp-pin")
+  kind_sandbox_deadline 600 curl -fsSLo "$work/omp.tar.gz" "https://github.com/$omp_repository/releases/download/v$omp_version/omp-v$omp_version-linux-x64.tar.gz"
   echo "$(sed -n 's/^ARG OMP_SHA256=//p' "$root/packages/daemon/docker/worker.Dockerfile")  $work/omp.tar.gz" | sha256sum -c -
   mkdir -p "$work/layer/opt/omp"
   tar -xzf "$work/omp.tar.gz" -C "$work/layer/opt/omp" --strip-components=1 --no-same-owner
   rm "$work/omp.tar.gz"
   : >"$work/layer/opt/omp/.wh..wh..opq"
-  note "Oh My Pi is $version, of this checkout's .omp-pin"
+  note "Oh My Pi is $omp_version, of this checkout's .omp-pin"
 fi
 for replaced in "$work"/layer/opt/legion/*/; do
   [ "$(basename "$replaced")" = bin ] || : >"$replaced/.wh..wh..opq"
