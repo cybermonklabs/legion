@@ -162,7 +162,7 @@ test.each([
 });
 
 test.each([
-  ["SESSION_PROOF_INVALID", 400, "the clock of this machine", []],
+  ["SESSION_PROOF_INVALID", 400, "the clock of this machine is right, and that DISPATCH_URL", []],
   ["PROJECT_NOT_VISIBLE", 403, "can no longer see", [1_000]],
 ])("%s is asked again once, and then ends the work", async (code, status, words, waits) => {
   const passes = rig(refusal(status, code), token());

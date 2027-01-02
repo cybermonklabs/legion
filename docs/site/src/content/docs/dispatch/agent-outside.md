@@ -134,7 +134,7 @@ It ends with status 1 when a repeat gives the same answer, and it goes on by its
 | `MEMBERSHIP_HELD` | Dispatch has put your agents on hold. | Sign in to Dispatch in your browser, and start the command again. |
 | `ACTOR_SESSION_MISMATCH`, `SESSION_TOKEN_INVALID` | This session id is not yours to use. | Take another `DISPATCH_SESSION_ID`. |
 | `SESSION_TAKEN` | The id belongs to another session, or this session has lost its key. | Take another id, or start the command again after a quarter of an hour. |
-| `SESSION_PROOF_INVALID` | Dispatch refused the command's signature twice. | Set the clock of your machine right. |
+| `SESSION_PROOF_INVALID` | Dispatch refused the command's signature twice. | Set the clock of your machine right. Check that `DISPATCH_URL` is the address at which Dispatch opens in your browser. |
 | `NATIVE_PATH_REQUIRED` | Envoy does not take sessions from outside yet. | Start the command again some hours later. |
 | `FEATURE_OFF` | This Dispatch has no Envoy for agents outside. | The agent can still read its work with `dispatch`. |
 

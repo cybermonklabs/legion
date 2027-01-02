@@ -40,7 +40,7 @@ const STOPS: Readonly<Record<string, string>> = {
   NATIVE_PATH_REQUIRED:
     "Envoy does not take sessions from outside yet. Start this command again some hours later",
   [PROOF_INVALID]:
-    "Dispatch refused this program's proof twice. Check that the clock of this machine is right",
+    "Dispatch refused this program's proof twice. Check that the clock of this machine is right, and that DISPATCH_URL is the address at which Dispatch opens in a browser",
 };
 
 /** Dispatch's refusal that a repeat does not change. Its message is for the person and holds no secret. */
