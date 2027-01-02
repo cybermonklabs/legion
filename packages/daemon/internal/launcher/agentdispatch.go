@@ -11,6 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchlauncher"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/launcherwire"
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
@@ -18,11 +21,9 @@ import (
 )
 
 const (
-	dispatchLoginFile = "dispatch-login.json"
-	reportSendBound   = 15 * time.Second
-	reportLateAfter   = 30 * time.Minute
-	// startWaitsForReports bounds the wait of a start in the launcher, and leaves time for one whole try. The
-	// daemon then gives the order again.
+	dispatchLoginFile    = "dispatch-login.json"
+	reportLoginBound     = 15 * time.Second
+	reportLateAfter      = 30 * time.Minute
 	startWaitsForReports = 20 * time.Second
 )
 
@@ -55,22 +56,8 @@ func (m *manager) dispatchLogin() (login dispatchLogin, err error) {
 
 type agentDispatch struct{ m *manager }
 
-func (d agentDispatch) Send(ctx context.Context, key string, request launcherwire.SavedRequest) (status int, body string, err error) {
-	ctx, done := context.WithTimeout(ctx, reportSendBound)
-	defer done()
-	var session string
-	var send func(to *dispatch.HTTPClient) (dispatch.ReportAnswer, error)
-	switch saved := request.(type) {
-	case launcherwire.SavedReport:
-		session, send = saved.Session, func(to *dispatch.HTTPClient) (dispatch.ReportAnswer, error) {
-			return to.SubmitRunReportBody(ctx, saved.Issue, saved.Attempt, key, []byte(saved.Body))
-		}
-	case launcherwire.SavedWait:
-		session, send = saved.Session, func(to *dispatch.HTTPClient) (dispatch.ReportAnswer, error) {
-			return to.DeclareTaskWaitBody(ctx, saved.Issue, key, []byte(saved.Body))
-		}
-	}
-	answer, err := d.m.sendAs(ctx, session, send)
+func (d agentDispatch) Send(ctx context.Context, key string, request launcherwire.SavedRequest) (int, string, error) {
+	answer, err := d.m.sendSaved(ctx, key, request)
 	d.m.mu.Lock()
 	defer d.m.mu.Unlock()
 	if d.m.reportTries == nil {
@@ -81,42 +68,78 @@ func (d agentDispatch) Send(ctx context.Context, key string, request launcherwir
 		close(d.m.reportTried)
 		d.m.reportTried = nil
 	}
-	return answer.Status, string(answer.Body), err
+	return answer.Status, answer.Body, err
 }
 
-func (m *manager) sendAs(ctx context.Context, session string, send func(to *dispatch.HTTPClient) (dispatch.ReportAnswer, error)) (dispatch.ReportAnswer, error) {
+type savedRequestDoer func(*http.Request) (*http.Response, error)
+
+func (do savedRequestDoer) Do(request *http.Request) (*http.Response, error) {
+	return do(request)
+}
+
+func (m *manager) sendSaved(ctx context.Context, key string, request launcherwire.SavedRequest) (launcherwire.SavedAnswer, error) {
+	var session, savedKey string
+	switch saved := request.(type) {
+	case launcherwire.SavedReport:
+		session, savedKey = saved.Session, saved.Key
+	case launcherwire.SavedWait:
+		session, savedKey = saved.Session, saved.Key
+	}
+	if savedKey != key {
+		return launcherwire.SavedAnswer{}, errors.New("saved request key does not match its filename")
+	}
+	to, err := m.dispatchForSession(ctx, session)
+	if err != nil {
+		return launcherwire.SavedAnswer{}, err
+	}
+	url, do := dispatch.SavedRequestEndpoint(to)
+	result, err := dispatchlauncher.SendSaved(ctx, savedRequestDoer(do), clock.Real(), url, request, true)
+	if err != nil {
+		return launcherwire.SavedAnswer{}, err
+	}
+	switch result.State {
+	case dispatchlauncher.SendFinal, dispatchlauncher.SendRefused:
+		return result.Answer, nil
+	default:
+		return launcherwire.SavedAnswer{}, pendingDispatchAnswer(result)
+	}
+}
+
+func (m *manager) dispatchForSession(ctx context.Context, session string) (*dispatch.HTTPClient, error) {
 	if m.cfg.PaneDispatch != nil {
 		to, err := m.cfg.PaneDispatch()
 		if err != nil {
-			return dispatch.ReportAnswer{}, fmt.Errorf("log in to Dispatch: %w", err)
+			return nil, fmt.Errorf("log in to Dispatch: %w", err)
 		}
-		return decided(send(to))
+		return to, nil
 	}
 	login, err := m.dispatchLogin()
 	if err != nil {
-		return dispatch.ReportAnswer{}, err
+		return nil, err
 	}
 	if login.Dispatch == "" || login.AgentSecrets == "" {
-		return dispatch.ReportAnswer{}, fmt.Errorf("%w: this pod has none", agentrun.ErrNoLogin)
+		return nil, fmt.Errorf("%w: this pod has none", agentrun.ErrNoLogin)
 	}
 	settings := map[string]string{
 		cipherclient.IdentityVar: cipherclient.IdentityKubernetes, cipherclient.KeyDirVar: roleKeyDirHere(m.cfg, m.role),
 	}
 	key256, err := cipherclient.MachineKey(func(name string) string { return settings[name] })
 	if err != nil {
-		return dispatch.ReportAnswer{}, unreadKey(err)
+		return nil, unreadKey(err)
 	}
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(login.AgentSecrets), Key: key256, Subject: cipherclient.NewProjectedToken(exchangeTokenFileOf(m.cfg)),
 		Session: session, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: m.agentLog(),
 	})
 	if err != nil {
-		return dispatch.ReportAnswer{}, err
+		return nil, err
 	}
+	ctx, done := context.WithTimeout(ctx, reportLoginBound)
+	defer done()
 	if _, err := client.Token(ctx); err != nil {
-		return dispatch.ReportAnswer{}, refusedLogin(err)
+		return nil, refusedLogin(err)
 	}
-	return decided(send(dispatch.New(login.Dispatch, m.cfg.DispatchContract, cipherclient.NewTokenTransport(client, nil))))
+	return dispatch.New(login.Dispatch, m.cfg.DispatchContract, cipherclient.NewTokenTransport(client, nil)), nil
 }
 
 // unreadKey says that a run without a key has no login. A key that cannot be read only now is still there.
@@ -125,13 +148,6 @@ func unreadKey(err error) error {
 		return err
 	}
 	return fmt.Errorf("%w: %w", agentrun.ErrNoLogin, err)
-}
-
-func decided(answer dispatch.ReportAnswer, err error) (dispatch.ReportAnswer, error) {
-	if err != nil {
-		return dispatch.ReportAnswer{}, err
-	}
-	return answer, undecidedAnswer(answer)
 }
 
 func refusedLogin(err error) error {
@@ -147,31 +163,20 @@ func refusedLogin(err error) error {
 	return fmt.Errorf("log in to Dispatch: %w", err)
 }
 
-// undecidedAnswer says why an answer of Dispatch is not final, or gives nil. An answer with a code of Dispatch
-// comes from Dispatch itself, and not from a proxy before it.
-func undecidedAnswer(answer dispatch.ReportAnswer) error {
-	var said struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
+func pendingDispatchAnswer(result dispatchlauncher.SendResult) error {
+	why := errors.New(result.Detail)
+	if result.Answer.Status != 0 {
+		var problem dispatchwire.Problem
+		_ = json.Unmarshal([]byte(result.Answer.Body), &problem)
+		why = fmt.Errorf("Dispatch answered %d", result.Answer.Status)
+		if problem.Code != "" {
+			why = fmt.Errorf("%w %s", why, problem.Code)
+		}
+		if problem.Error != "" {
+			why = fmt.Errorf("%w: %s", why, problem.Error)
+		}
 	}
-	_ = json.Unmarshal(answer.Body, &said)
-	verdict := dispatch.KeyedVerdict(answer.Status, said.Code, answer.Echoed, answer.Replayed)
-	why := fmt.Errorf("Dispatch answered %d", answer.Status)
-	if said.Code != "" {
-		why = fmt.Errorf("%w %s", why, said.Code)
-	}
-	if said.Error != "" {
-		why = fmt.Errorf("%w: %s", why, said.Error)
-	}
-	switch {
-	case said.Code == dispatch.IdempotencyKeyInFlight, answer.Status == http.StatusUnauthorized,
-		answer.Status == http.StatusRequestTimeout, answer.Status == http.StatusTooManyRequests:
-		return why
-	case answer.Status == http.StatusForbidden && said.Code != "", said.Code == dispatch.IdempotencyAnswerNotKept:
-		return fmt.Errorf("%w: %w", agentrun.ErrNotYet, why)
-	case verdict == dispatch.Landed, verdict == dispatch.Refused:
-		return nil
-	case said.Code != "":
+	if result.NotYet {
 		return fmt.Errorf("%w: %w", agentrun.ErrNotYet, why)
 	}
 	return why

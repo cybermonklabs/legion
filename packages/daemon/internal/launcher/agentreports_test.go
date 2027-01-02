@@ -33,7 +33,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const leftReport = `{"v":1,"kind":"report","key":"r1","method":"PUT","path":"/","body":"{}","issue":"LEG-7","attempt":"a1","launch":1,"binding_id":"b","session":"s","saved_at":"2026-12-29T07:00:00Z"}`
+const leftReport = `{"v":1,"kind":"report","key":"r1","method":"PUT","path":"/api/v2/issues/LEG-7/runs/a1/reports","body":"{}","issue":"LEG-7","attempt":"a1","launch":1,"binding_id":"b","session":"s","saved_at":"2026-12-29T07:00:00Z"}`
+
+func leftReportWithKey(key string) string {
+	return strings.Replace(leftReport, `"key":"r1"`, fmt.Sprintf(`"key":%q`, key), 1)
+}
 
 // noPaneLogin is the login of a pane whose token file cannot be read. No report is of an earlier login there.
 func noPaneLogin() (*dispatch.HTTPClient, error) {
@@ -50,7 +54,7 @@ func leaveReportIn(t *testing.T, states, role, file string) (journalDir string) 
 	journalDir = filepath.Join(states, role, agentJournalDir)
 	saved := filepath.Join(states, role, agentSavedDir)
 	if err := errors.Join(os.MkdirAll(journalDir, 0o700), os.MkdirAll(saved, 0o700),
-		os.WriteFile(filepath.Join(saved, file+launcherwire.SavedRequestSuffix), []byte(leftReport), 0o600)); err != nil {
+		os.WriteFile(filepath.Join(saved, file+launcherwire.SavedRequestSuffix), []byte(leftReportWithKey(file)), 0o600)); err != nil {
 		t.Fatal(err)
 	}
 	kept, err := journal.Open(journalDir, time.Now)
@@ -197,6 +201,96 @@ func answerOnDisk(cfg Config, role string) (launcherwire.SavedAnswer, error) {
 	return answer, err
 }
 
+func TestTheLauncherSendsTheSavedDispatchRequest(t *testing.T) {
+	t.Parallel()
+	const (
+		key  = "9d2f6b1a-7c3e-4d58-a1b2-c3d4e5f60718"
+		path = "/api/v2/issues/LEG-7/runs/a1/reports"
+		body = "{ \"launch\" : 1,\n \"summary\" : \"<passed> & verified\" }\n"
+	)
+	for _, tc := range []struct {
+		name, path string
+		status     int
+		ambiguous  bool
+		want       int
+	}{
+		{name: "saved request", path: path, status: http.StatusOK, want: http.StatusOK},
+		{name: "invalid saved path", path: "/api/v2/issues/LEG-8/runs/a1/reports"},
+		{name: "redirect", path: path, status: http.StatusTemporaryRedirect},
+		{name: "ambiguous echoed key", path: path, status: http.StatusOK, ambiguous: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := make(chan string, 2)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/redirected" {
+					calls <- r.URL.Path
+					return
+				}
+				data, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				calls <- strings.Join([]string{
+					r.Method, r.URL.RequestURI(), r.Header.Get("Idempotency-Key"), string(data),
+				}, " ")
+				for name, want := range map[string]string{
+					"Authorization": "Bearer pane", "Content-Type": "application/json",
+					"Accept": "application/json", "User-Agent": "legion-daemon/test-release",
+					dispatch.DaemonContractHeader: "7",
+				} {
+					if got := r.Header.Get(name); got != want {
+						t.Errorf("%s = %q, want %q", name, got, want)
+					}
+				}
+				if tc.status == http.StatusTemporaryRedirect {
+					w.Header().Set("Location", "/redirected")
+				}
+				w.Header().Set("Idempotency-Key", key)
+				if tc.ambiguous {
+					w.Header().Add("Idempotency-Key", "a-different-key")
+				}
+				if tc.status == 0 {
+					w.WriteHeader(http.StatusOK)
+				} else {
+					w.WriteHeader(tc.status)
+				}
+				_, _ = io.WriteString(w, receiptOfLeft)
+			}))
+			t.Cleanup(server.Close)
+			m := &manager{cfg: Config{PaneDispatch: func() (*dispatch.HTTPClient, error) {
+				return dispatch.New(server.URL, 7, dispatch.BearerTransport("pane", nil), dispatch.Release("test-release")), nil
+			}}}
+			saved := launcherwire.SavedReport{
+				Key: key, Method: http.MethodPut, Path: tc.path, Body: body,
+				Issue: "LEG-7", Attempt: "a1", Launch: 1, BindingID: "b", Session: "s",
+			}
+			status, answer, err := (agentDispatch{m}).Send(t.Context(), key, saved)
+			if status != tc.want || (err == nil) != (tc.want != 0) {
+				t.Errorf("Send = (%d, %q, %v), want final status %d", status, answer, err, tc.want)
+			}
+			if tc.want != 0 && answer != receiptOfLeft {
+				t.Errorf("answer = %q, want %q", answer, receiptOfLeft)
+			}
+			if tc.status != 0 {
+				want := strings.Join([]string{http.MethodPut, path, key, body}, " ")
+				select {
+				case got := <-calls:
+					if got != want {
+						t.Errorf("Dispatch got %q, want %q", got, want)
+					}
+				default:
+					t.Error("Dispatch received no request")
+				}
+			}
+			select {
+			case got := <-calls:
+				t.Errorf("unexpected Dispatch request %q", got)
+			default:
+			}
+		})
+	}
+}
+
 func TestALauncherWithoutAnAgentSendsTheReportThatTheAgentLeft(t *testing.T) {
 	t.Parallel()
 	board := newReportBoard(t)
@@ -219,7 +313,7 @@ func TestALauncherWithoutAnAgentSendsTheReportThatTheAgentLeft(t *testing.T) {
 		t.Errorf("Dispatch got %q, want the report as its file has it, once", got)
 	}
 	board.answersWith(unnamed(http.StatusServiceUnavailable, ""))
-	if err := os.WriteFile(filepath.Join(cfg.StateHome, "tester", agentSavedDir, "r2"+launcherwire.SavedRequestSuffix), []byte(leftReport), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(cfg.StateHome, "tester", agentSavedDir, "r2"+launcherwire.SavedRequestSuffix), []byte(leftReportWithKey("r2")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if state, ok := g.next().(shimwire.LauncherState); !ok || state.UnsentReports != 1 {
