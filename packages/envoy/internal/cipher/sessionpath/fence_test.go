@@ -25,6 +25,11 @@ func forANewLink(session string, path Path, after string) ChangeRequest {
 	return ChangeRequest{Session: session, From: FromAny, To: string(path), After: after, By: "example-operator", Operator: true}
 }
 
+func byTheTool(r ChangeRequest) ChangeRequest {
+	r.By, r.Operator = "example-tool", false
+	return r
+}
+
 func giveNewLink(t *testing.T, s Store, session string) string {
 	t.Helper()
 	before := read(t, s, session)
@@ -353,25 +358,48 @@ func TestARequestThatMayNotBeMadeLeavesTheLink(t *testing.T) {
 	const session = "example-session"
 	s := fixture(t)
 	link := connect(t, s, session, Legacy).Link
-	byTheTool := forANewLink(session, Legacy, link)
-	byTheTool.By, byTheTool.Operator = "example-tool", false
 	for _, row := range []struct {
 		name    string
 		rules   Rules
 		request ChangeRequest
 		want    string
 	}{
-		{"a-new-link-by-the-tool", offered, byTheTool, RefusedNotOperator},
+		{"a-new-link-by-the-tool-for-the-other-path", offered, byTheTool(forANewLink(session, Native, link)), RefusedOtherPath},
+		{"a-new-link-by-the-tool-after-another-link", offered, byTheTool(forANewLink(session, Legacy, logindb.NewID())), RefusedOtherPath},
+		{"the-other-path-by-the-tool-without-an-after", offered, byTheTool(forANewLink(session, Native, "")), RefusedNotOperator},
 		{"a-move-without-an-after", offered, change(session, 1, Legacy, Native), RefusedInvalid},
 		{"a-move-of-a-session-without-a-path", offered, asRead(t, s, change("example-unknown", 2, Legacy, Native)), RefusedNoPath},
 		{"a-new-link-for-a-session-without-a-path", offered, forANewLink("example-unknown", Legacy, link), RefusedNoPath},
 		{"a-new-link-during-a-restore", restoring, forANewLink(session, Legacy, link), RefusedInvalid},
-		{"a-new-link-by-the-tool-during-a-restore", restoring, byTheTool, RefusedInvalid},
+		{"a-new-link-by-the-tool-during-a-restore", restoring, byTheTool(forANewLink(session, Legacy, link)), RefusedInvalid},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			refuseExactly(t, s, row.rules, row.request, row.want)
 			if got := read(t, s, session); got.Path != "legacy" || got.Link != link {
 				t.Fatalf("Read = %+v, want legacy with the link %s", got, link)
+			}
+		})
+	}
+}
+
+func TestTheMoveToolGivesThePresentPathANewLinkAndNothingElse(t *testing.T) {
+	const session = "example-session"
+	for _, path := range both {
+		t.Run(string(path), func(t *testing.T) {
+			s := fixture(t)
+			connect(t, s, session, Legacy)
+			if path == Native {
+				move(t, s, offered, byTheTool(change(session, 1, Legacy, Native)))
+			}
+			want := read(t, s, session)
+			got := move(t, s, offered, byTheTool(forANewLink(session, path, want.Link)))
+			checkLink(t, got.Link)
+			if !reflect.DeepEqual(got, Changed{Path: string(path), Link: got.Link}) || got.Link == want.Link {
+				t.Fatalf("the tool's request for a new link = %+v, want the path %s with another link than %s alone", got, path, want.Link)
+			}
+			want.Link = got.Link
+			if now := read(t, s, session); !reflect.DeepEqual(now, want) {
+				t.Fatalf("Read = %+v, want %+v", now, want)
 			}
 		})
 	}

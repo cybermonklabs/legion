@@ -25,14 +25,14 @@ func (s Store) in(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) (c
 // of the tool that hung before it sent its request moves no session after the move was given up.
 //
 // A request that names in After another id than the stored path's is late and refused with
-// RefusedOtherPath. So the operator who gives the path a new id ends each request that is under way and
+// RefusedOtherPath. So a caller who gives the path a new id ends each request that is under way and
 // names one, also where nobody knows its Transfer any more. FromNone and the requests of a restore name
 // none. The new id is no change: it has no place, and the path's last use, its person and its programs
 // stay. A session on Native whose row is gone has the id of its newest change.
 //
 // While a restore of the database is not finished, only the operator's two steps of it are judged,
 // FromAny and FromNone. Over a stored word that this release does not know, such a step first stores
-// the path of the session's newest change. FromAny is the operator's alone at every time.
+// the path of the session's newest change. FromAny without an After is the operator's alone at every time.
 //
 // A change takes its time only when it holds the session's row and has its lock on the table of
 // changes. So each login that read the path before is older than that time, each login after it
@@ -219,7 +219,7 @@ func (r ChangeRequest) restores() bool { return r.From == FromAny && r.After == 
 
 func (r ChangeRequest) refusedAlone(rules Rules) *ChangeRefused {
 	restoring := rules.Offer == Restoring
-	if r.By == "" || r.From == FromAny && !r.Operator && !restoring {
+	if r.By == "" || r.restores() && !r.Operator && !restoring {
 		return &ChangeRefused{Code: RefusedNotOperator}
 	}
 	if why := r.fault(); why != "" {

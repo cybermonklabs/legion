@@ -1145,7 +1145,7 @@ Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` 
 | Request | What it does |
 | --- | --- |
 | `PUT /v1/nats/sessions/{session}/path` with `{"transfer": "<id>", "from": "legacy", "to": "native", "after": "<link>"}`, or the other way round | Moves the session. `transfer` is the move's id, 32 lower-case hex characters. `after` is the `link` of the stored path, 64 lower-case hex characters, as the move read it at its start. The same request again gets the first change again and changes nothing |
-| The same with `{"from": "any", "to": "<the present path>", "after": "<the present link>"}` | Gives the path a new `link`. Where [the cut](#the-cut-of-a-connection) is on, the connections by the old one end within 10 seconds, but not those on servers [where the broker does not look](#two-sets-of-servers). The operator's alone, and not with `restore`. A session without a path gets `no_path` |
+| The same with `{"from": "any", "to": "<the present path>", "after": "<the present link>"}` | Gives the path a new `link`. Where [the cut](#the-cut-of-a-connection) is on, the connections by the old one end within 10 seconds, but not those on servers [where the broker does not look](#two-sets-of-servers). Not with `restore`. A session without a path gets `no_path` |
 | The same with `{"from": "none", "to": "legacy"}` | Stores `legacy` for a session that has no path. A session with one keeps it |
 | The same with `{"from": "any", "to": "<path>", "transfer": "<id>", "place": <number>}`, or without the last two | Sets the path whatever is stored. The operator's alone, and only with `restore` |
 | `GET /v1/nats/sessions/{session}/path` | The path, its `link`, what the program can run (`program_paths`, which holds both for an actor, a session that acts for others), whether the stack offers `native` to this session (`offered`), and each change |
@@ -1176,14 +1176,15 @@ that was held up while another move went there and back moves no session. The an
 request shows the `link` of the change that it repeats, never the present one.
 
 **Give a session's path a new link** when the record of its move is lost and a new record is to be
-written. From then on each older request for the session is late, also one whose `transfer` nobody knows
-any more. The session's token stays good. Where the cut is on, a connection that is signed in ends within
-10 seconds, and the session signs in again with the same token. Elsewhere it notices nothing.
+written. The operator and the tool that moves sessions can each ask for it. From then on each older request
+for the session is late, also one whose `transfer` nobody knows any more. So no move of the session may be
+running: it would get `other_path`, and it could not go on under its `transfer`. The session's token stays
+good. Where the cut is on, a connection that is signed in ends within 10 seconds, and the session signs in
+again with the same token. Elsewhere it notices nothing.
 
 1. Read `path` and `link` with `GET /v1/nats/sessions/{session}/path`. A session whose `path` is `none`
    has no link, and each request to move it is refused with `no_path`.
-2. As the operator, send `{"from": "any", "to": "<path>", "after": "<link>"}` with `PUT` to the same
-   address.
+2. Send `{"from": "any", "to": "<path>", "after": "<link>"}` with `PUT` to the same address.
 3. After a 200, write the new record with the `link` of that answer. After `no_path`, go on in the same
    way, without a `link`: the path has lapsed, so no late request can name one, and the session gets a
    new one when it signs in again.

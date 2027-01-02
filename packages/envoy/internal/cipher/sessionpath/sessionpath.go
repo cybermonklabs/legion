@@ -289,7 +289,7 @@ type ChangeRefused struct {
 
 // The codes of ChangeRefused, in the order in which they are judged. While a restore is not finished,
 // RefusedTryAgain comes before each one after RefusedInvalid, and it also answers the move tool's
-// FromAny, which is RefusedNotOperator at every other time.
+// FromAny without an After, which is RefusedNotOperator at every other time.
 const (
 	RefusedNotOperator   = "not_operator"
 	RefusedInvalid       = "invalid"
