@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "model_go_case_cap")
+load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:test_pipeline.bzl", "part_of")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
@@ -66,6 +67,13 @@ go_test(
     ],
 )
 
+# keep
+go_srcs(
+    name = "formal_model_go_srcs",
+    testonly = True,
+    deps = [":proxyrules_test_shard_1"],
+)
+
 _GO_COMPARISON = model_go_case_cap("formal_model_airlock", None)
 
 # keep
@@ -82,6 +90,7 @@ with_tools_test(
         "airlock",
     ],
     data = _GO_COMPARISON.data + _TEST_DATA + [
+        ":formal_model_go_srcs",
         ":proxyrules_test_inner",
         "//:MODULE.bazel",
         "//bazel/go:test2json",

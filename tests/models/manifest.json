@@ -136,7 +136,7 @@
           "package": "./internal/cipher/proxyrules",
           "run": "^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry|TestTheLinkedCopyServesEveryThreadAndKeepsGoSignals|TestAirlockPreservesRequestBytes)$",
           "fuzz": "FuzzAirlock",
-          "tags": ["leanlink"]
+          "tags": ["leanlink", "testhooks"]
         },
         {
           "name": "profiles",
@@ -144,20 +144,21 @@
           "package": "./internal/cipher/proxyrules",
           "run": "^FuzzKindProfiles$",
           "fuzz": "FuzzKindProfiles",
-          "tags": ["leanlink"]
+          "tags": ["leanlink", "testhooks"]
         },
         {
           "name": "fixedSeeds",
           "module": "packages/envoy",
           "package": "./internal/cipher/proxyrules",
           "run": "^TestAirlockAgreesOnFixedSeeds$",
-          "tags": ["leanlink"]
+          "tags": ["leanlink", "testhooks"]
         },
         {
           "name": "readme",
           "module": "packages/envoy",
           "package": "./internal/cipher/proxyrules",
-          "run": "^(TestTheLeanREADMENamesEveryFunction|TestThePrintTableIsStrconvIsPrint)$"
+          "run": "^(TestTheLeanREADMENamesEveryFunction|TestThePrintTableIsStrconvIsPrint)$",
+          "tags": ["testhooks"]
         }
       ],
       "faults": [
@@ -422,20 +423,21 @@
           "package": "./internal/cipher/policy",
           "run": "^(FuzzEvaluate|TestTheCopysSpacesAreUnicodeIsSpace)$",
           "fuzz": "FuzzEvaluate",
-          "tags": ["leanlink"]
+          "tags": ["leanlink", "testhooks"]
         },
         {
           "name": "fixedSeeds",
           "module": "packages/envoy",
           "package": "./internal/cipher/policy",
           "run": "^TestEvaluateAgreesOnFixedSeeds$",
-          "tags": ["leanlink"]
+          "tags": ["leanlink", "testhooks"]
         },
         {
           "name": "readme",
           "module": "packages/envoy",
           "package": "./internal/cipher/policy",
-          "run": "^TestTheLeanREADMENamesEvaluatesCallTree$"
+          "run": "^TestTheLeanREADMENamesEvaluatesCallTree$",
+          "tags": ["testhooks"]
         }
       ],
       "faults": [
