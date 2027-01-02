@@ -117,8 +117,20 @@ type MergeLayer struct {
 	DirectPending  bool      `json:"direct_pending,omitempty"`
 	Parent         string    `json:"parent,omitempty"`
 	Tree           string    `json:"tree,omitempty"`
+	TestedTree     string    `json:"tested_tree,omitempty"`
 	LandedAt       time.Time `json:"landed_at,omitzero"`
 	ObservedMerged bool      `json:"observed_merged,omitempty"`
+}
+
+// MergeNotice is what a pull request's issue, or the pull request where IssueKey is empty, is owed
+// about its merge: the merge gave the default branch Tree, where the tested change gives TestedTree.
+type MergeNotice struct {
+	Merge                    int64
+	Repo                     string
+	Staging                  uuid.UUID
+	Number                   int
+	Head, IssueKey           string
+	Commit, Tree, TestedTree string
 }
 
 // MergeFailurePlan records each planned head and its progress. Posted counts resolved entries, including merged heads with no failure run ID.
@@ -148,20 +160,25 @@ func (a MergeAction) settled() bool {
 	return !a.ConfirmedAt.IsZero() || a.Action == MergeFailurePosted || a.Action == MergeDrained
 }
 
+func (a MergeAction) givesMerges() bool {
+	return !a.ConfirmedAt.IsZero() || a.Action == MergeFailurePosted && a.RefusedKind != RefusedMergedOutside
+}
+
 func (a MergeAction) top() MergeLayer { return a.Layers[len(a.Layers)-1] }
 
 func inDoubt(a MergeAction) bool {
 	return a.Request == "" && a.StackCall && a.Refused == "" && !a.settled()
 }
 
-func (a MergeAction) landingStop() string {
-	switch {
-	case a.RefusedKind == RefusedStackMergeFailed:
+func (a MergeAction) refusedByGitHub() bool {
+	return a.RefusedKind == RefusedByGitHub || a.RefusedKind == RefusedStackMergeFailed
+}
+
+func (a MergeAction) refusal() string {
+	if a.RefusedKind == RefusedStackMergeFailed {
 		return a.Refused
-	case a.RefusedKind == RefusedByGitHub && slices.ContainsFunc(a.Layers, func(l MergeLayer) bool { return !l.ObservedMerged && l.Commit == "" }):
-		return fmt.Sprintf("GitHub refused the merge of #%d: %s", a.top().Number, a.Refused)
 	}
-	return ""
+	return fmt.Sprintf("GitHub refused the merge of #%d: %s", a.top().Number, a.Refused)
 }
 
 func (a MergeAction) of(unit []Member) bool {
@@ -184,20 +201,23 @@ type LandStore interface {
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
 	JournalHeads(ctx context.Context, repo string) ([]MergeLayer, error)
 	MergedHeads(ctx context.Context, repo string, heads []string) ([]string, error)
+	MergedOnto(ctx context.Context, repo, commit string) (bool, error)
 	TopHeadMovedAfter(ctx context.Context, repo string, number int, currentHead string, cutoff time.Time) (bool, error)
 	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main string) (int64, error)
 	IntendRefusedMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main, reason string) error
 	IntentStands(ctx context.Context, id int64) error
 	LeaseStands(ctx context.Context) error
 	PostedSuccess(ctx context.Context, id int64) error
-	SetDirectMergePending(ctx context.Context, id int64, pending bool) error
+	SetDirectMergePending(ctx context.Context, id int64) error
 	RecordDirectMerge(ctx context.Context, id int64, commit string) error
 	MarkStackCall(ctx context.Context, id int64, call bool) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
 	ConfirmMerge(ctx context.Context, id int64, layers []MergeLayer, found bool) error
-	ConfirmMergeAndStop(ctx context.Context, repo string, staging uuid.UUID, id int64, layers []MergeLayer, reason string) error
 	RefuseMerge(ctx context.Context, id int64, kind, reason string) error
 	RecordLayerMerges(ctx context.Context, id int64, layers []MergeLayer) error
+	RecordTestedTrees(ctx context.Context, id int64, layers []MergeLayer) error
+	UncomparedStagings(ctx context.Context, repo string) ([]uuid.UUID, error)
+	UntoldMerges(ctx context.Context, repo string, limit int) ([]MergeNotice, error)
 	PlanFailure(ctx context.Context, id int64, layers []MergeLayer, reason string) (MergeAction, error)
 	SetFailurePostAttempt(ctx context.Context, id int64, index int, at *time.Time) error
 	AcknowledgeFailurePost(ctx context.Context, id int64, index int, runID int64) error
@@ -206,6 +226,7 @@ type LandStore interface {
 	Drained(ctx context.Context, repo, drainID string) (bool, error)
 	JournalDrained(ctx context.Context, repo, drainID string) error
 	LandingFailure(context.Context, string, uuid.UUID) (string, error)
+	SetLandingWait(context.Context, string, uuid.UUID, *LandingHold) error
 	// FailLanding stops a landing and records the departures that end it in one durable write.
 	FailLanding(context.Context, string, uuid.UUID, string, ...StagingLeft) error
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
@@ -215,8 +236,6 @@ type LandStore interface {
 	// RecordLandingDeparture records each departure from a landing in one transaction, so a
 	// member and the stack layers above it leave together or not at all.
 	RecordLandingDeparture(context.Context, ...StagingLeft) error
-	// LandingDepartures is, by number, the head of each member that left staging's landing alone
-	// (proveGroupTargets), also after the landing fails.
 	LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error)
-	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)
+	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bound bool, changed []int, err error)
 }

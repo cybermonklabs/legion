@@ -26,7 +26,7 @@ const usageText = `usage: envoy-infra render {nats-start-script|webhook-listener
                         per variable in the container's order; the secrets ECS injects are not printed
   metric-filters        a component's log metric filters (aws:NatsService's, aws:WebhookListener's or
                         aws:Dispatch's) as a JSON array: each one's logicalName, pattern, metricName
-                        and metricNamespace
+                        and metricNamespace, and the dimensions of one that counts under dimensions
 
 Each flag's help names the component input it sets, and a value the component refuses is refused
 here, naming the flag. "envoy-infra render <subcommand> --help" lists a subcommand's flags. Exit
