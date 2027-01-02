@@ -3582,6 +3582,7 @@ Two writes of a registration are outside that budget.
 Its known-session record write has a bound of its own of one second, so it ends within 4.5 s (`knownRecordWriteTimeout`, `answerRegistration`).
 The last check that the registration's admission still stands, a read of the bucket's leader, has one second of its own too, and ends within the same 4.5 s on the unchanged path and on the full one (`leaderHoldsAdmissionWithinBound`).
 The put of its presence record comes last, with 400 ms of its own that end 4.75 s after the registration began at the latest (`presenceCallTimeout`, `presenceWriteAfterBudget`), so a registration answers within 4.75 s.
+A heartbeat after a loss of the leases puts that record once more, before it claims the session's roles again (`claimAfterLoss`), with the same 400 ms beside the second that it has for the claims.
 The delete of a stopped process's presence record is outside the budget too, with the same 400 ms of its own (`presenceWriter.stopped`).
 Two gaps can add to each: each read of the connection's state made once a bound has ended can add up to 100 ms (`ConnLockWait`), and a send or subscribe that meets a handshake begun just after its read waits for that attempt.
 A first attempt of the known-session record write that no answer settled, one that ran out of its second or lost its connection, is

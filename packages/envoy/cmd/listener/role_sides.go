@@ -182,6 +182,7 @@ type roleSides struct {
 	stores roleStores
 
 	emptied  sync.Map
+	leased   sync.Map
 	cameBack func()
 }
 

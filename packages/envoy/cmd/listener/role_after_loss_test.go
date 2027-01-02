@@ -70,23 +70,25 @@ func TestAHeartbeatClaimsItsRoleAgainOnlyAfterANotedLossAndOnlyWhereNobodyHeldIt
 		lost  time.Duration
 		since func(t *testing.T, rig *sidesRig, other string)
 		holds string
+
+		asksAgain bool
 	}{
-		{"a minute after the loss", time.Minute, nil, sidesHolder},
-		{"an hour before the 72 hours are over", rolelease.CopyAge - time.Hour, nil, sidesHolder},
-		{"an hour after the 72 hours", rolelease.CopyAge + time.Hour, nil, ""},
-		{"after a loss that nobody noted", 0, nil, ""},
-		{"while another session holds the role", time.Minute, takes, sidesOther},
+		{"a minute after the loss", time.Minute, nil, sidesHolder, false},
+		{"an hour before the 72 hours are over", rolelease.CopyAge - time.Hour, nil, sidesHolder, false},
+		{"an hour after the 72 hours", rolelease.CopyAge + time.Hour, nil, "", false},
+		{"after a loss that nobody noted", 0, nil, "", false},
+		{"while another session holds the role", time.Minute, takes, sidesOther, false},
 		{"after another session has held the role", time.Minute, func(t *testing.T, rig *sidesRig, other string) {
 			takes(t, rig, other)
 			requireStatus(t, rig.release(t, other, sidesOther, "epoch-1", sidesRole), http.StatusOK, "the other session's release")
-		}, ""},
+		}, "", false},
 		{"while a session that it may not see holds the role", time.Minute, func(t *testing.T, rig *sidesRig, _ string) {
 			rig.takes(t, rig.register(t, hidden, "epoch-1", "PRIV"), hidden, sidesRole)
 			rig.makePrivate(t, "PRIV")
-		}, hidden},
+		}, hidden, true},
 		{"as another session claims the role", time.Minute, func(t *testing.T, rig *sidesRig, _ string) {
 			rig.atCall(2, func() { rig.claimsDirectly(t, sidesOther, sidesRole) })
-		}, sidesOther},
+		}, sidesOther, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -106,9 +108,14 @@ func TestAHeartbeatClaimsItsRoleAgainOnlyAfterANotedLossAndOnlyWhereNobodyHeldIt
 			if held.session != row.holds || row.holds == sidesHolder && (held.process != "epoch-1" || held.epoch <= before) {
 				t.Errorf("after the heartbeat the lease is %+v, want the holder %q, and for the session itself its process with an epoch after %d\n%s", held, row.holds, before, rig.serviceLogs)
 			}
-			requireStatus(t, rig.beats(t, token, before), http.StatusOK, "the next heartbeat")
+			asked := false
+			rig.atCall(1, func() { asked = true })
+			requireNamesItsRole(t, rig.beats(t, token, before), "after that, "+row.name)
 			if again := rig.storedHolder(t, sidesRole); again != held {
 				t.Errorf("after the next heartbeat the lease is %+v, want it as before, %+v", again, held)
+			}
+			if asked != row.asksAgain {
+				t.Errorf("the next heartbeat asks the role service about the lease: %t, want %t", asked, row.asksAgain)
 			}
 		})
 	}
@@ -130,6 +137,30 @@ func TestAHeartbeatRightAfterALossLeavesTheRoleToTheNextOne(t *testing.T) {
 	requireNamesItsRole(t, rig.beats(t, token, before), "31 seconds later")
 	if held := rig.storedHolder(t, sidesRole); held.session != sidesHolder {
 		t.Errorf("31 seconds later the lease is %+v, want %s\n%s", held, sidesHolder, rig.serviceLogs)
+	}
+}
+
+func TestALeaseFromBeforeTheLossDoesNotEndTheQuestionsAboutItsRole(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	before := rig.takes(t, token, sidesHolder, sidesRole)
+	noted := time.Now().Add(time.Second)
+	rest := onService()
+	rest.LeasesLostAt = noted
+	rig.serve(t, onListener(sidesSmall), rest)
+	asked := false
+	restore := rig.atCall(1, func() { asked = true })
+	requireNamesItsRole(t, rig.beats(t, token, before), "while the old lease can still be read")
+	restore()
+	if !asked {
+		t.Fatal("UNKNOWN: the heartbeat asked nothing about the old lease, so this tests nothing")
+	}
+	rig.losesTheLease(t, noted)
+	rig.serviceOnAClock(t)(32 * time.Second)
+	requireNamesItsRole(t, rig.beats(t, token, before), "once the old lease is gone")
+	if held := rig.storedHolder(t, sidesRole); held.session != sidesHolder || held.epoch <= before {
+		t.Errorf("once the old lease is gone the lease is %+v, want %s with an epoch after %d\n%s", held, sidesHolder, before, rig.serviceLogs)
 	}
 }
 

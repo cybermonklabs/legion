@@ -4633,7 +4633,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It goes by the session's own registration and never by its copy of the claims, which can name a holder from before the role's group moved to the service.
   It claims only a role of which the service knows no lease: a lease without a holder says that somebody has held the role since the loss.
   The claim names the epoch of no holder, so it takes the role from nobody who comes between the question and the claim.
-  The heartbeat succeeds without the claim too, and the next one tries again, so the listener spends at most a second of it on all of the session's roles together.
+  The heartbeat succeeds without the claim too, and the next one tries again, so the listener spends at most a second of it on all of the session's roles together, in a new order each time.
+  It ends after 72 hours because a released lease is deleted then (`rolelease.TidyLease`), and until then a role without a lease has had no holder since the loss.
+  A role that has had a lease since the loss is asked about once (`leasedSince`).
   The client never hears the new epoch and goes on stating the one from before the loss.
   So a release that states an epoch from before the noted loss counts for the lease that the same process of the session holds now.
   A process that has claimed the role again itself states the newer epoch, and it ends its open releases before it claims.
