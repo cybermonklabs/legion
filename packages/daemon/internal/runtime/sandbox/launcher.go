@@ -586,12 +586,6 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 			command.ResumeSessionID = l.spec.ResumeSessionID
 		}
 	}
-	if l.recorded != nil {
-		// The recorded start names its session by the expectation alone: the launcher compares it
-		// with the ID agent-start handed it, and the frame carries no resume of its own.
-		command.Recorded = l.recorded
-		command.ResumeFile, command.ResumeSession, command.ResumeSessionID = "", "", ""
-	}
 	return command
 }
 

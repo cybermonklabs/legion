@@ -53,9 +53,6 @@ func roleNamespaceAttr(microVM bool) (*syscall.SysProcAttr, error) {
 }
 
 func roleInit(stop context.Context, cfg RoleInitConfig) error {
-	if cfg.ReportFD != 0 {
-		syscall.CloseOnExec(cfg.ReportFD)
-	}
 	if err := requireLaunched("role-init", cfg.MicroVM); err != nil {
 		return err
 	}
@@ -636,32 +633,19 @@ func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
 }
 
 func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signal) error {
-	argv, env := cfg.Argv, shimwire.WithoutEnv(os.Environ(), launchChainNames()...)
-	var report *os.File
-	if cfg.ReportFD != 0 {
-		report = os.NewFile(uintptr(cfg.ReportFD), "launch-report")
-		argv, env = withShimFlags(argv, launchReportFlag(shimReportFD)), shimwire.WithoutReserved(env)
-	}
+	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
+	cmd.Env = os.Environ()
 	if cfg.Preloads {
-		env = shimwire.PreloadedAgentEnv(env, nil, os.Getpid())
+		cmd.Env = shimwire.PreloadedAgentEnv(cmd.Env, nil, os.Getpid())
 	}
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Env = env
 	cmd.Stdin = os.Stdin
 	cmd.Stdout, cmd.Stderr = cfg.Stdout, cfg.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
-	if report != nil {
-		cmd.ExtraFiles = []*os.File{report}
-	}
 	enterRoleUserNamespace(0)(cmd.SysProcAttr)
 	dropped := make(chan os.Signal, len(roleInitDropped))
 	signal.Notify(dropped, roleInitDropped...)
 	defer signal.Stop(dropped)
-	err := cmd.Start()
-	if report != nil {
-		_ = report.Close()
-	}
-	if err != nil {
+	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("role-init: start the role's shim: %w", err)
 	}
 	ended := make(chan struct{})
