@@ -39,12 +39,17 @@ const (
 	searchAuthorMax = 320
 )
 
+const SearchMessageKindName = "message"
+
 func parseSearchKinds(values []string) (searchkit.SearchKinds, bool) {
 	if len(values) == 0 {
 		return 0, true
 	}
 	var asked searchkit.SearchKinds
 	for _, value := range values {
+		if value == SearchMessageKindName {
+			value = searchkit.SearchIndexedKinds[searchkit.SearchCommentKind]
+		}
 		index := slices.Index(searchkit.SearchIndexedKinds[:], value)
 		if index < 0 {
 			return 0, false
@@ -181,7 +186,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	kinds, known := parseSearchKinds(query["kind"])
 	if !known {
-		core.WriteError(w, r, apicode.InvalidQuery, "kind must be one of "+strings.Join(searchkit.SearchIndexedKinds[:], ", "))
+		core.WriteError(w, r, apicode.InvalidQuery, "kind must be one of "+strings.Join(searchkit.SearchIndexedKinds[:], ", ")+", "+SearchMessageKindName)
 		return
 	}
 

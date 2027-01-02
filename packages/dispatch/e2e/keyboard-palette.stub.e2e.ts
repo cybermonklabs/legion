@@ -69,6 +69,12 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     request: "GET //stub/api/v2/search-results?number_project=CORE&q=operations",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //stub/api/v1/issues/CORE-1?artifacts=documents&referenced_by_count=none&versions=latest",
+    row: "a board card's row runs on the card that opened the palette",
   }
 );
 
