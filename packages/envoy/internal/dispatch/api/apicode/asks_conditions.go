@@ -82,6 +82,7 @@ var (
 	FollowerSessionBlank    = Condition{"follower session blank"}
 	FollowerSessionNotToken = Condition{"trimmed follower session ID is not one literal notification address token"}
 	FollowerSessionTooLong  = Condition{"new follower's session ID over the longest one the server stores"}
+	FollowerUnreached       = Condition{"new follower that what its limited writer says does not reach"}
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 

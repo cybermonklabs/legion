@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type RetroOutcome string
@@ -332,6 +334,39 @@ func (s *Postgres) OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string
 func (s *Postgres) OpenRetrosOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]RunRetro, error) {
 	return queryRunRetros(ctx, tx, fmt.Sprintf("read the open retros of %s", issue),
 		taskRetroRead+` where l.issue = $1 and l.ended_at is null order by l.generation, l.task`, issue)
+}
+
+// FailedRetroAgent is the agent of an open retro whose claim is stored failed, as an exhausted claim is stored too.
+type FailedRetroAgent struct {
+	Issue string
+	Agent claim.Token
+	Role  claim.Role
+}
+
+// FailedRetroAgents reads the agents of the project's open retros whose claims are stored failed.
+func (s *Postgres) FailedRetroAgents(ctx context.Context, tx pgx.Tx, project string) ([]FailedRetroAgent, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select distinct l.issue, l.agent, c.role from retro_lifecycles l join claims c on c.token = l.agent
+		where c.project = $1 and l.opened_at is not null and l.ended_at is null and c.state = $2 order by l.issue, l.agent`,
+		project, string(supervise.StateFailed))
+	if err != nil {
+		return nil, fmt.Errorf("read the failed agents of the open retros of project %s: %w", project, err)
+	}
+	defer rows.Close()
+	var agents []FailedRetroAgent
+	for rows.Next() {
+		var agent FailedRetroAgent
+		if err := rows.Scan(&agent.Issue, &agent.Agent, &agent.Role); err != nil {
+			return nil, fmt.Errorf("read the failed agents of the open retros of project %s: %w", project, err)
+		}
+		agents = append(agents, agent)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the failed agents of the open retros of project %s: %w", project, err)
+	}
+	return agents, nil
 }
 
 func (s *Postgres) OpenRetrosOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]RunRetro, error) {
