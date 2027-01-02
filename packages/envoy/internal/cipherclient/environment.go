@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -176,6 +177,29 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 		return nil, fmt.Errorf("%s names no identity this machine can prove; it takes %s, %s, %s, %s, %s or %s",
 			IdentityVar, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions, IdentityAWS)
 	}
+}
+
+// NewMachineClient trades the identity that the environment names for a login of one session.
+func NewMachineClient(getenv func(string) string, session string) (*Client, error) {
+	subject, err := MachineIdentity(getenv)
+	if err != nil {
+		return nil, err
+	}
+	if subject == nil {
+		return nil, fmt.Errorf("%s names no identity, so the agent has no login at Envoy", IdentityVar)
+	}
+	projects, err := TradeProjects(getenv)
+	if err != nil {
+		return nil, err
+	}
+	key, err := MachineKey(getenv)
+	if err != nil {
+		return nil, err
+	}
+	return New(Config{
+		BrokerURL: cipheraddr.New(getenv(BrokerURLVar)), Key: key, Subject: subject, Session: session,
+		Projects: projects, NoLauncherCredential: true, HTTP: HTTPClient(),
+	})
 }
 
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
