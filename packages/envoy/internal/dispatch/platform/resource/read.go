@@ -6,14 +6,15 @@ import (
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Rows are all the rows of a list in SQL. From is the statement from its from to the end of its where, with
-// its Arguments, and names the columns of the list's order. Select is the select before it, whose row Scan
-// reads with one Scan of all its columns.
+// its Arguments, and names the columns of the list's order. Select is the select before it. Scan gets a row of
+// Select's columns alone, and reads it with the row's Scan.
 type Rows[T any] struct {
 	Select, From string
 	Arguments    []any
@@ -33,6 +34,22 @@ type rowBeforePlace struct {
 func (r rowBeforePlace) Scan(columns ...any) error {
 	return r.CollectableRow.Scan(slices.Concat(columns, []any{r.place})...)
 }
+
+func (r rowBeforePlace) FieldDescriptions() []pgconn.FieldDescription {
+	return withoutLast(r.CollectableRow.FieldDescriptions())
+}
+
+func (r rowBeforePlace) RawValues() [][]byte { return withoutLast(r.CollectableRow.RawValues()) }
+
+func (r rowBeforePlace) Values() ([]any, error) {
+	values, err := r.CollectableRow.Values()
+	if err != nil {
+		return nil, err
+	}
+	return withoutLast(values), nil
+}
+
+func withoutLast[T any](columns []T) []T { return columns[:len(columns)-1] }
 
 // Read answers the rows of page, the address of the next page, and the number of all rows. Its two
 // statements agree where q is one snapshot.
