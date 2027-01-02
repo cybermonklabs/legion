@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -108,7 +109,8 @@ func (s *Server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCollaborators, error) {
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+	pool := s.StoreOf(ctx).Pool
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return issueCollaborators{}, err
 	}
@@ -125,7 +127,9 @@ func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 			tallyOf(people, login).add(reasonAssignee, nil)
 		}
 	}
-	if err := tallyCollaboratorEvents(ctx, tx, key, people, sessions, held); err != nil {
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerReadsIssueActors, func(q store.Queryer) error {
+		return tallyCollaboratorEvents(ctx, q, key, people, sessions, held)
+	}); err != nil {
 		return issueCollaborators{}, err
 	}
 	stored, _, err := legionkit.ReadIssueRoleHolderSet(ctx, tx, key)
@@ -136,10 +140,10 @@ func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 	if err := tx.Commit(ctx); err != nil {
 		return issueCollaborators{}, err
 	}
-	if err := s.leaveOutHiddenHolders(ctx, held); err != nil {
+	if err := s.leaveOutHiddenHolders(ctx, pool, held); err != nil {
 		return issueCollaborators{}, err
 	}
-	agents, err := s.collaboratorAgents(ctx, sessions, roleHolderAgentsOf(key, held))
+	agents, err := s.collaboratorAgents(ctx, pool, sessions, roleHolderAgentsOf(key, held))
 	if err != nil {
 		return issueCollaborators{}, err
 	}
@@ -152,7 +156,7 @@ func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 }
 
 func tallyCollaboratorEvents(
-	ctx context.Context, q core.Queryer, key string, people, sessions map[string]*collaboratorTally, held collaboratorRoleHolders,
+	ctx context.Context, q store.Queryer, key string, people, sessions map[string]*collaboratorTally, held collaboratorRoleHolders,
 ) error {
 	rows, err := q.Query(ctx, `
 		select coalesce(actor->>'kind', ''), coalesce(actor->>'id', ''), type, max(created_at),
@@ -244,12 +248,12 @@ func (held collaboratorRoleHolders) keep(pair issuekit.IssueRoleHolder, at time.
 	held[pair] = record
 }
 
-func (s *Server) leaveOutHiddenHolders(ctx context.Context, held collaboratorRoleHolders) error {
+func (s *Server) leaveOutHiddenHolders(ctx context.Context, q core.Queryer, held collaboratorRoleHolders) error {
 	sessions := make([]string, 0, len(held))
 	for pair := range held {
 		sessions = append(sessions, pair.Session)
 	}
-	hidden, err := s.SessionHidden(ctx, s.Deps.Store.Pool, sessions)
+	hidden, err := s.SessionHidden(ctx, q, sessions)
 	if err != nil {
 		return fmt.Errorf("read which role holders the caller sees: %w", err)
 	}
@@ -301,7 +305,7 @@ func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaborator
 }
 
 func (s *Server) collaboratorAgents(
-	ctx context.Context, sessions map[string]*collaboratorTally, roleHolderAgents []collaboratorLegionAgent,
+	ctx context.Context, q core.Queryer, sessions map[string]*collaboratorTally, roleHolderAgents []collaboratorLegionAgent,
 ) ([]CollaboratorAgent, error) {
 	chosen := make(map[string]int, len(roleHolderAgents))
 	for index, entry := range roleHolderAgents {
@@ -340,8 +344,11 @@ func (s *Server) collaboratorAgents(
 	for index, agent := range agents {
 		ids[index] = agent.SessionID
 	}
-	titles, err := s.SeenSessionTitles(ctx, s.Deps.Store.Pool, ids)
-	if err != nil {
+	var titles map[string]string
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsIssueActors, func(q store.Queryer) (err error) {
+		titles, err = s.SeenSessionTitles(ctx, q, ids)
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("resolve collaborator titles: %w", err)
 	}
 	for index := range agents {

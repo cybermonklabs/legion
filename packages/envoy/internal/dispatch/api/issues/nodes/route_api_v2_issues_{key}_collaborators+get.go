@@ -5,14 +5,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/collaborators", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/collaborators"),
+		Sight: routing.SightPath, OnRequestPool: true,
+		OwnerRules: []ownerrule.Rule{store.OwnerReadsIssueActors},
+		Read:       s.DeclaredRead("GET /api/v1/issues/{key}/collaborators"),
 		Description: "Everyone who worked an issue, running or not, one row each: a person is the " +
 			"assignee or anyone who claimed it, posted a comment, message, ask or document version on it or its " +
 			"documents, or answered one of its asks, newest first; an agent session " +
