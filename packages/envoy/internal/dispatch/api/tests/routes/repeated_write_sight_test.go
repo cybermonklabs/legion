@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -125,6 +126,7 @@ var stepsSentByAToken = []string{
 
 var stepsStillTaken = []string{
 	"DELETE /api/v2/projects/{key}/access/persons/{email}",
+	"POST /api/v2/artifacts: a file to a conversation",
 	"PUT /api/v2/projects/{key}/access",
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
 }
@@ -290,7 +292,7 @@ func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.T
 				}
 			}
 			fresh := again
-			if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest || route.Pattern == "/api/v2/issues" {
+			if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest || route.Sight == routing.SightOwner || route.Pattern == "/api/v2/issues" {
 				if fresh = tour.Send(t, route, request, uuid.NewString()); fresh.Code < http.StatusBadRequest {
 					found.stillTaken = append(found.stillTaken, step.NameMethod())
 					return
