@@ -35,8 +35,9 @@ var WorkStates = []string{"model", "tool_work", "unknown_tool_kind", "unknown_as
 // span whose agents count as at work now. Through is the newest time the store wrote a row the
 // answer used, or null when it used none. MissingHours holds the start of each hour of the chart
 // that the store refused to give even alone (ErrHoursTooLarge): that hour is null in every Agents
-// list, and each other figure counts only the hours the store gave. Scope holds the figures of the
-// whole scope.
+// list, and each other figure counts only the hours the store gave: a page draws a gap at such an
+// hour, never a 0, and says beside each other figure how many hours it leaves out. Scope holds the
+// figures of the whole scope.
 type HoursPage struct {
 	HourMs       int64       `json:"hour_ms"`
 	FirstHour    time.Time   `json:"first_hour"`
