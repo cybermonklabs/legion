@@ -15,7 +15,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -258,19 +257,19 @@ func (r *trsRig) seed() {
 func (r *trsRig) start() {
 	t := r.t
 	t.Helper()
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
-		quietLogger(), workflowtest.Core)
-	w := &workflowRuntime{pool: r.pool, bootStore: r.st, dispatch: r.client, dispatchProject: "LEGION", projectID: "legion", records: r.records,
-		engine: engine, outbox: r.runner, log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, r.client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := config.Config{Project: "LEGION", AdmissionCap: 1}
+	engine, admission, _ := composeWorkflow(r.records, cfg, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, workflowtest.Core, time.Now, quietLogger())
 	life, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	r.admitted = admit.Handlers(r.records, "LEGION", engine, admit.New(r.records, engine, 1, "LEGION", quietLogger()))
-	queue.life, queue.lifecycleHandlers = life, r.admitted
-	w.taskIssues = queue
+	w := &workflowRuntime{pool: r.pool, bootStore: r.st, dispatch: r.client, dispatchProject: "LEGION", projectID: "legion", records: r.records,
+		engine: engine, admission: admission, outbox: r.runner, log: quietLogger(), now: time.Now, life: life}
+	if err := w.configureTaskWorkflow(cfg, r.client); err != nil {
+		t.Fatal(err)
+	}
+	close(w.taskReady)
+	queue := w.taskIssues
+	r.admitted = queue.lifecycleHandlers
 	r.w, r.queue, r.halt = w, queue, cancel
 }
 
