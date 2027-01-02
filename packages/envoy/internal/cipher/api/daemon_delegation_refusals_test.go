@@ -269,7 +269,10 @@ func TestDaemonDelegationRefusals(t *testing.T) {
 		requireDelegationRefusal(t, f.Broker, capture, baseURL, f.Daemon.Key,
 			ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken), "invalid_grant", "DELEGATION_SUBJECT_PROJECT_MISMATCH",
 			ciphertest.DelegationDaemonSession, "person")
-		response := ciphertest.TokenForm(t, f.Broker.DelegationReplica(t, ciphertest.DelegationAccounts, ciphertest.WithExchangeFromRoles()), f.Daemon.Key,
+		same := strings.Replace(ciphertest.DelegationAccounts,
+			ciphertest.DelegationAccount+"=ACME="+ciphertest.DelegationPerson,
+			ciphertest.DelegationAccount+"=ACME="+ciphertest.DelegationDaemonPerson, 1)
+		response := ciphertest.TokenForm(t, f.Broker.DelegationReplica(t, same, ciphertest.WithExchangeFromRoles()), f.Daemon.Key,
 			ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken))
 		requireDaemonDelegationToken(t, response)
 	})
