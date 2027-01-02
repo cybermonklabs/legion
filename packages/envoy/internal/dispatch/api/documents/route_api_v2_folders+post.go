@@ -22,9 +22,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"parent_id that no live folder of the issue has, 409 ISSUE_CLOSED for a closed issue.", folderNameMax, folderDepthMax),
 		Handler:  (&Server{Server: s}).createFolderV2,
 		Resource: "folders", Kind: routing.KindCollection, Key: "{id}",
-		Body:     routing.RequestBody{Kind: routing.BodyJSON, Type: createFolderInput{}},
-		Shape:    core.RouteShape{Status: http.StatusCreated, Response: FolderV2{}},
-		Scope:    routing.ScopeProjectInBody,
-		Refusals: folderCreatedRefusals,
+		Body:       routing.RequestBody{Kind: routing.BodyJSON, Type: createFolderInput{}},
+		Shape:      core.RouteShape{Status: http.StatusCreated, Response: FolderV2{}},
+		Scope:      routing.ScopeProjectInBody,
+		KeptAnswer: routing.KeptIssueKey,
+		Refusals:   folderCreatedRefusals,
 	}
 })

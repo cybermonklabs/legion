@@ -32,14 +32,15 @@ const recordIssueOn = " and p.key = t.payload ->> 'issue'"
 
 var judgedEventTypes = []string{
 	"access_group.changed", "architecture.sync_failed", "architecture.synced", "artifact.approved",
-	"artifact.changes_requested", "artifact.created", "artifact.human_edited", "artifact.removed", "artifact.renamed",
+	"artifact.changes_requested", "artifact.created", "artifact.human_edited", "artifact.placed", "artifact.removed", "artifact.renamed",
 	"artifact.restored", "artifact.version", "ask.anchor_refreshed", "ask.answered", "ask.asked_of", "ask.edited",
 	"ask.follower_added", "ask.follower_removed", "ask.handed_back", "ask.opened", "ask.resolved", "ask.rewrite_failed",
 	"ask.rewriting", "block.invalid", "block.repaired", "check.state_changed", "check_in.changed", "check_in.reminded",
 	"child.added", "child.removed",
 	"child.status", "comment.accepted", "comment.anchor_refreshed", "comment.answered", "comment.created", "comment.deleted",
 	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "comment.withdrawn", "controller.feed", "decision.kept",
-	"deploy.recorded", "deploy.written", "document.retired", "github_repository.invalidated", "handoff.recorded",
+	"deploy.recorded", "deploy.written", "document.retired", "folder.created", "folder.moved", "folder.removed", "folder.renamed",
+	"github_repository.invalidated", "handoff.recorded",
 	"issue.claimed", "issue.closed", "issue.created", "issue.deployed", "issue.eligibility_changed",
 	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released", "issue.role_failed",
 	"issue.role_holders_changed", "issue.stopped", "issue.updated", "merge_bot.group_recorded",

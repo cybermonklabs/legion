@@ -11,7 +11,7 @@ var commentActTypes = []string{"comment.accepted", "comment.withdrawn"}
 var commentActTables = []string{"comment_acceptances", "comment_send_request_keys", "user_agent_comment_thread_dismissed"}
 
 func judgedBeforeCommentActs() []string {
-	return slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool { return slices.Contains(commentActTypes, kind) })
+	return slices.DeleteFunc(judgedBeforeFolderEvents(), func(kind string) bool { return slices.Contains(commentActTypes, kind) })
 }
 
 // placeCommentActs gives commentActTables the keys of their comment, and the events commentActTypes those of their comment
