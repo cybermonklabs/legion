@@ -78,7 +78,7 @@ grep -qxF '          persistentVolumeClaim: {claimName: one-dump, readOnly: true
   fail "the restore Job does not mount the claim alone, read-only: $doc"
 claim_run=$(cat "$fake/restore-runs")
 # shellcheck disable=SC2016 # the restore pod's sh variables, as the recorded script holds them
-[[ $claim_run == *'/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -jobs "$3" -manifest-sha256 "$4"'"$old_flags"* && $claim_run == *" sh /dump scrubbed-1 4 $sealed_sum"* ]] ||
+[[ $claim_run == *'/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -jobs "$3" -dump-manifest-sha256 "$4"'"$old_flags"* && $claim_run == *" sh /dump scrubbed-1 4 $sealed_sum"* ]] ||
   fail "loadgen restore did not get the claim's root, the dump's name, the manifest's SHA-256 and the exception: $claim_run"
 jq -e '.restore | .claim == "one-dump" and has("bucket") == false and .dump_prefix == "scrubbed-1" and .scrubbed_dump == {dump_prefix: "scrubbed-1"} and .copy_id == "copy-20261219T030000Z"' \
   "$run_dir/state.json" >/dev/null || fail "state.json does not record the claim, the scrubbed dump and the copy id that the database holds: $(jq -c .restore "$run_dir/state.json")"

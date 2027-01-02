@@ -17,7 +17,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const dumpArchivePart = "dispatch.pgdump"
+const (
+	dumpArchivePart = "dispatch.pgdump"
+	dumpSourcePart  = "restore-source.sql"
+)
 
 var dumpMasks = map[string]string{
 	"agent_read_tokens.token_hash":     `sha256(convert_to('dispatch-copy:' || id::text, 'UTF8'))`,
@@ -106,7 +109,7 @@ func checkSeedToDump(ctx context.Context, tx pgx.Tx) error {
 }
 
 // checkCopyToDump wants the title check's row beside the finished scrub: a scrubbed copy without one
-// can still hold production's session titles (copyScrubOnlyPrivacy).
+// can still hold production's session titles.
 func checkCopyToDump(ctx context.Context, tx pgx.Tx) (copySource, dumpCopy, error) {
 	refuse := func(err error) (copySource, dumpCopy, error) { return copySource{}, dumpCopy{}, err }
 	src, restored, err := readRestoreSource(ctx, tx)
@@ -243,6 +246,9 @@ func writeDump(ctx context.Context, dsn string, opts dumpOptions, logger *log.Lo
 		logger.Printf("wrote part %s", part)
 		return nil
 	}
+	if opts.OfCopy {
+		exclude = append(exclude, "--exclude-table-data="+restoreSourceSchema+".source")
+	}
 	if err := pgDump(dumpArchivePart, append(exclude, "--format=custom", "--compress=zstd:1")...); err != nil {
 		return err
 	}
@@ -252,6 +258,13 @@ func writeDump(ctx context.Context, dsn string, opts dumpOptions, logger *log.Lo
 		}
 	}
 	load := []dumpLoadStep{{Part: "masked-pre-data.sql"}, {Part: dumpArchivePart, Section: "pre-data"}, {Part: dumpArchivePart, Section: "data"}}
+	if opts.OfCopy {
+		if err := writeDumpSource(ctx, tx, opts.Dir); err != nil {
+			return err
+		}
+		logger.Printf("wrote part %s", dumpSourcePart)
+		load = append(load, dumpLoadStep{Part: dumpSourcePart})
+	}
 	if err := os.Mkdir(filepath.Join(opts.Dir, "masked-rows"), 0o755); err != nil {
 		return err
 	}
@@ -288,6 +301,27 @@ func writeMaskedDumpRows(ctx context.Context, tx pgx.Tx, dir, table string) (dum
 	return step, nil
 }
 
+// writeDumpSource writes the record of the copy's source without the column projects beside it, which
+// names every project of production's dump, those too that the scrub renamed everywhere else.
+func writeDumpSource(ctx context.Context, tx pgx.Tx, dir string) error {
+	f, err := os.Create(filepath.Join(dir, dumpSourcePart))
+	if err != nil {
+		return err
+	}
+	const table = restoreSourceSchema + ".source (record)"
+	_, err = f.WriteString("copy " + table + " from stdin;\n")
+	if err == nil {
+		_, err = tx.Conn().PgConn().CopyTo(ctx, f, "copy "+table+" to stdout")
+	}
+	if err == nil {
+		_, err = f.WriteString("\\.\n")
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
+		return fmt.Errorf("write the record of the copy's source: %w", err)
+	}
+	return nil
+}
+
 func writeDumpManifest(dir string, snapshot, started time.Time, source dumpSource, release dumpRelease, load []dumpLoadStep) error {
 	m := dumpManifest{
 		Format: new(restoreFormat), SnapshotTime: snapshot.UTC().Format(time.RFC3339Nano), StartedAt: started.UTC().Format(time.RFC3339Nano),
@@ -319,7 +353,9 @@ that the restore records the copy's source as one.
 
 With -of-copy it dumps a copy that loadgen copy -scrub-only scrubbed, so that each database restored
 from the dump is only multiplied. The dump holds the whole database, with the source that the first
-restore recorded and the copy's progress. The manifest names the copy (source.copy): its id, the
+restore recorded and the copy's progress. It leaves out the column projects beside that source, which
+names every project of production's dump, private ones too; the restore of this dump writes it anew
+from the scrubbed projects. The manifest names the copy (source.copy): its id, the
 digests of the rules, the seed and the private projects of its scrub, its image_migrated,
 write_display_trees and file_search, and when its scrub and its title check ended. Its snapshot_time
 is that of the dump of production the copy was restored from, not the time of this dump. Before it

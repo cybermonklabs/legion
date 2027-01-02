@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -204,9 +205,8 @@ func readDumpManifest(dir, wantSHA256 string) (*dumpManifest, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	sum := sha256.Sum256(raw)
-	if held := hex.EncodeToString(sum[:]); wantSHA256 != "" && held != wantSHA256 {
-		return nil, nil, fmt.Errorf("%s in %s has SHA-256 %s, and -manifest-sha256 names %s, so this is not the dump that was asked for: nothing was loaded; give the directory of the dump whose %s has that hash", restoreManifestFile, dir, held, wantSHA256, restoreManifestFile)
+	if held := sha256Hex(raw); wantSHA256 != "" && held != wantSHA256 {
+		return nil, nil, fmt.Errorf("%s in %s has SHA-256 %s, and -dump-manifest-sha256 names %s, so this is not the dump that was asked for: nothing was loaded; give the directory of the dump whose %s has that hash", restoreManifestFile, dir, held, wantSHA256, restoreManifestFile)
 	}
 	var m dumpManifest
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -572,7 +572,10 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	if err := m.checkCopyRules(); err != nil {
 		return copySource{}, err
 	}
-	logger.Printf("the dump's snapshot is at %s; the restore starts at %s",
+	if m.Source.Seed && opts.AcceptPrivate != nil {
+		return copySource{}, fmt.Errorf("-%s goes with production's data alone, and %s says that the dump's source is a seed (source.seed), whose projects are made up: leave the flag out", acceptPrivateFlag, restoreManifestFile)
+	}
+	logger.Printf("the dump's snapshot is at %s; the restore, which starts the copy's build, starts at %s",
 		m.snapshot.Format(time.RFC3339Nano), opts.Start.UTC().Format(time.RFC3339Nano))
 	source := copySource{SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC()}
 	if err := source.checkFresh(opts.Accept); err != nil {
@@ -667,25 +670,25 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	if _, err := conn.Exec(ctx, `analyze`); err != nil {
 		return copySource{}, fmt.Errorf("analyze the restored database: %w", err)
 	}
-	sum := sha256.Sum256(raw)
 	restored := time.Now().UTC()
-	if m.Source.Copy != nil {
-		source.RestoredAt = &restored
-		return recordScrubbedDump(ctx, conn, source, scrubbedDump{
-			DumpPrefix: opts.DumpPrefix, ManifestSHA256: hex.EncodeToString(sum[:]), DumpedAt: m.started, of: *m.Source.Copy,
-		})
-	}
 	src := copySource{
 		Kind: m.Source.copyKind(), SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC(), DumpPrefix: opts.DumpPrefix,
-		ManifestSHA256: hex.EncodeToString(sum[:]), ReleaseLastMigration: m.Release.LastMigration, RestoredAt: &restored,
+		ManifestSHA256: sha256Hex(raw), ReleaseLastMigration: m.Release.LastMigration, RestoredAt: &restored,
 		AcceptedDump: source.AcceptedDump,
 	}
-	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if err := writeRestoreSource(ctx, tx, src); err != nil {
-			return err
-		}
-		return writeRestoreProjects(ctx, tx, m.snapshot)
-	}); err != nil {
+	if m.Source.Copy != nil {
+		src, err = recordScrubbedDump(ctx, conn, src, scrubbedDump{
+			DumpPrefix: opts.DumpPrefix, ManifestSHA256: src.ManifestSHA256, DumpedAt: m.started, of: *m.Source.Copy,
+		})
+	} else {
+		err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			if err := writeRestoreSource(ctx, tx, src); err != nil {
+				return err
+			}
+			return writeRestoreProjects(ctx, tx, m.snapshot)
+		})
+	}
+	if err != nil {
 		return copySource{}, err
 	}
 	if opts.AcceptPrivate != nil {
@@ -700,19 +703,6 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	return src, nil
 }
 
-func (t restoreTarget) restoreSection(ctx context.Context, logger *log.Logger, section, list string, jobs int, archive ...string) error {
-	args := []string{"--section=" + section, "--use-list=" + list, "--no-owner", "--no-privileges", "--exit-on-error"}
-	if jobs > 1 {
-		args = append(args, "--jobs="+strconv.Itoa(jobs))
-	}
-	args = append(args, "--dbname="+t.database)
-	return t.run(ctx, logger, "pg_restore", append(args, archive...)...)
-}
-
-func (t restoreTarget) runScript(ctx context.Context, logger *log.Logger, script string) error {
-	return t.run(ctx, logger, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", "-f", script)
-}
-
 type scrubbedDump struct {
 	DumpPrefix          string    `json:"dump_prefix"`
 	ManifestSHA256      string    `json:"manifest_sha256"`
@@ -724,7 +714,8 @@ type scrubbedDump struct {
 // recordScrubbedDump gives the source record that the dump of a scrubbed copy carried the times and the
 // exception of own, this restore: the judge counts the age of the copy's data to build_started_at, and
 // the first restore's start would hide the time that the dump waited. The census gets the same record,
-// because copy.json takes its source from there and loadgen copy does not renew it.
+// because copy.json takes its source from there and loadgen copy does not renew it. It keeps its own
+// accepted projects, since loadgen copy holds the list of each later run to them.
 func recordScrubbedDump(ctx context.Context, conn *pgx.Conn, own copySource, dump scrubbedDump) (copySource, error) {
 	src, recorded, err := readRestoreSource(ctx, conn)
 	const again = "this database is no copy to go on with: drop it, and restore a dump that loadgen dump -of-copy wrote"
@@ -766,7 +757,8 @@ func recordScrubbedDump(ctx context.Context, conn *pgx.Conn, own copySource, dum
 		if err := writeRestoreSource(ctx, tx, src); err != nil {
 			return err
 		}
-		census, err := tx.Exec(ctx, `update public.loadtest_copy_progress set record = jsonb_set(record, '{source}', $1::jsonb)
+		census, err := tx.Exec(ctx, `update public.loadtest_copy_progress set record = jsonb_set(record, '{source}', ($1::jsonb - 'accepted_private_projects') ||
+				jsonb_strip_nulls(jsonb_build_object('accepted_private_projects', record #> '{source,accepted_private_projects}')))
 			where copy_id = $2 and step = $3 and table_name = '' and replica = 0`, record, dump.of.CopyID, copyStepCensus)
 		if err != nil {
 			return fmt.Errorf("renew the source in the census of copy %s: %w", dump.of.CopyID, err)
@@ -774,11 +766,24 @@ func recordScrubbedDump(ctx context.Context, conn *pgx.Conn, own copySource, dum
 		if n := census.RowsAffected(); n != 1 {
 			return fmt.Errorf("public.loadtest_copy_progress holds %d censuses under the id %s, not one, so copy.json would name the first restore's start as the start of this build; %s", n, dump.of.CopyID, again)
 		}
-		return nil
+		return writeRestoreProjects(ctx, tx, src.SnapshotTime)
 	}); err != nil {
 		return copySource{}, err
 	}
 	return src, nil
+}
+
+func (t restoreTarget) restoreSection(ctx context.Context, logger *log.Logger, section, list string, jobs int, archive ...string) error {
+	args := []string{"--section=" + section, "--use-list=" + list, "--no-owner", "--no-privileges", "--exit-on-error"}
+	if jobs > 1 {
+		args = append(args, "--jobs="+strconv.Itoa(jobs))
+	}
+	args = append(args, "--dbname="+t.database)
+	return t.run(ctx, logger, "pg_restore", append(args, archive...)...)
+}
+
+func (t restoreTarget) runScript(ctx context.Context, logger *log.Logger, script string) error {
+	return t.run(ctx, logger, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", "-f", script)
 }
 
 func sectionSuffix(section string) string {
@@ -885,7 +890,7 @@ func copyRowsInto(ctx context.Context, conn *pgx.Conn, rows io.Reader, step dump
 	return nil
 }
 
-func writeRestoreSource(ctx context.Context, q copyExecer, src copySource) error {
+func writeRestoreSource(ctx context.Context, conn copyExecer, src copySource) error {
 	record, err := json.Marshal(src)
 	if err != nil {
 		return err
@@ -895,11 +900,11 @@ func writeRestoreSource(ctx context.Context, q copyExecer, src copySource) error
 		`create table if not exists ` + restoreSourceSchema + `.source (
 			singleton boolean primary key default true check (singleton), record jsonb not null)`,
 	} {
-		if _, err := q.Exec(ctx, stmt); err != nil {
+		if _, err := conn.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("record the source: %w", err)
 		}
 	}
-	if _, err := q.Exec(ctx, `insert into `+restoreSourceSchema+`.source (record) values ($1)
+	if _, err := conn.Exec(ctx, `insert into `+restoreSourceSchema+`.source (record) values ($1)
 		on conflict (singleton) do update set record = excluded.record`, record); err != nil {
 		return fmt.Errorf("record the source: %w", err)
 	}
@@ -989,7 +994,7 @@ func restoredLine(src copySource) (string, error) {
 }
 
 func runRestore(args []string) error {
-	flags := newCommandFlagSet("restore", "(-dump <dir> | -dump-bucket <bucket> (-dump-key-secret <version> | -dump-key-file <file>) -dump-manifest-sha256 <hex>) -dump-prefix <prefix> [-manifest-sha256 <hex>] [-accept-dump <snapshot time> -accept-dump-reason <text>] [-accept-private-projects <file> -accept-private-reason <text>] -dsn-file <file> [-jobs <n>] | -seed-manifest <replay manifest> -seed-issue <key> -seed-dir <dir> -dsn-file <file> [-seed-wait <d>] [-jobs <n>]",
+	flags := newCommandFlagSet("restore", "(-dump <dir> [-dump-manifest-sha256 <hex>] | -dump-bucket <bucket> (-dump-key-secret <version> | -dump-key-file <file>) -dump-manifest-sha256 <hex>) -dump-prefix <prefix> [-accept-dump <snapshot time> -accept-dump-reason <text>] [-accept-private-projects <file> -accept-private-reason <text>] -dsn-file <file> [-jobs <n>] | -seed-manifest <replay manifest> -seed-issue <key> -seed-dir <dir> -dsn-file <file> [-seed-wait <d>] [-jobs <n>]",
 		`Restores a dump of production's dispatch database into an empty database, and records the dump
 as the copy's source (copy.json's source), with the restore's start as the start of the copy's
 build (its build_started_at). The dump is one prefix of the dump's bucket, mounted or copied: its
@@ -1008,8 +1013,8 @@ which loadgen copy would refuse too. Once the dump is loaded, it refuses one tha
 record, a record with another snapshot than the manifest's, or a copy that differs from source.copy.
 Its last log line names the copy's id and modes, which loadgen copy must be given again.
 
-With -manifest-sha256 it takes only the dump whose manifest.json has that SHA-256, and refuses
-another before it reads what the manifest says.
+With -dump, -dump-manifest-sha256 has it take only the dump whose manifest.json has that SHA-256,
+and refuse another before it reads what the manifest says.
 
 Before it loads anything, it refuses a manifest that lacks a field, has another format or does not
 name each column of the masking decision as masked, while more masked columns are taken; a part
@@ -1028,7 +1033,8 @@ Beside the record, in the column projects of loadtest_restore.source, it keeps t
 created_at of every project that the loaded dump holds, private ones too, in the form of loadgen
 copy's -public-projects, with the dump's snapshot as read_at. It writes them once, with the record:
 loadgen copy shifts the times in projects and leaves this column as it is, so a copy of the database
-keeps these keys.
+keeps these keys. The dump of a scrubbed copy leaves this list out, since the scrub renamed the private
+projects, so the restore of that dump keeps the projects of the scrubbed copy.
 
 With -accept-private-projects it refuses a bad file or reason before it loads anything and, once the
 dump is loaded, a key that the database does not hold, and records in the source how many projects
@@ -1059,14 +1065,6 @@ file name (seed_manifest) and SHA-256, the issue (seed_issue), the end of the ma
 window as its snapshot, and the restore's start as the copy's build's start. It keeps no projects.`)
 	dir := flags.String("dump", "", "the directory that holds the dump's manifest.json and parts (required but with -dump-bucket or -seed-manifest)")
 	prefix := flags.String("dump-prefix", "", "the bucket prefix the directory holds, dumps/<snapshot time>/, or a sealed dump's prefix in -dump-bucket, recorded as the source's dump_prefix (required with -dump and -dump-bucket)")
-	var manifestSHA256 string
-	flags.Func("manifest-sha256", "with -dump, the SHA-256 of the dump's manifest.json, 64 lower-case hex digits; a dump with another manifest is refused (default: any manifest is taken)", func(v string) error {
-		if !restoreSHA256Pattern.MatchString(v) {
-			return errors.New("want 64 lower-case hex digits")
-		}
-		manifestSHA256 = v
-		return nil
-	})
 	seedManifestPath := flags.String("seed-manifest", "", "a schema 1 replay manifest whose seed is restored in place of a dump, recorded by its file name")
 	seedIssue := flags.String("seed-issue", "", "the issue whose file artifacts the seed's parts are, recorded as the source's seed_issue (required with -seed-manifest)")
 	seedDir := flags.String("seed-dir", "", "the directory the seed's parts are carried into, which must hold them and the joined dump (required with -seed-manifest)")
@@ -1080,13 +1078,17 @@ window as its snapshot, and the restore's start as the copy's build's start. It 
 		return err
 	}
 	dumped := *dir != "" || sealed.Bucket != ""
+	hashGiven := false
+	flags.Visit(func(f *flag.Flag) { hashGiven = hashGiven || f.Name == "dump-manifest-sha256" })
 	switch {
 	case flags.NArg() > 0:
 		return fmt.Errorf("unexpected arguments, which are not printed: %d", flags.NArg())
 	case dumped == (*seedManifestPath != "") || (*dir != "" && sealed.Bucket != ""):
 		return errors.New("one of -dump (a masked dump's directory), -dump-bucket (a sealed dump's bucket) and -seed-manifest (a replay manifest's seed) is required, never two")
-	case manifestSHA256 != "" && *dir == "":
-		return errors.New("-manifest-sha256 goes with -dump: a sealed dump has -dump-manifest-sha256, and a seed's parts are checked by the hash in its replay manifest")
+	case hashGiven && *seedManifestPath != "":
+		return errors.New("-dump-manifest-sha256 goes with -dump or -dump-bucket: a seed's parts are checked by the hash in its replay manifest")
+	case hashGiven && *dir != "" && !restoreSHA256Pattern.MatchString(sealed.ManifestSHA256):
+		return errors.New("-dump-manifest-sha256 with -dump takes the SHA-256 of the dump's manifest.json, 64 lower-case hex digits (value not printed); leave the flag out to take any manifest")
 	case *dir != "" && *prefix == "":
 		return errors.New("-dump-prefix is required: the bucket prefix the directory holds")
 	case *seedManifestPath != "" && *prefix != "":
@@ -1101,6 +1103,10 @@ window as its snapshot, and the restore's start as the copy's build's start. It 
 		return errors.New("-dsn-file is required: the file holding the target database's DSN")
 	case *jobs < 1:
 		return fmt.Errorf("-jobs must be at least 1, not %d", *jobs)
+	}
+	var manifestSHA256 string
+	if *dir != "" {
+		manifestSHA256, sealed.ManifestSHA256 = sealed.ManifestSHA256, ""
 	}
 	if err := sealed.check(*prefix); err != nil {
 		return err
@@ -1132,7 +1138,7 @@ window as its snapshot, and the restore's start as the copy's build's start. It 
 			Poll: 10 * time.Second, Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile)}, logger); err != nil {
 			return err
 		}
-	} else if src, err = sealed.restore(ctx, dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile), Accept: accept, ManifestSHA256: manifestSHA256, AcceptPrivate: acceptPrivate}, logger); err != nil {
+	} else if src, err = sealed.restore(ctx, dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile), Accept: accept, AcceptPrivate: acceptPrivate, ManifestSHA256: manifestSHA256}, logger); err != nil {
 		return err
 	}
 	line, err := restoredLine(src)

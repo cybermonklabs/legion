@@ -5850,7 +5850,7 @@ restore_run() {
     source=("GOOGLE_API_ADDRESS=$GOOGLE_API_ADDRESS") reads="read with the key $DUMP_KEY_SECRET, and no bucket mounted"
   elif [ -n "$DUMP_MANIFEST_SHA256" ]; then
     # shellcheck disable=SC2016 # expanded by the restore pod's sh
-    load+=' -manifest-sha256 "$4"' args+=("$DUMP_MANIFEST_SHA256")
+    load+=' -dump-manifest-sha256 "$4"' args+=("$DUMP_MANIFEST_SHA256")
   fi
   load+=$(accept_dump_flags)
   [ "$(state '.database // "incluster"')" != cloudsql ] || cloudsql=true

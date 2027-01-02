@@ -92,7 +92,7 @@ func TestAPaidCopyAndItsCloneGoOnFromOneScrubbedDump(t *testing.T) {
 		t.Fatalf("the scrub: %v", err)
 	}
 	dir := t.TempDir()
-	if err := runDump([]string{"-of-copy", "-dsn-file", dumpTestDSNFile(t, scrubbedDSN), "-out", dir}); err != nil {
+	if err := runDump([]string{"-of-copy", "-dsn-file", credentialFileAt(t, "dsn", scrubbedDSN), "-out", dir}); err != nil {
 		t.Fatalf("the dump of the scrubbed copy: %v", err)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, restoreManifestFile))
