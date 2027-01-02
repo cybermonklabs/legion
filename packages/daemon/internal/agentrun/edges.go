@@ -72,6 +72,7 @@ type Settings struct {
 	Run            string
 	Conversation   string
 	NewWorkspace   time.Time
+	CutTurn        bool
 	Directory      string
 	Environment    []string
 	SkillInstaller string
@@ -157,6 +158,7 @@ type State struct {
 	EndsUnsent   bool
 	Compacting   bool
 	Unasked      bool
+	Stopped      bool
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then
