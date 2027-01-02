@@ -26,6 +26,7 @@ type ReadServiceArgs struct {
 	Image                   string                  `pulumi:"image"`
 	NatsUrls                pulumi.StringArrayInput `pulumi:"natsUrls"`
 	NatsAudience            string                  `pulumi:"natsAudience"`
+	ProgramRecords          string                  `pulumi:"programRecords"`
 	GitHubRepositoryRenames string                  `pulumi:"githubRepositoryRenames,optional"`
 	SourceCheck             bool                    `pulumi:"sourceCheck,optional"`
 	OldMailGib              *int                    `pulumi:"oldMailGib,optional"`
@@ -62,6 +63,9 @@ func (args ReadServiceArgs) service() (hubService, error) {
 	if _, err := ghrename.Parse(args.GitHubRepositoryRenames); err != nil {
 		return hubService{}, core.InputErrorf("githubRepositoryRenames", "githubRepositoryRenames: %w", err)
 	}
+	if err := checkProgramRecords(args.ProgramRecords); err != nil {
+		return hubService{}, err
+	}
 	memory, goMemory := "2048", "768MiB"
 	if gib := args.OldMailGib; gib != nil {
 		if *gib < readServiceLeastOldMail || *gib > readServiceMostOldMail {
@@ -73,12 +77,13 @@ func (args ReadServiceArgs) service() (hubService, error) {
 		what: "The read service", container: "read-service", program: "envoy-catchup",
 		image: args.Image, audience: args.NatsAudience, cpu: readServiceCPU, memory: memory,
 		tasks: replicas, healthPort: readServicePort, settleSeconds: readServiceSettle, stopSeconds: readServiceStop,
-		natsUrls: args.NatsUrls,
+		natsUrls: args.NatsUrls, programRecords: args.ProgramRecords,
 		environment: func(natsURLs []string, tokenFile string) ([]core.Object, error) {
 			env := []core.Object{
 				environment("ENVOY_CATCHUP_NATS_URLS", strings.Join(natsURLs, ",")),
 				environment("ENVOY_CATCHUP_NATS_TOKEN_FILE", tokenFile),
 				environment("ENVOY_CATCHUP_HEALTH_PORT", strconv.Itoa(readServicePort)),
+				environment("ENVOY_CATCHUP_PROGRAM_RECORDS_FILE", programRecordsFile),
 				environment("GOMEMLIMIT", goMemory),
 			}
 			if args.GitHubRepositoryRenames != "" {

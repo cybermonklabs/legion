@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -67,6 +68,7 @@ func hubServices() map[string]hubServiceRow {
 				Image: exampleDispatchImage, NatsUrls: pulumi.ToStringArray([]string{hubServiceNATS}), NatsAudience: "fixture-nats-login",
 				ClusterArn: pulumi.String("arn:aws:ecs:us-west-2:000000000000:cluster/example"), SubnetIds: pulumi.ToStringArray([]string{"subnet-a", "subnet-b"}),
 				SecurityGroupId: pulumi.String("sg-example"), NamePrefix: "trial-", IamPath: "/envoy/",
+				ProgramRecords:          `{"everyone":{"follow":["notifications.>"]}}`,
 				GitHubRepositoryRenames: "acme/old=acme/new", SourceCheck: true,
 			},
 			natsURLs: func(environ []string) ([]string, error) {
@@ -184,6 +186,47 @@ func TestAServiceOfTheHubRefusesInputsItCannotRunWith(t *testing.T) {
 				require.NotContains(t, err.Error(), "planted-password")
 			})
 		}
+	}
+}
+
+func TestTheReadServiceStartsOnceItsProgramRecordsAreAFile(t *testing.T) {
+	const records = `{"everyone": {"follow": ["notifications.>"]}, "programs": [], "note": "100% of it's \\ \"$HOME\""}`
+	in := inputs(t, hubServices()["read service"].args, fromUpstream)
+	in["programRecords"] = property.New(records)
+	m, _, err := construct(t, "envoy-infra:aws:ReadService", "reads", in, false)
+	require.NoError(t, err)
+	children := childrenOf(t, m)
+	var containers []listenerTaskContainer
+	require.NoError(t, json.Unmarshal([]byte(children["reads-task"].Inputs["containerDefinitions"].StringValue()), &containers))
+	program, writer := containers[0], containers[2]
+	require.False(t, writer.Essential, "ECS takes the condition SUCCESS for a container that may end")
+	require.Contains(t, containerDefinitions(t, children, "reads-task")[0]["dependsOn"], map[string]any{"containerName": writer.Name, "condition": "SUCCESS"})
+	file := program.env(t)["ENVOY_CATCHUP_PROGRAM_RECORDS_FILE"]
+	require.Equal(t, path.Dir(file), program.MountPoints[1].ContainerPath)
+	require.True(t, program.MountPoints[1].ReadOnly)
+	require.Equal(t, path.Dir(file), writer.MountPoints[0].ContainerPath)
+	require.Equal(t, program.MountPoints[1].SourceVolume, writer.MountPoints[0].SourceVolume)
+	require.Contains(t, inputsOf(t, children, "reads-task")["volumes"], map[string]any{"name": writer.MountPoints[0].SourceVolume})
+
+	written := filepath.Join(t.TempDir(), "records.json")
+	words := append(slices.Clone(writer.EntryPoint), strings.ReplaceAll(writer.Command[0], file, written))
+	run := exec.CommandContext(t.Context(), words[0], words[1:]...)
+	for name, value := range writer.env(t) {
+		run.Env = append(run.Env, name+"="+value)
+	}
+	said, err := run.CombinedOutput()
+	require.NoError(t, err, "%s", said)
+	got, err := os.ReadFile(written)
+	require.NoError(t, err)
+	require.Equal(t, records, string(got))
+	info, err := os.Stat(written)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o644), info.Mode().Perm(), "root writes it, and the program reads it as another user")
+
+	for _, refused := range []string{"", "null", "[]", "{"} {
+		in["programRecords"] = property.New(refused)
+		_, _, err := construct(t, "envoy-infra:aws:ReadService", "reads", in, false)
+		require.ErrorContains(t, err, "programRecords", refused)
 	}
 }
 

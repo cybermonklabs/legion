@@ -366,6 +366,7 @@ Do these steps in this order, and deploy fan-out after them:
 
 | Input | Default | What it sets |
 | --- | --- | --- |
+| `programRecords` | Required | The JSON text of the stack's program records, the same that the auth service has. They say which topics a program may follow. A release of `envoy-catchup` that does not know `ENVOY_CATCHUP_PROGRAM_RECORDS_FILE` ignores them. A change of this input replaces the tasks, one after the other |
 | `githubRepositoryRenames` | None | The former names of GitHub's repositories, the same as on `aws:WebhookListener` |
 | `sourceCheck` | `false` | Whether a page of stored messages leaves out those whose stated source may not stand on their subject |
 | `replicas` | 2 | How many replicas run |

@@ -1,8 +1,8 @@
 kind: Added
 body: |-
   `aws:ReadService` runs Envoy's read service, `envoy-catchup`, on AWS Fargate. It takes the Envoy
-  `image`, the hub's `natsUrls`, the `natsAudience` of its token, and the cluster, subnets and security
-  group it runs in. Both of its logins present the token of its own ECS task role, whose ARN an operator
+  `image`, the hub's `natsUrls`, the `natsAudience` of its token, the stack's `programRecords` as JSON
+  text, and the cluster, subnets and security group it runs in. Both of its logins present the token of its own ECS task role, whose ARN an operator
   names in `BROKER_NATS_SERVICES` for `catchup-store/-/*` and `catchup-answer/-/*`. Deploy it before
   `aws:Fanout`. An alarm tells when no replica runs.
 time: 2027-01-02T03:55:00Z
