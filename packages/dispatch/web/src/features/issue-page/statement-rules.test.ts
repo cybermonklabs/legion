@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
+import type { CheckPassStands } from "@legion/contracts";
+import type { CheckV2 } from "@legion/contracts/dispatch-api-v2";
 
-import type { CheckBlock } from "@legion/contracts";
 import { type CheckState, NODE_STATE_WORDS, VERIFICATION_WORDS } from "./page-words";
 import {
   type CheckStateReads,
@@ -19,7 +20,7 @@ function atNamedCommit(checks: readonly CheckStateReads[]) {
   return checks.map((one) => ({ atCommit: stateAtCommit(checkStanding(one), commit) }));
 }
 
-function twoHeads(partial: Partial<CheckBlock> & { block_id: string }): CheckBlock {
+function twoHeads(partial: Partial<CheckV2> & { block_id: string }): CheckV2 {
   return check({
     compared_with: [
       { commit: COMMIT, kind: "pull_request", pull_request: 7 },
@@ -30,7 +31,7 @@ function twoHeads(partial: Partial<CheckBlock> & { block_id: string }): CheckBlo
   });
 }
 
-function passedAt(blockId: string, commit: string, at: string): CheckBlock {
+function passedAt(blockId: string, commit: string, at: string): CheckV2 {
   return twoHeads({
     block_id: blockId,
     results: [
@@ -114,9 +115,9 @@ test("a fail at the named commit leaves its statement Not met, and a fail at ano
   expect(statementState(atNamedCommit([passed, failedElsewhere]))).toBe("unknown");
 });
 
-type Answer = CheckBlock["pass_stands"]["answer"];
+type Answer = CheckPassStands["answer"];
 
-function headsRead(answer: Answer, oldestFirst: string): CheckBlock {
+function headsRead(answer: Answer, oldestFirst: string): CheckV2 {
   const results = oldestFirst.split(", ").map((recorded, minute) => {
     const [head = "", verdict] = recorded.split(" ");
     const commit = head.toLowerCase().repeat(40);
@@ -217,7 +218,7 @@ const LIVE = "c-live";
 
 const PASS_AT_BASIS = result({ check_block_id: LIVE, id: "pass-basis" });
 
-function liveCheck(partial: Partial<CheckBlock>): CheckBlock {
+function liveCheck(partial: Partial<CheckV2>): CheckV2 {
   return check({
     block_id: LIVE,
     results: [PASS_AT_BASIS],
@@ -227,11 +228,11 @@ function liveCheck(partial: Partial<CheckBlock>): CheckBlock {
   });
 }
 
-function deployAt(commit: string): NonNullable<CheckBlock["pass_stands"]["deploy"]> {
+function deployAt(commit: string): NonNullable<CheckPassStands["deploy"]> {
   return { commit, deployed_at: "2026-11-14T00:00:00Z", program: "dispatch" };
 }
 
-function rowReading(block: CheckBlock): { readonly state: CheckState; readonly word: string } {
+function rowReading(block: CheckV2): { readonly state: CheckState; readonly word: string } {
   const { state } = checkStanding(block);
   return { state, word: NODE_STATE_WORDS.check[state] };
 }
@@ -326,7 +327,7 @@ test("a production check after the merge whose deploy could not be read reads Co
   expect(checkStanding(unread).stands).toBeUndefined();
 });
 
-const UNREAD: Readonly<Record<string, Partial<CheckBlock>>> = {
+const UNREAD: Readonly<Record<string, Partial<CheckV2>>> = {
   "CI could not be read and the answer leaves its heads out": {
     ci_unread: true,
     pass_stands: { answer: "unknown" },

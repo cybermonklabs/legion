@@ -3,7 +3,6 @@ import type {
   Artifact,
   Ask,
   AskWithTrees,
-  CheckBlock,
   Comment,
   CommentWithTrees,
   DispatchEvent,
@@ -11,6 +10,7 @@ import type {
   HandoffSummary,
   IssueSteps,
 } from "@legion/contracts";
+import type { CheckV2 } from "@legion/contracts/dispatch-api-v2";
 import { compareTimestamps } from "../../lib/timestamps";
 import { dateKey, dayLabel, type EventLine, eventLines } from "../activity/activity-model";
 import type { SentencePart } from "../activity/SentenceParts";
@@ -141,7 +141,7 @@ export function historyBlocks(
   issueKey: string,
   asks: readonly (Pick<Ask, "block_id" | "id" | "question"> &
     Partial<Pick<AskWithTrees, "question_document" | "question_tree">>)[],
-  checks: readonly Pick<CheckBlock, "artifact_id" | "block_id" | "ref" | "text" | "text_tree">[]
+  checks: readonly Pick<CheckV2, "artifact_id" | "block_id" | "ref" | "text" | "text_tree">[]
 ): ReadonlyMap<string, HistoryBlock> {
   const blocks = new Map<string, HistoryBlock>();
   for (const check of checks) {

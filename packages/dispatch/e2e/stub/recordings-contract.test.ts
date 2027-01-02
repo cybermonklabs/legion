@@ -570,10 +570,12 @@ function asksForTrees({ request }: HarEntry): boolean {
 function mayAskForNoTrees({ request }: HarEntry): boolean {
   const { pathname, searchParams } = new URL(request.url);
   if (request.method !== "GET") return false;
-  const read = /^\/api\/v1\/issues\/[^/]+\/(coverage|results)$/.exec(pathname)?.[1];
-  if (read === "coverage") return true;
+  if (/^\/api\/v1\/issues\/[^/]+\/coverage$/.test(pathname)) return true;
+  if (!/^\/api\/v2\/issues\/[^/]+\/checks$/.test(pathname)) return false;
+  searchParams.delete("limit");
+  searchParams.delete("offset");
   searchParams.sort();
-  return read === "results" && searchParams.toString() === "comparisons=none&results=standing";
+  return searchParams.toString() === "comparisons=none&results=standing";
 }
 
 function treeFields(node: unknown): string[] {
@@ -1424,7 +1426,8 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
   });
 
   test("only an issue's coverage and its standing results without comparisons may be read without display trees", () => {
-    const standing = "/api/v1/issues/CORE-1/results?results=standing&comparisons=none";
+    const standing =
+      "/api/v2/issues/CORE-1/checks?results=standing&comparisons=none&limit=200&offset=0";
     const plain = recordedAnswer(standing);
     for (const path of ["/api/v1/issues/CORE-1/coverage", standing]) {
       expect(checkTreeAnswer(directories(), path, plain)).toBe(0);
@@ -1447,7 +1450,7 @@ describe("recorded v2 texts keep the display-tree boundary", () => {
       ["comparisons=none", []],
       ["results=standing&comparisons=none&at=0123456789abcdef0123456789abcdef01234567", []],
     ] as const) {
-      const path = `/api/v1/issues/CORE-1/results?${query}`;
+      const path = `/api/v2/issues/CORE-1/checks?${query}&limit=200&offset=0`;
       expect(() => checkTreeAnswer(directories(), path, plain, treeChecks, [...headers])).toThrow(
         "a stored text is answered without a display tree"
       );

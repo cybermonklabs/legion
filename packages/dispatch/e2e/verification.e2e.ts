@@ -184,7 +184,7 @@ The history of this check.
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const path = `/api/v1/issues/${issue.key}/results`;
+    const path = `/api/v2/issues/${issue.key}/checks`;
     const received = page.waitForResponse((response) => new URL(response.url()).pathname === path);
     await page.goto(`/issues/${issue.key}/verification`);
     const response = await received;
@@ -228,7 +228,7 @@ The history of this check.
     );
     page.off("request", countCoverage);
     expect(coverageRequests).toBe(1);
-    const { checks } = await compact.json();
+    const { items: checks } = await compact.json();
     expect(checks[0].compared_with).toEqual([]);
     expect(checks[0].pass_stands.subjects).toBeUndefined();
   } finally {
