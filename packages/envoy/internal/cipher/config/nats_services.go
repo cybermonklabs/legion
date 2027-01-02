@@ -71,14 +71,20 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 
 func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
 
-func (kind NATSServiceKind) RequiresKubernetes() bool {
+// CheckAccount refuses an account of an identity kind that an entry of this service kind does not take, and
+// says what the entry must name. The kinds here need an account that belongs to one program.
+func (kind NATSServiceKind) CheckAccount(account identity.Kind) error {
 	switch kind {
-	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl,
-		NATSCatchupStore, NATSCatchupAnswer, NATSConnectionCut, NATSFanout, NATSFanoutAnswer, NATSSessionWatch:
-		return true
-	default:
-		return false
+	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl, NATSConnectionCut, NATSSessionWatch:
+		if !boot.IsPodKind(account) {
+			return errors.New("must name a Kubernetes ServiceAccount")
+		}
+	case NATSCatchupStore, NATSCatchupAnswer, NATSFanout, NATSFanoutAnswer:
+		if !boot.IsPodKind(account) && !boot.IsTaskRoleKind(account) {
+			return errors.New("must name a Kubernetes ServiceAccount or the AWS role of its tasks")
+		}
 	}
+	return nil
 }
 
 func onlyOne(kind NATSServiceKind) bool {
@@ -223,7 +229,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		for _, kind := range NATSServiceKinds() {
 			kinds = append(kinds, string(kind))
 		}
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of %s and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, strings.Join(kinds, ", "), text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of %s and the account %s, got %q", NATSServicesVariable, strings.Join(kinds, ", "), strings.Join(boot.NATSAccountForms(), " or "), text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -313,15 +319,15 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 	default:
 		return NATSService{}, form()
 	}
-	parsed, err := ParseAccount(NATSServicesVariable, text, account)
+	parsed, err := identities.ParseNATSAccount(NATSServicesVariable, text, account)
 	if errors.Is(err, boot.ErrAccountForm) {
 		return NATSService{}, form()
 	}
 	if err != nil {
 		return NATSService{}, err
 	}
-	if entry.Kind.RequiresKubernetes() && !boot.IsPodKind(parsed.Kind) {
-		return NATSService{}, fmt.Errorf("%s entry %q must name a Kubernetes ServiceAccount", NATSServicesVariable, text)
+	if err := entry.Kind.CheckAccount(parsed.Kind); err != nil {
+		return NATSService{}, fmt.Errorf("%s entry %q %w", NATSServicesVariable, text, err)
 	}
 	entry.Account = parsed
 	if entry.Issuers, err = identities.EntryIssuers(parsed, NATSServicesVariable, text, names); err != nil {

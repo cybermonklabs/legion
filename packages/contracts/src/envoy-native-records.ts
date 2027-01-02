@@ -677,6 +677,9 @@ function decodeOpen(
   if (!changedTo && (step === "logins" || step === "read" || step === "end")) {
     reader.fail(`the step ${step} without this move's own change to ${to}`);
   }
+  if (step === "end" && (change?.start === undefined || change.back?.end_owed === undefined)) {
+    reader.fail("the step end without an end that is owed");
+  }
   const before = reader.has("before")
     ? decodeChange(reader.object("before"), move, "due")
     : undefined;

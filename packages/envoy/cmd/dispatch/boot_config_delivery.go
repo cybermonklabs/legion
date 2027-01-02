@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -16,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotbuild"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 type deliveryBootConfig struct {
@@ -152,7 +152,7 @@ func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 	for _, value := range strings.Split(raw, ",") {
 		entry := strings.TrimSpace(value)
 		value = strings.ToLower(entry)
-		if err := conflicts.CheckRepo(value); err != nil {
+		if err := dispatchsettings.CheckRepo(value); err != nil {
 			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS: repository %q: %w", entry, err)
 		}
 		if !seen[value] {
@@ -307,7 +307,7 @@ func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entr
 			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: entry %q: must be owner/name/workflow file, such as acme/widgets/ci.yaml", entry)
 		}
 		repo := strings.ToLower(owner + "/" + name)
-		if err := conflicts.CheckRepo(repo); err != nil {
+		if err := dispatchsettings.CheckRepo(repo); err != nil {
 			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: repository %q: %w", owner+"/"+name, err)
 		}
 		if !workflowFile.MatchString(workflow) {

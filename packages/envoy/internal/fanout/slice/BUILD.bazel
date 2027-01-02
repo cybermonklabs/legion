@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # gazelle:exclude behind_live_test.go
 # gazelle:exclude damaged_copy_live_test.go
 # gazelle:exclude damaged_rig_live_test.go
+# gazelle:exclude early_list_live_test.go
 # gazelle:exclude end_live_test.go
 # gazelle:exclude ended_live_test.go
 # gazelle:exclude followers_live_test.go
@@ -21,6 +22,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # gazelle:exclude loss_live_test.go
 # gazelle:exclude loss_rig_live_test.go
 # gazelle:exclude lost_bucket_live_test.go
+# gazelle:exclude mailboxes_alone_live_test.go
+# gazelle:exclude mailboxes_lost_live_test.go
 # gazelle:exclude marks_moved_live_test.go
 # gazelle:exclude missing_copy_live_test.go
 # gazelle:exclude move_live_test.go
@@ -421,6 +424,40 @@ go_test(
 
 # keep
 go_test(
+    name = "mailboxes_alone_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "loss_rig_live_test.go",
+        "mailboxes_alone_live_test.go",
+        "rig_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":slice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
     name = "log_start_live_test",
     size = "small",
     timeout = "short",
@@ -538,6 +575,44 @@ go_test(
         "lists_rig_live_test.go",
         "loss_rig_live_test.go",
         "past_damage_live_test.go",
+        "rig_live_test.go",
+        "rights_rig_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":slice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/oldlog",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/visible",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "mailboxes_lost_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "lists_rig_live_test.go",
+        "loss_rig_live_test.go",
+        "mailboxes_lost_live_test.go",
         "rig_live_test.go",
         "rights_rig_live_test.go",
     ],
@@ -823,6 +898,43 @@ go_test(
         "rig_live_test.go",
         "rights_rig_live_test.go",
         "rights_unreadable_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":slice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/oldlog",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/visible",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "early_list_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "early_list_live_test.go",
+        "lists_rig_live_test.go",
+        "rig_live_test.go",
+        "rights_rig_live_test.go",
     ],
     deadline = 60,
     embed = [":slice"],
@@ -1227,7 +1339,7 @@ _CONTROLS = [
     ("compare-whole-text", ":move_live_test", "TestAMoveStartsAtItsRecordedNumberUnderEachIdentity", "holds [before_first_copy", ":slice"),
     ("copies-before-compare", ":new_session_live_test", "TestWaitingMailThatEndsBeforeItsTurnIsToldBeforeTheFirstCopy/takeover_false", "holds [1", ":slice"),
     ("copy-number-hides-age", ":takeover_live_test", "TestTheStartOfAnOwnerTellsMissingListsAndMailThatEnded", "was told [] at the owner's start", ":slice"),
-    ("copy-value-over-newer-key", ":takeover_loss_live_test", "TestALostLogKeyGoesByTheMessageThatThePlacesName/another_message", "before the first copy under the value the next owner changed the key", ":slice"),
+    ("copy-value-over-newer-key", ":takeover_loss_live_test", "TestALostLogKeyGoesByTheMessageThatThePlacesName/another_message", "and the log's key is rebuilt as", ":slice"),
     ("count-only-in-memory", ":new_session_live_test", "TestWaitingMailThatEndsBeforeItsTurnIsToldBeforeTheFirstCopy/takeover_true", "the pass lost log hole: 1 through 1", ":slice"),
     ("covered-message-without-read", ":takeover_loss_live_test", "TestAMessageThatOnlyTheRowCoversIsNotPassed", "on the word of the row, although the mailboxes lost its copy", ":slice"),
     ("damaged-copy-no-gap", ":loss_live_test", "TestADamagedNewestCopyGivesItsSessionAGapAndStopsNoSlice", "want one gap that names it as the one before, and then the mail", ":slice"),
@@ -1265,7 +1377,7 @@ _CONTROLS = [
     ("late-word-hides-copy", ":list_chain_live_test", "TestTheNextOwnerFindsWhatStandsBelowALateWord", "copies of the message below it, want one", ":slice"),
     ("late-word-lowers-number", ":slice_live_test", "TestALateWordLeavesTheRowAtTheHigherNumber", "want the word's entry 5 with number 12", "//packages/envoy/internal/fanout/state"),
     ("later-pass-by-row-number", ":missing_copy_live_test", "TestARefusedGapForAMissingCopyIsJudgedAgain", "with room again the session has the gaps []", ":slice"),
-    ("later-resume-wins", ":recovery_live_test", "TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain", "the recovered place is", ":slice"),
+    ("later-resume-wins", ":mailboxes_lost_live_test", "TestASliceThatWasUpToDateMakesTheCopiesLostWithinTheMarginAgain", "the mailbox holds copies of", ":slice"),
     ("limit-not-read", ":takeover_loss_live_test", "TestANewOwnerLooksAtTheLastNumberThatTheLossValueProved/under_a_later_lead", "the running slice passed the limit", ":slice"),
     ("limit-only-at-first-place", ":takeover_loss_live_test", "TestANewOwnerLooksAtTheLastNumberThatTheLossValueProved/at_a_later_takeover", "and the new owner went on with the note", ":slice"),
     ("list-seq-from-newest", ":rights_live_test", "TestACopyThatWaitsKeepsTheListThatJudgedIt", "a copy that waited over a narrower list: the mailbox holds", ":slice"),
@@ -1279,7 +1391,7 @@ _CONTROLS = [
     ("loss-key-by-starts", ":takeover_loss_live_test", "TestALostLogKeyGoesByTheMessageThatThePlacesName/the_same_message", "the places name message", ":slice"),
     ("mailbox-name-from-newest", ":rights_live_test", "TestACopyThatWaitsKeepsTheListThatJudgedIt", "a copy that waited over a narrower list: the mailbox holds", ":slice"),
     ("mailbox-place-ahead", ":look_start_live_test", "TestTheStartFollowsTheLogPlaceOnlyAfterAGoodLook", "the mailbox place is at", ":slice"),
-    ("mailbox-resume-kept", ":recovery_live_test", "TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain", "the recovered place is", ":slice"),
+    ("mailbox-resume-kept", ":mailboxes_lost_live_test", "TestASliceThatWasUpToDateMakesTheCopiesLostWithinTheMarginAgain", "the mailbox holds copies of", ":slice"),
     ("mark-beyond-start", ":look_start_live_test", "TestAMarkAboveTheStartGoesBackToIt", "the pass goes on at message", ":slice"),
     ("mark-kept-above-through", ":recovery_live_test", "TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain", "want the resume point", ":slice"),
     ("mark-uncompared", ":takeover_loss_live_test", "TestANewOwnerComparesEachNumberThatItsStoresName/a_mark", "a_mark names message", ":slice"),

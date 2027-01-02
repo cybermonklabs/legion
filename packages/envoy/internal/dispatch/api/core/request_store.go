@@ -38,3 +38,14 @@ func (s *Server) OnRequestPool(next http.HandlerFunc) http.HandlerFunc {
 		next(w, r.WithContext(context.WithValue(store.WithViewer(r.Context(), viewer), requestPoolKey{}, true)))
 	}
 }
+
+// OffRequestPool gives next a context whose store is the tables' owner's, also where a route on the request pool serves next
+// inside its own request.
+func (s *Server) OffRequestPool(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if onRequestPool, _ := r.Context().Value(requestPoolKey{}).(bool); onRequestPool {
+			r = r.WithContext(context.WithValue(r.Context(), requestPoolKey{}, false))
+		}
+		next(w, r)
+	}
+}

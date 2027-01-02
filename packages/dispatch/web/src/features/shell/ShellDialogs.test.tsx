@@ -625,7 +625,7 @@ test("Search: Enter before its code has come opens once what is first in the lis
     { path: KEPT.path, words: "" },
     { path: "/projects/INFRA", words: "infr" },
   ]) {
-    resetDialogParts();
+    act(resetDialogParts);
     code = Promise.withResolvers();
     const from = address();
     await user.keyboard(`/${words}{Enter}{Enter}`);
@@ -730,7 +730,7 @@ test("Search: opened before its code has come, it lists and runs the commands th
   expect(first).toEqual(listed());
   await user.keyboard("{Escape}");
 
-  resetDialogParts();
+  act(resetDialogParts);
   code = Promise.withResolvers();
   await user.keyboard("/priority");
   await arrives();

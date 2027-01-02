@@ -12,9 +12,9 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // StagingCheck is one check run at a staging commit, the newest of its name from its App: its
@@ -67,7 +67,7 @@ func parseStagingCheckLists(raw string, repos []string, listed bool) (StagingChe
 	for _, key := range slices.Sorted(maps.Keys(read)) {
 		repo := strings.ToLower(strings.TrimSpace(key))
 		switch {
-		case !listed && conflicts.CheckRepo(repo) != nil:
+		case !listed && dispatchsettings.CheckRepo(repo) != nil:
 			return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", key, repo)
 		case listed && !slices.Contains(repos, repo):
 			return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", key, repo)

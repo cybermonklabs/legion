@@ -1,13 +1,12 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
+import type { DispatchEvent, HandoffSummary, IssueDetails, IssueSteps } from "@legion/contracts";
 import { act, render, screen, within } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { ApiError, api } from "../api/client";
 import { liveSocketFor } from "../api/live-socket";
 import { issueStepsQuery } from "../api/queries";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../api/query-client";
-import type { DispatchEvent, HandoffSummary, IssueDetails, IssueSteps } from "../api/types";
 import { emptyDetailsReads } from "../features/issue-page/details-reads-fixture";
 import {
   DETAILS_ATTRIBUTE,

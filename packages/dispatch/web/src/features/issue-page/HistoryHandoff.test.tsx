@@ -15,6 +15,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import capturedBodies from "./fixtures/handoff-bodies.json";
 import { useHandoffFold } from "./HistoryHandoff";
 import { IssueHistory } from "./IssueHistory";
+import { NoTooltips } from "./NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
 const KEY = "CORE-1";
@@ -474,7 +475,8 @@ function drawHistoryWithHandoff(): () => void {
       <QueryClientProvider client={queryClient}>
         <HistoryWithHandoff />
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: NoTooltips }
   );
   return () => {
     unmount();
