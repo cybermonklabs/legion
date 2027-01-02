@@ -4,7 +4,7 @@ diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/i
 @@ -225,7 +225,7 @@
  
  func (s *Start) lookFromStart(ctx context.Context, judge Look) (*native.FanoutSign, error) {
- 	start := lookStart(s.Place)
+ 	start := look.StartOf(s.Place)
 -	if start.Seq == s.Place.LogSeq {
 +	if start.Seq == s.Place.LogSeq || start.StoredAt != 0 {
  		return nil, nil
