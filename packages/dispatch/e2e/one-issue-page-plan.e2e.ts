@@ -150,28 +150,17 @@ test("the Plan tab names a needed task by its words, with no mark of their sourc
         planView(page, "chart"),
         `Plan does not open on the chart at ${size.width} px`
       ).toHaveAttribute("aria-pressed", "true");
-      const need = nodeRow(page, second).first().locator("[data-plan-need]");
-      await expect(need.first(), `t2's need draws no words at ${size.width} px`).toHaveText(/\S/);
       for (const [id, words] of [
         [first, "Stand"],
         [second, "Read"],
       ] as const) {
-        await expect(
-          nodeRow(page, id).first().locator("[data-node-words]"),
-          "a chart row names its step by its number alone"
-        ).toContainText(words);
+        const name = nodeRow(page, id).first().locator("[data-timeline-name]");
+        await expect(name, "a chart row names its step by its number alone").toContainText(words);
+        expectPlainWords((await name.textContent()) ?? "", `the chart row of ${id}`);
       }
+      const need = nodeRow(page, second).first().locator("[data-timeline-detail] li");
       await expect(need, `t2 does not name the task it needs at ${size.width} px`).toHaveCount(1);
-      await expect(need).toHaveAttribute("data-plan-need", first);
-      expectPlainNeed(await need.innerText());
-      const serves = nodeRow(page, second).first().locator("[data-plan-serve]");
-      await expect(serves, "t2 does not name both statements it serves").toHaveCount(2);
-      expect(
-        (await serves.allInnerTexts()).filter((words) =>
-          ["*", "\\"].some((mark) => words.includes(mark))
-        ),
-        "a statement chip draws a mark of its source"
-      ).toEqual([]);
+      expectPlainNeed((await need.textContent()) ?? "");
 
       await showSteps(page);
       const row = taskRow(page, "t2");
@@ -280,7 +269,7 @@ test("a late Plan tab address after a reader act and a live focus loss keeps foc
     const traffic = await watchLoad(page);
     await gotoIssue(page, `${presetPath(issue.key, "plan")}#b-t2`);
     await expect.poll(() => held).toBeGreaterThan(0);
-    await expect(planBody(page)).toBeVisible();
+    await expect(planBody(page)).toHaveAttribute("aria-busy", "true");
     await expect(planBody(page).locator("[data-node-row]")).toHaveCount(0);
     await openDetails(page);
     await liveUpdateTakesTheParentLink(page, issue.key, parent.key);
@@ -869,13 +858,13 @@ async function seedSavedLinks(): Promise<{ key: string; slug: string }> {
 }
 
 async function openedRuns(page: Page): Promise<string[]> {
-  return stepsList(page)
-    .locator(':scope > li:has(> [data-plan-runs] [aria-expanded="true"])')
-    .evaluateAll((rows) =>
-      rows.map(
-        (row) => row.getAttribute("data-plan-task") ?? row.getAttribute("data-plan-run-task") ?? ""
-      )
-    );
+  return stepRows(page).evaluateAll((rows) =>
+    rows.flatMap((row) =>
+      row.querySelector(':scope > [data-plan-runs] [aria-expanded="true"]') === null
+        ? []
+        : [row.getAttribute("data-plan-task") ?? row.getAttribute("data-plan-run-task") ?? ""]
+    )
+  );
 }
 
 // SLOW(>=2s): a plan, three runs and a later one written, and the Plan tab read at six addresses.

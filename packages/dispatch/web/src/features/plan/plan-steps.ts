@@ -63,13 +63,7 @@ export function usePlanSteps(
   );
   const words = new URLSearchParams(useLocation().search).get("q");
   const kept = useMemo(
-    () =>
-      keptByWords(
-        all,
-        words,
-        (task) => task.words ?? targets.get(task.reference)?.name ?? "",
-        planTaskKey
-      ),
+    () => keptByWords(all, words, (task) => targets.get(task.reference)?.name ?? "", planTaskKey),
     [all, targets, words]
   );
   const { errorUpdateCount, isError, isFetching, refetch } = blocks;

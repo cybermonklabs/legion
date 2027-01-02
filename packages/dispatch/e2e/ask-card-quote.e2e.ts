@@ -1511,7 +1511,7 @@ for (const surface of [
       projectDocument !== undefined
         ? `/projects/${PROJECT}/documents/${projectDocument.slug}`
         : plan !== undefined
-          ? `/issues/${issue.key}/plan#b-quote-task`
+          ? `/issues/${issue.key}/artifacts/${plan.slug}#b-quote-task`
           : saved
             ? `/issues/${issue.key}/artifacts/spec?v=1`
             : `/issues/${issue.key}/spec`;
@@ -1631,7 +1631,7 @@ test.describe("where the conversation is a tree", () => {
     });
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.locator("[data-conversation-tree]")).toBeVisible();
-    await page.goto(`/issues/${issue.key}/plan`);
+    await page.goto(`/issues/${issue.key}/artifacts/plan-md`);
     const paragraph = page.locator(".ProseMirror:visible p", {
       hasText: "The ledger moves first.",
     });

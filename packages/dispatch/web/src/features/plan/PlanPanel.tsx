@@ -63,7 +63,7 @@ function taskHref(task: Pick<PlanTask, "reference">): string | undefined {
 function useTaskWords(task: PlanTask, targets: Targets): string {
   const target = targets.get(task.reference);
   const words = useBlockWords(task.reference, target);
-  return task.words ?? (target === undefined ? "" : (words ?? ""));
+  return target === undefined ? "" : (words ?? "");
 }
 
 function TaskWords({ task, targets }: { task: PlanTask; targets: Targets }): ReactNode {
@@ -437,6 +437,11 @@ export default function PlanPanel({
         holdsEscape={false}
         issueKey={issue.key}
         land={landing ? revealedTask?.id : undefined}
+        nodeOf={(task) =>
+          slug !== undefined && task.issue_key === undefined && ownIds.has(task.key)
+            ? { id: blockNodeId(slug, task.key), type: "plan_task" }
+            : undefined
+        }
         onLand={(row) => {
           setTaken(revealed);
           landOnRow(row, landingHold, acts.current?.signal);
