@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -74,21 +73,18 @@ type supervision struct {
 	podUpdateLaunchMu       sync.Mutex
 	podUpdateLaunchReplaced map[string]*launchRound
 
-	cancel        context.CancelFunc
-	confirmMu     sync.Mutex
-	confirmClosed bool
-	draining      context.Context
-	endDrain      context.CancelFunc
-	decided       *api.RouteDecisions
-	stopping      context.Context
-	beginStop     context.CancelFunc
-	stopBy        time.Time
-	drainBy       time.Time
-	haltOnce      sync.Once
-	wg            sync.WaitGroup
-	stopOnce      sync.Once
-	sessionStops  *sessionStopsInFlight
-	endConfirming context.CancelFunc
+	cancel         context.CancelFunc
+	draining       context.Context
+	endDrain       context.CancelFunc
+	decided        *api.RouteDecisions
+	stopping       context.Context
+	beginStop      context.CancelFunc
+	stopBy         time.Time
+	drainBy        time.Time
+	haltOnce       sync.Once
+	wg             sync.WaitGroup
+	stopOnce       sync.Once
+	sessionStops   *sessionStopsInFlight
 }
 
 func shimAddress(bound, advertiseHost string) (string, error) {
@@ -194,12 +190,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		endDrain()
 		return nil, fmt.Errorf("the %s runtime starts no launcher", cfg.Runtime.Name)
 	}
-	conns, specs := taskway.Conns(agentRuns, launcher), launches
+	specs := launches
 	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
 	gated.podTries = p.podTriesStopped
 	sup.deps = supervise.Deps{
 		Runtime:           rt,
-		Conns:             conns,
+		Conns:             taskway.Conns(agentRuns, launcher),
 		Store:             pruning(gated, runtime.SecretsDir(cfg.StateDir), log),
 		CheckProcessStart: p.checkProcessStart,
 		OrderProcessStart: p.orderProcessStart,
@@ -208,57 +204,45 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			run, ordered := agentRuns.AgentRun(token)
 			return ordered && run.Generation == generation
 		},
-		WorkerEvent:             p.workerEvent,
-		WorkerEventsWith:        p.workerEventsWith,
-		WorkerPrompt:            p.workerPrompt,
-		WorkerRelease:           p.workerRelease,
-		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
-		CommentReviews:          cfg.Projects[cfg.Project].CommentReviews,
-		Secrets:                 p.secretsEnroller,
-		Registrar:               p.secretsRegistrar,
-		StepStands:              p.stepStands,
-		RecordStartFailure:      p.recordStartFailure,
-		WaitHolds:               p.waitHolds,
-		WaitTaskCurrent:         p.waitTaskCurrent,
-		LookHolds:               p.lookHolds,
-		RetroWakeHolds:          p.retroWakeHolds,
-		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
-		PhaseRole:               p.phaseRole,
-		WaitsOnChildren:         p.waitsOnChildren,
-		ExitAwaits:              p.exitAwaits,
-		RootHears:               p.rootHears,
-		RootTask:                p.rootTask,
-		DesignNews:              p.designNews,
-		TaskText:                p.taskText,
-		ReportTaskText:          p.reportTaskText,
-		TaskClaim:               st.HasTaskClaim,
-		BeforeStartCut:          p.beforeStartCut,
-		BeforeProcessStart:      p.beforeProcessStart,
-		TaskStartDue:            p.taskStartDue,
-		PodRoundWanted:          sup.wantPodRound,
-		TaskProcessHeld:         st.TaskProcessHeld,
-		TaskSessionOwed:         st.TaskSessionOwed,
-		RetireBoundReports:      p.retireBoundReports,
-		ReadReportRetryStart:    p.readReportRetryStart,
-		WorkingCopy:             p.workingCopy,
-		TreeClosable:            p.treeClosable,
-		ClaimActivity:           st.ClaimActivity,
-		LaunchStarted:           p.launchStarted,
-		SessionLost:             p.sessionLost,
-		SessionStoreFault:       p.sessionStoreFault,
-		ProviderErrorRunReached: p.providerErrorRunReached,
-		RoleFailed:              p.roleFailed,
-		SessionGone:             cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
-		RoleHolder:              p.roleHolder(cfg.EnvoyURL, st.Pool(), log),
-		Clock:                   p.clock,
-		Log:                     log,
-		ClaimWriteRefused:       p.claimWriteRefused,
-		Worker:                  func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
-		BoundWrite:              pg.BoundAfterAcquire,
+		WorkerRelease:        p.workerRelease,
+		RoleCommits:          roleCommits(cfg.Deployment(), planRole),
+		CommentReviews:       cfg.Projects[cfg.Project].CommentReviews,
+		Secrets:              p.secretsEnroller,
+		Registrar:            p.secretsRegistrar,
+		StepStands:           p.stepStands,
+		RecordStartFailure:   p.recordStartFailure,
+		WaitTaskCurrent:      p.waitTaskCurrent,
+		LookHolds:            p.lookHolds,
+		RetroWakeHolds:       p.retroWakeHolds,
+		RetroAfterCloseHolds: p.retroAfterCloseHolds,
+		PhaseRole:            p.phaseRole,
+		WaitsOnChildren:      p.waitsOnChildren,
+		ExitAwaits:           p.exitAwaits,
+		TaskText:             p.taskText,
+		TaskClaim:            st.HasTaskClaim,
+		BeforeStartCut:       p.beforeStartCut,
+		BeforeProcessStart:   p.beforeProcessStart,
+		TaskStartDue:         p.taskStartDue,
+		PodRoundWanted:       sup.wantPodRound,
+		TaskProcessHeld:      st.TaskProcessHeld,
+		RetireBoundReports:   p.retireBoundReports,
+		ReadReportRetryStart: p.readReportRetryStart,
+		WorkingCopy:          p.workingCopy,
+		TreeClosable:         p.treeClosable,
+		ClaimActivity:        st.ClaimActivity,
+		LaunchStarted:        p.launchStarted,
+		SessionLost:          p.sessionLost,
+		SessionStoreFault:    p.sessionStoreFault,
+		RoleFailed:           p.roleFailed,
+		SessionGone:          cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
+		RoleHolder:           p.roleHolder(cfg.EnvoyURL, st.Pool(), log),
+		Clock:                p.clock,
+		Log:                  log,
+		ClaimWriteRefused:    p.claimWriteRefused,
+		Worker:               func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		BoundWrite:           pg.BoundAfterAcquire,
 		Limits: supervise.Limits{
 			LaunchFailures: cfg.LaunchFailureLimit,
-			PromptFailures: cfg.PromptFailureLimit,
-			PromptRetires:  cfg.PromptRetireLimit,
 		},
 		ControllerSessionMaxAge: cfg.ControllerSessionMaxAge,
 		Timeouts: supervise.Timeouts{
@@ -318,22 +302,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
 	supervisionOf.planRole, supervisionOf.recorder, supervisionOf.restoreRegistry = planRole, recorder, restoreRegistry
-	if confirmed := p.taskConfirmed; confirmed != nil {
-		confirming, endConfirming := context.WithCancel(background)
-		supervisionOf.endConfirming = endConfirming
-		sup.deps.TaskConfirmed = func(c supervise.Claim) {
-			if c.Issue == "" || c.Role == claim.RoleController {
-				return
-			}
-			supervisionOf.confirmMu.Lock()
-			if !supervisionOf.confirmClosed && confirming.Err() == nil {
-				supervisionOf.wg.Go(func() { confirmed(confirming, c) })
-			}
-			supervisionOf.confirmMu.Unlock()
-		}
-	}
-	sup.deps.PromptAnswersReached = supervisionOf.promptAnswersReached
-	p.release.unmarked = sup.sendHeldTasks
 	return supervisionOf, nil
 }
 

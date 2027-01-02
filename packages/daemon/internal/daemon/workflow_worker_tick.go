@@ -30,9 +30,6 @@ func (w *workflowRuntime) tickWorkerLane(ctx context.Context) {
 			if err := w.queueWorkerTick(ctx); err != nil {
 				w.log.Warn("queue the worker lane's tick failed", "project", w.dispatchProject, "error", err)
 			}
-			if w.owedWorkerEvents != nil {
-				w.owedWorkerEvents(ctx)
-			}
 		}
 	}
 }

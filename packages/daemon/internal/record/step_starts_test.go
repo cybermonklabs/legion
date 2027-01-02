@@ -110,7 +110,7 @@ func TestAStartKeepsTheIdentityOfItsRecord(t *testing.T) {
 			ref.Starts() != 1 || ref.Place() != testing3 || ref.Notice() != (NoticeStep{Task: "default", Kind: "step", Place: 3, Starts: 1}) {
 			t.Fatalf("the run's ref = %+v, want LEGION-1's first run of %+v at generation 2", ref, testing3)
 		}
-		if run.Claim != tester || !run.StartedAt.Equal(at) || run.Mark != RunOpen || run.Entry != entry || run.StartTotals != nil ||
+		if run.Claim != tester || !run.StartedAt.Equal(at) || run.Mark != RunOpen || run.Entry != entry || run.StartLaunch != nil ||
 			run.OwnerTold != (OwnerTold{}) || !run.NoticeEndedAt.IsZero() {
 			t.Fatalf("the run = %+v, want the tester's open run of %s with its entry %+v and nothing kept since", run, at, entry)
 		}
@@ -1104,8 +1104,8 @@ func TestAZeroStepRefIsRefused(t *testing.T) {
 					_, _, err := store.EndRun(t.Context(), tx, ref, "")
 					return err
 				}},
-				{"KeepStartTotals", func(tx pgx.Tx) error {
-					return store.KeepStartTotals(t.Context(), tx, ref, StartTotals{})
+				{"KeepStartLaunch", func(tx pgx.Tx) error {
+					return store.KeepStartLaunch(t.Context(), tx, ref, StartLaunch{})
 				}},
 				{"PullRequestOfRun", func(tx pgx.Tx) error {
 					_, err := store.PullRequestOfRun(t.Context(), tx, ref)

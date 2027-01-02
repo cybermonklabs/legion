@@ -15,14 +15,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, task supervise.StartTask) (bool, error) {
 	stands := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := w.records.Issue(ctx, tx, c.Issue)
 		if err != nil || issue == nil {
 			return err
 		}
-		generation := d.Generation
+		generation := task.Generation
 		switch {
 		case generation == 0:
 			generation = issue.Generation
@@ -30,47 +30,47 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 			stands = false
 			return nil
 		}
-		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase, d.PlanTask); err != nil {
+		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, task.Phase, task.PlanTask); err != nil {
 			return err
 		}
-		if !stands && d.NewsOnly {
-			stands, err = newsStepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase, d.PlanTask)
+		if !stands && task.NewsOnly {
+			stands, err = newsStepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, task.Phase, task.PlanTask)
 		}
-		if err == nil && !stands && d.ID == "" {
-			stands, err = reportedJoinedStartStands(ctx, tx, w.records, *issue, generation, c, d)
+		if err == nil && !stands && task.Row == 0 {
+			stands, err = reportedJoinedStartStands(ctx, tx, w.records, *issue, generation, c, task)
 		}
 		if err != nil || !stands {
 			return err
 		}
-		if d.ID != "" && d.Phase != "" && d.Phase != phase.Retro && d.PlanTask == "" && d.OwnerStep == nil {
-			task, bound, err := w.unnamedTaskOf(ctx, tx, c, d, generation)
+		if task.Row != 0 && task.Phase != "" && task.Phase != phase.Retro && task.PlanTask == "" && task.OwnerStep == nil {
+			named, bound, err := w.unnamedTaskOf(ctx, tx, c, task, generation)
 			if err != nil || !bound {
 				stands = false
 				return err
 			}
-			d.PlanTask = task
+			task.PlanTask = named
 		}
-		if d.OwnerStep != nil {
-			if stands, err = ownerStepRunsIn(ctx, tx, w.records, *issue, record.NoticeStep(*d.OwnerStep)); err != nil || !stands {
+		if task.OwnerStep != nil {
+			if stands, err = ownerStepRunsIn(ctx, tx, w.records, *issue, record.NoticeStep(*task.OwnerStep)); err != nil || !stands {
 				return err
 			}
 		}
-		if (d.Entry > 0 || d.PlanTask != "") && d.Phase != "" {
+		if (task.Entry > 0 || task.PlanTask != "") && task.Phase != "" {
 			run, found, err := w.records.RunOfClaim(ctx, tx, c.Issue, generation, c.Token)
 			if err != nil {
 				return err
 			}
 			if !found || run.Ref.Generation() != generation ||
-				d.PlanTask != "" && run.Ref.Task().String() != d.PlanTask ||
-				d.Role != "" && run.Role != d.Role {
+				task.PlanTask != "" && run.Ref.Task().String() != task.PlanTask ||
+				task.Role != "" && run.Role != task.Role {
 				stands = false
 				return nil
 			}
-			if d.Entry > 0 {
-				stands = entryHolds(d.Entry, run.Entry.Entry)
+			if task.Entry > 0 {
+				stands = entryHolds(task.Entry, run.Entry.Entry)
 			}
 		}
-		if stands && c.Role == claim.RoleMerger && d.Phase == phase.Merging && c.SignOffMarked() {
+		if stands && c.Role == claim.RoleMerger && task.Phase == phase.Merging && c.SignOffMarked() {
 			stands, err = signOffEntryHolds(ctx, w.records, tx, *issue, c.SignOffMarkEntry)
 		}
 		return err
@@ -80,13 +80,13 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 	return stands, nil
 }
 
-func (w *workflowRuntime) unnamedTaskOf(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery, generation uint64) (string, bool, error) {
-	if d.Entry > 0 {
-		role := d.Role
+func (w *workflowRuntime) unnamedTaskOf(ctx context.Context, tx pgx.Tx, c supervise.Claim, task supervise.StartTask, generation uint64) (string, bool, error) {
+	if task.Entry > 0 {
+		role := task.Role
 		if role == "" {
 			role = c.Role
 		}
-		run, found, err := w.records.RunOfEntry(ctx, tx, c.Issue, generation, c.Token, role, d.Entry)
+		run, found, err := w.records.RunOfEntry(ctx, tx, c.Issue, generation, c.Token, role, task.Entry)
 		if err != nil || found {
 			return run.Ref.Task().String(), found, err
 		}
@@ -98,7 +98,7 @@ func (w *workflowRuntime) unnamedTaskOf(ctx context.Context, tx pgx.Tx, c superv
 	return tasks[0], true, nil
 }
 
-func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, generation uint64, c supervise.Claim, d supervise.Delivery) (bool, error) {
+func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, generation uint64, c supervise.Claim, task supervise.StartTask) (bool, error) {
 	if c.Role != claim.RoleTester && c.Role != claim.RoleReviewer {
 		return false, nil
 	}
@@ -107,20 +107,20 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 		return false, err
 	}
 	if run.Mark != record.RunOpen || run.Role != c.Role || run.Ref.Kind() != record.PlaceStep ||
-		d.PlanTask != "" && d.PlanTask != run.Ref.Task().String() || d.Role != "" && d.Role != run.Role {
+		task.PlanTask != "" && task.PlanTask != run.Ref.Task().String() || task.Role != "" && task.Role != run.Role {
 		return false, nil
 	}
 	stored, err := records.Plan(ctx, tx, issue.Key, generation)
 	if err != nil || stored == nil {
 		return false, err
 	}
-	task, found := stored.TaskOf(run.Ref.Task().String())
-	if !found || task.State != record.TaskRunning || task.Place.Kind != record.PlaceStep ||
-		!slices.Contains(task.JoinReported, run.Ref.Position()) {
+	planned, found := stored.TaskOf(run.Ref.Task().String())
+	if !found || planned.State != record.TaskRunning || planned.Place.Kind != record.PlaceStep ||
+		!slices.Contains(planned.JoinReported, run.Ref.Position()) {
 		return false, nil
 	}
-	steps := stored.Steps[task.Task]
-	lead := slices.IndexFunc(steps, func(step record.PlanStep) bool { return step.Position == task.Place.Position })
+	steps := stored.Steps[planned.Task]
+	lead := slices.IndexFunc(steps, func(step record.PlanStep) bool { return step.Position == planned.Place.Position })
 	if lead < 0 || lead+1 >= len(steps) || !steps[lead+1].Together {
 		return false, nil
 	}
@@ -132,16 +132,16 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 		return false, nil
 	}
 	leadRole := claim.Role(steps[lead].Role)
-	leadRun, found, err := records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
+	leadRun, found, err := records.LatestRun(ctx, tx, issue.Key, planned.Place.StepPlace(planned.Task))
 	if err != nil {
 		return false, err
 	}
 	if found && leadRun.Ref.Generation() == generation &&
-		(leadRun.Mark == record.RunOpen || slices.Contains(task.JoinReported, task.Place.Position)) {
+		(leadRun.Mark == record.RunOpen || slices.Contains(planned.JoinReported, planned.Place.Position)) {
 		leadRole = leadRun.Role
 	}
 	at, ok := pods.RunPhase(record.PlaceStep, leadRole)
-	return ok && at == d.Phase, nil
+	return ok && at == task.Phase, nil
 }
 
 func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
@@ -212,8 +212,8 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 	return stands, nil
 }
 
-func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	key := record.TaskRetroKey{Issue: c.Issue, Generation: uint64(d.RetroRun), Task: d.PlanTask}
+func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, c supervise.Claim, task supervise.StartTask) (bool, error) {
+	key := record.TaskRetroKey{Issue: c.Issue, Generation: uint64(task.RetroRun), Task: task.PlanTask}
 	var open bool
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := w.records.Issue(ctx, tx, key.Issue)
@@ -251,22 +251,6 @@ func readTaskRetro(ctx context.Context, tx pgx.Tx, records record.Store, key rec
 	}
 	key.Task = ""
 	return records.RetroOfTask(ctx, tx, key)
-}
-
-func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {
-	var hears bool
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		root, err := w.records.Issue(ctx, tx, c.Tree)
-		if err != nil || root == nil {
-			hears = err == nil
-			return err
-		}
-		hears, err = workflow.ArchitectHears(ctx, tx, w.records, *root, w.gatedSteps)
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("read whether the root of %s has an architect to hear its task: %w", c.Tree, err)
-	}
-	return hears, nil
 }
 
 func (w *workflowRuntime) treeClosable(ctx context.Context, c supervise.Claim) (bool, error) {

@@ -286,7 +286,7 @@ func recoverDuringStart(t *testing.T, r *taskStartRecovery, binding string, nati
 	paused, goOn := make(chan struct{}), make(chan struct{})
 	started, recovered := make(chan error, 1), make(chan error, 1)
 	go func() {
-		started <- m.StartTaskProcess(t.Context(), binding, native, supervise.EndsWithIssue, func(ctx context.Context, _ uint64, _ string) error {
+		started <- m.StartTaskProcess(t.Context(), "", binding, native, supervise.EndsWithIssue, func(ctx context.Context, _ uint64, _ string) error {
 			var err error
 			if prepareFirst {
 				err = prepare(ctx)

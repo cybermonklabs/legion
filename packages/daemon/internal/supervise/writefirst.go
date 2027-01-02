@@ -13,7 +13,6 @@ type afterRecord struct {
 	revoke        []Enrollment
 	forgetProcess bool
 	lost          *lostSession
-	told          *providerErrorNotice
 	failures      []RoleFailure
 	architectExit bool
 }
@@ -32,9 +31,6 @@ func (a afterRecord) join(b afterRecord) afterRecord {
 	if b.lost != nil {
 		a.lost = b.lost
 	}
-	if b.told != nil {
-		a.told = b.told
-	}
 	a.failures = append(a.failures, b.failures...)
 	a.architectExit = a.architectExit || b.architectExit
 	return a
@@ -46,7 +42,7 @@ func (a afterRecord) empty() bool {
 
 // emptyButFailures holds nothing to do after the write but report its role failures, which change nothing.
 func (a afterRecord) emptyButFailures() bool {
-	return len(a.stops) == 0 && !a.stopPrevious && len(a.revoke) == 0 && !a.forgetProcess && a.lost == nil && a.told == nil &&
+	return len(a.stops) == 0 && !a.stopPrevious && len(a.revoke) == 0 && !a.forgetProcess && a.lost == nil &&
 		!a.architectExit
 }
 
@@ -126,9 +122,6 @@ func (m *Machine) act(ctx context.Context, a afterRecord) {
 	}
 	if l := a.lost; l != nil && m.deps.SessionLost != nil {
 		m.deps.SessionLost(l.claim, l.cause, l.detail)
-	}
-	if n := a.told; n != nil {
-		m.tellProviderErrorRun(*n)
 	}
 	if a.architectExit {
 		m.resumeArchitectExit()

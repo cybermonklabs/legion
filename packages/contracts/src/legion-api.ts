@@ -193,19 +193,8 @@ const legionClaimFailureView = /* @__PURE__ */ lazySchema("legionClaimFailureVie
       .object({
         launchFailures: optionalNonnegativeInt,
         deaths: optionalNonnegativeInt,
-        promptFailures: optionalNonnegativeInt,
-        promptRetires: optionalNonnegativeInt,
       })
       .optional(),
-  })
-);
-
-const legionPendingTaskView = /* @__PURE__ */ lazySchema("legionPendingTaskView", () =>
-  z.object({
-    phase: z.enum(LEGION_WORKFLOW_PHASES).optional(),
-    queuedAt: optionalTimestamp,
-    sendFailures: optionalPositiveInt,
-    lastSendError: optionalNonEmptyString,
   })
 );
 
@@ -239,8 +228,6 @@ const legionClaimView = /* @__PURE__ */ lazySchema("legionClaimView", () =>
     updateHead: optionalNonEmptyString,
     updateReasons: optionalNonEmptyString,
     updateState: z.enum(["none", "open", "asked", "answered"]).optional(),
-    providerErrorRun: optionalPositiveInt,
-    pendingTask: legionPendingTaskView.optional(),
     lastTurnStart: optionalTimestamp,
     lastTurnEnd: optionalTimestamp,
     lastDeathCause: optionalNonEmptyString,
@@ -1442,21 +1429,6 @@ export const LegionErrorResponse = /* @__PURE__ */ lazySchema("LegionErrorRespon
   })
 );
 
-const legionDeliveryView = /* @__PURE__ */ lazySchema("legionDeliveryView", () =>
-  z.object({
-    id: nonEmptyString,
-    task: nonEmptyString,
-    phase: z.enum(LEGION_WORKFLOW_PHASES).optional(),
-    queuedAt: timestamp,
-    deliveredAt: timestamp.optional(),
-    confirmedAt: timestamp.optional(),
-    interrupted: z.literal(true).optional(),
-    sendFailures: z.number().int().nonnegative().optional(),
-    lastSendFailureAt: timestamp.optional(),
-    lastSendError: nonEmptyString.optional(),
-  })
-);
-
 export const LegionAgentActionResponse = /* @__PURE__ */ lazySchema(
   "LegionAgentActionResponse",
   () =>
@@ -1518,11 +1490,8 @@ export const LegionOperatorClaimResponse = /* @__PURE__ */ lazySchema(
       budgets: z.object({
         launchFailures: z.number().int().nonnegative(),
         deaths: z.number().int().nonnegative(),
-        promptFailures: z.number().int().nonnegative(),
-        promptRetires: z.number().int().nonnegative(),
       }),
       uncertainStreak: z.number().int().nonnegative(),
-      pending: legionDeliveryView.optional(),
       compacting: z.literal(true).optional(),
       processGone: z.literal(true).optional(),
       updateRound: nonEmptyString.optional(),

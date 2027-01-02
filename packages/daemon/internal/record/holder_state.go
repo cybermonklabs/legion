@@ -82,10 +82,8 @@ type HolderClaim struct {
 	State          supervise.ClaimState
 	LastTurnStart  time.Time
 	LastTurnEnd    time.Time
-	QueuedAt       time.Time
 	StartingSince  time.Time
 	StartQueuedAt  time.Time
-	Pending        bool
 	ProcessEndedAt time.Time
 	StartOwedSince time.Time
 }
@@ -93,15 +91,11 @@ type HolderClaim struct {
 func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 	read := make([]HolderClaim, 0, len(claims))
 	for _, c := range claims {
-		held := HolderClaim{
+		read = append(read, HolderClaim{
 			Token: c.Token, Issue: c.Issue, Role: c.Role, Tree: c.Tree, State: c.State,
 			LastTurnStart: c.LastTurnStart, LastTurnEnd: c.LastTurnEnd,
 			ProcessEndedAt: c.ProcessEndedAt(), StartOwedSince: c.OwedStartSince(),
-		}
-		if c.Pending != nil && c.Pending.ConfirmedAt.IsZero() {
-			held.Pending, held.QueuedAt = true, c.Pending.QueuedAt
-		}
-		read = append(read, held)
+		})
 	}
 	return read
 }
@@ -117,18 +111,10 @@ func HolderClaimFacts(facts *HolderFacts, claims []HolderClaim) {
 			if !c.StartOwedSince.IsZero() {
 				facts.OnItsWay = append(facts.OnItsWay, c.StartOwedSince)
 			}
-			if c.Pending && !supervise.IsGone(c.State) {
-				facts.OnItsWay = append(facts.OnItsWay, c.QueuedAt)
-			}
 		case supervise.IsStarting(c.State):
 			facts.OnItsWay = append(facts.OnItsWay, c.StartingSince, c.StartOwedSince)
-			if c.Pending {
-				facts.OnItsWay = append(facts.OnItsWay, c.QueuedAt)
-			}
 		case c.State == supervise.StateWorking && open:
 			facts.InTurn = append(facts.InTurn, turnStart)
-		case c.Pending && supervise.SaidReady(c.State):
-			facts.OnItsWay = append(facts.OnItsWay, c.QueuedAt)
 		}
 		if !c.LastTurnEnd.IsZero() && (facts.LastTurnEnd == nil || c.LastTurnEnd.After(*facts.LastTurnEnd)) {
 			facts.LastTurnEnd = KnownTime(c.LastTurnEnd)

@@ -140,7 +140,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
 	supervision.supervisor.OnDurableState(w.claimDurableState)
-	w.owedWorkerEvents = supervision.supervisor.writeOwedWorkerEvents
 	if w.pauses != nil {
 		w.outbox.refreshPause = w.pauses.service.Refresh
 	}

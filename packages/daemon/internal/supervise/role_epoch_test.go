@@ -570,7 +570,7 @@ func TestATaskStartsInItsOwnRole(t *testing.T) {
 			if before.Role != claim.RoleImplementer || before.Session != tc.kept || before.Locator != nil {
 				t.Fatalf("setup: the worker runs as role %s with session %q and locator %v", before.Role, before.Session, before.Locator)
 			}
-			start := func() error { return h.m.StartTaskProcessInRole(h.ctx, tc.role, "", false, EndsWithIssue, nil) }
+			start := func() error { return h.m.StartTaskProcess(h.ctx, tc.role, "", false, EndsWithIssue, nil) }
 			if tc.notice {
 				start = func() error {
 					return h.m.StartTaskProcessWithRecoveryNotice(h.ctx, tc.role, "", false, EndsWithIssue,

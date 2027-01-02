@@ -474,7 +474,7 @@ func taskProcessSearchOwed(c supervise.Claim, launches []store.SavedTaskLaunch) 
 	return slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool {
 		return !isOutsideTaskLaunch(l) && l.ProcessLocator == nil && l.EndedAt == nil &&
 			(l.ProcessGeneration == c.Generation || preparedTaskPod(c, l) != nil) &&
-			(c.State == supervise.StateQueued || c.Pending != nil && c.Pending.ID != "" && l.RecoveryNotice == c.Pending.ID)
+			c.State == supervise.StateQueued
 	})
 }
 
@@ -504,12 +504,8 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 
 func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
 	deps := &s.supervisor.deps
-	type owed struct {
-		launch *bootRelaunch
-		since  time.Time
-	}
 	var queues [2]struct {
-		owed []owed
+		owed []*bootRelaunch
 		kept []*wakepace.Place
 	}
 	for _, l := range launches {
@@ -537,7 +533,7 @@ func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
 			}
 			l.place = nil
 		}
-		queues[queue].owed = append(queues[queue].owed, owed{launch: l, since: owedSince(c)})
+		queues[queue].owed = append(queues[queue].owed, l)
 	}
 	for _, queue := range []wakepace.Queue{wakepace.First, wakepace.Second} {
 		pool, waiting := queues[queue].kept, queues[queue].owed
@@ -550,16 +546,14 @@ func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
 			}
 			return 0
 		})
-		slices.SortStableFunc(waiting, func(a, b owed) int {
-			return cmp.Or(compareOwed(a.since, b.since), cmp.Compare(a.launch.token, b.launch.token))
-		})
+		slices.SortStableFunc(waiting, func(a, b *bootRelaunch) int { return cmp.Compare(a.token, b.token) })
 		next := 0
 		for _, w := range waiting {
 			var place *wakepace.Place
 			if place, next = handPlace(pool, next); place == nil {
 				place = deps.WakePace.Pacer.Join(queue)
 			}
-			w.launch.place = place
+			w.place = place
 		}
 	}
 }
@@ -572,25 +566,6 @@ func handPlace(pool []*wakepace.Place, next int) (*wakepace.Place, int) {
 		}
 	}
 	return nil, next
-}
-
-func owedSince(c supervise.Claim) time.Time {
-	if !supervise.HoldsWork(c.Pending) {
-		return time.Time{}
-	}
-	return c.Pending.QueuedAt
-}
-
-func compareOwed(a, b time.Time) int {
-	switch {
-	case a.IsZero() && b.IsZero():
-		return 0
-	case a.IsZero():
-		return 1
-	case b.IsZero():
-		return -1
-	}
-	return a.Compare(b)
 }
 
 func (s *supervision) relaunchUnfinished(tokens, deaths []claim.Token, reconciled bool) {

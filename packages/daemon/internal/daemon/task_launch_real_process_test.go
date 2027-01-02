@@ -280,7 +280,7 @@ func TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDid
 		return st.BindTaskProcess(ctx, pending, generation)
 	}
 	for range 2 {
-		if err := m.StartTaskProcess(ctx, pending.BindingID, false, supervise.EndsWithIssue, bind); err != nil {
+		if err := m.StartTaskProcess(ctx, "", pending.BindingID, false, supervise.EndsWithIssue, bind); err != nil {
 			t.Fatalf("start the interrupted task: %v", err)
 		}
 	}

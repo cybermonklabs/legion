@@ -10,11 +10,8 @@ import (
 )
 
 func holderTold(run record.RoleRun, role claim.Role, entry int64) workflow.NewsState {
-	switch {
-	case !record.RecordedClaimTakesNews(run.Claim, role, entry):
+	if !record.RecordedClaimTakesNews(run.Claim, role, entry) {
 		return workflow.NewsAtNextStart
-	case record.HoldsUntakenTask(run.Claim):
-		return workflow.NewsWaitsForTask
 	}
 	return workflow.NewsSentNow
 }

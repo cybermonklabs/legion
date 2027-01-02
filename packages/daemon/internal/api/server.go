@@ -95,7 +95,6 @@ type Options struct {
 	WakeTaskIssue        func(ctx context.Context, issue string) error
 	TaskRetryIssues      func(ctx context.Context, token claim.Token) ([]string, error)
 	ReconcilesTaskIssue  func(issue string) bool
-	EndStoppedTaskLaunch func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, stopped bool, generation uint64) error
 	Completions          workflowcore.CompletionRunner
 	Pause                PauseService
 	P0BoundConfigured    *int
@@ -157,7 +156,6 @@ type server struct {
 	wakeTaskIssue        func(ctx context.Context, issue string) error
 	taskRetryIssues      func(ctx context.Context, token claim.Token) ([]string, error)
 	reconcilesTaskIssue  func(issue string) bool
-	endStoppedTaskLaunch func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, stopped bool, generation uint64) error
 	completions          workflowcore.CompletionRunner
 	reportCompletion     completionWork
 	pause                PauseService
@@ -246,10 +244,9 @@ func newServer(opts Options) *server {
 
 		workingCopyArg: completion.workingCopyArg,
 
-		wakeTaskIssue:        opts.WakeTaskIssue,
-		taskRetryIssues:      opts.TaskRetryIssues,
-		reconcilesTaskIssue:  opts.ReconcilesTaskIssue,
-		endStoppedTaskLaunch: opts.EndStoppedTaskLaunch,
+		wakeTaskIssue:       opts.WakeTaskIssue,
+		taskRetryIssues:     opts.TaskRetryIssues,
+		reconcilesTaskIssue: opts.ReconcilesTaskIssue,
 
 		completions: opts.Completions,
 
