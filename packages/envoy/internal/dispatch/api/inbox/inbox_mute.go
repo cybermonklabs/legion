@@ -25,7 +25,7 @@ func muteFoundThreads(ctx context.Context, tx pgx.Tx, login string, through *str
 	for _, thread := range read.found() {
 		seen = append(seen, marks.SeenThread{Thread: thread, Version: read.replyVersions[thread.ID]})
 	}
-	return marks.MuteThreads(ctx, tx, login, through, seen)
+	return marks.MuteThreads(ctx, tx, login, through, seen, inboxsql.ReplyIsNotOpenAskFor("t.thread_id", "$1"))
 }
 
 func inboxMutePlan() inboxDismissPlan {

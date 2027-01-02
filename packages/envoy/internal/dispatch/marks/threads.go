@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -129,7 +128,8 @@ func RestoreThreads(ctx context.Context, tx pgx.Tx, login string, through *strin
 	return projectsMoved(ctx, tx, restoreThreads, login, through, ids, projects)
 }
 
-var muteThreads = `
+func muteThreadsSQL(leaveOut string) string {
+	return `
 	update user_threads t
 	set dismissed_at = coalesce(t.dismissed_at, least($2::text::timestamptz, now())),
 	    read_through = greatest(t.read_through, t.replied_at, now()),
@@ -138,15 +138,17 @@ var muteThreads = `
 	where t.login = $1 and t.thread_id = seen.thread_id and t.project_key = seen.project_key
 	  and not t.muted and t.version = seen.version and ` + store.ProjectThreadPartSQL("t") + `
 	  and (t.replied_at is not null or t.dismissed_at is not null)
-	  and ` + inboxsql.ReplyIsNotOpenAskFor("t.thread_id", "$1") + `
+	  and ` + leaveOut + `
 	returning t.project_key`
+}
 
 // MuteThreads mutes each Reply thread that still stands at the version the person saw: it stays dismissed and read while
-// later replies come. A thread that is dismissed keeps the time of its dismissal. It answers the project of each row that
-// moved.
-func MuteThreads(ctx context.Context, tx pgx.Tx, login string, through *string, threads []SeenThread) ([]string, error) {
+// later replies come. A thread that is dismissed keeps the time of its dismissal. leaveOut is a condition on the row t of
+// user_threads, with the person's login as $1, that each thread to mute meets, such as inboxsql.ReplyIsNotOpenAskFor gives.
+// It answers the project of each row that moved.
+func MuteThreads(ctx context.Context, tx pgx.Tx, login string, through *string, threads []SeenThread, leaveOut string) ([]string, error) {
 	ids, projects, versions := seenColumns(threads)
-	return projectsMoved(ctx, tx, muteThreads, login, through, ids, projects, versions)
+	return projectsMoved(ctx, tx, muteThreadsSQL(leaveOut), login, through, ids, projects, versions)
 }
 
 // UnmuteThread ends the person's mute of the thread, and answers if the row moved. The thread stays dismissed until a
