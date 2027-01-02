@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The order in which the issues of the project start, read from one snapshot and answered whole, with no pages. keys names the issues whose status is not done, triage, icebox or backlog, and revision is the project's delivery-rank revision. An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks. Where a cycle or too many dependencies leave no order that Dispatch can read, unread says why and keys is left out. ranks then holds each issue that is not done: order lists them as they start, each with its rank, 1 the highest, and of two at one rank the one that has started comes first. ranks.unread names the issues whose own rank cannot be read either. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
+    "description": "The order in which the issues of the project start, read from one snapshot and answered whole, with no pages. keys names the issues whose status is not done, triage, icebox or backlog, and revision is the project's delivery-rank revision. An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks. Where a cycle or too many dependencies leave no order that Dispatch can read, unread says why and keys is left out. ranks then holds each issue that is not done: order lists them as they start, each with its rank, 1 the highest, and of two at one rank the one that has started comes first. ranks.unread names every other one and why Dispatch did not read its rank: Dispatch reads a refused list again in halves, and after a fixed number of reads it leaves the issues of each half that is still refused unread, with the refusal of that half. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "getApiInternalProjectsByKeyWork",
     "parameters": [
       {
@@ -111,6 +111,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "CAP_EXCEEDED": 400,
       "DEPLOYS_ONLY_TOKEN": 403,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
