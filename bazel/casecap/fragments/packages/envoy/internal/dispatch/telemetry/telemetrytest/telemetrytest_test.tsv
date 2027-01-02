@@ -1,3 +1,4 @@
 ["TestAGithubRatePublishIsTheMessageTheIntakePlanDefines"]	300
 ["TestAHeldInsertsHeldUntilIsNoLaterThanItsRelease"]	300
+["TestNativeRelayUsesTheCurrentReplicaShutdown"]	300
 ["TestSameCaseFollowsRunfilesSymlinksAndNoCopy"]	300

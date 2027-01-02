@@ -77,3 +77,73 @@ clickhouse_state = rule(
         "_users": attr.label(default = "//bazel/clickhouse:users.xml", allow_single_file = True),
     },
 )
+
+def _two_replicas(_os, _inputs_size):
+    return {"cpu": 2, "memory": 3000}
+
+def _clickhouse_replicas(ctx, kind, out):
+    args = ctx.actions.args()
+    args.add("-replicas", kind)
+    args.add("-launcher", ctx.file._launcher)
+    args.add("-keeper-launcher", ctx.file._keeper_launcher)
+    args.add("-clickhouse", ctx.file._clickhouse)
+    args.add("-config", ctx.file._config)
+    args.add("-users", ctx.file._users)
+    args.add("-keeper-config", ctx.file._keeper_config)
+    args.add("-fixture-config", ctx.file._fixture_config)
+    args.add("-fixture-replica", ctx.file._fixture_replica)
+    args.add("-fixture-users", ctx.file._fixture_users)
+    args.add_all(ctx.files.migrations, before_each = "-migration")
+    args.add("-out", out.path)
+    ctx.actions.run(
+        executable = ctx.executable._tool,
+        arguments = [args],
+        inputs = [
+            ctx.file._launcher,
+            ctx.file._keeper_launcher,
+            ctx.file._config,
+            ctx.file._users,
+            ctx.file._keeper_config,
+            ctx.file._fixture_config,
+            ctx.file._fixture_replica,
+            ctx.file._fixture_users,
+        ] + ctx.files.migrations,
+        tools = [ctx.file._clickhouse],
+        outputs = [out],
+        env = {"PATH": "/usr/bin:/bin"},
+        execution_requirements = {"block-network": "1"},
+        resource_set = _two_replicas,
+        mnemonic = "ClickHouseReplicas" + kind.capitalize(),
+        progress_message = "Migrating two live replicas and their Keeper for %{label}",
+    )
+    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles([out]))]
+
+def _clickhouse_replicas_state_impl(ctx):
+    return _clickhouse_replicas(ctx, "state", ctx.actions.declare_directory(ctx.label.name))
+
+def _clickhouse_replicas_digest_impl(ctx):
+    return _clickhouse_replicas(ctx, "digest", ctx.actions.declare_file(ctx.label.name + ".json"))
+
+_REPLICAS_ATTRS = {
+    "migrations": attr.label_list(allow_files = [".up.sql"], allow_empty = False, mandatory = True),
+    "_clickhouse": attr.label(default = "//bazel/clickhouse:clickhouse", allow_single_file = True, cfg = "exec"),
+    "_config": attr.label(default = "//bazel/clickhouse:config.xml", allow_single_file = True),
+    "_fixture_config": attr.label(default = "//packages/envoy/internal/dispatch/telemetry/telemetrytest:clickhouse/legion.xml", allow_single_file = True),
+    "_fixture_replica": attr.label(default = "//packages/envoy/internal/dispatch/telemetry/telemetrytest:clickhouse/replica.xml", allow_single_file = True),
+    "_fixture_users": attr.label(default = "//packages/envoy/internal/dispatch/telemetry/telemetrytest:clickhouse/users.xml", allow_single_file = True),
+    "_keeper_config": attr.label(default = "//packages/envoy/internal/dispatch/telemetry/telemetrytest:clickhouse/keeper.xml", allow_single_file = True),
+    "_keeper_launcher": attr.label(default = "//bazel/clickhouse:run-keeper.sh", allow_single_file = True),
+    "_launcher": attr.label(default = "//bazel/clickhouse:run-clickhouse.sh", allow_single_file = True),
+    "_tool": attr.label(default = "//packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storestate", executable = True, cfg = "exec"),
+    "_users": attr.label(default = "//bazel/clickhouse:users.xml", allow_single_file = True),
+}
+
+clickhouse_replicas_state = rule(
+    implementation = _clickhouse_replicas_state_impl,
+    attrs = _REPLICAS_ATTRS,
+)
+
+clickhouse_replicas_digest = rule(
+    implementation = _clickhouse_replicas_digest_impl,
+    attrs = _REPLICAS_ATTRS,
+)

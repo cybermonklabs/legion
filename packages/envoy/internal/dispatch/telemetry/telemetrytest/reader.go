@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -211,12 +212,90 @@ func shortPeriodConfig(t testing.TB, config []byte) []byte {
 
 func (s *Store) StartReaderOn(t testing.TB, config []byte) {
 	t.Helper()
-	s.startReader(t, config, s.reader.clickHouseNative)
+	s.startReader(t, config, s.reader.clickHouseNative, "/ping")
 }
 
 func (s *Store) StartReaderAt(t testing.TB, name string) {
 	t.Helper()
-	s.startReader(t, telemetry.ReaderConfig, s.server(t, name).Native)
+	s.startReader(t, telemetry.ReaderConfig, s.server(t, name).Native, "/ping")
+}
+
+// RelayedReader connects to the real replicas through their native TCP relays.
+type RelayedReader struct {
+	store  *Store
+	relays map[string]*nativeRelay
+}
+
+// StartRelayedReader starts the reader after a settled phase. A nil config selects the
+// counted shipped configuration. The readiness probe waits for SQL output initialization.
+func (s *Store) StartRelayedReader(t testing.TB, config []byte) *RelayedReader {
+	t.Helper()
+	r := &RelayedReader{store: s, relays: make(map[string]*nativeRelay, len(s.servers))}
+	addresses := make([]string, 0, len(s.servers))
+	for _, server := range s.servers {
+		relay := startNativeRelay(t, server.Native)
+		r.relays[server.Name] = relay
+		addresses = append(addresses, relay.address())
+	}
+	if config == nil {
+		config = countedConfig(t, telemetry.ReaderConfig)
+	}
+	s.startReader(t, config, strings.Join(addresses, ","), "/ready")
+	return r
+}
+
+// ConnectedReplica returns a replica with an open upstream native connection after readiness.
+func (r *RelayedReader) ConnectedReplica(t testing.TB) string {
+	t.Helper()
+	for _, server := range r.store.servers {
+		if r.relays[server.Name].connected() {
+			return server.Name
+		}
+	}
+	t.Fatal("the ready reader has no native connection to either replica")
+	return ""
+}
+
+// StopServer waits for the real replica to close its listeners before releasing the reader's
+// settled native connections. The service controller still waits for the process to exit.
+func (r *RelayedReader) StopServer(t testing.TB, name string) {
+	t.Helper()
+	server := r.store.server(t, name)
+	endpoint, err := url.Parse(server.URL)
+	if err != nil || endpoint.Port() == "" {
+		t.Fatalf("find the native shutdown log for %s at %s: %v", name, server.URL, err)
+	}
+	log := filepath.Join(os.Getenv("TEST_TMPDIR"), "clickhouse-"+endpoint.Port(), "native-shutdown.log")
+	shutdown, err := watchNativeShutdown(log)
+	if err != nil {
+		t.Fatalf("watch %s's native shutdown: %v", name, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	begin := time.Now()
+	type receipt struct {
+		err    error
+		closed int
+		took   time.Duration
+	}
+	released := make(chan receipt, 1)
+	go func() {
+		defer shutdown.close()
+		err := shutdown.wait(ctx)
+		closed := 0
+		if err == nil {
+			closed = r.relays[name].closeConnections()
+		}
+		released <- receipt{err: err, closed: closed, took: time.Since(begin)}
+	}()
+	r.store.StopServer(t, name)
+	exited := time.Since(begin)
+	cancel()
+	got := <-released
+	if got.err != nil {
+		t.Fatalf("stop %s after it closed its native listeners: %v", name, got.err)
+	}
+	t.Logf("%s closed its listeners and the relay released %d native connections after %s. The process exited after %s.", name, got.closed, got.took.Round(time.Millisecond), exited.Round(time.Millisecond))
 }
 
 func (s *Store) grantWriter(t testing.TB) {
@@ -232,7 +311,7 @@ func (s *Store) grantWriter(t testing.TB) {
 	}
 }
 
-func (s *Store) startReader(t testing.TB, config []byte, clickHouse string) {
+func (s *Store) startReader(t testing.TB, config []byte, clickHouse, probe string) {
 	t.Helper()
 	if s.running != nil {
 		t.Fatal("start the store's reader: it already runs")
@@ -254,7 +333,7 @@ func (s *Store) startReader(t testing.TB, config []byte, clickHouse string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader := s.startReaderProcess(t, path, clickHouse, log)
+	reader := s.startReaderProcess(t, path, clickHouse, probe, log)
 	s.running = reader
 	t.Cleanup(func() {
 		if s.running != reader {
@@ -303,7 +382,7 @@ func (s *Store) requireReaderRuns(t testing.TB) {
 	if reader == nil {
 		t.Fatal("go on with the store's reader: none runs")
 	}
-	if err := awaitReader(t, reader.address, reader.ended, reader.waited); err != nil {
+	if err := awaitReader(t, reader.address, "/ping", reader.ended, reader.waited); err != nil {
 		t.Fatalf("go on with the reader the test before kept: %v\n%s", err, s.readerLogSummary(t))
 	}
 }
@@ -366,7 +445,7 @@ func (s *Store) readerEnv(t testing.TB, address, clickHouse string) map[string]s
 	}
 }
 
-func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log *os.File) *runningReader {
+func (s *Store) startReaderProcess(t testing.TB, config, clickHouse, probe string, log *os.File) *runningReader {
 	t.Helper()
 	address, reservation := reserveReaderAddress(t)
 	defer func() { _ = syscall.Close(reservation) }()
@@ -417,7 +496,7 @@ func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log 
 			t.Log(s.readerLogSummary(t))
 		}
 	}()
-	err := awaitReader(t, address, ended, &waited)
+	err := awaitReader(t, address, probe, ended, &waited)
 	waiting = false
 	if err != nil {
 		stop(t)
@@ -479,19 +558,19 @@ func (s *Store) readerCounts(t testing.TB) (received map[string]uint64, dropped 
 	return received, int64(filter["processor_received"]) - int64(filter["processor_sent"])
 }
 
-func awaitReader(t testing.TB, address string, ended <-chan struct{}, waited *error) error {
+func awaitReader(t testing.TB, address, probe string, ended <-chan struct{}, waited *error) error {
 	t.Helper()
 	client := &http.Client{Timeout: time.Second}
 	deadline := time.Now().Add(readerStartDeadline)
 	var failed error
-	testwait.Until(t, "the reader's HTTP server at "+address+" to answer /ping", func() (string, bool) {
+	testwait.Until(t, "the reader's HTTP server at "+address+" to answer "+probe, func() (string, bool) {
 		select {
 		case <-ended:
-			failed = fmt.Errorf("it ended before it answered /ping: %v", *waited)
+			failed = fmt.Errorf("it ended before it answered %s: %v", probe, *waited)
 			return failed.Error(), true
 		default:
 		}
-		answer, err := client.Get("http://" + address + "/ping")
+		answer, err := client.Get("http://" + address + probe)
 		if err == nil {
 			_ = answer.Body.Close()
 			if answer.StatusCode == http.StatusOK {
@@ -500,7 +579,7 @@ func awaitReader(t testing.TB, address string, ended <-chan struct{}, waited *er
 			err = fmt.Errorf("answered %s", answer.Status)
 		}
 		if time.Now().After(deadline) {
-			failed = fmt.Errorf("it did not answer /ping at %s within %s", address, readerStartDeadline)
+			failed = fmt.Errorf("it did not answer %s at %s within %s", probe, address, readerStartDeadline)
 			return failed.Error(), true
 		}
 		return err.Error(), false
