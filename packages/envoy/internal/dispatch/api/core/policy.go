@@ -1,8 +1,6 @@
 package core
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -30,9 +28,4 @@ func (row RouteRow) policy() routing.Policy {
 		TargetsPathIssue: row.TargetsPathIssue, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
 		ProjectScopedCallers: row.ProjectScopedCallers,
 	}
-}
-
-func AdmitsDelegation(p routing.Policy, method string) bool {
-	return p.CallerIntrospection || p.Delegation != "" || p.DelegationRead ||
-		(method == http.MethodGet && p.Read.Writes == routing.ReadWritesNothing)
 }

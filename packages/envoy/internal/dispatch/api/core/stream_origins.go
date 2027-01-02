@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -34,21 +33,6 @@ func (s *Server) StreamOriginsFor(ctx context.Context, w http.ResponseWriter) *S
 	}
 	layer.PassBlocks()
 	return &StreamOrigins{server: s, viewer: viewer, unread: unread, seen: map[string]bool{}}
-}
-
-type blockPasser interface{ PassBlocks() }
-
-func blockPasserWithin(w http.ResponseWriter) blockPasser {
-	for {
-		if layer, found := w.(blockPasser); found {
-			return layer
-		}
-		wrapper, wraps := w.(interface{ Unwrap() http.ResponseWriter })
-		if !wraps {
-			return nil
-		}
-		w = wrapper.Unwrap()
-	}
 }
 
 // Hide takes the origins of agents that the reader does not see out of a block before it is written:
@@ -106,47 +90,6 @@ func (origins *StreamOrigins) Hide(ctx context.Context, tx pgx.Tx, texts []*[]by
 func (origins *StreamOrigins) hidesDaemon(actor *model.Actor) bool {
 	return actor != nil && (namesHiddenDaemon(origins.viewer, actor.ID) ||
 		actor.Act != nil && namesHiddenDaemon(origins.viewer, actor.Act.Session))
-}
-
-func hideDaemon(actor *model.Actor, hides func(contracts.DispatchWorkflowActor) bool, names func(project string) bool) error {
-	text, err := json.Marshal(actor)
-	if err != nil {
-		return err
-	}
-	agents, err := contracts.FindDispatchAgents(text)
-	if err != nil {
-		return err
-	}
-	var shown model.Actor
-	if err := json.Unmarshal(agents.HideOrigins(hides, names), &shown); err != nil {
-		return err
-	}
-	*actor = shown
-	return nil
-}
-
-func placedAgent(actor *model.Actor) (contracts.DispatchWorkflowActor, bool) {
-	if actor == nil || actor.Origin == nil && actor.Project == nil && !tellsToken(actor.Act) {
-		return contracts.DispatchWorkflowActor{}, false
-	}
-	return workflowActorOf(actor).NamedAgent()
-}
-
-func actingAgent(actor *model.Actor) (contracts.DispatchWorkflowActor, bool) {
-	if actor == nil || actor.Kind == "user" || !tellsToken(actor.Act) || actor.Act.Session == "" || actor.Act.Session == actor.ID {
-		return contracts.DispatchWorkflowActor{}, false
-	}
-	return contracts.DispatchWorkflowActor{Kind: "session", ID: actor.Act.Session, Alone: true}, true
-}
-
-func tellsToken(act *model.ActorAct) bool {
-	return act != nil && (act.TokenID != "" || act.TokenName != "" || len(act.Scopes) > 0)
-}
-
-func withoutToken(act *model.ActorAct) {
-	if act != nil {
-		act.TokenID, act.TokenName, act.Scopes = "", "", nil
-	}
 }
 
 func (origins *StreamOrigins) ask(ctx context.Context, tx pgx.Tx, agents []contracts.DispatchWorkflowActor) error {
