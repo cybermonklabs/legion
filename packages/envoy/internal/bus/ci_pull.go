@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -205,18 +206,21 @@ type NotificationPull struct {
 }
 
 // CreateNotificationPull creates an ephemeral notification consumer for a bounded read.
+//
+// An error that wraps ErrUnsent ended the call before it handed the create to NATS, so no consumer
+// was made. So does each request of the pull: an error that wraps ErrUnsent sent nothing.
 func (c *Client) CreateNotificationPull(ctx context.Context, config jetstream.ConsumerConfig) (*NotificationPull, error) {
 	changed := c.ConnectionChanged()
 	conn := c.ConnectedConn()
 	if conn == nil {
-		return nil, ErrRequestLostWithConnection
+		return nil, unsentBy(ErrRequestLostWithConnection)
 	}
 	if err := c.markerUnreadWithin(ctx, conn); err != nil {
-		return nil, err
+		return nil, unsentBy(err)
 	}
 	watch, answered := readWithin(ctx, func() connWatch { return c.watchConnectionOn(changed, conn) })
 	if !answered {
-		return nil, context.Cause(ctx)
+		return nil, unsentBy(context.Cause(ctx))
 	}
 	pull := &NotificationPull{
 		watch: watch,
@@ -225,7 +229,7 @@ func (c *Client) CreateNotificationPull(ctx context.Context, config jetstream.Co
 	}
 	data, err := json.Marshal(consumerConfigRequest{Stream: Stream, Config: &config, Action: "create"})
 	if err != nil {
-		return nil, err
+		return nil, unsentBy(err)
 	}
 	if err := pull.consumerAction(ctx, "CREATE", data); err != nil {
 		return nil, err
@@ -270,6 +274,35 @@ func (c *Client) DeleteNotificationConsumer(ctx context.Context, name string) er
 	return nil
 }
 
+// NotificationConsumerMissing reads the named consumer on the client's current connection and
+// reports whether the server answers that the stream holds no consumer of that name.
+func (c *Client) NotificationConsumerMissing(ctx context.Context, name string) (bool, error) {
+	response, _, err := Bounded(ctx, nil, func() (consumerResponse, error) {
+		var response consumerResponse
+		err := c.consumerRequest(ctx, consumerAPI("INFO", name), nil, &response)
+		return response, err
+	})
+	switch {
+	case err != nil:
+		return false, err
+	case response.Error == nil:
+		return false, nil
+	case errors.Is(response.Error, jetstream.ErrConsumerNotFound):
+		return true, nil
+	}
+	return false, response.Error
+}
+
+// UnansweredCreateSettles is how long after a consumer create that brought no answer a read that
+// finds no such consumer shows that the create was lost: a younger "not found" proves nothing, as
+// the server also answers it for a consumer it is still making (SessionConsumers.CreateUnderWay).
+const UnansweredCreateSettles = unansweredCreateSettles
+
+// Stopped is closed once the client's Close or Drain begins.
+func (c *Client) Stopped() <-chan struct{} {
+	return c.stopCh
+}
+
 // Next pulls one message, with the same idle heartbeat bound as JetStream Fetch.
 func (p *NotificationPull) Next(ctx context.Context, expires time.Duration) (*nats.Msg, error) {
 	const interval = 5 * time.Second
@@ -299,22 +332,32 @@ func (p *NotificationPull) request(ctx context.Context, op string, data []byte, 
 	watch := p.watch
 	bounded, stop := watch.bound(ctx)
 	defer stop()
+	var sending atomic.Int32
 	reply, answered, err := Bounded(bounded, nil, func() (*nats.Msg, error) {
 		if watch.lost() {
-			return nil, ErrRequestLostWithConnection
+			return nil, unsentBy(ErrRequestLostWithConnection)
 		}
-		return p.requestOnConnection(bounded, op, data, heartbeat)
+		return p.requestOnConnection(bounded, op, data, heartbeat, &sending)
 	})
 	if !answered {
+		if sending.CompareAndSwap(pullSendOpen, pullSendLeft) {
+			return nil, unsentBy(context.Cause(bounded))
+		}
 		return nil, context.Cause(bounded)
 	}
 	return reply, err
 }
 
-func (p *NotificationPull) requestOnConnection(requestCtx context.Context, op string, data []byte, heartbeat time.Duration) (*nats.Msg, error) {
+const (
+	pullSendOpen int32 = iota
+	pullSendStarted
+	pullSendLeft
+)
+
+func (p *NotificationPull) requestOnConnection(bounded context.Context, op string, data []byte, heartbeat time.Duration, sending *atomic.Int32) (*nats.Msg, error) {
 	conn, client := p.watch.conn, p.watch.client
 	inbox := conn.NewInbox()
-	requestCtx, unwatch := client.watchNotificationInbox(requestCtx, conn, inbox)
+	requestCtx, unwatch := client.watchNotificationInbox(bounded, conn, inbox)
 	defer unwatch()
 	replies := make(chan *nats.Msg, 1)
 	sub, err := conn.Subscribe(inbox, func(msg *nats.Msg) {
@@ -329,16 +372,19 @@ func (p *NotificationPull) requestOnConnection(requestCtx context.Context, op st
 		}
 	})
 	if err != nil {
-		return nil, err
+		return nil, unsentBy(err)
 	}
 	defer endReplies(sub, false)
 	subject := consumerAPI(op, p.name)
 	return refusedByContext(client, requestCtx, func() []string { return []string{subject} }, func(sendCtx context.Context) (*nats.Msg, error) {
+		if !sending.CompareAndSwap(pullSendOpen, pullSendStarted) {
+			return nil, unsentBy(context.Cause(bounded))
+		}
 		if sendCtx.Err() != nil {
-			return nil, context.Cause(sendCtx)
+			return nil, unsentBy(context.Cause(sendCtx))
 		}
 		if err := conn.PublishRequest(subject, inbox, data); err != nil {
-			return nil, err
+			return nil, unsentBy(err)
 		}
 		return nextNotificationReply(sendCtx, replies, heartbeat)
 	})

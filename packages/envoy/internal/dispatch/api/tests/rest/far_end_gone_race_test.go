@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -54,7 +55,7 @@ func TestAFarEndTakenGoneWhileAWriteWaitsAnswersNotFound(t *testing.T) {
 		t.Fatalf("write the constraint: status=%d body=%s", written.Code, written.Body.String())
 	}
 	constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, written)
-	target := *issues.NewStateTargetForTest(graphkit.StateTargetFieldsForTest{Kind: graphstore.KindConstraint, Address: constraint.Address, End: *graphkit.NewStoredEndForTest(core.StoredEndFieldsForTest{Kind: graphstore.KindConstraint, Id: constraint.ID})})
+	target := *nodes.NewStateTargetForTest(graphkit.StateTargetFieldsForTest{Kind: graphstore.KindConstraint, Address: constraint.Address, End: *graphkit.NewStoredEndForTest(core.StoredEndFieldsForTest{Kind: graphstore.KindConstraint, Id: constraint.ID})})
 	constrained := testserver.HoldGone(t, rig, "a constrained_by at "+constraint.Address, target, func() *httptest.ResponseRecorder {
 		return rig.Post(apitest.NodePath(rig.Requirement, "pointers"), map[string]any{
 			"kind": graphstore.TupleConstrainedBy, "action": issuekit.PointerAppendForTest, "to": constraint.Address,

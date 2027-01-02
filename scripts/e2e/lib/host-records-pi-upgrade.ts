@@ -184,8 +184,8 @@ async function handledBefore(scenarios: PiScenarios, dir: string): Promise<void>
   await scenarios.again(host, card, cardWords);
   await relay.done(await relay.deliverDirectly(host.id, person.delivery.data));
   const wordOf = async (id: string, attempt: number): Promise<unknown> => {
-    const { message } = await relay.messageThread(id);
-    return (message.deliveries as Json[]).find((each) => each.attempt === attempt)?.error;
+    const { comment } = await relay.messageThread(id);
+    return (comment.deliveries as Json[]).find((each) => each.attempt === attempt)?.error;
   };
   const hidden = await relay.retryDirectly(host.id, person.id, person.delivery);
   await relay.done(hidden.delivery);
