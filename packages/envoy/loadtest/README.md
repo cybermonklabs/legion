@@ -673,7 +673,9 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      `loadgen mix-fetch -whole-hour` writes the file, for example *mix-items-2026-12-29T00.json*: it holds production's keys, slugs and ids, so keep it private.
      An item that the copy does not hold, or does not show, gives its requests to the held item of the same route whose answers are nearest in size.
      A read that names an issue in its query takes it from the items of `GET /api/v1/issues/{key}`.
-     Writes that use up their target, or that name it by an id, and the requests of the run's own sessions keep the mix's own draw.
+     A write that names its issue by key goes to that issue at most as many times as in production's hour for each replica of the copy. The writes above that go to other issues that take the write, as the mix draws them without the file and with the same limit. Reads have no limit.
+     *summary.json*'s `mix.issue_writes` gives both shares and, where no other issue was free, the writes over the limit.
+     Writes that use up their target, other writes that name it by an id, and the requests of the run's own sessions keep the mix's own draw.
      *summary.json*'s `mix.item_draws` gives, for each route, its items and requests, how many of each went to another item, and why a route fell back.
      The answers polls name sessions of the run, which the file does not hold: the file's `answered_polls` gives the share of the hour's polls with an answer over 200 bytes.
      That share of the polls goes round the sessions that people wrote to in the 72 hours that a poll reads, and the others go round the rest. *summary.json*'s `mix.item_polls` gives the share and both groups' sizes, and so does `mix-targets` before the load.

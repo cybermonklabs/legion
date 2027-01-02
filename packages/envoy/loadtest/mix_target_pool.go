@@ -339,11 +339,15 @@ func (d *mixDrawer) drawSource(r *rand.Rand, e *mixEntry, pool *mixTargetPool, h
 		src, standIn = items.drawKey(r)
 		return src, false, standIn
 	}
+	src, pooled = d.drawWithoutItems(r, e, hole)
+	return src, pooled, false
+}
+
+func (d *mixDrawer) drawWithoutItems(r *rand.Rand, e *mixEntry, hole string) (src string, pooled bool) {
 	if h := d.s.holeOf(e, hole); h != nil {
-		src, pooled = h.draw(r)
-		return src, pooled, false
+		return h.draw(r)
 	}
-	return "", true, false
+	return "", true
 }
 
 func (d *mixDrawer) drawPooled(r *rand.Rand, e *mixEntry, pool *mixTargetPool, spec mixTargetSpec, person bool) (t mixTarget, source string, remapped int, ok bool) {
@@ -367,9 +371,21 @@ func (d *mixDrawer) drawPooled(r *rand.Rand, e *mixEntry, pool *mixTargetPool, s
 			replica = stand.replicaFrom(replica)
 		}
 	}
-	t, moved, ok := d.take(r, pool, spec, src, pooled, replica, person, s.pin > 0)
+	var use *mixIssueUse
+	if stand == nil && e.poolItems[pool] != nil {
+		use = d.issueUse(e)
+	}
+	var moved bool
+	if use != nil {
+		t, moved, ok = d.takeWithin(r, e, pool, spec, use, src, replica, person)
+	} else {
+		t, moved, ok = d.take(r, pool, spec, src, pooled, replica, person, s.pin > 0)
+	}
 	if !ok || (stand != nil && moved) {
 		return mixTarget{}, "", 0, false
+	}
+	if use != nil {
+		d.issueWrite = use.take(t.source, src, standIn)
 	}
 	if stand != nil {
 		t.picks = []string{stand.places[replica].pick}

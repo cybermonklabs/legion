@@ -162,6 +162,7 @@ func (s *mixSetup) planItems() {
 		mount string
 		pool  *mixTargetPool
 	}
+	s.writtenIssues = s.issuesWithinSpans()
 	made, rows := map[of]*mixItemDraw{}, map[[3]string]bool{}
 	record := func(row routeItemDraw) {
 		if name := [3]string{row.Method, row.Route, row.Kind}; !rows[name] {
@@ -246,6 +247,15 @@ func (d *mixDrawer) correlateItem(r *rand.Rand, e *mixEntry) (vals, srcs map[str
 	s, draw := d.s, e.items
 	at, standIn := draw.draw(r)
 	item := &draw.items[at]
+	if use := d.issueUse(e); use != nil {
+		key := item.values[draw.key]
+		if !use.free(key, key) {
+			if vals, srcs, issueKey = d.otherIssue(r, e, use, key); vals != nil {
+				return vals, srcs, 1, issueKey
+			}
+		}
+		d.issueWrite = use.take(key, key, standIn)
+	}
 	replica := 0
 	if !draw.oneCopy {
 		replica = s.drawReplica(r)
