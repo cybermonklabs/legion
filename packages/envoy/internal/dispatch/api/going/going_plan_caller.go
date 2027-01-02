@@ -474,6 +474,8 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	switch {
 	case code == apicode.SigninUnavailable:
 		return refusedAs(apicode.AgentSignInUnavailable)
+	case answer.Challenge != nil:
+		return none, goingScopeEnded(answer)
 	case !try.final && named && (answer.Status >= 500 || goingPassingCodes[code]):
 		return refusedAs(apicode.AgentCallFailed)
 	case !try.final && answer.Status >= 500:

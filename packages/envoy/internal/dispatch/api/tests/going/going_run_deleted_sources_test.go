@@ -436,6 +436,8 @@ func TestAnEarlierAnswerLostDuringARunReachesNoWriter(t *testing.T) {
 				t.Errorf("the stored run is %s %q, want stopped %q, and its writer was given:\n%s", state, reason, lost, given)
 			}
 			requireRunGoneTo(t, w.Bob, path, true, "bob lost VAULT during a follow-up of a conversation told of it", apitest.HarbourCode)
+			requireRunNotFoundWithout(t, "a Continue of the run stopped for the source bob lost", apitest.DispatchRequest(t, w.Bob, http.MethodPost,
+				apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words, Line: line, Continues: run}, ""), apitest.HarbourCode)
 		})
 	}
 }
