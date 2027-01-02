@@ -9,7 +9,9 @@ import (
 )
 
 // isNamedTextLink finds the row r of text_links that p names by the whole primary key, whatever number of rows the
-// planner expects for the text. The two row comparisons and the concatenation leave it no other index.
+// planner expects for the text. The two row comparisons and the concatenation leave it no other index. A statement looks
+// up one row at a time (placesOf): in a join the planner can read the whole text again for each name, where the
+// statistics say that the text has no links.
 const isNamedTextLink = `r.from_kind = any(array[p.from_kind]) and r.from_id = any(array[p.from_id]) and r.block_id = p.block_id
 		  and (r.kind, r.to_kind, r.to_id) >= (p.kind, p.to_kind, p.to_id)
 		  and (r.kind, r.to_kind, r.to_id) <= (p.kind, p.to_kind, p.to_id)
@@ -28,6 +30,13 @@ func namedTextLinks(arrays, columns string) string {
 		)`
 }
 
+// placesOf answers the places of the rows that the names have in text_links. Each writer holds the lock of the text, so
+// a row keeps its place until the statement changes it.
+func placesOf(names, isNamed string) string {
+	return `any(array(select found.place from ` + names + ` p cross join lateral (
+				select r.ctid as place from text_links r where ` + isNamed + ` offset 0) found))`
+}
+
 func queueDroppedTextLinks(b *store.WriteBatch, kind, id string, dropped []blockPair) {
 	if len(dropped) == 0 {
 		return
@@ -35,7 +44,7 @@ func queueDroppedTextLinks(b *store.WriteBatch, kind, id string, dropped []block
 	blockIDs, kinds, toKinds, toIDs := pairColumns(dropped)
 	b.Queue(fmt.Sprintf("delete the links that the blocks of %s %s dropped", kind, id), `
 		`+namedTextLinks("", "")+`
-		delete from text_links r using p where `+isNamedTextLink+`
+		delete from text_links r where r.ctid = `+placesOf("p", isNamedTextLink)+`
 	`, kind, id, blockIDs, kinds, toKinds, toIDs)
 }
 
@@ -57,8 +66,8 @@ func queueTextLinks(b *store.WriteBatch, kind, id string, version *int, links []
 	b.Queue(fmt.Sprintf("record the links of the blocks of %s %s", kind, id), `
 		`+namedTextLinks(", $7::timestamptz[], $8::bigint[], $9::bigint[]", ", created_at, source_seq, source_event")+`,
 		whole as (
-			delete from text_links r using (select distinct from_kind, from_id, to_kind, to_id from p) p
-			where `+isWholeTextLink+`
+			delete from text_links r
+			where r.ctid = `+placesOf("(select distinct from_kind, from_id, to_kind, to_id from p)", isWholeTextLink)+`
 			returning r.to_kind, r.to_id, r.created_at, r.source_seq, r.source_event
 		),
 		dated as (
@@ -81,10 +90,13 @@ func queueTextLinks(b *store.WriteBatch, kind, id string, version *int, links []
 }
 
 // isHeldByTheText finds the links of the text to one target through the index text_links_to. The planner takes a
-// comparison of rows for one of their first column alone, so the index that begins with the text looks worse. The offset
-// keeps the lookup out of a join, whose plan for a short text would read every link of a long one for each target.
+// comparison of rows for one of their first column alone, so the index that begins with the text looks worse. The order is
+// the one of the index: without it the planner reads the table until a first row comes, where many texts name the target.
+// The offset keeps the lookup out of a join, whose plan for a short text would read every link of a long one for each
+// target.
 const isHeldByTheText = `h.to_kind = %[1]s.to_kind and h.to_id = (%[1]s.to_id collate "C")
-				and (h.from_kind, h.from_id) >= ($1, $2::uuid) and (h.from_kind, h.from_id) <= ($1, $2::uuid) offset 0`
+				and (h.from_kind, h.from_id) >= ($1, $2::uuid) and (h.from_kind, h.from_id) <= ($1, $2::uuid)
+				order by h.from_kind, h.from_id offset 0`
 
 // settleWholeTextLinksStatement leaves one row with no block for each target that the text names and no block of it does.
 // A target of a kind that this build does not know stays, because a newer build wrote it.
@@ -125,8 +137,8 @@ func queueNamedTextLinksStamp(b *store.WriteBatch, kind, id string, pairs []bloc
 	b.Queue(fmt.Sprintf("give the links that a batch added to %s %s its event", kind, id), `
 		`+namedTextLinks("", "")+`
 		update text_links r set `+takesTheEvent+`
-		from p, events e
-		where e.id = `+store.LatestEventID+` and `+isNamedTextLink+` and r.source_seq is null
+		from events e
+		where e.id = `+store.LatestEventID+` and r.ctid = `+placesOf("p", isNamedTextLink)+` and r.source_seq is null
 	`, kind, id, blockIDs, kinds, toKinds, toIDs)
 }
 

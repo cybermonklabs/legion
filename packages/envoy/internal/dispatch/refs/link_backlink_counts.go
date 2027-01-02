@@ -11,12 +11,16 @@ func linkBacklinkArm(target backlinkTarget, excludeKinds []string) string {
 	if target.kind == graphstore.KindAsk || target.kind == ItemAsk.BlockKind() {
 		sources = linkSourcesAtBlocks
 	}
+	named := ""
+	if target.blocks == "" && graphstore.StoredLinkKind(target.kind) != target.kind {
+		named = ` and ` + graphstore.FactKindSQL(`l.to_kind`, `l.to_id`) + ` = '` + target.kind + `'`
+	}
 	into := func(toIDIs string) string {
 		return `select ` + target.countedAt(`l.to_id`) + ` as to_id, ` + linkSourceKind + ` as kind, ` + linkSourceID + ` as id, block.address,
 			case l.from_kind when '` + string(ItemComment) + `' then l.from_id end as comment
 			from text_links l
 			` + sources + `
-			where l.to_kind = '` + graphstore.StoredLinkKind(target.kind) + `' and l.to_id collate "C"` + toIDIs + ` and l.from_kind = any($2)` + exclude + ` and ` + linkListed
+			where l.to_kind = '` + graphstore.StoredLinkKind(target.kind) + `' and l.to_id collate "C"` + toIDIs + named + ` and l.from_kind = any($2)` + exclude + ` and ` + linkListed
 	}
 	links := into(target.addressed())
 	if target.blocks != "" {
