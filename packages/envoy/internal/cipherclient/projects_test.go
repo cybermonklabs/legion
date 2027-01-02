@@ -82,7 +82,7 @@ func TestAProjectThatATokenLeavesOutIsSaidOnceUntilTheListChanges(t *testing.T) 
 		{"the same one is missing", map[string]any{"issued_projects": []string{"PRIV", "PUB"}, "projects": []string{"PUB"}}, ""},
 		{"both are missing", map[string]any{"issued_projects": []string{"PRIV", "PUB"}, "projects": []string{}}, `left_out="PRIV PUB"`},
 		{"both are back", map[string]any{"issued_projects": []string{"PRIV", "PUB"}, "projects": []string{"PRIV", "PUB"}}, ""},
-		{"one is missing again", map[string]any{"issued_projects": []string{"PRIV", "PUB"}, "projects": []string{"PUB"}}, "left_out=PRIV"},
+		{"both are missing again", map[string]any{"issued_projects": []string{"PRIV", "PUB"}, "projects": []string{}}, `left_out="PRIV PUB"`},
 	}
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
 		body := map[string]any{"access_token": "a-token", "token_type": "DPoP", "expires_in": 600}

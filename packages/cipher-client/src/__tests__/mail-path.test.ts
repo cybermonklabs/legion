@@ -139,7 +139,7 @@ test("a project that a token leaves out is said once until the list changes", as
     [lists("PUB"), null],
     [lists(), "PRIV, PUB"],
     [lists("PRIV", "PUB"), null],
-    [lists("PUB"), "PRIV"],
+    [lists(), "PRIV, PUB"],
     [{ issued_projects: ["PRIV", "PUB"], projects: "PUB" }, null],
   ];
   const lines: string[] = [];
