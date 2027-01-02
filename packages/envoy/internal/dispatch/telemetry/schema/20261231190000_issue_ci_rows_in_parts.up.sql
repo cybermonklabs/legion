@@ -761,7 +761,8 @@ WITH {plan:Tuple(Array(Tuple(String, String)), UInt64, Tuple(Array(UInt64), Arra
 -- One row per group of each part this run computes (each (repo, number) and the part's total, repo ''),
 -- each with its part's group count, weight (its CI rows: jobs and run attempts) and earliest due, so a
 -- part is done once all its rows are stored (events.issue_ci_parts_done), a part with no CI rows is one
--- row of no group. Every run also writes one row of no issue (part_count 0) that carries its mark.
+-- row of no group. A run with a stale issue also writes one row of no issue (part_count 0) that carries its
+-- mark; a run with none has the mark 0 and writes no row.
 SELECT if(t.p = no_part, '', target[1].1) AS project, if(t.p = no_part, '', target[1].2) AS issue_key,
     if(t.p = no_part, 0, n_parts) AS part_count, if(t.p = no_part, 0, t.p) AS part, computed_at, through,
     parts_now.3[indexOf(parts_now.1, t.p)] AS fingerprint, count() OVER w AS groups,
@@ -770,7 +771,7 @@ SELECT if(t.p = no_part, '', target[1].1) AS project, if(t.p = no_part, '', targ
 FROM events.issue_ci_part_sums_of(issues = target, parts = take_parts, part_count = n_parts) AS s
 -- Every part number a part count can have and no_part.
 RIGHT JOIN (SELECT arrayJoin(arrayPushBack(range(toUInt64(1024)), no_part)) AS p) AS t ON s.part = t.p
-WHERE has(arrayPushBack(take_parts, no_part), t.p)
+WHERE has(arrayPushBack(take_parts, no_part), t.p) AND through.1 > toDateTime64(0, 3, 'UTC')
 WINDOW w AS (PARTITION BY t.p);
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.issue_ci_parts_refresh
@@ -816,7 +817,9 @@ WITH
             -- else the next issue's. So a target whose CI keeps changing holds the parts refresh for one
             -- computation of each of its parts. Its changes after the mark come back in their order; a part that
             -- changed before it is stale, and the CI due refresh marks the issue changed within a minute.
-            multiIf(target_at > 0 AND length(fresh) > 1, queue[target_at].3,
+            -- With no stale issue, 0: a mark stored on an empty store would pass the changes a restored backup brings.
+            multiIf(empty(queue), (toDateTime64(0, 3, 'UTC'), '', ''),
+                target_at > 0 AND length(fresh) > 1, queue[target_at].3,
                 target_at > 0 AND length(queue) > target_at, queue[target_at + 1].3,
                 target_at = 0 AND length(queue) > 250, queue[251].3,
                 (now64(3, 'UTC') - INTERVAL 10 SECOND, '', '')) AS through

@@ -140,6 +140,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_ci_run_marker_test": [
         "TestARunMarkerOfAJobsRunComputesItsPartAgain",
     ],
+    "telemetry_containers_ci_parts_restored_test": [
+        "TestAPartsRunOfAnEmptyStorePassesNoRestoredChange",
+    ],
     "telemetry_containers_handoff_waits_test": [
         "TestAHandOffThatWaitsKeepsItsVisitOpenWithItsWaits",
     ],
@@ -641,6 +644,7 @@ _PART_BUDGETS = {
     "telemetry_containers_ci_stale_light_test": ("small", 60),
     "telemetry_containers_ci_touch_due_test": ("small", 60),
     "telemetry_containers_ci_run_marker_test": ("small", 60),
+    "telemetry_containers_ci_parts_restored_test": ("small", 60),
     "telemetry_containers_ci_stale_open_test": ("small", 60),
     "telemetry_containers_ci_unknown_attempt_test": ("small", 60),
     "telemetry_containers_ci_wait_volume_test": ("medium", 120),
@@ -824,6 +828,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_ci_stale_light_test": _MIGRATED_HELD_CLICKHOUSE,
     "telemetry_containers_ci_touch_due_test": _MIGRATED_HELD_CLICKHOUSE,
     "telemetry_containers_ci_run_marker_test": _MIGRATED_HELD_CLICKHOUSE,
+    "telemetry_containers_ci_parts_restored_test": _MIGRATED_HELD_CLICKHOUSE,
     "telemetry_containers_ci_stale_open_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_ci_unknown_attempt_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_ci_wait_volume_test": ("clickhouse_ci_wait_volume", 2500),

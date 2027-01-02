@@ -1101,3 +1101,22 @@ func TestARunMarkerOfAJobsRunComputesItsPartAgain(t *testing.T) {
 	}
 	c.storedIsOneRead("CIK-1")
 }
+
+// A run of the parts refresh on an empty store leaves no mark, so a backup restored into that store
+// after it keeps its place in the queue. Issue CIR-1 of two heads of 7 rows comes after such a run with
+// a change an hour old, as a restore brings it, with the parts refresh's budget cut to 8: the next run
+// computes one of its parts.
+func TestAPartsRunOfAnEmptyStorePassesNoRestoredChange(t *testing.T) {
+	c := newCIParts(t, ciPartsRefresh)
+	c.refreshParts()
+	if n := count(t, c.store, "SELECT count() FROM events.issue_ci_parts"); n != 0 {
+		t.Errorf("a parts run of an empty store stored %d rows, want none", n)
+	}
+	c.issue("CIR", 1, ciHead{jobs: 6, hour: 1}, ciHead{jobs: 6, hour: 2})
+	c.exec("a restored change", "INSERT INTO events.timeline_changes (changed_at, project, issue_key) VALUES (now64(3, 'UTC') - INTERVAL 1 HOUR, 'CIR', 'CIR-1')")
+	c.budget(8, ciPartsRefresh)
+	c.refreshParts()
+	if got := c.computations("CIR-1"); got != "[1]" {
+		t.Errorf("the parts run after the restored change computed CIR-1's parts %s times, want one part once", got)
+	}
+}
