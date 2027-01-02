@@ -707,6 +707,15 @@ func TestBothHalvesOnOneCloneNameWhatTheFirstOneLeft(t *testing.T) {
 			t.Errorf("%s: the second half finds %v, after the first one: %v; want %v", one.name, second.Left, second.After, one.left)
 		}
 		w = newWorld()
+		w.names, w.dies = one.names, "load graph graph-3-try1"
+		if _, _, lost := w.run(t, options); !lost {
+			t.Fatal("the pod did not die")
+		}
+		w.passes(t, options)
+		if second := w.kept[1]; !reflect.DeepEqual(second.Left, one.left) {
+			t.Errorf("%s: a pod that starts anew in the second half finds %v; want %v", one.name, second.Left, one.left)
+		}
+		w = newWorld()
 		w.names = one.names
 		options.Half = 1
 		w.passes(t, options)
@@ -2552,9 +2561,9 @@ func TestFamiliesWithoutARequestThatAreSlowerTogetherAreNoChance(t *testing.T) {
 		longer, shorter int
 	}{
 		{"none differs", same, 0, 0, 0},
-		{"four of eight take over a tenth longer", []float64{1.2, 1.2, 1.2, 1.2, 1, 1, 1, 1}, 0, 4, 0},
-		{"five of eight do", []float64{1.2, 1.2, 1.2, 1.2, 1.2, 1, 1, 1}, onesource.NotJudged, 5, 0},
-		{"five do and two take over a tenth less", []float64{1.2, 1.2, 1.2, 1.2, 1.2, 0.8, 0.8, 1}, 0, 5, 2},
+		{"six of eight take over a tenth longer", []float64{1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1, 1}, 0, 6, 0},
+		{"seven of eight do", []float64{1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1}, onesource.NotJudged, 7, 0},
+		{"seven do and one takes over a tenth less", []float64{1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 0.8}, 0, 7, 1},
 		{"one takes over 5 ms longer", []float64{9, 1, 1, 1, 1, 1, 1, 1}, onesource.PartFailed, 1, 0},
 	} {
 		w := newWorld()

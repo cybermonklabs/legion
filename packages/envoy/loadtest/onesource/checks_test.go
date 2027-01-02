@@ -714,6 +714,7 @@ func TestTheListsCommandRefusesInputsThatCannotRun(t *testing.T) {
 		{"the token of the environment, and a clone that does not answer", append(append(slices.Concat(whole[:2], []string{"-environment-file", file("with", "DISPATCH_FILE_SEARCH=off\nDISPATCH_AGENT_TOKEN=a-planted-word")}, whole[6:]), servers...), "-skip-deletion"), "reaching the clone"},
 		{"no word on the search for files", append(append(slices.Concat(whole[:2], []string{"-environment-file", file("unsaid", "A=b")}, whole[4:]), servers...), "-skip-deletion"), "-environment-file says DISPATCH_FILE_SEARCH=all or"},
 		{"a server that is not there", append(append(slices.Clone(whole), "-server", "original=/a-planted-word", "-server", "before=/b", "-server", "fill=/c", "-server", "graph=/d"), "-skip-deletion"), "the server of the build original"},
+		{"a server of the build in the middle that is not there", append(append(whole, servers...), "-skip-deletion", "-server", "middle=/b"), "the server of the build middle"},
 		{"a clone that does not answer", append(append(whole, servers...), "-skip-deletion"), "reaching the clone"},
 	} {
 		fs := flag.NewFlagSet("one-source-lists", flag.ContinueOnError)

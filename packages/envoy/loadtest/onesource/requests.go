@@ -535,7 +535,7 @@ func (r Rare) byChance() bool {
 	return share >= rareByChance*math.Pow(2, float64(n))
 }
 
-const rareByChance = 0.05
+const rareByChance = 0.01
 
 func weighed(hours []Hour, weights map[string]float64, common map[string]bool) sent {
 	var parts []Taken
