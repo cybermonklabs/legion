@@ -10,9 +10,9 @@ import (
 type RefusedWait string
 
 const (
-	// FirstWait is a wait for a pooled connection of a request that had had none.
+	// FirstWait is a wait for a pooled connection of a request that had had none of its own.
 	FirstWait RefusedWait = "first"
-	// LaterWait is a wait for a pooled connection of a request that had had one.
+	// LaterWait is a wait for a pooled connection of a request that had had one of its own.
 	LaterWait RefusedWait = "later"
 	// TurnWait is a wait for the turn of a write.
 	TurnWait RefusedWait = "turn"

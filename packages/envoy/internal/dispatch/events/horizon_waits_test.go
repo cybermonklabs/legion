@@ -27,10 +27,10 @@ func waitingHorizonDB() (db *scriptedHorizonDB, free chan struct{}, acquires *in
 		shared.Begin(waitBounds)
 		select {
 		case <-free:
-			shared.End(true)
+			shared.End()
 			return nil
 		case <-ctx.Done():
-			shared.End(false)
+			shared.End()
 			return ctx.Err()
 		}
 	}

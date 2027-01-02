@@ -42,10 +42,11 @@ type poolTracing struct {
 	base   pgx.QueryTracer
 	waits  *metrics.Histogram
 	bounds connwait.Bounds
+	places *requestPlaces
 }
 
 func (t poolTracing) named(pool string) pgx.QueryTracer {
-	timer := requestTimer{bounds: &t.bounds}
+	timer := requestTimer{bounds: &t.bounds, places: t.places}
 	if t.waits != nil {
 		label, renamed := poolLabels[pool]
 		if !renamed {

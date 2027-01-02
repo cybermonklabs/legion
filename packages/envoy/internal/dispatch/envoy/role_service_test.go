@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -219,6 +222,20 @@ func TestARoleSendThatIsTooLargeNeverLeaves(t *testing.T) {
 			require.Empty(t, roleLines(logged))
 		})
 	}
+}
+
+func TestASendToARoleIsNotedOnItsRequestBeforeTheServiceIsAsked(t *testing.T) {
+	t.Parallel()
+	asked := 0
+	accesslog.HandlerOn("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		sender, _ := newRoleSender(t, toldRoleService{roleConnectionMax, func(context.Context, []byte) (envoybus.RoleServiceAnswer, error) {
+			asked++
+			require.True(t, accesslog.TimingOf(r.Context()).CalledOutside(), "a refusal could still say that nothing ran")
+			return envoybus.RoleServiceAnswer{}, envoybus.ErrNobodyListens
+		}}, clock.Real())
+		sender.Send(r.Context(), roleRequest("INFRA.reviewer", "publish.noted", ""))
+	}), nil, slog.New(slog.DiscardHandler), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/r", nil))
+	require.Equal(t, 1, asked)
 }
 
 func TestEachErrorOfTheClientHasItsOutcome(t *testing.T) {

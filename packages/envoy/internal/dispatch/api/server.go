@@ -814,6 +814,7 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
 	handler = requestkit.Of(s.Server).DecideServiceToken(requestkit.Of(s.Server).DecideBrokerToken(routeContext(handler)))
+	handler = s.onRequestPool(route, handler)
 	if route.Method != http.MethodGet {
 		handler = apiusecases.Of(s.Server).TrackWriteCredential(handler)
 	}
@@ -891,8 +892,17 @@ func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.Ha
 		}
 	}
 	layered := handler
-	return func(w http.ResponseWriter, r *http.Request) {
+	return s.onRequestPool(route, func(w http.ResponseWriter, r *http.Request) {
 		layered(w, r.WithContext(s.Deps.WorkflowContext(r.Context())))
+	})
+}
+
+func (s *server) onRequestPool(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if !route.OnRequestPool || route.RunsNoStatement || s.Deps.Requests == nil {
+		return handler
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		handler(w, r.WithContext(s.Deps.Requests.Pool.GoesOnTo(r.Context())))
 	}
 }
 

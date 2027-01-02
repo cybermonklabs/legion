@@ -2286,6 +2286,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
 
 - A route moves to the request pool in its own declaration: it sets `OnRequestPool` beside its sight class (`internal/dispatch/platform/routing/policy.go`).
+  One whose handler runs no statement there sets `RunsNoStatement` too, so that a full request pool holds none of its requests back.
   Its handler asks `StoreOf` for the store of the request's context and so gets the request pool's (`internal/dispatch/api/core/request_store.go`).
   A shared function that the handler calls takes that store from it, or asks `StoreOf` itself.
   A transaction that the handler begins with the server's `Begin` or `BeginWith` is one of that store, unless its context says that the server works for itself (`store.WithSystemWork`).
@@ -3439,8 +3440,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   For the versions between those two it compares the questions' names and the places they were copied from (`copied_from`).
   An ask that moves to another document changes no question that its comments name, so its trigger (`refs_grammar_owe_ask_scope`) owes the ask's comments and their replies.
 
-- A request waits a limited time for a connection of a pool that requests share: a short time in all until it has had one, longer for each later one, and without a limit once it has committed, once an answer other than the refusal of a wait has begun, or where it is the server's own work (`connwait`).
-  A request takes a connection for each statement and the queue is first in, first out, so with one limit for every wait an overloaded server would refuse most requests late, after it had done most of their work.
+- A request waits a limited time for a connection of a pool that requests share: a short time in all until it has had one, longer for each later one, and without a limit once it has committed, once another service has done or may have done a write that it asked for, once an answer other than the refusal of a wait has begun, or where it is the server's own work (`connwait`).
+  A request takes a connection for each statement, so with one limit for every wait an overloaded server would refuse most requests late, after it had done most of their work.
+  A refused wait frees the request's key, and the same request sent again would then repeat a write at another service, such as the Stop of an agent's turn (`OutsideWriteMayStand`).
   The state is the request's (`accesslog.Timing`), and it is read when the time is up, because another read of the request can have had a connection meanwhile.
   The limit follows the request's context on every pool that a request can wait for, and never one pool by its name; a pool that no request shares is opened without it (`withoutWaitBounds`).
   The refusal has an error type of its own that wraps no context error, since code that finds one takes it for a client that left or for a limit of its own, and keeps, hides or repeats what it should pass on.
@@ -3456,6 +3458,22 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `connwait.Apart` marks the exceptions: the near-copy check of a create, whose answer says that it was not made, each member of `reference-reads`, which has an answer of its own, the second connection of an Inbox read, which only makes it faster, and the read of the stored display trees, which the request builds itself where it has none.
   `apirefusal.WaitRefusalOf` chooses the answer as it is written: `429 OVERLOADED` says that nothing ran, and `503 DATABASE_BUSY` every other case.
   A request that the server sends itself for another one, such as an undo's own calls, has a state of its own, and its commit ends the limit of the outer request too, which would otherwise answer that nothing was stored.
+
+- A request that has started goes before a new one at each pool whose waits are limited (`connwait.Places`).
+  The pool's own queue is first in, first out, so a started request would stand in it behind all new ones, for each of its statements.
+  So a new request is let in only while requests have, or wait for, fewer of the pool's connections than its limit, and one that has started goes straight to the pool.
+  The count is of connections and not of open requests, so a request that waits for GitHub, for a slow client or for news holds nobody back, and no such wait has to be named.
+  The connection carries its place and the pool's release hook gives it back, so the place comes back on every path that gives the connection back.
+  A request has started once it has had a connection of its own (`accesslog.Timing.Started`), and that one fact also decides how long it waits and which refusal it gets.
+  The connection of a shared read, such as that of a sign-in, starts none of the requests that joined it.
+  Each pool has its own count, since its connections are its own.
+  A request of a route with `OnRequestPool` first needs the system pool for the layers before its handler, and would then stand in the small pool's queue as one that has started.
+  So it is let in only while both have room (`Pool.GoesOnTo`), unless its route sets `RunsNoStatement`.
+  The mark stands before the decision of a credential, because the check of a broker token already takes a connection of the request's own.
+  Once it is let in, the small pool has one place less for other new requests until it comes there: without that, one free place would let in every request that waits, since each comes only after its first statement.
+  That ends after 100 ms at the latest, since a request that first calls another service would otherwise hold others back at an idle pool.
+  One lock holds the lines of all the pools of a store (`connwait.PlaceSet`), so whoever gives a place back lets in the request that has waited longest of those that can go on, in the same step.
+  The shared reads, and work that no request does, take no place.
 
 - A read that several requests share runs under no request's limit (`connwait.Shared`, `connwait.Group`).
   Each request that waits for it has its own limit on the read's wait for a connection, so the request that began the read cannot take it from the others.

@@ -42,7 +42,7 @@ import (
 // failed still counts.
 //
 // It also holds what a wait for a pooled connection needs to know of its request (connwait):
-// whether the request has had one, how long it waited before the first, whether a wait of it was
+// whether the request has had one of its own, how long it waited before the first, whether a wait of it was
 // refused, whether it has committed and whether it called anything outside. Three of its waits are on
 // the line of a request that has them, each the longest of its kind: db_first_wait_ms, up to the
 // request's first connection, and db_later_wait_ms, after it, are the waits that connwait bounds, the
@@ -60,7 +60,9 @@ type Timing struct {
 	githubCalls atomic.Int64
 	accessCheck atomic.Int64
 
-	connected       atomic.Bool
+	started         atomic.Bool
+	startMu         sync.Mutex
+	startCame       chan struct{}
 	unconnectedWait atomic.Int64
 	firstWait       atomic.Int64
 	laterWait       atomic.Int64
@@ -102,19 +104,39 @@ func (t *Timing) AddPoolWait(waited time.Duration) {
 	}
 }
 
-// NoteConnection notes that the request has had a pooled connection.
-func (t *Timing) NoteConnection() {
-	if t != nil && !t.connected.Load() {
-		t.connected.Store(true)
+// NoteStart notes that the request has had a pooled connection of its own. That of a read it shares
+// with others is none.
+func (t *Timing) NoteStart() {
+	if t == nil || t.started.Load() {
+		return
+	}
+	t.startMu.Lock()
+	defer t.startMu.Unlock()
+	if t.started.CompareAndSwap(false, true) && t.startCame != nil {
+		close(t.startCame)
 	}
 }
 
-// Connected reports whether the request, or the one it was sent for, has had a pooled connection.
-func (t *Timing) Connected() bool {
-	return t != nil && (t.connected.Load() || t.outer.Connected())
+// Started reports whether the request, or the one it was sent for, has had a pooled connection of its
+// own.
+func (t *Timing) Started() bool {
+	return t != nil && (t.started.Load() || t.outer.Started())
 }
 
-// AddUnconnectedWait adds one wait of a request that had had no connection until its end, which the
+// StartCame is closed once the request has had a pooled connection of its own.
+func (t *Timing) StartCame() <-chan struct{} {
+	t.startMu.Lock()
+	defer t.startMu.Unlock()
+	if t.startCame == nil {
+		t.startCame = make(chan struct{})
+		if t.started.Load() {
+			close(t.startCame)
+		}
+	}
+	return t.startCame
+}
+
+// AddUnconnectedWait adds one wait of a request that had had no connection of its own until its end, which the
 // waits after it take off their bound, and keeps the longest.
 func (t *Timing) AddUnconnectedWait(waited time.Duration) {
 	if t != nil {
@@ -123,7 +145,7 @@ func (t *Timing) AddUnconnectedWait(waited time.Duration) {
 	}
 }
 
-// AddLaterWait keeps the longest bounded wait of a request that had had a connection.
+// AddLaterWait keeps the longest bounded wait of a request that had had a connection of its own.
 func (t *Timing) AddLaterWait(waited time.Duration) {
 	if t != nil {
 		keepLongest(&t.laterWait, waited)
@@ -138,7 +160,7 @@ func keepLongest(kept *atomic.Int64, waited time.Duration) {
 	}
 }
 
-// UnconnectedWait is how long the request has waited in all before its first connection.
+// UnconnectedWait is how long the request has waited in all before its first connection of its own.
 func (t *Timing) UnconnectedWait() time.Duration {
 	if t == nil {
 		return 0
@@ -178,8 +200,9 @@ func (t *Timing) Unbound() {
 }
 
 // Unbounded reports whether the request's waits for a pooled connection have no bound: it has
-// committed, its answer has begun and is no refusal of one of them, it is background work (AsBackground),
-// or it was sent for a request whose own waits have none.
+// committed, another service did or may have done a write that it asked for, its answer has begun and is
+// no refusal of one of them, it is background work (AsBackground), or it was sent for a request whose own
+// waits have none.
 func (t *Timing) Unbounded() bool {
 	return t != nil && (t.unbounded.Load() || t.Committed() || t.outer.Unbounded())
 }

@@ -16,7 +16,9 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -366,4 +368,43 @@ func TestTheServerCountsAndLogsASessionEndedForSittingIdle(t *testing.T) {
 			t.Errorf("the log of the ended session is %q, want it to hold %q", line, part)
 		}
 	}
+}
+
+// TestTheMetricsCarryTheRequestPlacesOfEachPool holds a connection for a request and one for the server itself on a pool that
+// lets a new request in up to half of its connections.
+func TestTheMetricsCarryTheRequestPlacesOfEachPool(t *testing.T) {
+	t.Parallel()
+	database := storetest.WithConnectionWaits(t, storetest.Open(t), connwait.DefaultBounds, store.WithRequestShare(0.5))
+	registry := metrics.New()
+	registerPoolMetrics(registry, database.Pool, nil)
+	scraped := func() string {
+		answer := httptest.NewRecorder()
+		registry.Handler().ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		return answer.Body.String()
+	}
+	require := func(when string, taken int) {
+		t.Helper()
+		body := scraped()
+		for name, want := range map[string]int{"taken": taken, "waiting": 0, "limit": int(database.Pool.Config().MaxConns) / 2} {
+			if line := "dispatch_db_request_places_" + name + `{pool="requests"} ` + strconv.Itoa(want) + "\n"; !strings.Contains(body, line) {
+				t.Errorf("%s, GET /metrics has no line %q:\n%s", when, line, body)
+			}
+		}
+	}
+	own, err := database.Pool.Acquire(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("take a connection for the server: %v", err)
+	}
+	defer own.Release()
+	require("before any request", 0)
+	accesslog.HandlerOn("/test/places", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		connection, err := database.Pool.Acquire(r.Context())
+		if err != nil {
+			t.Errorf("take a connection for the request: %v", err)
+			return
+		}
+		require("while a request holds a connection", 1)
+		connection.Release()
+	}), nil, slog.New(slog.DiscardHandler), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, "/test/places", nil))
+	require("once the request gave it back", 0)
 }

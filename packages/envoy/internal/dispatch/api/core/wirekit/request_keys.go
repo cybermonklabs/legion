@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -178,7 +179,11 @@ const requestKeyAgentToken = "agent-token"
 
 type OutsideWriteMayStandKey struct{}
 
+// OutsideWriteMayStand notes that another service did, or may have done, what the request of ctx asked
+// of it. The request's later waits for a database connection have no bound then: a refused one would
+// free the request's key, and the same request sent again would ask for it a second time.
 func OutsideWriteMayStand(ctx context.Context) {
+	connwait.Unbound(ctx)
 	if stands, ok := ctx.Value(OutsideWriteMayStandKey{}).(*atomic.Bool); ok {
 		stands.Store(true)
 	}

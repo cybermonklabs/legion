@@ -36,6 +36,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{laterConnectionWaitSetting: value}, laterConnectionWaitSetting+`="`+value+`"`)
 		}
 	},
+	requestShareSetting: func(t *testing.T) {
+		for value, want := range map[string]float64{"": 1, " ": 1, "1": 1, " 0.5 ": 0.5} {
+			if got := resolveWith(t, map[string]string{requestShareSetting: value}).RequestShare; got != want {
+				t.Errorf("%s=%q: got %v, want %v", requestShareSetting, value, got, want)
+			}
+		}
+		for _, value := range []string{"0", "-0.5", "1.1", "NaN", "50%", "half"} {
+			refusedWith(t, map[string]string{requestShareSetting: value}, requestShareSetting+`="`+value+`"`)
+		}
+	},
 })
 
 func TestTheBoundsOfAConnectionWaitAreMetrics(t *testing.T) {

@@ -742,7 +742,7 @@ type unconnectedStore struct{}
 func (unconnectedStore) GetAsset(ctx context.Context, _ []string) (string, []byte, error) {
 	read := connwait.SharedOf(ctx)
 	read.Begin(connwait.DefaultBounds)
-	defer read.End(false)
+	defer read.End()
 	<-ctx.Done()
 	return "", nil, ctx.Err()
 }

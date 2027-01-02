@@ -30,7 +30,7 @@ const (
 
 // WaitRefusalOf is the answer to r where err holds a refused wait for a database connection
 // (connwait.RefusedError) or ErrDatabaseSlow. It is apicode.Overloaded where the request has had no
-// connection and has called nothing outside, and else apicode.DatabaseBusy. It reads that as the answer
+// connection of its own and has called nothing outside, and else apicode.DatabaseBusy. It reads that as the answer
 // is written, since another read of the request can have got a connection after the refused one.
 func WaitRefusalOf(r *http.Request, err error) (WaitRefusal, bool) {
 	refused, ok := connwait.Refused(err)
@@ -41,7 +41,7 @@ func WaitRefusalOf(r *http.Request, err error) (WaitRefusal, bool) {
 	begun := refused.Later
 	if r != nil {
 		timing := accesslog.TimingOf(r.Context())
-		begun = begun || timing.Connected() || timing.CalledOutside()
+		begun = begun || timing.Started() || timing.CalledOutside()
 	}
 	if begun {
 		refusal.Code, refusal.Message = apicode.DatabaseBusy, databaseBusyMessage

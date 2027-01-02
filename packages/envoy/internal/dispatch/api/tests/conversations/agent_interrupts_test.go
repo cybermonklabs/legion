@@ -1145,17 +1145,23 @@ func TestAStopThatTheSessionPerformedRecordsItsWithdrawalsHoweverLongItWaitsForA
 	})
 }
 
-// TestAStopWithAnUnknownResultIsSentOnceWhicheverWaitIsRefused: the session has been asked to stop and may have done it, so
-// the caller gets that answer and no "try again", and the same key gives it again without a second Stop.
-func TestAStopWithAnUnknownResultIsSentOnceWhicheverWaitIsRefused(t *testing.T) {
+// TestAStopThatItsSessionMayHaveGotIsSentOnceWhicheverWaitIsRefused: the session may have done something for the Stop,
+// whatever it answers, such as the press of a key before it says that it cannot stop. So the caller gets the Stop's own
+// answer and no "try again", and the same key gives it again without a second Stop.
+func TestAStopThatItsSessionMayHaveGotIsSentOnceWhicheverWaitIsRefused(t *testing.T) {
 	t.Parallel()
+	noAnswer := apicode.AgentNoAnswer.Status()
 	for name, row := range map[string]struct {
-		answer agentstream.Frame
+		answer string
 		err    error
-		cause  string
+		status int
+		says   string
 	}{
-		"an answer that comes too late":  {nil, agentstream.ErrNoAnswer, "timeout"},
-		"an answer that nobody can read": {agentstream.Frame(`{}`), nil, "unreadable"},
+		"an answer that comes too late":  {``, agentstream.ErrNoAnswer, noAnswer, `"cause":"timeout"`},
+		"an answer that nobody can read": {`{}`, nil, noAnswer, `"cause":"unreadable"`},
+		"stopped":                        {`{"v":1,"outcome":"stopped","withdrawn":[]}`, nil, http.StatusOK, `"outcome":"stopped"`},
+		"nothing to stop":                {`{"v":1,"outcome":"nothing_to_stop"}`, nil, http.StatusOK, `"outcome":"nothing_to_stop"`},
+		"cannot stop":                    {`{"v":1,"outcome":"cannot_stop","reason":"The turn goes on."}`, nil, http.StatusOK, `"outcome":"cannot_stop"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1163,7 +1169,7 @@ func TestAStopWithAnUnknownResultIsSentOnceWhicheverWaitIsRefused(t *testing.T) 
 			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: apitest.InterruptSource{
 				Source: agentstream.NewMemory(), Answer: func(_, _ context.Context, _, turn string) (agentstream.Frame, error) {
 					sent = append(sent, turn)
-					return row.answer, row.err
+					return agentstream.Frame(row.answer), row.err
 				},
 			}})
 			var turn, key string
@@ -1180,12 +1186,9 @@ func TestAStopWithAnUnknownResultIsSentOnceWhicheverWaitIsRefused(t *testing.T) 
 					apitest.RequireTryAgain(t, what, response.Result(), apitest.TryAgainCode(refused))
 					return
 				}
-				if want := apicode.AgentNoAnswer; response.Code != want.Status() || !strings.Contains(response.Body.String(), want.Name()) {
-					t.Errorf("%s, after the session was asked: %d %s, want %d %s", what, response.Code, response.Body, want.Status(), want.Name())
+				if response.Code != row.status || !strings.Contains(response.Body.String(), row.says) {
+					t.Errorf("%s, after the session was asked: %d %s, want %d with %s", what, response.Code, response.Body, row.status, row.says)
 					return
-				}
-				if cause := apitest.DecodeBody[map[string]any](t, response)["cause"]; cause != row.cause {
-					t.Errorf("%s: cause %v, want %s", what, cause, row.cause)
 				}
 				repeat := httptest.NewRecorder()
 				handler.ServeHTTP(repeat, stop())
@@ -1197,6 +1200,37 @@ func TestAStopWithAnUnknownResultIsSentOnceWhicheverWaitIsRefused(t *testing.T) 
 				}
 			})
 		})
+	}
+}
+
+// TestAStopThatNoSessionListensForIsRefusedAtEachWait: nobody got the Stop, so the same request can be sent again.
+func TestAStopThatNoSessionListensForIsRefusedAtEachWait(t *testing.T) {
+	t.Parallel()
+	asked := ""
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: apitest.InterruptSource{
+		Source: agentstream.NewMemory(), Answer: func(_, _ context.Context, _, turn string) (agentstream.Frame, error) {
+			asked = turn
+			return nil, agentstream.ErrNoResponder
+		},
+	}})
+	turn, refusedAfterAsking := "", 0
+	apitest.RefuseEachWait(t, handler, func(nth int) *http.Request {
+		turn = fmt.Sprintf("turn-%d", nth)
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turn}, "alice")
+		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		return request
+	}, func(what string, refused int, response *httptest.ResponseRecorder) {
+		if refused == 0 {
+			apitest.WantStatus(t, what, response, apicode.AgentNoAnswer.Status())
+			return
+		}
+		apitest.RequireTryAgain(t, what, response.Result(), apitest.TryAgainCode(refused))
+		if asked == turn {
+			refusedAfterAsking++
+		}
+	})
+	if refusedAfterAsking == 0 {
+		t.Error("no wait after the question was refused, want the limit to go on")
 	}
 }
 

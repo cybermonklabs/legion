@@ -72,9 +72,9 @@ func TestAWaitIsRefusedByWhatItsRequestHasDone(t *testing.T) {
 		later bool
 	}{
 		{name: "no connection yet", done: func(*accesslog.Timing) {}, after: bounds.First},
-		{name: "a connection before", done: (*accesslog.Timing).NoteConnection, after: bounds.Later, later: true},
+		{name: "a connection before", done: (*accesslog.Timing).NoteStart, after: bounds.Later, later: true},
 		{name: "a commit taken back", done: func(timing *accesslog.Timing) {
-			timing.NoteConnection()
+			timing.NoteStart()
 			timing.NoteCommit()
 			timing.TakeBackCommit()
 		}, after: bounds.Later, later: true},
@@ -84,7 +84,7 @@ func TestAWaitIsRefusedByWhatItsRequestHasDone(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, timing := request(t)
 				row.done(timing)
-				wait := connwait.Begin(ctx, timing, bounds)
+				wait := connwait.Begin(ctx, timing, bounds, connwait.NewPlaces(1))
 				defer wait.End(false)
 				refusedAfter(t, wait, row.after, row.later)
 			})
@@ -105,8 +105,8 @@ func TestAWaitOfWorkThatMustNotBeRefusedHasNoBound(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				ctx, timing := request(t)
-				timing.NoteConnection()
-				wait := connwait.Begin(ctx, timing, bounds)
+				timing.NoteStart()
+				wait := connwait.Begin(ctx, timing, bounds, connwait.NewPlaces(1))
 				defer wait.End(true)
 				stillWaits(t, wait, bounds.First)
 				row.done(timing)
@@ -121,7 +121,7 @@ func TestAServedBackgroundRequestWaitsWithoutABound(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := requestOn(accesslog.AsBackground(t.Context()))
 		for range 2 {
-			wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), bounds)
+			wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), bounds, connwait.NewPlaces(1))
 			stillWaits(t, wait, 10*bounds.Later)
 			wait.End(false)
 		}
@@ -132,10 +132,10 @@ func TestAWaitThatHasItsLongerBoundCountsItFromItsOwnStart(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, timing := request(t)
-		wait := connwait.Begin(ctx, timing, bounds)
+		wait := connwait.Begin(ctx, timing, bounds, connwait.NewPlaces(1))
 		defer wait.End(false)
 		stillWaits(t, wait, bounds.First-time.Millisecond)
-		timing.NoteConnection()
+		timing.NoteStart()
 		refusedAfter(t, wait, bounds.Later-bounds.First+time.Millisecond, true)
 	})
 }
@@ -144,9 +144,9 @@ func TestARequestSentForAnotherHasTheBoundThatTheOtherHas(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, timing := request(t)
-		timing.NoteConnection()
+		timing.NoteStart()
 		inner := requestOn(ctx)
-		wait := connwait.Begin(inner, accesslog.TimingOf(inner), bounds)
+		wait := connwait.Begin(inner, accesslog.TimingOf(inner), bounds, connwait.NewPlaces(1))
 		defer wait.End(false)
 		refusedAfter(t, wait, bounds.Later, true)
 	})
@@ -156,14 +156,14 @@ func TestTheWaitsBeforeARequestsFirstConnectionShareOneBound(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, timing := request(t)
-		first := connwait.Begin(ctx, timing, bounds)
+		first := connwait.Begin(ctx, timing, bounds, connwait.NewPlaces(1))
 		stillWaits(t, first, 700*time.Millisecond)
 		first.End(false)
 		time.Sleep(time.Minute)
-		second := connwait.Begin(ctx, timing, bounds)
+		second := connwait.Begin(ctx, timing, bounds, connwait.NewPlaces(1))
 		refusedAfter(t, second, 300*time.Millisecond, false)
 		second.End(false)
-		third := connwait.Begin(ctx, timing, bounds)
+		third := connwait.Begin(ctx, timing, bounds, connwait.NewPlaces(1))
 		defer third.End(false)
 		refusedAfter(t, third, 0, false)
 	})
@@ -174,7 +174,7 @@ func TestALineGivesTheLongestFirstAndLaterWaitThatHadABound(t *testing.T) {
 	type steps []func(context.Context, *accesslog.Timing)
 	waits := func(passed time.Duration) func(context.Context, *accesslog.Timing) {
 		return func(ctx context.Context, timing *accesslog.Timing) {
-			wait := connwait.Begin(ctx, timing, bounds)
+			wait := connwait.Begin(ctx, timing, bounds, connwait.NewPlaces(1))
 			time.Sleep(passed)
 			wait.End(true)
 		}
@@ -186,10 +186,10 @@ func TestALineGivesTheLongestFirstAndLaterWaitThatHadABound(t *testing.T) {
 		_, leave := read.Join(ctx)
 		defer leave()
 		time.Sleep(600 * time.Millisecond)
-		read.End(true)
+		read.End()
 	}
 	beside := func(ctx context.Context, timing *accesslog.Timing) {
-		slower := connwait.Begin(ctx, timing, bounds)
+		slower := connwait.Begin(ctx, timing, bounds, connwait.NewPlaces(1))
 		waits(400*time.Millisecond)(ctx, timing)
 		time.Sleep(500 * time.Millisecond)
 		slower.End(true)
@@ -201,13 +201,13 @@ func TestALineGivesTheLongestFirstAndLaterWaitThatHadABound(t *testing.T) {
 		read.Begin(bounds)
 		read.Begin(bounds)
 		time.Sleep(200 * time.Millisecond)
-		read.End(true)
+		read.End()
 		time.Sleep(500 * time.Millisecond)
-		read.End(true)
+		read.End()
 	}
 	refused := func(ctx context.Context, timing *accesslog.Timing) {
 		for range 2 {
-			wait := connwait.Begin(ctx, timing, bounds)
+			wait := connwait.Begin(ctx, timing, bounds, connwait.NewPlaces(1))
 			<-wait.Done()
 			wait.End(false)
 		}
@@ -223,7 +223,7 @@ func TestALineGivesTheLongestFirstAndLaterWaitThatHadABound(t *testing.T) {
 		"a refused wait":                      {steps{refused}, "db_first_wait_ms=1000"},
 		"two waits side by side":              {steps{beside}, "db_first_wait_ms=400 db_later_wait_ms=900"},
 		"a shared read's wait, from its join": {steps{joins}, "db_first_wait_ms=600"},
-		"a shared read's two waits":           {steps{inTwoParts}, "db_first_wait_ms=200 db_later_wait_ms=700"},
+		"a shared read's two waits":           {steps{inTwoParts}, "db_first_wait_ms=700"},
 		"a wait after a commit":               {steps{waits(0), commits, waits(time.Minute)}, ""},
 		"a wait once the answer has begun":    {steps{answers, waits(time.Minute)}, ""},
 	} {
@@ -255,10 +255,10 @@ func TestARefusedWaitEndsTheLaterWaitsOfItsRequest(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, timing := request(t)
-		timing.NoteConnection()
+		timing.NoteStart()
 		refusedIn := func(ctx context.Context, after time.Duration) {
 			t.Helper()
-			wait := connwait.Begin(ctx, timing, bounds)
+			wait := connwait.Begin(ctx, timing, bounds, connwait.NewPlaces(1))
 			defer wait.End(false)
 			refusedAfter(t, wait, after, true)
 		}
@@ -270,7 +270,7 @@ func TestARefusedWaitEndsTheLaterWaitsOfItsRequest(t *testing.T) {
 		refusedIn(ctx, 0)
 
 		timing.Unbound()
-		wait := connwait.Begin(ctx, timing, bounds)
+		wait := connwait.Begin(ctx, timing, bounds, connwait.NewPlaces(1))
 		defer wait.End(true)
 		stillWaits(t, wait, 10*bounds.Later)
 	})
@@ -279,7 +279,7 @@ func TestARefusedWaitEndsTheLaterWaitsOfItsRequest(t *testing.T) {
 func TestAWaitOnceTheAnswerHasBegunIsRefusedOnlyAfterARefusal(t *testing.T) {
 	t.Parallel()
 	refusedOn := func(t *testing.T, ctx context.Context, timing *accesslog.Timing) {
-		wait := connwait.Begin(ctx, timing, bounds)
+		wait := connwait.Begin(ctx, timing, bounds, connwait.NewPlaces(1))
 		defer wait.End(false)
 		<-wait.Done()
 		if _, refused := connwait.Refused(wait.Err()); !refused {
@@ -293,11 +293,12 @@ func TestAWaitOnceTheAnswerHasBegunIsRefusedOnlyAfterARefusal(t *testing.T) {
 	}{
 		"the refusal of its first wait": {refusedOn, http.StatusTooManyRequests, true},
 		"the refusal of a later wait": {func(t *testing.T, ctx context.Context, timing *accesslog.Timing) {
-			timing.NoteConnection()
+			timing.NoteStart()
 			refusedOn(t, ctx, timing)
 		}, http.StatusServiceUnavailable, true},
-		"the refusal of a wait that its caller ended": {func(_ *testing.T, ctx context.Context, _ *accesslog.Timing) {
-			_ = connwait.Refuse(ctx, true)
+		"the refusal of a wait that its caller ended": {func(_ *testing.T, ctx context.Context, timing *accesslog.Timing) {
+			timing.NoteStart()
+			_ = connwait.Refuse(ctx)
 		}, http.StatusServiceUnavailable, true},
 		"an answer without what its refused wait was for": {func(t *testing.T, ctx context.Context, timing *accesslog.Timing) {
 			refusedOn(t, connwait.Apart(ctx), timing)
@@ -311,7 +312,7 @@ func TestAWaitOnceTheAnswerHasBegunIsRefusedOnlyAfterARefusal(t *testing.T) {
 					timing := accesslog.TimingOf(r.Context())
 					row.before(t, r.Context(), timing)
 					w.WriteHeader(row.status)
-					wait := connwait.Begin(r.Context(), timing, bounds)
+					wait := connwait.Begin(r.Context(), timing, bounds, connwait.NewPlaces(1))
 					defer wait.End(false)
 					if _, refused := connwait.Refused(wait.Err()); refused != row.refused {
 						t.Fatalf("the wait after the answer began is refused at once: %t, want %t", refused, row.refused)
@@ -331,14 +332,14 @@ func TestAWaitWhoseClientLeavesKeepsTheClientsError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client, leave := context.WithCancel(t.Context())
 		ctx := requestOn(client)
-		wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), bounds)
+		wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), bounds, connwait.NewPlaces(1))
 		defer wait.End(false)
 		leave()
 		<-wait.Done()
 		if !errors.Is(wait.Err(), context.Canceled) {
 			t.Errorf("the wait ended with %v, want the client's cancel", wait.Err())
 		}
-		ended := connwait.Begin(ctx, accesslog.TimingOf(ctx), bounds)
+		ended := connwait.Begin(ctx, accesslog.TimingOf(ctx), bounds, connwait.NewPlaces(1))
 		defer ended.End(false)
 		if !errors.Is(ended.Err(), context.Canceled) {
 			t.Errorf("a wait begun after the client left gives %v, want the client's cancel", ended.Err())
@@ -353,7 +354,7 @@ func TestARefusedWaitEndsTheWorkBesideIt(t *testing.T) {
 		wait func(ctx context.Context, timing *accesslog.Timing) (wait context.Context, end func())
 	}{
 		{"a wait of its own", func(ctx context.Context, timing *accesslog.Timing) (context.Context, func()) {
-			wait := connwait.Begin(ctx, timing, bounds)
+			wait := connwait.Begin(ctx, timing, bounds, connwait.NewPlaces(1))
 			return wait, func() { wait.End(false) }
 		}},
 		{"a shared read's wait", func(ctx context.Context, _ *accesslog.Timing) (context.Context, func()) {
@@ -362,7 +363,7 @@ func TestARefusedWaitEndsTheWorkBesideIt(t *testing.T) {
 			return read.Join(ctx)
 		}},
 		{"a wait on a context that outlives it", func(ctx context.Context, timing *accesslog.Timing) (context.Context, func()) {
-			wait := connwait.Begin(context.WithoutCancel(ctx), timing, bounds)
+			wait := connwait.Begin(context.WithoutCancel(ctx), timing, bounds, connwait.NewPlaces(1))
 			return wait, func() { wait.End(false) }
 		}},
 	} {
@@ -397,9 +398,9 @@ func TestOnlyARefusedWaitEndsTheWorkBesideItAsRefused(t *testing.T) {
 		timing := accesslog.TimingOf(ctx)
 		work, stop := connwait.EndOnRefusal(ctx)
 		defer stop()
-		connwait.Begin(work, timing, bounds).End(true)
+		connwait.Begin(work, timing, bounds, connwait.NewPlaces(1)).End(true)
 		timing.NoteCommit()
-		wait := connwait.Begin(work, timing, bounds)
+		wait := connwait.Begin(work, timing, bounds, connwait.NewPlaces(1))
 		defer wait.End(false)
 		stillWaits(t, wait, 10*bounds.Later)
 		if err := work.Err(); err != nil {
@@ -415,7 +416,7 @@ func TestOnlyARefusedWaitEndsTheWorkBesideItAsRefused(t *testing.T) {
 
 func TestARequestWaitsForItsRecordOnlyUntilAWaitOfItIsRefused(t *testing.T) {
 	t.Parallel()
-	refuse := func(ctx context.Context) { _ = connwait.Refuse(ctx, true) }
+	refuse := func(ctx context.Context) { _ = connwait.Refuse(ctx) }
 	for name, row := range map[string]struct {
 		before, during func(ctx context.Context)
 		leaves         bool
@@ -495,27 +496,16 @@ func TestAJoinedRequestsBoundRunsOnlyWhileTheReadWaitsForAConnection(t *testing.
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		read := &connwait.Shared{}
-		ctx, timing := request(t)
-		joined, leave := read.Join(ctx)
+		joined, leave := read.Join(requestOn(t.Context()))
 		defer leave()
 		stillWaits(t, joined, time.Minute)
 		read.Begin(bounds)
 		stillWaits(t, joined, 900*time.Millisecond)
-		read.End(true)
-		if !timing.Connected() {
-			t.Error("the read has had a connection, and the request that joined it has not")
-		}
+		read.End()
 		stillWaits(t, joined, time.Minute)
 		read.Begin(bounds)
-		refusedAfter(t, joined, bounds.Later, true)
-		read.End(false)
-
-		late, lateTiming := request(t)
-		_, leaveLate := read.Join(late)
-		defer leaveLate()
-		if !lateTiming.Connected() {
-			t.Error("a request that joins a read which has had a connection has had none")
-		}
+		refusedAfter(t, joined, 100*time.Millisecond, false)
+		read.End()
 	})
 }
 
@@ -526,10 +516,10 @@ func TestARenewalEndsTheBoundOfEachRequestThatJoinedIt(t *testing.T) {
 		joined, leave := read.Join(requestOn(t.Context()))
 		defer leave()
 		read.Begin(bounds)
-		read.End(true)
+		read.End()
 		connwait.Unbound(read.Carry(t.Context()))
 		read.Begin(bounds)
-		defer read.End(true)
+		defer read.End()
 		late, leaveLate := read.Join(requestOn(t.Context()))
 		defer leaveLate()
 		stillWaits(t, joined, time.Minute)
@@ -541,7 +531,7 @@ func TestAReadInsideASharedReadPassesItsWaitsOn(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		outer, inner := &connwait.Shared{}, &connwait.Shared{}
-		ctx, timing := request(t)
+		ctx := requestOn(t.Context())
 		joined, leave := outer.Join(ctx)
 		defer leave()
 		outerCtx := outer.Carry(ctx)
@@ -551,10 +541,7 @@ func TestAReadInsideASharedReadPassesItsWaitsOn(t *testing.T) {
 			t.Error("a shared read waits for another on a context with a bound of its own")
 		}
 		stillWaits(t, joined, 900*time.Millisecond)
-		inner.End(true)
-		if !timing.Connected() {
-			t.Error("the inner read has had a connection, and the request has not")
-		}
+		inner.End()
 		stillWaits(t, joined, time.Minute)
 		inner.Begin(bounds)
 		leaveInner()
@@ -576,7 +563,7 @@ func TestAGroupRunsOneReadUnderEachCallersOwnBound(t *testing.T) {
 			shared := connwait.SharedOf(ctx)
 			shared.Begin(bounds)
 			<-free
-			shared.End(true)
+			shared.End()
 			return runs, ctx.Err()
 		}
 		client, clientLeaves := context.WithCancel(t.Context())
@@ -650,9 +637,9 @@ func TestASharedReadEndsOnceEachRequestThatWaitsForItWasRefused(t *testing.T) {
 					shared.Begin(bounds)
 					select {
 					case <-ctx.Done():
-						shared.End(false)
+						shared.End()
 					case <-free:
-						shared.End(true)
+						shared.End()
 						connwait.Unbound(ctx)
 					}
 					return run, ctx.Err()
@@ -687,21 +674,35 @@ func TestASharedReadEndsOnceEachRequestThatWaitsForItWasRefused(t *testing.T) {
 
 func TestAReadWhoseRequestsWereAllRefusedEndsBeforeItsFirstWriteIsSent(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		read := &connwait.Shared{}
-		ctx := read.Carry(t.Context())
-		joined, leave := read.Join(requestOn(t.Context()))
-		defer leave()
-		read.Begin(bounds)
-		refusedAfter(t, joined, bounds.First, false)
-		read.End(true)
-		wanted, done := connwait.WhileWanted(ctx)
-		defer done()
-		connwait.Unbound(ctx)
-		if connwait.EndedOnRefusal(wanted) == nil {
-			t.Error("the read goes on to its first write, and its one request was told that nothing is stored")
-		}
-	})
+	for name, row := range map[string]struct {
+		start func(*accesslog.Timing)
+		after time.Duration
+		later bool
+	}{
+		"a new request":              {func(*accesslog.Timing) {}, bounds.First, false},
+		"a request that had started": {(*accesslog.Timing).NoteStart, bounds.Later, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				read := &connwait.Shared{}
+				ctx := read.Carry(t.Context())
+				asking, timing := request(t)
+				row.start(timing)
+				joined, leave := read.Join(asking)
+				defer leave()
+				read.Begin(bounds)
+				refusedAfter(t, joined, row.after, row.later)
+				read.End()
+				wanted, done := connwait.WhileWanted(ctx)
+				defer done()
+				connwait.Unbound(ctx)
+				if refused, ok := connwait.Refused(connwait.EndedOnRefusal(wanted)); !ok || refused.Later != row.later {
+					t.Errorf("the read of a request that was told that nothing is stored ended with %v, want a refusal with Later %t", context.Cause(wanted), row.later)
+				}
+			})
+		})
+	}
 }
 
 func TestASharedReadGoesOnWhileOneRequestWaitsForItWhoeverLeaves(t *testing.T) {
@@ -740,7 +741,7 @@ func TestASharedReadThatHasStoredSomethingGoesOnOnceItsRequestsHaveLeft(t *testi
 		client, leaves := context.WithCancel(t.Context())
 		_, leaveClient := read.Join(requestOn(client))
 		refusedAfter(t, refused, bounds.First/2, false)
-		read.End(true)
+		read.End()
 		connwait.Unbound(ctx)
 		leaves()
 		leaveClient()
@@ -763,7 +764,7 @@ func TestAReadThatEndsLateLeavesTheNewerReadToItsCallers(t *testing.T) {
 				shared := connwait.SharedOf(ctx)
 				shared.Begin(bounds)
 				<-ctx.Done()
-				shared.End(false)
+				shared.End()
 				<-slow
 				return run, ctx.Err()
 			}

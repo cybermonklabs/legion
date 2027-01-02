@@ -11,11 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -181,50 +178,20 @@ func TestDirectSendActsOnEachAnswer(t *testing.T) {
 	}
 }
 
-type noteReadingRoleService struct{ asked func(context.Context) }
-
-func (noteReadingRoleService) MaxPayload() int64 { return 1 << 20 }
-
-func (s noteReadingRoleService) Request(ctx context.Context, _ []byte, _ func() bool) (envoybus.RoleServiceAnswer, error) {
-	s.asked(ctx)
-	return envoybus.RoleServiceAnswer{}, envoybus.ErrNobodyListens
-}
-
-func TestASendIsNotedOnItsRequestBeforeEnvoyIsAsked(t *testing.T) {
+func TestASendToASessionIsNotedOnItsRequestBeforeEnvoyIsAsked(t *testing.T) {
 	t.Parallel()
-	caller, err := NewRoleCaller("example-dispatch")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, send := range map[string]func(ctx context.Context, asked func(context.Context)){
-		"to a session": func(ctx context.Context, asked func(context.Context)) {
-			sessions := &standInSessions{resolve: func(listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error) {
-				asked(ctx)
-				return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeHandedOff}, nil
-			}}
-			_, _ = NewDirect(New(""), sessions, &standInStream{}).Send(ctx, SendInput{TargetSession: "ses_target", Message: "hello", IdempotencyKey: "key-1"})
-		},
-		"to a role": func(ctx context.Context, asked func(context.Context)) {
-			NewRoleSender(caller, noteReadingRoleService{asked}, clock.Real(), slog.New(slog.DiscardHandler)).Send(ctx, rolesend.Request{
-				Role: "example", PublicationID: "key-1",
-				Envelope: contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "hello"}, contracts.RoleTopicPrefix+"example", "key-1"),
-			})
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			calls := 0
-			accesslog.HandlerOn("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-				send(r.Context(), func(ctx context.Context) {
-					calls++
-					if !accesslog.TimingOf(ctx).CalledOutside() {
-						t.Error("Envoy is asked before the request is noted to call it, so a refusal could still say that nothing ran")
-					}
-				})
-			}), nil, slog.New(slog.DiscardHandler), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/r", nil))
-			if calls != 1 {
-				t.Errorf("Envoy was asked %d times, want once", calls)
+	calls := 0
+	accesslog.HandlerOn("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		sessions := &standInSessions{resolve: func(listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error) {
+			calls++
+			if !accesslog.TimingOf(r.Context()).CalledOutside() {
+				t.Error("Envoy is asked before the request is noted to call it, so a refusal could still say that nothing ran")
 			}
-		})
+			return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeHandedOff}, nil
+		}}
+		_, _ = NewDirect(New(""), sessions, &standInStream{}).Send(r.Context(), SendInput{TargetSession: "ses_target", Message: "hello", IdempotencyKey: "key-1"})
+	}), nil, slog.New(slog.DiscardHandler), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/r", nil))
+	if calls != 1 {
+		t.Errorf("Envoy was asked %d times, want once", calls)
 	}
 }

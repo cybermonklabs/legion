@@ -36,14 +36,14 @@ func (l *fullPoolLimits) Wait(ctx context.Context, _ string) (time.Duration, tim
 		shared.Begin(poolBounds)
 		select {
 		case <-ctx.Done():
-			shared.End(false)
+			shared.End()
 			return 0, time.Time{}, ctx.Err()
 		case <-l.free:
-			shared.End(true)
+			shared.End()
 			return 0, time.Time{}, nil
 		}
 	}
-	wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), poolBounds)
+	wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), poolBounds, connwait.NewPlaces(1))
 	select {
 	case <-wait.Done():
 		err := wait.Err()

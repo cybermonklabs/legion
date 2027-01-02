@@ -26,6 +26,7 @@ type bootConfig struct {
 	Roles                    dispatchroles.Set
 	PoolSizes                store.PoolSizes
 	ConnectionWaits          connwait.Bounds
+	RequestShare             float64
 	ConnectionBudget         connectionBudget
 	MigrateStep              bool
 	EnvoyURL                 string

@@ -25,12 +25,12 @@ var (
 // a request's wait for a connection past bounds. Its shared pool is small, so that a test holds all of
 // it at once (HoldConnections). That pool and the safe horizon's have opened their connections, so that
 // no bounded wait is the time that a slow machine takes to open one. So has a store that Reopened opens
-// from this one. The stores that Open gives refuse no wait.
-func WithConnectionWaits(t testing.TB, database *store.Store, bounds connwait.Bounds) *store.Store {
+// from this one. The stores that Open gives refuse no wait. The options are those of store.Open.
+func WithConnectionWaits(t testing.TB, database *store.Store, bounds connwait.Bounds, options ...store.OpenOption) *store.Store {
 	t.Helper()
 	shared := boundedConnections + store.LivePoolSize + store.IndexBuildConnections
-	bounded, err := store.Open(testwait.Context(t), database.Pool.Config().ConnString(),
-		store.WithDecorator(defaultDecorators...), store.WithConnectionWaits(bounds), store.WithPoolSizes(store.PoolSizes{Shared: &shared}))
+	options = append([]store.OpenOption{store.WithDecorator(defaultDecorators...), store.WithConnectionWaits(bounds), store.WithPoolSizes(store.PoolSizes{Shared: &shared})}, options...)
+	bounded, err := store.Open(testwait.Context(t), database.Pool.Config().ConnString(), options...)
 	if err != nil {
 		t.Fatalf("open the store that bounds a request's waits: %v", err)
 	}

@@ -44,7 +44,7 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 		if !waited {
 			noConnection = time.Time{}
 		} else if s.Clock().Now().Sub(noConnection) >= core.CloseSampleAge && !accesslog.TimingOf(ctx).Unbounded() {
-			return IssueWriteResult{}, fmt.Errorf("open the transaction of the close of %s: %w", call.Key, connwait.Refuse(ctx, true))
+			return IssueWriteResult{}, fmt.Errorf("open the transaction of the close of %s: %w", call.Key, connwait.Refuse(ctx))
 		} else {
 			_ = s.Clock().Sleep(ctx, core.CloseConnectionRetryDelay)
 		}
