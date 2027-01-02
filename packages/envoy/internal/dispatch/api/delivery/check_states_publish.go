@@ -576,7 +576,7 @@ func (c *checkStatesSettler) park(ctx context.Context, tx pgx.Tx, issue string, 
 		repos, waiting, issue, c.schedule.HeldBackstop.Seconds()).Scan(&heldUntil, &seconds); err != nil {
 		return 0, fmt.Errorf("read until when the mark of %s holds the reads of its bases back: %w", issue, err)
 	}
-	at, chain := c.retryAfter(failures), []float64{}
+	at, chain := time.Duration(0), []float64{}
 	if !retrying {
 		horizon := time.Duration(seconds * float64(time.Second))
 		at = 0
