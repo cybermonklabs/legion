@@ -1151,6 +1151,17 @@ filegroup(
 )
 
 harness_test(
+    name = "extract_envoy_image_test",
+    size = "small",
+    src = "extract-envoy-image.test.sh",
+    data = [
+        "extract-envoy-image.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+)
+
+harness_test(
     name = "squawk_migrations_test",
     size = "small",
     src = "squawk-migrations.test.sh",

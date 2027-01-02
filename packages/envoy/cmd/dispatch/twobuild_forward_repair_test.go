@@ -47,6 +47,16 @@ var (
 	forwardRepairViolations    = []string{"Publish Violation", "Subscription Violation", "Permissions Violation"}
 )
 
+func forwardRepairProjectColumnFaults(output string) []string {
+	var faults []string
+	for line := range strings.Lines(output) {
+		if strings.Contains(line, `"sqlstate":"42703"`) && strings.Contains(line, `"route":"/api/v1/projects"`) {
+			faults = append(faults, line)
+		}
+	}
+	return faults
+}
+
 type forwardRepairBuild struct {
 	Commit     string `json:"commit"`
 	Digest     string `json:"digest"`
@@ -651,7 +661,6 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	} {
 		requireForwardRepairDocument(t, procN, artifact, want)
 	}
-	beforeRepairWrites := readForwardRepairPublications(t, conn).Published
 	const repairComment = "Comment committed by the repair build."
 	procN.mention(t, issueF, repairComment)
 	issueN, specN := procN.createIssueIn(t, "FR", "N-1", "The repair build's specification.")
@@ -663,12 +672,14 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 		t.Fatalf("served build did not stop gracefully: %v\n%s", procR.Cmd.ProcessState, procR.Output.String())
 	}
 	procN.call(t, http.MethodGet, "/healthz", "", http.StatusOK)
-	for key, title := range map[string]string{issueR: "R-1", issueF: "F-1", issueN: "N-1"} {
+	beforeRepairAlone := readForwardRepairPublications(t, conn).Published
+	issueN2, _ := procN.createIssueIn(t, "FR", "N-2", "The repair build wrote this after the served build stopped.")
+	for key, title := range map[string]string{issueR: "R-1", issueF: "F-1", issueN: "N-1", issueN2: "N-2"} {
 		requireForwardRepairIssue(t, procN, key, title)
 	}
 	repairMigrations := readForwardRepairMigrations(t, conn)
-	repairPublications := waitForForwardRepairPublications(t, rig, conn, beforeRepairWrites, "the repair build's final writes")
-	repairDelivery := listener.receiveIssue(t, issueN)
+	repairPublications := waitForForwardRepairPublications(t, rig, conn, beforeRepairAlone, "the repair build's writes after the served build stopped")
+	repairDelivery := listener.receiveIssue(t, issueN2)
 	plantedRefusals := rig.refusePlantedPublishes(t, listener)
 	if emitEvidence {
 		writeForwardRepairEvidence(t, evidencePath, forwardRepairEvidence{
@@ -676,7 +687,7 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 			Served: served, Failed: failed, Repair: repair, Broker: broker,
 			DataState: forwardRepairDataState{
 				ServedMigrations: servedMigrations, FailedMigrations: failedMigrations, RepairMigrations: repairMigrations,
-				Issues: []string{issueR, issueF, issueN}, FailedSignal: "SIGKILL",
+				Issues: []string{issueR, issueF, issueN, issueN2}, FailedSignal: "SIGKILL",
 				ServedHealthyAfterFailure: true, RepairReadFailedData: true, ServedReadRepairData: true,
 			},
 			Callout: forwardRepairCalloutState{
@@ -789,6 +800,7 @@ func TestForwardRepairBesideAFailedBuildThatKeepsServing(t *testing.T) {
 	listener.receiveIssue(t, issueF)
 
 	procN := rig.startDispatch(t, databaseURL, tokenFile, inputs.repair)
+	procF.createProject(t, "FP", "The failed build's project after the repair build migrated")
 	const failedAfterRepair = "The failed build wrote this after the repair build migrated."
 	procF.mention(t, issueR, failedAfterRepair)
 	issueF2, _ := procF.createIssueIn(t, "FR", "F-2", "The failed build's specification after the repair build migrated.")
@@ -808,12 +820,20 @@ func TestForwardRepairBesideAFailedBuildThatKeepsServing(t *testing.T) {
 	listener.receiveIssue(t, issueF2)
 	listener.receiveIssue(t, issueN)
 	waitForForwardRepairPublications(t, rig, conn, 0, "the writes of the three builds")
-	rig.requireNoViolations(t, "while the three builds served")
+	rig.refusePlantedPublishes(t, listener)
 
 	plant := candidateWithLaneMigration(t, "unreadable", `alter table projects rename column name to lane_project_name;`)
 	finishLaneMigrate(t, startLaneMigrate(t, plant, databaseURL, lanePage(t), nil), 0)
-	answer, err := procF.trySend(http.MethodPost, "/api/v1/projects", `{"key":"FQ","name":"After the planted migration"}`, asUser(dispatchTestLogin))
-	if err != nil || answer.status != http.StatusInternalServerError {
-		t.Fatalf("the failed build's project write after a repair migration renamed projects.name = %v, %v; want HTTP 500", answer, err)
+	before := procF.Output.String()
+	if faults := forwardRepairProjectColumnFaults(before); len(faults) > 0 {
+		t.Fatalf("the failed build logged a missing column of projects before the planted write:\n%s", strings.Join(faults, ""))
 	}
+	answer, err := procF.trySend(http.MethodPost, "/api/v1/projects", `{"key":"FQ","name":"After the planted migration"}`, asUser(dispatchTestLogin))
+	if err != nil || answer.status != http.StatusInternalServerError || answer.code() != "INTERNAL" {
+		t.Fatalf("the failed build's project write after a repair migration renamed projects.name = %v, %v; want HTTP 500 INTERNAL", answer, err)
+	}
+	testwait.Until(t, "the failed build to log a missing column of projects as the cause of its refused project write", func() (string, bool) {
+		since := procF.Output.String()[len(before):]
+		return since, len(forwardRepairProjectColumnFaults(since)) > 0
+	})
 }

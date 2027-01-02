@@ -532,8 +532,10 @@ The broker's NATS grants follow the same one-day rule as the builds: Dispatch N 
 So add a subject to the broker at least a day before a Dispatch release uses it.
 `packages/envoy/cmd/dispatch/twobuild_forward_repair_test.go` runs Dispatch through a broker's NATS auth callout as the Dispatch server and as the listener.
 Each identity must deliver, and a publish that its grant denies must fail with a Permissions Violation that names the subject.
+The repair build must itself publish an event that it writes after the earlier build stops.
 `TestForwardRepairBesideAFailedBuildThatKeepsServing` serves three builds over one database beside one broker: the earlier build, a failed build whose processes keep serving, and the repair build.
-A migration that renames a column the failed build writes must then fail that build's write.
+The failed build must write a project after the repair build migrated.
+A migration that then renames `projects.name` must fail that build's next project write, and the failed build must log the missing column as the cause.
 To run these tests against released builds, give `dispatch_twobuild_previous_test` the commits of published `legion-envoy-v*` releases:
 `--repo_env=TWO_BUILDS_PREVIOUS=<commit>` for the earlier build, `--repo_env=TWO_BUILDS_BROKER=<commit>` for the broker and `--repo_env=TWO_BUILDS_FAILED=<commit>` for the failed build.
 The last two pull the release's image, `ghcr.io/cybermonklabs/legion/envoy:<commit>`, for linux/amd64 (`dispatch_release_image`), and without them the tests take this tree's broker and server.

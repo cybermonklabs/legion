@@ -14,6 +14,7 @@ fail() {
 image=
 out=
 platform=()
+platform_name=
 while (($# > 0)); do
   case "$1" in
     --image)
@@ -29,6 +30,7 @@ while (($# > 0)); do
     --platform)
       (($# >= 2)) || usage
       platform=(--platform "$2")
+      platform_name=$2
       shift 2
       ;;
     *) usage ;;
@@ -42,6 +44,7 @@ digest=${image##*@}
 if [[ -e "$out" || -L "$out" ]]; then
   [[ -d "$out" && ! -L "$out" ]] || fail "$out is not a directory, or is a symbolic link."
   if [[ -f "$out/DIGEST" && ! -L "$out/DIGEST" && "$(<"$out/DIGEST")" == "$digest" &&
+        -f "$out/PLATFORM" && ! -L "$out/PLATFORM" && "$(<"$out/PLATFORM")" == "$platform_name" &&
         -f "$out/COMMIT" && ! -L "$out/COMMIT" && "$(<"$out/COMMIT")" =~ ^[[:xdigit:]]{40}$ &&
         -f "$out/envoy-dispatch" && -s "$out/envoy-dispatch" && -x "$out/envoy-dispatch" && ! -L "$out/envoy-dispatch" &&
         -f "$out/envoy-broker" && -s "$out/envoy-broker" && -x "$out/envoy-broker" && ! -L "$out/envoy-broker" &&
@@ -50,7 +53,7 @@ if [[ -e "$out" || -L "$out" ]]; then
   fi
   shopt -s nullglob dotglob
   entries=("$out"/*)
-  ((${#entries[@]} == 0)) || fail "$out is not empty and holds no complete extraction of $digest."
+  ((${#entries[@]} == 0)) || fail "$out is not empty and holds no complete extraction of $digest for the platform '$platform_name'."
   shopt -u nullglob dotglob
 fi
 
@@ -110,10 +113,12 @@ done
 [[ -d "$stage/web" && ! -L "$stage/web" ]] || fail 'The image web app is not a directory.'
 printf '%s\n' "$digest" >"$stage/DIGEST"
 printf '%s\n' "$commit" >"$stage/COMMIT"
+printf '%s\n' "$platform_name" >"$stage/PLATFORM"
 mkdir -p -- "$out"
 cp -- "$stage/envoy-dispatch" "$stage/envoy-broker" "$out/"
 chmod 0755 "$out/envoy-dispatch" "$out/envoy-broker"
 cp -R -- "$stage/web" "$out/web"
 cp -- "$stage/DIGEST" "$out/DIGEST"
 cp -- "$stage/COMMIT" "$out/COMMIT"
-printf 'extract-envoy-image: extracted %s (%s) into %s\n' "$digest" "$commit" "$out"
+cp -- "$stage/PLATFORM" "$out/PLATFORM"
+printf 'extract-envoy-image: extracted %s (%s) for the platform %s into %s\n' "$digest" "$commit" "'$platform_name'" "$out"
