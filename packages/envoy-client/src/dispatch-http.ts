@@ -2060,7 +2060,11 @@ export class DispatchClient {
   }
 
   async #refuseUnknownProject(project: string): Promise<void> {
-    await this.#read(["api", "v2", "projects", project, "artifacts"], { issue: "none", limit: 1 });
+    await this.#read(
+      ["api", "v2", "projects", project, "artifacts"],
+      { issue: "none", limit: 1 },
+      {}
+    );
   }
 
   async projectArtifact(
