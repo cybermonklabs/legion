@@ -7,6 +7,7 @@ import type { IssueAskRow } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import "../writes/kinds";
+import { conversationTreeKey } from "./conversation-tree-key";
 import {
   answered,
   askReadOf,
@@ -24,6 +25,7 @@ import {
   editRow,
   fieldOf,
   nodeChanged,
+  noteOf,
   openTree,
   rest,
   type Sent,
@@ -107,8 +109,12 @@ function serveOptions(
       now.nodes = [...now.nodes.slice(0, at + 1), node, ...now.nodes.slice(at + 1)];
       return Promise.resolve({ id, words_revision: "1" });
     }
-    const gone = /^\/api\/v2\/comments\/([^/]+)$/u.exec(request.path);
+    const gone = /^\/api\/v2\/comments\/([^/?]+)(?:\?words_revision=(.+))?$/u.exec(request.path);
     if (request.method === "DELETE" && gone !== null) {
+      const held = now.nodes.find((each) => each.id === gone[1]);
+      if (gone[2] !== undefined && held?.words_revision !== gone[2]) {
+        return Promise.reject(nodeChanged(now, `comment/${gone[1]}`));
+      }
       now.nodes = now.nodes.filter((each) => each.id !== gone[1]);
       return Promise.resolve({});
     }
@@ -405,7 +411,8 @@ test("Backspace at the start of an option makes its words a post right after the
       expect(
         server.sent.some(
           ({ request }) =>
-            request.method === "DELETE" && request.path === "/api/v2/comments/c-made-1"
+            request.method === "DELETE" &&
+            request.path === "/api/v2/comments/c-made-1?words_revision=1"
         )
       ).toBe(true)
     );
@@ -529,6 +536,88 @@ test("Ctrl+Z after Tab made a line an option takes the option out and gives the 
         )?.request.body
       ).toMatchObject({ body: "The whole width" })
     );
+  }));
+
+const MADE = "comment/c-made-1";
+const MADE_CHANGED = "Changed in another tab before the Undo landed.";
+
+const changeMade = (server: Server) => {
+  server.nodes = server.nodes.map((node) =>
+    node.id === "c-made-1" ? { ...node, text: MADE_CHANGED, words_revision: "2" } : node
+  );
+};
+
+const deletesOf = (server: Server): string[] =>
+  server.sent
+    .filter(({ request }) => request.method === "DELETE")
+    .map(({ request }) => request.path);
+
+async function optionMadeAPostAndUndone(tree: Tree, server: Server): Promise<void> {
+  const field = await pressOption(tree, 1);
+  act(() => field.setSelectionRange(0, 0));
+  await tree.user.keyboard("{Backspace}");
+  await waitFor(() => expect(drawnOptions(tree)).toEqual([NARROW]));
+  await tree.user.keyboard("{Escape}");
+  await waitFor(() => expect(rewords(server)).toHaveLength(1), { timeout: 3_000 });
+  await waitFor(() => expect(tree.row(MADE)).toBeTruthy());
+  await tree.user.keyboard("{Control>}z{/Control}");
+  await waitFor(() => expect(rewords(server)).toHaveLength(2), { timeout: 3_000 });
+}
+
+test("a post Undo takes back into the options keeps the words another tab wrote meanwhile: once the page has read them no delete goes, and the post says why", () =>
+  withServer(async (server) => {
+    serveOptions(server);
+    let gate: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+    const serve = server.reply;
+    server.reply = async (now, request) => {
+      if (request.method === "PATCH" && request.path === `/api/v2/asks/${MINE}`) {
+        await gate?.promise;
+      }
+      return serve(now, request);
+    };
+    const tree = await openTree(READER.id, undefined, QUESTION);
+    const field = await pressOption(tree, 1);
+    act(() => field.setSelectionRange(0, 0));
+    await tree.user.keyboard("{Backspace}");
+    await waitFor(() => expect(drawnOptions(tree)).toEqual([NARROW]));
+    await tree.user.keyboard("{Escape}");
+    await waitFor(() => expect(rewords(server)).toHaveLength(1), { timeout: 3_000 });
+    await waitFor(() => expect(tree.row(MADE)).toBeTruthy());
+    gate = Promise.withResolvers<void>();
+    await tree.user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(rewords(server)).toHaveLength(2), { timeout: 3_000 });
+    changeMade(server);
+    await act(() => tree.client.invalidateQueries({ queryKey: conversationTreeKey(KEY) }));
+    await rest(50);
+    gate.resolve();
+    await waitFor(() => expect(tree.row(MADE).textContent).toContain(MADE_CHANGED), {
+      timeout: 3_000,
+    });
+    await waitFor(() => expect(noteOf(tree.row(MADE))).toBe(TREE_WORDS.notes.changed));
+    await rest(300);
+    expect(deletesOf(server)).toEqual([]);
+    expect(server.nodes.find((node) => node.id === "c-made-1")?.text).toBe(MADE_CHANGED);
+  }));
+
+test("the delete of a post Undo takes back into the options names the words revision it took, so a change the page has not read yet is refused and the post shows again with its new words", () =>
+  withServer(async (server) => {
+    serveOptions(server);
+    const serve = server.reply;
+    server.reply = (now, request) => {
+      if (request.method === "DELETE") changeMade(now);
+      return serve(now, request);
+    };
+    const tree = await openTree(READER.id, undefined, QUESTION);
+    await optionMadeAPostAndUndone(tree, server);
+    await waitFor(
+      () => expect(deletesOf(server)).toEqual(["/api/v2/comments/c-made-1?words_revision=1"]),
+      { timeout: 3_000 }
+    );
+    await waitFor(() => expect(tree.row(MADE).textContent).toContain(MADE_CHANGED), {
+      timeout: 3_000,
+    });
+    expect(noteOf(tree.row(MADE))).toBe(TREE_WORDS.notes.changed);
+    expect(server.nodes.find((node) => node.id === "c-made-1")?.text).toBe(MADE_CHANGED);
   }));
 
 test("a refused reword shows why under the option, and the words typed stay in the list", () =>

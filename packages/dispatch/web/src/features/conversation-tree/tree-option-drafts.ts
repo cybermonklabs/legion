@@ -7,6 +7,11 @@ export interface OptionWords {
   readonly key?: string;
 }
 
+export interface OptionDrop {
+  readonly id: string;
+  readonly revision?: string;
+}
+
 export interface OptionDraft {
   readonly options: readonly OptionWords[];
   readonly over: readonly OptionWords[];
@@ -14,7 +19,7 @@ export interface OptionDraft {
   readonly at: number;
   readonly failed?: string;
   readonly waitsFor?: string;
-  readonly drops?: readonly string[];
+  readonly drops?: readonly OptionDrop[];
 }
 
 export interface OpenOption {
@@ -54,6 +59,15 @@ function wordsOf(value: unknown): OptionWords | undefined {
   };
 }
 
+function dropOf(value: unknown): OptionDrop | undefined {
+  if (typeof value === "string") return { id: value };
+  if (typeof value !== "object" || value === null) return undefined;
+  const id: unknown = Reflect.get(value, "id");
+  const revision: unknown = Reflect.get(value, "revision");
+  if (typeof id !== "string") return undefined;
+  return { id, ...(typeof revision === "string" ? { revision } : {}) };
+}
+
 function draftOf(value: unknown): OptionDraft | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const list = (name: string) => {
@@ -69,9 +83,7 @@ function draftOf(value: unknown): OptionDraft | undefined {
     return typeof held === "string" ? { [name]: held } : {};
   };
   const dropped: unknown = Reflect.get(value, "drops");
-  const drops = Array.isArray(dropped)
-    ? dropped.filter((each): each is string => typeof each === "string")
-    : undefined;
+  const drops = Array.isArray(dropped) ? dropped.flatMap((each) => dropOf(each) ?? []) : undefined;
   return {
     at,
     options,

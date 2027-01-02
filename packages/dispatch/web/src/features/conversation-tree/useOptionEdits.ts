@@ -6,15 +6,24 @@ import { ApiError, api, deleteCommentRequest } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import type { IssueAskRow } from "../../api/types";
 import { type AssembledTree, isOpenQuestion } from "./assemble";
+import { nodeChangedOf } from "./conversation-wire";
 import { keptLinesEntry } from "./kept-lines";
 import { refusalWords } from "./refused-by-closing";
 import { rowIdOf } from "./row-id";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { POST_PAUSE_MS, RETRY_MS } from "./tree-line-store";
-import { isLineKey, type Line, newLineKey, rowOfLineKey, type StoredNode } from "./tree-lines";
+import {
+  isLineKey,
+  type Line,
+  newLineKey,
+  revisionOf,
+  rowOfLineKey,
+  type StoredNode,
+} from "./tree-lines";
 import type { OptionEdits } from "./tree-option-context";
 import {
   type OptionDraft,
+  type OptionDrop,
   type OptionStore,
   type OptionWords,
   optionStore,
@@ -203,27 +212,51 @@ function optionHands(
     return line !== undefined && line.stored === undefined;
   };
 
-  const dropPosts = (ids: readonly string[]) => {
+  const dropOf = (stored: StoredNode): OptionDrop => {
+    const row = now.current.treeNow.current.rows.get(rowIdOf("comment", stored.id));
+    const read = row === undefined ? undefined : revisionOf(row);
+    const kept = stored.revision;
+    const revision =
+      kept === undefined || (read !== undefined && Number(read) > Number(kept)) ? read : kept;
+    return { id: stored.id, ...(revision === undefined ? {} : { revision }) };
+  };
+
+  const dropPosts = (drops: readonly OptionDrop[]) => {
     const { readAgain, reader } = now.current;
-    for (const id of ids) {
+    for (const { id, revision } of drops) {
       const row = rowIdOf("comment", id);
+      const standing = now.current.treeNow.current.rows.get(row);
+      const read = standing === undefined ? undefined : revisionOf(standing);
+      if (revision !== undefined && read !== undefined && Number(read) > Number(revision)) {
+        hide([row], false);
+        page()?.acts.say(row, TREE_WORDS.notes.changed);
+        continue;
+      }
       const send = (tried: number) =>
-        api.send(deleteCommentRequest(id), { key: crypto.randomUUID(), login: reader }).then(
-          () => readAgain(),
-          (error: unknown) => {
-            if (landedBefore(error)) {
+        api
+          .send(deleteCommentRequest(id, revision), { key: crypto.randomUUID(), login: reader })
+          .then(
+            () => readAgain(),
+            (error: unknown) => {
+              if (landedBefore(error)) {
+                readAgain();
+                return;
+              }
+              if (!refusedOutright(error)) {
+                const wait = RETRY_MS[Math.min(tried, RETRY_MS.length - 1)];
+                window.setTimeout(() => void send(tried + 1), wait);
+                return;
+              }
+              hide([row], false);
+              page()?.acts.say(
+                row,
+                nodeChangedOf(error) === undefined
+                  ? refusalWords(error, TREE_WORDS.notes.refused)
+                  : TREE_WORDS.notes.changed
+              );
               readAgain();
-              return;
             }
-            if (!refusedOutright(error)) {
-              const wait = RETRY_MS[Math.min(tried, RETRY_MS.length - 1)];
-              window.setTimeout(() => void send(tried + 1), wait);
-              return;
-            }
-            hide([row], false);
-            page()?.acts.say(row, refusalWords(error, TREE_WORDS.notes.refused));
-          }
-        );
+          );
       void send(0);
     }
   };
@@ -253,7 +286,7 @@ function optionHands(
     const drops = draftOf(list)?.drops ?? [];
     if (drops.length > 0)
       hide(
-        drops.map((id) => rowIdOf("comment", id)),
+        drops.map(({ id }) => rowIdOf("comment", id)),
         true
       );
     store.change(list, (draft) => {
@@ -427,7 +460,7 @@ function optionHands(
     const drops = draftOf(list)?.drops ?? [];
     const back = { key: crypto.randomUUID(), label: label.trim() };
     write(list, was.at, withAt(optionsOf(list), was.at, back), {
-      drops: stored === undefined ? drops : [...drops, stored.id],
+      drops: stored === undefined ? drops : [...drops, dropOf(stored)],
       waitsFor: undefined,
     });
     taken.delete(key);
@@ -463,8 +496,8 @@ function optionHands(
     if (list === undefined || line === undefined || question === undefined) return false;
     const label = (words ?? line.text).trim();
     const options = optionsOf(list);
-    const drops = line.stored === undefined ? [] : [line.stored.id];
-    const lifted = drops[0];
+    const drops = line.stored === undefined ? [] : [dropOf(line.stored)];
+    const lifted = drops[0]?.id;
     flushSync(() => {
       write(list, options.length, [...options, { key: crypto.randomUUID(), label }], {
         ...(drops.length === 0 ? {} : { drops: [...(draftOf(list)?.drops ?? []), ...drops] }),
@@ -487,9 +520,9 @@ function optionHands(
     const at = options.map((option) => option.label.trim()).lastIndexOf(label);
     if (at === -1) return false;
     const drops = draftOf(list)?.drops ?? [];
-    if (dropped !== undefined && drops.includes(dropped)) {
+    if (dropped !== undefined && drops.some(({ id }) => id === dropped)) {
       write(list, Math.max(0, at - 1), without(options, at), {
-        drops: drops.filter((id) => id !== dropped),
+        drops: drops.filter(({ id }) => id !== dropped),
       });
       save(list);
       return true;
@@ -689,7 +722,7 @@ export function useOptionEdits(ground: OptionGround): OptionEditing {
   useEffect(() => () => hands.stop(), [hands]);
   const gone = useMemo(() => {
     const drops = [...shown.drafts.values()].flatMap((draft) => draft.drops ?? []);
-    return new Set([...deleted, ...drops.map((id) => rowIdOf("comment", id))]);
+    return new Set([...deleted, ...drops.map(({ id }) => rowIdOf("comment", id))]);
   }, [deleted, shown.drafts]);
   return useMemo(() => ({ edits: hands.edits, gone }), [gone, hands]);
 }

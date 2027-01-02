@@ -847,7 +847,7 @@ function ReadersTree({
     const now = treeNow.current;
     const rows = taken.flatMap((id) => now.rows.get(id) ?? []);
     if (rows.length !== taken.length || !rows.every(mayDelete)) return;
-    const group = crypto.randomUUID();
+    const group = acts.openGroup(rows.map((row) => row.id));
     const posted = (row: TreeRow) => row.node.kind === "comment" || row.node.kind === "ask";
     acts.dropNodes(
       rows.filter((row) => !posted(row)),

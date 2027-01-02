@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type RefObject, useCallback, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
@@ -48,6 +48,11 @@ function refusalCode(error: unknown): string | undefined {
   return error instanceof ApiError ? error.code : undefined;
 }
 
+function withStep(steps: readonly UndoStep[], step: UndoStep): readonly UndoStep[] {
+  const at = steps.findIndex((each) => each.open === true && each.group === step.group);
+  return at < 0 ? [step, ...steps] : [...steps.slice(0, at + 1), step, ...steps.slice(at + 1)];
+}
+
 export function useNodeActs({
   issueKey,
   login,
@@ -71,6 +76,8 @@ export function useNodeActs({
   const [notes, setNotes] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   const [undoSteps, setUndoSteps] = useState<readonly UndoStep[]>([]);
+  const groups = useRef(new Map<string, Set<string>>());
+  const [waiting, setWaiting] = useState<string | undefined>(undefined);
 
   const note = useCallback((rows: readonly string[], words: string | undefined) => {
     setNotes((before) => {
@@ -102,6 +109,14 @@ export function useNodeActs({
     for (const op of ops) if (op.op === "move") placed.current?.(op, held);
   }, []);
   const { sendInTurn, turnEnded } = useNodeTurns(issueKey);
+  const settleRows = useCallback((group: string | undefined, rows: readonly string[]) => {
+    const open = group === undefined ? undefined : groups.current.get(group);
+    if (group === undefined || open === undefined) return;
+    for (const row of rows) open.delete(row);
+    if (open.size > 0) return;
+    groups.current.delete(group);
+    setUndoSteps((before) => before.filter((each) => each.open !== true || each.group !== group));
+  }, []);
 
   const write = useKeyedWrite<PressAnswer, Press>({
     inline: true,
@@ -119,7 +134,8 @@ export function useNodeActs({
       }
       note(press.rows, press.landed);
       const step = press.step;
-      if (step !== undefined) setUndoSteps((before) => [step, ...before]);
+      if (step !== undefined) setUndoSteps((before) => withStep(before, step));
+      settleRows(step?.group, press.rows);
       const undone = press.undone;
       if (undone !== undefined) {
         const remade =
@@ -133,6 +149,7 @@ export function useNodeActs({
     },
     onError: (error, press: Press) => {
       hold(press.rows, false);
+      settleRows(press.step?.group, press.rows);
       turnEnded(press.ops);
       const acted = press.rows.slice(0, 1);
       const code = refusalCode(error);
@@ -247,6 +264,10 @@ export function useNodeActs({
       const held = rows.flatMap((row) =>
         row.address === undefined ? [] : [{ address: row.address, id: row.id }]
       );
+      settleRows(
+        group,
+        rows.filter((row) => row.address === undefined).map((row) => row.id)
+      );
       if (held.length === 0) return;
       const addresses = held.map(({ address }) => address);
       const ids = held.map(({ id }) => id);
@@ -258,7 +279,7 @@ export function useNodeActs({
         step: { addresses, kind: "reject", rows: ids, ...(group === undefined ? {} : { group }) },
       });
     },
-    [send, withRevision]
+    [send, settleRows, withRevision]
   );
 
   const drop = useCallback(
@@ -438,22 +459,54 @@ export function useNodeActs({
     [forget, note, placeOps, send, takeBack, treeNow, withRevision, writeBack]
   );
 
+  const undoGroup = useCallback(
+    (steps: readonly UndoStep[], taken: readonly UndoStep[]) => {
+      const showsOther = taken.some((each) =>
+        each.rows.some((row, at) => {
+          const words = unsavedWords?.(row);
+          const then = each.shown?.[at];
+          return words !== undefined && (then === undefined || !sameWords(words, then));
+        })
+      );
+      if (taken.length === 0 || showsOther) return;
+      setUndoSteps(steps.filter((each) => !taken.includes(each)));
+      for (const each of taken) undoOne(each);
+    },
+    [undoOne, unsavedWords]
+  );
+
   const undo = useCallback(() => {
     const [step] = undoSteps;
     if (step === undefined) return;
-    const taken =
-      step.group === undefined ? [step] : undoSteps.filter((each) => each.group === step.group);
-    const showsOther = taken.some((each) =>
-      each.rows.some((row, at) => {
-        const words = unsavedWords?.(row);
-        const then = each.shown?.[at];
-        return words !== undefined && (then === undefined || !sameWords(words, then));
-      })
+    if (step.open === true) {
+      setWaiting(step.group);
+      return;
+    }
+    undoGroup(
+      undoSteps,
+      step.group === undefined ? [step] : undoSteps.filter((each) => each.group === step.group)
     );
-    if (showsOther) return;
-    setUndoSteps(undoSteps.filter((each) => !taken.includes(each)));
-    for (const each of taken) undoOne(each);
-  }, [undoOne, undoSteps, unsavedWords]);
+  }, [undoGroup, undoSteps]);
+
+  useEffect(() => {
+    if (waiting === undefined) return;
+    if (undoSteps.some((each) => each.open === true && each.group === waiting)) return;
+    setWaiting(undefined);
+    undoGroup(
+      undoSteps,
+      undoSteps.filter((each) => each.group === waiting)
+    );
+  }, [undoGroup, undoSteps, waiting]);
+
+  const openGroup = useCallback((rows: readonly string[]) => {
+    const group = crypto.randomUUID();
+    groups.current.set(group, new Set(rows));
+    setUndoSteps((before) => [
+      { addresses: [], group, kind: "reject", open: true, rows },
+      ...before,
+    ]);
+    return group;
+  }, []);
 
   const say = useCallback((row: string, words: string | undefined) => note([row], words), [note]);
 
@@ -464,6 +517,7 @@ export function useNodeActs({
     edited,
     move,
     notes,
+    openGroup,
     pending,
     reject,
     remember,
