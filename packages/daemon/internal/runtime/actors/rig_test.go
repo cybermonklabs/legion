@@ -202,6 +202,9 @@ type rig struct {
 	// refuse the call of that count and each call after it, as refuseResume refuses each call.
 	resumes          atomic.Int32
 	refuseResumeFrom atomic.Int32
+	// keepRoles holds each actor whose PID 1, at its next launches, starts no role launcher: the role
+	// launchers of the same activation still run and stay connected, as when PID 1 says hello again.
+	keepRoles map[string]bool
 	// late holds the first state of each role launcher of the slot that says hello from then on until the channel
 	// closes, as a launcher that connects again late after its actor resumes: until that state, the daemon does not
 	// count it connected.
@@ -367,7 +370,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		t: t, ctx: testwait.Context(t), ate: ate, client: testClient{Client: substrate.New(conn), Reader: substrate.NewReader(conn)},
 		issuer: newTestIssuer(t), actors: testActorsConfig(),
 		owners: newFakeOwners(testProject), alerts: &alertSpy{}, agent: "/opt/omp/bin/omp",
-		launched: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
+		launched: map[string]bool{}, keepRoles: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
 		boots: boots, pid1: map[string]*shimwire.Writer{}, holdRevert: map[string]chan struct{}{}, endChildren: map[string][]string{},
@@ -477,6 +480,7 @@ func (g *rig) launch(actor substrate.Actor) {
 		return
 	}
 	g.launched[actor.UID] = true
+	keep := g.keepRoles[actor.UID]
 	rolesUp := make(chan struct{})
 	g.rolesUp[actor.UID] = rolesUp
 	g.mu.Unlock()
@@ -530,7 +534,9 @@ func (g *rig) launch(actor substrate.Actor) {
 				if !adopted {
 					adopted = true
 					for slot := range frame.Roles {
-						g.role(actor, token, frame.Issue, claim.Agent(slot))
+						if !keep {
+							g.role(actor, token, frame.Issue, claim.Agent(slot))
+						}
 					}
 					close(rolesUp)
 				}
