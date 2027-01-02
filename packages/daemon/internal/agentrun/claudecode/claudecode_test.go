@@ -113,6 +113,17 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				id = conversation
 				agent.Put(id, "an old message")
 			}
+			const recovery = "The last role setup recovered edits in the assigned checkout."
+			file, err := os.OpenFile(settings.RoleText, os.O_WRONLY|os.O_APPEND, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := file.WriteString("\n\n" + recovery); err != nil {
+				t.Error(err)
+			}
+			if err := file.Close(); err != nil {
+				t.Fatal(err)
+			}
 			session, err := claude.Open(t.Context(), agentruntest.Connect(t, agent), id)
 			if err != nil {
 				t.Fatal(err)
@@ -147,7 +158,8 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				t.Fatal(err)
 			}
 			options := opened.Meta.Claude.Options
-			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 || !strings.HasPrefix(opened.Meta.SystemPrompt.Append, "You are the implementer.\n\nWhen a person stops your work, ") ||
+			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 ||
+				!strings.HasPrefix(opened.Meta.SystemPrompt.Append, "You are the implementer.\n\n"+recovery+"\n\nWhen a person stops your work, ") ||
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
 				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 7 {
 				t.Fatalf("the program got %s", requests[1].Params)
