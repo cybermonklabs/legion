@@ -648,7 +648,8 @@ func TestMyAnswersV2FindsTheTokenOfExactlyThatName(t *testing.T) {
 // carry. v2's items hold to the committed /api/v2 document, which settles each member only one side
 // carries: a member v1 carries and v2 does not is one v2's arm of that kind does not declare, and a
 // member v2 carries and v1 does not is null, since v1 omits a member it has no value for and alice
-// made no agree mark, or is an answer's answer_event_id, which equals its event_id.
+// made no agree mark, or is an answer's answer_event_id, which equals its event_id, or is an empty
+// labels list, since v2 shows a list when it is empty and v1 omits an empty one.
 func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 	t.Parallel()
 	f := newAnswerFilterFixture(t)
@@ -700,6 +701,10 @@ func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 		for name, held := range item {
 			// v1 names an answer's id event_id alone; v2 also carries it as answer_event_id.
 			if name == "answer_event_id" && reflect.DeepEqual(held, row["event_id"]) {
+				continue
+			}
+			// v2 shows labels as a list, also an empty one, where v1 omits an empty list.
+			if list, isList := held.([]any); name == "labels" && isList && len(list) == 0 {
 				continue
 			}
 			if _, both := row[name]; !both && held != nil {
