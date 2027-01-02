@@ -217,21 +217,21 @@
   },
   "GET /api/v1/asks/{id} [a block ask]": {
     "cold": {
-      "statements": 21,
+      "statements": 22,
       "round_trips": 8
     },
     "warm": {
-      "statements": 21,
+      "statements": 22,
       "round_trips": 4
     }
   },
   "GET /api/v1/asks/{id} [a block ask] trees": {
     "cold": {
-      "statements": 21,
+      "statements": 22,
       "round_trips": 8
     },
     "warm": {
-      "statements": 21,
+      "statements": 22,
       "round_trips": 4
     }
   },
@@ -257,81 +257,81 @@
   },
   "GET /api/v1/asks/{id} [an ask on a project document]": {
     "cold": {
-      "statements": 21,
+      "statements": 22,
       "round_trips": 8
     },
     "warm": {
-      "statements": 21,
+      "statements": 22,
       "round_trips": 4
     }
   },
   "GET /api/v1/asks/{id} [an ask on a project document] trees": {
     "cold": {
-      "statements": 21,
+      "statements": 22,
       "round_trips": 8
     },
     "warm": {
-      "statements": 21,
+      "statements": 22,
       "round_trips": 4
     }
   },
   "GET /api/v1/asks/{id} [an ask on the reserved document]": {
     "cold": {
-      "statements": 18,
+      "statements": 19,
       "round_trips": 8
     },
     "warm": {
-      "statements": 18,
+      "statements": 19,
       "round_trips": 4
     }
   },
   "GET /api/v1/asks/{id} [an ask on the reserved document] trees": {
     "cold": {
-      "statements": 18,
+      "statements": 19,
       "round_trips": 8
     },
     "warm": {
-      "statements": 18,
+      "statements": 19,
       "round_trips": 4
     }
   },
   "GET /api/v1/asks/{id} [an ask on the second document]": {
     "cold": {
-      "statements": 22,
+      "statements": 23,
       "round_trips": 10
     },
     "warm": {
-      "statements": 22,
+      "statements": 23,
       "round_trips": 5
     }
   },
   "GET /api/v1/asks/{id} [an ask on the second document] trees": {
     "cold": {
-      "statements": 22,
+      "statements": 23,
       "round_trips": 10
     },
     "warm": {
-      "statements": 22,
+      "statements": 23,
       "round_trips": 5
     }
   },
   "GET /api/v1/asks/{id} [an ask on the spec]": {
     "cold": {
-      "statements": 21,
+      "statements": 22,
       "round_trips": 8
     },
     "warm": {
-      "statements": 21,
+      "statements": 22,
       "round_trips": 4
     }
   },
   "GET /api/v1/asks/{id} [an ask on the spec] trees": {
     "cold": {
-      "statements": 21,
+      "statements": 22,
       "round_trips": 8
     },
     "warm": {
-      "statements": 21,
+      "statements": 22,
       "round_trips": 4
     }
   },
@@ -657,11 +657,11 @@
   },
   "GET /api/v1/issues/{key}": {
     "cold": {
-      "statements": 28,
+      "statements": 31,
       "round_trips": 8
     },
     "warm": {
-      "statements": 28,
+      "statements": 31,
       "round_trips": 4
     }
   },
@@ -687,11 +687,11 @@
   },
   "GET /api/v1/issues/{key} trees": {
     "cold": {
-      "statements": 28,
+      "statements": 31,
       "round_trips": 8
     },
     "warm": {
-      "statements": 28,
+      "statements": 31,
       "round_trips": 4
     }
   },
@@ -1957,41 +1957,41 @@
   },
   "GET /api/v1/references [the blocks of texts linking to an issue]": {
     "cold": {
-      "statements": 15,
+      "statements": 18,
       "round_trips": 13
     },
     "warm": {
-      "statements": 15,
+      "statements": 18,
       "round_trips": 8
     }
   },
   "GET /api/v1/references [the blocks of texts linking to an issue] trees": {
     "cold": {
-      "statements": 15,
+      "statements": 18,
       "round_trips": 13
     },
     "warm": {
-      "statements": 15,
+      "statements": 18,
       "round_trips": 8
     }
   },
   "GET /api/v1/references [the texts linking to an issue]": {
     "cold": {
-      "statements": 18,
+      "statements": 21,
       "round_trips": 13
     },
     "warm": {
-      "statements": 18,
+      "statements": 21,
       "round_trips": 8
     }
   },
   "GET /api/v1/references [the texts linking to an issue] trees": {
     "cold": {
-      "statements": 18,
+      "statements": 21,
       "round_trips": 13
     },
     "warm": {
-      "statements": 18,
+      "statements": 21,
       "round_trips": 8
     }
   },
@@ -3573,41 +3573,41 @@
   },
   "GET /api/v2/references [the blocks of texts linking to an issue]": {
     "cold": {
-      "statements": 15,
+      "statements": 18,
       "round_trips": 13
     },
     "warm": {
-      "statements": 15,
+      "statements": 18,
       "round_trips": 8
     }
   },
   "GET /api/v2/references [the blocks of texts linking to an issue] trees": {
     "cold": {
-      "statements": 15,
+      "statements": 18,
       "round_trips": 13
     },
     "warm": {
-      "statements": 15,
+      "statements": 18,
       "round_trips": 8
     }
   },
   "GET /api/v2/references [the texts linking to an issue]": {
     "cold": {
-      "statements": 18,
+      "statements": 21,
       "round_trips": 13
     },
     "warm": {
-      "statements": 18,
+      "statements": 21,
       "round_trips": 8
     }
   },
   "GET /api/v2/references [the texts linking to an issue] trees": {
     "cold": {
-      "statements": 18,
+      "statements": 21,
       "round_trips": 13
     },
     "warm": {
-      "statements": 18,
+      "statements": 21,
       "round_trips": 8
     }
   },
