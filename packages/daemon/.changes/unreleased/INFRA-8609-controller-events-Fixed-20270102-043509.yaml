@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A controller of `acp_roles` with Envoy's own program beside it sees every event of Dispatch again, also the quiet ones.
+time: 2027-01-02T04:35:09Z
+custom:
+  Issue: INFRA-8609
