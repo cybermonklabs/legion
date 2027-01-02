@@ -1,6 +1,7 @@
 // Package resource holds the shared policies and pages of Dispatch's operations. A Kind supplies the
-// policy of a list, create or write; OffsetPage and TokenPage describe its pages, and Paging opens a
-// token page in the list's declared order. Each operation keeps its own Huma declaration and handler.
+// policy of a list, a read of one thing, a create or a write; OffsetPage and TokenPage describe its pages,
+// and Paging opens a token page in the list's declared order. Each operation keeps its own Huma declaration
+// and handler.
 package resource
 
 import (
@@ -16,14 +17,19 @@ import (
 // has the id. An operation states Policy's refusals before its own, and the key {id} where Policy names no
 // other. It leaves out of Policy what does not concern it:
 //   - a list: Scope, which is what a write belongs to, and IDs
+//   - a read of one thing: Scope
 //   - a create: Read, CrossProject, OnRequestPool and IDs
 //   - a write of one thing: Read, CrossProject and OnRequestPool
 //
 // A write stays off the request pool because a route that takes an Idempotency-Key runs as the tables'
 // owner until the tables of the kept answers are closed to requests.
+//
+// ListSight is the sight class of the list where the address of one thing names its project and that of the
+// list names none. The list then leaves out ProjectOf too.
 type Kind struct {
-	Policy  routing.Policy
-	Missing apicode.Refusal
+	Policy    routing.Policy
+	Missing   apicode.Refusal
+	ListSight routing.SightClass
 }
 
 // OffsetPage is the part of a list's input that names a page of it by the number of things before it.
@@ -61,6 +67,23 @@ func (kind Kind) List(refusals ...apicode.Refusal) routing.Policy {
 	policy := kind.collection(refusals)
 	policy.Scope = ""
 	policy.List = Bounds
+	if kind.ListSight != routing.SightUnset {
+		policy.Sight, policy.ProjectOf = kind.ListSight, routing.ProjectPathNone
+	}
+	return policy
+}
+
+// PagedList is List for a list that embeds a TokenPage: paging gives its order and the refusals of its page.
+func (kind Kind) PagedList(paging Paging, refusals ...apicode.Refusal) routing.Policy {
+	policy := kind.List(slices.Concat(paging.Refusals(), refusals)...)
+	policy.Orders = paging.Orders()
+	return policy
+}
+
+// ReadOne is the policy of GET of one thing, whose address ends with its id.
+func (kind Kind) ReadOne(refusals ...apicode.Refusal) routing.Policy {
+	policy := kind.collection(slices.Concat([]apicode.Refusal{kind.Missing}, refusals))
+	policy.Kind, policy.IDs, policy.Scope = routing.KindItem, kind.Policy.IDs, ""
 	return policy
 }
 
