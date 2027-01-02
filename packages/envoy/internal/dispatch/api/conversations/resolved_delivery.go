@@ -209,7 +209,7 @@ func (s *Server) sendPrepared(ctx context.Context, d PreparedDelivery) SendOutco
 		input.Role = routeRole(d.route)
 	}
 	input.DirectSend, input.Project, input.Private = d.directSend, d.project, d.private
-	input.LimitPassed, input.Wake = d.sendLimitPassed, d.wake
+	input.LimitPassed = d.sendLimitPassed
 	sentAt := time.Now()
 	send, err := s.Deps.Envoy.Send(ctx, input)
 	roundTrip := time.Since(sentAt)
@@ -305,7 +305,6 @@ func (s *Server) publishForRole(ctx context.Context, d PreparedDelivery) SendOut
 		Urgency:        core.Deref(d.urgency),
 		ExpectsReply:   deliveryExpectsReply(d.target.Delivery, d.wanted),
 		LimitPassed:    d.sendLimitPassed,
-		Wake:           d.wake,
 	})
 	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
 		return SendOutcome{notSent: true}

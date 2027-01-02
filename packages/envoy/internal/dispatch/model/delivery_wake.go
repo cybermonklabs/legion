@@ -10,7 +10,7 @@ package model
 // session wakes it, and an agent's own edit does not. The relay's sends and the outbox's copies of
 // an event both carry it.
 func DeliveryWake(event Event) bool {
-	if event.Actor.Kind != "user" || event.Actor.ActingSession() != "" {
+	if event.Actor.ActingSession() != "" {
 		return false
 	}
 	switch event.Type {
