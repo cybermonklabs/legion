@@ -127,6 +127,7 @@ A session for which nothing waits gets no mark.
 
 A subagent's message that is read before its parent's first list is only noted in the row, with its number and time.
 That list then gives `subagent_mail_before_list` before the first copy.
+The list at which the slice takes the start of a move gives none: the old way delivered the messages from before the move's number, and the start copies those from it on.
 The list counts from the first direct message that waited, so the subagent's messages above that one are copied with it, and those below it are not.
 This gap and its row name no log number, so it hides no direct mail that waited longer.
 
