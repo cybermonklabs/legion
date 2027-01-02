@@ -40,6 +40,7 @@ import {
   isSameAttempt,
   isSameMessage,
   MAY_BE_A_REPEAT,
+  mayRepeat,
   SHOWN_BEFORE_UPDATE_REFUSAL,
 } from "./identity";
 import { wasTakenBack } from "./legacy-takeover";
@@ -213,6 +214,8 @@ export interface SessionMailHarness {
   ): Promise<void>;
   readonly knowsHandOver?: ((identity: HandledIdentity) => boolean) | undefined;
   mayHaveSeen(identity: HandledIdentity): Promise<boolean>;
+  /** Whether Dispatch gave the session one of these attempts, or does not say. */
+  mayHaveTaken?(delivery: DispatchDelivery, attempts: readonly number[]): Promise<boolean>;
   isUnread?(line: DurableEffect): Promise<boolean>;
   stillHandling?(identity: HandledIdentity): Promise<ConfirmedOutcome> | undefined;
 }
@@ -238,7 +241,7 @@ export interface SessionMailHostSetup extends OpenRecord {
   readonly held?: HeldMail | undefined;
   readonly outage: SessionOutage;
   readonly claimRole: (role: RoleName, previous?: string) => void;
-  readonly roleAnswered: (role: RoleName, isHeld: boolean) => void;
+  readonly roleAnswered: (role: RoleName, isHeld: boolean, isRegained?: boolean) => void;
   readonly awaitsRole?: ((role: RoleName) => boolean) | undefined;
   readonly note: UnsavedNote;
   readonly clock: NativeClock;
@@ -951,6 +954,22 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return true;
   };
 
+  // For the words alone: this attempt is new, so it runs, and a Stop may say that it did not.
+  const mayRepeatEarlier = async (entry: OpenMail, person: DispatchDelivery): Promise<boolean> => {
+    const current = await counted(entry, view());
+    const isLeftOpen = (held: HandledIdentity): boolean =>
+      held.person !== undefined &&
+      held.person.attempt < person.attempt &&
+      mayRepeat(held, entry.identity) &&
+      !openBefore(entry).some(({ identity }) => isSameAttempt(identity, held)) &&
+      decideDelivery(current, held, undefined, now()).kind === "unseen";
+    if (current.handOvers.some(isLeftOpen)) return true;
+    const asked = [...current.attempts.values()]
+      .map(({ payload }) => payload.identity)
+      .filter(isLeftOpen)
+      .flatMap((held) => held.person?.attempt ?? []);
+    return asked.length > 0 && (await harness.mayHaveTaken?.(person, asked)) === true;
+  };
   const take = async (
     entry: OpenMail,
     person: DispatchDelivery,
@@ -967,6 +986,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         entry,
         append({ kind: "acceptance-attempt", payload: { identity, acceptedAt: askedAt } })
       );
+    const isPlain = !entry.mayHaveBeenSeen && !harness.isCommand(person.body);
+    if (isPlain && (await mayRepeatEarlier(entry, person)))
+      entry.lines = [...entry.lines, MAY_BE_A_REPEAT];
     signal.throwIfAborted();
     // A record that was put back or lost names no take, so its command may have run.
     const mayHaveRun = attempt === undefined && harness.isCommand(person.body);

@@ -109,7 +109,9 @@ export interface SessionTransportSetup extends NativePath {
   readonly signIn: (tokens: NatsTokenFunctions, servers: NatsServers) => SignIn;
   readonly presence: (takes: readonly DeliveryCapability[]) => EnvoyPresence;
   readonly opened: (native: NativeSession) => void;
-  readonly roleAnswered?: ((role: RoleName, isHeld: boolean) => void) | undefined;
+  readonly roleAnswered?:
+    | ((role: RoleName, isHeld: boolean, isRegained?: boolean) => void)
+    | undefined;
   readonly awaitsRole?: ((role: RoleName) => boolean) | undefined;
 }
 
@@ -260,10 +262,10 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
   const hasEnded = Promise.withResolvers<void>();
   const answersEnded = Promise.withResolvers<void>();
   const closing = Promise.withResolvers<false>();
-  const roleAnswered = (role: RoleName, isHeld: boolean): void => {
+  const roleAnswered = (role: RoleName, isHeld: boolean, isRegained?: boolean): void => {
     unanswered.delete(roleKey(role));
     if (unanswered.size === 0) answered.resolve();
-    setup.roleAnswered?.(role, isHeld);
+    setup.roleAnswered?.(role, isHeld, isRegained);
   };
   const markOpen = (): void => {
     hasOpened = true;

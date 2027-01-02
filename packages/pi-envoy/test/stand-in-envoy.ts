@@ -21,6 +21,7 @@ import type { RoleStore } from "./role-store";
 export class PublishingLibrary extends StandInLibrary {
   readonly #early: Parameters<TakeOrder>[] = [];
   closesAfter: Promise<void> | undefined;
+  onChange: (changes: readonly TopicChange[]) => void = () => undefined;
   #takesOrders = false;
 
   constructor(
@@ -79,6 +80,7 @@ export class PublishingLibrary extends StandInLibrary {
 
   override change(changes: readonly TopicChange[]): void {
     super.change(changes);
+    this.onChange(changes);
     for (const { kind, topic } of changes) {
       if (kind === "follow") this.list.add(topic);
       else this.list.delete(topic);
@@ -91,6 +93,7 @@ export class PublishingLibrary extends StandInLibrary {
 
   override async close(): Promise<void> {
     await super.close();
+    this.roles?.lapse(this.options.process, this.options.session);
     await this.closesAfter;
   }
 
@@ -109,6 +112,7 @@ export class StandInEnvoy {
   roles: RoleStore | undefined;
   session = "";
   storesLists = false;
+  onChange: (session: string, changes: readonly TopicChange[]) => void = () => undefined;
   #held: NatsToken | undefined;
   #tokens = 0;
   #scope = "named";
@@ -123,9 +127,9 @@ export class StandInEnvoy {
     return {
       removalRequestsAndReports: this.carriesOutRemovals,
       openSessionMail: (options) => {
-        const list = this.#lists.get(options.session) ?? new Set();
-        this.#lists.set(options.session, list);
+        const list = this.listOf(options.session);
         const library = new PublishingLibrary(options, () => this.roleAnswer, list, this.roles);
+        library.onChange = (changes) => this.onChange(options.session, changes);
         this.libraries.push(library);
         natsState.libraries.push(library);
         if (this.storesLists) library.listStored();
@@ -151,6 +155,12 @@ export class StandInEnvoy {
         };
       },
     };
+  }
+
+  listOf(session: string): Set<string> {
+    const list = this.#lists.get(session) ?? new Set();
+    this.#lists.set(session, list);
+    return list;
   }
 
   #heldBy(session: string): NatsToken | undefined {

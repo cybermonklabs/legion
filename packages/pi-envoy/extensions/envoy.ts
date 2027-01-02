@@ -25,6 +25,7 @@ import {
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
   ROLE_TOPIC_PREFIX,
+  roleClaimKey,
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
   topicForms,
@@ -126,6 +127,7 @@ import {
 import {
   createNativeRegistry,
   type NativeRegistry,
+  RoleUnansweredError,
 } from "@legion/envoy-client/host/native-registry";
 import {
   type BeginCommand,
@@ -1147,6 +1149,7 @@ interface EnvoyExtensionLater {
   registrations: RegistrationLane<RegistrationAnswer>;
   registerSession: () => Promise<RegistrationAnswer>;
   pathMoved: (context: SessionContext) => Promise<void>;
+  roleAnswered: (role: string, isHeld: boolean, isRegained: boolean) => void;
   ensureHeartbeat: (context: SessionContext) => void;
   /** Takes the topics that the agent followed by itself off what is there only for a role or a subagent. */
   followedByItself: (records: RecordRuntime, followed: readonly string[]) => Promise<void>;
@@ -5785,8 +5788,9 @@ function installSessionWays(
         later.checkIns.connected();
         pathMoved(way);
       },
-      roleAnswered(role, isHeld) {
+      roleAnswered(role, isHeld, isRegained = false) {
         if (vars.nativeMail?.sessionID === sessionID) {
+          later.roleAnswered(roleClaimKey(role.project, role.role), isHeld, isRegained);
           vars.nativeMail.registry.roleAnswered(role, isHeld);
         }
       },
@@ -5916,6 +5920,13 @@ function isConversation(entry: unknown): boolean {
     "type" in entry &&
     CONVERSATION_ENTRIES.has(entry.type)
   );
+}
+
+interface UnansweredClaim {
+  readonly role: string;
+  readonly since: number;
+  readonly registry: NativeRegistry | undefined;
+  answer: "held" | "refused" | undefined;
 }
 
 function installReconcile(
@@ -6657,6 +6668,18 @@ function installReconcile(
   };
 
   let restoredRole: string | undefined;
+  let unanswered: UnansweredClaim | undefined;
+  let regained: string | undefined;
+  later.roleAnswered = (role, isHeld, isRegained) => {
+    if (isRegained) regained = role;
+    if (unanswered !== undefined && listenerRoleKey(unanswered.role) === role) {
+      unanswered.answer = isHeld ? "held" : "refused";
+    }
+  };
+  const isAnswerAwaited = (asked: AskedRole): boolean =>
+    asked.isOwn &&
+    unanswered?.answer === undefined &&
+    unanswered?.registry === nativeOf(vars)?.registry;
 
   const appendRoleNote = (
     { asked, left }: Pick<RoleAsked, "asked" | "left">,
@@ -6680,6 +6703,7 @@ function installReconcile(
       lineage: continuedBy(host),
       clientInstanceID: registrationState.clientInstanceID,
       holdsRole,
+      unanswered,
     });
 
   const holdsOwnRole = (): boolean => {
@@ -6778,8 +6802,19 @@ function installReconcile(
     const branch = branchOrWholeJournal(context);
     const since = Date.now();
     const leaves = roleToLeave(host, branch, role);
-    const left = rolesLeftBefore(role, leaves, openNote(host, branch, holdsOwnRole()));
+    const note = openNote(host, branch, holdsOwnRole());
+    const left = rolesLeftBefore(role, leaves, note);
     let owed = left;
+    let isUnanswered = false;
+    unanswered = undefined;
+    const superseded =
+      note?.asked?.isOwn === true && listenerRoleKey(note.asked.role) !== listenerRoleKey(role)
+        ? note.asked
+        : undefined;
+    if (superseded !== undefined) {
+      const topic = ROLE_TOPIC_PREFIX + superseded.role;
+      registrationState.recordClaimAfterDeadline(topic, superseded.sessionID);
+    }
     appendRoleNote(
       { asked: { role, since, ...(leaves === undefined ? {} : { leaves }) }, left: [...left] },
       { sessionID: host, askedBy: registrationState.clientInstanceID }
@@ -6803,15 +6838,19 @@ function installReconcile(
               left_by: registrationState.clientInstanceID,
             },
           ];
+        } else if (error instanceof RoleUnansweredError && !handle.isGivenUp()) {
+          unanswered = { role, since, registry: nativeOf(vars)?.registry, answer: undefined };
+          isUnanswered = true;
         }
         throw error;
       });
       if (leaves !== undefined) owed = [...left, leaves];
       await registerRoleTopics(handle, host);
+      if (superseded !== undefined) await handle.settleEndedHolds(role);
       owed = await giveBackLeft(handle, context, owed, role);
       return { released: leaves?.role };
     } finally {
-      closeRoleNote(host, { asked: { role, since }, left }, owed);
+      if (!isUnanswered) closeRoleNote(host, { asked: { role, since }, left }, owed);
     }
   };
 
@@ -6870,6 +6909,10 @@ function installReconcile(
       const isOwed = left.some((each) => listenerRoleKey(each.role) === listenerRoleKey(role));
       tellRefused(`the launch gives it to ${sessionRoleSession ?? "no session"}`);
       endRefused(isOwed ? left : [...left, { role, session_id: sessionID }]);
+      return undefined;
+    }
+    if (asked.isOwn && unanswered?.answer === "refused") {
+      endRefused(left);
       return undefined;
     }
     const held = registrationState.heldRole();
@@ -6943,7 +6986,12 @@ function installReconcile(
     const asked = note?.asked;
     const asksFirst = asked !== undefined && !isLaunchRole(host, asked.role);
     const claimAsked = async (): Promise<SettledRole | undefined> =>
-      note === undefined || asked === undefined || !registered || !inbound || vars.shuttingDown
+      note === undefined ||
+      asked === undefined ||
+      isAnswerAwaited(asked) ||
+      !registered ||
+      !inbound ||
+      vars.shuttingDown
         ? undefined
         : await claimAskedRole(handle, context, host, asked, note.left);
     let settled: SettledRole;
@@ -7004,13 +7052,18 @@ function installReconcile(
     ) {
       handle.markRoleSettled(host);
       if (cause.heartbeat !== true) return { decided: true, role: desired };
-      const checked = await handle.reassertRole(desired, cause.heldInOutage === desired);
+      const isRegained = regained === listenerRoleKey(desired);
+      const checked = await handle.reassertRole(
+        desired,
+        isRegained || cause.heldInOutage === desired
+      );
+      if (checked.decided) regained = undefined;
       const { regain } = checked;
       if (vars.shuttingDown) return { decided: false, role: desired };
-      const regained = regain === undefined ? undefined : legionRoleClaimBridge().regained;
-      if (regain !== undefined && regained !== undefined) {
+      const tellRegain = regain === undefined ? undefined : legionRoleClaimBridge().regained;
+      if (regain !== undefined && tellRegain !== undefined) {
         void Promise.resolve()
-          .then(() => regained(desired, regain))
+          .then(() => tellRegain(desired, regain))
           .catch((error: unknown) => {
             logger.warn("envoy: role regain hook failed", {
               role: desired,
@@ -9291,7 +9344,13 @@ function installEnvoyToolExecute(
                 await handle.claimRole(role);
                 return { released: taken.released, warnings: taken.warnings, following: [] };
               }
-              const claimed = await claimNotedRole(handle, target, role);
+              const claimed = await claimNotedRole(handle, target, role).catch((error: unknown) => {
+                if (!moving || !(error instanceof RoleUnansweredError)) throw error;
+                throw new Error(
+                  `${error.message}; until it does, this session keeps role ${held}`,
+                  { cause: error }
+                );
+              });
               return { ...claimed, warnings: [], following: roleTopicFollows.subjects() };
             },
             (refusal) => {

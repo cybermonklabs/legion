@@ -17,7 +17,7 @@ export interface SessionRolesOptions {
   readonly newId: () => string;
   readonly earlierHere: readonly string[];
   readonly claimRole: (role: RoleName, previous?: string) => void;
-  readonly roleAnswered: (role: RoleName, isHeld: boolean) => void;
+  readonly roleAnswered: (role: RoleName, isHeld: boolean, isRegained?: boolean) => void;
   readonly awaitsRole?: ((role: RoleName) => boolean) | undefined;
   readonly takeBack: (role: RoleName) => void;
   readonly note: (text: string) => Promise<boolean>;
@@ -78,11 +78,11 @@ export function createSessionRoles(options: SessionRolesOptions): SessionRoles {
         case "held": {
           const isAsked = openClaims.delete(key);
           held.set(key, isAsked ? "told" : (held.get(key) ?? "not told"));
-          reclaimed.delete(key);
+          const isRegained = reclaimed.delete(key);
           barred.delete(key);
           if (isAsked) note(key, roleWords(role, notice));
           outage.roleHeld(role);
-          return options.roleAnswered(role, true);
+          return options.roleAnswered(role, true, isRegained);
         }
         case "pending":
           if (openClaims.get(key) === "pending" || isAwaited(role)) return;

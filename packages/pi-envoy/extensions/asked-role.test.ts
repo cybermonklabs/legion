@@ -25,12 +25,16 @@ const ELSEWHERE = "ses_elsewhere";
 const FIRST = "ses_first";
 const ROLE_ASKED_ENTRY = "envoy-role-asked";
 const MOVED = "Now holding role: reviewer (released role architect)";
+const PENDING =
+  "The claim of role architect is pending: Envoy does not count the role as free yet. The session asks again by itself.";
 
 interface Claim {
   readonly role: string;
   readonly soft: boolean;
   readonly previous: string | undefined;
 }
+
+const rowRoles = () => ({ unanswered: unansweredClaims(), roles: natsState.roles });
 
 const claimsOf = ({ asks }: RoleStore): readonly Claim[] =>
   asks.map(({ role, soft, previous }) => ({ role, soft, previous }));
@@ -143,28 +147,34 @@ async function killedWhileGivingBack(roles: RoleStore, gives: () => Promise<unkn
   };
 }
 
-async function asksWithoutAnswer(
+async function asksAndWaits(
   asking: Awaited<ReturnType<typeof startProcess>>,
-  roles: RoleStore,
-  hasLanded = true
-): Promise<string> {
-  const unanswered = unansweredClaims();
-  roles.before = ({ role }) => {
-    if (hasLanded) {
-      roles.holders.set(role, SESSION);
-      roles.processes.set(role, roles.lastAsker);
-    }
-    return unanswered();
+  { roles, unanswered }: ReturnType<typeof rowRoles>,
+  role = "reviewer"
+) {
+  const late = Promise.withResolvers<Refusal>();
+  roles.before = () => {
+    void unanswered();
+    return late.promise;
   };
-  expect((await asking.setRole("reviewer")).isError).toBe(true);
+  const told = await asking.setRole(role);
+  expect(told.isError).toBe(true);
+  const process = roles.lastAsker;
   roles.before = () => undefined;
   roles.asks.length = 0;
-  return roles.lastAsker;
+  return {
+    told,
+    process,
+    answer: async (refusal?: Refusal) => {
+      late.resolve(refusal);
+      await settle();
+    },
+  };
 }
 
 async function claimPastDeadline(
   asking: Awaited<ReturnType<typeof startProcess>>,
-  roles: RoleStore,
+  { roles, unanswered }: ReturnType<typeof rowRoles>,
   role: string,
   passDeadline: () => void
 ) {
@@ -173,7 +183,7 @@ async function claimPastDeadline(
   roles.before = async () => {
     arrived.resolve();
     await answer.promise;
-    return "unanswered";
+    return unanswered();
   };
   const claiming = asking.setRole(role);
   await settled(`the claim of ${role} to reach Envoy`, arrived.promise);
@@ -203,15 +213,13 @@ for (const { query, where, holder, told } of [
     query: "taken",
     where: "went to another session",
     holder: OTHER,
-    told: [
-      `This session asked for the role reviewer just before Envoy's plugin stopped, and does not have it: ${OTHER} holds it.`,
-    ],
+    told: [`This session no longer holds role reviewer. Session ${OTHER} holds it now.`],
   },
 ]) {
   test(
     `a role asked for just before a kill is claimed softly by the next process, once, where it ${where}`,
     inRow(async () => {
-      const { roles } = natsState;
+      const { roles } = rowRoles();
       const killed = await killedWhileAsking(query, roles);
       if (holder !== undefined) roles.holders.set("reviewer", holder);
 
@@ -228,10 +236,9 @@ for (const { query, where, holder, told } of [
 }
 
 test(
-  "a role asked for just before a kill moves the next process off the older role once the listener answers, and not before",
+  "a role asked for just before a kill moves the next process off the older role once Envoy answers, and not before",
   inRow(async () => {
-    const { roles } = natsState;
-    const unanswered = unansweredClaims();
+    const { roles, unanswered } = rowRoles();
     const killed = await killedWhileAsking("older", roles, { held: "architect" });
     roles.before = ({ role }) => (role === "reviewer" ? unanswered() : undefined);
 
@@ -243,35 +250,35 @@ test(
 
     roles.before = () => undefined;
     await next.nextPass();
+    expect(roles.holders.get("reviewer")).toBe(SESSION);
+    roles.lapse(killed.process);
     expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
-    expect(roles.releases).toEqual([{ role: "architect", process: killed.process }]);
-    expect(next.told("architect")).toEqual([MOVED]);
+    expect(next.told("architect")).toEqual([PENDING, MOVED]);
     await killed.end();
   })
 );
 
-for (const { query, moment, hasLanded } of [
-  { query: "left", moment: "before the listener has the request", hasLanded: false },
-  { query: "left-landed", moment: "after the listener granted it", hasLanded: true },
+const GRANTED = "This session holds role reviewer.";
+
+for (const { query, moment, hasLanded, told } of [
+  { query: "left", moment: "before Envoy has the request", hasLanded: false, told: MOVED },
+  { query: "left-landed", moment: "after Envoy granted it", hasLanded: true, told: GRANTED },
 ]) {
   test(
-    `a kill ${moment} frees the older role in the killed process's name, once, and the agent reads it once`,
+    `a kill ${moment} leaves the session with that role alone once the killed process lapses`,
     inRow(async () => {
-      const { roles } = natsState;
+      const { roles } = rowRoles();
       const killed = await killedWhileAsking(query, roles, { held: "architect", hasLanded });
 
       const next = await startProcess(`${query}-next`);
-      expect(claimsOf(roles)).toEqual([softClaim("reviewer", SESSION)]);
-      expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
-      expect(roles.releases).toEqual([{ role: "architect", process: killed.process }]);
-      expect(next.told("architect")).toEqual([MOVED]);
+      expect(claimsOf(roles)[0]).toEqual(softClaim("reviewer", SESSION));
 
       roles.lapse(killed.process);
       await next.nextPass();
+      expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
       expect(roles.processes.get("reviewer")).toBe(roles.lastAsker);
       expect(roles.lastAsker).not.toBe(killed.process);
-      expect(roles.releases).toHaveLength(1);
-      expect(next.told("architect")).toEqual([MOVED]);
+      expect(next.told("").at(-1)).toBe(told);
       await killed.end();
     })
   );
@@ -280,20 +287,19 @@ for (const { query, moment, hasLanded } of [
 test(
   "a role refused after a kill leaves the older one held, and claimed again once the killed process lapses",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     const killed = await killedWhileAsking("stays", roles, { held: "architect" });
     roles.holders.set("reviewer", OTHER);
 
     const next = await startProcess("stays-next");
     expect(claimsOf(roles)).toEqual([softClaim("reviewer", SESSION), softClaim("architect")]);
-    expect(next.told("architect")).toEqual([]);
+    expect(next.told("architect")).toEqual([PENDING]);
 
     roles.lapse(killed.process);
     await next.nextPass();
     expect(roles.holders.get("architect")).toBe(SESSION);
     expect(roles.processes.get("architect")).toBe(roles.lastAsker);
     expect(roles.lastAsker).not.toBe(killed.process);
-    expect(roles.releases).toEqual([]);
     await killed.end();
   })
 );
@@ -301,15 +307,16 @@ test(
 test(
   "a kill while the older role is given back leaves it for the next process, which gives it back",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     const first = await startProcess("giving-first");
     await first.setRole("architect");
     const killed = await killedWhileGivingBack(roles, () => first.setRole("reviewer"));
 
     const next = await startProcess("giving-next");
+    roles.lapse(killed.process);
+    await next.nextPass();
     expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
-    expect(roles.releases).toEqual([{ role: "architect", process: killed.process }]);
-    expect(next.told("architect")).toEqual([MOVED]);
+    expect(next.told("").at(-1)).toBe(GRANTED);
     await killed.end();
   })
 );
@@ -317,7 +324,7 @@ test(
 test(
   "a role lost to another session while the older one is given back leaves the older one held",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     const first = await startProcess("lost-first");
     await first.setRole("architect");
     const killed = await killedWhileGivingBack(roles, () => first.setRole("reviewer"));
@@ -325,8 +332,8 @@ test(
 
     await startProcess("lost-next");
     expect(claimsOf(roles)).toEqual([softClaim("reviewer", SESSION), softClaim("architect")]);
+    roles.lapse(killed.process);
     expect(roles.holders.get("architect")).toBe(SESSION);
-    expect(roles.releases).toEqual([]);
     await killed.end();
   })
 );
@@ -334,49 +341,42 @@ test(
 test(
   "a second kill while the older role is given back leaves it for the third process",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     const killed = await killedWhileAsking("twice", roles, { held: "architect" });
     const second = await killedWhileGivingBack(roles, () => startProcess("twice-second"));
     expect(second.process).not.toBe(killed.process);
 
     const third = await startProcess("twice-third");
+    roles.lapse(killed.process);
+    roles.lapse(second.process);
+    await third.nextPass();
     expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
-    expect(roles.releases).toEqual([{ role: "architect", process: killed.process }]);
-    expect(third.told("architect")).toEqual([MOVED]);
+    expect(third.told("").at(-1)).toBe(GRANTED);
     await second.end();
     await killed.end();
   })
 );
 
-for (const { by, query } of [
-  { by: "this process", query: "same" },
-  { by: "the next process", query: "other" },
-]) {
-  test(
-    `a release that the listener did not take is made by the next pass of ${by}`,
-    inRow(async () => {
-      const { roles } = natsState;
-      const killed = await killedWhileAsking(`fails-${query}`, roles, { held: "architect" });
-      roles.beforeRelease = () => "going-on";
-      const next = await startProcess(`fails-${query}-next`);
-      roles.lapse(roles.lastAsker);
-      const giving = query === "same" ? next : await startProcess(`fails-${query}-third`);
-      expect(roles.processes.get("reviewer")).toBe(roles.lastAsker);
-      expect(roles.holders.get("architect")).toBe(SESSION);
+test(
+  "a role that Envoy did not take back is given back by the next pass",
+  inRow(async () => {
+    const { roles } = rowRoles();
+    const here = await startProcess("fails");
+    await here.setRole("architect");
+    roles.beforeRelease = () => "going-on";
+    await here.setRole("reviewer");
+    expect([...roles.holders.keys()]).toEqual(["architect", "reviewer"]);
 
-      roles.beforeRelease = () => undefined;
-      await giving.nextPass();
-      expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
-      expect(roles.releases).toEqual([{ role: "architect", process: killed.process }]);
-      await killed.end();
-    })
-  );
-}
+    roles.beforeRelease = () => undefined;
+    await here.nextPass();
+    expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
+  })
+);
 
 test(
-  "each role that a move left and the listener did not take back is given back by the next process",
+  "no role that a move left and Envoy did not take back is claimed by the next process",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     const killed = await startProcess("owed-killed");
     await killed.setRole("architect");
     roles.beforeRelease = () => "going-on";
@@ -387,20 +387,16 @@ test(
 
     roles.beforeRelease = () => undefined;
     const next = await startProcess("owed-next");
+    roles.lapse(process);
+    await next.nextPass();
     expect([...roles.holders]).toEqual([["librarian", SESSION]]);
-    expect(roles.releases).toEqual([
-      { role: "architect", process },
-      { role: "reviewer", process },
-    ]);
-    expect(next.told("librarian")).toEqual([]);
   })
 );
 
 test(
   "a role that a second process took back before its own kill is given back once that process lapses",
   inRow(async () => {
-    const { roles } = natsState;
-    const unanswered = unansweredClaims();
+    const { roles, unanswered } = rowRoles();
     const killed = await killedWhileAsking("back", roles, { held: "architect" });
     roles.lapse(killed.process);
     roles.before = ({ role }) => (role === "reviewer" ? unanswered() : undefined);
@@ -422,7 +418,7 @@ test(
 test(
   "a role that another live process of the session holds is given back only once that process lapses",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     const other = await startProcess("two-first");
     await other.setRole("architect");
     const holding = roles.lastAsker;
@@ -436,14 +432,13 @@ test(
     roles.lapse(holding);
     await here.nextPass();
     expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
-    expect(roles.releases).toEqual([{ role: "architect", process: roles.lastAsker }]);
   })
 );
 
 test(
   "a role to give back that another session has taken since stays with that session",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     const other = await startProcess("since-first");
     await other.setRole("architect");
     const here = await startProcess("since-second");
@@ -460,9 +455,9 @@ test(
 );
 
 test(
-  "a role that the listener refused the session is not named as released by the next move",
+  "a role that Envoy refused the session is not named as released by the next move",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     const other = await startProcess("never-first");
     await other.setRole("architect");
     roles.holders.set("architect", OTHER);
@@ -474,13 +469,12 @@ test(
 );
 
 test(
-  "a role that the killed process got is the one that the next move leaves",
+  "a move right after a kill leaves the session neither the role that the killed process got nor its older one",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     const killed = await killedWhileAsking("got", roles, { held: "architect", hasLanded: true });
     const next = await startProcess("got-next");
-    const moved = await next.setRole("librarian");
-    expect(moved.details).toEqual({ role: "librarian", released: "reviewer" });
+    await next.setRole("librarian");
 
     roles.lapse(killed.process);
     await next.nextPass();
@@ -490,10 +484,9 @@ test(
 );
 
 test(
-  "a role that a third process of the session got meanwhile ends the older one that this process took back",
+  "a role that a third process of the session got meanwhile replaces the older one once that process lapses",
   inRow(async () => {
-    const { roles } = natsState;
-    const unanswered = unansweredClaims();
+    const { roles, unanswered } = rowRoles();
     const killed = await killedWhileAsking("meanwhile", roles, { held: "architect" });
     roles.lapse(killed.process);
     roles.before = ({ role }) => (role === "reviewer" ? unanswered() : undefined);
@@ -504,8 +497,11 @@ test(
     roles.holders.set("reviewer", SESSION);
     roles.processes.set("reviewer", "a third process");
     await here.nextPass();
+    expect(roles.processes.get("architect")).toBe(roles.lastAsker);
+
+    roles.lapse("a third process");
+    await here.nextPass();
     expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
-    expect(roles.releases).toEqual([{ role: "architect", process: roles.lastAsker }]);
     await killed.end();
   })
 );
@@ -513,8 +509,7 @@ test(
 test(
   "a third role asked for after a kill gives back both the asked and the older one",
   inRow(async () => {
-    const { roles } = natsState;
-    const unanswered = unansweredClaims();
+    const { roles, unanswered } = rowRoles();
     const killed = await killedWhileAsking("third", roles, {
       held: "architect",
       hasLanded: true,
@@ -534,47 +529,31 @@ test(
 );
 
 test(
-  "the held role asked for again just before a kill stays held, and the agent reads nothing",
-  inRow(async () => {
-    const { roles } = natsState;
-    const killed = await killedWhileAsking("again", roles, {
-      held: "architect",
-      asked: "architect",
-    });
-    const next = await startProcess("again-next");
-    roles.lapse(killed.process);
-    await next.nextPass();
-    expect([...roles.holders]).toEqual([["architect", SESSION]]);
-    expect(roles.releases).toEqual([]);
-    expect(next.told("architect")).toEqual([]);
-    await killed.end();
-  })
-);
-
-test(
   "a /resume into a session killed while it asked gives back its older role and the one of the session left",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     const killed = await killedWhileAsking("resumed", roles, { held: "architect" });
     const host = await startProcess("resumed-host", { session: ELSEWHERE });
     await host.setRole("operator");
     const own = roles.lastAsker;
 
     await host.moveTo("resume", SESSION);
+    roles.lapse(killed.process);
     expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
-    expect(roles.releases).toContainEqual({ role: "architect", process: killed.process });
-    expect(roles.releases).toContainEqual({ role: "operator", process: own });
+    expect(roles.releases).toContainEqual(
+      expect.objectContaining({ role: "operator", process: own })
+    );
     await killed.end();
   })
 );
 
 test(
-  "the launch role asked for again just before a kill is claimed as at every start, though another session took it",
+  "the launch role asked for just before a kill is claimed as at every start, though another session took it",
   inRow(async () => {
+    const { roles } = rowRoles();
+    const killed = await killedWhileAsking("launch", roles, { asked: "operator" });
     process.env.ENVOY_SESSION_ROLE = "operator";
     process.env.ENVOY_SESSION_ROLE_SESSION = SESSION;
-    const { roles } = natsState;
-    const killed = await killedWhileAsking("launch", roles, { asked: "operator" });
     roles.holders.set("operator", OTHER);
 
     const next = await startProcess("launch-next");
@@ -587,7 +566,7 @@ test(
 test(
   "a role asked for just before a kill that the launch gives to another session is not claimed, and is handed back if the killed process got it",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     const killed = await killedWhileAsking("launch-other", roles, {
       held: "architect",
       asked: "operator",
@@ -633,8 +612,7 @@ for (const { query, what, begin } of [
   test(
     `${what} in another session, and ends after its deadline and a /resume, leaves the role asked for before a kill to the next pass`,
     inRow(async () => {
-      const { roles } = natsState;
-      const unanswered = unansweredClaims();
+      const { roles, unanswered } = rowRoles();
       const passDeadline = holdPassDeadline();
       const killed = await killedWhileAsking(query, roles, { held: "architect" });
       roles.lapse(killed.process);
@@ -670,17 +648,14 @@ for (const { query, what, begin } of [
 }
 
 test(
-  "a role that another process got is not recorded in the session that a /new opens while the older role is handed back",
+  "a role that a pass got is not recorded in the session that a /new opens while the older role is handed back",
   inRow(async () => {
-    const { roles } = natsState;
-    const unanswered = unansweredClaims();
+    const { roles, unanswered } = rowRoles();
     const killed = await killedWhileAsking("left-new", roles, { held: "architect" });
     roles.lapse(killed.process);
     roles.before = ({ role }) => (role === "reviewer" ? unanswered() : undefined);
     const here = await startProcess("left-new-next");
     roles.before = () => undefined;
-    roles.holders.set("reviewer", SESSION);
-    roles.processes.set("reviewer", "a third process");
 
     const giving = await killedWhileGivingBack(roles, () => here.nextPass());
     const opening = here.moveTo("new", ELSEWHERE);
@@ -695,7 +670,7 @@ test(
 test(
   "a role that Legion gave stays, also after a fork, and the same role again is no move",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     const worker = await startProcess("legion");
     await claimEnvoyRole(SESSION, "implementer", worker.context);
     await worker.moveTo("fork", ELSEWHERE);
@@ -734,50 +709,46 @@ for (const { query, moment, recorded, kill } of [
   test(
     `a kill during Legion's claim, ${moment}, leaves the next process with Legion's role alone`,
     inRow(async () => {
-      const { roles } = natsState;
+      const { roles } = rowRoles();
       const worker = await startProcess(query);
       await worker.setRole("architect");
       const killed = await kill(roles, () => claimEnvoyRole(SESSION, "reviewer", worker.context));
       expect(worker.lastRecord()).toMatchObject({ role: recorded });
 
       const next = await startProcess(`${query}-next`);
-      expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
-      expect(roles.releases).toEqual([{ role: "architect", process: killed.process }]);
-      expect(next.told("architect")).toEqual([MOVED]);
-
       await claimEnvoyRole(SESSION, "reviewer", next.context);
+      roles.lapse(killed.process);
+      await next.nextPass();
       expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
       expect(roles.processes.get("reviewer")).not.toBe(killed.process);
-      expect(roles.releases).toHaveLength(1);
       await killed.end();
     })
   );
 }
 
 test(
-  "a claim of Legion that the listener refused leaves the older role, and the next process asks for that role alone",
+  "a claim of Legion that Envoy refused leaves the older role, and the next process asks for that role alone",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     const worker = await startProcess("legion-refused");
     await worker.setRole("architect");
+    roles.holders.set("reviewer", OTHER);
     roles.before = ({ role }) => (role === "reviewer" ? taken(OTHER) : undefined);
     await expect(claimEnvoyRole(SESSION, "reviewer", worker.context)).rejects.toThrow(OTHER);
     roles.before = () => undefined;
-    expect([...roles.holders]).toEqual([["architect", SESSION]]);
+    expect(roles.holders.get("architect")).toBe(SESSION);
     expect(worker.lastNote()).toMatchObject({ asked: null, left: [] });
 
     roles.asks.length = 0;
     await startProcess("legion-refused-next");
     expect(claimsOf(roles)).toEqual([softClaim("architect")]);
-    expect(roles.releases).toEqual([]);
   })
 );
 
 test(
   "Legion's claim gives back the role that a killed process asked for, in a session with no other role",
   inRow(async () => {
-    const { roles } = natsState;
-    const unanswered = unansweredClaims();
+    const { roles, unanswered } = rowRoles();
     const killed = await killedWhileAsking("legion-third", roles, { hasLanded: true });
     roles.before = ({ role }) => (role === "reviewer" ? unanswered() : undefined);
     const next = await startProcess("legion-third-next");
@@ -794,7 +765,7 @@ test(
 test(
   "Legion's claim in a session that has no role to leave writes no note",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     const worker = await startProcess("legion-alone");
     await claimEnvoyRole(SESSION, "reviewer", worker.context);
     expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
@@ -805,7 +776,7 @@ test(
 test(
   "a process that holds a role leaves the role that another process asks for alone",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     const holding = await startProcess("holding");
     await holding.setRole("architect");
     const other = await killedWhileAsking("other", roles);
@@ -817,9 +788,9 @@ test(
 );
 
 test(
-  "a role that the listener refused is not claimed by the next process",
+  "a role that Envoy refused is not claimed by the next process",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     const first = await startProcess("refused");
     roles.before = ({ role }) => taken(OTHER);
     expect((await first.setRole("reviewer")).isError).toBe(true);
@@ -832,9 +803,9 @@ test(
 );
 
 test(
-  "the session file has the role that the agent asks for before the listener does",
+  "the session file has the role that the agent asks for before Envoy does",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     let saved: readonly unknown[] = [];
     const asking = await startProcess("saved", {
       onSave: (transcript) => {
@@ -866,7 +837,7 @@ test(
 test(
   "a role is not asked for while the session file does not save that the agent asks for it",
   inRow(async () => {
-    const { roles } = natsState;
+    const { roles } = rowRoles();
     let isFull = false;
     const asking = await startProcess("unsaved", {
       onSave: () => {
@@ -881,88 +852,193 @@ test(
   })
 );
 
-test(
-  "a role whose claim got no answer is handed back by the next pass, and the older one stays",
-  inRow(async () => {
-    const { roles } = natsState;
-    const asking = await startProcess("lost");
-    await asking.setRole("architect");
-    const process = await asksWithoutAnswer(asking, roles);
-    expect([...roles.holders.keys()]).toEqual(["architect", "reviewer"]);
+const isSettled = (asking: Awaited<ReturnType<typeof startProcess>>) =>
+  until(
+    "the noted request to be closed",
+    rowProbe(() => asking.lastNote()?.asked === null && asking.lastNote()?.left.length === 0)
+  );
 
+test(
+  "a role that Envoy grants after the tool stopped waiting replaces the older one, which is released once",
+  inRow(async () => {
+    const row = rowRoles();
+    const { roles } = row;
+    const asking = await startProcess("late-grant");
+    await asking.setRole("architect");
+    const late = await asksAndWaits(asking, row);
+    expect(late.told.content).toEqual([
+      {
+        type: "text",
+        text: expect.stringContaining(
+          "Envoy has not said yet whether this session holds role reviewer; until it does, this session keeps role architect"
+        ),
+      },
+    ]);
     await asking.nextPass();
     expect([...roles.holders]).toEqual([["architect", SESSION]]);
-    expect(roles.releases).toEqual([{ role: "reviewer", process }]);
     expect(claimsOf(roles)).toEqual([]);
-    expect(asking.told("reviewer")).toEqual([]);
+
+    await late.answer();
+    await isSettled(asking);
+    await asking.nextPass();
+    expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
+    expect(roles.releases).toEqual([
+      { role: "architect", session: SESSION, process: late.process },
+    ]);
+    expect(asking.told("reviewer")).toEqual([GRANTED]);
+    expect(asking.lastRecord()).toMatchObject({ role: "reviewer" });
   })
 );
 
-for (const { query, having, older } of [
-  { query: "lost-kill", having: "with another role", older: ["architect"] },
-  { query: "lost-kill-alone", having: "with no other role", older: [] },
-]) {
-  test(
-    `a role whose claim got no answer before a kill is handed back by the next process, in a session ${having}`,
-    inRow(async () => {
-      const { roles } = natsState;
-      const killed = await startProcess(query);
-      for (const role of older) await killed.setRole(role);
-      const process = await asksWithoutAnswer(killed, roles);
+test(
+  "a role that Envoy refuses after the tool stopped waiting leaves the older one held, at that pass and the next",
+  inRow(async () => {
+    const row = rowRoles();
+    const { roles } = row;
+    const asking = await startProcess("late-refusal");
+    await asking.setRole("architect");
+    const late = await asksAndWaits(asking, row);
+    roles.holders.set("reviewer", OTHER);
 
-      const next = await startProcess(`${query}-next`);
-      expect([...roles.holders.keys()]).toEqual(older);
-      expect(roles.releases).toEqual([{ role: "reviewer", process }]);
-      roles.holders.set("reviewer", SESSION);
-      roles.processes.set("reviewer", process);
-      await next.nextPass();
-      expect([...roles.holders.keys()]).toEqual(older);
-      expect(claimsOf(roles).map(({ role }) => role)).not.toContain("reviewer");
-      expect(next.told("reviewer")).toEqual([]);
+    await late.answer(taken(OTHER));
+    await isSettled(asking);
+    await asking.nextPass();
+    expect(roles.holders.get("architect")).toBe(SESSION);
+    expect(roles.holders.get("reviewer")).toBe(OTHER);
+    expect(roles.releases.map(({ role }) => role)).not.toContain("architect");
+    expect(claimsOf(roles)).toEqual([]);
+    expect(asking.lastRecord()).toMatchObject({ role: "architect" });
+    expect(asking.told("reviewer")).toEqual([
+      `This session no longer holds role reviewer. Session ${OTHER} holds it now.`,
+    ]);
+  })
+);
+
+for (const { query, newest, when } of [
+  { query: "late-again", newest: "architect", when: "after" },
+  { query: "late-third", newest: "librarian", when: "after" },
+  { query: "late-third-during", newest: "librarian", when: "during" },
+] as const) {
+  test(
+    `a role that Envoy grants ${when} the agent's next request, for ${newest}, does not take that one away`,
+    inRow(async () => {
+      const row = rowRoles();
+      const { roles } = row;
+      const asking = await startProcess(query);
+      await asking.setRole("architect");
+      const late = await asksAndWaits(asking, row);
+      if (when === "during") roles.before = () => late.answer().then(() => undefined);
+      expect((await asking.setRole(newest)).details).toMatchObject({ role: newest });
+      await late.answer();
+      await isSettled(asking);
+      await asking.nextPass();
+      expect([...roles.holders]).toEqual([[newest, SESSION]]);
+      expect(asking.lastRecord()).toMatchObject({ role: newest });
     })
   );
 }
 
 test(
-  "a role whose claim got no answer is still handed back after a second claim of it that reached nothing",
+  "of two roles that Envoy grants after the tool stopped waiting, the session keeps the one that it asked for last",
   inRow(async () => {
-    const { roles } = natsState;
-    const asking = await startProcess("unreached");
+    const row = rowRoles();
+    const { roles } = row;
+    const asking = await startProcess("late-two");
     await asking.setRole("architect");
-    await asksWithoutAnswer(asking, roles);
-    roles.before = unansweredClaims();
-    expect((await asking.setRole("reviewer")).isError).toBe(true);
-    roles.before = () => undefined;
-
+    const earlier = await asksAndWaits(asking, row);
+    const newest = await asksAndWaits(asking, row, "librarian");
+    await earlier.answer();
     await asking.nextPass();
     expect([...roles.holders]).toEqual([["architect", SESSION]]);
+
+    await newest.answer();
+    await isSettled(asking);
+    expect([...roles.holders]).toEqual([["librarian", SESSION]]);
   })
 );
 
 test(
-  "a role that the agent gets on a second claim is not handed back for the first, which got no answer",
+  "a role asked for twice without an answer in time replaces the older one once Envoy grants it",
   inRow(async () => {
-    const { roles } = natsState;
+    const row = rowRoles();
+    const { roles } = row;
+    const asking = await startProcess("late-twice");
+    await asking.setRole("architect");
+    await asksAndWaits(asking, row);
+    const second = await asksAndWaits(asking, row);
+    await asking.nextPass();
+    await second.answer();
+    await isSettled(asking);
+    expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
+  })
+);
+
+test(
+  "a role that the agent gets on a second claim stays, though the first got no answer in time",
+  inRow(async () => {
+    const row = rowRoles();
+    const { roles } = row;
     const asking = await startProcess("second");
     await asking.setRole("architect");
-    const process = await asksWithoutAnswer(asking, roles);
+    const late = await asksAndWaits(asking, row);
     const moved = await asking.setRole("reviewer");
     expect(moved.details).toEqual({ role: "reviewer", released: "architect" });
 
+    await late.answer();
     await asking.nextPass();
     expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
-    expect(roles.releases).toEqual([{ role: "architect", process }]);
+  })
+);
+
+for (const { query, having, older } of [
+  { query: "late-kill", having: "with another role", older: ["architect"] },
+  { query: "late-kill-alone", having: "with no other role", older: [] },
+]) {
+  test(
+    `a role that Envoy had not answered for before a kill is the one that the next process ends with, in a session ${having}`,
+    inRow(async () => {
+      const row = rowRoles();
+      const { roles } = row;
+      const killed = await startProcess(query);
+      for (const role of older) await killed.setRole(role);
+      const { process } = await asksAndWaits(killed, row);
+
+      const next = await startProcess(`${query}-next`);
+      expect(claimsOf(roles)[0]).toEqual(softClaim("reviewer", SESSION));
+      roles.lapse(process);
+      await next.nextPass();
+      expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
+      expect(next.lastNote()).toMatchObject({ asked: null, left: [] });
+      expect(next.lastRecord()).toMatchObject({ role: "reviewer" });
+    })
+  );
+}
+
+test(
+  "a role that Envoy had not answered for when the session was left is claimed once the session is open again",
+  inRow(async () => {
+    const row = rowRoles();
+    const { roles } = row;
+    const asking = await startProcess("late-left");
+    await asking.setRole("architect");
+    await asksAndWaits(asking, row);
+    await asking.moveTo("new", "ses_asked_meanwhile");
+    await asking.moveTo("resume", SESSION);
+    expect(claimsOf(roles)).toContainEqual(softClaim("reviewer", SESSION));
+    await isSettled(asking);
+    expect([...roles.holders]).toEqual([["reviewer", SESSION]]);
   })
 );
 
 test(
-  "a claim that its deadline cut off and that ends after the next request leaves that request to the next process, which hands its role back",
+  "a claim that its deadline cut off and that ends after the next request leaves that request to the next process",
   inRow(async () => {
-    const { roles } = natsState;
+    const row = rowRoles();
+    const { roles } = row;
     const passDeadline = holdPassDeadline();
     const asking = await startProcess("cut-off");
     await asking.setRole("architect");
-    const late = await claimPastDeadline(asking, roles, "reviewer", passDeadline);
+    const late = await claimPastDeadline(asking, row, "reviewer", passDeadline);
     const dying = killedInClaim(roles, () => asking.setRole("librarian"), {
       asked: "librarian",
       hasLanded: true,
@@ -972,31 +1048,32 @@ test(
     late.end();
     const killed = await dying;
 
-    await startProcess("cut-off-next");
+    const next = await startProcess("cut-off-next");
     expect(claimsOf(roles)[0]).toEqual(softClaim("librarian", SESSION));
+    roles.lapse(killed.process);
+    await next.nextPass();
     expect([...roles.holders]).toEqual([["librarian", SESSION]]);
     await killed.end();
   })
 );
 
 test(
-  "a role whose claim its deadline cut off is handed back at each pass, also once the session has the role that it asked for next",
+  "a role whose claim its deadline cut off is handed back by the pass after the session has the role that it asked for next",
   inRow(async () => {
-    const { roles } = natsState;
+    const row = rowRoles();
+    const { roles } = row;
     const passDeadline = holdPassDeadline();
     const asking = await startProcess("cut-off-lives");
     await asking.setRole("architect");
-    const late = await claimPastDeadline(asking, roles, "reviewer", passDeadline);
+    const late = await claimPastDeadline(asking, row, "reviewer", passDeadline);
     roles.before = () => undefined;
     const moving = asking.setRole("librarian");
     await askSaved(asking, "librarian");
     late.end();
     expect((await moving).details).toEqual({ role: "librarian", released: "architect" });
-    expect(asking.lastNote()).toMatchObject({ asked: null, left: [{ role: "reviewer" }] });
-
     await asking.nextPass();
-    late.land();
-    await asking.nextPass();
+    expect(roles.releases.map(({ role }) => role)).toContain("reviewer");
+    expect(asking.lastNote()).toMatchObject({ asked: null, left: [] });
     expect([...roles.holders]).toEqual([["librarian", SESSION]]);
   })
 );

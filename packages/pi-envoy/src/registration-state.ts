@@ -74,6 +74,7 @@ interface RoleReassertion {
 export interface TaskHandle {
   readonly actFor: (id: string) => void;
   readonly check: () => void;
+  readonly isGivenUp: () => boolean;
 
   readonly markEstablished: (id: string) => void;
   readonly forgetOtherAgentSessions: (host: string) => readonly string[];
@@ -552,6 +553,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         boundVisit = deps.visit();
       },
       check: guard,
+      isGivenUp: () => !live(),
       markEstablished: (id) => {
         guard();
         establishedSession = id;
