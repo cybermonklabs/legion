@@ -15,8 +15,9 @@ import (
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -74,9 +75,9 @@ func invitationBroker(t *testing.T, h *passkeyHarness, broker *ciphertokentest.S
 
 func invitationBrokerAnswer(person, project, session string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
-		Active: true, Session: session, Person: person, ProjectScope: ciphertoken.ProjectScopeNamed,
+		Active: true, Session: session, Person: person, ProjectScope: cipheroauth.ProjectScopeNamed,
 		Projects: []string{project}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(),
-		ClientID: ciphertoken.ExchangeClientID, ValidFor: new(int64(8)),
+		ClientID: cipheroauth.ExchangeClientID, ValidFor: new(int64(8)),
 	}
 }
 

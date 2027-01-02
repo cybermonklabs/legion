@@ -15,8 +15,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -378,9 +379,9 @@ func TestOnlyAnAdminMakesAPasskeyLink(t *testing.T) {
 	h.invite(t, "INVITED", email)
 	const scoped = "a-broker-token-of-the-admin-for-INVITED"
 	broker.Says(scoped, ciphertoken.Introspection{
-		Active: true, Session: "passkey-admin-agent", Person: passkeyAdmin, ProjectScope: ciphertoken.ProjectScopeNamed,
+		Active: true, Session: "passkey-admin-agent", Person: passkeyAdmin, ProjectScope: cipheroauth.ProjectScopeNamed,
 		Projects: []string{"INVITED"}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(),
-		ClientID: ciphertoken.ExchangeClientID, Thumbprint: agent.JKT(),
+		ClientID: cipheroauth.ExchangeClientID, Thumbprint: agent.JKT(),
 		ValidFor: new(int64(5)),
 	})
 	refused := append(h.refusedAdminCallers(t, "INVITED"), passkeyRefusedCaller{

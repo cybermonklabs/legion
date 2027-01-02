@@ -200,7 +200,7 @@ func TestAFirstEnrollmentNeverDeadlocksWithARemovalFromAList(t *testing.T) {
 		t.Fatalf("begin the removal: %v", err)
 	}
 	defer removing.Rollback(context.Background())
-	enrollingPID, removingPID := store.BackendPID(enrolling), store.BackendPID(removing)
+	enrollingPID, removingPID := storetest.ConnOf(enrolling).PgConn().PID(), storetest.ConnOf(removing).PgConn().PID()
 	removed := make(chan error, 1)
 	steps := &enrollmentSteps{Tx: enrolling,
 		afterScan: func() {
