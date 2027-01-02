@@ -106,7 +106,8 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // (routeHandler), test hooks in, with the row's handler replaced by a recorder, and sends each a
 // request with as_of, its probe body and a valid Idempotency-Key from a caller the row's own caller
 // rule admits (asOfProbe; a rule that takes a proven daemon alone gets that daemon's own signed
-// request). Every row that does not answer as_of, every method, answers 400
+// request, and a rule that takes a CI job's results token alone gets a results token of TEST).
+// Every row that does not answer as_of, every method, answers 400
 // AS_OF_NOT_SERVED naming the row, and its handler never runs. So does each request whose as_of
 // pair does not decode (a % that escapes nothing, an escape that is no hex, a semicolon), which
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
@@ -123,9 +124,10 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
-	const daemonToken = "notice-daemon"
+	const daemonToken, resultsToken = "notice-daemon", "as-of-results"
 	broker, daemon := ciphertokentest.NewStubBroker(t), testserver.NewBrokerCaller(t)
 	broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, "TEST"))
+	broker.Says(resultsToken, apitest.ResultsOnlyToken(daemon.Jkt, apitest.ResultsTokenProject))
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Register:  apptest.RegisterModules,
 		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
@@ -134,10 +136,15 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	})
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
 	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
-		if route.Caller.Kind != core.CallerNoticeDaemonForTest {
+		token := daemonToken
+		switch route.Caller.Kind {
+		case core.CallerNoticeDaemonForTest:
+		case core.CallerResultsTokenForTest:
+			token = resultsToken
+		default:
 			return testserver.AsOfProbe(route, query, reader)
 		}
-		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, testserver.RouteProbeBodyValue(route))
+		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), token, testserver.RouteProbeBodyValue(route))
 		request.URL.RawQuery = query
 		request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
 		return request
