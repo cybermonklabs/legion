@@ -1,8 +1,10 @@
 // Package sentence finds the sentences of a document: where one ends, and which of them an accepted suggestion changed.
 //
 // A sentence stands in one line of one block: a hard break, a line break in the text, such as one of code, and the end
-// of a text block end it too. No stop inside code or HTML ends one. Words without a letter, such as a number between two
-// stops, are no sentence of their own beside others: they belong to the next one, or at the end of the line to the last.
+// of a text block end it too. No stop inside code or HTML ends one, and no stop with a closing quotation mark or bracket
+// behind it where the next letter or digit is a small letter, as in "The port (see below.) closes." Words without a
+// letter, such as a number between two stops, are no sentence of their own beside others: they belong to the next one,
+// or at the end of the line to the last.
 package sentence
 
 import (
@@ -182,7 +184,7 @@ func read(doc *pmdoc.Node) reading {
 		case each.code:
 			r.lines[index].sentences = []span{each.span}
 		default:
-			r.lines[index].sentences = cut(codeMasked, each.span)
+			r.lines[index].sentences = cut(r.text, codeMasked, each.span)
 		}
 	}
 	return r
@@ -232,9 +234,9 @@ func seen(part string) bool {
 	return strings.ContainsFunc(part, func(r rune) bool { return !text.Unseen(r) })
 }
 
-func cut(codeMasked string, within span) []span {
+func cut(shown, codeMasked string, within span) []span {
 	var found []span
-	start, word, last, letters := -1, -1, within.from, false
+	start, word, last, letters, closed := -1, -1, within.from, false, false
 	for index, char := range codeMasked[within.from:within.to] + " " {
 		index += within.from
 		if !unicode.IsSpace(char) {
@@ -245,15 +247,23 @@ func cut(codeMasked string, within span) []span {
 				start = index
 			}
 			letters = letters || unicode.IsLetter(char)
+			if next, _ := utf8.DecodeRuneInString(shown[index:]); closed && (unicode.IsLetter(next) || unicode.IsDigit(next)) {
+				closed = false
+				if unicode.IsLower(next) {
+					start, letters = found[len(found)-1].from, true
+					found = found[:len(found)-1]
+				}
+			}
 			continue
 		}
 		if word < 0 {
 			continue
 		}
 		last = index
-		if letters && Ends(strings.TrimRightFunc(codeMasked[word:index], text.Unseen)) {
+		ending := strings.TrimRightFunc(codeMasked[word:index], text.Unseen)
+		if letters && Ends(ending) {
 			found = append(found, span{start, index})
-			start, letters = -1, false
+			start, letters, closed = -1, false, strings.TrimRight(ending, ClosingMarks) != ending
 		}
 		word = -1
 	}

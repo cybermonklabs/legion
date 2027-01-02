@@ -110,6 +110,10 @@ func TestAfterGivesTheChangedSentence(t *testing.T) {
 			"The U.S. office rests on Monday."},
 		{"a closing quotation mark after the stop", `Bo says "Ana rests on Friday." Cy writes.`, []string{"Friday"}, "Monday",
 			`Bo says "Ana rests on Monday."`},
+		{"inline code in small letters behind a closing quotation mark", "Ana said \"Stop.\" `go` runs on Friday. Cy writes.", []string{"Friday"}, "Monday",
+			`Ana said "Stop." go runs on Monday.`},
+		{"inline code in capitals behind a closing quotation mark", "Ana said \"Stop.\" `GO` runs on Friday. Cy writes.", []string{"Friday"}, "Monday",
+			"GO runs on Monday."},
 		{"a hard break", "Bo reads\\\nAna rests on Friday\\\nCy writes", []string{"Friday"}, "Monday", "Ana rests on Monday"},
 		{"new words with a hard break", "Bo reads. Ana rests on Friday. Cy writes.", []string{"rests on"}, "rests\\\non",
 			"Ana rests\non Friday."},
@@ -348,6 +352,8 @@ var (
 		"| Day | Work |\n| --- | --- |\n| Early. Later. | Rest now. |\n| 300 | Go on. |\n",
 		"Ana rests. Bo" + rawBreak + "reads. Cy writes." + rawBreak + "\n\nDi" + rawBreak + rawBreak + "sings. Ed",
 	}
+	closed = regexp.MustCompile(`[.!?][)\]"'\x{201d}\x{2019}]+[^\S\n]+$`)
+	small  = regexp.MustCompile(`^[^\pL\p{Nd}\n]*\p{Ll}`)
 )
 
 type mark struct{ position, offset int }
@@ -397,7 +403,12 @@ func laidOut(doc *pmdoc.Node) (string, []mark) {
 func sentencesIn(text string) []span {
 	var found []span
 	for _, at := range onSentence.FindAllStringIndex(text, -1) {
-		found = append(found, span{at[0], at[0] + len(strings.TrimSpace(text[at[0]:at[1]]))})
+		each := span{at[0], at[0] + len(strings.TrimSpace(text[at[0]:at[1]]))}
+		if last := len(found) - 1; last >= 0 && closed.MatchString(text[:each.from]) && small.MatchString(text[each.from:]) {
+			found[last].to = each.to
+			continue
+		}
+		found = append(found, each)
 	}
 	return found
 }

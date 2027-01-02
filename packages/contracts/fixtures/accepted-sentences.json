@@ -147,6 +147,62 @@
     "command": "Bo reads, Ana rests."
   },
   {
+    "name": "a stop inside quotation marks ends no sentence before a small letter",
+    "text": ["Ana said \"Stop.\" and left on ", "Friday", ". Cy writes."],
+    "with": "Monday",
+    "card": ["Ana said \"Stop.\" and left on ", "."],
+    "command": "Ana said \"Stop.\" and left on Monday."
+  },
+  {
+    "name": "a stop inside brackets ends no sentence before a small letter",
+    "text": ["Bo reads. The port (see below.) closes on ", "Friday", ". Cy writes."],
+    "with": "Monday",
+    "card": ["The port (see below.) closes on ", "."],
+    "command": "The port (see below.) closes on Monday."
+  },
+  {
+    "name": "a stop inside quotation marks ends no sentence before a quotation in small letters",
+    "text": ["Ana said \"Stop.\" \"and go\" on ", "Friday", ". Cy writes."],
+    "with": "Monday",
+    "card": ["Ana said \"Stop.\" \"and go\" on ", "."],
+    "command": "Ana said \"Stop.\" \"and go\" on Monday."
+  },
+  {
+    "name": "a stop inside quotation marks ends no sentence before a dash and a small letter",
+    "text": ["Ana said \"Stop.\" — and left on ", "Friday", ". Cy writes."],
+    "with": "Monday",
+    "card": ["Ana said \"Stop.\" — and left on ", "."],
+    "command": "Ana said \"Stop.\" — and left on Monday."
+  },
+  {
+    "name": "a stop inside quotation marks ends the command's sentence before a digit",
+    "text": ["Ana said \"Stop.\" 5 cats left on ", "Friday", ". Cy writes."],
+    "with": "Monday",
+    "card": ["Ana said \"Stop.\" 5 cats left on ", "."],
+    "command": "5 cats left on Monday."
+  },
+  {
+    "name": "a question inside quotation marks ends the card's sentence and not the command's",
+    "text": ["Ana asked \"Why?\" and left on ", "Friday", ". Cy writes."],
+    "with": "Monday",
+    "card": ["and left on ", "."],
+    "command": "Ana asked \"Why?\" and left on Monday."
+  },
+  {
+    "name": "a stop inside quotation marks ends a sentence before a capital letter",
+    "text": ["Ana said \"Stop.\" Bo left on ", "Friday", ". Cy writes."],
+    "with": "Monday",
+    "card": ["Bo left on ", "."],
+    "command": "Bo left on Monday."
+  },
+  {
+    "name": "the first words of a sentence go and leave a small letter behind a full stop",
+    "text": ["Bo reads. ", "Please note that ", "the port closes. Cy writes."],
+    "with": "",
+    "card": ["", "the port closes."],
+    "command": "the port closes."
+  },
+  {
     "name": "a raw line break inside a paragraph becomes a space",
     "text": ["Bo reads. Ana rests", "\n", "on Friday. Cy writes."],
     "with": " ",
