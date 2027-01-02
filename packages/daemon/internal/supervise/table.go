@@ -2094,7 +2094,7 @@ func (m *Machine) prepareRegistration(ctx context.Context, r RequestRegister) (f
 		var err error
 		activate, err = adopter.PrepareSessionAdoption(ctx, runtime.SessionAdoption{
 			Locator: *c.Locator, Backend: c.SessionRun.Backend, Generation: r.Generation,
-			Session: r.Session, SessionFile: r.SessionFile, PreviousSessionFile: c.SessionFile,
+			Session: r.Session, SessionFile: r.SessionFile, PreviousSessionFile: c.SessionFile, Launcher: r.Launcher,
 		})
 		if err != nil {
 			return nil, err

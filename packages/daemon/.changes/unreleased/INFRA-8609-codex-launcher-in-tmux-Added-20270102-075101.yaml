@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+    `acp_roles` also takes roles on Codex on a machine with tmux: the launcher runs in the agent's pane
+    and starts Codex itself, with `codex-acp`. Before, such a daemon refused to start and asked for
+    Kubernetes. Each of Legion's roles can run Codex this way. The daemon's machine needs `codex`,
+    `codex-acp` with Legion's change and `activate-role`, on `PATH` or named by `LEGION_CODEX_PATH`,
+    `LEGION_CODEX_ACP_PATH` and `LEGION_ACTIVATE_ROLE_PATH`, and `LEGION_CODEX_TOKEN_FILE` in
+    `runtime.tmux.pane_env`; it needs neither of the two plugin directories of the daemon's own bridge.
+    The home of Codex is a directory of the claim, so a role gets the skills of its own role. A
+    conversation that the bridge began does not move: the role starts a new one and is told so. Nothing
+    changes for an implementer on Codex that `acp_roles` does not name.
+time: 2027-01-02T07:51:02Z
+custom:
+    Issue: INFRA-8609

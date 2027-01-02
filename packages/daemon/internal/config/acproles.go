@@ -68,9 +68,6 @@ func checkACPRoles(cfg Config) error {
 		case role == claim.RoleImplementer && len(cfg.CodexIssues) > 0:
 			return fmt.Errorf("%s names %s, and %s gives some issues a %s on the daemon's own bridge to Codex: take one of the two settings out",
 				acpRolesKey, role, codexIssuesKey, role)
-		case cfg.BackendFor(role) == runtime.BackendCodex && cfg.Runtime.Kubernetes == nil:
-			return fmt.Errorf("%s names %s on Codex, which needs runtime.kubernetes: under %s the launcher runs Claude Code and Oh My Pi only. Name omp or claude in worker_backends.%s, or take %s out of %s",
-				acpRolesKey, role, cfg.Runtime.Name, role, role, acpRolesKey)
 		case role == claim.RoleArchitect && cfg.Runtime.Kubernetes != nil && cfg.Runtime.Kubernetes.AgentSecrets == nil:
 			return fmt.Errorf("%s names %s, which needs %s: an architect registers its plan, takes a task and closes its issue at the daemon with the key that this block gives each process",
 				acpRolesKey, role, agentSecretsKey)

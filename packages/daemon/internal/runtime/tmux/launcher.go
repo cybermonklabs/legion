@@ -68,6 +68,13 @@ func (ompLauncher) SessionsDir(_ runtime.SpawnSpec, _ Host, env map[string]strin
 
 func agentStateRoot(stateDir string) string { return filepath.Join(stateDir, "agents") }
 
+func paneStateHome(stateHome string) string {
+	if stateHome == "" {
+		return "unset XDG_STATE_HOME; "
+	}
+	return "export XDG_STATE_HOME=" + shellprefix.Word(stateHome) + "; "
+}
+
 func (l ompLauncher) agentRun(spec runtime.SpawnSpec, host Host, run paneRun) (shimwire.LauncherStart, error) {
 	root, prompt, err := run.onRealPaths(host.StateDir)
 	if err != nil {
@@ -83,10 +90,7 @@ func (l ompLauncher) agentRun(spec runtime.SpawnSpec, host Host, run paneRun) (s
 			return shimwire.LauncherStart{}, fmt.Errorf("spawn %s: the session file %s names no conversation of Oh My Pi", spec.Claim, spec.ResumeSessionFile)
 		}
 	}
-	command := "unset XDG_STATE_HOME; "
-	if run.stateHome != "" {
-		command = "export XDG_STATE_HOME=" + shellprefix.Word(run.stateHome) + "; "
-	}
+	command := paneStateHome(run.stateHome)
 	environment := []string{"XDG_STATE_HOME=" + state, shimwire.ProcessKeyFileVariable + "=" + filepath.Join(state, processKeyFile),
 		runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue}
 	if !run.sessionDatabase {

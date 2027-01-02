@@ -1681,6 +1681,17 @@ Enable `dispatch_token_broker: true` so the worker can trade credentials under t
 A broker-only tmux daemon configured with Codex and Oh My Pi writes no shared Dispatch token file. Panes that share a Unix account can still read any old copies that account can access.
 The daemon resolves the Codex Envoy package through `LEGION_CODEX_PLUGIN_DIR` and the Legion role server under `LEGION_CLAUDE_PLUGIN_DIR`.
 A replacement pane resumes the exact native thread recorded by the daemon.
+Where `acp_roles` names a role on Codex under tmux, the launcher in the role's pane runs Codex itself over the Agent Client Protocol, with `codex-acp`, as the launcher of a pod does.
+Each of Legion's roles can run Codex this way, not only the implementer.
+The daemon's machine then needs `codex`, `codex-acp` and `activate-role`, on `PATH` or named by `LEGION_CODEX_PATH`, `LEGION_CODEX_ACP_PATH` and `LEGION_ACTIVATE_ROLE_PATH`, and the skills of each role at `/opt/legion/role-files`.
+The worker image of the daemon's release has them: `codex-acp` is `/opt/legion/codex-acp/node_modules/.bin/codex-acp` there, with the change that Legion makes in it, and needs `node` on the `PATH` of the panes.
+An adapter without that change does not keep the launcher's message IDs, and the launcher then refuses the start.
+The daemon asks for neither `LEGION_CODEX_PLUGIN_DIR` nor `LEGION_CLAUDE_PLUGIN_DIR` for such a role.
+Codex reads the key of the model gateway from `LEGION_CODEX_TOKEN_FILE`, and its home is `agents/<claim>/codex` in the daemon's `state_dir`, so each start links the skills of the role into a directory of that claim alone.
+Codex also loads the skills in `.agents/skills` of the home of the panes' user.
+Under `dispatch_token_broker` with a secrets broker, the pane signs in with the key of its launch, as every launcher pane does (above), and the daemon registers the conversation that the launcher opened; without one, the agent and the launcher present the token of `dispatch_token_file`.
+Messages reach such a role only through Envoy's own program beside it, which no pane starts yet.
+A conversation that the daemon's own bridge to Codex began does not move: the role starts a new one and is told so.
 Kubernetes loads the CLI and both plugin entries from the worker image and requires a non-virtual microVM issue pod with a kept volume.
 An automatic restart never replaces a recorded native thread with a new one. When the prior process has stopped, Legion can resume an exact, saved thread from an interrupted registration or retry an empty launch home.
 An explicit fresh-session operation opens a new thread after the previous native process stops.

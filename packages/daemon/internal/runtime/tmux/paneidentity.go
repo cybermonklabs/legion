@@ -316,13 +316,17 @@ func (r *Runtime) registerLauncherPane(ctx context.Context, loc runtime.Locator,
 }
 
 // PrepareSessionAdoption returns the broker write of the session that the agent of a pane registers: for a launcher
-// pane its conversation (launcherPaneAdoption), for a Codex pane its verified native thread.
+// pane its conversation (launcherPaneAdoption), for a Codex pane its verified native thread. The launcher of a Codex
+// pane that holds no key of its launch, as where no secrets broker serves the panes, has nothing to write.
 func (r *Runtime) PrepareSessionAdoption(ctx context.Context, adoption runtime.SessionAdoption) (func(context.Context) error, error) {
 	if launched, activate, err := r.launcherPaneAdoption(adoption); launched {
 		return activate, err
 	}
 	loc := adoption.Locator
 	if adoption.Backend != runtime.BackendCodex || loc.Runtime != runtime.RuntimeTmux {
+		return nil, nil
+	}
+	if adoption.Launcher && loc.Tmux != nil && loc.Tmux.Generation != 0 && loc.Tmux.Generation == adoption.Generation {
 		return nil, nil
 	}
 	if adoption.PreviousSessionFile != "" && adoption.PreviousSessionFile != adoption.SessionFile {

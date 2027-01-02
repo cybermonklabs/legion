@@ -500,7 +500,10 @@ func TestAReopenedCodexPaneDoesNotAdoptItsPredecessorsOMPRegistration(t *testing
 func TestALauncherPaneSignsInWithAKeyOfItsLaunchUnderTheConversationOfItsAgent(t *testing.T) {
 	t.Parallel()
 	const conversation = "01a2c573-907b-73c1-982f-1973c7ba6c22"
-	for _, program := range []string{shimwire.AgentProgramOhMyPi, shimwire.AgentProgramClaudeCode} {
+	codexAgent := func() Launcher {
+		return NewCodexAgentLauncher(runtime.CodexInstall{Binary: "/bin/true"}, "https://models.example/v1", "codex-example", "/state/gateway-token", "/bin/true", "/bin/true")
+	}
+	for _, program := range []string{shimwire.AgentProgramOhMyPi, shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex} {
 		t.Run(program, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
@@ -508,12 +511,15 @@ func TestALauncherPaneSignsInWithAKeyOfItsLaunchUnderTheConversationOfItsAgent(t
 			clk := clocktest.New(time.Now())
 			f, tokenFile := brokerPaneRuntime(t, b, url, func(o *Options) {
 				o.Clock = clk
-				o.Launchers[runtime.BackendClaude] = NewClaudeLauncher(testClaude)
+				o.Launchers[runtime.BackendClaude], o.Launchers[runtime.BackendCodex] = NewClaudeLauncher(testClaude), codexAgent()
 			})
 			spec := f.spec(t, claim.RoleTester)
 			spec.AgentProgram, spec.Generation = program, 3
-			if program == shimwire.AgentProgramClaudeCode {
+			switch program {
+			case shimwire.AgentProgramClaudeCode:
 				spec.Backend = runtime.BackendClaude
+			case shimwire.AgentProgramCodex:
+				spec.Backend = runtime.BackendCodex
 			}
 			var start shimwire.LauncherStart
 			loc, err := f.launchPane(ctx, spec, &start)
@@ -588,7 +594,7 @@ func TestALauncherPaneSignsInWithAKeyOfItsLaunchUnderTheConversationOfItsAgent(t
 			testwait.Eventually(t, "the conversation's registration renewed", func() bool { return len(b.received("register")) == 3 })
 
 			restarted, _ := brokerPaneRuntime(t, b, url, func(o *Options) {
-				o.StateDir, o.Launchers[runtime.BackendClaude] = f.stateDir, NewClaudeLauncher(testClaude)
+				o.StateDir, o.Launchers[runtime.BackendClaude], o.Launchers[runtime.BackendCodex] = f.stateDir, NewClaudeLauncher(testClaude), codexAgent()
 			})
 			known := runtime.Known{Claim: spec.Claim, Locator: &loc, Backend: spec.Backend, Generation: 3}
 			if err := restarted.ReconcileOrphans(ctx, []runtime.Known{known}, 0); err != nil {
