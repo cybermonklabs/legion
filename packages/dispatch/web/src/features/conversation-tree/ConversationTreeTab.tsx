@@ -497,7 +497,7 @@ function ReadersTree({
       const top = element?.getBoundingClientRect().top;
       if (element === null || top === undefined || drawn.getClientRects().length === 0) return;
       const moved = top - before.top;
-      if (Math.abs(moved) < 1) return;
+      if (Math.abs(moved) < Number.POSITIVE_INFINITY) return;
       const box = roomToScroll(room.current, () => scrollerOf(element), moved);
       if (box === null) return;
       box.scrollTop += moved;
