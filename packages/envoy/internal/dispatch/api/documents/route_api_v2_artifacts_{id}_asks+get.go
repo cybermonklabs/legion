@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Label: "question", Content: []string{"question"}, Of: "/asks/{id}", Noun: "ask"},
+
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/asks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/artifacts/{id}/asks"),
@@ -22,7 +24,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/api/v2/issues/{key}/asks, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listDocumentAsksV2,
 		Resource: "asks", Kind: routing.KindCollection, Key: "{id}",
-		Going:       goingapi.Declared{Label: "question", Content: []string{"question"}, Of: "/asks/{id}", Noun: "ask"},
 		Query:       askroutes.IssueAsksV2Query{},
 		List:        conversationkit.V2AskList,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.AskV2]{}},

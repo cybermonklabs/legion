@@ -16,6 +16,16 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{
+			Arms: []goingapi.Arm{
+				{Value: "answered", Example: "my answer to the hosting question is AWS", Own: goingapi.OwnAnswer, Row: "Answer"}, {Value: "declined", Example: "I will not answer the ask about vendor pricing", Own: goingapi.OwnAnswer, Row: "Decline"},
+				{Value: "resolved", Example: "the question about the budget is settled now", Row: "Resolve"}, {Value: "retracted", Example: "take back my question about the launch date", Row: "Withdraw"},
+			},
+			Words: map[string]string{"text": "answer"},
+			Copied: goingapi.Copied{Read: "GET /asks/{id}", Members: map[string]string{"expected_edited_at": "edited_at", "expected_answer_at": "answer.at"},
+				Options: "selected", Labels: "options.label", Rest: "text"},
+		},
+
 		Method: http.MethodPut, Pattern: "/asks/{id}/state", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Move an ask to a state, its body by state. state: answered" +
@@ -90,14 +100,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			documentkit.SpecFormBrokenRefusal,
 			apicode.Refusal{Condition: apicode.ApprovalAnswerWithoutApproveScope, Code: apicode.OAuthScopeRequired},
 		)...),
-		Going: goingapi.Declared{
-			Arms: []goingapi.Arm{
-				{Value: "answered", Example: "my answer to the hosting question is AWS", Own: goingapi.OwnAnswer, Row: "Answer"}, {Value: "declined", Example: "I will not answer the ask about vendor pricing", Own: goingapi.OwnAnswer, Row: "Decline"},
-				{Value: "resolved", Example: "the question about the budget is settled now", Row: "Resolve"}, {Value: "retracted", Example: "take back my question about the launch date", Row: "Withdraw"},
-			},
-			Words: map[string]string{"text": "answer"},
-			Copied: goingapi.Copied{Read: "GET /asks/{id}", Members: map[string]string{"expected_edited_at": "edited_at", "expected_answer_at": "answer.at"},
-				Options: "selected", Labels: "options.label", Rest: "text"},
-		},
 	}
 })

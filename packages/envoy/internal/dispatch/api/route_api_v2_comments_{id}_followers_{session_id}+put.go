@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Make an agent session follow the thread of", Words: core.GoingFollowWords, Example: "have the reviewer agent follow the thread of this comment"},
+
 		Method: http.MethodPut, Pattern: "/comments/{id}/followers/{session_id}", Caller: routing.Caller{Kind: routing.CallerFollower}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Follow the comment thread a comment is in, so a person's later replies there reach the session: rejoin " +
@@ -31,7 +33,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource:               "followers", Kind: routing.KindItem, Key: "{session_id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: conversations.CommentThreadFollower{}},
-		Going: goingapi.Declared{Row: "Make an agent session follow the thread of", Words: core.GoingFollowWords, Example: "have the reviewer agent follow the thread of this comment"},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathComment, SessionPath: "session_id",
 		IDs: conversations.V2CommentIDs(),
 		Refusals: []apicode.Refusal{

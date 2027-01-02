@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Of: "/comments/{id}", Noun: "comment", Label: "body", Content: []string{"body", "suggestion"}},
+
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/comments", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/artifacts/{id}/comments"),
@@ -22,7 +24,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listArtifactCommentsV2,
 		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
-		Going:       goingapi.Declared{Of: "/comments/{id}", Noun: "comment", Label: "body", Content: []string{"body", "suggestion"}},
 		Query:       artifactCommentsV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
 		IDs:         documentkit.V2DocumentIDs(),

@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnReview, Row: "Review", Lead: "Give your own verdict on a document (approve it, or ask for changes)", Words: map[string]string{"state": "verdict", "version": "version"}, Example: "request changes on the design doc: it misses the error cases"},
+
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/reviews", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Approve or request changes on a document, state: approved or changes_requested " +
@@ -45,6 +47,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
 			documentkit.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal,
 		}...)...),
-		Going: goingapi.Declared{Own: goingapi.OwnReview, Row: "Review", Lead: "Give your own verdict on a document (approve it, or ask for changes)", Words: map[string]string{"state": "verdict", "version": "version"}, Example: "request changes on the design doc: it misses the error cases"},
 	}
 })

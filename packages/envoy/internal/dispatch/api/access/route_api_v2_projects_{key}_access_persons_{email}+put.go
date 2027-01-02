@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnAccess, Row: "Add a person to the list of", Words: goingPersonWords, Example: "give lee@example.com access to the WEB project"},
+
 		Method: http.MethodPut, Pattern: "/projects/{key}/access/persons/{email}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, AdminsReach: true,
 		Description: "Name the person {email} on the project's list, as its owner or an administrator (DISPATCH_ADMINS), " +
@@ -25,6 +27,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource:  "persons", Kind: routing.KindItem, Key: "{email}",
 		Refusals:    projectAccessWriteRefusals(accessListFullRefusal),
 		RefusalForm: routing.RefusalProblem,
-		Going:       goingapi.Declared{Own: goingapi.OwnAccess, Row: "Add a person to the list of", Words: goingPersonWords, Example: "give lee@example.com access to the WEB project"},
 	}
 })

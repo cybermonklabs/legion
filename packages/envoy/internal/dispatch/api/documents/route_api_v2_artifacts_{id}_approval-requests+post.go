@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Ask for approval of", Words: map[string]string{"include_verification": "with its verification"}, Example: "request approval of the design doc"},
+
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/approval-requests", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Open an approval ask for a document's latest version, " +
@@ -34,7 +36,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"may not read every project. Where the person whom the request would wait on can't read the project, the answer is 400 ASSIGNEE_NOT_ALLOWED and nothing is written. " +
 			"409 PLAN_APPROVED_BY_REVIEW for a plan, 409 NO_VERSION, 409 ISSUE_CLOSED, " +
 			"400 SUMMARY_INPUT for a blank summary, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND.",
-		Going:    goingapi.Declared{Row: "Ask for approval of", Words: map[string]string{"include_verification": "with its verification"}, Example: "request approval of the design doc"},
 		Handler:  (&Server{Server: s}).requestArtifactApprovalV2,
 		Resource: "approval-requests", Kind: routing.KindCollection, Key: "{id}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: ApprovalRequestInput{}, Optional: true},

@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Edit", Words: map[string]string{"body": "message"}, Example: "fix my last message: the release is on Tuesday"},
+
 		Method: http.MethodPatch, Pattern: "/messages/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Edit an issue message's body: its author alone (403 NOT_AUTHOR). A session names " +
@@ -25,7 +27,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"past a bound. 404 MESSAGE_NOT_FOUND for an id no message has and, before every rule above, for a message " +
 			"the caller may not read: one of a project it does not read, or a message of a conversation with no issue " +
 			"that the conversation's rule does not let it read.",
-		Going:    goingapi.Declared{Row: "Edit", Words: map[string]string{"body": "message"}, Example: "fix my last message: the release is on Tuesday"},
 		Handler:  (&Server{Server: s}).editMessageV2,
 		Resource: "messages", Kind: routing.KindItem, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: EditMessageInput{}},

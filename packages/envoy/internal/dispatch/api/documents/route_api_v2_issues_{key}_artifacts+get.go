@@ -14,6 +14,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Of: "/artifacts/{id}", Noun: "document", Label: "name"},
+
 		Method: http.MethodGet, Pattern: "/issues/{key}/artifacts", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Read: core.AnswersAtACut(ArtifactIncludeRead, "At a cut the route lists the documents, files and images that the issue held then, and slug= those at that slug or of that file name then. "+
@@ -27,7 +29,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			" {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueArtifactsV2,
 		Resource: "artifacts", Kind: routing.KindCollection, Key: "{id}",
-		Going: goingapi.Declared{Of: "/artifacts/{id}", Noun: "document", Label: "name"},
 		Query: artifactListV2Query{},
 		List:  V2ArtifactList,
 		Shape: core.RouteShape{

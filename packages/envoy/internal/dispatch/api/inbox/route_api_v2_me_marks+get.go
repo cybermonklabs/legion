@@ -10,6 +10,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Of: "/me/marks/{kind}/{id}", Noun: "mark", Label: "kind"},
+
 		Method: http.MethodGet, Pattern: "/me/marks", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Read:  core.ReadNoHistory,
@@ -23,7 +25,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"limit, offset}.",
 		Handler:  (&Server{Server: s}).listMarksV2,
 		Resource: "marks", Kind: routing.KindCollection, Key: "{kind}/{id}",
-		Going:    goingapi.Declared{Of: "/me/marks/{kind}/{id}", Noun: "mark", Label: "kind"},
 		Query:    markListV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[MarkV2]{}},
 		Refusals: core.ListRefusals(),

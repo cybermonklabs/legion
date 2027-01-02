@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Mark several items", Example: "mark all of these as read"},
+
 		Method: http.MethodPatch, Pattern: "/me/marks", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Description: "Write several of the caller's marks at once, answering updated, how many marks it wrote: an " +
@@ -33,7 +35,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"marks of that session alone: an agent item of another session is 403 SESSION_SCOPE, and no item is " +
 			"written. The filter form names no session, so with kind agent it marks the agent replies of each " +
 			"session whose conversation the caller may read, as POST /api/v1/me/inbox/read does.",
-		Going:    goingapi.Declared{Row: "Mark several items", Example: "mark all of these as read"},
 		Handler:  (&Server{Server: s}).patchMarksV2,
 		Resource: "marks", Kind: routing.KindCollection, Key: "{kind}/{id}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: marksPatchV2Input{}},

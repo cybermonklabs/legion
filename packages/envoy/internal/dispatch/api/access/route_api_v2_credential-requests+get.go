@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "it lists credential requests, and the bar reads no credential"},
+
 		Method: http.MethodGet, Pattern: "/credential-requests", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/credential-requests"),
@@ -34,7 +36,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"nothing waiting.",
 		Handler:  (&Server{Server: s}).listCredentialRequestsV2,
 		Resource: "credential-requests", Kind: routing.KindCollection, Key: "{id}",
-		Going:       goingapi.Declared{LeftOut: "it lists credential requests, and the bar reads no credential"},
 		Query:       BrokerListV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PendingEntry]{}, Refusals: BrokerRefusalAnswers(brokerPendingCall)},
 		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerPendingCall)...),

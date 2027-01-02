@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnAccess, Row: "Take a person off the list of", Words: goingPersonWords, Example: "take sam@example.com off the people who may see WEB"},
+
 		Method: http.MethodDelete, Pattern: "/projects/{key}/access/persons/{email}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, AdminsReach: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerRecordsReachedProjects},
@@ -29,6 +31,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource:  "persons", Kind: routing.KindItem, Key: "{email}",
 		Refusals:    projectAccessWriteRefusals(approvalInFlightRefusal),
 		RefusalForm: routing.RefusalProblem,
-		Going:       goingapi.Declared{Own: goingapi.OwnAccess, Row: "Take a person off the list of", Words: goingPersonWords, Example: "take sam@example.com off the people who may see WEB"},
 	}
 })

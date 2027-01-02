@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnAccess, LeftOut: "it ends a sign-in"},
+
 		Method: http.MethodDelete, Pattern: "/me/signins/{id}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
 		Sight: routing.SightOwn,
 		Description: "End one of the caller's own sign-ins: that machine trades no token for them again and the " +
@@ -28,6 +30,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:         &routing.IDRoute{Reason: "a sign-in id at the secrets broker"},
 		Refusals:    BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeSignInCall),
 		RefusalForm: routing.RefusalProblem,
-		Going:       goingapi.Declared{Own: goingapi.OwnAccess, LeftOut: "it ends a sign-in"},
 	}
 })

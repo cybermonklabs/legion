@@ -13,6 +13,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Label: "question", Content: []string{"question"}, Of: "/asks/{id}", Noun: "ask"},
+
 		Method: http.MethodGet, Pattern: "/issues/{key}/asks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/asks"),
@@ -20,7 +22,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"open, answered or resolved. " + conversationkit.AskRowText + " " + core.IncludedPageLimitText(conversationkit.V2AskList, askroutes.IssueAsksV2Query{}) +
 			" {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueAsksV2,
-		Going:    goingapi.Declared{Label: "question", Content: []string{"question"}, Of: "/asks/{id}", Noun: "ask"},
 		Resource: "asks", Kind: routing.KindCollection, Key: "{id}",
 		Query:       askroutes.IssueAsksV2Query{},
 		List:        conversationkit.V2AskList,

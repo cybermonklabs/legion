@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "it tells the credential pages what the secrets broker serves, and the bar reads no credential"},
+
 		Method: http.MethodGet, Pattern: "/settings/credential-broker", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightDeployment,
 		Read:  s.DeclaredRead("GET /api/v1/credentials/capabilities"),
@@ -22,7 +24,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with no broker. Needs the person scope.",
 		Handler:  Of(s).GetCredentialCapabilities,
 		Resource: "credential-broker", Kind: routing.KindSingleton,
-		Going:       goingapi.Declared{LeftOut: "it tells the credential pages what the secrets broker serves, and the bar reads no credential"},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: CredentialCapabilities{}},
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
 		RefusalForm: routing.RefusalProblem,
