@@ -15,8 +15,7 @@ import (
 )
 
 // PageRetry wraps one page request. Delivery uses it to keep its own retry clock and
-// retry policy with a fixed token. CancelClient resolves its read token inside each
-// attempt, so the hook's context covers token mints as well as the page request.
+// retry policy with a fixed token.
 type PageRetry func(context.Context, func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error)
 
 type installationReadRetryKey struct{}
@@ -51,7 +50,6 @@ func readInstallation[K comparable, V any](ctx context.Context, cache *ttlCache[
 type pageWalk struct {
 	perPage, maxPages int
 	capped            error
-	consecutive       bool
 	complete          bool
 	items             *int
 }
@@ -117,10 +115,7 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 		}
 		switch {
 		case hasNext:
-			if walk.consecutive {
-				if next < 2 {
-					return fmt.Errorf("the next page link names no page after the first")
-				}
+			if walk.complete {
 				if next != count+1 {
 					return fmt.Errorf("the Link after page %d names page %d", count, next)
 				}
@@ -555,7 +550,8 @@ func (l *CommitList) add(commits []listedCommit) {
 }
 
 // PullRequestCommits reads the commits GitHub lists for pull request number, the commits of its
-// current head, at most maxPages pages of 100.
+// current head, at most maxPages pages of 100. GitHub lists the newest 250 alone, so the list of a
+// longer pull request ends with its head and lacks its oldest commits; CompareCommits gives them all.
 func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, number, maxPages int, limit int64, token func() (string, error), retry PageRetry) (CommitList, error) {
 	return c.readCommits(ctx, RepoPath(owner, repo)+fmt.Sprintf("/pulls/%d/commits", number), fmt.Sprintf("PR #%d", number), maxPages, limit, token, retry,
 		func(body []byte) ([]listedCommit, error) {
@@ -569,7 +565,8 @@ func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, num
 // (`GET /repos/{o}/{r}/compare/{base}...{head}`), at most maxPages pages of 100: the commits of a
 // pull request whose head is head and whose base branch is base, named by the head itself, which
 // a pull request's own list (PullRequestCommits) is not. GitHub pages a comparison only when asked
-// for pages, and answers at most 250 commits otherwise.
+// for pages, and answers at most 250 commits otherwise. A comparison with more pages than maxPages
+// ends after the last of them without an error, and lacks its newest commits.
 func (c *Client) CompareCommits(ctx context.Context, owner, repo, base, head string, maxPages int, limit int64, token func() (string, error), retry PageRetry) (CommitList, error) {
 	path := RepoPath(owner, repo) + "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head)
 	return c.readCommits(ctx, path, base+"..."+head, maxPages, limit, token, retry,

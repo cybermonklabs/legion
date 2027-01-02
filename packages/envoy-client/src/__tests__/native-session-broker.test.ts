@@ -54,6 +54,7 @@ function rig() {
             pathProblem: "",
             pathPlace: place,
             listDiffers: "",
+            sends: "",
             authority: rights,
           },
         };

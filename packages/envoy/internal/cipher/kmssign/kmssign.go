@@ -238,6 +238,7 @@ func (s signer) SignRS256(ctx context.Context, digest [32]byte) ([]byte, error) 
 	case err != nil:
 		return nil, fmt.Errorf("%w: make the Cloud KMS client to sign with %s: %s", ErrSign, s.version, codeOf(err))
 	}
+	// arch: sends id=broker-key-service in="Secrets broker" to="Other outside services" via="gRPC" crosses="Signing requests and encrypted Slack login-chain state" direction="two-way" when="BROKER_KMS_APP_SECRETS or BROKER_SLACK_CHAIN_KMS_KEY"
 	answer, err := client.AsymmetricSign(ctx, &kmspb.AsymmetricSignRequest{
 		Name:         s.version,
 		Digest:       &kmspb.Digest{Digest: &kmspb.Digest_Sha256{Sha256: digest[:]}},

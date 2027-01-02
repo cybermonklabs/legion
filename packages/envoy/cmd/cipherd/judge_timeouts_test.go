@@ -284,10 +284,10 @@ func TestAccessAccountReadsRunWithNoGiveUpSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]int{
-		"GET /api/v2/issues/EX-42":           1,
-		"GET /api/v2/issues/EX-42/artifacts": 1,
-		"GET /api/v2/asks/" + ask:            1,
-		"GET /api/v2/projects/EX/membership": 1,
+		"GET /api/v2/issues/EX-42":                 1,
+		"GET /api/v2/issues/EX-42/artifacts":       1,
+		"GET /api/v2/asks/" + ask:                  1,
+		"GET /api/internal/projects/EX/membership": 1,
 	}
 	ctx := testwait.Context(t)
 	testwait.Until(t, "one startup check to ask Dispatch once for each access-account read", func() (map[string]int, bool) {

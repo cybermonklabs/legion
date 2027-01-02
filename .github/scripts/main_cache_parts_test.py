@@ -254,7 +254,7 @@ class MainGroupsTest(unittest.TestCase):
             self.assertEqual(sorted(['daemon', *names]), json.loads(printed.getvalue()))
             self.assertEqual(sorted(others), (parts / 'daemon.txt').read_text().split())
             for index, name in enumerate(names):
-                self.assertEqual(sorted(shards)[index::8], (parts / f'{name}.txt').read_text().split())
+                self.assertEqual(shards[index * 14:(index + 1) * 14], (parts / f'{name}.txt').read_text().split())
 
     def test_build_parts_keeps_the_runner_bound_shards_in_one_part(self):
         test = '//packages/daemon/internal/daemon:daemon_test'
@@ -435,11 +435,11 @@ class LocalReportsTest(unittest.TestCase):
         self.output = io.StringIO()
         self.enterContext(contextlib.redirect_stdout(self.output))
 
-    def collect(self):
+    def collect(self, *outputs):
         uri = self.source.as_uri()
         event = {
             "id": {"testResult": {"label": "//example:target"}},
-            "testResult": {"status": "PASSED", "testActionOutput": [{"name": "test.xml", "uri": uri}]},
+            "testResult": {"status": "PASSED", "testActionOutput": [{"name": "test.xml", "uri": uri}, *outputs]},
         }
         (self.records / "bep.json").write_text(json.dumps(event) + "\n")
         exec(self.collector, {})
@@ -450,6 +450,38 @@ class LocalReportsTest(unittest.TestCase):
         uri = self.collect()
         self.assertEqual(self.report.read_bytes(), self.report_bytes)
         self.assertEqual(json.loads(self.index.read_text()), {uri: "test-reports/example/target/test.xml"})
+
+    def test_only_native_go_records_are_copied_beside_the_xml(self):
+        self.source.write_bytes(self.report_bytes)
+        folder = self.source.parent / "test.outputs/casecap"
+        folder.mkdir(parents=True)
+        native = folder / "go-321.jsonl"
+        native.write_bytes(b'{"case":"TestRig","status":"pass","seconds":1.25}\n{"complete":true}\n')
+        unrelated = folder / "unrelated.jsonl"
+        unrelated.write_bytes(b"unrelated output\n")
+        self.collect(*({"name": f"test.outputs/casecap/{path.name}", "uri": path.as_uri()}
+                       for path in (native, unrelated)))
+        collected = self.report.parent / "test.outputs/casecap"
+        self.assertEqual({path.name: path.read_bytes() for path in collected.iterdir()},
+                         {native.name: native.read_bytes()})
+
+    def test_a_retry_gives_both_attempts_explicit_report_paths(self):
+        self.source.write_bytes(b'<testsuite name="retry"/>')
+        first = self.source.parent / "test_attempts/attempt_1.xml"
+        first.parent.mkdir()
+        first.write_bytes(self.report_bytes)
+        events = []
+        for attempt, (path, status) in enumerate(((first, "FAILED"), (self.source, "PASSED")), 1):
+            events.append({
+                "id": {"testResult": {"label": "//example:target", "attempt": attempt}},
+                "testResult": {"status": status, "testActionOutput": [{"name": "test.xml", "uri": path.as_uri()}]},
+            })
+        (self.records / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
+        exec(self.collector, {})
+        self.assertEqual(json.loads(self.index.read_text()), {
+            first.as_uri(): "failed-tests/example/target/run-1-shard-1-attempt-1/test.xml",
+            self.source.as_uri(): "test-reports/example/target/run-1-shard-1-attempt-2/test.xml",
+        })
 
     def test_a_missing_local_report_warns_and_is_excluded_from_the_index(self):
         self.collect()

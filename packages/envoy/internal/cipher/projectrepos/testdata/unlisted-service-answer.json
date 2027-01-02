@@ -1,7 +1,7 @@
 [
   {
     "caller": "project-access",
-    "request": "GET /api/v2/access/projects/PRIV/repositories",
+    "request": "GET /api/internal/projects/PRIV/repositories",
     "status": 401,
     "body": {
       "code": "UNAUTHORIZED"
