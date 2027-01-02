@@ -140,17 +140,26 @@ func alwaysBesideAnother(ctx context.Context, repo string, main *trunk, version 
 	if at < 0 {
 		return false, nil
 	}
-	added, err := gitLines(ctx, repo, "log", "--first-parent", "--no-renames", "--diff-filter=A", "--format=%H", main.newest.Baseline.From+".."+main.commit, "--", file)
+	from, keeper := main.newest.Baseline.From, migrationsPath+"/"+main.set[at].Name
+	touched, err := gitLines(ctx, repo, "log", "--first-parent", "--no-renames", "--format=%H", from+".."+main.commit, "--", file, keeper)
 	if err != nil {
 		return false, err
 	}
-	for _, commit := range added {
-		held, err := gitLines(ctx, repo, "ls-tree", "--name-only", commit, "--", migrationsPath+"/"+main.set[at].Name)
-		if err != nil || len(held) == 0 {
+	stood := false
+	for _, commit := range append(touched, from) {
+		held, err := gitLines(ctx, repo, "ls-tree", "--name-only", commit, "--", file, keeper)
+		if err != nil {
 			return false, err
 		}
+		if !slices.Contains(held, file) {
+			continue
+		}
+		if commit == from || !slices.Contains(held, keeper) {
+			return false, nil
+		}
+		stood = true
 	}
-	return len(added) > 0, nil
+	return stood, nil
 }
 
 func (c *nextCut) refuseLostMigrations(ctx context.Context, main *trunk) error {
