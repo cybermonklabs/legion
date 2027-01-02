@@ -146,7 +146,7 @@ begin
   for owed in select distinct o.issue_key from check_states_owed o
       where (o.due_at <= clock_timestamp() or exists (select from check_states_base_waits w where w.mark = o.id))
         and exists (select from pull_request_heads h where h.issue_key = o.issue_key and lower(h.repo) = lower(p_repo)
-          and h.state = 'open' and 'refs/heads/' || h.base_ref = p_ref)
+          and h.state = 'open')
       order by o.issue_key loop
     perform check_states_wake_issue(owed);
   end loop;
