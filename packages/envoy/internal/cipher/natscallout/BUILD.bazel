@@ -168,6 +168,17 @@ LOGIN = [
 ]
 
 # keep
+LOGIN_KEYS = [
+    "TestACopyWithTheOldKeysAloneIsNoUseToARestartedServer",
+    "TestItsOwnRefusedTriesCostNothing",
+    "TestNeitherSetOfKeysSignsAsClickHouse",
+    "TestReadyWithEitherKey",
+    "TestTheAnswerIsSignedByTheSetThatOpened",
+    "TestTheKeysChangeServerByServer",
+    "TestTheNameSaysWhichKeysACopyHolds",
+]
+
+# keep
 LISTENER_ROLES = [
     "TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone",
     "TestAListenerReadsTheRoleGroupsAndLooksForTheRoleServicesStoresAlone",
@@ -221,6 +232,7 @@ go_library(
         "decision_log.go",
         "drops.go",
         "holdview.go",
+        "hub_login.go",
         "hubclock.go",
         "labels.go",
         "level.go",
@@ -304,6 +316,7 @@ go_test(
         "liveness_test.go",
         "login_cluster_test.go",
         "login_end_test.go",
+        "login_keys_test.go",
         "login_test.go",
         "move_rows_test.go",
         "new_servers_test.go",
@@ -346,7 +359,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_BACK + LEVEL_FOLLOW + LEVEL_MOVES + EACH_GRANT + LOGIN + LISTENER_ROLES + ROLES_AND_LONGEST),
+        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_BACK + LEVEL_FOLLOW + LEVEL_MOVES + EACH_GRANT + LOGIN + LOGIN_KEYS + LISTENER_ROLES + ROLES_AND_LONGEST),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
@@ -1055,6 +1068,20 @@ go_test_part(
         "-test.run",
         anchored(LEVEL_FOLLOW),
         "-test.parallel=%d" % len(LEVEL_FOLLOW),
+    ],
+    data = ["//packages/envoy/infra/core:login_level_goldens"],
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_login_keys_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(LOGIN_KEYS),
+        "-test.parallel=%d" % len(LOGIN_KEYS),
     ],
     data = ["//packages/envoy/infra/core:login_level_goldens"],
     race = "on",

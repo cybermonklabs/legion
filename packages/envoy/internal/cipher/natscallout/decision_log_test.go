@@ -375,7 +375,7 @@ func (s *signInStand) signIn(t *testing.T, row signInRow, handler slog.Handler) 
 	}
 	deps.Clock, deps.Log, deps.Program, deps.Hub = clk, slog.New(handler), "cipher", "native"
 	a := &answerer{
-		issuer: s.issuer, xkey: s.xkey, account: config.GlobalNATSAccount, protected: s.inventory, level: natslevel.Newest(), deps: deps,
+		keys: []loginKeys{{issuer: s.issuer, xkey: s.xkey, user: "the-service's-own"}}, account: config.GlobalNATSAccount, protected: s.inventory, level: natslevel.Newest(), deps: deps,
 		services: append(slices.Clone(holdServices), config.NATSService{Kind: config.NATSConnectionCut, Account: inCluster(cutAccount), AllProjects: true}),
 		decide: func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 			clk.Advance(7 * time.Millisecond)

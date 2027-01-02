@@ -70,15 +70,16 @@ type Settings struct {
 	// WakeReaders are the readers that the wake-advisories subscriber's grant enrolls
 	// (config.NATSWakeReadersVariable, natsgrant.WakeAdvisories).
 	WakeReaders []string
-	replica     *replicaSettings
+	// Next is a second set of keys beside SeedFile, IssuerSeedFile and XKeySeedFile, for the time in which
+	// some servers of the hub know the one and some the other. The service keeps a connection with each.
+	Next    *Keys
+	replica *replicaSettings
 }
 
 type Service struct {
-	hub                  *natsHub
-	login                *loginStatus
+	logins               []*hubLogin
+	gauging              sync.Mutex
 	offered              []int
-	stopLogin            context.CancelFunc
-	loginStopped         chan struct{}
 	answer               *answerer
 	slots, commits       chan struct{}
 	clock                clock.Clock
@@ -172,86 +173,61 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if err != nil {
 		return nil, err
 	}
-	issuerPair, err := config.ReadSeedFile("BROKER_NATS_ISSUER_SEED_FILE", settings.IssuerSeedFile, nkeys.PrefixByteAccount)
-	if err != nil {
-		return nil, err
-	}
-	issuer, err := newIssuerKey(issuerPair)
-	if err != nil {
-		return nil, fmt.Errorf("natscallout: BROKER_NATS_ISSUER_SEED_FILE: %w", err)
-	}
-	if deps.ClickHouseIssuer == issuer.public {
-		return nil, errors.New("natscallout: BROKER_NATS_CLICKHOUSE_ISSUER is the public key of BROKER_NATS_ISSUER_SEED_FILE's seed, which signs every answer; name the key whose seed the deployment holds for ClickHouse's JWTs")
-	}
-	curvePair, err := config.ReadSeedFile("BROKER_NATS_XKEY_SEED_FILE", settings.XKeySeedFile, nkeys.PrefixByteCurve)
-	if err != nil {
-		return nil, err
-	}
-	xkey, err := newCurveKey(curvePair)
-	if err != nil {
-		return nil, fmt.Errorf("natscallout: BROKER_NATS_XKEY_SEED_FILE: %w", err)
-	}
-	if _, err := config.ReadSeedFile("BROKER_NATS_SEED_FILE", settings.SeedFile, nkeys.PrefixByteUser); err != nil {
-		return nil, err
+	sets := settings.keySets()
+	keys, shown := make([]loginKeys, len(sets)), make([]string, len(sets))
+	for i, set := range sets {
+		if keys[i], err = set.read(deps.ClickHouseIssuer); err != nil {
+			return nil, err
+		}
+		shown[i] = keys[i].shown
 	}
 	if _, err := stepLayouts(); err != nil {
 		return nil, fmt.Errorf("natscallout: the layout steps' declarations: %w", err)
 	}
-	lookup := func(name string) (string, bool) {
-		switch name {
-		case "NATS_NKEY_SEED_FILE":
-			return settings.SeedFile, true
-		case bus.AllowRemoteEnvVar:
-			return "1", true
-		}
-		return "", false
-	}
 	offered := OfferedLevels(settings)
-	if err := checkAnswerSize(settings, deps, slices.Max(offered), issuer, xkey, account); err != nil {
+	if err := checkAnswerSize(settings, deps, slices.Max(offered), keys[0].issuer, keys[0].xkey, account); err != nil {
 		return nil, err
 	}
-	hub := newNATSHub(rs.maxWaiting+rs.maxRefusing+1, clk)
-	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithRefusedSubscriptions(), bus.WithConnectionChanges(hub.hear)}
-	if rs.redialWait != nil {
-		options = append(options, bus.WithRedialWait(rs.redialWait))
-	}
-	dial, err := bus.PrepareDial(loginName(offered), settings.URLs, lookup, options...)
-	if err != nil {
-		return nil, connectError(settings, err)
+	logins, dials := make([]*hubLogin, len(sets)), make([]func() (*nats.Conn, error), len(sets))
+	for i, set := range sets {
+		login := &hubLogin{next: i > 0, keys: shown[i], hub: newNATSHub(rs.maxWaiting+rs.maxRefusing+1, clk), status: newLoginStatus(clk.Now())}
+		options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithRefusedSubscriptions(), bus.WithConnectionChanges(login.hub.hear)}
+		if rs.redialWait != nil {
+			options = append(options, bus.WithRedialWait(rs.redialWait))
+		}
+		if dials[i], err = bus.PrepareDial(loginName(shown, offered), settings.URLs, set.lookup, options...); err != nil {
+			return nil, connectError(settings, err)
+		}
+		logins[i] = login
 	}
 	s := &Service{
-		hub:   hub,
-		clock: clk,
-		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide,
+		logins: logins,
+		clock:  clk,
+		answer: &answerer{keys: keys, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
 			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, unread: &tally{clock: clk}, shortTokens: &tally{clock: clk}, sessions: &refusedSessions{clock: clk},
 			release: buildversion.ConnectionBuild(), decisions: newWaitingLines(rs.maxLinesLetIn, rs.maxLinesRefused)},
-		login:        newLoginStatus(clk.Now()),
-		offered:      offered,
-		loginStopped: make(chan struct{}),
-		slots:        make(chan struct{}, rs.slots),
-		commits:      make(chan struct{}, rs.commits),
-		done:         make(chan struct{}),
-		beaten:       make(chan struct{}),
-		counted:      make(chan struct{}),
-		stopReport:   make(chan struct{}),
-		reported:     make(chan struct{}),
-		settings:     rs,
+		offered:    offered,
+		slots:      make(chan struct{}, rs.slots),
+		commits:    make(chan struct{}, rs.commits),
+		done:       make(chan struct{}),
+		beaten:     make(chan struct{}),
+		counted:    make(chan struct{}),
+		stopReport: make(chan struct{}),
+		reported:   make(chan struct{}),
+		settings:   rs,
 	}
 	s.beat.Store(s.clock.Now().UnixNano())
-	hub.start(func() (*nats.Conn, error) {
-		conn, err := dial()
-		if err != nil {
-			return nil, connectError(settings, err)
-		}
-		return conn, nil
-	}, s.deliver)
-	ctx, stopLogin := context.WithCancel(context.Background())
-	s.stopLogin = stopLogin
-	go func() {
-		defer close(s.loginStopped)
-		(&loginLoop{hub: hub, offered: offered, now: clk.Now, report: s.takeLoginAnswer}).run(ctx)
-	}()
+	for i, login := range logins {
+		login.hub.start(func() (*nats.Conn, error) {
+			conn, err := dials[i]()
+			if err != nil {
+				return nil, connectError(settings, err)
+			}
+			return conn, nil
+		}, s.deliver)
+		login.follow((&loginLoop{hub: login.hub, offered: offered, now: clk.Now, report: func(answer loginAnswer) { s.takeLoginAnswer(login, answer) }}).run)
+	}
 	go s.beatWhileTurning()
 	go s.countWhileRunning()
 	go s.reportWhileRunning()
@@ -329,10 +305,11 @@ func (s *Service) close() {
 	<-s.beaten
 	<-s.counted
 	s.countDrops()
-	s.hub.leave(func() {
-		s.stopLogin()
-		<-s.loginStopped
-	})
+	var leaving sync.WaitGroup
+	for _, login := range s.logins {
+		leaving.Go(login.leave)
+	}
+	leaving.Wait()
 	s.wait.Wait()
 	s.countDrops()
 	close(s.stopReport)
@@ -340,11 +317,13 @@ func (s *Service) close() {
 	case <-s.reported:
 	case <-time.After(drainBound):
 	}
-	s.hub.close()
+	for _, login := range s.logins {
+		login.hub.close()
+	}
 }
 
 type answerer struct {
-	issuer, xkey                nkeys.KeyPair
+	keys                        []loginKeys
 	account                     string
 	protected                   *natsgrant.ProtectedConsumers
 	level                       int
@@ -398,16 +377,16 @@ func (a *answerer) hubGaveUp(claims *jwt.AuthorizationRequestClaims, received ti
 
 func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 	serverXKey := msg.Header.Get(serverXKeyHeader)
-	data := msg.Data
+	data, by := msg.Data, a.keys[0]
 	if serverXKey != "" {
-		opened, err := a.xkey.Open(data, serverXKey)
+		opened, opener, err := unseal(a.keys, data, serverXKey)
 		if err != nil {
 			if a.drops.add(dropUnopened) {
 				a.drops.note(dropUnopened, "did not open with the service's curve key: "+err.Error())
 			}
 			return
 		}
-		data = opened
+		data, by = opened, opener
 	}
 	claims, err := jwt.DecodeAuthorizationRequestClaims(string(data))
 	if err != nil {
@@ -427,6 +406,12 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		req.IssuedAt = time.Unix(claims.IssuedAt, 0)
 	}
 	kind := credentialKind(req)
+	if serverXKey != "" && slices.ContainsFunc(a.keys, func(own loginKeys) bool { return own.user == claims.ConnectOptions.Nkey }) {
+		refused := refuse(labelOwnKey, "the hub does not know this key of the auth service")
+		a.send(msg, req, nil, refused, by, serverXKey)
+		a.deps.Metrics.record(kind, refused, a.clock.Now().Sub(received.at))
+		return
+	}
 	var decision Decision
 	var refused *Refusal
 	switch {
@@ -448,7 +433,7 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
-	sent := a.send(msg, req, user, refused, serverXKey)
+	sent := a.send(msg, req, user, refused, by, serverXKey)
 	answered := a.clock.Now()
 	a.deps.Metrics.record(kind, refused, answered.Sub(received.at))
 	if a.deps.Program != "" {
@@ -469,15 +454,15 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 	}
 }
 
-func (a *answerer) send(msg *nats.Msg, req Request, user *jwt.UserClaims, refused *Refusal, serverXKey string) bool {
-	encoded, err := sign(a.issuer, req, user, refused)
+func (a *answerer) send(msg *nats.Msg, req Request, user *jwt.UserClaims, refused *Refusal, by loginKeys, serverXKey string) bool {
+	encoded, err := sign(by.issuer, req, user, refused)
 	if err != nil {
 		a.failures.add("encode", func() string { return "could not be encoded for " + req.Host + ": " + err.Error() })
 		return false
 	}
 	out := []byte(encoded)
 	if serverXKey != "" {
-		if out, err = a.xkey.Seal(out, serverXKey); err != nil {
+		if out, err = by.xkey.Seal(out, serverXKey); err != nil {
 			a.failures.add("seal", func() string { return "could not be sealed to the server's key: " + err.Error() })
 			return false
 		}

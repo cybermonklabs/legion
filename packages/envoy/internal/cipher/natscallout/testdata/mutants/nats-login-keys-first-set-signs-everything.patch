@@ -1,0 +1,15 @@
+# nats-login-keys-first-set-signs-everything: a login with two sets of keys signs and seals each answer with the first, whichever opened the question, so a server with the new file lets nobody in.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheAnswerIsSignedByTheSetThatOpened
+--- a/packages/envoy/internal/cipher/natscallout/callout.go
++++ b/packages/envoy/internal/cipher/natscallout/callout.go
+@@ -386,7 +386,8 @@
+ 			}
+ 			return
+ 		}
+-		data, by = opened, opener
++		data, by = opened, a.keys[0]
++		_ = opener
+ 	}
+ 	claims, err := jwt.DecodeAuthorizationRequestClaims(string(data))
+ 	if err != nil {

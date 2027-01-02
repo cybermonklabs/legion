@@ -143,7 +143,7 @@ func TestFanoutAsksItsLoginAndAnswersDispatchOnARealHub(t *testing.T) {
 	require.Equal(t, "ses_a", string(answer.Data))
 }
 
-type hubLogin struct {
+type grantedLogin struct {
 	kind, name string
 	phase      natsgrant.OperatorPhase
 	rig        *placementRig
@@ -151,14 +151,14 @@ type hubLogin struct {
 	notAtAStep bool
 }
 
-func hubLogins(t *testing.T) []hubLogin {
+func grantedLogins(t *testing.T) []grantedLogin {
 	t.Helper()
-	var logins []hubLogin
+	var logins []grantedLogin
 	add := func(kind, name string, phase natsgrant.OperatorPhase, change func(r *placementRig)) {
 		r := newPlacementRig(t, config.NATSServiceKinds()...)
 		r.setPhase(t, phase)
 		change(r)
-		logins = append(logins, hubLogin{kind: kind, name: name, phase: phase, rig: r})
+		logins = append(logins, grantedLogin{kind: kind, name: name, phase: phase, rig: r})
 	}
 	for _, phase := range operatorPhases {
 		add("", "while the hold is "+string(phase), phase, func(*placementRig) {})
@@ -218,7 +218,7 @@ func keptFanoutCalls(t *testing.T, layout natslayout.Layout, occupant natslayout
 
 func TestNoLoginReachesFanoutButItsOwners(t *testing.T) {
 	t.Parallel()
-	logins := hubLogins(t)
+	logins := grantedLogins(t)
 	steps := maps.Clone(stepTags)
 	steps[string(natslayout.StepNone)] = ""
 	for step, tag := range steps {

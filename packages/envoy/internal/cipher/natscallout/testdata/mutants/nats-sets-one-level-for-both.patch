@@ -15,7 +15,7 @@
  		s.native.Store(service)
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -60,6 +60,7 @@
+@@ -63,6 +63,7 @@
  	URLs []string
  	// URLsSetting is the setting that gave URLs, for the error of a dial, and BROKER_NATS_URLS where it is "".
  	URLsSetting                            string
@@ -23,13 +23,13 @@
  	SeedFile, IssuerSeedFile, XKeySeedFile string
  	Services                               []config.NATSService
  	Protected                              *natsgrant.ProtectedConsumers
-@@ -198,6 +199,9 @@
- 		return "", false
+@@ -185,6 +186,9 @@
+ 		return nil, fmt.Errorf("natscallout: the layout steps' declarations: %w", err)
  	}
  	offered := OfferedLevels(settings)
 +	if settings.OnlyLevel != nil {
 +		offered = []int{*settings.OnlyLevel}
 +	}
- 	if err := checkAnswerSize(settings, deps, slices.Max(offered), issuer, xkey, account); err != nil {
+ 	if err := checkAnswerSize(settings, deps, slices.Max(offered), keys[0].issuer, keys[0].xkey, account); err != nil {
  		return nil, err
  	}

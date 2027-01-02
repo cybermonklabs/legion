@@ -380,7 +380,7 @@ func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T)
 	keys := testnats.NewCalloutKeys(t)
 	service := startService(t, testnats.StartWithCallout(t, keys), keys, Deps{Clock: clocktest.New(time.Now())}, Decide)
 	released := make(chan struct{})
-	service.answer.xkey = heldKey{released: released}
+	service.answer.keys[0].xkey = heldKey{released: released}
 	for range cap(service.slots) {
 		service.slots <- struct{}{}
 	}
@@ -798,7 +798,7 @@ func holdOneProbe(t *testing.T, url string, probes []*session, hold *deliveryHol
 func heldQueue(t *testing.T, service *Service) *natsSub {
 	t.Helper()
 	level := service.LoginState().Level
-	for _, sub := range service.hub.left() {
+	for _, sub := range service.logins[0].hub.left() {
 		if sub.sub.Queue == natslevel.Queue(level) {
 			return sub
 		}

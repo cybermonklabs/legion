@@ -245,20 +245,43 @@ func (s *loginStatus) read() (state LoginState, epoch uint64, changed <-chan str
 	return s.state, s.epoch, s.changed
 }
 
-// LoginState is what the hub last answered the service. It reads a refused key from the hub itself, as
-// LoginReady does: the login loop tells of it only after the lock on the connection that it waits for.
+// LoginState is what the hub last answered the service. With two sets of keys it is the higher level of their
+// connections, and refused only while neither holds a queue.
 func (s *Service) LoginState() LoginState {
-	if !s.hub.refusedKey().IsZero() {
-		return LoginState{Level: noLevel, Refused: true}
+	return joinedState(s.logins, (*hubLogin).state)
+}
+
+func joinedState(logins []*hubLogin, state func(*hubLogin) LoginState) LoginState {
+	all := LoginState{Level: noLevel}
+	for _, login := range logins {
+		one := state(login)
+		all.Level, all.Refused = max(all.Level, one.Level), all.Refused || one.Refused
 	}
-	state, _, _ := s.login.read()
-	return state
+	all.Refused = all.Refused && all.Level == noLevel
+	return all
 }
 
 // LoginReady is ErrLoginPending or ErrLoginRefused while the process that runs the service has not yet
 // been healthy, and nil for good after that: the same process serves tokens, which a refusal of the hub
-// does not end.
-func (s *Service) LoginReady() error { return s.login.ready(s.clock.Now(), s.hub.refusedKey()) }
+// does not end. One of two sets of keys is enough, so ErrLoginRefused says that the hub refuses both.
+func (s *Service) LoginReady() error {
+	now, answer := s.clock.Now(), ErrLoginRefused
+	for _, login := range s.logins {
+		err := login.status.ready(now, login.hub.refusedKey())
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, ErrLoginPending) {
+			answer = err
+		}
+	}
+	return answer
+}
+
+// HoldsQueue reports whether the service holds a queue of the hub now by its next keys, or by its first ones.
+func (s *Service) HoldsQueue(next bool) bool {
+	return slices.ContainsFunc(s.logins, func(login *hubLogin) bool { return login.next == next && login.state().Level != noLevel })
+}
 
 // Ready is Answering's error.
 func (s *Service) Ready(ctx context.Context) error {
@@ -268,43 +291,65 @@ func (s *Service) Ready(ctx context.Context) error {
 
 // Answering returns the level once the hub that the service is connected to has accepted its queue and
 // gives the service each request once: it holds no other queue then. It returns the error of a connection
-// that cannot be set up at all, which no later try mends.
+// that cannot be set up at all, which no later try mends. Of two connections it waits for the first.
 func (s *Service) Answering(ctx context.Context) (level int, err error) {
-	waited, waitedOn := false, uint64(0)
-	for {
-		state, answered, changed := s.login.read()
-		if epoch, connected, _ := s.hub.Connection(); state.Level != noLevel && connected && epoch == answered {
-			if waited && waitedOn == epoch {
-				return state.Level, nil
-			}
-			if err := s.hub.awaitLeft(ctx); err != nil {
-				return noLevel, err
-			}
-			waited, waitedOn = true, epoch
-			continue
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type answer struct {
+		level int
+		err   error
+	}
+	answers := make(chan answer, len(s.logins))
+	for _, login := range s.logins {
+		go func() {
+			level, err := login.answering(ctx)
+			answers <- answer{level, err}
+		}()
+	}
+	for range s.logins {
+		answer := <-answers
+		if answer.err == nil {
+			return answer.level, nil
 		}
-		if _, failed := s.hub.firstTry(); failed != nil {
-			return noLevel, failed
-		}
-		select {
-		case <-ctx.Done():
-			return noLevel, ctx.Err()
-		case <-changed:
+		if err == nil {
+			err = answer.err
 		}
 	}
+	return noLevel, err
 }
 
-func (s *Service) takeLoginAnswer(answer loginAnswer) {
-	s.answer.deps.Metrics.login(s.login.take(answer))
+func (s *Service) takeLoginAnswer(login *hubLogin, answer loginAnswer) {
+	s.gauging.Lock()
+	defer s.gauging.Unlock()
+	login.status.take(answer)
+	s.answer.deps.Metrics.login(joinedState(s.logins, func(login *hubLogin) LoginState {
+		state, _, _ := login.status.read()
+		return state
+	}))
 }
 
+// reportLogin tells of a refusal as an error only where no other set of keys can still hold a queue.
 func (s *Service) reportLogin() {
-	for _, answer := range s.login.takeUnlogged() {
-		if answer.refuse != "" {
-			s.answer.logAt(slog.LevelError, "natscallout: the hub refused the NATS auth service, which answers no client until the hub accepts it",
-				"detail", answer.refuse, "levels", levelList(s.offered))
-		} else {
-			s.answer.logAt(slog.LevelInfo, "natscallout: the hub accepted the NATS auth service", "accepted_level", answer.level, "levels", levelList(s.offered))
+	for _, login := range s.logins {
+		fields := []any{"levels", levelList(s.offered)}
+		if len(s.logins) > 1 {
+			fields = append(fields, "keys", login.keys)
+		}
+		unrefused := slices.ContainsFunc(s.logins, func(other *hubLogin) bool { return other != login && !other.state().Refused })
+		for _, answer := range login.status.takeUnlogged() {
+			level, message, said := slog.LevelInfo, "natscallout: the hub accepted the NATS auth service", []any{"accepted_level", answer.level}
+			if answer.refuse != "" {
+				said = []any{"detail", answer.refuse}
+				switch {
+				case !unrefused:
+					level, message = slog.LevelError, "natscallout: the hub refused the NATS auth service, which answers no client until the hub accepts it"
+				case login.next && answer.refuse == refusedKey:
+					message = "natscallout: the hub doesn't know the next keys yet"
+				default:
+					message = "natscallout: the hub refused one of the auth service's two sets of keys"
+				}
+			}
+			s.answer.logAt(level, message, append(said, fields...)...)
 		}
 	}
 }

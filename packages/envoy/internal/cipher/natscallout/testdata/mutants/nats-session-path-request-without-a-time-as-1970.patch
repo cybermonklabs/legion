@@ -3,7 +3,7 @@
 # must fail: TestTheServiceTakesAHubRequestThatNamesNoTime/without_its_time
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -410,9 +410,7 @@
+@@ -402,9 +402,7 @@
  		ServerTags: claims.Server.Tags,
  		Received:   received.now,
  	}
@@ -12,5 +12,5 @@
 -	}
 +	req.IssuedAt = time.Unix(claims.IssuedAt, 0)
  	kind := credentialKind(req)
- 	var decision Decision
- 	var refused *Refusal
+ 	if serverXKey != "" && slices.ContainsFunc(a.keys, func(own loginKeys) bool { return own.user == claims.ConnectOptions.Nkey }) {
+ 		refused := refuse(labelOwnKey, "the hub does not know this key of the auth service")
