@@ -477,7 +477,12 @@ func (s LegacyTaskSource) withEndedReports(generation int64, ended map[string]le
 }
 
 func (w legacyStepCompletion) matchesRun(run LegacyTaskRun) bool {
-	return w.matchesRunIdentity(run) && w.EndCommit != nil && commitid.Valid(run.EndCommit) && *w.EndCommit == run.EndCommit
+	return w.EndCommit != nil && commitid.Valid(run.EndCommit) && *w.EndCommit == run.EndCommit && w.matchesRunIdentity(run)
+}
+
+func (w legacyStepCompletion) matchesFailedWork(run LegacyTaskRun) bool {
+	return *w.Result == "failed" && (w.matchesRun(run) ||
+		run.EndCommit == "" && w.EndCommit == nil && w.matchesRunIdentity(run))
 }
 
 func (w legacyStepCompletion) matchesRunIdentity(run LegacyTaskRun) bool {
@@ -521,9 +526,9 @@ func (r LegacyTaskRun) CountedWorkStep() bool {
 	return r.Kind == "step" && r.Counted() && (r.Role == string(claim.RoleImplementer) || r.Role == "joiner")
 }
 
-func (r LegacyTaskRun) couldHaveDeliveredWork() bool {
-	return r.CountedWorkStep() && r.State == "ended" &&
-		r.Record.Result == "" && r.StartedAt != nil && commitid.Valid(r.EndCommit)
+func (r LegacyTaskRun) awaitsWorkOutcome() bool {
+	return r.CountedWorkStep() && r.State == "ended" && r.Record.Result == "" && r.StartedAt != nil &&
+		(r.EndCommit == "" || commitid.Valid(r.EndCommit))
 }
 
 func (s LegacyTaskSource) HasOriginalWorkBlock(run LegacyTaskRun) bool {
@@ -540,18 +545,18 @@ func (s LegacyTaskSource) deliveredWorkCandidates(generation int64, selected fun
 		if run.Generation >= generation || id == "" || !s.HasOriginalWorkBlock(run) {
 			continue
 		}
-		awaitsStep := run.couldHaveDeliveredWork()
+		awaitsStep := run.awaitsWorkOutcome()
 		if awaitsStep {
 			candidates = append(candidates, i)
 		}
 		keptPass := run.CountedWorkStep() && (run.State == "ended" || run.State == "closed") && run.Record.Result == "passed"
-		if awaitsStep || keptPass {
+		if awaitsStep && run.EndCommit != "" || keptPass {
 			earlier[id] = true
 		}
 	}
 	for i, run := range s.Runs {
 		if run.Generation == generation && earlier[selected(run.Task, run.BlockID)] &&
-			run.couldHaveDeliveredWork() && s.HasOriginalWorkBlock(run) {
+			run.awaitsWorkOutcome() && s.HasOriginalWorkBlock(run) {
 			candidates = append(candidates, i)
 		}
 	}
@@ -606,22 +611,21 @@ func (s LegacyTaskSource) WithDeliveredWork(issue string, generation int64, sele
 		if hasNamedPull {
 			write.LegacyCompletionPull = &LegacyCompletionPull{Repo: *step.Repo, Number: *step.PullRequest}
 		}
-		if found && write.EndCommit == nil &&
-			((step.Repo == nil) != (step.PullRequest == nil) || !write.matchesRunIdentity(original)) {
+		if found && (original.EndCommit == "" && write.EndCommit != nil ||
+			write.EndCommit == nil && ((step.Repo == nil) != (step.PullRequest == nil) || !write.matchesRunIdentity(original))) {
 			found = false
 		}
 		if !found || current && step.Result != "failed" {
-			if current && pendingWrite {
+			if pendingWrite && (current || original.EndCommit == "") {
 				run.FailedWork = retry.hasMatch(func(candidate legacyStepCompletion) bool {
-					return *candidate.Result == "failed" && candidate.matchesRun(original) &&
-						candidate.matchesRetainedPull(original, confirmedRename)
+					return candidate.matchesFailedWork(original) && candidate.matchesRetainedPull(original, confirmedRename)
 				})
 			}
 			continue
 		}
 		if write.EndCommit == nil {
 			if pendingWrite && !retry.hasMatch(func(candidate legacyStepCompletion) bool {
-				return candidate.matchesRun(original) && candidate.sameCompletionFacts(write)
+				return candidate.matchesFailedWork(original) && candidate.sameCompletionFacts(write)
 			}) {
 				if !current && run.Record.Result == "failed" {
 					*run = original

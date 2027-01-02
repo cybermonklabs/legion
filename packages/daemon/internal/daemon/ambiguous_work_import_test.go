@@ -128,9 +128,16 @@ func TestPublishedFailureWithAnExactRetryKeepsAnOlderPassOnlyAsHistory(t *testin
 		publishedPass   bool
 		wrongStepAuthor bool
 		retainedPass    bool
+		noRunCommit     bool
 	}{
 		{name: "published-without-any-retry"},
 		{name: "earlier-published-without-any-retry", earlier: true},
+		{name: "earlier-published-failure-without-run-commit", earlier: true, noRunCommit: true},
+		{name: "earlier-retained-failure-without-run-commit", earlier: true, noRunCommit: true, unpublished: true, ends: []time.Time{exact}},
+		{name: "earlier-exact-retry-without-run-commit", earlier: true, noRunCommit: true, ends: []time.Time{exact}},
+		{name: "earlier-wrong-time-retry-without-run-commit", earlier: true, noRunCommit: true, ends: []time.Time{otherEnd}, oldResult: true},
+		{name: "earlier-unattributed-step-without-run-commit", earlier: true, noRunCommit: true, wrongStepAuthor: true, oldResult: true},
+		{name: "earlier-pass-without-run-commit", earlier: true, noRunCommit: true, publishedPass: true, oldResult: true},
 		{name: "earlier-retained-pass-disagrees-with-published-failure", ends: []time.Time{exact}, earlier: true, retainedPass: true},
 		{name: "earlier-published-with-exact-retry", ends: []time.Time{exact}, earlier: true},
 		{name: "earlier-published-with-wrong-time-retry", ends: []time.Time{otherEnd}, earlier: true, oldResult: true},
@@ -151,6 +158,10 @@ func TestPublishedFailureWithAnExactRetryKeepsAnOlderPassOnlyAsHistory(t *testin
 		{name: "exact-retry-last", ends: []time.Time{otherEnd, exact}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			run := newer
+			if tc.noRunCommit {
+				run.EndCommit = ""
+			}
 			retryRepo := newer.PRRepo
 			if tc.retryRepo != "" {
 				retryRepo = tc.retryRepo
@@ -160,8 +171,11 @@ func TestPublishedFailureWithAnExactRetryKeepsAnOlderPassOnlyAsHistory(t *testin
 				payload := map[string]any{
 					"id": published.ID, "task": published.Task, "step": published.Step, "kind": published.Kind,
 					"role": published.Role, "agent": published.Agent, "generation": published.Generation,
-					"started_at": published.StartedAt, "ended_at": end, "result": "failed", "endCommit": newer.EndCommit,
+					"started_at": published.StartedAt, "ended_at": end, "result": "failed",
 					"repo": retryRepo, "pull_request": newer.PRNumber + tc.retryPullDiff,
+				}
+				if run.EndCommit != "" {
+					payload["endCommit"] = run.EndCommit
 				}
 				if tc.retainedPass {
 					payload["result"], payload["report"], payload["session"] = "passed", twoGenerationSecondReport, twoGenerationSecondSession
@@ -171,13 +185,14 @@ func TestPublishedFailureWithAnExactRetryKeepsAnOlderPassOnlyAsHistory(t *testin
 				})
 			}
 			in := source
+			in.Runs = []store.LegacyTaskRun{older, run}
 			selected := stage
 			if tc.earlier {
 				selected.Generation = 4
 				selected.Tasks = json.RawMessage(`[
 					{"id":"default","block_id":"b-default","role":"planner","generation":4,"legacy_task":"default","legacy_place":1,"merges":true}
 				]`)
-				in.Runs = []store.LegacyTaskRun{older, newer, planner}
+				in.Runs = append(in.Runs, planner)
 				in.Tasks = append(in.Tasks, store.LegacyTaskState{
 					Task: planner.Task, BlockID: planner.BlockID, Generation: planner.Generation, State: "running",
 				})
