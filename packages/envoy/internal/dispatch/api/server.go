@@ -769,6 +769,7 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 	refuse("api.Register: the route table holds a route whose id the prefix layer cannot decide: ", undecidedIDRoutes(routes))
 	refuse("api.Register: the route table holds a route whose request declarations the decoder cannot read: ", apiusecases.UndecodableRoutes(routes))
 	refuse("api.Register: the route table holds a route that states TargetsPathIssue and is no comment create: ", requestkit.MisplacedIssueTargets(routes))
+	refuse("api.Register: a test hook names a route that is not in the route table: ", s.unmountedTestRouteHooks(routes))
 	refuse("api.Register: the route table holds a write that doesn't say what its kept answer names (keptAnswers): ", unstatedKeptAnswers(routes))
 	refuse("api.Register: the route table holds a write whose kept answer names an issue or a project and that answers from a record too: ", recoveredNamingWrites(routes))
 	return refused
@@ -843,7 +844,7 @@ func (s *server) answers(route core.ApiRoute) http.HandlerFunc {
 }
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
-	handler := requestkit.Of(s.Server).RouteOwnHandler(route.Handler)
+	handler := requestkit.Of(s.Server).RouteOwnHandler(s.withTestRouteHooks(route))
 	if route.Deadline != 0 {
 		handler = withReadBound(route.Deadline, handler)
 	}
