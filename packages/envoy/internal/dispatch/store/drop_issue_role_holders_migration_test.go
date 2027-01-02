@@ -13,13 +13,14 @@ const issueRoleHoldersDropVersion = 20270101194946
 
 // TestTheDropOfIssueRoleHoldersEndsItsKeyFillAndMovesNoHolder drops the table where its step of the key fill has no row,
 // waits, and has ended. A row that waits would keep the whole fill from counting as done, and no step is left that could end
-// it. A holder that stands in the dropped table alone holds the role no more, so none appears in issue_role_session_holders.
+// it. Where the migration ends the step, the row has one time as its start and its end, which says that the fill never ran it.
+// A holder that stands in the dropped table alone holds the role no more, so none appears in issue_role_session_holders.
 func TestTheDropOfIssueRoleHoldersEndsItsKeyFillAndMovesNoHolder(t *testing.T) {
 	t.Parallel()
 	for _, step := range []struct{ name, row string }{
 		{"no row", ``},
 		{"a row that waits", `insert into key_fills (table_name) values ('issue_role_holders')`},
-		{"a row that has ended", `insert into key_fills (table_name, done_at) values ('issue_role_holders', '2027-01-01T00:00:00Z')`},
+		{"a row that has ended", `insert into key_fills (table_name, started_at, done_at) values ('issue_role_holders', '2027-01-01T00:00:00Z', '2027-01-01T01:00:00Z')`},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -52,14 +53,14 @@ func TestTheDropOfIssueRoleHoldersEndsItsKeyFillAndMovesNoHolder(t *testing.T) {
 			if after := state(); !slices.Equal(after, before) {
 				t.Errorf("the migration changed the role holders from %v to %v", before, after)
 			}
-			var gone, ended, kept bool
+			var gone, atOnce, kept bool
 			if err := database.Pool.QueryRow(ctx, `select to_regclass('public.issue_role_holders') is null,
-				exists (select from key_fills where table_name = 'issue_role_holders' and done_at is not null),
-				exists (select from key_fills where table_name = 'issue_role_holders' and done_at = '2027-01-01T00:00:00Z')`).Scan(&gone, &ended, &kept); err != nil {
+				exists (select from key_fills where table_name = 'issue_role_holders' and started_at = done_at),
+				exists (select from key_fills where table_name = 'issue_role_holders' and started_at = '2027-01-01T00:00:00Z' and done_at = '2027-01-01T01:00:00Z')`).Scan(&gone, &atOnce, &kept); err != nil {
 				t.Fatal(err)
 			}
-			if !gone || !ended || kept != (step.name == "a row that has ended") {
-				t.Errorf("the table is gone: %t, its key fill has ended: %t, at the time it had: %t", gone, ended, kept)
+			if hadEnded := step.name == "a row that has ended"; !gone || kept != hadEnded || atOnce == hadEnded {
+				t.Errorf("the table is gone: %t, its key fill ended at once: %t, at the times it had: %t", gone, atOnce, kept)
 			}
 		})
 	}
