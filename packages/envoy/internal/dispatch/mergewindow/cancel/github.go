@@ -223,7 +223,7 @@ func (p *pass) readBase(ctx context.Context, base string) (string, error) {
 }
 
 func (p *pass) merged(ctx context.Context, head, base string) (bool, error) {
-	body, status, _, err := p.get(ctx, "compare", p.repoPath()+"/compare/"+url.PathEscape(head)+"..."+url.PathEscape(base))
+	body, status, _, err := p.getWithin(ctx, "compare", p.repoPath()+"/compare/"+url.PathEscape(head)+"..."+url.PathEscape(base)+"?per_page=1&page=2", githubapp.PollResponseLimit)
 	switch {
 	case err != nil:
 		return false, fmt.Errorf("compare %s with %s: %w", head, base, err)
@@ -242,6 +242,12 @@ func (p *pass) merged(ctx context.Context, head, base string) (bool, error) {
 func (p *pass) get(ctx context.Context, kind, path string) ([]byte, int, http.Header, error) {
 	return p.retryRead(ctx, kind, func(ctx context.Context) ([]byte, int, http.Header, error) {
 		return p.w.GitHub.Read(ctx, p.owner, p.name, path, "")
+	})
+}
+
+func (p *pass) getWithin(ctx context.Context, kind, path string, limit int64) ([]byte, int, http.Header, error) {
+	return p.retryRead(ctx, kind, func(ctx context.Context) ([]byte, int, http.Header, error) {
+		return p.w.GitHub.ReadWithin(ctx, p.owner, p.name, path, "", limit)
 	})
 }
 

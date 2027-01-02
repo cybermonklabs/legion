@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -144,7 +145,7 @@ func (s *Server) verifyTaskArchives(ctx context.Context, issue string, selected 
 			if revision == tip {
 				return true
 			}
-			body, status, _, err := client.Read(ctx, token, root+"/compare/"+revision+"..."+tip+"?per_page=1")
+			body, status, _, err := client.ReadWithin(ctx, token, root+"/compare/"+revision+"..."+tip+"?per_page=1", githubapp.PollResponseLimit)
 			var comparison struct {
 				MergeBase struct {
 					SHA string `json:"sha"`

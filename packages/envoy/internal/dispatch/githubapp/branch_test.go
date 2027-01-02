@@ -2,8 +2,10 @@ package githubapp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -68,6 +70,67 @@ func TestClassicBranchProtectionReadsWhetherAClassicRuleApplies(t *testing.T) {
 			got, err := client.ClassicBranchProtection(t.Context(), "ghs_installation", "acme", "widgets", "release/1")
 			if (err == nil) != tc.valid || got != tc.protected {
 				t.Fatalf("ClassicBranchProtection = %t, %v; want %t and success = %t", got, err, tc.protected, tc.valid)
+			}
+		})
+	}
+}
+
+func TestClassicBranchProtectionReadsABranchWhoseTipHasALongSignedText(t *testing.T) {
+	t.Parallel()
+	const signedTextBytes = 1_724_755
+	line := "* a squashed pull request's message line\n"
+	answer, err := json.Marshal(map[string]any{
+		"name": "main",
+		"commit": map[string]any{
+			"sha": mainCommit,
+			"commit": map[string]any{
+				"message": "Squash a stacked pull request",
+				"verification": map[string]any{
+					"verified": true, "reason": "valid", "payload": strings.Repeat(line, signedTextBytes/len(line)+1)[:signedTextBytes],
+				},
+			},
+			"parents": []map[string]string{{"sha": strings.Repeat("a", 40)}},
+		},
+		"protected":  true,
+		"protection": map[string]any{"enabled": true, "required_status_checks": map[string]any{"enforcement_level": "non_admins", "contexts": []string{}, "checks": []any{}}},
+	})
+	if err != nil || len(answer) <= responseLimit {
+		t.Fatalf("control: the answer is %d bytes (%v); want GitHub's answer past the %d-byte limit", len(answer), err, responseLimit)
+	}
+	prefix, suffix := `{"name":"main","commit":{"commit":{"verification":{"payload":"`, `"}}},"protected":true,"protection":{"enabled":true}}`
+	for _, tc := range []struct {
+		name  string
+		write func(w http.ResponseWriter)
+		bound bool
+	}{
+		{"a signed text past the 1 MiB limit", func(w http.ResponseWriter) { _, _ = w.Write(answer) }, false},
+		{"an answer past the poll bound", func(w http.ResponseWriter) {
+			_, _ = io.WriteString(w, prefix)
+			chunk := strings.Repeat("x", 1<<20)
+			for range PollResponseLimit>>20 + 1 {
+				if _, err := io.WriteString(w, chunk); err != nil {
+					return
+				}
+			}
+			_, _ = io.WriteString(w, suffix)
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.EscapedPath() != "/repos/acme/widgets/branches/main" {
+					http.NotFound(w, r)
+					return
+				}
+				tc.write(w)
+			})
+			protected, err := client.ClassicBranchProtection(t.Context(), "ghs_installation", "acme", "widgets", "main")
+			var tooLarge *ResponseTooLargeError
+			switch {
+			case !tc.bound && (err != nil || !protected):
+				t.Fatalf("ClassicBranchProtection = %t, %v; want true", protected, err)
+			case tc.bound && (protected || !errors.As(err, &tooLarge) || tooLarge.Limit != PollResponseLimit):
+				t.Fatalf("ClassicBranchProtection = %t, %v; want a *ResponseTooLargeError at %d", protected, err, PollResponseLimit)
 			}
 		})
 	}

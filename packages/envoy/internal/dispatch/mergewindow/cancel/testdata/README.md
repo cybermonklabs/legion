@@ -21,4 +21,6 @@ What the answers' headers held, which the fake writes back:
 
 Both captured compares answered `status: behind` with `ahead_by: 0`: `main` was behind the group's head, which `main` did not contain.
 The base contains a head when the compare of that head with the base's tip answers `identical` or `ahead`, so the fake answers `ahead` for a merged head and GitHub's documented `diverged`, with `ahead_by` above zero, for an unmerged one, in this shape.
+The worker asks for the compare's second page of one commit (`?per_page=1&page=2`): GitHub gives the changed files on the first page alone, and on every page the status and the base and merge-base commits, each whole with its signed text.
+`compare.json`'s `commits` and `files` are empty and its two commit objects hold their SHA alone, so the fake answers that page in its shape, for a comparison of one commit (`total_commits` 1), which the first page holds.
 A 202 to a force-cancel has no body, and the 409 GitHub answers for a completed run is `{"message":"Cannot cancel a workflow run that is completed."}`.
