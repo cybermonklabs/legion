@@ -10,6 +10,7 @@ export type Invariant =
   | "followed-survives"
   | "debt-applied"
   | "mail-starts-after-follow"
+  | "follow-keeps-its-time"
   | "settles-what-was-sent"
   | "restart-follows-user"
   | "acts-settle"
@@ -89,6 +90,7 @@ export interface HostView {
 export interface DurableView {
   readonly state?: LedgerState | undefined;
   readonly saves?: readonly LedgerState[];
+  readonly removals?: readonly string[];
   readonly consumer?: Pick<ConsumerDeliverySnapshot, "follows"> | undefined;
 }
 
@@ -99,6 +101,7 @@ export interface MailView {
     readonly storedAt: number;
   }[];
   readonly cards: readonly { readonly eventID: string; readonly after: number }[];
+  readonly answered?: readonly string[];
 }
 
 export interface Observation {
@@ -109,8 +112,16 @@ export interface Observation {
   readonly hosts: readonly HostView[];
   readonly durable: DurableView;
   readonly mail: MailView;
+  readonly limits?: readonly NamedLimit[];
   readonly quiet: boolean;
   readonly drained: boolean;
+}
+
+export interface NamedLimit {
+  readonly guide: string;
+  readonly sentence: string;
+  readonly invariants: readonly Invariant[];
+  readonly covers: (observation: Observation, act: Placed, topic: string) => boolean;
 }
 
 export interface Finding {
@@ -441,25 +452,51 @@ function intentOf(
   return intent;
 }
 
+function standingFollow(acts: readonly Placed[], topic: string): Placed | undefined {
+  let first: Placed | undefined;
+  for (const act of acts) {
+    if (!holds(act.topics, topic)) continue;
+    if (act.kind === "follow" && act.outcome === "followed") first ??= act;
+    if (isRemoving(act)) first = undefined;
+  }
+  return first;
+}
+
 function followSince(
   acts: readonly Placed[],
   log: readonly Arrival[],
   topic: string
 ): Placed | undefined {
-  let followed = false;
-  let since: Placed | undefined;
-  for (const act of acts) {
-    if (!holds(act.topics, topic)) continue;
-    if (act.kind === "follow" && act.outcome === "followed" && !followed) {
-      followed = true;
-      const afterRemoval = log.some(
-        (arrival) => appliedRemoval(arrival) && names(arrival, topic) && arrival.index < act.calls
-      );
-      since = afterRemoval ? act : undefined;
-    }
-    if (isRemoving(act)) followed = false;
-  }
-  return followed ? since : undefined;
+  const first = standingFollow(acts, topic);
+  const isAfterRemoval =
+    first !== undefined &&
+    log.some(
+      (arrival) => appliedRemoval(arrival) && names(arrival, topic) && arrival.index < first.calls
+    );
+  return isAfterRemoval ? first : undefined;
+}
+
+function mayHaveEnded({ schedule }: Observation, follow: Placed, topic: string): boolean {
+  return schedule.some((entry, position) => {
+    if (entry.kind !== "removal" && entry.kind !== "unfollow") return false;
+    if (!holds(entry.topics, topic)) return false;
+    return entry.kind === "removal"
+      ? (entry.message?.storedAt ?? entry.at) > follow.at
+      : entry.outcome === "pending" && position > follow.position;
+  });
+}
+
+function savedSince({ durable }: Observation, topic: string): number | undefined {
+  const saved = Object.entries(durable.consumer?.follows ?? {})
+    .filter(([key]) => topicIdentity(key) === topic)
+    .map(([, at]) => at);
+  return saved.length === 0 ? undefined : Math.min(...saved);
+}
+
+function wasClockSetBack(acts: readonly Placed[]): boolean {
+  return acts.some(({ at }, position) =>
+    acts.slice(0, position).some((earlier) => earlier.at > at + CLOCK_ALLOWANCE_MS)
+  );
 }
 
 function lastApplied(
@@ -493,6 +530,142 @@ function tookAfter(
     )
   );
 }
+
+function isNamedLimit(
+  observation: Observation,
+  invariant: Invariant,
+  act: Placed,
+  topic: string
+): boolean {
+  return (observation.limits ?? []).some(
+    (limit) => limit.invariants.includes(invariant) && limit.covers(observation, act, topic)
+  );
+}
+
+function mayArriveLate({ op, end, status = 0 }: Arrival): boolean {
+  return op === "subscribe" && (end !== "answered" || status === 408 || status >= 500);
+}
+
+export const LATE_CALL_STAYS: NamedLimit = {
+  guide: "packages/envoy-client/ARCHITECTURE.md",
+  sentence:
+    "Each other topic that came back can be a follow of another process, so it stays, and the next start takes it out if no saved follow names it.",
+  invariants: ["debt-applied"],
+  covers: (observation, removal, topic) => {
+    const { schedule, log } = observation;
+    const { acts, lives, alive } = reading(observation);
+    const off = lastApplied(log, "unsubscribe", topic);
+    const back = lastApplied(log, "subscribe", topic);
+    if (off === undefined || back === undefined || off.index < removal.calls) return false;
+    const backAt = back.appliedAt ?? 0;
+    const senderEnd = lives.get(back.process)?.until ?? Number.POSITIVE_INFINITY;
+    const hadEnded = senderEnd < (lives.get(removal.process)?.from ?? 0);
+    if (!hadEnded || (off.appliedAt ?? 0) > backAt) return false;
+    const expectsIt = (process: string): boolean => {
+      const own = acts.find(
+        (act) => act.process === process && act.kind !== "follow" && holds(act.topics, topic)
+      );
+      return log.some(
+        (arrival) =>
+          arrival.process === process &&
+          names(arrival, topic) &&
+          (arrival.op === "unsubscribe"
+            ? arrival.index < (own?.calls ?? Number.POSITIVE_INFINITY)
+            : own !== undefined && mayArriveLate(arrival))
+      );
+    };
+    const startedSince = ([process, { from }]: [string, Life]): boolean =>
+      from > removal.position &&
+      schedule.slice(from, from + 1).every((entry) => !isPending(entry)) &&
+      log
+        .filter((arrival) => arrival.process === process && arrival.appliedAt !== undefined)
+        .every(({ appliedAt = 0 }) => appliedAt > backAt);
+    return ![...lives].some((life) => startedSince(life) || (alive(life[0]) && expectsIt(life[0])));
+  },
+};
+
+function endedAsRead(
+  schedule: readonly ScheduleEntry[],
+  position: number,
+  hasReadSince: (act: Act | Removal, since: number) => boolean
+): readonly string[] {
+  const known = schedule
+    .slice(0, position + 1)
+    .filter(
+      (entry, at): entry is Act | Removal =>
+        isAct(entry) &&
+        (entry.process === schedule.at(position)?.process || hasReadSince(entry, at))
+    );
+  return endedTopics(known, livesOf(schedule)).at(-1) ?? [];
+}
+
+export const OTHER_END_UNSEEN: NamedLimit = {
+  guide: "packages/envoy-client/ARCHITECTURE.md",
+  sentence:
+    "Where another process left a topic by its own name, and this one has not come back to the session since, an unfollow of the wide form here leaves that topic followed.",
+  invariants: ["debt-applied"],
+  covers: ({ schedule, log }, removal, topic) => {
+    const cameBack = (_: Act | Removal, since: number): boolean =>
+      schedule
+        .slice(since, removal.position)
+        .some(
+          ({ kind, process }) =>
+            process === removal.process && (kind === "start" || kind === "visit")
+        );
+    const sent = log.some(
+      (arrival) =>
+        arrival.process === removal.process &&
+        arrival.op === "unsubscribe" &&
+        arrival.index >= removal.calls &&
+        names(arrival, topic)
+    );
+    return !sent && !holds(endedAsRead(schedule, removal.position, cameBack), topic);
+  },
+};
+
+export const OTHER_ASK_UNREAD: NamedLimit = {
+  guide: "packages/claude-envoy/ARCHITECTURE.md",
+  sentence:
+    "Where the other process was asked by name for a topic that this one holds only through its wide form, and this one has not read that yet, an unsubscribe of the wide form here ends the topic in both.",
+  invariants: ["followed-survives", "restart-follows-user"],
+  covers: ({ schedule, log }, follow, topic) => {
+    const last = lastApplied(log, "unsubscribe", topic)?.appliedAt;
+    if (follow.kind !== "follow" || last === undefined) return false;
+    const offs = log.filter(
+      (off) =>
+        appliedRemoval(off) &&
+        names(off, topic) &&
+        !log.some(
+          (back) =>
+            back.op === "subscribe" &&
+            names(back, topic) &&
+            back.index > off.index &&
+            (back.appliedAt ?? last) < last
+        )
+    );
+    return schedule.some((entry, position) => {
+      if (entry.kind !== "unfollow" || position < follow.position) return false;
+      if (!offs.some((off) => off.process === entry.process && off.index >= entry.calls))
+        return false;
+      const hasReadSince = (act: Act | Removal, since: number): boolean =>
+        schedule
+          .slice(since, position)
+          .some(
+            ({ kind, process }) =>
+              process === entry.process &&
+              (kind === "start" || kind === "visit" || kind === "follow")
+          ) ||
+        log.some(
+          ({ process, op, index }) =>
+            process === entry.process &&
+            op === "subscribe" &&
+            index >= act.calls &&
+            index < entry.calls
+        );
+      return holds(endedAsRead(schedule, position, hasReadSince), topic);
+    });
+  },
+};
 
 function actsSettle({ schedule, drained }: Observation, report: Report): void {
   if (!drained) return;
@@ -542,7 +715,7 @@ function followCounts({ schedule }: Observation, report: Report): void {
 }
 
 function mailStartsAfterFollow(observation: Observation, report: Report): void {
-  const { log, mail, durable } = observation;
+  const { log, mail } = observation;
   const { acts, topics, undoneByOther } = reading(observation);
   for (const card of mail.cards) {
     const frame = mail.frames.find((each) => each.eventID === card.eventID);
@@ -564,11 +737,8 @@ function mailStartsAfterFollow(observation: Observation, report: Report): void {
   if (!observation.quiet) return;
   for (const topic of topics) {
     const since = followSince(acts, log, topic);
-    const saved = Object.entries(durable.consumer?.follows ?? {})
-      .filter(([key]) => topicIdentity(key) === topic)
-      .map(([, at]) => at);
-    if (since === undefined || saved.length === 0 || undoneByOther(since.process, topic)) continue;
-    const start = Math.min(...saved);
+    const start = savedSince(observation, topic);
+    if (since === undefined || start === undefined || undoneByOther(since.process, topic)) continue;
     if (start < since.at - CLOCK_ALLOWANCE_MS) {
       report({
         invariant: "mail-starts-after-follow",
@@ -579,11 +749,37 @@ function mailStartsAfterFollow(observation: Observation, report: Report): void {
   }
 }
 
+function followKeepsItsTime(observation: Observation, report: Report): void {
+  if (!observation.quiet) return;
+  const { acts, topics, askedOffSince } = reading(observation);
+  if (wasClockSetBack(acts)) return;
+  for (const topic of topics) {
+    const first = standingFollow(acts, topic);
+    const start = savedSince(observation, topic);
+    if (first === undefined || start === undefined || askedOffSince(first, topic)) continue;
+    if (mayHaveEnded(observation, first, topic)) continue;
+    if (start > first.at + CLOCK_ALLOWANCE_MS) {
+      report({
+        invariant: "follow-keeps-its-time",
+        topic,
+        read: `the saved follow time ${start} is later than ${first.process}'s follow at ${first.at}, which still stands`,
+      });
+    }
+  }
+}
+
 function settlesWhatWasSent(observation: Observation, report: Report): void {
-  const { log, durable, quiet } = observation;
+  const { log, durable, mail, quiet } = observation;
   const { state } = durable;
   if (!quiet || state === undefined) return;
-  const { acts, alive, undoneByOther } = reading(observation);
+  const { acts, lives, alive, undoneByOther } = reading(observation);
+  const taken = [...(durable.removals ?? []), ...(mail.answered ?? [])];
+  const waitsForTheNextStart = (act: Placed): boolean =>
+    act.kind === "removal" &&
+    act.message !== undefined &&
+    !taken.includes(act.message.eventId) &&
+    !alive(act.process) &&
+    ![...lives].some(([process, { from }]) => from > act.position && alive(process));
   const answers = log.filter(
     (arrival) =>
       arrival.op === "unsubscribe" && arrival.end === "answered" && arrival.status === 200
@@ -600,7 +796,7 @@ function settlesWhatWasSent(observation: Observation, report: Report): void {
     return (removal.appliedAt ?? 0) > (lastApplied(before, "subscribe", topic)?.appliedAt ?? 0);
   };
   for (const owed of acts) {
-    if (!owed.owed) continue;
+    if (!owed.owed || waitsForTheNextStart(owed)) continue;
     for (const topic of new Set(owed.topics.map(topicIdentity))) {
       const settled =
         answers.some((arrival) => names(arrival, topic) && arrival.index >= owed.calls) ||
@@ -666,6 +862,7 @@ function restartFollowsUser(observation: Observation, report: Report): void {
       ) {
         continue;
       }
+      if (isNamedLimit(observation, "restart-follows-user", by, topic)) continue;
       report({
         invariant: "restart-follows-user",
         topic,
@@ -693,6 +890,7 @@ function followedSurvives(observation: Observation, report: Report): void {
     ) {
       continue;
     }
+    if (isNamedLimit(observation, "followed-survives", follow, topic)) continue;
     report({
       invariant: "followed-survives",
       topic,
@@ -729,6 +927,7 @@ function debtApplied(observation: Observation, report: Report): void {
       if (applied && readded !== undefined && concurrent(readded.process, removal.process)) {
         continue;
       }
+      if (isNamedLimit(observation, "debt-applied", removal, topic)) continue;
       report({
         invariant: "debt-applied",
         topic,
@@ -761,6 +960,7 @@ export function judge(observation: Observation): readonly Finding[] {
   }
   for (const check of [
     mailStartsAfterFollow,
+    followKeepsItsTime,
     settlesWhatWasSent,
     restartFollowsUser,
     followedSurvives,

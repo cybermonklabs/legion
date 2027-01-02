@@ -409,6 +409,7 @@ export function useSimProcesses(
       followed: () => process.run(() => followedTopics(fixture.tools, contextOf(current))),
       visit: async (session, reason) => {
         await handle("session_before_switch", { reason });
+        if (session === sessionID) journalOf(session).splice(0, entries.length, ...entries);
         current = session;
         return await handle("session_switch", { reason });
       },

@@ -5,11 +5,15 @@ import {
   type ExploreRun,
   explore,
   judge,
+  LATE_CALL_STAYS,
   type Observation,
+  OTHER_ASK_UNREAD,
+  OTHER_END_UNSEEN,
   playSteps,
   removable,
   type ScheduleEntry,
   type StepOutcome,
+  topicIdentity,
 } from "./harness-invariants";
 import type { Arrival } from "./listener-model";
 
@@ -940,6 +944,225 @@ describe("no debt is lost", () => {
   });
 });
 
+describe("a limit that a guide names", () => {
+  const DEBT = [["debt-applied", T]];
+
+  test.each([LATE_CALL_STAYS, OTHER_END_UNSEEN])(
+    "stands in its guide: $sentence",
+    async ({ guide, sentence }) => {
+      const text = await Bun.file(new URL(`../../../${guide}`, import.meta.url)).text();
+      expect(text).toContain(sentence);
+    }
+  );
+
+  test("a topic that a late call of an ended process puts back stays until the next start, and not where the host looks for such a call", () => {
+    const late = (
+      parts: {
+        readonly limits?: Observation["limits"];
+        readonly middle?: readonly ScheduleEntry[];
+        readonly second?: Arrival;
+        readonly back?: string;
+        readonly next?: number;
+      } = {}
+    ) =>
+      found({
+        schedule: [
+          start("p1"),
+          act("follow", "p1", 0, [T]),
+          ...(parts.middle ?? [crash("p1"), start("p2"), act("unfollow", "p2", 3, [T])]),
+          ...(parts.next === undefined ? [] : [start("p3")]),
+        ],
+        log: [
+          call(0, "p1", "subscribe", [T]),
+          call(1, parts.back ?? "p1", "subscribe", [T], { appliedAt: 6 }),
+          parts.second ?? call(2, "p2", "subscribe", [T]),
+          call(3, "p2", "unsubscribe", [T]),
+          ...(parts.next === undefined
+            ? []
+            : [call(4, "p3", "subscribe", [], { appliedAt: parts.next })]),
+        ],
+        row: { topics: [AGENT, T] },
+        limits: parts.limits ?? [LATE_CALL_STAYS],
+      });
+    expect({
+      late: late(),
+      startedBeforeItCame: late({ next: 5 }),
+      hostWithoutTheLimit: late({ limits: [] }),
+      nextStart: late({ next: 7 }),
+      leftByTheEndedProcess: late({
+        middle: [act("unfollow", "p1", 2, [T], { outcome: "owed" }), crash("p1"), start("p2")],
+      }),
+      takenOffByTheStart: late({ second: call(2, "p2", "unsubscribe", [T]) }),
+      ownCallUnanswered: late({ second: call(2, "p2", "subscribe", [T], { status: 503 }) }),
+      putBackByTheSameProcess: late({ back: "p2" }),
+      putBackByTheNextProcess: late({
+        middle: [crash("p1"), start("p2"), act("unfollow", "p2", 3, [T]), crash("p2")],
+        back: "p3",
+        next: 7,
+      }),
+    }).toEqual({
+      late: [],
+      startedBeforeItCame: [],
+      hostWithoutTheLimit: DEBT,
+      nextStart: DEBT,
+      leftByTheEndedProcess: DEBT,
+      takenOffByTheStart: DEBT,
+      ownCallUnanswered: DEBT,
+      putBackByTheSameProcess: DEBT,
+      putBackByTheNextProcess: DEBT,
+    });
+  });
+
+  test("an unfollow of a wide form ends the topic that another process was asked for by name, until this one reads the saved list", () => {
+    const [BASE, WIDE] = [LEGACY, `${LEGACY}.>`];
+    const both = { named: [WIDE] };
+    const named = act("follow", "p1", 2, [BASE], { named: [BASE] });
+    const ended = (
+      parts: {
+        readonly limits?: Observation["limits"];
+        readonly acts?: readonly ScheduleEntry[];
+        readonly beat?: boolean;
+        readonly hosts?: Observation["hosts"];
+        readonly sent?: readonly Arrival[];
+        readonly askedAppliedAt?: number;
+      } = {}
+    ) => {
+      const { acts = [start("p2"), named], askedAppliedAt: appliedAt, beat = false } = parts;
+      const calls = beat ? 4 : 3;
+      return found({
+        schedule: [
+          start("p1"),
+          act("follow", "p1", 0, [BASE, WIDE], both),
+          ...acts,
+          act("unfollow", "p2", calls, [BASE, WIDE], both),
+          ...(parts.hosts === undefined ? [] : [crash("p1"), crash("p2"), start("p3")]),
+        ],
+        log: [
+          call(0, "p1", "subscribe", [BASE, WIDE]),
+          call(1, "p2", "subscribe", [BASE, WIDE]),
+          call(2, "p1", "subscribe", [BASE], appliedAt === undefined ? {} : { appliedAt }),
+          ...(beat ? [call(3, "p2", "subscribe", [BASE, WIDE])] : []),
+          call(calls, "p2", "unsubscribe", [BASE, WIDE]),
+          ...(parts.sent ?? []),
+        ],
+        row: { topics: [AGENT, BRAVO] },
+        hosts: parts.hosts ?? [],
+        limits: parts.limits ?? [OTHER_ASK_UNREAD],
+      });
+    };
+    const LOST = [["followed-survives", topicIdentity(BASE)]];
+    const restarted = [{ process: "p3", followed: [AGENT] }];
+    expect({
+      unread: ended(),
+      unreadAndRestarted: ended({ hosts: restarted }),
+      hostWithoutTheLimit: ended({ limits: [], hosts: restarted }),
+      startedAfterTheAsk: ended({ acts: [named, start("p2")] }),
+      followedSince: ended({
+        acts: [start("p2"), named, act("follow", "p2", 3, [BRAVO], { named: [BRAVO] })],
+      }),
+      registeredSince: ended({ beat: true }),
+      leftByTheAskedOneToo: ended({
+        hosts: restarted,
+        sent: [call(4, "p1", "subscribe", [AGENT]), call(5, "p1", "unsubscribe", [BASE, WIDE])],
+      }),
+      leftByTheAskedOneAfterItsLateCall: ended({
+        askedAppliedAt: 5,
+        sent: [call(4, "p1", "unsubscribe", [BASE, WIDE], { appliedAt: 6 })],
+      }),
+      putBackAndThenLeft: ended({
+        sent: [call(4, "p1", "subscribe", [BASE]), call(5, "p1", "unsubscribe", [BASE, WIDE])],
+      }),
+    }).toEqual({
+      unread: [],
+      unreadAndRestarted: [],
+      hostWithoutTheLimit: [["restart-follows-user", topicIdentity(BASE)], ...LOST],
+      startedAfterTheAsk: LOST,
+      followedSince: LOST,
+      registeredSince: LOST,
+      leftByTheAskedOneToo: [],
+      leftByTheAskedOneAfterItsLateCall: [],
+      putBackAndThenLeft: LOST,
+    });
+  });
+
+  test("an unfollow of a wide form from before the other process's ask covers no loss of it", () => {
+    const [BASE, WIDE] = [LEGACY, `${LEGACY}.>`];
+    expect(
+      found({
+        schedule: [
+          start("p1"),
+          act("follow", "p1", 0, [BASE, WIDE], { named: [WIDE] }),
+          start("p2"),
+          act("unfollow", "p2", 1, [BASE, WIDE], { named: [WIDE], entriesAtEnd: 4 }),
+          act("follow", "p1", 1, [BASE], { named: [BASE] }),
+        ],
+        log: [
+          call(0, "p1", "subscribe", [BASE, WIDE]),
+          call(1, "p1", "subscribe", [BASE]),
+          call(2, "p2", "unsubscribe", [BASE, WIDE]),
+        ],
+        row: { topics: [AGENT] },
+        limits: [OTHER_ASK_UNREAD],
+      })
+    ).toEqual([["followed-survives", topicIdentity(BASE)]]);
+  });
+
+  test("a topic stays where another process left it by its own name and this one has not come back to the session since", () => {
+    const [BASE, WIDE] = [LEGACY, `${LEGACY}.>`];
+    const both = { named: [WIDE] };
+    const back: ScheduleEntry = { kind: "visit", process: "p2", outcome: "done" };
+    const left = (
+      parts: {
+        readonly limits?: Observation["limits"];
+        readonly leaver?: string;
+        readonly between?: readonly ScheduleEntry[];
+        readonly asked?: readonly ScheduleEntry[];
+        readonly sent?: readonly Arrival[];
+      } = {}
+    ) => {
+      const { leaver = "p1" } = parts;
+      return found({
+        schedule: [
+          start("p1"),
+          act("follow", "p1", 0, [BASE, WIDE], both),
+          ...(parts.asked ?? [act("follow", "p1", 1, [BASE], { named: [BASE] }), start("p2")]),
+          act("unfollow", leaver, 2, [BASE], { named: [BASE] }),
+          ...(parts.between ?? []),
+          act("unfollow", "p2", 4, [BASE, WIDE], both),
+        ],
+        log: [
+          call(0, "p1", "subscribe", [BASE, WIDE]),
+          call(1, "p1", "subscribe", [BASE]),
+          call(2, leaver, "unsubscribe", [BASE]),
+          call(3, leaver === "p1" ? "p2" : "p1", "subscribe", [BASE, WIDE]),
+          call(4, "p2", "unsubscribe", [WIDE]),
+          ...(parts.sent ?? []),
+        ],
+        row: { topics: [AGENT, BASE] },
+        limits: parts.limits ?? [OTHER_END_UNSEEN],
+      });
+    };
+    const KEPT = [["debt-applied", topicIdentity(BASE)]];
+    expect({
+      unseen: left(),
+      hostWithoutTheLimit: left({ limits: [] }),
+      leftByTheSameProcess: left({ leaver: "p2" }),
+      cameBack: left({ between: [back] }),
+      askNotSeenEither: left({
+        asked: [start("p2"), act("follow", "p1", 1, [BASE], { named: [BASE] })],
+      }),
+      sentAndStillThere: left({ sent: [call(5, "p2", "unsubscribe", [BASE], { status: 503 })] }),
+    }).toEqual({
+      unseen: [],
+      hostWithoutTheLimit: KEPT,
+      leftByTheSameProcess: KEPT,
+      cameBack: KEPT,
+      askNotSeenEither: KEPT,
+      sentAndStillThere: KEPT,
+    });
+  });
+});
+
 describe("mail starts no earlier than the latest follow after an accepted removal", () => {
   const refollowed: Partial<Observation> = {
     schedule: [
@@ -982,6 +1205,62 @@ describe("mail starts no earlier than the latest follow after an accepted remova
     expect({ refollowed: saved(20_000), stale: saved(10_000) }).toEqual({
       refollowed: [],
       stale: [["mail-starts-after-follow", T]],
+    });
+  });
+
+  test("a saved follow time later than the first follow that still stands by more than the allowance is a violation", () => {
+    const saved = (since: number, between: readonly ScheduleEntry[] = [], before = 1_000) =>
+      found({
+        schedule: [
+          start("p1"),
+          start("p2"),
+          act("follow", "p1", 1, [ALPHA], { at: before }),
+          act("follow", "p1", 2, [T], { at: 10_000 }),
+          ...between,
+          act("follow", "p1", 3, [T], { at: 20_000 }),
+        ],
+        log: [
+          call(0, "p1", "subscribe", []),
+          call(1, "p1", "subscribe", [ALPHA]),
+          call(2, "p1", "subscribe", [T]),
+        ],
+        row: { topics: [AGENT, ALPHA, T] },
+        durable: { consumer: { follows: { [T]: since } } },
+      });
+    const left = (process: string, outcome: ActOutcome) => [
+      act("unfollow", process, 3, [T], { at: 15_000, outcome }),
+    ];
+    expect({
+      first: saved(10_000),
+      atTheAllowance: saved(12_000),
+      beyondIt: saved(12_001),
+      leftBetween: saved(20_000, left("p1", "removed")),
+      askedOffByAnother: saved(20_000, left("p2", "failed")),
+      clockSetBack: saved(20_000, [], 12_001),
+      leftWithoutAnEnd: saved(20_000, left("p1", "pending")),
+      leftInVain: saved(20_000, left("p1", "failed")),
+      askedOffByAPerson: saved(20_000, [
+        act("follow", "p2", 3, [T], { at: 16_500 }),
+        {
+          kind: "removal",
+          process: "p1",
+          session: SESSION,
+          topics: [T],
+          message: { eventId: "removal-1", topics: [T], storedAt: 15_000 },
+          at: 15_000,
+          calls: 3,
+        },
+      ]),
+    }).toEqual({
+      first: [],
+      atTheAllowance: [],
+      beyondIt: [["follow-keeps-its-time", T]],
+      leftBetween: [],
+      askedOffByAnother: [],
+      clockSetBack: [],
+      leftWithoutAnEnd: [["acts-settle", T]],
+      leftInVain: [["follow-keeps-its-time", T]],
+      askedOffByAPerson: [],
     });
   });
 });
@@ -1111,6 +1390,56 @@ describe("settlement covers exactly the keys sent", () => {
       noLaterSave: [
         "no call answered p1's owed removal, and no list saved after it ever held its debt",
       ],
+    });
+  });
+
+  test("a Dispatch removal is owed once a process has saved it or answered its message, and else once a process runs that was given it", () => {
+    const owed = (
+      next: readonly ScheduleEntry[],
+      taken: { readonly removals?: readonly string[]; readonly answered?: readonly string[] } = {},
+      beside: readonly ScheduleEntry[] = []
+    ) =>
+      found({
+        schedule: [
+          start("p1"),
+          ...beside,
+          act("follow", "p1", 0, [T]),
+          {
+            kind: "removal",
+            process: "p1",
+            topics: [T],
+            at: 0,
+            calls: 1,
+            message: { eventId: "removal-1", topics: [T], storedAt: 0 },
+          },
+          ...next,
+        ],
+        log: [call(0, "p1", "subscribe", [T])],
+        row: { topics: [AGENT, T] },
+        durable: { state: { topics: [T] }, removals: taken.removals ?? [] },
+        mail: { frames: [], cards: [], answered: taken.answered ?? [] },
+        drained: false,
+      });
+    const OWED = [["settles-what-was-sent", T]];
+    const ended = [crash("p1")];
+    expect({
+      waits: owed(ended),
+      nextOneEndedToo: owed([...ended, start("p2"), crash("p2")]),
+      besideOneThatWasNotGivenIt: owed(ended, {}, [start("p2")]),
+      running: owed([]),
+      saved: owed(ended, { removals: ["removal-1"] }),
+      answered: owed(ended, { answered: ["removal-1"] }),
+      anotherAnswered: owed(ended, { removals: ["removal-0"], answered: ["removal-2"] }),
+      passedOverByTheNextStart: owed([...ended, start("p2")]),
+    }).toEqual({
+      waits: [],
+      nextOneEndedToo: [],
+      besideOneThatWasNotGivenIt: [],
+      running: OWED,
+      saved: OWED,
+      answered: OWED,
+      anotherAnswered: [],
+      passedOverByTheNextStart: OWED,
     });
   });
 

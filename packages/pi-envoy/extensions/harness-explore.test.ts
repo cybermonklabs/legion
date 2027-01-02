@@ -6,7 +6,9 @@ import {
   explore,
   type HostView,
   judge,
+  LATE_CALL_STAYS,
   type MailView,
+  OTHER_END_UNSEEN,
   playSteps,
   recordStep,
   removable,
@@ -58,6 +60,8 @@ const MOST_STARTED = 3;
 const STALE_BY_MS = 10 * 60_000;
 
 const LAG_MS = 1_500;
+
+const STEP_MS = 1;
 
 const TEAM = "notifications.team.explore";
 
@@ -138,6 +142,8 @@ function openRun(run: number): ExploreRun {
   const live = () =>
     [...hosts.values()].filter((host) => host.process.alive() && !stopping.has(host.process.name));
 
+  const elapse = () => scheduler.advance(STEP_MS);
+
   const inject = async ({ process }: PiHost, what: string, work: () => Promise<unknown>) => {
     steps += 1;
     await scheduler.inject(`${process.name}:${what}#${steps}`, work);
@@ -164,6 +170,13 @@ function openRun(run: number): ExploreRun {
       if (shown) cards.push({ eventID, after: schedule.length });
     }
   };
+
+  const answered = (): string[] =>
+    [...hosts.values()].flatMap(({ process: { nats } }) =>
+      nats.published
+        .filter(({ data }) => data === "done")
+        .map(({ subject }) => subject.slice("_INBOX.".length))
+    );
 
   const startProcess = async (controller: boolean): Promise<void> => {
     started += 1;
@@ -266,8 +279,10 @@ function openRun(run: number): ExploreRun {
 
   const removalBetweenFollows = async (host: PiHost): Promise<void> => {
     await act(host, "follow", ISSUE, "hold");
+    await elapse();
     await removal(host, false);
     await takeEveryFrame(scheduler, host);
+    await elapse();
     await act(host, "follow", ISSUE, undefined);
   };
 
@@ -338,6 +353,7 @@ function openRun(run: number): ExploreRun {
         .map(({ id }) => id),
     ],
     play: async (id) => {
+      if (!SCHEDULER_CHOICE.test(id)) await elapse();
       if (id === "start" || id === "start:controller") return await startProcess(id !== "start");
       const [name = "", verb, topic, mode] = id.split(":");
       if (SCHEDULER_CHOICE.test(id)) {
@@ -392,8 +408,14 @@ function openRun(run: number): ExploreRun {
         log: model.log(),
         row: model.row(sessionID),
         hosts: views,
-        durable: { state, saves: savedListsIn(entries), consumer: position },
-        mail: { frames: [...frames], cards: [...cards] },
+        durable: {
+          state,
+          saves: savedListsIn(entries),
+          removals: takenRemovalsIn(entries),
+          consumer: position,
+        },
+        mail: { frames: [...frames], cards: [...cards], answered: answered() },
+        limits: [LATE_CALL_STAYS, OTHER_END_UNSEEN],
         quiet,
         drained,
       };
@@ -503,7 +525,7 @@ describe("the explorer over Pi hosts in simulated processes", () => {
 
   test("a topic that is followed a second time stays where a removal stored between the two follows comes after a move and a clock set back twice", async () => {
     const steps = [
-      "advance:4000",
+      "advance:",
       "p1:follow:issue",
       "p1:visit",
       "lag:p1:-500",
@@ -511,6 +533,41 @@ describe("the explorer over Pi hosts in simulated processes", () => {
       "p1:dispatch-removal",
     ];
     expect(await playSteps(await opening(1), steps)).toEqual([]);
+  });
+
+  test("a topic that a second process followed stays once the first one comes back to the session, since it reads the transcript again", async () => {
+    const steps = ["start", "p2:follow:github", "kill:p2", "p1:visit"];
+    expect(await playSteps(await opening(1), steps)).toEqual([]);
+  });
+
+  test("a person's removal that no process has taken waits for the next one, also where its process is killed before that", async () => {
+    const steps = ["p1:reconnect", "p1:dispatch-removal", "kill:p1"];
+    for (const next of [[], ["start"]]) {
+      expect(await playSteps(await opening(1), [...steps, ...next])).toEqual([]);
+    }
+  });
+
+  test("a topic that the call of a killed process puts back after the next process left it is a limit that the guide names", async () => {
+    const steps = ["p1:follow:team:hold", "kill:p1", "start", "p2:unfollow:issue"];
+    expect(await playSteps(await opening(1), steps)).toEqual([]);
+  });
+
+  test("a topic that one process left by its own name, and the other one by its wide form without having read that, is a limit that the guide names", async () => {
+    const steps = ["p1:follow:base", "start", "p1:unfollow:base", "p2:unfollow:issue"];
+    expect(await playSteps(await opening(1), steps)).toEqual([]);
+  });
+
+  test("a topic that is asked for a second time keeps the time of its first follow after a restart", async () => {
+    const steps = [
+      "start",
+      "p1:follow:team",
+      "advance:",
+      "p1:follow:team",
+      "kill:p1",
+      "start",
+      "p2:mail",
+    ];
+    expect(await playSteps(openRun(1), steps)).toEqual([]);
   });
 
   test("a follow's answer without an error that names no topic as followed counts as left out", () => {

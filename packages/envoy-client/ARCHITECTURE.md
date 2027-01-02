@@ -339,6 +339,7 @@ Each host supplies the session identity, working directory and shell environment
   Only the newest 16 asks are kept (`ASKS_KEPT`), so after more of them a late message from before those is passed over.
   Oh My Pi reads only its own copy of the transcript and does not see that end, so it saves each repeat (`followAlways`): a topic that is still held stays as it is, and one that was left comes back with the time of its first follow.
   It saves that repeat after the list of the same call, so it leaves out each topic that was unfollowed since the follow was asked for.
+  Where another process left a topic by its own name, and this one has not come back to the session since, an unfollow of the wide form here leaves that topic followed.
 
 - A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
   The saved list then has the mark `rowTaken`, and from then on a topic that only the row holds is no follow: the start takes it out, because a late call can have put it there.
@@ -2018,6 +2019,7 @@ Run the suite through the package's `test` script, which sets the guard; the pac
 
 The tests of what a session follows run the real Pi and Claude hosts in simulated processes, against a model of the listener (`test/listener-model.ts`).
 One scheduler (`test/harness-scheduler.ts`) decides the order of each call, frame, timer and crash on virtual time, so a schedule plays the same way again.
+Each step of a person or an agent in the search of a host takes 1 ms, so a follow and its end never have the same time.
 The model follows the Go listener: a change to how the listener applies a subscribe, an unsubscribe or a role claim changes the model in the same pull request.
 A plugin can meet a listener of either age, so the model has both rules for an unfollow that names an ordinary topic.
 The newer listener applies it for 3.5 seconds after it arrived and not once its caller has hung up; the older one applies it for 12 seconds, also after a hang-up.
@@ -2034,8 +2036,15 @@ A Dispatch removal goes by its event id and never by its process.
 It may end a follow only where the follow was made at most 2 s after the removal was stored, the session had not saved the removal when the follow was asked for, and an unsubscribe of the topic came after the follow.
 A removal for which the first two hold also excuses a follow that the host left out, whichever of the two reached the session first.
 So a call that a host sends again for a removal it took before excuses nothing, whichever process sends it.
+A Dispatch removal is owed once the session has saved it or answered its message (`removals`, `answered`), and as long as a process runs that was given it.
+Where its process ended before that, the relay gives the message to the next process, so the judge asks for it only after that start.
+A host's search names the limits that its guides state (`limits`), each with its sentence, and the judge leaves out a find only where one of them covers it.
 The judge writes those 2 s itself and does not read the hosts' `FOLLOW_CLOCK_ALLOWANCE_MS`, so it finds a host that allows more.
-Neither host's search leaves out a loss, and new seeds of Claude Code's can still find one after a removal by Dispatch, so whoever runs it by hand compares a red order with that kind first.
+It holds the saved time of a follow to the follow from both sides: one that is too early shows a message from before the follow, and one that is too late passes over each message in between while the topic is still followed (`follow-keeps-its-time`).
+The second side counts from the first follow that still stands.
+It leaves out a topic that a later removal by Dispatch, an unsubscribe without an answer or an ask to another process may have ended since then, and a run in which a clock was set back.
+The search of Oh My Pi leaves out no loss, and Claude Code's only the one that its named limit covers.
+New seeds of Claude Code's can still find one after a removal by Dispatch, so whoever runs it by hand compares a red order with that kind first.
 `test/reference-host.test.ts` plants one fault at a time in a small host and names the row that fails for it.
 A `test.failing` row is a loss that a host still has.
 `HARNESS_EXPLORE_PRODUCT=1 bun test --timeout 800000 harness-explore` in the package of a host searches its schedules for more of them, which the suite does not do.

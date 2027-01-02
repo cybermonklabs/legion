@@ -32,6 +32,7 @@ _WORKSPACE_DATA = [
 ]
 
 _RUNTIME_READS = {
+    "ARCHITECTURE.md": "test/harness-invariants.test.ts",
     "bin/dispatch.ts": " ".join([
         "src/__tests__/ci-result-refusal-log.live.test.ts",
         "src/__tests__/ci-results.live.test.ts",

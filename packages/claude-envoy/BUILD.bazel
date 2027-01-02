@@ -539,7 +539,7 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS + _CHANNEL_LINK_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
     ),
-    data = _TEST_MAIN_DATA,
+    data = _TEST_MAIN_DATA + ["ARCHITECTURE.md"],
     env = {"LEGION_E2E": "1"},
     script = "test:main",
     tags = ["cpu:4"],
