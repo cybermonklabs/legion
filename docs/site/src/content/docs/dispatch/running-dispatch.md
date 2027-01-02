@@ -2234,7 +2234,7 @@ This version does none of the work that they finish, and reads what that work wr
    A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts, and one before `legion-envoy-v102.3.0` misses each follow and leave of a comment's thread that this version takes.
    Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take step 5 again.
 
-This version goes back to `legion-envoy-v102.3.0` with no step, and to nothing older: that needs the backup from before the upgrade.
+This version goes back to `legion-envoy-v107.0.0` with no step, and to nothing older: that needs the backup from before the upgrade.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 
@@ -2717,7 +2717,9 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v102.3.0` (`42f3fd732fbc`), the rollback floor, for two reasons ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)):
+Do not roll Dispatch back past `legion-envoy-v107.0.0` (`856ecea9a76b`), the rollback floor, for three reasons ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)):
+
+- A build before it holds no file of some migrations that this version's newest baseline covers.
 
 - A build without cybermonklabs/legion#20182 reads the follows of a comment's thread from `comment_thread_follows`, and this version stores them in `graph_tuples` alone.
 

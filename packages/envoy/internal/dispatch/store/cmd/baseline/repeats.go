@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"regexp"
@@ -18,7 +19,7 @@ const (
 	dumpStops  = "-- PostgreSQL database dump complete"
 )
 
-var writtenAnew = regexp.MustCompile(`(?i)^(?:set\s+local\s+check_function_bodies|update)\b`)
+var writtenAnew = regexp.MustCompile(`(?i)^(?:set\s+local\s+check_function_bodies|update|comment\s+on)\b`)
 
 func copiedStatements(baseline string, opened []string) []string {
 	var outside strings.Builder
@@ -84,13 +85,34 @@ func checkRepeats(log io.Writer, source []pgmigrate.Migration, baseline pgmigrat
 			continue
 		}
 		if file := namesFunctionsOf(newer, rightOf(statement)); file != "" {
-			_, _ = fmt.Fprintf(log, "prove: %s names the function of a REVOKE that %s holds and the new baseline does not: %s. This line is for the reviewer of the cut. Write it into %s now, because the commit of the cut takes that text\n",
+			_, _ = fmt.Fprintf(log, "prove: %s names the function of a REVOKE that %s holds and the new baseline does not: %s. This line is for the reviewer of a cut. If you make a cut, write it into %s before you commit, because the commit takes that text\n",
 				file, older.Name, strings.Join(strings.Fields(statement), " "), readsFile)
 			continue
 		}
-		findings = append(findings, finding{"coverage", fmt.Sprintf("the baseline does not repeat a statement of %s, the newest baseline of the source commit. If a later migration dropped its object, add the whole statement to retired, in the lists shipped of %s: %s", older.Name, choicesPath, statement)})
+		findings = append(findings, finding{"coverage", fmt.Sprintf("the baseline does not repeat a statement of %s, the newest baseline of the source commit. Add the whole statement to retired, in the lists shipped of %s, only if each object that it names is gone, or if the baseline or a newer migration of main holds it for each object that is left, with the name and the argument types that it has now: %s", older.Name, choicesPath, statement)})
 	}
 	return findings
+}
+
+func nameLeftOfRetired(ctx context.Context, log io.Writer, databaseURL string, source []pgmigrate.Migration, baseline pgmigrate.Migration, lists declarations) error {
+	older, ok := pgmigrate.NewestBaseline(source)
+	if !ok {
+		return nil
+	}
+	held := pgmigrate.Statements(baseline.SQL)
+	for _, statement := range copiedStatements(older.SQL, openedGrantees(baseline, lists.guards)) {
+		if slices.Contains(held, statement) || !slices.Contains(lists.retired, statement) || !isRevoke(statement) {
+			continue
+		}
+		line, err := lineForTheReviewer(ctx, databaseURL, "retired", older.Name, statement, filesBetween(source, older, baseline), held)
+		if err != nil {
+			return err
+		}
+		if line != "" {
+			_, _ = fmt.Fprintf(log, "prove: %s\n", line)
+		}
+	}
+	return nil
 }
 
 func filesBetween(source []pgmigrate.Migration, older, baseline pgmigrate.Migration) []pgmigrate.Migration {

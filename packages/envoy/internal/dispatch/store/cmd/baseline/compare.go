@@ -53,7 +53,7 @@ func migrationFailed(migrated error, what string) ([]finding, error) {
 	return []finding{{"migration", fmt.Sprintf("%s: %v", what, migrated)}}, nil
 }
 
-func checkKinds(ctx context.Context, labelled [][2]string, varying map[column][]key, found map[column]varyingKind) ([]finding, error) {
+func checkKinds(ctx context.Context, labelled [][2]string, end string, varying map[column][]key, found map[column]varyingKind) ([]finding, error) {
 	var findings []finding
 	for _, database := range labelled {
 		for _, c := range sortedColumns(varying) {
@@ -61,7 +61,7 @@ func checkKinds(ctx context.Context, labelled [][2]string, varying map[column][]
 			if !ok {
 				continue
 			}
-			held, err := checkKind(ctx, database[1], database[0], c, k, varying[c])
+			held, err := checkKind(ctx, database[1], database[0], end, c, k, varying[c])
 			if err != nil {
 				return nil, fmt.Errorf("%s in %s: %w", c, database[0], err)
 			}
@@ -80,7 +80,7 @@ func varyingAndKinds(ctx context.Context, log io.Writer, first, second string, m
 	cells := &varyingCells{}
 	return cells, []step{
 		{"varying", func() ([]finding, error) {
-			varying, problem, err := varyingColumns(ctx, first, second, atPlace)
+			varying, problem, err := varyingColumns(ctx, first, second)
 			if err != nil {
 				return nil, err
 			}
@@ -129,14 +129,16 @@ func catalogChecks(compare, use func() ([]finding, error)) []step {
 func compareHistory(ctx context.Context, log io.Writer, a1, a2, b, b2 string, migrated error, source []pgmigrate.Migration, baseline pgmigrate.Migration, lists declarations) (outcome, error) {
 	cells, kinds := varyingAndKinds(ctx, log, a1, a2, source)
 	steps := append([]step{
-		{"coverage", func() ([]finding, error) { return checkCoverage(log, source, baseline, lists), nil }},
+		{"coverage", func() ([]finding, error) {
+			return checkCoverage(log, source, baseline, lists), nameLeftOfRetired(ctx, log, a1, source, baseline, lists)
+		}},
 		{"migration", func() ([]finding, error) {
 			return migrationFailed(migrated, "this binary's runner did not migrate B over the source commit's files and the baseline")
 		}},
 	}, kinds...)
 	steps = append(steps,
 		step{"assertion", func() ([]finding, error) {
-			return checkKinds(ctx, [][2]string{{"A1", a1}, {"B", b}}, cells.varying, cells.found)
+			return checkKinds(ctx, [][2]string{{"A1", a1}, {"B", b}}, atTheCheck, cells.varying, cells.found)
 		}},
 		step{"rows", func() ([]finding, error) { return compareRows(ctx, "A1", a1, "B", b, cells.varying) }},
 		step{"schema", func() ([]finding, error) { return compareSchemas(ctx, log, "A1", a1, "B", b) }},
@@ -174,7 +176,7 @@ func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows
 	}, kinds...)
 	steps = append(steps,
 		step{"assertion", func() ([]finding, error) {
-			return checkKinds(ctx, [][2]string{{"C", c}, {"the fresh database", fresh1}}, cells.varying, cells.found)
+			return checkKinds(ctx, [][2]string{{"C", c}, {"the fresh database", fresh1}}, atTheCheck, cells.varying, cells.found)
 		}},
 		step{"rows", func() ([]finding, error) {
 			return compareRows(ctx, "the fresh database", fresh1, "C", c, cells.varying)

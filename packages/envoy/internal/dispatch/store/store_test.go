@@ -1546,8 +1546,8 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 }
 
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test
-// ends, carrying the newest baseline and the other shipped migrations numbered up to version, as a
-// clone of a template rather than by applying them again.
+// ends, carrying the shipped migrations numbered up to version, and the work of those that only a
+// baseline of this set still holds, as a clone of a template rather than by applying them again.
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
