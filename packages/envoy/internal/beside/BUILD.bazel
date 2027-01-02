@@ -39,6 +39,8 @@ go_test(
         "hub_test.go",
         "local_test.go",
         "mail_test.go",
+        "once_pod_test.go",
+        "once_test.go",
         "program_test.go",
         "rolemail_test.go",
         "submit_test.go",

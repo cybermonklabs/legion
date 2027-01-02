@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  envoy-agent gives the agent one copy of a notice that a sender names with a `once` member
+  in a payload that is a JSON object,
+  also when Envoy stores two copies of it after the sender's role changes holder.
+  A later copy with the same `once` from the same sender waits while the first copy is in flight,
+  is confirmed without being shown once the conversation has the first copy for good,
+  and is shown on its own when the first copy never goes in.
+  The mark that the agent has the first copy stays in the file of the message names,
+  so a restart of envoy-agent keeps it.
+time: 2027-01-02T08:09:19Z
+custom:
+  Issue: INFRA-6759

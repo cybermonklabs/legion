@@ -33,7 +33,8 @@ const gapText = "The notification stream no longer holds some messages published
 // MailConfig is what Mail needs of the program. Put takes a message for the conversation, and calls settled once
 // the conversation has it for good, or with the reason why it never goes in. Refused tells the agent that sent a
 // message why it never goes in, and answers false when the program ends before that. Reply answers a frame with one
-// of the bus.RelayReply words. Names is the file in which the names of the messages stay, or empty.
+// of the bus.RelayReply words. Names is the file in which the names of the messages stay, and the marks of the
+// messages that the conversation has, or empty.
 type MailConfig struct {
 	Session    string
 	Names      string
@@ -47,8 +48,11 @@ type MailConfig struct {
 }
 
 // Mail takes the messages that Envoy's listener sends to the agent's session, and confirms each one
-// only when the conversation has it. It keeps nothing on disk: the session's consumer in Envoy holds
-// every message that is not confirmed.
+// only when the conversation has it. The session's consumer in Envoy holds every message that is not
+// confirmed. A sender can name a message with a once member of its JSON payload, and then the agent
+// gets one copy of it from that sender: a later copy waits while the first is in flight, is confirmed
+// without being shown once the conversation has the first for good, also after a restart, and goes
+// in on its own when the first never does.
 type Mail struct {
 	cfg MailConfig
 
@@ -249,11 +253,11 @@ func (m *Mail) take(d *delivery, data []byte) {
 }
 
 func (m *Mail) settleOnce(d *delivery, id, refused string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if d.once == "" {
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	later := m.onces[d.once]
 	delete(m.onces, d.once)
 	if refused == "" {
