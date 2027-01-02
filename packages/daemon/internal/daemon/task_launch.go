@@ -813,12 +813,6 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	return fmt.Sprintf("task-%x", sum[:12])
 }
 
-func taskAttemptReportedBy(issue string, a dispatch.WorkflowAttempt, agent string) bool {
-	return a.Report != nil && slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
-		return taskLaunchAgent(issue, l) == agent && a.Report.Launch == l.Number
-	})
-}
-
 type selectedTaskWorker struct {
 	claim  claim.Token
 	launch store.SavedTaskLaunch
