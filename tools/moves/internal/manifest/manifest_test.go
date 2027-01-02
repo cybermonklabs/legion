@@ -59,6 +59,7 @@ func TestManifestSchemaAndOperations(t *testing.T) {
 	}
 
 	base := `"sources": ["a"], "destinations": ["b"], "writes": ["a/**", "b/**"]`
+	merge := `"sources": ["a"], "writes": ["a/**"]`
 	for _, tc := range []struct{ name, text, says string }{
 		{"unknown kind", `{"id": "20261201120000-x", "kind": "dir_move", ` + base + `}`, "kind"},
 		{"id of ten digits", `{"id": "2026120112-bad", "kind": "file_rename", ` + base + `}`, "id"},
@@ -72,6 +73,10 @@ func TestManifestSchemaAndOperations(t *testing.T) {
 		{"a path with a NUL byte", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["a"], "destinations": ["b\u0000c"], "writes": ["b/**"]}`, "destinations"},
 		{"a path out of the tree", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["../a"], "destinations": ["b"], "writes": ["b/**"]}`, "sources"},
 		{"an unknown field", `{"id": "20261201120000-x", "kind": "file_rename", "generated": ["x"], ` + base + `}`, "generated"},
+		{"folder moves on a file_rename", `{"id": "20261201120000-x", "kind": "file_rename", "moves": {"a": "b"}, ` + base + `}`, "moves is only accepted by module_merge"},
+		{"a folder move out of the tree", `{"id": "20261201120000-x", "kind": "module_merge", "module": "example.com/root", "moves": {"a": "../b"}, ` + merge + `}`, "moves"},
+		{"a folder that moves into itself", `{"id": "20261201120000-x", "kind": "module_merge", "module": "example.com/root", "moves": {"a/b": "a/b/c"}, ` + merge + `}`, "or under it"},
+		{"folder moves that overlap", `{"id": "20261201120000-x", "kind": "module_merge", "module": "example.com/root", "moves": {"a/b": "x", "a/b/c": "y"}, ` + merge + `}`, "overlap"},
 		{"a module_merge field miscased on a file_rename", `{"id": "20261201120000-x", "kind": "file_rename", "Module": "example.com/root", ` + base + `}`, `schema: unknown field "Module"`},
 		{"a miscased patches_base without patches", `{"id": "20261201120000-x", "kind": "file_rename", "PATCHES_BASE": "` + strings.Repeat("a", 40) + `", ` + base + `}`, `schema: unknown field "PATCHES_BASE"`},
 		{"a miscased known field", `{"id": "20261201120000-x", "Kind": "file_rename", ` + base + `}`, `schema: unknown field "Kind"`},
