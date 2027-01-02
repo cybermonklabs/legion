@@ -635,3 +635,38 @@ func TestAnHourTheStorePublishedAfterTheCutCountsNoWork(t *testing.T) {
 		})
 	}
 }
+
+// TestACompactionOutsideTheTiePeriodsStillCounts holds the compaction count to the window, as the
+// prototype's marker query reads it: a compaction of a tied session inside the window counts in
+// the row although it falls outside the tie's periods, and adds to no bucket of the session.
+func TestACompactionOutsideTheTiePeriodsStillCounts(t *testing.T) {
+	t.Parallel()
+	database, viewer := seedIssues(t, "DEMO-1")
+	w := activity.Window{From: window, To: window.Add(24 * hourSpan)}
+	ended := w.From.Add(2 * hourSpan)
+	st := &fakeStore{ties: []activity.SessionTie{{IssueKey: "DEMO-1", Host: testHostRef, SessionID: "one",
+		WorkerRole: "worker", FoundBy: "title", StartedAt: w.From, EndedAt: &ended, Version: 1,
+		Periods: []activity.Period{{From: w.From, To: ended}}}}}
+	views := &fakeViews{compactions: []SessionCompaction{
+		{HostRef: testHostRef, SessionID: "one", ID: "inside", At: w.From.Add(hourSpan), Batch: 1},
+		{HostRef: testHostRef, SessionID: "one", ID: "outside", At: w.From.Add(5 * hourSpan), Batch: 1},
+	}}
+	cut := w.To.Add(minute)
+	read := readFor(t, database, viewer, activity.Request{Project: "DEMO", Window: w,
+		By: activity.ByIssue, View: activity.ViewTimeline, Limit: 50}, st, cut)
+	page, err := Rows(views.certify([]SessionKey{{HostRef: testHostRef, SessionID: "one"}}, w.To))(t.Context(), read)
+	if err != nil {
+		t.Fatalf("read the rows: %v", err)
+	}
+	row := page.Items[0].Timeline
+	if row.Compactions == nil || *row.Compactions != 2 {
+		t.Errorf("the compactions: got %v, want 2", value(row.Compactions))
+	}
+	var inBuckets int
+	for _, bucket := range row.Activity {
+		inBuckets += bucket.Compactions
+	}
+	if inBuckets != 1 {
+		t.Errorf("the compactions in buckets: got %d, want 1", inBuckets)
+	}
+}

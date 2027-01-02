@@ -483,7 +483,8 @@ func (f *facts) workGaps(s sessionMeasure) []string {
 // addActivity counts the session in each bucket that holds one of its recorded instants inside
 // its periods: the first and the last record of each minute, as the prototype's activity points
 // are, and each compaction, which also adds to the bucket's compactions. A session counts once
-// in a bucket.
+// in a bucket. The session's compactions are every one inside the window, as the prototype's
+// marker query reads them, also one outside its periods.
 func (f *facts) addActivity(s *sessionMeasure) {
 	mark := func(at time.Time) (int, bool) {
 		if !periodsHold(s.periods, at) {
@@ -511,9 +512,12 @@ func (f *facts) addActivity(s *sessionMeasure) {
 			continue
 		}
 		seen[c.ID] = true
+		if _, inside := activity.TimelineBucketOf(f.window, c.At); !inside {
+			continue
+		}
+		s.compact = append(s.compact, c)
 		if bucket, held := mark(c.At); held {
 			s.buckets[bucket].Compactions++
-			s.compact = append(s.compact, c)
 		}
 	}
 }
