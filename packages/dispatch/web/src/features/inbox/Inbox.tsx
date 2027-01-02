@@ -17,7 +17,7 @@ import {
   askThreadQuery,
   inboxKey,
   inboxThreadsKey,
-  threadMutedQuery,
+  mutedQuery,
   whoAmIQuery,
 } from "../../api/queries";
 import { useWithdrawnItems } from "../../api/withdrawn-items";
@@ -174,7 +174,7 @@ import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./Thread
 import { usePeopleRead } from "./use-people-read";
 import { AskSnoozeContext } from "./useAskSnooze";
 import { useInboxAsks } from "./useInboxAsks";
-import { dismissRow, type InboxDismissRow, offersMute } from "./useInboxDismiss";
+import { dismissRow, type InboxDismissRow, muteMarkOf, offersMute } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
 import { useLeavingNames } from "./useLeavingNames";
@@ -1120,10 +1120,10 @@ function InboxBody({
       : presented.current.flatMap(({ row }) => {
           if (row.kind !== "thread" || !offersMute(row.thread)) return [];
           const id = rowId(row);
-          return inInbox(id) || dismissedHere(id) ? [] : [{ id, threadId: row.thread.thread_id }];
+          return inInbox(id) || dismissedHere(id) ? [] : [{ id, mark: muteMarkOf(row.thread) }];
         });
   const muteStatuses = useQueries({
-    queries: absentThreads.map(({ threadId }) => threadMutedQuery(threadId)),
+    queries: absentThreads.map(({ mark }) => mutedQuery(mark)),
   });
   const mutedAway = new Set(
     absentThreads.flatMap(({ id }, at) => {

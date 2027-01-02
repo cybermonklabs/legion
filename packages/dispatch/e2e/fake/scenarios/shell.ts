@@ -1,6 +1,7 @@
 import type { Actor } from "@legion/contracts";
 import { directPost, worldConversations } from "../endpoints/agent-messages";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
+import { conversationMarkEndpoints } from "../endpoints/conversation-marks";
 import { issueEndpoints } from "../endpoints/issues";
 import { searchResults } from "../endpoints/search";
 import { shellEndpoints } from "../endpoints/shell";
@@ -81,6 +82,7 @@ export function shellScenario(): Scenario {
       ...agentEndpoints,
       agentStates,
       worldConversations,
+      ...conversationMarkEndpoints,
       searchResults,
     ],
     start: "/",

@@ -759,10 +759,29 @@ export function threadMuteRequest(threadId: string, version: number) {
   );
 }
 
-export function isThreadMute(request: { readonly body?: unknown; readonly path: string }): boolean {
+export interface MuteMark {
+  readonly id: string;
+  readonly kind: "message" | "thread";
+}
+
+export function conversationMuteRequest(
+  root: string,
+  seen: { readonly newest_reply: string; readonly unread_replies: readonly string[] }
+) {
+  return writeRequest(
+    "patch",
+    `${marksPrefix}{kind}/{id}`,
+    { id: root, kind: "message" },
+    { muted: true, newest_reply: seen.newest_reply, unread_replies: [...seen.unread_replies] }
+  );
+}
+
+const muteMarks = [`${marksPrefix}thread/`, `${marksPrefix}message/`];
+
+export function isMute(request: { readonly body?: unknown; readonly path: string }): boolean {
   const { body } = request;
   return (
-    request.path.startsWith(`${marksPrefix}thread/`) &&
+    muteMarks.some((prefix) => request.path.startsWith(prefix)) &&
     typeof body === "object" &&
     body !== null &&
     "muted" in body &&
@@ -2212,10 +2231,8 @@ export class DispatchApiClient {
     return this.read("/api/v1/me/replies", {}, { ...page, kind: page.kind?.join(",") }, { signal });
   }
 
-  getThreadMark(threadId: string, signal: AbortSignal) {
-    return this.get(`${marksPrefix}{kind}/{id}`, { id: threadId, kind: "thread" }, undefined, {
-      signal,
-    });
+  getMuteMark(mark: MuteMark, signal: AbortSignal) {
+    return this.get(`${marksPrefix}{kind}/{id}`, mark, undefined, { signal });
   }
 
   async markThreadRead(threadId: string, readThrough: string, bounds: WriteBounds): Promise<void> {

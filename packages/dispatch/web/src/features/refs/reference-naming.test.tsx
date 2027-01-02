@@ -17,6 +17,7 @@ import { ApiError, api } from "../../api/client";
 import { DismissControl, MuteControl, RowDismissContext } from "../inbox/DismissControl";
 import { AskMoreMenu } from "../inbox/head-more";
 import { ThreadTitle } from "../inbox/ThreadTitle";
+import { agentRow } from "../threads/replies-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
 import { partyLink } from "./party-mention";
@@ -977,6 +978,33 @@ test("a #id in an Inbox thread subject projects as its question where the row na
       await screen.findByRole("menuitem", { name: "Mute: Decide Ship it? now" })
     ).toBeInTheDocument();
     expect(view.getByTestId("line").textContent).toBe("Decide #q2 now");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an Agent conversation's Mute has the one resolved line as its name in the head and in More", async () => {
+  const thread = agentRow("a1", { muted: false, subject: "## Watch **the build**, then stop" });
+  const view = draw(
+    <RowDismissContext.Provider value={{ dismiss: () => {}, pending: new Map(), show: "inbox" }}>
+      <MuteControl thread={thread} />
+      <AskMoreMenu
+        label="Watch"
+        mute={thread}
+        namesQuestion={false}
+        openPage={undefined}
+        reference={undefined}
+        sessionAuthor={undefined}
+      />
+    </RowDismissContext.Provider>
+  );
+  try {
+    const button = await view.findByRole("button", { name: "Mute: Watch the build, then stop" });
+    await userEvent.setup().click(view.getByRole("button", { name: "More" }));
+    const named = button.getAttribute("aria-label");
+    expect(named).toBe("Mute: Watch the build, then stop");
+    expect(await screen.findByRole("menuitem", { name: named ?? "" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /\*\*|##/u })).toBeNull();
   } finally {
     view.unmount();
   }

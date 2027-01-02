@@ -16,6 +16,7 @@ import {
   dismissInbox,
   listMyReplies,
   patchIssue,
+  replyToMessageDelivery,
 } from "./api";
 import { isDismissedPage } from "./dismissed-seed";
 import { row } from "./dismissed-view";
@@ -43,6 +44,7 @@ import {
   seedAgentThread,
   seedBulkReplyThreads,
   seedCommentThread,
+  sessionActor,
   THREAD_SESSION,
   unreadThreadRows,
 } from "./inbox-threads";
@@ -57,8 +59,10 @@ import { asUser } from "./users";
 const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
 const DISMISS_ROUTE = `**${DISMISS_PATH}`;
 const MARK_PATH = "/api/v2/me/marks/thread/";
+const MESSAGE_MARK_PATH = "/api/v2/me/marks/message/";
 
 const REPLY_SUBJECT = "How far back does a replay go?";
+const AGENT_SUBJECT = "What is the rollout status?";
 
 interface Seeded {
   readonly agent: string;
@@ -76,7 +80,7 @@ async function seedInbox(): Promise<Seeded> {
   const issue = await createIssue({ project: "CORE", title: "Replay budget" });
   await patchIssue(issue.key, { priority: 2 });
   const reply = await seedCommentThread(issue.key, REPLY_SUBJECT, "One hour, then it gives up.");
-  const agent = await seedAgentThread({ body: "What is the rollout status?", replies: ["Green."] });
+  const agent = await seedAgentThread({ body: AGENT_SUBJECT, replies: ["Green."] });
   expect(await unreadThreadRows()).toBe(1);
   return { agent, ask: ask.id, issueKey: issue.key, reply };
 }
@@ -290,6 +294,81 @@ test("a muted thread stays out of the Inbox until Move to Inbox @phone", async (
       { body: "Three hours from tomorrow.", reply_to: seeded.reply },
       asSession()
     );
+    await expect(thread.locator("[aria-label='Unread']")).toHaveCount(1);
+    await expectInboxCount(page, 3);
+  } finally {
+    await alice.close();
+  }
+});
+
+async function agentReply(root: string, body: string): Promise<void> {
+  await replyToMessageDelivery(root, { attempt: 1, body }, sessionActor(), { followUp: true });
+}
+
+// SLOW(>=2s): Mute, a late agent reply, Done after a reload and Move to Inbox run against the real server.
+test("a muted Agent conversation stays out of the Inbox while its agent replies, until Move to Inbox @phone", async ({
+  browser,
+  isMobile,
+}) => {
+  const seeded = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = isMobile ? await alice.newPage() : await inboxPage(alice);
+    if (!isMobile) await page.setViewportSize({ height: 900, width: 1440 });
+    if (isMobile) {
+      await page.setViewportSize({ height: 844, width: 390 });
+      await holdReadMarks(page);
+      await page.goto("/");
+    }
+    const id = agentRowId(seeded.agent);
+    const thread = row(page, id);
+    await expect(thread).toBeVisible();
+    await expectInboxCount(page, 3);
+    const seen = await seenReplies();
+    const markPath = `${MESSAGE_MARK_PATH}${seeded.agent}`;
+    const posted = watchWrites(page, "PATCH", markPath);
+    const sent = page.waitForRequest(
+      (request) => request.method() === "PATCH" && new URL(request.url()).pathname === markPath
+    );
+    await selectRow(page, id);
+    const mute = await cardMute(
+      await headControls(page),
+      isMobile ? "More" : "head",
+      `Mute: ${AGENT_SUBJECT}`
+    );
+    await mute.click();
+    await page.mouse.move(0, 0);
+    expect((await sent).postDataJSON()).toEqual({ muted: true, ...seen[id] });
+    await expect.poll(dismissedThreads).toBe(1);
+    expect(distinctKeys(posted)).toEqual([expect.any(String)]);
+
+    await agentReply(seeded.agent, "Still green.");
+    await page.goto("/?show=done");
+    await expect(thread.getByText("Muted", { exact: true })).toBeVisible();
+    if (isMobile) {
+      await page.getByRole("button", { name: "Open navigation" }).click();
+      await expectSidebarInboxCount(page, 2);
+      await page.getByRole("button", { name: "Close navigation" }).click();
+    } else {
+      await expectInboxCount(page, 2);
+    }
+    const { rows } = await listMyReplies({ kind: ["agent"], state: "dismissed" });
+    expect(rows).toEqual([
+      expect.objectContaining({
+        thread_id: seeded.agent,
+        muted: true,
+        unread: false,
+        unread_count: 0,
+        reply: expect.objectContaining({ first_line: "Still green." }),
+      }),
+    ]);
+    await thread.getByRole("button", { name: `Move to Inbox: ${AGENT_SUBJECT}` }).click();
+    await page.mouse.move(0, 0);
+    await expect.poll(dismissedThreads).toBe(0);
+    await page.goto("/");
+    await expect(thread).toBeVisible();
+    await expect(thread.getByText("Muted", { exact: true })).toHaveCount(0);
+    await agentReply(seeded.agent, "Rolled out.");
     await expect(thread.locator("[aria-label='Unread']")).toHaveCount(1);
     await expectInboxCount(page, 3);
   } finally {

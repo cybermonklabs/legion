@@ -38,6 +38,7 @@ import {
   apiErrorCodeIn,
   isFinalGitHubProxyError,
   isReadRefusal,
+  type MuteMark,
   type MyInboxRead,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
@@ -574,10 +575,10 @@ export const myRepliesOwnerQuery = (
     queryFn: () => api.listMyReplies({ ...owner, limit: 200 }),
   });
 
-export const threadMutedQuery = (threadId: string) =>
+export const mutedQuery = (mark: MuteMark) =>
   queryOptions({
-    queryKey: [...myRepliesKey, "thread-muted", threadId],
-    queryFn: async ({ signal }) => (await api.getThreadMark(threadId, signal)).muted === true,
+    queryKey: [...myRepliesKey, "muted", mark.kind, mark.id],
+    queryFn: async ({ signal }) => (await api.getMuteMark(mark, signal)).muted === true,
     staleTime: 0,
   });
 

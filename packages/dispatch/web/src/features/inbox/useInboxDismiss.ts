@@ -12,9 +12,11 @@ import type { MarkV2, MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import {
+  conversationMuteRequest,
   inboxDismissByTypeRequest,
   inboxDismissRequest,
-  isThreadMute,
+  isMute,
+  type MuteMark,
   threadMuteRequest,
 } from "../../api/client";
 import { withUnreadTaken } from "../../api/inbox-one-read";
@@ -65,20 +67,29 @@ export function dismissRow(row: InboxListRow): InboxDismissRow | undefined {
 }
 
 export function offersMute(thread: MyReplyRow): boolean {
+  const { id } = dismissThreadRow(thread);
   return (
     thread.muted === false &&
-    dismissThreadRow(thread).id.startsWith(INBOX_DISMISS_ROW_PREFIXES.reply)
+    (id.startsWith(INBOX_DISMISS_ROW_PREFIXES.reply) ||
+      id.startsWith(INBOX_DISMISS_ROW_PREFIXES.agent))
   );
 }
 
-function muteTargetOf(
-  rows: readonly InboxDismissRow[]
-): { readonly thread: string; readonly version: number } | undefined {
+export function muteMarkOf(thread: MyReplyRow): MuteMark {
+  return { id: thread.thread_id, kind: thread.kind === "agent" ? "message" : "thread" };
+}
+
+function muteRequestOf(rows: readonly InboxDismissRow[]) {
   const [row] = rows;
-  if (rows.length !== 1 || row === undefined || !("version" in row.seen)) return undefined;
-  const prefix = INBOX_DISMISS_ROW_PREFIXES.reply;
-  if (!row.id.startsWith(prefix)) return undefined;
-  return { thread: row.id.slice(prefix.length), version: row.seen.version };
+  if (rows.length !== 1 || row === undefined) return undefined;
+  const { agent, reply } = INBOX_DISMISS_ROW_PREFIXES;
+  if ("version" in row.seen && row.id.startsWith(reply)) {
+    return threadMuteRequest(row.id.slice(reply.length), row.seen.version);
+  }
+  if ("newest_reply" in row.seen && row.id.startsWith(agent)) {
+    return conversationMuteRequest(row.id.slice(agent.length), row.seen);
+  }
+  return undefined;
 }
 
 export type InboxDismissInput =
@@ -371,9 +382,9 @@ export function useInboxDismiss({
     },
     request: (input) => {
       if (muting(input)) {
-        const target = muteTargetOf(input.rows);
-        if (target === undefined) throw new Error("A mute names one issue thread.");
-        return threadMuteRequest(target.thread, target.version);
+        const request = muteRequestOf(input.rows);
+        if (request === undefined) throw new Error("A mute names one thread.");
+        return request;
       }
       const body = inboxDismissBody(input);
       return body.type === undefined ? inboxDismissRequest(body) : inboxDismissByTypeRequest(body);
@@ -396,7 +407,7 @@ export function useInboxDismiss({
             discard: kept.discard,
             note: expiredMute
               ? EXPIRED_MUTE_NOTE
-              : isThreadMute(kept)
+              : isMute(kept)
                 ? keptNote(kept, MUTE_WHAT, DISMISS_MADE)
                 : dismissKeptText(keptBody, kept),
             retry: expiredMute ? undefined : kept.retry,
@@ -406,7 +417,7 @@ export function useInboxDismiss({
     submit: (input) => {
       if ("rows" in input) {
         if (!canSubmitRows(input.rows)) return;
-        if (muting(input) && muteTargetOf(input.rows) === undefined) return;
+        if (muting(input) && muteRequestOf(input.rows) === undefined) return;
         const press: PendingDismiss = muting(input)
           ? { action: "mute", takesRow: !input.fromDismissed }
           : { action: input.restore === true ? "restore" : "dismiss", takesRow: true };

@@ -15,9 +15,9 @@ import {
   goesUnderKey,
   isKeyCommitted,
   isKeyInFlight,
+  isMute,
   isNotOfferedYet,
   isPreconditionFailed,
-  isThreadMute,
   isUnauthorized,
   NetworkError,
   RequestTimeoutError,
@@ -116,7 +116,7 @@ export function isExpiredMute(
   request: { readonly body?: unknown; readonly path: string } | null | undefined,
   refusal: unknown
 ): boolean {
-  return request != null && isThreadMute(request) && refusal instanceof SendExpiredError;
+  return request != null && isMute(request) && refusal instanceof SendExpiredError;
 }
 
 export class WriteBoundError extends SendStoppedError {

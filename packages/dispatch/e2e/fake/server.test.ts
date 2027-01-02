@@ -689,6 +689,7 @@ test("the conversation with an agent is unread until the world holds its read ma
   expect(read.counts).toMatchObject({ by_type: { question: 3 }, threads_unread: 3 });
   expect(Object.keys(unread.thread ?? {}).sort()).toEqual([
     "kind",
+    "muted",
     "priority_from",
     "question_document",
     "ref",
@@ -706,6 +707,114 @@ test("the conversation with an agent is unread until the world holds its read ma
   const { first_line_tree, ...drawnLine } = drawnReply;
   expect({ ...drawnRow, reply: drawnLine }).toEqual(unread.thread ?? { reply: {} });
   expect([subject_tree, first_line_tree]).toEqual([tree(held.message.body), tree(reply.body)]);
+});
+
+test("the shell scenario mutes its conversation with an agent, shows it muted in Done, and Move to Inbox restores it, with the answers the server sends", async () => {
+  const scenario = shellScenario();
+  const [held] = scenario.world.conversations;
+  const reply = held?.replies.at(-1);
+  if (held === undefined || reply === undefined) {
+    throw new Error("the shell scenario holds no conversation with a reply");
+  }
+  const older = {
+    ...reply,
+    body: "The draft is half done.",
+    created_at: new Date(Date.parse(reply.created_at) - 30_000).toISOString(),
+    id: "019a2c01-0000-7000-8000-000000000143",
+  };
+  const running = fake(scenario.endpoints, {
+    ...scenario.world,
+    conversations: [{ ...held, readThrough: null, replies: [older, reply] }],
+  });
+  const root = held.message.id;
+  const row = `agent:${root}`;
+  const drawn = { newest_reply: reply.id, unread_replies: [older.id, reply.id] };
+  type Row = {
+    dismissed_at?: string;
+    kind: string;
+    muted?: boolean;
+    thread_id: string;
+    unread: boolean;
+  };
+  type Mark = Record<string, unknown> & {
+    dismissed_at?: string;
+    write_recipients?: { event_ids: number[] };
+  };
+  const json = async (response: Response | Promise<Response>) => (await response).json();
+  const rows = async (state: string) => {
+    const url = `${running.url}/api/v1/me/replies?kind=reply,agent&state=${state}`;
+    const page = (await json(fetch(url))) as { rows: Row[] };
+    return page.rows.filter(({ kind }) => kind === "agent");
+  };
+  const inbox = async () => {
+    const page = (await json(fetch(`${running.url}/api/v2/me/inbox`))) as {
+      items: { thread: Row; type: string }[];
+    };
+    return page.items.filter(({ thread }) => thread.kind === "agent");
+  };
+  const mark = async () =>
+    (await json(fetch(`${running.url}/api/v2/me/marks/message/${root}`))) as Mark;
+  const send = (method: string, path: string, body: unknown) =>
+    write(running, path, {
+      body: JSON.stringify(body),
+      headers: { "content-type": "application/json" },
+      method,
+    });
+  const mute = (body: unknown) => send("PATCH", `/api/v2/me/marks/message/${root}`, body);
+  const dismiss = (body: unknown) => send("POST", "/api/v1/me/inbox/dismiss", body);
+
+  const before = await mark();
+  const unread = await inbox();
+  const stale = (await json(
+    mute({ muted: true, newest_reply: older.id, unread_replies: [older.id] })
+  )) as Mark;
+  const muted = (await json(mute({ muted: true, ...drawn }))) as Mark;
+  const again = (await json(
+    mute({ muted: true, newest_reply: reply.id, unread_replies: [] })
+  )) as Mark;
+  const whileMuted = await inbox();
+  const done = await rows("dismissed");
+  const restored = await json(dismiss({ restore: true, threads: [row] }));
+  const afterRestore = await mark();
+  const back = await inbox();
+  const dismissed = await json(
+    dismiss({
+      seen_replies: { [row]: { newest_reply: reply.id, unread_replies: [] } },
+      threads: [row],
+    })
+  );
+  const plainDone = await rows("dismissed");
+  const unmute = await mute({ muted: false });
+  const threadMark = await fetch(`${running.url}/api/v2/me/marks/thread/${root}`);
+
+  const none = { event_ids: [], items: [], known: true };
+  expect(before).toEqual({ dismissed: false, id: root, kind: "message", muted: false });
+  expect(unread.map(({ thread }) => [thread.unread, thread.muted])).toEqual([[true, false]]);
+  expect(stale).toEqual({ ...before, write_recipients: none });
+  expect(muted).toMatchObject({ dismissed: true, id: root, kind: "message", muted: true });
+  expect(muted.write_recipients?.event_ids).toHaveLength(1);
+  expect(again).toEqual({ ...muted, write_recipients: none });
+  expect(whileMuted).toEqual([]);
+  expect(done).toMatchObject([
+    { dismissed_at: muted.dismissed_at, muted: true, thread_id: root, unread: false },
+  ]);
+  expect(restored).toMatchObject({ dismissed: 1 });
+  expect(afterRestore).toEqual(before);
+  expect(
+    back.map(({ thread, type }) => [type, thread.muted, thread.unread, "dismissed_at" in thread])
+  ).toEqual([["thread", false, false, false]]);
+  expect(dismissed).toMatchObject({ dismissed: 1 });
+  expect(plainDone).toMatchObject([{ muted: false, thread_id: root, unread: false }]);
+  expect([unmute.status, threadMark.status]).toEqual([501, 501]);
+  expect(await json(fetch(`${running.url}/__fake/report`))).toEqual({
+    checked: 12,
+    hidden: [],
+    offContract: [],
+    unanswered: [
+      `PATCH /api/v2/me/marks/message/${root}: the fake writes a message mark only to mute: muted true`,
+      `GET /api/v2/me/marks/thread/${root}: the fake keeps the marks of conversations with agents, not thread`,
+    ],
+  });
 });
 
 test("the shell scenario's Inbox gives each item its issue's labels and the conversation with an agent none, answers Everyone as it answers the reader's own, and leaves one person unanswered", async () => {

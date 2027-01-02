@@ -29,6 +29,7 @@ import {
   type World,
 } from "../world";
 import { agentStates } from "./agents";
+import { conversationMark } from "./conversation-marks";
 
 export function tree(text: string) {
   return { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
@@ -164,7 +165,7 @@ function row(
 
 export function unreadReplies(world: World, conversation: AgentConversation): DirectPost[] {
   const login = canonicalLogin(world.signedInAs.login);
-  const through = conversation.readThrough;
+  const through = conversationMark(world, conversation).readThrough;
   return conversation.replies.filter(
     ({ author, created_at: at }) =>
       !isOwnWrite(author, login) && (through === null || compareTimestamps(at, through) > 0)
@@ -182,8 +183,11 @@ function agentRow(
   const name = world.agentSessions.find((session) => session.session_id === id)?.title ?? id;
   const firstLine = previewLine(last.body);
   const unread = unreadReplies(world, conversation);
+  const { dismissedAt, muted } = conversationMark(world, conversation);
   return {
+    ...(dismissedAt === null ? {} : { dismissed_at: dismissedAt }),
     kind: "agent",
+    muted,
     priority_from: null,
     question_document: null,
     ref: `/agents/${id}/live`,
@@ -223,15 +227,27 @@ function inboxThreads(world: World, trees: boolean, issue?: string): InboxThread
         ? []
         : [{ labels: thread.issue.labels ?? [], row: found, type: "question" }];
     });
-  const agents = (issue === undefined ? world.conversations : []).flatMap(
-    (conversation): InboxThread[] => {
+  const agents = (issue === undefined ? world.conversations : [])
+    .filter((conversation) => conversationMark(world, conversation).dismissedAt === null)
+    .flatMap((conversation): InboxThread[] => {
       const found = agentRow(world, conversation, trees);
       return found === undefined ? [] : [{ labels: [], row: found, type: "thread" }];
-    }
-  );
+    });
   return [...asks, ...agents].sort((left, right) =>
     compareTimestamps(right.row.reply.created_at, left.row.reply.created_at)
   );
+}
+
+function dismissedRows(world: World, trees: boolean, issue?: string): ThreadRow[] {
+  return (issue === undefined ? world.conversations : [])
+    .flatMap((conversation) => {
+      const at = conversationMark(world, conversation).dismissedAt;
+      if (at === null) return [];
+      const found = agentRow(world, conversation, trees);
+      return found === undefined ? [] : [{ at, row: found }];
+    })
+    .sort((left, right) => compareTimestamps(right.at, left.at))
+    .map(({ row }) => row);
 }
 
 export const myReplies = getEndpoint(
@@ -242,8 +258,10 @@ export const myReplies = getEndpoint(
       throw new UnmodelledQuery(`unknown reply kind: ${kinds.join(",")}`);
     }
     const state = singleQuery(ask, "state") ?? "unread";
-    if (state !== "unread" && state !== "inbox") {
-      throw new UnmodelledQuery(`expected state=unread or state=inbox, got ${state}`);
+    if (state !== "unread" && state !== "inbox" && state !== "dismissed") {
+      throw new UnmodelledQuery(
+        `expected state=unread, state=inbox or state=dismissed, got ${state}`
+      );
     }
     const rawLimit = singleQuery(ask, "limit");
     const limit = rawLimit === undefined ? 0 : Number(rawLimit);
@@ -251,10 +269,14 @@ export const myReplies = getEndpoint(
       throw new UnmodelledQuery(`invalid reply limit: ${rawLimit}`);
     }
     const issue = singleQuery(ask, "issue");
-    const rows = inboxThreads(world, asksForTrees(ask), issue)
-      .map(({ row }) => row)
+    const trees = asksForTrees(ask);
+    const rows = (
+      state === "dismissed"
+        ? dismissedRows(world, trees, issue)
+        : inboxThreads(world, trees, issue).map(({ row }) => row)
+    )
       .filter((row) => kinds.includes(row.kind === "agent" ? "agent" : "reply"))
-      .filter((row) => state === "inbox" || row.unread);
+      .filter((row) => state !== "unread" || row.unread);
     return {
       as_of: world.at,
       limit,

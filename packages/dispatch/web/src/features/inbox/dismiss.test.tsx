@@ -555,22 +555,29 @@ test("a row a refused dismiss put back is the reader's hand's again, held under 
 });
 
 test.each([
-  ["answered ask", replyRow("ask-1", { ask_type: "question", kind: "ask", muted: false })],
-  ["comment", replyRow("c1", { muted: false })],
-  ["issue message", replyRow("m1", { kind: "message", muted: false })],
+  [
+    "answered ask",
+    replyRow("ask-1", { ask_type: "question", kind: "ask", muted: false }),
+    "thread",
+  ],
+  ["comment", replyRow("c1", { muted: false }), "thread"],
+  ["issue message", replyRow("m1", { kind: "message", muted: false }), "thread"],
+  ["Agent conversation", plannerAgentRow({ muted: false }), "message"],
 ] as const)(
   "a remotely muted %s leaves the Inbox even while its old row holds focus",
-  async (_kind, thread) => {
+  async (_kind, thread, markKind) => {
     const id = thread.thread_id;
     const row = rowId({ kind: "thread", thread });
     const control = replyRow("c9", { muted: false });
     const initial = [thread, control];
     const client = seeded(initial, [], answersPage([answerEntry()]));
-    const mark = spyOn(api, "getThreadMark").mockResolvedValue(threadMark(id, false));
+    const mark = spyOn(api, "getMuteMark").mockResolvedValue(threadMark(id, false));
     restores.push(
       mark,
       spyOn(api, "getAsk").mockReturnValue(new Promise(() => {})),
-      spyOn(api, "getComment").mockReturnValue(new Promise(() => {}))
+      spyOn(api, "getComment").mockReturnValue(new Promise(() => {})),
+      spyOn(api, "listAgentComments").mockResolvedValue([]),
+      spyOn(api, "listAgents").mockResolvedValue([])
     );
     renderInbox(client);
     const both = [row, "reply:c9"].sort();
@@ -587,12 +594,12 @@ test.each([
     });
     expect(client.getQueryData<MyRepliesResponse>(inboxThreadsQuery().queryKey)).toEqual(inbox);
     await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
-    expect(mark.mock.calls[0]?.[0]).toBe(id);
+    expect(mark.mock.calls[0]?.[0]).toEqual({ id, kind: markKind });
     await waitFor(() => expect(rowIds().sort()).toEqual(both));
 
     mark.mockResolvedValue(threadMark(id, true));
     await act(async () => {
-      await client.invalidateQueries({ queryKey: [...myRepliesKey, "thread-muted"] });
+      await client.invalidateQueries({ queryKey: [...myRepliesKey, "muted"] });
     });
     await waitFor(() => expect(rowIds()).toEqual(["reply:c9"]));
   }
@@ -602,7 +609,7 @@ test("a thread from a server that sends no muted leaves the Inbox with no read o
   const thread = replyRow("c1");
   const control = replyRow("c9");
   const client = seeded([thread, control]);
-  const mark = spyOn(api, "getThreadMark").mockResolvedValue(threadMark("c1", true));
+  const mark = spyOn(api, "getMuteMark").mockResolvedValue(threadMark("c1", true));
   restores.push(mark);
   renderInbox(client);
   await waitFor(() => expect(rowIds().sort()).toEqual(["reply:c1", "reply:c9"]));

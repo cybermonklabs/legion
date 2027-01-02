@@ -284,6 +284,30 @@ test("Done offers Move to Inbox on a muted ask reassigned to the reader", async 
   }
 });
 
+test("Done says Muted on a muted Agent conversation and offers it Move to Inbox, which restores it", async () => {
+  const user = userEvent.setup();
+  const restored = answerInboxDismisses().mockResolvedValue({ dismissed: 1 });
+  const thread = agentRow("a1", {
+    dismissed_at: "2026-10-08T06:00:00Z",
+    muted: true,
+    subject: "Watch the build",
+  });
+  const id = rowId({ kind: "thread", thread });
+  doneReads({ answers: () => answersPage([]), dismissed: [thread] });
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual([id]));
+    const shown = within(row(id));
+    expect(shown.getByText("Muted", { exact: true })).toBeInTheDocument();
+    expect(shown.queryByRole("button", { name: /^Mute/u })).toBeNull();
+    await user.click(shown.getByRole("button", { name: /^Move to Inbox: / }));
+    await waitFor(() => expect(restored).toHaveBeenCalledTimes(1));
+    expect(restored.mock.calls[0]?.[0]).toEqual({ restore: true, threads: [id] });
+  } finally {
+    unmount();
+  }
+});
+
 test("e cannot restore the same Done row while its Mute's answer is out", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<MarkV2>();
@@ -477,17 +501,64 @@ test("a thread from a server that sends no muted draws nothing of Mute in its he
   }
 });
 
-test("an Agent conversation offers no Mute: its head, its More and m leave it alone", async () => {
-  const user = userEvent.setup();
-  const mute = muteRoute().mockResolvedValue(threadMark("a1", true));
-  const thread = agentRow("a1");
-  const id = rowId({ kind: "thread", thread });
-  doneReads({ answers: () => answersPage([]), dismissed: [thread] });
+function agentConversationPage(): () => void {
   const restoreViewport = besideTheColumn();
   restores.push(
     spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([])
   );
+  return restoreViewport;
+}
+
+test.each(["the head", "m"] as const)(
+  "an Agent conversation whose row says it is not muted offers Mute in its head, and Mute by %s sends its message mark with the replies the row showed",
+  async (press) => {
+    const user = userEvent.setup();
+    const thread = agentRow("a1", { muted: false });
+    const mute = answerRoute<(body: unknown) => Promise<MarkV2>>(
+      "PATCH",
+      `/api/v2/me/marks/message/${thread.thread_id}`
+    ).mockResolvedValue({ dismissed: true, id: thread.thread_id, kind: "message", muted: true });
+    const threadMute = muteRoute();
+    const id = rowId({ kind: "thread", thread });
+    doneReads({ answers: () => answersPage([]), dismissed: [thread] });
+    const restoreViewport = agentConversationPage();
+    const { unmount } = renderInbox("/");
+    try {
+      await waitFor(() => expect(rowIds()).toEqual([id]));
+      await within(pane()).findByRole("button", { name: /^Dismiss: / });
+      const head = headOf(pane());
+      expect(threadControls(head).map((name) => name.split(":")[0])).toEqual(["Mute", "Dismiss"]);
+      if (press === "the head") {
+        await user.click(within(head).getByRole("button", { name: /^Mute: / }));
+      } else {
+        act(() => row(id).focus());
+        await user.keyboard("m");
+      }
+      await waitFor(() => expect(mute).toHaveBeenCalledTimes(1));
+      expect(mute.mock.calls[0]?.[0]).toEqual({
+        muted: true,
+        newest_reply: thread.reply.id,
+        unread_replies: thread.unread_reply_ids,
+      });
+      expect(threadMute).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+      restoreViewport();
+    }
+  }
+);
+
+test("an Agent conversation from a server that sends no muted offers no Mute: its head, its More and m leave it alone", async () => {
+  const user = userEvent.setup();
+  const mute = answerRoute<(body: unknown) => Promise<MarkV2>>(
+    "PATCH",
+    "/api/v2/me/marks/message/*"
+  ).mockResolvedValue(threadMark("a1", true));
+  const thread = agentRow("a1");
+  const id = rowId({ kind: "thread", thread });
+  doneReads({ answers: () => answersPage([]), dismissed: [thread] });
+  const restoreViewport = agentConversationPage();
   const { unmount } = renderInbox("/");
   try {
     await waitFor(() => expect(rowIds()).toEqual([id]));
