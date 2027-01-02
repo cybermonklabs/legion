@@ -263,12 +263,17 @@ type GitCommit struct {
 }
 
 // GitCommit reads the root tree, the parents, the committer date and the message of a commit (`GET /repos/{owner}/{repo}/git/commits/{sha}`).
+// GitHub's answer holds the message twice, once in its signed text, so the read takes an answer within PollResponseLimit.
 func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) (GitCommit, error) {
 	if c == nil {
 		return GitCommit{}, ErrNoAppKey
 	}
-	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/git/commits/"+url.PathEscape(sha), owner+"/"+repo)
+	path := RepoPath(owner, repo) + "/git/commits/" + url.PathEscape(sha)
+	body, status, header, err := c.ReadWithin(ctx, token, path, PollResponseLimit)
 	if err != nil {
+		return GitCommit{}, err
+	}
+	if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, c.base+path, c.limitNow()); err != nil {
 		return GitCommit{}, err
 	}
 	var commit struct {

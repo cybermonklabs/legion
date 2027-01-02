@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The read of one commit (GET /repos/{owner}/{repo}/git/commits/{sha}) now takes an answer of up to 16 MiB in place of 1 MiB.
+  GitHub's answer holds the commit's message twice, once in its signed text, so a squash with a long message put the answer past the 1 MiB response limit.
+  The merge bot's read of its own squash failed on such a commit, and so did the delivery gate's reads of a forward merge's parents and of a commit's root tree.
+time: 2027-01-02T12:04:46Z
+custom:
+    Issue: INFRA-7964
