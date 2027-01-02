@@ -126,6 +126,10 @@ _POD_UPDATE_ORDERS = [
     "TestPodUpdateEndsTheRoundForEachPodAndMemberOrder",
 ]
 
+_UNSAVED_PROJECTS = [
+    "TestTheDaemonOfEachProjectCountsOnlyItsOwnUnsavedConversations",
+]
+
 # Each of these tests runs a daemon, a Dispatch server and workers for one task after another, and
 # two together do not fit one small test's 60 s on a busy runner. In a shard of daemon_test, such a
 # test can start after most of the shard's time is gone. So each has a part of its own.
@@ -158,6 +162,7 @@ PART_TESTS = (
     + _TASK_AGENTS
     + _ADMISSION_GRANT
     + _POD_UPDATE_ORDERS
+    + _UNSAVED_PROJECTS
     + sorted(_ATTESTATION.values())
     + sorted(_MSGID_CLOSURE.values())
 )
@@ -553,6 +558,23 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_POD_UPDATE_ORDERS),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_unsaved_projects_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_UNSAVED_PROJECTS),
         ],
         deadline = 60,
         images = [],

@@ -448,6 +448,35 @@ func TestATokenGivesItsProject(t *testing.T) {
 	}
 }
 
+func TestAProjectPrefixStartsEveryTokenOfItsProjectAndNoTokenOfAnother(t *testing.T) {
+	t.Parallel()
+	prefix, err := ProjectPrefix("LEGION")
+	if err != nil || prefix != "legion-legion-" {
+		t.Fatalf("ProjectPrefix(LEGION) = %q, %v; want legion-legion-", prefix, err)
+	}
+	token := func(project, issue string, agent Agent) Token {
+		t.Helper()
+		token, err := AgentToken(project, issue, agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	for _, own := range []Token{token("legion", "LEGION-208", "tester"), token("legion", "INFRA-12", "implementer-2"), ControllerToken("legion")} {
+		if !strings.HasPrefix(string(own), prefix) {
+			t.Errorf("%s does not start with %s, want every token of the project to", own, prefix)
+		}
+	}
+	for _, other := range []Token{token("legion2", "LEGION-208", "tester"), token("legionx", "LEGION2-1", "reviewer"), token("le", "GION-1", "tester"), ControllerToken("legion2")} {
+		if strings.HasPrefix(string(other), prefix) {
+			t.Errorf("%s of another project starts with %s, want no token of another project to", other, prefix)
+		}
+	}
+	if prefix, err := ProjectPrefix("--"); err == nil {
+		t.Errorf("ProjectPrefix(--) = %q, want the refusal of a project with no token", prefix)
+	}
+}
+
 func TestATokenGivesItsIssue(t *testing.T) {
 	t.Parallel()
 	for token, want := range map[Token]string{

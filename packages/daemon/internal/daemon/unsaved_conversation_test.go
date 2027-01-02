@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -42,7 +43,7 @@ func newUnsavedRig(t *testing.T, st *store.Store) *unsavedRig {
 }
 
 func (r *unsavedRig) decide() {
-	unsaved := (&workflowRuntime{life: r.t.Context(), log: quietLogger()}).unsavedConversations(r.st)
+	unsaved := (&workflowRuntime{life: r.t.Context(), log: quietLogger(), dispatchProject: "LEGION"}).unsavedConversations(r.st)
 	r.runs.tellsUnsaved(unsaved.tell, unsaved.recovered)
 }
 
@@ -132,7 +133,7 @@ func TestTheArchitectOfEachIssueHearsOnceOfAnUnsavedConversationAndNobodyElseDoe
 func TestAnAgentCausesOneNoticeOfAnUnsavedConversationAnHour(t *testing.T) {
 	t.Parallel()
 	st := taskCustodyTestStore(t)
-	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(st)
+	notices := (&workflowRuntime{life: t.Context(), log: quietLogger(), dispatchProject: "LEGION"}).unsavedConversations(st)
 	rig := newUnsavedRig(t, st)
 	token := rig.agent(custodyTestIssue, claim.RoleImplementer)
 	keep := func(when string, since time.Time, wantHeld bool, want int) {
@@ -162,7 +163,7 @@ func TestTheControllerHearsOnceOfTheAgentsWhoseSavesFailTogether(t *testing.T) {
 	t.Parallel()
 	const other, third = "LEGION-977", "LEGION-978"
 	st := taskCustodyTestStore(t)
-	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(st)
+	notices := (&workflowRuntime{life: t.Context(), log: quietLogger(), dispatchProject: "LEGION"}).unsavedConversations(st)
 	rig := newUnsavedRig(t, st)
 	fails := func(issue string, role claim.Role, after time.Duration) bool {
 		t.Helper()
@@ -217,7 +218,7 @@ func TestTheControllerHearsOnceOfTheAgentsWhoseSavesFailTogether(t *testing.T) {
 func TestASecondGroupOfUnsavedConversationsWaitsAnHourForTheController(t *testing.T) {
 	t.Parallel()
 	st := taskCustodyTestStore(t)
-	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(st)
+	notices := (&workflowRuntime{life: t.Context(), log: quietLogger(), dispatchProject: "LEGION"}).unsavedConversations(st)
 	rig := newUnsavedRig(t, st)
 	group := func(after time.Duration) (held int) {
 		t.Helper()
@@ -256,10 +257,272 @@ func TestASecondGroupOfUnsavedConversationsWaitsAnHourForTheController(t *testin
 	told("after the hour", 2)
 }
 
+type unsavedProject struct {
+	t       *testing.T
+	st      *store.Store
+	key     string
+	since   time.Time
+	notices *unsavedConversations
+}
+
+func newUnsavedProject(t *testing.T, st *store.Store, key string) *unsavedProject {
+	t.Helper()
+	return &unsavedProject{t: t, st: st, key: key, since: time.Date(2026, 12, 31, 19, 0, 0, 123_000_000, time.UTC),
+		notices: (&workflowRuntime{life: t.Context(), log: quietLogger(), dispatchProject: key}).unsavedConversations(st)}
+}
+
+func (p *unsavedProject) restarted() *unsavedProject {
+	p.t.Helper()
+	return newUnsavedProject(p.t, p.st, p.key)
+}
+
+func (p *unsavedProject) agent(n int) (issue string, token claim.Token) {
+	p.t.Helper()
+	project, err := claim.ProjectToken(p.key)
+	if err == nil {
+		issue = fmt.Sprintf("%s-%d", p.key, 900+n)
+		token, err = claim.NewToken(project, issue, claim.RoleTester)
+	}
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return issue, token
+}
+
+func (p *unsavedProject) fails(n int, after time.Duration) (held bool) {
+	p.t.Helper()
+	issue, token := p.agent(n)
+	held, err := p.notices.keep(p.t.Context(), issue, token, unsavedRun,
+		shimwire.LauncherUnsaved{Since: p.since.Add(after), Error: "the store of " + p.key + " is away"})
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return held
+}
+
+func (p *unsavedProject) ages(by string) {
+	p.t.Helper()
+	(&unsavedRig{t: p.t, st: p.st}).ages(by)
+}
+
+func (p *unsavedProject) began(n int) bool {
+	p.t.Helper()
+	_, token := p.agent(n)
+	var kept bool
+	if err := p.st.Pool().QueryRow(p.t.Context(), `select exists (select 1 from processed_events where source = $1 and starts_with(event_id, $2))`,
+		unsavedBeganSource, string(token)+"/").Scan(&kept); err != nil {
+		p.t.Fatal(err)
+	}
+	return kept
+}
+
+func (p *unsavedProject) warned(when string, want map[int]int) {
+	p.t.Helper()
+	rows, err := p.st.Pool().Query(p.t.Context(), `select issue, count(*)::int from outbox where kind = $1 and payload->>'kind' = $2
+		and starts_with(issue, $3) group by issue`, string(record.OutboxKindNotice), string(record.MessageRefusedNotice), p.key+"-")
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	got := map[string]int{}
+	for rows.Next() {
+		var issue string
+		var count int
+		if err := rows.Scan(&issue, &count); err != nil {
+			p.t.Fatal(err)
+		}
+		got[issue] = count
+	}
+	if err := rows.Err(); err != nil {
+		p.t.Fatal(err)
+	}
+	wanted := map[string]int{}
+	for n, count := range want {
+		issue, _ := p.agent(n)
+		wanted[issue] = count
+	}
+	if !maps.Equal(got, wanted) {
+		p.t.Errorf("%s the architects of %s have these notices of unsaved conversations, by issue: %v, want %v", when, p.key, got, wanted)
+	}
+}
+
+func (p *unsavedProject) grouped(when string, groups ...[]int) {
+	p.t.Helper()
+	rows, err := p.st.Pool().Query(p.t.Context(), `select payload->>'reason' from outbox where kind = $1 and starts_with(issue, $2) order by id`,
+		string(record.OutboxKindControllerNotice), p.key+"-")
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	reasons, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if len(reasons) != len(groups) {
+		p.t.Errorf("%s the controller of %s has %d notices of agents whose saves fail together, want %d: %q", when, p.key, len(reasons), len(groups), reasons)
+		return
+	}
+	for i, group := range groups {
+		named := strings.Count(reasons[i], "-tester/") == len(group) && strings.Contains(reasons[i], fmt.Sprintf("The conversations of %d agents", len(group)))
+		for _, n := range group {
+			_, token := p.agent(n)
+			named = named && strings.Contains(reasons[i], string(token)+"/")
+		}
+		if !named {
+			p.t.Errorf("%s notice %d of the controller of %s says %q, want it to name the agents %v of %s alone", when, i+1, p.key, reasons[i], group, p.key)
+		}
+	}
+}
+
+func TestTheDaemonOfEachProjectCountsOnlyItsOwnUnsavedConversations(t *testing.T) {
+	t.Parallel()
+	projects := func(t *testing.T) (own, other *unsavedProject) {
+		t.Helper()
+		st := taskCustodyTestStore(t)
+		return newUnsavedProject(t, st, "LEGION"), newUnsavedProject(t, st, "LEGION2")
+	}
+	minutes := func(n int) time.Duration { return time.Duration(n) * time.Minute }
+	sixAgents := []int{0, 1, 2, 3, 4, 5}
+	fiveTold := map[int]int{0: 1, 1: 1, 2: 1, 3: 1, 4: 1}
+
+	t.Run("three agents of each of two projects", func(t *testing.T) {
+		t.Parallel()
+		own, other := projects(t)
+		for n := range 6 {
+			project := own
+			if n%2 == 1 {
+				project = other
+			}
+			if project.fails(n, minutes(n)) {
+				t.Errorf("the failure of agent %d of %s is held back, want it told", n, project.key)
+			}
+		}
+		const when = "after the saves of three agents of each project began to fail within five minutes"
+		own.grouped(when)
+		other.grouped(when)
+		own.warned(when, map[int]int{0: 1, 2: 1, 4: 1})
+		other.warned(when, map[int]int{1: 1, 3: 1, 5: 1})
+	})
+
+	t.Run("six agents of one project", func(t *testing.T) {
+		t.Parallel()
+		own, other := projects(t)
+		for round, when := range []string{"after the saves of six agents of the project began to fail within five minutes",
+			"after each of the six told the same failure again", "after each of the six told the same failure again to a restarted daemon"} {
+			if round == 2 {
+				own = own.restarted()
+			}
+			for n := range 6 {
+				if own.fails(n, minutes(n)) {
+					t.Errorf("%s the failure of agent %d is held back, want it told or covered", when, n)
+				}
+			}
+			own.grouped(when, sixAgents)
+			own.warned(when, fiveTold)
+		}
+		other.grouped("after six agents of another project failed")
+		other.warned("after six agents of another project failed", map[int]int{})
+	})
+
+	t.Run("five agents of one project", func(t *testing.T) {
+		t.Parallel()
+		own, _ := projects(t)
+		for n := range 5 {
+			if own.fails(n, minutes(n)) {
+				t.Errorf("the failure of agent %d is held back, want it told", n)
+			}
+		}
+		const when = "after the saves of five agents of the project began to fail within five minutes"
+		own.grouped(when)
+		own.warned(when, fiveTold)
+	})
+
+	t.Run("an hour of one agent", func(t *testing.T) {
+		t.Parallel()
+		own, other := projects(t)
+		keep := func(when string, p *unsavedProject, after time.Duration, wantHeld bool, want int) {
+			t.Helper()
+			if held := p.fails(0, after); held != wantHeld {
+				t.Errorf("%s the notice of %s is held back = %t, want %t", when, p.key, held, wantHeld)
+			}
+			p.warned(when, map[int]int{0: want})
+		}
+		keep("at the first failure", own, 0, false, 1)
+		keep("at the same failure again", own, 0, false, 1)
+		keep("at the next failure within the hour", own, minutes(10), true, 1)
+		keep("at the failure of an agent of another project within that hour", other, minutes(10), false, 1)
+		own.ages("61 minutes")
+		keep("at the first failure after the hour", own, 0, false, 1)
+		keep("at the next failure after the hour", own, minutes(10), false, 2)
+		other.warned("after the hour", map[int]int{0: 1})
+		own.grouped("after the hour")
+		other.grouped("after the hour")
+	})
+
+	t.Run("an hour of each project's controller", func(t *testing.T) {
+		t.Parallel()
+		own, other := projects(t)
+		group := func(p *unsavedProject, after time.Duration) (held int) {
+			t.Helper()
+			for n := range 6 {
+				if p.fails(n, after+minutes(n)) {
+					held++
+				}
+			}
+			return held
+		}
+		if held := group(own, 0); held != 0 {
+			t.Errorf("%d agents of the first group wait, want none", held)
+		}
+		own.grouped("after the first group of the project", sixAgents)
+		if held := group(other, minutes(20)); held != 0 {
+			t.Errorf("%d agents of another project wait within the hour of the project's controller notice, want none", held)
+		}
+		other.grouped("after a group of another project within the hour of the project's controller notice", sixAgents)
+		if held := group(own, minutes(30)); held != 6 {
+			t.Errorf("%d agents of a second group of the project within its hour wait, want all 6", held)
+		}
+		own.grouped("after a second group of the project within its hour", sixAgents)
+		own.ages("61 minutes")
+		for i := range 3 {
+			own.fails(20+i, minutes(90+2*i))
+			other.fails(20+i, minutes(91+2*i))
+		}
+		const mixed = "after the saves of three agents of each project began to fail within five minutes after the hour"
+		own.grouped(mixed, sixAgents)
+		other.grouped(mixed, sixAgents)
+		for i := 3; i < 6; i++ {
+			own.fails(20+i, minutes(95))
+		}
+		const after = "after the saves of six agents of the project began to fail within five minutes after the hour"
+		own.grouped(after, sixAgents, []int{20, 21, 22, 23, 24, 25})
+		other.grouped(after, sixAgents)
+	})
+
+	t.Run("the cleanup of one project", func(t *testing.T) {
+		t.Parallel()
+		own, other := projects(t)
+		own.fails(0, -26*time.Hour)
+		for n := range 5 {
+			other.fails(n, -25*time.Hour+minutes(n))
+		}
+		own.fails(1, 0)
+		if own.began(0) || !own.began(1) {
+			t.Errorf("the project keeps the start of its failure of a day ago = %t and of now = %t, want only the one of now", own.began(0), own.began(1))
+		}
+		for n := range 5 {
+			if !other.began(n) {
+				t.Errorf("the cleanup of %s dropped the start of the failure of agent %d of %s, want it kept", own.key, n, other.key)
+			}
+		}
+		other.fails(5, -25*time.Hour+minutes(5))
+		other.grouped("after the sixth agent of the other project failed in its five minutes", sixAgents)
+		own.grouped("after the sixth agent of the other project failed in its five minutes")
+	})
+}
+
 func TestAnUnsavedConversationNoticeDoesNotConsumeLaterGroups(t *testing.T) {
 	t.Parallel()
 	st := taskCustodyTestStore(t)
-	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(st)
+	notices := (&workflowRuntime{life: t.Context(), log: quietLogger(), dispatchProject: "LEGION"}).unsavedConversations(st)
 	rig := newUnsavedRig(t, st)
 	rig.runs.tellsUnsaved(notices.tell, notices.recovered)
 	const retriedIssue = "LEGION-987"
@@ -314,7 +577,7 @@ func TestRecoveredConversationsDoNotCountInTheNextUnsavedGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	decide := func(rig *unsavedRig) {
-		notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(gated)
+		notices := (&workflowRuntime{life: t.Context(), log: quietLogger(), dispatchProject: "LEGION"}).unsavedConversations(gated)
 		rig.runs.tellsUnsaved(notices.tell, notices.recovered)
 	}
 	rig := newUnsavedRig(t, plain)
@@ -383,7 +646,7 @@ func (m *marksThatMeet) MarkProcessed(ctx context.Context, tx pgx.Tx, source, ev
 func TestFailuresThatTheStoreTakesAtOnceCauseOneNotice(t *testing.T) {
 	t.Parallel()
 	st := taskCustodyTestStore(t)
-	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(st)
+	notices := (&workflowRuntime{life: t.Context(), log: quietLogger(), dispatchProject: "LEGION"}).unsavedConversations(st)
 	rig := newUnsavedRig(t, st)
 	token := rig.agent(custodyTestIssue, claim.RoleImplementer)
 	keep := func(since time.Time) error {
@@ -526,7 +789,7 @@ func TestAnUnsavedConversationOfTheControllerRaisesOneAlertAnHour(t *testing.T) 
 func TestTheDaemonRaisesTheAlertOfTheControllersUnsavedConversation(t *testing.T) {
 	t.Parallel()
 	raised := make(chan alertline.Alert, 2)
-	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(taskCustodyTestStore(t))
+	notices := (&workflowRuntime{life: t.Context(), log: quietLogger(), dispatchProject: "LEGION"}).unsavedConversations(taskCustodyTestStore(t))
 	notices.alert = func(_ context.Context, alert alertline.Alert) error {
 		raised <- alert
 		return nil
