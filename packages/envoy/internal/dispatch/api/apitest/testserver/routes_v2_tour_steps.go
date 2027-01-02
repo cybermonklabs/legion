@@ -98,16 +98,8 @@ func stepsTourSteps() []TourStep {
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/claim-plan", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				rig := TaskWorkflowRig{RouteTour: tour, Issue: tour.Issue(t)}
-				caller := NewBrokerCaller(t)
-				session := "claim-plan-tour-" + rig.Issue.Key
-				answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
-				answer.Session = session
-				tour.BrokerSays(session, answer)
-				holder := TourCaller{Token: session, Broker: caller}
-				apitest.WantStatus(t, "take the claim",
-					rig.Call(t, http.MethodPut, "/claim", holder, map[string]any{}), http.StatusOK)
-				return TourRequest{Path: map[string]string{"key": rig.Issue.Key}, As: holder, Body: TourClaimPlanBody()}
+				issue, holder := ClaimedPlanTourIssue(t, tour, "")
+				return TourRequest{Path: map[string]string{"key": issue.Key}, As: holder, Body: TourClaimPlanBody()}
 			},
 			Missing: []TourMissing{issueMissing}, RefusesUndeclared: true, UndeclaredCode: apicode.PlanInput,
 		},
@@ -150,6 +142,23 @@ func stepsTourSteps() []TourStep {
 			Missing: []TourMissing{issueMissing},
 		},
 	}
+}
+
+func ClaimedPlanTourIssue(t *testing.T, tour *RouteTour, session string) (apitest.TourIssue, TourCaller) {
+	t.Helper()
+	rig := TaskWorkflowRig{RouteTour: tour, Issue: tour.Issue(t)}
+	caller := NewBrokerCaller(t)
+	token := "claim-plan-tour-" + rig.Issue.Key
+	if session == "" {
+		session = token
+	}
+	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	answer.Session = session
+	tour.BrokerSays(token, answer)
+	holder := TourCaller{Token: token, Broker: caller}
+	apitest.WantStatus(t, "take the claim",
+		rig.Call(t, http.MethodPut, "/claim", holder, map[string]any{}), http.StatusOK)
+	return rig.Issue, holder
 }
 
 func TourClaimPlanBody() map[string]any {
