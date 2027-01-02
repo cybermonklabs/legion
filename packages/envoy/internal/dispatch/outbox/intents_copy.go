@@ -93,9 +93,9 @@ func decidePostIntentCopy(
 	case pending:
 		return false, "", errIntentCopyWaits
 	case lost.target != "":
-		return false, lost.heldKey(deps, commentID, sessionID), nil
+		return false, lost.heldKey(commentID, sessionID), nil
 	case failed.target != "":
-		return false, failed.heldKey(deps, commentID, sessionID), nil
+		return false, failed.heldKey(commentID, sessionID), nil
 	}
 	return false, "", nil
 }
@@ -163,9 +163,9 @@ func decideUndecidedCopy(
 	case pending:
 		return false, "", errIntentCopyWaits
 	case lost.target != "":
-		return false, lost.heldKey(deps, commentID, sessionID), nil
+		return false, lost.heldKey(commentID, sessionID), nil
 	case failed.target != "":
-		return false, failed.heldKey(deps, commentID, sessionID), nil
+		return false, failed.heldKey(commentID, sessionID), nil
 	}
 	return false, "", nil
 }
@@ -191,21 +191,11 @@ func (a mentionAttempt) key(commentID string) string {
 // heldKey is the dedupe key under which sessionID's host holds the attempt's mention. A mention of a
 // role goes through the role service without the holder's name, so a holder has it under the key of
 // the role's message.
-func (a mentionAttempt) heldKey(deps Deps, commentID, sessionID string) string {
-	if deps.atService() && strings.HasPrefix(a.target, "role:") {
+func (a mentionAttempt) heldKey(commentID, sessionID string) string {
+	if strings.HasPrefix(a.target, "role:") {
 		return contracts.RoleForwardDedupeKey(contracts.Envelope{DedupeKey: envoybus.PublishDedupePrefix + a.key(commentID)}, sessionID)
 	}
 	return contracts.AgentSendDedupeKey(sessionID, a.key(commentID))
-}
-
-// intentAttemptStateSQL is the state a copy decision reads of the comment_deliveries row named d, and
-// atService is the parameter that says whether roles go through the role service. Through the listener a
-// pending attempt whose mention a later attempt delivered reads failed: the relay sends it again only where the
-// later one ends unread, and an earlier send of it may have landed, so the copy goes under its key. Through the
-// role service it stays pending: the copy does not wait for it (goesBeforeTheCopy), and does not go under its key,
-// under which it could still come (mayStillCome).
-func intentAttemptStateSQL(atService string) string {
-	return `case when not ` + atService + ` and d.state = 'pending' and ` + model.MentionAttemptDeliveredLaterSQL("d") + ` then 'failed' else d.state end`
 }
 
 const attemptIntentSQL = `delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id
@@ -216,9 +206,9 @@ type mentionAttempts map[string][]intentCopyAttempt
 
 var mentionAttemptsSQL = `
 			select d.comment_id::text, d.target, coalesce(m.delivery, d.delivery), d.delivery, d.attempt, i.dedupe_id, i.event_id,
-			       ` + intentAttemptStateSQL("$2") + `, ` + model.MentionSessionSQL("d") + `, ` + model.MentionAbandonedSQL("d") + `, ` + model.MentionAttemptStandsSQL("d") + `,
-			       $2 and d.target like 'role:%' and coalesce(` + rolesend.MayHaveArrivedSQL("i.last_error") + ` or i.id = any($3::uuid[]) and ` + rolesend.OpenIntentTrySQL("i") + `, false),
-			       $2 and d.target like 'role:%' and d.state = 'sent' and d.reply_id is null,
+			       d.state, ` + model.MentionSessionSQL("d") + `, ` + model.MentionAbandonedSQL("d") + `, ` + model.MentionAttemptStandsSQL("d") + `,
+			       d.target like 'role:%' and coalesce(` + rolesend.MayHaveArrivedSQL("i.last_error") + ` or i.id = any($2::uuid[]) and ` + rolesend.OpenIntentTrySQL("i") + `, false),
+			       d.target like 'role:%' and d.state = 'sent' and d.reply_id is null,
 			       i.holder_at_send, i.holder_epoch_at_send, coalesce(i.id::text, '')
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
@@ -231,13 +221,13 @@ var mentionAttemptsSQL = `
 // loadMentionAttempts reads the attempts of comments' mentions, less each one that waits for the later release
 // (model.MentionLeftToLaterReleaseSQL). lostIntents are those that the batch read as left by a stopped
 // process. Once such an intent has an outcome, last_error says whether an earlier try may have arrived. Only
-// the role service, which atService says sends to roles, leaves such a try.
-func loadMentionAttempts(ctx context.Context, db store.Queryer, atService bool, comments, lostIntents []string) (mentionAttempts, error) {
+// a mention of a role leaves such a try.
+func loadMentionAttempts(ctx context.Context, db store.Queryer, comments, lostIntents []string) (mentionAttempts, error) {
 	found := mentionAttempts{}
 	if len(comments) == 0 {
 		return found, nil
 	}
-	rows, err := db.Query(ctx, mentionAttemptsSQL, comments, atService, lostIntents)
+	rows, err := db.Query(ctx, mentionAttemptsSQL, comments, lostIntents)
 	if err != nil {
 		return nil, fmt.Errorf("load the attempts of the comments' mentions: %w", err)
 	}
@@ -264,7 +254,7 @@ func (d Deps) copyAttempts(
 	d.relaying.addTo(sending)
 	if loaded == nil {
 		if err := d.lanes.statement(func() (err error) {
-			loaded, err = loadMentionAttempts(ctx, d.Store.Pool, d.atService(), []string{commentID}, lostIntents)
+			loaded, err = loadMentionAttempts(ctx, d.Store.Pool, []string{commentID}, lostIntents)
 			return err
 		}); err != nil {
 			return nil, err
@@ -383,7 +373,7 @@ func (a intentCopyAttempt) canName(sessionID string) bool {
 // for a session that lacks its mode, so such a session gets its copy.
 func keptMentionComesTo(ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string) (bool, error) {
 	role, ofRole := strings.CutPrefix(read.target, "role:")
-	if !ofRole || !deps.atService() || sessionID == "" || !read.kept() ||
+	if !ofRole || sessionID == "" || !read.kept() ||
 		read.holderAtSend == nil || *read.holderAtSend != sessionID || read.holderEpochAtSend == nil {
 		return false, nil
 	}
@@ -449,42 +439,36 @@ func copyWaitsForIntentAttempt(
 // role lookup keeps failing would hold every session's copy - and the owner's later events to
 // those sessions - for as long as the intent retries (model.DeliveryIntent.RetryDeadline).
 //
-// A role whose holder cannot be read may be held by sessionID, so the copy waits. For the role service it is
-// enough that the claim names another holder, though that one's session cannot be read.
+// A role whose holder cannot be read may be held by sessionID, so the copy waits. It is enough that the claim
+// names another holder, though that one's session cannot be read.
 //
-// Through the listener an attempt that names another session goes to that one, and the holder's copy does not
-// wait for it. The role service takes every pending attempt to whoever holds the role by then. So the present
-// holder's copy waits for one that names another session too: else the copy comes first and the mention after
-// it, or under the mention's key and in its place.
+// The role service takes every pending attempt to whoever holds the role by then. So the present holder's copy
+// waits for one that names another session too: else the copy comes first and the mention after it, or under the
+// mention's key and in its place.
 //
-// For a Retry that the intent pass sends through the role service every session's copy waits, since the session
+// For a Retry that the intent pass sends every session's copy waits, since the session
 // that it reaches can give the role up before the attempt names it (intentCopyAttempt.retryUnderWay).
 func mayReachSession(ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string) bool {
-	if deps.atService() && read.retryUnderWay || read.sessionID != nil && *read.sessionID == sessionID {
+	if read.retryUnderWay || read.sessionID != nil && *read.sessionID == sessionID {
 		return true
 	}
 	role, ofRole := strings.CutPrefix(read.target, "role:")
-	if !ofRole || read.sessionID != nil && !deps.atService() {
+	if !ofRole {
 		return false
 	}
 	resolved, err := resolveRole(ctx, deps, role)
-	return resolved.Holder == sessionID || err != nil && (resolved.Holder == "" || !deps.atService())
+	return resolved.Holder == sessionID || err != nil && resolved.Holder == ""
 }
 
 // decideIntentCopy evaluates D4's rule for one send of a copy of an event whose comment has
 // delivery intents (sendChains), and marks the send decided. It answers skipped or waiting where
 // the decision settles the copy itself and no call is made, and unsent where the copy goes out,
-// by then carrying the dedupe key the decision gave it (chainSend.intentKey). A role route's copy
-// that the batch keeps for the role's next holder, or that goes through the role service, is decided
+// by then carrying the dedupe key the decision gave it (chainSend.intentKey). A role route's copy is decided
 // by decideRoleIntentCopy, and keeps the event's own key. Any other
 // copy bound for no session at all - a topic - is sent under the event's own key.
 func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendState, error) {
-	if forward := send.dest.forward; forward != nil && (forward.keptFor != "" || forward.service != nil) {
-		role, holder := forward.keptFor, ""
-		if forward.service != nil {
-			role, holder = forward.service.role, forward.holder
-		}
-		skip, keys, err := decideRoleIntentCopy(ctx, deps, send.dest.postIntentComment, send.event.event.ID, role, holder,
+	if forward := send.dest.forward; forward != nil && forward.service != nil {
+		skip, keys, err := decideRoleIntentCopy(ctx, deps, send.dest.postIntentComment, send.event.event.ID, forward.service.role, forward.holder,
 			send.dest.postIntentTargets, send.dest.postIntentLost)
 		switch {
 		case errors.Is(err, errIntentCopyWaits):
@@ -533,8 +517,7 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 // decideRoleIntentCopy decides the copy of a comment that goes to role's next holder: one that a role
 // route keeps, or any that goes through the role service. holder is the session that holds role now,
 // and empty for a role that no session holds. It reads the attempts of targets, the targets of the
-// event's own intents, each in the state that intentAttemptStateSQL gives it, and leaves out each one
-// that waits for the later release (model.MentionLeftToLaterReleaseSQL):
+// event's own intents, and leaves out each one that waits for the later release (model.MentionLeftToLaterReleaseSQL):
 //   - an attempt of a mention of role itself that is taken (sent, or kept for that role), or a taken
 //     one that names holder, delivered the comment already, so the copy is skipped;
 //   - a pending one that a send is still coming for holds the copy back (errIntentCopyWaits), since
@@ -596,7 +579,7 @@ func decideRoleIntentCopy(
 	}
 	settledKeys = map[string]string{}
 	for session, settled := range chosen {
-		settledKeys[session] = settled.heldKey(deps, commentID, session)
+		settledKeys[session] = settled.heldKey(commentID, session)
 	}
 	return false, settledKeys, nil
 }

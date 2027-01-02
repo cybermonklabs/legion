@@ -6,7 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
@@ -90,14 +89,10 @@ func (o *Outbox) makeControllerFeedsDue(ctx context.Context, projects []string) 
 			where q.feed and q.owner = any($1::text[]) and q.next_attempt_at > now()
 			  and s.published_at is null and s.next_attempt_at > now()
 			order by s.id for no key update of s
-		), ready as (
-			update event_delivery_state s set next_attempt_at = now()
-			from waiting w where s.id = w.id
 		)
-		update outbox_role_copy_expiries x set next_attempt_at = now()
-		from events e where e.id = x.event_id and e.type = $2 and e.project_key = any($1::text[])
-		  and x.settled_at is null and x.next_attempt_at > now()
-	`, projects, model.ControllerFeedEventType); err != nil && ctx.Err() == nil {
+		update event_delivery_state s set next_attempt_at = now()
+		from waiting w where s.id = w.id
+	`, projects); err != nil && ctx.Err() == nil {
 		o.deps.log().Debug("dispatch outbox: could not wake pending controller feeds; timed retries remain active", "error", err)
 	}
 }

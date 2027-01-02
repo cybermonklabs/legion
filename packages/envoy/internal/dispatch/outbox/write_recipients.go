@@ -150,7 +150,7 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 				continue
 			}
 			resolution := resolved[dest.role]
-			forward := eventRoleForward(deps, item, dest.role, resolution)
+			forward := eventRoleForward(item, dest.role, resolution)
 			recipient := model.WriteRecipient{Kind: model.RecipientKindRole, ID: dest.role, State: "routed"}
 			judged, asked := holderCopy(item, resolution)
 			unseen := limited || asked && outOfSight[judged]
@@ -163,7 +163,7 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 				failures = append(failures, resolution.err)
 			case asked && unjudged != nil:
 				recipient.State = "unknown"
-			case forward.keptFor != "", forward.service != nil && !resolution.live():
+			case forward.service != nil && !resolution.live():
 				recipient.State = "will_keep"
 			case forward.skip != "":
 				recipient.State = "skipped"

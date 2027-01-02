@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type roleTry struct {
@@ -27,8 +26,7 @@ func (f *roleForward) failedTry(err error) *roleTry {
 	cut := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bus.ErrWindowStopped)
 	lost := &roleTry{reason: rolesend.MaybeStored}
 	switch {
-	case errors.Is(err, bus.ErrWindowDeadline), errors.Is(err, errNoRunningController), errors.Is(err, errKeepHeldBack),
-		errors.Is(err, errPastRoleLimit):
+	case errors.Is(err, bus.ErrWindowDeadline), errors.Is(err, errNoRunningController), errors.Is(err, errPastRoleLimit):
 		return nil
 	case f.err != nil:
 		if f.heldState != heldStateUnresolved && f.heldState != heldStateUndated {
@@ -46,11 +44,6 @@ func (f *roleForward) failedTry(err error) *roleTry {
 			return nil
 		}
 		return &roleTry{reason: answered.Reason}
-	case errors.Is(err, errHandoverProbeFailed), errors.Is(err, errHandoverCut) && cut:
-		return lost
-	case f.keptFor == "" && busHandedOff(err) && (cut || errors.Is(err, bus.ErrNotAcknowledged) ||
-		errors.Is(err, roleresolution.ErrForwardStoredTooLate) || errors.Is(err, bus.ErrUnavailable)):
-		return lost
 	}
 	return &roleTry{reason: err.Error()}
 }
@@ -209,11 +202,6 @@ func (e *batchEvent) placeOf(dest destination) int {
 }
 
 var errPastRoleLimit = fmt.Errorf("not sent again: its first try was %d hours ago or more", contracts.DeliveryDuplicateWindow/time.Hour)
-
-// The limit is asked before a copy's first wait. The window's first send waits for its connection as long as a
-// forward waits for the stream's answer (internal/bus), and so does a keep for its own answer. After a keep come
-// the reads of its lane and the forward to a holder that took the role meanwhile.
-const _ = uint64(model.RoleSendMargin - 3*roleForwardAckTimeout - keptHandoverBound)
 
 func pastRoleLimit(triedFor float64, since time.Duration) bool {
 	return time.Duration(triedFor*float64(time.Second))+since >= model.RoleMaxTryAge

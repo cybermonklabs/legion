@@ -334,7 +334,7 @@ func (r *owedReader) resolve(ctx context.Context, events []*batchEvent) ([]owedE
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("resolve the unsent events' role holders: %w", err)
 	}
-	attempts, err := loadMentionAttempts(ctx, r.tx, deps.atService(), slices.Sorted(maps.Keys(comments)), lostIntents)
+	attempts, err := loadMentionAttempts(ctx, r.tx, slices.Sorted(maps.Keys(comments)), lostIntents)
 	if err != nil {
 		return nil, err
 	}

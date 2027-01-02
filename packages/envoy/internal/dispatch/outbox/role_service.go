@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 )
 
@@ -28,18 +27,7 @@ type serviceAnswer struct {
 	at time.Time
 }
 
-func throughRoleService(event model.Event, role string, forward *roleForward) *roleForward {
-	feed := event.Type == model.ControllerFeedEventType
-	if forward.skip != "" || forward.heldState == heldStateUnresolved || feed && forward.err != nil {
-		return forward
-	}
-	second, _ := model.SecondIssue(event)
-	return &roleForward{holder: forward.holder, resolvedAt: forward.resolvedAt, service: &serviceSend{
-		role: role, connectedOnly: feed, projects: rolesend.Projects(event.Project, second),
-	}}
-}
-
-func (f *roleForward) sendThroughRoleService(ctx context.Context, deps Deps, item contracts.Envelope) <-chan error {
+func (f *roleForward) send(ctx context.Context, deps Deps, item contracts.Envelope) <-chan error {
 	send := f.service
 	send.answered.Store(nil)
 	item.MentionDedupeKeys = f.settledKeys
@@ -81,18 +69,7 @@ func (f *roleForward) storedByRoleService() bool {
 	return answered != nil && answered.Outcome == rolesend.Stored
 }
 
-func (f *roleForward) handedOver() bool { return f.keptFor == "" && !f.storedByRoleService() }
-
-func (f *roleForward) deliveredEpoch() uint64 {
-	if f.service == nil {
-		return 0
-	}
-	answered := f.service.answered.Load()
-	if answered == nil || answered.Outcome != rolesend.Delivered {
-		return 0
-	}
-	return answered.HolderEpoch
-}
+func (f *roleForward) handedOver() bool { return !f.storedByRoleService() }
 
 func (f *roleForward) answerLost() bool {
 	if f == nil || f.service == nil {
@@ -100,45 +77,6 @@ func (f *roleForward) answerLost() bool {
 	}
 	answered := f.service.answered.Load()
 	return answered != nil && answered.MayBeStored()
-}
-
-func awaitForward(ctx context.Context, forward *roleForward, answer <-chan error) error {
-	if forward != nil && forward.service != nil {
-		return <-answer
-	}
-	return awaitAnswer(ctx, answer)
-}
-
-// atService is whether copies for roles go through Envoy's role service: this outbox's own, or those of the
-// publisher that it counts for (Deps.RolesAtService).
-func (d Deps) atService() bool { return d.RoleSender != nil || d.RolesAtService }
-
-var errKeepHeldBack = errors.New("an earlier copy for the role was not taken")
-
-func (f *roleForward) keepAgainInTurn(ctx context.Context, deps Deps, held expiredCopy, item contracts.Envelope, after <-chan bool) (answer <-chan error, passed <-chan bool) {
-	answered, pass := make(chan error, 1), make(chan bool, 1)
-	send := func(item contracts.Envelope) error {
-		if held.pastRoleLimit(deps.now()) {
-			return errPastRoleLimit
-		}
-		return <-f.sendThroughRoleService(ctx, deps, item)
-	}
-	go func() {
-		if after != nil && !<-after {
-			pass <- false
-			answered <- errKeepHeldBack
-			return
-		}
-		err := send(item)
-		if ended, ok := errors.AsType[roleSendEnded](err); ok && held.payloadLeftOut {
-			ended.forStandIn = true
-			err = ended
-		}
-		_, final := endedForGood(err)
-		pass <- err == nil || final || errors.Is(err, errPastRoleLimit)
-		answered <- err
-	}()
-	return answered, pass
 }
 
 var errNoRunningController = errors.New("no running session holds the controller role")
@@ -167,10 +105,7 @@ type roleServiceWait struct{ text string }
 
 func (e roleServiceWait) Error() string { return e.text }
 
-type roleSendEnded struct {
-	answer     rolesend.Answer
-	forStandIn bool
-}
+type roleSendEnded struct{ answer rolesend.Answer }
 
 func (e roleSendEnded) Error() string { return rolesend.Words(e.answer.Reason) }
 
@@ -178,7 +113,7 @@ func (e roleSendEnded) Is(target error) bool { return target == errSendRefused }
 
 func endedForGood(err error) (rolesend.Answer, bool) {
 	var ended roleSendEnded
-	if !errors.As(err, &ended) || ended.answer.RefusedForSize() && !ended.forStandIn {
+	if !errors.As(err, &ended) || ended.answer.RefusedForSize() {
 		return rolesend.Answer{}, false
 	}
 	return ended.answer, true

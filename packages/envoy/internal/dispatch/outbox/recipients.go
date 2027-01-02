@@ -207,8 +207,6 @@ func unrecordedCopies(event *batchEvent) []unrecordedCopy {
 		}
 		if dest.forward != nil && dest.forward.skip != "" {
 			left.copied = "not sent: " + dest.forward.skip
-		} else if dest.forward != nil && dest.forward.keptFor != "" {
-			left.copied = "kept for the role's next holder"
 		}
 		copies = append(copies, left)
 	}
