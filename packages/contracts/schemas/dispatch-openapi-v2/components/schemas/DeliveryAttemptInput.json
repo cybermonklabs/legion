@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "delivery": {
+      "description": "The mode of the new attempt.",
+      "enum": [
+        "btw",
+        "aside",
+        "steer"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "delivery"
+  ],
+  "type": "object"
+}
