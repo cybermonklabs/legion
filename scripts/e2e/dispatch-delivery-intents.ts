@@ -18,8 +18,8 @@
 //     bun scripts/e2e/dispatch-delivery-intents.ts <dispatch-url> <nats-url> <listener-url>
 //
 // The script holds every other process - NATS, the broker that answers its auth callout, the
-// listener, the OIDC issuer - except Envoy's role service, which the cases at
-// DISPATCH_ROLE_DELIVERY=service start and stop here, and two stand-ins of the cases at
+// listener, the OIDC issuer - except Envoy's role service, which the cases of a
+// role start and stop here, and two stand-ins of the cases at
 // DISPATCH_SESSION_DELIVERY=envoy: the listener that Dispatch sees, which serves it no route, and the
 // broker that tells the listener what a session's token holds. It hands this driver the environment
 // Dispatch runs with as a JSON object in DELIVERY_INTENTS_E2E_DISPATCH_ENV, which is the whole of
@@ -167,13 +167,6 @@ const outsideSession = "dintents-outside";
 const privateProject = "DPV";
 const asideSession = "dintents-aside";
 const asideRole = "dintents-aside-role";
-const serviceCases = new Set([
-  "mention-role-service",
-  "mention-role-moved-service",
-  "role-held",
-  "role-unheld",
-  "controller-feed",
-]);
 const nativeCases = new Set(["native-running", "native-stopped", "native-private", "native-role"]);
 /** The stand-ins' one NATS connection, as a plugin mints one string per connection of its own. */
 const epoch = `dintents-${process.pid}`;
@@ -482,19 +475,16 @@ const noRoutes = Bun.serve({
 });
 
 const ways = {
-  listener: { DISPATCH_ROLE_DELIVERY: "listener" },
+  listener: {},
   native: {
     DISPATCH_PRIVATE_SWITCH: privateProject,
-    DISPATCH_ROLE_DELIVERY: "service",
     DISPATCH_SESSION_DELIVERY: "envoy",
     ENVOY_URL: noRoutes.url.origin,
   },
-  service: { DISPATCH_ROLE_DELIVERY: "service" },
 } satisfies Record<string, Record<string, string>>;
 
 function wayOf(name: string): keyof typeof ways {
-  if (nativeCases.has(name)) return "native";
-  return serviceCases.has(name) ? "service" : "listener";
+  return nativeCases.has(name) ? "native" : "listener";
 }
 
 let way = wayOf(onlyCase);
@@ -1183,10 +1173,17 @@ await runCase("mention-session-killed", async () => {
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
 });
 
-// A mention of a role the first session holds. At `listener` the relay resolves the role and its
-// send carries the role's mark (D1); at `service` the role service passes the send on.
-const mentionRole = async (name: string): Promise<string | undefined> => {
-  const marker = markerFor(name);
+const throughRoleService = async (
+  mention: () => Promise<string | undefined>
+): Promise<string | undefined> => {
+  await claimRole(sessionA);
+  const from = await lastStored();
+  await startRoleService();
+  return (await mention()) ?? (await roleServiceFault(from));
+};
+
+const mentionRole = async (): Promise<string | undefined> => {
+  const marker = markerFor("mention-role");
   const written = (await comment(issueKey, `role:${role}`, marker)) as Json;
   note(
     `the person commented ${String(written.id)} mentioning role:${role}, held by ${await roleHolder()}`
@@ -1196,7 +1193,7 @@ const mentionRole = async (name: string): Promise<string | undefined> => {
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
 };
 
-await runCase("mention-role", () => mentionRole("mention-role"));
+await runCase("mention-role", () => throughRoleService(mentionRole));
 
 // The role's claim moves between the write and its relay: the holder at delivery is handed the
 // copy, and the holder at the write is handed none. The window is not the kill's: the first
@@ -1204,8 +1201,8 @@ await runCase("mention-role", () => mentionRole("mention-role"));
 // the write's answer is still in flight, so the case takes the publisher hold from that process
 // first and waits for it to say it stood down. Nothing here rests on which of two things happens
 // sooner.
-const mentionRoleMoved = async (name: string): Promise<string | undefined> => {
-  const marker = markerFor(name);
+const mentionRoleMoved = async (): Promise<string | undefined> => {
+  const marker = markerFor("mention-role-moved");
   takeOutboxHold();
   try {
     await awaitPublisher(false);
@@ -1224,7 +1221,7 @@ const mentionRoleMoved = async (name: string): Promise<string | undefined> => {
   return copiesDiffer(marker, { [sessionA]: 0, [sessionB]: 1 });
 };
 
-await runCase("mention-role-moved", () => mentionRoleMoved("mention-role-moved"));
+await runCase("mention-role-moved", () => throughRoleService(mentionRoleMoved));
 
 // A direct message to a running session: its attempt is sent, and its create answers so, or answers
 // pending once it has waited for the relay.
@@ -1568,23 +1565,6 @@ await runCase("killed-before-the-commit", async () => {
   }
   return copiesDiffer(marker, { [sessionA]: 0, [sessionB]: 0 });
 });
-
-const throughRoleService = async (
-  mention: () => Promise<string | undefined>
-): Promise<string | undefined> => {
-  await claimRole(sessionA);
-  const from = await lastStored();
-  await startRoleService();
-  return (await mention()) ?? (await roleServiceFault(from));
-};
-
-await runCase("mention-role-service", () =>
-  throughRoleService(() => mentionRole("mention-role-service"))
-);
-
-await runCase("mention-role-moved-service", () =>
-  throughRoleService(() => mentionRoleMoved("mention-role-moved-service"))
-);
 
 // A send to a role has one way out: with the role service stopped, a comment that mentions the
 // role, a message to it and an event of an issue routed to it all wait, though the listener is up

@@ -45,11 +45,9 @@
 #                              (DISPATCH_TEST_DELIVERY_COMMIT=hold) with the server SIGKILLed once
 #                              it logs the hold: no copy, and no delivery intent
 #
-# Those run at DISPATCH_ROLE_DELIVERY=listener. The next five run at service, where Dispatch sends to
-# a role through Envoy's role service (packages/envoy/cmd/role-service), which the driver owns too:
+# Dispatch sends to a role through Envoy's role service (packages/envoy/cmd/role-service), which the
+# driver owns too. The next three are about that way alone:
 #
-#   mention-role-service       as mention-role
-#   mention-role-moved-service as mention-role-moved
 #   role-held                  a comment, a message and an event for a held role while the role
 #                              service is stopped: no copy until it runs, then one of each
 #   role-unheld                a comment and two events for a role that nobody holds: one copy of each

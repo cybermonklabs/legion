@@ -542,8 +542,6 @@ DELIVERY_INTENTS_CASES = [
     "order-burst-killed",
     "rolled-back",
     "killed-before-the-commit",
-    "mention-role-service",
-    "mention-role-moved-service",
     "role-held",
     "role-unheld",
     "controller-feed",
