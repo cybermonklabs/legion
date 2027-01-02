@@ -302,8 +302,9 @@ pub struct Target {
     /// The directories which its processes held when a call went from there, each by its name and with its device and its inode. Nothing
     /// where nobody asks for it again.
     pub held: HashMap<Vec<u8>, Option<(u64, u64)>>,
-    /// The facts of the machine among them, each with what it was at the first use, where it can change while work runs.
-    pub hosts: BTreeMap<Cow<'static, str>, Option<Got>>,
+    /// The facts of the machine among them, each with what it was at the first use, where it can change while work runs, and with how many
+    /// changes the kernel had told of by then ([`crate::news`]).
+    pub hosts: BTreeMap<Cow<'static, str>, Option<(Got, u64)>>,
     /// What was not seen, and how often.
     pub gaps: BTreeMap<Gap, u64>,
     /// The family of the process that marked the unit, or whose uses these are. `None` where nobody can tell.
@@ -620,15 +621,19 @@ impl Spans {
     /// Notes all that was used here for another one too.
     fn copy(&mut self, from: usize, to: usize) {
         let Self { targets, users, .. } = self;
-        let Target { items, used_at, noted, before, crossed, own_looks, .. } = &targets[from];
+        let Target { items, used_at, noted, before, crossed, own_looks, hosts, .. } = &targets[from];
         let mut of = |item: &Item| match (before.get(item), noted.get(item)) {
             (Some(one), Some(other)) => users.both(*one, *other),
             (one, other) => one.or(other).copied().unwrap_or(UNKNOWN),
         };
         let items: Vec<_> = items.iter().zip(used_at).map(|(item, at)| (item.clone(), of(item), *at)).collect();
-        let (crossed, own_looks) = (crossed.clone(), own_looks.clone());
+        let (crossed, own_looks, hosts) = (crossed.clone(), own_looks.clone(), hosts.clone());
         self.targets[to].own_looks.extend(own_looks);
         items.into_iter().for_each(|(item, by, at)| self.note_at(to, item, by, at));
+        for (what, was) in hosts {
+            let had = self.targets[to].hosts.entry(what).or_default();
+            *had = had.take().or(was);
+        }
         match crossed {
             Some(crossed) => crossed.into_iter().for_each(|(path, by)| self.cross(to, &path, by)),
             None => self.targets[to].crossed = None,
@@ -1454,6 +1459,23 @@ mod tests {
         assert!(spans.are_among(by(&spans), &these));
         assert!(spans.has_with(SHARED, &one, gone));
         assert!(!spans.are_among(by(&spans), &these));
+    }
+
+    /// Who has it from another one has what that one was told, and not what is so now.
+    #[test]
+    fn a_fact_of_the_machine_is_handed_on_with_what_it_was() {
+        let mut spans = Spans::new(None, true, "process".to_owned());
+        let (from, to) = (spans.targets.len(), spans.targets.len() + 1);
+        spans.targets.extend([Target::default(), Target::default()]);
+        let (was, later) = (Some((Got::Found("one".to_owned()), 0)), Some((Got::Found("two".to_owned()), 0)));
+        spans.note(from, Item::Host("hostname".into()), UNKNOWN);
+        spans.targets[from].hosts.insert("hostname".into(), was.clone());
+        spans.copy(from, to);
+        assert_eq!(spans.targets[to].hosts["hostname"], was);
+        // The first of two that had it was told it earlier.
+        spans.targets[from].hosts.insert("hostname".into(), later);
+        spans.copy(from, to);
+        assert_eq!(spans.targets[to].hosts["hostname"], was);
     }
 
     /// Whoever had not ended at the first look ran beside that look, whatever comes after it.
