@@ -37,9 +37,9 @@ func refusalFileFaults(files, going, stay []string) []string {
 // TestOnlyAnOldRouteHasAFileOfRefusals holds the files of routes/v2/refusalfaults/ to the routes that
 // were served before the cases had one code each: the ones whose address goes (routes/v2/going/, and
 // noEndedFile for one whose file there is still to come), and the ones whose address stays, which
-// testdata/v2-old-forms-that-stay.txt names. So a new route cannot list its way out of
-// TestEachRefusalOfAV2RouteFollowsTheCases, and neither can a route that ended and answers as a case of
-// another address.
+// testdata/v2-old-forms-that-stay.txt names. TestEachRefusalOfAV2RouteFollowsTheCases asks nothing of a
+// route that has a file here, so a new route, or one that ended and answers as a case of another address,
+// could be kept out of it only by a line in that list, where a reviewer sees it.
 func TestOnlyAnOldRouteHasAFileOfRefusals(t *testing.T) {
 	t.Parallel()
 	going := slices.AppendSeq(listedRoutes(t, v2Going), maps.Keys(noEndedFile))

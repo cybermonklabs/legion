@@ -88,8 +88,8 @@ type QueryKeyUnknownBody struct {
 }
 
 // InputRefusedBody is the refusal of a value that does not fit (apicode.InvalidInput). Input names it
-// as the request does: a query key, a header, or the path of a member of the body. It is absent where
-// the refusal is about no one value, such as a body that is no JSON.
+// as the request does: a query key, a header, a name in the route's path, or the path of a member of the
+// body. It is absent where the refusal is about no one value, such as a body that is no JSON.
 type InputRefusedBody struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`
