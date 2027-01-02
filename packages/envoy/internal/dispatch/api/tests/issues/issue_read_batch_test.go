@@ -256,6 +256,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	for _, member := range []string{
 		"artifacts", "open_asks", "children", "comment_count", "blocks", "progress", "design_gates",
 		"referenced_by_count", "reach", "legion", "pull_request", "approval_gate",
+		"verification", "coverage", "collaborators", "pull_requests", "close",
 	} {
 		if value, held := row[member]; held {
 			t.Errorf("the row read carries %s, a member of the issue's detail: %s", member, value)

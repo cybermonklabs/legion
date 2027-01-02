@@ -36,8 +36,7 @@
     "issue",
     "spec_artifact_id",
     "has_plan",
-    "requirements",
-    "gaps"
+    "requirements"
   ],
   "type": "object"
 }
