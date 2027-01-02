@@ -1253,7 +1253,7 @@ recorded before its snapshot with its verdict (`held`, `free` or `unread`, or em
 and the time it decided, and every Dispatch process whose roles include `worker` deletes the rows
 older than 30 days.
 `GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
-oldest first. Its `repository` member holds three times of the window's reads of that repository, whatever day
+oldest first. Its `repository_reads` member holds three times of the window's reads of that repository, whatever day
 is asked: `read_at`, up to when its facts are current, by a read from GitHub or by the events that
 GitHub sent; `complete_read_at`, when the newest whole read began; and
 `github_readiness_complete_at`, when the newest sweep of the open pull requests' readiness that

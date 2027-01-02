@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,8 +81,8 @@ func TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst
 	if err := json.Unmarshal(response.Body.Bytes(), &members); err != nil {
 		t.Fatalf("decode %s: %v", response.Body.String(), err)
 	}
-	if keys := slices.Sorted(maps.Keys(members)); !slices.Equal(keys, []string{"events", "repository"}) {
-		t.Fatalf("the answer's members are %v, want events and repository: %s", keys, response.Body.String())
+	if keys := slices.Sorted(maps.Keys(members)); !slices.Equal(keys, []string{"events", "repository_reads"}) {
+		t.Fatalf("the answer's members are %v, want events and repository_reads: %s", keys, response.Body.String())
 	}
 	var raw []map[string]json.RawMessage
 	if err := json.Unmarshal(members["events"], &raw); err != nil {
@@ -105,8 +106,8 @@ func TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst
 	}
 
 	var body struct {
-		Events     []mergeWindowDecisionEventRead `json:"events"`
-		Repository json.RawMessage                `json:"repository"`
+		Events          []mergeWindowDecisionEventRead `json:"events"`
+		RepositoryReads json.RawMessage                `json:"repository_reads"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(response.Body.Bytes()))
 	decoder.DisallowUnknownFields()
@@ -159,7 +160,7 @@ func TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst
 	}
 
 	empty := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-window/decisions?repo=acme/widgets&day=2026-12-09", nil, "alice")
-	const noEventNoRead = `{"events":[],"repository":{"read_at":null,"complete_read_at":null,"github_readiness_complete_at":null}}`
+	const noEventNoRead = `{"events":[],"repository_reads":{"read_at":null,"complete_read_at":null,"github_readiness_complete_at":null}}`
 	if empty.Code != http.StatusOK || string(bytes.TrimSpace(empty.Body.Bytes())) != noEventNoRead {
 		t.Fatalf("a day with no events of a repository the window never read = %d %s, want 200 %s", empty.Code, empty.Body.String(), noEventNoRead)
 	}
@@ -173,37 +174,14 @@ func TestMergeWindowDecisionsNameTheTimesOfTheRepositorysReads(t *testing.T) {
 		(repo, default_branch, base_sha, required_checks, read_at, complete_read_at, github_readiness_complete_at) values
 		('acme/widgets', 'main', 'm1', '{}', '2026-12-07T10:00:03Z', '2026-12-07T10:00:02Z', '2026-12-07T10:00:01Z'),
 		('acme/other', 'main', 'o1', '{}', '2026-12-07T11:00:03Z', '2026-12-07T11:00:02Z', null)`)
-	type reads struct {
-		ReadAt                    *time.Time `json:"read_at"`
-		CompleteReadAt            *time.Time `json:"complete_read_at"`
-		GitHubReadinessCompleteAt *time.Time `json:"github_readiness_complete_at"`
-	}
-	at := func(clock string) *time.Time {
-		parsed, err := time.Parse(time.RFC3339, clock)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return &parsed
-	}
-	same := func(got, want *time.Time) bool {
-		return (got == nil) == (want == nil) && (got == nil || got.Equal(*want))
-	}
-	for repo, want := range map[string]reads{
-		"ACME/Widgets": {at("2026-12-07T10:00:03Z"), at("2026-12-07T10:00:02Z"), at("2026-12-07T10:00:01Z")},
-		"acme/other":   {at("2026-12-07T11:00:03Z"), at("2026-12-07T11:00:02Z"), nil},
-		"acme/unread":  {},
+	for repo, want := range map[string]string{
+		"ACME/Widgets": `{"read_at":"2026-12-07T10:00:03Z","complete_read_at":"2026-12-07T10:00:02Z","github_readiness_complete_at":"2026-12-07T10:00:01Z"}`,
+		"acme/other":   `{"read_at":"2026-12-07T11:00:03Z","complete_read_at":"2026-12-07T11:00:02Z","github_readiness_complete_at":null}`,
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-window/decisions?repo="+repo+"&day=2026-12-01", nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Errorf("decisions of %s = %d %s", repo, response.Code, response.Body.String())
-			continue
-		}
-		got := apitest.DecodeBody[struct {
-			Repository reads `json:"repository"`
-		}](t, response).Repository
-		if !same(got.ReadAt, want.ReadAt) || !same(got.CompleteReadAt, want.CompleteReadAt) || !same(got.GitHubReadinessCompleteAt, want.GitHubReadinessCompleteAt) {
-			t.Errorf("the reads of %s are %s, want read_at %v, complete_read_at %v, github_readiness_complete_at %v",
-				repo, response.Body.String(), want.ReadAt, want.CompleteReadAt, want.GitHubReadinessCompleteAt)
+		want = `{"events":[],"repository_reads":` + want + `}`
+		if got := strings.TrimSpace(response.Body.String()); response.Code != http.StatusOK || got != want {
+			t.Errorf("the decisions of %s = %d %s, want 200 %s", repo, response.Code, got, want)
 		}
 	}
 }

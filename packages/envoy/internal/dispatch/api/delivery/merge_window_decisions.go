@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"time"
 
@@ -10,12 +9,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type mergeWindowDecisionsV2 struct {
-	Events     []mergeWindowDecisionEventV2 `json:"events" nullable:"false"`
-	Repository mergeWindowRepositoryReadsV2 `json:"repository"`
+	Events          []mergeWindowDecisionEventV2 `json:"events" nullable:"false"`
+	RepositoryReads mergeWindowRepositoryReadsV2 `json:"repository_reads"`
 }
 
 type mergeWindowRepositoryReadsV2 struct {
@@ -64,8 +64,16 @@ func (s *Server) getMergeWindowDecisions(w http.ResponseWriter, r *http.Request)
 		if decisions.Events, err = mergeWindowDecisionEvents(r.Context(), tx, repo, day); err != nil {
 			return err
 		}
-		decisions.Repository, err = mergeWindowRepositoryReads(r.Context(), tx, repo)
-		return err
+		repository, err := delivery.ReadWindowRepository(r.Context(), tx, repo)
+		if err != nil || repository == nil {
+			return err
+		}
+		decisions.RepositoryReads = mergeWindowRepositoryReadsV2{
+			ReadAt:                    &repository.ReadAt,
+			CompleteReadAt:            repository.CompleteReadAt,
+			GitHubReadinessCompleteAt: repository.GitHubReadinessCompleteAt,
+		}
+		return nil
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -89,14 +97,4 @@ func mergeWindowDecisionEvents(ctx context.Context, tx pgx.Tx, repo string, day 
 		}
 		return event, err
 	})
-}
-
-func mergeWindowRepositoryReads(ctx context.Context, tx pgx.Tx, repo string) (mergeWindowRepositoryReadsV2, error) {
-	var reads mergeWindowRepositoryReadsV2
-	err := tx.QueryRow(ctx, `select read_at, complete_read_at, github_readiness_complete_at
-		from merge_window_repositories where repo = $1`, repo).Scan(&reads.ReadAt, &reads.CompleteReadAt, &reads.GitHubReadinessCompleteAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return mergeWindowRepositoryReadsV2{}, nil
-	}
-	return reads, err
 }
