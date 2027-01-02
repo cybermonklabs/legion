@@ -1,6 +1,6 @@
 import type { DispatchTokenScope } from "@legion/contracts";
 import type { AgentToken, CreatedAgentToken } from "@legion/contracts/dispatch-api-v2";
-import { Button } from "@legion/design/ui";
+import { Button, useCopy } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, api } from "../../api/client";
@@ -10,7 +10,6 @@ import { heldPress } from "../../components/held-press";
 import { useRelativeTimeTick } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { ScrollingText } from "../../components/ScrollingText";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { ACT_AS_YOU, SET_P0 } from "../../lib/dispatch-scope-choices";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
@@ -120,7 +119,7 @@ export function AgentTokensSection(): ReactNode {
     candidates: readonly AgentToken[];
   } | null>(null);
   const drawn = useDrawn(true);
-  const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
+  const { copy, reset: resetCopyStatus, status: copyStatus } = useCopy();
   // A token passes its expiry while the page is open: the list reads the clock on the tick every
   // relative time follows, so the token moves under the ended tokens within it.
   useRelativeTimeTick();
@@ -429,7 +428,7 @@ export function AgentTokensSection(): ReactNode {
               Copy token
             </Button>
           </div>
-          {copyStatus === "idle" ? null : (
+          {copyStatus !== "copied" && copyStatus !== "failed" ? null : (
             <p
               aria-live="polite"
               className={`mt-2 text-sm ${copyStatus === "copied" ? successText : dangerText}`}

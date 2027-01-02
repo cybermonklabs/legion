@@ -10,13 +10,13 @@ export interface CopyWordsButtonProps {
 }
 
 export function CopyWordsButton({ label, marks, text, words }: CopyWordsButtonProps) {
-  const { copy, failedText, status } = useCopy(text);
+  const { copy, failedText, status } = useCopy();
   const failed = status === "failed";
   return (
     <span className="relative inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">
       <PressButton
         aria-label={label}
-        onClick={copy}
+        onClick={(event) => copy(text, event.currentTarget)}
         pending={status === "pending"}
         square={false}
         title={label}

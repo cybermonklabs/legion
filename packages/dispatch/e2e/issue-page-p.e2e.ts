@@ -4,7 +4,6 @@
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
-import { COPY_FALLBACK_ATTRIBUTE } from "../web/src/lib/clipboard";
 import {
   createAsk,
   createIssue,
@@ -3862,7 +3861,7 @@ test("a copy of the issue key whose clipboard refuses after a live update took a
         from.push(taken instanceof Element ? taken.outerHTML : "the body");
       });
       return from;
-    }, COPY_FALLBACK_ATTRIBUTE);
+    }, "data-copy-fallback");
 
     await clipboard.refuse();
     await settledState("Copy issue key's line once its clipboard refused", [
@@ -3900,7 +3899,7 @@ test("a pointer press of Copy issue key, as Safari makes it, whose clipboard ref
         from.push(event.relatedTarget instanceof Element ? event.relatedTarget : null);
       });
       return from;
-    }, COPY_FALLBACK_ATTRIBUTE);
+    }, "data-copy-fallback");
 
     await safariPress(copy);
     await expect

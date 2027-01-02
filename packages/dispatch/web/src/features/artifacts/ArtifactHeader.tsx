@@ -1,11 +1,10 @@
 import type { Artifact, Version } from "@legion/contracts";
-import { Button, ButtonLink } from "@legion/design/ui";
+import { Button, ButtonLink, CopyButton } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { versionsNewestFirst } from "../../api/artifact-version";
 import type { BarActionProps } from "../../components/BarAction";
-import { CopyButton } from "../../components/CopyButton";
 import { CONTROL, controlIn } from "../../components/control-names";
 import { heldPress, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -84,10 +83,9 @@ function VersionFacts({
           SHA-256 {fileHash.slice(0, 8)}…
           <CopyButton
             // biome-ignore lint/plugin/literal-style: the copy button's press area may not make this line taller
-            className="-my-2 md:-my-1"
+            className="size-(--copy-box) -my-2 md:-my-1"
             label="Copy the whole SHA-256"
-            value={fileHash}
-            what="SHA-256"
+            text={fileHash}
           />
         </span>
       )}

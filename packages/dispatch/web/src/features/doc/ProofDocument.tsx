@@ -8,7 +8,7 @@ import type {
 } from "@legion/contracts";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
-import { Button, IconButton, PaletteScope, TextButton } from "@legion/design/ui";
+import { Button, copyText, IconButton, PaletteScope, TextButton } from "@legion/design/ui";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
 import { createEditingSession, type EditingSession } from "@legion/proof-editor/editing-session";
@@ -66,7 +66,6 @@ import { useTooltips } from "../../components/tooltips";
 import { keyTokens, useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { copyText } from "../../lib/clipboard";
 import { badgeMed, pageFailedText, pageLabelChip } from "../../theme/classes";
 import {
   dangerText,

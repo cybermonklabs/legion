@@ -1,4 +1,5 @@
 import type { Artifact } from "@legion/contracts";
+import { useCopy } from "@legion/design/ui";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -11,7 +12,6 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { DIALOG_RETURN_ATTRIBUTE } from "../../hooks/useDialog";
 import { moveTheScroll } from "../../lib/readers-place";
 import {
@@ -718,7 +718,7 @@ export function RowActs({
   tabStops?: boolean;
   writer: OutlineWriter | undefined;
 }): ReactNode {
-  const { copy, status } = useCopyFeedback();
+  const { copy, status } = useCopy();
   const acts: { readonly act: string; readonly label: string; readonly run: () => void }[] = [];
   if (writer !== undefined && takesAnswer(node)) {
     acts.push({ act: "answer", label: CONTROL_LABELS.answer, run: () => writer.answerNode(node) });
@@ -765,7 +765,7 @@ export function RowActs({
           {CONTROL_LABELS.copy_reference}
         </LineAct>
       )}
-      {status === "idle" ? null : (
+      {status !== "copied" && status !== "failed" ? null : (
         <span
           aria-live="polite"
           className={status === "copied" ? pageStateText.passed : pageFailedText}

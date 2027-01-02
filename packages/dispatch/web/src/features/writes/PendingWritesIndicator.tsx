@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, useCopy } from "@legion/design/ui";
 import {
   type ReactNode,
   type RefObject,
@@ -18,7 +18,6 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { focusOnDocument } from "../../lib/roving";
 import {
   borderDefault,
@@ -79,7 +78,7 @@ function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefin
 }
 
 function DraftToCopy({ text }: { text: string }): ReactNode {
-  const { copy, status } = useCopyFeedback();
+  const { copy, status } = useCopy();
   const id = useId();
   return (
     <span className="block basis-full space-y-1">
@@ -97,9 +96,9 @@ function DraftToCopy({ text }: { text: string }): ReactNode {
         <Button onClick={() => copy(text)} wrap>
           {status === "copied"
             ? "Copied"
-            : status === "idle"
-              ? "Copy your text"
-              : "Copy failed - select the text"}
+            : status === "failed"
+              ? "Copy failed - select the text"
+              : "Copy your text"}
         </Button>
       </span>
     </span>

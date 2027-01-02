@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, useCopy } from "@legion/design/ui";
 import {
   onUnsavedInput,
   type UnsavedEntry,
@@ -6,18 +6,17 @@ import {
 } from "@legion/proof-editor/editing-session";
 import { type ReactNode, useCallback, useSyncExternalStore } from "react";
 import { exactTimeLabel } from "../../components/list/age";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText, pressClearanceAbove, textSecondaryOnSurface } from "../../theme/shell-classes";
 
 function UnsavedInputEntry({ entry }: { readonly entry: UnsavedEntry }): ReactNode {
   const { text } = entry;
-  const { copy, status } = useCopyFeedback();
+  const { copy, status } = useCopy();
   const from = exactTimeLabel(new Date(entry.from));
   const typed = entry.to === entry.from ? from : `${from}–${exactTimeLabel(new Date(entry.to))}`;
   const said =
-    typeof status === "object"
+    status === "failed"
       ? "This text could not be copied: select it above and copy it yourself."
       : status === "copied"
         ? "Copied"
@@ -36,7 +35,7 @@ function UnsavedInputEntry({ entry }: { readonly entry: UnsavedEntry }): ReactNo
       {text === undefined ? null : (
         <div className={`flex items-center justify-end gap-2 pr-1 ${pressClearanceAbove}`}>
           <p
-            className={`text-xs ${typeof status === "object" ? dangerText : textSecondaryOnSurface}`}
+            className={`text-xs ${status === "failed" ? dangerText : textSecondaryOnSurface}`}
             role="status"
           >
             {said}

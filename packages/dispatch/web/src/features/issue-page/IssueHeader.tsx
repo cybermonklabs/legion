@@ -1,8 +1,7 @@
 import type { Artifact, IssueDetails, UserIssueState } from "@legion/contracts";
-import { Button, PaletteScope } from "@legion/design/ui";
+import { Button, PaletteScope, useCopy } from "@legion/design/ui";
 import { type ReactNode, useRef, useState } from "react";
 import { QueryError } from "../../components/QueryError";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useMediaQuery } from "../../hooks/useDialog";
 import { pageFailedText, pagePaperBg } from "../../theme/classes";
 import {
@@ -81,7 +80,7 @@ export function IssueHeader({
   const [followingOpen, setFollowingOpen] = useState(false);
   const subscribers = useIssueSubscribers(issue.key, followingAsked);
   const ancestors = useHeaderAncestors(issue.key, issue.parent);
-  const copy = useCopyFeedback();
+  const copy = useCopy();
   useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);
   const closing = pendingStatus === "done" && statusWrite.isPending;
   const reopening = pendingStatus === "backlog" && statusWrite.isPending;
@@ -171,11 +170,11 @@ export function IssueHeader({
           ancestors={ancestors}
           issueKey={issue.key}
           note={
-            copy.status === "idle"
-              ? null
-              : copy.status === "copied"
-                ? ANSWER_LINES.copied
-                : ANSWER_LINES.copy_failed
+            copy.status === "copied"
+              ? ANSWER_LINES.copied
+              : copy.status === "failed"
+                ? ANSWER_LINES.copy_failed
+                : null
           }
           project={issue.project}
           title={drafts.title}

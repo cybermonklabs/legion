@@ -1,6 +1,7 @@
+import { CopyButton } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { CopyButton } from "../../components/CopyButton";
+import { PagePalette } from "../../components/tooltips";
 import { buildDispatchReference, type DispatchReferenceRoute } from "./routes";
 
 export const COPY_REF_SELECTOR = "[data-copy-ref] button";
@@ -24,22 +25,23 @@ export function CopyRefButton({
   const reference = buildDispatchReference(route);
   return (
     <span className="contents" data-copy-ref={reference}>
-      <CopyButton
-        className={className}
-        copiedMark={copiedMark}
-        failureIn={failureIn}
-        label={
-          primary === undefined
-            ? undefined
-            : `Copy ${primary.label} · ${MODIFIER}-click copies the reference`
-        }
-        value={
-          primary === undefined
-            ? reference
-            : (event) => (event.metaKey || event.ctrlKey ? reference : primary.value)
-        }
-        what="reference"
-      />
+      <PagePalette>
+        <CopyButton
+          className={`size-(--copy-box) ${className ?? ""}`}
+          copiedMark={copiedMark}
+          failureIn={failureIn}
+          label={
+            primary === undefined
+              ? `Copy reference ${reference}`
+              : `Copy ${primary.label} · ${MODIFIER}-click copies the reference`
+          }
+          text={
+            primary === undefined
+              ? reference
+              : (event) => (event.metaKey || event.ctrlKey ? reference : primary.value)
+          }
+        />
+      </PagePalette>
     </span>
   );
 }

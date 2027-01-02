@@ -1,7 +1,6 @@
-import { Button, PaletteScope } from "@legion/design/ui";
+import { Button, PaletteScope, useCopy } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
 
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { pageFailedText, pageMarkBg, pageStateText } from "../../theme/classes";
 import { pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { DispatchPicture } from "../refs/DispatchPicture";
@@ -74,7 +73,7 @@ function FactValue({ fact, tabStops }: { fact: NodeFact; tabStops: boolean }): R
 }
 
 function Command({ command, tabStops }: { command: string; tabStops: boolean }): ReactNode {
-  const { copy, status } = useCopyFeedback();
+  const { copy, status } = useCopy();
   return (
     <span className="flex min-w-0 items-start gap-1 xl:any-pointer-coarse:items-baseline">
       <code
@@ -97,7 +96,7 @@ function Command({ command, tabStops }: { command: string; tabStops: boolean }):
           </Button>
         </span>
       </PaletteScope>
-      {status === "idle" ? null : (
+      {status !== "copied" && status !== "failed" ? null : (
         <span
           aria-live="polite"
           className={`shrink-0 ${status === "copied" ? pageStateText.passed : pageFailedText}`}

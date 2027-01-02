@@ -38,6 +38,7 @@ export {
   XL_CLEARANCE_FOR_28,
   XL_CLEARANCE_FOR_32,
 } from "./control-size";
+export { COPY_FALLBACK_ATTRIBUTE, CopyResult, type CopyState, copyText, useCopy } from "./copy";
 export {
   Dialog,
   DialogClose,

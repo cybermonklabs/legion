@@ -1,5 +1,5 @@
 import type { Actor } from "@legion/contracts";
-import { Button, ChipText, TextButton } from "@legion/design/ui";
+import { Button, ChipText, TextButton, useCopy } from "@legion/design/ui";
 import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -10,7 +10,6 @@ import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { PagePalette } from "../../components/tooltips";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSending } from "../../hooks/useSending";
 import {
@@ -326,7 +325,7 @@ function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
   const store = useHeldSends();
   const held = useHeldSend(mutationKey);
   const unsent = useUnsentDrafts();
-  const { copy, status } = useCopyFeedback();
+  const { copy, status } = useCopy();
   const name = composerNameOf(mutationKey);
   const kept = unsent
     .useAway(name)
@@ -342,7 +341,7 @@ function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
           edit is kept in this browser.
         </p>
         {status === "copied" ? <p>Your edit is copied.</p> : null}
-        {typeof status === "object" ? (
+        {status === "failed" ? (
           <p className={dangerText}>
             Your edit was not copied: this browser refused the clipboard. It is still kept here.
           </p>

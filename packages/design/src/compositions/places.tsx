@@ -112,7 +112,7 @@ export function PlaceActions({ actions }: { readonly actions: readonly ActionVal
         occurrences.set(name, occurrence + 1);
         const key = `${occurrence}:${name}`;
         return action.kind === "copy" ? (
-          <CopyButton key={key} label={action.label} text={action.text} />
+          <CopyButton copiedMark key={key} label={action.label} text={action.text} />
         ) : action.kind === "menu" ? (
           <MenuAction key={key} action={action} />
         ) : (

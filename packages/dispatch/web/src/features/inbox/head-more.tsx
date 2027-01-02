@@ -1,13 +1,12 @@
-import { Button } from "@legion/design/ui";
+import { Button, CopyResult, useCopy } from "@legion/design/ui";
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { MoreRowProps } from "../../components/BarAction";
-import { CopyNote } from "../../components/CopyNote";
 import { firstFocusableIn } from "../../components/focus-place";
 import { type MenuSection, MoreMenu } from "../../components/MoreMenu";
+import { PagePalette } from "../../components/tooltips";
 import { observeStrip } from "../../hooks/observe-strip";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { ReviewsDialog } from "../doc/ApprovalChip";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
@@ -83,7 +82,7 @@ export function AskMoreMenu({
   const [open, setOpen] = useState(false);
   const [away, setAway] = useState<readonly GivenWay[]>([]);
   const [copied, setCopied] = useState("");
-  const { copy, reset, status } = useCopyFeedback();
+  const { copy, failedText, reset, status } = useCopy();
   const box = useRef<HTMLSpanElement>(null);
   const owner = useRef<HTMLAnchorElement>(null);
   const menuSection = useContext(HeadMenuSectionContext);
@@ -99,7 +98,7 @@ export function AskMoreMenu({
   const copyRow = (words: string, what: string, text: string): MoreRowProps => {
     const name = `Copy ${what} ${text}`;
     return {
-      copied: copied === name ? status : "idle",
+      copied: { failedText, status: copied === name ? status : "idle" },
       label: words,
       name,
       onPress: () => {
@@ -110,7 +109,13 @@ export function AskMoreMenu({
       stays: true,
     };
   };
-  const failed = typeof status === "object";
+  const failed = status === "failed";
+  const said = (className?: string) =>
+    failed || status === "copied" ? (
+      <PagePalette>
+        <CopyResult className={className} failedText={failedText} status={status} />
+      </PagePalette>
+    ) : null;
   const copyReference =
     reference === undefined
       ? undefined
@@ -191,11 +196,11 @@ export function AskMoreMenu({
         data-ask-copy-status=""
         role="status"
       >
-        {open || (failed && refusalIn !== null) ? null : <CopyNote status={status} />}
+        {open || (failed && refusalIn !== null) ? null : said()}
       </span>
       {open || !failed || refusalIn === null
         ? null
-        : createPortal(<CopyNote className="wrap-anywhere" status={status} />, refusalIn)}
+        : createPortal(said("wrap-anywhere"), refusalIn)}
       {reviews === undefined || !reviewsOpen ? null : (
         <ReviewsDialog
           artifactId={reviews.artifactId}
