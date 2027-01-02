@@ -2341,6 +2341,10 @@ The six share one module, which pins their dependency versions, and one image; t
   The database holds what each read learned, because a process that knew it alone could stop before it asks again.
   Each route that runs the related-item check or the near-copy check declares `store.OwnerWeighsRelatedTerms`, because those checks weigh the words of the caller's text by the counts of `search_items`, which no request may read; the read takes only those words, in a project that the caller reads.
 
+- Each route that answers the state of a check, records or carries a result, or reads the checks for a close or for a plan declares `store.OwnerJudgesChecks`, because a result that the caller may not see counts toward the state for everyone; the answer leaves out that result, its issue and its writer.
+  A carried pass repeats the words of the pass that it was carried from, so the lists of results leave it out for a reader who does not see those words there (`core.SeenResults`).
+  The row policy of `check_results` compares no words and hides a carried pass as soon as one earlier pass at the commit that it was carried from is hidden, so the texts of the results that a list names are read under the same owner rule.
+
 - A repeat under an `Idempotency-Key` gets the kept answer only while its caller sees what that answer names (`internal/dispatch/api/usecases/request_key_sight.go`).
   All agents of a person share the person's keys, so the check asks what whoever repeats sees now; only an answer to somebody who did not see the row of the path goes back as it is.
   A keyed write whose path names no row says in `keptAnswers` what its answer names, or the server does not start.

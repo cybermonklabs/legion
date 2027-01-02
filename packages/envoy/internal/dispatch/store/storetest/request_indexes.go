@@ -264,6 +264,12 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/sessionanswers.PositionAt":                  {"asks", "events", "session_owners"},
 	"internal/dispatch/sessionanswers.list":                        {"asks", "comments", "events", "messages", "session_owners"},
 	"internal/dispatch/workflowstore.readTaskWorkflowFacts":        {"artifact_reviews"},
+
+	"internal/dispatch/api/core/checkkit.ReadVerificationApproval":                 {"artifact_reviews"},
+	"internal/dispatch/api/issues/issuekit.LoadIssueForm":                          {"artifacts"},
+	"internal/dispatch/api/issues/results.(*Server).ResolveCheckRows":              {"artifact_reviews"},
+	"internal/dispatch/api/issues/results.indexedCheckBlock":                       {"artifact_reviews"},
+	"internal/dispatch/workflowstore.(*dependencyResultsReader).legacyReportBasis": {"events"},
 }
 
 func beforeTheOwnerReads(fault IndexFault, listed map[string][]string) bool {
