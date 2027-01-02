@@ -80,7 +80,7 @@ func (in *Intake) markGrant(ctx context.Context, event githubauthorityevents.Eve
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	claimed, err := claimEffect(ctx, tx, effectGitHubAuthority)
+	claimed, err := claimAuthorityEffect(ctx, tx)
 	if err != nil || !claimed {
 		return err
 	}
@@ -97,7 +97,7 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change github.Authorit
 		return false, ended, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	claimed, err := claimEffect(ctx, tx, effectGitHubAuthority)
+	claimed, err := claimAuthorityEffect(ctx, tx)
 	if err != nil || !claimed {
 		return false, ended, err
 	}

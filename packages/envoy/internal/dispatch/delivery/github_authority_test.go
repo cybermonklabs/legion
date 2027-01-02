@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -19,8 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	githubapitest "github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func authorityTestEnvelope(t *testing.T, delivery, action string) *contracts.Envelope {
@@ -164,8 +167,7 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	})
 }
 
-// If this test fails because it is brittle, delete it.
-func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testing.T) {
+func TestAnAuthorityWriteThatNeverCommitsHasARecoverableEnd(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
@@ -175,8 +177,10 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 	redeliverHeadWritesSoon(t)
 	ackWaitPastTheRun(t)
 	client := intakeTestClient(t)
-	in := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
-		NewAttributor())
+	wake := hubtest.Wakes(t, &store.Store{Pool: pool}, AuthorityRetryChannel)[0]
+	testwait.Receive(t, "the authority retry LISTEN to begin", wake)
+	in := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(), NewAttributor())
+	in.authorityWake = wake
 	startIntake(t, in)
 	awaitBoundDurable(t, client)
 	before := deliveryConsumerInfo(t, client).Delivered.Consumer
@@ -184,46 +188,64 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 	if err := client.Publish(*envelope); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, func() bool { return deliveryConsumerInfo(t, client).Delivered.Consumer >= before+4 },
-		func() string { return fmt.Sprint(deliveryConsumerInfo(t, client)) })
-	warned, failed := 0, 0
-	for _, record := range logs() {
-		if record["delivery_guid"] != envelope.SourceEventID {
-			continue
-		}
-		if record["msg"] != eventHandedBackLine {
-			continue
-		}
-		level := "WARN"
-		if delivery, _ := record["delivery"].(float64); delivery > 2 {
-			level = "ERROR"
-			failed++
-		} else {
-			warned++
-			if delivery != float64(warned) {
-				t.Errorf("hand-back through the cap = %v, want delivery %d", record, warned)
-			}
-		}
-		if record["level"] != level || record["subject"] != envelope.Topic || record["error"] == nil {
-			t.Errorf("hand-back = %v, want %s with subject %s and the error", record, level, envelope.Topic)
-		}
-	}
-	if warned != 2 || failed == 0 {
-		t.Fatalf("hand-backs logged %d WARN and %d ERROR lines, want two WARN lines and at least one ERROR: %v", warned, failed, logs())
-	}
-	info := deliveryConsumerInfo(t, client)
-	if info.AckFloor.Stream >= streamLastSeq(t, client) {
-		t.Fatalf("failed application was acknowledged: %+v", info)
-	}
-	var effects int
-	if err := pool.QueryRow(ctx, `select count(*) from applied_deliveries where delivery_id = 'retry'`).Scan(&effects); err != nil || effects != 0 {
-		t.Fatalf("rolled-back delivery left %d effects: %v", effects, err)
+	awaitAcknowledged(t, client)
+	requireAuthorityGiveUp(t, pool, envelope, 2, "github_repository_generations")
+	waitFor(t, func() bool {
+		return slices.ContainsFunc(logs(), func(record map[string]any) bool {
+			return record["msg"] == eventGivenUpLine && record["part"] == string(partAuthority) &&
+				record["delivery_guid"] == envelope.SourceEventID && record["delivery"] == float64(2)
+		})
+	}, func() string { return fmt.Sprintf("no give-up line names the stopped authority write: %v", logs()) })
+	if deliveries := deliveryConsumerInfo(t, client).Delivered.Consumer - before; deliveries != 1 {
+		t.Fatalf("revocation used %d JetStream deliveries, want one", deliveries)
 	}
 	restoreGenerations()
-	awaitAcknowledged(t, client)
-	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
-		t.Fatalf("retried application: generation=%d effects=%d browser events=%d, want 1, 1 and 1", generation, effects, notices)
+	if _, err := pool.Exec(ctx, `
+		with rearmed as (
+			update delivery_owed_envelopes set attempts = 0, next_attempt_at = now()
+			where delivery_guid = $1 and next_attempt_at = 'infinity' returning delivery_guid
+		)
+		select pg_notify($2, '') from rearmed`, envelope.SourceEventID, AuthorityRetryChannel); err != nil {
+		t.Fatal(err)
 	}
+	waitFor(t, func() bool {
+		generation, effects, notices := authorityApplicationState(t, ctx, pool)
+		return generation == 1 && effects == 1 && notices == 1 &&
+			count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = 'retry'`) == 0
+	}, func() string { return "the recovered revocation did not commit or its retry did not clear" })
+}
+
+func TestAnAccessEventWhoseRetryCannotBeSavedLeavesARecoverableLog(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	githubtest.HideGenerations(t, pool)
+	if _, err := pool.Exec(ctx, `alter table delivery_owed_envelopes add constraint refuse_authority_retry check (false) not valid`); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureIntakeLogs(t)
+	client := intakeTestClient(t)
+	in := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(), NewAttributor())
+	startIntake(t, in)
+	awaitBoundDurable(t, client)
+	before := deliveryConsumerInfo(t, client).Delivered.Consumer
+	envelope := authorityTestEnvelope(t, "retry-save-refused", "privatized")
+	if err := client.Publish(*envelope); err != nil {
+		t.Fatal(err)
+	}
+	awaitAcknowledged(t, client)
+	if deliveries := deliveryConsumerInfo(t, client).Delivered.Consumer - before; deliveries != 2 {
+		t.Fatalf("the write and save failed after %d deliveries, want two", deliveries)
+	}
+	waitFor(t, func() bool {
+		return slices.ContainsFunc(logs(), func(record map[string]any) bool {
+			return record["msg"] == eventGivenUpLine && record["part"] == string(partAuthority) &&
+				record["delivery_guid"] == envelope.SourceEventID && record["subject"] == envelope.Topic &&
+				record["payload"] == envelope.Payload && record["save_error"] != nil
+		})
+	}, func() string {
+		return fmt.Sprintf("the original envelope was not logged with the save error: %v", logs())
+	})
 }
 
 func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testing.T) {
@@ -389,10 +411,7 @@ func TestGitHubAuthorityEventsMarkTheReachedArchitectureSources(t *testing.T) {
 	}
 }
 
-// A grant whose marks of the architecture sources it reaches fail on every delivery is handed back
-// to NATS until the head write's delivery bound is spent, then acknowledged: a grant the importer
-// never marks holds no in-flight slot past that bound.
-func TestAGrantWhoseMarkFailsIsHandedBackUntilTheDeliveryBoundThenAcknowledged(t *testing.T) {
+func TestAGrantWhoseMarkFailsStopsAtTheRetryBoundWithItsPayload(t *testing.T) {
 	t.Parallel()
 	pool, _ := deliveryTestPool(t)
 	redeliverHeadWritesSoon(t)
@@ -401,7 +420,7 @@ func TestAGrantWhoseMarkFailsIsHandedBackUntilTheDeliveryBoundThenAcknowledged(t
 	tuning.headWriteMaxDeliveries = 3
 	natsClient := intakeTestClient(t)
 	imports := &recordingPushes{markError: fmt.Errorf("the test refuses the mark")}
-	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
+	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(), NewAttributor())
 	intake.pushes = imports
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
@@ -418,11 +437,32 @@ func TestAGrantWhoseMarkFailsIsHandedBackUntilTheDeliveryBoundThenAcknowledged(t
 		t.Fatalf("publish %s: %v", items[0].Topic, err)
 	}
 	awaitAcknowledged(t, natsClient)
+	requireAuthorityGiveUp(t, pool, &items[0], 3, "the test refuses the mark")
 	if got := imports.markAttempts(); got != 3 {
-		t.Fatalf("the grant's mark was tried %d times before the envelope was acknowledged; want 3, one for each delivery the bound allows", got)
+		t.Fatalf("the grant's mark was tried %d times before giving up, want three", got)
 	}
 	if got := imports.recordedReaches(); len(got) != 0 {
 		t.Fatalf("a grant whose every mark failed recorded %+v, want none", got)
+	}
+}
+
+func requireAuthorityGiveUp(t *testing.T, pool *store.Pool, envelope *contracts.Envelope, bound int64, wantError string) {
+	t.Helper()
+	var attempts int64
+	var subject, payload, lastError string
+	var err error
+	waitFor(t, func() bool {
+		err = pool.QueryRow(t.Context(), `
+			select attempts, subject, payload, last_error from delivery_owed_envelopes
+			where delivery_guid = $1 and next_attempt_at = 'infinity'`, envelope.SourceEventID).
+			Scan(&attempts, &subject, &payload, &lastError)
+		return err == nil
+	}, func() string {
+		return fmt.Sprintf("read terminal authority delivery %s: %v", envelope.SourceEventID, err)
+	})
+	if attempts != bound || subject != envelope.Topic || payload != envelope.Payload || !strings.Contains(lastError, wantError) {
+		t.Fatalf("terminal authority delivery has attempts=%d, subject=%q, payload=%q, error=%q",
+			attempts, subject, payload, lastError)
 	}
 }
 
@@ -494,5 +534,88 @@ func TestGitHubAuthorityEventsSendNoGitHubRequest(t *testing.T) {
 	}
 	if _, err := github.Installation(ctx, "acme", "widgets"); err == nil || requests.Load() == 0 {
 		t.Fatalf("the control request through the intake's client: error %v, %d requests counted; want its refusal, counted", err, requests.Load())
+	}
+}
+
+func TestFourFailedAccessEventsDoNotHoldTheNextPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, grant := range []bool{false, true} {
+		name := "revocations"
+		if grant {
+			name = "grants"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedDeliveryProject(t, ctx, pool)
+			githubtest.SeedGeneration(t, pool, "acme/poison", 3130)
+			if _, err := pool.Exec(ctx, `
+				create sequence failed_access_writes;
+				create function refuse_poison_authority() returns trigger language plpgsql as $$
+				begin
+					perform nextval('failed_access_writes');
+					raise exception 'the test refuses the authority write';
+				end $$;
+				create trigger refuse_poison_authority before update on github_repository_generations
+					for each row when (old.repository = 'acme/poison') execute function refuse_poison_authority()
+			`); err != nil {
+				t.Fatal(err)
+			}
+
+			client := intakeTestClient(t)
+			tuning := tuningFor(t)
+			tuning.headWriteRedeliverAfter = time.Minute
+			imports := &recordingPushes{markError: errors.New("the test refuses the grant mark")}
+			in := newIntake(tuning, client, pool, deliveryTestLeases(t, pool),
+				noGitHubRequests(t), events.NewBroker(), NewAttributor())
+			in.pushes = imports
+			startIntake(t, in)
+			awaitBoundDurable(t, client)
+
+			topic := "notifications.github.unknown.unknown.installation_repositories"
+			payload := `{"kind":"installation_repositories","action":"removed","installation_id":"2","account":"acme","repository_ids":"3130"}`
+			if grant {
+				payload = `{"kind":"installation_repositories","action":"added","installation_id":"2","account":"acme","repository_ids":"3130","added_repositories":"acme/poison"}`
+			}
+			for range 4 {
+				publishGitHubEnvelope(t, client, topic, payload)
+			}
+			publishPullRequestEnvelope(t, client, "acme", "widgets", 42, map[string]string{
+				"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "42",
+				"state": "open", "body_truncated": "true",
+				"head_repo": "acme/widgets", "head_ref": "feature", "base_ref": "main",
+				"head_sha": "5555555555555555555555555555555555555555",
+			})
+
+			wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			tick := time.NewTicker(20 * time.Millisecond)
+			defer tick.Stop()
+			var applied bool
+			var attempts int
+			for wait.Err() == nil {
+				if err := pool.QueryRow(wait, `select exists (
+					select 1 from pull_request_heads where repo = 'acme/widgets' and number = 42
+				)`).Scan(&applied); err != nil && wait.Err() == nil {
+					t.Fatal(err)
+				}
+				attempts = imports.markAttempts()
+				if !grant {
+					if err := pool.QueryRow(wait, `select case when is_called then last_value else 0 end from failed_access_writes`).Scan(&attempts); err != nil && wait.Err() == nil {
+						t.Fatal(err)
+					}
+				}
+				if applied && attempts == 4 {
+					break
+				}
+				select {
+				case <-tick.C:
+				case <-wait.Done():
+				}
+			}
+			if attempts != 4 || !applied {
+				t.Fatalf("%d of 4 access writes reached their fault, later pull request applied = %v before redelivery", attempts, applied)
+			}
+		})
 	}
 }
