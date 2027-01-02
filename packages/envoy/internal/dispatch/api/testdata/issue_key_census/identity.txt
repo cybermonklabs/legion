@@ -46,4 +46,9 @@ path credential-requests/{id} none
 path machine-logins/{id} none
 path signins/{id} none
 path tokens/{id} none
+tokens.NewToken expires_at none
+tokens.NewToken name none
+tokens.NewToken projects[] none
+tokens.NewToken scopes[] none
+tokens.TokenChange scopes[] none
 wire.MachineLookupRequest code none
