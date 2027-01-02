@@ -51,24 +51,22 @@ import (
 )
 
 // OpenAPIDocumentPath, OpenAPIV2DocumentPath and OpenAPIInternalDocumentPath are the ignored
-// aggregate outputs for /api/v1, /api/v2 and /api/internal, from the repository root.
-// OpenAPITestHooksDocumentPath is the test hooks' aggregate, which only the testhooks build renders
-// (RenderOpenAPI). Each document's committed entries live in the directory with the same name
-// without .json.
+// aggregate outputs for /api/v1, /api/v2 and /api/internal, from the repository root. Each
+// document's committed entries live in the directory with the same name without .json.
 const (
-	OpenAPIDocumentPath          = "packages/contracts/schemas/dispatch-openapi.json"
-	OpenAPIV2DocumentPath        = "packages/contracts/schemas/dispatch-openapi-v2.json"
-	OpenAPIInternalDocumentPath  = "packages/contracts/schemas/dispatch-openapi-internal.json"
-	OpenAPITestHooksDocumentPath = "packages/contracts/schemas/dispatch-openapi-test-hooks.json"
+	OpenAPIDocumentPath         = "packages/contracts/schemas/dispatch-openapi.json"
+	OpenAPIV2DocumentPath       = "packages/contracts/schemas/dispatch-openapi-v2.json"
+	OpenAPIInternalDocumentPath = "packages/contracts/schemas/dispatch-openapi-internal.json"
 )
 
 // OpenAPIFile is one document `envoy-dispatch openapi` writes: the version of the API it
 // describes (0 for /api/internal and for the test hooks of both versions), its aggregate output
-// path, and its bytes.
+// path, its bytes, and the command that writes its entries.
 type OpenAPIFile struct {
-	Version int
-	Path    string
-	Bytes   []byte
+	Version   int
+	Path      string
+	Bytes     []byte
+	WrittenBy string
 }
 
 // RenderOpenAPI renders the OpenAPI 3.1 document of each version of the API, /api/v1's first,
@@ -91,7 +89,7 @@ func RenderOpenAPI(composed []core.Route) ([]OpenAPIFile, error) {
 		if err != nil {
 			return nil, fmt.Errorf("write the %s document: %w", document.root, err)
 		}
-		files = append(files, OpenAPIFile{Version: document.version, Path: document.path, Bytes: rendered})
+		files = append(files, OpenAPIFile{Version: document.version, Path: document.path, Bytes: rendered, WrittenBy: "`envoy-dispatch openapi`"})
 	}
 	return withOpenAPIHooks(files, composed)
 }
@@ -158,7 +156,7 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 
 func membersLeftOutAtACut(routes []core.ApiRoute) map[routing.SchemaMember]bool {
 	members := map[routing.SchemaMember]bool{}
-	for route := range core.AnsweringRoutes(routes) {
+	for _, route := range routes {
 		if !route.Decoded() || route.Read.AsOf != routing.AsOfAnswers {
 			continue
 		}
@@ -810,11 +808,7 @@ func (e *openAPIEmitter) operation(route core.ApiRoute) (*openapi31.Operation, e
 	operation.WithID(routing.OperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
 	facts := routeFactsOf(route)
-	extensions := Extensions(mountedPolicy(route), facts)
-	if route.HasCases() {
-		extensions = caseExtensions(route, extensions)
-	}
-	operation.WithMapOfAnything(extensions)
+	operation.WithMapOfAnything(Extensions(mountedPolicy(route), facts))
 	if route.AtInternal() {
 		operation.WithMapOfAnythingItem("x-programs", route.Internal.Programs)
 	}
@@ -1259,19 +1253,9 @@ func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrRef
 func (e *openAPIEmitter) requestBody(shape core.RouteShape, name string, writesContent bool) (*openapi31.RequestBody, error) {
 	if !shape.HasRequestBody() {
 		return nil, fmt.Errorf("%s has no body to leave out: OptionalRequest is read only for a "+
-			"row with a Request, a Multipart or an OpaqueRequest", name)
+			"row with a Request or a Multipart", name)
 	}
 	body := &openapi31.RequestBody{Content: map[string]openapi31.MediaType{}}
-	if shape.OpaqueRequest != "" {
-		if shape.Request != nil {
-			return nil, fmt.Errorf("%s names both a request type and OpaqueRequest", name)
-		}
-		body.WithDescription(shape.OpaqueRequest)
-		body.Content["application/json"] = openapi31.MediaType{
-			Schema: map[string]any{"type": "object", "additionalProperties": map[string]any{}},
-		}
-		return body, nil
-	}
 	if shape.Request != nil {
 		schema, err := e.schema(shape.Request)
 		if err != nil {

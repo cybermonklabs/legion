@@ -2,8 +2,10 @@ package graphseedtest
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // Type is the node type that graphstore declares with kind and supertag.
@@ -28,4 +30,11 @@ func Named(name string, tuple graphstore.Tuple) graphstore.Tuple {
 		tuple.Kind = Link(name)
 	}
 	return tuple
+}
+
+// MessageNode is the node of message id in project, or between parties where no project owns it.
+func MessageNode(id, project string, parties []string, who model.Actor, at time.Time) graphstore.Node {
+	node := graphstore.AskNode(id, project, parties, who, at)
+	node.Type = graphstore.TypeMessage
+	return node
 }

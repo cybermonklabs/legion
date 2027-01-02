@@ -52,7 +52,7 @@ func TestAnUncausedWriteStatesEachAttributesOwnValue(t *testing.T) {
 			AttributeVisibility + "=" + VisibilityProject, AttributeState + "=" + StateLive, AttributeProject + "=CORE",
 		}},
 		"a node between parties": {node: func(suffix string) Node {
-			return MessageNode("m-9"+suffix, "", []string{PartySession("s-9"), party(KindPerson, "bob")}, who, at)
+			return objectNode(TypeMessage, "m-9"+suffix, "", []string{PartySession("s-9"), party(KindPerson, "bob")}, who, at)
 		}, want: []string{
 			AttributeVisibility + "=" + VisibilityProject, AttributeState + "=" + StateLive, AttributeParties + "=person:bob session:s-9",
 		}},
@@ -157,7 +157,7 @@ func TestANodeStatesItsProjectOnce(t *testing.T) {
 	})
 
 	t.Run("a node no project owns states its parties, sorted", func(t *testing.T) {
-		node := MessageNode("22222222-2222-4222-8222-222222222222", "",
+		node := objectNode(TypeMessage, "22222222-2222-4222-8222-222222222222", "",
 			[]string{PartySession("s-1"), party(KindPerson, "alice"), PartySession("s-1")}, who, at)
 		writeNode(t, ctx, database, node)
 		writeNode(t, ctx, database, node)

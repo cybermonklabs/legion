@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package humaserve_test
 
 import (
@@ -196,7 +198,7 @@ func TestTheCallersAreTheOnesTheServerResolves(t *testing.T) {
 			t.Errorf("Person of %s is %+v, %v, want the refusal of a missing scope", caller.why, got, err)
 			continue
 		}
-		request.ErrorWriter(answered, r, err)
+		server.WriteHandlerError(answered, r, err)
 		if !sameAnswer(answered, refused) {
 			t.Errorf("the refused person of %s answers %d %v %q, want core's %d %v %q", caller.why,
 				answered.Code, answered.Header(), answered.Body, refused.Code, refused.Header(), refused.Body)

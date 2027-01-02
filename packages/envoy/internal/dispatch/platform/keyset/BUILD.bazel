@@ -1,8 +1,11 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "keyset",
     srcs = [
+        "names_limit_testhooks.go",
         "order.go",
         "page.go",
         "place.go",

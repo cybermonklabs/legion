@@ -36,13 +36,16 @@ type KeyedRoute struct {
 	Resumes bool        `json:"-" dispatch:"private"`
 	// A mode with its own replay must reach its handler to check current authority.
 	Unkeyed                bool                                                             `json:"-" dispatch:"private"`
-	NeverKeyed             bool                                                             `json:"-" dispatch:"private"`
 	Refuse                 func(http.ResponseWriter, *http.Request, error, json.RawMessage) `json:"-" dispatch:"private"`
 	Reread                 keyedReread                                                      `json:"-" dispatch:"private"`
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                `json:"-" dispatch:"private"`
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)  `json:"-" dispatch:"private"`
 	withholdsStoredSuccess func(*http.Request, []byte) (bool, error)
 	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
+	// DryRun marks an Unkeyed mode that checks a write without making it; the dry run of an ask
+	// create also records the comparison of its question. It stays unkeyed under invocation headers,
+	// since to run it again does what a replay would, and it names no write recipients.
+	DryRun bool `json:"-" dispatch:"private"`
 }
 
 func (row RouteRow) Keyed() KeyedRoute {

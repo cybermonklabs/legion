@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -39,12 +38,11 @@ type nodeHandlers struct{ server func() *core.Server }
 
 func (h nodeHandlers) write(ctx context.Context, in *nodes.WriteInput) (*nodes.Answer, error) {
 	s, input := &Server{Server: h.server()}, in.Body
-	request, _ := routing.RequestOf(ctx)
 	proving, err := admittedCaller(in.Callers())
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitIssueInBody(ctx, request.Headers, proving, input.Issue); err != nil {
+	if err := s.admitIssueInBody(ctx, proving, input.Issue); err != nil {
 		return nil, err
 	}
 	if err := refuseMembersOfAnotherKind(input); err != nil {
@@ -78,7 +76,7 @@ func (h nodeHandlers) admitKeyed(ctx context.Context, request *routing.Request) 
 		return err
 	}
 	s := &Server{Server: h.server()}
-	return s.admitIssueInBody(ctx, request.Headers, caller, input.Issue)
+	return s.admitIssueInBody(ctx, caller, input.Issue)
 }
 
 func (h nodeHandlers) withholdsKept(ctx context.Context, request *routing.Request, stored []byte) (bool, error) {
@@ -114,7 +112,7 @@ func wantsTrees(ctx context.Context) bool {
 	return texttrees.WantedBy(request.Headers)
 }
 
-func (s *Server) admitIssueInBody(ctx context.Context, headers http.Header, caller model.Actor, key string) error {
+func (s *Server) admitIssueInBody(ctx context.Context, caller model.Actor, key string) error {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
@@ -123,7 +121,7 @@ func (s *Server) admitIssueInBody(ctx context.Context, headers http.Header, call
 	if err != nil {
 		return err
 	}
-	tie := core.ProjectOfCaller(headers, caller)
+	tie := core.TieOf(caller)
 	switch {
 	case tie.Tied():
 		apiaccess.HoldListedProject(ctx, caller.Credential, viewer, tie.Key())

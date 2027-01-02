@@ -1,7 +1,8 @@
+import type { TextExtent } from "@legion/contracts/code-ranges";
+
 import { dispatchOrigins } from "../../api/origins";
 import { focusLost } from "../../components/focus-place";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
-import type { TextExtent } from "./code-ranges";
 import {
   collectPictureAnchors,
   PICTURE_CAPTION,
