@@ -430,11 +430,13 @@ func TestARemovalOfARecordThatNoLabelCallsComparesWhatItsWriteSetsAndNotItsTime(
 // past the pages of the priorities list that a plan reads. The plan the page reads shows nothing of
 // the priority as it is, says in fixed words that Dispatch could not read it, and is not refused as
 // gone. The priority is renamed outside the bar, and the approval of the plan as it was shown writes
-// the rename once: the write alone judges the priority.
+// the rename once: the write alone judges the priority. Its server's plans read 400 rows of a list
+// (PlanListedRows) where a server reads 3,000, so the list is 410 priorities.
 func TestARowWhoseItemLiesPastThePagesItsPlanReadsIsJudgedByItsWrite(t *testing.T) {
 	t.Parallel()
-	w := testserver.NewCommandWitness(t)
-	seeded := question.ListedRows + 10
+	listed := 2 * question.ListedPage
+	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) { options.PlanListedRows = listed })
+	seeded := listed + 10
 	apitest.SeedExec(t, w.Db, "write priorities past the rows that a plan reads", `
 		with made as (
 			insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
@@ -449,9 +451,9 @@ func TestARowWhoseItemLiesPastThePagesItsPlanReadsIsJudgedByItsWrite(t *testing.
 		from made cross join lateral (values ('visibility', 'project'), ('state', 'live'), ('description', ''),
 			('owner', 'alice'), ('rank', made.attributes->>'rank'), ('title', made.attributes->>'title')) stated(kind, value)`, seeded)
 	var past struct{ Items []struct{ ID, Title string } }
-	read := fmt.Sprintf("/api/v2/priorities?limit=50&offset=%d", question.ListedRows)
+	read := fmt.Sprintf("/api/v2/priorities?limit=50&offset=%d", listed)
 	if err := json.Unmarshal(changedSinceWrite(t, w, "list the priorities past the rows a plan reads", http.MethodGet, read, nil, http.StatusOK), &past); err != nil || len(past.Items) == 0 {
-		t.Fatalf("the priorities list %d items past the first %d (%v), want some of the %d seeded", len(past.Items), question.ListedRows, err, seeded)
+		t.Fatalf("the priorities list %d items past the first %d (%v), want some of the %d seeded", len(past.Items), listed, err, seeded)
 	}
 	id, was := past.Items[0].ID, past.Items[0].Title
 	var pages atomic.Int64
@@ -471,7 +473,7 @@ func TestARowWhoseItemLiesPastThePagesItsPlanReadsIsJudgedByItsWrite(t *testing.
 	if title := apitest.ReadTestPriority(t, w.Alice, id).Title; title != "Pier timetable" {
 		t.Errorf("the priority past the pages read is called %q after the approved rename, want Pier timetable", title)
 	}
-	if read, want := pages.Load(), int64(7*question.ListedRows/question.ListedPage); read != want {
+	if read, want := pages.Load(), int64(7*listed/question.ListedPage); read != want {
 		t.Errorf("the plan read %d pages of the priorities, want %d: the whole list once in each of seven passes over the plan, its build, "+
 			"the write the run tries before the approval, the read of the plan, its approval, the read of the approved plan, the listing "+
 			"of the rows to run and the check before the write", read, want)

@@ -1,0 +1,158 @@
+package agentloop
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"strconv"
+	"sync"
+)
+
+// PartKept is how many options of each part of a long choice reach its last choice: the most likely
+// by the part's probabilities, beside the part's own choice.
+const PartKept = 5
+
+// PartOf joins a long choice's id and the number of one of its parts, from 1, into the id that
+// the part is asked under.
+const PartOf = "#"
+
+// InParts asks questions through decide. A choice that offers more than MaxChoices options is asked
+// in parts, each in its own call and all at once beside one call with the other questions: each part
+// offers the question's Kept options and as many of the rest, in the order of their keys, as one
+// choice takes. Then a last choice offers the Kept options and the PartKept most likely options of
+// each part, and its answer is the answer to the question; a last choice still too long is asked in
+// parts again.
+func InParts(ctx context.Context, questions map[string]Question, decide func(context.Context, map[string]Question) (map[string]Decision, error)) (map[string]Decision, error) {
+	whole, parted := maps.Clone(questions), map[string][]Question{}
+	for id, question := range questions {
+		if parts := inParts(question); len(parts) != 0 {
+			delete(whole, id)
+			parted[id] = parts
+		}
+	}
+	if len(parted) == 0 {
+		return decide(ctx, questions)
+	}
+	var (
+		guard  sync.Mutex
+		asking sync.WaitGroup
+		failed []error
+	)
+	found := map[string]Decision{}
+	ask := func(asked map[string]Question) {
+		defer asking.Done()
+		got, err := decide(ctx, asked)
+		guard.Lock()
+		defer guard.Unlock()
+		failed = append(failed, err)
+		maps.Copy(found, got)
+	}
+	if len(whole) != 0 {
+		asking.Add(1)
+		go ask(whole)
+	}
+	for id, parts := range parted {
+		for n, part := range parts {
+			asking.Add(1)
+			go ask(map[string]Question{partID(id, n): part})
+		}
+	}
+	asking.Wait()
+	if err := errors.Join(failed...); err != nil {
+		return nil, err
+	}
+	last := map[string]Question{}
+	for id, parts := range parted {
+		last[id] = lastChoice(questions[id], len(parts), id, found)
+		for n := range parts {
+			delete(found, partID(id, n))
+		}
+	}
+	chosen, err := InParts(ctx, last, decide)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(found, chosen)
+	return found, nil
+}
+
+// LongChoice is the options of question, and whether it is a choice that offers more of them than
+// MaxChoices.
+func LongChoice(question Question) (map[string]string, bool) {
+	var options map[string]string
+	if question.Type != "choice" || json.Unmarshal(question.Criteria, &options) != nil {
+		return nil, false
+	}
+	return options, len(options) > MaxChoices
+}
+
+func partID(id string, n int) string {
+	return id + PartOf + strconv.Itoa(n+1)
+}
+
+func inParts(question Question) []Question {
+	options, long := LongChoice(question)
+	if !long {
+		return nil
+	}
+	kept := keptOf(question, options)
+	size := MaxChoices - len(kept)
+	if size < 1 {
+		return nil
+	}
+	var rest []string
+	for _, key := range slices.Sorted(maps.Keys(options)) {
+		if !slices.Contains(kept, key) {
+			rest = append(rest, key)
+		}
+	}
+	var parts []Question
+	for chunk := range slices.Chunk(rest, size) {
+		parts = append(parts, offering(question, options, append(slices.Clone(kept), chunk...)))
+	}
+	return parts
+}
+
+func keptOf(question Question, options map[string]string) []string {
+	var kept []string
+	for _, key := range question.Kept {
+		if _, offered := options[key]; offered && !slices.Contains(kept, key) {
+			kept = append(kept, key)
+		}
+	}
+	return kept
+}
+
+func offering(question Question, options map[string]string, keys []string) Question {
+	offered := make(map[string]string, len(keys))
+	for _, key := range keys {
+		offered[key] = options[key]
+	}
+	criteria, _ := json.Marshal(offered)
+	return Question{Type: question.Type, Instructions: question.Instructions, Criteria: criteria, Kept: question.Kept}
+}
+
+func lastChoice(question Question, parts int, id string, found map[string]Decision) Question {
+	var options map[string]string
+	_ = json.Unmarshal(question.Criteria, &options)
+	keys := keptOf(question, options)
+	for n := range parts {
+		answer := found[partID(id, n)]
+		ranked := slices.SortedFunc(maps.Keys(answer.Probabilities), func(a, b string) int {
+			return cmp.Or(cmp.Compare(answer.Probabilities[b], answer.Probabilities[a]), cmp.Compare(a, b))
+		})
+		taken := 0
+		for _, key := range slices.Concat([]string{answer.Choice}, ranked) {
+			_, offered := options[key]
+			if taken == PartKept || !offered || slices.Contains(keys, key) || key != answer.Choice && answer.Probabilities[key] <= 0 {
+				continue
+			}
+			keys = append(keys, key)
+			taken++
+		}
+	}
+	return offering(question, options, keys)
+}
