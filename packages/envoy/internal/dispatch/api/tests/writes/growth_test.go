@@ -267,13 +267,30 @@ func TestAnAnswerTheDocumentHasNoRoomForIsKeptWholeOnItsAskAndBesideTheText(t *t
 	t.Parallel()
 	t.Run("words", func(t *testing.T) {
 		t.Parallel()
+		mark := func(phase string) {
+			t.Logf("growth-predecessor phase=%s at=%s", phase, time.Now().UTC().Format(time.RFC3339Nano))
+		}
+		mark("after_parallel")
+		t.Cleanup(func() { mark("cleanup_done") })
+		defer mark("requests_done")
 		prose := apitest.BoundedAnswer()
-		handler, _ := testserver.BlockAskHandler(t)
+		server, _ := testserver.BlockAskHandler(t)
+		mark("handler_ready")
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			started := time.Now()
+			operation := r.Method + " " + path.Base(r.URL.Path)
+			pprof.Do(r.Context(), pprof.Labels("fixture", "whole-answer-words", "request", operation), func(ctx context.Context) {
+				server.ServeHTTP(w, r.WithContext(ctx))
+			})
+			t.Logf("growth-predecessor request=%q elapsed_us=%d", operation, time.Since(started).Microseconds())
+		})
 		const asks = 2
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Answer growth", openAsksSpecWithRoomForOne(asks))
 		for index := range asks {
 			blockID := fmt.Sprintf("ask-%d", index)
+			mark("inbox_wait_start")
 			apitest.AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, blockID, fmt.Sprintf("Question %d?", index))
+			mark("inbox_wait_end")
 			askID := apitest.BlockAskID(t, handler, issue.Key, blockID)
 			if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{"text": prose}, "alice"); response.Code != http.StatusOK {
 				t.Fatalf("answer %d: status=%d body=%.300s, want 200", index+1, response.Code, response.Body.String())
