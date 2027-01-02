@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -49,19 +50,13 @@ func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 	insertReference(t, tx, "comment", createReferenceComment(t, tx, "CITE-1"), "issue", "HIDE-1")
 	var message string
 	if err := tx.QueryRow(ctx, `
-		insert into messages (issue_key, author, body) values ('HIDE-1', '{"kind":"user","id":"alice"}', 'a message')
+		insert into comments (issue_key, author, body, moved) values ('HIDE-1', '{"kind":"user","id":"alice"}', 'a message', true)
 		returning id::text
 	`).Scan(&message); err != nil {
 		t.Fatalf("create the message: %v", err)
 	}
 	for block := range 2 {
-		id := "b" + strconv.Itoa(block)
-		if _, err := tx.Exec(ctx, `
-			insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-			values ($1::uuid, $2, 'message/' || $1 || '#' || $2, $3, 'paragraph', 'sha', 'excerpt', now(), now())
-		`, message, id, block); err != nil {
-			t.Fatalf("index block %s of the message: %v", id, err)
-		}
+		insertHiddenFixtureCommentBlock(t, tx, message, "b"+strconv.Itoa(block), block)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the fixture: %v", err)
@@ -133,6 +128,7 @@ func insertHiddenFixtureCommentBlock(t *testing.T, tx pgx.Tx, comment, block str
 	`, comment, block, position); err != nil {
 		t.Fatalf("index block %s of comment %s: %v", block, comment, err)
 	}
+	refstest.SeedEditions(t, tx)
 }
 
 func insertHiddenFixtureBlockLink(t *testing.T, tx pgx.Tx, artifact, block, toKind, toID string) {

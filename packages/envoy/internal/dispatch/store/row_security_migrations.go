@@ -79,7 +79,7 @@ func contentSQLTables() []string {
 		}
 	}
 	return slices.DeleteFunc(names, func(name string) bool {
-		return len(RowSecurityClasses[name].CustomKeyColumns) != 0 || slices.Contains(contentMadeLater, name)
+		return len(RowSecurityClasses[name].CustomKeyColumns) != 0 || contentMadeLater[name] != ""
 	})
 }
 
@@ -340,22 +340,27 @@ func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) st
 var declaredRowSecurityClasses = cloneRowSecurityClasses(RowSecurityClasses)
 
 var droppedTables = RowSecurityList{
-	"ask_block_refs":              {Class: RowSecurityServer, Holds: "a part of a question and an item that it names, until the table is dropped", Surface: "relationships", Activated: true},
-	"block_refs":                  {Class: RowSecurityServer, Holds: "a part of a document and an item that it names, until the table is dropped", Surface: "relationships", Activated: true},
-	"comment_block_refs":          {Class: RowSecurityServer, Holds: "a part of a comment and an item that it names, until the table is dropped", Surface: "relationships", Activated: true},
-	"graph_edges":                 {Class: RowSecurityLink, View: true, Surface: "relationships"},
-	"reference_excerpt_backoff":   {Class: RowSecurityServer, Holds: "a document", Requests: true, Surface: "content", Activated: true},
-	"reference_excerpt_freshness": {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Surface: "content", Activated: true},
-	"reference_excerpt_owed":      {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Surface: "content", Activated: true},
-	"refs":                        {Class: RowSecurityServer, Holds: "a text and an item that it names, until the table is dropped", Surface: "relationships", Activated: true},
-	"search_builtin_ranking":      {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
-	"word_records_cursor":         {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+	"ask_block_refs":                  {Class: RowSecurityServer, Holds: "a part of a question and an item that it names, until the table is dropped", Surface: "relationships", Activated: true},
+	"block_refs":                      {Class: RowSecurityServer, Holds: "a part of a document and an item that it names, until the table is dropped", Surface: "relationships", Activated: true},
+	"comment_block_refs":              {Class: RowSecurityServer, Holds: "a part of a comment and an item that it names, until the table is dropped", Surface: "relationships", Activated: true},
+	"graph_edges":                     {Class: RowSecurityLink, View: true, Surface: "relationships"},
+	"reference_excerpt_backoff":       {Class: RowSecurityServer, Holds: "a document", Requests: true, Surface: "content", Activated: true},
+	"reference_excerpt_freshness":     {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Leaving: "20270102131500_passages_leave_the_key_fill", Surface: "content", Activated: true, onePlan: true, primaryKeyRead: true},
+	"reference_excerpt_owed":          {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Leaving: "20270102131500_passages_leave_the_key_fill", Surface: "content", Activated: true, onePlan: true, primaryKeyRead: true},
+	"refs":                            {Class: RowSecurityServer, Holds: "a text and an item that it names, until the table is dropped", Surface: "relationships", Activated: true},
+	"search_builtin_ranking":          {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
+	"task_run_starts_fill_unreadable": {Class: RowSecurityServer, Holds: "a document version whose text or tasks an earlier release's fill of task run starts could not read, with the class of the error"},
+	"word_records_cursor":             {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
 }
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
-	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(RowSecurityClasses)))
-	maps.Copy(classes, droppedTables)
+	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(withLeftTables(RowSecurityClasses, droppedTables))))
+	for name, table := range droppedTables {
+		if table.Leaving == "" {
+			classes[name] = table
+		}
+	}
 	return classes
 }
 

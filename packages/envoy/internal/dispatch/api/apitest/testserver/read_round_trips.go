@@ -23,12 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -87,7 +89,7 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	}
 	var batch pgx.Batch
 	for _, kind := range []refs.ItemKind{refs.ItemAsk, refs.ItemComment} {
-		if err := refs.QueueReplyBlocks(&batch, model.Actor{}, kind, nil, nil, nil); err != nil {
+		if err := refs.QueueReplyBlocks(&batch, model.Actor{}, kind, nil, nil, text.Origins{}, nil); err != nil {
 			t.Fatal(err)
 		}
 		add("refs.ReplyBlocksStatement("+string(kind)+")", batch.QueuedQueries[batch.Len()-1].SQL)
@@ -96,6 +98,10 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	kind := refs.ItemComment
 	refs.QueueBlockEmbeddingStates(&batch, kind.WindowKind(), kind.WindowOwnerKey(apitest.MissingReadID), nil)
 	add("refs.BlockEmbeddingStatesQuery", batch.QueuedQueries[batch.Len()-1].SQL)
+	if err := refs.QueueItemMovedTo(&batch, model.ServerReader, graphstore.KindComment, apitest.MissingReadID, new(string)); err != nil {
+		t.Fatal(err)
+	}
+	add("refs.QueueItemMovedTo", batch.QueuedQueries[batch.Len()-1].SQL)
 	ctxs := []context.Context{t.Context()}
 	if !cut.Time().IsZero() {
 		ctxs = append(ctxs, asof.WithCut(t.Context(), cut))

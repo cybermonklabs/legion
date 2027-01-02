@@ -31,7 +31,8 @@ type Rebuild struct {
 	ItemsOwed  int
 }
 
-func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, error) {
+func RebuildAll(ctx context.Context, pool *store.Pool, origins text.Origins) (Rebuild, error) {
+	ctx = store.WithBackgroundPass(ctx)
 	var report Rebuild
 	var started time.Time
 	if err := pool.QueryRow(ctx, `select now()`).Scan(&started); err != nil {
@@ -73,11 +74,19 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 	report.BlocksOwed = int(owed.RowsAffected())
 	for _, mark := range []struct{ kind, query string }{
 		{"comment", `
-			insert into comment_block_state (comment_id, owed_at, windows_owed_at) select id, now(), now() from comments
-			on conflict (comment_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
+			with windows as (
+				insert into refs_forms_owed (kind, id) select 'comment_windows', id from comments
+				on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at
+			)
+			insert into refs_forms_owed (kind, id) select 'comment', id from comments
+			on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at`},
 		{"ask", `
-			insert into ask_block_state (ask_id, owed_at, windows_owed_at) select id, now(), now() from asks
-			on conflict (ask_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
+			with windows as (
+				insert into refs_forms_owed (kind, id) select 'ask_windows', id from asks
+				on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at
+			)
+			insert into refs_forms_owed (kind, id) select 'ask', id from asks
+			on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at`},
 	} {
 		owed, err := pool.Exec(ctx, mark.query)
 		if err != nil {
@@ -114,9 +123,9 @@ const goneSourceOwed = `
 		where not exists (
 			select 1 from artifacts a where o.kind = 'artifact' and a.id = o.id
 			union all
-			select 1 from asks k where o.kind = 'ask' and k.id = o.id
+			select 1 from asks k where o.kind in ('ask', 'ask_windows') and k.id = o.id
 			union all
-			select 1 from comments c where o.kind = 'comment' and c.id = o.id
+			select 1 from comments c where o.kind in ('comment', 'comment_windows') and c.id = o.id
 			union all
 			select 1 from comments c where o.kind = 'message' and c.issue_key is not null and c.id = o.id
 		)
@@ -178,7 +187,7 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 	return int(orphans.RowsAffected()), tx.Commit(ctx)
 }
 
-func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origins text.Origins) (bool, error) {
+func replaceInTx(ctx context.Context, pool *store.Pool, fromKind, fromID string, origins text.Origins) (bool, error) {
 	read, err := sourceRead(fromKind, fromID)
 	if err != nil {
 		return false, err
@@ -186,30 +195,33 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 	if fromKind == "artifact" {
 		read = unretiredDocumentRead
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
+	var found bool
 	var body string
 	var author []byte
-	found, err := readSourceUnderOwner(ctx, tx, fromKind, fromID, read, &body, &author, new(time.Time))
-	if err != nil || !found {
-		return false, err
-	}
-	writer, err := writerOf(author)
-	if err != nil {
-		return false, fmt.Errorf("read the author of %s %s: %w", fromKind, fromID, err)
-	}
-	located := NewReader(ctx, tx, writer, fromKind, fromID, origins).Mentions(body)
-	replacement, err := PlanReplace(ctx, tx, fromKind, fromID, text.Refs(located), nil)
-	if err != nil {
-		return false, err
-	}
-	if err := writeReplacement(ctx, tx, replacement); err != nil {
-		return false, err
-	}
-	return true, tx.Commit(ctx)
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "references-rebuild", Subject: fromKind + " " + fromID, Hold: -1, OutsidePlaces: true,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			body, author = "", nil
+			found, err = readSourceUnderOwner(ctx, tx, fromKind, fromID, read, &body, &author, new(time.Time))
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if !found {
+				return nil
+			}
+			writer, err := writerOf(author)
+			if err != nil {
+				return fmt.Errorf("read the author of %s %s: %w", fromKind, fromID, err)
+			}
+			located := NewReader(ctx, tx, writer, fromKind, fromID, origins).Mentions(body)
+			replacement, err := PlanReplace(ctx, tx, fromKind, fromID, text.Refs(located), nil)
+			if err != nil {
+				return err
+			}
+			return writeReplacement(ctx, tx, replacement)
+		},
+	})
+	return found && err == nil, err
 }
 
 var rebuildArtifactSources = `
@@ -383,10 +395,14 @@ func (owed Owed) reindexable() bool {
 	return false
 }
 
+// owedAnIndex leaves out the marks of refs_forms_owed for the windows of comments and questions, and the rows of a
+// message, which only the release before drains.
+const owedAnIndex = `o.kind not in ('comment_windows', 'ask_windows', 'message')`
+
 func (queue OwedQueue) listQuery() string {
 	return `
 		select o.kind, o.id::text, o.enqueued_at from ` + queue.table + ` o
-		where o.kind <> 'message'
+		where ` + owedAnIndex + `
 		order by o.enqueued_at, o.kind, o.id limit $1
 	`
 }
@@ -394,7 +410,7 @@ func (queue OwedQueue) listQuery() string {
 func (queue OwedQueue) listAfterQuery() string {
 	return `
 		select o.kind, o.id::text, o.enqueued_at from ` + queue.table + ` o
-		where (o.enqueued_at, o.kind, o.id) > ($2, $3, $4::uuid) and o.kind <> 'message'
+		where (o.enqueued_at, o.kind, o.id) > ($2, $3, $4::uuid) and ` + owedAnIndex + `
 		order by o.enqueued_at, o.kind, o.id limit $1
 	`
 }
@@ -407,7 +423,7 @@ func (queue OwedQueue) Table() string {
 // that counted it would never find its queue empty.
 func (queue OwedQueue) Count(ctx context.Context, q store.Queryer) (int, error) {
 	var owed int
-	if err := q.QueryRow(ctx, `select count(*) from `+queue.table+` where kind <> 'message'`).Scan(&owed); err != nil {
+	if err := q.QueryRow(ctx, `select count(*) from `+queue.table+` o where `+owedAnIndex).Scan(&owed); err != nil {
 		return 0, fmt.Errorf("count what %s owes an index: %w", queue.table, err)
 	}
 	return owed, nil

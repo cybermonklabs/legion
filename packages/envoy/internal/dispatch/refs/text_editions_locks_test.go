@@ -22,7 +22,7 @@ import (
 // No owner's lock stands before the two. At the commit the stamp of text_editions locks the comment, and
 // the other one queues for it by then, so only a writer that already holds the comment gets through.
 //
-// Control: a writer that holds the state of the comment alone ends in a deadlock with each of the two.
+// Control: a writer that holds the editions of the comment alone ends in a deadlock with each of the two.
 func TestASaveOfACommentWithoutAnOwnerMeetsItsDeleteAndItsFirstKeys(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]string{
@@ -66,7 +66,7 @@ func TestASaveOfACommentWithoutAnOwnerMeetsItsDeleteAndItsFirstKeys(t *testing.T
 				case "an index":
 					save.index(id)
 				default:
-					save.exec(`select from comment_block_state where comment_id = $1 for no key update`, id)
+					save.exec(`select from text_editions where comment_id = $1 for no key update`, id)
 				}
 				changed := make(chan error, 1)
 				go func() {
@@ -84,7 +84,7 @@ func TestASaveOfACommentWithoutAnOwnerMeetsItsDeleteAndItsFirstKeys(t *testing.T
 				ended := errors.Join(saved, testwait.Receive(t, name, changed))
 				if writer == "the control" {
 					if !store.ReadSQLState(ended).Is(pgerrcode.DeadlockDetected) {
-						t.Fatalf("a writer that holds the state alone ends with %v, want a deadlock", ended)
+						t.Fatalf("a writer that holds the editions alone ends with %v, want a deadlock", ended)
 					}
 					return
 				}

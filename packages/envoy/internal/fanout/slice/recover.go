@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
@@ -113,21 +115,29 @@ func (s *Start) readEarlierLists(ctx context.Context, cfg Config, d Takeover) er
 	}
 	place := look.StartOf(s.Place).Seq
 	passed := newestPassed(s.Lists, place)
+	var mu sync.Mutex
+	gets, at := errgroup.WithContext(ctx)
+	gets.SetLimit(mailReads)
 	for session, row := range s.Rows {
 		if _, ok := passed[session]; ok || row.Row.List == nil || row.Row.List.LogID == s.Place.LogID && row.Row.List.LogSeq <= place {
 			continue
 		}
-		entries, err := d.History.At(ctx, session, native.FanoutBehind{LogID: s.Place.LogID, LogSeq: place + 1})
-		if err = s.withoutUnread(ctx, cfg, err); err != nil {
-			return fmt.Errorf("slice: the list of %s at message %d: %w", session, place, err)
-		}
-		for _, entry := range entries {
-			if _, ok := passed[entry.Session]; !ok {
-				s.Lists = append(s.Lists, StoredList{Entry: entry})
+		gets.Go(func() error {
+			entries, err := d.History.At(at, session, native.FanoutBehind{LogID: s.Place.LogID, LogSeq: place + 1})
+			mu.Lock()
+			defer mu.Unlock()
+			if err = s.withoutUnread(at, cfg, err); err != nil {
+				return fmt.Errorf("slice: the list of %s at message %d: %w", session, place, err)
 			}
-		}
+			for _, entry := range entries {
+				if _, ok := passed[entry.Session]; !ok {
+					s.Lists = append(s.Lists, StoredList{Entry: entry})
+				}
+			}
+			return nil
+		})
 	}
-	return nil
+	return gets.Wait()
 }
 
 func (c *core) underPresent(row native.FanoutRow) native.FanoutRow {

@@ -124,7 +124,8 @@ func queueNamedTextLinksStamp(b *store.WriteBatch, kind, id string, pairs []bloc
 }
 
 const isLinkOfTheQuestion = `(h.block_id = '' or exists (
-				select from ask_blocks q where q.ask_id = $2::uuid and q.block_id = h.block_id and q.type = '` + AskQuestionPart + `'))`
+				select from text_editions e cross join unnest(e.part_ids, e.part_types) as part (id, type)
+				where e.ask_id = $2::uuid and e.words_in = 'item' and part.id = h.block_id and part.type = '` + AskQuestionPart + `'))`
 
 var heldTargetKind = graphstore.FactKindSQL("h.to_kind", "h.to_id")
 

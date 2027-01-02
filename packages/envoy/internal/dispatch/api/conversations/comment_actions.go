@@ -242,6 +242,9 @@ func ReopenRefusal(comment model.Comment) error {
 	return nil
 }
 
+const editedMentionRefusalText = "400 MENTION_INPUT for a new body that names an agent the comment does not mention yet " +
+	"by a session id over 1,024 bytes"
+
 type EditCommentInput struct {
 	Body          string               `json:"body" required:"true"`
 	Actor         *model.Actor         `json:"actor"`
@@ -344,6 +347,10 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		if _, had := existingTargets[target]; had {
 			continue
 		}
+		if err := conversationkit.CheckMentionRoute(target); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		addedMentions = append(addedMentions, conversationkit.MentionForTarget(target, "steer"))
 	}
 	editedAt, err := ledger.Now(r.Context())
@@ -384,11 +391,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			return
 		}
 	}
-	if err := queuePostBodyHistory(ledger, refs.ItemComment, comment.ID, previousBody, actor); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
+	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, actor, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
 	if err != nil {
 		s.WriteHandlerError(w, r, CarriedBlocksRefusal(err))
 		return

@@ -20,6 +20,8 @@ import (
 
 const ReleaseOneFramesFixture = "../../../../../cmd/listener/testdata/release_one_direct_post_frames.json"
 
+const DirectReplyAnswersFixture = "../../../../../../contracts/fixtures/no_route_answers.json"
+
 const (
 	FrameDirectPost        = "direct post"
 	FrameDirectReply       = "reply in a direct conversation"
@@ -85,6 +87,11 @@ func NewSendLog(t *testing.T, upstream string) *SendLog {
 	testcleanup.Add(t, server.Close)
 	l.Url = server.URL
 	return l
+}
+
+type FixtureFrame struct {
+	Kind  string          `json:"kind"`
+	Frame json.RawMessage `json:"frame"`
 }
 
 type CapturedFrame struct {

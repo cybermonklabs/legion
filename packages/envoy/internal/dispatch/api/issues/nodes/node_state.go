@@ -247,7 +247,7 @@ func stateRefusal(target stateTarget, held, asked string) error {
 	switch {
 	case asked == graphstore.StateSettled:
 		return refused("a proposed node is settled by POST /api/v1/issues/{key}/nodes/{id}/settle alone")
-	case asked == graphstore.StateGone && !slices.Contains(refs.StandingKinds(), target.kind):
+	case asked == graphstore.StateGone && !slices.Contains(refs.StandingKinds(), graphstore.AddressKind(target.end.Kind, target.end.Id)):
 		return refused("a document's own write removes its block and its own routes take out an issue, a document, an ask, " +
 			"a comment or a message, so this route writes gone only on a lens, a finding, a risk or a constraint")
 	}

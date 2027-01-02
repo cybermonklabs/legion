@@ -250,7 +250,7 @@ func lensPlaces(placeable []string) []lensPlace {
 		{"message", []string{nobodys}},
 		{ResultNodeKind, []string{nobodys, strings.ToUpper(accessPublicResult)}},
 		{"supertag", []string{"lens"}},
-		{"future_kind", []string{"one"}},
+		{"invented_future_kind", []string{"one"}},
 	} {
 		for _, id := range others.ids {
 			places = append(places, lensPlace{others.kind, id, others.kind})
@@ -356,7 +356,7 @@ func TestALensNamesItsParentAsTheParentsLoaderAnswersItInItsOneRoundTrip(t *test
 	t.Run("the places as they stand", requireParents)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		select distinct kind, id, kind, 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
+		select distinct kind, id, case kind when 'artifact' then 'document' else kind end, 'author', 'live', now(), '{"kind":"user","id":"alice"}'::jsonb, 0
 		from unnest($1::text[], $2::text[]) reserved (kind, id)
 		on conflict (kind, id) do update set visibility = 'author', made_by = excluded.made_by
 	`, []string{"issue", "artifact", "comment", "comment_block", "ask", "message_block", "result", "block"},
@@ -403,7 +403,7 @@ func TestAListOfBlocksPastTheKeptPlanJoinsTheOneRoundTripUnderAPlanOfItsOwn(t *t
 			requireSameNodes(t, reader.name, got, want, rows)
 			for _, load := range []struct{ name, holds string }{
 				{"block", blockNodesDescribedPredicate},
-				{"comment block", "from comment_blocks b\n\t\tjoin comments t"},
+				{"comment block", "join comments t on t.id = b.item"},
 			} {
 				at := slices.IndexFunc(ran, func(statement storetest.SentStatement) bool { return strings.Contains(statement.SQL, load.holds) })
 				if at < 1 || !strings.Contains(ran[at-1].SQL, "force_custom_plan") {

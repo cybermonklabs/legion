@@ -36,8 +36,7 @@ type batchedDocument struct {
 	passing  *Service
 	id       string
 
-	versions []heldVersion
-	// positions and dates are those that the whole text held for each cited issue at some moment.
+	versions  []heldVersion
 	positions map[string][]int64
 	dates     map[string][]time.Time
 
@@ -259,8 +258,6 @@ func (d *batchedDocument) requireDates(t *testing.T, what string) {
 	}
 }
 
-// requirePositions takes the position of a link only where it is the event of a pass, the link had it before the
-// batches, the whole text held it for the target, or it is the event of the version whose write indexed the link.
 func (d *batchedDocument) requirePositions(t *testing.T, what string) {
 	t.Helper()
 	ctx := context.Background()
@@ -780,8 +777,16 @@ func passBesideAWriter(t *testing.T, slug string, wrote func(d *batchedDocument,
 	service.blockBatchSize = 60
 	d.passing = service
 	ended := make(chan error, 1)
+	wroteOne := make(chan struct{})
 	// The writer is this test, and only it may look at the versions.
-	service.afterBlockBatch = nil
+	service.afterBlockBatch = func(string, bool) error {
+		select {
+		case <-wroteOne:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	go func() {
 		for {
 			indexed, _, err := service.runBlockPass(ctx, owedDocument{id: d.id, version: 1}, nil, time.Minute)
@@ -802,6 +807,10 @@ func passBesideAWriter(t *testing.T, slug string, wrote func(d *batchedDocument,
 		default:
 			wrote(d, random)
 			edits++
+			select {
+			case wroteOne <- struct{}{}:
+			default:
+			}
 		}
 	}
 	if edits < 4 {

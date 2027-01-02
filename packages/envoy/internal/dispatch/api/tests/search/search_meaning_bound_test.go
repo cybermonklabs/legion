@@ -167,7 +167,7 @@ func TestSearchBoundsPreservePerServerAndCutOverrides(t *testing.T) {
 
 func holdKeywordStatements(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
-	return apitest.HoldLock(t, database, "lock table comment_block_texts in access exclusive mode")
+	return apitest.HoldLock(t, database, "lock table text_editions in access exclusive mode")
 }
 
 // A meaning search of the present needs the BM25 plan settings before its first read, which
@@ -427,7 +427,7 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	}
 }
 
-// The bounded search runs while comment_block_texts is held (holdKeywordStatements), so its keyword
+// The bounded search runs while text_editions is held (holdKeywordStatements), so its keyword
 // statement cannot answer before the shortened bound ends it. A server that held no bound on the
 // statement would wait for that lock until the shared wait (searchBeforeTheBinaryDeadline) fails
 // the case by name, before the test binary's deadline.
@@ -1383,7 +1383,7 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 // author), and for a search naming the issue's kind. Each search is first answered at the cut on
 // this server, so the 503 after it is the statement the server ended and not a broken fixture.
 //
-// The bounded search runs while a table its statement reads is held: comment_block_texts for the
+// The bounded search runs while a table its statement reads is held: text_editions for the
 // keyword statement at a cut, whose page read names it (searchPageAndTailReading) as the present
 // one's does (holdKeywordStatements), and embeddings for the meaning one (holdMeaningStatements).
 // Nothing a search at a cut reads before its statement reads either: the reach of the keyword
@@ -1519,9 +1519,9 @@ const keywordStatementAtACutHeld = 3 * time.Second
 //
 // The keyword statement is made slow by a lock rather than by data. Each row holds embeddings
 // (holdMeaningStatements), so its meaning statement waits until its 100 ms end it, and
-// comment_block_texts (holdKeywordStatements), which the keyword statement at a cut names in its page
+// text_editions (holdKeywordStatements), which the keyword statement at a cut names in its page
 // read (searchPageAndTailReading), so the fallback's statement waits too. Once Postgres shows the
-// backend that runs that statement waiting on a lock, the row holds comment_block_texts
+// backend that runs that statement waiting on a lock, the row holds text_editions
 // keywordStatementAtACutHeld longer, or until the search answers, and then lets it go. The
 // statement is told by its text, bound to the cut as the decorator sends it, and its backend by the
 // tracer (statementTrace); a keywords-only search at the cut shows the text is the one the

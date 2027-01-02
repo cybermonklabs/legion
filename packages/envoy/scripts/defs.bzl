@@ -50,10 +50,6 @@ dispatch_release_build: builds the pinned source archive and frozen Bun install 
 bazel/dispatch_release_sources.bzl. The build uses only those files and the repository's
 verified Go proxy (GOPROXY=file://); it does not fetch or install anything from the network.
 
-dispatch_release_listener_build: the listener and COMMIT from the same pinned source, built offline
-by build-dispatch-build.sh --listener --archive. Each kind has its own action command, so changing one
-leaves the other build cached.
-
 dispatch_release_fetch: downloads the three as one published archive and checks its SHA-256
 (release-fetch.sh). It asks its URLs in turn and keeps the first bytes with that SHA-256: where
 --repo_env=LEGION_DOWNLOAD_MIRROR_PREFIX names a mirror (bazel/dispatch_release_sources.bzl), the
@@ -93,7 +89,6 @@ load(
     ":release_builds.bzl",
     _dispatch_release_build = "dispatch_release_build",
     _dispatch_release_fetch = "dispatch_release_fetch",
-    _dispatch_release_listener_build = "dispatch_release_listener_build",
     _dispatch_release_member = "dispatch_release_member",
     _dispatch_release_source = "dispatch_release_source",
     _dispatch_tree_build = "dispatch_tree_build",
@@ -154,6 +149,7 @@ def dispatch_build_test(
         tags = [],
         tools = [],
         apart = {},
+        exclude_tests = [],
         **kwargs):
     """A two-build scenario.
 
@@ -185,16 +181,16 @@ def dispatch_build_test(
         under this scenario, by the target's name: a dict of the test, the variables of builds
         and declare it reads (reads), and the target's case_caps and tags. The target holds only
         those variables, and takes every other argument from this scenario, less args,
-        shard_count and the variable DISPATCH_TWOBUILD_DEDICATED_TESTS in env. The macro puts
-        `-test.skip ^(A|B)$` of the tests apart at the head of this scenario's args, so that only
-        their targets run them, and fails where args hold a skip of their own, in any spelling Go
-        reads (`-test.skip`, `--test.skip`, either with `=`), or `--`.
+        shard_count and the variable DISPATCH_TWOBUILD_DEDICATED_TESTS in env.
+      exclude_tests: top-level tests that a different target runs. The macro combines these with
+        the tests in apart in one `-test.skip` at the head of args. Args cannot supply a separate
+        skip or an option terminator when the macro writes that filter.
       **kwargs: passed to sh_test (timeout, size and env among them). A scenario with a tag and a
         shard_count above 1 gets its small `<name less _test>_groups_test` too; a scenario whose env
         sets DISPATCH_TWOBUILD_DEDICATED_TESTS gives both, and a nonempty value.
     """
-    if apart and tag == None:
-        fail("%s: only a scenario with a tag runs a test apart" % name)
+    if (apart or exclude_tests) and tag == None:
+        fail("%s: only a scenario with a tag can leave tests to another target" % name)
     for target, given in apart.items():
         unknown = [key for key in given if key not in ["case_caps", "reads", "tags", "test"]]
         if unknown or "test" not in given or "reads" not in given:
@@ -202,10 +198,11 @@ def dispatch_build_test(
         unread = [variable for variable in given["reads"] if variable not in builds and variable not in declare]
         if unread:
             fail("%s: %s reads %s, which this scenario's builds and declare do not give" % (name, target, ", ".join(unread)))
+    skipped = [given["test"] for given in apart.values()] + exclude_tests
     refused = [arg for arg in args if arg in ["-test.skip", "--test.skip", "--"] or arg.startswith("-test.skip=") or arg.startswith("--test.skip=")]
-    if apart and refused:
-        fail("%s: it runs tests apart, so the macro writes its -test.skip at the head of args: take %s out of args" % (name, ", ".join(refused)))
-    own_args = (["-test.skip", anchored([given["test"] for given in apart.values()])] if apart else []) + list(args)
+    if skipped and refused:
+        fail("%s: the macro writes its -test.skip at the head of args: take %s out of args" % (name, ", ".join(refused)))
+    own_args = (["-test.skip", anchored(skipped)] if skipped else []) + list(args)
     _scenario(
         name = name,
         inner = inner,
@@ -365,6 +362,5 @@ dispatch_release_member = _dispatch_release_member
 
 dispatch_release_build = _dispatch_release_build
 
-dispatch_release_listener_build = _dispatch_release_listener_build
 
 dispatch_tree_build = _dispatch_tree_build

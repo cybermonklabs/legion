@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type CommentListBasis struct {
@@ -260,11 +261,12 @@ func (s *Server) loadOwnedComment(
 func ScanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	var comment model.Comment
 	var author, anchor, resolvedBy, suggestion, deletedBy []byte
-	var resolvedAt, editedAt, deletedAt *time.Time
+	var resolvedAt, editedAt, deletedAt, checkInDueAt *time.Time
+	var checkInID *string
 	destinations := []any{
 		&comment.ID, &comment.IssueKey, &comment.ArtifactID, &author, &comment.Body, &anchor, &comment.ReplyTo, &comment.AskID, &comment.Turn, &comment.Resolved,
 		&resolvedBy, &resolvedAt, &editedAt, &suggestion, &comment.CreatedAt, &comment.RepliesToBlock, &comment.Answers, &deletedAt, &deletedBy,
-		&comment.DirectSessionID, &comment.BroadcastID, &comment.Moved, &comment.Note,
+		&comment.DirectSessionID, &comment.BroadcastID, &comment.Moved, &comment.Note, &checkInID, &checkInDueAt,
 	}
 	destinations = append(destinations, extra...)
 	if err := row.Scan(destinations...); err != nil {
@@ -300,6 +302,9 @@ func ScanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 		}
 		comment.Suggestion = &value
 	}
+	if checkInID != nil && checkInDueAt != nil {
+		comment.CheckInReport = &model.CheckInReportMark{CheckInID: *checkInID, DueAt: checkInDueAt.UTC()}
+	}
 	comment.Mentions = []model.Mention{}
 	comment.Deliveries = []model.CommentDelivery{}
 	return comment, nil
@@ -323,7 +328,7 @@ func (s *Server) HydrateComments(ctx context.Context, q core.Queryer, who model.
 	for index := range comments {
 		replies[index] = &comments[index]
 	}
-	if err := HydrateCommentReplyBlocks(ctx, q, who, replies...); err != nil {
+	if err := HydrateCommentReplyBlocks(ctx, q, who, s.Deps.Origins, replies...); err != nil {
 		return nil, nil, err
 	}
 	projectStatusComments(ctx, comments)
@@ -437,11 +442,11 @@ func applyCommentSides(comments []model.Comment, sides map[string]CommentSideRow
 	return scopes
 }
 
-func QueueCommentSideTables(ctx context.Context, b *pgx.Batch, who model.Actor, scopeFor *model.Actor, comments []model.Comment) (func(), error) {
+func QueueCommentSideTables(ctx context.Context, b *pgx.Batch, who model.Actor, origins text.Origins, scopeFor *model.Actor, comments []model.Comment) (func(), error) {
 	applySides := queueCommentSides(ctx, b, scopeFor, comments)
 	applyWithheld := core.QueueWithheldAttempts(ctx, b, comments)
 	applyTimes := queueCommentAttemptTimes(ctx, b, comments)
-	applyBlocks, err := queueCommentReplyBlocks(ctx, b, who, comments)
+	applyBlocks, err := queueCommentReplyBlocks(ctx, b, who, origins, comments)
 	if err != nil {
 		return nil, err
 	}

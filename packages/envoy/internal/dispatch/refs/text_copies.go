@@ -66,7 +66,7 @@ func copyInTime(ctx context.Context, tx pgx.Tx, atMost time.Duration, copyTexts 
 }
 
 func limitEachStatement(ctx context.Context, tx pgx.Tx, atMost time.Duration) error {
-	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true)`, fmt.Sprintf("%dms", atMost.Milliseconds())); err != nil {
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(atMost)); err != nil {
 		return fmt.Errorf("limit how long a copy holds a text: %w", err)
 	}
 	return nil

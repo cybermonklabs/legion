@@ -10,11 +10,11 @@ import (
 )
 
 func TestEachBusyTableIsATableOfTheSchema(t *testing.T) {
-	names := slices.Sorted(maps.Keys(RowSecurityClasses))
+	names := slices.Concat(slices.Collect(maps.Keys(RowSecurityClasses)), slices.Collect(maps.Keys(droppedTables)))
 	for index, busy := range busyTables {
 		prefix, begins := strings.CutSuffix(busy, "*")
 		if !slices.ContainsFunc(names, func(name string) bool { return name == busy || begins && strings.HasPrefix(name, prefix) }) {
-			t.Errorf("busy_tables.txt names %s, which is no table", busy)
+			t.Errorf("busy_tables.txt names %s, which is no table and was none", busy)
 		}
 		if slices.Contains(busyTables[:index], busy) {
 			t.Errorf("busy_tables.txt names %s twice", busy)
@@ -67,7 +67,7 @@ func TestATableStageGivesEachBusyTableAFile(t *testing.T) {
 		{Name: "20260101235959_step_comments", Up: "-- Only comments.\n" + alone + "change comments;\n"},
 		{Name: "20260102000000_step_events", Up: "-- Only events.\n" + alone + "change events;\n"},
 		{Name: "20260102000001_step_a_view", Up: "-- Only a_view.\n" + alone + "change a_view;\n"},
-		{Name: "20260102000002_step_whole", Up: "-- Only whole.\n" + atOnce + "\"public\".\"whole\"\n  in access exclusive mode nowait;\nchange a_part;\nchange whole;\n"},
+		{Name: "20260102000002_step_whole", Up: "-- Only whole.\n" + atOnce + "only \"public\".\"whole\"\n  in access exclusive mode nowait;\nchange a_part;\nchange whole;\n"},
 		{Name: "20260101000000_step_other", Up: "-- The rest.\n" + atOnce + "\"public\".\"quiet_one\",\n  \"public\".\"quiet_two\"\n  in access exclusive mode nowait;\nchange quiet_one;\nchange quiet_two;\n"},
 	}
 	if !slices.Equal(migrations, want) {

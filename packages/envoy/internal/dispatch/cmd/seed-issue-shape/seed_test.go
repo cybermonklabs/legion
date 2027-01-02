@@ -435,7 +435,7 @@ func steps(shape Shape) []step {
 			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now() from shape_blocks`, nil},
 		{"store the citing blocks' nodes", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'block', node_id, 'paragraph', 'project', 'live', now(), $1::jsonb, 0 from shape_blocks`,
+			select 'block', node_id, 'block', 'project', 'live', now(), $1::jsonb, 0 from shape_blocks`,
 			[]any{shapeActor}},
 		{"cite the issue from the current blocks", `
 			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)

@@ -318,6 +318,7 @@ func TestATreeReadLeavesTheSettlementOfACommitPastItsPoint(t *testing.T) {
 	deps := testServiceDeps(database)
 	deps.Settle, deps.Clock = settle, fake
 	service := newSeamService(t, deps)
+	service.settlementLimits.unsettled = 2 * settle
 	service.SetFormGate(formKept)
 	var armed atomic.Pointer[func()]
 	installRoomHook(t, service, "OnReadPointDrainForTest", func(room string) {

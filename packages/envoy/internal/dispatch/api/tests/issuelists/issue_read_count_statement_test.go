@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -123,12 +124,13 @@ func TestAnIssueReadCountsTheLinksThatItsViewerMaySee(t *testing.T) {
 			if block.visibility != "" {
 				if _, err := database.Pool.Exec(ctx, `
 					insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-					values ('comment_block', $1, 'paragraph', $2, 'live', now(), $3::jsonb, 0)
+					values ('comment_block', $1, 'comment_block', $2, 'live', now(), $3::jsonb, 0)
 				`, node, block.visibility, apitest.LinkSeedAuthor); err != nil {
 					t.Fatalf("create %s block's node: %v", block.id, err)
 				}
 			}
 		}
+		refstest.SeedEditions(t, database.Pool)
 		for _, who := range viewers {
 			n := count(read(who, "/api/v1/issues/"+key, false, nil))
 			added := 2
@@ -148,9 +150,13 @@ func TestAnIssueReadCountsTheLinksThatItsViewerMaySee(t *testing.T) {
 		t.Fatalf("read the database's time: %v", err)
 	}
 	cut := asof.CutAt(now)
-	var counted atomic.Bool
-	noticed := func(statement, _ string, _ []string, _ bool) string {
-		counted.Store(true)
+	var ofIssue, ofOthers atomic.Bool
+	noticed := func(statement, toKind string, _ []string, _ bool) string {
+		if toKind == "issue" {
+			ofIssue.Store(true)
+		} else {
+			ofOthers.Store(true)
+		}
 		return statement
 	}
 	for _, issue := range issues {
@@ -169,10 +175,14 @@ func TestAnIssueReadCountsTheLinksThatItsViewerMaySee(t *testing.T) {
 					if form.past {
 						target = testserver.WithAsOf(t, target, cut)
 					}
-					counted.Store(false)
+					ofIssue.Store(false)
+					ofOthers.Store(false)
 					answer := count(read(who, target, trees, noticed))
-					if counted.Load() != form.count || (answer != nil) != form.count {
-						t.Errorf("GET %s as %s (trees %v) ran a count: %t, and answers the count %v, want both: %t", target, who.name, trees, counted.Load(), answer, form.count)
+					if ofIssue.Load() != form.count || (answer != nil) != form.count {
+						t.Errorf("GET %s as %s (trees %v) ran the issue's count: %t, and answers the count %v, want both: %t", target, who.name, trees, ofIssue.Load(), answer, form.count)
+					}
+					if form.past && ofOthers.Load() {
+						t.Errorf("GET %s as %s (trees %v) ran a count at a past time, want none of any kind", target, who.name, trees)
 					}
 				}
 			}

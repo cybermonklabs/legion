@@ -315,13 +315,25 @@ func generatedStatements(t *testing.T) []string {
 		},
 		RowSecurityMilestoneEventsSQL,
 		RowSecurityCommentActTablesSQL,
-		RowSecurityTextEditionsSQL,
 	} {
 		text, err := render()
 		if err != nil {
 			t.Fatal(err)
 		}
 		texts = append(texts, text)
+	}
+	later, err := leavingMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	editions, err := RowSecurityTextEditionsSQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	later = append(later, RowSecurityMigration{Name: contentMadeLater["text_editions"], Up: editions})
+	slices.SortFunc(later, func(a, b RowSecurityMigration) int { return strings.Compare(a.Name, b.Name) })
+	for _, migration := range later {
+		texts = append(texts, migration.Up)
 	}
 	var statements []string
 	for _, text := range texts {
@@ -333,12 +345,27 @@ func generatedStatements(t *testing.T) []string {
 		}
 	}
 	statements = slices.DeleteFunc(statements, func(statement string) bool {
-		return strings.Contains(statement, "answer_agreements_row_security_stamp")
+		return strings.Contains(statement, "answer_agreements_row_security_stamp") || ofDroppedTable(statement)
 	})
 	for _, function := range onePlanFunctions {
 		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}
 	return statements
+}
+
+// ofDroppedTable reports whether statement makes a trigger of a table of droppedTables or a function of such a table's own.
+func ofDroppedTable(statement string) bool {
+	if on := installedTrigger.FindStringSubmatch(statement); on != nil {
+		_, dropped := droppedTables[on[1]]
+		return dropped
+	}
+	named := statedFunction.FindStringSubmatch(statement)
+	if named == nil {
+		return false
+	}
+	table, _, _ := strings.Cut(named[1], "_row_security_")
+	_, dropped := droppedTables[table]
+	return dropped
 }
 
 func definitions(t *testing.T, tx pgx.Tx) map[string]string {

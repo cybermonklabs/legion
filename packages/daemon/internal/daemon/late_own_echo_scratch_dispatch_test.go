@@ -64,7 +64,7 @@ func TestAMergedIssuesCloseLandsOnScratchDispatchWhenItsOwnEchoArrivesLate(t *te
 				Status   string  `json:"status"`
 				ClosedAt *string `json:"closed_at"`
 			}
-			dispatchCall(t, s.board.base, http.MethodGet, "/api/v1/issues/"+s.issue, nil, &shown)
+			dispatchCall(t, s.board.base, http.MethodGet, "/api/v2/issues/"+s.issue, nil, &shown)
 			if shown.Status != record.DoneStatus || shown.ClosedAt == nil {
 				t.Fatalf("scratch Dispatch shows %s at status %s with closed_at %v after the daemon closed it, want done with a closed_at", s.issue, shown.Status, shown.ClosedAt)
 			}

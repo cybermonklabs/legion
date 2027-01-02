@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -56,7 +57,8 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,text_links,graph_nodes`); err != nil {
+	refstest.SeedEditions(t, database.Pool)
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze text_editions,text_links,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
 	plans.Take(t)

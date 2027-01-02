@@ -48,6 +48,19 @@ func (s askServer) QueueReplies(b *pgx.Batch, askIDs []string) *asking.Replies {
 	return replies
 }
 
+func (s askServer) LeaveOutHiddenFollowers(ctx context.Context, tx pgx.Tx, viewer *model.Viewer, lists ...*[]model.AskFollower) error {
+	if viewer != nil {
+		var err error
+		if ctx, _, err = core.WithSnapshotViewer(ctx, *viewer); err != nil {
+			return err
+		}
+	}
+	if tx != nil {
+		return s.Server.LeaveOutHiddenFollowers(ctx, tx, lists...)
+	}
+	return s.Server.LeaveOutHiddenFollowers(ctx, s.Deps.Store.Pool, lists...)
+}
+
 func (s askServer) CompleteReplies(ctx context.Context, tx pgx.Tx, replies *asking.Replies, completing asking.Completing) (asking.Routes, error) {
 	viewer := completing.Viewer
 	if viewer != nil {
@@ -63,7 +76,7 @@ func (s askServer) CompleteReplies(ctx context.Context, tx pgx.Tx, replies *aski
 	var applyCut func() map[string]bool
 	if !completing.OfOne || len(replies.All) != 0 {
 		var err error
-		applySides, err = QueueCommentSideTables(ctx, &sides, completing.Who, &completing.Who, replies.All)
+		applySides, err = QueueCommentSideTables(ctx, &sides, completing.Who, s.Deps.Origins, &completing.Who, replies.All)
 		if err != nil {
 			return nil, err
 		}

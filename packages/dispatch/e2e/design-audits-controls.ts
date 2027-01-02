@@ -211,7 +211,7 @@ async function inlinePadding(page: Page): Promise<void> {
 }
 
 const BAR_SEARCH = (wrapper: string, height = 36) =>
-  `<span class="${wrapper}" data-search-wrapper="" style="display: block; position: relative; margin-top: 8px; height: ${height}px; width: 160px"><input aria-label="Search" style="position: absolute; inset-inline: -1px; top: 50%; translate: 0 -50%; width: calc(100% + 2px); height: 44px; border: 0; padding: 0 8px; font-size: 16px" type="search" /></span>`;
+  `<span ${wrapper}="" style="display: block; position: relative; margin-top: 8px; height: ${height}px; width: 160px"><input aria-label="Search" style="position: absolute; inset-inline: -1px; top: 50%; translate: 0 -50%; width: calc(100% + 2px); height: 44px; border: 0; padding: 0 8px; font-size: 16px" type="search" /></span>`;
 
 export async function auditControlsWithFinger(page: Page): Promise<void> {
   const audits: readonly DesignAudit[] = ["presses", ...MOUSE_AUDITS];
@@ -223,13 +223,15 @@ export async function auditControlsWithFinger(page: Page): Promise<void> {
         extra: BAR_SEARCH(wrapper, height),
       }).replace("<button ", '<button class="ds-control" ')}`
     );
-  expect.soft(fired(await read(page, bar("bar-control"), audits)), "the 36 px wrapper").toEqual([]);
-  const tall = await read(page, bar("bar-control", 40), audits);
+  expect
+    .soft(fired(await read(page, bar("data-search-frame"), audits)), "the 36 px wrapper")
+    .toEqual([]);
+  const tall = await read(page, bar("data-search-frame", 40), audits);
   expect.soft(fired(tall), "the 40 px wrapper").toEqual(["controls"]);
   expect
     .soft((tall.controls ?? []).join("\n"), "the 40 px wrapper's finding")
-    .toContain("<span[data-search-wrapper]>: 40 px, not 36 px");
-  const outside = await read(page, bar("search-wrapper"), audits);
+    .toContain("<span[data-search-frame]>: 40 px, not 36 px");
+  const outside = await read(page, bar("data-search-wrapper"), audits);
   expect.soft(fired(outside), "the field outside the wrapper").toEqual(["controls"]);
   expect
     .soft((outside.controls ?? []).join("\n"), "the field outside the wrapper's finding")

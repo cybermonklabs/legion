@@ -61,11 +61,7 @@ export interface ReadNode {
 
 export interface SeededExcerpt {
   readonly name: string;
-  readonly source:
-    | "document block"
-    | "comment block"
-    | "ask part"
-    | "item head";
+  readonly source: "document block" | "comment block" | "ask part" | "item head";
   readonly fixture: DrawingFixture;
   readonly form: FormInput;
   readonly hidden: boolean;
@@ -582,7 +578,9 @@ async function seedCalloutMention(target: ExcerptTarget): Promise<CalloutMention
     `${live.name}: the comment has words after it`
   ).toEqual([false]);
   const cut = cutAtComment.markdown.slice(0, BLOCK_EXCERPT_RUNES);
-  expect(cut.endsWith(COMMENT), `${cutAtComment.name}: the cut ends right after the comment`).toBe(true);
+  expect(cut.endsWith(COMMENT), `${cutAtComment.name}: the cut ends right after the comment`).toBe(
+    true
+  );
   expect(
     live.markdown.slice(0, BLOCK_EXCERPT_RUNES),
     `${live.name}: the text with words after the comment differs from the one without them only past the cut`

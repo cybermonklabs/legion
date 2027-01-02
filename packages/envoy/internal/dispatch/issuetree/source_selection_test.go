@@ -512,8 +512,8 @@ func TestStoreSourceRelationalOwnerBranches(t *testing.T) {
 					values ($1,'TREE-1','{"kind":"user","id":"alice"}','Visible question?')`, owner.ID)
 			case "message":
 				owner = Position{Kind: "comment", ID: "00000000-0000-4000-8000-000000000003"}
-				selectionExec(t, tx, `insert into messages (id,issue_key,author,body)
-					values ($1,'TREE-1','{"kind":"user","id":"alice"}','Visible message')`, owner.ID)
+				selectionExec(t, tx, `insert into comments (id,issue_key,author,body,moved)
+					values ($1,'TREE-1','{"kind":"user","id":"alice"}','Visible message',true)`, owner.ID)
 			}
 			lens, risk := selectionOwnedNodes(t, tx, Position{Kind: kind, ID: owner.ID})
 			rootOwner := owner.ID

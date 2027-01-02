@@ -139,7 +139,8 @@ const (
 	phraseBoundReplacedEvery = 4
 	phraseBoundEditsAfter    = 2
 	phraseBoundFiller        = 100
-	phraseBoundFillerChars   = 1500
+	phraseBoundFillerChars   = 700
+	phraseBoundTablePages    = 20
 	phraseBoundSeed          = 3786
 )
 
@@ -303,6 +304,9 @@ func phraseBoundCorpus(t *testing.T, database *store.Store, cut asof.Cut) {
 		versions, pages, all, after, replaced, all-after-replaced, moved, outOfLine, size)
 	if all == 0 || 2*(after+replaced) <= all || outOfLine != all {
 		t.Fatalf("the corpus is not the one the bound is about: want most of the versions that hold the words to be no version at the cut, and every one of them stored out of line")
+	}
+	if pages < phraseBoundTablePages {
+		t.Fatalf("the keyword table has %d pages, want at least %d: PostgreSQL reads a smaller one whole, with each vector stored out of line, whose reads its estimate leaves out", pages, phraseBoundTablePages)
 	}
 	if 4*moved < all {
 		t.Fatalf("%d of the %d versions that hold the words are moved posts', want about half: the comment leg's bound is about moved posts too", moved, all)

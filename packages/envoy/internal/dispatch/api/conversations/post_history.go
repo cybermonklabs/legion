@@ -37,35 +37,12 @@ type postHistoryRead struct {
 	Entries   []postHistoryEntry `json:"entries"`
 }
 
-func postHistoryOwner(kind refs.ItemKind) (items, column string, err error) {
+func postHistoryOwner(kind refs.ItemKind) (items string, err error) {
 	if kind != refs.ItemComment && kind != refs.ItemMessage {
-		return "", "", fmt.Errorf("read the body history of a %q: only a comment and a message keep one", string(kind))
+		return "", fmt.Errorf("read the body history of a %q: only a comment and a message keep one", string(kind))
 	}
-	return refs.ItemComment.ItemTable()
-}
-
-func postBodyHistoryStep(kind refs.ItemKind, itemID, body string, actor model.Actor) (writequeue.Step, error) {
-	if _, _, err := postHistoryOwner(kind); err != nil {
-		return nil, err
-	}
-	editedBy, err := core.EncodeJSON(actor)
-	if err != nil {
-		return nil, err
-	}
-	return func(b *store.WriteBatch) error {
-		b.Queue(fmt.Sprintf("keep the replaced body of %s %s", kind, itemID), `
-			insert into post_body_history (comment_id, body, edited_by) values ($1, $2, $3)
-		`, itemID, body, editedBy)
-		return nil
-	}, nil
-}
-
-func queuePostBodyHistory(queue core.WriteQueue, kind refs.ItemKind, itemID, body string, actor model.Actor) error {
-	step, err := postBodyHistoryStep(kind, itemID, body, actor)
-	if err != nil {
-		return err
-	}
-	return queue.Queue(step)
+	items, _, err = refs.ItemComment.ItemTable()
+	return items, err
 }
 
 const deletedPostDeliveryError = contracts.DeletedPostDeliveryError
@@ -94,22 +71,15 @@ func (s *Server) clearDeletedPostBody(
 		statement = `update comments set body = '', suggestion = null, anchor = jsonb_set(anchor - 'torn_parts', '{quote}', to_jsonb(''::text)),
 			deleted_at = $3, deleted_by = $2 where id = $1`
 	}
-	history, err := postBodyHistoryStep(kind, itemID, previousBody, actor)
-	if err != nil {
-		return model.ReferenceChanges{}, nil, err
-	}
 	deletedBy, err := core.EncodeJSON(actor)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
-	changes, index, err := s.planEditedItem(ctx, tx, author, kind, itemID, previousBody, "", deletedAt, nil)
+	changes, index, err := s.planEditedItem(ctx, tx, author, actor, kind, itemID, previousBody, "", deletedAt, nil)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
 	return changes, func(b *store.WriteBatch) error {
-		if err := history(b); err != nil {
-			return err
-		}
 		b.Queue("", statement, itemID, deletedBy, deletedAt)
 		if err := index(b); err != nil {
 			return err
@@ -259,7 +229,7 @@ type postHistoryTally struct {
 }
 
 func (s *Server) postHistory(ctx context.Context, kind refs.ItemKind, id string, window postHistoryWindow) (postHistoryRead, postHistoryTally, error) {
-	items, column, err := postHistoryOwner(kind)
+	items, err := postHistoryOwner(kind)
 	if err != nil {
 		return postHistoryRead{}, postHistoryTally{}, err
 	}
@@ -267,23 +237,25 @@ func (s *Server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 	if window.oldestFirst {
 		order = "edited_at asc, id asc"
 	}
+	const corrections = `(
+				select e.correction_id as id, text_edition_words(e) as body, e.replaced_by as edited_by, e.replaced_at as edited_at
+				from text_editions e where e.comment_id = p.id and e.correction_id is not null
+			) corrections`
 	bounded := `($2::timestamptz is null or (edited_at, id) < ($2::timestamptz, coalesce($3::bigint, 0)))` +
 		` and ($4::timestamptz is null or (edited_at, id) > ($4::timestamptz, $5::bigint))`
 	page := `
 			select id, body, edited_by, edited_at
-			from post_body_history
-			where ` + column + ` = p.id and ` + bounded + `
+			from ` + corrections + `
+			where ` + bounded + `
 			order by ` + order + `
 			limit $6 offset $7`
-	tallyRows := `post_body_history
-			where ` + column + ` = p.id`
+	tallyRows := corrections
 	if cut, atCut := asof.CutFrom(ctx); atCut {
 		kept := `(
 				select id, body, edited_by, edited_at
 				from (
 					select id, body, edited_by, edited_at, row_number() over (order by edited_at, id) as place
-					from post_body_history
-					where ` + column + ` = p.id
+					from ` + corrections + `
 				) numbered
 				where numbered.place <= ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + `
 			) kept`
@@ -343,6 +315,9 @@ func (s *Server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 		}
 		if editedAt == nil {
 			continue
+		}
+		if body == nil {
+			return postHistoryRead{}, postHistoryTally{}, fmt.Errorf("read the body history of %s %s: nobody knows the words of correction %d", kind, id, *rowID)
 		}
 		entry := postHistoryEntry{Body: *body, EditedAt: editedAt.UTC(), id: *rowID}
 		if err := json.Unmarshal(editedBy, &entry.EditedBy); err != nil {

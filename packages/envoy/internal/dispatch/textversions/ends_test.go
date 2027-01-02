@@ -235,7 +235,7 @@ func TestAVersionInsertedBesideTheFirstWriteLeavesEachEndRight(t *testing.T) {
 		}
 		statement := insertVersionSQL
 		if version.again {
-			statement += insertAgainSQL
+			statement += ` on conflict (kind, id, event_seq) do nothing`
 		}
 		_, ends := rowsReadAndWritten(t, tx, "search_text_versions", func() {
 			tag, err := tx.Exec(t.Context(), statement, []string{"issue"}, []string{item}, []int{version.seq}, []int{version.minute})

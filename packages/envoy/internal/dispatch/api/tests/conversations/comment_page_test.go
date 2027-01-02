@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -77,6 +78,7 @@ func TestAPageOfCommentsComesWithoutTheRestOfTheList(t *testing.T) {
 	seedComments(t, database, append(seeds, `
 		insert into comments (issue_key, author, body) select 'SMALL-' || n, '{"kind":"user","id":"alice"}', 'Beside the lists.'
 		from generate_series(1, 200) n, generate_series(1, 10)`)...)
+	refstest.SeedEditions(t, database.Pool)
 	apitest.VacuumUntilAllVisible(t, database, "comments")
 
 	rowsOf := func(listed list, from int) float64 {
@@ -180,7 +182,7 @@ func TestEveryPageOfCommentsIsItsCutOfTheWholeList(t *testing.T) {
 		if err := json.Unmarshal(wholeCommentList(t, served, reader, listed.owner, listed.filter, false), &whole); err != nil || len(whole) != listed.holds {
 			t.Fatalf("with the question reserved %t, the whole list of %s holds %d comments (%v), want %d", reserved, listed.path, len(whole), err, listed.holds)
 		}
-		for _, limit := range []int{1, 4, 200} {
+		for _, limit := range []int{1, 4, 200, 201, 5000} {
 			for offset := 0; offset <= len(whole)+1; offset += max(1, limit-1) {
 				target := fmt.Sprintf("%slimit=%d&offset=%d", listed.path, limit, offset)
 				page := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, apitest.WantStatus(t, "GET "+target,

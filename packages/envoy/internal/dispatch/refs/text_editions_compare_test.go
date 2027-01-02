@@ -125,6 +125,7 @@ func newComparedWorld(t testing.TB) *comparedWorld {
 	w.save(func(s *editionsSave) { s.rewordAsk(here, "Then?", "a — long", "b") })
 	w.exec(`delete from events where type = 'ask.edited' and payload ->> 'id' = $1 and payload ->> 'question' = 'Q'`, earlier.ID)
 	w.save(func(s *editionsSave) { s.rewordAsk(earlier, "Q3", "a") })
+	w.newTableAlone()
 	return w
 }
 

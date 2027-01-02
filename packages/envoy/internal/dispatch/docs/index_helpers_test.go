@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -15,6 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
+	rendered, hasState, err := s.indexedDocument(ctx, artifactID)
+	return rendered.markdown, rendered.offsets, hasState, err
+}
 
 type storedRefRow struct {
 	SourceSeq *int64
@@ -47,8 +53,6 @@ func readStoredRefs(t *testing.T, database *store.Store, artifactID string) map[
 	return out
 }
 
-// storedLinksOf is each link of the document as "<block> <kind> <to kind>:<to id>", with no block for one of the whole
-// text.
 func storedLinksOf(t *testing.T, database *store.Store, document string) string {
 	t.Helper()
 	var held string

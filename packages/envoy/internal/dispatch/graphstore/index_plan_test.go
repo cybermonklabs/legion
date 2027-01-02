@@ -592,7 +592,6 @@ func seedTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) {
 		sql  string
 	}{
 		{
-			// Blocks tied to issues: the outbound relation a current read answers.
 			name: "outbound relations",
 			rows: seedOutboundRelations,
 			sql: insert + `select 'block', 'GRAPH/seed#b' || (n / 3 + 1), 'decided_by', 'issue', 'GRAPH-' || (n % 3 + 1),

@@ -109,8 +109,8 @@ func TestEachReadOfLinksReadsTheLinksOfItsNodeAlone(t *testing.T) {
 	}
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "plan.md", text)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-		select 'artifact', id, 'p' || n % 100, 'mentions', 'issue', 'COV-' || 1000 + n, now() from artifacts, generate_series(1, $1::int) n`, linkPlanOther); err != nil {
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+		select 'artifact', id, 'p' || n % 100, 'mentions', 'issue', 'COV-' || 1000 + n, now(), 1 from artifacts, generate_series(1, $1::int) n`, linkPlanOther); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {

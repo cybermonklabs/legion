@@ -151,7 +151,7 @@ _NO_DATABASE = {
 
 # The tests of release 1 of the move of the messages to the comments. //packages/envoy/internal/dispatch/api/tests:api_release_one_test
 # runs them all, and release 2 deletes them by these groups.
-_RELEASE_ONE_GROUPS = [
+_MOVED_POST_GROUPS = [
     "release_one_acceptances_and_answer_routes",
     "release_one_agent_lists",
     "release_one_answer_gate",
@@ -186,7 +186,7 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["answers_at_a_cut_%d" % part for part in range(1, 5)] + ["caller_reads_%d" % part for part in range(1, 11)] + ["first_commits_%d" % part for part in range(1, 7)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
+    for group in ["answers_at_a_cut_%d" % part for part in range(1, 5)] + ["caller_reads_%d" % part for part in range(1, 11)] + ["check_ins_%d" % part for part in range(1, 5)] + ["first_commits_%d" % part for part in range(1, 7)] + ["issue_dependencies_%d" % part for part in range(1, 3)] + ["issue_keys_%d" % part for part in range(1, 4)] + ["issue_trees_%d" % part for part in range(1, 4)] + ["open_head_states_%d" % part for part in range(1, 3)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
         "other_project_walk_%d" % part
         for part in range(1, 5)
     ] + [
@@ -196,7 +196,6 @@ _PARTS = {
         "gate_answers",
         "listener_results",
         "longer_logs",
-        "open_head_states",
         "published_states",
         "read_class_drive",
         "read_only_results",
@@ -235,6 +234,7 @@ _PARTS = {
         "condition_words",
         "cut_asks_messages",
         "cut_candidate_reads",
+        "cut_document_asks",
         "cut_task_comments",
         "hidden_direct_messages",
         "hidden_keyword_answers",
@@ -889,7 +889,7 @@ _PARTS = {
         check = _SKIPS_CHECK,
         env = {"DISPATCH_TEST_TEMPLATES_ON_DEMAND": "1"},
     )
-    for group in _RELEASE_ONE_GROUPS
+    for group in _MOVED_POST_GROUPS
 } | {
     group + "_test": _part(
         [group],

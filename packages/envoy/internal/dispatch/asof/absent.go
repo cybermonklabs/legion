@@ -98,6 +98,7 @@ const (
 		"The records do not give it for an ask whose newest event at the cut is older than 2026-11-04T16:42Z."
 	reasonBody = "The records at the cut do not give the body. " +
 		"Its event cut the body at 32,000 UTF-16 units and an edit after the cut replaced it before post_body_history began, " +
+		"or an edit after the cut replaced it and the index that keeps the replaced body has not run yet, " +
 		"or the author deleted the post after the cut."
 	ReasonGitHub              = "This field is a GitHub read now. A past-time answer makes no GitHub read."
 	ReasonResultQualification = "This field depends on the program's current deploy or the issue's current workflow steps, plan and role holders. " +
@@ -253,6 +254,24 @@ func BlockFields(prefix string) []AbsentField {
 		{Pointer: prefix + "/table/rows/*/id", Reason: reasonUntypedBlockID},
 		{Pointer: prefix + "/table/rows/*/cells/*/id", Reason: reasonUntypedBlockID},
 		{Pointer: prefix + "/references", Reason: ReasonGraph},
+	}
+}
+
+// CheckFields are the fields of a check at prefix, with the results recorded against it.
+func CheckFields(prefix string) []AbsentField {
+	return []AbsentField{
+		{Pointer: prefix + "/compared_with", Reason: ReasonGitHub},
+		{Pointer: prefix + "/compared_nothing", Reason: ReasonGitHub},
+		{Pointer: prefix + "/pass_stands", Reason: ReasonGitHub},
+		{Pointer: prefix + "/ci", Reason: ReasonGitHub},
+		{Pointer: prefix + "/ci_unread", Reason: ReasonGitHub},
+		{Pointer: prefix + "/results/*/commit_stands", Reason: ReasonGitHub},
+		{Pointer: prefix + "/results/*/currency", Reason: ReasonGitHub},
+		{Pointer: prefix + "/results/*/not_counted", Reason: ReasonResultQualification},
+		{Pointer: prefix + "/version", Reason: ReasonUndatedBlockIndex},
+		{Pointer: prefix + "/sha256", Reason: ReasonUndatedBlockIndex},
+		{Pointer: prefix + "/results/*/check_words_moved", Reason: ReasonUndatedBlockIndex},
+		{Pointer: prefix + "/repo", Reason: ReasonCheckRepository},
 	}
 }
 

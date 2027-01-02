@@ -20,7 +20,7 @@ import (
 // drainAskBlockChanges runs what the server runs on its own ticks after a block leaves a document
 // or comes back: the block index, which writes the document's blocks and owes the ask whose block
 // it adds or drops a new index, and then the forms drain, which indexes
-// that ask again, until the forms queue owes nothing.
+// that ask again, until the forms queue owes no index.
 func drainAskBlockChanges(t *testing.T, database *store.Store, service *docs.Service) {
 	t.Helper()
 	drainBlockIndexes(t, database, service)
@@ -30,14 +30,13 @@ func drainAskBlockChanges(t *testing.T, database *store.Store, service *docs.Ser
 			t.Fatalf("one pass of the forms drain: %v", err)
 		}
 		var owed int
-		if err := database.Pool.QueryRow(ctx, `select count(*)::int from refs_forms_owed`).Scan(&owed); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select count(*)::int from refs_forms_owed where kind not in ('comment_windows', 'ask_windows')`).Scan(&owed); err != nil {
 			t.Fatalf("count what the forms queue owes: %v", err)
 		}
 		return fmt.Sprintf("%d rows owed", owed), owed == 0
 	})
 }
 
-// askRefsTo is how many links the ask's text holds to the issue key: the ask's own edges.
 func askRefsTo(t *testing.T, database *store.Store, askID, key string) int {
 	t.Helper()
 	var edges int
@@ -156,7 +155,7 @@ func TestAnAskWhoseBlockLeftItsDocumentKeepsItsQuestionsOneSource(t *testing.T) 
 			drainAskBlockChanges(t, database, documentService)
 			requireOneBacklink(t, handler, database, base, "the drain after refs.RebuildAll", question.Key, "/ask/")
 
-			returned := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			returned := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": ":::ask{#q1}\nWhich way for " + question.Key +
 					"?\n\n* Follow east: the way it points\n* Hold: wait here\n:::\n"}},
 			}, "alice")

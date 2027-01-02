@@ -164,8 +164,8 @@ func (h *keywordHistory) Read(open []int32) (keptTime, bool) {
 	return kept, !open2 && before == during && during == after
 }
 
-const keywordVersionsQuery = `
-	select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body, t.body_from,
+var keywordVersionsQuery = `
+	select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, ` + store.TextVersionWords("v") + `, t.body_from,
 	       v.spec_artifact_id::text, v.spec_version, v.search::text, v.deleted_at,
 	       coalesce(e.type, ''), coalesce(e.seq, -1), coalesce(e.created_at, 'epoch'::timestamptz), e.issue_key,
 	       coalesce(e.project_key, ei.project_key, ea.project_key, ''),

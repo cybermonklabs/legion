@@ -273,7 +273,7 @@ func TestGeneratedStatusReferenceExcerptUsesVisibleSource(t *testing.T) {
 				continue
 			}
 			readEdgesInTx[event.Pid] = true
-		case strings.Contains(event.Sql, "from comment_block_texts"):
+		case strings.Contains(event.Sql, "with present_words"):
 			reads++
 			if !readEdgesInTx[event.Pid] {
 				t.Errorf("comment block text was read outside the reference list's transaction")

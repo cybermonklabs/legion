@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -102,14 +103,15 @@ func TestACutBodyIsReadWholeFromThePostsBodyHistory(t *testing.T) {
 
 	t.Run("a later change that kept no history", func(t *testing.T) {
 		comment := writeComment(t, database, broker, long, true)
+		keptEdit := reviseComment(t, database, broker, comment.id, "The plan is short now.")
 		older := "An older build's edit.\n\n" + long
 		olderEdit := editComment(t, database, broker, comment.id, older)
 		laterEdit := correctPost(t, database, broker, kindComment, comment.id, "The plan moved to the issue's spec.", false)
 		var logs logtest.Buffer
-		got := decideAndWrite(t, database, &logs, readLoggedEvents(t, database, comment.event, olderEdit, laterEdit))
-		if v := startedBy(t, got, comment.event); v.BodyFrom != bodyFromBlocks || v.Body == older {
-			t.Fatalf("the comment.created version holds %d bytes from %q; want its own body from %q, its first revision's blocks, and not the one the history kept of the older build's edit",
-				len(v.Body), v.BodyFrom, bodyFromBlocks)
+		got := decideAndWrite(t, database, &logs, readLoggedEvents(t, database, comment.event, keptEdit, olderEdit, laterEdit))
+		if v := startedBy(t, got, comment.event); v.BodyFrom != bodyFromBlocks || v.Body != long {
+			t.Fatalf("the comment.created version holds %d bytes from %q; want its own %d from %q, its first edition, and not the ones the history kept of the older build's edit",
+				len(v.Body), v.BodyFrom, len(long), bodyFromBlocks)
 		}
 		if v := startedBy(t, got, olderEdit); v.BodyFrom != bodyFromCut {
 			t.Fatalf("the older build's edit's version holds %d bytes from %q, want its event's cut text (%q)", len(v.Body), v.BodyFrom, bodyFromCut)
@@ -188,7 +190,7 @@ func writeIssueMessage(t *testing.T, database *store.Store, broker *events.Broke
 	textversionstest.Commit(t, database, func(tx pgx.Tx) {
 		var createdAt time.Time
 		if err := tx.QueryRow(t.Context(), `
-			insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2)
+			insert into comments (issue_key, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', $2, true)
 			returning id::text, created_at
 		`, textversionstest.Issue, body).Scan(&message.id, &createdAt); err != nil {
 			t.Fatalf("insert the message: %v", err)
@@ -200,27 +202,26 @@ func writeIssueMessage(t *testing.T, database *store.Store, broker *events.Broke
 
 func correctPost(t *testing.T, database *store.Store, broker *events.Broker, kind, id, body string, deleted bool) int64 {
 	t.Helper()
-	table, column := "comments", "comment_id"
-	if kind == kindMessage {
-		table, column = "messages", "message_id"
-	}
-	eventType, update := kind+".edited", `update public.`+table+` set body = $2, edited_at = now() where id = $1::uuid`
+	eventType, update := kind+".edited", `update public.comments set body = $2, edited_at = now() where id = $1::uuid`
 	if deleted {
 		body = ""
 		eventType = kind + ".deleted"
-		update = `update public.` + table + ` set body = $2, deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`
+		update = `update public.comments set body = $2, deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`
 	}
 	var event int64
 	textversionstest.Commit(t, database, func(tx pgx.Tx) {
 		ctx := t.Context()
 		if _, err := tx.Exec(ctx, `
-			insert into post_body_history (`+column+`, body, edited_by)
-			select id, body, '{"kind":"user","id":"alice"}' from public.`+table+` where id = $1::uuid
+			insert into post_body_history (comment_id, body, edited_by)
+			select id, body, '{"kind":"user","id":"alice"}' from public.comments where id = $1::uuid
 		`, id); err != nil {
 			t.Fatalf("keep the body %s %s had: %v", kind, id, err)
 		}
 		if _, err := tx.Exec(ctx, update, id, body); err != nil {
 			t.Fatalf("write %s %s: %v", kind, id, err)
+		}
+		if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, body, noOrigins, textversionstest.TransactionStart(t, tx), nil, nil); err != nil {
+			t.Fatalf("index the blocks of comment %s: %v", id, err)
 		}
 		event = appendPostEvent(t, tx, broker, eventType, id, body)
 	})

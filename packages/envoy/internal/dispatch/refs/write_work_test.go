@@ -71,7 +71,7 @@ func TestTheWorkOfAWriteGrowsWithItsListsAlone(t *testing.T) {
 			}{
 				{"the index of a document", write.documentIndex(t, ctx), 4},
 				{"the references of a document", write.references(t, ctx), 1},
-				{"the index of a comment", write.commentIndex(t, ctx), 5},
+				{"the index of a comment", write.commentIndex(t, ctx), 3},
 			} {
 				for _, mode := range explaintest.PlanCacheModes {
 					lists := 0
@@ -140,7 +140,7 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 		write.document, write.refKey = createReferenceArtifact(t, tx, "CORE-1", "CORE", "listed")
 		write.comment = createReferenceComment(t, tx, "CORE-1")
 		body := listedBody("Said", 1, links)
-		if _, err := IndexItem(ctx, tx, ItemComment, write.comment, body, text.Origins{}, write.at, text.ExtractAt(body, text.Origins{}), nil); err != nil {
+		if err := indexWritten(ctx, tx, ItemComment, write.comment, body, text.Origins{}, write.at, text.ExtractAt(body, text.Origins{})); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
@@ -154,7 +154,7 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 			insert into document_block_texts (artifact_id, block_id, version, text)
 				select id::uuid, 'b' || n, 1, 'The text.' from source;
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-				select 'block', '%[3]s#b' || n, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+				select 'block', '%[3]s#b' || n, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
 				from generate_series(1, 2 * %[2]d) n;
 			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, created_at)
 				select 'artifact', id::uuid, 'b' || n, 'mentions', 'issue', 'CORE-' || n, 1, now() from source;
@@ -278,6 +278,9 @@ func (w listedWrite) commentIndex(t *testing.T, ctx context.Context) []explainte
 	if len(indexing.kept) != half || len(indexing.dropped) != half || len(indexing.pairs) != w.links {
 		t.Fatalf("the edit keeps %d blocks, drops %d links and holds %d, want %d, %d and %d",
 			len(indexing.kept), len(indexing.dropped), len(indexing.pairs), half, half, w.links)
+	}
+	if _, err := w.database.Pool.Exec(ctx, `update comments set body = $2 where id = $1::uuid`, w.comment, body); err != nil {
+		t.Fatalf("write the comment's words: %v", err)
 	}
 	return sentBy(t, ctx, indexing.Queue)
 }

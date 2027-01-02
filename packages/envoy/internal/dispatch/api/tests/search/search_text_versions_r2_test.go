@@ -51,7 +51,7 @@ func versionAt(t *testing.T, database *store.Store, kind, id string, at time.Tim
 	t.Helper()
 	var body string
 	var deletedAt *time.Time
-	err := database.Pool.QueryRow(t.Context(), `select v.body, v.deleted_at from `+store.TextVersions{Cut: at}.SQL()+` v
+	err := database.Pool.QueryRow(t.Context(), `select `+store.TextVersionWords("v")+`, v.deleted_at from `+store.TextVersions{Cut: at}.SQL()+` v
 		where v.kind = $1 and v.id = $2`, kind, id).Scan(&body, &deletedAt)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

@@ -53,6 +53,7 @@ var seedWriteTimes = []struct{ table, column string }{
 	{"messages", "created_at"},
 	{"message_blocks", "made_at"},
 	{"message_blocks", "changed_at"},
+	{"text_editions", "at"},
 }
 
 func stampSeedWrite(t *testing.T, database *store.Store, what string, at time.Time) {
@@ -262,7 +263,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 	write("the design notes' later block", func() {
 		blockIDs("design-notes-later")
 		defer pmdoc.SetBlockIDGenerator(nil)
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+design.ID+"/edits", map[string]any{
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+design.ID+"/edits", map[string]any{
 			"ops":     []map[string]any{{"op": "insert", "after": "end", "markdown": "Later, " + reference + " took the plan whole.\n"}},
 			"summary": "edit",
 		}, "alice")

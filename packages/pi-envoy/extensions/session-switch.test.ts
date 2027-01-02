@@ -1,16 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { topicForms } from "@legion/contracts";
 import { DEFAULT_HEARTBEAT_MS } from "@legion/envoy-client/envoy-settings";
 import {
   mockScheduledFileSystem,
   mockScheduledTimers,
 } from "@legion/envoy-client/test/harness-scheduler";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
+import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { EnvoyModule } from "../test/envoy-module";
 import { useExtensionHarness } from "../test/extension-harness";
-import { dispatchRemoval, savedIn, takeEveryFrame } from "../test/process-scope";
+import { dispatchRemoval, mail, savedIn, takeEveryFrame } from "../test/process-scope";
 import { recordEntry } from "../test/stored-records";
 import { names, switchWorld } from "../test/switch-world";
 
@@ -19,6 +21,7 @@ mockScheduledTimers();
 const entry: EnvoyModule = await import("./envoy.ts?session-switch");
 
 useExtensionHarness();
+restoreEnvironment(["ENVOY_ROLE_TOPICS"]);
 
 type World = Awaited<ReturnType<typeof switchWorld>>;
 
@@ -478,9 +481,11 @@ describe("topics that only the listener's list names", () => {
 
   const outageWorld = (
     A: string,
-    isOut: (arrival: { readonly op: string; readonly process: string }) => boolean
+    isOut: (arrival: { readonly op: string; readonly process: string }) => boolean,
+    roleTopics: Readonly<Record<string, readonly string[]>> = {}
   ) =>
     switchWorld(entry, A, {
+      roleTopics,
       entries: [recordEntry(A, "follow-change", { operation: "replace", topics: [U] })],
       before(listener) {
         listener.seedRow(A, [U, LISTED]);
@@ -557,6 +562,51 @@ describe("topics that only the listener's list names", () => {
     }).toEqual({ before: [MISTYPED], after: [], asked: 1, follows: [true, true, false] });
     await w.stop();
   });
+
+  test.each([
+    ["a team's topic", "notifications.team.switch-role"],
+    ["an issue's topic", "notifications.dispatch.issue.SWITCH.SWITCH-2"],
+  ])(
+    "%s that the session's role holds and the agent names in an unsubscribe before the list is read is not owed, and the next start asks for no removal of it and shows the mail that waited",
+    async (what, topic) => {
+      const ROLE = "switch-reviewer";
+      let isOut = true;
+      const w = await outageWorld(
+        `ses_list_role_${what.length}`,
+        (arrival) => isOut && reads(arrival),
+        { [ROLE]: [topic] }
+      );
+      await w.role(ROLE);
+      await unfollows(w, topic);
+      const before = {
+        owed: owedIn(w),
+        isFollowed: await w.follows(topic),
+        isListRead: await w.follows(LISTED),
+      };
+      w.processes.kill(w.host.process);
+      isOut = false;
+      const storedAt = w.now();
+      await w.lapse(60_000);
+      const since = w.mark();
+      const next = await w.next(w.A, w.entries);
+      await w.beat("p2");
+      mail(next, "waited", 7, storedAt, topic);
+      await takeEveryFrame(w.scheduler, next);
+      await w.scheduler.settle();
+      expect({
+        before,
+        removed: topicForms(topic).filter((form) => w.asked("unsubscribe", form, w.A, since)),
+        isFollowed: [await w.follows(topic, next), await w.follows(LISTED, next)],
+        shown: w.shown("waited", next),
+      }).toEqual({
+        before: { owed: [], isFollowed: true, isListRead: false },
+        removed: [],
+        isFollowed: [true, true],
+        shown: 1,
+      });
+      await w.stop(next);
+    }
+  );
 
   test("a topic that one process leaves before its read of the list, and that a second live process of the session follows, is back on the row at the second one's next registration", async () => {
     let isOut = true;

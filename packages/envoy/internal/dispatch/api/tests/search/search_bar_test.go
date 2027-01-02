@@ -95,19 +95,20 @@ func TestSearchListsAnIssueItsKeyAndItsWordsBothMatchOnce(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	ctx := context.Background()
 	named := apitest.CreateInteractionIssue(t, handler, "SRCH", "Navigation instruments", "").Key
-	citing := apitest.CreateSearchIssue(t, handler, "SRCH", named+" follow-up", "")
+	citing := apitest.CreateSearchIssue(t, handler, "SRCH", named+" instruments follow-up", "")
+	text := named + " instruments"
 
-	var matchesItsOwnKey bool
+	var matches bool
 	if err := database.Pool.QueryRow(ctx,
 		`select search @@ websearch_to_tsquery('english', $2) from issues where key = $1`,
-		named, named).Scan(&matchesItsOwnKey); err != nil {
-		t.Fatalf("read whether %s's vector matches its own key: %v", named, err)
+		named, text).Scan(&matches); err != nil {
+		t.Fatalf("read whether %s's vector matches %q: %v", named, text, err)
 	}
-	if !matchesItsOwnKey {
-		t.Fatalf("%s's vector does not match its own key, so this query names the issue one way only", named)
+	if !matches {
+		t.Fatalf("%s's vector does not match %q, so this query names the issue one way only", named, text)
 	}
 
-	body := apitest.SearchResponse(t, handler, url.Values{"q": {named}}.Encode())
+	body := apitest.SearchResponse(t, handler, url.Values{"q": {text}}.Encode())
 	listed := 0
 	for _, result := range body.Results {
 		if result.Kind == "issue" && result.ID == named {
@@ -559,7 +560,7 @@ func TestSearchHitOfAPostDeletedSinceCarriesItsDeleteMark(t *testing.T) {
 		t.Fatalf("the deletes answered no mark: comment %#v, message %#v", comment.DeletedAt, message.DeletedAt)
 	}
 	for id, rows := range left {
-		writeBackPostWindows(t, database, "comment_block_state", "comment_id", id, rows)
+		writeBackPostWindows(t, database, id, rows)
 		if windows := apitest.PostEmbeddingWindows(t, database, "comment/"+id); windows == 0 {
 			t.Fatalf("comment %s holds no window after its windows were written back, so the tick below drops nothing", id)
 		}
@@ -616,7 +617,7 @@ func postWindowRows(t *testing.T, database *store.Store, ownerKey string) string
 	return rows
 }
 
-func writeBackPostWindows(t *testing.T, database *store.Store, state, column, id, rows string) {
+func writeBackPostWindows(t *testing.T, database *store.Store, id, rows string) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
@@ -625,8 +626,7 @@ func writeBackPostWindows(t *testing.T, database *store.Store, state, column, id
 	`, rows); err != nil {
 		t.Fatalf("write back the embedding windows of %s: %v", id, err)
 	}
-	if tag, err := database.Pool.Exec(ctx,
-		`update `+state+` set windows_owed_at = now() where `+column+` = $1`, id); err != nil || tag.RowsAffected() != 1 {
+	if tag, err := database.Pool.Exec(ctx, `insert into refs_forms_owed (kind, id) values ('comment_windows', $1::uuid)`, id); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("mark %s owed its windows: %v", id, err)
 	}
 }

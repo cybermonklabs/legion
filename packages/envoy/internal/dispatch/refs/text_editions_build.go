@@ -72,6 +72,7 @@ type builtComment struct {
 	version string
 	gone    bool
 	behind  bool
+	unread  bool
 	rows    []builtRow
 	gaveUp  int
 	inexact bool
@@ -99,8 +100,13 @@ func buildCommentEditions(ctx context.Context, tx pgx.Tx, id string, awake func(
 	if version, err := textVersion(ctx, tx, ItemComment, id); err != nil || version != built.version {
 		return nil, err
 	}
-	if built.behind = comment.revision == 0 || comment.bodySum != comment.wordings[len(comment.wordings)-1].sum; built.behind {
+	if built.behind = comment.revision == 0; built.behind {
 		return built, nil
+	}
+	if built.unread = comment.bodySum != comment.wordings[len(comment.wordings)-1].sum; built.unread {
+		if built.behind = !comment.endAtIndexedWords(); built.behind {
+			return built, nil
+		}
 	}
 	match, err := comment.match(awake)
 	if err != nil {
@@ -265,6 +271,31 @@ func readStoredComment(ctx context.Context, tx pgx.Tx, id string, awake func() e
 		return compareBlockIDs(first.id, second.id)
 	})
 	return comment, nil
+}
+
+// endAtIndexedWords leaves out the words that no index has read, and the corrections that replaced them. So the
+// editions end with the one that the old tables have last, and a save that comes next counts on from it.
+func (c *storedComment) endAtIndexedWords() (found bool) {
+	if c.deletedAt != nil {
+		return false
+	}
+	for last := len(c.replaced) - 1; last >= 0; last-- {
+		if c.wordings[last].sum != c.bodySum {
+			continue
+		}
+		c.editedAt = nil
+		if last > 0 {
+			c.editedAt = &c.replaced[last-1].at
+		}
+		for index := range c.events {
+			if event := &c.events[index]; !event.created && event.sum == c.bodySum && !event.at.After(c.replaced[last].at) {
+				c.editedAt = &event.at
+			}
+		}
+		c.wordings, c.replaced = c.wordings[:last+1], c.replaced[:last]
+		return true
+	}
+	return false
 }
 
 func keptWords(words string) *wordingCut {
@@ -495,6 +526,13 @@ func (c *storedComment) inexact(rows []textEditionRow, times []editionTime) bool
 }
 
 func (b *builtComment) write(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
+	var mirrors string
+	if err := tx.QueryRow(ctx, `select coalesce(current_setting('dispatch.copy_mirrors', true), '')`).Scan(&mirrors); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `select set_config('dispatch.copy_mirrors', 'on', true)`); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `delete from text_editions where comment_id = $1::uuid`, b.id); err != nil {
 		return err
 	}
@@ -520,7 +558,8 @@ func (b *builtComment) write(ctx context.Context, tx pgx.Tx, deadline time.Time)
 			return err
 		}
 	}
-	return nil
+	_, err := tx.Exec(ctx, `select set_config('dispatch.copy_mirrors', $1, true)`, mirrors)
+	return err
 }
 
 func (c *storedComment) row(row textEditionRow, place int, time editionTime) builtRow {

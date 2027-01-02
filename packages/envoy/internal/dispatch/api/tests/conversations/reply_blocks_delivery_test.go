@@ -12,21 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func oweCommentIndex(t *testing.T, database *store.Store, commentID string) {
-	t.Helper()
-	tag, err := database.Pool.Exec(context.Background(), `
-		update comment_block_state set owed_at = now() where comment_id = $1
-	`, commentID)
-	if err != nil {
-		t.Fatalf("owe comment %s its index: %v", commentID, err)
-	}
-	if tag.RowsAffected() != 1 {
-		t.Fatalf("owe comment %s its index: %d rows, want the comment's block state", commentID, tag.RowsAffected())
-	}
-}
+const commentIndexed = `
+	select body_sha256, not exists (select from refs_forms_owed where kind = 'comment' and id = comment_id)
+	from comment_block_state where comment_id = $1`
 
 func requireItemIndexed(t *testing.T, database *store.Store, step, query, itemID, body string) {
 	t.Helper()
@@ -36,13 +28,13 @@ func requireItemIndexed(t *testing.T, database *store.Store, step, query, itemID
 		t.Fatalf("%s: read the block state of %s: %v", step, itemID, err)
 	}
 	if sum != itemblocks.BodySHA256(body) || !settled {
-		t.Fatalf("%s: block state = %q settled %v, want the stored body indexed and owed_at cleared", step, sum, settled)
+		t.Fatalf("%s: block state = %q settled %v, want the stored body indexed and nothing owed", step, sum, settled)
 	}
 }
 
 // The comment delivery's callback writes as it goes and joins no document ledger, so a repair it
 // needs has no write phase to wait for: the index the comment it answers is owed runs at once.
-// The callback names a block of a comment whose block state is owed, which is how rebuild-refs
+// The callback names a block of a comment that is owed its index, which is how rebuild-refs
 // and an older build's write leave it, and it answers as it does for any other comment: the reply
 // carries the block, and the comment is indexed by the same transaction.
 func TestACommentDeliveryReplyNamesABlockOfAnOwedComment(t *testing.T) {
@@ -58,7 +50,7 @@ func TestACommentDeliveryReplyNamesABlockOfAnOwedComment(t *testing.T) {
 		"body": body, "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
 	testserver.AwaitIntentsSettled(t, database, mentioned.ID)
-	oweCommentIndex(t, database, mentioned.ID)
+	apitest.OweItemIndex(t, database, refs.ItemComment, mentioned.ID)
 
 	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+mentioned.ID+"/replies", map[string]any{
 		"actor":          map[string]any{"kind": "session", "id": "s1"},
@@ -77,9 +69,7 @@ func TestACommentDeliveryReplyNamesABlockOfAnOwedComment(t *testing.T) {
 	wait := &model.ReplyBlock{Node: "comment/" + mentioned.ID + "#b2", Ref: ref + "#b-b2", BlockID: "b2", Text: "Or should it wait?"}
 	apitest.RequireReplyBlock(t, "the callback's answer", reply.ReplyBlock, wait)
 	apitest.RequireReplyBlock(t, "the stored reply", apitest.ReadCommentThread(t, handler, reply.ID).Comment.ReplyBlock, wait)
-	requireItemIndexed(t, database, "the owed comment after the callback", `
-		select body_sha256, owed_at is null from comment_block_state where comment_id = $1
-	`, mentioned.ID, body)
+	requireItemIndexed(t, database, "the owed comment after the callback", commentIndexed, mentioned.ID, body)
 }
 
 // A session's reply to a message delivery writes as it goes and joins no document ledger either,
@@ -98,7 +88,7 @@ func TestAMessageDeliveryReplyNamesABlockOfAnOwedMessage(t *testing.T) {
 	targeted := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": body, "target": "session:s1", "delivery": "btw",
 	}, "alice")
-	oweCommentIndex(t, database, targeted.ID)
+	apitest.OweItemIndex(t, database, refs.ItemComment, targeted.ID)
 
 	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+targeted.ID+"/replies", map[string]any{
 		"actor":             map[string]any{"kind": "session", "id": "s1"},
@@ -121,7 +111,5 @@ func TestAMessageDeliveryReplyNamesABlockOfAnOwedMessage(t *testing.T) {
 	if replyBody != "" {
 		t.Fatalf("the session reply's comment.answered carries reply_body %q, want none", replyBody)
 	}
-	requireItemIndexed(t, database, "the owed message after the reply", `
-		select body_sha256, owed_at is null from comment_block_state where comment_id = $1
-	`, targeted.ID, body)
+	requireItemIndexed(t, database, "the owed message after the reply", commentIndexed, targeted.ID, body)
 }

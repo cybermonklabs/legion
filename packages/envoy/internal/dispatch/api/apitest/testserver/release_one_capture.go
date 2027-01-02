@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"sync"
 	"testing"
@@ -204,33 +203,23 @@ func (rig *ReleaseOneRig) waitFrame(t *testing.T, what string, matches func(apit
 	})
 }
 
-func (rig *ReleaseOneRig) WriteFrames(t *testing.T, frames []apitest.CapturedFrame) {
+func (rig *ReleaseOneRig) KeptFrames(t *testing.T, frames []apitest.CapturedFrame) []apitest.FixtureFrame {
 	t.Helper()
-	type fixtureFrame struct {
-		Kind  string          `json:"kind"`
-		Frame json.RawMessage `json:"frame"`
-	}
-	var written []fixtureFrame
+	var kept []apitest.FixtureFrame
 	for _, kind := range apitest.ReleaseOneFrameKinds {
 		rig.mu.Lock()
-		post, kept := rig.kept[kind]
+		post, written := rig.kept[kind]
 		rig.mu.Unlock()
-		if !kept {
-			t.Fatalf("-update: no writer kept a post whose frame is a %s", kind)
+		if !written {
+			t.Fatalf("no writer kept a post whose frame is a %s", kind)
 		}
 		at := slices.IndexFunc(frames, func(frame apitest.CapturedFrame) bool { return frame.Post() == post })
 		if at < 0 {
-			t.Fatalf("-update: no frame of post %s, the %s, was sent", post, kind)
+			t.Fatalf("no frame of post %s, the %s, was sent", post, kind)
 		}
-		written = append(written, fixtureFrame{Kind: kind, Frame: frames[at].Raw})
+		kept = append(kept, apitest.FixtureFrame{Kind: kind, Frame: frames[at].Raw})
 	}
-	encoded, err := json.MarshalIndent(written, "", "  ")
-	if err != nil {
-		t.Fatalf("encode the frames fixture: %v", err)
-	}
-	if err := os.WriteFile(apitest.ReleaseOneFramesFixture, append(encoded, '\n'), 0o644); err != nil {
-		t.Fatalf("write the frames fixture: %v", err)
-	}
+	return kept
 }
 
 func (rig *ReleaseOneRig) InstallAudit(t *testing.T) {

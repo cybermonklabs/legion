@@ -29,8 +29,12 @@ document_blocks 46 98
 events 50 99
 artifact_retirements 51 100
 message_blocks 52 100
+refs 55 97
+block_refs 58 98
 comment_blocks 58 100
+comment_block_refs 61 98
 ask_blocks 61 100
+ask_block_refs 61 100
 message_block_refs 63 100
 embeddings 64 85
 doc_updates 65 95
@@ -62,6 +66,8 @@ question_owner_revisions 89 100
 question_project_revisions 90 100
 doc_pending_authors 90 100
 backlink_pending 91 97
+reference_excerpt_owed 92 98
+reference_excerpt_freshness 92 98
 meaning_vectors 92 96
 design_gates 92 100
 doc_closed_edit_sources 92 100

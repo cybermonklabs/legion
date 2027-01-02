@@ -57,9 +57,17 @@ func propagationStatements(classes RowSecurityList, tables []string) (rowSecurit
 	return generated.statements, generated.err
 }
 
+func withoutDroppedTables(classes RowSecurityList) RowSecurityList {
+	standing := cloneRowSecurityClasses(classes)
+	for name := range droppedTables {
+		delete(standing, name)
+	}
+	return standing
+}
+
 func installPropagation(t *testing.T, database *Store, classes RowSecurityList, tables ...string) {
 	t.Helper()
-	statements, err := propagationStatements(classes, tables)
+	statements, err := propagationStatements(withoutDroppedTables(classes), tables)
 	if err != nil {
 		t.Fatal(err)
 	}

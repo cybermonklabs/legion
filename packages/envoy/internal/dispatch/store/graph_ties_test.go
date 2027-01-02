@@ -81,8 +81,6 @@ func TestGraphTiesHoldEveryStructuralRelation(t *testing.T) {
 		{"comment", ids.ProjectComment, "owned_by", "artifact", "CORE/notes", false},
 		{"comment", ids.Reply, "replies_to", "comment", ids.AnchoredComment, false},
 		{"comment", ids.AskReply, "replies_to", "ask", ids.PlainAsk, false},
-		{"message", ids.MessageReply, "replies_to", "message", ids.Message, false},
-		{"comment", ids.Message, "mentions", "issue", "CORE-2", true},
 		{"comment", ids.MessageReply, "replies_to", "comment", ids.Message, false},
 		{"comment", ids.MessageReply, "answers", "comment", ids.Message, false},
 		{"ask", ids.PlainAsk, "followed_by", "session", "s1", false},
@@ -125,13 +123,9 @@ func TestGraphTiesHoldEveryStructuralRelation(t *testing.T) {
 		"from block":             `select * from graph_ties where from_kind = 'block' and from_id = 'CORE-1/spec#b1'`,
 		"to a document's blocks": `select * from graph_ties where to_kind = 'block' and to_id in (select node_id from document_blocks where artifact_id = '` + ids.Spec + `')`,
 		"to comment":             `select * from graph_ties where to_kind = 'comment' and to_id = '` + ids.AnchoredComment + `'`,
-		"to message":             `select * from graph_ties where to_kind = 'message' and to_id = '` + ids.Message + `'`,
 		"to comment block":       `select * from graph_ties where to_kind = 'comment_block' and to_id = 'comment/` + ids.AnchoredComment + `#b1'`,
 		"from comment block":     `select * from graph_ties where from_kind = 'comment_block' and from_id = 'comment/` + ids.AnchoredComment + `#b1'`,
-		"to message block":       `select * from graph_ties where to_kind = 'message_block' and to_id = 'message/` + ids.Message + `#b1'`,
-		"from message block":     `select * from graph_ties where from_kind = 'message_block' and from_id = 'message/` + ids.Message + `#b1'`,
 		"to a comment's blocks":  `select * from graph_ties where to_kind = 'comment_block' and to_id in (select node_id from comment_blocks where comment_id = '` + ids.AnchoredComment + `')`,
-		"to a message's blocks":  `select * from graph_ties where to_kind = 'message_block' and to_id in (select node_id from message_blocks where message_id = '` + ids.Message + `')`,
 		"to ask block":           `select * from graph_ties where to_kind = 'ask_block' and to_id = 'ask/` + ids.PlainAsk + `#b1'`,
 		"from ask block":         `select * from graph_ties where from_kind = 'ask_block' and from_id = 'ask/` + ids.PlainAsk + `#b1'`,
 		"to an ask's blocks":     `select * from graph_ties where to_kind = 'ask_block' and to_id in (select node_id from ask_blocks where ask_id = '` + ids.PlainAsk + `')`,
@@ -197,16 +191,13 @@ func TestTheBlocksOfItemsHaveTies(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate graph_ties: %v", err)
 	}
-	commentBlock, messageBlock := "comment/"+comment+"#b1", "message/"+message+"#b1"
+	commentBlock := "comment/" + comment + "#b1"
 	askBlock := "ask/" + ask + "#b1"
 	movedBlock := "comment/" + message + "#b1"
 	want := []graphEdgeRow{
 		{"comment_block", commentBlock, "part_of", "comment", comment, false},
 		{"comment", reply, "replies_to", "comment_block", commentBlock, false},
-		{"message_block", messageBlock, "part_of", "message", message, false},
-		{"message", messageReply, "replies_to", "message_block", messageBlock, false},
 		{"comment_block", movedBlock, "part_of", "comment", message, false},
-		{"comment_block", movedBlock, "mentions", "issue", "CORE-2", true},
 		{"comment", messageReply, "replies_to", "comment_block", movedBlock, false},
 		{"ask_block", askBlock, "part_of", "ask", ask, false},
 		{"comment", askReply, "replies_to", "ask_block", askBlock, false},

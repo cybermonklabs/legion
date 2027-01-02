@@ -40,6 +40,16 @@ func OpenAskCandidates(cut, scope string) string {
 				or coalesce(greatest((a.answer->>'at')::timestamptz, (a.resolution->>'at')::timestamptz), 'infinity') >= ` + cut + ` - ` + rowClockMargin + `)`
 }
 
+// OpenThen is a CTE of every ask that can be open at the cut (OpenAskCandidates), and AnyOpenThen the
+// value to compare an ask's id with in a statement that holds it. A list of the open asks of every
+// project tests it beside its own conditions, so that it builds no ask that was closed by then: from
+// an array PostgreSQL looks each ask up by its key before it reads the events of one.
+func OpenThen(cut string) string {
+	return `open_then as materialized (` + OpenAskCandidates(cut, `true`) + `)`
+}
+
+const AnyOpenThen = `any(array(select id from open_then))`
+
 // AskCandidatesSince selects the id of each ask of scope (OpenAskCandidates) whose row is dated from
 // since to an hour after the cut (rowClockMargin), and none where since is null. It is for a read
 // that asks if there is one: the first that existed at the cut answers it, so such a read builds one
@@ -50,6 +60,14 @@ func AskCandidatesSince(cut, since, scope string) string {
 }
 
 const rowClockMargin = `interval '1 hour'`
+
+// AskDatedBefore is a condition on an ask that a select of asks/rows writes with CreatedAt, EditedAt and RowAnswer: no
+// write since the cut gave it a question, options or an answer. The ask's own row tells, so nothing else is read. Each
+// of these writes dates the row, but one that takes an answer back leaves no date: it starts a version of the keyword
+// table, and search_text_versions.ended_at of the version before tells. The margin is OpenAskCandidates's.
+func AskDatedBefore(ask, cut string) string {
+	return `(greatest(` + ask + `.created_at, ` + ask + `.edited_at, (` + ask + `.row_answer->>'at')::timestamptz) <= ` + cut + ` - ` + rowClockMargin + `)`
+}
 
 func askCandidates(cut, scope string) string {
 	return `select a.id from public.asks a

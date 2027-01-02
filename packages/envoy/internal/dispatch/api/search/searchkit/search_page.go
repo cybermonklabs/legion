@@ -36,14 +36,14 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
   -- built from (asks_search: the question, then ask_search_suffix's option labels and
   -- descriptions, answer text and selected labels), so its snippet shows what the query matched,
   -- with the answer read from the ask's node (askrows.FoundText). A document hit that is an
-  -- uploaded text file has no markdown, and its snippet is cut from its file text (file_text, the
-  -- text its search item holds).
+  -- uploaded text file has no markdown, and its snippet is cut from the part of its file text
+  -- that its search item holds (store.SearchedFileText).
   left join lateral (
     select case r.kind
       when 'issue' then r.issue_title
       when 'document' then coalesce(
         (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1), -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
-        (select f.text from file_text f where f.artifact_id = r.artifact_id and f.state = 'text'))
+        (select ` + store.SearchedFileText("f.text") + ` from file_text f where f.artifact_id = r.artifact_id and f.state = 'text'))
       when 'comment' then (select ` + refs.StatusCommentBodySQL("c.body", "c.author", searchViewer) + ` from comments c where c.id = r.id::uuid)
       when 'ask' then (select k.found_text from ` + askrows.Judged(askrows.ID, askrows.FoundText) + ` k where k.id = r.id::uuid)
     end as text
@@ -134,9 +134,25 @@ func searchSnippetLaterals(texts string, seen int) string {
            source_start.window_start
   offset 0) src on true
 %[3]s
-%[4]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
-  -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
-  -- block texts are kept per version or revision, the latest being the current text.
+%[4]s  -- The words of a comment and of an ask, read once a row and not once for each block it covers, while
+  -- they are those of its present edition. One covered block needs none, since nothing ranks beside it.
+  -- The id is computed before it is compared (refs.namedPartSQL).
+  left join lateral (
+    select e.part_ids, e.part_from, e.part_to, c.body || '' as words
+      from (select case when r.kind = 'comment' and cardinality(r.covers) > 1 then r.id::uuid end as id offset 0) found
+      join %[7]s on e.comment_id = found.id
+  offset 0) standing on true
+  left join lateral (
+    select e.part_ids, said.words
+      from (select case when r.kind = 'ask' and cardinality(r.covers) > 1 then r.id::uuid end as id offset 0) found
+      join text_editions e on e.ask_id = found.id and e.words_in = 'item'
+      join public.asks a on a.id = e.ask_id
+      cross join lateral (select text_edition_ask_words(a.question, a.options, a.answer) as words offset 0) said
+     where text_edition_sum(array_to_string(text_edition_ask_sums(said.words, e.part_types, a.answer ->> 'user'), E'\n')) = e.text_sha256
+  offset 0) asked on true
+  -- The block of r.covers that matched, if the row carries a window. A document's block texts are
+  -- kept per version, the latest being the current text, and a comment's and an ask's stand in
+  -- their present edition.
   left join lateral (
     select covered.block_id
       from unnest(r.covers) with ordinality as covered(block_id, ord)
@@ -145,28 +161,28 @@ func searchSnippetLaterals(texts string, seen int) string {
           when 'document' then (select x.text from document_block_history x
                                  where x.artifact_id = r.artifact_id and x.block_id = covered.block_id
                                  order by x.version desc limit 1)
-          when 'comment' then (select x.text from comment_block_texts x
-                                 where x.comment_id = r.id::uuid and x.block_id = covered.block_id
-                                 order by x.revision desc limit 1)
-          when 'ask' then (select x.text from ask_block_texts x
-                                 where x.ask_id = r.id::uuid and x.block_id = covered.block_id
-                                 order by x.revision desc limit 1)
+          when 'comment' then (select substr(standing.words, standing.part_from[at.place] + 1,
+                                             standing.part_to[at.place] - standing.part_from[at.place])
+                                 from (select array_position(standing.part_ids, covered.block_id) as place) at)
+          when 'ask' then asked.words[array_position(asked.part_ids, covered.block_id)]
         end as text
       ) block
      where %[2]s
      order by ts_rank_cd(to_tsvector('english', search_text(left(coalesce(block.text, ''), %[6]d))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true
-`, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars, searchHitRankChars)
+`, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars, searchHitRankChars, refs.PresentCommentsFrom)
 }
 
 var searchRerankTexts = strings.Replace(searchPresentTexts, "\n    end as text\n", "\n    end || '' as text\n", 1)
 
 const searchRerankPlanTaskOpening = `'(:::plan_task)[ \t]*\{[^\r\n]*', '\1', 'g'`
 
-func searchRerankDocumentText(text string) string {
-	return fmt.Sprintf("search_document_text(regexp_replace(left(%[1]s, %[2]d), %[3]s), length(left(%[1]s, %[2]d + 1)) > %[2]d)",
-		text, searchHitRankChars, searchRerankPlanTaskOpening)
+var searchRerankFileCut = "exists (select from file_text f where f.artifact_id = r.artifact_id and f.state = 'text' and " + store.FileTextIsCut("f.text") + ")"
+
+func searchRerankDocumentText(text, cut string) string {
+	return fmt.Sprintf("search_document_text(regexp_replace(left(%[1]s, %[2]d), %[3]s), length(left(%[1]s, %[2]d + 1)) > %[2]d or %[4]s)",
+		text, searchHitRankChars, searchRerankPlanTaskOpening, cut)
 }
 
 func searchPresentPageAndTail(seen int, rerank bool) string {
@@ -189,7 +205,8 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
     -- specification as cut, so it takes out an ask the cut leaves open to the end of the cut, as it
     -- takes out every other one, and no part of it reaches the reranker, which reads an opening and
     -- at most one later passage. Its length is read on the characters up to one past the bound, and
-    -- the key and title or the name and slug before it do not count toward the bound.
+    -- the key and title or the name and slug before it do not count toward the bound. An uploaded
+    -- file's text comes cut to what its search item holds, so its stored text says whether it is longer.
   left join lateral (
     select case r.kind
       when 'issue' then (select search_text(r.id) || ' ' || search_text(txt.text) || E'\n' ||
@@ -206,7 +223,7 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
     end as rerank_text
     where r.position <= %[1]d
   ) indexed on true
-`, SearchRerankDepth, searchHitRankChars, searchRerankDocumentText("s.markdown"), searchRerankDocumentText("coalesce(txt.text, '')"))
+`, SearchRerankDepth, searchHitRankChars, searchRerankDocumentText("s.markdown", "false"), searchRerankDocumentText("coalesce(txt.text, '')", searchRerankFileCut))
 	}
 	statement := fmt.Sprintf(`page as (
   %[6]sselect * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score

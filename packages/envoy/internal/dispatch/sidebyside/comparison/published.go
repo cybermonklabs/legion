@@ -26,7 +26,7 @@ func (c *Context) Published(left, right sidebyside.Published) []Difference {
 		}
 		c.values(fields{prefix: prefix, leftOut: leftOutEnvelopeMembers, differ: differ}, "", l, r)
 		for k := range min(len(l), len(r)) {
-			writing(prefix+"/"+strconv.Itoa(k), lane.left[k], lane.right[k], into.named, differ)
+			c.writing(prefix+"/"+strconv.Itoa(k), lane.left[k], lane.right[k], into.named, differ)
 		}
 	}
 	c.resumed(left.Resumed, right.Resumed, differ)

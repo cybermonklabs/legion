@@ -668,17 +668,17 @@ func (v *version) spec() (specVersion, bool) {
 	return specVersion{artifact: *v.SpecArtifactID, number: *v.SpecVersion}, true
 }
 
-const latestVersionsQuery = `
-	select k.kind, l.id, l.body, l.body_from, l.spec_artifact_id::text, l.spec_version
+var latestVersionsQuery = `
+	select k.kind, l.id, coalesce(` + store.TextVersionWords("l") + `, ''), l.body_from, l.spec_artifact_id::text, l.spec_version
 	  from unnest($1::text[], $2::text[]) as k (kind, id)
 	  cross join lateral (
-	        (select v.id, v.event_seq, v.body, v.body_from, v.spec_artifact_id, v.spec_version
+	        (select v.kind, v.id, v.event_id, v.event_seq, v.body_from, v.search, v.spec_artifact_id, v.spec_version
 	           from public.search_text_versions v
 	          where v.kind = k.kind and v.id = k.id
 	          order by v.event_seq desc
 	          limit 1)
 	        union all
-	        (select v.id, v.event_seq, v.body, v.body_from, v.spec_artifact_id, v.spec_version
+	        (select v.kind, v.id, v.event_id, v.event_seq, v.body_from, v.search, v.spec_artifact_id, v.spec_version
 	           from public.search_text_versions v
 	          where k.kind = 'comment' and v.kind = 'message' and v.id = k.id
 	          order by v.event_seq desc

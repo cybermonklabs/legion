@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/tablecopytest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -56,12 +58,11 @@ func (rig *ReleaseOneRig) PassEachJob(t *testing.T) {
 	}
 	apitest.DrainSearchItems(t, ctx, rig.Database)
 	quiet := slog.New(slog.DiscardHandler)
-	job := rig.Database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, quiet, clock.Real(), 0)
-	for more := true; more; {
-		var err error
-		if more, err = job.Step(ctx); err != nil {
-			t.Fatalf("the job of the editions: %v", err)
-		}
+	steps := tablecopytest.Of(t, rig.Database.Pool, refs.TextEditionsCopy, func() tablecopytest.Job {
+		return rig.Database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, quiet, clock.Real(), 0)
+	})
+	if err := steps.Run(ctx); err != nil {
+		t.Fatalf("the job of the editions: %v", err)
 	}
 	var copied, compared bool
 	if err := rig.Database.Pool.QueryRow(ctx, `select copied_at is not null, compared_at is not null from table_copies where copy = $1`, refs.TextEditionsCopy).Scan(&copied, &compared); err != nil || !copied || !compared {
@@ -76,7 +77,7 @@ func (rig *ReleaseOneRig) SearchByMeaningVectors(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
 	deps, embedder := api.ServerDepsForTest(rig.Served), &apitest.FakeEmbedder{}
-	deps.Embedder, deps.MeaningVectorArms = embedder, true
+	deps.Embedder, deps.MeaningVectorArms = embedder, core.MeaningVectorArmsAll
 	if err := rig.Database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the partitions of meaning_vectors: %v", err)
 	}

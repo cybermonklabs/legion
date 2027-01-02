@@ -537,7 +537,7 @@ func TestReplaceKeepsAnEdgeOfANodeKindThisBuildDoesNotKnow(t *testing.T) {
 		t.Fatalf("begin fixture transaction: %v", err)
 	}
 	const comment = "00000000-0000-4000-8000-0000000000c1"
-	insertReference(t, tx, "comment", comment, "future", "x#y")
+	insertReference(t, tx, "comment", comment, "invented_future", "x#y")
 	insertReference(t, tx, "comment", comment, "issue", "CORE-9")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit fixture: %v", err)
@@ -548,7 +548,7 @@ func TestReplaceKeepsAnEdgeOfANodeKindThisBuildDoesNotKnow(t *testing.T) {
 	for _, row := range readProvenance(t, database, "comment", comment) {
 		targets = append(targets, row.ToKind+"/"+row.ToID)
 	}
-	if want := []string{"future/x#y", "issue/CORE-1"}; !reflect.DeepEqual(targets, want) {
+	if want := []string{"invented_future/x#y", "issue/CORE-1"}; !reflect.DeepEqual(targets, want) {
 		t.Fatalf("edges after the rewrite = %v; want %v", targets, want)
 	}
 }
@@ -624,16 +624,16 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	createReferenceIssue(t, tx, "OPS-1", "OPS")
 	commentID := createReferenceComment(t, tx, "CORE-1")
 	insertReference(t, tx, "comment", commentID, "issue", "CORE-1")
-	insertReference(t, tx, "comment", commentID, "future", "x#y")
+	insertReference(t, tx, "comment", commentID, "invented_future", "x#y")
 	execAll(t, tx, nil, `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('future', 'x#y', 'future', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
+		values ('invented_future', 'x#y', 'invented_future', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
 	`, `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select 'future', 'x#y', 'changed_by_run', 'issue', key, now(), '{"kind":"user","id":"alice"}', 0, true from issues
+		select 'invented_future', 'x#y', 'changed_by_run', 'issue', key, now(), '{"kind":"user","id":"alice"}', 0, true from issues
 	`)
 	var ties int
-	if err := tx.QueryRow(ctx, `select count(*) from graph_ties where from_kind = 'future' and to_kind = 'issue'`).Scan(&ties); err != nil || ties != 2 {
+	if err := tx.QueryRow(ctx, `select count(*) from graph_ties where from_kind = 'invented_future' and to_kind = 'issue'`).Scan(&ties); err != nil || ties != 2 {
 		t.Fatalf("graph_ties answers %d edges of the unknown kind (%v), want one into each issue", ties, err)
 	}
 

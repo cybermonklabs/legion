@@ -49,6 +49,12 @@ func (s *Server) PlanPendingItem(
 	return s.PlanItemWrite(ctx, tx, writer, kind, itemID, body, refs.NewPendingDocument(string(kind), source), at, cites, nil, nil, read)
 }
 
+// ItemEdit is what an edit or a delete by Actor replaces.
+type ItemEdit struct {
+	Previous string
+	Actor    model.Actor
+}
+
 func (s *Server) PlanItemWrite(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -59,7 +65,7 @@ func (s *Server) PlanItemWrite(
 	at time.Time,
 	cites bool,
 	carried *refs.CarriedEdit,
-	edited func(found []text.Ref) []refs.Target,
+	edited *ItemEdit,
 	read *ItemReads,
 ) (model.ReferenceChanges, writequeue.Step, error) {
 	index, err := read.ItemIndex(ctx, tx, kind, itemID)
@@ -77,13 +83,18 @@ func (s *Server) PlanItemWrite(
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
+	if edited != nil && kind == refs.ItemComment {
+		if indexing, err = indexing.Replacing(edited.Previous, edited.Actor); err != nil {
+			return model.ReferenceChanges{}, nil, err
+		}
+	}
 	var replacement refs.Replacement
 	var changes model.ReferenceChanges
 	if cites {
 		found := text.Refs(located)
 		moved := indexing.Moved()
 		if edited != nil {
-			moved = slices.Concat(moved, edited(found))
+			moved = slices.Concat(moved, refs.EditedTargets(edited.Previous, body, s.Deps.Origins, found))
 		}
 		held, err := read.HeldTargets(ctx, tx, string(kind), itemID)
 		if err != nil {
