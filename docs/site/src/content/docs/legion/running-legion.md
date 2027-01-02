@@ -1510,8 +1510,11 @@ What each part is for:
   To see those sessions, list the sockets on that machine with `ls "${TMPDIR:-/tmp}"/legion-launcher-*/tmux-*/default`, and attach with `tmux -S <socket> attach`.
   `tmux -S <socket> list-panes -a -F '#{pane_current_path}'` prints the working directory of each pane, which most often is the issue's workspace.
   With `pane_user`, run these commands as that user.
-  A role that you put into `acp_roles` goes on in its conversation.
-  When you take the role out again, its agent starts a new conversation, and the daemon reports once that the old one is lost, as in a pod.
+  A role that you put into `acp_roles` goes on in its conversation, and so does a role that you take out again, in tmux and in a pod.
+  A Claude Code role that goes back to the old way resumes its conversation from the transcript that the launcher's run left in the role's Claude Code directory, in the folder of its workspace.
+  It starts a new conversation, and the daemon reports once that the old one is lost, only when neither the disk nor the session database holds that transcript.
+  A transcript with nothing of the conversation, for example an empty one, counts as missing, because Claude Code ends when it is told to resume it.
+  When the session database or a folder cannot be read, the daemon keeps the conversation and tries the start again.
 - **`role_config_files`** (optional) gives one role Oh My Pi settings overlays no other role gets,
   for example a model fallback chain for the roles whose output a machine checks:
 

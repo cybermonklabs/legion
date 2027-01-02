@@ -258,7 +258,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A case can be in another shard at another commit.
   The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.
   Two tests that share a fixture of their process, such as a stored copy of `memorySnapshot`, therefore share it only while they fall in the same shard.
-  Name both in one target of their own, so that the fixture is made once whatever tests come before them.
+  Where a test that makes the fixture itself takes too long, name both in one target of their own, so that the fixture is made once whatever tests come before them.
   To compare a slow or failing test at two commits, compare the unfiltered runs of the shard that contains it at each commit.
 
 - `Full CI` runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft, and not on each later push.

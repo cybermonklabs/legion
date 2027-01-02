@@ -5603,9 +5603,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A `-- replaces:` line accepts an earlier migration text but does not change the schema it made.
   An edited landed migration is safe only if every later release can read and write both resulting schemas; use a forward migration to reconcile them or reset every database that ran the earlier text.
-  A patch that edits a migration gives the file a `-- replaces:` line that names its text on `main`.
-  A baseline names the text of each migration that it covers, and the store refuses a covered file whose text the baseline does not name.
-  With the line, the store accepts the edited file under every baseline, so a new baseline needs no change of the patch.
 
 - A merged migration may leave its store only where the store's newest baseline covers it, or where the store's entry in `internal/pgmigrate/cmd/edited-migrations` names its version, file and checksum as withdrawn.
   A database that lacks a covered migration whose file is gone is refused, and the refusal names the release to run first.

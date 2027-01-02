@@ -14,11 +14,6 @@ A signal that comes outside any call of `kind_sandbox_deadline` ends the shell t
 So every script that sources the library and sets no INT or TERM trap of its own sets an empty trap for both signals, so that bash ignores them, as its exit cleanup's second step, after it reads the status.
 bash 5.2 can still end such a script before its `EXIT` trap's first line when a second TERM comes outside any call:
 with no trap for TERM, the first TERM starts the `EXIT` trap, and bash ends at once on a TERM that comes before the cleanup sets that empty trap (`termsig_sighandler` in bash's `sig.c`).
-Measured with bash 5.2.37 on the cleanup of each of the 15 proofs, a second TERM a tenth of a second after the cleanup began lost it in none of 150 runs, against 145 of 150 before pull request #18706.
-Two TERMs sent back to back, as `timeout` sends them, lost it in 2 of 150 runs when the first came during a builtin, against 4 of 150 before, and in none of 150 during a call of the library.
-A burst of 200 TERMs lost it in 6 of 75 runs during a builtin, against 13 of 75 before, and in none of 75 during a call.
-For `hub-file-restart-kind.sh`, before is its cleanup without the empty trap on `lib/kind-sandbox.sh`, whose own trap already ignores a second TERM that comes during a call:
-a second TERM lost it in 5 of 5 runs during a builtin, and in none of 5 during a call.
 Only a trap of the script's own closes that window.
 These proofs accept that loss rather than a body-level trap that would hold a killed proof behind its driver.
 
@@ -59,7 +54,7 @@ it calls the daemon's routes with grants minted for its registered session: `han
 | `a2-the-reviewer-is-told-the-changed-sections` | two roots in `reviewing`, each gating its spec alone: each architect's approval request, the driver's record of the spec's step at version 1 and the person's approval; then the first root's architect's version 2, changing `## Design`, the reviewer's own turn, and the person's approval of version 2; once the task is seen queued, the turn's end; then the reviewer's `request_backward_move` to `implementing` | each gate open at version 1, the first closed at version 2, the reviewer in its turn, and the gate open again at the approval (these five hold on a daemon from before the change too); then a task queued on the reviewer's claim behind its turn, with its connection sent nothing for three seconds; once the turn ends, that same delivery sent, naming `"Design"` and versions 1 and 2, and not `"Summary"`; the issue still `reviewing` three seconds on, then `implementing` after the move; the second root's reviewer and architect sent nothing in that window |
 | `a1-one-request-opens-both-rows` | a root in `admitted` with a Verification document: its architect's one approval request with `include_verification`, the driver's record of the `criteria` step and then of the `spec` step, the person's one approval of the spec, then version 2 of the Verification document | the ask names both documents at version 1; `GET /legion/v1/state`'s `gatedSteps` both recorded and `waiting`, then both `approved`, with the root released into `planning`; then `criteria` waiting at version 2 with version 1 approved, `spec` still approved |
 | `a3-a-checks-change-reaches-accepting-and-implementing` | a root in `accepting` and a root in `implementing`, each gating both documents, the second's spec holding an open ask block: the person's answer to that block, which Dispatch writes as version 2 and approves by carrying the approval before it; in that window version 2 of the first root's Verification document, changing its check, approved; then the same of the second root's | the second root's `spec` row open at version 2; the root architect, which holds the first root in `accepting`, sent a task naming the changed check and versions 1 and 2, at the entry the start path gave it, the root still `accepting` three seconds on; the second root's implementer and architect sent nothing in that window; then that implementer sent a task naming its changed check and versions 1 and 2, and no spec section |
-| `a5-the-tester-passes-and-the-reviewer-is-told` | a root in `testing` with no child, gating both documents: the root tester's own turn; version 2 of the root's Verification document, approved; in that turn, the tester's `test` handoff written on Dispatch's handoff route and its completion with a pass; then the turn's end; then a second tree, a root at `admitted` with a child in `testing`, gating both documents, version 2 of that root's Verification document, approved, and the child's tester's handoff and pass (a root in `testing` with an open child would wait in `awaiting_children`, dispatch://INFRA-3320 R9) | the news queued behind the turn; the completion 200 and the root in `reviewing`; the reviewer the pass launches, brought to ready, sent a start task naming the changed check and versions 1 and 2; the tester, whose phase ended before its task could go, sent nothing in that window; the second tree's gate open at version 1; the child in `reviewing`, and its reviewer's start task naming no check and no change, the version having changed nothing the child holds |
+| `a5-the-tester-passes-and-the-reviewer-is-told` | a root in `testing` with no child, gating both documents: the root tester's own turn; version 2 of the root's Verification document, approved; in that turn, the tester's `test` handoff written on Dispatch's handoff route and its completion with a pass; then the turn's end; then a second tree, a root at `admitted` with a child in `testing`, gating both documents, version 2 of that root's Verification document, approved, and the child's tester's handoff and pass (a root in `testing` with an open child would wait in `awaiting_children`) | the news queued behind the turn; the completion 200 and the root in `reviewing`; the reviewer the pass launches, brought to ready, sent a start task naming the changed check and versions 1 and 2; the tester, whose phase ended before its task could go, sent nothing in that window; the second tree's gate open at version 1; the child in `reviewing`, and its reviewer's start task naming no check and no change, the version having changed nothing the child holds |
 | `a6-a-merged-root-is-told-nothing` | a root in `merging` with its child in `reviewing`, gating its spec alone: GitHub's close of the root's pull request as merged, a `notifications.github.…pr.<n>` envelope as Envoy relays the webhook; then version 2 of the spec, approved; then the merger's `request_backward_move` to `implementing` | the merge recorded and the root in `verifying`, its close waiting for the child; the child's reviewer sent a task naming `"Design"` and versions 1 and 2; the merger sent nothing in that window; the move refused `BACKWARD_REFUSED`, since no role runs `verifying` and a merged change never moves back, the root still `verifying` |
 | `a7-the-merger-waits-then-reads-the-opening` | two roots in `retro` gating both documents: version 2 of the first one's Verification document, which closes its gate; both implementers' completions of retro; then the person's approval of version 2 | both in `merging`; the second's merger launched, and in that window the first's merger not launched; after the approval the first's merger launched, brought to ready and sent a start task holding its own text, a blank line, and then `The design gate of <root> opened`, naming the changed check and versions 1 and 2 |
 | `r6-only-the-root-is-told-of-its-checks` | a root in `retro` with a child in `implementing` and a child in `testing`, gating both documents (a root in `implementing` with an open child would wait in `awaiting_children`): version 2 of the root's Verification document, approved | the root's implementer sent a task naming the changed check and versions 1 and 2, and the root's architect a summary naming the same, each at the entry the start path gave it; neither child's worker sent any task in that window |
@@ -77,7 +72,7 @@ It builds the driver with cgo, since the test binary's SQL check parses statemen
 
 The script gives the driver container a route to the pods' addresses through the kind node and allows the Docker client 30 seconds to finish that command.
 
-It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `awk`, `sha256sum`, `sha512sum` and `python3`.
+It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `awk`, `sha256sum`, `sha512sum` and `python3`.
 
 ## `check-states-publish.sh`
 
@@ -108,7 +103,7 @@ The reports name the pull requests, because a plan can name one only in the issu
 | :--- | :--- | :--- |
 | `unnamed-gates` | Pass both named checks, and pass `k1` on two unnamed branches, one in each repository, until real groups hold both; then retract those two passes and fail `k1` there; run the real bot in land mode. | Both named pull requests actually merge into their real git origins; after those merges, both unnamed pull requests remain unmerged and real groups leave them out for `issue_results_not_passed`. |
 
-## `check-states/ci-results-from-record.sh`
+### The `ci-results-from-record` group
 
 It reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<project>.<key>.…`, each settlement as the listener publishes it on `notifications.github.acme.widgets.pr.<n>.checks`, Dispatch's `check_states`, the CI record's bucket, and the cutoff of each CI repair pass in Dispatch's log.
 
@@ -127,17 +122,6 @@ A planner, an implementer, a reviewer, the generated merger and the generated pr
 Each pod refuses each start it lacks the slot of once, and that start runs in the next pod within 10 seconds, while the orphan sweep keeps its production interval of one minute.
 
 ## `daemon-dispatch-skew.sh`
-
-- [`daemon-dispatch-skew-pack-module-files.sh`](docs/daemon-dispatch-skew-pack-module-files.md), which takes the module files of a pack's commit, from which the test's repository rule makes the Go modules that the commit pins.
-
-- [`daemon-dispatch-skew-go-failures.sh`](docs/daemon-dispatch-skew-go-failures.md), which writes each arm's record of failed tests, builds and packages.
-
-In a local run, after go test, the script lists each `.sum` file that go test changed or added in either worktree, with `git status --untracked-files=all --ignored=matching`, so neither the repository's settings nor a `.gitignore` hides one.
-In a workspace, go adds the sum of a module that no `go.sum` or `go.work.sum` of the build pins to `go.work.sum`, even with `-mod=readonly`, so such a file means a build read a module that its own commit does not pin, and no verdict on the tests holds.
-The script then prints `daemon-dispatch-skew: go test changed these sums files, so a build read a module that its own commit does not pin:` and each file as `<daemon|dispatch>: <status> <path>`, and exits 3 with `SKEW FAIL (exit 3)`, not the exit 1 of a run whose tests failed.
-`//scripts:daemon_dispatch_skew_test` runs it with a fake go that adds `go.work.sum` to the Dispatch worktree, once hidden by `status.showUntrackedFiles=no` and once by `.git/info/exclude`.
-
-It exits 2 on invalid input, and 3 when it reports a setup or log-collection failure, a `.sum` file that go test changed, or a Job skip verdict.
 
 `--out <dir>` keeps the logs in a new or empty directory: `go-test.json`, `go-test.stderr.log`, `go-test.exit` and `verdict.tsv` for a local run (`test-binary.json`, `test-binary.stderr.log`, `test-binary.exit` and `verdict.tsv` in the prebuilt form), and the files of `daemon-go-job.sh` for a Job.
 
@@ -230,12 +214,19 @@ The launcher records the memory and CPU limits of its container's cgroup with no
 
 - [`daemon-dispatch-skew-pack-module-files.sh`](docs/daemon-dispatch-skew-pack-module-files.md), which takes the module files of a pack's commit, from which the fetch script downloads the Go modules that the commit pins.
 
+- [`daemon-dispatch-skew-go-failures.sh`](docs/daemon-dispatch-skew-go-failures.md), which writes each arm's record of failed tests, builds and packages.
+
 ### Output and exit status
 
 In a local run, once go test has ended, the script writes go test's own exit status, a whole number and a newline, to `go-test.exit` in `--out`, before its verdict, and prints `go test exited <n>` for people;
 a program that judges the run reads the file, since the log also holds whatever the tests printed.
 In the prebuilt form the file is `test-binary.exit`, with the test binary's own exit status or `UNKNOWN`, and the line is `test binary exited <status>; go tool test2json exited <n>`, or `test2json exited <n>` with `--test2json`.
 In a local run, after go test, the script lists each `.sum` file that go test changed or added in either tree, with `git status --untracked-files=all --ignored=matching`, so neither the repository's settings nor a `.gitignore` hides one.
+In a workspace, go adds the sum of a module that no `go.sum` or `go.work.sum` of the build pins to `go.work.sum`, even with `-mod=readonly`, so such a file means a build read a module that its own commit does not pin, and no verdict on the tests holds.
+The script then prints `daemon-dispatch-skew: go test changed these sums files, so a build read a module that its own commit does not pin:` and each file as `<daemon|dispatch>: <status> <path>`, and exits 3 with `SKEW FAIL (exit 3)`, not the exit 1 of a run whose tests failed.
+`//scripts:daemon_dispatch_skew_test` runs it with a fake go that adds `go.work.sum` to the Dispatch worktree, once hidden by `status.showUntrackedFiles=no` and once by `.git/info/exclude`.
+
+It exits 2 on invalid input, and 3 when it reports a setup or log-collection failure, a `.sum` file that go test changed, or a Job skip verdict.
 
 At exit, also after a failure or a signal, it removes the container by its name with `skew-postgres remove`, then each worktree that it made, by its exact path; in the prebuilt form it made none, and it removes no checkout of `--prebuilt-trees`.
 
@@ -388,13 +379,15 @@ So the run builds nothing and unpacks no dependency install, and each program wr
   when set, each program writes its log in this directory while the run goes, the Dispatch server's as `dispatch.log`, so a run stopped before its cleanup keeps the lines written until then; the run fails before its cases if it cannot write there
 
 The NATS server stands behind the auth callout that the secrets broker (`cmd/cipherd`) answers: a listener takes a send that the role service passes on only there.
-The issuer writes a token of an account of its own for each of the listener, Dispatch and the role service, and the broker gives each the rights that a deployment has.
+The issuer writes a token of an account of its own for each of the two listeners, Dispatch and the role service, and the broker gives each the rights that a deployment has.
 `fixturebuckets` and the driver, which are none of those programs, share one static user that natsd admits by itself (`-callout-static-seed`).
 `fixturebuckets` also makes the role service's stores (`-role-stores`), with a record that leaves every role to the listeners, so the role service passes each send on to the listener.
+It makes what the listener's endpoints for Dispatch read, too (`-dispatch-endpoints`).
+A second listener serves them in every case, under the machine id that it shares with Dispatch, and no session registers at it: the broker lets only the listener beside Dispatch serve them.
 The role service (`cmd/role-service`) is the driver's, as the server is, and only the cases at `DISPATCH_ROLE_DELIVERY=service` start it.
 
 Every case above runs with `DISPATCH_ROLE_DELIVERY=listener`, the default.
-The five below run with `DISPATCH_ROLE_DELIVERY=service`, where Dispatch sends to a role through the role service.
+The five below run with `DISPATCH_ROLE_DELIVERY=service`, where Dispatch sends to a role through the role service, and with `DISPATCH_SESSION_DELIVERY=listener`, the default.
 Dispatch's NATS user may itself publish to a session and to a role, so no copy says who sent it.
 So each of the five also reads the role service's own count, `envoy_role_service_sends_total` for `caller_kind="dispatch"`: it must equal the number of Dispatch's messages to a role that the stream stored since the case began, and a send that went around the service makes the two differ.
 
@@ -414,7 +407,30 @@ So each of the five also reads the role service's own count, `envoy_role_service
 
   nothing in the stream before the claim; after it, one copy for `dintents-a` within 30 seconds
 
-The work directory, under `TMPDIR`, holds the binaries and, with no evidence directory, the logs of natsd, fixturebuckets, the issuer, the broker, the listener, the role service and every server the driver started.
+The three below run with `DISPATCH_SESSION_DELIVERY=envoy` as well, where Dispatch reaches sessions through NATS alone.
+Dispatch's `ENVOY_URL` is then a proxy of the driver's.
+It passes on the read of who holds a role, and refuses and records every other request.
+Each of the three fails where the proxy recorded one, and where a message of Dispatch's lies on `notifications.agent.`, the subject of the listener's send route.
+They send nothing to a role, so the role service does not run.
+
+- `native-running` — `dintents-running` follows an issue; the person sends it a direct message, mentions it on `DIN-1`, and comments on the issue that it follows
+
+  one copy of each for `dintents-running`, none for `dintents-b`, and the message reads `sent`
+
+- `native-stopped` — `dintents-stopped` registers and ends; the person sends it a direct message, and it registers again
+
+  the message reads `queued`; then one copy for `dintents-stopped`, none for `dintents-b`
+
+- `native-private` — the person makes an issue in a private project and mentions `dintents-member` and `dintents-outside` in one comment on it; the token of the first session names the project, and that of the second does not
+
+  one copy for `dintents-member`, none for `dintents-outside`
+
+  The driver issues both tokens itself and serves the listener the route that says what a token holds ([`lib/scoped-sessions.ts`](lib/scoped-sessions.ts)), since the run's broker has no sign-in for a person
+
+A case that expects a copy waits up to 30 s for it and 4 s more, in which a second copy of the same write would show;
+one that expects none waits until the restarted server reports that it holds the outbox's publisher hold (`/healthz`'s `outbox_publisher`), whose first intent pass runs at once, and listens 4 s more.
+
+The work directory, under `TMPDIR`, holds the binaries and, with no evidence directory, the logs of natsd, fixturebuckets, the issuer, the broker, the two listeners, the role service and every server the driver started.
 
 Failed runs retain diagnostic logs, but cleanup removes the binaries, NATS data, `dispatch-env.json`, the keys of the callout and the identity tokens that the run made.
 
@@ -430,8 +446,7 @@ If a database cannot be dropped, cleanup warns; that warning alone does not chan
   `go-api-github`, `go test -tags testhooks -count=1 -v -run GitHub ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/delivery/ ./internal/dispatch/api/tests/github/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/closes/ ./internal/dispatch/api/tests/issuestate/ ./internal/dispatch/api/tests/legion/ ./internal/dispatch/api/tests/workflow/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/requests/ ./internal/dispatch/api/tests/routes/`;
   `go-api-read-class`, `go test -tags testhooks -count=1 -v -run 'EveryRead|ReadClass' ./internal/dispatch/api/tests/asks/ ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/conversations/ ./internal/dispatch/api/tests/artifacts/ ./internal/dispatch/api/tests/issuelists/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/projects/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/requests/ ./internal/dispatch/api/tests/routes/`;
   `ui-list` and `ui`, `e2e/github-line-snippets.e2e.ts` under the verified profile;
-  `cache-list` and `cache`, `e2e/github-snippet-cache.multiprocess.e2e.ts` under the cache profile;
-  `places-list` and `places`, `e2e/github-snippet-places.e2e.ts` under the ordinary profile
+  `cache-list` and `cache`, `e2e/github-snippet-cache.multiprocess.e2e.ts` under the cache profile
 
 - `c-github-account`
 
@@ -500,8 +515,6 @@ The actual command chain is `packages/envoy-client/bin/dispatch.ts` → `runDisp
 
 ## `leading-mark-reads.sh`
 
-- the version read stores this build's rendering of a version when it differs from the stored bytes (`api/core/requestkit/artifacts.go`): `reads` fails at `stored bytes of … unchanged by the reads`
-
 - `leading-mark-reads.sh`
 
   a running Dispatch reads a stored text that starts with a byte order mark, U+FEFF, as the browser's Markdown parser does, driven over HTTP through the real `envoy-dispatch` built from this checkout and started by the browser suite's harness (`packages/dispatch/e2e/harness-up.ts`), on a database of its own for each of its three parts in a loopback PostgreSQL the caller names:
@@ -509,6 +522,15 @@ The actual command chain is `packages/envoy-client/bin/dispatch.ts` → `runDisp
   every position the server answers beside a rendering, and every search snippet, points into the text as stored;
   and no read changes the stored bytes or the version count.
   A throwaway change to the checkout that breaks one of these fails the part that reads it, which is the negative control
+
+**Negative control.**
+Each control applies one throwaway change to the checkout and runs the same command:
+
+- the version read stores this build's rendering of a version when it differs from the stored bytes (`api/core/requestkit/artifacts.go`): `reads` fails at `stored bytes of … unchanged by the reads`
+
+- `pmdoc`'s `markdownOffsets.inMarkdown` and `offsetsBack` in `display_places.go` drop the mark without moving the offsets past it: `reads` fails at a range or snippet assertion
+
+- `searchSnippet` reads its cut without `pieceSpelled`: `snippets` fails
 
 ## `left-session-claims.sh`
 
@@ -523,7 +545,12 @@ Dispatch judges a session's claim by that session's record in the Envoy registry
 
 ## `lib/dispatch-thread-pages.ts`
 
-The walk reads, on each `--walk` issue, every page of `comments?order=activity&person=in`, `comments?order=activity&person=none`, `messages?order=activity&person=in`, `messages?order=activity&person=none` and `asks?order=activity&thread=1`, following each `before` until it is null.
+The production check of an issue's thread pages, `order=activity` on `GET /api/v1/issues/{key}/comments` and `/asks`, and of a reply's quote: Verification's `c-production` runs it once production serves the merge.
+An issue's posts are among its comments, so no list of messages is read.
+
+The walk reads, on each `--walk` issue, every page of `comments?order=activity&person=in`, `comments?order=activity&person=none` and `asks?order=activity&thread=1`, following each `before` until it is null.
+It requires the walk to hold the threads that R2 and R4 select from the issue's lists read with no `order` (the ask list with `thread=1`), in their order, each with the `last_activity_at` R2 gives it: the newest `created_at` of its entries, and for an ask also the `at` of the answer and of the resolution it holds now, in UTC and cut to microseconds.
+It requires each page's `remaining` to be the number of threads the walk reads after that page, and 0 exactly on the page whose `before` is null.
 On the comment pages, a thread is on the page of `person=in` where a person (an author of the kind `user`) wrote in it, where one of its comments names a person, where a person's Inbox holds its first comment, where its first comment has an anchor, or where a reply in it shows `reply_block.quote`, and every other thread is on the page of `person=none`.
 A reply to a reply is in no thread on these pages, and the probe groups the lists the same way, so such a reply counts for neither page.
 A reply to a block of a post since deleted shows no `quote`, since every answer leaves it out (R8) while the page reads the stored one.
@@ -533,13 +560,37 @@ A person's Inbox holds a thread's first comment where a comment of the thread na
 So where such a reply, whose `reply_block.deleted_at` is set, or a comment whose text holds a person link, is all that could put a thread on the page of `person=in`, the probe accepts the thread on either page, and counts such threads as `either_way` on the lines of both pages.
 A thread that the lists tie to no person can still be on the page of `person=in`, for a name or an Inbox that the lists do not show: the probe accepts it there, and counts such threads as `unseen_person` on the line of `person=in`.
 A thread that the lists tie to a person must be on the page of `person=in`, and every thread but the daemon's below must be on exactly one of the two comment pages.
-On the message pages, a thread whose root the issue's daemon wrote, `legion-daemon:` and the issue's project key, is on neither page; on the comment pages, such a thread whose first comment has no anchor is on neither page.
-The timing makes the seven first-page reads of R7, each with `Dispatch-Trees: 1`: All's three, Mine's three with `author=` a person's login, and Agents' `messages?order=activity&person=none`.
-It times an eighth read beside them, Agents' `comments?order=activity&person=none`, against the same bound.
+A thread whose first comment was a message (`moved`) that a session wrote, or is an agent's note for the issue's people (`note`), is on the page of `person=in`, unless that message went to an agent.
+A thread whose root the issue's daemon wrote, `legion-daemon:` and the issue's project key, and whose first comment has no anchor is on neither page.
+
+The weigh reads, on each `--weigh` issue, All's first pages, `comments?order=activity&person=in` and `asks?order=activity&thread=1`, with `Dispatch-Trees: 1`.
+It requires each to hold `threads`, `before` and `remaining` and no other member, and each row to equal the row R2 builds for its thread from the lists read with the same header, but for `last_activity_at`.
+It prints each page's bytes, and their total against R7's 630,000 bytes as a measurement that fails nothing (`over_bound`), beside the bytes of `GET /api/v1/issues/{key}` and `GET /api/v1/issues/{key}/events?order=desc&limit=200` read with the same header.
+
+The timing makes the four first-page reads of R7 that remain, each with `Dispatch-Trees: 1`: All's two, and Mine's two with `author=` a person's login.
+It times a fifth read beside them, Agents' `comments?order=activity&person=none`, against the same bound.
+The comment reads are of the `--time-comments` issue and the ask reads of the `--time-asks` issue.
+Mine's login is the person with the most entries on that issue's list of the route, or, where no person wrote on that one, on its other list, that a person wrote on, the smaller login at a tie;
+an issue no person wrote on fails the step.
+An ask's entries are R2's: the ask, each comment whose `ask_id` names it, and the answer and the resolution it holds now.
+Each read makes 5 warm-up reads and 30 timed ones, and the step fails where the nearest-rank 90th percentile of the time to the first byte is above 200 ms.
+That time includes the network from where the probe runs, so it is more than the time at the server.
+
+The quote step writes on `--issue`, as the bearer's session (`--session <id>`, `thread-pages-check-<uuid>` by default), a comment whose one block holds the word `quokka` twice.
+It replies to that block with `quote` `quokka` and `occurrence` 1, and requires both values back in `reply_block` from `GET /api/v1/comments/{id}` of the reply.
+The two comments stay on the issue, so name a scratch one.
+
 A step fails where a read answers other than `200`, or `201` for a write, where a page read answers the bare list or no page, where a walk leaves out, adds, reorders or misdates a thread, where a comment thread that the lists select is on both comment pages or on neither, and where a page's `remaining` is not the number of threads after it.
+It fails too where a page holds another member or a row the lists do not give, where no try's lists agree, where a timed read's percentile is above 200 ms, and where a reply's read-back holds no `quote` or another one.
 
 ## `lib/github-apps.sh`
 
+`require_app_inputs` also fills `app_key_unsets`, the `env` argument list (`-u NAME` …) every proof passes to a process it starts, so no such process inherits an App credential, the proof human's included.
+It strips the implement App's two profile names, the one the input names and its read profile, when that role is read — the review App has no broker secret — and the implement default's two;
+`LEGION_REVIEW_APP`, the broker secret that released the review App's tokens before its key replaced them;
+`GH_REVIEW_APP_PRIVATE_KEY_B64`, the variable an older recipe's `private_key_command` read that key out of;
+`LEGION_E2E_REVIEW_APP_KEY_COMMAND`, which this lib alone reads and whose value may be a key itself, since the refusals above turn back the common pastes but a value that holds a key and still runs — a one-line `printf` of a PEM — is taken, and no process a run starts needs it;
+and every exported variable whose name holds `PRIVATE_KEY`.
 `require_app_inputs` builds that list with `app_credential_unsets [SECRET...]`, which strips each broker secret it is given and its read profile (`SECRET_READ`) before the names above: a rig whose two role Apps are both broker secrets, as `single-node-acceptance.sh`'s are on its broker route, calls it with both and reads no other input of this lib.
 On its proxy route that script calls it with the implement App's secret alone, sets `github_apps_read` to `implement` itself and writes its block with `write_github_apps --proxy`.
 
@@ -587,8 +638,10 @@ and the envelope, `processed_events` and notice reads and writes a step makes, t
 
 ## `lib/proofs.bzl`
 
+`//bazel/sh:harness.sh` runs the script from a copy of the target's runfiles under `TEST_TMPDIR`.
 A script that names that copy as `LEGION_E2E_REPO_ROOT` (`task-copies.sh`) names the test's own tree, which testbuild takes beside the declared commands; it refuses any other checkout.
 
+A proof that uses the checkout's Dispatch CLI (`cli = True`) takes its script's arguments in `args`.
 Its `part`, as each part of `owner-steps-client.sh` has, is the script's first argument, before `args`.
 
 ## `lib/rig-services.sh`
@@ -810,7 +863,7 @@ A memory cap on the kind node container can make the kernel kill pod processes b
 
 ## `plan-pointer-drive.sh`
 
-Both prompts are composed by the daemon's own composer, `workerPane` in [`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`](../../packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts), with `systemPrompt: true`, the project token in lower case, and the real `gh` the shell itself resolved as `ghPath`;
+Both prompts are composed by the daemon's own composer, `workerPane` in `packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`, with `systemPrompt: true`, the project token in lower case, and the real `gh` the shell itself resolved as `ghPath`;
 the driver copies its `systemPromptPath` file to `prompt.txt`.
 
 ## `role-holders-real-sessions.sh`
@@ -938,11 +991,11 @@ The listener image is built only when docker answers that it has no such image; 
   Dispatch refuses an `N` above the number of the issue's last event.
 
 `issue.json`, `events.json`, `steps.json`, `role-holders.json`, `issues.json`, `daemon.json`, `results.json`, `results.txt`, `handoffs.json`, and `handoff-bodies/` retain the actual Dispatch responses.
-`events.json`, `handoffs.json`, each `sessions/ID-messages.json`, and the `checks` of `results.json` hold the rows of every page that Dispatch answered, without the page's own fields.
+`events.json`, `handoffs.json`, each `sessions/ID-comments.json`, and the `checks` of `results.json` hold the rows of every page that Dispatch answered, without the page's own fields.
 `issues.json` is the first page, of at most 250, of the project's open issues; its `total` says how many there are.
 
 ## `write-counts.sh`
 
-A wrong build that changes the migration is built without the baselines that cover it: a server refuses to start with a baseline whose covered file changed, and an empty database takes the baseline's SQL in place of the file.
+A wrong build that changes the counts' table or function changes the newest baseline, from which the empty database of each case starts.
 
 The script stops every driver still running when it exits, and each driver stops its servers; a server that exited before its driver stopped it, or exited any way other than by the SIGTERM the driver sent, fails its case with an error, which holds the last error of the server's log where the server never served or exited while the driver waited for its triggers.

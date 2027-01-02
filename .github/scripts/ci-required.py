@@ -816,8 +816,8 @@ def api_subject_tests(changed, definitions):
 
     For a changed package of Dispatch's API, `packages/envoy/internal/dispatch/api/<subject>` or one below it, it
     also runs those tests of `api/tests/<subject>`, and for a change in `api/core` or in the root of `api` those of
-    `api/tests/routes`; `API_SUBJECT_TESTS` in `.github/scripts/ci-required.py` names the subjects with more than
-    one test package.
+    `api/tests/requests` and `api/tests/routes`; `API_SUBJECT_TESTS` in `.github/scripts/ci-required.py` names the
+    subjects with more than one test package.
     """
     subjects = {name.removeprefix(API).lstrip('/').partition('/')[0] for name in changed if within(name, API)}
     return {place(f'{API}/tests/{tests}', definitions) for subject in subjects

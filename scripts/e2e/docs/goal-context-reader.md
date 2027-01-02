@@ -11,6 +11,7 @@ systemd-run --user --scope -p TasksMax=1024 -p MemoryMax=24G \
 ```
 
 Run this on Linux with Go, Bun, `awk` and `python3` on PATH, and `bun install` already run in the checkout.
+`check_jj` fails the run with `FAIL <check>: …` and exit 1 unless the jj the daemon runs, `LEGION_JJ_PATH` where it is set and the `jj` on `PATH` otherwise, is 0.38 or later, read from `jj --version` as the daemon's boot reads it.
 Use a loopback PostgreSQL server for tests.
 The script starts a broker and creates separate scratch databases for the daemon and Dispatch.
 It does not start PostgreSQL.

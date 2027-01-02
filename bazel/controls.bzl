@@ -15,6 +15,10 @@ does: the library's own GoInfo with the copied files in place of its own, agains
 its dependencies that the graph already holds, so a run compiles the mutated package alone, not the
 binary the driver links.
 
+A control patch that changes the schema or stored rows appends one migration to the set that
+`migration_set.go` loads, with a version later than every real one. It edits no migration file and
+no baseline, so a new baseline needs no change of the patch.
+
 go_control_run_test: link a patched library into a test and its data binaries in a separate
 configuration, then require the named test to run and fail with its expected assertion.
 

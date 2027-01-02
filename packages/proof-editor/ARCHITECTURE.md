@@ -34,7 +34,6 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 ## Invariants
 
 - Edit a copied file only as little as the change needs; put new behaviour in a module of legion's own that the copy imports.
-  `src/editor/schema/block-ids.ts`'s default id generator is `uuidV4` from `@legion/contracts/ids`, in place of `crypto.randomUUID`.
 
 - The live editor and the headless engine take their remark plugins from one list (`src/remark-plugins.ts`), so a body reads alike wherever it is parsed.
 
@@ -83,20 +82,11 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - `src/dispatch-action-bar.ts`'s `runAction` writes each mark with `createRecordMark` and takes a refused one off with `removeRecordMark`, both from `src/record-mark-retype.ts`, since upstream's `deleteMark` does not see a comment with an empty body.
   `src/dispatch-marks.ts`'s `markText`, which `createAskMark` calls too, puts one mark on every range in one transaction, since the server reads a mark from the first update that holds it.
 
-- `src/dispatch-action-bar.ts` imports `createFrameRead` from legion's own `./frame-read` and schedules one position read in the next animation frame instead of reading coordinates inside each `update`.
-  The read takes the current view and range, skips a hidden or destroyed bar or an invalid range, and reuses no coordinates from earlier frames.
-  It leaves a touch bar where the host's rules dock it at the foot of the screen, and lifts one that offers Quote reply clear of a flag strip.
-  `hideBar` and `destroy` cancel a pending read; the scroll and resize handlers schedule one.
-  `src/tests/dispatch-action-bar-position.test.ts` holds and runs the frame callbacks to check coalescing, the current view and range, fresh coordinates, cancellation and invalid ranges.
-
 ## Decisions
 
 - `src/` imports the fork as `proof-sdk-upstream/src/…`, from the committed tarball `proof-sdk-<commit>.tgz`, whose `exports` give Bun and Vite the sources and tsc generated declarations, since the sources do not type-check.
   An import the tarball does not export yet means repacking it.
   `src/editor/schema/proof-marks.ts`, `src/editor/schema/frontmatter.ts` and `src/editor/schema/code-block-ext.ts` copy the files at those paths of the pinned tarball, not of the audit commit, which predates the nestable comment and suggestion spans and still wraps the two nodes in `withBlockIdSpec`.
-  `src/lib.ts` imports and installs `lineHostsPlugin`, routes the handle's `setLineHosts` through `./line-hosts`, and re-exports its `EditorLineHosts` and `LineHost` types.
-  View decorations give the host a place to draw below a matching top-level paragraph and can hide the source paragraph in a saved version.
-  A heading fold hides its paragraph's host until the heading opens again.
 
 - A fix to the editor's or a parser's dependency is a patch in the root `patchedDependencies`.
   The micromark tokenizer used by `src/directive-container.ts` must provide `_closeFlow` and `resolveAll` across upgrades.
