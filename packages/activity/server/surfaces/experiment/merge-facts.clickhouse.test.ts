@@ -505,7 +505,7 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
       withSettings(
         { ACTIVITY_EXPERIMENT_PROJECT: project, ACTIVITY_EXPERIMENT_REPOSITORY_OWNER: "acme" },
         async () => {
-          const [route] = routes({ model: readModel, store: standin.store });
+          const [route] = routes({ model: readModel });
           if (!route) throw new Error("the Experiment surface has no route");
           const page = (await route.handle({
             selection: {

@@ -11,9 +11,17 @@ const dollars = z.number().nonnegative();
 /** A class of tool call as the pipeline names it, and its time. */
 const classTime = z.strictObject({ class: z.string().min(1), ms: milliseconds });
 
-export const toolDaySource = "events.tool_call_days_scoped";
-export const toolDayCutLimit = "Tool time may include writes after the cut.";
-export const toolCostCoverageSource = "experiment tool time and model cost";
+/**
+ * Why tool time is unknown: no source of tool calls that is authorized and complete for the
+ * selected cut exists, so the server reads none.
+ */
+export const noToolHistory = "No tool history is available at the selected cut.";
+/**
+ * Why model cost, and every figure that divides or adds it, is unknown: nothing proves that the
+ * priced model calls of the selected experiments and period are complete at the cut.
+ */
+export const modelCostUnverified =
+  "Coverage of priced model calls for this experiment and period is unverified at the selected cut.";
 
 const mergeKinds = ["proof", "proofChange", "other", "unknown"] as const;
 
@@ -447,27 +455,27 @@ export const experimentSchema = z.strictObject({
     proofs: count.nullable(),
   }),
   /**
-   * Tool time by the pipeline's class of tool call and model cost over the exact window.
-   * `costed` holds the full window for each host of its sessions. `partial` holds only the period
-   * `from` to `through`. `notRead` means the saved calls cannot answer the window or miss a host.
-   * `cost` and `others` are null unless the state is `costed`.
+   * Tool time by the pipeline's class of tool call over the exact window. `costed` holds the full
+   * window for each host of its sessions. `partial` holds only the period `from` to `through`.
+   * `notRead` means no tool calls answer the window. `others` is null unless the state is `costed`.
+   * The model cost has its own state and reason in `cost`.
    */
   tools: z.discriminatedUnion("state", [
     z.strictObject({
       state: z.literal("notRead"),
       /**
-       * The hosts of the window's sessions whose calls the calls read does not hold; empty when
-       * the calls were never read, or when they hold a call of every host and none of the window.
+       * The hosts of the window's sessions whose calls a calls read does not hold; empty when
+       * no calls were read, or when they hold a call of every host and none of the window.
        */
       hosts: z.array(z.string().min(1)),
-      /** The calls-read cause shown beside tool time and the null model cost. */
+      /** Why tool time is unknown. */
       reason: z.string().min(1),
     }),
     z.strictObject({
       state: z.literal("partial"),
       from: timestampSchema,
       through: timestampSchema,
-      /** The calls-read cause shown beside tool time and the null model cost. */
+      /** Why tool time is known only from `from` to `through`. */
       reason: z.string().min(1),
     }),
     z.strictObject({
@@ -479,20 +487,20 @@ export const experimentSchema = z.strictObject({
       ),
     }),
   ]),
-  cost: z
-    .strictObject({
-      /**
-       * The sum of the sessions' costs; null, with `usdReason`, while a session's cost is unknown
-       * (see a session's `usd`). The reason names each cause and the number of calls or sessions.
-       */
-      usd: dollars.nullable(),
-      usdReason: reasonSchema,
-      /** Model calls with no price; any of them makes the cost unknown. */
-      unpriced: count,
-      /** Sessions with tool calls in the hours but no model call. */
-      uncosted: count,
-    })
-    .nullable(),
+  /** Model cost over the exact window, with its own reason apart from tool time's. */
+  cost: z.strictObject({
+    /**
+     * The sum of the sessions' costs; null, with `usdReason`, while a session's cost or the
+     * coverage of the window's priced model calls is unknown (see a session's `usd`). The reason
+     * names each cause and, where known, the number of calls or sessions.
+     */
+    usd: dollars.nullable(),
+    usdReason: reasonSchema,
+    /** Model calls with no price, any of which makes the cost unknown; null when not known. */
+    unpriced: count.nullable(),
+    /** Sessions with tool calls in the hours but no model call; null when not known. */
+    uncosted: count.nullable(),
+  }),
   /**
    * Sessions on the selected experiments' hosts that belong to no experiment, such as a
    * controller and its helpers, over the same hours as `tools`, each found by a tool call or a
@@ -513,7 +521,9 @@ export const experimentSchema = z.strictObject({
    * Where the page's numbers come from, each source with its own age. `sessions` (the store's
    * session records of this data set) feeds the sessions, agent work and waiting, and its
    * `observedAt` is the data set's end (`receipt.dataThrough`), from which the page's data age
-   * counts; `calls` (the store's tool and model calls) feeds tool time, model cost and `others`;
+   * counts; `calls` (tool and model calls) feeds tool time, model cost and `others`; no
+   * authorized source of them exists, so both its fields are null and `tools.reason` and
+   * `cost.usdReason` say why;
    * `merges` (the scoped merge facts read) feeds `delivered`; `grades` feeds `graded`.
    * `perProof.workMs` takes `sessions` and `merges`, `perProof.usd` takes `calls` and `merges`,
    * and `perProof.proofs` takes `merges`. For accepted publications over the window, `merges`

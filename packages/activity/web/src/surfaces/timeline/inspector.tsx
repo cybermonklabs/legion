@@ -1,5 +1,5 @@
 import { CardHeader, EmptyState, Row } from "@legion/design/compositions";
-import { Button, DialogClose, DialogTitle, Tab, TabList, TabPanel, Tabs } from "@legion/design/ui";
+import { Button, Chip, Tab, TabList, TabPanel, Tabs } from "@legion/design/ui";
 import {
   type InfiniteData,
   type UseInfiniteQueryResult,
@@ -128,6 +128,19 @@ function markerVisibilityRevision(page: Markers) {
   return page.visibilityRevision ?? markerVisibilityNotice(page)?.code === "visibility_proof_lost";
 }
 
+function eventGroup(kind: string): "comment" | "status" | "ask" | "other" {
+  if (kind === "comment.created") return "comment";
+  if (kind.startsWith("ask.")) return "ask";
+  if (kind.startsWith("issue.")) return "status";
+  return "other";
+}
+
+const eventFilters = [
+  { group: "comment", label: "Comments" },
+  { group: "status", label: "Status changes" },
+  { group: "ask", label: "Asks" },
+] as const;
+
 function Events({
   issue,
   branch,
@@ -153,6 +166,7 @@ function Events({
     }),
   };
   const [showAll, setShowAll] = useState(false);
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const window = showAll ? undefined : markerWindow;
   const query = useActivityPages(
     "/api/timeline/markers",
@@ -175,6 +189,11 @@ function Events({
     if (needsRefresh && !isFetching && !error) void refetch();
   }, [needsRefresh, isFetching, error, refetch]);
   const rows = stale ? [] : currentPages.flatMap((page) => page.markers.rows);
+  const ordered = [...rows].sort((a, b) =>
+    a.at === b.at ? b.id.localeCompare(a.id) : b.at.localeCompare(a.at)
+  );
+  const shown =
+    chosen.size === 0 ? ordered : ordered.filter((row) => chosen.has(eventGroup(row.kind)));
   return (
     <>
       {window && (
@@ -190,6 +209,35 @@ function Events({
           Events are for the issue. The source does not group events by role.
         </p>
       )}
+      <div className="event-filters">
+        {eventFilters.map(({ group, label }) => (
+          <Chip
+            key={group}
+            label={label}
+            selected={chosen.has(group)}
+            onClick={() =>
+              setChosen((current) => {
+                const next = new Set(current);
+                if (!next.delete(group)) next.add(group);
+                return next;
+              })
+            }
+          />
+        ))}
+        {chosen.size > 0 && (
+          <span className="ins-note">
+            {`Showing ${shown.length} of ${countLabel(rows.length, "event")} read.`}
+          </span>
+        )}
+      </div>
+      <p className="ins-note">
+        The read gives the oldest events of this window first, 50 at a time; this list puts what it
+        read newest first. Load more events reads the events after them.
+      </p>
+      <p className="ins-note">
+        The read does not record who wrote an event, so comments by people and comments by agents
+        read alike.
+      </p>
       {query.isPending && <p role="status">Loading events…</p>}
       {query.error && (
         <LoadError
@@ -215,8 +263,11 @@ function Events({
       {rows.length > 0 && visibilityNotice?.detail && (
         <p className="ins-note">{visibilityNotice.detail}</p>
       )}
+      {rows.length > 0 && shown.length === 0 && (
+        <p className="ins-note">No event of the chosen kinds was read in this window.</p>
+      )}
       <ol className="event-list">
-        {rows.map((event) => {
+        {shown.map((event) => {
           const change = mergedPullChange(event);
           return (
             <li key={event.id}>
@@ -344,9 +395,9 @@ export function Inspector({
   receipt,
   initialTab,
   markerWindow,
+  backLabel,
   close,
   headingRef,
-  phone,
   reload,
   ask,
 }: {
@@ -355,9 +406,9 @@ export function Inspector({
   receipt: Receipt;
   initialTab: "summary" | "time" | "events";
   markerWindow?: Window;
+  backLabel: string;
   close: () => void;
   headingRef: Ref<HTMLHeadingElement>;
-  phone: boolean;
   reload: () => void;
   ask: SurfaceProps["ask"];
 }) {
@@ -387,32 +438,23 @@ export function Inspector({
     target.kind === "session" ? null : workCoverageLabel(data.partialWorkSessions, sessions);
   const unknown = unknownTimeLabel(data.timeByPart);
   return (
-    <aside className="inspector" aria-labelledby="inspector-title">
+    <section className="inspector" aria-labelledby="inspector-title">
       <header className="ins-heading">
         <div className="ins-top">
-          {phone ? (
-            <DialogTitle id="inspector-title" ref={headingRef} tabIndex={-1}>
-              Inspector
-            </DialogTitle>
-          ) : (
-            <h2 id="inspector-title" ref={headingRef} tabIndex={-1}>
-              Inspector
-            </h2>
-          )}
-          {phone ? (
-            <DialogClose
-              render={
-                <button type="button" aria-label="Close inspector">
-                  ×
-                </button>
-              }
-            />
-          ) : (
-            <button type="button" aria-label="Close inspector" onClick={close}>
-              ×
-            </button>
-          )}
+          <Button variant="secondary-compact" onClick={close}>
+            {backLabel}
+          </Button>
+          <span className="ins-context">
+            {target.kind === "group"
+              ? issue
+                ? words(issue.status ?? "Unknown status")
+                : "Experiment"
+              : group.key}
+          </span>
         </div>
+        <h2 className="sr-only" id="inspector-title" ref={headingRef} tabIndex={-1}>
+          {target.kind === "group" ? `${group.key} ${title}`.trim() : title}
+        </h2>
         <CardHeader
           issue={
             target.kind === "group" && dispatchHref !== null
@@ -420,13 +462,42 @@ export function Inspector({
               : { kind: "item", title }
           }
         />
-        <span className="ins-context">
-          {target.kind === "group"
-            ? issue
-              ? words(issue.status ?? "Unknown status")
-              : "Experiment"
-            : group.key}
-        </span>
+        <p className="ins-note">
+          {stamp(receipt.window.from)} – {stamp(receipt.window.to)} UTC
+        </p>
+        <div className="ins-actions">
+          {dispatchHref !== null && (
+            <a href={dispatchHref} className="text-link">
+              Open {group.key} in Dispatch ↗
+            </a>
+          )}
+          <Button
+            type="button"
+            onClick={() =>
+              ask(
+                askSelection,
+                group.kind === "experiment"
+                  ? "How many sessions are there?"
+                  : `What happened on ${group.key}?`
+              )
+            }
+          >
+            {`Ask about this ${group.kind}`}
+          </Button>
+          {target.kind === "session" && (
+            <Button
+              type="button"
+              onClick={() =>
+                ask(
+                  askSelection,
+                  `What did session ${target.session.sessionId} on ${target.session.host} do?`
+                )
+              }
+            >
+              Ask about this session
+            </Button>
+          )}
+        </div>
       </header>
       <Tabs defaultValue={initialTab}>
         <TabList aria-label="Inspector view" className="ins-tabs">
@@ -486,9 +557,6 @@ export function Inspector({
               </>
             )}
           </dl>
-          <p className="ins-note">
-            {stamp(receipt.window.from)} – {stamp(receipt.window.to)} UTC
-          </p>
         </TabPanel>
         <TabPanel value="time" className="ins-body">
           <TimeSplit
@@ -538,39 +606,6 @@ export function Inspector({
           </TabPanel>
         )}
       </Tabs>
-      <footer className="flex flex-wrap items-center gap-2">
-        {dispatchHref !== null && (
-          <a href={dispatchHref} className="text-link">
-            Open {group.key} in Dispatch ↗
-          </a>
-        )}
-        <Button
-          type="button"
-          onClick={() =>
-            ask(
-              askSelection,
-              group.kind === "experiment"
-                ? "How many sessions are there?"
-                : `What happened on ${group.key}?`
-            )
-          }
-        >
-          {`Ask about this ${group.kind}`}
-        </Button>
-        {target.kind === "session" && (
-          <Button
-            type="button"
-            onClick={() =>
-              ask(
-                askSelection,
-                `What did session ${target.session.sessionId} on ${target.session.host} do?`
-              )
-            }
-          >
-            Ask about this session
-          </Button>
-        )}
-      </footer>
-    </aside>
+    </section>
   );
 }

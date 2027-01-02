@@ -1,31 +1,21 @@
 import { expect, test } from "bun:test";
-import { join } from "node:path";
-import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { replicaStatusUnavailable, spanMembershipSource } from "../../../shared/contract";
 import { callerHeader, createHandler } from "../../http";
-import { openModel, surfacePreparation } from "../../model";
+import { openModel } from "../../model";
 import { withSelection } from "../../selection";
 import { createSources } from "../../sources";
-import { cutHostsSql } from "../../sources/cut-guard";
 import type { ExperimentMembership } from "../../sources/experiments";
 import { defaultSpanView, noCompletenessSource } from "../../sources/spans";
-import { createReader, type Params, type StoreReader } from "../../sources/store";
-import {
-  readyReplicaProjection,
-  replicaStatusRows,
-  storeAnswer,
-} from "../../sources/store.fixture";
+import { createReader, type StoreReader } from "../../sources/store";
+import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
-import { registerSurfaces } from "../../surface-registry";
 import { migrations as pullsMigrations } from "../pulls/schema";
-import { experimentSchema, toolCostCoverageSource } from "./contract";
+import { experimentSchema, modelCostUnverified, noToolHistory } from "./contract";
 import { gradeBaselineMs, gradesRefresh } from "./grades";
 import { migrations as experimentMigrations, routes as experimentRoutes } from "./index";
 import { readExperiment, readExperimentList } from "./read";
 import { fixtureProject } from "./read.fixture";
 import { withSettings } from "./settings.fixture";
-import { migrations, refresh } from "./storage";
 
 const cut = {
   from: Date.parse("2026-12-27T06:00:00Z"),
@@ -33,23 +23,8 @@ const cut = {
   observedAt: Date.parse("2026-12-27T07:15:00Z"),
 };
 const call = { host: "experiment-host", sessionId: "session-a", hour: cut.from };
-const cost = { ...call, usd: 2.75, unpriced: 0 };
-const tool = { ...call, class: "git", ms: 1500, calls: 1 };
 const gradeSource = "events.graded_runs";
 const gradeView = "events.experiment_grade_facts_scoped";
-const toolRow = (ms = tool.ms, calls: 1 | 2 = 1) => ({
-  ...tool,
-  ms,
-  calls,
-  slices:
-    calls === 1
-      ? [[0, ms, 1]]
-      : [
-          [0, 1000, 1],
-          [1000, ms, 1],
-        ],
-});
-const costRow = (usd = cost.usd) => ({ ...cost, usd, points: [[0, usd]] });
 const member: ExperimentMembership = {
   host: call.host,
   sessionId: call.sessionId,
@@ -60,12 +35,6 @@ const member: ExperimentMembership = {
   endedAt: cut.to,
   evidence: "experiment_path",
 };
-
-// The rows that use these directories migrate, publish and checkpoint SQLite files, so a busy
-// shared disk would set their time.
-const directories = temporaryDirectories("experiment-first-generation", {
-  root: memoryRoot({ need: 4 * 1024 * 1024 }),
-});
 
 function sourcesFor(
   members: readonly ExperimentMembership[],
@@ -93,42 +62,10 @@ function sourcesFor(
   };
 }
 
-function storeFor(reads: string[]): StoreReader {
-  return async function* <T>(sql: string, params: Params, decode: (row: unknown) => T) {
-    reads.push(sql);
-    if (sql === cutHostsSql) {
-      for (const host of params.hosts as string[])
-        yield decode({ host, state: "committed", loads: 1, batch: 1, at: 1, block: 1, hash: "1" });
-      return;
-    }
-    if (sql.startsWith("/* experiment:host-loads */")) {
-      for (const host of params.hosts as string[])
-        yield decode({ host, starts: "1", latest: "1", open: 0 });
-      return;
-    }
-    if (sql.includes("FROM events.activity_replica_status_v1")) {
-      yield decode(readyReplicaProjection);
-      return;
-    }
-    if (sql.startsWith("/* experiment:tool-cut */")) {
-      yield decode({ rows: 0 });
-      return;
-    }
-    const row = sql.startsWith("/* experiment:cost */")
-      ? costRow()
-      : sql.startsWith("/* experiment:tools */")
-        ? toolRow()
-        : null;
-    if (!row) throw new Error(`Unexpected first-generation Experiment read: ${sql}`);
-    if (Array.isArray(params.hosts) && params.hosts.includes(row.host)) yield decode(row);
-  };
-}
-
 async function firstGeneration(
   members: readonly ExperimentMembership[],
   {
     includeActivity = false,
-    omitHosts = false,
     range = cut,
     transcriptSpans,
     linkedIssueHost,
@@ -136,7 +73,6 @@ async function firstGeneration(
     catalogState,
   }: {
     includeActivity?: boolean;
-    omitHosts?: boolean;
     range?: typeof cut;
     transcriptSpans?: Sources["transcriptSpans"];
     linkedIssueHost?: string;
@@ -144,9 +80,6 @@ async function firstGeneration(
     catalogState?: "before migration" | "rolled-back writer";
   } = {}
 ) {
-  const reads: string[] = [];
-  const [step] = refresh(storeFor(reads));
-  if (!step) throw new Error("The Experiment surface has no refresh step.");
   const model = openModel(":memory:", [...experimentMigrations, ...pullsMigrations]);
   const sources = sourcesFor(members, transcriptSpans);
   if (includeActivity) {
@@ -175,20 +108,7 @@ async function firstGeneration(
   }
   if (experimentStore) sources.experiments = createSources({}, experimentStore).experiments;
   try {
-    const generation = await model.refresh(sources, range, new AbortController().signal, [
-      omitHosts
-        ? {
-            ...step,
-            prepare(cut, signal, context) {
-              const brokenContext = {
-                ...context,
-                generation: { ...context.generation, experimentHosts: () => [] },
-              };
-              return step.prepare(cut, signal, brokenContext);
-            },
-          }
-        : step,
-    ]);
+    await model.refresh(sources, range, new AbortController().signal);
     if (catalogState === "before migration") {
       model.db.run("DROP TABLE experiment_cut_notes");
       model.db.run("ALTER TABLE generation DROP COLUMN experiment_cut_notes_generation_id");
@@ -201,8 +121,6 @@ async function firstGeneration(
       model.db.run("UPDATE generation SET experiment_cut_notes_generation_id = 'prior-writer'");
     }
     return {
-      generation: generation.id,
-      reads,
       page: withSelection(
         model,
         {
@@ -225,20 +143,8 @@ async function firstGeneration(
         },
         (selection) => readExperimentList(model.db, selection, { limit: 50, offset: 0 })
       ),
-      preparation: surfacePreparation(model.db, step.surface),
       members: model.db
         .query("SELECT host, session_id AS sessionId FROM experiment_memberships")
-        .all(),
-      hosts: model.db.query("SELECT host FROM experiment_read_hosts").all(),
-      costs: model.db
-        .query(
-          "SELECT host, session_id AS sessionId, hour, usd, unpriced FROM experiment_cost_hours"
-        )
-        .all(),
-      tools: model.db
-        .query(
-          "SELECT host, session_id AS sessionId, hour, class, ms, calls FROM experiment_tool_hours"
-        )
         .all(),
     };
   } finally {
@@ -246,38 +152,21 @@ async function firstGeneration(
   }
 }
 
-test("the first generation reads Experiment hours for its new member host", async () => {
-  const result = await firstGeneration([member]);
-  expect(result.members).toEqual([{ host: member.host, sessionId: member.sessionId }]);
-  expect(result.costs).toEqual([cost]);
-  expect(result.tools).toEqual([tool]);
-  expect(result.page.receipt.coverage).toContainEqual({
-    source: "events.tool_call_days_scoped",
-    host: null,
-    through: "2026-12-27T07:00:00.000Z",
-    state: "partial",
-    detail: expect.stringContaining("Tool time may include writes after the cut."),
-  });
-  expect(result.hosts).toEqual([{ host: member.host }]);
-  expect(result.preparation).toMatchObject({
-    generation: result.generation,
-    observedAt: cut.observedAt,
-    completeFrom: null,
-    failedAt: null,
-    reason: null,
-  });
-});
-
-test("the first Experiment page gives the tools and cost of its new member host", async () => {
-  const { page } = await firstGeneration([member]);
+test("the first Experiment page keeps its new member and sends tool time and model cost as unknown", async () => {
+  const { page, members } = await firstGeneration([member]);
+  expect(members).toEqual([{ host: member.host, sessionId: member.sessionId }]);
   expect(page.total.sessions).toBe(1);
-  expect(page.tools).toEqual({
-    state: "costed",
-    from: "2026-12-27T06:00:00.000Z",
-    through: "2026-12-27T07:00:00.000Z",
-    classes: [{ class: "git", ms: 1500, calls: 1, byRole: { unknown: 1500 } }],
+  expect(page.tools).toEqual({ state: "notRead", hosts: [], reason: noToolHistory });
+  expect(page.cost).toEqual({
+    usd: null,
+    usdReason: modelCostUnverified,
+    unpriced: null,
+    uncosted: null,
   });
-  expect(page.cost?.usd).toBe(2.75);
+  expect(page.sources.calls).toEqual({ observedAt: null, reason: null });
+  expect(page.receipt.coverage.map(({ source }) => source)).not.toContainEqual(
+    expect.stringContaining("tool")
+  );
 });
 
 test.each([
@@ -383,7 +272,7 @@ test.each([
         { project: fixtureProject, experiment, since: cut.from, until: cut.to },
       ]);
       const handle = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
-        createHandler(experimentRoutes({ model, store }))
+        createHandler(experimentRoutes({ model }))
       );
       const selection = new URLSearchParams({
         experiment,
@@ -441,419 +330,6 @@ test.each([
   }
 );
 
-test.each(["before", "after", "after, then committed"] as const)(
-  "Experiment withholds a previously read tool and cost total if a host has an open load (%s)",
-  async (fence) => {
-    let phase: "baseline" | "open" | "closed" = "baseline";
-    let toolReads = 0;
-    const store: StoreReader = async function* <T>(
-      sql: string,
-      params: Params,
-      decode: (row: unknown) => T
-    ) {
-      if (sql === cutHostsSql) {
-        expect(params.hosts).toContain(call.host);
-        yield decode({
-          host: call.host,
-          state: "committed",
-          loads: 1,
-          batch: 1,
-          at: 1,
-          block: 1,
-          hash: "1",
-        });
-        if (phase === "open" && (fence === "before" || toolReads > 1))
-          yield decode({
-            host: call.host,
-            state: "open",
-            loads: 1,
-            batch: 2,
-            at: 2,
-            block: 0,
-            hash: "",
-          });
-      } else if (sql.startsWith("/* experiment:host-loads */")) {
-        expect(params.hosts).toContain(call.host);
-        const open = phase === "open" && (fence === "before" || toolReads > 1);
-        const latest = open || phase === "closed" ? "2" : "1";
-        yield decode({ host: call.host, starts: latest, latest, open: open ? 1 : 0 });
-      } else if (sql.startsWith("/* experiment:tools */")) {
-        toolReads += 1;
-        yield decode(toolRow(phase === "baseline" ? 1500 : 3000));
-      } else if (sql.startsWith("/* experiment:cost */")) {
-        yield decode(costRow(phase === "baseline" ? 2.75 : 5.5));
-      } else if (sql.includes("FROM events.activity_replica_status_v1")) {
-        yield decode(readyReplicaProjection);
-      } else if (sql.startsWith("/* experiment:tool-cut */")) {
-        yield decode({ rows: 0 });
-      } else {
-        throw new Error(`Unexpected Experiment read: ${sql}`);
-      }
-    };
-    const sources = sourcesFor([member]);
-    const model = openModel(":memory:", [...experimentMigrations, ...pullsMigrations]);
-    const handle = withSettings({ ACTIVITY_EXPERIMENT_PROJECT: fixtureProject }, () =>
-      createHandler(experimentRoutes({ model, store }))
-    );
-    const selection = new URLSearchParams({
-      experiment: member.experimentId,
-      from: new Date(cut.from).toISOString(),
-      to: new Date(cut.to).toISOString(),
-    });
-    const read = async () => {
-      const result = await handle(
-        new Request(`http://localhost/api/experiment?${selection}`, {
-          headers: { [callerHeader]: "fixture@example.test" },
-        })
-      );
-      expect(result.status).toBe(200);
-      return experimentSchema.parse(await result.json());
-    };
-    const steps = refresh(store, {
-      openLoadWait:
-        fence === "after, then committed"
-          ? {
-              waits: 1,
-              intervalMs: 1000,
-              cutAgeMs: 5000,
-              now: () => cut.observedAt + 2,
-              sleep: async () => {
-                phase = "closed";
-              },
-              log: () => undefined,
-            }
-          : null,
-    });
-    const warm = () => ({
-      tools: model.db.query("SELECT ms FROM experiment_tool_hours").all(),
-      costs: model.db.query("SELECT usd FROM experiment_cost_hours").all(),
-    });
-    const signal = new AbortController().signal;
-    try {
-      const generation = await model.refresh(sources, cut, signal, steps);
-      const good = await read();
-      expect(good.tools).toMatchObject({
-        state: "costed",
-        through: "2026-12-27T07:00:00.000Z",
-        classes: [{ class: "git", ms: 1500, calls: 1, byRole: { unknown: 1500 } }],
-      });
-      expect(good.cost?.usd).toBe(2.75);
-      const older = { ...cut, from: cut.from - 3_600_000, observedAt: cut.observedAt + 1 };
-      phase = "open";
-      await model.refresh(sources, older, signal, steps);
-      expect(toolReads).toBe(fence === "before" ? 1 : 2);
-      expect(warm()).toEqual({ tools: [{ ms: 1500 }], costs: [{ usd: 2.75 }] });
-      expect(surfacePreparation(model.db, "experiment")?.generation).toBe(generation.id);
-      const held = await read();
-      expect(held.tools).toMatchObject({ state: "notRead", hosts: [call.host] });
-      expect(held.cost).toBeNull();
-      expect(held.receipt.coverage).toContainEqual(
-        expect.objectContaining({
-          source: toolCostCoverageSource,
-          state: "unknown",
-          through: "2026-12-27T07:00:00.000Z",
-          detail: expect.any(String),
-        })
-      );
-      phase = "closed";
-      await model.refresh(sources, { ...older, observedAt: older.observedAt + 1 }, signal, steps);
-      const recovered = await read();
-      expect(recovered.tools).toMatchObject({ state: "costed", classes: [{ ms: 3000 }] });
-      expect(recovered.cost?.usd).toBe(5.5);
-    } finally {
-      model.close();
-    }
-  }
-);
-
-test("Experiment withholds saved tool slices and derived cost after a privacy fence", async () => {
-  const model = openModel(":memory:", [...experimentMigrations, ...pullsMigrations]);
-  const sources = sourcesFor([member]);
-  const fixture = storeFor([]);
-  const older = cut.observedAt - 1;
-  const observedCuts: number[] = [];
-  let fenced: number | null = null;
-  let changeSavedCut = false;
-  let advanceGeneration = false;
-  let toolReads = 0;
-  const upstream = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
-      const form = await request.formData();
-      const sql = String(form.get("query")).replaceAll("\r\n", "\n");
-      const headers = { "X-ClickHouse-Server-Display-Name": "tool-fence-fixture" };
-      if (sql.startsWith("/* experiment:tool-cut */")) {
-        const observed = Number(form.get("param_observed"));
-        expect(form.get("param_hosts")).toBe("['experiment-host']");
-        observedCuts.push(observed);
-        if (observed === fenced)
-          return new Response("Code: 395. The tool observation is no longer visible.", {
-            status: 500,
-            headers: { ...headers, "X-ClickHouse-Exception-Code": "395" },
-          });
-        if (changeSavedCut) {
-          changeSavedCut = false;
-          model.db.run("UPDATE experiment_tool_hours SET observed_at = ?", [older]);
-        }
-        if (advanceGeneration) {
-          advanceGeneration = false;
-          model.db.run("UPDATE generation SET id = 'new-generation'");
-        }
-        return storeAnswer('{"rows":0}', { headers });
-      }
-      if (sql.startsWith("/* experiment:tools */")) {
-        toolReads++;
-        expect(sql).toContain("FROM events.tool_call_days_at_cut_v1");
-        expect(Number(form.get("param_observed"))).toBe(cut.observedAt);
-      }
-      const rows = await Array.fromAsync(
-        fixture(sql, { hosts: [member.host] }, (row) => row, request.signal)
-      );
-      return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
-    },
-  });
-  const store = createReader({ TRANSCRIPT_STORE_URL: upstream.url.href });
-  const handle = createHandler(experimentRoutes({ model, store }));
-  const request = (from: number, to: number) => {
-    const query = new URLSearchParams({
-      experiment: member.experimentId,
-      from: new Date(from).toISOString(),
-      to: new Date(to).toISOString(),
-    });
-    return handle(
-      new Request(`http://localhost/api/experiment?${query}`, {
-        headers: { [callerHeader]: "fixture@example.test" },
-      })
-    );
-  };
-  const read = async (from = cut.from, to = cut.to) => {
-    const response = await request(from, to);
-    expect(response.status).toBe(200);
-    return experimentSchema.parse(await response.json());
-  };
-  try {
-    await model.refresh(sources, cut, AbortSignal.timeout(5_000), refresh(store));
-    const whole = await read();
-    expect(whole.tools).toMatchObject({
-      state: "costed",
-      classes: [{ class: "git", ms: 1500, calls: 1, byRole: { unknown: 1500 } }],
-    });
-    expect(whole.cost?.usd).toBe(2.75);
-    expect((await read(cut.from + 1000, cut.from + 1200)).tools).toMatchObject({
-      state: "costed",
-      classes: [{ class: "git", ms: 200, calls: 0, byRole: { unknown: 200 } }],
-    });
-    expect((await read(cut.from + 1500, cut.from + 1501)).tools).toMatchObject({
-      state: "costed",
-      classes: [],
-    });
-    expect(toolReads).toBe(1);
-
-    const hidden = async () => {
-      const page = await read();
-      expect(page.tools).toMatchObject({
-        state: "notRead",
-        reason: expect.stringContaining("could not verify the saved tool observation"),
-      });
-      expect(page.cost).toBeNull();
-      expect(page.perProof.usd).toBeNull();
-      expect(page.roles.flatMap(({ top }) => top.flatMap(({ tools }) => tools))).toEqual([]);
-      expect(page.others).toBeNull();
-    };
-    model.db.run("UPDATE experiment_read_window SET tool_cut = NULL");
-    await hidden();
-    model.db.run("UPDATE experiment_read_window SET tool_cut = ?", [cut.observedAt]);
-    model.db.run("UPDATE experiment_tool_hours SET observed_at = NULL");
-    await hidden();
-    model.db.run("UPDATE experiment_tool_hours SET observed_at = ?", [cut.observedAt]);
-    changeSavedCut = true;
-    await hidden();
-
-    observedCuts.length = 0;
-    fenced = older;
-    await hidden();
-    expect(observedCuts).toEqual([cut.observedAt, older]);
-    expect(
-      model.db.query("SELECT class, ms, observed_at FROM experiment_tool_hours").all()
-    ).toEqual([{ class: "git", ms: 1500, observed_at: older }]);
-    fenced = null;
-    observedCuts.length = 0;
-    expect((await read()).tools).toEqual(whole.tools);
-    expect(observedCuts).toEqual([cut.observedAt, older]);
-    advanceGeneration = true;
-    const response = await request(cut.from, cut.to);
-    expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ error: { code: "stale_generation" } });
-  } finally {
-    model.close();
-    await upstream.stop(true);
-  }
-});
-
-const nativeToolCut = process.env.ACTIVITY_NATIVE_TOOL_CUT;
-
-test.skipIf(!nativeToolCut)(
-  "suppresses stored tool time after a privacy fence",
-  async () => {
-    const target = new URL(nativeToolCut ?? "");
-    const replay = process.env.ACTIVITY_NATIVE_TOOL_REPLAY;
-    const evidence = process.env.ACTIVITY_NATIVE_TOOL_EVIDENCE;
-    const observedAt = Number(process.env.ACTIVITY_NATIVE_TOOL_OBSERVED);
-    if (
-      target.protocol !== "http:" ||
-      target.hostname !== "127.0.0.1" ||
-      !replay ||
-      !evidence ||
-      !Number.isSafeInteger(observedAt)
-    )
-      throw new Error(
-        "The native tool cut fixture needs a local URL, replay driver and observation."
-      );
-    const historyHour = Date.parse("2026-12-25T06:00:00Z");
-    const range = { ...cut, from: historyHour - 86_400_000, observedAt };
-    const sources = sourcesFor([member]);
-    sources.intervalRevisions = async function* () {
-      yield { host: member.host, sessionId: member.sessionId, revision: "1", certified: true };
-    };
-    sources.coverage = async (read) => [
-      {
-        source: "transcripts",
-        host: member.host,
-        through: read.to,
-        state: "complete",
-        detail: null,
-      },
-      { source: "intervals", host: member.host, through: read.to, state: "complete", detail: null },
-    ];
-    sources.intervals = async function* () {
-      yield {
-        host: member.host,
-        sessionId: member.sessionId,
-        classified: { from: cut.from, to: cut.to },
-        intervals: [
-          { from: cut.from, to: cut.to, state: "work", classifier: "fixture", revision: "1" },
-        ],
-      };
-    };
-    const runFixture = (...options: string[]) => {
-      const run = Bun.spawnSync(["python3", "-u", replay, ...options], {
-        stdout: "inherit",
-        stderr: "inherit",
-      });
-      expect(run.exitCode).toBe(0);
-    };
-    let armFence = false;
-    let deniedProof = false;
-    const upstream = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(request) {
-        const query = String((await request.clone().formData()).get("query"));
-        const fence = armFence && query.startsWith("/* experiment:tool-cut */");
-        if (fence) {
-          armFence = false;
-          runFixture("--mask-only", evidence, String(observedAt));
-        }
-        const url = new URL(target);
-        url.search = new URL(request.url).search;
-        const response = await fetch(url, {
-          method: "POST",
-          headers: {
-            "Content-Type": request.headers.get("Content-Type") ?? "application/octet-stream",
-            "X-ClickHouse-User": "ts_team",
-            "X-ClickHouse-Key": "cut-local-team",
-          },
-          body: await request.arrayBuffer(),
-        });
-        const headers = new Headers(response.headers);
-        headers.delete("content-length");
-        headers.delete("content-encoding");
-        if (fence) deniedProof = headers.get("X-ClickHouse-Exception-Code") === "395";
-        return new Response(await response.text(), { status: response.status, headers });
-      },
-    });
-    const store = createReader({ TRANSCRIPT_STORE_URL: upstream.url.href });
-    const model = registerSurfaces(
-      [{ migrations: [...experimentMigrations, ...pullsMigrations], refresh, routes: () => [] }],
-      store
-    ).openWriter(join(await directories(), "native-tool-fence.sqlite"));
-    const handle = createHandler(experimentRoutes({ model, store }), {
-      deadlineMs: 40_000,
-    });
-    const read = async (from = cut.from, to = cut.to) => {
-      const query = new URLSearchParams({
-        experiment: member.experimentId,
-        from: new Date(from).toISOString(),
-        to: new Date(to).toISOString(),
-      });
-      const response = await handle(
-        new Request(`http://localhost/api/experiment?${query}`, {
-          headers: { [callerHeader]: "fixture@example.test" },
-        })
-      );
-      expect(response.status).toBe(200);
-      return experimentSchema.parse(await response.json());
-    };
-    try {
-      await model.refresh(sources, range, AbortSignal.timeout(15_000));
-      const history = model.db.query("SELECT class, ms FROM experiment_tool_hours WHERE hour = ?");
-      expect(history.all(historyHour)).toEqual([]);
-      await model.fillHistory(Date.now() + 15_000, AbortSignal.timeout(15_000));
-      expect(history.all(historyHour)).toContainEqual({ class: "github", ms: 1000 });
-      const before = await read();
-      expect(before.tools).toMatchObject({
-        state: "costed",
-        classes: [{ class: "git", ms: 1500, calls: 1, byRole: { unknown: 1500 } }],
-      });
-      expect(before.others?.tools).toContainEqual({ class: "lean build", ms: 2000 });
-      expect(before.roles.flatMap(({ top }) => top.flatMap(({ tools }) => tools))).toContainEqual({
-        class: "git",
-        ms: 1500,
-      });
-      const start = Date.parse("2026-12-27T06:12:00Z");
-      const end = start + 1500;
-      expect((await read(start - 1, start + 1)).tools).toMatchObject({
-        state: "costed",
-        classes: [{ class: "git", ms: 1, calls: 1 }],
-      });
-      expect((await read(end - 1, end + 1)).tools).toMatchObject({
-        state: "costed",
-        classes: [{ class: "git", ms: 1, calls: 0 }],
-      });
-      expect((await read(end, end + 1)).tools).toMatchObject({ state: "costed", classes: [] });
-
-      const next = { ...range, observedAt: observedAt + 1 };
-      runFixture("--lag-only", "start");
-      try {
-        await model.refresh(sources, next, AbortSignal.timeout(15_000));
-        expect(surfacePreparation(model.db, "experiment")).toMatchObject({
-          observedAt,
-          reason: expect.stringContaining("replication is behind for experiment_tool_days_at_cut"),
-        });
-        expect((await read()).tools).toEqual(before.tools);
-      } finally {
-        runFixture("--lag-only", "stop");
-      }
-      armFence = true;
-      expect((await read(start - 1, start + 1)).tools).toMatchObject({ state: "notRead" });
-      expect(deniedProof).toBe(true);
-      const page = await read();
-      expect(page.tools).toMatchObject({ state: "notRead" });
-      expect(page.cost).toBeNull();
-      expect(page.others).toBeNull();
-      expect(page.roles.flatMap(({ top }) => top.flatMap(({ tools }) => tools))).toEqual([]);
-      expect(history.all(call.hour)).toContainEqual({ class: "git", ms: 1500 });
-      await model.refresh(sources, next, AbortSignal.timeout(15_000));
-      expect(surfacePreparation(model.db, "experiment")?.observedAt).toBe(observedAt);
-    } finally {
-      model.close();
-      await upstream.stop(true);
-    }
-  },
-  80_000
-);
-
 test("the first Experiment response names the host when its member's committed rows are gone", async () => {
   const { page } = await firstGeneration([member], {
     transcriptSpans({ sessions }, _signal, onSessionRow) {
@@ -901,8 +377,8 @@ test("a first-generation candidate without committed membership gives unknown co
     reason: "unverified_candidate",
     detail: expect.stringContaining("On experiment-host, the store has only later session rows"),
   });
-  expect(page.tools).toMatchObject({ state: "notRead", hosts: [] });
-  expect(page.cost).toBeNull();
+  expect(page.tools).toEqual({ state: "notRead", hosts: [], reason: noToolHistory });
+  expect(page.cost).toMatchObject({ usd: null, usdReason: modelCostUnverified });
 });
 
 // Fails if a member that only the span view names has no observed span: the page's total and the
@@ -1056,260 +532,5 @@ test.each(["dispatch-host", member.host])(
     expect(list.items).toEqual([]);
     expect(list.total).toBe(0);
     expect(list.total_unknown).toBeNull();
-  }
-);
-
-test("a generation with members records an Experiment failure if the membership host read is empty", async () => {
-  const result = await firstGeneration([member], { omitHosts: true });
-  expect(result.members).toEqual([{ host: member.host, sessionId: member.sessionId }]);
-  expect(result.preparation).toMatchObject({
-    generation: null,
-    observedAt: null,
-    failedAt: cut.observedAt,
-    reason: expect.any(String),
-  });
-  expect(result.reads).toEqual([]);
-  expect(result.costs).toEqual([]);
-  expect(result.tools).toEqual([]);
-});
-
-test.each([
-  { label: "a one-hour window", from: cut.from },
-  { label: "an eight-day window", from: cut.to - 8 * 24 * 3_600_000 },
-])("no experiment members means no hours or store queries for $label", async ({ from }) => {
-  const result = await firstGeneration([], { range: { ...cut, from } });
-  expect(result.members).toEqual([]);
-  expect(result.preparation).toMatchObject({
-    generation: result.generation,
-    observedAt: cut.observedAt,
-    completeFrom: null,
-    failedAt: null,
-    reason: null,
-  });
-  expect(result.reads).toEqual([]);
-  expect(result.costs).toEqual([]);
-  expect(result.tools).toEqual([]);
-});
-
-test("Experiment history keeps its checkpoint when the published members have no kept hosts", async () => {
-  const reads: string[] = [];
-  const model = registerSurfaces(
-    [{ migrations, refresh, routes: () => [] }],
-    storeFor(reads)
-  ).openWriter(join(await directories(), "model.sqlite"));
-  try {
-    const signal = new AbortController().signal;
-    const from = cut.from - 3 * 24 * 3_600_000;
-    const generation = await model.refresh(sourcesFor([member]), { ...cut, from }, signal);
-    const before = surfacePreparation(model.db, "experiment");
-    expect(before).toMatchObject({ generation: generation.id, completeFrom: expect.any(Number) });
-    expect(model.db.query("SELECT host FROM experiment_read_hosts").all()).toEqual([
-      { host: member.host },
-    ]);
-    expect(reads).toContain(cutHostsSql);
-    model.db.run("DELETE FROM experiment_read_hosts");
-    const readCount = reads.length;
-
-    await model.fillHistory(Date.now() + 5000, signal);
-
-    expect(surfacePreparation(model.db, "experiment")).toEqual(before);
-    const status = model.db
-      .query("SELECT failed_waits, reason FROM surface_history_status WHERE surface = 'experiment'")
-      .get();
-    expect(status).toMatchObject({ failed_waits: 1, reason: expect.any(String) });
-    expect(reads).toHaveLength(readCount);
-  } finally {
-    model.close();
-  }
-});
-
-test.each([
-  ["lagging", "replication is behind for transcripts.loads"],
-  ["mixed", "the backend changed"],
-  ["queued usage", "replication is behind for transcripts.usage"],
-  ["queued reset", "replication is behind for transcripts.resets"],
-  ["hidden tool days", null],
-  [
-    "denied replica status view",
-    "replica status is unavailable for the Experiment tool observation",
-  ],
-] as const)(
-  "Experiment history handles %s replica status at the pinned cut",
-  async (fault, expectedRefusal) => {
-    const range = { ...cut, from: Date.parse("2026-12-25T12:00:00Z") };
-    const firstCompleteHour = Date.parse("2026-12-26T00:00:00Z");
-    const earlierHour = Date.parse("2026-12-25T18:00:00Z");
-    let phase: "initial" | "fault" | "recovered" = "initial";
-    let denied = 0;
-    const historyObservations: number[] = [];
-    const upstream = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(request) {
-        const form = await request.formData();
-        const sql = String(form.get("query")).replaceAll("\r\n", "\n");
-        const lagging = phase === "fault" && fault === "lagging";
-        const queuedTable =
-          phase === "fault"
-            ? fault === "queued usage"
-              ? "transcripts.usage"
-              : fault === "queued reset"
-                ? "transcripts.resets"
-                : null
-            : null;
-        const healthyBackend = phase === "recovered" ? "restored" : "current";
-        let backend = lagging ? "behind" : healthyBackend;
-        let answer: readonly object[];
-        if (sql.includes("FROM events.activity_replica_status_v1")) {
-          const projectedDenial =
-            phase === "fault" &&
-            fault === "denied replica status view" &&
-            sql.includes("experiment_tool_days_at_cut");
-          if (projectedDenial) {
-            denied++;
-            return new Response("Code: 497. ACCESS_DENIED", {
-              status: 403,
-              headers: {
-                "X-ClickHouse-Exception-Code": "497",
-                "X-ClickHouse-Server-Display-Name": backend,
-              },
-            });
-          }
-          answer = [
-            {
-              ...readyReplicaProjection,
-              experiment_tool_days:
-                phase === "fault" && fault === "hidden tool days" ? "unknown" : "ready",
-            },
-          ];
-        } else if (sql.includes("FROM system.replicas")) {
-          answer = replicaStatusRows(sql, (name) => ({
-            log_pointer: lagging && name === "transcripts.loads" ? "20" : "21",
-            queue_size: name === queuedTable ? "1" : "0",
-          }));
-        } else if (sql === cutHostsSql) {
-          const batch = lagging ? 1 : 2;
-          answer = [
-            {
-              host: call.host,
-              state: "committed",
-              loads: batch,
-              batch,
-              at: lagging ? cut.to : cut.to + 300_000,
-              block: batch,
-              hash: String(batch),
-            },
-          ];
-        } else if (sql.startsWith("/* experiment:host-loads */")) {
-          const batch = lagging ? "1" : "2";
-          answer = [{ host: call.host, starts: batch, latest: batch, open: 0 }];
-        } else {
-          const row = sql.startsWith("/* experiment:tools */")
-            ? toolRow()
-            : sql.startsWith("/* experiment:cost */")
-              ? costRow()
-              : null;
-          if (row === null) throw new Error(`Unexpected Experiment history fixture read: ${sql}`);
-          const from = Number(form.get("param_from"));
-          const to = Number(form.get("param_to"));
-          if ("slices" in row && from <= earlierHour && earlierHour < to)
-            historyObservations.push(Number(form.get("param_observed")));
-          if (phase === "fault" && fault === "mixed") backend = "behind";
-          const unavailable =
-            backend === "behind" || (queuedTable === "transcripts.usage" && "points" in row);
-          const earlier = {
-            ...(queuedTable === "transcripts.resets" && "slices" in row ? toolRow(2500, 2) : row),
-            hour: earlierHour,
-          };
-          const available = unavailable ? [row] : [row, earlier];
-          answer = available.filter(({ hour }) => from <= hour && hour < to);
-        }
-        return storeAnswer(answer.map((row) => JSON.stringify(row)).join("\n"), {
-          headers: { "X-ClickHouse-Server-Display-Name": backend },
-        });
-      },
-    });
-    const store = createReader({ TRANSCRIPT_STORE_URL: upstream.url.href });
-    const model = registerSurfaces([{ migrations, refresh, routes: () => [] }], store).openWriter(
-      join(await directories(), "replica.sqlite")
-    );
-    const preparation = () => surfacePreparation(model.db, "experiment");
-    const tools = () =>
-      model.db.query("SELECT hour, ms FROM experiment_tool_hours ORDER BY hour").values();
-    const costs = () =>
-      model.db.query("SELECT hour, usd FROM experiment_cost_hours ORDER BY hour").values();
-    const toolReplicaCoverage = model.db.query(
-      "SELECT state, detail FROM coverage WHERE source = 'events.tool_call_days'"
-    );
-    try {
-      const signal = new AbortController().signal;
-      const generation = await model.refresh(
-        {
-          ...sourcesFor([{ ...member, startedAt: range.from }]),
-          proveReplica: store.proveReplica,
-        },
-        range,
-        signal
-      );
-      const before = preparation();
-      if (before === null) throw new Error("The initial Experiment preparation was not saved.");
-      expect(before).toMatchObject({
-        generation: generation.id,
-        observedAt: cut.observedAt,
-        completeFrom: firstCompleteHour,
-      });
-      expect(tools()).toEqual([[call.hour, 1500]]);
-      expect(costs()).toEqual([[call.hour, 2.75]]);
-      expect(toolReplicaCoverage.get()).toBeNull();
-
-      phase = "fault";
-      await model.fillHistory(Date.now() + 5_000, signal);
-      const reason =
-        expectedRefusal === null
-          ? replicaStatusUnavailable
-          : `the replica check reported ${expectedRefusal}`;
-      expect(preparation()).toEqual(
-        expectedRefusal === null ? before : { ...before, historyError: reason }
-      );
-      if (expectedRefusal === null) {
-        expect(toolReplicaCoverage.get()).toEqual({
-          state: "unknown",
-          detail: replicaStatusUnavailable,
-        });
-        expect(historyObservations).toEqual([cut.observedAt]);
-      }
-      expect(tools()).toEqual([[call.hour, 1500]]);
-      expect(costs()).toEqual([[call.hour, 2.75]]);
-      expect(
-        model.db
-          .query(
-            "SELECT failed_waits, reason FROM surface_history_status WHERE surface = 'experiment'"
-          )
-          .get()
-      ).toEqual({ failed_waits: 1, reason });
-      if (fault === "denied replica status view") {
-        expect(denied).toBeGreaterThan(0);
-        expect(historyObservations).toEqual([]);
-      }
-
-      phase = "recovered";
-      await model.fillHistory(Date.now() + 5_000, signal);
-      expect(preparation()).toEqual({ ...before, completeFrom: null });
-      if (fault === "denied replica status view")
-        expect(historyObservations).toEqual([cut.observedAt]);
-      if (expectedRefusal === null)
-        expect(historyObservations).toEqual([cut.observedAt, cut.observedAt]);
-      expect(tools()).toEqual([
-        [earlierHour, 1500],
-        [call.hour, 1500],
-      ]);
-      expect(costs()).toEqual([
-        [earlierHour, 2.75],
-        [call.hour, 2.75],
-      ]);
-    } finally {
-      model.close();
-      await upstream.stop(true);
-    }
   }
 );

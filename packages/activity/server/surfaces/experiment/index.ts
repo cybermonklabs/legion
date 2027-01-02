@@ -1,28 +1,20 @@
 import { parseExperimentWindow } from "../../../shared/experiment-window";
 import { defineRoute, HttpError } from "../../http";
-import { type Bindings, experimentScopeSql, staleGeneration } from "../../selection";
 import { createMlflowReaders } from "../../sources/mlflow";
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { experimentListSchema, experimentSchema } from "./contract";
 import { gradeMigrations, gradesRefresh } from "./grades";
 import { mergeFactsMigrations, mergeFactsRefresh } from "./merge-facts";
-import { experimentMessageMigrations, experimentMessageRefresh } from "./message-presence";
 import { type ExperimentConfiguration, readExperiment, readExperimentList } from "./read";
 import { recordMigrations, recordRefresh } from "./record";
-import {
-  refresh as costAndToolsRefresh,
-  readSavedToolCuts,
-  migrations as storageMigrations,
-  verifySavedToolCuts,
-} from "./storage";
-import { type ExperimentRead, withExperimentSelection } from "./window";
+import { migrations as storageMigrations } from "./storage";
+import { withExperimentSelection } from "./window";
 
 export const migrations = [
   ...storageMigrations,
   ...gradeMigrations,
   ...mergeFactsMigrations,
-  ...experimentMessageMigrations,
   ...recordMigrations,
 ];
 
@@ -50,15 +42,9 @@ function pageNumber(url: URL, name: keyof typeof pageRules) {
   return value;
 }
 
-/**
- * Tool time, model cost, message presence, project-scoped merge and grade facts, and the record
- * each experiment keeps of itself.
- */
 export function refresh(store: StoreReader) {
   const { project } = configuration();
   return [
-    ...costAndToolsRefresh(store),
-    experimentMessageRefresh(store),
     recordRefresh(createMlflowReaders()),
     ...(project === undefined
       ? []
@@ -66,47 +52,21 @@ export function refresh(store: StoreReader) {
   ];
 }
 
-export function routes({ model, store }: Pick<SurfaceDependencies, "model" | "store">) {
+export function routes({ model }: Pick<SurfaceDependencies, "model">) {
   const settings = configuration();
   const { db } = model;
-  const savedCuts = ({ receipt, from, to }: ExperimentRead) => {
-    if (receipt.scope.kind !== "experiments")
-      throw new HttpError(400, "experiment_scope", "Select one or more experiments.");
-    const { members, bindings } = experimentScopeSql(
-      db,
-      receipt.generation,
-      receipt.scope,
-      from,
-      to
-    );
-    const hosts = db
-      .query<{ host: string }, Bindings>(
-        `WITH ${members} SELECT DISTINCT host FROM scoped_experiment_members ORDER BY host`
-      )
-      .all(bindings)
-      .map(({ host }) => host);
-    return readSavedToolCuts(db, hosts, from, to);
-  };
   return [
     defineRoute({
       path: "/api/experiment",
       schema: experimentSchema,
       experiments: true,
       fixedWindow: parseExperimentWindow,
-      readsStore: true,
       summary:
         "Read the selected experiments' delivered proofs, other merges, CI grades, agent time, model cost and the record each experiment keeps of itself in MLflow. The window includes its start and excludes its end, and spans at most 168 hours.",
-      async handle({ selection, signal }) {
-        const { generation, cuts } = withExperimentSelection(model, selection, (read) => ({
-          generation: read.receipt.generation,
-          cuts: savedCuts(read),
-        }));
-        const verified = await verifySavedToolCuts(store, cuts, signal);
-        return withExperimentSelection(model, selection, (read) => {
-          if (read.receipt.generation !== generation) throw staleGeneration();
-          const sameCut = JSON.stringify(savedCuts(read)) === JSON.stringify(cuts);
-          return readExperiment(db, read, settings, sameCut ? verified : null);
-        });
+      handle({ selection }) {
+        return withExperimentSelection(model, selection, (read) =>
+          readExperiment(db, read, settings)
+        );
       },
     }),
     defineRoute({

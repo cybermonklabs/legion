@@ -6,15 +6,14 @@ import {
   type ExperimentList,
   experimentSchema,
   type MergeKind,
+  modelCostUnverified,
+  noToolHistory,
 } from "../../../../server/surfaces/experiment/contract";
 import {
-  day,
   experimentModel,
   mergesRead,
-  prepared,
   read as readExperimentItem,
 } from "../../../../server/surfaces/experiment/read.fixture";
-import { experimentSurface } from "../../../../server/surfaces/experiment/storage";
 import type { Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
 import { withBoxWidth } from "../../../test/layout";
@@ -1492,29 +1491,36 @@ test("a confirmed cutoff appears beside each affected known work figure and no o
   }
 });
 
-test("an actual item read keeps the missing calls host separate from the unknown merges reason", () => {
+test("an actual item read shows the model cost sentence beside Model cost and the tool sentence only beside tool time", () => {
   using model = experimentModel();
-  const host = "box-2";
   const mergeReason = "fixture merge coverage batch 97 was refused";
-  prepared(model, experimentSurface, "g", day.to);
-  model.db.run("DELETE FROM experiment_read_hosts WHERE host = ?", [host]);
   mergesRead(model);
   model.db.run("UPDATE experiment_merge_coverage SET state = 'partial', reason = ?", [mergeReason]);
   const experiment = experimentSchema.parse(readExperimentItem(model));
-  expect(experiment.cost).toBeNull();
+  expect(experiment.cost).toEqual({
+    usd: null,
+    usdReason: modelCostUnverified,
+    unpriced: null,
+    uncosted: null,
+  });
+  expect(experiment.tools).toEqual({ state: "notRead", hosts: [], reason: noToolHistory });
   expect(experiment.delivered.proofs).toBeNull();
-  if (experiment.tools.state !== "notRead") throw new Error("The fixture unexpectedly has calls.");
-  expect(experiment.tools.reason).toContain(host);
   expect(experiment.perProof.usdReason).toContain(mergeReason);
   const { figures } = page(experiment);
   const modelCost = figures.get("Model cost");
   const perProof = figures.get("Cost per delivered proof");
   expect(modelCost?.value).toBe("Unknown");
-  expect(modelCost?.text).toContain(experiment.tools.reason);
+  expect(modelCost?.text).toContain(modelCostUnverified);
+  expect(modelCost?.text).not.toContain(noToolHistory);
   expect(modelCost?.text).not.toContain(mergeReason);
   expect(perProof?.value).toBe("Unknown");
   expect(perProof?.text).toContain(mergeReason);
-  expect(perProof?.text).not.toContain(host);
+  expect(perProof?.text).not.toContain(noToolHistory);
+  const shown = besides(experiment);
+  expect(shown.get("section Tool time by kind of call")).toContain(noToolHistory);
+  expect(shown.get("section Tool time by kind of call")).not.toContain(modelCostUnverified);
+  for (const [part, text] of shown)
+    if (part !== "section Tool time by kind of call") expect(text).not.toContain(noToolHistory);
 });
 
 test("the model cost card and the cost per delivered proof card each show unknown with their own cause beside them, for missing records and for unpriced calls alike", () => {

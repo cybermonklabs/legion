@@ -1,3 +1,5 @@
+import { eventReplicaStatusSources } from "../../shared/contract";
+
 /**
  * A successful store answer as the store's door sends it: status 200, `body` as JSONEachRow lines,
  * and the server's count of those lines in `X-ClickHouse-Summary`, without which the reader
@@ -35,7 +37,7 @@ export function replicaStatusRows(
   status: (name: string) => Readonly<Record<string, number | string>> | null = () => ({}),
   extraTables: readonly string[] = []
 ) {
-  return [...replicaTables, ...extraTables].flatMap((name) => {
+  return [...new Set([...replicaTables, ...extraTables])].flatMap((name) => {
     const [database, table] = name.split(".");
     if (!sql.includes(`('${database}', '${table}')`)) return [];
     const changes = status(name);
@@ -58,24 +60,6 @@ export function replicaStatusRows(
   });
 }
 
-export const readyReplicaProjection = {
-  dispatch: "ready",
-  github_ci: "ready",
-  issue_timeline: "ready",
-  experiment_tool_days: "ready",
-  session_changes: "ready",
-  experiment_tool_days_at_cut: "ready",
-};
-
-const fixtureReplicaProjection = {
-  ...readyReplicaProjection,
-  dispatch: "unknown",
-  github_ci: "unknown",
-  issue_timeline: "unknown",
-  experiment_tool_days: "unknown",
-  experiment_tool_days_at_cut: "unknown",
-};
-
 /** Answers replica checks in HTTP fixtures without changing their domain data. */
 export function withReplicaFixture(
   fetch: (request: Request) => Response | Promise<Response>,
@@ -87,14 +71,11 @@ export function withReplicaFixture(
       const query = fields.get("query");
       if (typeof query === "string") {
         const sql = query.replaceAll("\r\n", "\n");
-        if (sql.includes("FROM events.activity_replica_status_v1"))
-          return storeAnswer(JSON.stringify(fixtureReplicaProjection), {
-            headers: { [backendHeader]: "fixture-replica" },
-          });
         if (sql.includes("FROM system.replicas")) {
-          const rows = replicaStatusRows(sql, undefined, extraTables).map((row) =>
-            JSON.stringify(row)
-          );
+          const rows = replicaStatusRows(sql, undefined, [
+            ...eventReplicaStatusSources,
+            ...extraTables,
+          ]).map((row) => JSON.stringify(row));
           return storeAnswer(rows.join("\n"), { headers: { [backendHeader]: "fixture-replica" } });
         }
       }

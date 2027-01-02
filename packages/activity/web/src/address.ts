@@ -5,6 +5,7 @@ import {
   selectionParameters,
   selectionParams,
 } from "../../shared/contract";
+import { detailParameter } from "./detail/address";
 import type { SurfaceQueryParameter } from "./surface";
 
 export interface Address {
@@ -12,6 +13,7 @@ export interface Address {
   search: string;
   selection: Selection | null;
   queryParameters: URLSearchParams;
+  detail: string | null;
   error: string | null;
 }
 
@@ -19,8 +21,11 @@ const sharedNames = new Set<string>(selectionParameters.map(({ name }) => name))
 
 export function pageHref(path: string, address: Address, samePage: boolean): string {
   if (address.selection === null) return path;
-  const search = samePage ? address.search : `?${selectionParams(address.selection)}`;
-  return `${path}${search}`;
+  if (!samePage) return `${path}?${selectionParams(address.selection)}`;
+  const params = new URLSearchParams(address.search);
+  params.delete(detailParameter);
+  const search = params.toString();
+  return search ? `${path}?${search}` : path;
 }
 
 export function surfaceParameters(
@@ -40,10 +45,12 @@ export function readAddress(
   fields: readonly SurfaceQueryParameter[] = []
 ): Address {
   const params = new URLSearchParams(search);
+  const detail = params.get(detailParameter);
+  params.delete(detailParameter);
   const queryParameters = surfaceParameters(params, fields);
   try {
     for (const { name } of fields) {
-      if (sharedNames.has(name))
+      if (sharedNames.has(name) || name === detailParameter)
         throw new SelectionError("Page parameters cannot replace the shared selection.", name);
     }
     return {
@@ -51,10 +58,18 @@ export function readAddress(
       search,
       selection: selectionFrom(params, fields),
       queryParameters,
+      detail,
       error: null,
     };
   } catch (error) {
-    return { pathname, search, selection: null, queryParameters, error: (error as Error).message };
+    return {
+      pathname,
+      search,
+      selection: null,
+      queryParameters,
+      detail,
+      error: (error as Error).message,
+    };
   }
 }
 

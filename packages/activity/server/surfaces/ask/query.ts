@@ -29,6 +29,7 @@ import {
   issueSessionTimeTableName,
   issuesEvidence,
   keysOf,
+  leadText,
   linksInWindow,
   linksUnknown,
   missingExperimentNote,
@@ -39,6 +40,7 @@ import {
   readingLinks,
   readPulls,
   requireExperimentCoverage,
+  rowLinks,
   type Statements,
   type StoreContext,
   selected,
@@ -50,6 +52,7 @@ import {
   timeTables,
   transcriptEvidence,
   transcriptOrUnknown,
+  windowCaption,
 } from "./evidence";
 import { type Complete, gatewayModel } from "./gateway";
 import type { ParsedQuestion } from "./question";
@@ -451,6 +454,8 @@ export function createQuery({
       return value;
     };
     const session = () => sessionRows(at("sessions"))[0];
+    const { scope } = read.receipt;
+    const named = run.focus.length ? run.focus : scope.kind === "roots" ? scope.roots : [];
     let evidence: (Evidence | undefined)[];
     switch (plan) {
       case "count":
@@ -460,43 +465,75 @@ export function createQuery({
         evidence = [issuesEvidence(built.issues, at("issues"))];
         break;
       case "sessions":
-        evidence = [sessionsEvidence(built.sessions, at("sessions"))];
+        evidence = [sessionsEvidence(built.sessions, at("sessions"), read.receipt.window)];
         break;
       case "pulls":
         evidence = [await pullsEvidence(ctx, pullFilter())];
         break;
       case "dispatch":
-        evidence = [dispatchEvidence(built.dispatch, at("dispatch"), run.deps.dispatchOrigin)];
+        evidence = [
+          dispatchEvidence(
+            built.dispatch,
+            at("dispatch"),
+            run.deps.dispatchOrigin,
+            read.receipt.window
+          ),
+        ];
         break;
       case "transcript":
         evidence = [
-          sessionsEvidence(built.sessions, at("sessions")),
+          sessionsEvidence(built.sessions, at("sessions"), read.receipt.window),
           await transcriptEvidence(ctx, session(), hostCoverage(run, read)),
         ];
         break;
-      case "investigate":
+      case "investigate": {
+        const { window, dataThrough } = read.receipt;
+        const complete =
+          !at("dispatch").truncated &&
+          dataThrough !== undefined &&
+          Date.parse(window.to) >= Date.parse(dataThrough) - 60_000;
+        const lead = leadText(at("issues"), at("dispatch"), named, window, complete);
         evidence = [
-          issuesEvidence(built.issues, at("issues")),
-          sessionsEvidence(built.sessions, at("sessions")),
-          dispatchEvidence(built.dispatch, at("dispatch"), run.deps.dispatchOrigin),
+          { text: lead.text },
+          issuesEvidence(built.issues, at("issues"), named.length > 0),
+          sessionsEvidence(built.sessions, at("sessions"), read.receipt.window),
+          dispatchEvidence(
+            built.dispatch,
+            at("dispatch"),
+            run.deps.dispatchOrigin,
+            read.receipt.window,
+            { quote: 1, skip: lead.used }
+          ),
           await pullsEvidence(ctx, pullFilter()),
         ];
         break;
+      }
       case "evidence":
         evidence = [
-          dispatchEvidence(built.dispatch, at("dispatch"), run.deps.dispatchOrigin),
-          sessionsEvidence(built.sessions, at("sessions")),
+          dispatchEvidence(
+            built.dispatch,
+            at("dispatch"),
+            run.deps.dispatchOrigin,
+            read.receipt.window
+          ),
+          sessionsEvidence(built.sessions, at("sessions"), read.receipt.window),
           await transcriptOrUnknown(ctx, session(), hostCoverage(run, read)),
         ];
         break;
     }
-    const parts = evidence.filter((item): item is Evidence => item !== undefined);
+    const parts = evidence.filter(
+      (item): item is Evidence =>
+        item !== undefined && (item.text !== "" || item.query !== undefined)
+    );
     return answer(
       run,
       read,
       countOf(at("count")),
       "verified",
-      parts.map((item) => item.text).join("\n\n"),
+      parts
+        .map((item) => item.text)
+        .filter(Boolean)
+        .join("\n\n"),
       parts
     );
   }
@@ -513,13 +550,14 @@ export function createQuery({
     text: string,
     parts: readonly Evidence[]
   ): AskResult {
+    const dated = run.parsed.periods.some((period) => !("vague" in period));
     // A named issue's descendants come from the walk's ancestor links, which a project or all
     // projects leaves out of its receipt, so an answer about named issues takes the walk's reason
     // into its issue-snapshot receipt, as an issue tree's receipt does.
     const walkGap = run.focus.length > 0 ? read.walkGap : undefined;
     return {
       kind,
-      text,
+      text: [dated ? windowCaption(read.receipt.window) : "", text].filter(Boolean).join("\n\n"),
       receipt: {
         ...read.receipt,
         coverage: [
@@ -531,7 +569,9 @@ export function createQuery({
       queries: parts.flatMap(({ query }) => (query ? [query] : [])),
       links: [
         ...new Map(
-          parts.flatMap((part) => part.links ?? []).map((link) => [link.href, link])
+          parts
+            .flatMap((part) => part.links ?? [])
+            .map((link) => [link.kind === "issue" ? `issue ${link.issue}` : link.href, link])
         ).values(),
       ],
     };
@@ -960,6 +1000,7 @@ export function createQuery({
         truncated: explored.truncated,
       },
       text: "",
+      links: rowLinks(read, explored.rows),
     });
     const truncatedNote = used?.truncated
       ? " The pull request table held only the first 5,000 events in the window."

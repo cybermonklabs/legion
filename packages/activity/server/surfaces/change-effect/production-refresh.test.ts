@@ -6,14 +6,10 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import { replicaStatusUnavailable } from "../../../shared/contract";
+import { eventReplicaStatusSources, replicaStatusUnavailable } from "../../../shared/contract";
 import { openModel, surfacePreparation } from "../../model";
 import { createReader, type Params, type StoreReader } from "../../sources/store";
-import {
-  readyReplicaProjection,
-  replicaStatusRows,
-  storeAnswer,
-} from "../../sources/store.fixture";
+import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import { visibleRepositoriesSql } from "../../sources/visibility";
 import type { EffectInput } from "./contract";
@@ -147,11 +143,12 @@ test(
         const sql = String(form.get("query")).replaceAll("\r\n", "\n");
         const headers = { "X-ClickHouse-Server-Display-Name": "change-effect-fixture" };
         let rows: object[] = [];
-        if (sql.includes("FROM events.activity_replica_status_v1"))
-          rows = [
-            { ...readyReplicaProjection, github_ci: phase === "unverified" ? "unknown" : "ready" },
-          ];
-        else if (sql.includes("FROM system.replicas")) rows = replicaStatusRows(sql);
+        if (sql.includes("FROM system.replicas"))
+          rows = replicaStatusRows(
+            sql,
+            (table) => (phase === "unverified" && table === "events.ci_runs" ? null : {}),
+            eventReplicaStatusSources
+          );
         else if (sql === visibleRepositoriesSql) rows = [{ repository }];
         else if (sql.startsWith("/* change-effect: run-heads */")) {
           if (phase === "refused")

@@ -62,11 +62,14 @@ const server = Bun.serve({
       return experimentResponse(pathname, params, experimentIds, { from, to }, bucketMs);
     const root = params.get("root");
     const large = root === "TEST-500";
+    const member =
+      root !== null && /^TEST-5(?:0[1-9]|[1-4]\d|5[01])$/.test(root) ? root : undefined;
     const redrawn = root !== null && /^[A-Z]+-7\d+$/.test(root) ? root : undefined;
-    if (root !== issue && root !== "TEST-999" && !large && !redrawn)
+    if (root !== issue && root !== "TEST-2" && root !== "TEST-999" && !large && !member && !redrawn)
       return invalid("Supply a fixture root.");
     const related = params.getAll("related");
-    if (root === issue && related[0] !== "TEST-2") return invalid("Supply the related root.");
+    if (root === issue && related.length > 0 && related[0] !== "TEST-2")
+      return invalid("Supply the related root.");
     const roots = [root, ...related];
     const activityThrough = new Date(start + Math.floor((end - start) / 2)).toISOString();
     const measures = { timeByState, timeByPart, activityThrough, partialWorkSessions: 1 };
@@ -123,6 +126,27 @@ const server = Bun.serve({
         issues: { rows, next: "next-issue" },
       });
     }
+    if (member && pathname === "/api/timeline")
+      return Response.json({
+        receipt,
+        totals: { ...measures, issues: 1, sessions: 1 },
+        bucketMs,
+        density: buckets,
+        issues: {
+          rows: [
+            {
+              key: member,
+              title: null,
+              status: "todo",
+              sessions: 1,
+              buckets,
+              ...measures,
+              marks: [],
+            },
+          ],
+          next: null,
+        },
+      });
     if (redrawn && pathname === "/api/timeline") {
       // Only the row's buckets change. The density, and so every column input, stays the same,
       // so the page keeps each lane and must draw it again from its new data.
@@ -243,6 +267,17 @@ const server = Bun.serve({
         markers: {
           rows: [
             { id: "m1", kind: "compaction", at: from, label: "Fixture compaction", href: null },
+            ...[
+              ["m2", "comment.created", "The fixture's parser drops the last row."],
+              ["m3", "issue.updated", "in_progress"],
+              ["m4", "ask.opened", "Which format does the fixture keep?"],
+            ].map(([id, kind, label], index) => ({
+              id,
+              kind,
+              at: new Date(start + (index + 1) * 3_600_000).toISOString(),
+              label,
+              href: null,
+            })),
           ],
           next: null,
         },

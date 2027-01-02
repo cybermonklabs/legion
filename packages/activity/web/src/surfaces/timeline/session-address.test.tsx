@@ -123,6 +123,10 @@ async function withPage(
     reads: URL[]
   ) => Promise<void>
 ) {
+  // Each test starts with no detail open: an earlier test's detail stays in the shared history.
+  const start = new URL(location.href);
+  start.searchParams.delete("detail");
+  history.replaceState(null, "", start);
   const reads: URL[] = [];
   const fetchSpy = serve(reads);
   const chart = spyOn(minimapChunk, "load").mockImplementation(() =>
@@ -159,13 +163,15 @@ async function withPage(
 }
 
 const address = new URLSearchParams({ issue: "DEMO-5", host: "box-b", session: "session-9" });
+/** The detail the page's URL opens, or null: a found session opens the shared detail. */
+const detail = () => new URLSearchParams(location.search).get("detail");
 
 test("the timeline declares the session address, so the app accepts it", () => {
   expect(timeline.queryParameters.map(({ name }) => name)).toEqual(["issue", "host", "session"]);
   expect(timeline.queryParameters.every(({ resetOnScopeChange }) => resetOnScopeChange)).toBe(true);
 });
 
-test("an address that names a session opens its inspector, with its issue and role expanded", async () => {
+test("an address that names a session opens its detail, with its issue and role expanded", async () => {
   let release = () => {};
   issuesGate = new Promise((resolve) => {
     release = resolve;
@@ -177,13 +183,11 @@ test("an address that names a session opens its inspector, with its issue and ro
       await waitFor(() => expect(reads.some((url) => url.searchParams.has("cursor"))).toBe(true));
       expect(page.queryByText(/did not find the session/)).toBeNull();
       release();
-      const inspector = await page.findByRole("complementary", { name: "Inspector" });
+      await waitFor(() => expect(detail()).toBe("session:DEMO-5:tester:box-b:session-9"));
       // The issue, its role and the session show in the tree, though each is on a later page.
       await page.findByRole("button", { name: "Inspect Test the parser" });
       expect(page.getByRole("button", { name: "Collapse Tester for DEMO-5" })).toBeDefined();
       expect(page.queryByRole("button", { name: "Load more roles" })).toBeNull();
-      expect(within(inspector).getAllByText("Test the parser").length).toBeGreaterThan(0);
-      expect(within(inspector).queryAllByText("Test on the other box")).toEqual([]);
       expect(page.getByRole("button", { name: "Collapse DEMO-5" })).toBeDefined();
       // The roles and sessions of the addressed issue only, each read with the page's generation.
       expect(
@@ -198,10 +202,6 @@ test("an address that names a session opens its inspector, with its issue and ro
       );
       // Opening the addressed session leaves the address as it is.
       expect(written).toEqual([]);
-
-      fireEvent.click(within(inspector).getByRole("button", { name: "Close inspector" }));
-      await waitFor(() => expect(page.queryByRole("complementary")).toBeNull());
-      expect(written.map((params) => params?.toString())).toEqual([""]);
     });
   } finally {
     release();
@@ -226,8 +226,7 @@ test("an address whose session the issue does not have says so and opens nothing
 // when its records do not say where it ran.
 test("an address with no host opens the issue's session with that id", async () => {
   await withPage(new URLSearchParams({ issue: "DEMO-5", session: "session-1" }), async (page) => {
-    const inspector = await page.findByRole("complementary", { name: "Inspector" });
-    expect(within(inspector).getAllByText("Write the parser").length).toBeGreaterThan(0);
+    await waitFor(() => expect(detail()).toMatch(/^session:DEMO-5:[^:]+:box-a:session-1$/));
     expect(page.queryByText(/did not find the session/)).toBeNull();
   });
 });
@@ -254,7 +253,7 @@ test("an address whose issue is not among the rows says so without reading roles
   );
 });
 
-test("opening a session writes its address, and opening an issue removes it", async () => {
+test("opening a session or an issue opens its detail and leaves the session address alone", async () => {
   await withPage(new URLSearchParams(), async (page, written, reads) => {
     // With no address, the page reads only the first page of the issues.
     await page.findByRole("button", { name: "Expand DEMO-4" });
@@ -263,28 +262,38 @@ test("opening a session writes its address, and opening an issue removes it", as
     fireEvent.click(await page.findByRole("button", { name: "Expand DEMO-5" }));
     fireEvent.click(await page.findByRole("button", { name: "Expand Implementer for DEMO-5" }));
     fireEvent.click(await page.findByRole("button", { name: "Inspect Write the parser" }));
-    await page.findByRole("complementary", { name: "Inspector" });
-    expect(written.map((params) => params?.toString())).toEqual([
-      "issue=DEMO-5&host=box-a&session=session-1",
-    ]);
-    // The page's address did not change in this test, so the address still has no session.
+    expect(detail()).toMatch(/^session:DEMO-5:[^:]+:box-a:session-1$/);
     fireEvent.click(page.getByRole("button", { name: "Inspect DEMO-4" }));
-    expect(written.map((params) => params?.toString())).toEqual([
-      "issue=DEMO-5&host=box-a&session=session-1",
-    ]);
+    expect(detail()).toBe("issue:DEMO-4");
+    expect(written).toEqual([]);
   });
 });
 
-test("opening the addressed session again keeps the address, and opening an issue removes it", async () => {
+test("opening the addressed session again or an issue keeps the session address", async () => {
   await withPage(
     new URLSearchParams({ issue: "DEMO-5", host: "box-a", session: "session-1" }),
     async (page, written) => {
       const row = await page.findByRole("button", { name: "Inspect Write the parser" });
-      await page.findByRole("complementary", { name: "Inspector" });
+      await waitFor(() => expect(detail()).toMatch(/^session:DEMO-5:[^:]+:box-a:session-1$/));
       fireEvent.click(row);
-      expect(written).toEqual([]);
       fireEvent.click(page.getByRole("button", { name: "Inspect DEMO-4" }));
-      expect(written.map((params) => params?.toString())).toEqual([""]);
+      expect(detail()).toBe("issue:DEMO-4");
+      expect(written).toEqual([]);
     }
   );
+});
+
+// Fails if the session address pushes its session over a detail the URL already names.
+test("a session address opens nothing over a detail the URL already names", async () => {
+  await withPage(address, async (page) => {
+    history.replaceState(null, "", `${location.pathname}${location.search}&detail=issue:DEMO-4`);
+    const pushes = spyOn(history, "pushState");
+    try {
+      await page.findByRole("button", { name: "Inspect Test the parser" });
+      expect(pushes).not.toHaveBeenCalled();
+      expect(detail()).toBe("issue:DEMO-4");
+    } finally {
+      pushes.mockRestore();
+    }
+  });
 });

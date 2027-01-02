@@ -144,9 +144,8 @@ Surfaces with a history step fill older data during the writer's wait, leaving 2
 The partial surface whose last full turn was oldest fills first and keeps the wait until it completes or stops making progress.
 A completion can leave time for the next surface.
 History reads in short statements against the committed cut and reads published core data through `context.generation`.
-Experiment and Pulls history check their own backend before and after fetching each part.
-An explicit unknown status in the Pulls projection holds the history part even when the raw counters look healthy.
-Pulls uses raw counters when a missing projection response identifies the backend that answered the counters.
+Pulls history reads `system.replicas` before and after fetching each part and requires the same backend for both checks and the data read.
+A missing status row or an ambiguous log position holds the history part until Pulls can verify the affected source.
 The publisher commits the surface write, the checkpoint and any replica coverage together while the generation and previous checkpoint still match.
 A history checkpoint write revokes the owning surface's replica stamp and the generation's replica proof, even if it leaves the checkpoint at the same time.
 The transaction records an incomplete-history notice for that surface and leaves the core recovery stamp in place.
@@ -154,7 +153,7 @@ A checked history part can carry forward the matching surface stamp and an exist
 When a history source's coverage is unavailable, the writer records the notice, clears the generation's replica proof, and retries from the last certified checkpoint on a later turn.
 A later append cannot recover a lost stamp or clear an existing notice.
 A foreground publication carries the warning forward while the owning history remains in the read model.
-At upgrade, matching saved Pulls and Experiment replica stamps that predate this check require an owning replacement because those stamps cover both foreground-only data and data with appended history.
+At upgrade, matching saved Pulls replica stamps that predate this check require an owning replacement because those stamps cover both foreground-only data and data with appended history.
 History failure keeps current data and its age.
 Coverage shows the last history error after three full turns without a part.
 Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time, in parts of 32 of that project's issues, and a project whose read fails publishes without its stage marks.
@@ -444,9 +443,6 @@ Read a selection through `withSelection` from `server/selection.ts`, or `withPag
 They resolve the window and read the rows in one SQLite transaction, and `receipt.window` reports the bounds read.
 Read session spans and belonging periods only through `sessionSpans` and `belongingPeriods`, with the generation of the read; `withSelection` answers their refusal, and a route that must answer it in another way catches `StaleSessionSpansError` inside its read.
 The server binds the scope and verifies detail membership before a live transcript read.
-The Experiment tool-time route runs in the store lane and checks the retained tool data on one backend at its saved observation and the oldest saved row observation for each host.
-It checks the generation and the saved cuts again before returning tool values.
-An unverified host leaves its tool and cost values unknown.
 The request signal carries cancellation and the request deadline to the reader.
 The reader limits each live store query to the whole seconds left in the request.
 When less than one second is left, it refuses to send a query.
