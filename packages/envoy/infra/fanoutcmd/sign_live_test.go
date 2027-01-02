@@ -247,6 +247,27 @@ func TestSignOnAHubWhoseServersHoldTheSame(t *testing.T) {
 		r.endNote(t, 0)
 	})
 
+	t.Run("a-name-with-a-typing-error", func(t *testing.T) {
+		r.note(t, 0, r.message(t, "misspelt"))
+		got := r.outsideKubernetes("hub-0", "hub-1", "hub-3").run(t, byDay)
+		require.Equal(t, 1, got.code)
+		require.Equal(t, nobodyAsked, got.asked)
+		require.NotZero(t, r.standing(t, 0), "the note ended although nobody asked hub-2")
+		require.Contains(t, got.stderr, "every note stays: the log also stands on hub-2, and the command was told of hub-0, hub-1, hub-3 alone")
+		r.endNote(t, 0)
+	})
+
+	t.Run("ended-right-after-the-last-turn", func(t *testing.T) {
+		r.kube.set(map[string]string{})
+		r.note(t, 0, r.message(t, "ended early"))
+		got := r.runActing(t, bus.Stream+": hub-2 leads", func(interrupt func()) { interrupt() }, byDay)
+		require.Equal(t, 1, got.code)
+		require.NotZero(t, r.standing(t, 0), "the note ended although the run did not come to its end")
+		require.Contains(t, got.stderr, "so run the command again: the entry "+ownEntry+" stays in ")
+		require.Contains(t, got.stderr, ": context canceled\n")
+		r.endNote(t, 0)
+	})
+
 	t.Run("hub-of-one-server", func(t *testing.T) {
 		r.kube.set(map[string]string{})
 		r.note(t, 0, r.message(t, "one server"))
@@ -375,7 +396,7 @@ func TestSignOnAHubOfOneServer(t *testing.T) {
 		got := r.outsideKubernetes("two").run(t, byNight)
 		require.Equal(t, 1, got.code)
 		require.NotZero(t, r.standing(t, 0), "the note ended by what a server of another name showed")
-		require.Contains(t, got.stderr, "sign.0 stays: nothing is known of two")
+		require.Contains(t, got.stderr, "every note stays: the log also stands on one, and the command was told of two alone")
 	})
 
 	t.Run("three-names", func(t *testing.T) {
@@ -393,7 +414,7 @@ func TestAReadAtALoneServerEndsWithItsConnection(t *testing.T) {
 	conn, err := nats.Connect(url+","+otherURL, nats.DontRandomize(), nats.ReconnectWait(10*time.Millisecond))
 	require.NoError(t, err)
 	defer conn.Close()
-	s := &side{conn: conn, needs: 1}
+	s := &side{conn: conn, alone: true}
 	held, err := s.lead(testwait.Context(t), bus.Stream, "one")
 	require.NoError(t, err)
 	require.NoError(t, held.prove(testwait.Context(t)))

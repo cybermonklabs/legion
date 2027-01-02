@@ -177,7 +177,7 @@ func TestTheProgramCopiesOnTwoSetsOfServers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := c.publish(session, instruction, "legion-daemon", "instruction"); err != nil {
+		if err := c.publish(session, instruction, "legion-daemon", "instruction", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -222,8 +222,8 @@ func (c *copying) requireCounted(t *testing.T, p *replica) string {
 	return answer
 }
 
-// Dispatch writes the list of private projects. Where nobody has, mail that speaks of a project waits, and all other mail goes out.
-func TestWithoutDispatchTheProgramCopiesPublicMail(t *testing.T) {
+// Dispatch writes the list of private projects. Where nobody has, an event of a project waits, and mail of none goes out.
+func TestWithoutDispatchTheProgramCopiesMailOfNoProject(t *testing.T) {
 	t.Parallel()
 	c := newCopying(t, 1)
 	c.createRecords(t)
@@ -232,24 +232,27 @@ func TestWithoutDispatchTheProgramCopiesPublicMail(t *testing.T) {
 	}
 	c.start(t).awaitReady(t)
 	c.awaitPlaces(t)
-	mailEach := func(text string) {
-		for session := range c.sessions {
-			if err := c.mail(session, session+" "+text); err != nil {
-				t.Fatal(err)
-			}
+	follows := map[string]string{}
+	for session := range c.sessions {
+		follows[session] = fmt.Sprintf("OPEN-%d", len(follows)+1)
+		c.list(t, session, "notifications.dispatch.issue.OPEN."+follows[session]+".issue.updated")
+		if err := c.mail(session, session+" names no project"); err != nil {
+			t.Fatal(err)
 		}
 	}
-	for session := range c.sessions {
-		c.list(t, session)
-	}
-	mailEach("speaks of no project")
 	c.requireEachOnce(t)
 
-	public := c.copies(t)
-	mailEach("speaks of dispatch://OPEN-1")
+	withoutProject := c.copies(t)
+	for session, issue := range follows {
+		err := c.publish(session, "notifications.dispatch.issue.OPEN."+issue+".issue.updated", "dispatch", issue+" has changed",
+			fmt.Sprintf(`{"project":"OPEN","type":"issue.updated","issue_key":%q,"actor":{"kind":"user","id":"alice"},"payload":{}}`, issue))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	testwait.Pause(2 * time.Second)
-	if got := c.copies(t); got != public {
-		t.Errorf("%d copies that speak of a project were stored although nobody has said which projects are private", got-public)
+	if got := c.copies(t); got != withoutProject {
+		t.Errorf("%d events of a project were copied although nobody has said which projects are private", got-withoutProject)
 	}
 	c.log.statePrivateProjects(t)
 	c.requireEachOnce(t)

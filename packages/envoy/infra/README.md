@@ -369,6 +369,7 @@ envoy-infra fanout sign \
 
 Give one name for a server that stands alone, or all three names of a cluster.
 The name of a server is its `server_name`, which its monitoring port shows at `/varz`.
+For a hub without the auth service, give the seed file of a static user with an operator's rights with `--seed-file <file>` in place of `--token-file`.
 The server of `single-node.compose.yml` has the name `envoy-nats`.
 It checks no login, so any text in the file of `--token-file` is enough there.
 `--servers` goes with no flag for Kubernetes or for a second set of servers, and not with `--freeze-ends`.
@@ -384,6 +385,7 @@ Four things are different from a hub in Kubernetes:
   Give that server an empty store, wait until it has the same messages as the others, and run the command again.
 - Each run asks every server again, also one that showed a wrong message before.
   At the end of a run a server that showed everything right leads.
+  Where none did, or the run ended early, restart no server, and run the command again.
 
 ### What an answer means
 
@@ -402,7 +404,7 @@ The command reads the notes at one server, which can be behind the others: if th
 | `removed` | Nothing. The slices go on within seconds |
 | `counts for nothing` | Nothing. The note is about a store that was replaced since, and stops no slice |
 | `stays: the noted messages are not at <server>` | That server lacks messages, and no longer leads. [Repair it](#repair-a-server-that-lacks-messages) |
-| `stays: nothing is known of <server>` | Bring the server back, and run the command again |
+| `stays: nothing is known of <server>` | Bring the server back, or correct its name in `--servers`, and run the command again |
 | `stays: envoy-lacking-servers has the entry <key>` | Settle that entry first. It is in the namespace of the servers that hold the note's store. The note stays as long as an entry there names a server, or the store itself |
 | `stays: its messages ended by age at some servers alone` | Run the command again after some minutes |
 | `stays: no server has the noted messages` | [No server holds the messages](#no-server-holds-the-messages) |

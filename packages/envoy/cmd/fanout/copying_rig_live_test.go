@@ -198,8 +198,8 @@ func (c *copying) awaitPlaces(t *testing.T) {
 	c.logID = look.Identity{Stream: loss.StreamID, Loss: loss.Value}.String()
 }
 
-// list gives session its list as the read service does: into the log, and then into the session's record.
-func (c *copying) list(t *testing.T, session string) {
+// list gives session its list of topics as the read service does: into the log, and then into the session's record.
+func (c *copying) list(t *testing.T, session string, topics ...string) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	at, _, err := c.records.ReadListCopy(ctx, session)
@@ -212,7 +212,7 @@ func (c *copying) list(t *testing.T, session string) {
 	}
 	change := uint64(1)
 	entry := listentry.Entry{Write: id.New(), Count: 1, List: listentry.List{
-		ContextID: rights, Scope: scope, Topics: []string{}, ListID: "list-" + session, TakenOff: map[string][]string{}, SignIn: true, CameBy: &change,
+		ContextID: rights, Scope: scope, Topics: append([]string{}, topics...), ListID: "list-" + session, TakenOff: map[string][]string{}, SignIn: true, CameBy: &change,
 	}}
 	header, body, err := listentry.Encode(entry)
 	if err != nil {
@@ -273,11 +273,11 @@ func (c *copying) keepSending(t *testing.T) {
 }
 
 func (c *copying) mail(session, text string) error {
-	return c.publish(session, contracts.AgentTopicPrefix+session, "agent", text)
+	return c.publish(session, contracts.AgentTopicPrefix+session, "agent", text, "")
 }
 
-func (c *copying) publish(session, subject, source, text string) error {
-	body, err := json.Marshal(listenerwire.Envelope{EventID: text, Source: source, SourceEventID: text, Topic: subject, DedupeKey: text, IssuedAt: time.Now().UnixMilli(), PayloadSummary: text, TraceID: text})
+func (c *copying) publish(session, subject, source, text, payload string) error {
+	body, err := json.Marshal(listenerwire.Envelope{EventID: text, Source: source, SourceEventID: text, Topic: subject, DedupeKey: text, IssuedAt: time.Now().UnixMilli(), PayloadSummary: text, TraceID: text, Payload: payload})
 	if err != nil {
 		return err
 	}
