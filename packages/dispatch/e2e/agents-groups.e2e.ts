@@ -559,7 +559,8 @@ test("the note of a copy in an agent row covers no words, on a phone, on a wide 
             const said = `at ${width} px with a font of ${font} px, "${says}" of "${copy}"`;
             expect.soft(await wordsUnder(note), said).toEqual([]);
             if (says === "Copied") continue;
-            expect.soft(await wordsUnder(part.locator("code")), `${said}, its text`).toEqual([]);
+            const past = await note.evaluate((box) => box.scrollWidth - box.clientWidth);
+            expect.soft(past, `${said}, its text runs out of the note`).toBe(0);
           }
         }
       }

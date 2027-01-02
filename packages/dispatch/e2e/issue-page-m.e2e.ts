@@ -5733,7 +5733,8 @@ test("the note of a copy from a question's asker covers no words, with a mouse, 
           const said = `at ${width} px ${hasTouch ? "by touch" : "with a mouse"} with a font of ${font} px, "${says}" of "${copy.trim()}"`;
           expect.soft(await wordsUnder(note), said).toEqual([]);
           if (says === "Copied") continue;
-          expect.soft(await wordsUnder(part.locator("code")), `${said}, its text`).toEqual([]);
+          const past = await note.evaluate((box) => box.scrollWidth - box.clientWidth);
+          expect.soft(past, `${said}, its text runs out of the note`).toBe(0);
         }
       }
     } finally {
