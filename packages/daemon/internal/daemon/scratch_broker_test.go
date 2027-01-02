@@ -335,9 +335,9 @@ func (b *scratchBroker) servesBrokerDaemon(w http.ResponseWriter, r *http.Reques
 		_ = json.NewEncoder(w).Encode(caller)
 		return true
 	case minted && r.Method == http.MethodGet && len(answer.Projects) == 1 &&
-		r.URL.Path == "/api/v2/projects/"+answer.Projects[0]+"/legion/daemon":
+		r.URL.Path == "/api/v2/projects/"+answer.Projects[0]:
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte("null"))
+		_ = json.NewEncoder(w).Encode(map[string]any{"key": answer.Projects[0]})
 		return true
 	case minted && r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") && strings.HasSuffix(r.URL.Path, "/controller"):
 		var binding legion.ProjectControllerRecord
