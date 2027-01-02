@@ -317,7 +317,8 @@ func TestARestoreMakesTheRolesOfADumpsPolicy(t *testing.T) {
 // where the table's reltuples is 100,000 or more, as the statistics the dump carries (pg_dump
 // --statistics) set it before the index builds. The restore builds the index; the same restore
 // without restorePGOptions fails, pg_textsearch answering "parallel index build: could not launch
-// any workers".
+// any workers". The materialized view, which pg_restore fills in post-data, keeps the memory that the
+// session had for the builds.
 //
 //nolint:paralleltest // it replaces the package variable restorePGOptions.
 func TestTheRestoreBuildsABM25IndexWhereNoParallelWorkerCanLaunch(t *testing.T) {
@@ -336,6 +337,7 @@ func TestTheRestoreBuildsABM25IndexWhereNoParallelWorkerCanLaunch(t *testing.T) 
 		`analyze bm25_items`,
 		`set max_parallel_maintenance_workers = 0`,
 		`create index bm25_items_body on bm25_items using bm25 (body) with (text_config = 'english')`,
+		`create materialized view build_session as select current_setting('maintenance_work_mem') as memory`,
 	} {
 		if _, err := src.Exec(ctx, stmt); err != nil {
 			_ = src.Close(ctx)
@@ -384,12 +386,17 @@ func TestTheRestoreBuildsABM25IndexWhereNoParallelWorkerCanLaunch(t *testing.T) 
 		defer func() { _ = conn.Close(ctx) }()
 		var rows int64
 		var valid bool
+		var memory string
 		if err := conn.QueryRow(ctx, `select (select count(*) from bm25_items),
-			(select indisvalid from pg_index where indexrelid = 'bm25_items_body'::regclass)`).Scan(&rows, &valid); err != nil {
+			(select indisvalid from pg_index where indexrelid = 'bm25_items_body'::regclass),
+			(select memory from build_session)`).Scan(&rows, &valid, &memory); err != nil {
 			t.Fatal(err)
 		}
 		if rows != 100000 || !valid {
 			t.Errorf("the restored table holds %d rows, and its bm25 index is valid: %t; want 100000 rows and a valid index", rows, valid)
+		}
+		if memory != "2GB" {
+			t.Errorf("the restore built its indexes with a maintenance_work_mem of %s, want 2GB", memory)
 		}
 	})
 	t.Run("no restorePGOptions", func(t *testing.T) {
