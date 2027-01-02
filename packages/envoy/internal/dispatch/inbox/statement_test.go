@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/modeltest"
 )
 
 // Every row statement must derive project visibility once from the request credential, not
@@ -33,7 +34,7 @@ func TestEachRowStatementResolvesInboxAccess(t *testing.T) {
 			if tc.cut {
 				ctx = asof.WithCut(ctx, asof.CutAt(time.Unix(1700000000, 0)))
 			}
-			caller := model.BrowserActor("alice@example.com")
+			caller := modeltest.BrowserActor("alice@example.com")
 			credential, err := access.CredentialArgument(caller)
 			if err != nil {
 				t.Fatal(err)
@@ -46,7 +47,7 @@ func TestEachRowStatementResolvesInboxAccess(t *testing.T) {
 			if strings.Count(st.text, `request_visibility as materialized (`) != 1 ||
 				strings.Count(st.text, `jsonb_to_record(`) != 1 ||
 				!strings.Contains(st.text, `(select arg from request_visibility)`) ||
-				!strings.Contains(st.text, `from public.projects`) {
+				!strings.Contains(st.text, `public.dispatch_privacy_active()`) {
 				t.Fatal("row statement must resolve access once against present tables and use the result")
 			}
 			if !slices.ContainsFunc(st.args, func(arg any) bool {
@@ -74,7 +75,7 @@ func TestAKeptStatementIsTheStatementBuiltForItsRequest(t *testing.T) {
 	owner := reader
 	credentials := map[string][]byte{}
 	for _, who := range []model.Actor{
-		model.BrowserActor(reader),
+		modeltest.BrowserActor(reader),
 		{Kind: "session", ID: "dispatch-agent", Owner: &owner, Credential: &model.Credential{Projects: []string{"INFRA"}}},
 	} {
 		credential, err := access.CredentialArgument(who)

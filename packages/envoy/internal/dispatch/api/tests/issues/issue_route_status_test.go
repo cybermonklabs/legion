@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -509,6 +510,15 @@ func TestARouteStatusFilterNeedsTheListenerForASessionsClaimAlone(t *testing.T) 
 	}
 }
 
+var routeFilterForms = map[string]func(t *testing.T, handler http.Handler, query string) []displaymodel.IssueSummary{
+	"": issuestest.V1ListedIssues,
+	"&limit=50": func(t *testing.T, handler http.Handler, query string) []displaymodel.IssueSummary {
+		t.Helper()
+		page, _ := issuestest.ReadPage(t, handler, query)
+		return page.Issues
+	},
+}
+
 // The filter's lists hold no closed issue, so a closed issue's route needs no listener.
 func TestARouteStatusFilterNeedsNoListenerForAClosedIssuesRoute(t *testing.T) {
 	t.Parallel()
@@ -529,12 +539,9 @@ func TestARouteStatusFilterNeedsNoListenerForAClosedIssuesRoute(t *testing.T) {
 		roster.Refilling.Store(listener.refilling)
 		roster.Down.Store(listener.down)
 		for _, filter := range []string{"live", "holder_unresponsive", "no_holder", "unknown"} {
-			for _, page := range []string{"", "&limit=5"} {
-				response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter+page, nil, "alice")
-				if response.Code != http.StatusOK {
-					t.Errorf("route_status=%s%s while the listener %s: status=%d body=%s, want 200", filter, page, listener.state, response.Code, response.Body)
-				} else if rows, _ := issuestest.CrossRankListed(t, response); len(rows) != 0 {
-					t.Errorf("route_status=%s%s while the listener %s lists %s, want no issue", filter, page, listener.state, response.Body)
+			for form, listed := range routeFilterForms {
+				if rows := listed(t, handler, "project=TEST&route_status="+filter+form); rows == nil || len(rows) != 0 {
+					t.Errorf("route_status=%s%s while the listener %s lists %#v, want an empty list", filter, form, listener.state, rows)
 				}
 			}
 		}
@@ -552,19 +559,12 @@ func TestARouteStatusFilterFailsOnlyWhereItKeepsAClaimThatDoesNotDecode(t *testi
 	if _, err := database.Pool.Exec(t.Context(), `update issues set claimed_by = '[]', claimed_at = now() where key = $1`, broken); err != nil {
 		t.Fatalf("store a claim of %s that does not decode: %v", broken, err)
 	}
-	for _, page := range []string{"", "&limit=50"} {
-		list := func(filter string) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter+page, nil, "alice")
+	for form, listed := range routeFilterForms {
+		if kept := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status=live"+form, nil, "alice"); kept.Code != http.StatusInternalServerError {
+			t.Errorf("route_status=live%s, which keeps %s: status=%d body=%s, want 500", form, broken, kept.Code, kept.Body.String())
 		}
-		if kept := list("live"); kept.Code != http.StatusInternalServerError {
-			t.Errorf("route_status=live%s, which keeps %s: status=%d body=%s, want 500", page, broken, kept.Code, kept.Body.String())
-		}
-		leftOut := list("no_holder")
-		if leftOut.Code != http.StatusOK {
-			t.Fatalf("route_status=no_holder%s, which leaves %s out: status=%d body=%s, want 200", page, broken, leftOut.Code, leftOut.Body)
-		}
-		if rows, _ := issuestest.CrossRankListed(t, leftOut); len(rows) != 1 || rows[0].Key != unheld {
-			t.Errorf("route_status=no_holder%s lists %s, want %s alone", page, leftOut.Body, unheld)
+		if keys := issuestest.SummaryKeys(listed(t, handler, "project=TEST&route_status=no_holder"+form)); !slices.Equal(keys, []string{unheld}) {
+			t.Errorf("route_status=no_holder%s, which leaves %s out, lists %v, want %s alone", form, broken, keys, unheld)
 		}
 	}
 }

@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Where the record of a session's move says that the session came back to the old message path, a listener
+  now serves it from the place that the record names, with the record's topics. What the listener holds
+  from before that move no longer counts: a consumer, a saved place, a start that the session was told
+  (its record names the stay of that start in the new field `consumer_stay`), or topics. Until now it
+  refused such a record and changed nothing. Once the session's consumer stands, the listener tells the session in one
+  letter which mail can be missing, and sends a second letter only if the record later names another loss.
+  It also tells the session's Legion project that its deliveries reach it again
+  (`listenerwire.DeliveryReady`), and since when mail may be missing. No daemon reads that yet. The alert
+  `envoy_session_move_went_back` stays silent for a session that an operator sends back, and
+  `envoy_session_move_unfinished` fires while the end of the session's list on the new path is owed. Nothing
+  writes such a record yet, and `envoy-admin session move` still refuses it. Every listener of a stack has to
+  run this release before the first session goes back.
+time: 2027-01-01T11:00:00Z
+custom:
+    Issue: INFRA-8537

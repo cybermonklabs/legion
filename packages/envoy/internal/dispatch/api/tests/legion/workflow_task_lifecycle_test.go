@@ -21,6 +21,7 @@ import (
 )
 
 func TestTaskTakenWithoutLaunchCanRetakeAfterInputsChange(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("fail"), apitest.ReviewOfJoin("held"))
 	join := f.Take(t, "join", f.Team)
 	joiner := f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
@@ -94,7 +95,8 @@ func TestTaskReviewCannotConfirmAtHeadOlderThanItsReportedContribution(t *testin
 		apitest.SeedExec(t, f.Database, "record the pull's verified repository at its exact head", `
 			update pull_request_heads set attribution_complete = true,
 				verified_head_repository = repo, verified_repository_head_sha = head_sha,
-				verified_repository_event_at = event_at
+				verified_repository_event_at = event_at, verified_repository_pull_repository_id = pull_repository_id,
+				verified_repository_pull_request_id = pull_request_id
 			where repo = $1 and number = $2 and issue_key = $3 and head_sha = $4`,
 			apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key, revision)
 		head, err := workflowstore.ReadTaskPullHead(t.Context(), f.Database.Pool, apitest.SettlementRepo, apitest.SettlementPull)
@@ -231,6 +233,7 @@ func TestReleasedCheckerCanRetakeTheFrozenRoundWithoutReopeningItsInput(t *testi
 }
 
 func TestTaskConfirmedLaunchCanReceiveNoticeAfterInputReopens(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("fail"),
 		map[string]any{"id": "notice", "role": "reviewer", "needs": []string{"join"}}, apitest.ReviewOfJoin("unconfirmed"))
 	join := f.Take(t, "join", f.Team)
@@ -262,6 +265,7 @@ func TestTaskConfirmedLaunchCanReceiveNoticeAfterInputReopens(t *testing.T) {
 }
 
 func TestSelectedTaskPlanCannotBeReplacedByPositionalPlan(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask())
 	current := f.Take(t, "join", f.Team)
 	worker := f.Worker(t, "session-joiner")
@@ -486,8 +490,10 @@ func TestFixedTaskPlanAcceptsEmptyAttestsLikeOmittedAttests(t *testing.T) {
 }
 
 func TestReaddedDefaultTaskNeedsOldLaunchEndAndFreshCustody(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"running", "closed"} {
 		t.Run(state, func(t *testing.T) {
+			t.Parallel()
 			owed := map[string]any{"id": "owed", "role": "reviewer"}
 			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), owed)
 			revision := f.Revision(t, "owed")
@@ -559,6 +565,7 @@ func TestReaddedDefaultTaskNeedsOldLaunchEndAndFreshCustody(t *testing.T) {
 }
 
 func TestReaddedTaskWaitsForRoundThatStillOwesItsCancelledAttempt(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("fail"), apitest.ReviewOfJoin("owed"), apitest.ReviewOfJoin("last"))
 	join := f.Take(t, "join", f.Team)
 	joiner := f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)

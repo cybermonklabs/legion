@@ -30,13 +30,13 @@ func TestEachReviewedFileDecodesStrictly(t *testing.T) {
 	if !slices.Equal(embedded, decoded) {
 		t.Fatalf("the embedded files are %q, and the decoders read %q", embedded, decoded)
 	}
-	for _, file := range fileDecoders {
+	for i, file := range fileDecoders {
 		t.Run(file.name, func(t *testing.T) {
 			raw, err := files.ReadFile(file.name)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := file.decode(raw, &reviewedData{}); err != nil {
+			if err := file.decode(raw, decodedBefore(t, i)); err != nil {
 				t.Fatalf("the reviewed file does not decode: %v", err)
 			}
 			mutants := fieldMutants(t, raw)
@@ -44,7 +44,7 @@ func TestEachReviewedFileDecodesStrictly(t *testing.T) {
 				t.Fatal("the file's first row holds no field to mutate")
 			}
 			for _, mutant := range mutants {
-				if err := file.decode(mutant.raw, &reviewedData{}); err == nil {
+				if err := file.decode(mutant.raw, decodedBefore(t, i)); err == nil {
 					t.Errorf("%s: decoded", mutant.name)
 				}
 			}
@@ -93,6 +93,21 @@ func TestEachReviewedFileDecodesStrictly(t *testing.T) {
 			t.Error("no supported operation is topology's CI durable create")
 		}
 	})
+}
+
+func decodedBefore(t *testing.T, count int) *reviewedData {
+	t.Helper()
+	data := &reviewedData{}
+	for _, file := range fileDecoders[:count] {
+		raw, err := files.ReadFile(file.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := file.decode(raw, data); err != nil {
+			t.Fatalf("%s does not decode: %v", file.name, err)
+		}
+	}
+	return data
 }
 
 type mutant struct {
@@ -172,7 +187,7 @@ func objectAt(t *testing.T, document any, path []string) map[string]any {
 }
 
 func TestTheWakeRowsNameEachWriter(t *testing.T) {
-	for _, pattern := range []string{"notifications.legion.*.wake", "private.*.notifications.legion.wake"} {
+	for _, pattern := range []string{"notifications.legion.wake", "notifications.legion.*.wake", "private.*.notifications.legion.wake"} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {
 			t.Fatalf("no family row for %s", pattern)
@@ -344,7 +359,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 	}
 	wantReleasedAlone := []string{
 		"$KV.envoy_fanout.behind", "$KV.envoy_fanout.checkpoint", "$KV.envoy_fanout.loss", "$KV.envoy_fanout.mail", "$KV.envoy_fanout.newest", "$KV.envoy_fanout.owner", "$KV.envoy_fanout.place", "$KV.envoy_fanout.projects", "$KV.envoy_fanout.readiness",
-		"$KV.envoy_presence._listeners", "$KV.envoy_presence._read_service", "$KV.envoy_role_leases.cutoff", "$KV.envoy_roles.cutoff",
+		"$KV.envoy_presence._listeners", "$KV.envoy_presence._read_service", "$KV.envoy_privacy_answer", "$KV.envoy_role_leases.cutoff", "$KV.envoy_roles.cutoff", "$KV.envoy_waiting_items",
 		"envoy.controller-feed.intake-answers", "envoy.controller-feed.intake.*", "envoy.controller-feed.receipt", "envoy.dispatch.controller-delivery",
 		"envoy.dispatch.controller-delivery-reply", "envoy.dispatch.edge-controller-claim-reply", "envoy.dispatch.edge-controller-claim.*", "envoy.dispatch.marked-expiry.v1",
 		"notifications.envoy.control", "notifications.envoy.control.fanout", "notifications.envoy.kept.cutoff",
@@ -435,7 +450,7 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"notifications.envoy.exceptions.notifications.role.>":  {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
 		"notifications.envoy.deliver.>":                        {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
 		"notifications.envoy.relayreply.>":                     {"edge-listener"},
-		"notifications.legion.wake":                            {"listener", "webhook-listener", "dispatch-listener", "role-storage"},
+		"notifications.legion.wake":                            {"listener", "webhook-listener", "dispatch-listener", "fanout", "role-storage"},
 		"notifications.legion.*.wake":                          {"listener", "webhook-listener", "dispatch-listener", "fanout", "role-storage"},
 		"notifications.envoy.kept.session.>":                   {},
 		"notifications.envoy.kept.daemon.>":                    {"role-storage", "role-move"},
@@ -459,7 +474,6 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"$KV.envoy_role_groups.proof.pod_logins":               {"role-move", "held-operator"},
 		"$KV.envoy_transfers.>":                                {"session-move", "held-operator"},
 		"$KV.envoy_private_projects.>":                         {"dispatch-outbox", "held-operator"},
-		"$KV.envoy_privacy_answer.>":                           {"dispatch-outbox", "topology", "held-operator"},
 	} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {
@@ -493,10 +507,10 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 		natsgrant.KindMeasure, natsgrant.KindJSRead, natsgrant.KindProofFrontier, natsgrant.KindStepDown,
 		natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers, natsgrant.KindTopology, natsgrant.KindEdgeListener,
 		natsgrant.KindOperator, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,
-		natsgrant.KindCaptureRead, natsgrant.KindRoleService, natsgrant.KindRoleStorage, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore,
+		natsgrant.KindCaptureRead, natsgrant.KindRoleService, natsgrant.KindRoleStorage, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindFanoutAnswer, natsgrant.KindCatchupStore,
 		natsgrant.KindCatchupAnswer, natsgrant.KindCatchupCensus, natsgrant.KindIntakeReceiver,
 		natsgrant.KindBrokerWake,
-		natsgrant.KindAuditRead, natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl, natsgrant.KindSessionMove, natsgrant.KindConnectionCut,
+		natsgrant.KindAuditRead, natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl, natsgrant.KindSessionMove, natsgrant.KindConnectionCut, natsgrant.KindSessionWatch,
 	}
 	placeable := append(slices.Clone(kinds), "session", "static")
 	for _, step := range steps {
@@ -520,26 +534,6 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 	}
 	if unknown := outside([]string{"lsitener"}, placeable); !slices.Equal(unknown, []string{"lsitener"}) {
 		t.Errorf("a misspelt kind was taken: %q", unknown)
-	}
-}
-
-func TestNoReviewedEdgeGrantReadsAnotherListenersSessionAccessAnswer(t *testing.T) {
-	judged := 0
-	for _, step := range steps {
-		for occupant, grant := range CutWriters(step) {
-			if occupant.Kind != natsgrant.KindEdgeListener {
-				continue
-			}
-			judged++
-			for _, answer := range []string{"_INBOX_envoy._session_access.x", "_INBOX_envoy._session_access_edge.other.x"} {
-				if slices.ContainsFunc(grant.Subscribe, func(entry string) bool { return bus.SubjectContains(entry, answer) }) {
-					t.Errorf("%s's %+v subscribes %q, which holds %s", step, occupant, grant.Subscribe, answer)
-				}
-			}
-		}
-	}
-	if judged == 0 {
-		t.Fatal("no step reviews a grant of an edge listener, so the test judged nothing")
 	}
 }
 

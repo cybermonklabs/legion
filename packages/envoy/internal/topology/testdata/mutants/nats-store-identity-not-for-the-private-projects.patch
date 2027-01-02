@@ -4,13 +4,11 @@
 # must fail: TestAStoresIdentity/IsGivenToAStoreThatHoldsNone
 --- a/packages/envoy/topology/topology.go
 +++ b/packages/envoy/topology/topology.go
-@@ -377,8 +377,7 @@
- // store made again from the one it replaced. Config does not hold the identity.
+@@ -411,7 +411,6 @@
  func (s Store) CarriesStreamID() bool {
  	switch s.Name() {
--	case "KV_" + PrivateProjectsBucket,
--		"KV_" + SessionRecordsBucket:
-+	case "KV_" + SessionRecordsBucket:
+ 	case native.MailboxStream,
+-		"KV_" + PrivateProjectsBucket,
+ 		"KV_" + SessionRecordsBucket,
+ 		"KV_" + native.FanoutBucket:
  		return true
- 	}
- 	return false

@@ -3,8 +3,6 @@ package api
 import (
 	"slices"
 
-	"strings"
-
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -13,15 +11,15 @@ import (
 func (s *server) mountBrokerReplays(routes []core.ApiRoute) map[string]bool {
 	declared := map[string][]apicode.Code{}
 	brokerRoutes := make(map[string]bool)
-	for _, route := range routes {
+	for route := range core.AnsweringRoutes(routes) {
 		if route.Version == core.ApiV2 && slices.Contains(route.Refusals, apiaccess.BrokerUnconfiguredRefusal) {
-			declared[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(core.ApiV2))] =
-				routeOwnRefusalCodes(mountedPolicy(route), routeFactsOf(route))
+			row := route.RowAddress()
+			declared[row.Method+" "+row.Pattern] =
+				routeOwnRefusalCodes(mountedPolicy(*route), routeFactsOf(*route))
 			brokerRoutes[route.Method+" "+route.Pattern] = true
 		}
 	}
-	for index := range routes {
-		route := &routes[index]
+	for route := range core.AnsweringRoutes(routes) {
 		successorCodes, successorRelays := declared[route.Successor.Method+" "+route.Successor.Pattern]
 		if !brokerRoutes[route.Method+" "+route.Pattern] && !(route.Version == core.ApiV1 && successorRelays) {
 			continue
@@ -31,7 +29,7 @@ func (s *server) mountBrokerReplays(routes []core.ApiRoute) map[string]bool {
 		if route.Version == core.ApiV1 {
 			codes = append(codes, successorCodes...)
 		}
-		route.Replay = apiaccess.Of(s.Server).BrokerReplay(codes, route.Replay)
+		route.Recovery.Keyed.Replay = apiaccess.Of(s.Server).BrokerReplay(codes, route.Recovery.Keyed.Replay)
 	}
 	return brokerRoutes
 }

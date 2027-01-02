@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -69,21 +68,33 @@ func TestLegionSeedKeepsTheLastChangeThroughLateAndRepeatedRows(t *testing.T) {
 	}
 }
 
+func (s sizes) admissionPage() admissionPageCounts {
+	return admissionPageCounts{
+		Issues:       s.LegionPageIssues,
+		Observations: s.LegionPageIssues * observationsPerPageIssue,
+		Runs:         s.LegionPageIssues * runsPerLegionIssue,
+		PlanNodes:    plannedIssues(s.LegionPageIssues),
+	}
+}
+
+func plannedIssues(n int) int {
+	return n - n/3
+}
+
 // TestSeedWritesTheLegionHistoryAtProductionsShape holds the history the seed writes to its
 // shape: every table of it holds rows; the issues that carry
-// Legion phase work (legion.PhaseWorkKeys, over the whole log) are the worked issues, each with
+// Legion phase work (legion.PhaseWorkOf, over every issue) are the worked issues, each with
 // its stored row; the open rows are the sizes' count, stand under the page trees' roots alone and
 // close as their issues do, and every row names its tree's root as its `tree` names it;
 // legion_current holds the newest observation of every field; the
 // observations are claim states of the daemon's seven, about 94% of them, beside phases, slots,
 // trees and waits, some stored out of time order; the admission blocks read as the daemon's and
 // build waiting lines that move and lines that stand; every titled session carries a Legion title
-// of the project, one session at least two, the daemon's session none; each issue a session filed
+// of a worked issue, one session at least two, the daemon's session none; each issue a session filed
 // has one `issue.created`, the create route's payload, and its stored filing; the runs and the
 // plans read back through the workflow store, with the tuple counts the rows keep; and the
-// admission page the facts consumer reads (metrics.ReadIssues over the open rows and the filings
-// a pass computes with them) is the page the sizes lay out, by arithmetic, over most of the
-// project's observations.
+// admission page (the issues whose stored rows stand under the root of an open row) is the
+// page the sizes lay out, by arithmetic, over most of the project's observations.
 // If this test fails because it is brittle, delete it.
 func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	t.Parallel()
@@ -137,7 +148,7 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	})
 
 	t.Run("the worked issues are the issues with phase work, each with its stored row", func(t *testing.T) {
-		phaseWork, err := legion.PhaseWorkKeys(ctx, database.Pool)
+		phaseWork, err := legion.PhaseWorkOf(ctx, database.Pool, keyStrings(`select key from issues`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -246,7 +257,9 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 			}
 			switch {
 			case before == nil:
-			case legion.SameLine(before, block):
+			case slices.Equal(before.Waiting, block.Waiting) && slices.EqualFunc(before.Blocked, block.Blocked, func(x, y legion.BlockedIssue) bool {
+				return x.Issue == y.Issue && slices.Equal(x.BlockedBy, y.BlockedBy)
+			}):
 				stood++
 			default:
 				moved++
@@ -269,8 +282,8 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		titles := map[string]int{}
 		var session, title string
 		if _, err := pgx.ForEachRow(rows, []any{&session, &title}, func() error {
-			if parsed, ok := legion.WorkerTitle(title); !ok || !parsed.OfProject(project) {
-				t.Errorf("session %s carries %q, which is no title of a Legion role of %s", session, title, project)
+			if parsed, ok := legion.WorkerTitle(title); !ok || !slices.Contains(worked, parsed.Issue) {
+				t.Errorf("session %s carries %q, which is no title of a Legion role on a worked issue of %s", session, title, project)
 			}
 			titles[session]++
 			return nil
@@ -351,7 +364,7 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	})
 
 	t.Run("the runs and the plans read back through the workflow store", func(t *testing.T) {
-		runs, err := workflowstore.IssuesSteps(ctx, database.Pool, worked)
+		runs, err := workflowstore.IssuesStepReads(ctx, database.Pool, worked)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -374,21 +387,31 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		}
 		outside := 0
 		for w, key := range worked {
-			held := runs[key]
-			if len(held.Steps) != runsPerLegionIssue || held.Tuples != stored[key].run || held.Tuples == 0 {
-				t.Errorf("%s holds %d runs of %d tuples, and its row counts %d; want %d runs", key, len(held.Steps), held.Tuples, stored[key].run, runsPerLegionIssue)
+			revision, err := workflowstore.IssueRunsRevision(ctx, database.Pool, key)
+			if err != nil {
+				t.Fatal(err)
 			}
-			for _, step := range held.Steps {
+			if len(runs[key]) != runsPerLegionIssue || revision != stored[key].run || revision == 0 {
+				t.Errorf("%s holds %d runs of %d tuples, and its row counts %d; want %d runs", key, len(runs[key]), revision, stored[key].run, runsPerLegionIssue)
+			}
+			for _, step := range runs[key] {
 				if step.Role == "checker" && step.StartedAt != nil {
 					outside++
 				}
 			}
 			plan, planned := plans[key]
+			var planTuples int64
+			if err := database.Pool.QueryRow(ctx, `select count(*) from workflow_tuples part
+				join workflow_tuples tuple on tuple.from_kind = part.from_kind and tuple.from_id = part.from_id
+				where part.to_kind = '`+workflowstore.KindIssue+`' and part.to_id = $1 and part.kind = '`+workflowstore.RelationPartOf+`'
+					and part.from_kind = '`+workflowstore.KindPlan+`' and part.asserted`, key).Scan(&planTuples); err != nil {
+				t.Fatal(err)
+			}
 			switch {
 			case planned != l.planned(w):
 				t.Errorf("%s holds a plan %t, and the history plans it %t", key, planned, l.planned(w))
-			case planned && (len(plan.Versions) != planVersionsPerNode || plan.Tuples != stored[key].plan):
-				t.Errorf("%s's plan holds %d versions of %d tuples, and its row counts %d; want %d versions", key, len(plan.Versions), plan.Tuples, stored[key].plan, planVersionsPerNode)
+			case planned && (len(plan.Versions) != planVersionsPerNode || planTuples != stored[key].plan):
+				t.Errorf("%s's plan holds %d versions of %d tuples, and its row counts %d; want %d versions", key, len(plan.Versions), planTuples, stored[key].plan, planVersionsPerNode)
 			}
 		}
 		if outside == 0 {
@@ -398,25 +421,12 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 
 	t.Run("the admission page is the page the sizes lay out", func(t *testing.T) {
 		open := keyStrings(`select issue_key from issue_facts where project_key = $1 and closed_at is null order by issue_key`, project)
-		filed := keyStrings(`select issue_key from issue_filings
-			where project_key = $1 and (issue_key = any($2) or filer_issue = any($2)) order by issue_key`, project, open)
-		population, err := metrics.ReadIssues(ctx, database.Pool, project, open, filed, legionNow, nil)
-		if err != nil {
-			t.Fatal(err)
+		scope := keyStrings(`select issue_key from issue_facts where project_key = $1 and root_key in (
+			select root_key from issue_facts where project_key = $1 and closed_at is null)`, project)
+		got := admissionPageCounts{
+			Issues:       len(scope),
+			Observations: count(`select count(*) from legion_observations where project = $1 and issue_key = any($2)`, project, scope),
 		}
-		var scope []string
-		var got admissionPageCounts
-		for _, key := range population.Keys {
-			marks := 0
-			for _, field := range population.Issues[key].Observed {
-				marks += len(field)
-			}
-			if marks > 0 {
-				scope = append(scope, key)
-				got.Observations += marks
-			}
-		}
-		got.Issues = len(scope)
 		if err := database.Pool.QueryRow(ctx, `
 			select count(*) filter (where from_kind = $2), count(*) filter (where from_kind = $3) from workflow_tuples
 			where to_kind = $4 and to_id = any($1) and kind = $5 and asserted
@@ -433,7 +443,7 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		slices.Sort(scope)
 		slices.Sort(page)
 		if !slices.Equal(scope, page) {
-			t.Errorf("the facts read widened the %d open rows to %v, not to the page trees %v", len(open), scope, page)
+			t.Errorf("the trees of the %d open rows hold %v, not the page trees' %v", len(open), scope, page)
 		}
 		if want := s.admissionPage(); got != want || l.page() != want {
 			t.Errorf("the admission page holds %+v, the sizes' arithmetic gives %+v and the history's trees %+v", got, want, l.page())
@@ -446,7 +456,7 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		if share < 0.9 {
 			t.Errorf("the admission page holds %.3f of the project's observations, not most of them", share)
 		}
-		t.Logf("the admission page of %d open rows and %d filings: %d issues, %d of the project's %d observations (%.3f), %d runs, %d plan nodes",
-			len(open), len(filed), got.Issues, got.Observations, total, share, got.Runs, got.PlanNodes)
+		t.Logf("the admission page of %d open rows: %d issues, %d of the project's %d observations (%.3f), %d runs, %d plan nodes",
+			len(open), got.Issues, got.Observations, total, share, got.Runs, got.PlanNodes)
 	})
 }

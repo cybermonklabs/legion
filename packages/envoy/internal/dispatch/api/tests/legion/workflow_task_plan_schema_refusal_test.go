@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -18,11 +19,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// unreadablePlans are the texts a stored plan can hold that no read of it takes, each with the
+// refusal it gives: one nested past the document schema, and one whose block pointer breaks a rule.
+var unreadablePlans = []struct {
+	detail, text string
+	status       int
+	code         apicode.Code
+}{
+	{"nests more blocks than a document holds", strings.Repeat("> ", 1000) + "deep\n", http.StatusConflict, apicode.DocSchema},
+	{"holds a block pointer that breaks a rule", ":::plan_task{#work serves=\"bad\"}\nA task.\n:::\n", http.StatusBadRequest, apicode.InvalidMarkdown},
+}
+
 // A plan write binds its tasks to the blocks of the document it selects, and a task's first launch
-// reads the requirements the selected plan names. A stored plan outside the document schema, here
-// one nested too deep, makes each 409 DOC_SCHEMA as a problem and binds no launch; the same two
-// writes are taken once the text is back.
-func TestATaskPlanOutsideTheSchemaIsRefusedToItsPlanAndLaunchWrites(t *testing.T) {
+// reads the requirements the selected plan names. A stored plan this build cannot read
+// (unreadablePlans) refuses each as a problem and binds no launch; the same two writes are taken
+// once the text is back.
+func TestAnUnreadableTaskPlanIsRefusedToItsPlanAndLaunchWrites(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
@@ -63,12 +75,15 @@ func TestATaskPlanOutsideTheSchemaIsRefusedToItsPlanAndLaunchWrites(t *testing.T
 		apitest.SeedExec(t, rig.Database, detail, `
 			update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`, plan.ID, text)
 	}
-	setText("the stored plan nests more blocks than a document holds", strings.Repeat("> ", 1000)+"deep\n")
-	for _, write := range writes {
-		response := write.send()
-		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusConflict || code != "DOC_SCHEMA" ||
-			response.Header().Get("Content-Type") != apirefusal.ProblemContentType {
-			t.Errorf("%s: %d %s %s, want a 409 DOC_SCHEMA problem", write.name, response.Code, response.Header().Get("Content-Type"), response.Body)
+	for _, unreadable := range unreadablePlans {
+		setText("the stored plan "+unreadable.detail, unreadable.text)
+		for _, write := range writes {
+			response := write.send()
+			if code, _ := testserver.RefusalOf(t, response); response.Code != unreadable.status || code != unreadable.code.Name() ||
+				response.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+				t.Errorf("%s over a plan that %s: %d %s %s, want a %d %s problem", write.name, unreadable.detail,
+					response.Code, response.Header().Get("Content-Type"), response.Body, unreadable.status, unreadable.code.Name())
+			}
 		}
 	}
 	setText("the stored plan has its own text again", stored)

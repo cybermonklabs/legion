@@ -3,15 +3,10 @@ package searchkit
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
-	"maps"
-	"math"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,32 +16,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/poolguard"
 )
-
-const (
-	meaningQueueHelpers           = 4
-	meaningQueueOneProjectHelpers = 1
-)
-
-const meaningColdBudget = time.Second
-
-const meaningShareReserve = time.Second
-
-const (
-	meaningWalkCost         = 10.0
-	meaningMessageWalkCost  = 25.0
-	meaningExactCostPer1000 = 3.0
-)
-
-const meaningArmsAcquireWait = 5 * time.Millisecond
-
-const meaningArmsExportSQL = `select pg_export_snapshot()`
-
-const meaningArmsExportFailedLine = "dispatch search: exporting the meaning transaction's snapshot failed, so the search began again and runs its meaning queue on its own connection"
 
 const meaningArmsLockWait = 50 * time.Millisecond
 
@@ -54,83 +26,6 @@ var (
 	meaningArmsLockTimeout = "set local lock_timeout = " + strconv.FormatInt(meaningArmsLockWait.Milliseconds(), 10)
 	meaningArmsLockSetting = strconv.FormatInt(meaningArmsLockWait.Milliseconds(), 10)
 )
-
-func searchParamsUnread(text string, last int) []int {
-	named := make([]bool, last+1)
-	for at := 0; at < len(text); at++ {
-		if text[at] != '$' {
-			continue
-		}
-		end, number := at+1, 0
-		for end < len(text) && '0' <= text[end] && text[end] <= '9' {
-			number = number*10 + int(text[end]-'0')
-			end++
-		}
-		if end > at+1 && number <= last {
-			named[number] = true
-		}
-		at = end - 1
-	}
-	var unread []int
-	for number := 1; number <= last; number++ {
-		if !named[number] {
-			unread = append(unread, number)
-		}
-	}
-	return unread
-}
-
-func meaningArmsUnreadSQL(unread []int) string {
-	names := []string{"true"}
-	for _, number := range unread {
-		names = append(names, searchParam(number)+"::text")
-	}
-	return "meaning_arms_unread as (select " + strings.Join(names, ", ") + ")\n"
-}
-
-var meaningArmRow = [...]struct{ name, typeName string }{
-	{"kind", "text"}, {"list", "text"}, {"issue_key", "text"}, {"owner_artifact_id", "uuid"}, {"artifact_id", "uuid"},
-	{"id", "text"}, {"block_id", "text"}, {"window_id", "text"}, {"covers", "text[]"}, {"issue_title", "text"},
-	{"issue_status", "text"}, {"owner_project", "text"}, {"owner_slug", "text"}, {"owner_name", "text"},
-	{"updated_at", "timestamptz"}, {"own", "boolean"}, {"r", "double precision"},
-}
-
-var meaningArmColumns, meaningArmColumnNames = func() (string, string) {
-	columns, names := make([]string, len(meaningArmRow)), make([]string, len(meaningArmRow))
-	for index, column := range meaningArmRow {
-		names[index] = column.name
-		columns[index] = column.name + " " + column.typeName
-	}
-	return strings.Join(columns, ", "), strings.Join(names, ", ")
-}()
-
-const meaningArmOrder = "a.id"
-
-func meaningArmsBoundSQL(p meaningVectorParams, gate int, arms []*meaningVectorArmKind) string {
-	columns := append([]string{searchParam(gate) + "::boolean as current"}, meaningVectorReachColumns(p)...)
-	bound := "meaning_vector_graphs as materialized (\n  select " + strings.Join(columns, ",\n         ") + "\n),\n"
-	for index, arm := range arms {
-		bound += arm.name + " as (\n  select * from jsonb_to_recordset(" + searchParam(gate+1+index) + "::jsonb) as a(" + meaningArmColumns + ")\n),\n"
-	}
-	return bound
-}
-
-func (s *Server) beginMeaningSearch(ctx context.Context, parameters SearchParameters, bound time.Duration, beside bool) (pgx.Tx, string, error) {
-	tx, err := s.BeginMeaningRead(ctx, parameters, bound)
-	if err != nil || !beside {
-		return tx, "", err
-	}
-	var snapshot string
-	if err = tx.QueryRow(ctx, cmp.Or(s.MeaningArmsExport, meaningArmsExportSQL)).Scan(&snapshot); err == nil {
-		return tx, snapshot, nil
-	}
-	_ = tx.Rollback(context.WithoutCancel(ctx))
-	if ctx.Err() == nil {
-		slog.WarnContext(ctx, meaningArmsExportFailedLine, "error", err, "search_key", parameters.LogKey)
-	}
-	tx, err = s.BeginMeaningRead(ctx, parameters, bound)
-	return tx, "", err
-}
 
 var errNoQueryVector = errors.New("the query embedding answered no vector")
 
@@ -178,7 +73,6 @@ type meaningRow struct {
 	Project  *string `json:"meaning_project"`
 	Distance float64 `json:"meaning_distance"`
 	project  string
-	raw      json.RawMessage
 }
 
 type meaningArmRows struct {
@@ -214,7 +108,6 @@ type meaningQueue struct {
 	arms         []*meaningVectorArmKind
 	window       searchWindow
 	form         searchProjectScope
-	cutItems     map[*meaningVectorArmKind]*[meaningCandidatesItem + 1]meaningItemStatement
 	readProjects []string
 	fillUnread   bool
 	onePro       bool
@@ -262,37 +155,16 @@ func meaningQueueArms(parameters SearchParameters, armsRun bool) []*meaningVecto
 	}
 	var arms []*meaningVectorArmKind
 	for _, arm := range meaningVectorArmKinds {
-		if arm.rankedIn(parameters.Kinds) && (parameters.Versions == nil || !slices.Contains(meaningVectorFormArms, arm)) {
+		if arm.rankedIn(parameters.Kinds) {
 			arms = append(arms, arm)
 		}
 	}
 	return arms
 }
 
-func (s *Server) meaningHelperMarks(ctx context.Context, parameters SearchParameters) []context.Context {
-	count := meaningQueueHelpers
-	switch {
-	case s.MeaningArmsInline:
-		count = 0
-	case s.MeaningQueueHelpers != 0:
-		count = max(s.MeaningQueueHelpers, 0)
-	case parameters.Project != "":
-		count = meaningQueueOneProjectHelpers
-	}
-	var marks []context.Context
-	for range count {
-		mark, err := poolguard.ForConcurrentRead(ctx)
-		if err != nil {
-			break
-		}
-		marks = append(marks, mark)
-	}
-	return marks
-}
-
-func (s *Server) newMeaningQueue(parameters SearchParameters, arms []*meaningVectorArmKind, readProjects []string, deadline time.Time, identity string, cutItems map[*meaningVectorArmKind]*[meaningCandidatesItem + 1]meaningItemStatement) *meaningQueue {
+func (s *Server) newMeaningQueue(parameters SearchParameters, arms []*meaningVectorArmKind, readProjects []string, deadline time.Time, identity string) *meaningQueue {
 	q := &meaningQueue{
-		s: s.Server, parameters: parameters, arms: arms, cutItems: cutItems,
+		s: s.Server, parameters: parameters, arms: arms,
 		window: searchSince, form: parameters.projectScope(),
 		readProjects: readProjects,
 		onePro:       parameters.Project != "", deadline: deadline, clock: parameters.boundClock(), identity: identity,
@@ -303,17 +175,6 @@ func (s *Server) newMeaningQueue(parameters SearchParameters, arms []*meaningVec
 	}
 	q.changed = sync.NewCond(&q.mu)
 	return q
-}
-
-func (q *meaningQueue) startHelpers(marks []context.Context, snapshot string, embedding *QueryEmbedding) {
-	q.mu.Lock()
-	q.opening = len(marks)
-	q.mu.Unlock()
-	for _, mark := range marks {
-		ctx, cancel := context.WithCancel(mark)
-		q.cancels = append(q.cancels, cancel)
-		q.wait.Go(func() { q.helper(ctx, snapshot, embedding) })
-	}
 }
 
 func (q *meaningQueue) stop() {
@@ -355,178 +216,6 @@ func (q *meaningQueue) setVector(ctx context.Context, vector []float32) {
 	}
 }
 
-func (q *meaningQueue) helper(ctx context.Context, snapshot string, embedding *QueryEmbedding) {
-	role, number, conn, release, ok := q.claim(ctx, snapshot, embedding)
-	if !ok {
-		return
-	}
-	defer func() { q.released(role, release()) }()
-	defer q.leave(role)
-	if role == meaningFirstHelper {
-		read, err := q.readReach(ctx, conn, meaningFirstHelper)
-		if err != nil {
-			q.mu.Lock()
-			q.ending, q.readerFailed = true, true
-			q.changed.Broadcast()
-			q.mu.Unlock()
-			return
-		}
-		q.build(read, false)
-	} else if !q.awaitBuilt() {
-		return
-	}
-	_ = q.serve(ctx, conn, &meaningConnState{conn: number, role: role})
-}
-
-func (q *meaningQueue) claim(ctx context.Context, snapshot string, embedding *QueryEmbedding) (core.MeaningRole, int, pgx.Tx, func() error, bool) {
-	defer func() {
-		q.mu.Lock()
-		q.opening--
-		q.changed.Broadcast()
-		q.mu.Unlock()
-	}()
-	vector, err := embedding.vectorFor(ctx)
-	if err != nil {
-		return 0, 0, nil, nil, false
-	}
-	q.setVector(ctx, vector)
-	closed := func() bool { return q.ending || q.fatal != nil || (q.readerSet && q.reader == meaningConn0) }
-	q.mu.Lock()
-	shut := closed()
-	if !shut {
-		q.asked++
-	}
-	q.mu.Unlock()
-	if shut {
-		return 0, 0, nil, nil, false
-	}
-	conn, release, err := q.openHelper(ctx, snapshot)
-	if err != nil {
-		return 0, 0, nil, nil, false
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.opened++
-	if closed() {
-		_ = release()
-		return 0, 0, nil, nil, false
-	}
-	q.held++
-	if !q.readerSet {
-		q.readerSet, q.reader, q.firstHeld = true, meaningFirstHelper, true
-		return meaningFirstHelper, q.opened, conn, release, true
-	}
-	return meaningOtherHelper, q.opened, conn, release, true
-}
-
-func (q *meaningQueue) openHelper(ctx context.Context, snapshot string) (pgx.Tx, func() error, error) {
-	left := q.timeLeft()
-	settings := append(searchScanSettings(searchMeaningScan, left), meaningArmsLockTimeout, store.AllowIdleSetting(left))
-	wait := cmp.Or(q.s.MeaningArmsAcquire, meaningArmsAcquireWait)
-	opening := q.clock.Now()
-	tx, err := q.importSnapshot(ctx, wait, snapshot, settings)
-	if err != nil {
-		return nil, nil, err
-	}
-	return tx, q.timingRelease(opening, func() error { return tx.Rollback(context.WithoutCancel(ctx)) }), nil
-}
-
-func (q *meaningQueue) importSnapshot(ctx context.Context, wait time.Duration, snapshot string, settings []string) (pgx.Tx, error) {
-	pool := q.s.Deps.Store.Pool
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		return asof.BeginImport(ctx, pool, wait, snapshot, settings...)
-	}
-	behind := strings.Join(settings, "; ")
-	if q.s.BeforeMeaningArmsOpen != nil {
-		snapshot, behind = q.s.BeforeMeaningArmsOpen(snapshot, behind)
-	}
-	return pool.ImportSnapshotWithin(ctx, wait, snapshot, behind)
-}
-
-func (q *meaningQueue) timingHold(from time.Time, release func()) func() {
-	return func() {
-		release()
-		q.helpersHeld.Add(int64(q.clock.Now().Sub(from)))
-	}
-}
-
-func (q *meaningQueue) timingRelease(from time.Time, release func() error) func() error {
-	var err error
-	timed := q.timingHold(from, func() { err = release() })
-	return func() error {
-		timed()
-		return err
-	}
-}
-
-func (q *meaningQueue) leave(role core.MeaningRole) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.held--
-	if role == meaningFirstHelper {
-		q.firstHeld = false
-		q.conn0Own = append(q.conn0Own, q.firstOwn...)
-		q.firstOwn = nil
-		if !q.idle() {
-			q.ending = true
-		}
-	}
-	q.changed.Broadcast()
-}
-
-func (q *meaningQueue) released(role core.MeaningRole, err error) {
-	if role != meaningFirstHelper {
-		return
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.readerReleased, q.readerKept = true, err == nil && !q.ending
-	q.changed.Broadcast()
-}
-
-func (q *meaningQueue) readerLost() bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.cutItems != nil || q.reader != meaningFirstHelper {
-		return false
-	}
-	for !q.readerReleased {
-		q.changed.Wait()
-	}
-	return !q.readerKept
-}
-
-func (q *meaningQueue) markMoved(ctx context.Context, tx pgx.Tx) {
-	if !q.readerLost() {
-		return
-	}
-	var moved bool
-	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(q.timeLeft())+"; "+meaningArmsLockTimeout)
-	if err == nil {
-		batch := meaningQueueLocks(q.readProjects, nil)
-		batch.Queue(store.MeaningVectorsMovedSQL, q.readProjects).QueryRow(func(row pgx.Row) error { return row.Scan(&moved) })
-		err = tx.SendBatch(ctx, batch).Close()
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	switch {
-	case err != nil:
-		slog.WarnContext(ctx, core.MeaningVectorsMovedFailedLine, "error", err, "search_key", q.parameters.LogKey)
-		q.causes = append(q.causes, SearchCauseReachFailed)
-	case moved:
-		q.causes = append(q.causes, SearchCauseGraphMissing)
-	}
-}
-
-func (q *meaningQueue) awaitBuilt() bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	for !q.built && !q.ending && q.fatal == nil {
-		q.changed.Wait()
-	}
-	return q.built && !q.ending && q.fatal == nil
-}
-
 func meaningQueueLocks(projects, relations []string) *pgx.Batch {
 	batch := &pgx.Batch{}
 	batch.Queue(meaningVectorLocksSQL, projects)
@@ -537,176 +226,15 @@ func meaningQueueLocks(projects, relations []string) *pgx.Batch {
 }
 
 func (q *meaningQueue) lockRelations() []string {
-	relations := []string{"embeddings", "graph_nodes"}
+	relations := []string{"embedding_queue", "embeddings", "graph_nodes"}
 	for _, arm := range q.arms {
 		relations = append(relations, arm.relations...)
 	}
-	if q.cutItems != nil {
-		relations = append(relations, searchAsOfItemRelations...)
-	}
-	if q.filteredSearch() {
+	if q.parameters.filtered() {
 		relations = append(relations, "search_items")
 	}
 	slices.Sort(relations)
 	return slices.Compact(relations)
-}
-
-func (q *meaningQueue) readReach(ctx context.Context, tx pgx.Tx, role core.MeaningRole) ([]meaningSlice, error) {
-	if q.fillUnread {
-		return nil, errMeaningFillUnread
-	}
-	reading := tx
-	if role == meaningConn0 {
-		savepoint, err := tx.Begin(ctx)
-		if err != nil {
-			return nil, err
-		}
-		reading = savepoint
-	}
-	_, err := reading.Exec(ctx, store.StatementTimeoutSetting(q.timeLeft()))
-	if err == nil {
-		err = reading.SendBatch(ctx, meaningQueueLocks(q.readProjects, q.lockRelations())).Close()
-	}
-	if err == nil && role == meaningFirstHelper && q.s.AfterMeaningQueueLocks != nil {
-		q.s.AfterMeaningQueueLocks(ctx)
-	}
-	var read []meaningSlice
-	if err == nil {
-		read, err = Of(q.s).readMeaningSlices(ctx, reading, q.arms, q.readProjects)
-	}
-	if role == meaningConn0 {
-		if err == nil {
-			err = reading.Commit(ctx)
-		} else if undo := store.RollbackAndRelease(ctx, reading); undo != nil {
-			return nil, undo
-		}
-	}
-	return read, err
-}
-
-func (q *meaningQueue) build(read []meaningSlice, failed bool) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.built = true
-	if failed {
-		q.causes = append(q.causes, SearchCauseReachFailed)
-	}
-	filtered := q.filteredSearch()
-	passes := map[*meaningVectorArmKind]*meaningFilteredPassState{}
-	exact := map[*meaningVectorArmKind][]meaningSlice{}
-	for _, slice := range read {
-		if slice.reach.State == store.MeaningReachMoving && q.cutItems == nil {
-			q.causes = append(q.causes, SearchCauseGraphMissing)
-		}
-		if filtered && meaningFilteredArm(slice.arm) && slice.reach.State != store.MeaningReachExact {
-			pass := passes[slice.arm]
-			if pass == nil {
-				pass = &meaningFilteredPassState{graph: slice.arm.graph.Key, budget: Of(q.s).meaningFilteredBudgetOf(slice.arm),
-					slices: map[string]*meaningFilteredSlice{}}
-				passes[slice.arm] = pass
-			}
-			pass.slices[slice.project] = &meaningFilteredSlice{pass: pass, reach: slice.reach}
-			continue
-		}
-		switch {
-		case slice.reach.State == store.MeaningReachExact:
-			exact[slice.arm] = append(exact[slice.arm], slice)
-		case filtered:
-			q.queue(&meaningItem{kind: meaningKeptItem, arm: slice.arm, project: slice.project, copies: slice.reach.Copies, whole: slice})
-		default:
-			q.queueWhole(slice)
-		}
-	}
-	for _, arm := range q.arms {
-		for _, item := range meaningExactItems(exact[arm], int64(Of(q.s).meaningGraphKindOf(arm).ExactBound)) {
-			q.queue(item)
-		}
-	}
-	if len(passes) > 0 {
-		q.filteredPlace = Of(q.s).MeaningSearchSlots().TryFilteredPlace()
-	}
-	for _, arm := range q.arms {
-		switch pass := passes[arm]; {
-		case pass == nil:
-		case q.filteredPlace:
-			q.filteredPasses = append(q.filteredPasses, pass)
-			q.queue(&meaningItem{kind: meaningPassItem, arm: arm, pass: pass})
-		default:
-			q.queueFirstSearches(arm, pass)
-		}
-	}
-	q.changed.Broadcast()
-}
-
-func (q *meaningQueue) queueWhole(slice meaningSlice) {
-	item := &meaningItem{arm: slice.arm, project: slice.project, copies: slice.reach.Copies}
-	switch slice.reach.State {
-	case store.MeaningReachWalked:
-		item.kind = meaningWalkItem
-	case store.MeaningReachCold:
-		if !slice.arm.exactWhenUnwalkable {
-			q.causes = append(q.causes, SearchCauseGraphCold)
-			return
-		}
-		item.kind, item.cold = meaningWalkItem, true
-	case store.MeaningReachMoving:
-		if !slice.arm.exactWhenUnwalkable && slice.reach.Copies > int64(Of(q.s).meaningGraphKindOf(slice.arm).ExactBound) {
-			return
-		}
-		item.kind = meaningExactItem
-	default:
-		if !slice.arm.exactWhenUnwalkable || q.s.MeaningMissingLeftOut {
-			q.causes = append(q.causes, SearchCauseGraphMissing)
-			return
-		}
-		item.kind = meaningExactItem
-	}
-	q.queue(item)
-}
-
-func (item *meaningItem) reads() []string {
-	if item.projects == nil && item.project != "" {
-		return []string{item.project}
-	}
-	return item.projects
-}
-
-func meaningExactItems(slicesRead []meaningSlice, bound int64) []*meaningItem {
-	largest := slices.SortedStableFunc(slices.Values(slicesRead), func(a, b meaningSlice) int { return cmp.Compare(b.reach.Copies, a.reach.Copies) })
-	var items []*meaningItem
-	for _, slice := range largest {
-		at := slices.IndexFunc(items, func(item *meaningItem) bool { return item.copies+slice.reach.Copies <= bound })
-		if at < 0 {
-			at = len(items)
-			items = append(items, &meaningItem{kind: meaningExactItem, arm: slice.arm})
-		}
-		items[at].projects = append(items[at].projects, slice.project)
-		items[at].copies += slice.reach.Copies
-	}
-	return items
-}
-
-func (q *meaningQueue) queue(item *meaningItem) {
-	item.cost = q.cost(item)
-	at, _ := slices.BinarySearchFunc(q.shared, item.cost, func(queued *meaningItem, cost float64) int {
-		if queued.cost >= cost {
-			return -1
-		}
-		return 1
-	})
-	q.shared = slices.Insert(q.shared, at, item)
-}
-
-func (q *meaningQueue) cost(item *meaningItem) float64 {
-	switch {
-	case item.kind == meaningCandidatesItem, item.kind == meaningKeptItem, !item.arm.exactWhenUnwalkable:
-		return math.MaxFloat64
-	case item.kind == meaningWalkItem && item.arm.graph.Key == "message":
-		return meaningMessageWalkCost
-	case item.kind == meaningWalkItem:
-		return meaningWalkCost
-	}
-	return float64(item.copies) / 1000 * meaningExactCostPer1000
 }
 
 func (q *meaningQueue) join(ctx context.Context, tx pgx.Tx, vector []float32) error {
@@ -835,117 +363,6 @@ func (q *meaningQueue) pick(role core.MeaningRole) *meaningItem {
 	return take(&q.shared)
 }
 
-func (q *meaningQueue) timeLeft() time.Duration {
-	return q.deadline.Sub(q.clock.Now())
-}
-
-func (q *meaningQueue) share() time.Duration {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.shareLocked(q.clock.Now())
-}
-
-func (q *meaningQueue) shareLocked(now time.Time) time.Duration {
-	left := q.deadline.Sub(now)
-	waiting := len(q.shared) + len(q.firstOwn) + len(q.conn0Own) + 1
-	takers := max(q.takers, 1)
-	reserve := cmp.Or(q.s.MeaningShareReserve, meaningShareReserve)
-	return min((left-reserve)/time.Duration((waiting+takers-1)/takers), left)
-}
-
-func (q *meaningQueue) coldTimeSpent(now time.Time) time.Duration {
-	if q.coldRunning > 0 {
-		return q.coldSpent + now.Sub(q.coldFrom)
-	}
-	return q.coldSpent
-}
-
-func (q *meaningQueue) countCold(walks int) {
-	now := q.clock.Now()
-	q.coldSpent, q.coldFrom = q.coldTimeSpent(now), now
-	q.coldRunning += walks
-}
-
-func (q *meaningQueue) coldTimeout() (time.Duration, bool) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	now := q.clock.Now()
-	if q.s.MeaningColdUnderTimeLeft {
-		left := q.deadline.Sub(now)
-		return left, left > 0
-	}
-	timeout := q.shareLocked(now)
-	if budget := cmp.Or(q.s.MeaningColdBudget, meaningColdBudget); budget > 0 {
-		timeout = min(timeout, budget-q.coldTimeSpent(now))
-	}
-	return timeout, timeout > 0
-}
-
-func (q *meaningQueue) walkDepth(arm *meaningVectorArmKind) int {
-	kind := Of(q.s).meaningGraphKindOf(arm)
-	if q.onePro {
-		return kind.OneProjectDepth
-	}
-	return kind.L
-}
-
-func (q *meaningQueue) mergeDepth(arm *meaningVectorArmKind) int {
-	kind := Of(q.s).meaningGraphKindOf(arm)
-	if q.onePro {
-		return kind.OneProjectDepth
-	}
-	return kind.D
-}
-
-func (q *meaningQueue) walkSearch(arm *meaningVectorArmKind) string {
-	return strconv.Itoa(min(q.walkDepth(arm), meaningWalkSearchTop))
-}
-
-const meaningWalkSearchTop = 1000
-
-const meaningWalkSearchRestored = "400"
-
-func (q *meaningQueue) statement(item *meaningItem) meaningItemStatement {
-	if item.kind == meaningPassItem || item.kind == meaningCodeItem || item.kind == meaningKeptItem {
-		return meaningFilteredSQL(item.arm, item.kind, q.window, q.form, meaningFiltersOf(q.parameters))
-	}
-	if q.cutItems != nil {
-		return q.cutItems[item.arm][item.kind]
-	}
-	return meaningItemSQL(item.arm, item.kind, q.window, q.form)
-}
-
-func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meaningItem) []any {
-	q.mu.Lock()
-	arguments := slices.Clone(q.arguments)
-	vector := q.vector
-	q.mu.Unlock()
-	switch item.kind {
-	case meaningWalkItem:
-		arguments = append(arguments, item.project, meaningWalkVector(item.arm.graph, vector), q.walkDepth(item.arm))
-	case meaningExactItem:
-		arguments = append(arguments, item.reads())
-	case meaningShortItem:
-		arguments = append(arguments, item.reads(), item.walked)
-	case meaningCandidatesItem:
-		arguments = append(arguments, item.own...)
-	case meaningPassItem:
-		arguments = append(arguments, item.pass.projects(), item.pass.budget.PassRows,
-			max(item.pass.budget.ExactWindows, int64(q.walkDepth(item.arm))))
-	case meaningCodeItem:
-		arguments = append(arguments, item.project, meaningWalkVector(item.arm.graph, vector),
-			slices.Sorted(maps.Keys(item.filtered.counted)), q.walkDepth(item.arm))
-	case meaningKeptItem:
-		arguments = append(arguments, item.project, core.MeaningWalkBreakEvenVectors(q.walkDepth(item.arm), item.copies))
-	}
-	for _, unread := range statement.unread {
-		if unread <= len(arguments) {
-			arguments[unread-1] = nil
-		}
-	}
-	return arguments
-}
-
 func (q *meaningQueue) runItem(ctx context.Context, tx pgx.Tx, state *meaningConnState, item *meaningItem) (meaningItemAnswer, error) {
 	var extra []string
 	path := item.filteredPath()
@@ -1002,10 +419,12 @@ func (q *meaningQueue) runItem(ctx context.Context, tx pgx.Tx, state *meaningCon
 		settings = append(settings, core.MeaningSetting{Name: "hnsw.ef_search", Value: q.walkSearch(item.arm), Restore: meaningWalkSearchRestored}, core.MeaningSetting{Name: "enable_sort", Value: "off", Restore: "on"})
 		settings = append(settings, q.s.MeaningWalkSettings...)
 		if item.filtered != nil {
-			settings = append(settings, core.MeaningSetting{Name: "hnsw.max_scan_tuples", Value: strconv.Itoa(item.arm.graph.FilteredScanTuples), Restore: strconv.Itoa(core.MeaningScanTuples)})
+			settings = append(settings, core.MeaningSetting{Name: "hnsw.max_scan_tuples", Value: strconv.Itoa(item.arm.graph.FilteredScanTuples), Restore: strconv.Itoa(MeaningScanTuples)})
 		}
-	case meaningKeptItem, meaningPassItem:
+	case meaningKeptItem:
 		settings = meaningListSettings
+	case meaningPassItem:
+		settings = meaningPassSettings
 	}
 	for _, setting := range settings {
 		store.QueueLocalSetting(batch, setting.Name, setting.Value)
@@ -1145,236 +564,6 @@ func (q *meaningQueue) settle(ctx context.Context, role core.MeaningRole, item *
 	}
 	q.conn0Own = append(q.conn0Own, item)
 	return !answer.rolledBack || role == meaningOtherHelper
-}
-
-func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error {
-	if item.kind == meaningPassItem {
-		return q.recordPass(item, answer)
-	}
-	var objects []json.RawMessage
-	if err := json.Unmarshal([]byte(answer.rows), &objects); err != nil {
-		return fmt.Errorf("read the rows of a meaning %s item: %w", meaningItemMarker[item.kind], err)
-	}
-	rows := q.rows[item.arm]
-	if rows == nil {
-		rows = &meaningArmRows{walks: map[string][]meaningRow{}}
-		q.rows[item.arm] = rows
-	}
-	if item.kind == meaningCandidatesItem {
-		rows.answer = answer.rows
-		return nil
-	}
-	read := make([]meaningRow, len(objects))
-	for index, object := range objects {
-		if err := json.Unmarshal(object, &read[index]); err != nil {
-			return fmt.Errorf("read a row of a meaning %s item: %w", meaningItemMarker[item.kind], err)
-		}
-		read[index].raw, read[index].project = object, item.project
-		if read[index].Project != nil {
-			read[index].project = *read[index].Project
-		}
-	}
-	switch item.kind {
-	case meaningWalkItem:
-		if !answer.flag || !answer.held {
-			if !item.arm.exactWhenUnwalkable {
-				q.causes = append(q.causes, SearchCauseGraphHeld)
-				return nil
-			}
-			q.queue(&meaningItem{kind: meaningExactItem, arm: item.arm, project: item.project, copies: item.copies})
-			return nil
-		}
-		rows.walks[item.project] = read
-		if item.filtered != nil && q.markFiltered(item, read) {
-			q.causes = append(q.causes, SearchCauseFilterBudget)
-			rows.marked = append(rows.marked, item.project)
-		}
-		if item.arm.exactWhenShort && len(read) < q.walkDepth(item.arm) {
-			q.queue(&meaningItem{kind: meaningShortItem, arm: item.arm, project: item.project, copies: item.copies, walked: len(read)})
-		}
-	case meaningShortItem:
-		if answer.flag {
-			delete(rows.walks, item.project)
-			rows.exact = append(rows.exact, read...)
-			rows.exactProjects = append(rows.exactProjects, item.project)
-		}
-	case meaningExactItem:
-		rows.exact = append(rows.exact, read...)
-		rows.exactProjects = append(rows.exactProjects, item.reads()...)
-	case meaningCodeItem:
-		rows.walks[item.project] = read
-	case meaningKeptItem:
-		outcome := meaningKeptOutcome(answer)
-		if outcome == core.MeaningFilteredComplete {
-			rows.exact = append(rows.exact, read...)
-			rows.exactProjects = append(rows.exactProjects, item.project)
-		}
-		q.endKept(item, outcome, answer.elapsed)
-	}
-	return nil
-}
-
-func meaningRowOrder(a, b meaningRow) int {
-	return cmp.Or(cmp.Compare(a.Distance, b.Distance), cmp.Compare(a.project, b.project), cmp.Compare(a.ID, b.ID))
-}
-
-func (q *meaningQueue) merge() {
-	q.merged = true
-	q.mergedAt = q.clock.Now()
-	for _, arm := range q.arms {
-		rows := q.rows[arm]
-		if rows == nil {
-			continue
-		}
-		exact := slices.Clone(rows.exact)
-		slices.SortFunc(exact, meaningRowOrder)
-		exact = meaningRowsOnce(exact, nil)
-		exact = exact[:min(len(exact), searchWindowCandidates)]
-		var walk []meaningRow
-		for _, walked := range rows.walks {
-			walk = append(walk, walked...)
-		}
-		slices.SortFunc(walk, meaningRowOrder)
-		walk = meaningRowsOnce(walk, rows.exact)
-		walk = walk[:min(len(walk), q.mergeDepth(arm))]
-		if len(walk)+len(exact) == 0 {
-			continue
-		}
-		q.queue(&meaningItem{kind: meaningCandidatesItem, arm: arm, own: q.candidateArguments(walk, exact)})
-	}
-}
-
-func meaningRowsOnce(rows, taken []meaningRow) []meaningRow {
-	seen := map[string]bool{}
-	for _, row := range taken {
-		seen[row.ID] = true
-	}
-	return slices.DeleteFunc(slices.Clone(rows), func(row meaningRow) bool {
-		duplicate := seen[row.ID]
-		seen[row.ID] = true
-		return duplicate
-	})
-}
-
-func (q *meaningQueue) candidateArguments(walk, exact []meaningRow) []any {
-	if q.cutItems != nil {
-		return []any{meaningRawRows(walk), meaningRawRows(exact)}
-	}
-	walkProjects, walkIDs, walkOwners := make([]string, len(walk)), make([]string, len(walk)), make([]string, len(walk))
-	for index, row := range walk {
-		walkProjects[index], walkIDs[index], walkOwners[index] = row.project, row.ID, row.Owner
-	}
-	projects := slices.Compact(slices.Sorted(slices.Values(walkProjects)))
-	exactProjects, exactIDs, exactOwners := make([]string, len(exact)), make([]string, len(exact)), make([]string, len(exact))
-	distances := make([]float64, len(exact))
-	for index, row := range exact {
-		exactProjects[index], exactIDs[index], exactOwners[index], distances[index] = row.project, row.ID, row.Owner, row.Distance
-	}
-	return []any{walkProjects, walkIDs, walkOwners, append([]string{}, projects...), exactProjects, exactIDs, exactOwners, distances}
-}
-
-func meaningRawRows(rows []meaningRow) string {
-	raw := make([]json.RawMessage, len(rows))
-	for index, row := range rows {
-		raw[index] = row.raw
-	}
-	encoded, _ := json.Marshal(raw)
-	return string(encoded)
-}
-
-func (q *meaningQueue) answers(arms []*meaningVectorArmKind) []any {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	answers := make([]any, len(arms))
-	for index, arm := range arms {
-		answers[index] = "[]"
-		if rows := q.rows[arm]; rows != nil && rows.answer != "" {
-			answers[index] = rows.answer
-		}
-	}
-	return answers
-}
-
-func (q *meaningQueue) reach() meaningVectorReach {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	reach := meaningVectorReach{walked: map[int][]string{}, exact: map[int][]string{}}
-	for arm, rows := range q.rows {
-		for _, project := range slices.Sorted(maps.Keys(rows.walks)) {
-			if !slices.Contains(rows.marked, project) {
-				reach.walked[arm.search] = append(reach.walked[arm.search], project)
-			}
-		}
-		reach.exact[arm.search] = slices.Compact(slices.Sorted(slices.Values(rows.exactProjects)))
-	}
-	return reach
-}
-
-func (q *meaningQueue) degraded() []string {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return slices.Clone(q.causes)
-}
-
-func (q *meaningQueue) recordColdDrops(trace *SearchTrace) {
-	if trace == nil {
-		return
-	}
-	q.mu.Lock()
-	if q.coldDrops.Count == 0 {
-		q.mu.Unlock()
-		return
-	}
-	dropped := searchColdDrops{Count: q.coldDrops.Count, Sample: slices.Clone(q.coldDrops.Sample)}
-	q.mu.Unlock()
-	trace.steps = append(trace.steps, SearchStep{Name: searchStepColdDropped, Outcome: core.SearchOutcomeTimedOut, Dropped: &dropped})
-}
-
-func (q *meaningQueue) recordFilteredPasses(trace *SearchTrace) {
-	if trace == nil {
-		return
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	for _, pass := range q.filteredPasses {
-		if pass.outcome != 0 {
-			trace.steps = append(trace.steps, SearchStep{Name: searchStepFilteredPass, US: pass.preparation.Microseconds(),
-				Outcome: pass.outcome.String(), Path: pass.graph})
-		}
-	}
-	if q.worstKept.outcome != 0 {
-		trace.steps = append(trace.steps, SearchStep{Name: searchStepFilteredPass, US: q.worstKept.elapsed.Microseconds(),
-			Outcome: q.worstKept.outcome.String(), Path: q.worstKept.graph})
-	}
-}
-
-func (q *meaningQueue) recordRounds(trace *SearchTrace, joined time.Time, outcome string) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	left := q.clock.Now()
-	merged, first := left, outcome
-	if q.merged {
-		merged, first = q.mergedAt, core.SearchOutcomeOK
-		if merged.Before(joined) {
-			merged = joined
-		}
-	}
-	trace.recordPart(searchStepRound1, merged.Sub(joined), first)
-	trace.recordPart(searchStepSlowestWalk, q.slowestWalk, first)
-	trace.recordPart(searchStepSlowestExact, q.slowestExact, first)
-	if q.merged {
-		trace.recordPart(searchStepRound2, left.Sub(merged), outcome)
-	}
-}
-
-func (q *meaningQueue) recordHelpers(trace *SearchTrace, outcome string) {
-	if trace == nil {
-		return
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	trace.steps = append(trace.steps, SearchStep{Name: searchStepHelpers, US: time.Duration(q.helpersHeld.Load()).Microseconds(),
-		Outcome: outcome, Helpers: &searchHelpers{Asked: q.asked, Opened: q.opened}})
 }
 
 var meaningGraphCheckSQL = func() map[string]string {

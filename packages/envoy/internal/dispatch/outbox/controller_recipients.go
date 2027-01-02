@@ -93,11 +93,11 @@ func (d *destinations) addRoutineRole(role, address string) {
 	switch {
 	case isControllerRole(role):
 	case d.roleService:
-		d.addRole(role, "publish route", address)
+		d.addRole(role, "publish route", address, model.RecipientReasonRoute)
 	case d.unread != nil:
 		d.copyErr = d.unread
 	case !d.controllerSession(holderOf(d.roles, role)):
-		d.addRole(role, "publish route", address)
+		d.addRole(role, "publish route", address, model.RecipientReasonRoute)
 	}
 }
 
@@ -155,8 +155,8 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 			return nil
 		}
 		var err error
-		leave, err = readThreadLeave(event, look, d, func() ([]string, error) {
-			return failedMentionsOf(event, look)
+		leave, err = readThreadLeave(event, look, d, func() (mentionOutcomes, error) {
+			return mentionOutcomesOf(event, look)
 		})
 		if err != nil {
 			return err
@@ -217,7 +217,7 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 		}
 		d.addressedReplies[index] = recipient
 		if recipient == addressed || d.addressedController(recipient) {
-			d.addDirectSession(recipient, "publish addressed reply to", recipient, false)
+			d.addDirectSession(recipient, "publish addressed reply to", recipient, model.RecipientReasonAuthor, false)
 		} else {
 			d.lateControllerReplies[index] = lateControllerReply{
 				session:       recipient,
@@ -241,7 +241,7 @@ func (d *destinations) addLateControllerReplies() {
 		if _, selected := d.seen[d.sessionSubject(reply.session)]; selected {
 			continue
 		}
-		dest := d.addDirectSession(reply.session, "publish addressed reply to", reply.session, false)
+		dest := d.addDirectSession(reply.session, "publish addressed reply to", reply.session, model.RecipientReasonAuthor, false)
 		dest.controllerReplySession = reply.session
 		dest.followsThread = reply.followsThread
 	}

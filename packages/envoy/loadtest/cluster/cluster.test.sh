@@ -954,7 +954,7 @@ case $verb in
           done
         fi
         ;;
-      'sh -c seconds=$1; shift'*)
+      'sh -c seconds=$1; '*)
         PATH="$FAKE_DIR/pod-bin:$PATH" "${cmd[@]}"
         exit $?
         ;;
@@ -1609,6 +1609,12 @@ told=""
 while IFS= read -r line; do
   case $line in
     'listen "'*) printf '%s\n' "$line" >>"$FAKE_DIR/listens" ;;
+    'notify "'*)
+      line=${line#*'"'}
+      line=${line%'";'}
+      [ -n "${FAKE_PSQL_DEAF:-}" ] || ! grep -qF "\"$line\"" "$FAKE_DIR/listens" ||
+        printf 'Asynchronous notification "%s" received from server process with PID 9.\n' "$line"
+      ;;
     *began*) echo "began ${FAKE_COUNT_BEGAN:-$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)}" ;;
     *ended*)
       : >"$FAKE_DIR/count-ended"
@@ -1618,7 +1624,7 @@ while IFS= read -r line; do
       echo 1
       [ -z "${FAKE_PSQL_LOST:-}" ] || { : >"$FAKE_DIR/count-ended"; exit 2; }
       [ -n "$told" ] || printf 'Asynchronous notification "%s" with payload "{}" received from server process with PID 9.\n' \
-        dispatch_doc_head dispatch_doc_query dispatch_doc_head
+        dispatch_doc_awareness dispatch_doc_awareness dispatch_doc_awareness
       told=1
       ;;
   esac
@@ -4227,18 +4233,17 @@ odir=$run_dir/steps/od-count
 FAKE_DEALLOC=5 FAKE_DRIVE_HOLD=$fake/count-ended run_cluster open-docs --namespace "$ns" od-count --multiple 1 --warmup 0 --duration 4s --count-notifications
 ((RC == 0)) || fail "open-docs --count-notifications exited $RC"
 [ ! -e "$odir/step-failed.json" ] || fail "the count failed its step: $(<"$odir/step-failed.json")"
-[ "$(wc -l <"$fake/listens")" = 7 ] || fail "the session did not listen on seven channels: $(<"$fake/listens")"
-jq -e '.channels == {dispatch_doc_head: 2, dispatch_doc_changed: 0, dispatch_doc_awareness: 0, dispatch_issue_open_changed: 0,
-    dispatch_doc_removed: 0, dispatch_doc_query: 1, dispatch_doc_answer: 0}
+[ "$(grep -c '"dispatch_' "$fake/listens")" = 1 ] || fail "the session did not listen on the one channel: $(<"$fake/listens")"
+jq -e '.channels == {dispatch_doc_awareness: 3}
   and .total == 3 and .seconds >= 1 and .seconds < 60 and .seconds != 2 and .pg_stat_statements_dealloc == 5 and .pg_stat_activity_calls == 11
   and .pg_stat_activity_statements == [
     {database: "dispatch", calls: 4, query: "select count(*) from pg_stat_activity"},
     {database: "dispatch", calls: 7, query: "select min(backend_xmin) from pg_stat_activity"}]
   and (.began | length) > 0 and (.ended | length) > 0' "$odir/notifications.json" >/dev/null ||
-  fail "notifications.json does not count each channel: $(cat "$odir/notifications.json" 2>/dev/null)"
+  fail "notifications.json does not count the channel: $(cat "$odir/notifications.json" 2>/dev/null)"
 (($(line_of 'pg_stat_statements_reset()') < $(line_of 'sh -c seconds='))) || fail "the statements were not reset before the count"
 jq -e 'length == 3' "$odir/pg-stat-statements.json" >/dev/null || fail "open-docs kept no pg_stat_statements"
-pass "open-docs --count-notifications listens on the seven channels in the Postgres pod and writes a count for each, zeros too, with the statements of that time"
+pass "open-docs --count-notifications listens on the channel in the Postgres pod and writes its count, with the statements of that time"
 
 rm -f -- "$fake/count-ended"
 odir=$run_dir/steps/od-count-late
@@ -4267,6 +4272,13 @@ jq -e '.reasons | map(select(.kind == "open_docs" and (.detail | contains("notif
 [ ! -e "$run_dir/steps/od-lost/notifications.json" ] || fail "a session that ended before its time left a count"
 [[ $RC == 1 ]] || fail "open-docs exited $RC for a count that failed"
 pass "a count whose session ended early is a failure of the step and no count"
+
+rm -f -- "$fake/count-ended"
+FAKE_PSQL_DEAF=1 FAKE_DRIVE_HOLD=$fake/count-ended run_cluster open-docs --namespace "$ns" od-deaf --multiple 1 --warmup 0 --duration 4s --count-notifications
+((RC == 1)) || fail "open-docs exited $RC for a count that heard nothing it sent"
+[ ! -e "$run_dir/steps/od-deaf/notifications.json" ] || fail "a session that heard none of its own notifications left a count"
+grep -qF 'heard 0 of the 2 notifications it sent itself' "$tmp/out" || fail "the count does not say what it did not hear: $(cat "$tmp/out")"
+pass "a count that does not hear its own notifications is a failure of the step and no count"
 
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of the count's run exited $RC"

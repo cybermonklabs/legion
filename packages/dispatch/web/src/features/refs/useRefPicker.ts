@@ -1,14 +1,19 @@
-import { snippetSegments } from "@legion/contracts/dispatch-snippet";
+import type { ArtifactWithTrees, GraphReferences } from "@legion/contracts";
+import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { withoutComments } from "@legion/proof-editor/raw-html";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-
-import { api, apiErrorMessage, isSourceNotFound } from "../../api/client";
+import { apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
-import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
+import { issueProject } from "../../lib/issue-key";
 import { readRecents } from "../search/recents";
-import { searchResultKind, stepActive } from "../search/search-model";
+import {
+  searchResultKind,
+  searchResultProse,
+  searchResultTitle,
+  stepActive,
+} from "../search/search-model";
 import { useTieredSearch } from "../search/useTieredSearch";
 import { useCachedAgentText } from "./AgentName";
 import { useAgentRows } from "./agent-registry";
@@ -40,7 +45,7 @@ import {
   rankPickerRows,
   readTrigger,
 } from "./ref-picker";
-import { agentArtifactsQuery, architectureQuery } from "./reference-target";
+import { agentArtifactsQuery, architectureQuery, referencesOfKindQuery } from "./reference-queries";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -49,8 +54,8 @@ import {
   parseNodeReference,
   shortForm,
 } from "./routes";
-import { cutScope, EMPTY_CUT } from "./task-comments";
-import { excerptSource, textSourceKind, textSourceOf } from "./text-references";
+import { EMPTY_CUT } from "./task-comments";
+import { excerptSource } from "./text-references";
 import { bodyWordsOf } from "./tree-fragment";
 
 export { KEYSTROKE_DEBOUNCE_MS as SEARCH_DEBOUNCE_MS } from "../search/useTieredSearch";
@@ -102,34 +107,18 @@ function oneLine(text: string): string {
 }
 
 function matchedWords(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> {
-  const markdown = snippetSegments(hit.snippet)
-    .map((segment) => segment.text)
-    .join("");
+  const { markdown, source, taskComments } = searchResultProse(hit);
   const tree = hit.snippet_tree;
   const body = hit.kind === "comment" || hit.kind === "message";
   const label = oneLine(
     !body ? markdown : tree === undefined ? withoutComments(markdown) : bodyWordsOf(tree)
   );
-  const issue = hit.owner.kind === "issue" ? hit.owner.key : undefined;
-  const source = textSourceOf(
-    textSourceKind(hit.kind),
-    hit.id,
-    issue,
-    hit.question_document,
-    hit.author?.kind
-  );
   if (tree === undefined) return { label };
-  const taskComments = cutScope(hit.snippet_tree_task_comments ?? []);
   return { label, prose: { markdown, source, taskComments, tree } };
 }
 
 function hitLabel(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> {
-  const named =
-    hit.kind === "issue" && hit.owner.kind === "issue"
-      ? hit.owner.title
-      : hit.kind === "document"
-        ? (hit.artifact?.name ?? (hit.owner.kind === "document" ? hit.owner.name : hit.owner.title))
-        : undefined;
+  const named = searchResultTitle(hit);
   return named === undefined ? matchedWords(hit) : { label: named };
 }
 
@@ -332,8 +321,7 @@ export function useRefPicker({
     door === "parties" &&
     trigger?.inAddress === false &&
     "date".startsWith(query.toLowerCase());
-  const componentProject =
-    project ?? (issueKey === undefined ? undefined : issueKey.slice(0, issueKey.lastIndexOf("-")));
+  const componentProject = project ?? (issueKey === undefined ? undefined : issueProject(issueKey));
   const wordsToFind = query.trim();
   const minimumLength =
     door === "issues" && /^[0-9]$/u.test(wordsToFind) ? 1 : REF_PICKER_QUERY_MIN;
@@ -497,9 +485,8 @@ export function useRefPicker({
   const openedNode = openedParts?.kind === "blocks" ? openedParts.address : undefined;
   const openedSession = openedParts?.kind === "documents" ? openedParts.session : undefined;
   const parts = useQuery({
+    ...referencesOfKindQuery(openedNode, "part_of"),
     enabled: openedNode !== undefined,
-    queryFn: () => api.getReferences(openedNode ?? "", { kind: "part_of" }),
-    queryKey: ["references", "to", openedNode, "part_of"],
   });
   const documents = useQuery({
     ...agentArtifactsQuery(openedSession),

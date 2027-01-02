@@ -1,6 +1,6 @@
 // Package brokercontract assembles the real broker, on a test database of its own, for the tests of
-// a product that calls it (Dispatch's contract and judge tests). They reach the broker through its
-// URL, plain values and its judge's reader and data, never through its store or services.
+// a product that calls it (Dispatch's contract tests) and for those of the broker's own judge. A
+// product reaches the broker through its URL and plain values, never through its store or services.
 package brokercontract
 
 import (

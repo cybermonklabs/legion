@@ -684,7 +684,7 @@ func TestTheHoldsFailurePathAtTheInstance(t *testing.T) {
 	t.Run("a socket that joins an instance whose append the delete refused is closed with the delete's code", func(t *testing.T) {
 		t.Parallel()
 		instance := &roomInstance{}
-		instance.failDeliveryForDelete(errStoreDropped, false)
+		instance.failDeliveryForDelete(errStoreDropped, nil)
 		ctx, cancel := context.WithCancelCause(context.Background())
 		defer cancel(nil)
 		instance.unstoredMu.Lock()
@@ -710,7 +710,7 @@ func TestTheHoldsFailurePathAtTheInstance(t *testing.T) {
 		instance.bindSocketLocked(&schemaAdmission{cancel: closeCapable})
 		instance.bindSocketLocked(&schemaAdmission{cancel: closeEarlier, earlierPage: true})
 		instance.unstoredMu.Unlock()
-		instance.failDeliveryForDelete(errStoreDropped, false)
+		instance.failDeliveryForDelete(errStoreDropped, nil)
 		instance.closeSocketsForStore()
 		for _, socket := range []struct {
 			name string

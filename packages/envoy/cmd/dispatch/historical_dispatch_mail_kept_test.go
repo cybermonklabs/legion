@@ -260,9 +260,7 @@ func TestHistoricalDispatchKeptMailOperator(t *testing.T) {
 		"claimed exact forward":     func(seq uint64) bus.KeptRoleCursor { return bus.KeptRoleCursor{Claiming: seq} },
 		"unconfirmed exact forward": func(seq uint64) bus.KeptRoleCursor { return bus.KeptRoleCursor{ForwardUnconfirmed: seq} },
 		"owed exact forward": func(seq uint64) bus.KeptRoleCursor {
-			return bus.KeptRoleCursor{Progress: &bus.KeptRoleProgress{
-				Through: seq, Owed: []bus.KeptRoleOwedCopy{{Sequence: seq, ForwardUnconfirmed: true}},
-			}}
+			return bus.KeptRoleCursor{Kept: seq, Gaps: []bus.KeptGap{{From: seq, Through: seq, Deferred: true, Unconfirmed: seq}}}
 		},
 	} {
 		t.Run(name+" stays unknown", func(t *testing.T) {

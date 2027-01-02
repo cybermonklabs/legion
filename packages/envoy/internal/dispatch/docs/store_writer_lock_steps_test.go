@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -98,7 +97,6 @@ var (
 )
 
 const (
-	docsStandStatement           = "insert into document_block_versions (artifact_id, version, store_version, windows_owed_at)"
 	docsSettlementFenceStatement = "select 1 from document_block_versions where artifact_id = $1 for no key update"
 	docsNodeStatement            = "insert into graph_nodes ("
 	docsBlockRowStatement        = "insert into document_blocks ("
@@ -120,11 +118,7 @@ func (r *docsWriterRig) tick() docsWriter {
 		name: "indexOwedDocument",
 		steps: []docsStep{
 			r.ownerStep(),
-			{
-				name: "the revision fence", order: docsFenceStep,
-				hold: holdFenceRow, at: docsStandStatement,
-				takes: []docsTableLock{{"document_block_versions", docsRowExclusiveMode}},
-			},
+			settlementFenceStep(),
 			r.docsBlockNodesStep(),
 			r.docsBlockRowsStep("the block nodes"),
 			{
@@ -222,7 +216,7 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 			return docsRun{
 				document: document,
 				made: graphstore.Node{
-					Kind: graphstore.KindComment, ID: comment, Supertag: graphstore.KindComment,
+					Type: graphstore.TypeComment, ID: comment,
 					Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 					MadeAt: createdAt, MadeBy: author, SourceEvent: graphstore.NoEvent,
 				},
@@ -354,7 +348,7 @@ func (r *docsWriterRig) settledAskAndVersion() docsWriter {
 				document: r.askedLive,
 				made:     graphstore.SessionNode(session, asker, at, graphstore.NoEvent),
 				block: graphstore.Node{
-					Kind: refs.BlockNodeKind, ID: r.askedLiveRefKey + "#" + block, Supertag: refs.BlockSupertag,
+					Type: graphstore.TypeBlock, ID: r.askedLiveRefKey + "#" + block,
 					Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 					MadeAt: at, MadeBy: asker, SourceEvent: graphstore.NoEvent,
 				},
@@ -542,14 +536,14 @@ func holdDocsTableWrites(r *docsWriterRig, table string) func(t *testing.T, ctx 
 func holdDocsNewNode(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun) {
 	t.Helper()
 	if err := graphstore.Write(ctx, holder, []graphstore.Node{run.made}, nil); err != nil {
-		t.Fatalf("hold the row of node %s/%s: %v", run.made.Kind, run.made.ID, err)
+		t.Fatalf("hold the row of node %s/%s: %v", run.made.Type.Kind(), run.made.ID, err)
 	}
 }
 
 func holdDocsBlockNode(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun) {
 	t.Helper()
 	if err := graphstore.Write(ctx, holder, []graphstore.Node{run.block}, nil); err != nil {
-		t.Fatalf("hold the row of node %s/%s: %v", run.block.Kind, run.block.ID, err)
+		t.Fatalf("hold the row of node %s/%s: %v", run.block.Type.Kind(), run.block.ID, err)
 	}
 }
 

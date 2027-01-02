@@ -13,7 +13,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -71,12 +72,12 @@ func projectLosses() []projectLoss {
 			return answer
 		}},
 		{name: "a cluster account's named token", listed: one, lost: one, answer: apitest.LiveJobNamedToken},
-		{name: "a full member's named token", listed: one, lost: one, answer: personsToken(lossFullMember, ciphertoken.ProjectScopeNamed)},
-		{name: "a limited member's named token", listed: one, lost: one, answer: personsToken(lossLimitedMember, ciphertoken.ProjectScopeNamed)},
-		{name: "a full member's person token", listed: one, lost: one, answer: personsToken(lossFullMember, ciphertoken.ProjectScopePerson)},
-		{name: "a limited member's person token", listed: one, lost: one, answer: personsToken(lossLimitedMember, ciphertoken.ProjectScopePerson)},
-		{name: "a limited member's person token that keeps a project", listed: two, lost: one, answer: personsToken(lossLimitedMember, ciphertoken.ProjectScopePerson)},
-		{name: "a limited member's person token that lost both its projects", listed: two, lost: two, answer: personsToken(lossLimitedMember, ciphertoken.ProjectScopePerson)},
+		{name: "a full member's named token", listed: one, lost: one, answer: personsToken(lossFullMember, cipheroauth.ProjectScopeNamed)},
+		{name: "a limited member's named token", listed: one, lost: one, answer: personsToken(lossLimitedMember, cipheroauth.ProjectScopeNamed)},
+		{name: "a full member's person token", listed: one, lost: one, answer: personsToken(lossFullMember, cipheroauth.ProjectScopePerson)},
+		{name: "a limited member's person token", listed: one, lost: one, answer: personsToken(lossLimitedMember, cipheroauth.ProjectScopePerson)},
+		{name: "a limited member's person token that keeps a project", listed: two, lost: one, answer: personsToken(lossLimitedMember, cipheroauth.ProjectScopePerson)},
+		{name: "a limited member's person token that lost both its projects", listed: two, lost: two, answer: personsToken(lossLimitedMember, cipheroauth.ProjectScopePerson)},
 	}
 }
 
@@ -345,35 +346,54 @@ func TestAnAccountThatNeverNamedAProjectIsHeldToNoneOnV2(t *testing.T) {
 
 func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1Part1(t *testing.T) {
 	t.Parallel()
-	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV1, 0)
+	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV1)
 }
 
 func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1Part2(t *testing.T) {
 	t.Parallel()
-	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV1, 1)
+	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV1)
 }
 
 func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part1(t *testing.T) {
 	t.Parallel()
-	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2, 0)
+	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2)
 }
 
 func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part2(t *testing.T) {
 	t.Parallel()
-	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2, 1)
+	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2)
 }
 
-// holdAPersonsTokenWithoutAProjectToNone walks every second route from first on: one walk of all of
-// them passes the 60 s that a test may take on CI's runner.
-func holdAPersonsTokenWithoutAProjectToNone(t *testing.T, version core.ApiVersionForTest, first int) {
-	t.Helper()
-	walk := newGateWalk(t, version)
-	half := make([]core.ApiRouteForTest, 0, len(walk.routes)/2+1)
-	for at := first; at < len(walk.routes); at += 2 {
-		half = append(half, walk.routes[at])
+func TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part3(t *testing.T) {
+	t.Parallel()
+	holdAPersonsTokenWithoutAProjectToNone(t, core.ApiV2)
+}
+
+func personsTokenWalkTests(version core.ApiVersionForTest) []func(*testing.T) {
+	if version == core.ApiV1 {
+		return []func(*testing.T){
+			TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1Part1,
+			TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV1Part2,
+		}
 	}
-	walk.routes = half
-	holdATokenWithoutAProjectToNone(t, walk, personsToken(lossFullMember, ciphertoken.ProjectScopeNamed))
+	return []func(*testing.T){
+		TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part1,
+		TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part2,
+		TestAPersonsTokenThatNeverNamedAProjectIsHeldToNoneOnV2Part3,
+	}
+}
+
+func holdAPersonsTokenWithoutAProjectToNone(t *testing.T, version core.ApiVersionForTest) {
+	t.Helper()
+	tests := personsTokenWalkTests(version)
+	part := testPartOf(t, len(tests), tests)
+	walk := newGateWalk(t, version)
+	share := make([]core.ApiRouteForTest, 0, len(walk.routes)/len(tests)+1)
+	for at := part; at < len(walk.routes); at += len(tests) {
+		share = append(share, walk.routes[at])
+	}
+	walk.routes = share
+	holdATokenWithoutAProjectToNone(t, walk, personsToken(lossFullMember, cipheroauth.ProjectScopeNamed))
 }
 
 func holdATokenWithoutAProjectToNone(t *testing.T, walk *gateWalk, token func(jkt string) ciphertoken.Introspection) {

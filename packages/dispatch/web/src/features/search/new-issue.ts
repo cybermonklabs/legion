@@ -1,5 +1,5 @@
+import type { Issue, NewIssueSettings } from "@legion/contracts";
 import { api, type WriteMethod } from "../../api/client";
-import type { Issue, NewIssueSettings } from "../../api/types";
 import type { Attempt, Writes } from "../writes/write-store";
 import { press, type UnconfirmedWrite, unconfirmedWrite } from "./offer";
 

@@ -230,7 +230,7 @@ func newHeldKeptCopies(t *testing.T, role, holder string) *heldKeptCopies {
 	h.cfg.roleKeepDrains = h.guards
 	clk := clocktest.New(time.Now())
 	h.cfg.clock = clocktest.TimeoutsAtGiveUp(t, clk)
-	h.cfg.forwardRole = startRoleForward(h.cfg.client, clk)
+	h.cfg.forwardRole = startRoleForward(h.cfg.client, clk, servesEachRole)
 	h.first = listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-first")
 	h.second = listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-second")
 	var err error

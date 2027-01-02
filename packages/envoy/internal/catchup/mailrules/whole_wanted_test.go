@@ -204,7 +204,7 @@ func TestABothStoreRestoreKeepsEveryBesideALaterLostNumber(t *testing.T) {
 	if lost.Status != "no_list" || !lost.Gap || lost.WholeWanted == nil || !lost.WholeWanted.Every || lost.WholeWanted.Above != facts.Row {
 		t.Fatalf("row loss replaced every: %+v", lost)
 	}
-	facts.WholeWanted = lost.WholeWanted
+	facts.WholeWanted, facts.NotedListLost = lost.WholeWanted, lost.NotedListLost
 	again := ReconcileList(facts)
 	if again.Gap || again.WholeWanted == nil || !again.WholeWanted.Every || again.WholeWanted.Since != 200 {
 		t.Fatalf("row loss repeated or dropped every: %+v", again)

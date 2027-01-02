@@ -1,11 +1,13 @@
 // packages/envoy/internal/cipher/proxy/carried.go
-// The watch of the calls this pod carries: one entry per grant that an open call depends on,
-// which reads that grant once each watch interval on the proxy's own clock (Options.Clock) and
-// checks every call of the grant against that one reading in memory (carryRefusal). A call depends
-// on the grant its connection's password proves, and on the grant it is handled for when that is
-// another grant of the connection's enrollment, so such a call is a member of two entries.
-// broker_airlock_carried_calls counts the open calls, and broker_airlock_carried_grants the
-// entries.
+// The watch of what this pod carries: one entry per grant that an open call depends on, which
+// reads that grant once each watch interval on the proxy's own clock (Options.Clock) and holds
+// every call of the grant to that one reading in memory (carryRefusal). A call is a call to a bound
+// host, a tunnel or a plain forward. It depends on the grant its password proves, and on the grant
+// it is handled for when that is another grant of the connection's enrollment, so such a call is a
+// member of two entries. Where the values this pod holds for a grant are spent by their time alone,
+// the watch checks the grant with no value read, which mints nothing (carriedValues): a value's next
+// token is minted for the next request that needs it, and not for a call that carries one already.
+// broker_airlock_carried_calls counts the open calls, and broker_airlock_carried_grants the entries.
 package proxy
 
 import (
@@ -16,15 +18,46 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
+
+// The times of a carried call. No request is read on it again once it has started, so they are the
+// whole of what ends it with its grant. While the database answers, a call is over at most
+// watchInterval + watchReadBound + closeBound after the end of its grant has committed: eight
+// seconds, which leaves a loss of access two of its ten to reach the broker. The time a request took
+// between its own check and its leaving adds nothing to them (joinLocked, lastLookAfter).
+const (
+	// watchReadBound is how long a reading's connection read and its question on the hold may take,
+	// on the proxy's own clock as the hold's own times are. It is shorter than watchInterval, so the
+	// readings of a grant do not pile up on a database that stalls, and long enough for the hold to
+	// ask Dispatch and then read its kept answer.
+	watchReadBound = 3 * time.Second
+	// lastLookAfter is how long ago the newest check of a grant may have begun when a request leaves
+	// by it: an older one is made again first (lastLook). It is no longer than watchInterval, so
+	// that a request which leaves without a look has its grant's next reading in time (joinLocked).
+	lastLookAfter = watchInterval
+	// closeBound is how long a connection may take to close once its call has been cut. crypto/tls
+	// gives its closing message five seconds, which a command that reads nothing would use up.
+	closeBound = time.Second
+	// lostContact is how long a call goes on after the start of its last good reading. A reading that
+	// fails ends nothing, so that a database failover cuts no stream; but a call whose grant nobody
+	// can read must not run without end. With closeBound it makes ten minutes.
+	lostContact = 10*time.Minute - closeBound
+)
+
+// watchInterval is the longest time from the start of one reading of a grant to the next, whatever
+// became of it: an end that commits just after a reading has read the grant waits this long. Each
+// reading costs the database the reads of one request, so a shorter interval costs every pod
+// more of them for each grant it carries a call of. scripts/revocation-check.sh reads this line.
+const watchInterval = 4 * time.Second
 
 // NewCarriedCalls registers broker_airlock_carried_calls on r, the gauge Options.CarriedCalls
 // takes: how many calls the airlock's proxy carries on this pod now.
 func NewCarriedCalls(r *metrics.Registry) *metrics.Gauge {
 	return r.NewGauge("broker_airlock_carried_calls",
-		"Calls to a bound host that the airlock's proxy carries on this pod now, each held to its grants by the watch until it ends: a WebSocket the proxy joined, a streamed answer, a long poll, and every other call while it runs.")
+		"Calls that the airlock's proxy carries on this pod now, each held to its grants by the watch until it ends: every call to a bound host while it runs, among them a WebSocket the proxy joined, a streamed answer and a long poll, and every tunnel and plain forward to a host no grant binds.")
 }
 
 // NewCarriedGrants registers broker_airlock_carried_grants on r, the gauge Options.CarriedGrants
@@ -37,14 +70,15 @@ func NewCarriedGrants(r *metrics.Registry) *metrics.Gauge {
 // carriedCalls is the watch of every call this pod carries, by the grants the calls depend on.
 // Each grant has one entry (grantWatch) while at least one open call depends on it: the first such
 // call makes the entry, later calls join it, and the last call's end takes it out, with its timer
-// and its gauge count. A call joins before serveBound reads any of its body and leaves as serveBound
-// returns (watchCarried).
+// and its gauge count.
 //
-// seq orders the joins and the reads: each join and each read's start takes the next number, so a
-// reading applies to a call only when the read began after the call joined (readingFor,
-// publishCarried). The call's own request read its grant before the call joined (serveBound), so
-// a reading that began after the join is no older than what admitted the call; one that began
-// before it may be older, and would judge the call on a state its own request had read past.
+// seq orders the joins and the readings: each join and each reading's start takes the next number,
+// so a reading applies to a call only when it began after the call joined. The call's own request
+// read its grant before the call joined (admission), so a reading that began after the join is no
+// older than what admitted the call; one that began before it may be older, and would judge the call
+// on a state its own request had read past.
+//
+// No clock is read and no connection is closed under mu, but timers are armed under it.
 type carriedCalls struct {
 	// calls and grants are Options.CarriedCalls and Options.CarriedGrants, set at each join and
 	// each leave.
@@ -60,138 +94,151 @@ func newCarriedCalls(calls, grants *metrics.Gauge) *carriedCalls {
 	return &carriedCalls{calls: calls, grants: grants, watches: map[string]*grantWatch{}}
 }
 
-// grantWatch is one grant's entry: the calls that depend on it, the timer of its next read, and
-// the last reading it published. Its fields are read and written under carriedCalls.mu, but for
-// grant, placeholder and operator, which are set when the entry is made and never after.
+// grantWatch is one grant's entry: the calls that depend on it, the timer of its next reading, and
+// the newest answer of each part of its readings. Its fields are read and written under
+// carriedCalls.mu, but for grant and placeholder, which are set when the entry is made and never
+// after.
 type grantWatch struct {
 	// grant is the grant's id. placeholder is the placeholder its reads present: the one the call
-	// that made the entry presented for this grant, its connection's password or the placeholder
-	// it is handled by. Every placeholder of a grant is read as the same grant (AirlockConnection),
-	// so the call that made the entry may end while the entry reads on with it. operator is the
-	// person that call was admitted under, whose hold the read asks when the connection read
-	// fails with no answer about the grant.
-	grant, placeholder, operator string
+	// that made the entry presented for this grant, its password or the placeholder it is handled
+	// by. Every placeholder of a grant is read as the same grant (AirlockConnection), so the call
+	// that made the entry may end while the entry reads on with it.
+	grant, placeholder string
+	// operator is the person the grant's session acts for, as the newest connection read names
+	// them: the one a reading asks the hold about while its own connection read has not answered.
+	operator string
 
 	// members is every open call that depends on the grant. carrying is how many of them carry a
-	// value of it, those handled for this grant and not unswapped (connInfo.unswapped): the read
-	// reads the grant's values only while one does.
+	// value of it, those handled for this grant that take one (connInfo.takesValue): a reading reads
+	// the grant's values only while one does.
 	members  map[*carriedCall]struct{}
 	carrying int
 
-	// timer is armed at due, a moment of the entry's grid: one watch interval after the entry was
-	// made, and each interval after it.
+	// timer is armed at due, a moment of the entry's grid: one watch interval after the last one, or
+	// earlier where a call joined whose own check began before the last reading did (joinLocked). The
+	// grid goes on from there.
 	timer clock.Timer
 	due   time.Time
-	// stop ends the context of the entry's reads, which a read in flight when the last call
-	// leaves is ended by. closed is set at that leave: nothing arms the timer or publishes a
-	// reading after it.
+	// stop ends the context of the entry's reads, which a read in flight when the last call leaves
+	// is ended by. closed is set at that leave: nothing arms the timer or publishes an answer after
+	// it.
 	stop   context.CancelFunc
 	closed bool
 
-	// latest is the last reading the entry published, nil before its first read.
-	latest *grantReading
+	// connection and values are the newest answers of the two parts that a later check of a call
+	// reads (carryRefusal), nil before the first one. A part that refuses the grant, and the hold,
+	// leave nothing here: they end the calls at once (refuseCalls). readingValues is whether a read
+	// of the values runs.
+	connection    *connectionAnswer
+	values        *valuesAnswer
+	readingValues bool
 }
 
-// carriedCall is one call the proxy carries: what its check reads (info, chosen), what its line
-// names when the watch ends it (r, id, message), how it is ended (end), and the entries it is a
-// member of. info and chosen are read and written under carriedCalls.mu, since the body of a
-// call can settle its route and its slot after it has joined (settleCarried): the slot of a call
-// whose body names it is "" until then, and no reading ends the call for it before. presented is
-// the entry of the grant its connection's password proves, and handled the entry of the grant it is
-// handled for, which is presented itself when that is the same grant.
+// reading is one moment of an entry's grid, or the look of one request before it leaves
+// (lastLook): its number in the order of joins and readings, and when it started.
+type reading struct {
+	began uint64
+	start time.Time
+}
+
+// connectionAnswer is what the connection read of one reading answered: the grant as it is, paused
+// (pausedRead) or not.
+type connectionAnswer struct {
+	reading
+	grant requests.AirlockConnection
+}
+
+// valuesAnswer is the grant's values as one reading read them.
+type valuesAnswer struct {
+	reading
+	secrets map[string]requests.AirlockSecret
+}
+
+// admission is when each check that let a request in began: the read of the grant its password
+// proves, the read of the grant it is handled for, which is the same one where that is the same
+// grant, and the question on the hold.
+type admission struct{ presented, handled, hold time.Time }
+
+// carriedCall is one call the proxy carries: what its checks read (info, chosen, channel), what its
+// line names when the watch ends it (r, id, message), how it is ended (end), and the entries it is a
+// member of. Its fields are read and written under carriedCalls.mu but for r, id, message, end and
+// admitted, which never change.
 type carriedCall struct {
-	info        connInfo
-	chosen      pair
+	// info and chosen are what the call is handled for. The body of a call can settle its route and
+	// its slot after it has joined (settleCarried): the slot of a call whose body names it is ""
+	// until then, and no reading ends the call for it before.
+	info   connInfo
+	chosen pair
+	// channel is the Slack channel of a limited name's post once the call has settled, and "" for
+	// every other call.
+	channel string
+	// leaving is whether the request may have left for its service (settleCarried): what ends the
+	// call from then on must not tell the command to send it again.
+	leaving     bool
 	r           *http.Request
 	id, message string
 	end         func(*cutCall)
 
+	// presented is the entry of the grant its password proves, and handled the entry of the grant it
+	// is handled for, which is presented itself when that is the same grant.
 	presented, handled *grantWatch
-	// joined is the call's number in the order of joins and reads (carriedCalls.seq). cut is set
-	// once a reading ends the call, and left once the call has returned: either way no later
-	// reading ends it again.
-	joined    uint64
-	cut, left bool
-}
-
-// grantReading is one read of one grant, published to every call that depends on it and never
-// written after. began is its number in the order of joins and reads.
-type grantReading struct {
-	began uint64
-	// grant is what the connection read answered, the zero value when the read failed.
-	grant requests.AirlockConnection
-	// decided is whether the reading decides every call that depends on the grant without the
-	// call's own name and slot, and cut is the end it decides, nil for none: a connection read
-	// that failed ends the calls on a refusal of the grant and otherwise leaves them to the hold
-	// of the person they were admitted under; a read that answered, or paused the grant
-	// (pausedRead), ends them when the hold of the grant's person does, and is not decided.
-	decided bool
-	cut     *cutCall
-	// values is the grant's values, read for the calls that carry one; nil where the read was not
-	// made or failed, and valuesCut is a failed read's end of those calls, nil for a failure that
-	// ends none (carryRead).
-	values    map[string]requests.AirlockSecret
-	valuesCut *cutCall
+	admitted           admission
+	// joined is the call's number in the order of joins and readings (carriedCalls.seq).
+	joined uint64
+	// lost fires when contact with the call's grants has been lost for too long (loseContact), on
+	// its own and not by any reading, so a reading that is stuck holds it up no longer.
+	lost clock.Timer
+	// why is what ended the call, nil while nothing has: it is ended once, however many checks
+	// refuse it. left is set once the call has returned.
+	why  *cutCall
+	left bool
 }
 
 // watchCarried holds one call the proxy carries to the grants it depends on, from now until the
-// call returns, and answers the call, which serveBound has leaveCarried let go. It is the whole
-// of what holds such a call to its grants once it has started: no request is read on it again,
-// and the idle limit bounds nothing on a call whose service keeps sending. presented is what the
-// call's own request read of its connection's grant, and info.grant the grant it is handled for,
-// whose placeholder is info.handledBy when that is another grant. message is the line a cut logs
-// and end is how the call is ended: the cancel of its context, or the cut of a joined connection.
+// call returns, and answers the call, which its handler has leaveCarried let go. presented is what
+// the call's own request read of the grant its password proves, and info.grant the grant it is
+// handled for, whose placeholder is info.handledBy when that is another grant. admitted is when
+// those reads began. message is the line a cut logs and end is how the call is ended: the cancel of
+// its context, or the cut of a joined connection.
 //
 // The call joins the entry of each grant it depends on, and the first call of a grant makes that
-// grant's entry, whose timer is armed one watch interval on. A call is checked at each read of an
-// entry it is a member of that began after it joined, so a call depending on two grants is
-// checked at the reads of both, each against the latest reading of the other, and once more as
-// serveBound settles what it carries the call for (settleCarried).
-func (s *Server) watchCarried(presented requests.AirlockConnection, info connInfo, r *http.Request, chosen pair, id, message string, end func(*cutCall)) *carriedCall {
-	call := &carriedCall{info: info, chosen: chosen, r: r, id: id, message: message, end: end}
+// grant's entry. The call is ended
+//
+//   - at the first reading of either grant that began after it joined and no longer carries it
+//     (watchGrant), or as its request is about to leave (settleCarried); and
+//   - lostContact after the start of the last good reading of either grant (loseContact).
+func (s *Server) watchCarried(presented requests.AirlockConnection, admitted admission, info connInfo, r *http.Request, chosen pair, id, message string, end func(*cutCall)) *carriedCall {
+	call := &carriedCall{info: info, chosen: chosen, admitted: admitted, r: r, id: id, message: message, end: end}
 	now := s.clock.Now()
 	w := s.carried
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.seq++
 	call.joined = w.seq
-	call.presented = s.joinLocked(now, presented.GrantID, info.password, presented.Operator, call)
+	call.presented = s.joinLocked(now, admitted.presented, presented.GrantID, info.password, presented.Operator, call)
 	call.handled = call.presented
 	if info.handledBy != "" {
-		call.handled = s.joinLocked(now, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
+		call.handled = s.joinLocked(now, admitted.handled, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
 	}
-	if info.unswapped == "" {
+	if info.takesValue() {
 		call.handled.carrying++
 	}
+	call.lost = s.clock.AfterFunc(call.lastGood().Add(s.lostContact).Sub(now), func() { s.loseContact(call) })
 	w.open++
 	w.settleLocked()
 	return call
 }
 
-// settleCarried gives a call under the watch the route and the slot that serveBound now carries it
-// for, and answers why its grants no longer carry it for them, nil while they do. A reading
-// published before now was checked without the slot the call's body names, so the call is checked
-// here against the latest readings that apply to it, and ended where they refuse it, rather than at
-// the next interval.
-func (s *Server) settleCarried(call *carriedCall, route, slot string) *cutCall {
-	// Read before the lock is taken, as publishCarried reads it.
-	now := s.clock.Now()
-	w := s.carried
-	w.mu.Lock()
-	call.info.route, call.chosen.slot = route, slot
-	info, chosen := call.info, call.chosen
-	presented, handled := call.presented.readingFor(call), call.handled.readingFor(call)
-	w.mu.Unlock()
-	why := s.carryRefusal(now, info, chosen, presented, handled)
-	if why != nil {
-		s.cutCarried(call, why)
-	}
-	return why
-}
-
 // joinLocked makes call a member of grantID's entry, and makes the entry, its timer and the
-// goroutine of its reads when the grant has none.
-func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator string, call *carriedCall) *grantWatch {
+// goroutine of its readings when the grant has none. checked is when the call's own check of the
+// grant began.
+//
+// An end of the grant that committed since then is found by no reading before the join, which judges
+// no call that joined after it (carriedCalls.seq). So the next reading starts one watch interval
+// after checked at the latest, and is brought forward where it is due later. A check older than that
+// moves nothing: the request does not leave by it (lastLook). One join brings one reading forward at
+// most: a new entry's first, or one that follows a reading which started between checked and the join.
+func (s *Server) joinLocked(now, checked time.Time, grantID, placeholder, operator string, call *carriedCall) *grantWatch {
 	w := s.carried
 	g, ok := w.watches[grantID]
 	if !ok {
@@ -208,19 +255,24 @@ func (s *Server) joinLocked(now time.Time, grantID, placeholder, operator string
 		w.watches[grantID] = g
 		go s.watchGrant(ctx, g)
 	}
+	if first := checked.Add(s.watch); first.Before(g.due) && !first.Before(now) {
+		g.due = first
+		g.timer.ResetAt(first)
+	}
 	g.members[call] = struct{}{}
 	return g
 }
 
 // leaveCarried takes call out of each entry it is a member of. The last call of an entry takes the
-// entry out: its timer is stopped and its context ended here, under the lock its reads publish
-// under, so the entry reads nothing and arms nothing after.
+// entry out: its timer is stopped and its context ended here, under the lock its answers are
+// published under, so the entry reads nothing and arms nothing after.
 func (s *Server) leaveCarried(call *carriedCall) {
 	w := s.carried
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	call.left = true
-	if call.info.unswapped == "" {
+	call.lost.Stop()
+	if call.info.takesValue() {
 		call.handled.carrying--
 	}
 	w.leaveLocked(call.presented, call)
@@ -229,6 +281,19 @@ func (s *Server) leaveCarried(call *carriedCall) {
 	}
 	w.open--
 	w.settleLocked()
+}
+
+// returned takes a request that has returned off both counts of conn in one step: between the two,
+// closeLeft would take a call that was cut for another request and leave the connection open. call is
+// the request in the watch, nil where it never joined.
+func (s *Server) returned(conn *cutConn, call *carriedCall) {
+	w := s.carried
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	conn.requests.Add(-1)
+	if call != nil && call.why != nil {
+		conn.ended--
+	}
 }
 
 func (w *carriedCalls) leaveLocked(g *grantWatch, call *carriedCall) {
@@ -249,192 +314,49 @@ func (w *carriedCalls) settleLocked() {
 	w.calls.Set(int64(w.open))
 }
 
-// watchGrant is the goroutine of one entry's reads, until the entry's last call has left. At each
-// firing of its timer it reads the grant once (readCarried), publishes the reading and checks each
-// call that depends on the grant against it (publishCarried), and arms the timer again at the
-// first moment of its grid after the read's start. A moment that has passed by then fires at once,
-// so a read that is slow, for whatever reason, hides an end of the grant no longer than it lasts.
-// At most one read begins in each interval of the grid: the moments that pass while a read runs,
-// or while this goroutine is not scheduled, are read for once.
-func (s *Server) watchGrant(ctx context.Context, g *grantWatch) {
+// watchGrant is the goroutine of one entry, until the entry's last call has left. At each firing of
+// its timer it arms the timer for the next moment of the grid and starts a reading (readWatched). It
+// waits for no part of it, so a reading that is slow or stuck hides no end that the next one finds.
+// Moments that pass while this goroutine is not scheduled are read for once.
+func (s *Server) watchGrant(watch context.Context, g *grantWatch) {
 	for {
 		select {
-		case <-ctx.Done():
+		case <-watch.Done():
 			return
 		case <-g.timer.C():
 		}
-		start, began, values, open := s.beginCarriedRead(g)
+		start := s.clock.Now()
+		ctx, endReads := s.clock.WithTimeout(watch, watchReadBound)
+		read, operator, open := s.beginWatched(g, start)
 		if !open {
+			endReads()
 			return
 		}
-		reading := s.readCarried(ctx, g.placeholder, g.operator, values)
-		reading.began = began
-		if !s.publishCarried(g, reading, start) {
-			return
-		}
+		go func() {
+			defer endReads()
+			s.readWatched(ctx, watch, g, read, operator)
+		}()
 	}
 }
 
-// beginCarriedRead answers the moment the read of g starts at, its number, whether it reads the
-// grant's values, which it does while a member carries one, and false for an entry that has left.
-func (s *Server) beginCarriedRead(g *grantWatch) (start time.Time, began uint64, values, open bool) {
-	// Read before the lock is taken, as publishCarried reads it.
-	start = s.clock.Now()
+// beginWatched numbers the reading of g that starts at start, arms g's timer for the next one, and
+// answers the person whose hold the reading asks about, and false for an entry that has left.
+func (s *Server) beginWatched(g *grantWatch, start time.Time) (read reading, operator string, open bool) {
 	w := s.carried
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if g.closed {
-		return start, 0, false, false
+		return reading{}, "", false
 	}
 	w.seq++
-	return start, w.seq, g.carrying > 0, true
-}
-
-// readCarried is one read of a grant for the calls that depend on it, presenting placeholder, and
-// it is the one authoritative read of the grant those calls get in its interval: the connection
-// read every request makes for itself (AirlockConnection), the hold of the grant's person, and,
-// when values is set, the grant's values (valuesFor), which answers from what this pod holds
-// unless the live policy version has moved or a name has been reread, so it reads the grant again
-// exactly when a policy change could have ended it - a retag, a raised tier, a narrowed
-// requesters list - which the connection read never sees.
-//
-// Any error of either read that is no refusal of the grant decides no end of a call, with the
-// error logged where grantRefusal logs one, once for the read and not once for each call: a read
-// that failed says nothing about the grant, and a database failover must cut no WebSocket and no
-// stream the airlock carries. Nor is such a read any answer for a request: each request reads its
-// grant for itself. A grant the connection read finds ended leaves this pod's value cache at once
-// (endedRead), as it does at a request's read, by the generation the cache had made as this read
-// began.
-//
-// The hold is read as a request reads it (holdRefusal) but for two things: any answer that holds
-// the person ends the calls, a held answer the broker could not keep among them (hold.HeldUnkept),
-// since that answer still says Dispatch holds them; and of the checks that decide nothing, one
-// whose person's last not-held answer has passed its deadline (hold.DeadlinePassed) ends the calls
-// too, 503 HOLD_UNCHECKABLE in fixed words, since that deadline is the bound the broker serves the
-// person to and a call opened before it must not outlive it. Every other check that decides
-// nothing - Dispatch refusing the broker's own account, an answer the broker can neither ask for
-// nor read - leaves the calls to the checks after it, logged, as a read that failed does. The hold
-// is asked whatever the connection read answers: of the operator that read names, and, when the
-// read fails with no refusal of the grant, of operator, the person the entry's first call was
-// admitted under. A read that fails so is the requests package's project check that cannot ask
-// Dispatch, among others, and that is the outage in which only the hold's kept answer and its
-// deadline still say whether the person may be served, so such a read must not skip them. Every
-// grant of one enrollment acts for the enrollment's one person, so a call depending on two grants
-// is held to that person's hold by either reading.
-//
-// A connection read paused by a requesters group with no fresh read (pausedRead) is the one failed
-// read that is read on from: its refusal is logged as any other's and ends nothing, and the grant
-// that comes with it is checked as a live read's is, its person's hold, its names and, when values
-// is set, its values at their normal due reread (valuesFor). The pause comes from a name of a
-// requester role, the one the connection read checks, and a fresh read that no longer lists the
-// person for another name of the grant, one with no requester role, is a real end that only the
-// values read finds: the values read answers it (requests' AirlockValues, whose end beats a pause)
-// and so ends the calls, where stopping at the pause would carry them on. A values read that finds
-// the grant paused too ends nothing (carryRead), and a request on the connection is still refused
-// 503 by its own read.
-//
-// The reads and the hold check run under a bound of their own, taken as the read starts
-// (grantReads) from watch, the entry's context, which the end of the grant's last call ends: a
-// store that stalls fails that one read with its ERROR line, and the next read follows it at once.
-func (s *Server) readCarried(watch context.Context, placeholder, operator string, values bool) *grantReading {
-	ctx, endRead := s.grantReads(watch)
-	defer endRead()
-	reading := &grantReading{}
-	// A grant the read finds ended leaves this pod's value cache at once, as it does at a
-	// request's read (readConnection).
-	grant, _, err := s.readConnection(ctx, placeholder)
-	if err != nil {
-		// A pause (pausedRead) is logged as every failed read is, ends nothing itself, and reads
-		// on as a live grant does, so the values read below can end the calls.
-		if reading.cut = s.carryRead(ctx, "connection", err); reading.cut != nil || !pausedRead(grant, err) {
-			reading.decided = true
-			if reading.cut == nil {
-				reading.cut = s.carryHold(ctx, operator)
-			}
-			return reading
-		}
-	}
-	reading.grant = grant
-	if reading.cut = s.carryHold(ctx, grant.Operator); reading.cut != nil {
-		reading.decided = true
-		return reading
-	}
-	if values {
-		if reading.values, err = s.valuesFor(ctx, grant); err != nil {
-			reading.valuesCut = s.carryRead(ctx, "values", err)
-		}
-	}
-	return reading
-}
-
-// pausedRead is whether a connection read that failed with err paused its grant rather than refused
-// it: a requests.RequesterGroupUnread that came with the grant it read, as requests'
-// AirlockConnection answers a pause.
-func pausedRead(grant requests.AirlockConnection, err error) bool {
-	var paused requests.RequesterGroupUnread
-	return grant.GrantID != "" && errors.As(err, &paused)
-}
-
-// publishCarried makes reading g's latest, checks each call that depends on g and joined before
-// the read began against it and against the latest reading of the other grant it depends on, ends
-// each call the check refuses (cutCarried), each on a goroutine of its own, so a close that waits on
-// its socket holds no other call's end, and arms g's timer at the grid's first moment after start,
-// when the read began. It answers false for an entry that has left, which publishes nothing.
-func (s *Server) publishCarried(g *grantWatch, reading *grantReading, start time.Time) bool {
-	// Read before the lock is taken, so that a clock that panics leaves no lock held.
-	now := s.clock.Now()
-	type check struct {
-		call               *carriedCall
-		info               connInfo
-		chosen             pair
-		presented, handled *grantReading
-	}
-	w := s.carried
-	w.mu.Lock()
-	if g.closed {
-		w.mu.Unlock()
-		return false
-	}
-	g.latest = reading
-	checks := make([]check, 0, len(g.members))
-	for call := range g.members {
-		if call.joined > reading.began || call.cut {
-			continue
-		}
-		checks = append(checks, check{call, call.info, call.chosen, call.presented.readingFor(call), call.handled.readingFor(call)})
-	}
-	w.mu.Unlock()
-
-	for _, c := range checks {
-		if why := s.carryRefusal(now, c.info, c.chosen, c.presented, c.handled); why != nil {
-			go s.cutCarried(c.call, why)
-		}
-	}
-
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if g.closed {
-		return false
-	}
-	// Counted from the read's start and not from now: a moment that passed while the read ran fires
-	// at once, and the read it starts sees what this one was too early to see.
 	g.due = nextWatch(g.due, start, s.watch)
 	g.timer.ResetAt(g.due)
-	return true
-}
-
-// readingFor is g's latest reading where it began after call joined, and nil where g has not been
-// read since.
-func (g *grantWatch) readingFor(call *carriedCall) *grantReading {
-	if g.latest == nil || g.latest.began < call.joined {
-		return nil
-	}
-	return g.latest
+	return reading{began: w.seq, start: start}, g.operator, true
 }
 
 // nextWatch is the first moment after start on the grid of interval that due is on: due plus one
-// interval, or, where a read due at due started later than that, the grid's first moment after its
-// start, so the interval it started in gets no other read.
+// interval, or, where a reading due at due started later than that, the grid's first moment after
+// its start, so the interval it started in gets no other reading.
 func nextWatch(due, start time.Time, interval time.Duration) time.Time {
 	next := due.Add(interval)
 	if next.After(start) {
@@ -443,20 +365,339 @@ func nextWatch(due, start time.Time, interval time.Duration) time.Time {
 	return due.Add((start.Sub(due)/interval + 1) * interval)
 }
 
-// cutCarried ends call with why, once, however many of its checks refuse it: it logs the call's line
-// and ends it. The end can wait on the call's socket - crypto/tls gives the close_notify of a joined
-// connection five seconds of its own. It stops the call in both directions, so the ServeHTTP it was
-// carried in returns, and the call leaves its entries.
-func (s *Server) cutCarried(call *carriedCall, why *cutCall) {
-	w := s.carried
-	w.mu.Lock()
-	ended := call.cut || call.left
-	call.cut = true
-	info, chosen := call.info, call.chosen
-	w.mu.Unlock()
-	if ended {
+// readWatched is one reading of g for the calls that depend on it: the connection read every
+// request makes for itself (readGrant), the hold of the grant's person (readHold), and, while a call
+// carries one, the grant's values (readValues). Each part publishes its own answer as soon as it has
+// it, and no part waits for another: the connection read and the hold start together, both on ctx,
+// which watchReadBound ends, and the values are read on watch, the entry's own context, beside the
+// readings that follow.
+//
+// The hold is asked about the person the entry knows, operator, whatever becomes of the connection
+// read: a read that cannot ask Dispatch fails in the very outage in which the hold's kept answer
+// still says whether the person may be served. Where the connection read names another person, the
+// hold is asked about them too. Every grant of one enrollment acts for the enrollment's one person,
+// so a call depending on two grants is held to that person's hold by either reading.
+func (s *Server) readWatched(ctx, watch context.Context, g *grantWatch, read reading, operator string) {
+	var hold sync.WaitGroup
+	defer hold.Wait()
+	hold.Go(func() { s.readHold(ctx, g, read, operator) })
+	grant, refused := s.readGrant(ctx, g, read, nil)
+	if refused != nil && !pausedRead(grant, refused.err) {
 		return
 	}
-	s.log.Info(call.message, s.callFields(call.id, info.callFor(chosen), call.r, why.status, why.why)...)
-	call.end(why)
+	s.readValues(watch, g, read, grant)
+	if grant.Operator != operator {
+		s.readHold(ctx, g, read, grant.Operator)
+	}
+}
+
+// readRefusal is what a request is refused with for one failed read of its grant (grantRefusal): the
+// read's error, the answer, and how many entries of this pod's value cache the read took out.
+type readRefusal struct {
+	err     error
+	cut     cutCall
+	removed int
+}
+
+// readGrant is one connection read of g's grant (AirlockConnection) for the calls that depend on
+// it, as part of read. A grant the read answers, or answers as paused (pausedRead), is g's newest
+// state, and each call is held to it. A refusal of the grant ends its calls, in the status, code and
+// words that every other call of the grant is refused with. Any other failure says nothing about the
+// grant and ends nothing: a database failover cuts no stream the airlock carries. The error is logged
+// where grantRefusal logs one, once for the read and not once for each call.
+//
+// It answers the grant, and for a failed read its refusal, a pause's among them. looking is the
+// request that the read is made for, nil for a reading of the watch: its own handler refuses it.
+func (s *Server) readGrant(ctx context.Context, g *grantWatch, read reading, looking *carriedCall) (requests.AirlockConnection, *readRefusal) {
+	grant, removed, err := s.readConnection(ctx, g.placeholder)
+	var refused *readRefusal
+	if err != nil {
+		status, code, why := s.grantRefusal(ctx, "connection", err)
+		refused = &readRefusal{err: err, cut: cutCall{status, code, why}, removed: removed}
+	}
+	switch {
+	case err == nil || pausedRead(grant, err):
+		s.publish(g, read, looking, func() {
+			if g.connection == nil || g.connection.began < read.began {
+				g.operator = grant.Operator
+				g.connection = &connectionAnswer{reading: read, grant: grant}
+			}
+		})
+	case refused.cut.endsCalls():
+		s.refuseCalls(g, read, looking, &refused.cut)
+	}
+	return grant, refused
+}
+
+// pausedRead is whether a connection read that failed with err paused its grant rather than refused
+// it: a requests.RequesterGroupUnread that came with the grant it read, as requests'
+// AirlockConnection answers a pause. The pause comes from a name of a requester role, and a fresh
+// read that no longer lists the person for another name of the grant, one with no requester role, is
+// a real end that only the values read finds (requests' release checks, whose end beats a pause, run
+// by AirlockValues and AirlockCheck alike). So a reading goes on from a pause as from a live grant.
+func pausedRead(grant requests.AirlockConnection, err error) bool {
+	var paused requests.RequesterGroupUnread
+	return grant.GrantID != "" && errors.As(err, &paused)
+}
+
+// readHold asks the hold about operator as part of read, and ends the calls that depend on g where
+// the answer does (carryHold).
+func (s *Server) readHold(ctx context.Context, g *grantWatch, read reading, operator string) {
+	if why := s.carryHold(ctx, operator); why != nil {
+		s.refuseCalls(g, read, nil, why)
+	}
+}
+
+// readValues starts a read of the values of grant, g's grant as read's connection read answered it,
+// on a goroutine of its own, while a call carries one and no such read runs: carriedValues can wait
+// for another request's read under a lock that knows no context. It answers from what this pod holds
+// unless the live policy version has moved or a name has been reread, so it reads the grant again
+// exactly when a policy change could have ended it - a retag, a raised tier, a narrowed requesters
+// list - which the connection read never sees. Values spent by their time alone are checked and not
+// read. A failed read or check that refuses the grant ends the calls that carry a value of it
+// (endsCalls), and any other leaves them to the values read last.
+func (s *Server) readValues(watch context.Context, g *grantWatch, read reading, grant requests.AirlockConnection) {
+	w := s.carried
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if g.closed || g.readingValues || g.carrying == 0 {
+		return
+	}
+	g.readingValues = true
+	go func() {
+		defer func() {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			g.readingValues = false
+		}()
+		ctx, endRead := s.grantReads(watch)
+		defer endRead()
+		secrets, err := s.carriedValues(ctx, grant)
+		if err == nil {
+			s.publish(g, read, nil, func() { g.values = &valuesAnswer{reading: read, secrets: secrets} })
+			return
+		}
+		status, code, why := s.grantRefusal(ctx, "values", err)
+		if cut := (cutCall{status, code, why}); cut.endsCalls() {
+			s.refuseCarriers(g, read, &cut)
+		}
+	}()
+}
+
+// publish takes an answer of read into g with take, and ends each call that depends on g, joined
+// before read began and is no longer carried by what its grants' newest answers say (carryRefusal).
+// An entry that has left takes nothing. looking, where it is set, is left alone: it is the request
+// that the read was made for.
+func (s *Server) publish(g *grantWatch, read reading, looking *carriedCall, take func()) {
+	// Read before the lock is taken, so that a clock that panics leaves no lock held.
+	now := s.clock.Now()
+	w := s.carried
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if g.closed {
+		return
+	}
+	take()
+	for call := range g.members {
+		if call.joined < read.began && call != looking {
+			s.cutLocked(call.handled, call, carryRefusal(now, call))
+		}
+	}
+}
+
+// refuseCalls ends with why, which read answered of the whole of g's grant, each call that depends on
+// g and joined before read began, but looking.
+func (s *Server) refuseCalls(g *grantWatch, read reading, looking *carriedCall, why *cutCall) {
+	w := s.carried
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for call := range g.members {
+		if call.joined < read.began && call != looking {
+			s.cutLocked(g, call, why)
+		}
+	}
+}
+
+// refuseCarriers is refuseCalls for the calls that carry a value of g alone: a failed read of the
+// values does not say whether the grant has ended, and the next connection read does.
+func (s *Server) refuseCarriers(g *grantWatch, read reading, why *cutCall) {
+	w := s.carried
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for call := range g.members {
+		if call.joined < read.began && call.handled == g && call.info.takesValue() {
+			s.cutLocked(g, call, why)
+		}
+	}
+}
+
+// connectionFor is the newest answer of g's connection read that began after call joined, and nil
+// where there is none yet; valuesFor is that of its values.
+func (g *grantWatch) connectionFor(call *carriedCall) *connectionAnswer {
+	if g.connection == nil || g.connection.began < call.joined {
+		return nil
+	}
+	return g.connection
+}
+
+func (g *grantWatch) valuesFor(call *carriedCall) *valuesAnswer {
+	if g.values == nil || g.values.began < call.joined {
+		return nil
+	}
+	return g.values
+}
+
+// checkedAt is when the newest good reading of g that applies to call started: own, the request's
+// own read of that grant, or a later one. A reading is good when its connection read has answered.
+func (c *carriedCall) checkedAt(g *grantWatch, own time.Time) time.Time {
+	if answer := g.connectionFor(c); answer != nil && answer.start.After(own) {
+		return answer.start
+	}
+	return own
+}
+
+// lastGood is the older of the newest good readings of the two grants call depends on.
+func (c *carriedCall) lastGood() time.Time {
+	presented, handled := c.checkedAt(c.presented, c.admitted.presented), c.checkedAt(c.handled, c.admitted.handled)
+	if handled.Before(presented) {
+		return handled
+	}
+	return presented
+}
+
+// contactLost is what a call is ended with lostContact after its last good reading. The call may
+// have reached its service, so it says nothing of making it again.
+const contactLost = "the broker could not read this call's grant for ten minutes, so it ended the call"
+
+// loseContact is a call's own timer: it ends the call where its last good reading started
+// lostContact ago, and else waits for the rest of it.
+func (s *Server) loseContact(call *carriedCall) {
+	now := s.clock.Now()
+	w := s.carried
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if call.left {
+		return
+	}
+	if rest := call.lastGood().Add(s.lostContact).Sub(now); rest > 0 {
+		call.lost.Reset(rest)
+		return
+	}
+	s.cutLocked(call.handled, call, &cutCall{http.StatusServiceUnavailable, codeGrantUnreadable, contactLost})
+}
+
+// lastLook checks the grants of call again directly before its request leaves for its service: each
+// connection read whose newest answer began more than lastLookAfter ago, and the question on the
+// hold where that began more than requests.CheckLife ago, since the request has waited for its body,
+// its secret's value or an answer of its service until now. A connection read made here is a reading
+// of its grant like one of the watch's, and settleCarried then decides by it. For the hold only the
+// request's own question counts, since the watch goes by an answer that Dispatch may have given
+// before a hold. The reads run under a bound of their own from ctx (grantReads).
+//
+// It answers what the request is refused with, as a new request would be, and nil for one that may
+// go on.
+func (s *Server) lastLook(ctx context.Context, call *carriedCall) *readRefusal {
+	now := s.clock.Now()
+	stale, operator := s.carried.uncheckedSince(call, now.Add(-lastLookAfter))
+	askHold := operator != "" && now.Sub(call.admitted.hold) > requests.CheckLife
+	if len(stale) == 0 && !askHold {
+		return nil
+	}
+	reads, endReads := s.grantReads(ctx)
+	defer endReads()
+	for _, g := range stale {
+		grant, refused := s.readGrant(reads, g, s.carried.begin(now), call)
+		if refused != nil {
+			return refused
+		}
+		if g == call.handled {
+			operator = grant.Operator
+		}
+	}
+	if askHold {
+		if status, code, why := s.holdRefusal(projectaccess.Fresh(reads), operator); status != 0 {
+			return &readRefusal{cut: cutCall{status, code, why}}
+		}
+	}
+	return nil
+}
+
+// uncheckedSince is the entries of call whose newest good reading started before then, and the
+// person that the grant it is handled for acts for.
+func (w *carriedCalls) uncheckedSince(call *carriedCall, then time.Time) (stale []*grantWatch, operator string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if call.checkedAt(call.presented, call.admitted.presented).Before(then) {
+		stale = append(stale, call.presented)
+	}
+	if call.handled != call.presented && call.checkedAt(call.handled, call.admitted.handled).Before(then) {
+		stale = append(stale, call.handled)
+	}
+	return stale, call.handled.operator
+}
+
+// begin numbers a reading that starts at start.
+func (w *carriedCalls) begin(start time.Time) reading {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.seq++
+	return reading{began: w.seq, start: start}
+}
+
+// settleCarried gives a call under the watch the route, the slot and the Slack channel that it now
+// leaves for, and answers why its grants no longer carry it for them, nil while they do. An answer
+// published before now was checked without the slot and the channel the call's body names, so the
+// call is checked here against the newest answers that apply to it, and ended where they refuse it,
+// rather than at the next reading. From a nil answer on, the request may have left.
+func (s *Server) settleCarried(call *carriedCall, route, slot, channel string) *cutCall {
+	// Read before the lock is taken, as publish reads it.
+	now := s.clock.Now()
+	w := s.carried
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	call.info.route, call.chosen.slot, call.channel = route, slot, channel
+	s.cutLocked(call.handled, call, carryRefusal(now, call))
+	call.leaving = call.why == nil
+	return call.why
+}
+
+// cutLocked ends call with why, which the newest answers of g gave, once, and not at all for a nil
+// why: it marks the call and ends it on a goroutine of its own, so a close that waits on its socket
+// holds no other call's end. The end stops the call in both directions, so the handler it is carried
+// in returns, and the call leaves its entries. What is still open of it closeBound later is closed
+// (closeLeft).
+func (s *Server) cutLocked(g *grantWatch, call *carriedCall, why *cutCall) {
+	if why == nil || call.why != nil || call.left {
+		return
+	}
+	call.why = why
+	if conn := call.info.cut; conn != nil {
+		conn.ended++
+		// An HTTP/1.1 connection carries this call alone and closes with it (refuseCut), and the
+		// password of a connection whose own grant has ended opens nothing more.
+		if call.r.ProtoMajor == 1 || (g == call.presented && why.status == http.StatusProxyAuthRequired) {
+			conn.over = true
+		}
+		s.clock.AfterFunc(closeBound, func() { s.closeLeft(call) })
+	}
+	fields := s.callFields(call.id, call.info.callFor(call.chosen), call.r, why.status, why.why)
+	go func() {
+		s.log.Info(call.message, fields...)
+		call.end(why)
+	}()
+}
+
+// closeLeft closes the connection of a call to a bound host that was cut closeBound ago, under its
+// TLS, whose closing message would else wait for a command that reads nothing. It closes one that
+// nothing may follow on (cutConn.over), and one whose call has still not returned, and neither while
+// another request runs there: an HTTP/2 connection stays open for the calls of a grant that goes on.
+func (s *Server) closeLeft(call *carriedCall) {
+	conn := call.info.cut
+	w := s.carried
+	w.mu.Lock()
+	closing := conn.requests.Load() <= conn.ended && (conn.over || !call.left)
+	w.mu.Unlock()
+	if closing {
+		_ = conn.Conn.Close()
+	}
 }

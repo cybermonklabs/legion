@@ -453,7 +453,8 @@ func TestAnOutsideTeamKeepsItsOriginalAttemptOfAGrandchildsTaskThroughItsGrandpa
 	t.Cleanup(server.Close)
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	work := &workflowRuntime{pool: r.pool, bootStore: r.trees, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
-		outbox: r.runner, taskIssues: &taskIssueQueue{client: client}, log: quietLogger()}
+		outbox: r.runner, log: quietLogger()}
+	work.taskIssues = &taskIssueQueue{work: work, client: client}
 	r.runner.releaseOutsideForTeam = func(ctx context.Context, row record.OutboxRow, mayClose bool) error {
 		mu.Lock()
 		reached[row.Issue]++

@@ -46,9 +46,12 @@ type leftIssue struct {
 	task   string
 	steps  []string
 	place  int
-	// failed has the working step's worker fail its launches up to the launch_failure_limit. The release
-	// before stopped restarting it and kept the task running at its step and the issue at the step's phase.
+	held   bool
+	child  bool
+	// failed leaves the working step at its launch limit without a kept session.
 	failed bool
+
+	countedImplementer bool
 }
 
 var stepPhases = map[string]phase.Phase{"implementer": phase.Implementing, "tester": phase.Testing, "reviewer": phase.Reviewing}
@@ -93,13 +96,19 @@ func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 	r.cfg.DispatchURL = r.dispatch.base
 	r.person(http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": "Release before"}, http.StatusCreated, nil)
 	r.person(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": liveRepo}, http.StatusOK, nil)
-	created, spec := r.approvedIssue(releaseTitle)
+	var parent createdIssue
+	if left.child {
+		parent, _ = r.approvedIssue("Parent of the held tester")
+		r.person(http.MethodPatch, "/api/v1/issues/"+parent.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}},
+			http.StatusOK, &parent)
+	}
+	created, spec := r.approvedIssueIn(releaseTitle, parent.Key)
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": workflow.PhaseStatus(left.stands()), "labels": []string{"legion"}},
 		http.StatusOK, &created)
 	r.issues = append(r.issues, walkIssue{key: created.Key, title: releaseTitle})
 	r.on(created.Key)
 	r.specs[created.Key] = spec
-	r.seedLeft(created, spec)
+	r.seedLeft(created, parent, spec)
 	if _, err := st.Migrate(context.Background()); err != nil {
 		t.Fatalf("migrate the store the release before left to this release's schema: %v", err)
 	}
@@ -160,7 +169,7 @@ func releaseBeforeContract(t *testing.T) int {
 	return 0
 }
 
-func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
+func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
@@ -174,13 +183,24 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 		t.Fatalf("a read of plan_tasks.branch before the migration = %v, want the column unknown: the store is not the release before's", err)
 	}
 	left, key := r.left, r.key
-	at := left.stands()
+	tree := cmp.Or(parent.Key, key)
+	if left.child {
+		exec("the parent "+tree, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+			handed_over, dispatch_status, repo, default_branch, github_repo)
+			values ($1, $1, $2, 'Parent of the held tester', 'implementing', 1, 'in_progress', $3, $4, true, 'in_progress', $5, 'main', $5)`,
+			tree, r.cfg.Project, parent.Rank, parent.LastSeq, liveRepo)
+	}
+	at, issuePhase := left.stands(), left.stands()
+	var heldFrom any
+	if left.held {
+		issuePhase, heldFrom = phase.Held, string(at)
+	}
 	status := workflow.PhaseStatus(at)
-	exec("the root "+key, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
-		handed_over, dispatch_status, repo, default_branch, github_repo)
-		values ($1, $1, $2, $3, $4, 1, $5, $6, $7, true, $5, $8, 'main', $8)`,
-		key, r.cfg.Project, releaseTitle, string(at), status, created.Rank, created.LastSeq, liveRepo)
-	exec("the tree of "+key, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, r.project, key)
+	exec("the issue "+key, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+		handed_over, dispatch_status, repo, default_branch, github_repo, held_from, parent)
+		values ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, $6, $10, 'main', $10, $11, nullif($12, ''))`,
+		key, tree, r.cfg.Project, releaseTitle, string(issuePhase), status, created.Rank, created.LastSeq, !left.child, liveRepo, heldFrom, parent.Key)
+	exec("the tree of "+key, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, r.project, tree)
 	exec("the design gate of "+key, `insert into design_gates (issue, artifact_id, latest_version, approved_version, ever_opened, step)
 		values ($1, $2, 1, 1, true, 'spec')`, key, spec)
 	if record.MainRule.PhaseKeepsSlot(at) {
@@ -232,6 +252,15 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 			summary, last_handoff, completed_at, step_task, step_place)
 			values ($1, $2, $3, $4, 0, 0, $5, 'done before the release', $6, now() - interval '2 hours', $7, $8)`,
 			key, role, string(r.token(claim.Role(role))), head, verdict, role+"-record-"+key, left.task, i+1)
+		if role == string(claim.RoleImplementer) && left.countedImplementer {
+			run := store.LegacyTaskRun{Generation: 1, Task: left.task, Kind: "step", Place: i + 1, Starts: 1}
+			exec("the counted implementation of "+key, `insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
+				select issue, step_task, 'step', step_place, 1, claim, completed_at - interval '1 hour', 'ended',
+					jsonb_build_object('id', $5::text, 'generation', 1, 'type', 'implementation', 'result', 'passed',
+						'endCommit', handoff_commit, 'ended_at', completed_at, 'session', $6::text)
+				from phases where issue = $1 and role = $2 and step_task = $3 and step_place = $4`,
+				key, role, left.task, i+1, run.ID(key), "ses_"+role+"_"+strings.ToLower(key))
+		}
 	}
 	working := left.role()
 	exec("the "+string(working)+"'s row of "+key, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, summary,
@@ -241,23 +270,35 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 
 	contract := releaseBeforeContract(t)
 	for _, role := range []claim.Role{claim.RoleArchitect, working} {
-		state, failures, failure, cause, failedAt := supervise.StateLaunching, 0, "", "", any(nil)
-		if role == working && left.failed {
-			// The release before's fail: its relaunch charge's sentence, the cause of the launch that never
-			// came up, and the moment.
-			state, failures, failure, cause, failedAt = supervise.StateFailed, 3, "launch failures ran out", "never_registered", time.Now().Add(-30*time.Minute)
+		state, failures, failure, cause, failedAt := supervise.StateLaunching, 0, "", supervise.FailureCause(""), (*time.Time)(nil)
+		if role == working && left.held {
+			// The release before failed a claim only through supervise's fail, which keeps the cause it
+			// chose and the moment beside the sentence: a launch the runtime refused until the launch
+			// budget ran out is launch_refused (9c1bde88 supervise/budgets.go:99-102, machine.go:5503-5504).
+			failed := time.Now().UTC().Add(-30 * time.Minute)
+			state, failures, failure, cause, failedAt = supervise.StateFailed, 3, "the "+string(role)+"'s launch failed at each try",
+				supervise.CauseLaunchRefused, &failed
+		} else if role == working && left.failed {
+			failed := time.Now().UTC().Add(-30 * time.Minute)
+			state, failures, failure, cause, failedAt = supervise.StateFailed, 3, "launch failures ran out",
+				supervise.CauseNeverRegistered, &failed
 		}
 		token := r.token(role)
 		session := "ses_" + string(role) + "_" + strings.ToLower(key)
+		file := sessionFile(session)
+		if role == working && left.failed {
+			session, file = "", ""
+		}
 		r.sessions[role] = session
 		exec("the "+string(role)+"'s claim on "+key, `insert into claims (token, project, tree, issue, role, generation, session,
 			session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash, serving_generation,
-			tree_epoch, plugin_contract, failure, failure_cause, failed_at)
-			values ($1, $2, $3, $3, $4, 1, $5, $6, $7, $8, 0, 0, 0, $9, 1, 1, $10, $11, $12, $13)`,
-			string(token), r.project, key, string(role), session, sessionFile(session), string(state), failures,
-			supervise.HashBootToken("interrupted-"+string(token)), contract, failure, cause, failedAt)
+			tree_epoch, plugin_contract, failure, failure_cause, failed_at) values ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, 0, 0, 0, $10, 1, 1, $11, $12, $13, $14)`,
+			string(token), r.project, tree, key, string(role), session, file, string(state), failures,
+			supervise.HashBootToken("interrupted-"+string(token)), contract, failure, string(cause), failedAt)
 		writePrompt(t, r.cfg, token)
-		r.keepSessionFile(key, session)
+		if session != "" {
+			r.keepSessionFile(key, session)
+		}
 	}
 }
 

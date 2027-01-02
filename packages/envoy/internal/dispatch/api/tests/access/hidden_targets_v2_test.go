@@ -16,8 +16,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -27,13 +28,15 @@ var (
 	tourKeyWord     = regexp.MustCompile(`(TOUR|Tour|tour)([0-9]+|ROSTER)\b`)
 	absentKeyWord   = regexp.MustCompile(`(NONE|None|none)([0-9]+|ROSTER)\b`)
 	rowID           = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-	ownOfEachAnswer = regexp.MustCompile(`"(?:took_ms|search_id)":(?:"[^"]*"|[0-9]+)|\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:\.\d+)?(?:Z|[+-]\d\d(?::?\d\d)?)?|[0-9a-f]{40,64}|127\.0\.0\.1:\d+`)
+	ownOfEachAnswer = regexp.MustCompile(`"(?:took_ms|search_id)":(?:"[^"]*"|[0-9]+)|\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:\.\d+)?(?:Z|[+-]\d\d(?::?\d\d)?)?|[0-9a-f]{40,64}|X-Dispatch-Snippet-Validity-Ms:\[\d+\]|127\.0\.0\.1:\d+`)
+	itsReadersPage  = regexp.MustCompile(`page_token=[\w-]+`)
 )
 
 const hiddenTourWord = "Zanzibar"
 
 var leftOut = []string{
 	"GET /api/v2/events/pages",
+	"GET /api/internal/agents/{session_id}/task",
 	"PUT /api/v2/going-runs/{id}/plan-review",
 	"PUT /api/v2/going-runs/{id}/reversal",
 	"GET /api/v2/agents/{session_id}/artifacts",
@@ -175,6 +178,7 @@ func (tour *hiddenTour) seed(t *testing.T) {
 	t.Helper()
 	deps := *api.ServerDepsForTest(tour.Served)
 	testserver.SeedMember(t, tour.Database, deps, apitest.UnlistedPerson, "full", "")
+	testserver.SeedMember(t, tour.Database, deps, apitest.ListedPerson, "full", "")
 	apitest.RequireTaken(t, "create the public project", apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": tour.open, "name": "A public project"}, "alice"), http.StatusCreated)
 	testserver.SeedMember(t, tour.Database, deps, apitest.AccessRestricted, "restricted", tour.open)
@@ -195,6 +199,7 @@ func (tour *hiddenTour) hide(t *testing.T, first int32, named string) {
 	apitest.SeedExec(t, tour.Database, "title the step's issues", `update issues set title = $2 where project_key = any($1)`, tour.keys, hiddenTourWord+" issue")
 	for _, key := range tour.keys {
 		testserver.MakeProjectPrivate(t, tour.Database, *api.ServerDepsForTest(tour.Served), key)
+		testserver.SeedMember(t, tour.Database, *api.ServerDepsForTest(tour.Served), apitest.ListedPerson, "full", key)
 	}
 }
 
@@ -211,8 +216,8 @@ func (tour *hiddenTour) agent(name, person string, scope string, projects []stri
 
 func (tour *hiddenTour) stepsOwn(name, person string, as testserver.TourCaller, change func(string) string) (testserver.TourCaller, bool) {
 	answer, told := tour.BrokerAnswer(as.Token)
-	writesByItsListAlone := answer.ProjectScope == ciphertoken.ProjectScopeResults || strings.Contains(answer.Scope, ciphertoken.ScopeLegionStatus)
-	if !told || as.Broker == nil || writesByItsListAlone {
+	actsForItsProject := answer.ProjectScope == cipheroauth.ProjectScopeResults || strings.Contains(answer.Scope, cipheroauth.ScopeLegionStatus)
+	if !told || as.Broker == nil || actsForItsProject {
 		return testserver.TourCaller{}, false
 	}
 	answer.Person, answer.Session, answer.Projects = person, change(answer.Session), slices.Clone(answer.Projects)
@@ -224,10 +229,16 @@ func (tour *hiddenTour) stepsOwn(name, person string, as testserver.TourCaller, 
 	return testserver.TourCaller{Token: token, Broker: as.Broker}, true
 }
 
-func (tour *hiddenTour) outsiders(as testserver.TourCaller, twin absentTwin) []hiddenTourCaller {
+func (tour *hiddenTour) outsiders(as testserver.TourCaller, twin absentTwin, ownSessionPath bool) []hiddenTourCaller {
 	person, limited := testserver.TourPerson(apitest.UnlistedPerson), testserver.TourPerson(apitest.AccessRestricted)
-	other := tour.agent("other", apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, []string{tour.open}, tour.session)
-	agent := tour.agent("agent", apitest.UnlistedPerson, ciphertoken.ProjectScopePerson, nil, tour.session)
+	other := tour.agent("other", apitest.UnlistedPerson, cipheroauth.ProjectScopeNamed, []string{tour.open}, tour.session)
+	agent := tour.agent("agent", apitest.UnlistedPerson, cipheroauth.ProjectScopePerson, nil, tour.session)
+	otherAbsent, agentAbsent := other, agent
+	if ownSessionPath {
+		missingSession := twin.of(tour.session)
+		otherAbsent = tour.agent("other-absent", apitest.UnlistedPerson, cipheroauth.ProjectScopeNamed, []string{tour.open}, missingSession)
+		agentAbsent = tour.agent("agent-absent", apitest.UnlistedPerson, cipheroauth.ProjectScopePerson, nil, missingSession)
+	}
 	var absent []string
 	for _, key := range tour.keys {
 		absent = append(absent, twin.of(key))
@@ -235,11 +246,11 @@ func (tour *hiddenTour) outsiders(as testserver.TourCaller, twin absentTwin) []h
 	callers := []hiddenTourCaller{
 		{name: "a signed-in person", hidden: person, absent: person, signedIn: true},
 		{name: "a limited member", hidden: limited, absent: limited, signedIn: true},
-		{name: "a token that names another project", hidden: other, absent: other},
+		{name: "a token that names another project", hidden: other, absent: otherAbsent},
 		{name: "a token that names the project", itsKey: true,
-			hidden: tour.agent("names", apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, tour.keys, tour.session),
-			absent: tour.agent("names-absent", apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, absent, twin.of(tour.session))},
-		{name: "an agent of the person", hidden: agent, absent: agent},
+			hidden: tour.agent("names", apitest.UnlistedPerson, cipheroauth.ProjectScopeNamed, tour.keys, tour.session),
+			absent: tour.agent("names-absent", apitest.UnlistedPerson, cipheroauth.ProjectScopeNamed, absent, twin.of(tour.session))},
+		{name: "an agent of the person", hidden: agent, absent: agentAbsent},
 	}
 	if own, held := tour.stepsOwn("own", apitest.UnlistedPerson, as, func(text string) string { return text }); held {
 		of, _ := tour.stepsOwn("own-absent", apitest.UnlistedPerson, as, twin.of)
@@ -268,13 +279,31 @@ func (tour *hiddenTour) unsentNames(answer *httptest.ResponseRecorder, sent stri
 	return names
 }
 
+func (tour *hiddenTour) answersToItsDaemon(t *testing.T, route core.ApiRouteForTest, request testserver.TourRequest) (answered *httptest.ResponseRecorder, ofAMember, ofAnOutsider string) {
+	t.Helper()
+	read := func(person string) (*httptest.ResponseRecorder, string) {
+		token, answer := fmt.Sprintf("hidden-target-%d-daemon-of-%s", tour.number, person), testserver.LiveDaemonTokenOf(tour.broker.Jkt, tour.keys[0])
+		answer.Person = person
+		tour.BrokerSays(token, answer)
+		asked := request
+		asked.As = testserver.TourCaller{Token: token, Broker: tour.broker}
+		answered := tour.Send(t, route, asked, "")
+		return answered, wholeAnswer(answered, func(text string) string {
+			return itsReadersPage.ReplaceAllString(strings.ReplaceAll(text, person, "<its person>"), "page_token=...")
+		})
+	}
+	answered, ofAMember = read(apitest.ListedPerson)
+	_, ofAnOutsider = read(apitest.UnlistedPerson)
+	return answered, ofAMember, ofAnOutsider
+}
+
 func (tour *hiddenTour) tellsAReaderOfIt(t *testing.T, step testserver.TourStep, route core.ApiRouteForTest, request testserver.TourRequest, twin absentTwin) bool {
 	t.Helper()
 	daemon := fmt.Sprintf("hidden-target-%d-daemon", tour.number)
 	tour.BrokerSays(daemon, testserver.LiveDaemonTokenOf(tour.broker.Jkt, tour.keys[0]))
 	requests := []testserver.TourRequest{withoutActor(request), request, request, request}
 	requests[0].As = testserver.TourPerson("alice")
-	requests[2].As = tour.agent("member", "alice", ciphertoken.ProjectScopePerson, tour.keys, tour.session)
+	requests[2].As = tour.agent("member", "alice", cipheroauth.ProjectScopePerson, tour.keys, tour.session)
 	requests[3].As = testserver.TourCaller{Token: daemon, Broker: tour.broker}
 	if answer, told := tour.BrokerAnswer(request.As.Token); told && request.As.Broker != nil {
 		answer.Person, answer.Projects = "alice", tour.keys
@@ -300,7 +329,7 @@ const (
 	otherWrites    = "other writes"
 )
 
-func hiddenTargetsPart(step testserver.TourStep) string {
+func hiddenTargetsWalk(step testserver.TourStep) string {
 	resource, _, _ := strings.Cut(strings.TrimPrefix(step.Pattern, "/"), "/")
 	switch {
 	case step.Method == http.MethodGet && resource == "issues":
@@ -315,47 +344,202 @@ func hiddenTargetsPart(step testserver.TourStep) string {
 	return otherWrites
 }
 
-func TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHas(t *testing.T) {
-	t.Parallel()
-	compareHiddenTargets(t, issueReads, "GET /api/v2/issues: across projects, every filter")
+var tellsNoReader = []string{
+	"GET /api/v2/issues: across projects, every filter",
+	"GET /api/v2/asks: a source's question map",
+	"GET /api/v2/priorities",
+	"GET /api/v2/related-check-stats",
+	"GET /api/v2/search-records: the newest page below a position",
+	"PUT /api/v2/projects/{key}/privacy-state/acks/{store}",
 }
 
-func TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHas(t *testing.T) {
-	t.Parallel()
-	compareHiddenTargets(t, otherReads,
-		"GET /api/v2/asks: a source's question map",
-		"GET /api/v2/priorities",
-		"GET /api/v2/related-check-stats",
-		"GET /api/v2/search-records: the newest page below a position",
-	)
+var sendsNothing = []string{}
+
+var refusesEveryDaemon = []string{
+	"GET /api/v2/access/projects/{key}/repositories",
+	"GET /api/v2/agents/{session_id}/check-ins",
+	"GET /api/v2/agents/{session_id}/unsubscribe-requests",
+	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
+	"GET /api/v2/issues: a later page by its page_token",
+	"GET /api/v2/legion/admission-blocks",
+	"GET /api/v2/projects/{key}/exclusion-roster",
+	"GET /api/v2/projects/{key}/issues: a later page by its page_token",
+	"GET /api/v2/projects/{key}/membership",
+	"GET /api/v2/projects/{key}/privacy-state",
 }
 
-func TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHas(t *testing.T) {
+func hiddenTargetTests() map[string][]func(*testing.T) {
+	return map[string][]func(*testing.T){
+		issueReads: {
+			TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart1,
+			TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart2,
+			TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart3,
+		},
+		otherReads: {
+			TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart1,
+			TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart2,
+			TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart3,
+			TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart4,
+		},
+		issueWrites: {
+			TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart1,
+			TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart2,
+			TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart3,
+		},
+		documentWrites: {
+			TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart1,
+			TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart2,
+			TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart3,
+		},
+		otherWrites: {
+			TestEveryOtherV2WriteAnswersAHiddenTargetAsOneThatNobodyHasPart1,
+			TestEveryOtherV2WriteAnswersAHiddenTargetAsOneThatNobodyHasPart2,
+		},
+	}
+}
+
+type hiddenTargetRow struct {
+	testserver.TourStep
+	number int
+}
+
+func hiddenTargetRows(walk string, part, parts int) []hiddenTargetRow {
+	var rows []hiddenTargetRow
+	at := 0
+	for number, step := range testserver.TourSteps() {
+		if hiddenTargetsWalk(step) != walk || slices.Contains(leftOut, step.NameMethod()) {
+			continue
+		}
+		if at%parts == part {
+			rows = append(rows, hiddenTargetRow{step, number})
+		}
+		at++
+	}
+	return rows
+}
+
+func TestEachStepIsARowOfOneWalkOverHiddenTargets(t *testing.T) {
+	t.Parallel()
+	rows := map[string]int{}
+	for walk, tests := range hiddenTargetTests() {
+		for part := range tests {
+			for _, row := range hiddenTargetRows(walk, part, len(tests)) {
+				rows[row.NameMethod()]++
+			}
+		}
+	}
+	for _, step := range testserver.TourSteps() {
+		want := 1
+		if slices.Contains(leftOut, step.NameMethod()) {
+			want = 0
+		}
+		if got := rows[step.NameMethod()]; got != want {
+			t.Errorf("%s is %d rows of the walks over hidden targets, want %d", step.NameMethod(), got, want)
+		}
+	}
+	for list, names := range map[string][]string{"tellsNoReader": tellsNoReader, "sendsNothing": sendsNothing} {
+		for _, name := range names {
+			if rows[name] == 0 {
+				t.Errorf("%s names %s, which is no row of a walk over hidden targets", list, name)
+			}
+		}
+	}
+	for _, name := range refusesEveryDaemon {
+		if rows[name] == 0 || !strings.HasPrefix(name, http.MethodGet+" ") {
+			t.Errorf("refusesEveryDaemon names %s, which is no read of a walk over hidden targets", name)
+		}
+	}
+}
+
+func TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart1(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, issueReads)
+}
+
+func TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart2(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, issueReads)
+}
+
+func TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart3(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, issueReads)
+}
+
+func TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart1(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, otherReads)
+}
+
+func TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart2(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, otherReads)
+}
+
+func TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart3(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, otherReads)
+}
+
+func TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart4(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, otherReads)
+}
+
+func TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart1(t *testing.T) {
 	t.Parallel()
 	compareHiddenTargets(t, issueWrites)
 }
 
-func TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHas(t *testing.T) {
+func TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart2(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, issueWrites)
+}
+
+func TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart3(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, issueWrites)
+}
+
+func TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart1(t *testing.T) {
 	t.Parallel()
 	compareHiddenTargets(t, documentWrites)
 }
 
-func TestEveryOtherV2WriteAnswersAHiddenTargetAsOneThatNobodyHas(t *testing.T) {
+func TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart2(t *testing.T) {
 	t.Parallel()
-	compareHiddenTargets(t, otherWrites, "PUT /api/v2/projects/{key}/privacy-state/acks/{store}")
+	compareHiddenTargets(t, documentWrites)
 }
 
-func compareHiddenTargets(t *testing.T, part string, tellsNoReader ...string) {
+func TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart3(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, documentWrites)
+}
+
+func TestEveryOtherV2WriteAnswersAHiddenTargetAsOneThatNobodyHasPart1(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, otherWrites)
+}
+
+func TestEveryOtherV2WriteAnswersAHiddenTargetAsOneThatNobodyHasPart2(t *testing.T) {
+	t.Parallel()
+	compareHiddenTargets(t, otherWrites)
+}
+
+func compareHiddenTargets(t *testing.T, walk string) {
 	t.Helper()
+	tests := hiddenTargetTests()[walk]
+	part := testPartOf(t, len(tests), tests)
 	broker := testserver.NewBrokerCaller(t)
 	const open = "OPENTARGET"
 	shared := &hiddenTour{RouteTour: testserver.NewRouteTour(t), broker: broker, open: open}
 	shared.seed(t)
-	var unproven []string
+	var unproven, silent []string
 	compared := 0
-	for number, step := range testserver.TourSteps() {
-		if hiddenTargetsPart(step) != part || slices.Contains(leftOut, step.NameMethod()) {
-			continue
+	for _, row := range hiddenTargetRows(walk, part, len(tests)) {
+		step, number := row.TourStep, row.number
+		if slices.Contains(tellsNoReader, step.NameMethod()) {
+			silent = append(silent, step.NameMethod())
 		}
 		t.Run(step.NameMethod(), func(t *testing.T) {
 			route, first := shared.StepRoute(t, step), shared.Keys.Load()+1
@@ -366,8 +550,25 @@ func compareHiddenTargets(t *testing.T, part string, tellsNoReader ...string) {
 				tour.seed(t)
 			}
 			tour.hide(t, first, request.Path["key"])
+			if step.Method == http.MethodGet && len(tour.keys) > 0 {
+				answered, want, got := tour.answersToItsDaemon(t, route, request)
+				if got != want {
+					t.Errorf("the project's daemon reads for a person off its list:\n%.700s\nand for a member:\n%.700s", got, want)
+				}
+				answers := answered.Code >= http.StatusOK && answered.Code < http.StatusMultipleChoices ||
+					answered.Code == http.StatusForbidden && strings.Contains(answered.Body.String(), apicode.OAuthScopeRequired.Name())
+				if answers == slices.Contains(refusesEveryDaemon, step.NameMethod()) {
+					t.Errorf("the project's daemon is refused for a member too: %t, want %t, as refusesEveryDaemon says: %.700s", !answers, answers, want)
+				}
+			}
 			twin, sent := absentTwin{}, sentWords(t, request)
-			if twin.of(sent) == sent || len(tour.keys) == 0 {
+			unsent := twin.of(sent) == sent || len(tour.keys) == 0
+			if listed := slices.Contains(sendsNothing, step.NameMethod()); unsent && !listed {
+				t.Errorf("the walk sends nothing for this step, since its request names no row of a project that it makes: give it one, or list it in sendsNothing, in the file of the route's subject, module_<subject>_test.go: %s", sent)
+			} else if listed && !unsent {
+				t.Error("sendsNothing lists this step, and the walk sends its request: take it off the list")
+			}
+			if unsent {
 				if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest {
 					t.Errorf("its path names a row of a project, and the step's request names none: %s", sent)
 				}
@@ -375,7 +576,8 @@ func compareHiddenTargets(t *testing.T, part string, tellsNoReader ...string) {
 			}
 			compared++
 			sent += " " + tour.session
-			for _, caller := range tour.outsiders(request.As, twin) {
+			ownSessionPath := route.Pattern == "/api/v2/agents/{session_id}/check-ins"
+			for _, caller := range tour.outsiders(request.As, twin, ownSessionPath) {
 				asked := request
 				if caller.signedIn {
 					asked = withoutActor(asked)
@@ -400,7 +602,7 @@ func compareHiddenTargets(t *testing.T, part string, tellsNoReader ...string) {
 			}
 		})
 	}
-	if !slices.Equal(unproven, tellsNoReader) {
-		t.Errorf("of the %d %s, nobody who may read the target is told of it by %q, want %q", compared, part, unproven, tellsNoReader)
+	if !slices.Equal(unproven, silent) {
+		t.Errorf("of the %d %s, nobody who may read the target is told of it by %q, want %q", compared, walk, unproven, silent)
 	}
 }

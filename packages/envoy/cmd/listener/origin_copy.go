@@ -101,8 +101,10 @@ func reportOriginCopyTooLarge(cfg listenerDeliveryHandlerConfig, level slog.Leve
 type endedOriginCopy struct {
 	path, origin   string
 	role, replaced string
+	subject        string
 	addressed      string
 	sequence       uint64
+	delivered      uint64
 	item           contracts.Envelope
 	refusal        error
 }
@@ -112,6 +114,10 @@ func (e endedOriginCopy) sentTo() string {
 		return "role " + e.role
 	}
 	return "session " + e.replaced
+}
+
+func (e endedOriginCopy) counted() countedDelivery {
+	return countedDelivery{streamSeq: e.sequence, subject: e.subject, role: e.role, session: e.replaced, deliveryCount: e.delivered}
 }
 
 func (e endedOriginCopy) told() (addressed, received string) {
@@ -151,6 +157,7 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 			attrs = append(attrs, slog.String("dead_letter_refused", refusal.Error()))
 		} else {
 			level = slog.LevelWarn
+			cfg.outcomes.deadLetter(e.counted())
 			attrs = append(attrs, slog.String("dead_letter_event_id", letter.EventID))
 		}
 	}
@@ -232,9 +239,9 @@ func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 	}, key
 }
 
-func endLaneMessage(cfg listenerDeliveryHandlerConfig, role, origin string, item contracts.Envelope, refusal error) {
-	ended := endedOriginCopy{path: originCopyLane, role: role, origin: origin, item: item, refusal: refusal}
+func endLaneMessage(cfg listenerDeliveryHandlerConfig, role, origin string, sequence uint64, item contracts.Envelope, refusal error) {
+	ended := endedOriginCopy{path: originCopyLane, role: role, origin: origin, subject: origin, sequence: sequence, item: item, refusal: refusal}
 	if err := ended.end(context.Background(), cfg); err != nil {
-		reportOriginCopyTooLarge(cfg, slog.LevelError, originCopyLane, origin, 0, item, slog.String("sent_to", ended.sentTo()), slog.String("error", errors.Join(refusal, err).Error()))
+		reportOriginCopyTooLarge(cfg, slog.LevelError, originCopyLane, origin, sequence, item, slog.String("sent_to", ended.sentTo()), slog.String("error", errors.Join(refusal, err).Error()))
 	}
 }

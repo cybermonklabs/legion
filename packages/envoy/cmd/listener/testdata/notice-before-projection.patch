@@ -81,7 +81,7 @@
 -		return noticeHold(withheldNoticeNotCanonical), err
 -	}
 -	if registered != nil {
--		shown, err := frameprojects.WithoutListenerFields(cut)
+-		shown, _, err := frameprojects.WithoutListenerFields(cut)
 -		if err != nil {
 -			return frameUnread(err), err
 -		}
@@ -209,16 +209,16 @@
  		socket.sockets.logger.Warn("listener: the relay socket held a frame it could not verify against the message the stream holds; it answers each such frame nak, unlogged, until it verifies one, which is logged",
 --- a/relay_too_large.go
 +++ b/relay_too_large.go
-@@ -49,7 +49,7 @@
+@@ -50,7 +50,7 @@
  var errOversizeNoticeDeferred = errors.New("the oversized frame remains pending without a replacement notice")
  var errOversizeNoticeDeclined = errors.New("the oversized automatic frame is declined")
  
--func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, item contracts.Envelope, streamID, judgedBy string, refusal *bus.MessageTooLargeError) error {
-+func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, item contracts.Envelope, streamID, _ string, refusal *bus.MessageTooLargeError) error {
+-func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, item contracts.Envelope, streamID, judgedBy string, refusal *bus.MessageTooLargeError, bound bus.ConsumerBound) error {
++func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, item contracts.Envelope, streamID, _ string, refusal *bus.MessageTooLargeError, bound bus.ConsumerBound) error {
  	class := item.DispatchDeliveryClass()
  	if class != contracts.ControllerDeliveryDeliberate && (class != "" || item.Source != "agent" && item.Source != "human") {
  		epoch, verdict := m.ordinaryNoticeAdmission(ctx, sessionID, frame.Header.Get(bus.ControllerDeliveryEpochHeader), "oversize_notice_refused")
-@@ -64,9 +64,6 @@
+@@ -65,9 +65,6 @@
  			frame.Header.Set(bus.ControllerDeliveryEpochHeader, strconv.FormatUint(epoch, 10))
  		}
  	}

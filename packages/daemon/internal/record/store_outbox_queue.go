@@ -105,6 +105,54 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	return id, nil
 }
 
+const (
+	verificationNoticeQueueMarkPrefix  = "verification-notice-outbox/"
+	verificationNoticeReplayMarkPrefix = "verification-notice-replay/"
+	verificationPublicationPartsSQL    = `cross join lateral generate_series(1, length(publication), 400) as part(at)`
+	verificationPublicationPartSQL     = `lpad(part.at::text, 10, '0') || substr(publication, part.at, 400)`
+	verificationPublicationJoinSQL     = `string_agg(substr(event_id, 11), '' order by event_id)`
+)
+
+// EnqueueMarkedVerificationNotice links a verification mark to its queued notice until the row finishes.
+// An undecided publication is kept in ordered fragments so each fits the processed-events index.
+func EnqueueMarkedVerificationNotice(ctx context.Context, tx pgx.Tx, records Store, row OutboxRow, source, mark string) (int64, error) {
+	fresh, err := records.MarkProcessed(ctx, tx, source, mark)
+	if err != nil {
+		return 0, err
+	}
+	var publication string
+	if !fresh {
+		err := tx.QueryRow(ctx, `with marked as (
+			select 1 from processed_events where source = $1 and event_id = $2 for update
+		), taken as (
+			delete from processed_events replay using marked where replay.source = $3 returning replay.event_id
+		)
+		select `+verificationPublicationJoinSQL+` from taken having count(*) > 0`,
+			source, mark, verificationNoticeReplayMarkPrefix+source+"/"+mark).Scan(&publication)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, fmt.Errorf("take the undecided verification publication for %s: %w", source, err)
+		}
+	}
+	id, err := records.EnqueueID(ctx, tx, row)
+	if err != nil {
+		return 0, err
+	}
+	if publication != "" {
+		if _, err := tx.Exec(ctx, `update outbox set first_publish = $2::jsonb where id = $1`, id, publication); err != nil {
+			return 0, fmt.Errorf("restore the first publish of verification notice %d: %w", id, err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
+		values ($1 || $2::bigint::text, jsonb_build_array($3::text, $4::text)::text)`,
+		verificationNoticeQueueMarkPrefix, id, source, mark); err != nil {
+		return 0, fmt.Errorf("link the verification mark to outbox row %d: %w", id, err)
+	}
+	return id, nil
+}
+
 // EnqueueUnder queues what stays of a status row under that row's id: its reason, or the look of a dropped close
 // request. It drops that row even while another run holds it: that run can end without posting the reason, and a post
 // or a close it did make is found under the same id.

@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 )
 
-func (s *Server) OutageEnd(w http.ResponseWriter, r *http.Request, project string, input core.LegionOutageInput, writer core.IssueWriter) {
+func (s *Server) OutageEnd(w http.ResponseWriter, r *http.Request, project string, input core.LegionOutageInput, writer core.IssueWriter, recovery core.RecoveryHandle[core.OutageRecovery]) {
 	ctx := r.Context()
 	issue, _, found, err := core.ReadOutageItem(ctx, s.Deps.Store.Pool, project, input.Item)
 	if err != nil {
@@ -23,7 +23,7 @@ func (s *Server) OutageEnd(w http.ResponseWriter, r *http.Request, project strin
 	_, err = issuekit.Of(s.Server).WriteIssue(ctx, core.IssueWriteCall{
 		Writer: writer, Key: issue, Fields: core.UpdateIssueInput{Status: &status},
 		Outliving: core.OutlivingTheClient(r), AdviceRoute: core.RouteName(ctx),
-		OutageEnd: &core.OutageEndWrite{Project: project, Issue: issue, Input: input},
+		OutageEnd: &core.OutageEndWrite{Project: project, Issue: issue, Input: input, Recovery: recovery},
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

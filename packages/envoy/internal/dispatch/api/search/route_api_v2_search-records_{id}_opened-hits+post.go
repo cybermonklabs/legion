@@ -5,12 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightFilteredForAPI,
+		Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Internal: core.InternalAddress{Programs: []core.Program{core.WebPage}, Method: http.MethodPatch, Pattern: "/search-records/{id}"},
+		Sight:    routing.SightFiltered,
 		Description: "Record a hit the caller opened from one of its own searches, the search whose answer carried " +
 			"search_id {id}: kind and id name the hit as the answer named it, and rank is its 1-based place in the " +
 			"answer's results plus the answer's offset, not its place on screen. Answers 201 the stored hit, one row " +
@@ -37,11 +39,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"can report, from its own searches, the hits it may read.",
 		Handler:     (&Server{Server: s}).createSearchOpenedHit,
 		GoingExempt: "the command bar's own report of a hit a person opened from a search's answer",
-		Resource:    "opened-hits", Kind: core.KindCollectionForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: searchOpenedHitInput{}},
+		Resource:    "opened-hits", Kind: routing.KindCollection,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: searchOpenedHitInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: searchOpenedHit{}},
-		Scope: core.ScopeSessionForAPI,
-		IDs:   &core.IdRoute{Reason: "a search record id: the search_id one search's answer carried"},
+		Scope: routing.ScopeSession,
+		IDs:   &routing.IDRoute{Reason: "a search record id: the search_id one search's answer carried"},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.SearchRecordMissing, Code: apicode.SearchRecordNotFound},

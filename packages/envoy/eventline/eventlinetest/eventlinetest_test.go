@@ -9,8 +9,9 @@ import (
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 )
 
-// A Log installed for a test takes the lines written while the test runs; once the test ends its
-// mark loop has stopped, it takes no more lines, and the Log installed before it takes them again.
+// A Log installed for a test takes the lines written while the test runs. Once the test ends, its
+// mark loop has stopped, no line that it still queues reaches its output, and the Log installed
+// before it takes the lines again.
 // The inner test runs in a synctest bubble, which ends only once every goroutine it started has
 // returned, the inner Log's mark loop and writer among them.
 //

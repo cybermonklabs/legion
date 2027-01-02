@@ -1,0 +1,16 @@
+# nats-copies-private-name-of-no-record-goes-out: a private name that is not one of a Dispatch record counts as a public one, so an instruction, an event of Slack and mail go out under it.
+# package: ./internal/catchup/copies/
+# must fail: TestAPrivateNameThatIsNoRecordStaysHidden/instruction
+# must fail: TestAPrivateNameThatIsNoRecordStaysHidden/event_of_Slack
+# must fail: TestAPrivateNameThatIsNoRecordStaysHidden/mail_to_the_session
+--- a/packages/envoy/internal/visible/private.go
++++ b/packages/envoy/internal/visible/private.go
+@@ -30,7 +30,7 @@
+ 
+ func privateNameOf(subject, origin string) string {
+ 	for _, name := range [...]string{subject, origin} {
+-		if strings.HasPrefix(name, contracts.PrivatePrefix) {
++		if _, record := PrivateEventOwnerOf(name); record && strings.HasPrefix(name, contracts.PrivatePrefix) {
+ 			return name
+ 		}
+ 	}

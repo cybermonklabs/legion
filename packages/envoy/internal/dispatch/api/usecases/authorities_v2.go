@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"fmt"
+	"maps"
 
 	"net/http"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) GateV2Authorities(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -53,7 +55,7 @@ func (s *Server) authorityRefusal(ctx context.Context, q core.Queryer, caller mo
 			if caller.Credential.Holds(scope) {
 				continue
 			}
-			if rule.Alternative == core.ControllerRuleForAPI {
+			if rule.Alternative == routing.ControllerRule {
 				if admission != nil {
 					continue
 				}
@@ -72,8 +74,9 @@ func (s *Server) authorityRefusal(ctx context.Context, q core.Queryer, caller mo
 		}
 	}
 	if access.AddressesSessions(route.Body) {
+		method, pattern := route.CalledAddress()
 		for _, session := range requestkit.SessionsAddressedBy(decoded.Body, r) {
-			if err := requestkit.OtherSessionRefusal(provedSession, route.Method, route.Pattern, session); err != nil {
+			if err := requestkit.OtherSessionRefusal(provedSession, method, pattern, session); err != nil {
 				return nil, err
 			}
 		}
@@ -87,11 +90,11 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 	for _, rule := range route.Authorities {
 		fault := ""
 		switch {
-		case rule.Where.Name == "" || len(rule.Scopes) == 0:
-			fault = "names no member or key, or no scope"
-		case rule.Absent && (rule.Where.In != core.PartQueryForAPI || rule.Value != ""):
+		case rule.Where.Name == "" || (len(rule.Scopes) == 0) != rule.Anyone:
+			fault = "names no member or key, or not one of a scope and Anyone"
+		case rule.Absent && (rule.Where.In != routing.PartQuery || rule.Value != ""):
 			fault = "holds a key's absence, which only a query key with no Value reads"
-		case rule.Where.In == core.PartQueryForAPI:
+		case rule.Where.In == routing.PartQuery:
 			field, declared := d.query.Field(rule.Where.Name)
 			switch {
 			case !declared:
@@ -99,9 +102,9 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 			case rule.Value != "" && field.Enum != nil && !slices.Contains(field.Enum, rule.Value):
 				fault = "names a value the key's enum does not list"
 			}
-		case rule.Where.In != core.PartBodyForAPI:
+		case rule.Where.In != routing.PartBody:
 			fault = fmt.Sprintf("reads %q, which is no part of a request a rule reads (body, query)", rule.Where.In)
-		case body.Kind != core.BodyJSONForAPI && body.Kind != core.BodyStateUnionForAPI && body.Kind != core.BodyKindUnionForAPI:
+		case body.Kind != routing.BodyJSON && body.Kind != routing.BodyStateUnion && body.Kind != routing.BodyKindUnion:
 			fault = "reads a body member of a route whose body is no JSON body the gate sees decoded"
 		case !BodyDeclaresMember(body, rule.Where.Name):
 			fault = "reads a body member no type of the route's Body declares"
@@ -112,10 +115,30 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 			faults = append(faults, fmt.Sprintf("its authority rule %+v %s", rule, fault))
 		}
 	}
+	return append(faults, fieldsWithoutRight(route)...)
+}
+
+func fieldsWithoutRight(route core.ApiRoute) []string {
+	if route.Method != http.MethodPatch || len(route.Authorities) == 0 {
+		return nil
+	}
+	stated := map[string]bool{"actor": true}
+	for _, rule := range route.Authorities {
+		stated[rule.Where.Name] = stated[rule.Where.Name] || rule.Where.In == routing.PartBody
+	}
+	var faults []string
+	for _, typ := range access.BodyTypes(route.Body) {
+		for _, member := range slices.Sorted(maps.Keys(core.MembersDeclaredBy(typ))) {
+			if !stated[member] {
+				stated[member] = true
+				faults = append(faults, fmt.Sprintf("it lists who may change a field and not who may change %s: state its right in Authorities, or Anyone", member))
+			}
+		}
+	}
 	return faults
 }
 
-func BodyDeclaresMember(body core.RequestBodyForAPI, member string) bool {
+func BodyDeclaresMember(body routing.RequestBody, member string) bool {
 	return slices.ContainsFunc(access.BodyTypes(body), func(typ reflect.Type) bool {
 		return core.DeclaresMember(core.MembersDeclaredBy(typ), member)
 	})

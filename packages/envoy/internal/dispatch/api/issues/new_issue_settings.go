@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -38,14 +39,21 @@ func LockNewIssueSettings(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (s *Server) configuredNewIssue(r *http.Request) (core.NewIssueSettings, error) {
-	return s.ConfiguredNewIssueIn(r.Context(), nil)
+	return s.aroundNewIssueSettings(s.storedNewIssueSettings)(r)
+}
+
+func (s *Server) storedNewIssueSettings(r *http.Request) (core.NewIssueSettings, error) {
+	return s.storedNewIssueSettingsIn(r.Context(), nil)
 }
 
 // ConfiguredNewIssueIn reads the deployment's new-issue settings in db, or on the ready pool when db is nil.
 func (s *Server) ConfiguredNewIssueIn(ctx context.Context, db core.Queryer) (core.NewIssueSettings, error) {
-	if set, overridden := s.newIssueOverride(); overridden {
-		return set, nil
-	}
+	return s.aroundNewIssueSettings(func(*http.Request) (core.NewIssueSettings, error) {
+		return s.storedNewIssueSettingsIn(ctx, db)
+	})(nil)
+}
+
+func (s *Server) storedNewIssueSettingsIn(ctx context.Context, db core.Queryer) (core.NewIssueSettings, error) {
 	if db == nil {
 		pool, err := s.ReadyPool()
 		if err != nil {
@@ -73,7 +81,7 @@ func (s *Server) withholdNewIssueSession(ctx context.Context, set core.NewIssueS
 	}
 	var seen bool
 	stop := core.AuthTimeOf(ctx).Span()
-	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2"),
+	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+access.SessionClause("$1::text", "$2")+` and `+access.SessionLoginClause("$1::text", "$2"),
 		set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
 	stop()
 	if err != nil {
@@ -104,7 +112,7 @@ func (s *Server) GetNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 			set.Session = ""
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, set)
+	routing.WriteJSON(w, http.StatusOK, set)
 }
 
 type putNewIssueSettingsInput struct {
@@ -202,7 +210,7 @@ func (s *Server) PutNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, set)
+	routing.WriteJSON(w, http.StatusOK, set)
 }
 
 func (s *Server) deleteNewIssueSettings(w http.ResponseWriter, r *http.Request) {

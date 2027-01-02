@@ -50,7 +50,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
 	messenger := model.Actor{Kind: "session", ID: "session-messenger"}
 	const (
-		issueTopic     = "notifications.dispatch.issue.T-1."
+		issueTopic     = "notifications.dispatch.issue.TT.T-1."
 		claimantTopic  = "notifications.agent.session-claimant"
 		askerTopic     = "notifications.agent.session-asker"
 		writerTopic    = "notifications.agent.session-writer"
@@ -535,7 +535,9 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 				claimIssue(t, database, "T-1", *tc.claim)
 			}
 			event, slug := tc.arrange(t, database)
+			written := event
 			event.ID = 100
+			event.Project = "TT"
 			event.CreatedAt = fixtureTime
 			event.Notify = tc.forceNotify || events.NewBroker().Notify(event)
 			raw, err := json.Marshal(event.Payload)
@@ -567,6 +569,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("topics = %#v, want %#v", got, tc.want)
 			}
+			requireRecordedAsLookedUp(t, database, written, tc.want)
 		})
 	}
 }
@@ -574,8 +577,7 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 func TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt(t *testing.T) {
 	t.Parallel()
 	const (
-		issueTopic    = "notifications.dispatch.issue.T-1.ask.answered"
-		projectTopic  = "notifications.dispatch.issue.TT.T-1.ask.answered"
+		issueTopic    = "notifications.dispatch.issue.TT.T-1.ask.answered"
 		claimantTopic = "notifications.agent.session-claimant"
 		askerTopic    = "notifications.agent.session-asker"
 	)
@@ -596,18 +598,18 @@ func TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt(t *testing.T) {
 		destinations, attempts := publishedDestinations(t, database, event.ID)
 		return attempts > 0 && slices.Contains(destinations, claimantTopic)
 	})
-	if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, projectTopic, claimantTopic}) {
-		t.Fatalf("published_destinations after the first attempt = %#v, want the issue subjects and the claimant", destinations)
+	if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, claimantTopic}) {
+		t.Fatalf("published_destinations after the first attempt = %#v, want the issue subject and the claimant", destinations)
 	}
 	publisher.setFailTopic("")
 	retryNow(event.ID)
 	waitFor(t, "the retry published the event", func() bool {
 		return publishedAt(t, database, event.ID) != nil
 	})
-	if got, want := topicsOf(publisher.all()), []string{issueTopic, claimantTopic, projectTopic, askerTopic}; !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
+	if got, want := topicsOf(publisher.all()), []string{issueTopic, claimantTopic, askerTopic}; !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
 		t.Fatalf("topics across both attempts = %#v, want each once: %#v", got, want)
 	}
-	if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, projectTopic, claimantTopic, askerTopic}) {
+	if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, claimantTopic, askerTopic}) {
 		t.Fatalf("published_destinations after the retry = %#v", destinations)
 	}
 }

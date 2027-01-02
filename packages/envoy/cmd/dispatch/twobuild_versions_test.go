@@ -203,16 +203,22 @@ func awaitDatabaseClockPast(t *testing.T, database *store.Store, at time.Time) {
 
 func awaitKeywordFillPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
+	var woken time.Time
 	testwait.Until(t, fmt.Sprintf("the keyword table's fill to store a reach at or past the cut %s (the reach it stored)", cut), func() (string, bool) {
 		var reach *time.Time
 		if err := database.Pool.QueryRow(context.Background(),
 			`select (select reach from public.search_text_versions_fill where id = 1)`).Scan(&reach); err != nil {
 			t.Fatalf("read the keyword table's stored reach: %v", err)
 		}
-		if reach == nil {
-			return "none", false
+		stored, past := "none", false
+		if reach != nil {
+			stored, past = reach.Format(time.RFC3339Nano), !reach.Before(cut.Time())
 		}
-		return reach.Format(time.RFC3339Nano), !reach.Before(cut.Time())
+		if !past && time.Since(woken) >= 100*time.Millisecond {
+			commitUnownedEvent(context.Background(), t, database)
+			woken = time.Now()
+		}
+		return stored, past
 	})
 }
 

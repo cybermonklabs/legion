@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -194,7 +195,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.Filters = searchAppliedFilters(parameters)
-	core.WriteJSON(w, http.StatusOK, response)
+	routing.WriteJSON(w, http.StatusOK, response)
 }
 
 func searchTextProblem(searchText string) *apicode.Refused {
@@ -217,6 +218,7 @@ func searchQueryTooComplex(err error) bool {
 
 func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchkit.SearchParameters) (displaymodel.SearchResponse, error) {
 	parameters.VectorArms = r.Header.Get(searchkit.MeaningVectorArmsHeader) == "on"
+	parameters.RerankAsked = r.Header.Get(searchkit.RerankerHeader) == "on"
 	ctx := r.Context()
 	span := searchkit.Of(s.Server).SearchSpan(ctx)
 	parameters, err := searchkit.Of(s.Server).StartSearch(ctx, parameters)
@@ -224,7 +226,7 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
 	reads := searchkit.Of(s.Server).SearchReads(parameters)
-	engine, err := searchkit.ReadSearchEngine(asof.WithoutCut(ctx), reads, parameters.Text)
+	engine, err := searchkit.Of(s.Server).ReadSearchEngineOf(asof.WithoutCut(ctx), reads, parameters)
 	if searchQueryTooComplex(err) {
 		return displaymodel.SearchResponse{}, core.Errorf(apicode.InvalidQuery,
 			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
@@ -244,8 +246,4 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	}
 	response.SearchID = trace.RecordID()
 	return response, nil
-}
-
-func firstTerm(query string) string {
-	return searchkit.ReadSearchQuery(query).FirstTerm()
 }

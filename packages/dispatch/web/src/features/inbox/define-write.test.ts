@@ -55,7 +55,7 @@ test("a pending Define reads its completion after the draft stream ends", async 
   restores.push(post, stream, get);
   const completed = await runningDefine(signedIn(), { ask_id: "ask-1" }, "lease").definition;
   expect(completed).toBe(definition);
-  expect(stream.mock.calls[0]?.[0]).toBe("/api/v2/definitions/definition-lease/stream");
+  expect(stream.mock.calls[0]?.[0]).toBe("/api/v2/definitions/definition-lease");
   expect(get).toHaveBeenCalledTimes(1);
 });
 

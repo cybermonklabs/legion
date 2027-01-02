@@ -2,7 +2,7 @@
 
 Dispatch test binaries that use one Postgres server and one budget directory share one budget of that server's connections, so `go test -p N` over many packages, or one package split into several binaries, cannot run the server out of connections.
 `packages/envoy/internal/testpg/testdb`'s `TakeSlots` holds it, and a binary takes its slots in `TestMain`, before its first test.
-`storetest.Main` and `Run`, and each `MainEager…` and `RunEager…` form, take them for every package that runs them, and `cmd/dispatch` takes them through `storetest.RunProcesses`.
+`storetest.Main` and `Run`, each `MainEager…` and `RunEager…` form, and `RunBesideFrom`, take them for every package that runs them, and `cmd/dispatch` takes them through `storetest.RunProcesses`.
 `internal/dispatch/store`, `internal/pgmigrate` and `infra/core`'s natslive tests, which make their databases without `storetest`, call `testdb.MainSlots` in their own `TestMain`.
 
 A slot is one test at work on a test database, `testdb.SlotConnections` (20) connections.
@@ -35,7 +35,7 @@ A binary whose process floor is below its ceiling also runs fewer Dispatch proce
 In `cmd/dispatch`, `testlimits.FewestProcesses` equals `testlimits.MaxProcessesAtOnce` (8), because `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`cmd/dispatch/connection_budget_test.go`, in every build of `cmd/dispatch` with `testhooks`) runs all 8 processes at once in a serial test.
 So `cmd/dispatch` keeps all 8 process slots and lowers only `-test.parallel` on a partial take.
 A parallel test calls `t.Parallel` before its first process starts, so no process slot is held across that pause.
-A binary uses more connections than its slots in three cases: a binary whose heaviest test and harness need more than its take, as one that takes one slot runs one test beside its harness; `cmd/dispatch`, which keeps all 8 process slots however few slots it took; and a binary that took no slot because nothing listened at its server, once that server listens again, as after a restart of `legion-testpg`.
+A binary uses more connections than its slots in four cases: a binary whose heaviest test and harness need more than its take, as one that takes one slot runs one test beside its harness; `cmd/dispatch`, which keeps all 8 process slots however few slots it took; a binary that took no slot because nothing listened at its server, once that server listens again, as after a restart of `legion-testpg`; and a binary that makes templates beside its tests (`storetest.RunBesideFrom`), whose builds, up to `max(2, GOMAXPROCS/2)` at a time, use connections beside the slot of the one test that waits for them.
 At a slot count of 1 the binaries run one after the other.
 The wait ends at the binary's `-timeout`, counted from its start, less testwait's margin (`testwait.MainGiveUpAt`), which is before cmd/go kills the binary at its `-timeout` plus a minute.
 At that bound testwait writes its give-up line (`testwait: testdb.TakeSlots: gave up waiting for …`), and the binary then writes the take's error, which repeats it and names the slots' holders; on any other failure of the take, except the one below, it writes the error alone.
@@ -54,24 +54,23 @@ The budget does not count the broker's test binaries (`internal/cipher/...`, `BR
 
 `testlimits.PoolBudget` sizes the pools inside each Dispatch process that `cmd/dispatch`'s tests start, while `testdb.TakeSlots` bounds the test binaries sharing one Postgres server and one slot directory.
 At `testlimits.FullSizeServerConnections` or more beyond the superuser reserve, `PoolBudget` returns zero, so the test harness keeps production pool sizes and the test hooks' listener.
-With the default reserve, this takes 8 processes × 144 connections + 20 connections for the suite + 3 reserved for superusers = 1175.
+With the default reserve, this takes 8 processes × 143 connections + 20 connections for the suite + 3 reserved for superusers = 1167.
 A pod's `legion-testpg` allows 1183 connections, and a Bazel target's own server allows 1255.
-At `testlimits.ServerConnections` plus reserve (1167), `PoolBudget` gives each process 143 connections, one fewer than with the test hooks' listener.
+At `testlimits.ServerConnections` plus reserve (1159), `PoolBudget` gives each process 142 connections, one fewer than with the test hooks' listener.
 On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it gives each process its share of the server, rounded down:
 `store.MinBudget()` at that smallest server, the cap of a process's pools there rather than what it uses.
 
 `store.MinBudget()` counts each pool at its minimum (`minimumPoolSizes` in `packages/envoy/internal/dispatch/store/testhooks.go`), the smallest size at which the pool still serves every caller with no deadlock, except that `Leases` has one connection more than that.
 
-- `Shared` is 3.
+- `Shared` is 5: 2 for the request pool and 3 for the system pool (`divideShared`), where all that follows runs.
   A caller that holds a connection asks for no second one on the same context (`poolguard.ErrNestedAcquire`), except these.
-  The decisions step holds one for its session lock and waits, until it is served, for another for each statement or transaction of its pass; a process runs one step.
-  The files backfill does the same for its lock, in a command of its own that builds no graph.
+  The files backfill holds one for its session lock and waits, until it is served, for another for each statement or transaction of its pass, in a command of its own that builds no graph.
   An index build's lock watch, and a holder's diagnosis after a timed-out wait, wait for theirs only within a bound, and a watch then keeps it until the statement ends.
   A search's helper waits a few milliseconds, and the inbox read gives its second connection up where its first half ends before it has one.
   The meaning graph builds of a worker process can hold theirs for hours: one for each build in flight, at most 2 × `DISPATCH_MEANING_GRAPH_BUILD_CPUS`, and one for each build's lock watch.
-  Together they leave two connections of the pool to all other callers (`graphPassReserve`), one for the decisions step's lock and one for whoever has a statement to run: in a pool too small for a watch beside each build the builds run without one, and in a smaller pool fewer of them are in flight.
+  Together they leave two connections of the pool to all other callers (`graphPassReserve`): in a pool too small for a watch beside each build the builds run without one, and in a smaller pool fewer of them are in flight.
   The pass waits for a build's connection only within a bound, and a pass that can start nothing, for want of a connection or because a key it probes is held, ends once nothing of its own is in flight.
-  So at three connections the graphs build one at a time, and no caller waits for them to end: each is served once a caller that asks for no second connection gives its own back.
+  So at three connections of the system pool the graphs build one at a time, and no caller waits for them to end: each is served once a caller that asks for no second connection gives its own back.
   The pass's own session, and the sessions and lock watches of the other background index builds, come from a pool of their own in a worker process (`store.IndexBuildConnections`), which no budget scales.
 
 - `Leases` is 4: an intake's take-over holds the connection of its consumer lease while its `SetToken` takes a second, so the two intakes can hold two connections while both wait for a third.

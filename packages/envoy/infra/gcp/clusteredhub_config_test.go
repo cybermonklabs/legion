@@ -25,15 +25,13 @@ func TestFinalConfigTransformResolvesDataAndPreservesOtherProperties(t *testing.
 		})
 		require.NotNil(t, got)
 		require.True(t, got.Opts.Protect)
+		require.Equal(t, &pulumi.CustomTimeouts{Create: "1h40m0s", Update: "1h40m0s"}, got.Opts.CustomTimeouts)
 		require.Equal(t, props, got.Props)
 		require.Equal(t, []string{"example"}, got.Opts.IgnoreChanges)
 	})
 
 	t.Run("unrelated-configmap-untouched", func(t *testing.T) {
-		props := pulumi.Map{
-			"metadata": pulumi.Map{"name": pulumi.String("envoy-nats-other")},
-			"data":     pulumi.Map{"other.txt": pulumi.String("value")},
-		}
+		props := pulumi.Map{"data": pulumi.Map{"other.txt": pulumi.String("value")}}
 		got := transform(context.Background(), &pulumi.ResourceTransformArgs{
 			Custom: true, Type: configMapType, Name: "envoy-nats:envoy/envoy-nats-other", Props: props,
 		})
@@ -61,9 +59,7 @@ func TestFinalConfigTransformResolvesDataAndPreservesOtherProperties(t *testing.
 				require.NotNil(t, got)
 				require.Equal(t, metadata, got.Props["metadata"])
 				require.Equal(t, pulumi.Bool(false), got.Props["immutable"])
-				opts := args.Opts
-				opts.RetainOnDelete = true
-				require.Equal(t, opts, got.Opts)
+				require.Equal(t, args.Opts, got.Opts)
 				require.Equal(t, data, props["data"], "the transform must not mutate its input")
 				resolved, err := internals.UnsafeAwaitOutput(ctx.Context(), pulumi.ToOutput(got.Props["data"]))
 				if row.wantErr == "" {
@@ -85,7 +81,7 @@ func TestFinalConfigTransformResolvesDataAndPreservesOtherProperties(t *testing.
 		require.NoError(t, newMocks().Run(func(ctx *pulumi.Context) error {
 			got := gcp.ClusteredHubChartTransformWithFile("envoy-nats", "max_closed_clients: 9999\n")(context.Background(), &pulumi.ResourceTransformArgs{
 				Custom: true, Type: configMapType, Name: "envoy-nats:envoy/envoy-nats-config",
-				Props: pulumi.Map{"metadata": pulumi.Map{"name": pulumi.String("envoy-nats-config")}, "data": pulumi.Map{
+				Props: pulumi.Map{"data": pulumi.Map{
 					"nats.conf": pulumi.String("server_name: $SERVER_NAME\ninclude auth.conf;\n"), "auth.conf": pulumi.String("max_closed_clients: 10000\n"),
 				}},
 			})
@@ -101,7 +97,7 @@ func TestFinalConfigTransformResolvesDataAndPreservesOtherProperties(t *testing.
 	t.Run("data-without-nats-conf", func(t *testing.T) {
 		m := newMocks()
 		require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
-			props := pulumi.Map{"metadata": pulumi.Map{"name": pulumi.String("envoy-nats-config")}, "data": pulumi.Map{"auth.conf": pulumi.String("")}}
+			props := pulumi.Map{"data": pulumi.Map{"auth.conf": pulumi.String("")}}
 			got := transform(context.Background(), &pulumi.ResourceTransformArgs{Custom: true, Type: configMapType, Name: "envoy-nats:envoy/envoy-nats-config", Props: props})
 			require.NotNil(t, got)
 			_, err := internals.UnsafeAwaitOutput(ctx.Context(), pulumi.ToOutput(got.Props["data"]))

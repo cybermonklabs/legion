@@ -659,7 +659,7 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	delivery := "btw"
 	_, _, err := api.ServerCreateStoredMessageForTest(testserver.DirectServer(deps), slow, "", nil,
 		core.CreateMessageInputForTest{Body: "Status?", Target: &target, Delivery: &delivery}, "btw", false,
-		model.Actor{Kind: "user", ID: "alice"})
+		model.Actor{Kind: "user", ID: "alice"}, &core.RecoveryHandle[core.MessageRecoveryForTest]{})
 	if err != core.ErrRequestKeyTakenOverForTest {
 		t.Fatalf("the slow holder's write = %v, want %v", err, core.ErrRequestKeyTakenOverForTest)
 	}

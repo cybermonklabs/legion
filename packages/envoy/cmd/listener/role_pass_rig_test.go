@@ -499,9 +499,7 @@ func (r *passRig) holderReads(t *testing.T) (everything func()) {
 func (r *passRig) forgetsItsForwards(t *testing.T) {
 	t.Helper()
 	delivery := *r.deps.delivery
-	delivery.dedupeCache, delivery.attemptCache = dedupe.New[bus.MsgKey](time.Minute), dedupe.New[bus.MsgKey](time.Minute)
-	t.Cleanup(delivery.dedupeCache.Stop)
-	t.Cleanup(delivery.attemptCache.Stop)
+	delivery.ledger = dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)
 	r.deps.delivery = &delivery
 }
 

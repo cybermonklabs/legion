@@ -74,6 +74,10 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			return wait.Routine(fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
 				errNoticeWaits, architect, row.Issue, published))
 		}
+		if payload.Kind == record.ProductionVerificationEndedNotice && record.InWorkflow(tree.root) && !tree.root.Lingers() {
+			return wait.Routine(fmt.Errorf("%w: the verification notice for %s waits for its architect %s: %w",
+				errNoticeWaits, row.Issue, architect, published))
+		}
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}

@@ -16,6 +16,7 @@ const RendererVersion = 14
 
 type renderer struct {
 	renderCounts
+	written                            *Node
 	b                                  bytes.Buffer
 	inlineCodeFence                    string
 	inlineCodePadded                   bool
@@ -121,7 +122,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	breakLineHTML := htmlOnBreakLines(doc, written)
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
-		r = &renderer{spanBudget: spanCells}
+		r = &renderer{spanBudget: spanCells, written: written}
 		if recordLayout {
 			r.layout = onlyAnEmptyParagraphLayout()
 		}
@@ -136,6 +137,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	if r.err != nil {
 		return nil, r.err
 	}
+	r.written = written
 	if recordLayout {
 		r.layout.finish(doc, spanCells, r, blankEmptyCode)
 	}
@@ -1022,15 +1024,19 @@ func holdsNul(node *Node) bool {
 	if held && strings.IndexByte(id, 0) >= 0 || attrsHoldNul(a.Block) || attrsHoldNul(a.carried) {
 		return true
 	}
-	if c, ok := nodeAttrCodecs[node.Type]; ok && a.Core != nil && c.holdsNul(a.Core) {
-		return true
+	if a.Core != nil {
+		if c, ok := nodeAttrCodecs[node.Type]; ok && c.holdsNul(a.Core) {
+			return true
+		}
 	}
 	for _, mark := range node.Marks {
 		if attrsHoldNul(mark.Attrs.carried) {
 			return true
 		}
-		if c, ok := markAttrCodecs[mark.Type]; ok && mark.Attrs.Core != nil && c.holdsNul(mark.Attrs.Core) {
-			return true
+		if mark.Attrs.Core != nil {
+			if c, ok := markAttrCodecs[mark.Type]; ok && c.holdsNul(mark.Attrs.Core) {
+				return true
+			}
 		}
 	}
 	return false

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,6 +20,7 @@ type preloadedEdit struct {
 	loaded     LoadedDocument
 	room       *roomInstance
 	seq        uint64
+	commits    *commitFollower
 	read       markedTree
 	rendered   *pmdoc.RenderedDocument
 	foldFirst  bool
@@ -40,10 +42,11 @@ type preloadedEditKey struct{}
 //
 // An opening that runs again keeps what the edit prepared, and ApplyOps takes in what came since.
 // ApplyOps writes into that document, so a second run of the edit itself loads its own. The copy of
-// an open document serves after its room has closed too, if the store took all that the room held at
-// the copy.
+// an open document follows that document's commits, at most 1 MiB of them, until ApplyOps takes the
+// copy or ctx ends. It serves after its room has closed too, if the store took all that the room held
+// at the copy.
 func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner store.Owner) (context.Context, store.TurnLoad) {
-	edit := &preloadedEdit{artifactID: artifactID}
+	edit, following := &preloadedEdit{artifactID: artifactID}, ctx
 	return context.WithValue(ctx, preloadedEditKey{}, edit), store.TurnLoad{
 		Owner: owner,
 		Key:   artifactID,
@@ -54,7 +57,7 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner s
 		Load: func(ctx context.Context) error {
 			defer s.hooks.parkBeforeLock(s.logger, artifactID)
 			if live := s.srv.GetDoc(artifactID); live != nil {
-				s.copyOpen(edit, live)
+				s.copyOpen(following, edit, live)
 				return nil
 			}
 			loaded, err := func() (LoadedDocument, error) {
@@ -74,14 +77,17 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner s
 			}
 			return nil
 		},
+		Forget: func() { *edit = preloadedEdit{} },
 	}
 }
 
-func (s *Service) copyOpen(edit *preloadedEdit, live *crdt.Doc) {
+func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.Doc) {
 	room, rendering := s.instanceOf(live), s.renderingOf(live)
 	if room == nil || rendering == nil {
 		return
 	}
+	commits := rendering.follow()
+	s.commitHooks.openCopyFollows(edit.artifactID)
 	var seq uint64
 	loaded := LoadedDocument{Stamp: DocumentStamp{Version: room.cursor.heldInDocument()}, Generation: room.cursor.historyGeneration()}
 	var laid *layoutRendering
@@ -90,9 +96,11 @@ func (s *Service) copyOpen(edit *preloadedEdit, live *crdt.Doc) {
 		loaded.Doc = view.Clone(forkOptions(crdt.NewClientID())...)
 	})
 	if parks(loaded.Doc) {
+		commits.stop()
 		return
 	}
-	edit.loaded, edit.room, edit.seq = loaded, room, seq
+	context.AfterFunc(ctx, commits.stop)
+	edit.loaded, edit.room, edit.seq, edit.commits = loaded, room, seq, commits
 	read, err := s.readMarkedTree(loaded.Doc)
 	if err != nil {
 		return
@@ -110,16 +118,73 @@ func (s *Service) readMarkedTree(doc *crdt.Doc) (markedTree, error) {
 }
 
 func (s *Service) readPreloaded(edit *preloadedEdit) {
-	last := edit.rendered
 	edit.read, edit.rendered = markedTree{}, nil
 	read, err := s.readMarkedTree(edit.loaded.Doc)
 	if err != nil {
 		return
 	}
 	edit.read = read
-	if rendered, _, err := renderedAfter(last, read.schema, read.tree); err == nil {
+	if rendered, err := renderedDocumentOf(read.schema, read.tree); err == nil {
+		rendered.Layout = rendered.Layout.WithReading(edit.loaded.reading.Of(rendered.Markdown))
 		edit.rendered = rendered
 	}
+}
+
+func (e *preloadedEdit) bringForward(apply func(doc *crdt.Doc) (bool, error)) (bool, error) {
+	doc := e.loaded.Doc
+	fragment := doc.GetXmlFragment(fragmentName)
+	kept := e.read.blocksOf(fragment)
+	changed := false
+	var blocks noteScratch
+	doc.SetCommitNote(func(txn *crdt.Transaction, _ *crdt.ApplyView) any {
+		for _, kind := range txn.ChangedTypes() {
+			block, under := blocks.topLevelBlock(fragment, kind)
+			changed = changed || under
+			delete(kept, block)
+		}
+		return nil
+	})
+	applied, err := apply(doc)
+	doc.SetCommitNote(nil)
+	if err != nil || !applied {
+		return false, err
+	}
+	if !changed || e.read.tree.Node() == nil {
+		return true, nil
+	}
+	read, rendered := e.read, e.rendered
+	e.read, e.rendered = markedTree{}, nil
+	if read.tree, err = pmdoc.ReadUnsharedAfter(read.tree, fragment, func(block *crdt.YXmlElement) *pmdoc.Node { return kept[block] }); err != nil {
+		return true, nil
+	}
+	e.read = read
+	if rendered == nil {
+		return true, nil
+	}
+	if after, _, err := renderedAfter(rendered, read.schema, read.tree); err == nil {
+		e.rendered = after
+	}
+	return true, nil
+}
+
+func (m markedTree) blocksOf(fragment *crdt.YXmlFragment) map[crdt.SharedType]*pmdoc.Node {
+	tree := m.tree.Node()
+	if tree == nil {
+		return nil
+	}
+	children := fragment.Children()
+	if len(children) != len(tree.Children) {
+		return nil
+	}
+	blocks := make(map[crdt.SharedType]*pmdoc.Node, len(children))
+	for index, child := range children {
+		block, element := child.(*crdt.YXmlElement)
+		if !element {
+			return nil
+		}
+		blocks[block] = tree.Children[index]
+	}
+	return blocks
 }
 
 func (e *preloadedEdit) prepared() (markedTree, *pmdoc.RenderedDocument) {
@@ -157,33 +222,108 @@ func preloadedFor(ctx context.Context, write *liveWrite) *preloadedEdit {
 	return edit
 }
 
-const openLooks = 3
-
 func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, pointRead, error) {
 	if edit.room == nil || edit.room != s.instanceOf(live) {
-		*edit = preloadedEdit{}
+		edit.drop()
 		return roomPoint{}, pointRead{}, nil
 	}
-	for look := range openLooks {
-		point, read, err := s.pointNow(edit.artifactID, live)
-		if err != nil {
-			return roomPoint{}, pointRead{}, err
-		}
-		if point.seq == edit.seq {
-			read.mark.noPendingDeletes = true
-			return point, read, nil
-		}
-		if look == openLooks-1 {
-			break
-		}
-		later := crdt.EncodeStateAsUpdateV1(live, edit.loaded.Doc.StateVector())
-		if crdt.ApplyUpdateV1(edit.loaded.Doc, later, nil) != nil || parks(edit.loaded.Doc) {
-			break
-		}
-		edit.seq, edit.read, edit.rendered = point.seq, markedTree{}, nil
+	point, read, err := s.pointNow(edit.artifactID, live)
+	if err != nil {
+		return roomPoint{}, pointRead{}, err
 	}
-	*edit = preloadedEdit{}
-	return roomPoint{}, pointRead{}, nil
+	commits, followed := edit.commits.between(edit.seq, point.seq)
+	if followed {
+		edit.rendered = nil
+		followed, _ = edit.bringForward(func(doc *crdt.Doc) (bool, error) {
+			for _, commit := range commits {
+				if err := crdt.ApplyUpdateV1With(doc, commit, nil, crdt.WithoutFormatCleanup()); err != nil {
+					return false, err
+				}
+			}
+			return !parks(doc), nil
+		})
+	}
+	if !followed {
+		edit.drop()
+		return roomPoint{}, pointRead{}, nil
+	}
+	edit.seq = point.seq
+	read.mark.noPendingDeletes = true
+	return point, read, nil
+}
+
+func (e *preloadedEdit) drop() {
+	if e.commits != nil {
+		e.commits.stop()
+	}
+	*e = preloadedEdit{}
+}
+
+const (
+	maxFollowedBytes    = 1 << 20
+	followedCommitBytes = 32
+)
+
+type commitFollower struct {
+	rendering *roomRendering
+	commits   []followedCommit
+	bytes     int
+	lost      bool
+}
+
+type followedCommit struct {
+	seq    uint64
+	update []byte
+}
+
+func (r *roomRendering) follow() *commitFollower {
+	follower := &commitFollower{rendering: r}
+	r.deliver.Lock()
+	defer r.deliver.Unlock()
+	r.followers = append(r.followers, follower)
+	return follower
+}
+
+func (f *commitFollower) stop() {
+	f.rendering.deliver.Lock()
+	defer f.rendering.deliver.Unlock()
+	f.leave()
+}
+
+func (f *commitFollower) leave() {
+	f.rendering.followers = slices.DeleteFunc(f.rendering.followers, func(other *commitFollower) bool { return other == f })
+	f.commits, f.lost = nil, true
+}
+
+func (f *commitFollower) take(commit crdt.LoggedUpdate, seq uint64, noted bool) {
+	if f.lost || seq == 0 && len(commit.Parked) == 0 && len(commit.Guarded) == 0 {
+		return
+	}
+	f.bytes += len(commit.Update) + followedCommitBytes
+	if !noted || len(commit.Parked) > 0 || len(commit.Guarded) > 0 || f.bytes > maxFollowedBytes {
+		f.commits, f.lost = nil, true
+		return
+	}
+	f.commits = append(f.commits, followedCommit{seq: seq, update: commit.Update})
+}
+
+func (f *commitFollower) between(after, through uint64) (updates [][]byte, whole bool) {
+	f.rendering.deliver.Lock()
+	defer f.rendering.deliver.Unlock()
+	defer f.leave()
+	if f.lost {
+		return nil, after == through
+	}
+	for _, commit := range f.commits {
+		if commit.seq <= after {
+			continue
+		}
+		if commit.seq > through || commit.seq != after+1 {
+			break
+		}
+		updates, after = append(updates, commit.update), commit.seq
+	}
+	return updates, after == through
 }
 
 func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*preloadedEdit, error) {
@@ -193,17 +333,20 @@ func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*preloadedEd
 	}
 	if edit.room != nil {
 		if !edit.room.storedThrough(edit.seq) {
-			*edit = preloadedEdit{}
+			edit.drop()
 			return nil, nil
 		}
+		edit.commits.stop()
 		edit.room = nil
 	}
 	tx, _ := txFromContext(ctx)
 	stand := roomStand{through: edit.loaded.Stamp.Version, generation: edit.loaded.Generation}
-	bounds, kept, err := func() (storedBounds, bool, error) {
+	var bounds storedBounds
+	kept, err := edit.bringForward(func(doc *crdt.Doc) (kept bool, err error) {
 		defer accesslog.EditOf(ctx).Load()()
-		return caughtUp(ctx, tx, write.artifactID, stand, edit.loaded.Doc, min(s.maxPendingItems, maxUpdateItems))
-	}()
+		bounds, kept, err = caughtUp(ctx, tx, write.artifactID, stand, doc, min(s.maxPendingItems, maxUpdateItems))
+		return kept, err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -212,9 +355,6 @@ func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*preloadedEd
 		return nil, nil
 	}
 	edit.loaded.Stamp, edit.loaded.Generation = DocumentStamp{Version: bounds.high}, bounds.generation
-	if bounds.high != stand.through {
-		s.readPreloaded(edit)
-	}
 	return edit, nil
 }
 

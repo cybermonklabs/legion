@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The session must still be configured when Dispatch records the send. Dispatch does not send it if the " +
 			"recipient holds a controller role when the relay is ready to send. A repeat under the same Idempotency-Key " +
 			"answers the message as it stands.",
-		Handler:  (&Server{Server: s}).postSearchIntakeMessage,
+		Recovery: core.RecoverableWrite[core.MessageRecovery]{Write: (&Server{Server: s}).postSearchIntakeMessage, Replay: (&Server{Server: s}).replayIssueMessage}.On(s),
 		Resource: "search-intake", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: searchIntakeMessageInput{}},
 		Shape: core.RouteShape{
@@ -31,7 +31,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			},
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Replay: core.ReplayRecovered(s, (&Server{Server: s}).replayIssueMessage),
 		Refusals: MessageWriteRefusals(documentkit.IssueMissingRefusal, core.OwnerBusyRefusal, RecoveryUnreadableRefusal,
 			apicode.Refusal{Condition: apicode.SearchIntakeDestinationMoved, Code: apicode.PreconditionFailed},
 			apicode.Refusal{Condition: apicode.SearchIntakeReaderUnavailable, Code: apicode.EnvoyUnavailable}),
@@ -45,7 +44,7 @@ type searchIntakeMessageInput struct {
 	Session string `json:"session" required:"true"`
 }
 
-func (s *Server) postSearchIntakeMessage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) postSearchIntakeMessage(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.MessageRecovery]) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
@@ -60,5 +59,5 @@ func (s *Server) postSearchIntakeMessage(w http.ResponseWriter, r *http.Request)
 	}
 	s.postIssueMessage(w, r, actor, true, core.CreateMessageInput{
 		Body: input.Body, Target: new("session:" + input.Session), Delivery: new("aside"), SearchIntake: true,
-	})
+	}, recovery)
 }

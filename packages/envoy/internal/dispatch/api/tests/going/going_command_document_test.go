@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -107,6 +109,9 @@ func TestCommandDocumentExplicitDirectEditCreatesVersion(t *testing.T) {
 		t.Fatalf("decode the versioned edit response: %v", err)
 	}
 	requireCommandDocumentEditResult(t, result)
+	if result.Token != "" {
+		t.Errorf("the kept answer of an edit that carried block tokens alone holds the document's token: %s", landings[0].Answer.Body)
+	}
 }
 
 func TestCommandDocumentUndoRejectsOnlyItsOpenSuggestion(t *testing.T) {
@@ -215,6 +220,32 @@ func TestCommandDocumentChangedAfterApprovalDoesNotPost(t *testing.T) {
 	}
 }
 
+func TestARefusedRowThatQuotesItsDocumentNotesItsProject(t *testing.T) {
+	t.Parallel()
+	f := newCommandDocument(t)
+	path, client := f.Propose(t, testserver.CommandDocumentWords, agentwire.PlanChange{Tool: testserver.CommandSuggestTool, Arguments: apitest.CommandJSON(t, map[string]string{
+		"artifact": f.Artifact, "quote": testserver.CommandDocumentQuote, "replace_with": testserver.CommandDocumentReplacement,
+	})})
+	plan := f.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve the document plan", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	edited := apitest.DispatchRequest(t, f.Alice, http.MethodPost, strings.ReplaceAll(goingtools.Document, "{id}", f.Artifact)+"/edits", map[string]any{
+		"ops": []map[string]string{{"op": "replace", "find": "North gate opens at eight.", "with": "North gate is closed."}},
+	}, "")
+	apitest.RequireCommandStatus(t, "change the quoted text before the worker starts", edited, http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+	apitest.SeedExec(t, f.Db, "the run has noted nothing yet", `update going_runs set copied_project_keys = '{}' where id = $1`, run.ID)
+	row := run.Rows[0]
+	_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	apitest.RequireAgentCode(t, err, apicode.AgentWriteNotApproved.FrameName())
+	if !strings.Contains(err.Error(), "North gate is closed.") || strings.Contains(err.Error(), f.Issue) {
+		t.Fatalf("the refusal is %v, want it to quote the document and not to name its issue", err)
+	}
+	if noted := apitest.CountRows(t, f.Db, `select count(*) from going_runs where id = $1 and $2 = any(copied_project_keys)`, run.ID, apitest.CommandWitnessProject); noted != 1 {
+		t.Error("the run does not note the project of the document that the refusal quotes")
+	}
+}
+
 func TestCommandDocumentWriteRaceRequiresFreshApproval(t *testing.T) {
 	t.Parallel()
 	f := testserver.SeedCommandDocument(t, testserver.NewCommandWitness(t))
@@ -270,6 +301,8 @@ func TestCommandDocumentWriteRaceRequiresFreshApproval(t *testing.T) {
 		bobEdit.Version.Authors[0].ID != apitest.CommandWitnessBob {
 		t.Fatalf("want version 2 authored by Bob: %s", edited.Body)
 	}
+	bobRead := apitest.DecodeBody[documentkit.ArtifactV2](t, apitest.WantStatus(t, "Bob reads his edit",
+		apitest.DispatchRequest(t, f.Bob, http.MethodGet, strings.ReplaceAll(goingtools.Document, "{id}", f.Artifact)+"?include=text", nil, ""), http.StatusOK))
 	resume()
 
 	got := testwait.Receive(t, "the worker to answer after Bob's edit", done)
@@ -293,12 +326,12 @@ func TestCommandDocumentWriteRaceRequiresFreshApproval(t *testing.T) {
 	}
 	var base core.GoingDocumentBaseForTest
 	if err := json.Unmarshal(fresh.Rows[0].Before, &base); err != nil ||
-		base.Version != 2 || base.Token == "" || base.Token != bobEdit.Token {
+		base.Version != 2 || base.Token == "" || bobRead.Token == nil || base.Token != *bobRead.Token {
 		t.Fatalf("refreshed row did not show Bob's document version and token: %s (%v)", fresh.Rows[0].Before, err)
 	}
-	claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "command-document-race"})
-	if err != nil || claim.Run != nil {
-		t.Fatalf("worker claimed the run before fresh approval: %+v (%v)", claim.Run, err)
+	claim, err := goingrun.Claim(ctx, f.Db.Pool, "command-document-race", 1)
+	if err != nil || claim != nil {
+		t.Fatalf("worker claimed the run before fresh approval: %+v (%v)", claim, err)
 	}
 	apitest.RequireCommandStatus(t, "reject approval of the old plan version", f.Review(t, path, plan, tick), http.StatusConflict)
 	apitest.RequireCommandStatus(t, "approve the refreshed plan", f.Review(t, path, fresh, tick), http.StatusOK)

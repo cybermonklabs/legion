@@ -500,7 +500,6 @@ describe("one registration", () => {
         noRelay: (_error, relayMissing) => reported.push(["noRelay", relayMissing]),
         refused: () => reported.push(["refused"]),
         accepted: () => reported.push(["accepted"]),
-        sessionChanged: () => reported.push(["sessionChanged"]),
       },
       send: (topics) => {
         sent.push(topics);

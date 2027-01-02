@@ -45,12 +45,15 @@ import {
 } from "../src/codex/codex-session-record"
 import { callSharedCodexTool } from "../src/codex/codex-tool-link"
 import { afterKill, runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
+import type { NativeSettings } from "./codex-native-entry"
+import { NativeLink } from "./codex-native-link"
 import { queueAppServer, queuedCalls } from "./codex-queue-standin"
 import { FakeNatsServer } from "./fake-nats-server"
 import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
+const nativeEntry = resolve(import.meta.dir, "codex-native-entry.ts")
 
 export const A = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
 export const B = "019b7e21-6c2f-7e3b-8d5a-1c2e3f4a5b6c"
@@ -151,6 +154,7 @@ function standbysOf(pid: number, started: string): Owned[] {
 
 interface CodexServices {
   readonly ENVOY_NATS_URL: string
+  readonly ENVOY_NATIVE_NATS_URL: string
   readonly ENVOY_URL: string
   readonly [name: string]: string
 }
@@ -179,15 +183,19 @@ async function startSharedAppServer(
     readonly requestedSession?: string
     readonly projectedTokenContents?: string
     readonly dispatch?: (request: Request) => Promise<Response>
+    readonly native?: NativeSettings
+    readonly trades?: URLSearchParams[]
   } = {},
 ) {
   const root = makeDirectory()
   const podSession = options.podSession
+  const { trades } = options
+  const signsIn = podSession !== undefined || options.native !== undefined || trades !== undefined
   const hub = new FakeNatsServer({
     host: loopbackHost(),
-    ...(podSession === undefined ? {} : { nonce: "pod-nonce" }),
+    ...(signsIn ? { nonce: "pod-nonce" } : {}),
   })
-  const machineToken = podSession === undefined ? undefined : fixtureSecret("pod")
+  const machineToken = signsIn ? fixtureSecret("pod") : undefined
   const accessToken = podSession === undefined ? undefined : fixtureSecret("cipher")
   let exchangeAttempts = 0
   let tradedSession: string | null = null
@@ -206,6 +214,13 @@ async function startSharedAppServer(
     idleTimeout: 0,
     fetch: async (request) => {
       const url = new URL(request.url)
+      if (options.native !== undefined && url.pathname === "/v1/oauth/token") {
+        return cipherTokenResponse(fixtureSecret("cipher"), 900, { credential_id: "shared" })
+      }
+      if (trades !== undefined && url.pathname === "/v1/oauth/token") {
+        trades.push(new URLSearchParams(await request.text()))
+        return cipherTokenResponse(fixtureSecret("cipher"), 900, { envoy_path: "native" })
+      }
       const proved =
         tradedSession !== null &&
         request.headers.get("authorization") === `DPoP ${accessToken}` &&
@@ -323,22 +338,26 @@ async function startSharedAppServer(
       throw error
     }
   })
-  const podEnv =
-    podSession === undefined
-      ? {}
-      : {
-          AGENT_SESSION_OMP_ID: options.requestedSession ?? podSession,
-          CODEX_ENVOY_POD_REGISTRATION_PID: "self",
-          AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
-          AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
-          AGENT_SECRETS_URL: listener.url.origin,
-          DISPATCH_STATE_DIR: join(root, "dispatch-state"),
-          DISPATCH_TOKEN_BROKER: "1",
-          DISPATCH_URL: listener.url.origin,
-          NATS_AUTH: "broker",
-        }
+  const podEnv = signsIn
+    ? {
+        ...(podSession === undefined
+          ? {}
+          : {
+              AGENT_SESSION_OMP_ID: options.requestedSession ?? podSession,
+              CODEX_ENVOY_POD_REGISTRATION_PID: "self",
+            }),
+        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+        AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+        AGENT_SECRETS_URL: listener.url.origin,
+        DISPATCH_STATE_DIR: join(root, "dispatch-state"),
+        DISPATCH_TOKEN_BROKER: "1",
+        DISPATCH_URL: listener.url.origin,
+        NATS_AUTH: "broker",
+      }
+    : {}
   const services: CodexServices = {
     ENVOY_NATS_URL: hub.url,
+    ENVOY_NATIVE_NATS_URL: hub.url,
     ENVOY_URL: listener.url.origin,
     ...(options.dispatch === undefined
       ? {}
@@ -418,8 +437,10 @@ function startCodex(
     readonly keepAppRunning?: boolean
     readonly preload?: string
     readonly endingCatchUps?: number
+    readonly native?: NativeSettings
   },
 ) {
+  const native = new NativeLink()
   const state = join(root, "state")
   mkdirSync(state, { recursive: true })
   const queuedDirectory = join(root, "queued")
@@ -455,6 +476,9 @@ function startCodex(
     ...Object.fromEntries(
       Object.entries(services).filter(([name]) => mcpServers.envoy.env_vars.includes(name)),
     ),
+    ...(options.native === undefined
+      ? {}
+      : { LEGION_TEST_CODEX_NATIVE: JSON.stringify(options.native) }),
   }
   const bindAppPid =
     'if [ "$CODEX_ENVOY_POD_REGISTRATION_PID" = self ]; then export CODEX_ENVOY_POD_REGISTRATION_PID=$$; fi; '
@@ -503,12 +527,12 @@ function startCodex(
         (options.standby === true
           ? 'read -r started; "$2" --preload "$5" "$3" --codex-standby "$$" "$started" & read -r _; wait'
           : // biome-ignore lint/suspicious/noTemplateCurlyInString: `${4:+…}` is the shell's parameter expansion, not a template.
-            'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" --preload "$5" ${4:+--preload "$4"} "$3" --host codex <&3 & i=$((i + 1)); done; wait' +
+            'exec 9<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" --preload "$5" ${4:+--preload "$4"} "$3" --host codex <&9 & i=$((i + 1)); done; wait' +
             (options.keepAppRunning === true ? "; read -r _" : "")),
       options.legacy === true ? "codex-exec" : "app-server",
       String(servers),
       process.execPath,
-      channelEntry,
+      options.native === undefined ? channelEntry : nativeEntry,
       options.preload ?? "",
       limits,
     ],
@@ -519,8 +543,10 @@ function startCodex(
       stdout: "pipe",
       stderr: "pipe",
       detached: true,
+      ...(options.native === undefined ? {} : { ipc: native.answered }),
     },
   )
+  native.opened((call) => app.send(call))
   const appGroup = groupLeader(app.pid)
   const appStderr = read(app.stderr)
   const appStdout = collected(app.stdout)
@@ -795,6 +821,7 @@ function startCodex(
     env,
     leaveRegistration,
     load,
+    native,
     queued,
     record,
     root,

@@ -66,7 +66,8 @@ func TestJobMinutesScriptWritesGoalsFile(t *testing.T) {
 	}
 	jobs := `[{"name":"the week before","runs":"1200","job_minutes":"34000"},{"name":"the window","runs":"1500","job_minutes":"41000"}]`
 	bin, log := jobMinutesBQ(t, "["+strings.Join(loads, ",")+"]", jobs, 0)
-	stdout, stderr, code := runJobMinutes(t, bin, "--dataset", "acme-spend.agent_spend", "--from", "2026-12-10T00:00:00Z", "--days", "7")
+	stdout, stderr, code := runJobMinutes(t, bin, "--repo", "example/widgets", "--workflow", ".github/workflows/verify.yml",
+		"--dataset", "acme-spend.agent_spend", "--from", "2026-12-10T00:00:00Z", "--days", "7")
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
@@ -74,8 +75,8 @@ func TestJobMinutesScriptWritesGoalsFile(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
 		t.Fatalf("stdout is not goal's file: %v\n%s", err, stdout)
 	}
-	if doc.Repo != "cybermonklabs/legion" || len(doc.Windows) != 2 {
-		t.Fatalf("file %+v; want cybermonklabs/legion's two windows", doc)
+	if doc.Repo != "example/widgets" || len(doc.Windows) != 2 {
+		t.Fatalf("file %+v; want example/widgets's two windows", doc)
 	}
 	before, window := doc.Windows[0], doc.Windows[1]
 	if before.Name != "the week before" || !before.From.Equal(time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)) || !before.To.Equal(time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)) ||
@@ -96,12 +97,13 @@ func TestJobMinutesScriptWritesGoalsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"--use_legacy_sql=false", "--format=json", "--parameter=before:TIMESTAMP:2026-12-03T00:00:00Z", "--parameter=from:TIMESTAMP:2026-12-10T00:00:00Z", "--parameter=to:TIMESTAMP:2026-12-17T00:00:00Z",
+		"--parameter=owner::example", "--parameter=repo::widgets", "--parameter=workflow::.github/workflows/verify.yml",
 		"AND ran AND NOT copy", "workflow_path = @workflow", "`acme-spend.agent_spend.ci_job_times`", "`acme-spend.agent_spend.ci_time_loads`"} {
 		if !strings.Contains(string(logged), want) {
 			t.Errorf("bq was not called with %q:\n%s", want, logged)
 		}
 	}
-	r := &goalRecord{Repo: "cybermonklabs/legion", From: time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC), Days: 7, JobMinutes: json.RawMessage(stdout)}
+	r := &goalRecord{Repo: "example/widgets", From: time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC), Days: 7, JobMinutes: json.RawMessage(stdout)}
 	if got := goalJobMinutes(r, "the window", r.From, r.end()); got != "41000 over 1500 runs" {
 		t.Errorf("goal reads the window's job-minutes as %q", got)
 	}
@@ -114,14 +116,21 @@ func TestJobMinutesScriptRefusesWhatItCannotRead(t *testing.T) {
 	t.Parallel()
 	loads := `[{"day":"2026-12-10","complete":"true","reason":""}]`
 	bin, _ := jobMinutesBQ(t, loads, `[{"name":"the window","runs":"3","job_minutes":"90"}]`, 0)
-	stdout, stderr, code := runJobMinutes(t, bin, "--dataset", "acme-spend.agent_spend", "--from", "2026-12-10T00:00:00Z", "--days", "1")
+	repository := []string{"--repo", "example/widgets", "--workflow", ".github/workflows/verify.yml"}
+	window := []string{"--dataset", "acme-spend.agent_spend", "--from", "2026-12-10T00:00:00Z", "--days", "1"}
+	stdout, stderr, code := runJobMinutes(t, bin, append(repository, window...)...)
 	var doc goalJobMinutesDoc
 	if err := json.Unmarshal([]byte(stdout), &doc); code != 0 || err != nil || len(doc.Windows) != 2 || doc.Windows[0].Runs == nil || *doc.Windows[0].Runs != 0 {
 		t.Errorf("a week before with no rows: exit %d, %s%s; want 0 runs for it", code, stdout, stderr)
 	}
 	failing, _ := jobMinutesBQ(t, loads, `[]`, 1)
-	if stdout, stderr, code := runJobMinutes(t, failing, "--dataset", "acme-spend.agent_spend", "--from", "2026-12-10T00:00:00Z", "--days", "1"); code == 0 || stdout != "" {
-		t.Errorf("a failing bq: exit %d, stdout %q, stderr %q; want a non-zero exit and nothing written", code, stdout, stderr)
+	if stdout, stderr, code := runJobMinutes(t, failing, append(repository, window...)...); code == 0 || stdout != "" || !strings.Contains(stderr, "Access Denied") {
+		t.Errorf("a failing bq: exit %d, stdout %q, stderr %q; want the query error and nothing written", code, stdout, stderr)
+	}
+	for _, selection := range [][]string{nil, repository[:2], repository[2:]} {
+		if stdout, stderr, code := runJobMinutes(t, bin, append(selection, window...)...); code != 2 || stdout != "" {
+			t.Errorf("missing repository or workflow %q: exit %d, stdout %q, stderr %q", selection, code, stdout, stderr)
+		}
 	}
 	for _, args := range [][]string{
 		{"--from", "2026-12-10T00:00:00Z", "--days", "1"},
@@ -132,7 +141,7 @@ func TestJobMinutesScriptRefusesWhatItCannotRead(t *testing.T) {
 		{"--dataset", "acme-spend.agent_spend", "--from", "2026-12-10T00:00:00Z", "--days", "0"},
 		{"--dataset", "acme-spend.agent_spend", "--from", "2026-12-10T00:00:00Z", "--days", "7x"},
 	} {
-		if stdout, stderr, code := runJobMinutes(t, bin, args...); code == 0 || stdout != "" {
+		if stdout, stderr, code := runJobMinutes(t, bin, append(repository, args...)...); code == 0 || stdout != "" {
 			t.Errorf("args %q: exit %d, stdout %q, stderr %q; want a non-zero exit and nothing written", args, code, stdout, stderr)
 		}
 	}

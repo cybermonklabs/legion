@@ -1,9 +1,11 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "verify",
     srcs = [
         "coverage.go",
+        "native_rules.go",
         "rules.go",
         "verify.go",
     ],
@@ -30,6 +32,7 @@ go_test(
         "lease_watch_test.go",
         "live_routes_test.go",
         "native_buckets_test.go",
+        "native_rules_test.go",
         "scan_test.go",
         "verify_test.go",
         "writer_accounts_test.go",
@@ -46,8 +49,31 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
-        "//packages/envoy/topology",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+# keep
+go_control_run_test(
+    name = "control_without_fanout_static_user",
+    size = "small",
+    timeout = "short",
+    filter = "TestTheVerifierRefusesAStaticUserThatReachesFanout",
+    library = ":verify",
+    message = "a static user with no deny draws one line for the stores and one for the readers",
+    patch = "faults/without-fanout-static-user.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":verify_test",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/natslayout/verify/faults/"],
+    runs = [":control_without_fanout_static_user"],
 )

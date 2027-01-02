@@ -47,15 +47,6 @@ type repairRig struct {
 	duringRead func()
 }
 
-func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read, error) {
-	stream, err := p.Bus.CIStreamInfo(ctx, p.CopyStream())
-	if err != nil {
-		return Read{}, err
-	}
-	r, _, err := p.ReadInEpoch(ctx, o, callerKind, stream.Epoch, func(uint64) (bool, error) { return true, nil })
-	return r, err
-}
-
 func (p *Publisher) Repair(ctx context.Context, o Object, f Fields, callerKind string) ([]envoybustest.StoredAck, error) {
 	r, err := p.Read(ctx, o, callerKind)
 	if err != nil {
@@ -462,9 +453,9 @@ func listing(n int) Read {
 	return read
 }
 
-// Every check run Publish puts on the lane is without its output.text, whoever read it: a read the
-// backfill made itself, handed to Publish as it stands, is stored without the text and with the
-// rest of GitHub's answer, and the read the caller holds is left as it was.
+// Every check run that Publish puts on the lane is without its output.text, whoever read it: a read the
+// backfill made itself, handed to Publish as it stands, is stored without the text, and the read the
+// caller holds is left as it was. Its acknowledgement gives the bytes that the stream grew by.
 func TestEveryPublishedCheckRunLeavesOutItsOutputText(t *testing.T) {
 	rig := newRepairRig(t, nil)
 	read := listing(1)
@@ -477,13 +468,17 @@ func TestEveryPublishedCheckRunLeavesOutItsOutputText(t *testing.T) {
 	if len(held) != 1 {
 		t.Fatalf("Publish stored %d messages, want one", len(held))
 	}
+	fill, err := rig.publisher.AnswersFill(testwait.Context(t))
+	if err != nil || fill != (StreamFill{Bytes: int64(acks[0].Bytes), Limit: 1 << 20}) {
+		t.Errorf("the stream holds %+v (%v), want the %d bytes of the acknowledgement and the limit of 1 MiB", fill, err, acks[0].Bytes)
+	}
 	body := member[map[string]json.RawMessage](t, held[0], "body")
 	output := map[string]json.RawMessage{}
 	if err := json.Unmarshal(body["output"], &output); err != nil {
 		t.Fatalf("decode the stored answer's output: %v", err)
 	}
 	if _, kept := output["text"]; kept || string(output["title"]) != `"Build passed"` || string(body["id"]) != "1" {
-		t.Fatalf("the stored answer is %s, want GitHub's answer without output.text", held[0].payload["body"])
+		t.Fatalf("the stored answer is %s, want the short answer without output.text", held[0].payload["body"])
 	}
 	if string(read.Answers[0].Body) != checkRunAnswer(1) {
 		t.Fatalf("Publish changed the caller's read to %s", read.Answers[0].Body)
@@ -575,7 +570,7 @@ func TestAKeyedAnswerIsStoredOnceDespiteAMessageUnderItsPredictableID(t *testing
 	repair := Fields{Reason: contracts.RepairSuiteShort, Need: "3"}
 	oversized := listing(1)
 	oversized.Answers[0].ID = 2
-	oversized.Answers[0].Body = json.RawMessage(`{"id":2,"output":{"summary":"` + strings.Repeat("a", 1<<20) + `"}}`)
+	oversized.Answers[0].Body = json.RawMessage(`{"id":2,"name":"` + strings.Repeat("a", 1<<20) + `"}`)
 	for _, row := range []struct {
 		name     string
 		read     Read
@@ -585,7 +580,7 @@ func TestAKeyedAnswerIsStoredOnceDespiteAMessageUnderItsPredictableID(t *testing
 	}{
 		{"a repair", listing(1), repair, "repair:check_run:octo-org/octo-repo:1:1797651667500000000", false},
 		{"a backfill", listing(1), Fields{Reason: contracts.RepairColdStart, Need: "10"},
-			"backfill:check_run:octo-org/octo-repo:1:037c9214eef74cc3:1797651667500000000", false},
+			"backfill:check_run:octo-org/octo-repo:1/1:037c9214eef74cc3:1797651667500000000", false},
 		{"an answer past the hub's payload", oversized, repair, "repair:check_run:octo-org/octo-repo:2:1797651667500000000", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {

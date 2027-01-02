@@ -196,6 +196,44 @@ func TestAMemberKindReadDispatchDoesNotAnswerIsAnsweredFromTheKeptKind(t *testin
 	}
 }
 
+func TestAKeptKindThatCannotBeReadAllowsNoEmptyList(t *testing.T) {
+	t.Parallel()
+	guest := func(d *projectaccesstest.Server) { d.SetMemberKind(keptAda, "guest") }
+	down := func(d *projectaccesstest.Server) { d.SetDown(true) }
+	for name, c := range map[string]struct {
+		keeps      string
+		answers    func(*projectaccesstest.Server)
+		unanswered bool
+	}{
+		"a kind that nobody knows while Dispatch is down": {`update person_member_kind set member_kind = 'guest'`, down, true},
+		"no kind while Dispatch is down":                  {`update person_member_kind set member_kind = null`, down, true},
+		"a failed read while Dispatch is down":            {`alter table person_member_kind rename member_kind to other_kind`, down, true},
+		"a failed read once Dispatch answers a page": {`alter table person_member_kind rename member_kind to other_kind`,
+			func(d *projectaccesstest.Server) { d.SetAnswer(http.StatusOK, "<html>") }, false},
+		"a kind that nobody knows once Dispatch answers it": {`select`, guest, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := storetest.Open(t)
+			dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
+			r := keepingClientOf(dispatch, st)
+			r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch answers")
+			if _, err := st.Pool.Exec(t.Context(), c.keeps); err != nil {
+				t.Fatal(err)
+			}
+			c.answers(dispatch)
+			r.clock.advance(projectaccess.CacheTTL)
+			err := projectaccess.ListAllowed(t.Context(), r.client, keptAda, nil)
+			if !errors.Is(err, projectaccess.ErrKeptUnread) || errors.Is(err, projectaccess.ErrUnchecked) || projectaccess.Unanswered(err) != c.unanswered {
+				t.Errorf("ListAllowed(%s, no projects) = %v; want ErrKeptUnread, as a read that Dispatch did not answer: %t, and not ErrUnchecked, which lets the list pass", keptAda, err, c.unanswered)
+			}
+			if got := r.unchecked(t, "unreadable"); (got == 1) != c.unanswered {
+				t.Errorf(`broker_member_kind_unchecked_total{kept="unreadable"} = %d, want 1 only where Dispatch did not answer (%t)`, got, c.unanswered)
+			}
+		})
+	}
+}
+
 func TestAKeptFullServesTwoHoursIntoADispatchOutage(t *testing.T) {
 	url := storetest.URL(t)
 	st := openStore(t, url)
@@ -564,6 +602,12 @@ func (k waitingKeeper) KeptMemberKind(ctx context.Context, _ string) (store.Memb
 	return store.MemberKind{}, false, ctx.Err()
 }
 
+func (k waitingKeeper) KeptProjectStanding(ctx context.Context, _, _ string) (store.ProjectStanding, bool, error) {
+	k.reading <- ctx
+	<-ctx.Done()
+	return store.ProjectStanding{}, false, ctx.Err()
+}
+
 func TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller(t *testing.T) {
 	t.Parallel()
 	stalled, _ := stalledDispatch(t)
@@ -575,7 +619,7 @@ func TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := r.client.MemberKind(projectaccess.KeptKindWithin(asking, whole), keptAda)
+		_, err := r.client.MemberKind(projectaccess.KeptWithin(asking, whole), keptAda)
 		done <- err
 	}()
 	read := testwait.Receive(t, "the kept kind to be read once the question is over", reading)
@@ -588,6 +632,29 @@ func TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller(t *testing.T) {
 	}
 	if err := testwait.Receive(t, "the caller's answer", done); !projectaccess.Unanswered(err) {
 		t.Errorf("MemberKind(%s) whose kept kind could not be read in time = %v, want the failure of a read Dispatch did not answer", keptAda, err)
+	}
+}
+
+func TestTheReadOfOneKeptProjectTakesASecondOfAListsTime(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, keptProjects(), nil)
+	dispatch.SetDown(true)
+	reading := make(chan context.Context, 1)
+	r := keepingClientOf(dispatch, waitingKeeper{Keeper: storetest.Open(t), reading: reading})
+	whole, end := context.WithCancel(t.Context())
+	defer end()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.client.Access(projectaccess.OrKept(projectaccess.KeptWithin(t.Context(), whole)), "PRIV", keptAda)
+		done <- err
+	}()
+	read := testwait.Receive(t, "the kept answer for PRIV to be read", reading)
+	if until, ok := read.Deadline(); !ok || time.Until(until) > time.Second {
+		t.Errorf("the read of one kept answer may run until %v (limited %t); want a second at most of the list's time", until, ok)
+	}
+	end()
+	if err := testwait.Receive(t, "the caller's answer once the list's time has ended", done); !projectaccess.Unanswered(err) {
+		t.Errorf("Access(PRIV, %s) whose kept answer could not be read in time = %v, want the failure of a read Dispatch did not answer", keptAda, err)
 	}
 }
 

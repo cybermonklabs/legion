@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce records a failed result of an
@@ -29,12 +32,15 @@ import (
 // message names the check and the result alone. A later task settlement, a later pass of the check
 // and the architect's plan of a task whose fixes_defect is the result send nothing more, and the
 // defect holds the close while that task is undelivered.
-// With no architect registered, the failure at the merge sends nothing and is still a defect.
+// With no architect registered, the failure at the merge sends nothing and is still a defect. Once
+// an architect is registered, the next close request sends the message. A close that then meets
+// another write runs again, and no second message goes out.
 // The control records the failure at the pull's head, which the merge does not hold: the results
 // comparison does not place it at the issue's subject merge, so it sends nothing and holds no
 // defect open. A failure recorded on a child that the reader does not see holds the close, and the
 // close state names no result for it.
 func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name                                     string
 		atMerge, architect, onChild, hiddenChild bool
@@ -47,14 +53,19 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 	} {
 		atMerge := row.atMerge
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			work := map[string]any{"id": "work", "role": "implementer", "merges": false}
 			f := testserver.NewTaskSettlementFixture(t, work)
 			apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 				values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
 			architect := f.Worker(t, "session-architect")
-			if row.architect {
+			register := func(t *testing.T) {
+				t.Helper()
 				apitest.WantStatus(t, "register the issue architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
 					map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+			}
+			if row.architect {
+				register(t)
 			}
 			const merge = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 			apitest.SeedExec(t, f.Database, "the pull's complete issue attribution",
@@ -96,8 +107,7 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 			record := func(t *testing.T, verdict, commit string, fields map[string]any) string {
 				t.Helper()
 				body := apitest.ResultBody("late", verdict, commit, fields)
-				delete(body, "role")
-				recorded := apitest.WantStatus(t, "record a "+verdict+" of late at "+commit, testserver.RecordResult(t, f.Handler, recording, body), http.StatusCreated)
+				recorded := apitest.WantStatus(t, "record a "+verdict+" of late at "+commit, testserver.RecordResultAsRole(t, f.Handler, recording, "", body), http.StatusCreated)
 				return apitest.DecodeBody[struct {
 					Result struct {
 						ID string `json:"id"`
@@ -157,6 +167,19 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 			if !row.architect {
 				if messages := naming(t); len(messages) != 0 || !openDefect(t) {
 					t.Fatalf("with no architect, a failure at the merge sent %+v and holds the defect open %t, want no message and the defect open", messages, openDefect(t))
+				}
+				register(t)
+				path := "/api/v2/issues/" + f.Issue.Key + "/close"
+				apitest.ArmConflict(t, f.Handler, http.MethodPost, path, 1, store.BeforeStatement, "insert into issue_close_requests")
+				refused := apitest.DispatchRequest(t, f.Handler, http.MethodPost, path, map[string]any{
+					"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, f.Database, f.Issue.Key),
+				}, "alice")
+				if attempts := testserver.AttemptsOf(t, f.Handler, http.MethodPost, path); refused.Code != http.StatusConflict || len(attempts) != 2 {
+					t.Fatalf("a close that met a conflict after it told the defect answered %d %s after %+v, want 409 from its second attempt",
+						refused.Code, refused.Body.String(), attempts)
+				}
+				if messages := naming(t); len(messages) != 1 || messages[0].Target != "session:"+architect.Token {
+					t.Fatalf("the two attempts of the close sent %+v, want one message to the architect %s", messages, architect.Token)
 				}
 				return
 			}

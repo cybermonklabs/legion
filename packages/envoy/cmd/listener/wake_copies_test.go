@@ -506,9 +506,9 @@ func TestKeptRoleSweepWakesOnlyForUnfinishedCopies(t *testing.T) {
 			if tc.delivered {
 				through = later.Sequence
 			}
-			writeCursorOn(t, cfg.client, lane, bus.KeptRoleCursor{Progress: &bus.KeptRoleProgress{
-				Through: through, Owed: []bus.KeptRoleOwedCopy{{Sequence: owed.Sequence}},
-			}}, 0)
+			writeCursorOn(t, cfg.client, lane, bus.KeptRoleCursor{
+				Kept: through, Gaps: []bus.KeptGap{{From: owed.Sequence, Through: owed.Sequence, Deferred: true}},
+			}, 0)
 			raiseKeptRoleWake(ctx, cfg, role, []keptLaneWait{{lane: lane, from: owed.Sequence}})
 			wakes := storedWakeCopies(t, cfg.client, wakeKindRole, role)
 			t.Logf("role=%s owed=%d last=%d through=%d wakes=%v", role, owed.Sequence, later.Sequence, through, wakes)
@@ -761,7 +761,7 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 			cfg := listenerDeliveryHandlerConfig{
 				client: client, logger: logging.NewWithWriter("test", &lockedBuffer{}),
 				wakeStore: store, deferredUnplaceable: newUnplaceableDeferrals(delay),
-				unplaceableRetryWindow: delay, attemptCache: dedupe.New[bus.MsgKey](time.Minute),
+				unplaceableRetryWindow: delay, ledger: dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin),
 				messagesDelivered: met.NewCounter("test_delivered", "Delivery outcomes"),
 				messagesNAKed:     met.NewCounter("test_naked", "Messages given back"),
 			}
@@ -786,7 +786,7 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 			if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatal(err)
 			}
-			reportNoRecordWake(cfg, deliveryMessage{mode: durableDelivery, msg: msg, metadata: first}, item, target, read)
+			reportNoRecordWake(cfg, deliveryMessage{mode: durableDelivery, msg: msg, metadata: first}, item, target, read, dedupe.Attempt{})
 			if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatal(err)
 			}
@@ -808,7 +808,7 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 				if second.NumDelivered != 2 || second.Sequence.Stream != first.Sequence.Stream {
 					t.Fatalf("control's next delivery = %+v, want redelivery of stream sequence %d", second, first.Sequence.Stream)
 				}
-				reportNoRecordWake(cfg, deliveryMessage{mode: durableDelivery, msg: repeated, metadata: second}, item, target, read)
+				reportNoRecordWake(cfg, deliveryMessage{mode: durableDelivery, msg: repeated, metadata: second}, item, target, read, dedupe.Attempt{})
 			}
 			copies := storedWakeCopies(t, client, wakeKindAgent, target)
 			if len(copies) != 1 || len(copies[bus.LegionWakeTopic]) != 1 {

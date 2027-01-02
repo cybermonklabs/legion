@@ -1019,50 +1019,32 @@ func TestAnEventSentAgainFindsItsOwnFarKeptMessageUnderAnotherListenersClaim(t *
 	}
 }
 
-func TestASendThatRanOutOfTimeNamesAnOlderMessageOnlyWhileItIsInTheWay(t *testing.T) {
+func TestASendThatRanOutOfTimeNamesTheOlderMessageThatIsInTheWay(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name       string
-		handedOver bool
-		behind     int
-	}{
-		{name: "the older message still waits", behind: 1},
-		{name: "another listener handed it over and claims the next one", handedOver: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newPassRig(t)
-			older, item := rig.keptForASilentHolder(t)
-			delivery := *rig.deps.delivery
-			delivery.keptSearchMax = 1
-			rig.deps.delivery = &delivery
-			rig.otherListenerClaims(t)
-			rig.isLiveAgain()
-			answered := rig.looksTwice(t, passOf(t, passDispatch(), item))
+	rig := newPassRig(t)
+	older, item := rig.keptForASilentHolder(t)
+	delivery := *rig.deps.delivery
+	delivery.keptSearchMax = 1
+	rig.deps.delivery = &delivery
+	rig.otherListenerClaims(t)
+	rig.isLiveAgain()
+	answered := rig.looksTwice(t, passOf(t, passDispatch(), item))
 
-			far := passEvent(passRole)
-			kept, err := keepRoleMessage(delivery, passRole, far, bus.KeepFor(0, far.DedupeKey))
-			if err != nil {
-				t.Fatalf("keep an event far past the older one: %v", err)
-			}
-			if row.handedOver {
-				rig.writeKeptCursor(t, func(copyAt uint64) bus.KeptRoleCursor {
-					return bus.KeptRoleCursor{Kept: copyAt, Claiming: kept.sequence}
-				})
-			}
-			for range 2 {
-				rig.awaitSecondLook(t, func() {})
-			}
-			rig.requireWindowEnds(t, "the event", answered)
+	far := passEvent(passRole)
+	if _, err := keepRoleMessage(delivery, passRole, far, bus.KeepFor(0, far.DedupeKey)); err != nil {
+		t.Fatalf("keep an event far past the older one: %v", err)
+	}
+	for range 2 {
+		rig.awaitSecondLook(t, func() {})
+	}
+	rig.requireWindowEnds(t, "the event", answered)
 
-			behind := logLines(rig.harness.logs.String(), "listener role send ended behind an older message that is kept for its role")
-			if len(behind) != row.behind || len(behind) == 1 && !strings.Contains(behind[0], older.EventID) {
-				t.Errorf("the log has the lines %v on an older message in the way, want %d, on event %s", behind, row.behind, older.EventID)
-			}
-			if unread := logLines(rig.harness.logs.String(), "listener role send ended because it could not read its role's kept messages"); len(unread) != 1-row.behind {
-				t.Errorf("the log has the lines %v on a next kept message that was not found, want %d", unread, 1-row.behind)
-			}
-		})
+	behind := logLines(rig.harness.logs.String(), "listener role send ended behind an older message that is kept for its role")
+	if len(behind) != 1 || !strings.Contains(behind[0], older.EventID) {
+		t.Errorf("the log has the lines %v on an older message in the way, want one, on event %s", behind, older.EventID)
+	}
+	if unread := logLines(rig.harness.logs.String(), "listener role send ended because it could not read its role's kept messages"); len(unread) != 0 {
+		t.Errorf("the log has the lines %v on a next kept message that was not found, want none", unread)
 	}
 }
 

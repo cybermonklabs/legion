@@ -20,10 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func (s *Server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
+func (s *Server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor,
 	selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits,
 ) ([]*model.Event, error) {
-	actor := model.Actor{Kind: "system", ID: "task-dependencies"}
+	actor := model.Actor{Kind: "system", ID: "task-dependencies"}.After(writer)
 	var events []*model.Event
 	for issue, waiter := range waiting {
 		recipient, err := issuekit.ReadPlanRemovalNoticeRecipient(ctx, tx, issue)

@@ -239,7 +239,7 @@ func TestALateControllerReplyToASessionListedOnItsFormIsNotAddedAgain(t *testing
 	for _, form := range sessionCopyForms {
 		subject := placedCopy(t, form, "TT", session)
 		listed := &destinations{project: "TT", copyForm: form, seen: map[string]struct{}{}}
-		listed.addDirectSession(session, "publish route to", session, false)
+		listed.addDirectSession(session, "publish route to", session, model.RecipientReasonRoute, false)
 		listed.lateControllerReplies[0] = lateControllerReply{session: session, followsThread: true}
 		listed.addLateControllerReplies()
 		if len(listed.list) != 1 || listed.list[0].subject != subject || listed.list[0].controllerReplySession != "" || listed.list[0].followsThread {
@@ -272,8 +272,8 @@ func TestAControllersAnswerCopyOnItsFormIsCoalescedIntoItsRoleForward(t *testing
 			}
 			item := &batchEvent{pendingEvent: pendingEvent{event: model.Event{Project: "TT", Type: "ask.answered"}}, copyForm: form}
 			d := &destinations{project: "TT", copyForm: form, seen: map[string]struct{}{}, controllerRecipients: recipients}
-			d.addRole("reviewer", "publish role", "reviewer")
-			d.addDirectSession(holder, "publish addressed reply to", holder, false)
+			d.addRole("reviewer", "publish role", "reviewer", model.RecipientReasonAnswerParty)
+			d.addDirectSession(holder, "publish addressed reply to", holder, model.RecipientReasonAuthor, false)
 			d.dedupeControllerAnswer(item)
 			switch {
 			case controller && (len(d.list) != 1 || d.list[0].role != "reviewer" || d.list[0].coalescedSubject != subject):
@@ -303,8 +303,8 @@ func TestAnArchitectOutsideTheFactsScopeLosesItsCopyOnItsForm(t *testing.T) {
 			Payload: model.CommentEventPayload{Comment: model.Comment{ID: "c1", IssueKey: new("TT-1"), Body: "Scope"}},
 		}}, copyForm: form}
 		d := &destinations{project: "TT", copyForm: form, seen: map[string]struct{}{}}
-		d.addDirectSession(architect, "publish route to", architect, false)
-		d.addDirectSession(follower, "publish follower to", follower, false)
+		d.addDirectSession(architect, "publish route to", architect, model.RecipientReasonRoute, false)
+		d.addDirectSession(follower, "publish follower to", follower, model.RecipientReasonFollower, false)
 		if err := addIssueArchitect(item, look, d); err != nil {
 			t.Fatalf("with the form %t, add the issue architect: %v", form, err)
 		}

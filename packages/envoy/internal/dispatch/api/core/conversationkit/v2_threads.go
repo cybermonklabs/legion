@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -29,7 +30,8 @@ var (
 
 // CommentWriteRefusals adds the refusals of a comment that can anchor to a document's text.
 func CommentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return core.AnchorRefusals(UnanchoredCommentRefusals(append(more, core.AnchorInvalidRefusal, core.ArtifactNotDocumentRefusal)...)...)
+	return core.AnchorRefusals(UnanchoredCommentRefusals(append(more, core.AnchorInvalidRefusal, core.ArtifactNotDocumentRefusal,
+		apicode.Refusal{Condition: apicode.CommentVisibilityInvalid, Code: apicode.InvalidAttributeValue})...)...)
 }
 
 // UnanchoredCommentRefusals adds the refusals of a comment that reads no document.
@@ -45,8 +47,8 @@ func UnanchoredCommentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
-func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
-	held, err := HeldV2(r.Context(), s.Database(), id, what, exists, more...)
+func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error) bool {
+	held, err := HeldV2(r.Context(), s.Database(), id, what, exists)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
@@ -78,13 +80,46 @@ func (s *Server) RequireMessageV2(w http.ResponseWriter, r *http.Request, id str
 }
 
 func (s *Server) CommentPageV2(ctx context.Context, who, scopeFor model.Actor, owner core.Owner, artifactFilter string, query core.PageQuery) (core.Page[model.Comment], error) {
-	comments, err := readOwnerComments(ctx, s.Deps.Store.Pool, owner, artifactFilter)
+	column, value, err := commentOwnerColumn(owner)
 	if err != nil {
 		return core.Page[model.Comment]{}, err
 	}
-	listed := core.PageOf(comments, query)
-	if listed.Items, err = s.hydrateCommentReads(ctx, s.Deps.Store.Pool, who, scopeFor, listed.Items); err != nil {
+	listed, args := column+" = $3", []any{query.Limit, query.Offset, value}
+	if artifactFilter != "" {
+		listed, args = listed+" and anchor->>'artifact_id' = $4", append(args, artifactFilter)
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
+		select `+inboxsql.CommentColumns+`, total
+		from (select count(*) as total from comments where `+listed+`) counted
+		left join (
+			select `+inboxsql.CommentThreadColumns+`
+			from comments c
+			where c.id = any(array(select id from comments where `+listed+` order by created_at, id limit $1 offset $2))
+		) page on true
+		order by page.created_at, page.id`, args...)
+	if err != nil {
+		return core.Page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
+	}
+	defer rows.Close()
+	total, comments := 0, make([]model.Comment, 0, query.Limit)
+	for rows.Next() {
+		if values := rows.RawValues(); values[0] == nil {
+			if err := rows.Scan(append(make([]any, len(values)-1), &total)...); err != nil {
+				return core.Page[model.Comment]{}, fmt.Errorf("read the count of comments: %w", err)
+			}
+			continue
+		}
+		comment, err := ScanComment(rows, &total)
+		if err != nil {
+			return core.Page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
+		}
+		comments = append(comments, comment)
+	}
+	if err := rows.Err(); err != nil {
+		return core.Page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
+	}
+	if comments, err = s.hydrateCommentReads(ctx, s.Deps.Store.Pool, who, scopeFor, comments); err != nil {
 		return core.Page[model.Comment]{}, err
 	}
-	return listed, nil
+	return core.NewPage(comments, total, query), nil
 }

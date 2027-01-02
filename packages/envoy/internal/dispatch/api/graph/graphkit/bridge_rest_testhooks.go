@@ -19,8 +19,6 @@ var DuplicateNamesAnotherIssueForTest = duplicateNamesAnotherIssue
 
 var DuplicateTitleKeysForTest = duplicateTitleKeys
 
-var LensAddressForTest = LensAddress
-
 const NearCopyNotMadeFailedForTest = NearCopyNotMadeFailed
 
 var NearCopyNotMadeReasonForTest = nearCopyNotMadeReason

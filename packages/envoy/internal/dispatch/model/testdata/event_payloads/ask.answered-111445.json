@@ -16,9 +16,7 @@
     "answer": {
       "at": "2026-10-29T14:49:59.145253025Z",
       "id": "b5",
-      "selected": [
-        "lorem ipsum dolor sit amet lorem ipsu"
-      ],
+      "selected": ["lorem ipsum dolor sit amet lorem ipsu"],
       "text": null,
       "user": "alice@example.com"
     },
@@ -65,9 +63,7 @@
     "referenced_by_count": 5,
     "revision": 1,
     "state": "answered",
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "urgency": "high"
   }
 }

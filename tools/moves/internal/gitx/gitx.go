@@ -135,7 +135,13 @@ func commandError(program string, args []string, err error, stderr string) error
 }
 
 func (r *Repo) exec(ctx context.Context, extra []string, stdin []byte, args ...string) ([]byte, error) {
-	full := append([]string{"--git-dir=" + r.GitDir, "-c", "core.attributesFile=" + os.DevNull}, args...)
+	full := []string{"--git-dir=" + r.GitDir, "-c", "core.attributesFile=" + os.DevNull}
+	if slices.ContainsFunc(extra, func(v string) bool { return strings.HasPrefix(v, "GIT_INDEX_FILE=") }) {
+		// The checksum of an index takes a third of the time of a step that writes it, and only the user's
+		// own index, which other programs read, needs one.
+		full = append(full, "-c", "index.skipHash=true")
+	}
+	full = append(full, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Dir = r.Dir
 	cmd.Env = environment(ctx, extra)
@@ -288,8 +294,12 @@ func (r *Repo) LsTree(ctx context.Context, tree string) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
+	return treeEntries(tree, out)
+}
+
+func treeEntries(tree string, listing []byte) ([]Entry, error) {
 	var entries []Entry
-	for record := range strings.SplitSeq(string(out), "\x00") {
+	for record := range strings.SplitSeq(string(listing), "\x00") {
 		if record == "" {
 			continue
 		}
@@ -386,49 +396,6 @@ func (r *Repo) HashBlobs(ctx context.Context, contents [][]byte) ([]string, erro
 		return nil, fmt.Errorf("git hash-object --stdin-paths named %d objects for %d files", len(ids), len(contents))
 	}
 	return ids, nil
-}
-
-type Edit struct {
-	Path   string
-	Mode   string
-	OID    string
-	Delete bool
-}
-
-func (r *Repo) EditTree(ctx context.Context, tree string, edits []Edit) (string, error) {
-	treeOID, err := r.Tree(ctx, tree)
-	if err != nil {
-		return "", err
-	}
-	if len(edits) == 0 {
-		return treeOID, nil
-	}
-	scratch, err := os.MkdirTemp("", "legion-carry-index-")
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = os.RemoveAll(scratch) }()
-	env := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "index")}
-	if _, err := r.exec(ctx, env, nil, "read-tree", treeOID); err != nil {
-		return "", err
-	}
-	null := strings.Repeat("0", len(treeOID))
-	var info bytes.Buffer
-	for _, e := range edits {
-		if e.Delete {
-			fmt.Fprintf(&info, "0 %s\t%s\x00", null, e.Path)
-		}
-	}
-	for _, e := range edits {
-		if !e.Delete {
-			fmt.Fprintf(&info, "%s %s\t%s\x00", e.Mode, e.OID, e.Path)
-		}
-	}
-	if _, err := r.exec(ctx, env, info.Bytes(), "update-index", "-z", "--index-info"); err != nil {
-		return "", err
-	}
-	out, err := r.exec(ctx, env, nil, "write-tree")
-	return strings.TrimSpace(string(out)), err
 }
 
 func (r *Repo) CheckoutTree(ctx context.Context, tree, dir string) error {
