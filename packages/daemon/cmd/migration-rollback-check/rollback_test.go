@@ -4269,7 +4269,7 @@ func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *tes
 			if err := os.WriteFile(filepath.Join(migrationsDir, candidate), []byte(source), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := writeReplayWaysBack(migrationsDir, filepath.Join(tree, "internal/store/migrations")); err != nil {
+			if err := writeReplayWaysBack(migrationsDir, filepath.Join(tree, "internal/store/migrations"), 1); err != nil {
 				t.Fatal(err)
 			}
 			variables := []string{"GOWORK=off", "CGO_ENABLED=0", "FIXTURE_RECORDED=" + tc.recorded, "FIXTURE_OUTBOX=" + tc.outbox, "FIXTURE_KEPT=id,kind",
@@ -4305,15 +4305,18 @@ func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *tes
 // TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLacks writes the way back of
 // each candidate migration that the previous release lacks, newest first, and says whether it keeps
 // its migration's schema_version row: a way back that deletes only another migration's row keeps its
-// own. It leaves out a migration that release has, and one that carries no way back. A candidate
-// migration whose header holds no way back and does not say so stops the replay.
+// own. It leaves out a migration that release has, and one that carries no way back. It reads both
+// directories under a path that holds [b], which a pattern would read as b. A candidate migration whose
+// header holds no way back and does not say so stops the replay, and so does a count of new migrations
+// that differs from the check's, before it writes any way back.
 func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLacks(t *testing.T) {
 	t.Parallel()
 	const kept = "20261224031758_task_preparation_removed.up.sql"
 	const firstReading = "20270101045242_outbox_first_reading.up.sql"
 	const sandbox = "20270101050546_task_launch_sandbox_worktree.up.sql"
 	const another = "20270101050600_a_way_back_that_deletes_another_row.up.sql"
-	previous, candidate := t.TempDir(), t.TempDir()
+	root := filepath.Join(t.TempDir(), "tmp[b]")
+	previous, candidate := filepath.Join(root, "previous"), filepath.Join(root, "candidate")
 	writeTree(t, previous, map[string]string{kept: "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n"})
 	writeTree(t, candidate, map[string]string{
 		kept: "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n",
@@ -4324,7 +4327,7 @@ func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLack
 			"alter table task_agent_launches add column sandbox_worktree text not null default '';\n",
 		another: "-- begin;\n-- delete from schema_version where version = 20270101050546;\n-- commit;\nselect 1;\n",
 	})
-	if err := writeReplayWaysBack(candidate, previous); err != nil {
+	if err := writeReplayWaysBack(candidate, previous, 4); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(candidate, replayWaysBack))
@@ -4350,8 +4353,17 @@ func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLack
 	}
 	broken := t.TempDir()
 	writeTree(t, broken, map[string]string{firstReading: "-- An outbox column.\nalter table outbox add column first_reading bigint;\n"})
-	if err := writeReplayWaysBack(broken, previous); err == nil || !strings.Contains(err.Error(), "read the candidate's way back of "+firstReading) {
+	if err := writeReplayWaysBack(broken, previous, 1); err == nil || !strings.Contains(err.Error(), "read the candidate's way back of "+firstReading) {
 		t.Errorf("writeReplayWaysBack with a header that holds no way back = %v, want it to name %s", err, firstReading)
+	}
+	miscounted := t.TempDir()
+	writeTree(t, miscounted, map[string]string{firstReading: "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n"})
+	const refusal = "the candidate's migrations directory and the check disagree on the new migrations: the directory holds 1 that the previous release lacks, and the check found 2"
+	if err := writeReplayWaysBack(miscounted, previous, 2); err == nil || err.Error() != refusal {
+		t.Errorf("writeReplayWaysBack with 1 new migration where the check found 2 = %v, want %q", err, refusal)
+	}
+	if _, err := os.Lstat(filepath.Join(miscounted, replayWaysBack)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("writeReplayWaysBack with 1 new migration where the check found 2 wrote the ways back: %v", err)
 	}
 }
 

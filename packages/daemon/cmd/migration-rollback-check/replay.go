@@ -222,7 +222,7 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	if err := extractTree(previous, previousTree); err != nil {
 		return err
 	}
-	if err := writeReplayWaysBack(migrationsDir, filepath.Join(previousTree, migrationPath)); err != nil {
+	if err := writeReplayWaysBack(migrationsDir, filepath.Join(previousTree, migrationPath), pending); err != nil {
 		return err
 	}
 	overlay, err := prepareReplayOverlay(base, previousTree)
@@ -268,24 +268,22 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 // writeReplayWaysBack writes, beside the candidate migrations, the way back of each one the previous
 // release lacks, newest first: the ways back an operator runs before the previous release's own. It
 // marks each way back that keeps its migration's schema_version row. The template's applier reads the
-// whole candidate set through migrations.Load; this reads only its new files.
-func writeReplayWaysBack(candidateDir, previousDir string) error {
-	previous, err := filepath.Glob(filepath.Join(previousDir, "*.up.sql"))
+// whole candidate set through migrations.Load; this reads only its new files. pending is the number of
+// new migrations that the check found in git; a directory that gives another number stops the replay,
+// so that no candidate way back is left out without a word.
+func writeReplayWaysBack(candidateDir, previousDir string, pending int) error {
+	previous, err := migrationFileNames(previousDir)
 	if err != nil {
 		return err
 	}
-	known := map[string]bool{}
-	for _, path := range previous {
-		known[filepath.Base(path)] = true
-	}
-	candidate, err := filepath.Glob(filepath.Join(candidateDir, "*.up.sql"))
+	candidate, err := migrationFileNames(candidateDir)
 	if err != nil {
 		return err
 	}
 	var added []migrations.Migration
-	for _, path := range candidate {
-		name := filepath.Base(path)
-		if known[name] {
+	for _, name := range candidate {
+		path := filepath.Join(candidateDir, name)
+		if slices.Contains(previous, name) {
 			continue
 		}
 		digits, _, _ := strings.Cut(name, "_")
@@ -298,6 +296,9 @@ func writeReplayWaysBack(candidateDir, previousDir string) error {
 			return err
 		}
 		added = append(added, migrations.Migration{Version: version, Name: name, SQL: string(sql)})
+	}
+	if len(added) != pending {
+		return fmt.Errorf("the candidate's migrations directory and the check disagree on the new migrations: the directory holds %d that the previous release lacks, and the check found %d", len(added), pending)
 	}
 	slices.SortFunc(added, func(a, b migrations.Migration) int { return cmp.Compare(b.Version, a.Version) })
 	type wayBack struct {
@@ -322,6 +323,22 @@ func writeReplayWaysBack(candidateDir, previousDir string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(candidateDir, replayWaysBack), data, 0o600)
+}
+
+// migrationFileNames returns the name of each migration file in dir, sorted. It reads the directory
+// itself, so a path that holds a pattern character, such as a TMPDIR with [b] in it, is read as it is.
+func migrationFileNames(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".up.sql") {
+			names = append(names, entry.Name())
+		}
+	}
+	return names, nil
 }
 
 // keepsItsRow reports whether the way back of version leaves its migration's schema_version row. A way
