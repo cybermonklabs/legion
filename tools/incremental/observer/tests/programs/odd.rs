@@ -2594,6 +2594,12 @@ pub fn main() {
                         Ok(())
                     },
                     "to" => std::net::TcpStream::connect(to).map(drop),
+                    // Over UDP, from a socket that the kernel gives a port: connect, or send there.
+                    "uto" | "usend" => {
+                        let to: std::net::SocketAddr = to.parse().unwrap();
+                        let one = std::net::UdpSocket::bind(if to.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).unwrap();
+                        if what == "uto" { one.connect(to) } else { one.send_to(b"x", to).map(drop) }
+                    }
                     "close" => {
                         held.clear();
                         Ok(())

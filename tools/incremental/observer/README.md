@@ -213,14 +213,16 @@ group of processes is a gap: another unit, or somebody else, can have changed it
 changed the priority of a process of the unit while it ran is not said.
 
 Whether the machine has an address is the question `{"host":"address 10.0.0.5"}`, `here` or `not here`. A unit has it that
-gives a socket that address (`bind`), whether it got it or not, or that calls a server of its own through it. For `127.0.0.1`
-and `0.0.0.0` it is asked only where the machine does not even have those. For a port below 1024, and where the kernel says
-`EACCES`, the file `/proc/sys/net/ipv4/ip_unprivileged_port_start` is a question. Each other reason for which the kernel
-refuses an address is the gap `network`: somebody else has it, no port is left, or an error that nothing here explains. Only
-what the kernel says of the call itself, as `EINVAL` for a socket that has an address already, is nothing.
+gives a socket that address (`bind`), whether it got it or not, that calls a server of its own through it, or that calls port 0
+of this machine, where nobody can be. For `127.0.0.1` and `0.0.0.0` it is asked only where the machine does not even have those,
+and for a call to port 0. For a port below 1024, and where the kernel says `EACCES`, the file
+`/proc/sys/net/ipv4/ip_unprivileged_port_start` is a question. Each other reason for which the kernel refuses an address is the
+gap `network`: somebody else has it, no port is left, or an error that nothing here explains. Only what the kernel says of the call
+itself, as `EINVAL` for a socket that has an address already, is nothing.
 
-A call to a server of the unit's own is no gap, but the kernel has to pick a port for the unit's end of it. Where the network
-has more than half as many sockets as there are ports to pick from, nobody can say that one was left, and that is a gap too.
+A call to a server of the unit's own, or to port 0, is no gap, but the kernel has to pick a port for the unit's end of it. Where
+the network has more than half as many sockets as there are ports to pick from, nobody can say that one was left, and that is a
+gap too.
 
 The recorder asks from its own world. Each socket stays in the network in which it was made, and a name of the machine is that of one
 namespace. So a call that takes a process into another network, or where the machine has another name, other limits or other mounts, is a

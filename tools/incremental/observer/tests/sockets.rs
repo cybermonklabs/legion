@@ -663,6 +663,65 @@ fn a_port_of_its_own_is_its_own_only_where_it_has_it() {
     }
 }
 
+/// Nobody can be at port 0: the kernel gives another port to each socket that asks for that one. What a call there gets goes by
+/// whether the machine has the address alone, also that of loopback, so the record says that and no more. At another port
+/// somebody can be, and at the address of another machine anybody: those stay gaps.
+#[test]
+fn nobody_is_at_port_0() {
+    use Change::{New, Up};
+    if !is_in_its_own_network("nobody_is_at_port_0") {
+        return;
+    }
+    // What it does and what it gets, what the machine is like then, what changes afterwards, and whether the record may still
+    // hold then. Sending to port 0 is refused on any machine.
+    let cases: &[(&str, &str, &[Change], Change, bool)] = &[
+        ("to=127.0.0.1:0", "111", &[Up], New, false),
+        ("to=0.0.0.0:0", "111", &[Up], New, false),
+        ("to=[::1]:0", "111", &[Up], New, false),
+        ("to=[::]:0", "111", &[Up], New, false),
+        ("uto=127.0.0.1:0", "0", &[Up], New, false),
+        ("uto=[::1]:0", "0", &[Up], New, false),
+        ("usend=127.0.0.1:0", "22", &[Up], New, true),
+        ("usend=[::1]:0", "22", &[Up], New, true),
+        // Without loopback.
+        ("to=127.0.0.1:0", "101", &[], Up, false),
+        ("uto=0.0.0.0:0", "101", &[], Up, false),
+    ];
+    let mut wrong = Vec::new();
+    for (words, gets, before, then, may_hold) in cases {
+        for way in ways() {
+            New.happens();
+            before.iter().for_each(|change| change.happens());
+            let (said, seen) = net(way, words);
+            let held = still_holds(&seen);
+            then.happens();
+            let holds = still_holds(&seen);
+            if said != *gets || !held || (holds && !may_hold) {
+                let asks = of_network(&seen);
+                wrong.push(format!(
+                    "{words}, by {way:?}: it said {said}; held {held}, holds {holds}; {:?}, {asks:?}",
+                    seen.gaps
+                ));
+            }
+        }
+    }
+    for way in ways() {
+        New.happens();
+        Up.happens();
+        for (words, gets, why) in [
+            ("to=127.0.0.1:1", "111", "nobody listens there, and that is in no record"),
+            ("uto=127.0.0.1:1", "0", "nobody listens there, and that is in no record"),
+            ("to=192.0.2.1:0", "101", "what it answers is not in the record"),
+        ] {
+            let (said, seen) = net(way, words);
+            if said != gets || seen.gaps.len() != 1 || !seen.gaps[0].ends_with(why) {
+                wrong.push(format!("{words}, by {way:?}: it said {said}; {:?}", seen.gaps));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// What the kernel refuses for a reason of the machine's own is a question or a gap, and never nothing.
 #[test]
 fn an_address_that_the_kernel_refuses_says_why() {

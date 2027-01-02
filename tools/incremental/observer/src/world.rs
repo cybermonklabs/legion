@@ -2239,6 +2239,8 @@ impl World {
             Peer::Inet(address) if !net::is_here(*address) => Err("what it answers is not in the record".to_owned()),
             // Where IPv6 is off nobody can be at its loopback address, and what goes there never leaves the machine.
             Peer::Inet(address) if address.is_ipv6() && self.is_off(call.tid, *address) => Ok(Vec::new()),
+            // Nobody can be at port 0: the kernel gives another port to each socket that asks for that one.
+            Peer::Inet(address) if address.port() == 0 => Ok(Vec::new()),
             Peer::Inet(address) => {
                 let there = self.sockets(call, *address, net::listeners);
                 let (ip, port) = (net::end(address.ip()), (self.protocol(call), address.port()));
@@ -2274,7 +2276,8 @@ impl World {
                 drop(state);
                 let Peer::Inet(address) = peer else { return };
                 let end = net::end(address.ip());
-                if !net::is_everywhere(end) {
+                // At port 0 what the call gets goes by whether the machine has the address, also that of loopback.
+                if !net::is_everywhere(end) || address.port() == 0 {
                     self.rests_on(target, has_ours(call.tid), SocketAddr::new(end, 0));
                 }
                 let why = match net::has_ports(&self.tables(call).at) {
