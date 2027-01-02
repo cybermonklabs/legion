@@ -291,7 +291,8 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			}
 			w.log.Warn("workflow: could not take a status the listing shows and no delivered event applied; the issue is read again",
 				"issue", fact.Key, "sequence", fact.Seq, "status", fact.Status, "error", err)
-			w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
+			// A read of the issue alone does not apply a missed close, so the listing is read again too.
+			w.taskIssues.deferReads(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}, err)
 		}
 	}
 	ctx = w.admission.ReadTaskAdmission(ctx, slices.Sorted(maps.Keys(keys)))

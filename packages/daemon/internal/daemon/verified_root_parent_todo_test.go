@@ -148,8 +148,7 @@ func TestVerifiedRootParentTodo(t *testing.T) {
 					t.Helper()
 					got := state(stage)
 					if got.Tree != xpRoot || got.Generation != 1 || got.Phase != phase.Done || got.LastDispatchSeq != seq ||
-						intake.ParentKey(got.Parent) != parent || !history.listingsOnly &&
-						(got.ClosedOnChecksAt == nil || !got.ClosedOnChecksAt.Equal(closedAt)) {
+						intake.ParentKey(got.Parent) != parent || got.ClosedOnChecksAt == nil || !got.ClosedOnChecksAt.Equal(closedAt) {
 						t.Fatalf("want the local tree closed in generation 1 at revision %d with parent %q", seq, parent)
 					}
 				}
