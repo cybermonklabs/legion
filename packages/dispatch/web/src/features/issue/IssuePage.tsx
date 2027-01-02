@@ -42,7 +42,9 @@ import { ConversationTab } from "../conversation/ConversationTab";
 import { opensIssueDocumentQuote } from "../conversation/composer-model";
 import {
   TreeReplacesListContext,
+  useFocusAtVisit,
   useTreeReplacesList,
+  VisitFocusContext,
 } from "../conversation-tree/tree-replaces-list";
 import { TreeReplyProvider } from "../conversation-tree/tree-reply";
 import { TreeWaits } from "../conversation-tree/tree-waits";
@@ -566,6 +568,7 @@ function IssueDetail({
   const treeReplacesList = useTreeReplacesList(
     activatedTabs.conversation === true && conversationTree === false
   );
+  const focusAtVisit = useFocusAtVisit();
   const issueRead = pageIssueRead(route.key, whole, documentAddressesOf);
   const issueFailure = useReadFailure(issueRead.queryKey, issue);
   const documentAddresses = useQuery(issueRead).data;
@@ -834,15 +837,17 @@ function IssueDetail({
             ) : conversationTree ? (
               <React.Suspense fallback={<TreeWaits Loading={Loading} />}>
                 <TreeReplacesListContext.Provider value={treeReplacesList}>
-                  <ConversationTreeTab
-                    Loading={Loading}
-                    contentsInSheet={contentsInSheet}
-                    isClosed={isClosed}
-                    issueKey={issueKey}
-                    target={treeRowOf(search)}
-                    {...(isItemRoute(route) ? { turn: route } : {})}
-                    visible={activeTab === "conversation"}
-                  />
+                  <VisitFocusContext.Provider value={focusAtVisit}>
+                    <ConversationTreeTab
+                      Loading={Loading}
+                      contentsInSheet={contentsInSheet}
+                      isClosed={isClosed}
+                      issueKey={issueKey}
+                      target={treeRowOf(search)}
+                      {...(isItemRoute(route) ? { turn: route } : {})}
+                      visible={activeTab === "conversation"}
+                    />
+                  </VisitFocusContext.Provider>
                 </TreeReplacesListContext.Provider>
               </React.Suspense>
             ) : (

@@ -5,9 +5,8 @@ import { issueAsksQuery } from "../../api/queries";
 import { landingHolds } from "../../components/focus-place";
 import { READER_ACTS } from "../../components/reader-acts";
 import { movesTheReader, thePageMovedIt } from "../../lib/readers-scroll";
-import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
 import type { ConversationNode } from "./conversation-wire";
-import { useReplacesList } from "./tree-replaces-list";
+import { useReplacesList, useVisitFocus } from "./tree-replaces-list";
 import { type ConversationTreeRead, useConversationTree } from "./useConversationTree";
 
 export const FIRST_PAINT_WAIT_MS = 1_000;
@@ -60,8 +59,6 @@ const READERS_CONTROL =
 
 const OPEN_LAYER = '[role="menu"], [role="dialog"], [role="alertdialog"], dialog';
 
-const HOLDS_THE_FOCUS = `${OPEN_LAYER}, aside[${DETAILS_ATTRIBUTE}]`;
-
 const TOUCH_FIRST = "(pointer: coarse)";
 
 const SCROLLING_KEYS: Record<string, true> = {
@@ -93,8 +90,9 @@ export function useReaderFirst(
   boxOf: (element: HTMLElement) => Element | null
 ): ReaderFirst {
   const replaces = useReplacesList();
+  const atVisit = useVisitFocus();
   const [first] = useState(() => {
-    const open = document.activeElement;
+    const open = atVisit === undefined ? document.activeElement : atVisit;
     const seen: Seen = { actedIn: new Set(), over: false, scrolled: new Set() };
     const chose = (): boolean => {
       const now = document.activeElement;
@@ -102,9 +100,10 @@ export function useReaderFirst(
         !seen.over &&
         (replaces ||
           (now !== null &&
-            (now.closest(HOLDS_THE_FOCUS) !== null ||
-              landingHolds(now) ||
-              (now !== open && now.matches(READERS_CONTROL)))))
+            now !== open &&
+            (landingHolds(now) ||
+              now.matches(READERS_CONTROL) ||
+              now.closest(OPEN_LAYER) !== null)))
       );
     };
     const scrolled = (row: HTMLElement | null): boolean => {

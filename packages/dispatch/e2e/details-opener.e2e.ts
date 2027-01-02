@@ -152,12 +152,13 @@ test("at 1024 and 390 px Shift+M pressed before the empty conversation lands kee
     project: "OPN",
     title: "An issue where nothing is said yet",
   });
+  const address = `/issues/${key}/conversation?conversation=tree`;
   const treeCode = "**/assets/ConversationTreeTab-*.js";
   const rowWords = page.getByRole("textbox", { exact: true, name: "Row words" });
   const focusInDetails = () => drawer(page).evaluate((box) => box.contains(document.activeElement));
   for (const width of [1024, 390] as const) {
     await page.setViewportSize(viewportAt(width));
-    await gotoIssue(page, `/issues/${key}/conversation`);
+    await gotoIssue(page, address);
     await expect(
       rowWords,
       `at ${width} px an ordinary arrival put no caret in Row words`
@@ -171,7 +172,7 @@ test("at 1024 and 390 px Shift+M pressed before the empty conversation lands kee
       await route.continue();
     });
     await page.goto("about:blank");
-    await page.goto(`/issues/${key}/conversation`);
+    await page.goto(address);
     await asked.promise;
     await expect(detailsControl(page), "the page draws no Details control").toBeVisible();
     await expect(drawer(page), `at ${width} px Details is open on arrival`).toBeHidden();
