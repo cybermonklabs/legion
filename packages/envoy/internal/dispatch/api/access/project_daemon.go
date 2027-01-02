@@ -1,7 +1,6 @@
 package access
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -46,9 +45,7 @@ func daemonPatchOf(sent json.RawMessage) (*daemonPatch, error) {
 		return &daemonPatch{}, nil
 	}
 	var input ProjectDaemonInput
-	decoder := json.NewDecoder(bytes.NewReader(sent))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil {
+	if err := json.Unmarshal(sent, &input); err != nil {
 		return nil, core.Errorf(apicode.LegionSettingInput, `daemon is {"state_url": "<URL>"}, or null for no daemon`)
 	}
 	stateURL, refusal := dispatchsettings.StateURL(input.StateURL)
