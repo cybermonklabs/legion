@@ -5,8 +5,11 @@
 -- build before this one still asks for the row and passes what it finds.
 --
 -- The table and its row stay for those builds. This replaces four functions. It neither reads nor locks any table.
+--
+-- session_content_visible only reads, and a search asks it of each row that a scan found. So it is parallel safe here, also where
+-- an earlier file marked it: create or replace without the words would take the mark away.
 create or replace function public.session_content_visible(session_id text, viewer jsonb) returns boolean
-language sql stable security definer cost 0.0001 set search_path = pg_catalog, public, pg_temp
+language sql stable security definer parallel safe cost 0.0001 set search_path = pg_catalog, public, pg_temp
 begin atomic
     select case when coalesce(($2::jsonb->>'open')::boolean, false) then
         public.session_clause_visible($1, $2, true)
