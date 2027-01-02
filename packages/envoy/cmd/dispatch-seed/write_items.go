@@ -381,8 +381,8 @@ func (r *seedRun) drawComment(comment commentPlan) (body, beforeEdit string, anc
 
 func (r *seedRun) writeComments(ctx context.Context) error {
 	const insert = `insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, resolved, created_at, ask_id,
-			replies_to_block, edited_at, answers, node_kind, node_address)
-		values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15)`
+			replies_to_block, answers, node_kind, node_address)
+		values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14)`
 	author, err := json.Marshal(seedAuthor)
 	if err != nil {
 		return fmt.Errorf("encode the comments' author: %w", err)
@@ -415,7 +415,6 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			comment := r.plan.comments[index]
 			body, beforeEdit, anchor := r.drawComment(comment)
 			var issueKey, artifactID, repliesTo, askID *string
-			var editedAt *time.Time
 			if comment.Issue >= 0 {
 				issueKey = &r.plan.issues[comment.Issue].Key
 			}
@@ -443,10 +442,10 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			}
 			posted := body
 			if comment.Edited {
-				posted, editedAt = beforeEdit, new(comment.CreatedAt.Add(time.Hour))
+				posted = beforeEdit
 			}
 			batch.Queue("comment "+comment.ID, insert, comment.ID, issueKey, artifactID, author, posted, anchor, replyTo, index%5 == 0,
-				comment.CreatedAt, askID, repliesTo, editedAt, answers, graphstore.KindComment, comment.ID)
+				comment.CreatedAt, askID, repliesTo, answers, graphstore.KindComment, comment.ID)
 			located := text.ExtractAt(body, seedOrigins)
 			if comment.Edited {
 				if err := flush(index); err != nil {
@@ -456,7 +455,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 					comment.CreatedAt, text.ExtractAt(beforeEdit, seedOrigins), nil); err != nil {
 					return fmt.Errorf("index comment %s before its edit: %w", comment.ID, err)
 				}
-				if err := editComment(ctx, tx, comment.ID, beforeEdit, body, *editedAt, located); err != nil {
+				if err := editComment(ctx, tx, comment.ID, beforeEdit, body, comment.CreatedAt.Add(time.Hour), located); err != nil {
 					return fmt.Errorf("edit comment %s: %w", comment.ID, err)
 				}
 				if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, comment.ID); err != nil {
@@ -485,7 +484,7 @@ func editComment(ctx context.Context, tx pgx.Tx, id, from, to string, at time.Ti
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `update comments set body = $2 where id = $1::uuid`, id, to); err != nil {
+	if _, err := tx.Exec(ctx, `update comments set body = $2, edited_at = $3 where id = $1::uuid`, id, to, at); err != nil {
 		return err
 	}
 	indexing, err := refs.PlanItemIndex(index, refs.ItemComment, id, to, seedOrigins, at, located, nil)
@@ -493,6 +492,37 @@ func editComment(ctx context.Context, tx pgx.Tx, id, from, to string, at time.Ti
 		return err
 	}
 	if indexing, err = indexing.Replacing(from, seedAuthor); err != nil {
+		return err
+	}
+	batch := store.NewWriteBatch(ctx)
+	indexing.SettlingForms().Queue(&batch)
+	return batch.Send(ctx, tx)
+}
+
+// reindexWithAnotherParser gives the thread post id the words body and the index of them. Its first index found one
+// more part in the same words, which has no place in them.
+func reindexWithAnotherParser(ctx context.Context, tx pgx.Tx, id, body string, at time.Time, located []text.Located) error {
+	if _, err := tx.Exec(ctx, `select set_config('dispatch.copy_mirrors', 'on', true)`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `update comments set body = $2 where id = $1::uuid`, id, body); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		update text_editions set text_sha256 = text_edition_sum($2), part_from[cardinality(part_ids)] = null, part_to[cardinality(part_ids)] = null
+		where comment_id = $1::uuid and words_in = 'item'
+	`, id, body); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `select set_config('dispatch.copy_mirrors', '', true)`); err != nil {
+		return err
+	}
+	index, err := refs.ReadItemIndex(ctx, tx, refs.ItemComment, id)
+	if err != nil {
+		return err
+	}
+	indexing, err := refs.PlanItemIndex(index, refs.ItemComment, id, body, seedOrigins, at, located, nil)
+	if err != nil {
 		return err
 	}
 	batch := store.NewWriteBatch(ctx)
@@ -576,6 +606,7 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 			return fmt.Errorf("the thread posts' nodes: %w", err)
 		}
 		batch := store.NewWriteBatch(ctx)
+		reindexed := map[string]func() error{}
 		for index := from; index < to; index++ {
 			post := r.plan.messages[index]
 			body, beforeReindex := r.drawMessage(post)
@@ -587,27 +618,20 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 				node := "comment/" + r.plan.messages[post.RepliesTo].ID + "#b1"
 				repliesTo = &node
 			}
-			batch.Queue("thread post "+post.ID, insert, post.ID, r.plan.issues[post.Issue].Key, author, body, replyTo, repliesTo,
-				post.CreatedAt, graphstore.KindComment, post.ID, replyTo)
 			located := text.ExtractAt(body, seedOrigins)
 			indexedBody, indexedLocated := body, located
 			if post.Reindexed {
 				indexedBody, indexedLocated = beforeReindex, text.ExtractAt(beforeReindex, seedOrigins)
+				reindexed[post.ID] = func() error { return reindexWithAnotherParser(ctx, tx, post.ID, body, post.CreatedAt, located) }
 			}
+			batch.Queue("thread post "+post.ID, insert, post.ID, r.plan.issues[post.Issue].Key, author, indexedBody, replyTo, repliesTo,
+				post.CreatedAt, graphstore.KindComment, post.ID, replyTo)
 			indexing, err := refs.PlanItemIndex(refs.NeverIndexed(), refs.ItemComment, post.ID, indexedBody, seedOrigins,
 				post.CreatedAt, indexedLocated, nil)
 			if err != nil {
 				return fmt.Errorf("index thread post %s: %w", post.ID, err)
 			}
-			indexing.Queue(&batch)
-			if post.Reindexed {
-				reindexed, err := refs.PlanItemIndex(indexing.Held(), refs.ItemComment, post.ID, body, seedOrigins,
-					post.CreatedAt, located, nil)
-				if err != nil {
-					return fmt.Errorf("reindex thread post %s: %w", post.ID, err)
-				}
-				reindexed.Queue(&batch)
-			}
+			indexing.SettlingForms().Queue(&batch)
 			mentions.add(post.ID, text.Refs(located), post.CreatedAt)
 		}
 		if err := batch.Send(ctx, tx); err != nil {
@@ -615,6 +639,11 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 		}
 		for index := from; index < to; index++ {
 			post := r.plan.messages[index]
+			if reindex := reindexed[post.ID]; reindex != nil {
+				if err := reindex(); err != nil {
+					return fmt.Errorf("reindex thread post %s: %w", post.ID, err)
+				}
+			}
 			if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, post.ID); err != nil {
 				return fmt.Errorf("write the windows of thread post %s: %w", post.ID, err)
 			}

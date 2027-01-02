@@ -4,9 +4,6 @@
 -- The trigger follows each write of comment_block_texts again.
 -- The last statement deletes the version row.
 set local lock_timeout = '500ms';
-drop trigger if exists text_editions_follow on public.comment_block_texts;
-create constraint trigger text_editions_follow
-  after insert
-  on public.comment_block_texts deferrable initially deferred for each row execute function public.text_editions_follow_comment_row();
+drop trigger if exists text_editions_follow_once on public.comment_block_texts;
 alter table public.comment_block_texts enable always trigger text_editions_follow;
 delete from schema_migrations where version = 20270102083005;

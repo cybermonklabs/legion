@@ -36,7 +36,7 @@ var queueWrites = []queueWrite{
 	{name: "a message queues both", function: "refs_forms_owe()",
 		write:   `insert into messages (id, issue_key, author, body) values ('@e1', 'CORE-1', '@alice', 'See CORE-2')`,
 		stored:  "forms:message:e1 grammar:message:e1",
-		bridged: "forms:comment:e1 forms:message:e1 grammar:comment:e1 grammar:message:e1"},
+		bridged: "forms:comment:e1 forms:comment_windows:e1 forms:message:e1 grammar:comment:e1 grammar:message:e1"},
 	{name: "a document version queues its forms", function: "refs_forms_owe_version()",
 		write:  `insert into artifact_versions (artifact_id, number, markdown) values ('@d1', 1, 'See CORE-2')`,
 		stored: "forms:artifact:d1 grammar:artifact:d1 grammar:scope:d1"},

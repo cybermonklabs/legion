@@ -377,12 +377,17 @@ func writeWindowItems(t *testing.T, tx pgx.Tx, kind ItemKind, writer itemWriter,
 }
 
 // owedIDs is every item of kind the fixture wrote whose windows do not stand for its blocks, in
-// the order ItemsOwedWindows answers them. A message's comment is none of them: its windows come
-// from its own index, which the fixture leaves to run.
+// the order ItemsOwedWindows answers them. The comment that the bridge makes of a message is one of
+// them: it waits for its first index, which the fixture leaves to run.
 func (f owedWindowFixture) owedIDs(kind ItemKind) []string {
 	var owed []string
 	for _, item := range f.items[kind] {
 		if item.state.owed || item.state.marker && kind != ItemMessage {
+			owed = append(owed, item.id)
+		}
+	}
+	if kind == ItemComment {
+		for _, item := range f.items[ItemMessage] {
 			owed = append(owed, item.id)
 		}
 	}

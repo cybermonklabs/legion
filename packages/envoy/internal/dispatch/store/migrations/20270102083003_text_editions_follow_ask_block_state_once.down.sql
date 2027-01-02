@@ -4,9 +4,6 @@
 -- The trigger follows each write of ask_block_state again.
 -- The last statement deletes the version row.
 set local lock_timeout = '500ms';
-drop trigger if exists text_editions_follow on public.ask_block_state;
-create constraint trigger text_editions_follow
-  after insert or delete or update of revision, next_block, body_sha256
-  on public.ask_block_state deferrable initially deferred for each row execute function public.text_editions_follow_ask_row();
+drop trigger if exists text_editions_follow_once on public.ask_block_state;
 alter table public.ask_block_state enable always trigger text_editions_follow;
 delete from schema_migrations where version = 20270102083003;

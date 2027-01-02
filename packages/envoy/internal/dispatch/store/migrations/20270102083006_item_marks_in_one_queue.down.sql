@@ -4,8 +4,10 @@
 -- It takes the marks for the vectors of comments and questions out of refs_forms_owed. The state tables have them too.
 -- The last statement deletes the version row.
 set local lock_timeout = '500ms';
+drop trigger if exists item_marks_owner on public.refs_forms_owed;
 drop trigger if exists item_marks_to_state_insert on public.refs_forms_owed;
 drop trigger if exists item_marks_to_state_delete on public.refs_forms_owed;
+drop function if exists public.item_marks_owner();
 drop function if exists public.item_marks_to_state();
 drop function if exists public.item_marks_from_state();
 create or replace function item_blocks_owe() returns trigger language plpgsql

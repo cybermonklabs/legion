@@ -184,6 +184,12 @@ const (
 	graphTuplesLeftOutRowsMigration = 20270101153000
 )
 
+// textEditionsMigrations give a schema that is older than text_editions that table and the queue of the marks.
+var textEditionsMigrations = []int{
+	20270101054000, 20270102062100, 20270102062102, 20270102062103, 20270102062104, 20270102062105, 20270102075000,
+	20270102083001, 20270102083002, 20270102083003, 20270102083004, 20270102083005, 20270102083006, 20270102083007, 20270102083008,
+}
+
 // TestWindowMembershipRepairEndsAfterTheOlderTriggersStop: a deployment may stop the older triggers while
 // owners still wait for the repair, and while one of its calls runs. The repair then finds texts that
 // the window writer put into embeddings before, and it must leave each window with its vector or in
@@ -194,8 +200,8 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenThrough(t, 20261230225300)
-	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration, graphTuplesLeftOutRowsMigration}); err != nil {
-		t.Fatalf("add what this build's append of an event and its writers of graph_tuples ask for: %v", err)
+	if _, err := storetest.MigrateVersions(ctx, database, append([]int{eventsCausedByMigration, graphTuplesLeftOutRowsMigration}, textEditionsMigrations...)); err != nil {
+		t.Fatalf("add what this build's append of an event and its writers of graph_tuples and of text_editions ask for: %v", err)
 	}
 	for _, later := range []int{20261231131700, 20270101132051} {
 		migration, err := store.MigrationText(later)
