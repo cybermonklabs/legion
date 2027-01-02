@@ -371,6 +371,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The duty writes a handover, the entry by which one session reads another's mail, once a day while the reading session is there, or gone with a last entry that still stands.
   The names of the sessions that one replaced, `replaced.<session>`, are written once a day while its own last entry stands, also where that entry is an end.
   `duty.lists` compares every list with the log after the log or the records have a new identity.
+  Where the records are older than a handover, it also gives the name of the replaced session back to the session that reads for it, and first has that one read the old mailbox again: a program that has signed in before and named nobody would not look there until its next sign-in.
   `duty.looks` goes once a minute through the open requests for the mail of replaced sessions, `look.<session>`, and hands the mail over once the replaced session is gone.
   A takeover closes the names of the session that it replaces, so that none comes in that it has not taken along.
   Where its handover never came, the duty opens them again before it puts a name in: a minute after the names were last written, which is longer than any takeover runs, if the session's last entry is then anything but a handover, or if it has none.
