@@ -22,6 +22,8 @@ const limit = 30_000;
 let scratch: string;
 let right: string;
 let wrong: string;
+let headless: string;
+let adds: string;
 let base: string;
 let heading: string;
 
@@ -35,10 +37,27 @@ beforeAll(() => {
   writeFileSync(join(base, "state"), "base\n");
   copyFileSync(built("PMDOC_RULES_TEST"), join(base, "pmdoc.test"));
   chmodSync(join(base, "pmdoc.test"), 0o755);
-  wrong = join(scratch, "wrong-editor");
-  cpSync(right, wrong, { recursive: true, dereference: true });
-  chmodSync(join(wrong, "gen"), 0o755);
-  rmSync(join(wrong, "gen", "editor.js"));
+  const copied = (name: string, ...replaced: string[]) => {
+    const copy = join(scratch, name);
+    cpSync(right, copy, { recursive: true, dereference: true });
+    chmodSync(join(copy, "gen"), 0o755);
+    for (const file of replaced) rmSync(join(copy, "gen", file));
+    return copy;
+  };
+  headless = copied("headless", "writer.js");
+  copyFileSync(join(right, "gen", "headless-writer.js"), join(headless, "gen", "writer.js"));
+  adds = copied("page-adds-a-letter", "page-writer.js", "writer.js");
+  copyFileSync(join(right, "gen", "headless-writer.js"), join(adds, "gen", "writer.js"));
+  writeFileSync(
+    join(adds, "gen", "page-writer.js"),
+    `import { createWriter as whole } from ${JSON.stringify(join(right, "gen", "page-writer.js"))};
+export async function createWriter(blockSchema) {
+  const write = await whole(blockSchema);
+  return async (doc) => (await write(doc)) + "x";
+}
+`
+  );
+  wrong = copied("wrong-editor", "editor.js");
   writeFileSync(
     join(wrong, "gen", "editor.js"),
     `import { readFileSync, writeFileSync } from "node:fs";
@@ -50,7 +69,7 @@ const read = readFileSync(out, "utf8").replaceAll(/"level":[2-6]/g, '"level":1')
 writeFileSync(out, read.replaceAll('"blockId":"ask-1"', '"blockId":"ask-2"'));
 `
   );
-});
+}, limit);
 
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -82,6 +101,58 @@ const against = (editor: string) => ["--base-build", base, "--base-editor", edit
 const shortestNew = /^NEW reading: \d+ texts?, the shortest "(.*)" \(/m;
 
 test(
+  "a writer that loses a backslash fails on new texts alone",
+  () => {
+    const loses = join(scratch, "loses-a-backslash.js");
+    writeFileSync(
+      loses,
+      `import { createWriter as whole } from ${JSON.stringify(join(headless, "gen", "writer.js"))};
+export async function createWriter(blockSchema) {
+  const write = await whole(blockSchema);
+  return (doc) => write(doc).replace("\\\\", "");
+}
+`
+    );
+    const { exitCode, out } = compare(
+      "backslash",
+      headless,
+      "--head-writer",
+      loses,
+      "--generated",
+      "60",
+      ...against(headless)
+    );
+    expect(out).toMatch(/^NEW (editor's text|refused for the editor's text): /m);
+    expect(exitCode).toBe(1);
+  },
+  limit
+);
+
+test(
+  "the page's writer writes a document after one that leaves its page broken",
+  async () => {
+    const { createWriter } = await import(join(right, "gen", "page-writer.js"));
+    const blocks = await Bun.file(join(right, "schema", "blocks.json")).json();
+    const write = await createWriter(blocks);
+    const rule = { type: "doc", content: [{ type: "hr" }] };
+    const words = [{ type: "text", text: "a" }];
+    const paragraph = { type: "doc", content: [{ type: "paragraph", content: words }] };
+    expect([await write(rule), await write(paragraph)]).toEqual(["***\n", "a\n"]);
+  },
+  limit
+);
+
+test(
+  "a change to the page's own editor alone fails",
+  () => {
+    const { exitCode, out } = compare("page", adds, ...against(headless));
+    expect(out).toMatch(/^NEW page's own text: /m);
+    expect(exitCode).toBe(1);
+  },
+  limit
+);
+
+test(
   "a fault that the base's editor does not have fails, and its shortest text is printed",
   () => {
     const { exitCode, out } = compare("new", wrong, ...against(right));
@@ -97,6 +168,24 @@ test(
     const { exitCode, out } = compare("held", wrong, ...against(wrong));
     expect(out).toMatch(/^HELD reading: /m);
     expect(out).not.toMatch(/^(NEW|FOUND) /m);
+    expect(exitCode).toBe(0);
+  },
+  limit
+);
+
+test(
+  "a run in full counts the faults of each side, also where the head has none",
+  () => {
+    const { exitCode, out } = compare(
+      "full",
+      right,
+      ...["--in-full", "--generated", "0"],
+      ...against(wrong)
+    );
+    const [, base, head] = out.split(/^the (?:base|head) alone:$/m);
+    expect(base).toMatch(/^judged 1 text, [^]*^FOUND reading: 1 text, /m);
+    expect(head).toMatch(/^judged 1 text, /m);
+    expect(head).not.toMatch(/^(NEW|HELD|FOUND) /m);
     expect(exitCode).toBe(0);
   },
   limit
