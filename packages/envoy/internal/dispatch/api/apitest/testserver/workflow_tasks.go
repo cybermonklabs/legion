@@ -40,6 +40,11 @@ func NewTaskWorkflowRig(t *testing.T) TaskWorkflowRig {
 		tour = NewRouteTour(t)
 		issue = tour.Issue(t)
 	}
+	return taskWorkflowRigOf(t, tour, issue)
+}
+
+func taskWorkflowRigOf(t *testing.T, tour *RouteTour, issue apitest.TourIssue) TaskWorkflowRig {
+	t.Helper()
 	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 }
 
@@ -47,16 +52,14 @@ func NewTaskWorkflowRig(t *testing.T) TaskWorkflowRig {
 func NewTaskWorkflowRigTracing(t *testing.T, queryTracer pgx.QueryTracer) TaskWorkflowRig {
 	t.Helper()
 	tour := NewRouteTourTracing(t, queryTracer)
-	issue := tour.Issue(t)
-	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+	return taskWorkflowRigOf(t, tour, tour.Issue(t))
 }
 
 // NewTaskWorkflowRigOnStore serves task workflow routes on the supplied database.
 func NewTaskWorkflowRigOnStore(t *testing.T, database *store.Store) TaskWorkflowRig {
 	t.Helper()
 	tour := newRouteTourOnStore(t, nil, nil, database)
-	issue := tour.Issue(t)
-	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+	return taskWorkflowRigOf(t, tour, tour.Issue(t))
 }
 
 func (rig TaskWorkflowRig) ServeTaskPullIdentity(repo string, number int) {

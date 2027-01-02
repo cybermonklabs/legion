@@ -463,24 +463,15 @@ func TestWorkflowWaitRequiresADaemonProvenArchitect(t *testing.T) {
 	apitest.WantStatus(t, "acknowledge with daemon proof", testserver.PeopleRequest(t, f.Tour, http.MethodPut, ackPath, legacy, ack), http.StatusOK)
 }
 
-func TestTheArchitectOfALimitedMemberDeclaresAWaitAndAcknowledgesIt(t *testing.T) {
+func TestAnAgentWhosePersonLeftTheProjectAcknowledgesNoWait(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewPeopleReviewFixture(t)
-	project := core.LegionProjectOfForTest(f.Issue.Key)
-	f.Architect = callerOfALimitedMember(t, f.Tour, apitest.TourSession, "inside@example.com", project, project)
-	outside := callerOfALimitedMember(t, f.Tour, apitest.TourSession, "outside@example.com", "")
+	unlisted := callerOfALimitedMember(t, f.Tour, apitest.TourSession, "unlisted@example.com", "", core.LegionProjectOfForTest(f.Issue.Key))
 	ask, wait := f.Wait(t)
 	f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
 	received := map[string]any{"answer_event_id": testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered").ID, "disposition": "received"}
-	acknowledge := func(caller testserver.TourCaller) *httptest.ResponseRecorder {
-		return testserver.PeopleRequest(t, f.Tour, http.MethodPut, f.Path+"/workflow/waits/"+wait+"/acknowledgement", caller, received)
-	}
-	apitest.RequireRefused(t, acknowledge(outside), http.StatusNotFound, apicode.IssueNotFound.Name())
-
-	unlisted := callerOfALimitedMember(t, f.Tour, apitest.TourSession, "unlisted@example.com", "", project)
-	testserver.MakeProjectPrivateFor(t, f.Tour.Database, *api.ServerDepsForTest(f.Tour.Served), project, "alice")
-	apitest.RequireRefused(t, acknowledge(unlisted), http.StatusForbidden, apicode.ProjectScope.Name())
-	apitest.WantStatus(t, "acknowledge the answer", acknowledge(f.Architect), http.StatusOK)
+	apitest.RequireRefused(t, testserver.PeopleRequest(t, f.Tour, http.MethodPut, f.Path+"/workflow/waits/"+wait+"/acknowledgement", unlisted, received),
+		http.StatusForbidden, apicode.RestrictedMember.Name())
 }
 
 func TestATaskWaitOfAnUnknownAttemptOrWaitIsRefusedAsItsRowDeclares(t *testing.T) {

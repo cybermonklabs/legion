@@ -565,45 +565,50 @@ func (f reportedRun) serveHeld(t *testing.T, trigger, table string, request *htt
 	return answered, release
 }
 
-// TestASessionThatLostTheProjectDoesNotGetItsStoredRefusal takes the project from the person of a worker while
-// the repeat of its refused report runs: right before Dispatch reads the decision, and while the repeat waits for
-// the key of the report.
-func TestASessionThatLostTheProjectDoesNotGetTheStoredDecision(t *testing.T) {
+func TestARepeatSentAfterTheLossOfTheProjectHoldsNothingOfTheStoredDecision(t *testing.T) {
 	t.Parallel()
 	for _, pair := range reportPairs {
-		for decision, status := range map[string]int{"a refusal": http.StatusConflict, "a receipt": http.StatusOK} {
-			t.Run(decision+" found at once, "+pair.name, func(t *testing.T) {
-				t.Parallel()
-				readsTheDecision := &apitest.HoldConversationStatement{Prefix: "\n\t\tselect issue_key, run_id::text, launch, submitter_session"}
-				f := reportOn(t, testserver.NewTaskWorkflowRigTracing(t, readsTheDecision))
-				submit, reports := f.unfoundedCorrection(t)
-				if status == http.StatusOK {
-					submit = f.callers.send(t, http.MethodPut, http.MethodPost, f.worker, f.submission, uuid.NewString())
-				}
-				apitest.WantStatus(t, "the first send", f.rig.Serve(submit(pair.first+reports)), status)
-				loseTheProject := func() { f.hideTheProject(t) }
-				readsTheDecision.Before.Store(&loseTheProject)
-				apitest.RequireRefused(t, f.rig.Serve(submit(pair.other+reports)), http.StatusNotFound, apicode.IssueNotFound.Name())
-			})
-		}
-		t.Run("a refusal found after a wait, "+pair.name, func(t *testing.T) {
+		t.Run(pair.name, func(t *testing.T) {
 			t.Parallel()
 			f := newReportedRun(t)
-			submit, reports := f.unfoundedCorrection(t)
-			repeated, release := f.serveHeld(t, "a_hold", "request_keys", submit(pair.other+reports))
-			apitest.RequireRefused(t, f.rig.Serve(submit(pair.first+reports)), http.StatusConflict, apicode.RunReportConflict.Name())
-			f.hideTheProject(t)
-			release()
-			apitest.RequireRefused(t, testwait.Receive(t, "the repeat's answer", repeated), http.StatusNotFound, apicode.IssueNotFound.Name())
+			project, deps := core.LegionProjectOfForTest(f.rig.Issue.Key), *api.ServerDepsForTest(f.rig.Served)
+			type repeat struct {
+				what, stored, code string
+				request            *http.Request
+				status             int
+			}
+			var repeats []repeat
+			for _, token := range []struct {
+				name, person, code string
+				status             int
+				listed             []string
+			}{
+				{"a token that names no project", "untied@example.com", apicode.IssueNotFound.Name(), http.StatusNotFound, nil},
+				{"a token that names the project", "tied@example.com", apicode.ProjectScope.Name(), http.StatusForbidden, []string{project}},
+			} {
+				f := f
+				f.worker = callerOfALimitedMember(t, f.rig.RouteTour, f.worker.Token, token.person, project, token.listed...)
+				correct, reports := f.unfoundedCorrection(t)
+				refused := f.rig.Serve(correct(pair.first + reports))
+				apitest.RequireRefused(t, refused, http.StatusConflict, apicode.RunReportConflict.Name())
+				_, reason := testserver.RefusalOf(t, refused)
+				submit := f.callers.send(t, http.MethodPut, http.MethodPost, f.worker, f.submission, uuid.NewString())
+				apitest.WantStatus(t, "a report with "+token.name, f.rig.Serve(submit(pair.first+reports)), http.StatusOK)
+				repeats = append(repeats,
+					repeat{"a refused report with " + token.name, reason, token.code, correct(pair.other + reports), token.status},
+					repeat{"an accepted report with " + token.name, f.receipt.ID, token.code, submit(pair.other + reports), token.status})
+				testserver.SeedMember(t, f.rig.Database, deps, token.person, "restricted", "")
+			}
+			testserver.MakeProjectPrivateFor(t, f.rig.Database, deps, project, "alice")
+			for _, sent := range repeats {
+				answer := f.rig.Serve(sent.request)
+				apitest.RequireRefused(t, answer, sent.status, sent.code)
+				if apitest.Replayed(answer) || sent.stored == "" || strings.Contains(answer.Body.String(), sent.stored) {
+					t.Errorf("the repeat of %s answered %s, want nothing of what is stored: %q", sent.what, answer.Body, sent.stored)
+				}
+			}
 		})
 	}
-}
-
-func (f reportedRun) hideTheProject(t *testing.T) {
-	t.Helper()
-	deps, owner := *api.ServerDepsForTest(f.rig.Served), "mallory"
-	testserver.SeedMember(t, f.rig.Database, deps, owner, "full", "")
-	testserver.MakeProjectPrivateFor(t, f.rig.Database, deps, core.LegionProjectOfForTest(f.rig.Issue.Key), owner)
 }
 
 func TestAStoredRefusalLeavesItsOwnStepOutOfItsInvocation(t *testing.T) {

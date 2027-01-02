@@ -76,19 +76,6 @@ func issueMissingOrUnseen(ctx context.Context, q core.Queryer, path core.PathVal
 	return !found || !sees, err
 }
 
-// HideUnseenIssue marks the issue of path as hidden where viewer does not see it, for a handler that
-// reads the caller's access again.
-func HideUnseenIssue(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) (context.Context, error) {
-	if access.SeesEveryRow(viewer) {
-		return ctx, nil
-	}
-	hide, err := issueMissingOrUnseen(asof.WithoutCut(ctx), q, path, viewer)
-	if err != nil || !hide {
-		return ctx, err
-	}
-	return access.Hide(ctx, nil, []string{PathIssueKey(path)}), nil
-}
-
 func PathIssueKey(path core.PathValues) string {
 	if path.PathValue("kind") == "issue" {
 		return path.PathValue("id")

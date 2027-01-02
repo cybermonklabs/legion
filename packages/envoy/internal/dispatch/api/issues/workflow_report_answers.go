@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -151,19 +150,6 @@ func (s *Server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 	if sent, _, err := core.RequestKeyHeader(r); err == nil {
 		sent.Echo(w)
 	}
-	ctx, viewer, err := core.SnapshotViewerOf(core.WithRequestViewer(r.Context(), writer.Caller), pool)
-	if err == nil {
-		ctx, err = apiaccess.HideUnseenIssue(ctx, pool, r, viewer)
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return true
-	}
-	r = r.WithContext(ctx)
-	if err := s.checkRunReportKeyCaller(r, writer); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return true
-	}
 	if requested != target || core.V2Body[report.Submission](r).Launch != launch || digest != keptDigest {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.KeyReused, "this report key holds a different request: send the changed request under a new key"))
 		return true
@@ -173,7 +159,7 @@ func (s *Server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 		s.replayRunReport(w, r, core.RunReportRecovery{Receipt: receipt}, originalReply)
 		return true
 	}
-	core.LeaveOwnStepOut(ctx)
+	core.LeaveOwnStepOut(r.Context())
 	code, _ := apicode.ByName(refusalBody.Code)
 	core.WriteError(w, r, code, refusalBody.Error)
 	return true
