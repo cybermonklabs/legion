@@ -36,7 +36,7 @@ signer=https://github.com/$repo/.github/workflows/worker-image.yaml@refs/heads/m
 work=$(mktemp -d "$out/.predecessor.XXXXXXXX")
 archive=$work/$asset
 cleanup() {
-  rm -f -- "$archive" "$work"/{ancestors,tags,github-error,legion,predecessor.json}
+  rm -f -- "$archive" "$work"/{ancestors,tags,github-error,legion,legiond,predecessor.json}
   rmdir -- "$work"
 }
 trap cleanup EXIT
@@ -115,14 +115,19 @@ done <<<"$eligible"
 [[ $selected == true ]] || fail "no published, attested Legion release is a strict ancestor of $candidate"
 
 version=${tag#legion-}
-tar -xOzf "$archive" -- "$bundle/legion" >"$work/legion" || fail "$tag/$asset does not contain $bundle/legion"
-[[ -s $work/legion ]] || fail "$tag/$asset contains an empty executable"
-chmod 0755 "$work/legion"
-reported=$("$work/legion" version) || fail "$tag/$asset could not report its version"
-[[ ${reported%%$'\n'*} == "legion $version commit $commit" ]] ||
-  fail "$tag/$asset executable does not report $version at $commit"
+for executable in legion legiond; do
+  tar -xOzf "$archive" -- "$bundle/$executable" >"$work/$executable" ||
+    fail "$tag/$asset does not contain $bundle/$executable"
+  [[ -s $work/$executable ]] || fail "$tag/$asset contains an empty $executable"
+  chmod 0755 "$work/$executable"
+  reported=$("$work/$executable" version) || fail "$tag/$asset could not report the version of $executable"
+  [[ ${reported%%$'\n'*} == "$executable $version commit $commit" ]] ||
+    fail "$tag/$asset $executable does not report $version at $commit"
+done
 checksum=$("${sha256[@]}" <"$work/legion")
 binary_sha=${checksum%% *}
+checksum=$("${sha256[@]}" <"$work/legiond")
+daemon_sha=${checksum%% *}
 
 worker_image=
 if worker_digest=$(verify_provenance "oci://$image:${version#v}" "$commit" --format json 2>/dev/null | jq -er --arg image "$image" '
@@ -136,8 +141,8 @@ else
 fi
 
 jq -n --arg tag "$tag" --arg commit "$commit" --arg version "$version" \
-  --arg binarySha256 "$binary_sha" --arg workerImage "$worker_image" '
-  {tag: $tag, commit: $commit, version: $version, binarySha256: $binarySha256}
+  --arg binarySha256 "$binary_sha" --arg daemonSha256 "$daemon_sha" --arg workerImage "$worker_image" '
+  {tag: $tag, commit: $commit, version: $version, binarySha256: $binarySha256, daemonSha256: $daemonSha256}
   + (if $workerImage == "" then {} else {workerImage: $workerImage} end)
 ' >"$work/predecessor.json"
-mv -- "$work/legion" "$work/predecessor.json" "$out"
+mv -- "$work/legion" "$work/legiond" "$work/predecessor.json" "$out"
