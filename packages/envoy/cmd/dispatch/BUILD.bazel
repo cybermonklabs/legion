@@ -418,7 +418,7 @@ _MERGE_BOT_RUNTIME = dict(
     },
     shared = True,
     tags = [
-        "cpu:2",
+        "cpu:4",
         "resources:memory:2900",
     ],
     tools = [
@@ -432,10 +432,6 @@ _MERGE_BOT_SMALL_RUNTIME = _MERGE_BOT_RUNTIME | dict(
     size = "small",
     timeout = "short",
     deadline = 60,
-    tags = [
-        "cpu:4",
-        "resources:memory:2900",
-    ],
 )
 
 # keep
@@ -464,8 +460,10 @@ _GROUP_CI_PARTS = {
 # These subtests run in small targets of their own, so that each target runs fewer servers at once.
 # The land subtest stays in dispatch_merge_bot_runtime_test: its skip-merge control waits a whole
 # minute for a landing, and a small target's 60 s deadline stops each wait at about 45 s.
-# Only push-ci checks a staging with //packages/envoy/cmd/merge-bot-check.
+# Only push-ci checks a staging with //packages/envoy/cmd/merge-bot-check. Red has two targets below.
 _MERGE_BOT_RUNTIME_PARTS = {
+    "group": dict(name = "dispatch_merge_bot_runtime_group_test"),
+    "inactive": dict(name = "dispatch_merge_bot_runtime_inactive_test"),
     "push-ci": dict(
         name = "dispatch_merge_bot_runtime_push_ci_test",
         data = _MERGE_BOT_SMALL_RUNTIME["data"] + [
@@ -476,8 +474,20 @@ _MERGE_BOT_RUNTIME_PARTS = {
             "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
         },
     ),
-    "red": dict(name = "dispatch_merge_bot_runtime_red_test"),
+    "refs": dict(name = "dispatch_merge_bot_runtime_refs_test"),
+    "staging": dict(name = "dispatch_merge_bot_runtime_staging_test"),
+    "tell": dict(name = "dispatch_merge_bot_runtime_tell_test"),
 }
+
+# keep
+# The red subtest starts seven servers at once, one for each case.
+# dispatch_merge_bot_runtime_red_metadata_test runs these three cases, and
+# dispatch_merge_bot_runtime_red_test runs the others.
+_RED_METADATA_CASES = [
+    "incomplete",
+    "missing",
+    "stale",
+]
 
 # keep
 _LIVE_TESTS = {
@@ -823,7 +833,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         args = [
             "-test.skip",
-            anchored(["TestMergeBotStagingRuntime"]) + "/" + anchored(_MERGE_BOT_RUNTIME_PARTS.keys()),
+            anchored(["TestMergeBotStagingRuntime"]) + "/" + anchored(_MERGE_BOT_RUNTIME_PARTS.keys() + ["red"]),
         ],
         cases = ["TestMergeBotStagingRuntime"],
         rule = _MERGE_BOT_RUNTIME | dict(
@@ -881,6 +891,22 @@ _DISPATCH_TEST_PARTS = [
         subtests = [subtest],
     )
     for subtest, rule in _MERGE_BOT_RUNTIME_PARTS.items()
+] + [
+    dict(
+        args = [
+            "-test.skip",
+            anchored(["TestMergeBotStagingRuntime"]) + "/" + anchored(["red"]) + "/" + anchored(_RED_METADATA_CASES),
+        ],
+        cases = ["TestMergeBotStagingRuntime"],
+        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_runtime_red_test"),
+        subtests = ["red"],
+    ),
+    dict(
+        cases = ["TestMergeBotStagingRuntime"],
+        leaves = _RED_METADATA_CASES,
+        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_runtime_red_metadata_test"),
+        subtests = ["red"],
+    ),
 ] + [
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
@@ -991,7 +1017,7 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
-        cases = ["TestAScheduledArchitecturePassEndsAndFreesItsLeaseWhileStandardErrorIsHeld"],
+        cases = ["TestTheArchitectureStartMarkAndItsReadEndWhileStandardErrorIsHeld"],
         rule = dict(
             name = "dispatch_scheduled_lease_test",
             size = "small",
@@ -1285,6 +1311,7 @@ go_test(
         "//packages/envoy/internal/dispatch/acpview",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
+        "//packages/envoy/internal/dispatch/agreements",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
@@ -1422,7 +1449,6 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
-        "//packages/envoy/internal/linequery",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mergestate",
@@ -1434,7 +1460,6 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/redact",
-        "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
@@ -1442,7 +1467,7 @@ go_test(
         "//packages/envoy/internal/testsocks5",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/internal/topology",
+        "//packages/envoy/linequery",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",

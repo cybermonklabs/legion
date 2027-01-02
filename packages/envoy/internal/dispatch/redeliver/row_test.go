@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -46,9 +45,7 @@ func TestApplyAndOpenStateAgreeOnTheRedeliveryBucket(t *testing.T) {
 		cluster := testnats.StartCluster(t, 3)
 		url := cluster.Servers[0].URL()
 		conn, js := jetStreamOf(t, url)
-		if _, err := reconcile.Apply(testwait.Context(t), conn, redeliveryRow(t)); err != nil {
-			t.Fatalf("apply the row of %s: %v", redeliveryStream, err)
-		}
+		envoybustest.ApplyTopology(t, conn, redeliveryRow(t))
 		cluster.AwaitStream(t, redeliveryStream, "$KV."+envoybustest.WebhookRedeliveryBucket+".topology-settled")
 		writes := testnats.WatchStreamWrites(t, url)
 		if _, err := OpenState(testwait.Context(t), conn, js, 3); err != nil {
@@ -64,10 +61,7 @@ func TestApplyAndOpenStateAgreeOnTheRedeliveryBucket(t *testing.T) {
 		if _, err := OpenState(testwait.Context(t), conn, js, 1); err != nil {
 			t.Fatalf("OpenState on an empty hub: %v", err)
 		}
-		changes, err := reconcile.Apply(testwait.Context(t), conn, redeliveryRow(t))
-		if err != nil {
-			t.Fatalf("apply the row of %s over the bucket OpenState made: %v", redeliveryStream, err)
-		}
+		changes := envoybustest.ApplyTopology(t, conn, redeliveryRow(t))
 		if len(changes) != 1 || changes[0].Stream != redeliveryStream || changes[0].Consumer != "" || changes[0].Field != "num_replicas" {
 			t.Fatalf("the apply over the bucket OpenState made returned %v, want the copies alone raised", changes)
 		}

@@ -13,7 +13,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -138,8 +140,8 @@ func TestAPageShowsATurnOfEachProgram(t *testing.T) {
 			l.say(programSession, program.lines...)
 			replay := watch(t, newSource(t, l, agentstream.NewMemory())).replay()
 			newScreen(t).apply(replay.Frames).want(program.want)
-			if replay.Earlier != nil {
-				t.Errorf("earlier = %q, and the page has the whole conversation", *replay.Earlier)
+			if replay.Earlier != nil || !replay.fromTheStart {
+				t.Error("the page has the whole conversation, and the replay does not say so")
 			}
 			if replay.Conversation.ID == "" {
 				t.Error("the replay names no conversation, so a page cannot see that the program started again")
@@ -209,6 +211,49 @@ user (system Unknown writer)
   text: Typed.`)
 }
 
+func TestATurnThatFailedSaysSo(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), said("m1", "Quota exceeded."), turnEnded("t1", "_failed"),
+		turnStarted("t2"), said("m2", "Hm."), turnEnded("t2", "cancelled"), turnStarted("t3"), turnEnded("t3", "refusal"))
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+assistant
+  text: Quota exceeded.
+user (event notice)
+  text: The reply failed:
+  text: The agent's model gave an error.
+assistant
+  text: Hm.
+user (event notice)
+  text: The reply failed:
+  text: The model refused to answer.`)
+}
+
+func TestAProgramThatHangs(t *testing.T) {
+	t.Parallel()
+	state := func(name string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"_program_state","state":%q,"since":"2026-12-30T05:01:12Z"}`, name)
+	}
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), said("m1", "I wait."), state("silent"))
+	l.state = slices.Clone(l.lines[2:])
+	for i := range 5 {
+		l.say(programSession, said("m2", fmt.Sprint(i)))
+	}
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	page := newScreen(t).apply(v.replay().Frames)
+	if turn := page.state["turn"]; turn["silent"] != true || turn["running"] != true {
+		t.Errorf("while the program hangs the turn is %v", turn)
+	}
+	l.say(programSession, state("answers"))
+	v.waitFor("the program answers again", page, func() bool { return page.state["turn"]["silent"] == nil })
+	if page.state["turn"]["turnId"] != "t1" {
+		t.Errorf("after the hang the turn is %v", page.state["turn"])
+	}
+	l.say(programSession, state("silent"), turnEnded("t1", "end_turn"))
+	v.waitFor("the program hangs again", page, func() bool { return page.state["turn"]["silent"] == true && page.state["turn"]["running"] == false })
+}
+
 func TestAStoppedCallIsNotShownAsRunning(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
@@ -250,9 +295,32 @@ func TestCodexSendsTheOutputAfterTheEndWhenItLoads(t *testing.T) {
 		`{"sessionUpdate":"tool_call_update","toolCallId":"c1","_meta":{"terminal_output_delta":{"data":"hi\n","terminal_id":"c1"},"terminal_exit":{"exit_code":0,"signal":null,"terminal_id":"c1"}}}`,
 	)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
-assistant (streaming)
+assistant
   exec_command { "command": "echo hi" } "echo hi"
 result c1 ok: hi⏎`)
+}
+
+func TestNothingIsBeingWrittenAfterANewStartOfTheProgram(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.load(person("d0", "[Request interrupted by user]"), person("d1", "Hello."), said("m1", "Hi."),
+		`{"sessionUpdate":"user_message_chunk","messageId":"c1","content":{"type":"text","text":"[Request interrupted by user for tool use]"}}`)
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	shown := newScreen(t).apply(v.replay().Frames)
+	shown.want(`
+user (message d0) (user ana@example.com)
+  text: [Request interrupted by user]
+user (message d1) (user ana@example.com)
+  text: Hello.
+assistant
+  text: Hi.`)
+	l.say(programSession, said("m1", " Again."), person("d2", "And now?"), said("m2", "A new reply."))
+	v.waitFor("words without a turn", shown, func() bool {
+		return strings.Contains(shown.text(), "Hi. Again.") && strings.Contains(shown.text(), "A new reply.")
+	})
+	if strings.Contains(shown.text(), "streaming") {
+		t.Errorf("without a turn the page shows a reply that is being written:\n%s", shown.text())
+	}
 }
 
 func TestEventsBesideTheTurns(t *testing.T) {
@@ -266,15 +334,59 @@ func TestEventsBesideTheTurns(t *testing.T) {
 		`{"sessionUpdate":"compaction_update","compactionId":"k2","status":"completed"}`,
 	)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
-user (event)
+user (event compaction)
   text: Compaction:
   text: We fixed the test.
-user (event)
+user (event notice)
   text: Warning:
   text: Low disk.⏎2 GiB left.
-user (event)
+user (event compaction)
   text: Compaction:
   text: The earlier conversation was shortened.`)
+}
+
+func TestACompactionThatIsStoppedOrWritesItsSummaryInPieces(t *testing.T) {
+	t.Parallel()
+	update := func(id, status string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"compaction_update","compactionId":%q,"status":%q}`, id, status)
+	}
+	piece := func(id, words string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"compaction_summary_chunk","compactionId":%q,"content":{"type":"text","text":%q}}`, id, words)
+	}
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), update("k1", "in_progress"), piece("k1", "We fixed "), piece("k1", "the test."), update("k1", "completed"),
+		update("k2", "in_progress"), update("k2", "cancelled"), piece("k2", "We "), update("k3", "in_progress"), piece("k3", "We "), update("k3", "cancelled"),
+		piece("k4", "They "), piece("k4", "spoke."), update("k5", "completed"), piece("k5", "We fixed it."),
+		update("k6", "in_progress"), piece("k6", "All is "), piece("k6", "done."),
+		`{"sessionUpdate":"compaction_update","compactionId":"k6","status":"completed","summary":[{"type":"text","text":"All is done."}]}`,
+		update("k7", "failed"), piece("k7", "We "),
+		`{"sessionUpdate":"compaction_update","compactionId":"k8","status":"completed","summary":[{"type":"text","text":"The earlier conversation was shortened."}]}`,
+		piece("k8", " It was long."), turnEnded("t1", "cancelled"))
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+user (event compaction)
+  text: Compaction:
+  text: We fixed the test.
+user (event compaction)
+  text: Compaction:
+  text: The earlier conversation was not shortened.
+user (event compaction)
+  text: Compaction:
+  text: The earlier conversation was not shortened.
+user (event compaction)
+  text: Compaction:
+  text: They spoke.
+user (event compaction)
+  text: Compaction:
+  text: We fixed it.
+user (event compaction)
+  text: Compaction:
+  text: All is done.
+user (event compaction)
+  text: Compaction:
+  text: The earlier conversation could not be shortened.
+user (event compaction)
+  text: Compaction:
+  text: The earlier conversation was shortened. It was long.`)
 }
 
 func TestTheStateBesideTheConversation(t *testing.T) {
@@ -327,6 +439,24 @@ func TestAViewThatDoesNotReadAllLinesStillHasTheState(t *testing.T) {
 	}
 	if len(page.rows) != 3 {
 		t.Errorf("%d rows in a replay of 3", len(page.rows))
+	}
+}
+
+func TestAReplaySaysHowFarItGoes(t *testing.T) {
+	t.Parallel()
+	plan := func(step string) string {
+		return `{"sessionUpdate":"plan","entries":[{"content":"` + step + `","priority":"high","status":"pending"}]}`
+	}
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), plan("Read"), person("d1", "Go on."))
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	first := v.replay()
+	page := newScreen(t).apply(first.Frames)
+	old := page.seqs["plan"]
+	l.say(programSession, plan("Write"))
+	v.waitFor("the new plan", page, func() bool { return page.seqs["plan"] > old })
+	if first.Seq < old || first.Seq >= page.seqs["plan"] {
+		t.Errorf("the replay goes to %d, its plan is %d and the next one %d", first.Seq, old, page.seqs["plan"])
 	}
 }
 
@@ -406,7 +536,7 @@ func TestPictures(t *testing.T) {
 	)
 	source := newSource(t, l, agentstream.NewMemory())
 	shown := newScreen(t).apply(watch(t, source).replay().Frames)
-	shown.want("user (message d1) (user ana@example.com)\n  text: Look:\n  picture image/png 560000\nassistant (streaming)\n  text: I see it.")
+	shown.want("user (message d1) (user ana@example.com)\n  text: Look:\n  picture image/png 560000\nassistant\n  text: I see it.")
 	var cursor string
 	for _, row := range shown.rows {
 		for _, image := range row.Message.Images {
@@ -491,19 +621,19 @@ func TestPartsOfAConversationGiveTheWholeOne(t *testing.T) {
 	t.Parallel()
 	t.Run("as it happened", func(t *testing.T) {
 		l := startLauncher(t)
-		l.say(programSession, longConversation(8)...)
-		partsGiveTheWhole(t, l, 1)
+		l.say(programSession, longConversation(6)...)
+		partsOfSizesGiveTheWhole(t, l, partSize{1, 1}, partSize{7, 900}, partSize{40, 3000})
 	})
 	t.Run("loaded, when the launcher knows the time of some messages", func(t *testing.T) {
 		l := startLauncher(t)
-		for i, update := range longConversation(8) {
+		for i, update := range saved(longConversation(6)) {
 			at := int64(0)
 			if strings.Contains(update, "person:") {
 				at = logStart - 1_000_000 + int64(i)
 			}
 			l.loadAt(at, update)
 		}
-		partsGiveTheWhole(t, l, 300)
+		partsOfSizesGiveTheWhole(t, l, partSize{2, 700}, partSize{7, 1 << 20})
 	})
 }
 
@@ -581,14 +711,16 @@ func partsOfSizesGiveTheWhole(t *testing.T, l *launcher, sizes ...partSize) {
 func TestACommandThatNeverStopsPrinting(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
+	l.partBytes = 100_000
 	l.say(programSession, turnStarted("t1"), person("d1", "Start the server."),
 		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"Bash","rawInput":{},"status":"pending","title":"Terminal"}`)
 	for range 100 {
-		l.say(programSession, printed("c1", strings.Repeat("x", 64<<10)))
+		l.say(programSession, printed("c1", strings.Repeat("x", 6_500)))
 	}
 	l.say(programSession, turnEnded("t1", "end_turn"), turnStarted("t2"), person("d2", "Next"), said("m2", "Answer"), turnEnded("t2", "end_turn"),
 		printed("c1", "still here"))
 	source := newSource(t, l, agentstream.NewMemory())
+	source.longRead = 400_000
 	replay := watch(t, source).replay()
 	newScreen(t).apply(replay.Frames).want(`
 user (message d2) (user ana@example.com)
@@ -738,20 +870,15 @@ func TestANewStartOfTheProgramIsANewConversation(t *testing.T) {
 	}
 	oldCursor := place{log: "log-1", line: 5, picture: noPicture}.cursor()
 
-	l.dropClients()
-	testwait.Eventually(t, "the view ends when the connection does", func() bool {
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		return v.ended == 1
-	})
+	v.losesItsAgent(l)
 	l.mu.Lock()
 	l.log, l.start, l.lines = "log-2", logStart+60_000, nil
 	l.mu.Unlock()
 	l.load(said("m1", "Loaded."))
 	v.stop()
 	after := watch(t, source).replay()
-	if before.Conversation.ID == after.Conversation.ID {
-		t.Error("the page is not told that these are the lines of a new start")
+	if before.Conversation.ID != "log:log-1" || after.Conversation.ID != "log:log-2" {
+		t.Errorf("the conversations are %q and %q, want a name for each start that says that earlier rows can be missing", before.Conversation.ID, after.Conversation.ID)
 	}
 	if after.Conversation.Seq <= before.Conversation.Seq {
 		t.Errorf("the new conversation has sequence %d after %d", after.Conversation.Seq, before.Conversation.Seq)
@@ -781,12 +908,7 @@ func TestANewStartLeavesNothingOfTheOldOneBesideTheConversation(t *testing.T) {
 			t.Fatalf("%s = %s before the new start, want %s in it", kind, got, want)
 		}
 	}
-	l.dropClients()
-	testwait.Eventually(t, "the view ends when the connection does", func() bool {
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		return v.ended == 1
-	})
+	v.losesItsAgent(l)
 	v.stop()
 	l.mu.Lock()
 	l.log, l.start, l.lines = "log-2", logStart+60_000, nil
@@ -836,15 +958,144 @@ func TestAConnectionThatIsLostMissesNothing(t *testing.T) {
 	source := newSource(t, l, agentstream.NewMemory())
 	v := watch(t, source)
 	page := newScreen(t).apply(v.replay().Frames)
-	l.dropClients()
-	testwait.Eventually(t, "the view ends when the connection does", func() bool {
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		return v.ended == 1
-	})
+	v.losesItsAgent(l)
 	v.stop()
 	l.say(programSession, claudeTurn[6:]...)
 	page.apply(watch(t, source).replay().Frames).want(claudeShown)
+}
+
+func TestAViewJoinsAgainAfterALossAndReadsOnlyWhatIsMissing(t *testing.T) {
+	t.Parallel()
+	missing := []string{turnStarted("t9"), person("d9", "While it was away."), person("d91", "And this."), person("d92", "And that."), said("m9", "An "), said("m9", "answer."), turnEnded("t9", "end_turn")}
+	for name, lost := range map[string]struct {
+		lived     time.Duration
+		meanwhile func(*launcher)
+		again     bool
+	}{
+		"lines came meanwhile":      {joinTimeout, func(l *launcher) { l.say(programSession, missing...) }, true},
+		"no line came":              {joinTimeout, func(*launcher) {}, true},
+		"it was lost at once":       {joinTimeout / 2, func(l *launcher) { l.say(programSession, missing...) }, true},
+		"the program started again": {joinTimeout, func(l *launcher) { l.mu.Lock(); l.log = "log-2"; l.mu.Unlock() }, false},
+		"lines are gone":            {joinTimeout, func(l *launcher) { l.say(programSession, missing...); l.drop(int64(len(l.lines) - 2)) }, false},
+		"lines go while they are read": {joinTimeout, func(l *launcher) {
+			had := int64(len(l.lines))
+			l.say(programSession, missing...)
+			l.mu.Lock()
+			l.partBytes = 1
+			l.mu.Unlock()
+			l.onRead(func(int) { l.drop(had + 2) })
+		}, false},
+		"more came than a view can keep": {joinTimeout, func(l *launcher) { l.say(programSession, slices.Repeat(missing, 9)...) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := startLauncher(t)
+			l.say(programSession, longConversation(8)...)
+			source := newSource(t, l, agentstream.NewMemory())
+			fake := source.clock.(*clocktest.Fake)
+			began := fake.Now()
+			v := watch(t, source)
+			page := newScreen(t).apply(v.replay().Frames)
+			source.longRead, source.rows = 3000, 1
+			reads, _ := l.counted()
+			fake.Advance(lost.lived)
+			l.away(func() { lost.meanwhile(l) })
+			if lost.lived < joinTimeout {
+				next := fake.AwaitArmed(t, "the pause before the next dial", 1)[0]
+				if _, dials := l.counted(); dials != 1 || next.Sub(began) < 10*time.Second {
+					t.Errorf("after %d dials the next one comes %s after the page opened, want 10 s after the first", dials, next.Sub(began))
+				}
+				fake.Set(next)
+			}
+			ended := func() bool {
+				v.mu.Lock()
+				defer v.mu.Unlock()
+				return v.ended == 1
+			}
+			if !lost.again {
+				testwait.Eventually(t, "the view ends", ended)
+				return
+			}
+			testwait.Eventually(t, "the view has joined again", func() bool {
+				_, dials := l.counted()
+				return dials == 2 && source.view(dispatchSession).joined() != nil
+			})
+			if name == "lines came meanwhile" {
+				v.waitFor("the lines of the loss, with no line after them", page, func() bool { return strings.Contains(page.text(), "An answer.") })
+			}
+			l.say(programSession, person("d10", "And it goes on."))
+			v.waitFor("the lines after the loss", page, func() bool { return strings.Contains(page.text(), "And it goes on.") })
+			whole := newSource(t, l, agentstream.NewMemory())
+			page.want(newScreen(t).apply(watch(t, whole).replay().Frames).text())
+			if after, _ := l.counted(); ended() || after-reads > 2 {
+				t.Errorf("the loss ended the view: %t, and it cost %d reads with those of a second viewer", ended(), after-reads)
+			}
+		})
+	}
+}
+
+func TestLinesThatALostConnectionStillHeldAreNotLost(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.say(programSession, person("d1", "One."))
+	source := newSource(t, l, agentstream.NewMemory())
+	v := watch(t, source)
+	page := newScreen(t).apply(v.replay().Frames)
+	source.clock.(*clocktest.Fake).Advance(joinTimeout)
+	view := source.view(dispatchSession)
+	conn := view.joined().conn
+	view.mu.Lock()
+	for i := range 200 {
+		l.say(programSession, said("m1", fmt.Sprintf("%d ", i)))
+	}
+	l.dropClients()
+	<-conn.Done()
+	time.Sleep(20 * time.Millisecond)
+	view.mu.Unlock()
+	opened := newScreen(t).apply(watch(t, source).replay().Frames)
+	l.say(programSession, person("d2", "Two."))
+	v.waitFor("the lines after the loss", page, func() bool { return strings.Contains(page.text(), "Two.") })
+	page.want(newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).text())
+	if !strings.Contains(opened.text(), "One.") {
+		t.Errorf("a page that opened during the loss shows:\n%s", opened.text())
+	}
+}
+
+func TestAViewWhoseConnectionIsLostShowsNothing(t *testing.T) {
+	t.Parallel()
+	lost := &view{source: newSource(t, startLauncher(t), agentstream.NewMemory())}
+	if answer, lists := lost.replay(); answer != nil || lists != nil {
+		t.Errorf("a view without a conversation replayed %s", answer)
+	}
+	lost.send()
+	if lost.sent != 0 {
+		t.Errorf("a view without a conversation sent its lines up to %d", lost.sent)
+	}
+}
+
+func TestALineThatIsMissingForGoodHoldsNothingUp(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.say(programSession, person("d1", "One."))
+	source := newSource(t, l, agentstream.NewMemory())
+	v := watch(t, source)
+	page := newScreen(t).apply(v.replay().Frames)
+	l.mu.Lock()
+	l.lines = append(l.lines, nil)
+	reads := l.reads
+	l.mu.Unlock()
+	for _, words := range []string{"Three.", "Four."} {
+		l.say(programSession, person(words, words))
+		v.waitFor("the lines after the missing one", page, func() bool { return strings.Contains(page.text(), words) })
+	}
+	l.mu.Lock()
+	dials, asked := l.dials, l.reads-reads
+	l.mu.Unlock()
+	if dials != 1 || asked > 1 {
+		t.Errorf("the missing line cost %d joins and %d reads, want 1 and at most 1", dials, asked)
+	}
+	v.losesItsAgent(l)
+	v.stop()
+	newScreen(t).apply(watch(t, source).replay().Frames).want(page.text())
 }
 
 func TestAllPagesOfOneAgentShareOneConnection(t *testing.T) {
@@ -1159,6 +1410,7 @@ func TestTheConversationEndsWhereTheLauncherDroppedOldLines(t *testing.T) {
 		before, after int64
 		want          string
 	}{
+		"nowhere":                                 {0, 0, "Ask 1 Answer 1 Ask 2 Answer 2 Ask 3 Answer 3 Ask 4 Answer 4 Ask 5 Answer 5 Ask 6 Answer 6"},
 		"before a page opened":                    {4, 4, "Ask 3 Answer 3 Ask 4 Answer 4 Ask 5 Answer 5 Ask 6 Answer 6"},
 		"while a page is open":                    {0, 4, "Ask 3 Answer 3 Ask 4 Answer 4 Ask 5 Answer 5 Ask 6 Answer 6"},
 		"all that are earlier than an open page":  {0, 8, "Ask 5 Answer 5 Ask 6 Answer 6"},
@@ -1178,18 +1430,52 @@ func TestTheConversationEndsWhereTheLauncherDroppedOldLines(t *testing.T) {
 			}
 			l.drop(row.after)
 			shown := newScreen(t).apply(replay.Frames)
+			last := ""
 			for before := *replay.Earlier; before != ""; {
 				frames, earlier := page(t, source, before)
 				if earlier == before {
 					t.Fatalf("the page before %q names itself", before)
 				}
 				shown.apply(frames)
-				before = earlier
+				last, before = before, earlier
+			}
+			answer, err := source.History(t.Context(), dispatchSession, last)
+			if says := strings.Contains(string(answer), `"supported":false`); err != nil || says != (row.after > 0) {
+				t.Errorf("the last page says that earlier turns cannot come: %t, %v", says, err)
 			}
 			if got := strings.Join(regexp.MustCompile("(Ask|Answer) [0-9]").FindAllString(shown.text(), -1), " "); got != row.want {
 				t.Errorf("the whole conversation is %q, want %q", got, row.want)
 			}
 		})
+	}
+}
+
+func TestAViewWhoseStartTheLauncherDroppedHasNoEarlierTurns(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.say(programSession, person("d1", "Ask 1"), said("m1", "Answer 1"), person("d2", "Ask 2"), said("m2", "Answer 2"))
+	l.drop(2)
+	source := newSource(t, l, agentstream.NewMemory())
+	if replay := watch(t, source).replay(); replay.Earlier != nil || replay.fromTheStart {
+		t.Fatalf("the view says where earlier turns are, or that this is all: %v", replay.fromTheStart)
+	}
+	answer, err := source.History(t.Context(), dispatchSession, contracts.AgentStreamHistoryProbe)
+	if err != nil || !strings.Contains(string(answer), `"supported":false`) {
+		t.Errorf("the page asks for earlier turns and gets %s, %v, want that none can come", answer, err)
+	}
+}
+
+func TestASubagentThatStartedAfterTheDroppedLinesIsWhole(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.say(programSession, person("d1", "Ask 1"), said("m1", "Answer 1"))
+	l.say("counter", person("k1", "Count."), said("k2", "Three."))
+	l.drop(2)
+	source := newSource(t, l, agentstream.NewMemory())
+	watch(t, source).replay()
+	answer, err := source.History(t.Context(), dispatchSession, place{log: "log-1", picture: noPicture, session: "counter"}.cursor())
+	if err != nil || !strings.Contains(string(answer), "Count.") || strings.Contains(string(answer), "supported") {
+		t.Errorf("the subagent's conversation is %s, %v, want its rows and no word of missing ones", answer, err)
 	}
 }
 
@@ -1216,6 +1502,7 @@ func TestATerminalsViewDialsNothing(t *testing.T) {
 	plugin := agentstream.NewMemory()
 	plugin.SetReplay(dispatchSession, agentstream.Frame(`{"v":1,"session_id":"`+dispatchSession+`","frames":[]}`))
 	plugin.SetHistory(dispatchSession, contracts.AgentStreamHistoryProbe, agentstream.Frame(`{"v":1,"kind":"history","session_id":"`+dispatchSession+`","frames":[]}`))
+	plugin.SetInterrupt(dispatchSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	source := newSource(t, l, plugin)
 	v := watch(t, source)
 	v.replay()
