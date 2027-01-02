@@ -100,8 +100,8 @@ type recordedEmbedCalls struct {
 // answers the second, so one call is listed ok and taken, with its headers, and the other canceled
 // and not taken, with none. With a hedge deployment the two calls' bodies name the two
 // deployments; with none, both name the primary's. Both calls list one idle time, the host's when
-// the embedding began, after the issue's related-item check had called it. The read of the search
-// records answers the calls.
+// the embedding began, after an earlier call to it. The read of the search records answers the
+// calls.
 func TestASearchRecordListsEachCallOfItsQueryEmbeddingAndTheOneItTook(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -126,6 +126,9 @@ func TestASearchRecordListsEachCallOfItsQueryEmbeddingAndTheOneItTook(t *testing
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 			apitest.CreateInteractionIssue(t, handler, "CALLS", "Sextant calibration", "The sextant drifts by a degree.")
 			testserver.AwaitBackgroundWrites(t, served)
+			if _, err := primary.Embed(t.Context(), []string{"an earlier question"}, embed.InputQuery); err != nil {
+				t.Fatalf("the call before the search: %v", err)
+			}
 			from := time.Now().UTC().Add(-time.Minute)
 			response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q="+searchedWords, "alice", ""))
 			id := apitest.SearchIDOf(t, "the search", response)

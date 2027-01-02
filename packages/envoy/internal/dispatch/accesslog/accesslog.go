@@ -363,7 +363,6 @@ const (
 	fieldRelatedCheckStep = "related_check_step"
 	fieldRelatedCheckMS   = "related_check_ms"
 	fieldRelatedAnswerMS  = "related_answer_ms"
-	fieldRelatedEmbedMS   = "related_embed_ms"
 
 	fieldCut = "cut"
 
@@ -576,8 +575,8 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			attrs = append(attrs, slog.String(searchCausePrefix+searchDegraded, searchDegradedCause))
 		}
 	}
-	attrs = nearCopy.attrs(attrs, fieldNearCopyStep, fieldNearCopyMS, "", "")
-	attrs = relatedCheck.attrs(attrs, fieldRelatedCheckStep, fieldRelatedCheckMS, fieldRelatedAnswerMS, fieldRelatedEmbedMS)
+	attrs = nearCopy.attrs(attrs, fieldNearCopyStep, fieldNearCopyMS, "")
+	attrs = relatedCheck.attrs(attrs, fieldRelatedCheckStep, fieldRelatedCheckMS, fieldRelatedAnswerMS)
 	if ciHeadsSet {
 		attrs = append(attrs, slog.Int(fieldCIHeadsWhole, ciHeads.Whole), slog.Int(fieldCIHeadsNotWhole, ciHeads.NotWhole),
 			slog.Int(fieldCIHeadsUnknown, ciHeads.Unknown), slog.Int(fieldCIHeadsFailed, ciHeads.Failed))

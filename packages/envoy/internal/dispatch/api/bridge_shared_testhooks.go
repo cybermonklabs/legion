@@ -309,8 +309,6 @@ type ServerForTest = server
 
 func ServerEmbedBudgetForTest(v *ServerForTest) *time.Duration { return &v.EmbedBudget }
 
-func ServerWriteSearchBudgetForTest(v *ServerForTest) *time.Duration { return &v.WriteSearchBudget }
-
 var ServerGateCallerRuleLateForTest = func(s *server, route apicore.ApiRoute, next apihttp.HandlerFunc) apihttp.HandlerFunc {
 	return apiusecases.Of(s.Server).GateCallerRuleLate(route, next)
 }

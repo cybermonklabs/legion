@@ -27,8 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write commits, a " +
 			"related-item check searches the project for the question and waits at most 5 seconds; the advice's " +
 			"suggestions say whether it found related items (outcome, with the reason in missing when not made), how it " +
-			"searched, and the three items most like it with each ask item's answer state, and, where the meaning " +
-			"search answered, other_projects: at most 2 answered question asks of other projects. 400 INVALID_ASK for " +
+			"searched, and the three items most like it with each ask item's answer state. 400 INVALID_ASK for " +
 			"a question it refuses or an under beside an anchor, 400 UNDER_INPUT for an under that names no node of the issue the caller can read, " +
 			"in the same words whatever the cause, 400 ASK_KIND_INPUT for any other kind, 400 CAP_EXCEEDED past a bound, 409 ISSUE_CLOSED on a closed issue, 404 " +
 			"ISSUE_NOT_FOUND.",

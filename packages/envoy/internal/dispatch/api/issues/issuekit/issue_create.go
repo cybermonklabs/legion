@@ -144,11 +144,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if input.Spec != nil {
 		spec = *input.Spec
 	}
-	var embedding *searchkit.RelatedEmbedding
-	if outage == nil {
-		embedding = searchkit.Of(s.Server).StartRelatedEmbedding(r.Context(), input.Title+"\n"+spec)
-	}
-	defer embedding.End()
 	var outcome nearCopyOutcome
 	var nearCopyRecord graphkit.NearCopyCheckRow
 	recordInTx := false
@@ -595,25 +590,17 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
 	// result rides the advice even if the advice read fails. Its time runs from the commit, so the
 	// access-log line's related_check_ms holds the work above since then and the check's
-	// related_checks row write; its wait on its meaning half ends once the gate's time and that
-	// time have together taken the write's search budget (WriteMeaningDeadline).
-	var gateTook time.Duration
-	if nearCopyStep.MS != nil {
-		gateTook = time.Duration(*nearCopyStep.MS) * time.Millisecond
-	}
+	// related_checks row write.
 	suggestions, answerMS := searchkit.Of(s.Server).RelatedCheckOf(r, searchkit.RelatedInput{
-		Project:   input.Project,
-		Text:      input.Title + "\n" + markdown,
-		Title:     input.Title,
-		Source:    searchkit.SuggestionSource{Kind: "issue", IssueKey: key, Actor: actor},
-		Record:    true,
-		MeaningBy: searchkit.Of(s.Server).WriteMeaningDeadline(committed, gateTook),
-		Embedding: embedding,
+		Project: input.Project,
+		Text:    input.Title + "\n" + markdown,
+		Title:   input.Title,
+		Source:  searchkit.SuggestionSource{Kind: "issue", IssueKey: key, Actor: actor},
+		Record:  true,
+		AtOnce:  true,
 	})
-	answeredAt := s.Clock().Now()
 	accesslog.NoteCreateSteps(r.Context(), nearCopyStep, accesslog.CreateStep{
-		Step: accesslog.CreateStepRan, MS: searchkit.Milliseconds(answeredAt.Sub(committed)), AnswerMS: answerMS,
-		EmbedMS: embedding.Took(answeredAt),
+		Step: accesslog.CreateStepRan, MS: searchkit.Milliseconds(s.Clock().Now().Sub(committed)), AnswerMS: answerMS,
 	})
 	suggestions.TitleMatches = outcome.TitleMatches
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate

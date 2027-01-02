@@ -184,16 +184,14 @@ const (
 
 // CreateStep is one step of an issue create as its line names it (NoteCreateSteps): Step, one of
 // the CreateStep words, and MS, how long the create waited on the step in milliseconds, nil for a
-// step that did not run (CreateStepExternal, CreateStepRefused). AnswerMS and EmbedMS are the
-// related-item check's alone. AnswerMS is how long the check took from the moment it chose its
-// answer to the moment that answer was ready, its work after the choice (fillRelatedItems), nil
-// where it chose none. EmbedMS is how long its embedding call to the model provider ran, which
-// starts with the create's request and runs beside both steps, nil where no call ran.
+// step that did not run (CreateStepExternal, CreateStepRefused). AnswerMS is the
+// related-item check's alone: how long the check took from the moment it chose its answer to the
+// moment that answer was ready, its work after the choice (fillRelatedItems), nil where it chose
+// none.
 type CreateStep struct {
 	Step     string
 	MS       *int
 	AnswerMS *int
-	EmbedMS  *int
 }
 
 type notedStep struct {
@@ -202,8 +200,6 @@ type notedStep struct {
 	timed    bool
 	answerMS int
 	answered bool
-	embedMS  int
-	embedded bool
 }
 
 func noted(step CreateStep) notedStep {
@@ -214,13 +210,10 @@ func noted(step CreateStep) notedStep {
 	if step.AnswerMS != nil {
 		kept.answerMS, kept.answered = *step.AnswerMS, true
 	}
-	if step.EmbedMS != nil {
-		kept.embedMS, kept.embedded = *step.EmbedMS, true
-	}
 	return kept
 }
 
-func (s notedStep) attrs(attrs []slog.Attr, stepName, msName, answerName, embedName string) []slog.Attr {
+func (s notedStep) attrs(attrs []slog.Attr, stepName, msName, answerName string) []slog.Attr {
 	if s.step == "" {
 		return attrs
 	}
@@ -231,9 +224,6 @@ func (s notedStep) attrs(attrs []slog.Attr, stepName, msName, answerName, embedN
 	if s.answered {
 		attrs = append(attrs, slog.Int(answerName, s.answerMS))
 	}
-	if s.embedded {
-		attrs = append(attrs, slog.Int(embedName, s.embedMS))
-	}
 	return attrs
 }
 
@@ -242,7 +232,7 @@ func (s notedStep) attrs(attrs []slog.Attr, stepName, msName, answerName, embedN
 // write, as near_copy_step and near_copy_ms, and relatedCheck, the related-item check after its
 // commit, as related_check_step and related_check_ms, each _ms left off for a step that did not
 // run, with the check's time from its choice of answer to its answer as related_answer_ms where it
-// chose one and its embedding call as related_embed_ms where one ran. The create calls it once
+// chose one. The create calls it once
 // its gate has answered, naming the check CreateStepRefused, so any answer it makes before its
 // commit names both, and again once the check has run, before it writes its answer; a later call
 // replaces the earlier, as NoteSearch's does. A create answered before its gate's turn (a body it

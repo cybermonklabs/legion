@@ -134,13 +134,8 @@ func TestARelatedCheckRefusedItsReadWorkersAnswersAtOnce(t *testing.T) {
 		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{Embedder: &apitest.FakeEmbedder{}})
 		served.ReadWork.Stop()
 		started := time.Now()
-		embedding := searchkit.ServerStartRelatedEmbeddingForTest(served.Server, t.Context(), "beacon keeper")
-		testwait.Receive(t, "the refused embedding of the question to settle", searchkit.RelatedEmbeddingDoneForTest(embedding))
-		if err := searchkit.RelatedEmbeddingErrForTest(embedding); !errors.Is(err, core.ErrShuttingDown) {
-			t.Fatalf("the refused embedding of the question ended with %v, want %v", err, core.ErrShuttingDown)
-		}
 		check := api.ServerRelatedCheckForTest(served, t.Context(), *searchkit.NewRelatedInputForTest(searchkit.RelatedInputFieldsForTest{
-			Project: "REFUSED", Text: "beacon keeper", Question: true, Embedding: embedding, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
+			Project: "REFUSED", Text: "beacon keeper", Question: true, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
 		}))
 		if check.Outcome != searchkit.RelatedNotMade || check.Missing != searchkit.RelatedSearchFailedMissing {
 			t.Fatalf("the check refused its read workers answered %q (%q), want %q (%q)",
