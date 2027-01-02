@@ -120,6 +120,11 @@ func TestScratchDispatchLinkedRootAfterReopenAndUnlink(t *testing.T) {
 				if held := slotHolders(t, w.pool); !slices.Equal(held, started) {
 					t.Fatalf("%s: %v hold slots, want %v", stage, held, started)
 				}
+				var moves int
+				if err := w.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'dispatch_status' and issue = $1
+					and payload->>'status' = 'in_progress' and payload->>'observedStatus' = 'todo'`, issue).Scan(&moves); err != nil || moves != len(started) {
+					t.Fatalf("%s: the outbox holds %d moves to in_progress, want %d, error %v", stage, moves, len(started), err)
+				}
 			}
 			wanted := []string{"todo", "in_progress"}
 			if delivery == "direct" {
