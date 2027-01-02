@@ -4,6 +4,7 @@ go_library(
     name = "envoytest",
     srcs = [
         "envoy.go",
+        "role_requests.go",
         "role_sends.go",
         "roles.go",
         "sends.go",
@@ -21,6 +22,7 @@ go_library(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/presence",
         "//packages/envoy/topicmatch",
+        "@com_github_nats_io_nats_go//micro",
     ],
 )
 

@@ -5388,9 +5388,9 @@ Each copy that Dispatch addresses to one session leaves 8 KiB of the max payload
 free (`native.OriginHeaderRoomBytes`), so that a later copy of it has room for the subject it was first
 published on (`Envoy-Origin-Subject`). The outbox's bus client holds each send to that by the subject it
 goes on (`leavesOriginRoom`, `internal/bus/payload_size.go`), as does the copy that Dispatch stores for a
-session no store of the listener's holds (`bus.Client.PublishSessionCopy`). The listener's send and publish
-routes hold Dispatch's messages to it, and Dispatch's client answers their 413 with the stand-in, once
-(`envoy.Client.Send`): a caller that gets `envoy.ErrTooLarge` knows that the
+session no store of the listener's holds (`bus.Client.PublishSessionCopy`). `envoy.Direct.Send` holds
+each message to one session to it, and sends the stand-in, once, for one that is refused as too large:
+a caller that gets `envoy.ErrTooLarge` knows that the
 stand-in was refused too. An event on an owner's topic is held to the max payload alone, and so is the
 forward that hands over a copy the stream holds already (`bus.RequestOptions.LaterCopy`). The stand-in of
 a delivery stays one that each host reads: its body stands there empty and marked cut

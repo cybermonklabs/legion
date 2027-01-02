@@ -110,7 +110,7 @@ async function checkStack(stack: Stack, count: number): Promise<void> {
         throw new Error(
           `${refusal} does not list the session this run put in ${fake}, so it reads another ` +
             "Envoy listener. Give the server and this run one FAKE_ENVOY_PORT; the acceptance " +
-            "Compose file derives the server's ENVOY_URL from the one its `up` is given " +
+            "Compose file derives the server's DISPATCH_TEST_ENVOY_STAND_IN from the one its `up` is given " +
             "(packages/dispatch/README.md)."
         );
       }

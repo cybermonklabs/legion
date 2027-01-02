@@ -247,8 +247,8 @@ func (l *intentListener) answer(key, recipient string) (envelope string, duplica
 
 func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T) {
 	t.Parallel()
-	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	listener := startIntentListener(t)
 	previous := builds.startPrevious(t, listener.quickSweepEnv())
 	current := builds.startCurrent(t, listener.quickSweepEnv())
@@ -448,8 +448,8 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 
 func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	t.Parallel()
-	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	listener := startIntentListener(t)
 	env := listener.env()
 	env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()

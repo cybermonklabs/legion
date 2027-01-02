@@ -128,7 +128,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_ROSTER_UNCACHED", Required: "no",
 		Description: "Set to `1` so every read of the listener's session list (an issue's `route_status`, `GET /api/v1/agents`) asks the listener rather than Dispatch's five-second copy, for an end-to-end test process whose fake listener changes between reads."},
 	{Name: "DISPATCH_TEST_ENVOY_STAND_IN", Required: "no",
-		Description: "The address of the browser tests' stand-in for Envoy, for a test process with no NATS: it asks the stand-in about sessions, what they follow and who holds a role, and stores there what goes to a session or a role."},
+		Description: "The address of the browser tests' stand-in for Envoy. With it, a test process asks the stand-in about sessions, what they follow and who holds a role, and stores there what goes to a session or a role."},
 	{Name: "DISPATCH_TEST_EMBEDDER_OFF", Required: "no",
 		Description: "Set to `1` so the server builds no embedder whatever `DISPATCH_EMBEDDER` and the AWS SDK's own variables would have built: meaning search answers keyword-only and says so, and the embedding queue does nothing, for an end-to-end test process whose AWS variables address a file store rather than a model service."},
 	{Name: "DISPATCH_TEST_CREATE_STAGED", Required: "no",

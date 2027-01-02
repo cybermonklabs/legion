@@ -48,9 +48,6 @@ func keptCopies(t *testing.T, client *envoybustest.Client, role string) []contra
 	}
 }
 
-// soleHolder is a role service and a list of sessions with one holder, for a test that resolves a role
-// without a NATS server: holder holds every role, and is empty where nobody holds one. Its session is gone
-// unless it is running.
 type soleHolder struct {
 	holder  string
 	running bool

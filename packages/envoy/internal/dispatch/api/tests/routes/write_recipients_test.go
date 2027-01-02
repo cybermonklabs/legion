@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -142,7 +141,6 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deps.Envoy = f.listener.Direct(envoy.WithAccountTokenFile(listenerToken))
 	mux := http.NewServeMux()
 	background := api.Register(mux, t.Context(), deps)
 	testcleanup.Add(t, background.Wait)

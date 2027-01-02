@@ -1888,6 +1888,7 @@ func devSignInEnvironment(overrides map[string]string) settingValues {
 		"DISPATCH_AGENT_TOKEN": "x",
 		"DISPATCH_LISTEN_HOST": "127.0.0.1",
 		"DISPATCH_DEV_SIGNIN":  "1",
+		machineIDSetting:       testMachineID,
 	}
 	for key, value := range overrides {
 		values[key] = value

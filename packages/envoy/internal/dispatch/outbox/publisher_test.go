@@ -1010,7 +1010,6 @@ func TestRunRoutesAskReplyToAuthorEvenWhenIssueRoutedElsewhere(t *testing.T) {
 	}
 }
 
-// A role's copy goes out beside the others, so it can land before or after them.
 func inTopicOrder(items []contracts.Envelope, topics ...string) []contracts.Envelope {
 	ordered := slices.Clone(items)
 	slices.SortStableFunc(ordered, func(a, b contracts.Envelope) int {

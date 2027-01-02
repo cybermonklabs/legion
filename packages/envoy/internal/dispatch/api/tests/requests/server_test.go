@@ -55,7 +55,7 @@ func TestNoListenerMeansNoDirectory(t *testing.T) {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	if deps.Envoy != nil {
-		t.Fatalf("without an EnvoyURL the API holds the directory %#v, want none", deps.Envoy)
+		t.Fatalf("without an Envoy directory the API holds the directory %#v, want none", deps.Envoy)
 	}
 	mux := http.NewServeMux()
 	testserver.RegisterJoined(t, mux, deps)

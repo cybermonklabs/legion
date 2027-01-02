@@ -216,7 +216,6 @@ type AnswersWrite struct {
 	Prepare func(t *testing.T, rig *AnswersRig, session, body string) *apitest.AnswersRequest
 	Golden  map[string]string
 	Retried map[string]string
-	Repeats bool
 }
 
 func (write AnswersWrite) Answer(t *testing.T, golden map[string][]byte, session string, attempt int) []byte {
@@ -224,7 +223,7 @@ func (write AnswersWrite) Answer(t *testing.T, golden map[string][]byte, session
 	if write.Retried == nil {
 		return apitest.AnswersGoldenAttempt(t, golden[write.Golden[session]], attempt, session)
 	}
-	return apitest.AnswersGoldenAnswer(t, golden[write.Retried[session]], session, attempt, write.Repeats)
+	return apitest.AnswersGoldenAnswer(t, golden[write.Retried[session]], session, attempt)
 }
 
 func (write AnswersWrite) PendingAnswer(t *testing.T, pending []byte) []byte {

@@ -306,8 +306,7 @@ func TestRouteStatusFilterListsOnlyOpenIssuesInThatState(t *testing.T) {
 func stateRosterServer(t *testing.T, now time.Time, sessions ...envoytest.Session) *api.ServerForTest {
 	t.Helper()
 	listener, held := envoytest.New(t, sessions...), clocktest.New(now)
-	directory := listener.Directory(held)(envoy.New(listener, envoy.WithClock(held)))
-	return api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: directory, Clock: held}, Lifetime: context.Background()})
+	return api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: listener.Directory(held, nil), Clock: held}, Lifetime: context.Background()})
 }
 
 func listedRoster(t *testing.T, served *api.ServerForTest) core.RouteRosterForTest {

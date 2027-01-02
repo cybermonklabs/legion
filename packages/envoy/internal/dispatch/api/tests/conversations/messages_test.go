@@ -468,7 +468,7 @@ func TestTargetedMessagePrefixesUnavailableListenerErrors(t *testing.T) {
 		clock := clocktest.New(time.Now())
 		var calls apitest.ListenerCalls
 		calls.On(clock)
-		handler, database := testserver.NewTargetedMessageHandlerOn(t, envoytest.Down(t).URL, clock)
+		handler, database := testserver.NewTargetedMessageHandlerOn(t, envoytest.Down(t), clock)
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Refused listener", "before")
 		message := createIssueMessageWhileHeld(t, clock, &calls, handler, issue.Key, map[string]any{
 			"body": "Can you receive?", "target": "session:s1", "delivery": "steer",

@@ -160,7 +160,7 @@ func TestALaterPageWithoutItsListsFilterTellsNoLength(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	corpus := newContinuationCorpus(t, database, issuelistseed.AccessTree)
-	handler := newContinuationRig(t, database, (&apitest.FakeRoster{}).On(t).URL).handler
+	handler := newContinuationRig(t, database, (&apitest.FakeRoster{}).On(t)).handler
 	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 		"name": "a reader without the person scope", "scopes": []string{},
 		"projects": []string{corpus.PublicProject, corpus.PrivateProject},

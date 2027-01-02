@@ -195,7 +195,7 @@ func TestAReplyWhoseIdleSessionWasEndedIsNoMissingDelivery(t *testing.T) {
 			path, body := row.of(rig)
 			body["actor"], body["attempt"], body["body"] = map[string]any{"kind": "session", "id": session}, 1, "Stored once."
 			database, reached := stalledStore(t, rig.Database, row.stallsAt)
-			stalling, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Envoy: rig.Listener})
+			stalling, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Envoy: rig.Listener.Envoy})
 			if stalled := apitest.BearerRequest(t, stalling, http.MethodPost, path, body); !reached() || stalled.Code < 500 {
 				t.Fatalf("the reply whose session was ended (%t): status=%d body=%s, want a 5xx", reached(), stalled.Code, stalled.Body.String())
 			}
@@ -347,7 +347,7 @@ func TestAKeyedResendWhoseReadLostItsSessionRunsAgain(t *testing.T) {
 	rig := testserver.NewRoleRouteReplies(t)
 	message := rig.Direct(t, session, "A message to send again")
 	database, endAt, ended := endingStore(t, rig.Database)
-	losing, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Envoy: rig.Listener})
+	losing, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Envoy: rig.Listener.Envoy})
 	send := func(handler http.Handler) *httptest.ResponseRecorder {
 		return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice", "lost-resend")
 	}

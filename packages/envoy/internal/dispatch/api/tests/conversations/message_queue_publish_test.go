@@ -182,7 +182,7 @@ func TestAQueuedCopyWithNoAnswerAndTheLaterSendAreStoredOnce(t *testing.T) {
 	var publishes atomic.Int32
 	listener := envoytest.New(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Envoy: listener, EnvoyDirectory: testserver.Direct(listener.Sessions(nil), stream),
+		Envoy: listener, EnvoyDirectory: testserver.Direct(listener.Sessions(nil), stream, nil),
 		Clock: clocktest.Held(), TakeoverWindow: shortTakeoverWindow,
 		AgentPublisher: agentPublisherFunc(func(ctx context.Context, envelope contracts.Envelope) (bool, error) {
 			publishes.Add(1)

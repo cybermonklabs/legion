@@ -49,24 +49,14 @@ func AnswersGoldenAttempt(t *testing.T, entry []byte, attempt int, session strin
 
 var AnswersFirstEnvelope = fmt.Appendf(nil, `"%032x"`, 1)
 
-func AnswersGoldenAnswer(t *testing.T, entry []byte, session string, attempt int, repeats bool) []byte {
+func AnswersGoldenAnswer(t *testing.T, entry []byte, session string, attempt int) []byte {
 	t.Helper()
 	var held ReadAsBeforeShape
 	if err := json.Unmarshal(entry, &held); err != nil || len(held.Body) == 0 {
 		t.Fatalf("the golden entry %s holds no answer (%v)", entry, err)
 	}
 	answer := bytes.Replace(held.Body, fmt.Appendf(nil, `"envelope-%s-%d"`, session, attempt), AnswersFirstEnvelope, 1)
-	if repeats {
-		answer = AnswersRepeat(answer, AnswersFirstEnvelope)
-	}
 	return EncodeReadAsBefore(t, json.RawMessage(answer))
-}
-
-func AnswersRepeat(answer, envelope []byte) []byte {
-	if !bytes.Contains(answer, envelope) && !bytes.Contains(answer, []byte(`"state": "queued"`)) {
-		return answer
-	}
-	return bytes.Replace(bytes.Replace(answer, envelope, []byte("null"), 1), []byte(`"duplicate": false`), []byte(`"duplicate": true`), 1)
 }
 
 const relaySettleNoticeChannel = "dispatch_delivery_settled"

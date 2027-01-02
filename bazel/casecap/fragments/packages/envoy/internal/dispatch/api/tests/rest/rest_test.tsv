@@ -30,7 +30,6 @@
 ["TestAListInsertedAfterAListTheSameEditDeletesIsKept"]	300
 ["TestAListOfAnOwnerNoRowHoldsKeepsNothing"]	300
 ["TestALoneSuggestionSweepRunnerPassesOnEveryWake"]	300
-["TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished"]	300
 ["TestAMentionOfASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply"]	300
 ["TestAMentionQueuedForAStoppedSessionReachesItsPerson"]	300
 ["TestAMessageAndACommentBodyAreStoredWithLineFeeds"]	300

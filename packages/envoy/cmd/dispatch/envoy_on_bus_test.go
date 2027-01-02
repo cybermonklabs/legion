@@ -65,7 +65,21 @@ func startBusEnvoy(t *testing.T, sessions ...envoytest.Session) *busEnvoy {
 	server, natsURL := testnats.Start(t)
 	b := serveBusEnvoy(t, natsURL, sessions...)
 	b.server = server
+	b.addTheDurableAStopWaitsFor()
 	return b
+}
+
+func (b *busEnvoy) addTheDurableAStopWaitsFor() {
+	b.t.Helper()
+	testnats.CreateStreamOn(b.t, b.conn, bus.StreamConfig())
+	js, err := b.conn.JetStream()
+	if err != nil {
+		b.t.Fatalf("open JetStream: %v", err)
+	}
+	durable := bus.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+		b.t.Fatalf("create the durable %s: %v", durable.Durable, err)
+	}
 }
 
 func serveBusEnvoy(t *testing.T, natsURL string, sessions ...envoytest.Session) *busEnvoy {
@@ -290,7 +304,6 @@ func (b *busEnvoy) takeRole(
 	})
 }
 
-// forward stores what the role's holder gets on the holder's own subject, as a listener does.
 func (b *busEnvoy) forward(body, answer []byte) error {
 	sent, err := native.DecodeRoleSendAnswer(answer)
 	if err != nil || sent.Outcome != native.RoleSendOutcomeDelivered && sent.Outcome != native.RoleSendOutcomeStored {

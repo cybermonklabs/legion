@@ -54,10 +54,6 @@ import (
 // relayIssue is the issue every post of the rig is written on (seedIssue's project TT).
 const relayIssue = "T-1"
 
-// relayAPI is a Dispatch API server of its own on database and broker, as cmd/dispatch runs one
-// beside the outbox, reaching the sessions of stand where that is not nil, and the Background it registered.
-// Each of options sets what a test needs on the server's inputs before they are built: an
-// AgentPublisher, a listener take-over window.
 func relayAPI(
 	t *testing.T, database *store.Store, broker *events.Broker, stand *envoytest.Envoy,
 	options ...func(*api.DepsInput),
@@ -414,7 +410,6 @@ func intentByID(t *testing.T, database *store.Store, id string) model.DeliveryIn
 	return intents[0]
 }
 
-// holderAtSend is who held the role of the delivery intent id at its last try (model.DeliveryIntent.HolderAtSend).
 func holderAtSend(t *testing.T, database *store.Store, id string) (session *string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(t.Context(), `select holder_at_send from delivery_intents where id = $1`, id).Scan(&session); err != nil {
@@ -1093,9 +1088,6 @@ func sendsAnsweredOtherThan(sends []standInSend, answered string) []standInSend 
 	return slices.DeleteFunc(slices.Clone(sends), func(send standInSend) bool { return send.answered == answered })
 }
 
-// standInRoles is the outbox's role holders and sessions beside the stand-in listener: a role is held by
-// the session the stand-in names its holder now, and every session is live, so the outbox's resolution of a
-// role (resolveRoleHolders) names the holder the relay's own resolution names.
 type standInRoles struct{ listener *standInListener }
 
 func (r standInRoles) Holder(_ context.Context, role string) (dispatchenvoy.RoleHolder, error) {

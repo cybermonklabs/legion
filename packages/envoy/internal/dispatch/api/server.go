@@ -95,10 +95,8 @@ type DepsInput struct {
 	WhoamiOrigins       []string
 	PushPublicKey       string
 	PushEndpointOrigins []string
-	// EnvoyDirectory is how the API reads Envoy's sessions and sends to them. It is nil in a Dispatch that runs
-	// without NATS.
-	EnvoyDirectory envoy.Directory
-	AgentRelay     acpview.Dial
+	EnvoyDirectory      envoy.Directory
+	AgentRelay          acpview.Dial
 	// Docs is the document service the API serves documents through, and NewDeps refuses an input
 	// without one. Its caller builds it (docs.New; cmd/dispatch's newDocumentService) and shuts it
 	// down (docs.Service.Shutdown) once the server is done with it. NewDeps builds none of its own:

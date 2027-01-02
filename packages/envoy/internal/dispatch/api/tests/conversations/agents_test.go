@@ -57,6 +57,25 @@ func TestAgentsListsLiveSessionsNewestFirstForHumans(t *testing.T) {
 	}
 }
 
+func TestADispatchWithoutNATSSaysThatItReachesNoAgent(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	key := testserver.CreateTestIssue(t, handler, "TEST", "An issue that nobody follows yet")
+	for _, asked := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodGet, "/api/v1/agents", nil},
+		{http.MethodGet, "/api/v1/issues/" + key + "/subscribers", nil},
+		{http.MethodPost, "/api/v2/broadcasts", map[string]any{"body": "Status?", "delivery": "steer", "session_ids": []string{"planner"}}},
+	} {
+		response := apitest.DispatchRequest(t, handler, asked.method, asked.path, asked.body, "alice")
+		if code, text := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "ENVOY_UNAVAILABLE" || text != core.WithoutEnvoyText {
+			t.Errorf("%s %s = %d %s, want 503 ENVOY_UNAVAILABLE saying %q", asked.method, asked.path, response.Code, response.Body, core.WithoutEnvoyText)
+		}
+	}
+}
+
 // GET /api/v1/agents carries the machine label of a session, beside its
 // host, which stays where its process runs, and leaves the key out for a session with none, which
 // the Agents page lists under its host.

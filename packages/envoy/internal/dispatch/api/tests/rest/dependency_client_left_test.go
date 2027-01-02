@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -199,7 +198,7 @@ func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) 
 				})
 				var logs logtest.Buffer
 				handler, request := site.serve(t, core.Deps{
-					Store: database, Identity: apitest.HeaderIdentity(database), Envoy: listener.Direct(envoy.WithLogger(slog.New(slog.DiscardHandler))),
+					Store: database, Identity: apitest.HeaderIdentity(database), Envoy: listener.Direct(),
 					AgentSecrets: cipher.New(dependency.URL, apitest.TestEnvoyAccountTokenFile(t, dependency.URL)), OIDC: apitest.ServiceVerifierAt(t, dependency.URL),
 					Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 				}, dependency.URL)
