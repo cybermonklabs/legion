@@ -1746,3 +1746,30 @@ func TestProbeTester14114TheBackfillPagingSetKeepsAMarkedReceiptsContextOut(t *t
 	p.exec(`delete from ci_receipt_debts where delivery_guid = 'held-delivery' and stream_epoch = $1`, testEpoch+1)
 	wanted("once only the mark settles the delivery", "held-delivery@2")
 }
+
+// R3: the delete trigger marks only for a deleted row that is answered. A first receipt with no
+// accepted copy leaves the view 72 hours after its publish and the prune deletes it unanswered; the
+// delivery's row in another incarnation stays owed. Planted fault: the trigger without its WHEN
+// clause (first-only@2 reads marked and covered).
+func TestProbeTester14114ADeleteOfAnUnansweredRowMarksNothing(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	p := newSettleProbe(t, pool, strings.Repeat("f", 40))
+	for _, row := range []struct {
+		epoch   int64
+		copySeq *int64
+		age     time.Duration
+	}{{1, new(int64(0)), contracts.GitHubCIReceiptTTL + time.Hour}, {2, nil, time.Hour}} {
+		p.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch,
+				raw_seq, received_at, answered_through, status_created_at, status_id, copy_seq, raw_stream)
+			values ('octo-org/octo-repo', 1, $1, 'status', 0, 'ci/x', 0, 'first-only', $2, 4, $3, 0, $4, 103, $5, $6)`,
+			p.sha, testEpoch+row.epoch, time.Now().Add(-row.age), stamp(50), row.copySeq, cievidence.CopiesStream)
+	}
+	if got := p.unread(); got != "first-only@2" {
+		t.Fatalf("control: the unread receipts are %q, want first-only@2 alone (first-only@1 is past its 72 hours)", got)
+	}
+	p.exec(`delete from ci_receipt_debts where delivery_guid = 'first-only' and stream_epoch = $1`, testEpoch+1)
+	if got, marks := p.unread(), p.marked(); got != "first-only@2" || marks != "" {
+		t.Errorf("after the unanswered first receipt was deleted the unread receipts are %q and the marked %q; want first-only@2 owed and nothing marked", got, marks)
+	}
+}
