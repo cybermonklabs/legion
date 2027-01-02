@@ -248,6 +248,7 @@ export interface SessionMailHostSetup extends OpenRecord {
   readonly newId?: (() => string) | undefined;
   readonly startsFirst: boolean;
   readonly isRecordNew?: boolean | undefined;
+  readonly hasNoPast?: boolean | undefined;
   readonly handledBefore?: HandledBefore | Promise<HandledBefore> | undefined;
   readonly earlierHere?: readonly string[] | undefined;
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>;
@@ -2223,6 +2224,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         const step = stepOfNews(current, saved, {
           newId,
           isRecordNew,
+          hasNoPast: isRecordNew && setup.hasNoPast === true,
           gapText: isTold ? undefined : words,
         });
         if (step === undefined) return;

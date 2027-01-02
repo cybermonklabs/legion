@@ -4688,6 +4688,32 @@ describe("a record that is gone or older than the mail", () => {
     expect(await host.wholeList()).toMatchObject([{ topic: "alerts", kind: "follow" }]);
   });
 
+  test.each([
+    { which: "shows nothing from before", hasNoPast: true, knewList: false, isLost: false },
+    {
+      which: "shows nothing from before, and starts again before the answer,",
+      hasNoPast: true,
+      knewList: false,
+      startsAgain: true,
+      isLost: false,
+    },
+    { which: "may have a past", hasNoPast: false, knewList: false, isLost: true },
+    { which: "had a list that Envoy knew", hasNoPast: true, knewList: true, isLost: true },
+  ])(
+    "a session without a record that cannot say that it is new and that $which hears that the list is lost: $isLost",
+    async ({ hasNoPast, knewList, startsAgain = false, isLost }) => {
+      const world = new World();
+      let process = await world.start({ isRecordNew: true, hasNoPast });
+      await process.mail.host.save(news({ listWasAsked: true, knewList }));
+      if (startsAgain) process = await world.start();
+      const answer = await process.mail.host.wholeList();
+      expect(answer).toEqual(isLost ? "not-known" : []);
+      if (isLost) await process.mail.host.save(news({ followsGone: true }));
+      await world.settle();
+      expect(world.read).toEqual(isLost ? [FOLLOWS_GONE] : []);
+    }
+  );
+
   test("a gap and a message beside it wait until the lost record is saved", async () => {
     const world = new World();
     const process = await startWithoutRecord(world);
