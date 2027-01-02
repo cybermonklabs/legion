@@ -212,13 +212,23 @@ func (r *callerRig) held(t *testing.T) []corev1.ConfigMap {
 
 func (r *callerRig) await(t *testing.T, what string, want ...callerEntry) {
 	t.Helper()
+	r.awaitBy(t, func(holds func() bool) { testwait.Eventually(t, what, holds) }, want)
+}
+
+func (r *callerRig) awaitWithin(t *testing.T, what string, bound time.Duration, want ...callerEntry) {
+	t.Helper()
+	r.awaitBy(t, func(holds func() bool) { testwait.WithinPolling(t, bound, testwait.Poll, what, holds) }, want)
+}
+
+func (r *callerRig) awaitBy(t *testing.T, wait func(holds func() bool), want []callerEntry) {
+	t.Helper()
 	var problems []string
 	defer func() {
 		if t.Failed() {
 			t.Logf("the record's differences at the last look: %q", problems)
 		}
 	}()
-	testwait.Eventually(t, what, func() bool {
+	wait(func() bool {
 		problems = recordProblems(r.held(t), r.issuer, want, r.since)
 		return len(problems) == 0
 	})
@@ -383,7 +393,8 @@ func TestEachRunningPodIsListedWithItsIssuesClassAndTheControllerIsHighWithNoIss
 // caller_records and that UID: a P0 issue's actor high, a P2 issue's normal, the actor of a P2 child
 // of a P0 parent high, and the controller's actor high with no issue. A record reserved with no UID
 // and a record whose delete the daemon intends list nothing. An issue's move to P0 reaches the same
-// actor's entry through the issue's gateway-class row.
+// actor's entry through the issue's gateway-class row, within half the keeper's own period, so the
+// move does not wait for the keeper's next periodic pass.
 func TestUnderTheActorRuntimeEachBoundActorIsListedWithItsIssuesClassAndTheActorIssuer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -454,7 +465,7 @@ func TestUnderTheActorRuntimeEachBoundActorIsListedWithItsIssuesClassAndTheActor
 
 	p2.Priority = record.P0
 	r.standAt(t, p2)
-	r.await(t, "LEGION-209's move to P0, through its gateway-class row, to make the same actor's entry high",
+	r.awaitWithin(t, "LEGION-209's move to P0, through its gateway-class row, to make the same actor's entry high", callerrecord.DefaultEvery/2,
 		callerEntry{"uid-actor-LEGION-208", "high", "LEGION-208"},
 		callerEntry{"uid-actor-LEGION-209", "high", "LEGION-209"},
 		callerEntry{"uid-actor-LEGION-210", "high", "LEGION-210"},
