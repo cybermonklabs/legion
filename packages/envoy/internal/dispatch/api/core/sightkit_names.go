@@ -340,6 +340,10 @@ func HoldsPersonalToken(caller model.Actor) bool {
 	return sightkit.HoldsPersonalToken(caller)
 }
 
+func IssueDocumentFault(ctx context.Context, issue string, err error) error {
+	return sightkit.IssueDocumentFault(ctx, issue, err)
+}
+
 func IssueKeySeen(ctx context.Context) func(string) bool {
 	return sightkit.IssueKeySeen(ctx)
 }
@@ -590,6 +594,10 @@ func SeenIssues(ctx context.Context, q store.Queryer, keys []string) (map[string
 
 func SeenProjects(ctx context.Context, named []string) []string {
 	return sightkit.SeenProjects(ctx, named)
+}
+
+func SelectedPlanFault(ctx context.Context, q store.Queryer, plan workflowstore.PlanDocument, err error) error {
+	return sightkit.SelectedPlanFault(ctx, q, plan, err)
 }
 
 func ServiceSubjectOf(caller model.Actor) (sightkit.ServiceSubject, bool) {

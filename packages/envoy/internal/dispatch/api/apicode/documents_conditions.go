@@ -151,7 +151,7 @@ var (
 	// MarkdownRefused is markdown a write puts into a document that is no Proof document, that
 	// repeats a block id, or that leaves an open anchor's quote nowhere its mark may stand, or a
 	// block pointer it introduces that names a block the pointer may not name.
-	MarkdownRefused = Condition{"markdown refused"}
+	MarkdownRefused = shared("markdown refused", InvalidMarkdown)
 )
 
 var (
@@ -198,7 +198,8 @@ var (
 	// DocumentNewerContent is a document holding an element that a newer build wrote and this
 	// build does not know.
 	DocumentNewerContent = Condition{"document holds newer content"}
-	// DocumentOutsideSchema is a document whose tree is outside the Proof schema.
+	// DocumentOutsideSchema is a stored document whose tree is outside the Proof schema, such as one
+	// that holds a block whose pointer to another node breaks a rule.
 	DocumentOutsideSchema = Condition{"document outside the schema"}
 )
 
