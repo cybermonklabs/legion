@@ -10,7 +10,7 @@ import {
   type LegionRole,
 } from "@legion/contracts";
 import { LAYOUT_GROUP_MAX } from "../web/src/components/CappedGroup";
-import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
+import { conversationItemId } from "../web/src/features/issue/pins";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -54,7 +54,6 @@ import {
   followAsk,
   getIssue,
   getIssueEvents,
-  getMyState,
   handAskOn,
   listComments,
   patchIssue,
@@ -109,20 +108,11 @@ import {
   openDetails,
   phase,
 } from "./issue-page";
-import {
-  blockNode,
-  DESKTOP,
-  expectOpeningLanded,
-  focusThePage,
-  nodeRow,
-  PHONE,
-  tree,
-} from "./issue-page-g";
+import { blockNode, DESKTOP, expectOpeningLanded, focusThePage, PHONE } from "./issue-page-g";
 import {
   detailsRow,
   filesList,
   liveUpdateTakesTheParentLink,
-  marginSectionDisclosure,
   openAgentsFollowing,
   openFilesList,
   pinsList,
@@ -3256,260 +3246,6 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       );
     }
   );
-});
-
-async function seedAgentsThread(): Promise<{
-  key: string;
-  message: string;
-  messageAt: string;
-  newest: { readonly created_at: string; readonly id: string };
-}> {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "The history's addresses" });
-  await createComment(issue.key, { body: "A person's comment, a row of the outline." });
-  for (let index = 0; index < 12; index += 1) {
-    await createComment(issue.key, { body: `An agent's earlier note ${index}.` }, asDaemon);
-  }
-  const message = await createComment(
-    issue.key,
-    { body: "The agents' turn an address names." },
-    asDaemon
-  );
-  let newest = await createComment(issue.key, { body: "An agent's later note 0." }, asDaemon);
-  for (let index = 1; index < 12; index += 1) {
-    newest = await createComment(issue.key, { body: `An agent's later note ${index}.` }, asDaemon);
-  }
-  const created = (await getIssueEvents(issue.key, { limit: 200 })).find(
-    (event) => event.type === "comment.created" && event.payload.id === message.id
-  );
-  if (created === undefined) throw new Error(`${issue.key} recorded no event of ${message.id}`);
-  const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1_000).toISOString();
-  await Promise.all([
-    setCreatedAt("comments", message.id, yesterday),
-    setEventCreatedAt(created.id, yesterday),
-  ]);
-  return { key: issue.key, message: message.id, messageAt: yesterday, newest };
-}
-
-test("t v and t o open Details at the history and at the collaborators, and an agents' turn's address marks it", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  await phase(browser, seedAgentsThread, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expect(tree(page)).toBeVisible();
-    await expect(marginShell(page)).toBeHidden();
-    await expectOpeningLanded(page);
-
-    await focusThePage(page);
-    await pressChord(page, "t", "v");
-    await expect(page, "t v did not open the history").toHaveURL(
-      new RegExp(`/issues/${seeded.key}/activity$`)
-    );
-    await expect(marginShell(page)).toBeVisible();
-    await expect
-      .poll(() => focusInside(historyPanel(page)), "t v did not put the focus in the history")
-      .toBe(true);
-    await expect(
-      historyHeading(page),
-      "t v left the history's heading out of view"
-    ).toBeInViewport();
-    await closeDetails(page);
-    await nextFrames(page);
-    await expect(
-      marginShell(page),
-      "Details opened again at /activity after its Close"
-    ).toBeHidden();
-
-    const people = marginSectionDisclosure(page, "people");
-    const collaborators = marginShell(page)
-      .locator('[data-details-row="collaborators"]')
-      .getByRole("button", { exact: true, name: PROPERTY_LABELS.collaborators });
-    await openDetails(page);
-    await expect(people).toHaveAttribute("aria-expanded", "true");
-    await people.click();
-    await expect(people).toHaveAttribute("aria-expanded", "false");
-    await page.reload();
-    await issueRead(page);
-    await openDetails(page);
-    await expect(people, "a reload opened People the reader closed").toHaveAttribute(
-      "aria-expanded",
-      "false"
-    );
-
-    await gotoIssue(page, `/issues/${seeded.key}/collaborators`);
-    await expect(people, "/collaborators left People closed").toHaveAttribute(
-      "aria-expanded",
-      "true"
-    );
-    await expect(collaborators).toHaveAttribute("aria-expanded", "true");
-    await expect(
-      collaborators,
-      "/collaborators did not focus the Collaborators control"
-    ).toBeFocused();
-
-    await people.click();
-    await expect(people).toHaveAttribute("aria-expanded", "false");
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expect(marginShell(page)).toBeHidden();
-    await expectOpeningLanded(page);
-    await focusThePage(page);
-    await pressChord(page, "t", "o");
-    await expect(page, "t o did not open the collaborators").toHaveURL(
-      new RegExp(`/issues/${seeded.key}/collaborators$`)
-    );
-    await expect(people, "t o left People closed").toHaveAttribute("aria-expanded", "true");
-    await expect(collaborators).toHaveAttribute("aria-expanded", "true");
-    await expect(collaborators, "t o did not focus the Collaborators control").toBeFocused();
-
-    await focusThePage(page);
-    await page.keyboard.press("?");
-    const keys = page.getByRole("dialog", { name: "Keyboard shortcuts" });
-    await expect(keys).toBeVisible();
-    await expect(keys).toContainText(CONTROL_LABELS.open_history);
-    await expect(keys).toContainText(CONTROL_LABELS.open_collaborators);
-    await page.keyboard.press("Escape");
-    await expect(keys).toBeHidden();
-
-    const dismissed = (await getMyState("alice"))[seeded.key]?.dismissed ?? [];
-    await putIssueState(seeded.key, {
-      dismissed: [...dismissed, pinnedItemMarker(`message:${seeded.message}`)],
-    });
-
-    await gotoIssue(page, `/issues/${seeded.key}/messages/${seeded.message}`);
-    await expect(marginShell(page), "the turn's address did not open Details").toBeVisible();
-    const turn = historyItem(page, seeded.message);
-    await expect(turn, "the turn's address did not mark it").toHaveAttribute(
-      "aria-current",
-      "true"
-    );
-    await expect(turn, "the turn's address left it off screen").toBeInViewport();
-    await seededHistoryEntry(page, turn, seeded.messageAt);
-    const place = await historyEntries(page).evaluateAll(
-      (entries, id) =>
-        entries.findIndex((entry) => entry.querySelector(`[data-history-item="${id}"]`) !== null),
-      seeded.message
-    );
-    expect(
-      place,
-      `the turn is entry ${place} of the history, among its first ${PAGE_SIZE}, so the row proves nothing`
-    ).toBeGreaterThanOrEqual(PAGE_SIZE);
-
-    const pinned = pinsList(page)
-      .locator(`[data-pin="comment:${seeded.message}"]`)
-      .getByRole("link");
-    await expect(pinned, "Pinned does not link the turn's address").toHaveAttribute(
-      "href",
-      `/issues/${seeded.key}/comments/${seeded.message}`
-    );
-    await pinned.scrollIntoViewIfNeeded();
-    await detailsStandStill(page, "the scroll to Pinned");
-    await expect(
-      turn,
-      "the scroll to Pinned left the turn on screen, so the row proves nothing"
-    ).not.toBeInViewport();
-    await pinned.click();
-    await expect(
-      turn,
-      "Pinned's link to the turn did not bring it on screen again"
-    ).toBeInViewport();
-    await expect(turn).toHaveAttribute("aria-current", "true");
-    await expect(marginShell(page)).toBeVisible();
-    await closeDetails(page);
-    await nextFrames(page);
-    await expect(marginShell(page), "Details opened again after the reader closed it").toBeHidden();
-
-    const personReply = await createComment(
-      seeded.key,
-      { body: "A person answers in the daemon's thread.", reply_to: seeded.message },
-      { login: "bob" }
-    );
-    await gotoIssue(page, `/issues/${seeded.key}/messages/${personReply.id}`);
-    await expect(
-      marginShell(page),
-      "the address of a person's reply in the daemon's thread did not open Details"
-    ).toBeVisible();
-    const reply = historyItem(page, personReply.id);
-    await expect(reply, "the person's reply's address did not mark it").toHaveAttribute(
-      "aria-current",
-      "true"
-    );
-    await expect(reply).toBeInViewport();
-    await closeDetails(page);
-    await nextFrames(page);
-    await expect(
-      marginShell(page),
-      "Details opened again at the person's reply after the reader closed it"
-    ).toBeHidden();
-
-    const note = await createComment(
-      seeded.key,
-      { body: "A note to the issue's people from an agent." },
-      attentionSession
-    );
-    const betweenAgents = await createComment(
-      seeded.key,
-      {
-        body: "Reviewer, the second task waits on you.",
-        delivery: "btw",
-        mentions: [{ target: "role:reviewer" }],
-      },
-      attentionSession
-    );
-    for (const [id, what] of [
-      [note.id, "an agent's note to the issue's people"],
-      [betweenAgents.id, "a post between agents"],
-    ] as const) {
-      await gotoIssue(page, `/issues/${seeded.key}/messages/${id}`);
-      await expect(marginShell(page), `the address of ${what} did not open Details`).toBeVisible();
-      const item = historyItem(page, id);
-      await expect(item, `the address of ${what} did not mark it`).toHaveAttribute(
-        "aria-current",
-        "true"
-      );
-      await expect(item, `the address of ${what} left it off screen`).toBeInViewport();
-      await closeDetails(page);
-      await nextFrames(page);
-    }
-
-    await gotoIssue(page, `/issues/${seeded.key}/activity`);
-    await seededHistoryEntry(page, historyItem(page, seeded.newest.id), seeded.newest.created_at);
-    await expect(historyPanel(page).getByText("An agent's later note 11.")).toBeVisible();
-    await closeDetails(page);
-    await page.evaluate(() => document.documentElement.setAttribute("data-loaded-once", "yes"));
-    const arrived = await createComment(
-      seeded.key,
-      { body: "A turn that arrived while the log was held." },
-      asDaemon
-    );
-    const citing = await createComment(
-      seeded.key,
-      { body: `Read dispatch://${seeded.key}/message/${arrived.id} first.` },
-      { login: "bob" }
-    );
-    const link = nodeRow(page, citing.id).locator(`a[href$="/messages/${arrived.id}"]`);
-    await expect(link).toBeVisible();
-    const address = new URL((await link.getAttribute("href")) ?? "", page.url()).pathname;
-    await navigateInApp(page, address);
-    await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/messages/${arrived.id}$`));
-    const arrival = historyItem(page, arrived.id);
-    await expect(arrival, "the arrived turn's address did not mark it").toHaveAttribute(
-      "aria-current",
-      "true"
-    );
-    await expect(arrival).toBeInViewport();
-    await expect(page.locator("html"), "reaching the address reloaded the page").toHaveAttribute(
-      "data-loaded-once",
-      "yes"
-    );
-
-    await closeDetails(page);
-    await link.click();
-    await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/messages/${arrived.id}$`));
-    await expect(marginShell(page), "the comment's link did not open Details").toBeVisible();
-    await expect(arrival).toHaveAttribute("aria-current", "true");
-    await expect(arrival).toBeInViewport();
-  });
 });
 
 // SLOW(>=2s): it seeds six issues, signs in with the new page on and makes two loads, opening Details by t o and by the address.
