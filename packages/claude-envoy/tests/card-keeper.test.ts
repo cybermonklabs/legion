@@ -485,16 +485,19 @@ test("without records, the ninth card that waits ends none of the ones before it
 test.each(["the same turn", "the next turn", "the next session"] as const)(
   "a card that Claude Code never answers holds up the next card of %s for a time only",
   async (of) => {
-    const { answers, calls, card, clears, ends, holdsAppends, passes, run, seen, writes } =
-      await runningTurn()
+    const rig = await runningTurn()
+    const { answers, calls, card, clears, ends, holdsAppends, passes, run, seen, writes } = rig
+    const dbg = (w: string) => console.log(`DBG ${of} | ${w} | seen ${JSON.stringify(seen)} | connected ${rig.server.connected()} | events ${JSON.stringify(rig.events.slice(-4))} | submits ${rig.submits.length}`)
     await calls("one", "two")
-    await card("first")
+    console.log("DBG first", JSON.stringify(await card("first")))
     holdsAppends()
     const one = answers("one")
     await writes()
+    dbg("begun")
     holdsAppends()()
     await comesWithinAMinute(passes, () => false)
     await one
+    dbg("after a minute")
     if (of === "the next turn") {
       let isOver = false
       const ended = Promise.resolve(ends("answer")).then(() => {
@@ -508,10 +511,17 @@ test.each(["the same turn", "the next turn", "the next session"] as const)(
       await run("turn.start", { text: "go on", turnId: NEXT_TURN })
       await calls("two")
     }
-    await card("second", of === "the next session" ? { sessionId: NEXT_SESSION } : {})
+    console.log("DBG second", JSON.stringify(await card("second", of === "the next session" ? { sessionId: NEXT_SESSION } : {})))
+    dbg("second kept")
     const two = answers("two")
+    for (let i = 0; i < 12; i += 1) {
+      passes(1000)
+      await new Promise((done) => setTimeout(done, 10))
+    }
+    dbg("12 s later")
     await comesWithinAMinute(passes, () => seen.includes("second"))
     await two
+    dbg("two answered")
     expect(seen).toContain("second")
     expect(seen).not.toContain("first")
   },
