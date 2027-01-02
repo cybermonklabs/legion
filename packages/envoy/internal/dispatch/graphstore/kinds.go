@@ -46,6 +46,7 @@ var (
 // (refs.TieFields).
 var (
 	LinkAdvances      = declareLink("advances")
+	LinkAffects       = declareLink("affects")
 	LinkAliasOf       = declareLink(TupleAliasOf)
 	LinkAnchoredTo    = declareLink(TupleAnchoredTo)
 	LinkAnsweredBy    = declareLink(TupleAnsweredBy)
@@ -58,6 +59,7 @@ var (
 	LinkDeliveredTo   = declareLink(TupleDeliveredTo)
 	LinkFollowedBy    = declareLink(TupleFollowedBy)
 	LinkFromAsk       = declareLink(TupleFromAsk)
+	LinkHasAddress    = declareLink(TupleHasAddress)
 	LinkHasKind       = declareLink(TupleHasKind)
 	LinkHeldBy        = declareLink(TupleHeldBy)
 	LinkInDocument    = declareLink(TupleInDocument)

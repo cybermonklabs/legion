@@ -43,7 +43,7 @@ var (
 
 const (
 	tupleIsLink = `t.to_kind in ('artifact', 'ask', 'ask_block', 'block', 'check', 'comment', 'comment_block', 'component', 'constraint', 'handoff', 'interaction', 'issue', 'lens',
-		'lens_block', 'lens_kind', 'message', 'message_block', 'page', 'person', 'priority', 'requirement', 'result', 'risk', 'role', 'session')`
+		'lens_block', 'lens_kind', 'message', 'message_block', 'page', 'person', 'priority', 'requirement', 'result', 'risk', 'role', 'session', 'url')`
 	priorityTupleIsLink = `t.to_kind in ('issue', 'priority')`
 	referenceIsLink     = `t.from_kind in ('ask', 'comment', 'message')`
 )
@@ -313,6 +313,7 @@ var RowSecurityClasses = RowSecurityList{
 	"search_opened_hits":               {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
 	"search_records":                   {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
 	"search_text_versions":             {Class: RowSecurityLink, NobodyWhen: "t.project_key = '' and " + noneOf(from{rowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), rowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}), Key: "subject_project", Parents: from{rowOf("projects", "p.key = t.project_key"), lateRowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), rowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}, Targets: secondProjectsOf(from{rowOf("messages", "t.kind = 'message' and p.id::text = t.id")}), EachTarget: true, KeyOrder: []string{"kind", "id", "event_seq"}, LockOrder: 1800},
+	"stated_links":                     {Class: RowSecurityLink, Parents: from{issueOf("from_id")}, Targets: from{requiredRowOf("issues", "t.to_kind = 'issue' and p.key = t.to_id", "t.to_kind = 'issue'"), requiredRowOf("projects", "t.to_kind = 'component' and p.key = split_part(t.to_id, '/', 1)", "t.to_kind = 'component'")}, Surface: "content", Activated: true},
 	"word_questions":                   {Class: RowSecurityLink, Unfound: "it is the person's own question, and its project places it where its definition is gone", Key: "subject_project", NobodyWhen: "t.person is null and " + noneOf(wordQuestionSources), Parents: wordQuestionSources, Owner: `case when t.person is null then 'deployment' else 'person:' || t.person end`, Targets: secondProjectsOf(wordQuestionSources[:2]), EachTarget: true},
 	"write_suggestions":                {Class: RowSecurityLink, Parents: from{issueOf("source_issue_key"), documentOf("source_artifact_id"), askOf("source_ask_id")}, Targets: append(from{issueOf("suggested_issue_key"), rowOf("projects", `p.key = t.suggested_project_key`)}, withSecondProjects(itemNamed("suggested_kind", "suggested_id"))...), EachTarget: true},
 

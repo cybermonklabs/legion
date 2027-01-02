@@ -27,6 +27,7 @@ var shadows = [...]shadow{
 	{Table: "issue_links", Definition: issueLinksShadow},
 	{Table: "issue_external_links", Definition: issueExternalLinksShadow},
 	{Table: "issue_components", Definition: issueComponentsShadow},
+	{Table: "stated_links", Definition: statedLinksShadow},
 	{Table: "priority_tuples", Definition: priorityTuplesShadow},
 	{Table: "projects", Definition: projectsShadow},
 	{Table: "asks", Definition: asksShadow},

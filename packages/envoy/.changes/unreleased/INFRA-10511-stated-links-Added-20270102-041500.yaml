@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The table `stated_links` holds each link that somebody set on an issue and that holds now: an issue
+  it waits for, a component it is about, and an address outside Dispatch. A trigger on `graph_tuples`
+  keeps it. No page reads it yet, and no save writes such a link to the graph yet.
+time: 2027-01-02T04:15:00Z
+custom:
+    Issue: INFRA-10511

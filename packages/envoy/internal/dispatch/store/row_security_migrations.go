@@ -422,28 +422,45 @@ func beforeEventTypes(classes RowSecurityList, kinds ...string) RowSecurityList 
 	return classes
 }
 
-const checkInTableMigration = "20270101114856_check_ins"
+// newTable is a table whose own migration protects its rows from the first insert, so the key fill has nothing to do for it.
+type newTable struct{ name, migration, start string }
 
-func checkInRowSecuritySQL() (string, error) {
-	const name = "check_ins"
-	classes := RowSecurityList{name: RowSecurityClasses[name], "issues": RowSecurityClasses["issues"]}
-	statements, err := rowSecuritySQL(classes, []string{name})
+var (
+	checkInTable = newTable{
+		name: "check_ins", migration: "20270101114856_check_ins",
+		start: "-- The stored project of a check-in comes from its issue.\n",
+	}
+	statedLinkTable = newTable{
+		name: "stated_links", migration: "20270102040000_stated_links",
+		start: "-- The stored projects of a link come from its issue and from the issue or the component at its other end.\n",
+	}
+)
+
+var newTables = [...]newTable{checkInTable, statedLinkTable}
+
+func (t newTable) rowSecuritySQL() (string, error) {
+	table := RowSecurityClasses[t.name]
+	classes := RowSecurityList{t.name: table}
+	for _, source := range slices.Concat(table.Parents, table.Targets) {
+		classes[source.Table] = RowSecurityClasses[source.Table]
+	}
+	statements, err := rowSecuritySQL(classes, []string{t.name})
 	if err != nil {
 		return "", err
 	}
-	policies, err := rowSecurityPolicySQL(classes, name)
+	policies, err := rowSecurityPolicySQL(classes, t.name)
 	if err != nil {
 		return "", err
 	}
-	return statements.Columns[name] + statements.Grants + statements.Stamps + policies, nil
+	return statements.Columns[t.name] + statements.Grants + statements.Stamps + policies, nil
 }
 
-const checkInRowSecurityStart = "-- The stored project of a check-in comes from its issue.\n"
-
-const checkInKeyFillDone = `
+func (t newTable) keyFillDone() string {
+	return `
 -- Every row is stamped from the first insert, so there is no earlier row for the key fill.
-insert into public.key_fills (table_name, started_at, done_at) values ('check_ins', now(), now());
+insert into public.key_fills (table_name, started_at, done_at) values ('` + t.name + `', now(), now());
 `
+}
 
 const checkInEventsMigration = "20270101114857_events_check_in_judged"
 

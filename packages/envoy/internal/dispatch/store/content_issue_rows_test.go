@@ -63,7 +63,7 @@ func contentIssueChildrenKeyCase() rowSecurityKeyCase {
 func contentIssueTargetsKeyCase() rowSecurityKeyCase {
 	return rowSecurityKeyCase{
 		Name:   "filing-fact-and-dependency-targets",
-		Tables: []string{"issue_facts", "issue_filings", "issue_links"},
+		Tables: []string{"issue_facts", "issue_filings", "issue_links", "stated_links"},
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
 			contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values
@@ -72,18 +72,23 @@ func contentIssueTargetsKeyCase() rowSecurityKeyCase {
 			contentExec(t, database, `insert into issue_facts (project_key, issue_key, root_key) values ('ALPHA', 'KEYCASE-1', 'KEYCASE-3')`)
 			contentExec(t, database, `insert into issue_filings (project_key, issue_key, filed_at, filer_role, filer_issue, class, root_key) values ('ALPHA', 'KEYCASE-1', '2026-01-02', 'implementer', 'KEYCASE-4', 'out_of_tree', 'KEYCASE-3')`)
 			contentExec(t, database, `insert into issue_links (issue_key, kind, target_key) values ('KEYCASE-2', 'blocked_by', 'KEYCASE-1')`)
+			contentExec(t, database, `insert into stated_links (from_kind, from_id, kind, to_kind, to_id, seq, at) values ('issue', 'KEYCASE-2', 'needs', 'issue', 'KEYCASE-1', 1, '2026-01-02')`)
 		},
 		Move: func(t *testing.T, database *Store) {
 			contentExec(t, database, `insert into issue_facts (project_key, issue_key, root_key) values ('ALPHA', 'KEYCASE-1', 'KEYCASE-4') on conflict (project_key, issue_key) do update set root_key = excluded.root_key`)
 			contentExec(t, database, `insert into issue_filings (project_key, issue_key, filed_at, filer_role, filer_issue, class, root_key) values ('ALPHA', 'KEYCASE-1', '2026-01-02', 'implementer', 'KEYCASE-2', 'out_of_tree', 'KEYCASE-4') on conflict (issue_key) do update set filer_issue = excluded.filer_issue, root_key = excluded.root_key`)
 			contentExec(t, database, `delete from issue_links where issue_key = 'KEYCASE-2'`)
 			contentExec(t, database, `insert into issue_links (issue_key, kind, target_key) values ('KEYCASE-2', 'blocked_by', 'KEYCASE-3')`)
+			contentExec(t, database, `delete from stated_links where from_id = 'KEYCASE-2'`)
+			contentExec(t, database, `insert into stated_links (from_kind, from_id, kind, to_kind, to_id, seq, at) values ('issue', 'KEYCASE-2', 'needs', 'issue', 'KEYCASE-3', 2, '2026-01-02')`)
 		},
 		WriteOld: func(t *testing.T, database *Store) {
 			contentExec(t, database, `insert into issue_facts (project_key, issue_key, root_key, work_hours, written_build) values ('ALPHA', 'KEYCASE-1', 'KEYCASE-3', 2, 'older-build') on conflict (project_key, issue_key) do update set work_hours = excluded.work_hours, written_build = excluded.written_build`)
 			contentExec(t, database, `insert into issue_filings (project_key, issue_key, filed_at, filer_role, filer_issue, class, root_key, written_build) values ('ALPHA', 'KEYCASE-1', '2026-01-03', 'implementer', 'KEYCASE-4', 'out_of_tree', 'KEYCASE-3', 'older-build') on conflict (issue_key) do update set filed_at = excluded.filed_at, written_build = excluded.written_build`)
 			contentExec(t, database, `delete from issue_links where issue_key = 'KEYCASE-2'`)
 			contentExec(t, database, `insert into issue_links (issue_key, kind, target_key, created_at) values ('KEYCASE-2', 'blocked_by', 'KEYCASE-1', '2026-01-03')`)
+			contentExec(t, database, `delete from stated_links where from_id = 'KEYCASE-2'`)
+			contentExec(t, database, `insert into stated_links (from_kind, from_id, kind, to_kind, to_id, seq, at) values ('issue', 'KEYCASE-2', 'needs', 'issue', 'KEYCASE-1', 3, '2026-01-03')`)
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
 			facts, filings, target := "{GAMMA,SEEDA}", "{BETA,GAMMA,SEEDA}", "SEEDA"
@@ -93,6 +98,7 @@ func contentIssueTargetsKeyCase() rowSecurityKeyCase {
 			contentWant(t, database, `select project_key || ':' || target_project_keys::text from issue_facts`, "ALPHA:"+facts)
 			contentWant(t, database, `select project_key || ':' || target_project_keys::text from issue_filings`, "ALPHA:"+filings)
 			contentWant(t, database, `select project_key || ':' || target_project_key from issue_links`, "SEEDB:"+target)
+			contentWant(t, database, `select project_key || ':' || target_project_key from stated_links`, "SEEDB:"+target)
 		},
 	}
 }

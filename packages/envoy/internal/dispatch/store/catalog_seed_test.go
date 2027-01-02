@@ -110,6 +110,12 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 	"issues": {
 		rows: []map[string]string{{"key": "'SEEDA-1'"}, {"key": "'SEEDB-2'"}},
 	},
+	"stated_links": {
+		rows: []map[string]string{
+			{"from_kind": "'issue'", "from_id": "(select min(key) from issues)", "kind": "'needs'", "to_kind": "'issue'", "to_id": "(select max(key) from issues)"},
+			{"from_kind": "'issue'", "from_id": "(select max(key) from issues)", "kind": "'needs'", "to_kind": "'issue'", "to_id": "(select min(key) from issues)"},
+		},
+	},
 	"item_person_mentions": {
 		rows: []map[string]string{
 			{"ask_id": "null", "message_id": "null"},

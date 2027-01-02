@@ -269,6 +269,9 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 	switch table.name {
 	case "issue_links":
 		row["target_key"] = QuoteLiteral([]string{"KEYCASE-3", "KEYCASE-4"}[side])
+	case "stated_links":
+		row["from_kind"], row["from_id"] = "'issue'", QuoteLiteral(issue)
+		row["kind"], row["to_kind"], row["to_id"] = "'needs'", "'issue'", QuoteLiteral([]string{"KEYCASE-3", "KEYCASE-4"}[side])
 	case "going_request_sources":
 		row["kind"], row["item_id"] = "'issue'", QuoteLiteral(issue)
 	case "going_plan_landings":

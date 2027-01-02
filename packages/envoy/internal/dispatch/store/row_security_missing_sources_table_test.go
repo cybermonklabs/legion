@@ -101,6 +101,7 @@ var homesOf = map[string]columnValues{
 	"issue_facts":                {"issue_key": "KXA-1", "project_key": "KXA"},
 	"issue_filings":              {"issue_key": "KXA-1", "project_key": "KXA"},
 	"issue_links":                {"issue_key": "KXA-1", "target_key": "KXA-1"},
+	"stated_links":               {"from_kind": "issue", "from_id": "KXA-1", "to_kind": "issue", "to_id": "KXA-1"},
 	"going_run_events":           {"run_id": unstoredRowID(41)},
 	"going_request_posts":        {"request_id": unstoredRowID(51)},
 	"events":                     {"issue_key": "KXA-1", "seq": 5, "type": "issue.updated", "payload": columnValues{}},

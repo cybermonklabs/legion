@@ -61,21 +61,23 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			matchContentMigration(t, "migrations/"+stage.name+"."+direction+".sql", sql)
 		}
 	}
-	matchCheckInRowSecurity(t)
+	for _, table := range newTables {
+		matchNewTableRowSecurity(t, table)
+	}
 }
 
-func matchCheckInRowSecurity(t *testing.T) {
+func matchNewTableRowSecurity(t *testing.T, table newTable) {
 	t.Helper()
-	const path = "migrations/" + checkInTableMigration + ".up.sql"
-	written, _, found := strings.Cut(heldMigration(t, path), checkInRowSecurityStart)
+	path := "migrations/" + table.migration + ".up.sql"
+	written, _, found := strings.Cut(heldMigration(t, path), table.start)
 	if !found {
 		t.Fatalf("%s has no start of its generated project protection", path)
 	}
-	protection, err := checkInRowSecuritySQL()
+	protection, err := table.rowSecuritySQL()
 	if err != nil {
 		t.Fatal(err)
 	}
-	matchContentMigration(t, path, written+checkInRowSecurityStart+protection+checkInKeyFillDone)
+	matchContentMigration(t, path, written+table.start+protection+table.keyFillDone())
 }
 
 func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {

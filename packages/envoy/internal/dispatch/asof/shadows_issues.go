@@ -222,3 +222,31 @@ func issueComponentsShadow(cut string) string {
 		and s.payload->'components'->>'mode' in ('explicit', 'none')
 		and s.payload->'components'->>'inherited_from' is null`
 }
+
+func statedLinksShadow(cut string) string {
+	components := `s.payload->'components'`
+	return `select 'issue'::text as from_kind,
+		i.key as from_id,
+		held.kind,
+		held.to_kind,
+		held.to_id,
+		l.seq,
+		case when l.at <= ` + cut + ` then l.at else s.created_at end as at,
+		l.project_key, l.target_project_key
+	from public.issues i
+	cross join lateral (` + issueStateAt("i", cut) + `) s
+	cross join lateral (
+		select 'needs'::text as kind, 'issue'::text as to_kind, needed.issue as to_id
+		from jsonb_array_elements_text(` + jsonArray(`s.payload->'blocked_by'`) + `) as needed(issue)
+		union
+		select 'affects', 'component', i.project_key || '/' || affected.component
+		from jsonb_array_elements_text(` + jsonArray(components+`->'ids'`) + ` || ` + jsonArray(components+`->'unknown'`) + `) as affected(component)
+		where ` + components + `->>'mode' = 'explicit' and ` + components + `->>'inherited_from' is null
+		union
+		select 'has_address', 'url', address.link->>'url'
+		from jsonb_array_elements(` + jsonArray(`s.payload->'external_links'`) + `) as address(link)
+		where jsonb_typeof(address.link) = 'object' and address.link->>'url' is not null
+	) held
+	left join public.stated_links l on l.from_kind = 'issue' and l.from_id = i.key and l.kind = held.kind
+		and l.to_kind = held.to_kind and l.to_id = held.to_id`
+}

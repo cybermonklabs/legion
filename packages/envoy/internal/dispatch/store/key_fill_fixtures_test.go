@@ -168,6 +168,9 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "issue_links":
 		fixture.row = map[string]string{"target_key": keyFillIssue}
 		fixture.sources = 2
+	case "stated_links":
+		fixture.row = map[string]string{"to_id": keyFillIssue}
+		fixture.sources = 2
 	case "search_text_versions_spec":
 		fixture.row = map[string]string{"id": `'KEYCASE-1'`, "event_seq": `2000000 + n`}
 

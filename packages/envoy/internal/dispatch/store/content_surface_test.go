@@ -740,6 +740,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"issue_role_session_holders":  {"issue_key": issue, "role": "'implementer'", "session": "'catalog-session'"},
 		"issue_task_progress_rules":   {"issue_key": issue, "counted_version": "1", "rule": "'paragraph-task-markers-v1'"},
 		"issue_links":                 {"issue_key": issue, "kind": "'blocked_by'", "target_key": "'KEYCASE-2'"},
+		"stated_links":                {"from_kind": "'issue'", "from_id": issue, "kind": "'needs'", "to_kind": "'issue'", "to_id": "'KEYCASE-2'"},
 		"definitions":                 {"person": "'carol'", "project": "null", "artifact_id": artifact, "ask_id": "null", "agent_answer": "null", "agent_answered_at": "null"},
 		"going_requests":              {"project": "'SEEDA'", "author": `'{"kind":"user","id":"carol"}'`, "card_person": "'carol'"},
 		"going_runs":                  {"shape": strconv.Itoa(GoingRunShapeWithSources), "context": `'{"issue":"KEYCASE-1"}'`, "author_login": "'carol'", "continues": "null", "issues": "'{}'"},

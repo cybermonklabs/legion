@@ -608,6 +608,37 @@ func readIssueState(s *shapeSeed) {
 			show(got), show(attachment))
 	}
 
+	stated := []any{}
+	if components, ok := s.payload["components"].(map[string]any); ok && components["mode"] == "explicit" && components["inherited_from"] == nil {
+		project, _, _ := strings.Cut(key, "-")
+		named := map[string]bool{}
+		for _, field := range []string{"ids", "unknown"} {
+			list, _ := components[field].([]any)
+			for _, element := range list {
+				if id, ok := element.(string); ok {
+					named[id] = true
+				}
+			}
+		}
+		for _, id := range slices.Sorted(maps.Keys(named)) {
+			stated = append(stated, []any{"affects", "component", project + "/" + id})
+		}
+	}
+	for index, pair := range pairs {
+		if index == 0 || pairs[index-1][0] != pair[0] {
+			stated = append(stated, []any{"has_address", "url", pair[0]})
+		}
+	}
+	for index, target := range targets {
+		if index == 0 || targets[index-1] != target {
+			stated = append(stated, []any{"needs", "issue", target})
+		}
+	}
+	if got := s.value(`select coalesce(jsonb_agg(jsonb_build_array(kind, to_kind, to_id) order by kind collate "C", to_id collate "C"), '[]'::jsonb)::text as v
+		from stated_links where from_kind = 'issue' and from_id = $1`, key); !reflect.DeepEqual(got, stated) {
+		s.t.Errorf("stated_links at the cut are %s, want the payload's blockers, components and addresses %s", show(got), show(stated))
+	}
+
 	if s.event.Type == "issue.created" {
 		var present int
 		if err := s.tx.QueryRow(context.Background(), `select next_number from public.projects where key = 'ACME'`).Scan(&present); err != nil {

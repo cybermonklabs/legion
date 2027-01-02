@@ -1292,6 +1292,18 @@ The six share one module, which pins their dependency versions, and one image; t
   The trigger on `comment_thread_follows` adds rows as well.
   It has no conflict clause, and first looks whether the link stands.
 
+- `stated_links` holds the links that somebody set on an issue and that hold now: an issue it waits for (`needs`), a component it is about (`affects`) and an address outside Dispatch (`has_address`).
+  `graph_tuples` is the source, with who set or ended each link and when, and `stated_links` can be made again from it.
+  Only the trigger `stated_links_keep` on `graph_tuples` writes it, in the transaction that appends the row there.
+  So a read of the links that hold now takes them from `stated_links`, and its time does not grow with their history.
+  A question about an earlier time takes them from the events (`asof`).
+  One address belongs to one issue, which the unique index `stated_links_address` keeps.
+  Only `graphstore.WriteStated` appends these links, under the lock of the issue.
+  It appends only what changes, with event 0, because a save reads its links again before its event exists.
+  `graphstore.QueueStatedEvent` then names the event, right behind it in the same transaction, so nobody else reads the 0.
+  A trigger that carries a row of `graph_tuples` into the older table of such a link has a name that sorts before `stated_links_keep`.
+  PostgreSQL runs triggers in the order of their names, and the other order lets two saves wait for each other.
+
 - A write that removes a block of a comment, a message or an ask deletes the links that the block held, in the same transaction.
   The reads of an issue's references and the counts of backlinks rest on that: they list and count each row of `comment_block_refs`, `message_block_refs` and `ask_block_refs` without a look-up of its block, so a writer that left such a row would have it shown.
   The rule does not cover `block_refs`, the links of a document's blocks.
