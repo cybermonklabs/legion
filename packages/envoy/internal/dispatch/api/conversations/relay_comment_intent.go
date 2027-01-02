@@ -119,8 +119,6 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		return relayAttemptState{
 			done: true, doneState: attemptStateToIntentState(attempt.State), doneError: attempt.Error,
 		}, nil
-	case !claimed.Waits:
-		return relayAttemptState{sendingEnded: true}, nil
 	}
 
 	var deliveredLater, untried, mentionGone, documentGone, commentDeleted, anyPrivate, byLimited bool

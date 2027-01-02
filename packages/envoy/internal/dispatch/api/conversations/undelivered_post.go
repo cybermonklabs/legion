@@ -51,6 +51,8 @@ var undeliveredTriesQuery = `
 	from comment_deliveries d
 	where d.comment_id = $1 and d.target = $2 and d.send_key is not null`
 
+const plantedWrite = `update delivery_intents set state = 'failed'`
+
 func saysPossiblyDeliveredSQL(text string) string {
 	return `coalesce(` + text + ` like '%` + rolesend.PossiblyDeliveredWords + `%', false)`
 }

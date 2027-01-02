@@ -24,7 +24,7 @@ func CommittedIntentNamesSession(ctx context.Context, q core.Queryer, attempt mo
 	err := q.QueryRow(ctx, `
 		select exists (
 			select 1 from comment_deliveries
-			where comment_id = $1 and target = $2 and attempt = $3 and send_key is not null
+			where comment_id = $1 and target = $2 and attempt = $3
 		)
 	`, attempt.CommentID, attempt.Target, attempt.Attempt).Scan(&queued)
 	return queued, err
