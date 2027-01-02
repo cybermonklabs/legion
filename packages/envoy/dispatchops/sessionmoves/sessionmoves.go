@@ -24,8 +24,11 @@ var Operations = routing.NewSet("sessionmoves", routing.Policy{
 	Kind:         routing.KindItem,
 	Key:          "{session_id}",
 	NoSession:    true,
-	CacheControl: "no-store",
+	CacheControl: NotStored,
 })
+
+// NotStored is the Cache-Control of every answer of a session move.
+const NotStored = "no-store"
 
 // The states that the session watch writes.
 const (
@@ -57,6 +60,7 @@ var Reserve = routing.Declare(Operations, routing.Operation[ReserveInput, Reserv
 		Internal:   routing.InternalAddress{Programs: []routing.Program{routing.TheoremSession}},
 		NoCommand:  "program-only:session-move",
 		Refusals: []apicode.Refusal{
+			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 			{Condition: apicode.NotTheAuthor, Code: apicode.NotAuthor},
 			{Condition: apicode.EnvoyUnreachable, Code: apicode.EnvoyUnavailable},
 			{Condition: apicode.SessionMoveRegistrationNonPerson, Code: apicode.SessionMoveNonPerson},
@@ -93,6 +97,7 @@ var Record = routing.Declare(Operations, routing.Operation[RecordInput, RecordAn
 		Internal:   routing.InternalAddress{Programs: []routing.Program{routing.SessionWatch}},
 		NoCommand:  "program-only:session-watch",
 		Refusals: []apicode.Refusal{
+			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 			{Condition: apicode.CallerConsumesNoSessionMoves, Code: apicode.SessionMoveConsumerRequired},
 			{Condition: apicode.SessionMoveUnheld, Code: apicode.SessionMoveNotFound},
 			{Condition: apicode.SessionMoveSandboxHeld, Code: apicode.AlreadyActioned},
@@ -122,7 +127,10 @@ type NewReservation struct {
 	RegistrationProof string `json:"registration_proof" required:"true" doc:"The proof that its current Envoy registration returned to this session. Send it in the body only."`
 }
 
-type ReserveAnswer struct{ Body Reservation }
+type ReserveAnswer struct {
+	CacheControl string `header:"Cache-Control" doc:"no-store"`
+	Body         Reservation
+}
 
 type Reservation struct {
 	SessionID  string    `json:"session_id" doc:"The session whose id the Sandbox is to run under."`
@@ -144,7 +152,10 @@ type MoveRecord struct {
 	LegacySourceSandboxUID *string `json:"legacy_source_sandbox_uid,omitempty" format:"uuid" doc:"With assigned alone: the stopped source Sandbox of a legacy move."`
 }
 
-type RecordAnswer struct{ Body Move }
+type RecordAnswer struct {
+	CacheControl string `header:"Cache-Control" doc:"no-store"`
+	Body         Move
+}
 
 type Move struct {
 	SessionID              string                         `json:"session_id"`

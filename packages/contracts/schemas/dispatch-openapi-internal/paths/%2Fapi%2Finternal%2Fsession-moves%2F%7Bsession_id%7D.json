@@ -46,6 +46,13 @@
       "201": {
         "description": "Created",
         "headers": {
+          "Cache-Control": {
+            "style": "simple",
+            "description": "no-store",
+            "schema": {
+              "type": "string"
+            }
+          },
           "Dispatch-Caller": {
             "style": "simple",
             "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
@@ -112,6 +119,7 @@
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
+      "INVALID_INPUT": 400,
       "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
@@ -189,6 +197,13 @@
       "200": {
         "description": "OK",
         "headers": {
+          "Cache-Control": {
+            "style": "simple",
+            "description": "no-store",
+            "schema": {
+              "type": "string"
+            }
+          },
           "Dispatch-Caller": {
             "style": "simple",
             "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
@@ -256,6 +271,7 @@
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
+      "INVALID_INPUT": 400,
       "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,

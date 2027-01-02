@@ -133,6 +133,11 @@ func aSessionIsReservedConsumedAndAssigned(t *testing.T, first, again moveCalls)
 				t.Errorf("the second assignment answers %s, want the first answer %s", answer.Body, assigned.Body)
 			}
 		})
+	for what, answer := range map[string]*httptest.ResponseRecorder{"the consumed move": consumed, "the assignment": assigned} {
+		if got := answer.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s answers with Cache-Control %q, want no-store", what, got)
+		}
+	}
 	later := maps.Clone(assignment)
 	later["generation"] = time.Now().UTC().Add(2 * time.Minute).Format(time.RFC3339Nano)
 	for what, send := range map[string]func() *httptest.ResponseRecorder{

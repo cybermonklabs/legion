@@ -44,7 +44,7 @@ func (h sessionMoveHandlers) reserve(ctx context.Context, in *sessionmoves.Reser
 	if err != nil {
 		return nil, err
 	}
-	return &sessionmoves.ReserveAnswer{Body: sessionmoves.Reservation(reserved)}, nil
+	return &sessionmoves.ReserveAnswer{CacheControl: sessionmoves.NotStored, Body: sessionmoves.Reservation(reserved)}, nil
 }
 
 func (h sessionMoveHandlers) record(ctx context.Context, in *sessionmoves.RecordInput) (*sessionmoves.RecordAnswer, error) {
@@ -61,7 +61,7 @@ func (h sessionMoveHandlers) record(ctx context.Context, in *sessionmoves.Record
 		if err != nil {
 			return nil, err
 		}
-		return &sessionmoves.RecordAnswer{Body: sessionmoves.Move{SessionID: consumed.SessionID, Person: consumed.Person}}, nil
+		return &sessionmoves.RecordAnswer{CacheControl: sessionmoves.NotStored, Body: sessionmoves.Move{SessionID: consumed.SessionID, Person: consumed.Person}}, nil
 	}
 	if body.Generation == nil {
 		return nil, apicode.RefuseInput("generation", apicode.InvalidInput, "the state assigned requires generation, the time of the watch record that moved the session")
@@ -92,7 +92,7 @@ func (h sessionMoveHandlers) record(ctx context.Context, in *sessionmoves.Record
 	if err != nil {
 		return nil, err
 	}
-	return &sessionmoves.RecordAnswer{Body: sessionmoves.Move{
+	return &sessionmoves.RecordAnswer{CacheControl: sessionmoves.NotStored, Body: sessionmoves.Move{
 		SessionID: assigned.SessionID, Person: assigned.Person, SandboxUID: assigned.SandboxUID,
 		LegacySourceSandboxUID: assigned.LegacySourceSandboxUID, Generation: assigned.Generation, PriorRegistration: assigned.PriorRegistration,
 	}}, nil
