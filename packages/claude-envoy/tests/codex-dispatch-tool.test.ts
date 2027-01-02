@@ -316,6 +316,22 @@ describe("Codex dispatch tool subcommand classification", () => {
     }
   })
 
+  test("a command of the message is refused with the comment command that a Codex session runs in its place", () => {
+    for (const [name, instead] of Object.entries({
+      message: ["comment", "comment", "comment"],
+      "send-to-agent": ["comment"],
+      "edit-message": ["edit-comment"],
+      "delete-message": ["delete-comment"],
+    })) {
+      const refusal = dispatchToolRefusal([name, "--body-file", "-"]) ?? ""
+      expect(refusal.split("\n")).toHaveLength(1)
+      expect(refusal).not.toContain("cannot do its job")
+      const named = [...refusal.matchAll(/\bdispatch ([a-z-]+) --/g)].map((match) => match[1] ?? "")
+      expect({ name, named }).toEqual({ name, named: instead })
+      for (const command of named) expect(dispatchToolRefusal([command])).toBeUndefined()
+    }
+  })
+
   test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
     const hostWriteFlagPattern =
       /^--(output|out|save|download|dest|destination|write|export|target-file|to-file)(?:-|$)/

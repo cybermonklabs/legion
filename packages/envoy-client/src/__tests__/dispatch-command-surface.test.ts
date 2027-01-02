@@ -1119,7 +1119,7 @@ function compare(left: RecordedRun, right: RecordedRun): number {
   return key(left) < key(right) ? -1 : key(left) > key(right) ? 1 : 0;
 }
 
-test("the four commands of the message are unknown, and read has no --message", () => {
+test("the four commands of the message run no tool, and read has no --message", () => {
   const known = ["message", "edit-message", "delete-message", "send-to-agent"].filter(
     (command) => toolForCommand(command) !== undefined
   );
