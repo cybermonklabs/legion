@@ -280,6 +280,17 @@ fn store() -> Option<PathBuf> {
     Some(cache.join("leanplug"))
 }
 
+/// The directory with the programs of this toolchain. Who wraps `lake` can have a directory with his own, in which `lean` and Lake
+/// itself are links, and a lakefile that starts `lake` has to find his: so it is that one where its `lean` is the toolchain's.
+fn programs(lake: &Path, toolchain: &Path) -> PathBuf {
+    let own = toolchain.join("bin");
+    let file = |dir: &Path| dir.join("lean").canonicalize().ok();
+    match lake.parent() {
+        Some(beside) if file(beside).is_some_and(|lean| file(&own) == Some(lean)) => beside.to_owned(),
+        _ => own,
+    }
+}
+
 /// The start of `leanplug` with this command and these first options, or why it can not be.
 fn leanplug(command: &[&str], here: &Path, lake: &Path, root: &Path) -> Result<Command, String> {
     // Lake finds its toolchain from its own file, behind every link, and takes no file of it that lies elsewhere.
@@ -291,7 +302,7 @@ fn leanplug(command: &[&str], here: &Path, lake: &Path, root: &Path) -> Result<C
     process.args(command).arg("--store").arg(store).arg("--root").arg(root);
     // Lake takes the toolchain in which it lies itself. The programs of this directory take the first `lean` of the path.
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let paths = std::iter::once(toolchain.join("bin")).chain(std::env::split_paths(&path));
+    let paths = std::iter::once(programs(lake, toolchain)).chain(std::env::split_paths(&path));
     process.env("PATH", std::env::join_paths(paths).map_err(|error| error.to_string())?);
     OF_TOOLCHAINS.iter().for_each(|name| {
         process.env_remove(name);

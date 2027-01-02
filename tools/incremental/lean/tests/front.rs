@@ -116,6 +116,26 @@ fn a_build_goes_to_leanplug_and_ends_as_it_ended() {
     assert_eq!(fs::read_link(pack.0.join("pack/toolchain")).unwrap(), pack.0.join("tc"));
 }
 
+/// Who wraps `lake` has his own beside the link to Lake, and a lakefile that starts `lake` by its name finds that one, as with
+/// Lake. The `lean` there has to be the toolchain's, as the programs of the pack take the first one.
+#[test]
+fn a_lake_inside_a_build_is_the_one_beside_the_link_to_lake() {
+    let pack = Pack::new("beside", r#"echo "${PATH%%:*}""#);
+    let (lean, shim, own) = (pack.0.join("shim/bin/lean"), pack.0.join("shim/bin"), pack.0.join("tc/bin"));
+    let first = |dir: &Path| (0, format!("{}\n", dir.display()));
+    let says = || {
+        let (code, out, _) = pack.says(&["build"]);
+        (code, out)
+    };
+    program(&own.join("lean"), "");
+    assert_eq!(says(), first(&own), "no lean lies there");
+    program(&lean, "");
+    assert_eq!(says(), first(&own), "the lean that lies there is another one");
+    fs::remove_file(&lean).unwrap();
+    std::os::unix::fs::symlink(own.join("lean"), &lean).unwrap();
+    assert_eq!(says(), first(&shim));
+}
+
 #[test]
 fn what_leanplug_does_not_do_goes_to_lake_as_it_came() {
     let pack = Pack::new("other", "echo leanplug; exit 0");
