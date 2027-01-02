@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -94,6 +95,7 @@ type Run struct {
 	Started time.Time
 	Held    hookkit.Held
 	stdin   []byte
+	failed  error
 }
 
 // SinceStart is the time since this process started, as performance.now() counts it in Bun.
@@ -164,6 +166,7 @@ func leaf(process *Process, duty Duty) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			started := time.Now()
 			catchBrokenPipe()
+			closeInheritedOnExec()
 			process.fill()
 			chosen, err := hostOf(host, duty)
 			if err != nil {
@@ -184,6 +187,18 @@ func leaf(process *Process, duty Duty) *cobra.Command {
 var brokenPipe = make(chan os.Signal, 1)
 
 func catchBrokenPipe() { signal.Notify(brokenPipe, syscall.SIGPIPE) }
+
+func closeInheritedOnExec() {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if fd, err := strconv.Atoi(entry.Name()); err == nil && fd > 2 {
+			syscall.CloseOnExec(fd)
+		}
+	}
+}
 
 func hostOf(raw string, duty Duty) (Host, error) {
 	host := Host(raw)

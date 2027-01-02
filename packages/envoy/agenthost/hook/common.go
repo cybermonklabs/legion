@@ -18,7 +18,7 @@ func (p *Process) SessionDirectory(id string) (string, error) {
 	if root == "" {
 		state := p.Env("XDG_STATE_HOME")
 		if state == "" {
-			state = filepath.Join(p.Env("HOME"), ".local", "state")
+			state = filepath.Join(dispatchsettings.HomeDirectory(p.SettingsEnv()), ".local", "state")
 		}
 		root = filepath.Join(state, "dispatch")
 	}
