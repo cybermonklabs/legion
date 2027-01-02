@@ -246,7 +246,7 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 				}
 				continue
 			}
-			waiting, err := q.takeStopNotice(ctx, event.ID, stop, snapshot.Labeled)
+			waiting, err := q.takeStopNotice(ctx, event.ID, stop, todoStartsRoot(snapshot))
 			if err != nil {
 				return err
 			}
