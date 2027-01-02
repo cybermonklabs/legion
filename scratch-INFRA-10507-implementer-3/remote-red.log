@@ -1,0 +1,133 @@
+legion-remote-test: 04:18:43Z +0s ref 7b608c32efabd442376219ba6cc3aa380d93c191, run 20270102T040826Z-7b608c32efab-1192, class build, image us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2, 8 CPUs visible, kernel 4.19.0-gvisor, AppArmor none
+legion-remote-test: 04:18:43Z +0s bucket: theorem-build-io-us-central1, this pod's BUILD_IO_BUCKET
+legion-remote-test: 04:18:43Z +0s image holds 20 of the 21 apt packages, not postgresql-client-18
+legion-remote-test: 04:18:46Z +3s deb set: postgresql-client-18 from gs://theorem-build-io-us-central1/out/legion/assets/debs/d13c5d8dcf6892a5358f378f22cde42e8eb3395e07447cf703fb380cc4fb1e06.tar, installed by apt from its signed PGDG index, nothing fetched
+legion-remote-test: 04:18:46Z +3s image holds node 22.23.5 (sha256 cdeb8670a0c8…) at this runner's pin: download skipped
+legion-remote-test: 04:18:47Z +4s asset copy: go1.27.5.linux-amd64.tar.gz from gs://theorem-build-io-us-central1/out/legion/assets/sha256/174b28eaedab…, no fetch from go.dev
+go version go1.27.5 linux/amd64
+legion-remote-test: 04:18:49Z +6s image holds jj 0.46.0-sami.20261125-112159 (sha256 30d788fe0794…), not this runner's pin (.github/ci-tools.yaml, sha256 02edb411aecc…): downloading
+legion-remote-test: 04:18:49Z +6s tool jj: ar-ghcr-remote served 29635304 bytes sha256 02edb411aecc
+legion-remote-test: 04:18:50Z +7s toolchain: go1.27.5, bun 1.4.4, node v22.23.5, npm 10.9.9, git version 2.53.0, tmux 3.5a, jj 0.48.0-sami.20261222-110855-05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e
+legion-remote-test: 04:18:50Z +7s image holds gh 2.98.0 (sha256 3b8ac6b30336…), and this run installs no gh (no --pr-base): removed it, so the pod has no gh
+legion-remote-test: 04:18:50Z +7s source: the Job names no source bundle, so the source comes from the git cache
+legion-remote-test: 04:18:56Z +13s packs: the fetch of main's history and the release tags: 1 pack(s), 97090813 bytes, in 6.2 s
+legion-remote-test: 04:18:57Z +14s packs: the fetch of 7b608c32efabd442376219ba6cc3aa380d93c191 beside main: 1 pack(s), 3803372 bytes, in 1.0 s
+legion-remote-test: 04:19:08Z +25s packs: main's files: 1 pack(s), 174853995 bytes, in 11.0 s
+legion-remote-test: 04:19:17Z +34s packs: the checkout: 1 pack(s), 18217120 bytes, in 9.0 s
+legion-remote-test: 04:19:17Z +34s checked out 7b608c32efabd442376219ba6cc3aa380d93c191 scratch: red of INFRA-10507 daemon-step
+legion-remote-test: 04:19:17Z +34s instruction counter: the checkout has no bazel/qemu/packages.lock.json, so none is installed
+legion-remote-test: 04:19:18Z +35s services: PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2), max_connections 1255, shared_preload_libraries [pg_textsearch], nats-server 2.15.4 with JetStream
+legion-remote-test: 04:19:18Z +35s the sidecar allows 10 prepared transactions
+legion-remote-test: 04:19:24Z +41s go cache: restored gs://theorem-build-io-us-central1/out/legion/gocache/v2/go1.27.5/go-packages-daemon.tar.gz, generation 1798863439308227: 192616278 compressed bytes, 8579 entries, in 6 s; expired test results and refreshed trim.txt
+legion-remote-test: 04:19:30Z +47s go module cache: gs://theorem-build-io-us-central1/out/legion/gomod/493ab5f5fb68ca1950523b33d4da8e97d17a27d2e2432cdf39306c9676908817.tar as the command's first GOPROXY, file:///work/gomodproxy
+legion-remote-test: 04:19:31Z +48s setup done: since the pod started its network received 1371659614 bytes and sent 9450164 bytes, every interface but lo
+legion-remote-test: 04:19:31Z +48s running in packages/daemon as uid 1000: rt_module=$(GOWORK=off go env GOMOD) && rt_module=$(realpath -e -- "$rt_module") && rt_checkout=$(cd "$RT_ROOT" && pwd -P) && [[ -f $rt_module && $rt_module == "$rt_checkout/"* ]] || { echo "legion-remote-test: the command has no governing go.mod inside $RT_ROOT"; exit 2; }; [[ $rt_module == "$(pwd -P)/go.mod" ]] || [[ $rt_module == "$rt_checkout/go.mod" ]] || { echo 'legion-remote-test: packages/daemon holds no eligible go.mod: use its module directory for package-specific runtime and service routing'; exit 2; }; if [[ $rt_module == "$rt_checkout/go.mod" && $rt_module != "$(pwd -P)/go.mod" ]]; then python3 /work/rt-pg-stat.py scope 0 ./cmd/migration-rollback-check ./internal/store ./cmd/legion-store-check || exit 2; fi; go list -e -deps -test ./cmd/migration-rollback-check ./internal/store ./cmd/legion-store-check >/dev/null 2>&1; RT_SKIP=$(RT_GO_TAGS='' python3 /work/rt-skips.py ./cmd/migration-rollback-check ./internal/store ./cmd/legion-store-check ) || exit 3; echo 'legion-remote-test: building the test binaries in parallel before the -p 1 run'; go test -exec /bin/true ./cmd/migration-rollback-check ./internal/store ./cmd/legion-store-check >/dev/null 2>&1 || true; RT_SKIP="$RT_SKIP" python3 /work/rt-pg-stat.py go 5 -v -run '^(TestARecordWithWords|TestARecordComparesALater|TestARecordAppliesToNo|TestARecordWithAWord|TestTheMigrationRemovesEachRowOfTheDecisionsStep|TestTheDecisionsMigrationHoldsUp)' -p 1 ./cmd/migration-rollback-check ./internal/store ./cmd/legion-store-check 
+legion-remote-test: the test command runs on CPUs 0-7
+legion-remote-test: building the test binaries in parallel before the -p 1 run
+legion-remote-test: no named package's BUILD.bazel names a postgres_pg_stat target: one go test, on postgres
+=== RUN   TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame
+=== RUN   TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/the_same_tree
+    rollback_test.go:3012: check = migration packages/daemon/internal/store/migrations/20990101000000_probe.up.sql: cannot classify migration statement: delete from design_gates where step = 'decisions';
+        record finding: DELETE sha256:0ac0e8f64cb9efdec81f48c5ab8490661cf5fd32f85ea49ac3036b4fbfa9bf30
+        cannot classify migration statement: delete from readmitted_approvals where step = 'decisions';
+        record finding: DELETE sha256:8481794969d76894ee990cb9c6c127cf84ddee2ed63ec9779f97a32e9f8746c7 with output "Daemon rollback check compared 868edbe7535318f8c370ab223ee10f465fbf2be1 with 682458cdc0220cd531ea6bb50b67309efcbad1db: 1 new migrations, 0 schema changes to check\nrecord 20990101000000 does not accept packages/daemon/internal/store/migrations/20990101000000_probe.up.sql against previous commit 868edbe7535318f8c370ab223ee10f465fbf2be1: its audit read only 5363dcb7d57683d2ee5f2c2859290690ff6858f8\n", want both statements accepted and "record 20990101000000 holds for packages/daemon/internal/store/migrations/20990101000000_probe.up.sql against 868edbe7535318f8c370ab223ee10f465fbf2be1, a release after the audited 5363dcb7d57683d2ee5f2c2859290690ff6858f8: the 9 lines that hold one of its words are the same in both\n"
+=== RUN   TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/other_lines_of_the_same_file,_above_and_below
+    rollback_test.go:3012: check = migration packages/daemon/internal/store/migrations/20990101000000_probe.up.sql: cannot classify migration statement: delete from design_gates where step = 'decisions';
+        record finding: DELETE sha256:0ac0e8f64cb9efdec81f48c5ab8490661cf5fd32f85ea49ac3036b4fbfa9bf30
+        cannot classify migration statement: delete from readmitted_approvals where step = 'decisions';
+        record finding: DELETE sha256:8481794969d76894ee990cb9c6c127cf84ddee2ed63ec9779f97a32e9f8746c7 with output "Daemon rollback check compared 11978b01807a845a638a2b5807c0397b6b386182 with 934147763174df6ba83d56c535c44494b395ae27: 1 new migrations, 0 schema changes to check\nrecord 20990101000000 does not accept packages/daemon/internal/store/migrations/20990101000000_probe.up.sql against previous commit 11978b01807a845a638a2b5807c0397b6b386182: its audit read only 5363dcb7d57683d2ee5f2c2859290690ff6858f8\n", want both statements accepted and "record 20990101000000 holds for packages/daemon/internal/store/migrations/20990101000000_probe.up.sql against 11978b01807a845a638a2b5807c0397b6b386182, a release after the audited 5363dcb7d57683d2ee5f2c2859290690ff6858f8: the 9 lines that hold one of its words are the same in both\n"
+=== RUN   TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/a_test_that_stores_a_row_of_the_step
+    rollback_test.go:3012: check = migration packages/daemon/internal/store/migrations/20990101000000_probe.up.sql: cannot classify migration statement: delete from design_gates where step = 'decisions';
+        record finding: DELETE sha256:0ac0e8f64cb9efdec81f48c5ab8490661cf5fd32f85ea49ac3036b4fbfa9bf30
+        cannot classify migration statement: delete from readmitted_approvals where step = 'decisions';
+        record finding: DELETE sha256:8481794969d76894ee990cb9c6c127cf84ddee2ed63ec9779f97a32e9f8746c7 with output "Daemon rollback check compared 6b2002d868da9bcf46234ba9f07bdbadf64aa412 with eb32d1345eb1fc3bf79efb8edd52b69e7e66f1a5: 1 new migrations, 0 schema changes to check\nrecord 20990101000000 does not accept packages/daemon/internal/store/migrations/20990101000000_probe.up.sql against previous commit 6b2002d868da9bcf46234ba9f07bdbadf64aa412: its audit read only 5363dcb7d57683d2ee5f2c2859290690ff6858f8\n", want both statements accepted and "record 20990101000000 holds for packages/daemon/internal/store/migrations/20990101000000_probe.up.sql against 6b2002d868da9bcf46234ba9f07bdbadf64aa412, a release after the audited 5363dcb7d57683d2ee5f2c2859290690ff6858f8: the 9 lines that hold one of its words are the same in both\n"
+=== RUN   TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/a_file_of_testdata
+    rollback_test.go:3012: check = migration packages/daemon/internal/store/migrations/20990101000000_probe.up.sql: cannot classify migration statement: delete from design_gates where step = 'decisions';
+        record finding: DELETE sha256:0ac0e8f64cb9efdec81f48c5ab8490661cf5fd32f85ea49ac3036b4fbfa9bf30
+        cannot classify migration statement: delete from readmitted_approvals where step = 'decisions';
+        record finding: DELETE sha256:8481794969d76894ee990cb9c6c127cf84ddee2ed63ec9779f97a32e9f8746c7 with output "Daemon rollback check compared f32cc7b3b7972cecfff09c3a0595d346e11a7705 with b0a0d8dd91fb7273f59534b6a870cc37cd32d96f: 1 new migrations, 0 schema changes to check\nrecord 20990101000000 does not accept packages/daemon/internal/store/migrations/20990101000000_probe.up.sql against previous commit f32cc7b3b7972cecfff09c3a0595d346e11a7705: its audit read only 5363dcb7d57683d2ee5f2c2859290690ff6858f8\n", want both statements accepted and "record 20990101000000 holds for packages/daemon/internal/store/migrations/20990101000000_probe.up.sql against f32cc7b3b7972cecfff09c3a0595d346e11a7705, a release after the audited 5363dcb7d57683d2ee5f2c2859290690ff6858f8: the 9 lines that hold one of its words are the same in both\n"
+=== RUN   TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/another_package_of_the_repository
+    rollback_test.go:3012: check = migration packages/daemon/internal/store/migrations/20990101000000_probe.up.sql: cannot classify migration statement: delete from design_gates where step = 'decisions';
+        record finding: DELETE sha256:0ac0e8f64cb9efdec81f48c5ab8490661cf5fd32f85ea49ac3036b4fbfa9bf30
+        cannot classify migration statement: delete from readmitted_approvals where step = 'decisions';
+        record finding: DELETE sha256:8481794969d76894ee990cb9c6c127cf84ddee2ed63ec9779f97a32e9f8746c7 with output "Daemon rollback check compared 81c60ab96686f24f82c664c8a5dd2125ff630df4 with 035bd5b63252a04905cc821de05549bf820196a1: 1 new migrations, 0 schema changes to check\nrecord 20990101000000 does not accept packages/daemon/internal/store/migrations/20990101000000_probe.up.sql against previous commit 81c60ab96686f24f82c664c8a5dd2125ff630df4: its audit read only 5363dcb7d57683d2ee5f2c2859290690ff6858f8\n", want both statements accepted and "record 20990101000000 holds for packages/daemon/internal/store/migrations/20990101000000_probe.up.sql against 81c60ab96686f24f82c664c8a5dd2125ff630df4, a release after the audited 5363dcb7d57683d2ee5f2c2859290690ff6858f8: the 9 lines that hold one of its words are the same in both\n"
+=== RUN   TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/a_new_read_of_the_table_in_Go
+    rollback_test.go:3026: output = "Daemon rollback check compared 7f06bbd498bd29ce2f88020a27cac9ee4fd976d2 with 7ccd3ff199632f2fa9c444c0096972ba1d8b1ad4: 1 new migrations, 0 schema changes to check\nrecord 20990101000000 does not accept packages/daemon/internal/store/migrations/20990101000000_probe.up.sql against previous commit 7f06bbd498bd29ce2f88020a27cac9ee4fd976d2: its audit read only 5363dcb7d57683d2ee5f2c2859290690ff6858f8\n", want it to print the lines ["only in the later release: packages/daemon/api/gates.go: const all = `select step from design_gates`"]
+=== RUN   TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/a_new_migration_that_names_the_table
+    rollback_test.go:3026: output = "Daemon rollback check compared d1cc794e9e1fdf446f7298ca2b3eb21309f183bb with e60a5eb2eeca947a692e1b183a94d957c715413e: 1 new migrations, 0 schema changes to check\nrecord 20990101000000 does not accept packages/daemon/internal/store/migrations/20990101000000_probe.up.sql against previous commit d1cc794e9e1fdf446f7298ca2b3eb21309f183bb: its audit read only 5363dcb7d57683d2ee5f2c2859290690ff6858f8\n", want it to print the lines ["only in the later release: packages/daemon/store/migrations/20270102000000_x.up.sql: update readmitted_approvals set step = 'spec';"]
+=== RUN   TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/a_second_copy_of_a_line_in_its_file
+    rollback_test.go:3026: output = "Daemon rollback check compared f9de509697f913b97c3b487b2dcdd91cf3e5bf07 with 4bd84217769da072e8606b3890f75c47ef6a1868: 1 new migrations, 0 schema changes to check\nrecord 20990101000000 does not accept packages/daemon/internal/store/migrations/20990101000000_probe.up.sql against previous commit f9de509697f913b97c3b487b2dcdd91cf3e5bf07: its audit read only 5363dcb7d57683d2ee5f2c2859290690ff6858f8\n", want it to print the lines ["only in the later release: packages/daemon/record/kept.go: \t// kept for one release: design-gate-rows"]
+=== RUN   TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/a_changed_comment
+    rollback_test.go:3026: output = "Daemon rollback check compared 5fe2f30433b8ba194acee1fceb7f0b37a907400e with 148b87a715beac6982e875ae5cd3499da3513353: 1 new migrations, 0 schema changes to check\nrecord 20990101000000 does not accept packages/daemon/internal/store/migrations/20990101000000_probe.up.sql against previous commit 5fe2f30433b8ba194acee1fceb7f0b37a907400e: its audit read only 5363dcb7d57683d2ee5f2c2859290690ff6858f8\n", want it to print the lines ["only in the audited release: packages/daemon/record/kept.go: \t// kept for one release: design-gate-rows" "only in the later release: packages/daemon/record/kept.go: \t// kept for one release: design-gate-rows, for now"]
+=== RUN   TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/no_filters
+    rollback_test.go:3026: output = "Daemon rollback check compared 282f16d9ee79ad0af0dfb96bcc48d08741b981a9 with 44a68b182e6a88919a196117d77106c360dc967a: 1 new migrations, 0 schema changes to check\nrecord 20990101000000 does not accept packages/daemon/internal/store/migrations/20990101000000_probe.up.sql against previous commit 282f16d9ee79ad0af0dfb96bcc48d08741b981a9: its audit read only 733e23c6748240f4678155455f6d0a3a03098a45\n", want it to print the lines ["only in the audited release: packages/daemon/record/gates.go: \t// kept for one release: design-gate-rows" "only in the audited release: packages/daemon/record/gates.go: \treturn step.Valid()" "only in the audited release: packages/daemon/record/kept.go: \t// kept for one release: design-gate-rows" "only in the audited release: packages/daemon/record/kept.go: \treturn approval.Step.Valid()"]
+--- FAIL: TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame (0.90s)
+    --- FAIL: TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/the_same_tree (0.10s)
+    --- FAIL: TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/other_lines_of_the_same_file,_above_and_below (0.09s)
+    --- FAIL: TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/a_test_that_stores_a_row_of_the_step (0.09s)
+    --- FAIL: TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/a_file_of_testdata (0.09s)
+    --- FAIL: TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/another_package_of_the_repository (0.09s)
+    --- FAIL: TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/a_new_read_of_the_table_in_Go (0.08s)
+    --- FAIL: TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/a_new_migration_that_names_the_table (0.09s)
+    --- FAIL: TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/a_second_copy_of_a_line_in_its_file (0.09s)
+    --- FAIL: TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/a_changed_comment (0.10s)
+    --- FAIL: TestARecordWithWordsHoldsForALaterReleaseWhoseLinesAreTheSame/no_filters (0.09s)
+=== RUN   TestARecordComparesALaterReleaseWithTheNewestThatItsAuditRead
+    rollback_test.go:3042: check with the audited releases ["733e23c6748240f4678155455f6d0a3a03098a45" "ba2b84594074048545f98f89e73353ca760f58aa"] = migration packages/daemon/internal/store/migrations/20990101000000_probe.up.sql: cannot classify migration statement: delete from design_gates where step = 'decisions';
+        record finding: DELETE sha256:0ac0e8f64cb9efdec81f48c5ab8490661cf5fd32f85ea49ac3036b4fbfa9bf30
+        cannot classify migration statement: delete from readmitted_approvals where step = 'decisions';
+        record finding: DELETE sha256:8481794969d76894ee990cb9c6c127cf84ddee2ed63ec9779f97a32e9f8746c7, want the lines of ba2b84594074048545f98f89e73353ca760f58aa compared and accepted
+    rollback_test.go:3042: check with the audited releases ["ba2b84594074048545f98f89e73353ca760f58aa" "733e23c6748240f4678155455f6d0a3a03098a45"] = migration packages/daemon/internal/store/migrations/20990101000000_probe.up.sql: cannot classify migration statement: delete from design_gates where step = 'decisions';
+        record finding: DELETE sha256:0ac0e8f64cb9efdec81f48c5ab8490661cf5fd32f85ea49ac3036b4fbfa9bf30
+        cannot classify migration statement: delete from readmitted_approvals where step = 'decisions';
+        record finding: DELETE sha256:8481794969d76894ee990cb9c6c127cf84ddee2ed63ec9779f97a32e9f8746c7, want the lines of ba2b84594074048545f98f89e73353ca760f58aa compared and accepted
+--- FAIL: TestARecordComparesALaterReleaseWithTheNewestThatItsAuditRead (0.12s)
+=== RUN   TestARecordAppliesToNoReleaseThatItsAuditDoesNotReach
+=== RUN   TestARecordAppliesToNoReleaseThatItsAuditDoesNotReach/a_later_release,_and_no_words
+=== RUN   TestARecordAppliesToNoReleaseThatItsAuditDoesNotReach/a_release_before_the_audit
+--- PASS: TestARecordAppliesToNoReleaseThatItsAuditDoesNotReach (0.14s)
+    --- PASS: TestARecordAppliesToNoReleaseThatItsAuditDoesNotReach/a_later_release,_and_no_words (0.03s)
+    --- PASS: TestARecordAppliesToNoReleaseThatItsAuditDoesNotReach/a_release_before_the_audit (0.02s)
+=== RUN   TestARecordWithAWordThatNothingHoldsIsRefused
+    rollback_test.go:3082: check against HEAD~2 = <nil> with output "Daemon rollback check compared 733e23c6748240f4678155455f6d0a3a03098a45 with acc65d3df30aad48e4237b8e61bac44e49915f80: 1 new migrations, 0 schema changes to check\nmigration packages/daemon/internal/store/migrations/20990101000000_probe.up.sql: cannot classify migration statement: delete from design_gates where step = 'decisions';\nrecord finding: DELETE sha256:0ac0e8f64cb9efdec81f48c5ab8490661cf5fd32f85ea49ac3036b4fbfa9bf30\naccepted by record: the audit of the step's rows\nmigration packages/daemon/internal/store/migrations/20990101000000_probe.up.sql: cannot classify migration statement: delete from readmitted_approvals where step = 'decisions';\nrecord finding: DELETE sha256:8481794969d76894ee990cb9c6c127cf84ddee2ed63ec9779f97a32e9f8746c7\naccepted by record: the audit of the step's rows\n", want a refusal that says "record 20990101000000 does not accept packages/daemon/internal/store/migrations/20990101000000_probe.up.sql: neither the migration nor the audited release 733e23c6748240f4678155455f6d0a3a03098a45 holds its words [\"design_gate_rows\" \"old-store\"]"
+    rollback_test.go:3082: check against HEAD~1 = migration packages/daemon/internal/store/migrations/20990101000000_probe.up.sql: cannot classify migration statement: delete from design_gates where step = 'decisions';
+        record finding: DELETE sha256:0ac0e8f64cb9efdec81f48c5ab8490661cf5fd32f85ea49ac3036b4fbfa9bf30
+        cannot classify migration statement: delete from readmitted_approvals where step = 'decisions';
+        record finding: DELETE sha256:8481794969d76894ee990cb9c6c127cf84ddee2ed63ec9779f97a32e9f8746c7 with output "Daemon rollback check compared 89f1c8fd290da537415b3cd7b2d1086383de2f01 with acc65d3df30aad48e4237b8e61bac44e49915f80: 1 new migrations, 0 schema changes to check\nrecord 20990101000000 does not accept packages/daemon/internal/store/migrations/20990101000000_probe.up.sql against previous commit 89f1c8fd290da537415b3cd7b2d1086383de2f01: its audit read only 733e23c6748240f4678155455f6d0a3a03098a45\n", want a refusal that says "record 20990101000000 does not accept packages/daemon/internal/store/migrations/20990101000000_probe.up.sql: neither the migration nor the audited release 733e23c6748240f4678155455f6d0a3a03098a45 holds its words [\"design_gate_rows\" \"old-store\"]"
+--- FAIL: TestARecordWithAWordThatNothingHoldsIsRefused (0.10s)
+FAIL
+FAIL	github.com/sjawhar/legion/daemon/cmd/migration-rollback-check	1.280s
+=== RUN   TestTheMigrationRemovesEachRowOfTheDecisionsStepAndSaysHowMany
+=== PAUSE TestTheMigrationRemovesEachRowOfTheDecisionsStepAndSaysHowMany
+=== RUN   TestTheDecisionsMigrationHoldsUpNoOtherDaemonWhileItWaitsForARow
+=== PAUSE TestTheDecisionsMigrationHoldsUpNoOtherDaemonWhileItWaitsForARow
+=== CONT  TestTheMigrationRemovesEachRowOfTheDecisionsStepAndSaysHowMany
+=== CONT  TestTheDecisionsMigrationHoldsUpNoOtherDaemonWhileItWaitsForARow
+=== RUN   TestTheDecisionsMigrationHoldsUpNoOtherDaemonWhileItWaitsForARow/an_issue_is_held,_and_its_publication_stays_free
+=== PAUSE TestTheDecisionsMigrationHoldsUpNoOtherDaemonWhileItWaitsForARow/an_issue_is_held,_and_its_publication_stays_free
+=== RUN   TestTheDecisionsMigrationHoldsUpNoOtherDaemonWhileItWaitsForARow/a_publication_is_held,_and_its_issue_is_free_again_within_a_second
+=== PAUSE TestTheDecisionsMigrationHoldsUpNoOtherDaemonWhileItWaitsForARow/a_publication_is_held,_and_its_issue_is_free_again_within_a_second
+=== CONT  TestTheDecisionsMigrationHoldsUpNoOtherDaemonWhileItWaitsForARow/an_issue_is_held,_and_its_publication_stays_free
+=== CONT  TestTheDecisionsMigrationHoldsUpNoOtherDaemonWhileItWaitsForARow/a_publication_is_held,_and_its_issue_is_free_again_within_a_second
+=== NAME  TestTheMigrationRemovesEachRowOfTheDecisionsStepAndSaysHowMany
+    migration_decisions_step_gone_test.go:91: the daemon logged "" over a store with no row of the step, want one warning that says so
+=== NAME  TestTheDecisionsMigrationHoldsUpNoOtherDaemonWhileItWaitsForARow/an_issue_is_held,_and_its_publication_stays_free
+    migration_decisions_step_gone_test.go:142: a write of a row that the other daemon does not hold, beside the waiting migration: ERROR: canceling statement due to lock timeout (SQLSTATE 55P03); want its lock within 50ms
+2027/01/02 04:21:10 WARN legion: a migration raised a warning migration=20270102031700_decisions_step_gone.up.sql warning="removed the design-gate step decisions: 0 design gates, 0 kept approvals, 1 queued publications, 1 pending steps; approved: none"
+--- FAIL: TestTheMigrationRemovesEachRowOfTheDecisionsStepAndSaysHowMany (3.44s)
+2027/01/02 04:21:12 WARN legion: a migration raised a warning migration=20270102031700_decisions_step_gone.up.sql warning="removed the design-gate step decisions: 0 design gates, 0 kept approvals, 1 queued publications, 1 pending steps; approved: none"
+--- FAIL: TestTheDecisionsMigrationHoldsUpNoOtherDaemonWhileItWaitsForARow (0.00s)
+    --- FAIL: TestTheDecisionsMigrationHoldsUpNoOtherDaemonWhileItWaitsForARow/an_issue_is_held,_and_its_publication_stays_free (3.46s)
+    --- PASS: TestTheDecisionsMigrationHoldsUpNoOtherDaemonWhileItWaitsForARow/a_publication_is_held,_and_its_issue_is_free_again_within_a_second (5.49s)
+FAIL
+FAIL	github.com/sjawhar/legion/daemon/internal/store	5.526s
+testing: warning: no tests to run
+PASS
+ok  	github.com/sjawhar/legion/daemon/cmd/legion-store-check	0.044s [no tests to run]
+FAIL
+legion-remote-test: 04:21:15Z +152s the test command exited 1
+legion-remote-test: usage: 104 s, mean 5.23 cores, busiest minute 7.03 cores, memory peak 1.44 GiB (the gVisor sandbox cgroup), PostgreSQL data peak 0.09 GiB of its 8Gi memory-backed volume
+legion-remote-test: 04:21:16Z +153s disk: /work/src 900M, /work/gopath 1.2G, /work/gocache 1.7G, /work/tmp 0, /work/home 97K, /work/cache 0, 
+legion-remote-test: 04:21:38Z +175s go cache: stored gs://theorem-build-io-us-central1/out/legion/gocache/v2/go1.27.5/go-packages-daemon.tar.gz, generation 1798863698351585: 12697 selected entries, 422400187 compressed bytes, in 22 s
+legion-remote-test: 04:21:38Z +175s pod legion-rt-rcr2z-dph9g ends with LEGION_REMOTE_TEST_EXIT=1
+LEGION_REMOTE_TEST_EXIT=1

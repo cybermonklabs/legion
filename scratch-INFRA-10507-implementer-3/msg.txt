@@ -1,0 +1,8 @@
+refactor(daemon): no daemon database holds the old design step decisions (INFRA-10507)
+
+The migration 20270102031700_decisions_step_gone deletes the rows of the step that earlier releases stored, and the nine places that left them out go with it. It takes the issues first and the outbox last, bounds each wait for a lock at 500 ms and tries again, so it holds up no other daemon of the database for long. It raises a warning with its counts, and the daemon now logs each warning that a migration raises.
+
+A record of migration-rollback-check can list the words that its audit looked for. It then holds against a later release while each line of the daemon's Go and SQL files with one of them is the same, so this migration needs no new audit for each release that comes before it lands.
+
+Omp-Session: 01a2d44b-a54a-7858-a89c-0e3837eac146
+Legion-Role: implementer

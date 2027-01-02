@@ -1,0 +1,17 @@
+fix(dispatch): the small findings of the review of the step values (INFRA-10507)
+
+The reviewer's record no longer reads the primary document of an issue when it already holds the
+document that the text stands in.
+
+The name of the removed step moves from the Inbox's SQL to the API, whose two writes are its only
+users. The answers of an issue's design gates and of a superseded approval no longer list the step,
+since no row can hold it.
+
+In the contracts, DocumentRole is a plain type, because nothing parses with its schema, and the view
+of a gated step uses the schema that the other three places use.
+
+A new test shows that a patch of proven_sessions or default_repository keeps the project's gated
+steps in the answer, in the event and in the list.
+
+Omp-Session: 01a2d44b-a54a-7858-a89c-0e3837eac146
+Legion-Role: implementer
