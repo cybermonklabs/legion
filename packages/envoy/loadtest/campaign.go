@@ -7338,7 +7338,12 @@ func (c *campaign) decide(rep *campaignReport, d *campaignDump, dumpStart bool) 
 		if named == "" {
 			if !c.st.Config.DryRun {
 				for _, name := range rep.SecondRuns {
-					add(name, shapeKindSecond, nil)
+					// A second run that a word started can have its verdict first. The report then knows one run of the shape, and the first run still goes on.
+					if !slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
+						return j.Role == campaignRoleShape && j.Dump == d.Index && j.Shape == name && j.Kind.firstSteps() && !j.Decided && j.State != jobLate
+					}) {
+						add(name, shapeKindSecond, nil)
+					}
 				}
 			}
 			for _, cs := range rep.Cases {
