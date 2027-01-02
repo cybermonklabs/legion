@@ -283,7 +283,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	}
 	if readErr == nil && found && slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool {
 		pod := preparedTaskPod(c, l)
-		return pod != nil && (loc.Claim != pod.Claim || loc.Incarnation != pod.Incarnation || !loc.SameLauncherRun(*pod))
+		return pod != nil && (loc.Claim != pod.Claim || loc.Incarnation != pod.Incarnation || loc.Sandbox == nil || *loc.Sandbox != *pod.Sandbox)
 	}) {
 		found = false
 		readErr = fmt.Errorf("the process %s of %s is in a different pod than its prepared start", loc.Incarnation, c.Token)
