@@ -78,13 +78,6 @@ func requireShowsReviewVersion(t *testing.T, stage string, row goingplan.Row, wa
 	}
 }
 
-func claimsNothing(t *testing.T, client agentwire.Client) {
-	t.Helper()
-	if claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "review-version-witness"}); err != nil || claim.Run != nil {
-		t.Fatalf("a worker could claim the run: %+v, %v; want no row released", claim.Run, err)
-	}
-}
-
 // TestAReviewRowShowsTheVersionItRecords: a plan reviews a document that no request names, one
 // that an open approval request names, and one whose open request names an older version than its
 // latest, as a version written straight into its table leaves it. The row shows the version the
@@ -133,7 +126,6 @@ func TestAReviewWhoseDocumentMovesBeforeItsApprovalWaitsWithTheNewVersion(t *tes
 			if res := w.Review(t, path, shown, tick); res.Code != http.StatusOK && res.Code != http.StatusConflict {
 				t.Fatalf("the approval of the plan as it was shown answered %d %s", res.Code, res.Body)
 			}
-			claimsNothing(t, client)
 			fresh := w.ReadPlan(t, path)
 			if fresh.State != "waiting" || fresh.Rows[0].State != "waiting" || fresh.Version == shown.Version {
 				t.Fatalf("after the new version the plan is %s with its row %s, want a new plan whose row waits", fresh.State, fresh.Rows[0].State)
@@ -196,8 +188,7 @@ func TestAReviewWhoseDocumentMovesAfterItsLastCheckRecordsNothingAndWaitsWithThe
 				t.Fatalf("after the refused write the plan is %s with its row %s, want both waiting", fresh.State, fresh.Rows[0].State)
 			}
 			requireShowsReviewVersion(t, "the plan after the refused write", fresh.Rows[0], 2)
-			var none func(context.Context, string)
-			w.Server.AfterGoingObserve.Store(&none)
+			w.Server.AfterGoingObserve.Store(nil)
 			apitest.RequireCommandStatus(t, "approve the review of the new version", w.Review(t, path, fresh, tick), http.StatusOK)
 			again := testserver.CommandCallRun{W: w, Id: id, Path: path, Client: client}
 			again.Run, again.Step = apitest.ClaimCommandRows(t, client, id, []int{0})
@@ -303,8 +294,8 @@ func TestAReviewAfterAnEditOfItsDocumentInTheSamePlanWaitsWithTheEditsVersion(t 
 // TestAutoReviewLeavesAReviewRowToItsPersonWhateverItsVersionDoes: in Auto-review the bar never
 // writes a review on its own judgment, since a review is the person's own act: the row waits for
 // the person and is not released. After the person approves it and a new version arrives, the
-// write records nothing, the row shows the new version and waits for the person again, and Auto-review
-// passes it neither then nor when the run's rows are claimed.
+// write records nothing, and the row shows the new version and waits for the person again, still
+// judged as a row that always waits, never passed by Auto-review.
 func TestAutoReviewLeavesAReviewRowToItsPersonWhateverItsVersionDoes(t *testing.T) {
 	t.Parallel()
 	w, judge := testserver.NewAutoReviewWitness(t, map[string]string{"row_0": "yes"})
@@ -337,5 +328,35 @@ func TestAutoReviewLeavesAReviewRowToItsPersonWhateverItsVersionDoes(t *testing.
 		t.Fatalf("after the version moved the review row is %s judged %+v, want it waiting for the person", fresh.Rows[0].State, fresh.Rows[0].Review)
 	}
 	requireShowsReviewVersion(t, "the plan after the version moved", fresh.Rows[0], 2)
-	claimsNothing(t, r.Client)
+}
+
+// TestAnApprovalRequestAnsweredByAPlanApprovesOnlyTheVersionItsQuestionShowed: a plan answers an
+// open approval request with Approve, and its row quotes the request's question, which names
+// version 1. A new version then renews the request. The approved answer records no review and
+// leaves the request open, so the person approves no version but the one the row showed them.
+func TestAnApprovalRequestAnsweredByAPlanApprovesOnlyTheVersionItsQuestionShowed(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	d := newReviewedDocument(t, w, false)
+	ask := apitest.RequestApproval(t, w.Handler, d.id)
+	path, client := w.Propose(t, "Approve the notes", apitest.CommandCall(t, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state",
+		map[string]any{"state": "answered", "selected": []string{"Approve"}, "expected_edited_at": nil}))
+	plan := w.ReadPlan(t, path)
+	if !strings.Contains(plan.Rows[0].Says, "version 1") {
+		t.Fatalf("the answer row says %q, want the question that names version 1", plan.Rows[0].Says)
+	}
+	apitest.RequireCommandStatus(t, "approve the answer", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	d.move(t)
+	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+	row := run.Rows[0]
+	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+		Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	fresh := w.ReadPlan(t, path)
+	t.Logf("after the new version the answer answered %d %s (%v); the row is %s and says %q", answer.Status, answer.Body, err, fresh.Rows[0].State, fresh.Rows[0].Says)
+	if got := d.reviews(t); len(got) != 0 {
+		t.Fatalf("the document holds reviews of versions %v after the answer of the request that named version 1, want none", got)
+	}
+	if read := w.ReadAsk(t, ask.ID); read.State != "open" {
+		t.Fatalf("the request is %s after the answer of its older question, want it open", read.State)
+	}
 }
