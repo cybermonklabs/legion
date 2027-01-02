@@ -252,7 +252,10 @@ type Config struct {
 	// reads no header, as while BROKER_ROLE_FRONT is off. An unknown or repeated name refuses the
 	// boot naming the setting, so a misspelt family never stays on its list unseen. It is read only
 	// under enforce, and it is temporary: the change that removes the last family's list removes it
-	// and every list decision with it.
+	// and every list decision with it. Under enforce, BROKER_POD_OPERATORS with services on,
+	// BROKER_PANE_REGISTRARS or BROKER_OIDC_ACCOUNTS with exchange on, and
+	// BROKER_VM_EXCHANGE_ACCOUNTS or BROKER_VM_EXCHANGE_JOB_ACCOUNTS with vm on, refuse the boot:
+	// each would still admit beyond the roles (refuseListsBesideTheRoles).
 	//
 	//   - The powers of a caller of the routes BROKER_API_ACCOUNTS gives powers, from its own
 	//     X-Theorem-Roles: introspect (reading a token back), session-serve (the listener's word
@@ -274,11 +277,13 @@ type Config struct {
 	//     are refused.
 	//   - A Kubernetes pod's token exchange, from the subject headers, in place of
 	//     BROKER_EXCHANGE_ACCOUNTS, BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS and
-	//     BROKER_EXCHANGE_ISSUE_CREATE_PODS, none of which is read: read-only gives a token that
-	//     reads as the pod's one service-<name> role; jobs-<project> (jobs-public for the public
-	//     projects) a job's token over those projects; exchange-<project> a token acting for the
-	//     owner Dispatch names of that project, refused while Dispatch cannot say; issue-create
-	//     beside either of the last two lets the token create issues. Roles of two of those kinds,
+	//     BROKER_EXCHANGE_ISSUE_CREATE_PODS, which the trade does not read (a pod's enrollment and
+	//     requests read its entry's projects only as far as its roles covered them, and a daemon's
+	//     delegation reads its entry only to refuse): read-only gives a token that reads as the
+	//     pod's one service-<name> role; jobs-<project> (jobs-public for the public projects) a
+	//     job's token over those projects; exchange-<project> a token acting for the owner Dispatch
+	//     names of that project, refused while Dispatch cannot say; issue-create beside
+	//     exchange-<project> alone, not beside pod-register, lets the token create issues. Roles of two of those kinds,
 	//     or two exchange-<project> roles, are refused, and so is a pod with none unless it is a
 	//     person's pod, which the roster decides. The token's issuer is the issuer whose keys
 	//     verified it, any issuer of BROKER_K8S_OIDC_ISSUER. The session name comes from
@@ -3644,6 +3649,9 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 	cfg.RoleFront = identity.NewRoleFront(front, families...)
+	if err := refuseListsBesideTheRoles(cfg.RoleFront, getenv); err != nil {
+		return Config{}, err
+	}
 	callers, err := parseAPIAccounts("BROKER_API_ACCOUNTS", getenv("BROKER_API_ACCOUNTS"), cfg.Identity)
 	if err != nil {
 		return Config{}, err
@@ -3821,6 +3829,28 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("BROKER_PUBLIC_URL must be an http or https URL, got the scheme %q", publicURL.Scheme)
 	}
 	return cfg, nil
+}
+
+// refuseListsBesideTheRoles refuses, under an enforcing role front, a list that would still admit
+// beyond the roles on a path of a family the roles decide. Each is empty in both production
+// renders, and the PR that removes the lists (B6) deletes it.
+func refuseListsBesideTheRoles(front identity.RoleFront, getenv func(string) string) error {
+	for _, list := range []struct {
+		setting string
+		family  identity.RoleFamily
+		why     string
+	}{
+		{"BROKER_POD_OPERATORS", identity.RoleServices, "a pod account it maps to a person would log in as the service its role names and still act for that person"},
+		{"BROKER_PANE_REGISTRARS", identity.RoleExchange, "a registrar's panes would trade for the person and project of its exchange entry, which no role decides"},
+		{"BROKER_OIDC_ACCOUNTS", identity.RoleExchange, "an OIDC issuer's workload would trade for the project and person this list gives it, which no role decides"},
+		{"BROKER_VM_EXCHANGE_ACCOUNTS", identity.RoleVMs, "a machine's session would name the project and person this list gives its fleet, which no role decides"},
+		{"BROKER_VM_EXCHANGE_JOB_ACCOUNTS", identity.RoleVMs, "a machine's session would name the projects this list gives its fleet, which no role decides"},
+	} {
+		if front.Decides(list.family) && strings.TrimSpace(getenv(list.setting)) != "" {
+			return &rolefront.SettingError{Setting: list.setting, Err: fmt.Errorf("%s must be unset while BROKER_ROLE_FRONT is enforce and BROKER_ROLE_FRONT_FAMILIES gives the %s family to the roles: %s", list.setting, list.family, list.why)}
+		}
+	}
+	return nil
 }
 
 func parseSignInSwitch(value string) (bool, error) {
