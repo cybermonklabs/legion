@@ -23,13 +23,6 @@ func TestPublicConformanceAPI(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Run("good", func(t *testing.T) { clitest.SensitiveConformance(t, good.Binary, c) })
-		t.Run("case-recorder-without-endpoints", func(t *testing.T) {
-			recorder := clitest.NewRecorder(t)
-			plain := c
-			plain.Endpoints, plain.Server, plain.Env = nil, recorder, []string{"FIXTURE_URL=" + recorder.URL()}
-			clitest.SensitiveConformance(t, good.Binary, plain)
-		})
 		mutant := f.mustBuild(t, spec{pkg: "cmd/mutant", x: "main.mutant=first-word"})
 		t.Run("faulty", func(t *testing.T) {
 			f.wantChildFailure(t, childCase{Bin: mutant.Binary, Sensitive: &c}, `its output shows "t0k\"n"`)
@@ -42,18 +35,25 @@ func TestPublicConformanceAPI(t *testing.T) {
 			override.Env = []string{"FIXTURE_URL=http://127.0.0.1:9"}
 			f.wantChildFailure(t, childCase{Bin: good.Binary, Sensitive: &override}, "Case.Env sets FIXTURE_URL", "UNKNOWN")
 		})
+		t.Run("good", func(t *testing.T) { clitest.SensitiveConformance(t, good.Binary, c) })
+		t.Run("case-recorder-without-endpoints", func(t *testing.T) {
+			recorder := clitest.NewRecorder(t)
+			plain := c
+			plain.Endpoints, plain.Server, plain.Env = nil, recorder, []string{"FIXTURE_URL=" + recorder.URL()}
+			clitest.SensitiveConformance(t, good.Binary, plain)
+		})
 	})
 	t.Run("ServerConformance", func(t *testing.T) {
 		server := f.mustBuild(t, spec{pkg: "server/good"})
 		early := f.mustBuild(t, spec{pkg: "server/mutant", x: "main.mutant=early"})
 		c := serverCase()
-		t.Run("good", func(t *testing.T) { clitest.ServerConformance(t, server.Binary, c) })
 		t.Run("faulty", func(t *testing.T) {
 			f.wantChildFailure(t, childCase{Bin: early.Binary, Server: &c}, "--nonsense: made 1 request(s), want none")
 		})
+		t.Run("good", func(t *testing.T) { clitest.ServerConformance(t, server.Binary, c) })
 	})
 	t.Run("ReadBoundaryConformance", func(t *testing.T) {
-		for _, pkg := range []string{"server/good", "cmd/planted"} {
+		for _, pkg := range []string{"cmd/planted", "server/good"} {
 			x := ""
 			if pkg == "cmd/planted" {
 				x = "main.plant=init:etc"

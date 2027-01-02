@@ -50,11 +50,12 @@ type Build struct {
 
 // ReadCall is one call of the program under test. A Terminal call prints help or is refused,
 // and reads nothing beyond its baseline until it exits. Any other call is ordinary: it parses,
-// makes the marker system call of serverentry once, and then opens PostParseFile for reading.
+// makes the marker system call of serverentry once, and then reads PostParseFile.
 // PostParseFile is a file in $HOME, $XDG_CONFIG_HOME, $XDG_CACHE_HOME, $XDG_DATA_HOME,
 // $XDG_STATE_HOME, $XDG_RUNTIME_DIR, $TMPDIR or $PWD, the call's own new directories; a relative
-// path is read from $PWD. Before an ordinary call the harness writes PostParseContent to
-// PostParseFile, so the call's open of it succeeds.
+// path is read from $PWD. Before an ordinary call the harness writes PostParseContent, one or more
+// bytes of printable ASCII, tabs and newlines, to PostParseFile, so the trace shows the bytes that
+// the call reads from it.
 type ReadCall struct {
 	Name             string
 	Args             []string
@@ -68,7 +69,7 @@ type ReadCall struct {
 // pattern of Target's module whose files hold only blank imports of Target.LinkDecidingImports
 // and an empty func main. Env holds other settings, and Endpoints the settings that name what
 // the program contacts; neither may set HOME, an XDG directory, TMPDIR or PWD, which the harness
-// makes new for each call.
+// makes new for each call, nor GLIBC_TUNABLES, which the harness sets.
 type ReadBoundaryCase struct {
 	Target          Build
 	BaselinePackage string
@@ -81,21 +82,22 @@ type ReadBoundaryCase struct {
 // are parsed. It builds BaselinePackage as Target was built and requires the two executables to
 // have the same Go version, build settings (other than vcs), ELF interpreter and shared libraries,
 // and Target's settings to be the declared ones; otherwise it fails with UNKNOWN before it
-// compares a trace. It traces each call and the baseline with strace -f -e trace=%file,%network,
-// with HOME, each XDG directory, TMPDIR and the working directory new and empty but for an
-// ordinary call's PostParseFile, and writes each trace to the test's ArtifactDir. It normalizes
-// only the executable's own path and the cgroup directory below /sys/fs/cgroup. The baseline's
-// calls are the union of three runs in the same network; in an external link, glibc's read-only
-// open of /sys/devices/system/cpu/online, which it makes when a thread other than the main one
-// first allocates, is allowed from such a thread alone and named in the log. A terminal call
-// must exit WantExit, make no call beyond the baseline and no connect anywhere in its trace (a
-// marker is left out, not counted), contact no recorder and leave HOME and the XDG directories
-// empty; it runs again in a new user and network namespace with no route and must exit and
-// print the same. An ordinary call must exit WantExit and make exactly one marker, with nothing
-// beyond the baseline and no connect before it, then open PostParseFile for reading with
-// success and connect to no address but the Endpoints' recorders. A missing strace, user and
-// network namespace, Go command, build or baseline, or a trace that holds no execve of the
-// program, fails with UNKNOWN.
+// compares a trace. It traces each call and the baseline with strace -f -e
+// trace=%file,%network,read,pread64,close, with HOME, each XDG directory, TMPDIR and the working
+// directory new and empty but for an ordinary call's PostParseFile, and writes each trace to the
+// test's ArtifactDir. Each run has GLIBC_TUNABLES=glibc.malloc.arena_max=8, so that in an
+// external link glibc's allocator never reads /sys/devices/system/cpu/online to size its arenas,
+// as it does once it holds more than eight. It compares only the file and network calls, and
+// normalizes only the executable's own path and the cgroup directory below /sys/fs/cgroup.
+// The baseline's calls are the union of three runs in the same network. A terminal call must exit
+// WantExit, make no call beyond the baseline and no connect anywhere in its trace (a marker is
+// left out, not counted), contact no recorder and leave HOME and the XDG directories empty; it
+// runs again in a new user and network namespace with no route and must exit and print the same.
+// An ordinary call must exit WantExit and make exactly one marker, with nothing beyond the
+// baseline and no connect before it; after the marker it must open PostParseFile for reading,
+// read bytes of PostParseContent from that descriptor before it closes it, and connect to no
+// address but the Endpoints' recorders. A missing strace, user and network namespace, Go command,
+// build or baseline, or a trace that holds no execve of the program, fails with UNKNOWN.
 func ReadBoundaryConformance(t *testing.T, c ReadBoundaryCase) {
 	t.Helper()
 	if err := c.validate(); err != nil {
@@ -113,7 +115,7 @@ var linkDeciders = map[string]bool{"net": true, "os/user": true, "plugin": true}
 
 var watchedDirs = []string{"HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"}
 
-var threadReads = map[string]bool{"openat /sys/devices/system/cpu/online": true}
+const allocatorTunables = "GLIBC_TUNABLES=glibc.malloc.arena_max=8"
 
 const (
 	baselineRuns = 3
@@ -200,15 +202,16 @@ func prepareReadBoundary(t *testing.T, c ReadBoundaryCase) *readBoundary {
 		calls := map[string]bool{}
 		for range baselineRuns {
 			run := rb.trace(t, rb.base, nil, rb.newCallEnv(t), noRoute)
+			files := slices.DeleteFunc(slices.Clone(run.records), record.onDescriptor)
 			switch {
 			case run.unknown != "":
 				unknownf("the baseline's trace: %s", run.unknown)
 			case run.exit != 0:
 				unknownf("the baseline exited %d: %s", run.exit, run.stderr)
-			case len(run.records) < 2:
-				unknownf("strace recorded %d calls of the baseline, so it cannot account for the program's runtime", len(run.records))
+			case len(files) < 2:
+				unknownf("strace recorded %d file and network calls of the baseline, so it cannot account for the program's runtime", len(files))
 			}
-			for _, rec := range run.records {
+			for _, rec := range files {
 				calls[rec.String()] = true
 			}
 		}
@@ -254,7 +257,7 @@ func (rb *readBoundary) newCallEnv(t *testing.T) callEnv {
 			unknown(t, err)
 		}
 	}
-	env.vars = []string{"PATH=" + os.Getenv("PATH")}
+	env.vars = []string{"PATH=" + os.Getenv("PATH"), allocatorTunables}
 	for _, name := range slices.Sorted(maps.Keys(env.dirs)) {
 		env.vars = append(env.vars, name+"="+env.dirs[name])
 	}
@@ -282,15 +285,11 @@ type record struct {
 	call, subject, path, address string
 	marker                       bool
 	pid, rest                    string
-	result                       int
+	fd, result                   int
 	returned                     bool
 }
 
 func (r record) String() string { return r.call + " " + r.subject }
-
-func (r record) readOnly() bool {
-	return r.opens() && strings.Contains(r.rest, "O_RDONLY") && !strings.Contains(r.rest, "O_PATH")
-}
 
 func (r record) readOpened() bool {
 	return r.opens() && (strings.Contains(r.rest, "O_RDONLY") || strings.Contains(r.rest, "O_RDWR")) &&
@@ -301,12 +300,24 @@ func (r record) opens() bool {
 	return r.call == "open" || r.call == "openat" || r.call == "openat2"
 }
 
+func (r record) onDescriptor() bool { return descriptorCalls[r.call] }
+
+func (r record) reads() bool { return r.call == "read" || r.call == "pread64" }
+
+func (r record) readData() string {
+	if quoted := quotedArg.FindStringSubmatch(r.rest); quoted != nil {
+		return unescape(quoted[1])
+	}
+	return ""
+}
+
+var descriptorCalls = map[string]bool{"read": true, "pread64": true, "close": true}
+
 type traceRun struct {
 	argv           string
 	exit           int
 	stdout, stderr string
 	records        []record
-	mainPid        string
 	requests       []string
 	connections    int
 	unknown        string
@@ -345,7 +356,7 @@ func (rb *readBoundary) trace(t *testing.T, bin string, args []string, env callE
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 	marks := rb.h.marks()
-	cmd := exec.CommandContext(ctx, rb.strace, slices.Concat([]string{"-f", "-qq", "-e", "trace=%file,%network", "-o", out, "--", bin}, args)...)
+	cmd := exec.CommandContext(ctx, rb.strace, slices.Concat([]string{"-f", "-qq", "-e", "trace=%file,%network,read,pread64,close", "-o", out, "--", bin}, args)...)
 	cmd.Env, cmd.Dir, cmd.WaitDelay = env.vars, env.work, time.Second
 	inOwnGroup(cmd)
 	if err := isolate(cmd, noRoute); err != nil {
@@ -381,7 +392,7 @@ func (rb *readBoundary) trace(t *testing.T, bin string, args []string, env callE
 		return run
 	}
 	execs := 0
-	run.records, execs, run.mainPid = rb.parse(string(data), bin)
+	run.records, execs = rb.parse(string(data), bin)
 	if execs == 0 {
 		run.unknown = fmt.Sprintf("the trace holds no execve of %s", bin)
 	}
@@ -391,9 +402,9 @@ func (rb *readBoundary) trace(t *testing.T, bin string, args []string, env callE
 	return run
 }
 
-func (rb *readBoundary) parse(data, bin string) ([]record, int, string) {
+func (rb *readBoundary) parse(data, bin string) ([]record, int) {
 	var records []record
-	execs, mainPid := 0, ""
+	execs := 0
 	pending := map[string]int{}
 	for line := range strings.Lines(data) {
 		line = strings.TrimSpace(line)
@@ -410,9 +421,18 @@ func (rb *readBoundary) parse(data, bin string) ([]record, int, string) {
 			continue
 		}
 		args, unfinished := strings.CutSuffix(match[3], " <unfinished ...>")
-		rec := record{pid: match[1], call: match[2], rest: args}
+		rec := record{pid: match[1], call: match[2], rest: args, fd: -1}
 		rec.subject, _, _ = strings.Cut(args, ",")
-		if quoted := quotedArg.FindStringSubmatchIndex(args); quoted != nil {
+		quoted := quotedArg.FindStringSubmatchIndex(args)
+		switch {
+		case rec.onDescriptor():
+			if fields := strings.FieldsFunc(args, func(r rune) bool { return r == ',' || r == ')' || r == ' ' }); len(fields) > 0 {
+				rec.subject = fields[0]
+				if fd, err := strconv.Atoi(fields[0]); err == nil {
+					rec.fd = fd
+				}
+			}
+		case quoted != nil:
 			rec.path = unescape(args[quoted[2]:quoted[3]])
 			rec.subject = rec.path
 			rec.rest = args[quoted[1]:]
@@ -425,9 +445,6 @@ func (rb *readBoundary) parse(data, bin string) ([]record, int, string) {
 			rec.marker = true
 		case rec.call == "execve" && rec.path == bin:
 			execs++
-			if mainPid == "" {
-				mainPid = rec.pid
-			}
 		}
 		if unfinished {
 			pending[rec.pid] = len(records)
@@ -437,7 +454,7 @@ func (rb *readBoundary) parse(data, bin string) ([]record, int, string) {
 		rec.subject = rb.normalize(rec.subject)
 		records = append(records, rec)
 	}
-	return records, execs, mainPid
+	return records, execs
 }
 
 func returned(rest string) (int, bool) {
@@ -485,6 +502,9 @@ func (rb *readBoundary) check(t *testing.T, call ReadCall) {
 	env := rb.newCallEnv(t)
 	if !call.Terminal {
 		file := env.expand(call.PostParseFile)
+		if !env.holds(file) {
+			t.Fatalf("%s: %s is not a file in one of the call's new directories, so the harness does not write it: UNKNOWN", rb.h.display(call.Args), file)
+		}
 		err := os.MkdirAll(filepath.Dir(file), 0o700)
 		if err == nil {
 			err = os.WriteFile(file, []byte(call.PostParseContent), 0o600)
@@ -543,15 +563,13 @@ func (rb *readBoundary) judge(t *testing.T, call ReadCall, run traceRun, env cal
 	if call.Terminal {
 		span = "before it exited"
 	}
-	var extra, allowed, connects []string
+	var extra, connects []string
 	for _, rec := range before {
 		switch {
-		case rec.marker:
+		case rec.marker, rec.onDescriptor():
 		case rec.call == "connect":
 			connects = append(connects, rec.String())
 		case rb.baselines[noRoute][rec.String()]:
-		case rb.c.Target.LinkMode == "external" && threadReads[rec.String()] && rec.readOnly() && rec.pid != "" && rec.pid != run.mainPid:
-			allowed = append(allowed, rec.String()+" by thread "+rec.pid)
 		default:
 			extra = append(extra, rec.String())
 		}
@@ -561,9 +579,6 @@ func (rb *readBoundary) judge(t *testing.T, call ReadCall, run traceRun, env cal
 	}
 	if len(connects) > 0 {
 		t.Errorf("%s %s, connected: %s", where, span, strings.Join(connects, "; "))
-	}
-	if len(allowed) > 0 {
-		t.Logf("%s %s, allowed glibc's read-only open when a thread other than the main one first allocates: %s", where, span, strings.Join(allowed, "; "))
 	}
 	if call.Terminal {
 		if len(run.requests) > 0 || run.connections > 0 {
@@ -576,17 +591,24 @@ func (rb *readBoundary) judge(t *testing.T, call ReadCall, run traceRun, env cal
 		}
 	} else if len(markers) == 1 {
 		want, read := env.expand(call.PostParseFile), false
+		open := map[int]bool{}
 		var stray []string
 		for _, rec := range after {
-			if rec.path != "" && env.resolve(rec.path) == want && rec.readOpened() {
-				read = true
+			switch {
+			case rec.path != "" && env.resolve(rec.path) == want && rec.readOpened():
+				open[rec.result] = true
+			case rec.call == "close":
+				delete(open, rec.fd)
+			case rec.reads() && open[rec.fd] && rec.returned && rec.result > 0:
+				data := rec.readData()
+				read = read || data != "" && strings.Contains(call.PostParseContent, data)
 			}
 			if rec.call == "connect" && !rb.inventory[rec.address] {
 				stray = append(stray, rec.address)
 			}
 		}
 		if !read {
-			t.Errorf("%s made no open of %s for reading that succeeded after the marker, so the trace is not shown to see the command's reads", where, want)
+			t.Errorf("%s read no bytes of %s after the marker (an open for reading that succeeded, then a read of that descriptor that returned bytes of PostParseContent before its close), so the trace is not shown to see the command's reads", where, want)
 		}
 		if len(stray) > 0 {
 			t.Errorf("%s after the marker, connected to an address that no Endpoint's recorder holds: %s", where, strings.Join(stray, "; "))
@@ -616,8 +638,12 @@ func (c ReadBoundaryCase) validate() error {
 	}
 	owned := append(slices.Clone(watchedDirs), "TMPDIR", "PWD")
 	for _, entry := range c.Env {
-		if name, _, _ := strings.Cut(entry, "="); slices.Contains(owned, name) {
+		name, _, _ := strings.Cut(entry, "=")
+		switch {
+		case slices.Contains(owned, name):
 			return fmt.Errorf("ReadBoundaryCase.Env sets %s, which the harness makes new and empty for each call and checks", name)
+		case name == "GLIBC_TUNABLES":
+			return fmt.Errorf("ReadBoundaryCase.Env sets GLIBC_TUNABLES, which the harness sets to %s", strings.TrimPrefix(allocatorTunables, "GLIBC_TUNABLES="))
 		}
 	}
 	for _, e := range c.Endpoints {
@@ -638,7 +664,7 @@ func (c ReadBoundaryCase) validate() error {
 		switch {
 		case call.Name == "" || names[call.Name]:
 			return fmt.Errorf("the call %q has no name of its own", call.Name)
-		case call.Terminal && call.PostParseFile != "":
+		case call.Terminal && (call.PostParseFile != "" || call.PostParseContent != ""):
 			return fmt.Errorf("the terminal call %s names a file it reads after parsing", call.Name)
 		case !call.Terminal && call.PostParseFile == "":
 			return fmt.Errorf("the ordinary call %s names no file it reads after parsing, so the trace is not shown to see its reads", call.Name)
@@ -646,6 +672,8 @@ func (c ReadBoundaryCase) validate() error {
 			return fmt.Errorf("the call %s names a variable in %q that is not one of the call's directories", call.Name, call.PostParseFile)
 		case !call.Terminal && !inCallDir(call.PostParseFile):
 			return fmt.Errorf("the call %s reads %q, which is not a file in one of the call's new directories, so the harness cannot write it before the call", call.Name, call.PostParseFile)
+		case !call.Terminal && !traceable(call.PostParseContent):
+			return fmt.Errorf("the call %s has PostParseContent %q, which is not one or more bytes of printable ASCII, tabs and newlines, so the trace cannot show the bytes it reads", call.Name, call.PostParseContent)
 		}
 		names[call.Name] = true
 		switch {
@@ -666,14 +694,37 @@ func (c ReadBoundaryCase) validate() error {
 }
 
 func inCallDir(file string) bool {
-	const root = "/clitest-call/"
+	const root = "\x00call/"
+	if strings.ContainsRune(file, 0) {
+		return false
+	}
 	expanded := os.Expand(file, func(name string) string { return root + name })
-	if !filepath.IsAbs(expanded) {
+	switch {
+	case strings.HasPrefix(expanded, root):
+	case filepath.IsAbs(expanded):
+		return false
+	default:
 		expanded = root + "PWD/" + expanded
 	}
 	rel, inRoot := strings.CutPrefix(filepath.Clean(expanded), root)
 	dir, rest, _ := strings.Cut(rel, "/")
 	return inRoot && rest != "" && (dir == "PWD" || dir == "TMPDIR" || slices.Contains(watchedDirs, dir))
+}
+
+func traceable(content string) bool {
+	return content != "" && !strings.ContainsFunc(content, func(r rune) bool {
+		return r != '\t' && r != '\n' && (r < ' ' || r > '~')
+	})
+}
+
+func (e callEnv) holds(file string) bool {
+	for _, dir := range append(slices.Collect(maps.Values(e.dirs)), e.work) {
+		rel, err := filepath.Rel(dir, file)
+		if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (b Build) cgo() string {

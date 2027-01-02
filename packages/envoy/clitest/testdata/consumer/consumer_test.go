@@ -98,8 +98,8 @@ func run(t *testing.T, name string, e entry) {
 func TestConsumer(t *testing.T) {
 	entries := fixtures(t)
 	for _, name := range []string{
-		"sensitive-good", "sensitive-faulty", "sensitive-case-recorder", "sensitive-endpoints-and-case-server", "sensitive-env-names-an-endpoint",
-		"server-good", "server-faulty", "read-boundary-good", "read-boundary-faulty",
+		"sensitive-faulty", "sensitive-endpoints-and-case-server", "sensitive-env-names-an-endpoint", "sensitive-good", "sensitive-case-recorder",
+		"server-faulty", "server-good", "read-boundary-faulty", "read-boundary-good",
 	} {
 		e := entries[name]
 		t.Run(name, func(t *testing.T) {

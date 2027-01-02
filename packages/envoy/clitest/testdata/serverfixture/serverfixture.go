@@ -1,7 +1,8 @@
 // Package serverfixture is the server of the clitest server fixtures: fixture-server, a
 // serverentry program that takes the options -poll and -label. When it starts, it reads its
 // settings file and contacts once each endpoint that FIXTURE_DATABASE_URL (a URL) and
-// FIXTURE_SOCKET (a Unix socket's path) name, then exits 0. It imports no cobra.
+// FIXTURE_SOCKET (a Unix socket's path) name, with a GET of /start?label=LABEL&poll=POLL that
+// names the options it parsed, then exits 0. It imports no cobra.
 package serverfixture
 
 import (
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -22,18 +24,18 @@ import (
 func New() (serverentry.Server, func() int) {
 	options := flag.NewFlagSet("fixture-server", flag.ContinueOnError)
 	poll := options.Duration("poll", time.Second, "how often the server polls its database")
-	options.String("label", "fixture", "the server's `label` in its log")
+	label := options.String("label", "fixture", "the server's `label` in its log")
 	server := serverentry.Server{
 		Name:            "fixture-server",
 		Serves:          "the clitest fixture's database",
 		SettingsCommand: "fixture-server-settings check",
 		Options:         options,
 	}
-	return server, func() int { return Start(*poll) }
+	return server, func() int { return Start(*poll, *label) }
 }
 
-// Start reads the settings file and contacts each endpoint once.
-func Start(poll time.Duration) int {
+// Start reads the settings file and contacts each endpoint once with the options it was given.
+func Start(poll time.Duration, label string) int {
 	settings := filepath.Join(serverentry.Getenv("XDG_CONFIG_HOME"), "fixture-server", "settings.json")
 	if _, err := os.ReadFile(settings); err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(os.Stderr, "fixture-server: %v\n", err)
@@ -42,12 +44,13 @@ func Start(poll time.Duration) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	contacted := 0
+	start := url.Values{"label": {label}, "poll": {poll.String()}}
 	for _, endpoint := range []struct{ variable, network string }{{"FIXTURE_DATABASE_URL", "tcp"}, {"FIXTURE_SOCKET", "unix"}} {
 		value := serverentry.Getenv(endpoint.variable)
 		if value == "" {
 			continue
 		}
-		if err := Contact(ctx, endpoint.network, value); err != nil {
+		if err := contact(ctx, endpoint.network, value, start.Encode()); err != nil {
 			fmt.Fprintf(os.Stderr, "fixture-server: %s: %v\n", endpoint.variable, err)
 			return 1
 		}
@@ -57,18 +60,26 @@ func Start(poll time.Duration) int {
 	return 0
 }
 
-// Contact makes one GET request to the URL value over TCP, or over the Unix socket at value.
+// Contact makes one GET request of /start to the URL value over TCP, or over the Unix socket at
+// value.
 func Contact(ctx context.Context, network, value string) error {
-	url := value + "/start"
+	return contact(ctx, network, value, "")
+}
+
+func contact(ctx context.Context, network, value, query string) error {
+	target := value + "/start"
 	transport := &http.Transport{DisableKeepAlives: true}
 	if network == "unix" {
-		url = "http://fixture-server/start"
+		target = "http://fixture-server/start"
 		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var dialer net.Dialer
 			return dialer.DialContext(ctx, "unix", value)
 		}
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if query != "" {
+		target += "?" + query
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return err
 	}

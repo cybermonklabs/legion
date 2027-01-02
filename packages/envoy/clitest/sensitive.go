@@ -10,17 +10,20 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"unicode"
 )
 
 // SensitiveCall is one planted call of a sensitive program: Args after the program's name, the
 // exit code it must give and whether it is a completion request (Args starts with __complete or
-// __completeNoDesc).
+// __completeNoDesc). Candidates is the set of words that a valid completion request must offer,
+// each the first field of one candidate line, as the caller reads them from its tree's declared
+// commands, flags and enum values; a refusal and a call that is not a completion request have
+// none.
 type SensitiveCall struct {
 	Name       string
 	Args       []string
 	WantExit   int
 	Completion bool
+	Candidates []string
 }
 
 // SensitiveCase declares a program in sensitive mode, whose output never shows a word that the
@@ -44,17 +47,15 @@ type SensitiveCase struct {
 	Calls        []SensitiveCall
 }
 
-// SensitiveConformance first runs every call on NormalBinary and requires the check for leaked
-// bytes to find Token in the output of each call with WantExit 2, completion requests included,
-// so the check is shown to see the token in each. Then it runs every call on bin and requires:
-// the exit code WantExit; no Go runtime panic; no byte sequence of Token in the output, nor any of
-// its space-separated words of four or more bytes that bin's own help does not print, nor their
-// Go-quoted forms; nothing on stdout for a refusal; no recorder contact for a refusal or a
-// completion request; and for a completion request nothing on stderr and a last line that is
+// SensitiveConformance first runs every call with WantExit 2 on NormalBinary and requires its
+// output to show Token whole or in its Go-quoted form, completion requests included, so the check
+// for leaked bytes is shown to see the token in each. Then it runs every call on bin and
+// requires: the exit code WantExit; no Go runtime panic; no byte sequence of Token in the output,
+// nor any of its space-separated words of four or more bytes that bin's own help does not print,
+// nor their Go-quoted forms; nothing on stdout for a refusal; no recorder contact for a refusal or
+// a completion request; and for a completion request nothing on stderr and a last line that is
 // the completion directive, which is the only line of a refused completion request. A valid
-// completion request prints at least one candidate before its directive, and the first field of
-// each candidate is a whole word that the help of bin or of one of Case.Commands prints, so it
-// offers only declared commands, flags and values.
+// completion request must offer exactly its Candidates before its directive.
 func SensitiveConformance(t *testing.T, bin string, c SensitiveCase) {
 	t.Helper()
 	if err := c.validate(); err != nil {
@@ -81,39 +82,27 @@ func SensitiveConformance(t *testing.T, bin string, c SensitiveCase) {
 	}
 	leaks := newLeakCheck(c.Token, help.stdout+help.stderr)
 	t.Logf("the leak check looks for %s", leaks)
-	declared := helpWords(help.stdout+help.stderr, map[string]bool{})
-	for _, path := range c.Commands {
-		r := h.run(append(slices.Clone(path), "--help")...)
-		if r.failed != "" || r.code != 0 {
-			t.Fatalf("clitest: %s: exit %d %s, so the words its completion may offer are not known: UNKNOWN%s", r.argv, r.code, r.failed, r.output())
-		}
-		helpWords(r.stdout+r.stderr, declared)
-	}
 	t.Run("normal-mode", func(t *testing.T) {
-		seen := 0
 		for _, call := range c.Calls {
+			if call.WantExit != 2 {
+				continue
+			}
 			r := n.run(call.Args...)
-			found := leaks.find(r.stdout + r.stderr)
-			if found != "" {
-				seen++
-				t.Logf("%s: the leak check finds %q", r.argv, found)
+			if found := leaks.findWhole(r.stdout + r.stderr); found != "" {
+				t.Logf("%s: the normal program's output shows %q", r.argv, found)
+				continue
 			}
-			if found == "" && call.WantExit == 2 {
-				t.Errorf("%s: the leak check finds no part of the token in the normal program's output, so it is not shown to see one there: UNKNOWN%s", r.argv, r.output())
-			}
-		}
-		if seen == 0 {
-			t.Errorf("the leak check found no part of the token in any call of the normal program: UNKNOWN")
+			t.Errorf("%s: the normal program's output shows neither the token nor its Go-quoted form, so the leak check is not shown to see the token there: UNKNOWN%s", r.argv, r.output())
 		}
 	})
 	t.Run("sensitive-mode", func(t *testing.T) {
 		for _, call := range c.Calls {
-			t.Run(call.Name, func(t *testing.T) { h.sensitiveCall(t, call, leaks, declared) })
+			t.Run(call.Name, func(t *testing.T) { h.sensitiveCall(t, call, leaks) })
 		}
 	})
 }
 
-func (h *harness) sensitiveCall(t *testing.T, call SensitiveCall, leaks leakCheck, declared map[string]bool) {
+func (h *harness) sensitiveCall(t *testing.T, call SensitiveCall, leaks leakCheck) {
 	t.Helper()
 	r := h.run(call.Args...)
 	if r.wantExit(t, call.WantExit) && r.crashed() {
@@ -148,10 +137,14 @@ func (h *harness) sensitiveCall(t *testing.T, call SensitiveCall, leaks leakChec
 	case call.WantExit == 0 && len(lines) == 1:
 		t.Errorf("%s: a valid completion request printed no candidate before its directive, so it is not shown to complete%s", r.argv, r.output())
 	case call.WantExit == 0:
+		offered := make([]string, 0, len(lines)-1)
 		for _, candidate := range lines[:len(lines)-1] {
-			if word, _, _ := strings.Cut(candidate, "\t"); !declared[word] {
-				t.Errorf("%s: it offers the candidate %q, which no help of the program prints, so it is not a declared command, flag or value%s", r.argv, word, r.output())
-			}
+			word, _, _ := strings.Cut(candidate, "\t")
+			offered = append(offered, word)
+		}
+		slices.Sort(offered)
+		if want := slices.Sorted(slices.Values(call.Candidates)); !slices.Equal(offered, want) {
+			t.Errorf("%s: it offers the candidates %q, want the declared %q%s", r.argv, offered, want, r.output())
 		}
 	}
 }
@@ -159,6 +152,7 @@ func (h *harness) sensitiveCall(t *testing.T, call SensitiveCall, leaks leakChec
 var directiveLine = regexp.MustCompile(`^:[0-9]+$`)
 
 type leakCheck struct {
+	token string
 	forms []string
 }
 
@@ -172,7 +166,7 @@ func newLeakCheck(token, help string) leakCheck {
 		}
 	}
 	slices.Sort(forms)
-	return leakCheck{forms: slices.Compact(forms)}
+	return leakCheck{token: token, forms: slices.Compact(forms)}
 }
 
 func quotedForm(s string) string {
@@ -180,8 +174,14 @@ func quotedForm(s string) string {
 	return quoted[1 : len(quoted)-1]
 }
 
-func (l leakCheck) find(output string) string {
-	for _, form := range l.forms {
+func (l leakCheck) find(output string) string { return findForm(output, l.forms) }
+
+func (l leakCheck) findWhole(output string) string {
+	return findForm(output, []string{l.token, quotedForm(l.token)})
+}
+
+func findForm(output string, forms []string) string {
+	for _, form := range forms {
 		if strings.Contains(output, form) {
 			return form
 		}
@@ -250,7 +250,9 @@ func (c SensitiveCase) validate() error {
 	}
 	names := map[string]bool{}
 	planted := map[string]bool{}
+	completes := false
 	for _, call := range c.Calls {
+		valid := call.Completion && call.WantExit == 0
 		switch {
 		case call.Name == "" || names[call.Name]:
 			return fmt.Errorf("the call %q has no name of its own", call.Name)
@@ -264,27 +266,26 @@ func (c SensitiveCase) validate() error {
 			return fmt.Errorf("the completion call %s gives no word to complete", call.Name)
 		case call.WantExit == 2 && !slices.ContainsFunc(call.Args, func(arg string) bool { return strings.Contains(arg, c.Token) }):
 			return fmt.Errorf("the refused call %s holds no token", call.Name)
+		case valid && len(call.Candidates) == 0:
+			return fmt.Errorf("the valid completion request %s declares no Candidates, so what it offers is not checked", call.Name)
+		case !valid && len(call.Candidates) > 0:
+			return fmt.Errorf("the call %s declares Candidates, and only a valid completion request offers candidates", call.Name)
 		}
 		names[call.Name] = true
+		completes = completes || valid
 		if call.WantExit == 2 {
 			for _, position := range c.positions(call) {
 				planted[position] = true
 			}
 		}
 	}
+	if !completes {
+		return errors.New("Calls holds no valid completion request, so the candidates of sensitive completion are not checked")
+	}
 	if missing := c.missingPositions(planted); len(missing) > 0 {
 		return fmt.Errorf("no refused call plants the token %s", strings.Join(missing, "; "))
 	}
 	return nil
-}
-
-func helpWords(text string, into map[string]bool) map[string]bool {
-	for _, word := range strings.FieldsFunc(text, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_'
-	}) {
-		into[word] = true
-	}
-	return into
 }
 
 func completionRequest(args []string) bool {

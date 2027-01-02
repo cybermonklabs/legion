@@ -292,6 +292,16 @@ func (c catalogue) isGroup(path []string) bool {
 	})
 }
 
+func (c catalogue) children(path []string) []string {
+	var names []string
+	for _, other := range c.visible {
+		if len(other) == len(path)+1 && slices.Equal(other[:len(path)], path) {
+			names = append(names, other[len(path)])
+		}
+	}
+	return names
+}
+
 func with(path []string, more ...string) []string { return slices.Concat(path, more) }
 
 func commandEndpoints() []clitest.Endpoint {
@@ -356,9 +366,10 @@ func (f *fixtures) sensitiveCase(bin, normal string) (clitest.SensitiveCase, err
 	}
 	calls = append(calls,
 		clitest.SensitiveCall{Name: "word-as-data", Args: with(oneWord, token)},
-		clitest.SensitiveCall{Name: "complete-root", Args: []string{"__complete", ""}, Completion: true},
-		clitest.SensitiveCall{Name: "complete-nodesc-group", Args: slices.Concat([]string{"__completeNoDesc"}, groups[0], []string{""}), Completion: true},
-		clitest.SensitiveCall{Name: "complete-enum", Args: slices.Concat([]string{"__complete"}, leaf, []string{"--format", ""}), Completion: true},
+		clitest.SensitiveCall{Name: "complete-root", Args: []string{"__complete", ""}, Completion: true, Candidates: with(c.children(nil), "completion")},
+		clitest.SensitiveCall{Name: "complete-nodesc-group", Args: slices.Concat([]string{"__completeNoDesc"}, groups[0], []string{""}), Completion: true, Candidates: c.children(groups[0])},
+		clitest.SensitiveCall{Name: "complete-enum", Args: slices.Concat([]string{"__complete"}, leaf, []string{"--format", ""}), Completion: true, Candidates: []string{"text", "json"}},
+		clitest.SensitiveCall{Name: "complete-flags", Args: slices.Concat([]string{"__complete"}, leaf, []string{"--"}), Completion: true, Candidates: []string{"--format", "--help", "--quiet", "--verbose"}},
 	)
 	return clitest.SensitiveCase{
 		Case:         clitest.Case{Commands: c.visible, Hidden: c.hidden},
@@ -695,7 +706,41 @@ func TestFixtureServerEntry(t *testing.T) {
 	f := newFixtures(t)
 	good := f.mustBuild(t, spec{pkg: "server/good"})
 	t.Run("faults", func(t *testing.T) { f.scripts(t, "server") })
+	t.Run("start-faults", func(t *testing.T) {
+		for mutant, want := range map[string]string{
+			"double-start":    `made the requests ["GET /start?label=clitest&poll=1s" "GET /start?label=clitest&poll=1s"]`,
+			"default-options": `made the requests ["GET /start?label=fixture&poll=1s"]`,
+		} {
+			t.Run(mutant, func(t *testing.T) {
+				b := f.mustBuild(t, spec{pkg: "server/mutant", x: "main.mutant=" + mutant})
+				if err := f.startsOnce(t, b.Binary); err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("the start check of the %s server gave %v, want an error that says it %s", mutant, err, want)
+				}
+			})
+		}
+	})
 	t.Run("good", func(t *testing.T) { clitest.ServerConformance(t, good.Binary, serverCase()) })
+	t.Run("starts-once", func(t *testing.T) {
+		if err := f.startsOnce(t, good.Binary); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func (f *fixtures) startsOnce(t *testing.T, bin string) error {
+	recorder := clitest.NewRecorder(t)
+	options := serverCase().ValidOptions
+	cmd := exec.CommandContext(f.ctx, bin, options...)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "XDG_CONFIG_HOME=" + t.TempDir(), "FIXTURE_DATABASE_URL=" + recorder.URL()}
+	argv := bin + " " + strings.Join(options, " ")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %v\n%s", argv, err, out)
+	}
+	want := []string{"GET /start?label=clitest&poll=1s"}
+	if got := recorder.Requests(); !slices.Equal(got, want) {
+		return fmt.Errorf("%s made the requests %q, want one start with the options it parsed, %q", argv, got, want)
+	}
+	return nil
 }
 
 func TestFixtureReadBoundaryStatic(t *testing.T) { goodReadBoundaries(t, "static") }

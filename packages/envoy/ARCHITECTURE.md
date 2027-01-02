@@ -5045,6 +5045,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - `clitest`, at this module's root, checks a command-line program against the CLI contract from a Go test: `Conformance` for a command tree, `SensitiveConformance` for a program in sensitive mode, `ServerConformance` for a server on `serverentry`, and `ReadBoundaryConformance`, which traces a program with strace on Linux and fails when it reads a file or opens a connection before its arguments are parsed.
   A host that cannot prove conformance, such as one with no strace, fails the test with UNKNOWN.
+  Each traced run has `GLIBC_TUNABLES=glibc.malloc.arena_max=8`.
+  Without it, glibc's allocator in an external link reads `/sys/devices/system/cpu/online` once it holds more than eight arenas, at a time that the runtime's threads decide, so a program and its empty-main baseline could differ by that read.
   Its fixture programs under `testdata` import cobra and pflag, and `go mod tidy` reads no package under `testdata`, so the test file `fixture_modules_test.go` imports both and keeps them in this module's requirements; no build of the package itself links them.
   Bazel builds strace from pinned source (`//bazel/tools:strace`) and gives it to the test as `LEGION_STRACE`.
 

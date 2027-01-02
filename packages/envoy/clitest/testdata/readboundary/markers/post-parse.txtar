@@ -1,14 +1,20 @@
-# An ordinary call must open the file it names for reading, with success, after the marker. The
-# harness writes the file before the call, and the terminal calls, which do not read it, pass.
+# An ordinary call must read the file it names after the marker: an open for reading that
+# succeeds, then a read of that descriptor that returns bytes the harness wrote. The harness
+# writes the file before the call, and the terminal calls, which do not read it, pass.
 
 # A lookup of the file that does not open it fails each valid ordinary call.
 ! conformance read-boundary cmd/planted -x main.plant=post-parse-stat:home
-stdout 'secret list made no open of [^ ]*/xdg_config_home/fixture/settings\.json for reading that succeeded after the marker'
-stdout 'remote ping made no open of [^ ]*/xdg_config_home/fixture/settings\.json for reading that succeeded after the marker'
+stdout 'secret list read no bytes of [^ ]*/xdg_config_home/fixture/settings\.json after the marker'
+stdout 'remote ping read no bytes of [^ ]*/xdg_config_home/fixture/settings\.json after the marker'
 ! stdout 'made calls beyond the baseline'
 
 # An open of the file that fails, since the call removed the file first, fails each valid
 # ordinary call.
 ! conformance read-boundary cmd/planted -x main.plant=post-parse-missing:home
-stdout 'secret put NAME --value v made no open of [^ ]*/xdg_config_home/fixture/settings\.json for reading that succeeded after the marker'
+stdout 'secret put NAME --value v read no bytes of [^ ]*/xdg_config_home/fixture/settings\.json after the marker'
+! stdout 'made calls beyond the baseline'
+
+# An open of the file that succeeds and is closed with no read fails each valid ordinary call.
+! conformance read-boundary cmd/planted -x main.plant=post-parse-unread:home
+stdout 'secret list read no bytes of [^ ]*/xdg_config_home/fixture/settings\.json after the marker'
 ! stdout 'made calls beyond the baseline'

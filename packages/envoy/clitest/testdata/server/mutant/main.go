@@ -2,7 +2,8 @@
 // -ldflags=-X main.mutant=NAME. early reads FIXTURE_DATABASE_URL and contacts it before the entry
 // parses anything. loose starts whatever the words are. help-word answers help, -h, --help and
 // --version followed by a word as if the word were not there. accessor-init reads
-// FIXTURE_DATABASE_URL through serverentry's accessor in init.
+// FIXTURE_DATABASE_URL through serverentry's accessor in init. double-start starts twice, and
+// default-options starts with the options' default values, not the parsed ones.
 package main
 
 import (
@@ -42,6 +43,14 @@ func main() {
 			args = args[:1]
 		}
 	case "accessor-init":
+	case "double-start":
+		first := start
+		start = func() int {
+			first()
+			return first()
+		}
+	case "default-options":
+		start = func() int { return serverfixture.Start(time.Second, "fixture") }
 	default:
 		fmt.Fprintf(os.Stderr, "mutant: the link chose no mutant (%q)\n", mutant)
 		os.Exit(1)

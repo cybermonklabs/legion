@@ -8,8 +8,8 @@
 // serverentry's accessor in init.
 // duplicate-marker makes the marker system call a second time after parsing ends. stray-connect
 // connects to 127.0.0.1:9 when remote ping runs. post-parse-stat looks up the settings file after
-// parsing ends and does not open it, and post-parse-missing removes it and then reads it, so its
-// open fails.
+// parsing ends and does not open it, post-parse-missing removes it and then reads it, so its open
+// fails, and post-parse-unread opens it and closes it without a read.
 //
 // LOCATION is home ($HOME/.clitest-fixture), xdg ($XDG_CONFIG_HOME/clitest-fixture/config), etc
 // (/etc/clitest-fixture.conf) or cwd (clitest-fixture.conf in the working directory).
@@ -81,6 +81,14 @@ func main() {
 		hooks.Settings = func(file string) ([]byte, error) {
 			_ = os.Remove(file)
 			return os.ReadFile(file)
+		}
+	case "post-parse-unread":
+		hooks.Settings = func(file string) ([]byte, error) {
+			f, err := os.Open(file)
+			if err != nil {
+				return nil, err
+			}
+			return nil, f.Close()
 		}
 	default:
 		fmt.Fprintf(os.Stderr, "planted: the link chose no site (%q)\n", plant)

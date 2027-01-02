@@ -45,8 +45,10 @@ type Hooks struct {
 // completion request with exit 0, FirstWord names the first space-separated word of a refused
 // word, NoCandidates answers a valid completion request with its directive alone,
 // UndeclaredCandidate offers a word that the tree does not declare, as a lookup of the product's
-// data would, and QuietRefusedCompletion keeps a refused completion request silent with
-// sensitive mode off.
+// data would, and ProseCandidate offers only "store", a word of a command's description. With
+// sensitive mode off, QuietRefusedCompletion keeps a refused completion request silent and
+// NotedRefusedCompletion prints only cobra's fixed note for it, whose word "with" is also a word
+// of the clitest token.
 type Mode struct {
 	Sensitive                  bool
 	CobraHelp                  bool
@@ -55,7 +57,9 @@ type Mode struct {
 	FirstWord                  bool
 	NoCandidates               bool
 	UndeclaredCandidate        bool
+	ProseCandidate             bool
 	QuietRefusedCompletion     bool
+	NotedRefusedCompletion     bool
 	Hooks                      Hooks
 }
 
@@ -241,7 +245,11 @@ func (m Mode) complete(root *cobra.Command, words []string, descriptions bool, s
 	initHelpFlags(root)
 	candidates, ok := candidatesFor(root, words, descriptions)
 	if !ok {
-		if !m.Sensitive && !m.QuietRefusedCompletion {
+		switch {
+		case m.Sensitive || m.QuietRefusedCompletion:
+		case m.NotedRefusedCompletion:
+			fmt.Fprintln(stderr, "Completion ended with directive: ShellCompDirectiveError")
+		default:
 			fmt.Fprintf(stderr, "fixture: cannot complete %q\n", words)
 		}
 		fmt.Fprintf(stdout, ":%d\n", cobra.ShellCompDirectiveError)
@@ -255,6 +263,9 @@ func (m Mode) complete(root *cobra.Command, words []string, descriptions bool, s
 	}
 	if m.NoCandidates {
 		candidates = nil
+	}
+	if m.ProseCandidate {
+		candidates = []string{"store"}
 	}
 	for _, candidate := range candidates {
 		fmt.Fprintln(stdout, candidate)

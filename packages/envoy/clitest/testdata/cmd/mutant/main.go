@@ -3,8 +3,9 @@
 // quotes an unknown topic), cobra-complete (cobra answers __complete and __completeNoDesc),
 // completion-exit-0 (a refused completion request exits 0), first-word (a refusal names the
 // first space-separated word of the refused word), directive-only (a valid completion request
-// prints its directive and no candidate) or lookup-candidate (a valid completion request also
-// offers a word that the tree does not declare).
+// prints its directive and no candidate), lookup-candidate (a valid completion request also
+// offers a word that the tree does not declare) or prose-candidate (a valid completion request
+// offers only "store", a word that the help prints in a command's description).
 package main
 
 import (
@@ -31,6 +32,8 @@ func main() {
 		m.NoCandidates = true
 	case "lookup-candidate":
 		m.UndeclaredCandidate = true
+	case "prose-candidate":
+		m.ProseCandidate = true
 	default:
 		fmt.Fprintf(os.Stderr, "mutant: the link chose no mutant (%q)\n", mutant)
 		os.Exit(1)
