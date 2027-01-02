@@ -135,7 +135,7 @@ func TestIssueListAdvancesFilterUsesTheSnapshotsMembership(t *testing.T) {
 			if page := apitest.DecodeBody[issuePageAtCut](t, first); !slices.Equal(page.keys(), []string{issue.Key}) {
 				t.Fatalf("GET %s must match %s for a full member, got %s", target, issue.Key, first.Body.String())
 			}
-			response := probe.get(t, handler, target, func() { testserver.SeedMember(t, database, deps, "bob", "limited", "OPEN") })
+			response := probe.get(t, handler, target, func() { testserver.SeedMember(t, database, deps, "bob", "restricted", "OPEN") })
 			apitest.WantStatus(t, target, response, http.StatusOK)
 			if page := apitest.DecodeBody[issuePageAtCut](t, response); len(page.Items) != 0 || page.Total != 0 {
 				t.Fatalf("GET %s disclosed a match for advances=any after the membership changed: %s", target, response.Body.String())
@@ -271,7 +271,7 @@ func TestChangedIssueListUsesNewlyVisibleAdvancesBeforeItReturnsACursor(t *testi
 		issue := apitest.AsOfIssue(t, handler, map[string]any{"project": "OPEN", "title": title, "advances": []string{"delivery"}})
 		keys = append(keys, issue.Key)
 	}
-	testserver.SeedMember(t, database, deps, "bob", "limited", "OPEN")
+	testserver.SeedMember(t, database, deps, "bob", "restricted", "OPEN")
 	const path = "/api/v2/issues?changed_after=0&advances=any&limit=1"
 	first := probe.get(t, handler, path, func() { testserver.SeedMember(t, database, deps, "bob", "full", "") })
 	apitest.WantStatus(t, path, first, http.StatusOK)
