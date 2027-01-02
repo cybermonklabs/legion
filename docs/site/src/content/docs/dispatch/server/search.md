@@ -576,7 +576,7 @@ For these three names nothing is to be done: no statement reads the indexes then
 
 `DISPATCH_MEANING_VECTOR_ARMS` turns on reads alone: the copies in `meaning_vectors`, their repairs, the graph builds and the prewarm run either way, so that the graphs are ready before a search needs them.
 Turn it on only once the `meaning_vectors` fill is done and the graphs are built and recorded warm ([the store's rules for them](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#meaning-vectors)).
-Until the fill is done, a search of the present reads `embeddings` whatever the setting says, because `meaning_vectors` lacks every vector written before it existed.
+Until the fill is done, the meaning arms of a search of the present read `embeddings` whatever the setting says, because `meaning_vectors` lacks every vector written before it existed.
 With the setting on, a search of the present finds comments and documents by meaning too.
 The header `Dispatch-Meaning-Vector-Arms: on` does for its own search of the present what the setting does for every search.
 Neither changes a search at a past time: it compares every embedded text, because a walk of a graph can miss a text, and it finds comments and documents by their words alone.
@@ -621,6 +621,7 @@ The cause says which part, and where several apply, the first in this order is n
 - `filter_budget`: in a search filtered by status, author or date, a large project's comments or documents ran past their time, or their walk may have missed some that pass the filter.
 
 A comment or document that the keyword half finds takes its meaning from its own windows where its meaning arm cannot find it yet, such as one whose text changed after it was embedded, so that it does not rank on its words alone until its new vector is written.
+Each window gives the distance of its copy in `meaning_vectors`, and a window without a copy gives none; where the arms run, only the copies of the projects that they reach count.
 Those windows can hold the vector of its older text, so until the new vector is stored such a hit can still rank by that text.
 Once the fill is done, a search of the present with the setting on, or with the header, finds no item by a vector whose new text is queued.
 Any other search does not make that test, so it can find an issue, an ask or a message by its older text until the new vector is stored.
@@ -743,19 +744,17 @@ Search's meaning statements inline `q`, the one-row query-parameter CTE, and use
 A search by meaning at a past time takes the embedded texts nearest first, and tests whether an ask or a message stood then only when it reaches one of its texts (`searchAsOfPostWindows`).
 It compares no stored text of a message whose `edited_at` and whose newest stored version are both no later than that time: such a message still has the text of then.
 It asks for both, because the second of two edits to the same text can have begun before the first: that edit stores no version, and its `edited_at` is earlier than the start of the text.
-It also compares every embedded text of the kinds it searches, in one project or in all (`search_texts_nearest`): it orders by the distance plus 0, which no vector index can serve.
-The walk of a vector index is approximate and can miss a text, and PostgreSQL would choose it wherever the estimated cost of the tests hides the difference between the walk and the sort.
-A text whose distance is not a number, as that of a zero vector, is left out, as a vector index leaves it out.
+It also compares every embedded text of the kinds it searches, in one project or in all, by the half-precision vector in the row of `meaning_vectors` that copies the text under its own project and the model searched (`search_texts_copied`).
+It walks no vector index, because such a walk is approximate and can miss a text.
+A text without such a copy is left out, and so is one whose distance is not a number, as that of a zero vector, as a vector index leaves it out.
 The comparison is a function so that PostgreSQL plans it by itself and gives it up to two parallel workers: the search's own statement gets none, because it calls functions that no worker may run.
-The function lowers the planner's costs of a worker, because the planner does not count that each vector is read from outside its row, which is most of the work.
-Where the fill of `meaning_vectors` has left a kind (`meaning_vectors_kind_filled`), such a search first compares that kind by the half-precision vectors in the rows of `meaning_vectors` (`search_texts_copied`), and reads from `embeddings` only the few vectors whose exact distance can change the answer.
-Half precision changes a distance by less than 0.00137, so the search reads the exact distance of a text only where that margin can change the answer: for the nearest items, whose order it decides, for the texts near the last one that it keeps, and for the texts near the lowest similarity of a result.
-It looks at the texts in the order of their copies, at each of them once.
-It goes on past the last text that it needs by twice that margin, because a text there can be nearer by its exact distance, and then stops.
-The first comparison lists 6,000 texts of a kind, or 1,500 issues; where the reader needs more, the search lists every text of that kind by the copies.
-A text whose copy is missing, stands in another project, is of another model or waits for its repair is compared by its vector in `embeddings`.
-So is a text whose copy stands in a partition that was attached after the search took its snapshot, because that copy can be an old one.
-So the answer is that of the exact comparison, whatever state the copies are in, and `DISPATCH_MEANING_VECTOR_ARMS` has no part in it.
+Half precision changes a distance by less than 0.00137, so two texts whose distances lie closer than that can stand in the other order than their full vectors give.
+It looks at the texts nearest first, at each of them once, and stops at the last one that it needs.
+The first comparison lists 6,000 texts of a kind, or 1,500 issues; where the last of them still passes the lowest similarity of a result, the search lists every text of that kind.
+A copy counts only where the search's snapshot shows its partition as attached, because a partition attached since can hold old copies.
+After its page, the search checks whether a project's partition stands otherwise in the catalog than in its snapshot (`MeaningVectorsMovedSQL`), and marks its answer `meaning_partial` where one does.
+While the fill of `meaning_vectors` runs, a search by meaning at a past time answers by its words alone, marked `embedder_unavailable`, because a text can lack its copy.
+`DISPATCH_MEANING_VECTOR_ARMS` has no part in any of this.
 `search_texts_copied` turns index scans off for itself: a bitmap scan reads the pages of a kind ahead, where an index scan waits for each.
 Keep the `coalesce` around its distance: without it PostgreSQL works the distance out above the join, and the join's hash holds every vector.
 A search by meaning at a past time with no status, author or `updated_since` ranks the texts by their words in a statement of its own (`searchAsOfWordsQuery`), which it sends while its query is embedded.
