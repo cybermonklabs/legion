@@ -141,6 +141,10 @@ var indexesOfDroppedTables = []retiredIndex{{
 	schema: "public",
 	table:  "ci_merged_head_runs",
 	name:   "ci_merged_head_runs_pull_request",
+}, {
+	schema: "public",
+	table:  "delivery_changes",
+	name:   "delivery_changes_ref",
 }}
 
 func allRetiredIndexes() []retiredIndex { return slices.Concat(retiredIndexes, indexesOfDroppedTables) }
