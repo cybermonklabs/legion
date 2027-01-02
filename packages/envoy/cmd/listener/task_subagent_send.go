@@ -21,7 +21,7 @@ func (d *listenerDeps) sendsForSubagent(ctx context.Context, r *http.Request, ow
 	if registered || err != nil {
 		return registered, err
 	}
-	if _, proved := brokerCaller(r); !proved {
+	if caller, proved := brokerCaller(r); !proved || caller.Session != owner {
 		return false, nil
 	}
 	entry, state := d.sessions.Lookup(owner)
@@ -31,6 +31,22 @@ func (d *listenerDeps) sendsForSubagent(ctx context.Context, r *http.Request, ow
 	}
 	away := d.recipientOf(ctx, owner, entry, unregistered)
 	return away.path == onNewPath, away.err
+}
+
+func (d *listenerDeps) reachesSubagent(ctx context.Context, parent sendTarget, alias string) (bool, error) {
+	if parent.onNewPath() {
+		return true, nil
+	}
+	if parent.hasEntry {
+		registered, err := taskSubagentRegistered(ctx, d.registry, parent.sessionID, alias)
+		if registered || err != nil {
+			return registered, err
+		}
+	}
+	if parent.away.path == pathNotKnown {
+		return false, parent.away.err
+	}
+	return false, nil
 }
 
 func taskSubagentRegistered(ctx context.Context, registry *store.Registry, owner, alias string) (bool, error) {

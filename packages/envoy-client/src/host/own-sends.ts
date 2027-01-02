@@ -64,7 +64,7 @@ export class SendingSessions {
       const line = `session ${session}: ${text}`;
       if (this.#endsWithinMs === undefined) {
         this.#noting.add(line);
-        const isNoted = await note(text, { id: `own-send-${end.id}` }).catch((error) => {
+        const isNoted = await note(text, { id: `own-send-${end.id}` }).catch((error: unknown) => {
           this.log("warn", `session ${session}: cannot note a lost send: ${messageFor(error)}`);
           return false;
         });
