@@ -70435,3 +70435,4 @@ begin
   end if;
 end
 $bindings$;
+delete from public.comments;
