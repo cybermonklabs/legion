@@ -83,7 +83,7 @@ const totalsReplyBound = 250 * time.Millisecond
 var errTotalsReplyBound = errors.New("the read of an agent's calls had no answer within its reply bound")
 
 func replyBoundCuts(v supervise.ClaimView) bool {
-	return v.State == supervise.StateWorking && !v.Stopping && len(v.OwedStops) == 0 &&
+	return !v.Stopping && len(v.OwedStops) == 0 &&
 		v.PodReplacement.Operation == "" && !v.ProcessGone && v.ProcessEnded.Generation != v.Generation
 }
 
