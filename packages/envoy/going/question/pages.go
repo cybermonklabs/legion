@@ -6,6 +6,8 @@ import (
 	"maps"
 	"net/url"
 	"strconv"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 const listReads = 3
@@ -49,24 +51,12 @@ func ofAll(counted bool, total int) string {
 
 type pageReader func(ctx context.Context, label, path string, into any) (Read, bool, error)
 
-// PagedList is a list that a plan reads page by page, as an answer reads one: at Path with Values,
-// Limit rows a page and Pages pages at most, each row known by Key. After, where the list takes it, is
-// the query key that starts a page above a Key in byte order, in the order that Values give.
-type PagedList[T any] struct {
-	Path   string
-	Values url.Values
-	Limit  int
-	Pages  int
-	Key    func(T) string
-	After  string
-}
-
 // ReadList reads each page of l through read, and whether it read every row of the list. Each page
 // after the first starts at the last row of the page before it, and a list that moved while it was
 // read is read again, three times at most. It read not every row where a page could not be read, the
 // list moved in each reading, the list says neither its total nor whether more rows follow, or l.Pages
 // pages do not reach its end.
-func ReadList[T any](ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), l PagedList[T]) ([]T, bool, error) {
+func ReadList[T any](ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), l goingapi.PagedList[T]) ([]T, bool, error) {
 	got, err := readPages(ctx, func(ctx context.Context, _, path string, into any) (Read, bool, error) {
 		found, err := read(ctx, path, into)
 		return Read{}, found, err
@@ -82,7 +72,7 @@ func ReadList[T any](ctx context.Context, read func(ctx context.Context, path st
 // reaches id or a page ends the list, l.Pages pages at most, so rows that share all but their last
 // byte with id cannot hide it. It answers the row, whether the list holds it, and whether it read far
 // enough to know; a page that could not be read is not far enough.
-func FindListed[T any](ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), l PagedList[T], id string) (T, bool, bool, error) {
+func FindListed[T any](ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), l goingapi.PagedList[T], id string) (T, bool, bool, error) {
 	var none T
 	if id == "" || l.After == "" {
 		return none, false, false, nil

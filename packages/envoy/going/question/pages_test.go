@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 func servedList(path string, filters []string, versions ...[]string) func(string) (string, bool) {
@@ -226,7 +228,7 @@ func TestOneSessionIsFoundAboveItsIDWithoutItsLastCharacterThoughOthersShareAllB
 		}
 		return true, json.Unmarshal([]byte(body), into)
 	}
-	list := PagedList[rosterRow]{Path: "/api/v2/agents", Values: url.Values{"sort": {"session_id"}}, Limit: 2, Pages: 4, After: "after",
+	list := goingapi.PagedList[rosterRow]{Path: "/api/v2/agents", Values: url.Values{"sort": {"session_id"}}, Limit: 2, Pages: 4, After: "after",
 		Key: func(row rosterRow) string { return row.SessionID }}
 	for id, held := range map[string]bool{"s-103": true, "s-105": false, "s-30": false} {
 		row, found, whole, err := FindListed(t.Context(), read, list, id)

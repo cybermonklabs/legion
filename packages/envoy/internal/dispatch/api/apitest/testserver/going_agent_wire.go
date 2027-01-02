@@ -66,7 +66,7 @@ func AgentOf(s *api.ServerForTest, ctx context.Context) (*goingagent.Agent, *api
 type depsWriter struct{ s *api.ServerForTest }
 
 func (d depsWriter) Write(ctx context.Context, bound changeplan.Bound, system, input string) (changeplan.Written, error) {
-	writer := api.ServerDepsForTest(d.s).ChangeWriter
+	writer, _ := api.ServerDepsForTest(d.s).ChangeWriter.(goingagent.Writer)
 	if writer == nil {
 		return changeplan.Written{}, &agentwire.Error{Code: apicode.AgentCallRefused.FrameName(), Message: "no writing model is configured"}
 	}

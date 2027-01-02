@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -113,6 +114,7 @@ func TestEveryChangeToARecordShowsItsValueNowOrSaysWhyNot(t *testing.T) {
 	world := &beforeWorld{walkedWorld: &walkedWorld{catalogue: catalogue}}
 	lookups := goingplan.Lookups{
 		Person: goingplan.Holder{Kind: "user", ID: "sam@d.example"}, Catalogue: &catalogue, Get: world.get, Read: world.read,
+		ReadList: question.ReadList[map[string]any], FindListed: question.FindListed[map[string]any],
 	}
 	labelled := 0
 	for _, read := range catalogue.Operations() {

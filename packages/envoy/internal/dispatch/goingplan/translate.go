@@ -14,7 +14,9 @@ import (
 // and Get reads one path of it as the person, through the server's own router, and answers the
 // status, the body and the ETag. Was, where set, reads as the person what a call row shows as
 // Observation.Was, once the call's target was read; it answers nil where it has nothing to show.
-// Sights never ask it, so an approval reads no more than the target's record.
+// Sights never ask it, so an approval reads no more than the target's record. ReadList and
+// FindListed read a list page by page through read: they are question.ReadList and
+// question.FindListed, which the caller gives, so that this package does not import the planner.
 type Lookups struct {
 	Person    Holder
 	Read      func(ctx context.Context, kind, reference string) (json.RawMessage, error)
@@ -22,6 +24,9 @@ type Lookups struct {
 	Get       func(ctx context.Context, target string) (int, json.RawMessage, string, error)
 	Was       func(ctx context.Context, call goingapi.Call) json.RawMessage
 	Sights    Sights
+
+	ReadList   func(ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), list goingapi.PagedList[map[string]any]) ([]map[string]any, bool, error)
+	FindListed func(ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), list goingapi.PagedList[map[string]any], id string) (map[string]any, bool, bool, error)
 }
 
 // Call describes a request; Translate never sends it. A nil Body means no body. Keyed says the

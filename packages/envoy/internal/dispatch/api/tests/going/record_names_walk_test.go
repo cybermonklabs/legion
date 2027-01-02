@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -264,6 +265,7 @@ func TestEveryWriteRowNamesEachRecordItNamesAndShowsNoBareID(t *testing.T) {
 	world := &walkedWorld{catalogue: catalogue}
 	lookups := goingplan.Lookups{
 		Person: goingplan.Holder{Kind: "user", ID: "sam@d.example"}, Catalogue: &catalogue, Get: world.get, Read: world.read,
+		ReadList: question.ReadList[map[string]any], FindListed: question.FindListed[map[string]any],
 	}
 	walked, rows := 0, 0
 	var bare, unwalked []string
@@ -317,6 +319,7 @@ func TestNoWriteRowReadsAnAddressMadeOfTheWordsThatItWrites(t *testing.T) {
 	world := &walkedWorld{catalogue: catalogue}
 	lookups := goingplan.Lookups{
 		Person: goingplan.Holder{Kind: "user", ID: "sam@d.example"}, Catalogue: &catalogue, Get: world.get, Read: world.read,
+		ReadList: question.ReadList[map[string]any], FindListed: question.FindListed[map[string]any],
 	}
 	const marker = "Marker sentence of the"
 	filled, rows := 0, 0

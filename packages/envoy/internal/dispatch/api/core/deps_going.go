@@ -18,10 +18,11 @@ type GoingDeps struct {
 	AnswerModel string
 	// Decider serves typed decisions on the leased command-bar socket.
 	Decider *Decider
-	// ChangeWriter writes the words of a planned change that the person did not give. A server
-	// with it and a Decider turns command-bar requests into plans.
-	ChangeWriter ChangeWriter
-	WebSearch    websearch.Provider
+	// WritesChanges says that the agent has a model that writes the words of a planned change that
+	// the person did not give (cmd/dispatch: DISPATCH_COMMAND_BAR_MODEL_KIND). A server with it and a
+	// Decider turns command-bar requests into plans.
+	WritesChanges bool
+	WebSearch     websearch.Provider
 	// WouldDeliver says whether a change's event would reach an agent session, and on which owner
 	// subjects it is sent, so that Auto-review makes its row wait (cmd/dispatch:
 	// outbox.WouldDeliver). Nil makes every such row wait.
@@ -35,4 +36,5 @@ type GoingDeps struct {
 	// while the run works (goingRunLease, going.go). Zero keeps thirty seconds; only a test sets
 	// a shorter one, so a row that holds a run past several terms of its lease runs in seconds.
 	GoingRunLease time.Duration
+	GoingWriterTestHooks
 }

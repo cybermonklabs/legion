@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -441,7 +440,7 @@ func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation
 		values := url.Values{}
 		maps.Copy(values, query)
 		values.Set("sort", member)
-		record, held, whole, err := question.FindListed(ctx, read, question.PagedList[map[string]any]{
+		record, held, whole, err := lookups.FindListed(ctx, read, goingapi.PagedList[map[string]any]{
 			Path: path, Values: values, Limit: recordsFound, Pages: recordPages, After: list.After, Key: func(record map[string]any) string {
 				key, _ := record[member].(string)
 				return key
@@ -456,7 +455,7 @@ func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation
 		return slices.ContainsFunc(list.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == name })
 	}
 	if takes("limit") && takes("offset") {
-		records, whole, err := question.ReadList(ctx, read, question.PagedList[map[string]any]{
+		records, whole, err := lookups.ReadList(ctx, read, goingapi.PagedList[map[string]any]{
 			Path: path, Values: query, Limit: recordsRead, Pages: recordPages, Key: func(record map[string]any) string {
 				raw, _ := json.Marshal(record)
 				return string(raw)

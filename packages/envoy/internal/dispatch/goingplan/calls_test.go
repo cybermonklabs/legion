@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -55,6 +56,7 @@ func newCallWorld(t *testing.T) *callWorld {
 func (w *callWorld) lookups() Lookups {
 	return Lookups{
 		Person: Holder{Kind: "user", ID: "alice@d.example"}, Catalogue: &w.catalogue,
+		ReadList: question.ReadList[map[string]any], FindListed: question.FindListed[map[string]any],
 		Get: func(_ context.Context, target string) (int, json.RawMessage, string, error) {
 			w.reads = append(w.reads, target)
 			record, held := w.records[target]

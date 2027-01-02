@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -53,7 +54,8 @@ func (s *Server) GoingPlanReader(ctx context.Context, q core.Queryer, person mod
 	b := &PlanBackend{server: s.Server, person: person, Q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
 		Writer: core.IssueWriter{Actor: person, Credential: credential}, issues: make(map[string]model.Issue)}
 	b.Lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID},
-		Read: b.read, Catalogue: &s.GoingAPI, Get: b.Get, Was: b.callWas}
+		Read: b.read, Catalogue: &s.GoingAPI, Get: b.Get, Was: b.callWas,
+		ReadList: question.ReadList[map[string]any], FindListed: question.FindListed[map[string]any]}
 	return b, nil
 }
 
