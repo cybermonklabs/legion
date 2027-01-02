@@ -1583,6 +1583,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{})
 		return true
 	}
+	stagedBacklogDelivery(c.spec, hint, message, metadata)
 	complete := func(err error) {
 		if ctx.Err() != nil {
 			return

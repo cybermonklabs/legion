@@ -110,6 +110,7 @@ func endTaskWaitThatIsOver(ctx context.Context, pool *store.Pool, client dispatc
 		return taskWait, false, fmt.Errorf("end the wait %s of launch %d of %s: %w", taskWait.ID, launch.Launch, launch.Issue, err)
 	}
 	log.Info("a declared wait is over", "issue", launch.Issue, "attempt", launch.Attempt, "launch", launch.Launch, "wait", taskWait.ID, "reason", end.EndReason)
+	stagedBacklogWaitDueEnded(ctx, log, snapshot, taskWait, passed, gone)
 	return ended, true, nil
 }
 
@@ -225,7 +226,7 @@ func (r *outbox) taskWaitDue(ctx context.Context, row record.OutboxRow, due reco
 	}
 	for _, taskWait := range snapshot.TaskWaits() {
 		if taskWait.ID == due.ID {
-			return true, r.deliverTaskWait(ctx, snapshot, taskWait, client)
+			return true, r.deliverTaskWait(stagedBacklogWaitDueConsumed(ctx, r.log, row, snapshot, taskWait), snapshot, taskWait, client)
 		}
 	}
 	return true, nil
@@ -233,30 +234,31 @@ func (r *outbox) taskWaitDue(ctx context.Context, row record.OutboxRow, due reco
 
 func (r *outbox) deliverTaskWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait, client dispatch.TaskWaitClient) error {
 	if !taskWait.Current {
-		return taskWaitNotCurrent(snapshot, taskWait)
+		return stagedBacklogWaitDueResult(ctx, r.log, snapshot, taskWait, "not_current", taskWaitNotCurrent(snapshot, taskWait))
 	}
 	if taskWait.WakeAt.After(r.now()) {
-		return wait.Until(taskWait.WakeAt, "the task wait deadline has not arrived")
+		return stagedBacklogWaitDueResult(ctx, r.log, snapshot, taskWait, "not_due", wait.Until(taskWait.WakeAt, "the task wait deadline has not arrived"))
 	}
 	launch, found, err := store.TaskWaitLaunch(ctx, r.pool, snapshot.Issue, taskWait.Task, taskWait.Attempt, taskWait.Launch)
 	if err != nil || !found || launch.Session != taskWait.Session {
-		return err
+		return stagedBacklogWaitDueResult(ctx, r.log, snapshot, taskWait, "launch_unavailable", err)
 	}
 	// Nobody has to hear that the time came when the agent is gone, when a turn has started since, or when Dispatch refuses
 	// the launch for ever.
 	if _, over, err := endTaskWaitThatIsOver(ctx, r.pool, client, r.agentRuns, snapshot, taskWait, launch, r.now(), r.log); over || err != nil {
-		return err
+		return stagedBacklogWaitDueResult(ctx, r.log, snapshot, taskWait, "end_failed", err)
 	}
 	work, ok := r.dispatch.(dispatch.TaskWorkflowClient)
 	if !ok {
-		return fmt.Errorf("cannot read task authority for wait %s", taskWait.ID)
+		return stagedBacklogWaitDueResult(ctx, r.log, snapshot, taskWait, "authority_unavailable",
+			fmt.Errorf("cannot read task authority for wait %s", taskWait.ID))
 	}
 	eligible, err := work.TaskLaunchEligible(ctx, launch.TaskLaunch, taskWait.Session, launch.TaskLaunchProof)
 	if taskCustodyRefusal(err) || err == nil && !eligible {
 		return r.refusedTaskWait(ctx, snapshot.Issue, taskWait.ID, client)
 	}
 	if err != nil {
-		return err
+		return stagedBacklogWaitDueResult(ctx, r.log, snapshot, taskWait, "authority_unavailable", err)
 	}
 	paused, err := store.ReadOnly(ctx, r.pool, "read the task wait's project pause", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		var paused bool
@@ -265,19 +267,22 @@ func (r *outbox) deliverTaskWait(ctx context.Context, snapshot dispatch.Workflow
 		return paused, err
 	})
 	if err != nil {
-		return err
+		return stagedBacklogWaitDueResult(ctx, r.log, snapshot, taskWait, "pause_unavailable", err)
 	}
 	if paused {
-		return wait.Errorf("task wait %s waits for project %s to resume", taskWait.ID, r.dispatchProject)
+		return stagedBacklogWaitDueResult(ctx, r.log, snapshot, taskWait, "project_paused",
+			wait.Errorf("task wait %s waits for project %s to resume", taskWait.ID, r.dispatchProject))
 	}
 	if r.reportSender == nil {
-		return fmt.Errorf("cannot deliver task wait %s without a session sender", taskWait.ID)
+		return stagedBacklogWaitDueResult(ctx, r.log, snapshot, taskWait, "sender_unavailable",
+			fmt.Errorf("cannot deliver task wait %s without a session sender", taskWait.ID))
 	}
 	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", taskWait.ID, taskWait.WaitingOn)
 	if err := r.reportSender(ctx, notify.Message{Target: taskWait.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
 		Text: text, IdempotencyKey: "legion-task-wait/" + taskWait.ID, LiveOnly: true}); err != nil {
-		return err
+		return stagedBacklogWaitDueResult(ctx, r.log, snapshot, taskWait, "send_failed", err)
 	}
+	stagedBacklogWaitDueResult(ctx, r.log, snapshot, taskWait, "sender_accepted", nil)
 	_, err = client.EndTaskWait(ctx, snapshot.Issue, taskWait.ID, report.TaskWaitEnd{TaskWaitProof: launch.TaskWaitProof(), EndReason: report.WaitEndDeadline})
 	return err
 }
@@ -326,9 +331,10 @@ func (r *outbox) refusedTaskWait(ctx context.Context, issue, id string, client d
 			continue
 		}
 		if taskWait.Current {
-			return wait.Errorf("Dispatch refused the launch of task wait %s, which is current again; its deadline runs again", id)
+			return stagedBacklogWaitDueResult(ctx, r.log, snapshot, taskWait, "launch_refused",
+				wait.Errorf("Dispatch refused the launch of task wait %s, which is current again; its deadline runs again", id))
 		}
-		return taskWaitNotCurrent(snapshot, taskWait)
+		return stagedBacklogWaitDueResult(ctx, r.log, snapshot, taskWait, "not_current", taskWaitNotCurrent(snapshot, taskWait))
 	}
 	return nil
 }

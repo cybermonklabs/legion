@@ -290,6 +290,9 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 	if snapshot.Revision < hint.Revision {
 		return workflowBehindError{issue: hint.Issue, shown: snapshot.Revision, need: hint.Revision}
 	}
+	if snapshot.Project == q.work.dispatchProject && stagedBacklogRead(snapshot, "issue_queue") {
+		return nil
+	}
 	// Keep task notices before any close based on this snapshot queues a session end.
 	if snapshot.Project == q.work.dispatchProject {
 		if err := q.work.noticeTaskFinishes(ctx, snapshot); err != nil {
@@ -2611,6 +2614,9 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		}
 		applyCtx = record.WithDispatchDescendants(applyCtx, hint.Issue, seeds)
 		applyCtx = workflow.WithStopJoinedAfter(applyCtx, hint.Issue, preparedStop.joined)
+		if change.Parked && fact.Status == "backlog" {
+			applyCtx = stagedBacklogStopContext(applyCtx, snapshot, stopAt, move)
+		}
 	}
 	if sessionTodo && snapshot.Parent == nil && q.work.admission != nil {
 		applyCtx = q.work.admission.ReadTaskAdmission(applyCtx, []string{fact.Parent})

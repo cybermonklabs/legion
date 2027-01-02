@@ -456,6 +456,9 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: snapshot.Revision, Reload: true})
 		return nil
 	}
+	if stagedBacklogRead(snapshot, "listed_status") {
+		return nil
+	}
 	if taskSnapshotStops(snapshot) {
 		_, err := w.taskIssues.recoverTaskStop(ctx, snapshot, fact, &missedStopScan{})
 		return err

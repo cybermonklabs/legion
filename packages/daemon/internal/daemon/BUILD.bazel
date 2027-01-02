@@ -305,6 +305,7 @@ go_test(
         "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stagefault",
         "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/migrations",
@@ -460,6 +461,19 @@ go_tagged_test(
         "jj",
         "quint",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "backlog_stagefault_test",
+    size = "small",
+    timeout = "short",
+    of = "daemon_test",
+    deadline = 60,
+    env = {},
+    images = [],
+    services = ["postgres"],
+    tag = "legion_stagefault",
 )
 
 # keep

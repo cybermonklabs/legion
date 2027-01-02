@@ -1,5 +1,7 @@
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+
+# gazelle:build_tags legion_stagefault
 
 # The live cases need the launcher's guard to run as the first process of its own container.
 # Ordinary runs skip them unless the live-test opt-in is set.
@@ -201,6 +203,7 @@ go_test(
         "agentstopped_test.go",
         "agentstray_linux_test.go",
         "agentturnend_test.go",
+        "backlog_stagefault_test.go",
         "claude_opening_test.go",
         "claude_opens_linux_test.go",
         "claude_orders_test.go",
@@ -344,6 +347,7 @@ go_test(
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/launcherconn",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/memoryguard",
@@ -360,6 +364,7 @@ go_test(
         "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stagefault",
         "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testlog",
@@ -476,4 +481,16 @@ go_test_by_hand(
     name = "launcher_live",
     of = "launcher_test",
     tests = LIVE_TESTS,
+)
+
+# keep
+go_tagged_test(
+    name = "backlog_stagefault_test",
+    size = "small",
+    timeout = "short",
+    of = "launcher_test",
+    deadline = 60,
+    env = {},
+    services = [],
+    tag = "legion_stagefault",
 )

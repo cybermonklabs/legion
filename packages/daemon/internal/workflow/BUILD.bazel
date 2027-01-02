@@ -32,6 +32,7 @@ go_library(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stagefault",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelock",

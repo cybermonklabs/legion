@@ -60,6 +60,7 @@ type Faults struct {
 	DropFirstTask []Target `json:"drop_first_task"`
 	LoseTask      []Target `json:"lose_task"`
 	PluginPins    []Pin    `json:"plugin_pins"`
+	Backlog       *Backlog `json:"backlog_freeze,omitempty"`
 }
 
 func Parse(data []byte) (Faults, error) {
@@ -103,6 +104,11 @@ func Parse(data []byte) (Faults, error) {
 			return Faults{}, fmt.Errorf("plugin_pins %d: %w", i, err)
 		}
 	}
+	if faults.Backlog != nil {
+		if err := faults.Backlog.check(); err != nil {
+			return Faults{}, fmt.Errorf("backlog_freeze: %w", err)
+		}
+	}
 	return faults, nil
 }
 
@@ -120,11 +126,13 @@ type Seam struct {
 	path string
 	log  *slog.Logger
 
-	mu     sync.Mutex
-	file   fileState
-	read   bool
-	faults Faults
-	first  map[firstOf]string
+	mu              sync.Mutex
+	file            fileState
+	read            bool
+	faults          Faults
+	first           map[firstOf]string
+	observedBacklog map[backlogObservation]BacklogStart
+	backlogStopRows map[int64]backlogObservation
 }
 
 type fileState struct {
@@ -139,7 +147,7 @@ type firstOf struct {
 }
 
 func New(path string, log *slog.Logger) *Seam {
-	return &Seam{path: path, log: log, first: map[firstOf]string{}}
+	return &Seam{path: path, log: log, first: map[firstOf]string{}, observedBacklog: map[backlogObservation]BacklogStart{}}
 }
 
 func (s *Seam) current() Faults {
@@ -160,7 +168,7 @@ func (s *Seam) current() Faults {
 		if faults, err = Parse(data); err == nil {
 			s.faults = faults
 			s.log.Warn(ReadLine, "file", s.path, "drop_first_task", len(faults.DropFirstTask), "lose_task", len(faults.LoseTask),
-				"plugin_pins", len(faults.PluginPins))
+				"plugin_pins", len(faults.PluginPins), "backlog_freeze", faults.Backlog != nil)
 			return s.faults
 		}
 	}
