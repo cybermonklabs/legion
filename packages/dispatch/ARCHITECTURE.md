@@ -59,8 +59,6 @@ Each concern goes through one module (paths under `web/src/`):
   Where a person waits for a list of several statuses, the read asks for the bare total first, so that a large list starts its parts without a page whose rows they would read again.
   A list of one status, the pinned issues, which are few, and a background read, which spares its budget, have no such opening total.
   A priority's page starts these parts once its table is drawn, or after two seconds, because their answers would hold up its first row while the page's scripts still run.
-  The walks that a person waits for share eight page slots in one tab, and background walks share four of their own, so that background reads without an answer hold up no person's list.
-  A background read claims its request budget before it takes a slot.
   The combined rows are deduplicated and restored to status, rank, exact creation time and key order.
   Their unique row count must agree with the undivided list's opening total, or else with a read of that total after the parts.
   A disagreement restarts from the fixed creation order, and three failed walks report an error instead of publishing a partial list.
@@ -78,6 +76,10 @@ Each concern goes through one module (paths under `web/src/`):
   A project's table reads no second complete list beside the one with every status; a priority's page does, since its links to each project need every open issue.
   Keeping a complete walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
+- Page slots of issue lists: the reads in parts that a person waits for share eight page slots in one tab, and those in the background share four of their own, so that background reads without an answer hold up no person's list.
+  A background read in parts claims its request budget before it takes a slot.
+  Only the pinned issues and a list that holds no rows are read in parts in the background: the background walk of a shown list asks for one page at a time and takes no slot.
+
 - Refreshes of whole issue lists: `api/issue-list-refresh.ts` reads again only the rows that events name, with the list's filters, since a whole list takes many requests.
   `api/query-refresh.ts` keeps which rows each list still owes, and starts the whole read that follows.
   A read by key sends its number of keys as its limit, at most 250, because the route answers 50 rows without one.
@@ -89,13 +91,14 @@ Each concern goes through one module (paths under `web/src/`):
   The walk takes over each row that it reads, and the rows that the list shows and the walk did not find are read again by key, because they have left the list or came in behind the walk.
   So this read compares no total and never starts over.
   An answer by name that came during the walk wins, also one that took an issue out of the list.
-  A priority's list and a document's table show a change that cannot bring an issue into them, such as a new title or claim, only after the whole read, because its answer says whether they hold the issue.
+  A change that cannot bring an issue into a priority's list or a document's table, such as a new title or claim, is read beside the whole read only for an issue that they show.
+  For any other issue it waits for the whole read, because that answer says whether they hold the issue.
   No event names the descendants whose inherited strategic priorities change.
   So a change of an issue's strategic priorities, parent, repository or components also reads everything below it, with one `ancestor` read of up to 250 rows a page for each changed issue that has children, because the route takes one ancestor in a request.
   On a priority's list that read leaves the priority out and reads the found issues again by key, so that an issue which no longer matches leaves the list.
   No event tells that a claim's agent ended either, so a row is read again when the agents' roster contradicts its holder's state (`features/project/issue-list-claim-roster.ts`).
   One whole read follows the named ones, also those that failed, at the earliest a minute after the last whole read began, so that nothing stays wrong.
-  The same holds after a whole read that failed, while the list shows its earlier rows.
+  After a whole read that failed, a list that shows its earlier rows is read whole again a minute after that read began, or at once with the next event for one of its rows.
   A list that holds no rows is not read again by itself, because its first read has retries of its own and then shows its error.
 
 - An issue's "Referenced by": `features/refs/referenced-by-pages.ts` keeps one owner of the reads for each issue and surface, since the lists of one issue on one surface draw from the same cached pages, and a press, a refresh or a Retry in one of them decides what each other one may say.

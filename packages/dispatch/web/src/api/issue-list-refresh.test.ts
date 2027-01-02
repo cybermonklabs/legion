@@ -567,6 +567,102 @@ test("a priority's list shows a new title, claim, assignee or label beside anoth
   expect(wholes).toHaveLength(1);
 });
 
+test.each([
+  {
+    list: advancesIssuesQuery({ advances: PRIORITY }, true),
+    name: "a priority's list",
+    outside: { advances: [] },
+  },
+  {
+    list: documentIssueQuery({
+      labels: [],
+      priorities: [],
+      projects: ["CORE"],
+      statuses: ["todo"],
+    }),
+    name: "a document's table",
+    outside: { status: "icebox" },
+  },
+] satisfies {
+  list: { queryKey: QueryKey };
+  name: string;
+  outside: Partial<IssueSummary>;
+}[])(
+  "$name shows a new title, claim and assignee of its issues while its whole read is out, and that of an issue the read brings in after it",
+  async ({ list, outside }) => {
+    const inside: Pick<IssueSummary, "advances" | "status"> = {
+      advances: [{ id: PRIORITY, inherited: false }],
+      status: "todo",
+    };
+    server = rowsTo(600).map((row) => ({
+      ...row,
+      ...inside,
+      ...(row.key === "CORE-5" ? outside : {}),
+    }));
+    const client = pageClient();
+    const { queryKey } = list;
+    const held = (key: string) => shown(client, queryKey).find((row) => row.key === key);
+    show(client, list as Parameters<typeof show>[1]);
+    await advance(1_500);
+    wholes = [];
+    named = [];
+    wholeMs = 8_000;
+    write("CORE-5", inside);
+    readingAs(backgroundRead(), () => void client.refetchQueries({ exact: true, queryKey }));
+    await advance(500);
+    write("CORE-1", { title: "Renamed" });
+    write("CORE-2", { claim: { actor: { id: "bob", kind: "user" }, at: "2026-09-10T00:00:00Z" } });
+    write("CORE-3", { assignee: "bob" });
+    write("CORE-5", { title: "Brought in" });
+    tell(
+      client,
+      issueEvent("CORE-1", ["title"]),
+      issueEvent("CORE-2", ["claim"]),
+      issueEvent("CORE-3", ["assignee"]),
+      issueEvent("CORE-5", ["title"])
+    );
+    await advance(1_500);
+    expect(client.isFetching({ exact: true, queryKey })).toBe(1);
+    expect(held("CORE-1")?.title).toBe("Renamed");
+    expect(held("CORE-2")?.claim?.actor.id).toBe("bob");
+    expect(held("CORE-3")?.assignee).toBe("bob");
+    expect(named).toEqual([["CORE-1", "CORE-2", "CORE-3"]]);
+    let wentBack = false;
+    stops.push(
+      client.getQueryCache().subscribe(() => {
+        wentBack ||= held("CORE-1")?.title !== "Renamed";
+      })
+    );
+    await advance(9_000, 50);
+    expect(wentBack).toBe(false);
+    expect(held("CORE-5")?.title).toBe("Brought in");
+    expect(shown(client, queryKey)).toHaveLength(600);
+    expect(wholes).toHaveLength(1);
+  }
+);
+
+test("a priority's list loses no new title that comes while another is read by name", async () => {
+  server = rowsTo(3).map((row) => ({ ...row, advances: inPriority }));
+  const client = pageClient();
+  const list = advancesIssuesQuery({ advances: PRIORITY });
+  show(client, list);
+  await advance(1_500);
+  namedMs = 1_000;
+  write("CORE-1", { title: "First" });
+  tell(client, issueEvent("CORE-1", ["title"]));
+  await advance(500);
+  write("CORE-1", { title: "Second" });
+  write("CORE-2", { title: "Other" });
+  tell(client, issueEvent("CORE-1", ["title"]), issueEvent("CORE-2", ["title"]));
+  await advance(3_000);
+  expect(shown(client, list.queryKey).map(({ title }) => title)).toEqual([
+    "Second",
+    "Other",
+    "Issue 3",
+  ]);
+  expect(wholes).toHaveLength(1);
+});
+
 test.each(["access_group.changed", "project.access_changed"] as const)(
   "a priority's list takes the issues of a project that the reader gets with %s, and drops those of a lost one",
   async (type) => {
@@ -631,6 +727,22 @@ test("a first read of a list that failed is not read again by itself", async () 
   expect(client.getQueryState(projectIssuesQuery("CORE", []).queryKey)?.status).toBe("error");
   await advance(5 * WHOLE_REREAD_INTERVAL_MS, 100);
   expect(wholes).toHaveLength(1);
+});
+
+test("a whole read that fails on one batch of doubted rows calls off the other batches", async () => {
+  server = rowsTo(600);
+  const client = pageClient();
+  show(client, projectIssuesQuery("CORE", [], true));
+  await advance(1_500);
+  server = server.slice(300);
+  failing = (key) => key.length === 50;
+  const pages = spyOn(api, "listIssuePage");
+  pages.mockClear();
+  readingAs(backgroundRead(), () => void client.refetchQueries());
+  await advance(1_000);
+  const byKey = pages.mock.calls.filter(([{ key }]) => key !== undefined);
+  expect(byKey.map(([{ key }]) => key?.length)).toEqual([250, 50]);
+  expect(byKey.map(([, options]) => options?.signal?.aborted)).toEqual([true, true]);
 });
 
 test("while an issue opens or closes each second, the next whole read repairs all that no event named", async () => {

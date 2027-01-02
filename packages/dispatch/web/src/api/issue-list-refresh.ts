@@ -21,7 +21,7 @@ export function issueRowsIn(data: unknown): readonly IssueSummary[] {
   ];
 }
 
-async function everyRow(
+async function followPages(
   same: ReturnType<typeof sameRead>,
   query: IssuePageQuery,
   signal: AbortSignal
@@ -49,7 +49,7 @@ async function readNamed(
     );
     const answered = await Promise.all(
       batches.map((key) =>
-        everyRow(same, { ...within, key, limit: key.length, sort: "created" }, signal)
+        followPages(same, { ...within, key, limit: key.length, sort: "created" }, signal)
       )
     );
     return answered.flat();
@@ -68,7 +68,7 @@ async function readNamed(
       changed
         .filter(({ progress }) => progress.children !== null)
         .map(({ key: ancestor }) =>
-          everyRow(
+          followPages(
             same,
             { ...others, ancestor, limit: MAX_ISSUE_PAGE_LIMIT, sort: "created" },
             signal
@@ -133,7 +133,7 @@ export async function readIssueList(
   });
   try {
     if (!inBackground) return withAnswers(await api.listIssues(filters, { signal }), shown);
-    const walked = await everyRow(
+    const walked = await followPages(
       same,
       { ...filters, limit: MAX_ISSUE_PAGE_LIMIT, sort: "created" },
       signal
@@ -141,7 +141,7 @@ export async function readIssueList(
     const answers = new Map<string, IssueSummary | undefined>(walked.map((row) => [row.key, row]));
     const current = () => client.getQueryData<IssueSummary[]>(queryKey) ?? held;
     const keys = current().flatMap(({ key }) => (answers.has(key) ? [] : [key]));
-    for (const [key, row] of await same(() => readNamed(filters, { keys, roots: [] }, signal)))
+    for (const [key, row] of await same(() => readNamed(filters, { keys, roots: [] }, ends)))
       answers.set(key, row);
     return withAnswers(withAnswers(current(), answers), shown);
   } finally {
