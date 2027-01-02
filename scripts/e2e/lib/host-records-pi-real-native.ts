@@ -723,6 +723,72 @@ export async function piClearsAgainOnNative(scenarios: PiScenarios, dir: string)
   assert.equal(slow, 0, `${slow} of ${CLEARS} first messages showed more than ${FIRST_MAIL_MS} ms after the handover`);
 }
 
+/**
+ * The session's records take no row, and a person sends a message. Dispatch says that one message waits, and says so no more once the message has come.
+ * A message of another agent, which the same silence holds up, is not counted.
+ */
+export const piTellsHowManyWait = async (scenarios: PiScenarios, dir: string): Promise<void> => {
+  servicesOf(scenarios);
+  const { relay, door, rig } = scenarios;
+  const host = scenarios.pi(dir);
+  const log = (): string => host.programLog().slice(-3_000);
+  const stores = await startNative(scenarios, host);
+  const handled = marker("handled-before-the-silence");
+  const sentAt = Date.now();
+  await relay.publish(host.id, handled);
+  await arrives(scenarios, host, stores, handled, sentAt);
+  const from = Date.now();
+  const seen: Json[] = [];
+  const held = async (): Promise<number> => {
+    const response = await fetch(`${rig.dispatch}/api/v2/agents/states?id=${host.id}`, { headers: { "X-Dispatch-User": "host-records-proof" }, signal: AbortSignal.timeout(10_000) });
+    const body = (await response.json()) as Json;
+    if (!response.ok) throw new Error(`GET /api/v2/agents/states: HTTP ${response.status}: ${JSON.stringify(body).slice(0, 400)}`);
+    const item = (body.items as Json[]).find(({ session_id }) => session_id === host.id);
+    if (item === undefined) throw new Error("Dispatch does not list the session");
+    const row = { afterMs: Date.now() - from, held: item.held_messages ?? null };
+    if (JSON.stringify(seen.at(-1)?.held) !== JSON.stringify(row.held)) seen.push(row);
+    return Number(item.held_messages?.count ?? 0);
+  };
+  const reaches = (count: number, ms: number): Promise<number | null> => until(`Dispatch to say that ${count} messages wait`, async () => ((await held().catch(() => undefined)) === count ? Date.now() - from : undefined), ms, log).catch(() => null);
+  const before = await until("Dispatch to list the session", () => held().catch(() => undefined), 120_000, log);
+  const ofAPerson = marker("of-a-person-in-the-silence");
+  const ofAnAgent = marker("of-an-agent-in-the-silence");
+  let waitsAfterMs: number | null;
+  let silentForMs: number;
+  let shownInTheSilence: boolean;
+  const silentFrom = Date.now();
+  await host.control("append", "hold");
+  try {
+    await relay.person(host.id, ofAPerson);
+    await relay.agent(host.id, ofAnAgent);
+    waitsAfterMs = await reaches(1, 90_000);
+    await Bun.sleep(QUIET_MS);
+    await held();
+    shownInTheSilence = door.requests(ofAPerson).length > 0;
+    silentForMs = Date.now() - silentFrom;
+  } finally {
+    await host.clearControl();
+  }
+  const endedAt = Date.now();
+  const readAfterMs = await until("the agent to read both messages", () => ([ofAPerson, ofAnAgent].every((words) => door.requests(words).length > 0) ? Date.now() - endedAt : undefined), 180_000, log).catch(() => null);
+  const goneAt = await reaches(0, 120_000);
+  await Bun.sleep(QUIET_MS);
+  const last = await held();
+  const journal = await host.journal();
+  const cards = Object.fromEntries([ofAPerson, ofAnAgent].map((words) => [words, matching(asJsonl(piRows(journal, host.id)), host.id, words).length]));
+  const found = { before, waitsAfterMs, silentForMs, shownInTheSilence, readAfterMs, goneAt, last, seen, cards };
+  record(join(host.dir, "how-many-wait.jsonl"), { at: Date.now(), ...found });
+  console.log(`native-how-many-wait ${JSON.stringify(found)}`);
+  await host.capture("final-native");
+  if (shownInTheSilence) throw new Refusal("The agent read the message although its records took no row, so nothing waited");
+  assert.equal(before, 0, "Dispatch says that a message waits before the silence");
+  assert(waitsAfterMs !== null, "Dispatch never says that one message waits");
+  assert(seen.every(({ held: each }) => Number((each as Json | null)?.count ?? 0) <= 1), "Dispatch counts the other agent's message too");
+  assert(readAfterMs !== null, "The agent does not read both messages once the records answer again");
+  assert(goneAt !== null && last === 0, "Dispatch still says that a message waits after it has come");
+  assert(Object.values(cards).every((count) => count === 1), `A message does not show once: ${JSON.stringify(cards)}`);
+};
+
 /** Longer than the 5 seconds that Oh My Pi waits at a `/clear` for the old session's mail to end. */
 /** Oh My Pi gives a handler of the switch 30 s. */
 const LONGER_THAN_THE_HANDLER_MS = 35_000;
