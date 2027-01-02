@@ -39,11 +39,11 @@ func (s *scene) storeLate(store, subject string) {
 	held, err := readStream(s.t.Context(), s.oldAt, s.name(store))
 	require.NoError(s.t, err)
 	began := held.Config.note()
-	require.NoError(s.t, unhold(s.t.Context(), s.source, held))
+	require.NoError(s.t, unhold(s.t.Context(), s.oldAt, held))
 	s.put(subject, "late")
 	held, err = readStream(s.t.Context(), s.oldAt, s.name(store))
 	require.NoError(s.t, err)
-	require.NoError(s.t, hold(s.t.Context(), s.source, held, began))
+	require.NoError(s.t, hold(s.t.Context(), s.oldAt, held, began))
 }
 
 func (s *scene) newest(at Conn, store, subject string) *storedMessage {
@@ -68,7 +68,7 @@ func TestAMessageOnANewStoreThatIsHeldStays(t *testing.T) {
 		"switch":                               {func(ctx context.Context, m *Move) error { return m.Switch(ctx) }, false, "", true},
 		"back while the old stores are open":   {func(ctx context.Context, m *Move) error { return m.Back(ctx) }, true, "the old stores are open again", false},
 		"switch while the old stores are open": {func(ctx context.Context, m *Move) error { return m.Switch(ctx) }, true, "the old stores are open again", false},
-		"copy while the old stores are open":   {func(ctx context.Context, m *Move) error { return m.Copy(ctx, "") }, true, "copy --again", false},
+		"copy while the old stores are open":   {func(ctx context.Context, m *Move) error { return m.Copy(ctx, "") }, true, "delete that store by hand", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -77,18 +77,18 @@ func TestAMessageOnANewStoreThatIsHeldStays(t *testing.T) {
 			s.crossed(m)
 			s.stopPrograms()
 			log := logOf(t, s, m)[0]
-			require.NoError(t, unhold(t.Context(), s.target, log.new))
+			require.NoError(t, unhold(t.Context(), s.newAt, log.new))
 			subject := "log." + s.tag + ".new"
 			_, err := s.newAt.Request(subject, []byte("on the new servers alone"), askWait)
 			require.NoError(t, err)
 			log = logOf(t, s, m)[0]
-			require.NoError(t, hold(t.Context(), s.target, log.new, log.tookOver))
+			require.NoError(t, hold(t.Context(), s.newAt, log.new, log.tookOver))
 			s.storeLate("LOG", "log."+s.tag+".late")
 			if row.oldOpen {
 				pairs, err := m.look(t.Context())
 				require.NoError(t, err)
 				for _, p := range pairs {
-					require.NoError(t, unhold(t.Context(), s.source, p.old))
+					require.NoError(t, unhold(t.Context(), s.oldAt, p.old))
 				}
 				s.put("log."+s.tag+".later", "on the old servers again")
 			}
@@ -108,7 +108,8 @@ func TestAMessageOnANewStoreThatIsHeldStays(t *testing.T) {
 			require.NotNil(t, s.newest(s.newAt, "LOG", subject), "the message that the new log acknowledged")
 			if row.oldOpen {
 				require.ErrorContains(t, m.Back(t.Context()), " of "+subject)
-				require.NoError(t, m.Copy(t.Context(), log.Stream))
+				require.NoError(t, deleteStream(t.Context(), s.newAt, log.Stream))
+				require.NoError(t, m.Copy(t.Context(), ""))
 				require.Equal(t, mirror, logOf(t, s, m)[0].at())
 			}
 		})
@@ -126,7 +127,7 @@ func TestAQuietReaderThatStartsByTimeGoesOver(t *testing.T) {
 	}}, nil))
 	take := func(at Conn) string {
 		t.Helper()
-		messages, err := at.Fetch(t.Context(), apiPrefix+"CONSUMER.MSG.NEXT."+log+".quiet", []byte(`{"batch":1,"expires":4000000000}`), 1)
+		messages, err := fetch(t.Context(), at, apiPrefix+"CONSUMER.MSG.NEXT."+log+".quiet", []byte(`{"batch":1,"expires":4000000000}`), 1)
 		require.NoError(t, err)
 		require.Len(t, messages, 1)
 		require.NoError(t, messages[0].AckSync())
@@ -161,7 +162,7 @@ func TestTheSwitchWaitsForNoReader(t *testing.T) {
 	s.reader("LOG", "stopped", "new", "")
 	s.fill(100)
 	const next = apiPrefix + "CONSUMER.MSG.NEXT."
-	messages, err := s.oldAt.Fetch(t.Context(), next+log+".stopped", []byte(`{"batch":3,"expires":4000000000}`), 3)
+	messages, err := fetch(t.Context(), s.oldAt, next+log+".stopped", []byte(`{"batch":3,"expires":4000000000}`), 3)
 	require.NoError(t, err)
 	require.Len(t, messages, 3)
 	for _, i := range []int{0, 2} {
@@ -182,7 +183,7 @@ func TestTheSwitchWaitsForNoReader(t *testing.T) {
 			require.Equal(t, "by_start_sequence", r.Config.text("deliver_policy"), "Dispatch takes one of the policy all, when it has been given nothing, for one at the end")
 		}
 	}
-	again, err := s.newAt.Fetch(t.Context(), next+log+".stopped", []byte(`{"batch":1,"expires":4000000000}`), 1)
+	again, err := fetch(t.Context(), s.newAt, next+log+".stopped", []byte(`{"batch":1,"expires":4000000000}`), 1)
 	require.NoError(t, err)
 	require.Len(t, again, 1)
 	require.Equal(t, string(messages[1].Data), string(again[0].Data))
@@ -204,13 +205,13 @@ func TestAReaderThatConfirmsNothingGetsEachValueAgain(t *testing.T) {
 	require.NoError(t, call(t.Context(), s.oldAt, "CONSUMER.CREATE."+state+".values", settings{"stream_name": state, "config": settings{
 		"durable_name": "values", "deliver_policy": "all", "ack_policy": "none", "replay_policy": "instant",
 	}}, nil))
-	given, err := s.oldAt.Fetch(t.Context(), apiPrefix+"CONSUMER.MSG.NEXT."+state+".values", []byte(`{"batch":4,"expires":4000000000}`), 4)
+	given, err := fetch(t.Context(), s.oldAt, apiPrefix+"CONSUMER.MSG.NEXT."+state+".values", []byte(`{"batch":4,"expires":4000000000}`), 4)
 	require.NoError(t, err)
 	require.Len(t, given, 4)
 	m := s.move(&life{})
 	require.NoError(t, m.Copy(t.Context(), ""))
 	require.NoError(t, m.Switch(t.Context()))
-	again, err := s.newAt.Fetch(t.Context(), apiPrefix+"CONSUMER.MSG.NEXT."+state+".values", []byte(`{"batch":4,"expires":4000000000}`), 4)
+	again, err := fetch(t.Context(), s.newAt, apiPrefix+"CONSUMER.MSG.NEXT."+state+".values", []byte(`{"batch":4,"expires":4000000000}`), 4)
 	require.NoError(t, err)
 	require.Len(t, again, 4)
 	for i := range given {
@@ -282,7 +283,7 @@ func TestTheEventsAreReadToTheirEndFirst(t *testing.T) {
 				if what == "listener on=false" && reads {
 					reading.Go(func() {
 						for range 3 {
-							messages, err := s.oldAt.Fetch(t.Context(), apiPrefix+"CONSUMER.MSG.NEXT."+events+".reader", []byte(`{"batch":1,"expires":4000000000}`), 1)
+							messages, err := fetch(t.Context(), s.oldAt, apiPrefix+"CONSUMER.MSG.NEXT."+events+".reader", []byte(`{"batch":1,"expires":4000000000}`), 1)
 							if !assert.NoError(t, err) || !assert.Len(t, messages, 1) {
 								return
 							}
@@ -381,12 +382,15 @@ func TestAPurgeThatArrivesLateDeletesNothingNew(t *testing.T) {
 	s := startHubs(t).copied(t)
 	m, key := s.move(&life{}), "$KV."+s.name("state")+".deleted"
 	var purge *lost
-	for i, store := range m.Stores {
-		if store.Stream == s.name("KV_state") {
-			purge = &lost{Asker: store.To, prefix: apiPrefix + "STREAM.PURGE."}
-			m.Stores[i].To = purge
+	s.service.died()
+	s.serve(&life{}, func(service *Service) {
+		for i, store := range service.Stores {
+			if store.Stream == s.name("KV_state") {
+				purge = &lost{Asker: store.To, prefix: apiPrefix + "STREAM.PURGE."}
+				service.Stores[i].To = purge
+			}
 		}
-	}
+	})
 	require.NoError(t, m.Switch(t.Context()))
 	require.Nil(t, s.newest(s.newAt, "KV_state", key), "the key that was deleted after the copy")
 	_, err := s.newAt.Request(key, []byte("new"), askWait)
@@ -406,7 +410,7 @@ type forgetful struct {
 func (f forgetful) Ask(ctx context.Context, subject string, body []byte) ([]byte, error) {
 	answer, err := f.Asker.Ask(ctx, subject, body)
 	var page map[string]any
-	if err != nil || !strings.Contains(string(body), "subjects_filter") || json.Unmarshal(answer, &page) != nil {
+	if err != nil || !strings.Contains(string(body), `"subjects_filter":">"`) && !strings.Contains(string(body), `"subjects_filter":"\u003e"`) || json.Unmarshal(answer, &page) != nil {
 		return answer, err
 	}
 	state, _ := page["state"].(map[string]any)
@@ -422,7 +426,10 @@ func (f forgetful) Ask(ctx context.Context, subject string, body []byte) ([]byte
 func TestASubjectThatIsOnNoPageStays(t *testing.T) {
 	s := startHubs(t).copied(t)
 	m := s.move(&life{})
-	m.Old = forgetful{m.Old, "log." + s.tag + ".one"}
+	one := "log." + s.tag + ".one"
+	m.Old = forgetful{m.Old, one}
+	s.service.died()
+	s.serve(&life{}, func(service *Service) { service.Old = forgetful{service.Old, one} })
 	require.NoError(t, m.Switch(t.Context()))
 	s.requireOnTheNewServers()
 }

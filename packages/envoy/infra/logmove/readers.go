@@ -61,45 +61,7 @@ func (r *reader) next(store settings) uint64 {
 	return r.AckFloor.Stream + 1
 }
 
-func (m *Move) makeReaders(ctx context.Context, p *pair) ([]reader, error) {
-	stand, err := readers(ctx, m.Old, p.Stream)
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range stand {
-		if err := call(ctx, p.To, "CONSUMER.CREATE."+p.Stream+"."+r.Name, settings{"stream_name": p.Stream, "config": r.moved()}, nil); err != nil {
-			return nil, fmt.Errorf("the reader %s: %w", r.Name, err)
-		}
-	}
-	return stand, nil
-}
-
-func (m *Move) placeReaders(ctx context.Context, p *pair) error {
-	stand, err := m.makeReaders(ctx, p)
-	if err != nil {
-		return err
-	}
-	for _, r := range stand {
-		next := min(r.next(p.old.Config), p.new.State.LastSeq+1)
-		if r.Config.text("deliver_policy") == "by_start_sequence" {
-			next = max(next, uint64(r.Config.number("opt_start_seq")))
-		}
-		err := call(ctx, p.To, "CONSUMER.RESET."+p.Stream+"."+r.Name, settings{"seq": next}, nil)
-		if r.Config.text("deliver_policy") == "by_start_time" && refusedWith(err, codeInvalidReset) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("the reader %s: %w", r.Name, err)
-		}
-	}
-	return nil
-}
-
-func purge(ctx context.Context, at Asker, stream string, what settings) error {
-	return call(ctx, at, "STREAM.PURGE."+stream, what, nil)
-}
-
-func subjects(ctx context.Context, at Asker, stream string) (map[string]uint64, error) {
+func subjects(ctx context.Context, at Asker, stream, filter string) (map[string]uint64, error) {
 	found := map[string]uint64{}
 	for offset := 0; ; {
 		var page struct {
@@ -108,7 +70,7 @@ func subjects(ctx context.Context, at Asker, stream string) (map[string]uint64, 
 				Subjects map[string]uint64 `json:"subjects"`
 			} `json:"state"`
 		}
-		if err := call(ctx, at, "STREAM.INFO."+stream, settings{"subjects_filter": ">", "offset": offset}, &page); err != nil {
+		if err := call(ctx, at, "STREAM.INFO."+stream, settings{"subjects_filter": filter, "offset": offset}, &page); err != nil {
 			return nil, err
 		}
 		for subject, n := range page.State.Subjects {

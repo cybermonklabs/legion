@@ -22,6 +22,7 @@ const (
 	firstWait = 500 * time.Millisecond
 	askPause  = 200 * time.Millisecond
 
+	codeConsumerRefused  = 10012
 	codeConsumerNotFound = 10014
 	codeMessageNotFound  = 10037
 	codeStreamNotFound   = 10059
@@ -109,11 +110,16 @@ func (c Conn) Fetch(ctx context.Context, subject string, body []byte, n int) ([]
 
 type apiError struct {
 	Code        int    `json:"code"`
-	ErrCode     int    `json:"err_code"`
+	ErrCode     int    `json:"err_code,omitempty"`
 	Description string `json:"description"`
 }
 
-func (e *apiError) Error() string { return fmt.Sprintf("%s (error code %d)", e.Description, e.ErrCode) }
+func (e *apiError) Error() string {
+	if e.ErrCode == 0 {
+		return e.Description
+	}
+	return fmt.Sprintf("%s (error code %d)", e.Description, e.ErrCode)
+}
 
 func refusedWith(err error, code int) bool {
 	var refused *apiError
@@ -191,8 +197,10 @@ func pause(ctx context.Context, d time.Duration) error {
 type streamInfo struct {
 	Config settings `json:"config"`
 	State  struct {
-		Messages uint64 `json:"messages"`
-		LastSeq  uint64 `json:"last_seq"`
+		Messages uint64   `json:"messages"`
+		FirstSeq uint64   `json:"first_seq"`
+		LastSeq  uint64   `json:"last_seq"`
+		Deleted  []uint64 `json:"deleted"`
 	} `json:"state"`
 	Cluster *clusterInfo `json:"cluster"`
 	Mirror  *struct {
@@ -226,9 +234,13 @@ func (c *clusterInfo) whole(copies int) bool {
 }
 
 func readStream(ctx context.Context, at Asker, stream string) (*streamInfo, error) {
+	return readStreamWith(ctx, at, stream, settings{})
+}
+
+func readStreamWith(ctx context.Context, at Asker, stream string, details settings) (*streamInfo, error) {
 	for {
 		var info streamInfo
-		err := call(ctx, at, "STREAM.INFO."+stream, settings{}, &info)
+		err := call(ctx, at, "STREAM.INFO."+stream, details, &info)
 		if refusedWith(err, codeStreamNotFound) {
 			return nil, nil
 		}
@@ -242,22 +254,6 @@ func readStream(ctx context.Context, at Asker, stream string) (*streamInfo, erro
 			return nil, fmt.Errorf("no server leads it: %w", err)
 		}
 	}
-}
-
-func createStream(ctx context.Context, at Asker, config settings) error {
-	return call(ctx, at, "STREAM.CREATE."+config.text("name"), config, nil)
-}
-
-func updateStream(ctx context.Context, at Asker, config settings) error {
-	return call(ctx, at, "STREAM.UPDATE."+config.text("name"), config, nil)
-}
-
-func deleteStream(ctx context.Context, at Asker, stream string) error {
-	err := call(ctx, at, "STREAM.DELETE."+stream, settings{}, nil)
-	if refusedWith(err, codeStreamNotFound) {
-		return nil
-	}
-	return err
 }
 
 type storedMessage struct {

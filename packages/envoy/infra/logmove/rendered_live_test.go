@@ -29,6 +29,8 @@ func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 const (
 	moveAccount     = "system:serviceaccount:envoy:envoy-log-move"
 	moveToken       = "the-token-of-the-job"
+	storesAccount   = "system:serviceaccount:envoy:envoy-log-stores"
+	storesToken     = "the-token-of-the-service"
 	operatorAccount = "system:serviceaccount:envoy:operator"
 	operatorToken   = "the-token-of-the-operator"
 )
@@ -82,12 +84,12 @@ func startRenderedHubs(t *testing.T) *renderedHubs {
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "calloutd", Dir: filepath.Join("..", ".."), Target: "./internal/testnats/cmd/calloutd"})
 	seeds, tokens := t.TempDir(), t.TempDir()
 	require.NoError(t, keys.WriteSeeds(seeds))
-	for account, token := range map[string]string{moveAccount: moveToken, operatorAccount: operatorToken} {
+	for account, token := range map[string]string{moveAccount: moveToken, storesAccount: storesToken, operatorAccount: operatorToken} {
 		require.NoError(t, os.WriteFile(filepath.Join(tokens, account), []byte(token), 0o600))
 	}
 	for set, native := range map[*testnats.Cluster]bool{h.old: false, h.new: true} {
 		process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), binary, "-keys", seeds, "-nats", set.URL(), "-account", "$G", "-native="+strconv.FormatBool(native),
-			"-streams-operator-made", "-service-tokens", tokens, "-services", "log-move/-/*="+moveAccount+" connection-cut/-/*="+moveAccount+" operator/-/*="+operatorAccount))
+			"-streams-operator-made", "-service-tokens", tokens, "-services", "log-move/-/*="+moveAccount+" connection-cut/-/*="+moveAccount+" log-stores/-/*="+storesAccount+" operator/-/*="+operatorAccount))
 		process.WaitForOutput(t, "calloutd: ready")
 	}
 	return h

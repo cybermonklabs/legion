@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func (s *scene) requireWhole() {
@@ -118,7 +119,7 @@ func (s *scene) requireOnTheOldServers() {
 	require.NoError(s.t, err)
 	for _, p := range pairs {
 		require.False(s.t, p.oldHeld(), "%s is held on the old servers", p.Stream)
-		require.Contains(s.t, []place{absent, mirror}, p.at(), p.Stream)
+		require.Contains(s.t, []place{absent, mirror, held}, p.at(), p.Stream)
 	}
 	s.requireWhole()
 }
@@ -130,7 +131,7 @@ func TestAFetchedMessageAnswersNoOtherRequest(t *testing.T) {
 	require.NoError(t, createStream(t.Context(), at, settings{"name": "STORED", "subjects": []string{"stored.>"}, "storage": "memory"}))
 	_, err := at.Request("stored.one", []byte("a stored message"), askWait)
 	require.NoError(t, err)
-	const name = "compared"
+	const name = compareReader + "1"
 	_, err = makeCursor(t.Context(), at, "STORED", name)
 	require.NoError(t, err)
 	asked := make(chan *nats.Msg, 1)
@@ -185,7 +186,7 @@ func TestAReaderGoesOnWhereABatchFillsItsRoom(t *testing.T) {
 		_, err := at.Request("stored.large", make([]byte, 900<<10), askWait)
 		require.NoError(t, err)
 	}
-	const name = "compared"
+	const name = compareReader + "1"
 	server, err := makeCursor(t.Context(), at, "STORED", name)
 	require.NoError(t, err)
 	c := follow(t.Context(), at, "STORED", name, server, messages)
@@ -231,7 +232,7 @@ func TestAReaderThatIsNotKnownYetIsAskedAgain(t *testing.T) {
 	require.NoError(t, createStream(t.Context(), at, settings{"name": "STORED", "subjects": []string{"stored.>"}, "storage": "memory"}))
 	_, err := at.Request("stored.one", []byte("a stored message"), askWait)
 	require.NoError(t, err)
-	const name = "compared"
+	const name = compareReader + "1"
 	server, err := makeCursor(t.Context(), at, "STORED", name)
 	require.NoError(t, err)
 	c := follow(t.Context(), at, "STORED", name, server, 1)
@@ -305,6 +306,7 @@ type tardy struct {
 	Asker
 	subject string
 	once    sync.Once
+	arrived atomic.Bool
 }
 
 func (a *tardy) Ask(ctx context.Context, subject string, body []byte) ([]byte, error) {
@@ -315,17 +317,37 @@ func (a *tardy) Ask(ctx context.Context, subject string, body []byte) ([]byte, e
 	if !first {
 		return a.Asker.Ask(ctx, subject, body)
 	}
-	time.AfterFunc(time.Second, func() { _, _ = a.Asker.Ask(context.WithoutCancel(ctx), subject, body) })
-	return nil, errors.New("the answer is lost")
+	time.AfterFunc(time.Second, func() {
+		_, err := a.Asker.Ask(context.WithoutCancel(ctx), subject, body)
+		a.arrived.Store(err == nil)
+	})
+	return nil, nats.ErrTimeout
 }
 
-// A switch goes back while its request to hold a store is still on its way. The store ends open all the same.
-func TestAHoldThatArrivesLateIsTakenBack(t *testing.T) {
-	s := startHubs(t).copied(t)
-	m := s.move(&life{})
-	m.Old = &tardy{Asker: m.Old, subject: apiPrefix + "STREAM.UPDATE." + s.name("LOG")}
-	require.ErrorContains(t, m.Switch(t.Context()), "the switch went back")
-	s.requireOnTheOldServers()
+// A request to hold a store is still on its way when the switch goes back. The store ends open all the same. A switch
+// that has the time for it goes on once the store is held.
+func TestAHoldThatArrivesLate(t *testing.T) {
+	h := startHubs(t)
+	for name, limit := range map[string]time.Duration{"the switch goes on": 20 * time.Second, "the switch goes back": 300 * time.Millisecond} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := h.copied(t)
+			s.service.died()
+			late := &tardy{subject: apiPrefix + "STREAM.UPDATE." + s.name("LOG")}
+			s.serve(&life{}, func(service *Service) { late.Asker, service.Old = service.Old, late })
+			m := s.move(&life{})
+			m.Limit, m.SlowRequest = limit, 3*time.Second
+			err := m.Switch(t.Context())
+			require.True(t, late.arrived.Load(), "the late request, before the watch ends")
+			if limit > m.SlowWrite {
+				require.NoError(t, err)
+				s.requireOnTheNewServers()
+				return
+			}
+			require.ErrorContains(t, err, "the switch went back")
+			s.requireOnTheOldServers()
+		})
+	}
 }
 
 type stuck struct {
@@ -354,22 +376,33 @@ func (w started) Listener(ctx context.Context, on bool) error {
 }
 
 type trigger struct {
-	Asker
-	subject string
-	do      func()
-	once    sync.Once
+	act  string
+	do   func()
+	once sync.Once
 }
 
-func (b *trigger) Ask(ctx context.Context, subject string, body []byte) ([]byte, error) {
-	if strings.HasPrefix(subject, b.subject) {
+type triggered struct {
+	Asker
+	*trigger
+}
+
+func (s *scene) before(m *Move, act string, do func()) {
+	t := &trigger{act: act, do: do}
+	for i, store := range m.Stores {
+		m.Stores[i].To = triggered{store.To, t}
+	}
+}
+
+func (b triggered) Ask(ctx context.Context, subject string, body []byte) ([]byte, error) {
+	if strings.HasPrefix(subject, natsgrant.LogStoresRequests) && strings.HasSuffix(subject, "."+b.act) {
 		b.once.Do(b.do)
 	}
 	return b.Asker.Ask(ctx, subject, body)
 }
 
 // A command died with a request to open a new store on its way, and the store opens only after the next
-// command has looked. The switch goes on, and the way back deletes the store. Where that one has taken a message, the
-// way back does the rest, keeps the store and names the message, and so does the next one.
+// command has looked. The switch goes on, and the way back holds the store again. Where that one has taken a message, the
+// way back does the rest and names the message, and so does the next one.
 func TestAStoreThatOpensLate(t *testing.T) {
 	h := startHubs(t)
 	for name, then := range map[string]func(t *testing.T, s *scene, m *Move, openLog func()){
@@ -382,17 +415,17 @@ func TestAStoreThatOpensLate(t *testing.T) {
 			s.requireOnTheNewServers()
 		},
 		"back": func(t *testing.T, s *scene, m *Move, openLog func()) {
-			m.Old = &trigger{Asker: m.Old, subject: apiPrefix + "STREAM.UPDATE.", do: openLog}
+			s.before(m, actOldOpen, openLog)
 			require.NoError(t, m.Back(t.Context()))
 			s.requireOnTheOldServers()
 		},
 		"back after a message": func(t *testing.T, s *scene, m *Move, openLog func()) {
 			subject := "log." + s.tag + ".late"
-			m.Old = &trigger{Asker: m.Old, subject: apiPrefix + "STREAM.UPDATE.", do: func() {
+			s.before(m, actOldOpen, func() {
 				openLog()
 				_, err := s.newAt.Request(subject, []byte("on the new servers"), askWait)
 				require.NoError(t, err)
-			}}
+			})
 			for range 2 {
 				err := m.Back(t.Context())
 				late := s.newest(s.newAt, "LOG", subject)
@@ -402,7 +435,7 @@ func TestAStoreThatOpensLate(t *testing.T) {
 				require.NoError(t, err)
 				for _, p := range pairs {
 					require.False(t, p.oldHeld(), p.Stream)
-					require.Equal(t, p.Stream == s.name("LOG"), p.new != nil, p.Stream)
+					require.Equal(t, held, p.at(), p.Stream)
 				}
 			}
 			require.True(t, s.listener.Load(), "the webhook listener runs")
@@ -420,7 +453,7 @@ func TestAStoreThatOpensLate(t *testing.T) {
 		},
 		"back beside an old store that is open": func(t *testing.T, s *scene, m *Move, openLog func()) {
 			for _, p := range logOf(t, s, m) {
-				require.NoError(t, unhold(t.Context(), m.Old, p.old))
+				require.NoError(t, unhold(t.Context(), s.oldAt, p.old))
 			}
 			openLog()
 			err := m.Back(t.Context())
@@ -431,7 +464,7 @@ func TestAStoreThatOpensLate(t *testing.T) {
 			require.NoError(t, err)
 			for _, p := range pairs {
 				require.False(t, p.oldHeld(), p.Stream)
-				require.Equal(t, p.Stream == s.name("LOG"), p.new != nil, p.Stream)
+				require.Equal(t, p.Stream == s.name("LOG"), p.at() == open, p.Stream)
 			}
 			require.ErrorContains(t, m.Back(t.Context()), "both servers have it")
 			s.stopPrograms()
@@ -439,21 +472,21 @@ func TestAStoreThatOpensLate(t *testing.T) {
 		"back after a write that took long": func(t *testing.T, s *scene, m *Move, openLog func()) {
 			openLog()
 			log := logOf(t, s, m)[0]
-			require.NoError(t, hold(t.Context(), log.To, log.new, log.tookOver))
+			require.NoError(t, hold(t.Context(), s.newAt, log.new, log.tookOver))
 			subject := "log." + s.tag + ".late"
 			var writing sync.WaitGroup
 			defer writing.Wait()
-			m.SlowWrite = 3 * time.Second
+			m.SlowRequest = 3 * time.Second
 			m.World = started{m.World, sync.OnceFunc(func() {
 				writing.Go(func() {
-					assert.NoError(t, pause(t.Context(), m.SlowRequest+m.SlowWrite/2))
+					assert.NoError(t, pause(t.Context(), m.SlowRequest/2))
 					pairs, err := s.move(&life{}).look(t.Context())
 					if !assert.NoError(t, err) {
 						return
 					}
 					for _, p := range pairs {
-						if p.Stream == log.Stream && assert.NotNil(t, p.new, "the new log, before a write can no longer be on its way") {
-							assert.NoError(t, unhold(t.Context(), log.To, p.new))
+						if p.Stream == log.Stream {
+							assert.NoError(t, unhold(t.Context(), s.newAt, p.new))
 							_, err := s.newAt.Request(subject, []byte("on the new servers"), askWait)
 							assert.NoError(t, err)
 						}
@@ -476,7 +509,7 @@ func TestAStoreThatOpensLate(t *testing.T) {
 			require.NoError(t, m.cross(t.Context(), pairs))
 			then(t, s, m, func() {
 				for _, p := range logOf(t, s, m) {
-					require.NoError(t, unhold(t.Context(), p.To, p.new))
+					require.NoError(t, unhold(t.Context(), s.newAt, p.new))
 				}
 			})
 		})
@@ -651,7 +684,7 @@ func TestTheOldLeaderDiesInTheWait(t *testing.T) {
 	l := &life{}
 	var once sync.Once
 	l.done = func(what string) {
-		if what == "old STREAM.UPDATE."+s.name("LOG") {
+		if what == s.name("LOG")+"."+actOldHold {
 			once.Do(func() { h.old.Servers[h.old.Member(log.Cluster.Leader)].Stop(t) })
 		}
 	}

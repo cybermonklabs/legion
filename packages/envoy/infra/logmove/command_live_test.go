@@ -3,9 +3,12 @@
 package logmove
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,8 +28,9 @@ import (
 
 // The command moves every store that it knows, each made as the topology declares it, between servers that run the
 // two files that a clustered hub renders with its side of the link. The test changes in them only the link's port and
-// the one user with which the new servers' start is awaited. The command signs in through the auth service with the
-// token of one service account, which the entries log-move and connection-cut name.
+// the one user with which the new servers' start is awaited. The command and the service sign in through the auth
+// service, each with the token of a service account of its own. The entries log-move and connection-cut name the
+// command's, and log-stores the service's.
 func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	h := startRenderedHubs(t)
 	oldAt := h.admin(t)
@@ -76,8 +80,38 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 		require.Positive(t, before[name].State.Messages, name)
 	}
 
-	token := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(token, []byte(moveToken), 0o600))
+	tokenFile := func(token string) string {
+		path := filepath.Join(t.TempDir(), "token")
+		require.NoError(t, os.WriteFile(path, []byte(token), 0o600))
+		return path
+	}
+	token := tokenFile(moveToken)
+	serve := func() (stop func()) {
+		o, err := parseService("serve", []string{"serve", "--old-servers", h.old.URL(), "--new-servers", h.new.URL(), "--token-file", tokenFile(storesToken)})
+		require.NoError(t, err)
+		o.slowWrite, o.slowRequest = time.Second, time.Second
+		health, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		ctx, cancel := context.WithCancel(t.Context())
+		ended := make(chan error, 1)
+		go func() {
+			ended <- o.serve(ctx, health, func(format string, args ...any) { t.Logf("service: "+format, args...) })
+		}()
+		testwait.Until(t, "the service to sign in on both sides", func() (string, bool) {
+			answer, err := http.Get("http://" + health.Addr().String() + "/healthz")
+			if err != nil {
+				return err.Error(), false
+			}
+			defer func() { _ = answer.Body.Close() }()
+			return answer.Status, answer.StatusCode == http.StatusOK
+		})
+		return func() {
+			cancel()
+			require.NoError(t, <-ended)
+		}
+	}
+	stop := serve()
+	t.Cleanup(func() { stop() })
 	var health []string
 	for _, server := range h.new.Servers {
 		health = append(health, server.MonitorURL()+"/healthz")
@@ -95,6 +129,8 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	}
 	ends := h.admin(t, nats.NoReconnect())
 	require.NoError(t, run("copy", "--stores", bus.Stream))
+	stop()
+	stop = serve()
 	for _, word := range []string{"switch", "back"} {
 		require.ErrorContains(t, run(word, "--stores", bus.Stream), "--stores leaves out ENVOY_CI_COPIES", word)
 	}
@@ -116,7 +152,7 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	_, err = oldAt.Request(strings.Replace(events.Subjects[0], ">", "one", 1), []byte("an event"), askWait)
 	require.NoError(t, err)
 	require.ErrorContains(t, run("switch", "--limit", "1s"), "the switch went back: the wait passed its limit of 1s: the reader clickhouse-ci of ENVOY_CI_EVENTS stands at number 0 of 1")
-	read, err := oldAt.Fetch(t.Context(), apiPrefix+"CONSUMER.MSG.NEXT."+events.Name+"."+topology.ClickHouseCIDurable, []byte(`{"batch":1,"expires":4000000000}`), 1)
+	read, err := fetch(t.Context(), oldAt, apiPrefix+"CONSUMER.MSG.NEXT."+events.Name+"."+topology.ClickHouseCIDurable, []byte(`{"batch":1,"expires":4000000000}`), 1)
 	require.NoError(t, err)
 	require.Len(t, read, 1)
 	require.NoError(t, read[0].AckSync())

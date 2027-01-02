@@ -8,15 +8,12 @@ import (
 	"io"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"k8s.io/client-go/kubernetes"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -28,6 +25,7 @@ const (
 	longestWait   = time.Minute
 	slowWrite     = 11 * time.Second
 	slowRequest   = 5 * time.Second
+	serviceGone   = 2 * time.Minute
 	dialWait      = 10 * time.Second
 	reconnectWait = 250 * time.Millisecond
 	leaveFor      = time.Minute
@@ -38,15 +36,18 @@ const usageText = `usage: envoy-infra log-move copy    <servers> [--again <store
        envoy-infra log-move compare <servers>
        envoy-infra log-move switch  <servers> <deployment> [--limit <duration>]
        envoy-infra log-move back    <servers> <deployment>
-  <servers> is --old-servers <urls> --new-servers <urls> --token-file <path> [--stores <names>] [--max-bytes <store>=<bytes>]...
+  <servers> is --old-servers <urls> --new-servers <urls> --token-file <path> [--stores <names>]
   <deployment> is --namespace <name> --log-service <name> --old-name <dns name> --new-name <dns name> --listener <name> --new-health <urls>
 
   Moves Envoy's message log, and the stores beside it, from the old NATS servers to the new ones, over
-  the link that the deployment makes between the two.
+  the link that the deployment makes between the two. It reads the stores itself, and asks the service
+  envoy-infra log-stores for each change. So that service has to run, and the command waits for it for 2 minutes
+  at most.
 
   copy makes a mirror of each store on the new servers and ends once each has every message. No program
     notices it. It can run again at any time before the switch. --again deletes one mirror first and
-    makes it anew, for one that does not go on. It also deletes a store that back has kept.
+    makes it anew, for one that does not go on. copy makes each store anew that a way back left behind, except one
+    that has taken a message of its own: delete that one by hand once the message is on the old servers.
   compare reads each store on the old servers and on each of the new ones, and compares every message's
     number, subject, headers, body and time. It changes nothing and can take long.
   switch is the move. It stops the webhook listener, waits until ClickHouse has read the CI events to
@@ -72,7 +73,6 @@ const usageText = `usage: envoy-infra log-move copy    <servers> [--again <store
     each connection.
   --stores names the stores that go over, comma-separated. Without it all of them do. switch and back turn
     the log's name for every program, so for them it leaves out no store that the old servers have.
-  --max-bytes gives a store another byte limit on the new servers. It can be given for more than one.
   --new-health is the health page of each of the new servers, comma-separated.
 
   Exit codes: 0 done; 1 refused or gone back, or back has kept a store or ended the switch, and for copy
@@ -84,7 +84,6 @@ type options struct {
 	oldServers, newServers, tokenFile, stores string
 	again                                     string
 	limit                                     time.Duration
-	maxBytes                                  map[string]int64
 	namespace, service, oldName, newName      string
 	listener, health                          string
 	leaveFor, slowWrite, slowRequest          time.Duration
@@ -106,13 +105,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, kube 
 		_, _ = fmt.Fprintf(stderr, "envoy-infra log-move: %v\n%s", err, usageText)
 		return 1
 	}
-	var mu sync.Mutex
-	say := func(format string, args ...any) {
-		mu.Lock()
-		defer mu.Unlock()
-		_, _ = fmt.Fprintf(stdout, "%s %s\n", time.Now().UTC().Format("15:04:05.000"), fmt.Sprintf(format, args...))
-	}
-	if err := o.run(ctx, word, kube, say); err != nil {
+	if err := o.run(ctx, word, kube, sayTo(stdout)); err != nil {
 		_, _ = fmt.Fprintf(stderr, "envoy-infra log-move %s: %v\n", word, err)
 		return exitCode(word, err)
 	}
@@ -127,23 +120,10 @@ func exitCode(word string, err error) int {
 }
 
 func parse(word string, args []string) (o options, err error) {
-	o.maxBytes, o.leaveFor, o.slowWrite, o.slowRequest = map[string]int64{}, leaveFor, slowWrite, slowRequest
-	flags := flag.NewFlagSet(word, flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	flags.StringVar(&o.oldServers, "old-servers", "", "")
-	flags.StringVar(&o.newServers, "new-servers", "", "")
-	flags.StringVar(&o.tokenFile, "token-file", "", "")
+	o.leaveFor = leaveFor
+	flags := o.servers(word)
 	flags.StringVar(&o.stores, "stores", "", "")
-	flags.Func("max-bytes", "", func(value string) error {
-		store, limit, _ := strings.Cut(value, "=")
-		bytes, err := strconv.ParseInt(limit, 10, 64)
-		if err != nil || bytes <= 0 {
-			return errors.New("want <store>=<bytes>")
-		}
-		o.maxBytes[store] = bytes
-		return nil
-	})
-	needed := map[string]*string{"old-servers": &o.oldServers, "new-servers": &o.newServers, "token-file": &o.tokenFile}
+	needed := map[string]*string{}
 	switch word {
 	case "copy":
 		flags.StringVar(&o.again, "again", "", "")
@@ -161,16 +141,8 @@ func parse(word string, args []string) (o options, err error) {
 	default:
 		return o, errors.New("the command is copy, compare, switch or back")
 	}
-	if err := flags.Parse(args[1:]); err != nil {
+	if err := o.take(flags, args[1:], needed); err != nil {
 		return o, err
-	}
-	if flags.NArg() > 0 {
-		return o, errors.New("it takes no words after its flags")
-	}
-	for name, value := range needed {
-		if *value == "" {
-			return o, fmt.Errorf("--%s is required", name)
-		}
 	}
 	if word == "switch" && o.limit <= 0 {
 		return o, errors.New("--limit must be above 0")
@@ -179,15 +151,36 @@ func parse(word string, args []string) (o options, err error) {
 	if err != nil {
 		return o, err
 	}
-	for store := range o.maxBytes {
-		if !slices.Contains(known, store) {
-			return o, fmt.Errorf("--max-bytes names %s, which does not go over", store)
-		}
-	}
 	if o.again != "" && !slices.Contains(known, o.again) {
 		return o, fmt.Errorf("--again names %s, which does not go over", o.again)
 	}
 	return o, nil
+}
+
+func (o *options) servers(word string) *flag.FlagSet {
+	o.slowWrite, o.slowRequest = slowWrite, slowRequest
+	flags := flag.NewFlagSet(word, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.StringVar(&o.oldServers, "old-servers", "", "")
+	flags.StringVar(&o.newServers, "new-servers", "", "")
+	flags.StringVar(&o.tokenFile, "token-file", "", "")
+	return flags
+}
+
+func (o *options) take(flags *flag.FlagSet, args []string, needed map[string]*string) error {
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() > 0 {
+		return errors.New("it takes no words after its flags")
+	}
+	needed["old-servers"], needed["new-servers"], needed["token-file"] = &o.oldServers, &o.newServers, &o.tokenFile
+	for name, value := range needed {
+		if *value == "" {
+			return fmt.Errorf("--%s is required", name)
+		}
+	}
+	return nil
 }
 
 func (o options) chosen() ([]string, error) {
@@ -212,7 +205,7 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 		}
 	}()
 	connect := func(side, urls, user, inbox string) (Conn, error) {
-		conn, err := o.connect(urls, user, inbox)
+		conn, err := o.connect(urls, user, inbox, "envoy-infra-log-move")
 		if err != nil {
 			return Conn{}, fmt.Errorf("connect to the %s servers as %s: %w", side, user, err)
 		}
@@ -223,7 +216,10 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 	if err != nil {
 		return err
 	}
-	m := &Move{Old: old, API: natslayout.OldHubAPI, Deliver: natslayout.MirrorDelivery, Limit: o.limit, SlowWrite: o.slowWrite, SlowRequest: o.slowRequest, Say: say}
+	m := &Move{
+		Old: old, ReadOut: Reading{Stream: topology.CIEventsStream, Reader: topology.ClickHouseCIDurable},
+		Limit: o.limit, SlowWrite: o.slowWrite, SlowRequest: o.slowRequest, ServiceGone: serviceGone, Say: say,
+	}
 	streams, err := o.chosen()
 	if err != nil {
 		return err
@@ -238,7 +234,7 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 			}
 			sides[account] = to
 		}
-		m.Stores = append(m.Stores, Store{Stream: stream, To: to, MaxBytes: o.maxBytes[stream], Log: stream == bus.Stream})
+		m.Stores = append(m.Stores, Store{Stream: stream, To: to})
 	}
 	switch word {
 	case "copy":
@@ -277,16 +273,15 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 	if word == "back" {
 		return m.Back(ctx)
 	}
-	m.ReadOut = Reading{Stream: topology.CIEventsStream, Reader: topology.ClickHouseCIDurable}
 	return m.Switch(ctx)
 }
 
-func (o options) connect(urls, user, inbox string) (*nats.Conn, error) {
+func (o options) connect(urls, user, inbox, name string, more ...nats.Option) (*nats.Conn, error) {
 	file := natscred.ServiceFile(o.tokenFile, "--token-file")
 	if _, err := file.Read(); err != nil {
 		return nil, err
 	}
-	return natsconn.Connect(urls,
+	return natsconn.Connect(urls, append([]nats.Option{
 		nats.UserInfoHandler(func() (string, string) {
 			token, err := file.Read()
 			if err != nil {
@@ -294,6 +289,7 @@ func (o options) connect(urls, user, inbox string) (*nats.Conn, error) {
 			}
 			return user, token
 		}),
-		nats.CustomInboxPrefix(inbox), nats.Name("envoy-infra-log-move"), nats.Timeout(dialWait), nats.ReconnectBufSize(-1),
-		nats.MaxReconnects(-1), nats.ReconnectWait(reconnectWait), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
+		nats.CustomInboxPrefix(inbox), nats.Name(name), nats.Timeout(dialWait), nats.ReconnectBufSize(-1),
+		nats.MaxReconnects(-1), nats.ReconnectWait(reconnectWait), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}),
+	}, more...)...)
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -45,22 +46,21 @@ type World interface {
 // Reading is a reader of a stream that does not go over.
 type Reading struct{ Stream, Reader string }
 
-// Move is one move of a log from Old to the servers of its stores. API and Deliver are the names under which
-// the new servers reach the old ones' JetStream API, and under which that one delivers to the mirror of a
-// stream. Limit is how long the stores may take nothing: a switch that needs longer goes back. SlowWrite is
-// how long a write can be on its way while its sender still waits for the answer. SlowRequest is how long a
-// request of the command, whose answer nobody waits for any more, can take until a server carries it out. ReadOut,
+// Move is one move of a log from Old to the servers of its stores. It changes none of them itself: it asks the
+// Service for each change, on the connection of the store's To. Limit is how long the stores may take nothing: a
+// switch that needs longer goes back. SlowWrite is how long a write can be on its way while its sender still waits for
+// the answer. SlowRequest is how long a request, whose answer nobody waits for any more, can take until a server
+// carries it out. ServiceGone is how long the service may leave a request undone until the command gives up. ReadOut,
 // where it names one, has to read its stream to the end before the programs are led to the new servers, which do not
 // have it.
 type Move struct {
 	Old         Asker
 	Stores      []Store
 	World       World
-	API         string
-	Deliver     func(stream string) string
 	Limit       time.Duration
 	SlowWrite   time.Duration
 	SlowRequest time.Duration
+	ServiceGone time.Duration
 	ReadOut     Reading
 	Say         func(format string, args ...any)
 }
@@ -127,12 +127,14 @@ func (m *Move) each(ctx context.Context, pairs []*pair, do func(ctx context.Cont
 	return group.Wait()
 }
 
-func (m *Move) read(ctx context.Context, p *pair) (err error) {
-	if p.old, err = readStream(ctx, m.Old, p.Stream); err != nil {
+func (m *Move) read(ctx context.Context, p *pair) error { return read(ctx, m.Old, p) }
+
+func read(ctx context.Context, old Asker, p *pair) (err error) {
+	if p.old, err = readStream(ctx, old, p.Stream); err != nil {
 		return err
 	}
 	if p.old == nil {
-		return errors.New("the old servers do not have it")
+		return refuse("the old servers do not have it")
 	}
 	if p.new, err = readStream(ctx, p.To, p.Stream); err != nil {
 		return err
@@ -179,6 +181,16 @@ func (p *pair) theirs() (settings, error) {
 	return next, nil
 }
 
+func (p *pair) grows(caught bool) bool {
+	return !p.short() && p.new.Config.number("num_replicas") != int64(p.copies()) && (caught || p.new.State.Messages >= firstMessages)
+}
+
+func (p *pair) grown() settings {
+	next := p.new.Config.withMetadata(func(map[string]any) {})
+	next["num_replicas"] = p.copies()
+	return next
+}
+
 func (p *pair) copies() int { return int(p.old.Config.number("num_replicas")) }
 
 func (p *pair) short() bool {
@@ -187,7 +199,8 @@ func (p *pair) short() bool {
 }
 
 // Copy makes the mirror of each store that has none and returns once each has what the old store has. The
-// programs do not notice it. again names a store whose mirror is made anew.
+// programs do not notice it. again names a store whose mirror is made anew. A store that a way back left is made anew
+// too, unless it has taken a message of its own.
 func (m *Move) Copy(ctx context.Context, again string) error {
 	pairs, err := m.look(ctx)
 	if err != nil {
@@ -199,10 +212,14 @@ func (m *Move) Copy(ctx context.Context, again string) error {
 			return errors.New("the old store is held, so a switch has begun: end it with switch or back")
 		case at == open:
 			return errors.New("the new servers have it already, and it is no mirror")
-		case p.taken() && p.Stream != again:
-			return fmt.Errorf("on the new servers it has taken messages after number %d, which back names: send them to the old servers, and then make the copy with copy --again %s", *p.tookOver, p.Stream)
-		case at == held, at == mirror && p.Stream == again:
-			if err := deleteStream(ctx, p.To, p.Stream); err != nil {
+		case p.taken():
+			return fmt.Errorf("on the new servers it has taken messages after number %d, which back names: send them to the old servers, delete that store by hand, and then make the copy", *p.tookOver)
+		}
+		if err := m.serves(ctx, p); err != nil {
+			return err
+		}
+		if at := p.at(); at == held || at == mirror && p.Stream == again {
+			if _, err := m.ask(ctx, p, actDrop); err != nil {
 				return err
 			}
 			p.new = nil
@@ -213,7 +230,7 @@ func (m *Move) Copy(ctx context.Context, again string) error {
 
 func (m *Move) fill(ctx context.Context, p *pair) error {
 	if p.new == nil {
-		if err := createStream(ctx, p.To, p.old.Config.mirrored(m.API, m.Deliver(p.Stream))); err != nil {
+		if _, err := m.ask(ctx, p, actMirror); err != nil {
 			return err
 		}
 		m.Say("%s: the mirror is made", p.Stream)
@@ -229,16 +246,17 @@ func (m *Move) fill(ctx context.Context, p *pair) error {
 		if err != nil {
 			return err
 		}
-		if want := p.copies(); !p.short() && p.new.Config.number("num_replicas") != int64(want) && (caught || p.new.State.Messages >= firstMessages) {
-			grown := p.new.Config.withMetadata(func(map[string]any) {})
-			grown["num_replicas"] = want
-			if err := updateStream(ctx, p.To, grown); err != nil {
+		if p.grows(caught) {
+			if _, err := m.ask(ctx, p, actMirror); err != nil {
+				return err
+			}
+			if err := pause(ctx, readPause); err != nil {
 				return err
 			}
 			continue
 		}
 		if caught && p.new.Cluster.whole(int(p.new.Config.number("num_replicas"))) {
-			if _, err := m.makeReaders(ctx, p); err != nil {
+			if _, err := m.ask(ctx, p, actReaders); err != nil {
 				return err
 			}
 			m.Say("%s: the mirror has all %d messages, up to number %d", p.Stream, p.new.State.Messages, p.new.State.LastSeq)
@@ -320,11 +338,11 @@ func (m *Move) Switch(ctx context.Context) error {
 }
 
 func (m *Move) ready(ctx context.Context, pairs []*pair) error {
-	if err := m.each(ctx, pairs, func(_ context.Context, p *pair) error {
+	if err := m.each(ctx, pairs, func(ctx context.Context, p *pair) error {
 		if p.at() != mirror {
 			return fmt.Errorf("on the new servers it %s: make the copy first", p.at())
 		}
-		return nil
+		return m.serves(ctx, p)
 	}); err != nil {
 		return err
 	}
@@ -380,7 +398,7 @@ func (m *Move) ready(ctx context.Context, pairs []*pair) error {
 				return err
 			}
 		}
-		_, err := m.makeReaders(ctx, p)
+		_, err := m.ask(ctx, p, actReaders)
 		return err
 	})
 }
@@ -392,7 +410,7 @@ func (m *Move) cross(ctx context.Context, pairs []*pair) error {
 	if err := m.readOut(ctx); err != nil {
 		return err
 	}
-	if err := m.each(ctx, pairs, func(ctx context.Context, p *pair) error { return hold(ctx, m.Old, p.old, nil) }); err != nil {
+	if err := m.each(ctx, pairs, m.asks(actOldHold)); err != nil {
 		return err
 	}
 	m.Say("the old stores take nothing new")
@@ -402,10 +420,13 @@ func (m *Move) cross(ctx context.Context, pairs []*pair) error {
 	if err := m.each(ctx, pairs, m.promote); err != nil {
 		return err
 	}
-	if err := m.each(ctx, pairs, m.noteNumber); err != nil {
+	if err := m.each(ctx, pairs, func(ctx context.Context, p *pair) error {
+		if p.at() == open {
+			return nil
+		}
+		_, err := m.ask(ctx, p, actPlace)
 		return err
-	}
-	if err := m.each(ctx, pairs, m.placeReaders); err != nil {
+	}); err != nil {
 		return err
 	}
 	if err := m.readOut(ctx); err != nil {
@@ -427,32 +448,7 @@ func (m *Move) cross(ctx context.Context, pairs []*pair) error {
 	})
 }
 
-func hold(ctx context.Context, at Asker, store *streamInfo, tookOver *uint64) error {
-	if store.Config.isHeld() {
-		return nil
-	}
-	next, err := store.Config.held()
-	if err == nil && tookOver != nil {
-		next, err = next.noted(*tookOver)
-	}
-	if err != nil {
-		return err
-	}
-	return updateStream(ctx, at, next)
-}
-
-func unhold(ctx context.Context, at Asker, store *streamInfo) error {
-	if !store.Config.isHeld() {
-		return nil
-	}
-	next, err := store.Config.opened()
-	if err != nil {
-		return err
-	}
-	return updateStream(ctx, at, next)
-}
-
-func (m *Move) keepOpen(ctx context.Context, pairs []*pair, side func(p *pair) (Asker, *streamInfo)) error {
+func (m *Move) keepOpen(ctx context.Context, pairs []*pair, act string, side func(p *pair) *streamInfo) error {
 	return m.each(ctx, pairs, func(ctx context.Context, p *pair) error {
 		for end := time.Now().Add(m.SlowRequest); time.Now().Before(end); {
 			if err := pause(ctx, readPause); err != nil {
@@ -461,8 +457,8 @@ func (m *Move) keepOpen(ctx context.Context, pairs []*pair, side func(p *pair) (
 			if err := m.read(ctx, p); err != nil {
 				return err
 			}
-			if at, store := side(p); store != nil && store.Config.isHeld() {
-				if err := unhold(ctx, at, store); err != nil {
+			if store := side(p); store != nil && store.Config.isHeld() {
+				if _, err := m.ask(ctx, p, act); err != nil {
 					return err
 				}
 				end = time.Now().Add(m.SlowRequest)
@@ -500,69 +496,7 @@ func (m *Move) settle(ctx context.Context, p *pair) error {
 			return fmt.Errorf("the mirror is at number %d of %d", p.new.State.LastSeq, p.old.State.LastSeq)
 		}
 	}
-	if p.old.State.Messages == 0 && p.new.State.LastSeq < p.old.State.LastSeq {
-		return m.empty(ctx, p)
-	}
-	if p.new.State.Messages > p.old.State.Messages {
-		return m.dropLeftovers(ctx, p)
-	}
-	return nil
-}
-
-func (m *Move) empty(ctx context.Context, p *pair) error {
-	if p.new.State.Messages > fewMessages {
-		return p.stale(p.new.State.Messages)
-	}
-	holds, err := holdsPast(ctx, m.Old, p.Stream, 0)
-	if err != nil {
-		return err
-	}
-	if holds {
-		return errors.New("the old store says that it is empty and has a message")
-	}
-	if err := purge(ctx, p.To, p.Stream, settings{"seq": p.old.State.LastSeq + 1}); err != nil {
-		return err
-	}
-	m.Say("%s: purged from the mirror %d messages, since the old store is empty", p.Stream, p.new.State.Messages)
-	return nil
-}
-
-func (m *Move) dropLeftovers(ctx context.Context, p *pair) error {
-	here, err := subjects(ctx, m.Old, p.Stream)
-	if err != nil {
-		return err
-	}
-	there, err := subjects(ctx, p.To, p.Stream)
-	if err != nil {
-		return err
-	}
-	gone := map[string]uint64{}
-	var messages uint64
-	for subject, n := range there {
-		if here[subject] == 0 {
-			gone[subject] = n
-			messages += n
-		}
-	}
-	if messages > fewMessages {
-		return p.stale(messages)
-	}
-	for subject, n := range gone {
-		last, err := readMessage(ctx, m.Old, p.Stream, settings{"last_by_subj": subject})
-		if err != nil {
-			return err
-		}
-		if last != nil {
-			delete(gone, subject)
-			messages -= n
-			continue
-		}
-		if err := purge(ctx, p.To, p.Stream, settings{"filter": subject, "seq": p.old.State.LastSeq + 1}); err != nil {
-			return err
-		}
-	}
-	m.Say("%s: purged from the mirror %d messages of %d subjects that the old store has no message of any more", p.Stream, messages, len(gone))
-	return nil
+	return m.judgeLeftovers(ctx, p)
 }
 
 func (p *pair) stale(messages uint64) error {
@@ -570,28 +504,12 @@ func (p *pair) stale(messages uint64) error {
 }
 
 func (m *Move) promote(ctx context.Context, p *pair) error {
-	if p.at() == mirror {
-		next, err := p.theirs()
-		if err == nil {
-			next, err = next.held()
-		}
-		if err != nil {
-			return err
-		}
-		if err := updateStream(ctx, p.To, next); err != nil {
-			return err
-		}
+	if _, err := m.ask(ctx, p, actPromote); err != nil {
+		return err
 	}
 	for {
 		if err := m.read(ctx, p); err != nil {
 			return err
-		}
-		if p.Log && p.became() {
-			for _, term := range logTerms {
-				if on, _ := p.new.Config[term].(bool); !on {
-					return fmt.Errorf("the new servers did not take %s", term)
-				}
-			}
 		}
 		if p.became() && p.new.Cluster.whole(p.copies()) {
 			return nil
@@ -600,26 +518,6 @@ func (m *Move) promote(ctx context.Context, p *pair) error {
 			return fmt.Errorf("the new store %s, and not all its copies are there", p.at())
 		}
 	}
-}
-
-func (m *Move) noteNumber(ctx context.Context, p *pair) error {
-	if p.tookOver != nil {
-		return nil
-	}
-	next, err := p.old.Config.noted(p.new.State.LastSeq)
-	if err != nil {
-		return err
-	}
-	if err := updateStream(ctx, m.Old, next); err != nil {
-		return err
-	}
-	if err := m.read(ctx, p); err != nil {
-		return err
-	}
-	if p.tookOver == nil {
-		return errors.New("the old servers did not take the number at which the new store begins")
-	}
-	return nil
 }
 
 func (m *Move) finish(ctx context.Context, pairs []*pair) error {
@@ -634,7 +532,7 @@ func (m *Move) finish(ctx context.Context, pairs []*pair) error {
 		m.Say("done: %s", does)
 		return nil
 	}
-	if err := going("open the new stores", m.each(ctx, pairs, func(ctx context.Context, p *pair) error { return unhold(ctx, p.To, p.new) })); err != nil {
+	if err := going("open the new stores", m.each(ctx, pairs, m.asks(actOpen))); err != nil {
 		return err
 	}
 	if err := going("turn the log's name", m.World.Name(ctx, true)); err != nil {
@@ -648,7 +546,7 @@ func (m *Move) finish(ctx context.Context, pairs []*pair) error {
 		return going("start the webhook listener", m.World.Listener(starting, true))
 	})
 	group.Go(func() error {
-		return going("see that the new stores stay open", m.keepOpen(ctx, pairs, func(p *pair) (Asker, *streamInfo) { return p.To, p.new }))
+		return going("see that the new stores stay open", m.keepOpen(ctx, pairs, actOpen, func(p *pair) *streamInfo { return p.new }))
 	})
 	if err := group.Wait(); err != nil {
 		return err
@@ -696,7 +594,7 @@ func (m *Move) late(ctx context.Context, p *pair) (late []*storedMessage, more b
 	return late, more, nil
 }
 
-// Back opens the old stores again. The mirrors that became streams are deleted, so the next switch needs a new copy.
+// Back opens the old stores again. The mirrors that became streams stay there, held, until the next copy makes them anew.
 // Where a new store has taken a message, and no old one is open yet, that message would be lost, and Back ends the
 // switch instead. A new store that takes one while the old ones open stays, and its messages are named.
 func (m *Move) Back(ctx context.Context) error {
@@ -747,14 +645,14 @@ func (m *Move) goBack(ctx context.Context) (pairs []*pair, taken bool, err error
 	if err := m.World.Name(ctx, false); err != nil {
 		return nil, false, fmt.Errorf("turn the log's name back: %w", err)
 	}
-	if err := m.each(ctx, pairs, func(ctx context.Context, p *pair) error { return unhold(ctx, m.Old, p.old) }); err != nil {
+	if err := m.openOld(ctx, pairs); err != nil {
 		return nil, false, err
 	}
 	m.Say("the old stores take messages again")
 	if err := m.World.Listener(ctx, true); err != nil {
 		return nil, false, fmt.Errorf("start the webhook listener: %w", err)
 	}
-	if err := m.keepOpen(ctx, pairs, func(p *pair) (Asker, *streamInfo) { return m.Old, p.old }); err != nil {
+	if err := m.keepOpen(ctx, pairs, actOldOpen, func(p *pair) *streamInfo { return p.old }); err != nil {
 		return nil, false, fmt.Errorf("see that the old stores stay open: %w", err)
 	}
 	var kept, unknown named
@@ -763,7 +661,7 @@ func (m *Move) goBack(ctx context.Context) (pairs []*pair, taken bool, err error
 			unknown.say(p.Stream)
 			return nil
 		}
-		messages, more, err := m.deleteNew(ctx, p)
+		messages, more, err := m.leaveNew(ctx, p)
 		kept.add(p.Stream, messages, more)
 		return err
 	}); err != nil {
@@ -771,7 +669,7 @@ func (m *Move) goBack(ctx context.Context) (pairs []*pair, taken bool, err error
 	}
 	var stays []error
 	if len(kept.messages) > 0 {
-		stays = append(stays, fmt.Errorf("the new servers have taken messages during the way back, and the old ones do not have these: %s: send each of them to the old servers once, unless its sender has done so, and then make the copy of its store with copy --again", &kept))
+		stays = append(stays, fmt.Errorf("the new servers have taken messages during the way back, and the old ones do not have these: %s: send each of them to the old servers once, unless its sender has done so, and delete its store on the new servers by hand before the next copy", &kept))
 	}
 	if len(unknown.messages) > 0 {
 		stays = append(stays, fmt.Errorf("both servers have these stores now, and nothing says whether the new one has taken messages, so it stays as it is: %s", &unknown))
@@ -782,9 +680,38 @@ func (m *Move) goBack(ctx context.Context) (pairs []*pair, taken bool, err error
 	return nil, false, nil
 }
 
+func (m *Move) openOld(ctx context.Context, pairs []*pair) error {
+	opened := m.asks(actOldOpen)
+	var mu sync.Mutex
+	var refused []*pair
+	if err := m.each(ctx, pairs, func(ctx context.Context, p *pair) error {
+		err := opened(ctx, p)
+		if err == nil || passes(err) {
+			return err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		refused = append(refused, p)
+		return nil
+	}); err != nil {
+		return err
+	}
+	return m.each(ctx, refused, func(ctx context.Context, p *pair) error {
+		if err := m.read(ctx, p); err != nil {
+			return err
+		}
+		if p.at() == open {
+			if err := m.holdNew(ctx, p); err != nil {
+				return err
+			}
+		}
+		return opened(ctx, p)
+	})
+}
+
 func (m *Move) holdNew(ctx context.Context, p *pair) error {
 	for {
-		if err := hold(ctx, p.To, p.new, p.tookOver); err != nil {
+		if _, err := m.ask(ctx, p, actHold); err != nil {
 			return err
 		}
 		if err := pause(ctx, m.SlowWrite); err != nil {
@@ -796,15 +723,17 @@ func (m *Move) holdNew(ctx context.Context, p *pair) error {
 	}
 }
 
-func (m *Move) deleteNew(ctx context.Context, p *pair) (kept []*storedMessage, more bool, err error) {
-	if !p.became() {
-		return nil, false, nil
-	}
-	if err := m.holdNew(ctx, p); err != nil {
+func (m *Move) leaveNew(ctx context.Context, p *pair) (kept []*storedMessage, more bool, err error) {
+	if err := m.read(ctx, p); err != nil {
 		return nil, false, err
+	}
+	if p.at() == open {
+		if err := m.holdNew(ctx, p); err != nil {
+			return nil, false, err
+		}
 	}
 	if p.taken() {
 		return messagesPast(ctx, p.To, p.Stream, *p.tookOver)
 	}
-	return nil, false, deleteStream(ctx, p.To, p.Stream)
+	return nil, false, nil
 }

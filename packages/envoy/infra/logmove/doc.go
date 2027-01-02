@@ -6,10 +6,31 @@
 // are set to their places, and the new stores open. Until the first of them opens, every way ends at the
 // old stores again.
 //
-// The package keeps no state of its own. How far a move came stands in the stores' metadata, under
+// Two programs do it, each with a login of its own. The command (Move) reads both sides and decides what comes
+// next. Its login cannot change a store: it asks the service (Service) for each change by a request on the new
+// servers. The service's login can change the stores, and reads no message. It does what it is asked for only where
+// that loses nothing, as it sees the store on both sides right before. So neither a command that is wrong nor a hand
+// with the command's token can lose a message, and nobody who reads the log can delete it.
+//
+// Neither keeps a state of its own. How far a move came stands in the stores' metadata, under
 // topology.LogMoveMetadataKey: "mirror" in a mirror, and in a held store, as JSON, the limits that it had
-// before and, from the promotion on, the last number that the mirror had then (took_over_at). So a command that died is started again, for the switch or for the way back, and every request can
-// be sent twice.
+// before and, from the promotion on, the last number that the mirror had then (took_over_at), which the old store
+// keeps too. So a command or a service that died is started again, and every request can be sent twice.
+//
+// What holds between the two:
+//
+//   - The service sends each change once. Where no answer came, the change can still be carried out, so it leaves the
+//     store alone for five seconds and looks again. So does one that has just started, for the changes of the one
+//     before it. Meanwhile, and wherever waiting helps, it answers 503, and the command asks again. A refusal is 409.
+//   - Each request names the time until which the command waits for its answer. The service looks at it again right
+//     before a change, so a request that lay around changes nothing, and the command ends where the two clocks differ
+//     by more than a second.
+//   - The requests about one store are done one after another, since each store has one subscription.
+//   - The time for which a store is held counts from when the service first saw it held, in its memory alone. So a
+//     service that was started again waits once more.
+//   - The service takes a store's settings from the other side, and only the kinds of settings that it knows. A store
+//     that sends its messages on, or takes those of another, is refused, as is a reader that delivers to anything but
+//     a listener's inbox.
 //
 // What nats-server does, and why the steps are as they are:
 //
@@ -63,16 +84,17 @@
 //   - A request whose answer nobody waits for any more can still be carried out, for instance one to hold a store.
 //     So the stores that were opened are watched for five seconds, and one that is held again is opened again. A
 //     new store that opens only after the next command has looked counts as ready for the switch, and the way back
-//     holds it again and deletes it, unless it has taken a message.
+//     holds it again.
 //   - Once a new store has taken a message, all of them were ready, so the way back ends the switch instead. Refusing
 //     alone would leave stores that take nothing, and whatever runs the command would take its code for an end. Where an
 //     old store is open already, the way back opens the others too, and keeps a new store whose messages only it has.
 //     So the command never ends with code 1 while a store takes nothing.
 //   - Whether a new store has taken a message shows at the number from its promotion alone. The old store's last
 //     number moves on too, by one late write or once it is open again. And a new store can be held and have taken
-//     one, where a way back held it and died. So every command that deletes a new store asks it first, and the way
-//     back takes the number along when it holds one. A write can reach a new store as late as an old one, so the
-//     way back holds each of them for as long before it deletes it, keeps one that took a message, and names that.
+//     one, where a way back held it and died. So the service asks a new store before it deletes it, and takes the
+//     number along when it holds one. A write can reach a new store as late as an old one. So the old store opens
+//     only once the new one has been held for as long, and the way back names a message that a new one took. It
+//     deletes no store: the next copy does, and refuses one that took a message.
 //   - A panic in a library's goroutine and a fatal error of Go end the program with code 2, and nothing here can
 //     change that. So no end that the command chooses has that code, and whatever runs it can start it again then.
 //   - ClickHouse reads the stream of CI events from the new servers once the log's name has turned, and that stream

@@ -77,6 +77,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, open open
 	if len(args) > 0 && args[0] == "log-move" {
 		return logmove.Command(ctx, args[1:], stdout, stderr, open.cluster)
 	}
+	if len(args) > 0 && args[0] == "log-stores" {
+		return logmove.ServiceCommand(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "aws-role-token" {
 		return runAWSRoleToken(ctx, args[1:], stderr)
 	}
@@ -103,6 +106,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, open open
 	accountgate.Command(ctx, []string{"--help"}, stdout, stderr, open.cluster)
 	fanoutcmd.Command(ctx, []string{"--help"}, stdout, stderr)
 	logmove.Command(ctx, []string{"--help"}, stdout, stderr, open.cluster)
+	logmove.ServiceCommand(ctx, []string{"--help"}, stdout, stderr)
 	awsRoleTokenUsage(stderr)
 	if help {
 		return 0

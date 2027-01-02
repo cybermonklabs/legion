@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,8 @@ const (
 	batchRoom = 2 << 20
 	placeWait = 2 * time.Minute
 	told      = 10
+
+	compareReader = "log-stores-compare-"
 )
 
 type copied struct {
@@ -67,36 +70,11 @@ func (c *cursor) next() (copied, bool) {
 	return first, true
 }
 
-func makeCursor(ctx context.Context, at Asker, stream, name string) (server string, err error) {
-	if err := deleteCursor(ctx, at, stream, name); err != nil {
-		return "", err
-	}
-	var made struct {
-		Cluster *clusterInfo `json:"cluster"`
-	}
-	err = call(ctx, at, "CONSUMER.CREATE."+stream+"."+name, settings{"stream_name": stream, "config": settings{
-		"name": name, "deliver_policy": "all", "ack_policy": "none", "replay_policy": "instant", "num_replicas": 1, "mem_storage": true, "inactive_threshold": int64(2 * placeWait),
-	}}, &made)
-	if err == nil && made.Cluster != nil {
-		server = made.Cluster.Leader
-	}
-	return server, err
-}
-
-func deleteCursor(ctx context.Context, at Asker, stream, name string) error {
-	err := call(ctx, at, "CONSUMER.DELETE."+stream+"."+name, settings{}, nil)
-	if refusedWith(err, codeConsumerNotFound) {
-		return nil
-	}
-	return err
-}
-
 func follow(ctx context.Context, at Asker, stream, name, server string, upTo uint64) *cursor {
 	read := make(chan []copied, readAhead)
 	c := &cursor{server: server, read: read}
 	go func() {
 		defer close(read)
-		defer func() { _ = deleteCursor(context.WithoutCancel(ctx), at, stream, name) }()
 		var delivered uint64
 		for {
 			messages, err := fetch(ctx, at, apiPrefix+"CONSUMER.MSG.NEXT."+stream+"."+name, fmt.Appendf(nil, `{"batch":%d,"max_bytes":%d,"no_wait":true}`, batch, batchRoom), batch)
@@ -179,12 +157,12 @@ func (m *Move) compare(ctx context.Context, p *pair) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	name := natsgrant.LogCompareReaders()[0]
-	server, err := makeCursor(ctx, m.Old, p.Stream, name)
+	made, err := m.ask(ctx, p, onOld+comparedBy+"1")
 	if err != nil {
 		return err
 	}
-	old := follow(ctx, m.Old, p.Stream, name, server, upTo)
-	copies, err := p.cursors(ctx, upTo)
+	old := follow(ctx, m.Old, p.Stream, name, made.Server, upTo)
+	copies, err := m.cursors(ctx, p, upTo)
 	if err != nil {
 		return err
 	}
@@ -239,7 +217,7 @@ func servers(copies []*cursor) string {
 	return strings.Join(names, ", ")
 }
 
-func (p *pair) cursors(ctx context.Context, upTo uint64) ([]*cursor, error) {
+func (m *Move) cursors(ctx context.Context, p *pair, upTo uint64) ([]*cursor, error) {
 	wanted := map[string]bool{"": true}
 	if p.new.Cluster != nil {
 		wanted = map[string]bool{p.new.Cluster.Leader: true}
@@ -255,10 +233,11 @@ func (p *pair) cursors(ctx context.Context, upTo uint64) ([]*cursor, error) {
 	rest := readPause
 	for end := time.Now().Add(placeWait); len(wanted) > 0; {
 		name := names[len(copies)]
-		server, err := makeCursor(ctx, p.To, p.Stream, name)
+		made, err := m.ask(ctx, p, comparedBy+strconv.Itoa(len(copies)+1))
 		if err != nil {
 			return nil, err
 		}
+		server := made.Server
 		if !wanted[server] {
 			if time.Now().After(end) {
 				return nil, fmt.Errorf("no reader came to %v in %s, so look whether it is behind", slices.Sorted(maps.Keys(wanted)), placeWait)

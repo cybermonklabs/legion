@@ -60,11 +60,10 @@ leafnodes { listen: "127.0.0.1:-1", authorization { user: link, password: link, 
 }
 
 type hubs struct {
-	old, new           *testnats.Cluster
-	oldAt, newAt       Conn
-	source, target     Conn
-	keepsOld, keepsNew Conn
-	stores, nextID     atomic.Int64
+	old, new       *testnats.Cluster
+	oldAt, newAt   Conn
+	source, target Conn
+	stores, nextID atomic.Int64
 }
 
 func startHubs(t *testing.T) *hubs {
@@ -85,7 +84,6 @@ no_auth_user: plain
 `, natslayout.OldHubAPI, user("mover", "mover", mover), user("keeper", "keeper", natsgrant.LogStoresSource([]string{"*"})), strings.Join(remotes, ", ")), "")
 	h.oldAt, h.newAt = connect(t, h.old, "plain", ""), connect(t, h.new, "moved", "")
 	h.source, h.target = connect(t, h.old, "mover", natsgrant.LogMoveInbox), connect(t, h.new, "mover", natsgrant.LogMoveInbox)
-	h.keepsOld, h.keepsNew = connect(t, h.old, "keeper", natsgrant.LogStoresInbox), connect(t, h.new, "keeper", natsgrant.LogStoresInbox)
 	awaitLinks(t, h.old)
 	return h
 }
@@ -137,6 +135,7 @@ type life struct {
 	dieAt   int
 	dead    bool
 	done    func(what string)
+	died    func()
 }
 
 func (l *life) through(what string, do func() error) error {
@@ -151,6 +150,9 @@ func (l *life) through(what string, do func() error) error {
 	l.mu.Unlock()
 	err := do()
 	if dies {
+		if l.died != nil {
+			l.died()
+		}
 		return errDied
 	}
 	if l.done != nil {
@@ -180,13 +182,16 @@ func (m mortal) Ask(ctx context.Context, subject string, body []byte) ([]byte, e
 			return nil, err
 		}
 	}
+	if strings.HasSuffix(subject, "."+actReady) {
+		return m.Asker.Ask(ctx, subject, body)
+	}
 	for _, read := range []string{"STREAM.INFO.", "STREAM.MSG.GET.", "CONSUMER.LIST.", "CONSUMER.INFO."} {
 		if strings.HasPrefix(subject, apiPrefix+read) {
 			return m.Asker.Ask(ctx, subject, body)
 		}
 	}
 	var answer []byte
-	err := m.life.through(m.side+" "+strings.TrimPrefix(subject, apiPrefix), func() (err error) {
+	err := m.life.through(strings.TrimPrefix(m.side+" "+strings.TrimPrefix(subject, apiPrefix), "new "+natsgrant.LogStoresRequests+"."), func() (err error) {
 		answer, err = m.Asker.Ask(ctx, subject, body)
 		return err
 	})
@@ -223,6 +228,8 @@ type scene struct {
 	toNew    atomic.Bool
 	listener atomic.Bool
 	left     atomic.Int64
+	service  *life
+	quiet    bool
 	writers  sync.WaitGroup
 	readers  sync.WaitGroup
 
@@ -248,6 +255,7 @@ func (h *hubs) scene(t *testing.T) *scene {
 	s := &scene{hubs: h, t: t, tag: strconv.FormatInt(h.nextID.Add(1), 10), stored: map[string]int{}, read: map[string]map[string]int{}, values: map[string]int{}}
 	s.listener.Store(true)
 	t.Cleanup(s.drop)
+	defer func() { s.serve(&life{}) }()
 	day := int64(24 * time.Hour)
 	log := settings{"subjects": []string{"log." + s.tag + ".>"}, "max_bytes": 4 << 30, "max_age": 3 * day, "duplicate_window": 3 * day}
 	copies := settings{"subjects": []string{"copies." + s.tag + ".>"}, "max_bytes": 1 << 30, "max_age": day / 2, "duplicate_window": day / 2, "deny_delete": true}
@@ -280,7 +288,42 @@ func (h *hubs) scene(t *testing.T) *scene {
 	return s
 }
 
+func (s *scene) say(format string, args ...any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.quiet {
+		s.t.Logf("%s: "+format, append([]any{s.tag}, args...)...)
+	}
+}
+
+func (s *scene) serve(l *life, more ...func(service *Service)) {
+	s.t.Helper()
+	old, to := connect(s.t, s.old, "keeper", natsgrant.LogStoresInbox), connect(s.t, s.new, "keeper", natsgrant.LogStoresInbox)
+	l.died = func() { to.Close(); old.Close() }
+	s.service = l
+	service := &Service{
+		Old: mortal{old, l, "old"}, API: natslayout.OldHubAPI, Deliver: natslayout.MirrorDelivery, SlowWrite: time.Second, SlowRequest: 500 * time.Millisecond,
+		Say: func(format string, args ...any) { s.say("service: "+format, args...) },
+	}
+	for _, store := range s.stores {
+		store.To = mortal{to, l, "new"}
+		service.Stores = append(service.Stores, store)
+	}
+	for _, change := range more {
+		change(service)
+	}
+	for _, store := range service.Stores {
+		_, err := service.hear(s.t.Context(), to.Conn, store)
+		require.NoError(s.t, err)
+	}
+	require.NoError(s.t, to.Flush())
+}
+
 func (s *scene) drop() {
+	s.mu.Lock()
+	s.quiet = true
+	s.mu.Unlock()
+	s.service.died()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.t.Context()), askWait)
 	defer cancel()
 	for _, store := range s.stores {
@@ -417,8 +460,8 @@ func (w world) Leave(context.Context) error {
 
 func (s *scene) move(l *life) *Move {
 	m := &Move{
-		Old: mortal{s.source, l, "old"}, World: world{s, l}, API: natslayout.OldHubAPI, Deliver: natslayout.MirrorDelivery,
-		Limit: 30 * time.Second, SlowWrite: time.Second, SlowRequest: 500 * time.Millisecond, Say: func(format string, args ...any) { s.t.Logf("%s: "+format, append([]any{s.tag}, args...)...) },
+		Old: mortal{s.source, l, "old"}, World: world{s, l},
+		Limit: 30 * time.Second, SlowWrite: time.Second, SlowRequest: 500 * time.Millisecond, ServiceGone: 20 * time.Second, Say: s.say,
 	}
 	for _, store := range s.stores {
 		store.To = mortal{store.To, l, "new"}

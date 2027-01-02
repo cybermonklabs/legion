@@ -198,7 +198,7 @@ func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
 		}
 		answered++
 		for _, held := range answer.Data.Connections {
-			if strings.HasPrefix(held.User, sessionUser) || c.own(answer.Server.ID, held.ID) {
+			if strings.HasPrefix(held.User, sessionUser) || held.Name == serviceName || c.own(answer.Server.ID, held.ID) {
 				continue
 			}
 			found = append(found, listed{answer.Server.ID, held})
