@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -57,20 +58,29 @@ type servers struct {
 	js    nats.JetStreamContext
 
 	recordsID string
+	login     []string
+
+	readServices int
 }
 
 func startServers(t *testing.T, mailboxBytes int64) *servers {
 	t.Helper()
+	s, keys := startHub(t, mailboxBytes, ">")
+	s.givesToken("e30." + base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":%d}`, time.Now().Add(24*time.Hour).Unix())) + ".c2ln")
+	s.admits(s.urls[0], keys)
+	return s
+}
+
+func startHub(t *testing.T, mailboxBytes int64, withoutLogin ...string) (*servers, testnats.CalloutKeys) {
+	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	seed, admin := testnats.User(t)
-	cluster := testnats.StartClusterConfigWithSeed(t, 3, testnats.CalloutAuthorization(keys, testnats.StaticUser{
-		NKey: admin, Publish: []string{">"}, Subscribe: []string{">"},
-	})+fmt.Sprintf("\nno_auth_user: %s\n", admin), seed)
+	_, nameless := testnats.User(t)
+	cluster := testnats.StartClusterConfigWithSeed(t, 3, testnats.CalloutAuthorization(keys,
+		testnats.StaticUser{NKey: admin, Publish: []string{">"}, Subscribe: []string{">"}},
+		testnats.StaticUser{NKey: nameless, Publish: withoutLogin, Subscribe: []string{">"}},
+	)+fmt.Sprintf("\nno_auth_user: %s\n", nameless), seed)
 	s := &servers{t: t, urls: cluster.URLs(), token: filepath.Join(t.TempDir(), "token")}
-	token := "e30." + base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":%d}`, time.Now().Add(24*time.Hour).Unix())) + ".c2ln"
-	if err := os.WriteFile(s.token, []byte(token), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	s.conn = testnats.Connect(t, cluster.URL())
 	t.Cleanup(s.conn.Close)
 	var err error
@@ -78,8 +88,14 @@ func startServers(t *testing.T, mailboxBytes int64) *servers {
 		t.Fatal(err)
 	}
 	s.makesStores(mailboxBytes)
-	s.admits(cluster.URL(), keys)
-	return s
+	return s, keys
+}
+
+func (s *servers) givesToken(token string) {
+	s.t.Helper()
+	if err := os.WriteFile(s.token, []byte(token), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
 }
 
 func (s *servers) makesStores(mailboxBytes int64) {
@@ -227,10 +243,23 @@ type program interface {
 	Handler() http.Handler
 }
 
-func (s *servers) starts(name string, of func(*slog.Logger) program) (stop func()) {
+func (s *servers) keepsLog(name string) io.WriteCloser {
 	s.t.Helper()
-	logs := &logtest.Buffer{}
-	p := of(slog.New(slog.NewJSONHandler(logs, nil)))
+	out := cmp.Or(os.Getenv(outSetting), s.t.TempDir())
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		s.t.Fatal(err)
+	}
+	file, err := os.OpenFile(filepath.Join(out, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return file
+}
+
+func (s *servers) starts(name, log string, of func(*slog.Logger) program) (stop func()) {
+	s.t.Helper()
+	logs, kept := &logtest.Buffer{}, s.keepsLog(log)
+	p := of(slog.New(slog.NewJSONHandler(io.MultiWriter(logs, kept), nil)))
 	ctx, cancel := context.WithCancel(context.Background())
 	ended, over := make(chan error, 1), make(chan struct{})
 	go func() {
@@ -240,6 +269,9 @@ func (s *servers) starts(name string, of func(*slog.Logger) program) (stop func(
 	s.t.Cleanup(func() {
 		cancel()
 		testwait.ReceiveInCleanup(s.t, name+" to stop", over)
+		if err := kept.Close(); err != nil {
+			s.t.Errorf("close the log of %s: %v", name, err)
+		}
 		if s.t.Failed() {
 			said := logs.String()
 			s.t.Logf("%s said at last:\n%s", name, said[max(0, len(said)-20_000):])
@@ -319,7 +351,7 @@ func (s *servers) startsFanout() {
 	for _, address := range s.urls {
 		values.LogURLs = append(values.LogURLs, s.asListed(address))
 	}
-	s.starts("fan-out", func(logger *slog.Logger) program {
+	s.starts("fan-out", "fanout.jsonl", func(logger *slog.Logger) program {
 		return service.New(values, logger, clock.Real(), service.Copying(values))
 	})
 	s.comparesTheLists()
@@ -328,7 +360,9 @@ func (s *servers) startsFanout() {
 func (s *servers) startsReadService() (stop func()) {
 	s.t.Helper()
 	values := catchup.Values{NATSURLs: s.urls, TokenFile: s.token}
-	return s.starts("the read service", func(logger *slog.Logger) program { return catchup.New(values, logger, clock.Real()) })
+	log := fmt.Sprintf("read-service-%d.jsonl", s.readServices)
+	s.readServices++
+	return s.starts("the read service", log, func(logger *slog.Logger) program { return catchup.New(values, logger, clock.Real()) })
 }
 
 func (s *servers) comments(project string) uint64 {

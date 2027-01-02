@@ -70,6 +70,8 @@ func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 		{"older Dispatch", "project.updated", `{"key":"CAPTURE"}`, update},
 		{"unknown", "project.updated", `{"rank_order":"something_else"}`, update},
 		{"null", "project.updated", `{"rank_order":null}`, update},
+		{"a reread", "project.updated", `{"key":"CAPTURE","changed":["rank_order"],"rank_revision":7}`,
+			ProjectUpdated{Project: "CAPTURE", Seq: 6, RankRevision: new(int64(7)), AsksReread: true}},
 		{"visibility change", "project.access_changed", `{"project":"CAPTURE","change":"visibility","rank_revision":4}`,
 			ProjectUpdated{Project: "CAPTURE", Seq: 6, RankRevision: new(int64(4))}},
 		{"access change from an older Dispatch", "project.access_changed", `{"project":"CAPTURE","change":"owner"}`, update},

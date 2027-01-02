@@ -129,7 +129,7 @@ func newSeries(s *Service) series {
 		}}),
 		dutyHeld:    s.registry.NewFixedGauge("envoy_catchup_duty_held", "1 while this replica is the one that does the duty for all sessions.", duty),
 		dutyLastRun: s.registry.NewFixedGauge("envoy_catchup_duty_last_run_timestamp_seconds", "When this replica last ended a run of the duty, and 0 where it never did.", duty),
-		uncompared:  s.registry.NewFixedGauge("envoy_catchup_lists_uncompared", "Sessions whose list the replica could not compare with the log yet, although it has tried all lists. 0 while it does not hold the duty lists."),
+		uncompared:  s.registry.NewFixedGauge("envoy_catchup_lists_uncompared", "Sessions whose list the replica could not compare with the log yet, or whose name it could not give back to the session that replaced them, although it has tried all. 0 while it does not hold the duty lists."),
 	}
 }
 

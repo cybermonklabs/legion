@@ -37,7 +37,7 @@ groups:
         annotations:
           summary: A delivery probe message had no receipt 60 seconds after its send.
       - alert: envoy_probe_stopped
-        expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])) > 120 or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])
+        expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role|native_session"}[10m])) > 120 or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])
         for: 0s
         annotations:
           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.

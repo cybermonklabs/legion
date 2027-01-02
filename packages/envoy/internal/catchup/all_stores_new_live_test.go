@@ -3,24 +3,17 @@
 package catchup_test
 
 import (
-	"fmt"
-	"maps"
 	"slices"
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/presence"
 )
 
 // TestEachSessionGoesOnWhereAllThreeStoresAreNew runs the service beside fan-out's own loop, and loses the session
@@ -140,209 +133,31 @@ func TestEachSessionGoesOnWhereAllThreeStoresAreNew(t *testing.T) {
 	})
 }
 
-type fullHub struct {
-	*mailHub
-	fanout  *realFanout
-	service *replica
-	issues  map[string]string
-	bases   map[string]*native.SessionListBase
-	sent    map[string][]uint64
-}
-
-func startFullHub(t *testing.T, sessions ...string) *fullHub {
-	t.Helper()
-	return startFullHubWith(t, nil, sessions...)
-}
-
-func startFullHubWith(t *testing.T, users []string, sessions ...string) *fullHub {
-	t.Helper()
-	t.Parallel()
-	h := &fullHub{
-		mailHub: mailHubForFanout(t, startHubFor(t, mailUsers(natsgrant.CatchupStore(), users, sessions...))),
-		issues:  map[string]string{}, bases: map[string]*native.SessionListBase{}, sent: map[string][]uint64{},
-	}
-	for i, session := range sessions {
-		h.issues[session] = fmt.Sprintf("ALPHA-%d", i+1)
-	}
-	h.startsBoth("", runsAs{duties: true})
+// TestASessionThatHadNoEntryGetsTheMailOfTheOneThatItReplaced runs the service beside fan-out's own loop. The names of
+// the reading session were closed for a handover that never came, and it has no entry while the lists are compared.
+func TestASessionThatHadNoEntryGetsTheMailOfTheOneThatItReplaced(t *testing.T) {
+	const replaced, reader = "ses_old", "ses_new"
+	h := startFullHub(t, replaced, reader)
+	h.follows(replaced)
 	h.passesAll()
-	return h
-}
+	require.NoError(t, h.service.stop(t))
+	handed := h.lastEntry(replaced).List
+	handed.ListID, handed.Handover = newRequestID(), &listentry.HandoverTo{To: reader, Since: 1, OfWrite: newRequestID()}
+	h.plants(replaced, handed)
+	closed, err := stores.EncodeReplaced(stores.Replaced{Sessions: []stores.ReplacedName{}, ClosedAt: new(uint64(1))})
+	require.NoError(t, err)
+	h.put(t, recordsKey+"replaced."+reader, closed)
+	require.NoError(t, kvpublish.Remove(testnats.Context(t), h.admin, recordsKey+"duty.lists"))
+	h.passesAll()
 
-func (h *fullHub) startsBoth(holds string, service runsAs) {
-	h.t.Helper()
-	h.fanout = h.startsFanout(holds)
-	h.attends()
-	h.service = h.run(service)
-}
-
-func (h *fullHub) stopsBoth() {
-	h.t.Helper()
-	require.NoError(h.t, h.service.stop(h.t))
-	h.fanout.stops()
-}
-
-func (h *fullHub) losesAllThree(holds string, service runsAs) {
-	h.t.Helper()
-	h.stopsBoth()
-	h.losesTheOldestOfTheLog()
-	h.anew(native.MailboxStream, "mail-b")
-	h.anew(recordsStream, "records-b")
-	h.anew(fanoutStream, "fanout-b")
-	h.startsBoth(holds, service)
-}
-
-func (h *fullHub) play(name string, plays func(t *testing.T)) {
-	all := h.t
-	all.Run(name, func(t *testing.T) {
-		h.t = t
-		plays(t)
-	})
-	h.t = all
-}
-
-func (h *fullHub) topicOf(session string) string {
-	return contracts.DispatchIssueSubject("ALPHA", h.issues[session], ">")
-}
-
-func (h *fullHub) follows(sessions ...string) {
-	h.t.Helper()
-	for _, session := range sessions {
-		h.startsAnew(session)
-	}
-}
-
-func (h *fullHub) startsAnew(session string) (none, stored native.SessionListResult) {
-	h.t.Helper()
-	program := h.session(session)
-	none = program.insists(native.SessionListStatusNoList, startsNew(), h.service)
-	request := wholeAfter(none, nil, h.topicOf(session))
-	request.NewSession = true
-	stored = program.insists(native.SessionListStatusStored, request, h.service)
-	h.bases[session] = baseOf(stored.List)
-	return none, stored
-}
-
-func (h *fullHub) sends(sessions ...string) {
-	h.t.Helper()
-	for _, session := range sessions {
-		h.sent[session] = append(h.sent[session], h.logs(eventOf("ALPHA", h.issues[session], "{}")), h.logs(directTo(session)))
-	}
-}
-
-func (h *fullHub) logs(p posted) uint64 {
-	h.t.Helper()
-	ack, err := h.log.stored.Publish(p.subject, []byte(envelopeOf(p.subject, p.source, p.payload)), natsgo.MsgId(newRequestID()))
-	require.NoError(h.t, err)
-	return ack.Sequence
-}
-
-func (h *fullHub) passesAll() {
-	h.t.Helper()
-	h.fanout.passes(h.lastNumber(), slices.Collect(maps.Keys(h.issues))...)
-}
-
-func (h *fullHub) comesBack(session string) {
-	h.t.Helper()
-	h.bases[session] = baseOf(h.session(session).comesBack(h.bases[session], h.service).List)
-}
-
-func (h *fullHub) givesItsList(session string) {
-	h.t.Helper()
-	program, base := h.session(session), h.bases[session]
-	none := program.insists(native.SessionListStatusNoList, startOn(base), h.service)
-	h.bases[session] = baseOf(program.insists(native.SessionListStatusStored, wholeAfter(none, base, h.topicOf(session)), h.service).List)
-}
-
-func (h *fullHub) statesReplaced(session, replaced string) native.SessionReplaced {
-	h.t.Helper()
-	request := startOn(h.bases[session])
-	request.Replaces = []string{replaced}
-	stored := h.session(session).insists(native.SessionListStatusStored, request, h.service)
-	h.bases[session] = baseOf(stored.List)
-	return stored.Replaced[replaced]
-}
-
-func (h *fullHub) takesOver(session, replaced string) {
-	h.t.Helper()
-	testwait.Until(h.t, session+" to take over "+replaced, func() (native.SessionReplaced, bool) {
-		got := h.statesReplaced(session, replaced)
-		h.service.clock.Advance(time.Duration(got.RetryAfterMs) * time.Millisecond)
-		return got, got.Status == native.SessionReplacedStatusTaken
-	})
-}
-
-func (h *fullHub) handles(session string, last map[string]native.SessionMailCopy) {
-	h.t.Helper()
-	places := map[string]native.SessionPlace{}
-	for mailbox, copied := range last {
-		places[mailbox] = native.SessionPlace{Seq: copied.Seq, LogID: copied.LogID, LogSeq: copied.LogSeq}
-	}
-	confirmed := h.session(session).confirms(native.SessionReceiptRequest{Places: places})
-	if own, named := places[session]; named {
-		require.Equal(h.t, own, confirmed[session])
-	}
-}
-
-type heard struct {
-	first  []native.SessionMailPageGap
-	gaps   []native.SessionMailPageGap
-	copies map[string][]native.SessionMailCopy
-	untold []native.SessionMailCopy
-}
-
-func (h *fullHub) hears(session string) heard {
-	h.t.Helper()
-	program := h.session(session)
-	all, after := heard{copies: map[string][]native.SessionMailCopy{}}, map[string]uint64(nil)
-	testwait.Until(h.t, session+" to have all its mail", func() (any, bool) {
-		got := program.asksForMail(native.SessionMailRequest{After: after})()
-		if got.Refusal != nil {
-			h.service.clock.Advance(time.Second)
-			return *got.Refusal, false
-		}
-		page := *got.Result
-		if after == nil {
-			all.first = page.Gaps
-		}
-		all.gaps = append(all.gaps, page.Gaps...)
-		for _, copied := range page.Copies {
-			if !slices.ContainsFunc(all.gaps, func(gap native.SessionMailPageGap) bool { return gap.Session == copied.Session }) {
-				all.untold = append(all.untold, copied)
-			}
-			all.copies[copied.Session] = append(all.copies[copied.Session], copied)
-		}
-		after = map[string]uint64{}
-		for mailbox, place := range page.Through {
-			after[mailbox] = place.Seq
-		}
-		h.service.clock.Advance(time.Duration(page.RetryAfterMs) * time.Millisecond)
-		return page, !page.More && page.RetryAfterMs == 0 && page.MoreMailboxes == 0
-	})
-	return all
-}
-
-func (h *mailHub) attends() {
-	h.t.Helper()
-	h.putRecord(h.t, native.ReadServiceRecord{Since: time.Now().Add(-time.Hour), Previous: time.Now().Add(-time.Second)})
-}
-
-func (h *mailHub) leaves(session string) {
-	h.t.Helper()
-	require.NoError(h.t, presence.End(testnats.Context(h.t), h.admin, session, "instance-"+session))
-	h.attends()
-}
-
-func (h *mailHub) losesTheOldestOfTheLog() {
-	h.t.Helper()
-	kept := int64(h.lastNumber() - 1)
-	h.changes(bus.Stream, func(config *jetstream.StreamConfig) { config.Discard, config.MaxMsgs = jetstream.DiscardOld, kept })
-	testwait.Until(h.t, "the log to end its oldest message", func() (uint64, bool) {
-		info, err := h.log.stored.StreamInfo(bus.Stream)
-		require.NoError(h.t, err)
-		return info.State.FirstSeq, info.State.FirstSeq == 2
-	})
-	h.changes(bus.Stream, func(config *jetstream.StreamConfig) { config.Discard, config.MaxMsgs = jetstream.DiscardNew, -1 })
+	h.service = h.run(runsAs{duties: true, ahead: 2 * time.Minute})
+	h.comparesTheLists(h.service)
+	h.comes("the comparison to leave no session open", h.service, func() bool { return len(h.openLists()) == 0 })
+	h.follows(reader)
+	h.passesAll()
+	sent := h.logs(directTo(replaced))
+	h.passesAll()
+	require.Equal(t, []uint64{sent}, logNumbers(h.hears(reader).copies[reader]))
 }
 
 func (h *mailHub) openLists() []string {
@@ -354,23 +169,6 @@ func (h *mailHub) openLists() []string {
 	duty, err := stores.DecodeDuty(body)
 	require.NoError(h.t, err)
 	return duty.Open
-}
-
-func startsNew() native.SessionListRequest {
-	request := startOn(nil)
-	request.NewSession = true
-	return request
-}
-
-func directTo(session string) posted {
-	return posted{subject: contracts.LegacyAgentSubject(session), source: "agent", payload: "hello"}
-}
-
-func logNumbers(copies []native.SessionMailCopy) (numbers []uint64) {
-	for _, copied := range copies {
-		numbers = append(numbers, copied.LogSeq)
-	}
-	return numbers
 }
 
 func requireHandledElsewhere(t *testing.T, want string, copies []native.SessionMailCopy) {

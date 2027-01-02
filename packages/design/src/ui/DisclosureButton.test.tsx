@@ -44,6 +44,25 @@ test("a dense disclosure button keeps a 44 px press square by touch without a 44
   );
 });
 
+test("a page disclosure button is 36 px high on a phone and 28 px from 768 px, and else a dense one", () => {
+  const { rerender } = render(
+    <DisclosureButton dense open={false}>
+      Today
+    </DisclosureButton>
+  );
+  const button = screen.getByRole("button", { name: "Today" });
+  const dense = [...button.classList];
+  rerender(
+    <DisclosureButton open={false} size="page">
+      Today
+    </DisclosureButton>
+  );
+  const page = [...button.classList];
+  expect(page.filter((name) => !dense.includes(name)).sort()).toEqual(["md:min-h-7", "min-h-9"]);
+  expect(dense.filter((name) => !page.includes(name))).toEqual(["min-h-7"]);
+  expect(button.hasAttribute("data-design-dense")).toBe(true);
+});
+
 test("a dense disclosure button takes the type and colour of the line it sits in, its triangle too", () => {
   render(
     <h2 className="text-xs text-ink-muted-strong">

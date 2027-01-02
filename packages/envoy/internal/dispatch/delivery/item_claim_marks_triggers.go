@@ -386,6 +386,10 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 declare
     v_writes jsonb;
 begin
+    -- Each event of a project updates its row, and the statement below reads the pull requests before it compares the setting.
+    if not exists (select from new_rows n join old_rows o on o.key = n.key where lower(n.default_repo) is distinct from lower(o.default_repo)) then
+        return null;
+    end if;
     -- A default repository decides only whether the words of a pull request of that repository chose its issue. A head row says so
     -- by itself, and without an issue there is nothing to say.
     select jsonb_agg(distinct jsonb_build_object('repo', moved.repo, 'number', d.number)) into v_writes

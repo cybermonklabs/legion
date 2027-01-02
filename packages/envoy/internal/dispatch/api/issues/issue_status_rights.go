@@ -14,7 +14,7 @@ const ChildStatusRightsText = "In projects the parent-status rule lists, a statu
 	"With proven sessions enabled, a move of Legion work to triage, icebox, backlog or done, or a parent change, " +
 	"needs a person or its proven controller. The managing architect can park its active child or move work inside its own Legion tree. " +
 	"The daemon's status writes still follow the listed-project rule. The other requirements for changing parents still apply. " +
-	"A refusal is 403 STATUS_WRITE_NOT_PERMITTED. The status_role on an event records the permission used to park or stop the child. "
+	"A refusal is 403 STATUS_WRITE_NOT_PERMITTED. The status_role on an event records the permission used to park, stop or admit the child. "
 
 const legionLabelRightsText = "Removing the legion label (case-insensitive) needs a person (a person's own " +
 	"credential, not a person's pod token) or the issue's proven project controller, or the entire patch is " +

@@ -595,16 +595,19 @@ func commitTimeTriggersThatStartAnother(t *testing.T, s *Store, idleBehind map[s
 // PostgreSQL runs a trigger that a commit-time trigger starts after every one that waited when the
 // commit began. person_nodes_settle has to be alone there: another one could then ask, after it, for
 // a lock that a save holds while it waits for a person.
+// decision_keeps_make_agreement starts one as well, and has it run before its own end
+// (TestTheOldPlacesFollowAnOlderBuildBeforeACommitLocksAPerson).
 func TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes(t *testing.T) {
 	t.Parallel()
 	s := openTestStore(t)
 	seedPersonNodeOwners(t, s)
 	settle := []string{"person_node_notes.person_nodes_settle"}
 	want := map[string][]string{
-		"artifacts.person_nodes_note_document":       settle,
-		"comments.person_nodes_note_comment_deleted": settle,
-		"comments.person_nodes_note_comment_updated": settle,
-		"graph_tuples.person_nodes_note_tie":         settle,
+		"artifacts.person_nodes_note_document":         settle,
+		"comments.person_nodes_note_comment_deleted":   settle,
+		"comments.person_nodes_note_comment_updated":   settle,
+		"graph_tuples.person_nodes_note_tie":           settle,
+		"decision_keeps.decision_keeps_make_agreement": {"agreements.agreements_state_old_decision_written"},
 	}
 	const feedEvent = `select append_controller_feed('PNODE', 1, 'issue.created', '{"kind":"user","id":"alice"}', '[]', 'Created')`
 	const followLink = "comment_thread_follows.comment_thread_follows_link"
@@ -612,6 +615,7 @@ func TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes(t *testing.T) {
 		"events.events_controller_feed": append(eventTriggersThatPassOver(t, s, feedEvent), projectTriggersThatPassOver(t, s, feedEvent)...),
 		followLink:                      followTriggersThatPassOver(t, s),
 	}
+	maps.Copy(idle, triggersThatPassOverAnAgreement(t))
 	if starts := commitTimeTriggersThatStartAnother(t, s, idle); !maps.EqualFunc(starts, want, slices.Equal) {
 		t.Errorf("the commit-time triggers that start another one are %v, want %v", starts, want)
 	}

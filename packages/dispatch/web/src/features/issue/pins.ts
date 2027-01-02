@@ -1,6 +1,7 @@
-import type { DispatchEvent, UserIssueState, UserState } from "../../api/types";
+import type { DispatchEvent, UserIssueState, UserState } from "@legion/contracts";
 
 const pinnedItemPrefix = "pinned_items:";
+const messageItemPrefix = "message:";
 
 export function eventItemId(event: Pick<DispatchEvent, "id">): string {
   return `event:${event.id}`;
@@ -8,6 +9,18 @@ export function eventItemId(event: Pick<DispatchEvent, "id">): string {
 
 export function pinnedItemMarker(id: string): string {
   return `${pinnedItemPrefix}${id}`;
+}
+
+/**
+ * The item a marker of `dismissed` pins, undefined for one that pins none. The release before this
+ * one pins a message by its own kind, and every message is the comment of the same id.
+ */
+export function pinnedItemId(marker: string): string | undefined {
+  if (!marker.startsWith(pinnedItemPrefix)) return undefined;
+  const id = marker.slice(pinnedItemPrefix.length);
+  return id.startsWith(messageItemPrefix)
+    ? conversationItemId("comment", id.slice(messageItemPrefix.length))
+    : id;
 }
 
 export function isPinnedEvent(dismissed: string[], eventId: number): boolean {
@@ -21,7 +34,7 @@ export function pinnedEventIds(dismissed: string[]): string[] {
     .map((item) => item.slice(prefix.length));
 }
 
-export const CONVERSATION_PIN_KINDS = ["ask", "comment", "message", "handoff"] as const;
+export const CONVERSATION_PIN_KINDS = ["ask", "comment", "handoff"] as const;
 export type ConversationPinKind = (typeof CONVERSATION_PIN_KINDS)[number];
 
 export interface PinnedConversation {
@@ -34,19 +47,16 @@ export function conversationItemId(kind: ConversationPinKind, id: string): strin
 }
 
 export function isPinnedConversation(dismissed: string[], conversationId: string): boolean {
-  return dismissed.includes(pinnedItemMarker(conversationId));
+  return dismissed.some((marker) => pinnedItemId(marker) === conversationId);
 }
 
 export function pinnedConversations(dismissed: string[]): PinnedConversation[] {
   const pinned: PinnedConversation[] = [];
-  for (const item of dismissed) {
-    if (!item.startsWith(pinnedItemPrefix)) continue;
-    const marker = item.slice(pinnedItemPrefix.length);
-    const separator = marker.indexOf(":");
-    const kind = CONVERSATION_PIN_KINDS.find(
-      (candidate) => candidate === marker.slice(0, separator)
-    );
-    if (kind !== undefined) pinned.push({ id: marker.slice(separator + 1), kind });
+  for (const item of new Set(dismissed.map(pinnedItemId))) {
+    if (item === undefined) continue;
+    const separator = item.indexOf(":");
+    const kind = CONVERSATION_PIN_KINDS.find((candidate) => candidate === item.slice(0, separator));
+    if (kind !== undefined) pinned.push({ id: item.slice(separator + 1), kind });
   }
   return pinned;
 }

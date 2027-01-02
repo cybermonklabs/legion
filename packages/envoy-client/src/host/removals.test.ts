@@ -77,7 +77,10 @@ const followRecords = (
   inOrder: (write) => write(),
   saved: async () => savedFollows(viewOf(records)).state,
   current: async () => savedFollows(viewOf(records)),
-  append: async (change) => add([hostRecord(BINDING, "follow-change", change, T0)]),
+  append: async (lines) =>
+    add(
+      lines.map(({ change, askedAt = T0 }) => hostRecord(BINDING, "follow-change", change, askedAt))
+    ),
   async appendIf(batch, may) {
     const isAllowed = may(viewOf(records));
     if (isAllowed) add(batch);
@@ -1312,8 +1315,22 @@ describe("the save of a list beside another process of the session", () => {
       const change: FollowPayload = { operation: "change", ...lists };
       saved.push(hostRecord(BINDING, "follow-change", change, T0));
     };
-    return { writer, read, other, topics: () => savedFollows(viewOf(saved)).state?.topics };
+    return { writer, read, other, saved, topics: () => savedFollows(viewOf(saved)).state?.topics };
   }
+
+  test("gives each topic that it keeps from an unsubscribe of the other one the time of its own ask", async () => {
+    const { writer, other, saved } = beside(TOPIC, TEAM);
+    other("removed", TOPIC);
+    other("removed", TEAM);
+    const askedAt = new Map([
+      [TOPIC, T0 + 5],
+      [TEAM, T0 + 2],
+    ]);
+    await writer.takeChanges(({ left }) => ({ topics: [...left], asked: [...left], askedAt }));
+    const { state, lastAskAt } = savedFollows(viewOf(saved));
+    expect(new Set(state?.topics)).toEqual(new Set([TOPIC, TEAM]));
+    expect([...askedAt.keys()].map((topic) => lastAskAt.get(topic))).toEqual([T0 + 5, T0 + 2]);
+  });
 
   test("leaves a topic that a read before it finds, where the list was made before that read", async () => {
     const { writer, read, other, topics } = beside(TOPIC);
@@ -1342,7 +1359,7 @@ describe("the save of a list beside another process of the session", () => {
         await turn.promise;
         return await write();
       },
-      append: async (_change, askedAt) => times.push(askedAt),
+      append: async (lines) => times.push(...lines.map(({ askedAt }) => askedAt)),
     });
     const saved = writer.save({ topics: [] });
     now += 5_000;

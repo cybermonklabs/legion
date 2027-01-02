@@ -370,6 +370,11 @@ func TestItemClaimMarksBulkDefaultRepositoryUsesNoItemLocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	if read := pullRequestsReadInOrder(t, tx, func() {
+		claimMarkExec(t, tx, `update projects set last_seq = last_seq + 1 where key = $1`, deliveryProject)
+	}); read != 0 {
+		t.Errorf("an event of the project read %d pull requests, want none while its default repository stays", read)
+	}
 	claimMarkExec(t, tx, `update projects set default_repo = 'acme/marks' where key = $1`, deliveryProject)
 	var locks, marks int
 	if err := tx.QueryRow(ctx, `select (select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory'),

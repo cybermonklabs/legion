@@ -5,10 +5,12 @@ package store
 import (
 	"fmt"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // ValueLockNamespace is the first key of the advisory locks on the values by which rows find a parent.
-const ValueLockNamespace = 1397052244
+const ValueLockNamespace = int(advisorystore.SourceValueNamespace)
 
 // ValueLocks is how many locks all values of one parent share. A row can name any number of values, and PostgreSQL keeps
 // the locks of every session of the server in one table of a fixed size.

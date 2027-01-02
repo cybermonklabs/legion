@@ -8,15 +8,13 @@
  *  unless the address asks for the tree.
  *  No tab and no panel changes after the page's first paint. */
 
-import { baseUrl, createIssue, createProject, e2eAgentToken, patchIssue, userHeaders } from "./api";
+import { createIssue, createProject, patchIssue } from "./api";
 import { openView, viewPanel } from "./issue-views";
-import { sessionIds } from "./session-ids";
 import { expect, type Page, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
+import { comment, requirement } from "./tree-arrivals";
 
 const PROJECT = "RULE";
-
-const SESSION = { id: sessionIds.planner, kind: "session" as const };
 
 const TODAYS_TABS = [
   "Dashboard",
@@ -41,32 +39,6 @@ test.beforeEach(async () => {
 
 async function newIssue(title: string, parent?: string): Promise<string> {
   return (await createIssue({ project: PROJECT, title, ...(parent ? { parent } : {}) })).key;
-}
-
-async function post(key: string, body: string): Promise<string> {
-  const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
-    body: JSON.stringify({ body, under: `dispatch://${key}` }),
-    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
-    method: "POST",
-  });
-  expect(response.ok, `a post in ${key}'s tree: ${await response.clone().text()}`).toBe(true);
-  return ((await response.json()) as { readonly id: string }).id;
-}
-
-async function propose(key: string, under: string, text: string): Promise<string> {
-  const response = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
-    body: JSON.stringify({
-      actor: SESSION,
-      ops: [{ kind: "requirement", op: "create", text, under }],
-    }),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
-    method: "POST",
-  });
-  expect(response.status, `the session's requirement: ${await response.clone().text()}`).toBe(200);
-  const answer: { readonly nodes: readonly { readonly address: string }[] } = await response.json();
-  const [written] = answer.nodes;
-  if (written === undefined) throw new Error("the operation wrote no node");
-  return written.address.replace(/^dispatch:\/\//, "");
 }
 
 interface Frame {
@@ -155,7 +127,7 @@ test("conversation-rule-top: with no stored choice, an issue with no parent that
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
   const key = await newIssue("An issue with no parent");
-  await post(key, "A thought written in the tree.");
+  await comment(key, `dispatch://${key}`, "A thought written in the tree.", false);
   await expectNothingSwapped(
     page,
     `/issues/${key}/conversation`,
@@ -206,7 +178,7 @@ test("conversation-rule-asked-today: ?conversation=today keeps today's page and 
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   const key = await newIssue("An issue read as today's page");
-  await post(key, "A thought written in the tree.");
+  await comment(key, `dispatch://${key}`, "A thought written in the tree.", false);
   await expectNothingSwapped(
     page,
     `/issues/${key}/conversation?conversation=today`,
@@ -230,7 +202,7 @@ test("conversation-rule-asked-tree: ?conversation=tree draws the tree of a child
   await page.setViewportSize({ height: 900, width: 800 });
   const parent = await newIssue("A parent");
   const child = await newIssue("A child with a post in its tree", parent);
-  await post(child, "A thought written in the child's tree.");
+  await comment(child, `dispatch://${child}`, "A thought written in the child's tree.", false);
   await page.goto(`/issues/${child}/conversation?conversation=tree`);
   await expect(page.getByTestId("tree-tab")).toContainText(
     "A thought written in the child's tree."
@@ -245,7 +217,7 @@ test("conversation-rule-views: on an issue with no parent whose tree holds no re
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
   const key = await newIssue("An issue with no spec document");
-  await post(key, "A thought written in the tree.");
+  await comment(key, `dispatch://${key}`, "A thought written in the tree.", false);
   await expectNothingSwapped(
     page,
     `/issues/${key}/spec`,
@@ -273,8 +245,8 @@ test("conversation-rule-off: with the tree turned off, an issue with no parent w
   });
   await page.setViewportSize({ height: 900, width: 800 });
   const key = await newIssue("An issue whose tree holds a requirement");
-  const written = await post(key, "A thought written in the tree.");
-  await propose(key, `dispatch://${key}/comment/${written}`, "The page keeps its words.");
+  const written = await comment(key, `dispatch://${key}`, "A thought written in the tree.", false);
+  await requirement(key, `dispatch://${key}/comment/${written}`, "The page keeps its words.");
   await expectNothingSwapped(
     page,
     `/issues/${key}/conversation`,
@@ -298,11 +270,21 @@ test("conversation-rule-child-spec: a child whose tree holds a requirement of it
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
   const parent = await newIssue("A parent with a requirement");
-  const parentPost = await post(parent, "A thought written in the parent's tree.");
-  await propose(parent, `dispatch://${parent}/comment/${parentPost}`, "The parent's own rule.");
+  const parentPost = await comment(
+    parent,
+    `dispatch://${parent}`,
+    "A thought written in the parent's tree.",
+    false
+  );
+  await requirement(parent, `dispatch://${parent}/comment/${parentPost}`, "The parent's own rule.");
   const own = await newIssue("A child with a requirement of its own", parent);
-  const ownPost = await post(own, "A thought written in the child's tree.");
-  const ownRule = await propose(
+  const ownPost = await comment(
+    own,
+    `dispatch://${own}`,
+    "A thought written in the child's tree.",
+    false
+  );
+  const ownRule = await requirement(
     own,
     `dispatch://${own}/comment/${ownPost}`,
     "The child's own rule."
@@ -350,7 +332,7 @@ test("conversation-rule-outline: a stored choice of the outline page keeps it on
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   const key = await newIssue("An issue read on the outline page");
-  await post(key, "A thought written in the tree.");
+  await comment(key, `dispatch://${key}`, "A thought written in the tree.", false);
   await page.addInitScript(() => {
     localStorage.setItem("dispatch.issue.page:alice", "outline");
   });

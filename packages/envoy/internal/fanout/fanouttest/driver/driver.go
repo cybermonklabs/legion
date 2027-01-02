@@ -26,23 +26,28 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 // Config is what a Driver holds and where it writes. Its sessions are those of Arrangement in the staged day Replay,
 // each under its name in each set, and made ones without a topic up to Sessions in all. Of these it takes each one
 // whose place in that order leaves Share when divided by Shares.
 //
-// The sessions sign in to Servers. Send writes to LogServers, which are the same where there are none. Clocks are the
-// addresses of the members of the run, which hear Word.
+// The sessions sign in to Servers. Send writes to LogServers, which are the same where there are none. LogToken is the
+// file with the token of a service that Send shows there, or empty for no login. Clocks are the addresses of the members
+// of the run, which hear Word. Without Login no session signs in anywhere, and the servers must let it in as it is.
 type Config struct {
 	Servers, LogServers []string
 	Clocks              []string
 	Word                string
+	Login               *Login
 	Replay              io.Reader
 	Arrangement         fanouttest.Arrangement
 	Sessions            int
 	Share, Shares       int
 	Out                 string
+	LogToken            string
 }
 
 type change struct {
@@ -74,6 +79,7 @@ type Driver struct {
 	turn     sync.Mutex
 	isPlayed bool
 	stay     atomic.Pointer[stay]
+	slow     func() <-chan time.Time
 
 	isOver, isHere                 atomic.Bool
 	here, signedIn, returning, got atomic.Int64
@@ -86,13 +92,26 @@ func New(cfg Config) (*Driver, error) {
 	if cfg.Shares == 0 {
 		cfg.Shares = 1
 	}
+	for _, list := range []struct {
+		of      string
+		servers *[]string
+	}{{"servers", &cfg.Servers}, {"log's servers", &cfg.LogServers}} {
+		checked, position, reason := natsurl.Check(*list.servers)
+		if reason != "" {
+			return nil, fmt.Errorf("driver: entry %d of the %s: %s", position, list.of, reason)
+		}
+		*list.servers = natsurl.Named(checked)
+	}
 	if len(cfg.LogServers) == 0 {
 		cfg.LogServers = cfg.Servers
+	}
+	if len(cfg.Servers) == 0 {
+		return nil, errors.New("driver: there is no server to sign in to")
 	}
 	if cfg.Share < 0 || cfg.Share >= cfg.Shares {
 		return nil, fmt.Errorf("driver: there is no share %d of %d", cfg.Share, cfg.Shares)
 	}
-	d := &Driver{cfg: cfg}
+	d := &Driver{cfg: cfg, slow: func() <-chan time.Time { return time.After(slowSignIn) }}
 	d.ends = sync.OnceValue(d.closes)
 	if err := d.casts(); err != nil {
 		return nil, fmt.Errorf("driver: %w", err)
@@ -133,6 +152,7 @@ func (d *Driver) casts() error {
 		if err != nil {
 			return nil, err
 		}
+		s.dials.Store(uint64(n))
 		named[name] = s
 		d.sessions = append(d.sessions, s)
 		return s, nil
@@ -203,7 +223,7 @@ func (d *Driver) Come(over time.Duration) error {
 	err := d.each(func(i int, s *session) error {
 		select {
 		case <-time.After(time.Until(began.Add(over * time.Duration(i) / time.Duration(len(d.sessions))))):
-			return s.comes()
+			return unlessLeft(s.comes())
 		case <-coming.Done():
 			return nil
 		}
@@ -225,6 +245,13 @@ func (d *Driver) Leave() error {
 	return errors.Join(err, d.record.flush())
 }
 
+func unlessLeft(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
+}
+
 func (d *Driver) endsStay() {
 	if now := d.stay.Load(); now != nil {
 		now.ends()
@@ -240,6 +267,20 @@ func (d *Driver) each(do func(i int, s *session) error) error {
 	all.Wait()
 	return errors.Join(errs...)
 }
+
+// Forget has every session that was here before lose the record of its topics, as a host does whose disk is gone. At
+// its next start it is no new session, and it does not know what it followed. None may be here then.
+func (d *Driver) Forget() error {
+	d.turn.Lock()
+	defer d.turn.Unlock()
+	if d.isHere.Load() {
+		return errors.New("driver: the sessions are here, and only one that is gone can lose its topics: have them leave first")
+	}
+	return d.each(func(_ int, s *session) error { s.losesItsTopics(); return nil })
+}
+
+// Register registers every session of the driver at the auth service, where Config.Login names a registrar.
+func (d *Driver) Register(ctx context.Context) error { return d.cfg.Login.registers(ctx, d.sessions) }
 
 // Play has the sessions change their topics, end and first come when they did on the day, whose play began at began.
 func (d *Driver) Play(began time.Time) error {
@@ -267,7 +308,15 @@ func (d *Driver) Send(ctx context.Context, each int) error {
 	if d.isOver.Load() {
 		return errOver
 	}
-	conn, err := nats.Connect(strings.Join(d.cfg.LogServers, ","), nats.Name("driver"))
+	options := []nats.Option{nats.Name("driver")}
+	switch {
+	case d.cfg.LogToken != "":
+		login, _ := natscred.Service(natscred.ServiceFile(d.cfg.LogToken, "-log-token"))
+		options = append(options, login)
+	case d.cfg.Login != nil && slices.Equal(d.cfg.LogServers, d.cfg.Servers):
+		return errors.New("driver: the servers of a run with -auth ask for a login, and send has none: name the token of a service that may write there with -log-token, or have another program write the mail")
+	}
+	conn, err := nats.Connect(strings.Join(d.cfg.LogServers, ","), options...)
 	if err != nil {
 		return fmt.Errorf("driver: %w", err)
 	}
@@ -367,8 +416,12 @@ func (d *Driver) closes() error {
 	left := d.Leave()
 	d.stop()
 	d.work.Wait()
-	machine, err := d.machine()
-	err = errors.Join(left, err, d.record.whole(MachineFile, machine), d.record.close(), d.logFile.Close())
+	machine, unmeasured := d.machine()
+	err := d.record.close()
+	if err == nil {
+		err = d.record.whole(MachineFile, machine)
+	}
+	err = errors.Join(left, unmeasured, err, d.logFile.Close())
 	if first := d.failed.Load(); first != nil {
 		err = errors.Join(*first, err)
 	}

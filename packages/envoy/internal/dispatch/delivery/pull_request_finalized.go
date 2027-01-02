@@ -176,10 +176,11 @@ const finalizedChanges = `with changed as (select * from jsonb_to_recordset($1::
 			as c(issue text, repository text, number int, head text, merge text, base text, state text))`
 
 const predictedHeads = `, heads as not materialized (
-			select h.repo, h.number, h.base_ref, h.head_sha, h.state, h.merge_commit_sha, h.issue_key, h.merged_at,
+			select h.repo, h.number,
+				case when not exists (select from changed c where c.repository = h.repo and c.number = h.number) then h.base_ref end as base_ref,
+				h.head_sha, h.state, h.merge_commit_sha, h.issue_key, h.merged_at,
 				h.attribution_rule, h.pull_repository_id, h.pull_request_id, h.attribution_complete
 			from pull_request_heads h
-			where not exists (select from changed c where c.repository = h.repo and c.number = h.number)
 			union all
 			select h.repo, h.number, c.base, c.head, c.state, c.merge, c.issue, h.merged_at,
 				h.attribution_rule, h.pull_repository_id, h.pull_request_id, true
