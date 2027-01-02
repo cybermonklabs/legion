@@ -152,6 +152,12 @@
     "blocks": [["frontmatter", "---\ntitle: a ` b\n---"], ["paragraph", "CORE-1 and `code`."]]
   },
   {
+    "name": "a code span in front matter",
+    "text": "---\ntitle: a `CORE-1` b\n---\n\nCORE-1.\n",
+    "blocks": [["frontmatter", "---\ntitle: a `CORE-1` b\n---"], ["paragraph", "CORE-1."]],
+    "go": {"why": "looks for code spans in front matter too", "code": ["CORE-1"]}
+  },
+  {
     "name": "an indented line in a directive of an unknown type",
     "text": ":::word\n    CORE-1\n:::\n",
     "refused": true,
