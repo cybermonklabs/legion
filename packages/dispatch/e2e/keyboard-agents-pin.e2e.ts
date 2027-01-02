@@ -331,7 +331,7 @@ test.describe("agents page pins", () => {
     try {
       const page = await context.newPage();
       await openAgents(page);
-      const upload = await holdPosts(page, "**/api/v1/issues/*/artifacts");
+      const upload = await holdPosts(page, "**/api/v2/issues/*/artifacts");
       const silentRow = await roveToSilent(page);
       const field = silentRow.getByRole("textbox", { name: "Comment" });
 

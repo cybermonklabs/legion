@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { ArtifactUploadResponse, CommentWithTrees, Issue } from "@legion/contracts";
+import type { CommentWithTrees, Issue } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -12,6 +12,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ShellSearch } from "../shell/ShellDialogs";
@@ -77,9 +78,7 @@ function openBar(settings: { label: string; session: string }, answerCard?: "off
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
   const newIssueSettings = spyOn(api, "getNewIssueSettings").mockResolvedValue(settings);
   const createIssue = spyOn(api, "createIssue").mockResolvedValue(issue("CORE-7"));
-  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(
-    {} as ArtifactUploadResponse
-  );
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue({} as UploadResult);
   const patchIssue = spyOn(api, "patchIssue").mockResolvedValue(issue("CORE-7"));
   const createComment = spyOn(api, "createComment").mockResolvedValue({} as CommentWithTrees);
   const createDirectPost = spyOn(api, "createDirectPost").mockResolvedValue({} as CommentWithTrees);
@@ -339,7 +338,7 @@ test.each(lateEndings)(
     const bar = openBar({ label: "from-the-bar", session: "sess-1" });
     try {
       bar.uploadArtifact.mockRejectedValue(
-        new NetworkError("/api/v1/issues/CORE-7/artifacts", new TypeError("Failed to fetch"))
+        new NetworkError("/api/v2/issues/CORE-7/artifacts", new TypeError("Failed to fetch"))
       );
       const row = await offerFor(user);
       jest.useFakeTimers();

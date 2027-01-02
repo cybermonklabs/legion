@@ -3477,7 +3477,7 @@ test("an upload stopped while Dispatch refuses the reads that follow it keeps th
     truncated: false,
   });
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1/artifacts", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/issues/CORE-1/artifacts", new TypeError("Failed to fetch"))
   );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },

@@ -2397,7 +2397,7 @@ const JUST_NOW = "just now";
 test("a file pasted in the box that lost its answer and was then refused says that it may be stored, also after its Retry is stopped", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const path = `/api/v1/issues/${KEY}/artifacts`;
+  const path = `/api/v2/issues/${KEY}/artifacts`;
   const uploadArtifact = uploadLostThenRefused(path);
   const { client } = renderPage();
   const alert = () => within(composerBox()).getByRole("alert");

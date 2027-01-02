@@ -1,11 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type {
-  Artifact,
-  ArtifactUploadResponse,
-  DisplayTree,
-  IssueReferences,
-  ReferenceLink,
-} from "@legion/contracts";
+import type { Artifact, DisplayTree, IssueReferences, ReferenceLink } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the dropped file below is a drop, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -14,7 +8,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
-import { listedRows } from "../../__tests__/document-rows";
+import { documentRow, listedRows } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -38,6 +32,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import type { UploadResult } from "./ArtifactUpload";
 import { ArtifactsTab } from "./ArtifactsTab";
 
 beforeAll(async () => {
@@ -392,7 +387,7 @@ function madeResponse() {
   if (version === undefined) {
     throw new Error("the made document fixture requires a version");
   }
-  return { artifact: madeDocument, version };
+  return { artifact: documentRow(madeDocument), version };
 }
 
 test("New document on an issue makes an empty document and opens it on the same page", async () => {
@@ -552,7 +547,7 @@ test("a staged file's Upload that lands past the write deadline hands the focus 
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
     new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
   );
-  const uploaded = Promise.withResolvers<ArtifactUploadResponse>();
+  const uploaded = Promise.withResolvers<UploadResult>();
   const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(uploaded.promise);
   try {
     await screen.findByText("No artifacts yet.");
@@ -653,7 +648,7 @@ test("New document by the keyboard: Enter puts the focus in Title, and Cancel gi
 test("while Create is out New document is held and a press on it leaves the form, and the answer leaves the focus where the reader moved it", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([]);
-  const answer = Promise.withResolvers<ArtifactUploadResponse>();
+  const answer = Promise.withResolvers<UploadResult>();
   const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(answer.promise);
 
   try {

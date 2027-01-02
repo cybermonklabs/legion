@@ -26,7 +26,7 @@ async function onHttp2Line(
     const alice = await asUser(browser, "alice", { baseURL: line.origin, ignoreHTTPSErrors: true });
     try {
       const page = await alice.newPage();
-      const attempts = await recordUploadAttempts(page, `/api/v1/issues/${issue.key}/artifacts`);
+      const attempts = await recordUploadAttempts(page, `/api/v2/issues/${issue.key}/artifacts`);
       await page.goto(`/issues/${issue.key}`);
       await page.getByRole("tab", { name: "Artifacts" }).click();
       const protocol = await page.evaluate(

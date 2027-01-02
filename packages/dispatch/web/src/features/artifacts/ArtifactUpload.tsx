@@ -1,5 +1,6 @@
-import type { Artifact, Version } from "@legion/contracts";
+import type { Version } from "@legion/contracts";
 import { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "@legion/contracts/dispatch-api-limits";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { isPictureType, pictureCaption } from "@legion/contracts/dispatch-text-rules";
 import { Button, Field, Input } from "@legion/design/ui";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
@@ -57,7 +58,7 @@ import { STOPPED_UPLOAD_WORDS, SUMMARY_HELD_TEXT, UPLOAD_FAILED_TEXT } from "./u
 export const CLOSED_ISSUE_UPLOAD_REFUSAL = "This issue is closed. Reopen it to upload.";
 
 export interface UploadResult {
-  artifact: Artifact;
+  artifact: ArtifactV2;
   version: Version;
 }
 

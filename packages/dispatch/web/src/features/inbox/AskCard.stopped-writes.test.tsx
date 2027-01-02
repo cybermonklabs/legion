@@ -413,7 +413,7 @@ const SHOT_TEXT = "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
 
 test("a stopped upload's Retry after the card moves to another ask adds the file to the answer it was pasted into", async () => {
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
-    dropped("/api/v1/issues/CORE-1/artifacts")
+    dropped("/api/v2/issues/CORE-1/artifacts")
   );
   const open = answeredAsk({ answer: null, state: "open" });
   const next = nextQuestion();
@@ -453,7 +453,7 @@ test("a stopped upload's Retry after the card moves to another ask adds the file
 
 test("a stopped upload's Retry after the card moves to another ask adds the file to the reply it was pasted into", async () => {
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
-    dropped("/api/v1/issues/CORE-1/artifacts")
+    dropped("/api/v2/issues/CORE-1/artifacts")
   );
   const answered = answeredAsk();
   const next = nextQuestion({ answer: firstAnswer, state: "answered" });

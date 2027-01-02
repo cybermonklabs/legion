@@ -255,14 +255,14 @@ test("an upload's request is kept by its fields and made whole with its file", (
   const body = new FormData();
   body.set("name", "spec.md");
   body.set("file", file);
-  const request = keptRequest({ body, method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
+  const request = keptRequest({ body, method: "POST", path: "/api/v2/issues/CORE-1/artifacts" });
   expect(request).toEqual({
     form: [
       { name: "name", value: "spec.md" },
       { file: true, name: "file" },
     ],
     method: "POST",
-    path: "/api/v1/issues/CORE-1/artifacts",
+    path: "/api/v2/issues/CORE-1/artifacts",
   });
   expect(requestFrom(request)).toBeUndefined();
   const whole = requestFrom(request, file)?.body as FormData;
