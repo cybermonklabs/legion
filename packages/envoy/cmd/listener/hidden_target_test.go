@@ -148,9 +148,9 @@ func (h *hiddenTargetRig) readsOf(t *testing.T, sessionID string, do func()) []s
 			if err != nil {
 				t.Fatalf("read a request the tap holds: %v", err)
 			}
-			request := message.Subject + " " + string(message.Data)
-			if log := strings.Contains(message.Subject, ".STREAM.MSG.GET.") && strings.Contains(request, native.SessionListPrefix); (log || strings.Contains(message.Subject, ".KV_")) && strings.Contains(request, sessionID) {
-				reads = append(reads, strings.ReplaceAll(request, sessionID, "<id>"))
+			request := strings.NewReplacer(sessionID, "<id>", nobodysSession, "<id>").Replace(message.Subject + " " + string(message.Data))
+			if log := strings.Contains(message.Subject, ".STREAM.MSG.GET.") && strings.Contains(request, native.SessionListPrefix); (log || strings.Contains(message.Subject, ".KV_")) && strings.Contains(request, "<id>") {
+				reads = append(reads, request)
 			}
 		}
 		slices.Sort(reads)
