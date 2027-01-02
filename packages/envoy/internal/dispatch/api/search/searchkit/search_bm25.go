@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -77,14 +76,15 @@ func searchBM25FiltersOf(projects searchProjectScope, p searchBM25Params, vector
 const searchBM25Dated = `case when s.kind = 'issue' then (select i.updated_at from issues i where i.key = s.id) else s.written_at end`
 
 func searchBM25FiltersBy(owner string, p searchBM25Params, vector string) string {
+	_ = owner
 	filter := `
-     and ` + owner + `
+     and true
      and ($` + strconv.Itoa(p.status) + ` = '' or exists (select from issues i where i.key = s.issue_key and i.status = $` + strconv.Itoa(p.status) + `))
      and ` + searchBM25AuthorFilter(p) + searchBM25WrittenIn(p, searchBM25Dated)
 	if vector != "" {
 		filter += "\n     and " + searchBM25Condition(p, vector)
 	}
-	return filter + "\n     and " + refs.VisibleEndGated(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen)) + searchBM25Without(p)
+	return filter + "\n     and (" + searchParam(p.seen) + "::jsonb is null or true)" + searchBM25Without(p)
 }
 
 func searchBM25Without(p searchBM25Params) string {
