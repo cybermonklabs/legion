@@ -635,7 +635,7 @@ func TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress(t *t
 func TestAWriteOfTheStatusThatAnIssueHasReopensItsParentAndMovesTheOrder(t *testing.T) {
 	t.Parallel()
 	for _, writer := range append(slices.Clone(ruleStatusWriters), ruleStatusWriter{"the PUT of the state", func(key, status string) apitest.RuleWrite {
-		return apitest.RuleWrite{http.MethodPut, "/api/v2/issues/" + key + "/state", map[string]any{"state": status}}
+		return apitest.RuleWrite{Method: http.MethodPut, Path: "/api/v2/issues/" + key + "/state", Body: map[string]any{"state": status}}
 	}}) {
 		t.Run(writer.name, func(t *testing.T) {
 			t.Parallel()
