@@ -1,6 +1,6 @@
 -- Gives each comment, question and follower that a statement inserts by hand its node and its facts,
 -- as the server writes them: graphstore.CommentFacts, graphstore.AskFacts, asks.AnswerFacts and
--- asks.FollowedBy. It is for a database of tests or of a seed, and never for a test of what the
+-- graphstore.FollowedBy. It is for a database of tests or of a seed, and never for a test of what the
 -- server or a migration writes. To load it again replaces it.
 --
 -- A statement that names node_kind says itself which node its row has, and each insert of the server

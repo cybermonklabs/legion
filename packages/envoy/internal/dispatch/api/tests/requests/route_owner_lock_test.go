@@ -553,7 +553,8 @@ func readyThreadFollow(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 	t.Helper()
 	fixture := base.Issue(t, "Thread follow")
 	comment := apitest.CreateReferenceAPIComment(t, fixture.Handler, fixture.IssueKey, "Who follows this?").ID
-	return fixture.RouteWrite(t, "the thread's follower link",
+	var waiting time.Time
+	write := fixture.RouteWrite(t, "the thread's follower link",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/comments/"+comment+"/followers/s3", nil, "alice")
 		},
@@ -564,7 +565,20 @@ func readyThreadFollow(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 			if followers := fixture.RowCount(t, `select count(*) from graph_tuples where from_kind = 'comment' and from_id = $1 and kind = 'followed_by' and to_id = 's3' and asserted`, comment); followers != 1 {
 				t.Fatalf("the thread has %d followers named s3, want the one the route added", followers)
 			}
+			var at time.Time
+			if err := fixture.Database.Pool.QueryRow(t.Context(), `select at from graph_tuples where from_kind = 'comment' and from_id = $1 and kind = 'followed_by'`, comment).Scan(&at); err != nil {
+				t.Fatalf("read the time of the follow: %v", err)
+			}
+			if at.Before(waiting) {
+				t.Fatalf("the follow is of %s, and at %s it still waited for the lock: what the lock let by counts as newer", at, waiting)
+			}
 		})
+	write.Meanwhile = func(t *testing.T, holder pgx.Tx) {
+		if err := holder.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&waiting); err != nil {
+			t.Fatalf("read the time while the follow waits: %v", err)
+		}
+	}
+	return write
 }
 
 func readyProjectGatedSteps(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {

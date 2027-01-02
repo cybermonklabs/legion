@@ -48,12 +48,18 @@ func (s askServer) QueueReplies(b *pgx.Batch, askIDs []string) *asking.Replies {
 	return replies
 }
 
+func readBy(ctx context.Context, viewer *model.Viewer) (context.Context, error) {
+	if viewer == nil {
+		return ctx, nil
+	}
+	ctx, _, err := core.WithSnapshotViewer(ctx, *viewer)
+	return ctx, err
+}
+
 func (s askServer) LeaveOutHiddenFollowers(ctx context.Context, tx pgx.Tx, viewer *model.Viewer, lists ...*[]model.AskFollower) error {
-	if viewer != nil {
-		var err error
-		if ctx, _, err = core.WithSnapshotViewer(ctx, *viewer); err != nil {
-			return err
-		}
+	ctx, err := readBy(ctx, viewer)
+	if err != nil {
+		return err
 	}
 	if tx != nil {
 		return s.Server.LeaveOutHiddenFollowers(ctx, tx, lists...)
@@ -63,19 +69,17 @@ func (s askServer) LeaveOutHiddenFollowers(ctx context.Context, tx pgx.Tx, viewe
 
 func (s askServer) CompleteReplies(ctx context.Context, tx pgx.Tx, replies *asking.Replies, completing asking.Completing) (asking.Routes, error) {
 	viewer := completing.Viewer
-	if viewer != nil {
-		var err error
-		if ctx, _, err = core.WithSnapshotViewer(ctx, *viewer); err != nil {
-			return nil, err
-		}
-	} else if shown, held := core.ViewerFrom(ctx); held {
+	ctx, err := readBy(ctx, viewer)
+	if err != nil {
+		return nil, err
+	}
+	if shown, held := core.ViewerFrom(ctx); viewer == nil && held {
 		viewer = &shown
 	}
 	var sides pgx.Batch
 	var applySides func()
 	var applyCut func() map[string]bool
 	if !completing.OfOne || len(replies.All) != 0 {
-		var err error
 		applySides, err = QueueCommentSideTables(ctx, &sides, completing.Who, &completing.Who, replies.All)
 		if err != nil {
 			return nil, err
@@ -135,11 +139,9 @@ func (routes *askRoutes) GiveReach(ctx context.Context, reach *displaymodel.AskR
 }
 
 func (routes *askRoutes) roster(ctx context.Context) (core.RouteRoster, error) {
-	if routes.viewer != nil {
-		var err error
-		if ctx, _, err = core.WithSnapshotViewer(ctx, *routes.viewer); err != nil {
-			return core.RouteRoster{}, err
-		}
+	ctx, err := readBy(ctx, routes.viewer)
+	if err != nil {
+		return core.RouteRoster{}, err
 	}
 	roster, err := routes.queued.Finish(ctx, routes.server, false)
 	if err != nil {

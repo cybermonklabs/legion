@@ -92,26 +92,11 @@ func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	followers, err := s.ReadCommentThreadFollowers(ctx, pool, root)
-	if err == nil && direct {
-		var after context.Context
-		after, followers, err = s.seenFollowers(ctx, w, followers)
-		if err == nil && after != ctx {
-			err = s.RefuseUnreadDirectPost(after, pool, opening, missing)
-		}
-	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
-}
-
-func (s *Server) seenFollowers(ctx context.Context, w http.ResponseWriter, followers []CommentThreadFollower) (context.Context, []CommentThreadFollower, error) {
-	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, followingSessions(followers), nil)
-	if err != nil {
-		return ctx, nil, err
-	}
-	return ctx, slices.DeleteFunc(followers, func(follower CommentThreadFollower) bool { return !visibility.Seen[follower.SessionID] }), nil
 }
 
 func followingSessions(followers []CommentThreadFollower) []string {
