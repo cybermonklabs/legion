@@ -4,10 +4,12 @@ package going_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -17,7 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func newCommandDocument(t *testing.T) testserver.CommandDocumentFixture {
@@ -221,13 +225,13 @@ func TestACommandBarBlockEditIsUndoneByTheEditItsRouteDeclares(t *testing.T) {
 func TestARefusedRowThatQuotesItsDocumentNotesItsProject(t *testing.T) {
 	t.Parallel()
 	f := newCommandDocument(t)
-	path, client := f.Propose(t, testserver.CommandDocumentWords, f.SuggestChange(t))
-	plan := f.ReadPlan(t, path)
-	apitest.RequireCommandStatus(t, "approve the document plan", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 	edited := apitest.DispatchRequest(t, f.Alice, http.MethodPost, "/api/v2/artifacts/"+f.Artifact+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "North gate opens at eight.", "with": "North gate is closed."}},
 	}, "")
-	apitest.RequireCommandStatus(t, "change the quoted text before the worker starts", edited, http.StatusOK)
+	apitest.RequireCommandStatus(t, "change the quoted text before the plan", edited, http.StatusOK)
+	path, client := f.Propose(t, testserver.CommandDocumentWords, f.SuggestChange(t))
+	plan := f.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve the document plan", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
 	apitest.SeedExec(t, f.Db, "the run has noted nothing yet", `update going_runs set copied_project_keys = '{}' where id = $1`, run.ID)
 	row := run.Rows[0]
@@ -275,12 +279,13 @@ func TestACommandBarBlockEditRowShowsTheTextOfEachBlockBeforeIt(t *testing.T) {
 	}
 }
 
-func TestACommandBarBlockEditOfADocumentThatChangedSinceItsPlanChangesNothingAndSaysToAskAgain(t *testing.T) {
+func TestACommandBarBlockEditOfADocumentThatChangedSinceItsPlanWaitsForApprovalAgainAndKeepsTheOtherEdit(t *testing.T) {
 	t.Parallel()
 	f := newCommandDocument(t)
 	path, client := f.Propose(t, testserver.CommandDocumentWords, f.EditChange(t))
 	plan := f.ReadPlan(t, path)
-	apitest.RequireCommandStatus(t, "approve the block edit", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	tick := apitest.CommandTick{Row: 0, Tick: true}
+	apitest.RequireCommandStatus(t, "approve the block edit", f.Review(t, path, plan, tick), http.StatusOK)
 	elsewhere := apitest.DispatchRequest(t, f.Alice, http.MethodPost, "/api/v2/artifacts/"+f.Artifact+"/block-edits", map[string]any{
 		"version": 1, "edits": []map[string]string{{"block": f.Blocks[3].ID, "markdown": "Keep the tide notice by the gate."}}}, "")
 	apitest.RequireCommandStatus(t, "edit the document outside the bar", elsewhere, http.StatusOK)
@@ -290,13 +295,21 @@ func TestACommandBarBlockEditOfADocumentThatChangedSinceItsPlanChangesNothingAnd
 	}
 	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
 	row := run.Rows[0]
-	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+	_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
 		Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
-	f.RequireDocument(t, "after the bar sent the edit it planned on version 1", moved)
-	if got := f.ReadPlan(t, path).Rows[0]; got.State != "failed" || got.Reason != going.GoingDocumentMovedWordsForTest {
-		t.Fatalf("the edit planned before the document changed left its row %s saying %q (the call answered %d %s, %v), want failed saying %q",
-			got.State, got.Reason, answer.Status, answer.Body, err, going.GoingDocumentMovedWordsForTest)
+	apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
+	f.RequireDocument(t, "after the bar held the edit it planned on version 1", moved)
+	fresh := f.ReadPlan(t, path)
+	if fresh.State != agentwire.StateWaiting || fresh.Version == plan.Version || len(fresh.Rows) != 1 || !fresh.Rows[0].ChangedSinceApproval ||
+		fresh.Rows[0].Document == nil || fresh.Rows[0].Document.Version != moved.Version {
+		t.Fatalf("the plan is %s at %s with rows %+v, want a new version whose row waits and shows the document at version %d", fresh.State, fresh.Version, fresh.Rows, moved.Version)
 	}
+	apitest.RequireCommandStatus(t, "approve the edit on the document as it stands", f.Review(t, path, fresh, tick), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+	f.RequireDocument(t, "after the approved edit, made on the version it showed", testserver.CommandDocumentState{
+		Markdown: strings.Replace(testserver.CommandDocumentAfter, "Keep the tide notice here.", "Keep the tide notice by the gate.", 1),
+		Version:  moved.Version + 1, VersionCount: moved.VersionCount + 1,
+	})
 }
 
 func TestCommandBarWritesANewDocumentOfAProjectThatUndoKeeps(t *testing.T) {
@@ -339,5 +352,293 @@ func TestCommandBarWritesANewDocumentOfAProjectThatUndoKeeps(t *testing.T) {
 	}
 	if code, body := text(); code != http.StatusOK || !strings.Contains(body, "Check the tide before the ferry leaves.") {
 		t.Fatalf("after Undo the project's %s answers %d %q, want the document still there", name, code, body)
+	}
+}
+
+func TestASuggestionWhoseDocumentChangedAfterItsApprovalWaitsAgainAndPostsNothing(t *testing.T) {
+	t.Parallel()
+	for name, named := range map[string]func(t *testing.T, f testserver.CommandDocumentFixture) string{
+		"anchored_by_id": func(t *testing.T, f testserver.CommandDocumentFixture) string { return f.Artifact },
+		"anchored_by_slug": func(t *testing.T, f testserver.CommandDocumentFixture) string {
+			var read struct{ Slug string }
+			res := apitest.WantStatus(t, "read the document's slug", apitest.DispatchRequest(t, f.Alice, http.MethodGet, "/api/v2/artifacts/"+f.Artifact, nil, ""), http.StatusOK)
+			if err := json.Unmarshal(res.Body.Bytes(), &read); err != nil || read.Slug == "" || read.Slug == f.Artifact {
+				t.Fatalf("the document reads slug %q (%v), want one apart from its id", read.Slug, err)
+			}
+			return read.Slug
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newCommandDocument(t)
+			suggestion := f.Suggestion(testserver.CommandDocumentQuote, testserver.CommandDocumentReplacement)
+			suggestion["anchor"] = map[string]string{"artifact": named(t, f), "quote": testserver.CommandDocumentQuote}
+			path, client := f.Propose(t, testserver.CommandDocumentWords, apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+f.Issue+"/comments", suggestion))
+			plan := f.ReadPlan(t, path)
+			if len(plan.Rows) != 1 || plan.Rows[0].Document == nil || plan.Rows[0].Document.Version != 1 {
+				t.Fatalf("the suggestion's row shows its document as %+v, want where it stands, at version 1", plan.Rows)
+			}
+			apitest.RequireCommandStatus(t, "approve the suggestion", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+			edited := apitest.DispatchRequest(t, f.Alice, http.MethodPost, "/api/v2/artifacts/"+f.Artifact+"/edits", map[string]any{
+				"ops": []map[string]string{{"op": "replace", "find": "Harbour access.", "with": "Harbour access notice."}},
+			}, "")
+			apitest.RequireCommandStatus(t, "change the document outside the quote after the approval", edited, http.StatusOK)
+			run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+			row := run.Rows[0]
+			_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+				Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+			apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
+			f.RequireDocument(t, "after the suggestion waited", testserver.CommandDocumentState{
+				Markdown: strings.Replace(testserver.CommandDocumentBefore, "Harbour access.", "Harbour access notice.", 1), Version: 2, VersionCount: 2,
+			})
+			f.RequireSuggestions(t, 0, 0)
+			if next := f.ReadPlan(t, path); next.State != agentwire.StateWaiting || next.Version == plan.Version || len(next.Rows) != 1 ||
+				!next.Rows[0].ChangedSinceApproval || next.Rows[0].Document == nil || next.Rows[0].Document.Version != 2 {
+				t.Fatalf("the plan is %s at %s with rows %+v, want a new version whose row waits and shows the document at version 2", next.State, next.Version, next.Rows)
+			}
+		})
+	}
+}
+
+func TestTwoSuggestionsOnOneDocumentLandOnOneApproval(t *testing.T) {
+	t.Parallel()
+	f := newCommandDocument(t)
+	before := f.Document(t)
+	second := apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+f.Issue+"/comments", f.Suggestion("Keep the tide notice here.", "Keep the tide notice at the end."))
+	path, client := f.Propose(t, testserver.CommandDocumentWords, f.SuggestChange(t), second)
+	plan := f.ReadPlan(t, path)
+	if len(plan.Rows) != 2 || plan.Rows[0].Document == nil || plan.Rows[1].Document == nil || *plan.Rows[0].Document != *plan.Rows[1].Document {
+		t.Fatalf("the rows show their document as %+v, want both where it stands, alike", plan.Rows)
+	}
+	apitest.RequireCommandStatus(t, "approve both suggestions", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
+	f.RequireDocument(t, "after both suggestions, before any Accept", before)
+	f.RequireSuggestions(t, 2, 2)
+	if done := f.ReadPlan(t, path); len(done.Rows) != 2 || done.Rows[0].State != "done" || done.Rows[1].State != "done" || done.Rows[1].ChangedSinceApproval {
+		t.Fatalf("the plan's rows are %+v, want both done on the one approval", done.Rows)
+	}
+}
+
+// TestTwoAcceptsOnOneDocumentLandOnOneApproval: a plan accepts two suggestions on one document. The
+// first accept writes the document's text, which is the plan's own write, so the second accept lands
+// on the same approval and both replacements stand.
+func TestTwoAcceptsOnOneDocumentLandOnOneApproval(t *testing.T) {
+	t.Parallel()
+	f := newCommandDocument(t)
+	first := f.PostSuggestion(t, "North gate opens at eight.", "North gate opens at nine.")
+	second := f.PostSuggestion(t, "Keep the tide notice here.", "Keep the tide notice at the end.")
+	accept := func(id string) agentwire.PlanChange {
+		return apitest.CommandCall(t, http.MethodPut, "/api/v2/comments/"+id+"/state", map[string]any{"state": "accepted"})
+	}
+	path, client := f.Propose(t, "Accept both suggestions on the harbour access plan.", accept(first), accept(second))
+	plan := f.ReadPlan(t, path)
+	if len(plan.Rows) != 2 || plan.Rows[0].Document == nil || plan.Rows[1].Document == nil || *plan.Rows[0].Document != *plan.Rows[1].Document {
+		t.Fatalf("the rows show their document as %+v, want both where it stands, alike", plan.Rows)
+	}
+	apitest.RequireCommandStatus(t, "approve both accepts", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
+	if done := f.ReadPlan(t, path); len(done.Rows) != 2 || done.Rows[0].State != "done" || done.Rows[1].State != "done" || done.Rows[1].ChangedSinceApproval {
+		t.Fatalf("the plan's rows are %+v, want both done on the one approval", done.Rows)
+	}
+	if got := f.Document(t).Markdown; !strings.Contains(got, "North gate opens at nine.") || !strings.Contains(got, "Keep the tide notice at the end.") {
+		t.Fatalf("the document reads %q after both accepts, want both replacements", got)
+	}
+}
+
+// TestASecondAcceptWhoseQuoteChangedAfterTheFirstLandedWaitsForApprovalAgain: a plan accepts two
+// suggestions on one document and the first accept lands. Where Bob then changes the words that the
+// second suggestion quotes, the second accept waits for a new approval and Bob's words stay; where
+// nobody else writes, it lands on the one approval.
+func TestASecondAcceptWhoseQuoteChangedAfterTheFirstLandedWaitsForApprovalAgain(t *testing.T) {
+	t.Parallel()
+	for name, bob := range map[string]bool{"nobody_else_writes": false, "bob_changes_the_second_quote": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newCommandDocument(t)
+			first := f.PostSuggestion(t, "North gate opens at eight.", "North gate opens at nine.")
+			second := f.PostSuggestion(t, "Keep the tide notice here.", "Keep the tide notice at the end.")
+			accept := func(id string) agentwire.PlanChange {
+				return apitest.CommandCall(t, http.MethodPut, "/api/v2/comments/"+id+"/state", map[string]any{"state": "accepted"})
+			}
+			path, client := f.Propose(t, "Accept both suggestions on the harbour access plan.", accept(first), accept(second))
+			plan := f.ReadPlan(t, path)
+			apitest.RequireCommandStatus(t, "approve both accepts", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+			run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0, 1})
+			call := func(at int) (agentwire.CallAnswer, error) {
+				row := run.Rows[at]
+				return client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step + at, Call: 1,
+					Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+			}
+			if answer, err := call(0); err != nil || answer.Status != http.StatusOK {
+				t.Fatalf("the first accept answered %d %s, %v; want 200", answer.Status, answer.Body, err)
+			}
+			if bob {
+				apitest.RequireCommandStatus(t, "Bob changes the words the second suggestion quotes", apitest.DispatchRequest(t, f.Bob, http.MethodPost, "/api/v2/artifacts/"+f.Artifact+"/edits", map[string]any{
+					"ops": []map[string]string{{"op": "replace", "find": "the tide notice", "with": "both notices of Bob"}}}, ""), http.StatusOK)
+			}
+			answer, err := call(1)
+			got := f.Document(t).Markdown
+			if !bob {
+				if err != nil || answer.Status != http.StatusOK || !strings.Contains(got, "North gate opens at nine.") || !strings.Contains(got, "Keep the tide notice at the end.") {
+					t.Fatalf("the second accept answered %d %s, %v, and the document reads %q; want 200 and both replacements", answer.Status, answer.Body, err, got)
+				}
+				return
+			}
+			apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
+			if !strings.Contains(got, "Keep both notices of Bob here.") || strings.Contains(got, "at the end") {
+				t.Fatalf("the document reads %q after the second accept waited, want Bob's words and not the replacement", got)
+			}
+			if next := f.ReadPlan(t, path); next.State != agentwire.StateWaiting || len(next.Rows) != 2 || next.Rows[0].State != "done" ||
+				next.Rows[1].State != agentwire.StateWaiting || !next.Rows[1].ChangedSinceApproval {
+				t.Fatalf("the plan is %s with rows %+v, want the first accept done and the second waiting for a new approval", next.State, next.Rows)
+			}
+		})
+	}
+}
+
+// TestTwoBlockEditsOnOneDocumentLandOnOneApproval: a plan edits two blocks of one document in two
+// rows. The second edit is made on the version the first one left, so both land on the one approval.
+func TestTwoBlockEditsOnOneDocumentLandOnOneApproval(t *testing.T) {
+	t.Parallel()
+	f := newCommandDocument(t)
+	edit := func(at int, words string) agentwire.PlanChange {
+		return apitest.CommandCall(t, http.MethodPost, "/api/v2/artifacts/"+f.Artifact+"/block-edits", map[string]any{
+			"version": 1, "edits": []map[string]string{{"block": f.Blocks[at].ID, "markdown": words}}})
+	}
+	path, client := f.Propose(t, testserver.CommandDocumentWords, edit(1, "North gate opens at nine."), edit(3, "Keep the tide notice at the end."))
+	plan := f.ReadPlan(t, path)
+	if len(plan.Rows) != 2 {
+		t.Fatalf("the plan holds %+v, want one row for each edit", plan.Rows)
+	}
+	apitest.RequireCommandStatus(t, "approve both edits", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
+	if done := f.ReadPlan(t, path); len(done.Rows) != 2 || done.Rows[0].State != "done" || done.Rows[1].State != "done" || done.Rows[1].ChangedSinceApproval {
+		t.Fatalf("the plan's rows are %+v, want both edits done on the one approval", done.Rows)
+	}
+	f.RequireDocument(t, "after both edits", testserver.CommandDocumentState{
+		Markdown: "Harbour access.\n\nNorth gate opens at nine.\n\nSee the old ferry map.\n\nKeep the tide notice at the end.\n", Version: 3, VersionCount: 3,
+	})
+}
+
+func TestASuggestionWhoseDocumentChangesInsideItsWriteWaitsForAFreshApproval(t *testing.T) {
+	t.Parallel()
+	f := testserver.SeedCommandDocument(t, testserver.NewCommandWitness(t))
+	ctx := testwait.Context(t)
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	var first sync.Once
+	writes := testserver.GoingWritesOf(f.Server)
+	canonical := writes.Handler()
+	gate := http.NewServeMux()
+	gate.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		first.Do(func() {
+			close(entered)
+			<-release
+		})
+		canonical.ServeHTTP(w, r)
+	})
+	writes.Put(gate)
+
+	path, client := f.Propose(t, testserver.CommandDocumentWords, f.SuggestChange(t))
+	plan := f.ReadPlan(t, path)
+	tick := apitest.CommandTick{Row: 0, Tick: true}
+	apitest.RequireCommandStatus(t, "approve the original document plan", f.Review(t, path, plan, tick), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+	row := run.Rows[0]
+	type callResult struct {
+		answer agentwire.CallAnswer
+		err    error
+	}
+	done := make(chan callResult, 1)
+	go func() {
+		answer, err := client.Call(ctx, agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+		done <- callResult{answer, err}
+	}()
+	select {
+	case <-entered:
+	case got := <-done:
+		t.Fatalf("the worker answered before it reached the write: HTTP %d %s (%v)", got.answer.Status, got.answer.Body, got.err)
+	case <-ctx.Done():
+		t.Fatalf("the worker did not reach the write: %v", ctx.Err())
+	}
+
+	const bobText = "Harbour access notice."
+	edited := apitest.DispatchRequest(t, f.Bob, http.MethodPost, "/api/v2/artifacts/"+f.Artifact+"/edits", map[string]any{
+		"ops": []map[string]string{{"op": "replace", "find": "Harbour access.", "with": bobText}},
+	}, "")
+	apitest.RequireCommandStatus(t, "Bob edits outside the quote while the worker is held", edited, http.StatusOK)
+	var bobEdit struct{ Version *model.Version }
+	if err := json.Unmarshal(edited.Body.Bytes(), &bobEdit); err != nil || bobEdit.Version == nil || bobEdit.Version.Number != 2 ||
+		len(bobEdit.Version.Authors) != 1 || bobEdit.Version.Authors[0].ID != apitest.CommandWitnessBob {
+		t.Fatalf("want version 2 authored by Bob: %s (%v)", edited.Body, err)
+	}
+	var bobRead struct{ Token string }
+	read := apitest.WantStatus(t, "Bob reads his edit", apitest.DispatchRequest(t, f.Bob, http.MethodGet, "/api/v2/artifacts/"+f.Artifact+"?include=text", nil, ""), http.StatusOK)
+	if err := json.Unmarshal(read.Body.Bytes(), &bobRead); err != nil || bobRead.Token == "" {
+		t.Fatalf("Bob's read holds no token: %s (%v)", read.Body, err)
+	}
+	resume()
+
+	got := testwait.Receive(t, "the worker to answer after Bob's edit", done)
+	later := testserver.CommandDocumentState{Markdown: strings.Replace(testserver.CommandDocumentBefore, "Harbour access.", bobText, 1), Version: 2, VersionCount: 2}
+	f.RequireDocument(t, "after the held write, only Bob's edit stands", later)
+	f.RequireSuggestions(t, 0, 0)
+	landings, err := goingplan.Landings(t.Context(), f.Db.Pool, plan.Run)
+	if err != nil {
+		t.Fatalf("read the row's landings: %v", err)
+	}
+	var refusal *agentwire.Error
+	if !errors.As(got.err, &refusal) || refusal.Code != apicode.AgentRowWaits.FrameName() || len(landings) != 0 {
+		t.Fatalf("the held suggestion answered HTTP %d %s (%v) with %d landings, want %s and no landing",
+			got.answer.Status, got.answer.Body, got.err, len(landings), apicode.AgentRowWaits.FrameName())
+	}
+	fresh := f.ReadPlan(t, path)
+	if fresh.Run != plan.Run || fresh.Number != plan.Number || fresh.State != agentwire.StateWaiting ||
+		fresh.Version == plan.Version || len(fresh.Rows) != 1 || fresh.Rows[0].State != agentwire.StateWaiting {
+		t.Fatalf("want a new waiting version of the same plan: %+v", fresh)
+	}
+	if shown := fresh.Rows[0].Document; shown == nil || shown.Version != 2 || shown.Token != bobRead.Token {
+		t.Fatalf("the new version shows the document as %+v, want Bob's version 2 and his token %q", shown, bobRead.Token)
+	}
+	if claim, err := goingrun.Claim(ctx, f.Db.Pool, "command-document-race", 1); err != nil || claim != nil {
+		t.Fatalf("a worker claimed the run before the new approval: %+v (%v)", claim, err)
+	}
+	apitest.RequireCommandStatus(t, "refuse the approval of the old version", f.Review(t, path, plan, tick), http.StatusConflict)
+	apitest.RequireCommandStatus(t, "approve the new version", f.Review(t, path, fresh, tick), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, run.ID, []int{0})
+	f.RequireDocument(t, "after the new approval, before Accept", later)
+	f.RequireSuggestions(t, 1, 1)
+	f.Accept(t, f.RequireOpenRevision(t))
+	f.RequireDocument(t, "the accepted suggestion keeps Bob's edit", testserver.CommandDocumentState{
+		Markdown: strings.Replace(testserver.CommandDocumentAfter, "Harbour access.", bobText, 1), Version: 3, VersionCount: 3,
+	})
+}
+
+func TestAnApprovedRemovalOfADocumentWrittenInSinceIsRefusedAndKeepsItsText(t *testing.T) {
+	t.Parallel()
+	f := newCommandDocument(t)
+	removed := apitest.EmptyDocument(t, f.Alice, f.Issue, "tide-notes.md").ID
+	path, client := f.Propose(t, "delete the empty tide notes document", apitest.CommandCall(t, http.MethodDelete, "/api/v2/artifacts/"+removed, nil))
+	plan := f.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve the removal", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	written := apitest.DispatchRequest(t, f.Alice, http.MethodPost, "/api/v2/artifacts/"+removed+"/edits", map[string]any{
+		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "High water at noon."}},
+	}, "")
+	apitest.RequireCommandStatus(t, "write in the document after the approval", written, http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+	row := run.Rows[0]
+	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	if err != nil || answer.Status != http.StatusConflict || !strings.Contains(string(answer.Body), apicode.ArtifactNotUntouched.Name()) {
+		t.Fatalf("the removal of a document written in after its approval answered %d %s, %v; want the route's 409 %s",
+			answer.Status, answer.Body, err, apicode.ArtifactNotUntouched.Name())
+	}
+	var read struct{ Markdown *string }
+	res := apitest.WantStatus(t, "read the document", apitest.DispatchRequest(t, f.Alice, http.MethodGet, "/api/v2/artifacts/"+removed+"?include=text", nil, ""), http.StatusOK)
+	if err := json.Unmarshal(res.Body.Bytes(), &read); err != nil || read.Markdown == nil || !strings.Contains(*read.Markdown, "High water at noon.") {
+		t.Fatalf("the document reads %s (%v), want it kept with what was written in it", res.Body, err)
 	}
 }

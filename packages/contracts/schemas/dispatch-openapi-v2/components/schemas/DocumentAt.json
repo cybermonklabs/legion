@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "delete_count": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "text": {
+      "type": "string"
+    },
+    "token": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "delete_count",
+    "token",
+    "text"
+  ],
+  "type": "object"
+}

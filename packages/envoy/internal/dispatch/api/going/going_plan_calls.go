@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -492,6 +493,9 @@ func (a *AgentListener) carryOutCall(
 	if guard != nil {
 		serving = store.WithBeforeCommit(ctx, guard.check)
 	}
+	if row.Document != nil {
+		serving = docs.WithReviewedDocument(serving, row.Document.Token)
+	}
 	if call.Outside {
 		serving = core.WithGoingOutsideAct(serving, func(ctx context.Context, tx pgx.Tx) error {
 			if began.Load() || !call.Keyed {
@@ -552,6 +556,7 @@ func (a *AgentListener) carryOutCall(
 			landing.Answer = goingUndoLostAnswer(answer)
 			return a.keepCallLanding(ctx, request, landing, "done")
 		}
+		effect.Document = goingplan.DocumentAgain(ctx, lookups, row.Document)
 		landing.Answer, landing.Effect = goingCallAnswer(answer.Status, effect), effect
 		return a.keepCallLanding(ctx, request, landing, "done")
 	case code == apicode.KeyInFlight && try.final:

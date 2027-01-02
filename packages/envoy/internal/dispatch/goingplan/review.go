@@ -33,7 +33,7 @@ func SameValue(a, b json.RawMessage) bool {
 }
 
 func SameBefore(a, b Observation) bool {
-	return a.Item == b.Item && a.Issue == b.Issue && !b.Deleted &&
+	return a.Item == b.Item && a.Issue == b.Issue && !b.Deleted && sameDocument(a.Document, b.Document) &&
 		reflect.DeepEqual(a.Claim, b.Claim) && SameValue(inIssueFields(a.Before), inIssueFields(b.Before))
 }
 

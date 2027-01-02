@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -182,7 +184,116 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 	if err == nil && lookups.Was != nil {
 		shown.Was = lookups.Was(ctx, call)
 	}
+	if err == nil {
+		shown.Document, err = documentAt(ctx, lookups, documentReads(operation, call, values, record))
+	}
 	return shown, err
+}
+
+// DocumentAt is where a document stood when a row that writes it read it: the version its text
+// stands at, its count of deletes, the token of the document with its marks, and the sha256 of its
+// markdown. A change of its text after the row showed it makes the row wait for approval again; a
+// mark, such as the suggestion of an earlier row, does not. The write of the row is refused where
+// the document changed after the row's own read. It keeps the path it was read from, so the
+// landing of the row's write reads the document there again (DocumentAgain).
+type DocumentAt struct {
+	Version     int    `json:"version"`
+	DeleteCount int64  `json:"delete_count"`
+	Token       string `json:"token"`
+	Text        string `json:"text"`
+	read        string
+}
+
+// documentReads are the reads, in order, of the document whose text a call edits or whose quote a
+// suggestion replaces: the one its path names for a batch edit of its text or a suggestion on it, the
+// one the suggestion's anchor names, by id or by its slug in the issue of the path, or, for a call
+// that accepts the suggestion its record holds, the one that suggestion's anchor names. Any other
+// call has none.
+func documentReads(operation goingapi.Operation, call goingapi.Call, values map[string]string, record json.RawMessage) []string {
+	if call.Body["state"] == "accepted" {
+		var suggestion struct {
+			Anchor *struct {
+				ArtifactID string `json:"artifact_id"`
+			} `json:"anchor"`
+			Suggestion json.RawMessage `json:"suggestion"`
+		}
+		if json.Unmarshal(record, &suggestion) == nil && suggestion.Anchor != nil && suggestion.Anchor.ArtifactID != "" && len(suggestion.Suggestion) != 0 && string(suggestion.Suggestion) != "null" {
+			return []string{"/api/v2/artifacts/" + url.PathEscape(suggestion.Anchor.ArtifactID) + "?include=text"}
+		}
+	}
+	anchor, _ := call.Body["anchor"].(map[string]any)
+	if call.Body["suggestion"] == nil {
+		anchor = nil
+	}
+	if strings.HasPrefix(strings.TrimPrefix(operation.Pattern, "/api/v2"), "/artifacts/{id}/") && (anchor != nil || operation.Edits != "") {
+		return []string{"/api/v2/artifacts/" + url.PathEscape(values["id"]) + "?include=text"}
+	}
+	named, _ := anchor["artifact"].(string)
+	if named == "" {
+		return nil
+	}
+	reads := []string{"/api/v2/artifacts/" + url.PathEscape(named) + "?include=text"}
+	if key := values["key"]; key != "" {
+		reads = append(reads, "/api/v2/issues/"+url.PathEscape(key)+"/artifacts?"+url.Values{"slug": {named}, "include": {"text"}}.Encode())
+	}
+	return reads
+}
+
+// documentAt is where the document stands as the person reads it now, from the first of reads that
+// finds it, or nil for no document.
+func documentAt(ctx context.Context, lookups Lookups, reads []string) (*DocumentAt, error) {
+	if lookups.Get == nil {
+		return nil, nil
+	}
+	for _, path := range reads {
+		status, body, _, err := lookups.Get(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		var page struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if status == http.StatusOK && json.Unmarshal(body, &page) == nil && len(page.Items) == 1 {
+			body = page.Items[0]
+		}
+		var read struct {
+			Version       *int    `json:"version"`
+			LatestVersion int     `json:"latest_version"`
+			DeleteCount   int64   `json:"delete_count"`
+			Token         string  `json:"token"`
+			Markdown      *string `json:"markdown"`
+		}
+		if status != http.StatusOK || json.Unmarshal(body, &read) != nil || read.Token == "" || read.Markdown == nil {
+			continue
+		}
+		text := sha256.Sum256([]byte(*read.Markdown))
+		at := DocumentAt{Version: read.LatestVersion, DeleteCount: read.DeleteCount, Token: read.Token, Text: hex.EncodeToString(text[:]), read: path}
+		if read.Version != nil {
+			at.Version = *read.Version
+		}
+		return &at, nil
+	}
+	return nil, nil
+}
+
+// DocumentAgain is the document read, as the person reads it now, where a row read it as shown: the
+// landing of the row's write keeps it (Effect.Document) as where the write left the document. It is
+// nil for a row with no document, one whose document was not read here, or a read that fails.
+func DocumentAgain(ctx context.Context, lookups Lookups, shown *DocumentAt) *DocumentAt {
+	if shown == nil || shown.read == "" {
+		return nil
+	}
+	again, err := documentAt(ctx, lookups, []string{shown.read})
+	if err != nil {
+		return nil
+	}
+	return again
+}
+
+// sameDocument says whether a document's text reads as it did when a row showed it. A row shown
+// with no document compares none.
+func sameDocument(shown, now *DocumentAt) bool {
+	return shown == nil || now != nil && shown.Text == now.Text
 }
 
 // changedRecord is the record whose members the row of a change to a record (a PUT, a PATCH or a
@@ -692,6 +803,9 @@ func translateCall(lookups Lookups, row Row) (Call, error) {
 		return Call{}, err
 	}
 	translated := Call{Method: call.Method, Path: call.Target(operation), Keyed: operation.Keyed, Outside: operation.Outside}
+	if operation.Edits == goingapi.EditBlocks && row.Document != nil && call.Body != nil {
+		call.Body["version"], call.Body["delete_count"] = row.Document.Version, row.Document.DeleteCount
+	}
 	if call.Body != nil || operation.BodyRequired || len(operation.Since.Sends) != 0 {
 		body := maps.Clone(call.Body)
 		if body == nil {
@@ -872,7 +986,9 @@ func editQuery(query map[string]goingapi.QueryValues, member string, value any) 
 }
 
 func sameCallSinceShown(catalogue *goingapi.Catalogue, row Row, now Observation, plan Plan, landings []Landing) bool {
-	if SameBefore(row.Observation, now) {
+	shown := row.Observation
+	shown.Document = DocumentLeft(row, plan, landings)
+	if SameBefore(shown, now) {
 		return true
 	}
 	var expected, live map[string]json.RawMessage
@@ -893,7 +1009,27 @@ func sameCallSinceShown(catalogue *goingapi.Catalogue, row Row, now Observation,
 			return false
 		}
 	}
-	return row.Item == now.Item && !now.Deleted
+	return row.Item == now.Item && !now.Deleted && sameDocument(shown.Document, now.Document)
+}
+
+// DocumentLeft is the document that row's write finds where an earlier row of plan wrote it: as the
+// last earlier row shown with the document as row shows it left it, where that row's write landed
+// and its landing kept the document as the write left it (Effect.Document), else as row shows it.
+// A later accept or batch edit of one document is compared with the text the plan's own write left,
+// so a change that anybody else made after that write makes it wait, and a batch edit is sent at the
+// version and the count of deletes that write left.
+func DocumentLeft(row Row, plan Plan, landings []Landing) *DocumentAt {
+	left := row.Document
+	for _, landing := range landings {
+		if row.Document == nil || landing.Plan != plan.Number || landing.Row >= row.Number || landing.Row >= len(plan.Rows) ||
+			landing.Effect == nil || landing.Effect.Document == nil {
+			continue
+		}
+		if earlier := plan.Rows[landing.Row].Document; earlier != nil && *earlier == *row.Document {
+			left = landing.Effect.Document
+		}
+	}
+	return left
 }
 
 // wroteBefore is what the rows of plan before row wrote, where their write landed, to the record

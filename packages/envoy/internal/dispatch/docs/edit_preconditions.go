@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -188,6 +189,32 @@ func adviseRemovedPreconditionBlock(tree *batchTree, ops []model.EditOp, err err
 }
 
 func nodeToken(node *pmdoc.Node) (string, error) { return writtenToken(node.WriteToken) }
+
+type reviewedDocumentKey struct{}
+
+// WithReviewedDocument is ctx for a write of a command run's row that read the document as token:
+// ApplyOps and MarkQuote refuse it as a failed precondition where the document reads otherwise on
+// their own write fork.
+func WithReviewedDocument(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, reviewedDocumentKey{}, token)
+}
+
+func checkReviewedDocument(ctx context.Context, tree *pmdoc.Node, current string) error {
+	expected, _ := ctx.Value(reviewedDocumentKey{}).(string)
+	if expected == "" {
+		return nil
+	}
+	if current == "" {
+		var err error
+		if current, err = nodeToken(tree); err != nil {
+			return err
+		}
+	}
+	if current != expected {
+		return &ErrPreconditionFailed{CurrentDocument: current, Mismatches: []model.EditPreconditionMismatch{{Scope: "document", Expected: expected, Current: &current}}}
+	}
+	return nil
+}
 
 func validToken(tree pmdoc.ValidDocument) (string, error) { return writtenToken(tree.WriteToken) }
 

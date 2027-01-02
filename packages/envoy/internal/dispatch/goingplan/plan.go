@@ -52,6 +52,7 @@ type Observation struct {
 	Says     string                `json:"says,omitempty"`
 	Also     string                `json:"also,omitempty"`
 	Was      json.RawMessage       `json:"was,omitempty"`
+	Document *DocumentAt           `json:"document,omitempty"`
 	Values   []goingapi.Value      `json:"values,omitempty"`
 	Source   *Source               `json:"source,omitempty"`
 	Deleted  bool                  `json:"-"`

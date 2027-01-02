@@ -331,6 +331,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if err := backend.Authorize(ctx, resolved.Change(), plan.Rows[:row.Number]); err != nil {
 		return unless(err, "the run's person can no longer make this change")
 	}
+	resolved.Document = goingplan.DocumentLeft(resolved, *plan, landings)
 	calls, err := goingplan.Translate(ctx, backend.Lookups, resolved)
 	if errors.Is(err, goingplan.ErrNothingShown) {
 		return none, a.refreshGoingRow(ctx, request, backend.viewer, *plan, row.Number, before)
