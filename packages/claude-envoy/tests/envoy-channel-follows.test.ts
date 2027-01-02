@@ -1,4 +1,4 @@
-import { expect, setSystemTime, spyOn, test } from "bun:test"
+import { expect, onTestFinished, setSystemTime, spyOn, test } from "bun:test"
 import { readFile } from "node:fs/promises"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
@@ -675,6 +675,49 @@ test("an unsubscribe that a stop cuts off leaves a follow made since, also at th
     await next.shutdown()
   }
 })
+
+test.each([
+  { does: "leaves a follow made a minute after it", offset: -60_000, left: ISSUE_TOPICS },
+  { does: "ends a follow made a second before it", offset: 1000, left: [] },
+])(
+  "an unsubscribe $does, where a stop had cut off an earlier one before that follow",
+  async ({ offset, left }) => {
+    onTestFinished(() => {
+      setSystemTime()
+    })
+    const { registry, open } = unsubscribing(async () => [])
+    registry.releasable(false)
+    const startedAt = Date.now()
+    const followedAgainAt = startedAt + 5 * 60_000
+    const nats = new FakeNats()
+    const session = await open(nats)
+    try {
+      await session.follow(REQUEST.topics)
+      nats.emitRelay(SESSION, removalMail("dispatch-6", 1, REQUEST.topics, startedAt + 10_000))
+      await waitFor(async () => registry.releases.length > 0, "the unsubscribe at the listener")
+      setSystemTime(new Date(followedAgainAt))
+      await session.follow(REQUEST.topics)
+    } finally {
+      await session.shutdown()
+    }
+
+    registry.releasable(true)
+    setSystemTime(new Date(startedAt + 15 * 60_000))
+    const again = new FakeNats()
+    const next = await open(again)
+    try {
+      again.emitRelay(
+        SESSION,
+        removalMail(REQUEST.event_id, 2, REQUEST.topics, followedAgainAt + offset),
+      )
+      await again.settled(REMOVAL_REPLY)
+      await settled()
+      expect(issueTopics(registry.holds(SESSION))).toEqual(left)
+    } finally {
+      await next.shutdown()
+    }
+  },
+)
 
 test("a list of follows that waited behind the save of an unsubscribe brings the topic back at no start before the next save", async () => {
   const { registry, saves, topicsAtTheNextStart, end } = await listMadeBeforeTheClaim()

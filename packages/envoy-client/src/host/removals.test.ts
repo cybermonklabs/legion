@@ -861,6 +861,21 @@ describe("an unsubscribe request", () => {
     expect(f.store.get(REQUEST.eventId)?.state).toBe("reported");
   });
 
+  test.each([
+    ["the same", TOPIC],
+    ["the other", OTHER_TOPIC],
+  ] as const)(
+    "that goes on after a kill leaves the time of a follow made since in %s spelling",
+    async (_, again) => {
+      const f = removalHost(new Map([[REQUEST.eventId, { ...REQUEST, state: "taken-out" }]]));
+      f.follow(again, ASKED);
+      createRemovals(f.host, f.store).start();
+      await settled();
+      expect(f.turns.lastAskAt(TOPIC)).toBe(ASKED);
+      expect(reports(f.steps)).toEqual(["report dispatch-7"]);
+    }
+  );
+
   test("that goes on after a kill leaves a follow that waits for its turn", async () => {
     const f = removalHost(new Map([[REQUEST.eventId, { ...REQUEST, state: "taken-out" }]]));
     const waiting = f.turns.wait([TOPIC], 1);

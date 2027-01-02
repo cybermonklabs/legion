@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In Claude Code, a person's request in Dispatch to remove a topic now also ends the topic where it was
+  made up to two seconds after the agent had subscribed again, and the session then started again before
+  an earlier request for the same topic was confirmed. Before, the newer request was passed over, and the
+  agent kept the topic.
+time: 2027-01-02T03:20:00Z
+custom:
+  Issue: INFRA-9352

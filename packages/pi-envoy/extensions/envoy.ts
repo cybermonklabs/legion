@@ -5945,6 +5945,11 @@ function installDelivery(
   };
   const followNew = (topic: string): readonly string[] =>
     expandSubscriptionTopics([topic]).filter((subject) => followOnly(subject));
+  const followAsAsked = (topic: string, saved: SavedFollows | undefined): readonly string[] =>
+    expandSubscriptionTopics([topic]).filter((subject) => {
+      const askedAt = saved?.lastAskAt.get(subject);
+      return followOnly(subject, askedAt ? Math.min(askedAt, Date.now()) : undefined);
+    });
   const follow = (topic: string): boolean => followNew(topic).length > 0;
   const dropFollow = (subject: string): boolean => {
     parentFollowSince.delete(subject);
@@ -7109,6 +7114,7 @@ function installDelivery(
     askedFollowSince,
     followOnly,
     followSaved,
+    followAsAsked,
     followAnew,
     followNew,
     follow,
@@ -8888,6 +8894,7 @@ function installRegistration(
     releasesOnWire,
     releaseFollows,
     topicTurns,
+    parentTopicHeld,
     registrationFollows,
     drainingFollows,
     followNew,
@@ -9017,7 +9024,7 @@ function installRegistration(
           : closed.filter((subject) => !roleTopics.names(subject));
       for (const subject of closed) dropFollow(subject);
       if (subjects.length === 0 || id === "") return;
-      topicTurns.removeUnawaited(subjects);
+      topicTurns.removeUnawaited(subjects.filter((subject) => !parentTopicHeld(subject)));
       void inTopicTurns(
         subjects,
         () =>
@@ -10102,6 +10109,7 @@ function installReconcile(
     drainingFollows,
     askedFollowSince,
     followSaved,
+    followAsAsked,
     dropFollow,
     unfollow,
     ledger,
@@ -10463,7 +10471,9 @@ function installReconcile(
         (topic) => saved?.ended?.[topic] !== undefined
       )
     ) {
-      roleTopicFollows.open(launchSpelling(former), vars.sessionID);
+      roleTopicFollows.open(launchSpelling(former), vars.sessionID, (topic) =>
+        followAsAsked(topic, restored)
+      );
     }
     const claimedAt = Date.parse(stringField(branch.findLast(isRoleClaimEntry), "timestamp") ?? "");
     for (const [topic, since] of Object.entries(saved?.follows ?? {})) {
@@ -10505,7 +10515,7 @@ function installReconcile(
     subjects: readonly string[]
   ): Promise<void> => {
     for (const subject of subjects) dropFollow(subject);
-    topicTurns.removeUnawaited(subjects);
+    topicTurns.removeUnawaited(subjects.filter((subject) => !parentTopicHeld(subject)));
     await inTopicTurns(
       subjects,
       async () => {

@@ -401,7 +401,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The agent then sees the removal as a message after the answer to its follow, and a later follow stays.
   Where the event names no readable time after 1970, the time at which its frame was stored counts.
   The two spellings of a topic share the later of their two times, and each task subagent's follow has its own.
-  Where Envoy ends one spelling and the session still follows the other, that time stays.
+  Where Envoy or the end of a role ends one spelling and the session still follows the other, that time stays.
   So a follow that Envoy refuses still counts as the agent's newer ask for the topic, and a person's removal from before that ask does not end it.
   The agent's own follow counts from its ask, also where the topic had a later time before, since the clock can have been set back.
   Where a start or a role follows the topic once more, the later of the two times counts, and the one from before counts as now where it lies ahead of the clock.
@@ -420,6 +420,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   On the native path this holds for the topic of a task subagent too, since there the session has one list for both.
   A topic that only Envoy's list brought has no ask, so an older request ends it, in a running process as after a start.
   A move to another session, but not a fork, forgets the times of the follows (`forgetFollowTimes`), since the next session restores its own.
+
+- A claim of a role is an ask for its topics, and a start of Oh My Pi that takes up the recorded role is none, so there a topic keeps the time of its saved ask (`followAsAsked`).
+  Where no ask is saved for the topic, the time of that start counts and not the one in a relay position, since the agent can have asked again after it.
+  A request that goes on after a kill forgets the time only of a topic that the session no longer follows.
 
 - A follow has three times, and only the ask decides about a person's request.
   The time in a relay position says from when mail counts, and the time of the line that took a topic out says when it was left.

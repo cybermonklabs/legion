@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  In Oh My Pi, a person's request in Dispatch to remove a topic now also ends the topic where a role of
+  the session names it too. Before, two such requests were passed over, and the agent kept the topic. One
+  was made after the agent had subscribed and before the session started again, where the start found the
+  role with another session. The other was made up to two seconds after the agent had subscribed, where
+  the role named the topic in its other spelling and had ended, on Envoy's native path.
+time: 2027-01-02T03:20:00Z
+custom:
+  Issue: INFRA-9352

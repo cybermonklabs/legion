@@ -2209,21 +2209,28 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
     },
   )
 
-  test("leaves what the agent followed again after it, where Envoy had not confirmed an earlier one before the restart", async () => {
-    const first = await startNative()
-    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
-    await listed(first.envoy, issueTopicsOf(first))
-    const earlier = laterRemoval([ISSUE_TOPIC], Date.now() + 10_000)
-    expect(await first.envoy.library.give("m-0", earlier)).toBe("handled")
-    await listed(first.envoy, [])
-    const askedAt = Date.now() + MINUTE
-    setSystemTime(new Date(Date.now() + 2 * MINUTE))
-    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
-    const topics = issueTopicsOf(first)
-    await listed(first.envoy, topics)
-    expect(topics).toHaveLength(2)
-    expect(issueTopicsOf(await restarted(first, "as a message", askedAt))).toEqual(topics)
-  })
+  test.each([
+    { does: "leaves what the agent followed again a minute after it", offset: -MINUTE, left: 2 },
+    { does: "ends what the agent had followed again a second before it", offset: 1000, left: 0 },
+  ])(
+    "$does, where Envoy had not confirmed an earlier one before the restart",
+    async ({ offset, left }) => {
+      const first = await startNative()
+      await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+      await listed(first.envoy, issueTopicsOf(first))
+      const earlier = laterRemoval([ISSUE_TOPIC], Date.now() + 10_000)
+      expect(await first.envoy.library.give("m-0", earlier)).toBe("handled")
+      await listed(first.envoy, [])
+      setSystemTime(new Date(Date.now() + 2 * MINUTE))
+      const askedAt = Date.now() + offset
+      await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+      const topics = issueTopicsOf(first)
+      await listed(first.envoy, topics)
+      expect(topics).toHaveLength(2)
+      const run = await restarted(first, "as a message", askedAt)
+      expect(issueTopicsOf(run)).toEqual(topics.slice(0, left))
+    },
+  )
 
   test("ends what the agent had followed before it, where an earlier save was late", async () => {
     const first = await startNative()

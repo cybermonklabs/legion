@@ -109,7 +109,11 @@ export function readRoleTopics(value: string | undefined): RoleTopics {
 }
 
 export interface RoleTopicFollows {
-  readonly open: (role: string, sessionID: string) => readonly string[];
+  readonly open: (
+    role: string,
+    sessionID: string,
+    follow?: RoleTopicFollowsDeps["follow"]
+  ) => readonly string[];
   readonly close: () => readonly string[];
   readonly refuse: (subjects: readonly string[]) => void;
   readonly claimOwn: (topic: string) => readonly string[];
@@ -143,13 +147,13 @@ export function createRoleTopicFollows(deps: RoleTopicFollowsDeps): RoleTopicFol
     return closed;
   };
   return {
-    open: (role, sessionID) => {
+    open: (role, sessionID, follow = deps.follow) => {
       const dropped = openedFor !== undefined && openedFor.role !== role ? close() : [];
       openedFor = { role, sessionID };
       for (const topic of deps.roleTopics.topicsFor(role)) {
         const subjects = expandSubscriptionTopics([topic]);
         if (subjects.some((subject) => refused.has(subject))) continue;
-        const added = new Set(deps.follow(topic));
+        const added = new Set(follow(topic));
         for (const subject of subjects) {
           if (added.has(subject) || dropped.includes(subject)) onlyRole.add(subject);
           if (added.has(subject)) owed = true;

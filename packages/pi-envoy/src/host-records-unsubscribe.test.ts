@@ -28,6 +28,7 @@ import {
   followsIn,
   lastAskIn,
   positionsIn,
+  recordEntry,
   removalsIn,
 } from "../test/stored-records";
 
@@ -44,6 +45,7 @@ const EVENT = "dispatch-7";
 const OWN_ROW = `/v1/interests/${RECORDED_SESSION}`;
 const REGISTER = "/v1/interests/subscribe";
 const RELEASE = "/v1/interests/unsubscribe";
+const AT = { logId: "log-a", listSeq: 1n, write: "write-a" };
 const requestNow = (): UnsubscribeRequest => ({
   event_id: EVENT,
   topics: [TOPIC],
@@ -66,6 +68,16 @@ const removalNotice = (askedAt = Date.now()) =>
   });
 
 type Host = Awaited<ReturnType<typeof bootRecordedHost>>;
+
+function useMovedClock(): void {
+  beforeEach(() => {
+    const clock = spyOn(systemClock, "now").mockImplementation(() => Date.now());
+    onTestFinished(() => {
+      clock.mockRestore();
+      setSystemTime();
+    });
+  });
+}
 
 function gate() {
   const opened = Promise.withResolvers<undefined>();
@@ -109,6 +121,9 @@ function requestingDispatch(listed?: () => Promise<undefined>) {
 
 const topicsOf = (host: Host, session = RECORDED_SESSION): readonly string[] =>
   host.registrations.findLast((registration) => registration.session === session)?.topics ?? [];
+
+const keptIn = (host: Host): readonly string[] =>
+  FORMS.filter((topic) => followsIn(host.journal().rows)?.topics.includes(topic));
 
 const isRemovalSaved = (host: Host): boolean =>
   removalsIn(host.journal().reopened().rows).length > 0;
@@ -934,7 +949,6 @@ describe("a task subagent's topic", () => {
 describe("a person's unsubscribe on the native path", () => {
   useNativePath();
 
-  const AT = { logId: "log-a", listSeq: 1n, write: "write-a" };
   const asksOf = ({ library }: StandInEnvoy) =>
     library.changes.map(({ kind, topic }) => `${kind} ${topic}`).sort();
   const UNFOLLOWS = FORMS.map((topic) => `unfollow ${topic}`);
@@ -992,8 +1006,6 @@ describe("a person's unsubscribe on the native path", () => {
   );
 
   describe("for a topic that the agent did not name", () => {
-    const keptIn = (host: Host): readonly string[] =>
-      FORMS.filter((topic) => followsIn(host.journal().rows)?.topics.includes(topic));
     const lists = async (
       { library }: StandInEnvoy,
       topics: readonly string[],
@@ -1186,16 +1198,8 @@ describe("a person's unsubscribe on the native path", () => {
 
   describe("that the session gets after a restart", () => {
     const ROUTES = ["as a message", "in Dispatch's list"] as const;
-    beforeEach(() => {
-      const clock = spyOn(systemClock, "now").mockImplementation(() => Date.now());
-      onTestFinished(() => {
-        clock.mockRestore();
-        setSystemTime();
-      });
-    });
+    useMovedClock();
 
-    const keptIn = (host: Host): readonly string[] =>
-      FORMS.filter((topic) => followsIn(host.journal().rows)?.topics.includes(topic));
     const restarted = async (
       label: string,
       first: Host,
@@ -1442,6 +1446,29 @@ describe("a person's unsubscribe on the native path", () => {
     );
 
     test(
+      "ends a topic that a role names too after a move to the relay, where the clock went back before that move",
+      inRow(async () => {
+        process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ deployer: [TOPIC] });
+        const now = Date.now();
+        setSystemTime(new Date(now + 60 * MINUTE));
+        const { host, envoy } = await start("role-clock-ahead");
+        await host.takeRole("deployer");
+        await host.follow(TOPIC);
+        await settle();
+        setSystemTime(new Date(now));
+        await envoy.moveToRelay();
+        await until(
+          "the registration at the listener",
+          rowProbe(() => topicsOf(host).includes(TOPIC))
+        );
+        setSystemTime(new Date(now + 5 * MINUTE));
+        await settlement(host, host.relay(1, removalNotice(now + 4 * MINUTE)));
+        await settle();
+        expect(keptIn(host)).toEqual([]);
+      })
+    );
+
+    test(
       "ends a topic that came with Envoy's list after it",
       inRow(async () => {
         const { host, envoy } = await start("brought", new StandInEnvoy(), {});
@@ -1452,3 +1479,227 @@ describe("a person's unsubscribe on the native path", () => {
     );
   });
 });
+
+describe.each(["native", "relay"] as const)(
+  "a person's unsubscribe from the agent's topic that a role names too, on the %s path",
+  (path) => {
+    if (path === "native") useNativePath();
+    useMovedClock();
+
+    const LOST = { kind: "lost", holder: "ses_other" } as const;
+    const LOST_AT_START = "a start finds the role with another session";
+    const ENDS = [
+      "the agent takes another role",
+      "another session takes the role",
+      LOST_AT_START,
+    ] as const;
+    const SPELLINGS = [
+      { spelling: "the same", ofRole: TOPIC },
+      { spelling: "the other", ofRole: OTHER_TOPIC },
+    ] as const;
+
+    type Options = RecordedHostOptions & { roleHolder?: string };
+    interface Session {
+      readonly host: Host;
+      readonly envoy?: StandInEnvoy;
+      readonly options: Options;
+    }
+
+    const begin = async (
+      label: string,
+      options: Options = {},
+      journal = new ConfirmedJournal()
+    ): Promise<Session> => {
+      if (path === "relay")
+        return { host: await bootRecordedHost(`role-${label}`, journal, options), options };
+      const library = new StandInEnvoy();
+      if (options.roleHolder !== undefined) library.roleAnswer = LOST;
+      return { ...(await start(`role-${label}`, library, options, journal)), options };
+    };
+    const startAgain = async (
+      label: string,
+      { host }: Session,
+      options: Options,
+      changed: (journal: ConfirmedJournal) => ConfirmedJournal = (journal) => journal
+    ): Promise<Session> => {
+      const kept = changed(host.journal().reopened("all"));
+      await host.kill();
+      return await begin(`${label}-again`, options, kept);
+    };
+    const endRole = async (
+      end: (typeof ENDS)[number],
+      label: string,
+      session: Session
+    ): Promise<Session> => {
+      const { host, envoy, options } = session;
+      if (end === LOST_AT_START)
+        return await startAgain(label, session, { ...options, roleHolder: LOST.holder });
+      if (end === "the agent takes another role") await host.takeRole("another");
+      else {
+        options.roleHolder = LOST.holder;
+        envoy?.library.answerClaim(LOST);
+        await settle();
+        await host.beat();
+      }
+      await settle();
+      return session;
+    };
+    const claimed = async (label: string, ofRole: string, options: Options = {}) => {
+      process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ deployer: [ofRole, TEAM] });
+      const session = await begin(label, options);
+      await session.host.takeRole("deployer");
+      await settle();
+      return session;
+    };
+    const followsNow = async ({ host }: Session): Promise<unknown> =>
+      (await host.callTool("envoy_whoami", {})).details;
+    const keptAfter = async (
+      { host, envoy }: Session,
+      askedAt: number
+    ): Promise<readonly string[]> => {
+      const notice = removalNotice(askedAt);
+      if (envoy === undefined) await settlement(host, host.relay(1, notice));
+      else expect(await envoy.library.give("m-1", notice)).toBe("handled");
+      await settle();
+      return keptIn(host);
+    };
+
+    const REQUESTS = [
+      { does: "leaves", asked: "before the agent's ask", offset: -2 * MINUTE, kept: FORMS },
+      { does: "ends", asked: "a second after it", offset: 1000, kept: [] },
+      { does: "ends", asked: "a minute after it", offset: MINUTE, kept: [] },
+    ] as const;
+    const orders = REQUESTS.flatMap((request) =>
+      SPELLINGS.flatMap((spelling) => ENDS.map((end) => ({ ...request, ...spelling, end })))
+    );
+    test.each(orders)(
+      "$does the topic that the role has in $spelling spelling, from $asked, once $end",
+      async ({ spelling, ofRole, end, asked, offset, kept }) =>
+        await inRow(async () => {
+          const now = Date.now();
+          const label = [spelling, end, asked].join("-").replaceAll(" ", "-");
+          const first = await claimed(label, ofRole);
+          const agentAskedAt = now + 5 * MINUTE;
+          setSystemTime(new Date(agentAskedAt));
+          await first.host.follow(TOPIC);
+          await settle();
+          expect(await followsNow(first)).toMatchObject({
+            topics: expect.arrayContaining([...FORMS, TEAM]),
+          });
+          setSystemTime(new Date(now + 10 * MINUTE));
+          const session = await endRole(end, label, first);
+          expect(await followsNow(session)).toMatchObject({
+            topics: [RECORDED_AGENT, ...FORMS],
+          });
+          expect(await keptAfter(session, agentAskedAt + offset)).toEqual([...kept]);
+        })()
+    );
+
+    const asked = async (label: string, options: Options = {}): Promise<Session> => {
+      const session = await claimed(label, TOPIC, options);
+      await session.host.follow(TOPIC);
+      await settle();
+      return session;
+    };
+
+    test(
+      "ends it also where Dispatch's list names the request at the start that finds the role with another session",
+      inRow(async () => {
+        const now = Date.now();
+        const first = await asked("listed");
+        setSystemTime(new Date(now + 10 * MINUTE));
+        const { dispatch, open, lists } = requestingDispatch();
+        open.push({ ...requestNow(), requested_at: new Date(now + MINUTE).toISOString() });
+        const { host } = await startAgain("listed", first, { dispatch, roleHolder: LOST.holder });
+        await until(
+          "the question for open requests",
+          rowProbe(() => lists.length > 0)
+        );
+        await settle();
+        expect(keptIn(host)).toEqual([]);
+      })
+    );
+
+    test(
+      "leaves it where the session still has the role at the start, since the role is claimed there again",
+      inRow(async () => {
+        const now = Date.now();
+        const first = await asked("held");
+        setSystemTime(new Date(now + 10 * MINUTE));
+        const session = await startAgain("held", first, {});
+        expect(await keptAfter(session, now + MINUTE)).toEqual(FORMS);
+      })
+    );
+
+    test(
+      "leaves it, from before the agent's ask, where the clock went back between that ask and the start",
+      inRow(async () => {
+        const now = Date.now();
+        setSystemTime(new Date(now + 60 * MINUTE));
+        const first = await asked("clock-back");
+        setSystemTime(new Date(now));
+        const session = await startAgain("clock-back", first, { roleHolder: LOST.holder });
+        expect(await keptAfter(session, now - MINUTE)).toEqual(FORMS);
+      })
+    );
+
+    const savedByOlderRelease = (kept: ConfirmedJournal): ConfirmedJournal => {
+      const { topics = [], asked: names } = followsIn(kept.rows) ?? {};
+      const older = new ConfirmedJournal(
+        kept.rows.filter((row) => followChangesIn([row]).length === 0)
+      );
+      const list = { operation: "replace", topics, asked: names } as const;
+      const { type, ...fields } = recordEntry(RECORDED_SESSION, "follow-change", list);
+      older.append(type, fields);
+      expect(followsIn(older.rows)?.topics).toEqual(expect.arrayContaining(FORMS));
+      expect(lastAskIn(older.rows, TOPIC)).toBeUndefined();
+      return older.reopened("all");
+    };
+
+    test.each([
+      { had: "still has the role", options: {} },
+      { had: "lost the role", options: { roleHolder: LOST.holder } },
+    ])(
+      "leaves it, as a start always did, where an older release saved no time of the asks and the session $had",
+      async ({ had, options }) =>
+        await inRow(async () => {
+          const now = Date.now();
+          const label = `older-${had.replaceAll(" ", "-")}`;
+          const first = await claimed(label, TOPIC);
+          setSystemTime(new Date(now + 5 * MINUTE));
+          await first.host.follow(TOPIC);
+          await settle();
+          setSystemTime(new Date(now + 10 * MINUTE));
+          const session = await startAgain(label, first, options, savedByOlderRelease);
+          expect(await keptAfter(session, now + MINUTE)).toEqual(FORMS);
+        })()
+    );
+
+    test.each([
+      { who: "the agent named too", follow: TOPIC },
+      { who: "only the role named", follow: TEAM },
+    ])(
+      "leaves the topic that $who where Dispatch's list names the request at a start that still has the role",
+      async ({ follow }) =>
+        await inRow(async () => {
+          const now = Date.now();
+          const label = `held-listed-${follow === TOPIC}`;
+          const first = await claimed(label, TOPIC);
+          await first.host.follow(follow);
+          await settle();
+          setSystemTime(new Date(now + 10 * MINUTE));
+          const { dispatch, open, lists } = requestingDispatch();
+          open.push({ ...requestNow(), requested_at: new Date(now + MINUTE).toISOString() });
+          const session = await startAgain(label, first, { dispatch });
+          await until(
+            "the question for open requests",
+            rowProbe(() => lists.length > 0)
+          );
+          await settle();
+          expect(await followsNow(session)).toMatchObject({
+            topics: expect.arrayContaining([...FORMS]),
+          });
+        })()
+    );
+  }
+);

@@ -1052,7 +1052,10 @@ export function createRemovals(
   return {
     start() {
       for (const removal of known.values()) {
-        if (isUnconfirmed(removal)) host.turns.removeUnawaited(removal.topics);
+        if (isUnconfirmed(removal))
+          host.turns.removeUnawaited(
+            noLongerFollowed(removal.topics, (topic) => host.isFollowed(topic))
+          );
         if (removal.state !== "reported") run(removal);
       }
       ask();
