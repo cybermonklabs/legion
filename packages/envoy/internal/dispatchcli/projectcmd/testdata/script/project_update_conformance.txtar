@@ -5,6 +5,8 @@ env ENVOY_MACHINE_ID=box-1
 fake-start dispatch DISPATCH_URL
 fake-route dispatch GET /api/v2/openapi schema.route
 fake-route dispatch PATCH /api/v2/projects/CORE patched.route
+fake-route dispatch PATCH /api/v2/projects/OPS patched.route
+fake-route dispatch PATCH /api/v2/projects/DOC patched.route
 
 # Help, completion, an unknown flag, a typo (which the old form dispatch project refuses) and refused values make no request (spec R19).
 fake-mark dispatch
@@ -46,15 +48,15 @@ fake-field dispatch PATCH /api/v2/projects/CORE /actor/id 1 '^session-1$'
 ! fake-field dispatch PATCH /api/v2/projects/CORE /proven_sessions 1
 
 # leaf: project update json,whole
-dispatch-exit 0 project update CORE --proven-sessions off --json
+dispatch-exit 0 project update OPS --proven-sessions off --json
 cmp stdout patched.json
 fake-fed dispatch stdout GET /api/v2/openapi
-fake-field dispatch PATCH /api/v2/projects/CORE /proven_sessions 2 '^false$'
-! fake-field dispatch PATCH /api/v2/projects/CORE /default_assignee 2
+fake-field dispatch PATCH /api/v2/projects/OPS /proven_sessions 1 '^false$'
+! fake-field dispatch PATCH /api/v2/projects/OPS /default_assignee 1
 
 # An empty --default-repository clears it: the patch sends null.
-dispatch-exit 0 project update CORE --default-repository '' --json
-fake-field dispatch PATCH /api/v2/projects/CORE /default_repository 3 '^null$'
+dispatch-exit 0 project update DOC --default-repository '' --json
+fake-field dispatch PATCH /api/v2/projects/DOC /default_repository 1 '^null$'
 
 # leaf: project update fields
 dispatch-exit 0 project update CORE --proven-sessions on --fields key,proven_sessions
