@@ -143,9 +143,7 @@ func (s endpoints) PublishStoredAck(ctx context.Context, _ string, item listener
 		return envoybus.StoredAck{}, err
 	}
 	e.mu.Lock()
-	send.Duplicate = e.stored[id] || e.held[send.Session]
-	e.stored[id] = true
-	e.sends = append(e.sends, send)
+	send = e.keepLocked(send, id)
 	sequence, landed := uint64(len(e.sends)), e.landed
 	e.mu.Unlock()
 	if landed != nil {
@@ -154,6 +152,23 @@ func (s endpoints) PublishStoredAck(ctx context.Context, _ string, item listener
 		}
 	}
 	return envoybus.StoredAck{Sequence: sequence, Duplicate: send.Duplicate}, nil
+}
+
+func (e *Envoy) keepLocked(send Send, id string) Send {
+	send.Duplicate = e.stored[id] || e.held[send.Session]
+	e.stored[id] = true
+	e.sends = append(e.sends, send)
+	return send
+}
+
+// Stored adds to Sends what a stream of the test's own took under id. No hook sees it. A message that no
+// question of AskResolve named before is no send, and is left out.
+func (e *Envoy) Stored(item listenerwire.Envelope, id string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if send, asked := e.resolved[item.EventID]; asked {
+		e.keepLocked(send, id)
+	}
 }
 
 func (s endpoints) PublishDirectSend(ctx context.Context, subject string, item listenerwire.Envelope, id string, _ listenerwire.DirectSend, _ string) (envoybus.StoredAck, error) {

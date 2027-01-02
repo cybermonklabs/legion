@@ -34,7 +34,7 @@ func SubscribersHandlerOn(t *testing.T, database *store.Store, envoyURL string, 
 		Docs:           documentService,
 		Events:         broker,
 		EnvoyURL:       envoyURL,
-		EnvoyDirectory: directoryAt(envoyURL, nil),
+		EnvoyDirectory: directoryAt(t, envoyURL, nil),
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)

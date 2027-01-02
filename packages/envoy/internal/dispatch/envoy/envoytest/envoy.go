@@ -94,21 +94,23 @@ func (s Session) lastSeen(now time.Time) int64 {
 	return s.StoredAt.UnixMilli()
 }
 
+// Record is the presence record of s, where it has one.
+func (s Session) Record() (native.Presence, bool) {
+	return native.Presence{
+		SessionID: s.ID, ClientInstanceID: "the-process-of-" + s.ID, Title: s.Title, Dir: s.Dir,
+		MachineID: s.MachineID, Host: s.Host, MachineLabel: s.MachineLabel,
+		Plugin: s.Plugin, PluginVersion: s.PluginVersion, Capabilities: s.Capabilities, TmuxPlace: s.TmuxPlace,
+	}, !s.Unrecorded
+}
+
 func (s Session) presence(now time.Time) presence.SessionPresence {
-	held := presence.SessionPresence{SessionID: s.ID}
-	if s.Unrecorded {
-		return held
+	record, recorded := s.Record()
+	if !recorded {
+		return presence.SessionPresence{SessionID: s.ID}
 	}
-	held.Present = true
-	held.Entries = []presence.PresenceEntry{{
-		ClientInstanceID: "the-process-of-" + s.ID, StoredAt: time.UnixMilli(s.lastSeen(now)),
-		Record: &native.Presence{
-			SessionID: s.ID, ClientInstanceID: "the-process-of-" + s.ID, Title: s.Title, Dir: s.Dir,
-			MachineID: s.MachineID, Host: s.Host, MachineLabel: s.MachineLabel,
-			Plugin: s.Plugin, PluginVersion: s.PluginVersion, Capabilities: s.Capabilities, TmuxPlace: s.TmuxPlace,
-		},
-	}}
-	return held
+	return presence.SessionPresence{SessionID: s.ID, Present: true, Entries: []presence.PresenceEntry{{
+		ClientInstanceID: record.ClientInstanceID, StoredAt: time.UnixMilli(s.lastSeen(now)), Record: &record,
+	}}}
 }
 
 // resolved is the resolve endpoint's word for s at now. Envoy forgets the registration of a session past the
@@ -367,7 +369,7 @@ func (e *Envoy) Following(session string) []string {
 func (e *Envoy) Replace(previous, principal string, successors ...string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.successors[previous] = listenerwire.SessionSuccessors{SessionID: previous, Principal: principal, Successors: successors}
+	e.successors[previous] = listenerwire.SessionSuccessors{SessionID: previous, Principal: principal, Successors: listed(successors)}
 }
 
 // Undecided has the Envoy say, or say no more, that it has not read yet who replaced a session.
@@ -493,6 +495,9 @@ func (e *Envoy) everySession(ctx, caller context.Context) ([]Session, error) {
 	return slices.SortedFunc(maps.Values(e.sessions), func(a, b Session) int { return cmp.Compare(a.ID, b.ID) }), nil
 }
 
+// listed is words as an answer of the real endpoints holds them, which has an empty list for none.
+func listed(words []string) []string { return append([]string{}, words...) }
+
 type endpoints struct {
 	envoy *Envoy
 	clock clock.Clock
@@ -556,16 +561,18 @@ func (s endpoints) Roles(ctx context.Context) (listenerwire.SessionsRolesAnswer,
 	if err != nil {
 		return listenerwire.SessionsRolesAnswer{}, ended(window, Call{Ask: AskRoles}, err)
 	}
-	answer := listenerwire.SessionsRolesAnswer{Outcome: listenerwire.DispatchOutcomeRoles}
+	answer := listenerwire.SessionsRolesAnswer{
+		Outcome: listenerwire.DispatchOutcomeRoles, Registered: []listenerwire.SessionRoles{}, Unregistered: []listenerwire.UnregisteredSession{},
+	}
 	for _, session := range sessions {
 		switch state := session.resolved(s.clock.Now()); {
 		case state == listenerwire.ResolvedGone:
 		case !session.Unrecorded:
-			answer.Registered = append(answer.Registered, listenerwire.SessionRoles{SessionID: session.ID, Roles: append([]string{}, session.Roles...)})
+			answer.Registered = append(answer.Registered, listenerwire.SessionRoles{SessionID: session.ID, Roles: listed(session.Roles)})
 		case state == listenerwire.ResolvedUnresponsive:
 			answer.Unregistered = append(answer.Unregistered, listenerwire.UnregisteredSession{
-				SessionID: session.ID, Title: session.Title, Capabilities: append([]string{}, session.Capabilities...),
-				LastSeen: session.LastSeen, Roles: append([]string{}, session.Roles...),
+				SessionID: session.ID, Title: session.Title, Capabilities: listed(session.Capabilities),
+				LastSeen: session.LastSeen, Roles: listed(session.Roles),
 			})
 		}
 	}
@@ -585,10 +592,10 @@ func (s endpoints) Read(ctx context.Context, request listenerwire.SendsResolveRe
 	if session.refuses(request.Project) {
 		return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeOutsideProjects}, nil
 	}
-	found := listenerwire.ResolvedSession{SessionID: request.SessionID, State: listenerwire.ResolvedUnknown}
+	found := listenerwire.ResolvedSession{SessionID: request.SessionID, State: listenerwire.ResolvedUnknown, Capabilities: []string{}}
 	if known {
 		found = listenerwire.ResolvedSession{
-			SessionID: session.ID, State: session.resolved(s.clock.Now()), Title: session.Title, Capabilities: session.Capabilities,
+			SessionID: session.ID, State: session.resolved(s.clock.Now()), Title: session.Title, Capabilities: listed(session.Capabilities),
 			LastSeen: session.lastSeen(s.clock.Now()), Handoff: session.HandsOff, FromRecord: session.Unrecorded,
 		}
 	}
