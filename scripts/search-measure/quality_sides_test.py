@@ -386,9 +386,10 @@ class PairedRunTest(SidesTest):
         self.assertFalse((self.root / "plain-full.gz").exists())
 
     def test_a_credential_that_does_not_see_every_project_is_refused_before_the_first_search(self):
-        """Dispatch answers the search coverage only to a credential that sees every project. Once a
-        project is private, it lists the record of a search that names no project only to such a
-        credential or to the session that made it, so another one is found out before any search."""
+        """Dispatch answers the search coverage only to a credential that sees every project and is no
+        restricted member's. Once a project is private, it lists the record of a search that names no
+        project only to such a credential or to the session that made it, so another one is found out
+        before any search."""
         self.site.sees_every_project = False
         environment = self.proxy()
         for extras, bearer in (((), True), (self.paired(), True), ((), False)):
