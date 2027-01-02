@@ -454,9 +454,6 @@ func (e *Executor) idleCheck(work idleWork) {
 
 func (e *Executor) releaseGeneration(session uuid.UUID, gen *generation, owed, draining bool) error {
 	if draining {
-		if err := e.closesHold(session, gen); err != nil {
-			return err
-		}
 		return e.finishDrain(session, gen)
 	}
 	reason := lossRetried
