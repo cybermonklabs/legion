@@ -194,6 +194,24 @@ func (v PullRequestVerdict) unreadFacts() []string {
 	return v.Unread
 }
 
+// JournalDecision is what the window's decision journal (merge_window_decisions) records of a pull
+// request: the head it judged, its verdict ("held", "free" or "unread") and GitHub's conflict
+// result at its base.
+type JournalDecision struct {
+	Head, Verdict, Mergeable string
+}
+
+// JournalDecisions is, by number, what a pass that judged s as e records of each pull request in
+// the decision journal, less the holders and the peer read bound.
+func JournalDecisions(s Snapshot, e Evaluation) map[int]JournalDecision {
+	decisions := decisionsOf(s, e)
+	journal := make(map[int]JournalDecision, len(decisions))
+	for _, d := range decisions {
+		journal[d.number] = JournalDecision{Head: d.head, Verdict: d.verdict, Mergeable: d.mergeable}
+	}
+	return journal
+}
+
 func decisionsOf(s Snapshot, e Evaluation) []decision {
 	heads := make(map[int]PullRequest, len(s.PullRequests))
 	for _, p := range s.PullRequests {
