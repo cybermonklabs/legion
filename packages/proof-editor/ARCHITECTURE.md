@@ -48,6 +48,11 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   It counts at most 1,000 columns for one cell, as the Go writer does (`maxColspan` in `packages/envoy/internal/dispatch/pmdoc/render_table.go`).
   A table that would grow by more than 10,000 cells is written without them, because such a text holds the page for seconds.
 
+- Markdown has no form for some line breaks in code and in a comment: in a heading of level 3 to 6, in a table cell, in a comment that opens a heading, and in code that would open a code fence.
+  The writer puts a space there, as the Go writer does, so both copies read one document with all its words (`src/literal-line-breaks.ts`).
+  Elsewhere it keeps the break where the first characters of the next line can open no block, and in doubt it joins the line.
+  It reads such a paragraph once to check it, because a reading for each line takes seconds for long code.
+
 - The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine so the server reads a document as the browser does.
   The two parsers enforce the same block nesting bound, so `maxBlockNesting` (`src/block-nesting.ts`) and `maxNesting` (`packages/envoy/internal/dispatch/pmdoc/nesting.go`) change together.
 

@@ -75,12 +75,12 @@ function escapingRefusedLines(
   };
 }
 
-const toMarkdownExtension: Options = {
-  handlers: {
-    heading: escapingRefusedLines(defaultHandlers.heading, refusedHeadingLines),
-    paragraph: escapingRefusedLines(defaultHandlers.paragraph, refusedParagraphLines),
-  },
+export const directiveLikeLineHandlers = {
+  heading: escapingRefusedLines(defaultHandlers.heading, refusedHeadingLines),
+  paragraph: escapingRefusedLines(defaultHandlers.paragraph, refusedParagraphLines),
 };
+
+const toMarkdownExtension: Options = { handlers: directiveLikeLineHandlers };
 
 export function remarkEscapeDirectiveLikeLines(this: Processor): void {
   const data = this.data();

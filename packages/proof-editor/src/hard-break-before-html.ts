@@ -11,7 +11,7 @@ type Break = Parameters<typeof defaultHandlers.break>[0];
 type Html = Parameters<typeof defaultHandlers.html>[0];
 type Root = Parameters<typeof defaultHandlers.root>[0];
 
-const PAST_ANY_BLOCK = "    ";
+export const PAST_ANY_BLOCK = "    ";
 
 const UNNAMED_BLOCK_START = /^<(?:!--|\?|![A-Za-z]|!\[CDATA\[)/;
 const RAW_BLOCK_START = new RegExp(`^<(?:${htmlRawNames.join("|")})(?:[\\t\\n\\r >]|$)`, "i");
@@ -39,6 +39,10 @@ function interruptsParagraph(html: string, alone: boolean): boolean {
     NAMED_BLOCK_START.test(html) ||
     opensGoldmarkOnlyBlock(html, alone)
   );
+}
+
+export function opensHtmlBlock(html: string): boolean {
+  return interruptsParagraph(html, true);
 }
 
 export function indexIn(parent: Parent, node: unknown, state: State): number {
@@ -107,6 +111,10 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
 
 const breakLineHtml = new WeakMap<State, ReadonlySet<TreeNode>>();
 
+export function startsOnBreakLine(html: Html, state: State): boolean {
+  return breakLineHtml.get(state)?.has(html) === true;
+}
+
 function rootHandler(node: Root, parent: Parent | undefined, state: State, info: Info): string {
   breakLineHtml.set(state, htmlOnBreakLines(node));
   return defaultHandlers.root(node, parent, state, info);
@@ -134,6 +142,10 @@ function writesLineEnding(node: Phrasing, parent: Parent, state: State, info: In
 
 const htmlWritten = new WeakMap<State, WeakMap<Html, string>>();
 
+export function forgetWrittenHtml(state: State): void {
+  htmlWritten.delete(state);
+}
+
 function lineBefore(
   parent: Parent,
   index: number,
@@ -152,13 +164,13 @@ function lineBefore(
   return undefined;
 }
 
-function goReadsAsDirective(line: string): boolean {
+export function goReadsAsDirective(line: string): boolean {
   const read = line.trimStart();
   if (read.startsWith(":::")) return read !== ":::" && !TYPED_OPENING.test(read);
   return /^::[A-Za-z0-9_-]/.test(read) || (/^:[A-Za-z0-9_-]/.test(read) && read.includes("{"));
 }
 
-const engineReader = applyParseRemarkPlugins(unified().use(remarkParse), {
+export const engineReader = applyParseRemarkPlugins(unified().use(remarkParse), {
   rawHtml: "refuse",
   softBreaks: "space",
   typedBlocks: { mode: "none" },

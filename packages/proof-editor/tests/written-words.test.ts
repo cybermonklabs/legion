@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
+import { engineReader } from "../src/hard-break-before-html";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
 import { withNullAlignmentsAsNone } from "../src/table-cell-alignment";
 import { serverBlockSchema } from "./block-schema-fixture";
@@ -32,11 +33,16 @@ async function writtenByThePage(doc: ProseMirrorNode): Promise<string> {
   return written;
 }
 
-async function expectReadsBack(doc: ProseMirrorNode, reading = doc): Promise<void> {
+function expectWrittenReads(doc: ProseMirrorNode, reading: ProseMirrorNode): string {
   const written = engine.serializeMarkdown(doc);
   expect(shape(engine.parseMarkdown(written)), `written as ${JSON.stringify(written)}`).toEqual(
     shape(reading)
   );
+  return written;
+}
+
+async function expectReadsBack(doc: ProseMirrorNode, reading = doc): Promise<void> {
+  const written = expectWrittenReads(doc, reading);
   expect(await writtenByThePage(doc)).toBe(written);
 }
 
@@ -64,6 +70,36 @@ const TEXTS: Record<string, readonly string[]> = {
     "[^b]\\: words\n\n[^b]: a",
     "a\\\n[^b]\\: words\n\n[^b]: a",
     "- [^b]\\: words\n\n[^b]: a",
+  ],
+  "break-in-code": [
+    "a `b\n--c` d",
+    "a `b\n#c` d",
+    "a `b\n#######c` d",
+    "a `b\n*c` d",
+    "a `b\n_c_` d",
+    "a `b\n=c` d",
+    "a `b\n2. c` d",
+    "a `b\n1)c` d",
+    "a ``b\n`c`` d",
+    "a `b\n~c` d",
+    "a `b\n<c` d",
+    "a `b\n[c]: d` e",
+    "a `b\n| c` d",
+    "a `b\n--c\n-d` e",
+    "- a `b\n  --c` d",
+    "> a `b\n> --c` d",
+    "> `m\n>     :x{a}`",
+    "[^a]: a `b\n    --c` d",
+    "**a `b\n--c`** d",
+    "a `b\n--c` d\n===",
+    "- [x] <!-- --> a `b\n  --c` d",
+  ],
+  "break-in-comment": [
+    "x <!-- a\n    # b -->",
+    "x <!-- a\n    - b\n    > c -->",
+    "x <!-- a\n    # b --> y\n===",
+    "> x <!-- a\n>     # b -->",
+    "> x <!-- a\n>     :x{b} -->",
   ],
   "blank-code-line": [
     "[^f]:\n       ```\n     ",
@@ -106,8 +142,139 @@ for (const [cause, texts] of Object.entries(TEXTS)) {
   });
 }
 
+function codeOver(...lines: readonly string[]): ProseMirrorNode {
+  return engine.schema.text(lines.join("\n"), [engine.schema.mark("inlineCode")]);
+}
+
+function docOf(type: string, attrs: object | null, ...words: ProseMirrorNode[]): ProseMirrorNode {
+  return engine.schema.node("doc", null, [engine.schema.node(type, attrs, words)]);
+}
+
+test("break-in-code: a line that can open a block joins the line above it", () => {
+  for (const line of [
+    "# c",
+    "#",
+    "- c",
+    "-",
+    "--",
+    "---",
+    "* c",
+    "**",
+    "+ c",
+    "1. c",
+    "01) c",
+    "> c",
+    "<div>",
+    "<!-- c",
+    "<meta\tc",
+    "[^c]: d",
+    "~~~",
+    "***",
+    "==",
+    "|-|",
+    ":-:",
+    ":::",
+    "::c",
+    ":-{c}",
+  ]) {
+    for (const [last, reads] of [
+      ["d", "\nd"],
+      ["--d", "\n--d"],
+      ["# d", " # d"],
+    ] as const) {
+      expectWrittenReads(
+        docOf("paragraph", null, codeOver("a", line, last)),
+        docOf("paragraph", null, codeOver(`a ${line}${reads}`))
+      );
+    }
+  }
+});
+
+test("break-in-code: a line is judged as it is written, after the lines below it joined", async () => {
+  const { schema } = engine;
+  for (const [words, lines, reads] of [
+    ["", ["a", "+", "# b"], "a + # b"],
+    ["", ["a", "1.", ":::"], "a 1. :::"],
+    [":1 ", ["a", "# {b}"], "a # {b}"],
+  ] as const) {
+    const before = words === "" ? [] : [schema.text(words)];
+    await expectReadsBack(
+      docOf("paragraph", null, ...before, codeOver(...lines)),
+      docOf("paragraph", null, ...before, codeOver(reads))
+    );
+  }
+});
+
+test("break-in-code: ordinary lines cost no reading, and a paragraph at most one", () => {
+  const parse = spyOn(engineReader, "parse");
+  try {
+    const lines = (line: string) => Array.from({ length: 4_000 }, (_, index) => `${line}${index}`);
+    for (const [line, readings] of [
+      ["word ", 0],
+      ["# ", 0],
+      ["--", 1],
+    ] as const) {
+      parse.mockClear();
+      engine.serializeMarkdown(docOf("paragraph", null, codeOver(...lines(line))));
+      expect(parse, line).toHaveBeenCalledTimes(readings);
+    }
+  } finally {
+    parse.mockRestore();
+  }
+});
+
+test("a break that Markdown has no form for is written as a space", async () => {
+  const { schema } = engine;
+  const comment = (value: string) => schema.node("html", { value });
+  const words = (text: string) => schema.text(text);
+  const code = (text: string) => codeOver(text);
+  const cell = (type: string, ...inside: ProseMirrorNode[]) =>
+    schema.node(type, null, [schema.node("paragraph", null, inside)]);
+  const table = (...inside: ProseMirrorNode[]) =>
+    docOf(
+      "table",
+      null,
+      schema.node("table_header_row", null, [cell("table_header", words("h"))]),
+      schema.node("table_row", null, [cell("table_cell", ...inside)])
+    );
+  for (const [written, reads] of [
+    [
+      docOf("heading", { level: 3 }, words("x "), code("a\nb")),
+      docOf("heading", { level: 3 }, words("x "), code("a b")),
+    ],
+    [
+      docOf("heading", { level: 3 }, comment("<!-- a\nb -->"), words(" x")),
+      docOf("heading", { level: 3 }, comment("<!-- a b -->"), words(" x")),
+    ],
+    [
+      docOf("heading", { level: 1 }, comment("<!-- a\nb -->"), words(" x "), code("c\nd")),
+      docOf("heading", { level: 1 }, comment("<!-- a b -->"), words(" x "), code("c d")),
+    ],
+    [
+      docOf(
+        "heading",
+        { level: 2 },
+        comment("<!-- a -->"),
+        words(" x"),
+        schema.node("hardbreak"),
+        words("y")
+      ),
+      docOf("heading", { level: 2 }, comment("<!-- a -->"), words(" x y")),
+    ],
+    [table(code("a|b\nc")), table(code("a|b c"))],
+    [table(words("x "), comment("<!-- a\nb -->")), table(words("x "), comment("<!-- a b -->"))],
+    [docOf("paragraph", null, code("x\na``b`c")), docOf("paragraph", null, code("x a``b`c"))],
+  ] as const) {
+    await expectReadsBack(written, reads);
+  }
+});
+
 test("a text that reads back already keeps its bytes", async () => {
   for (const text of [
+    "* [x] ```x\n  a``b`c```\n",
+    "t ```x\na``b`c```\n",
+    "x `a\nb`\n==\n",
+    "x <!-- a\nb -->\n=====\n",
     "1.\n   | - | - |\n   | - | - |\n",
     "* a\n  | - | - |\n  | - | - |\n",
     "* [x] [^b]: words\n\n[^b]: a\n",

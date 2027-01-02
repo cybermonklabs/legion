@@ -1,5 +1,6 @@
 import type { Handle, Info, State } from "mdast-util-to-markdown";
 import { indexIn } from "./hard-break-before-html.js";
+import { noteCheckbox, startsLine } from "./written-lines.js";
 
 type Parent = NonNullable<Parameters<Handle>[1]>;
 type Definition = Extract<Parent["children"][number], { type: "footnoteDefinition" }>;
@@ -16,7 +17,6 @@ const CONTAINERS: ReadonlySet<string> = new Set([
 ]);
 
 const referredInCell = new WeakMap<State, Map<string, boolean>>();
-const afterCheckbox = new WeakSet<Written>();
 
 function referringKey(name: string): string {
   return name.toLowerCase().toUpperCase();
@@ -29,11 +29,7 @@ export function noteFootnoteReferences(root: Parent, state: State): void {
       const key = referringKey(state.associationId(node));
       referred.set(key, inCell || referred.get(key) === true);
     } else if ("children" in node) {
-      if (node.type === "listItem" && typeof node.checked === "boolean") {
-        const [first] = node.children;
-        const opening = first?.type === "paragraph" ? first.children?.[0] : undefined;
-        if (opening !== undefined) afterCheckbox.add(opening);
-      }
+      noteCheckbox(node);
       for (const child of node.children) visit(child, inCell || node.type === "tableCell");
     }
   };
@@ -144,7 +140,7 @@ function referenceHandler(
   state: State,
   info: Info
 ): string {
-  const readsAsDefinition = info.before === "\n" && info.after === ":" && !afterCheckbox.has(node);
+  const readsAsDefinition = startsLine(node, info) && info.after === ":";
   return `${OPENING}${writtenName(node, state)}]${readsAsDefinition ? "\\" : ""}`;
 }
 referenceHandler.peek = () => "[";
