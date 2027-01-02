@@ -11,6 +11,7 @@ import {
   resolveComment,
 } from "./api";
 import { documentEditor, indexedBlockAsk, markSpan } from "./editor";
+import { asksForDecisions } from "./node-list-reads";
 import { settledState } from "./settled";
 import { expect, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
@@ -149,16 +150,14 @@ Should we ship now?
       const url = new URL(request.url());
       if (
         request.method() === "GET" &&
-        ["/asks", "/decisions"].some((suffix) => url.pathname === `/api/v1/issues/${key}${suffix}`)
+        (url.pathname === `/api/v1/issues/${key}/asks` || asksForDecisions(url, key))
       )
         requests.push(url.pathname + url.search);
     });
     const asks = page.waitForResponse(
       (response) => new URL(response.url()).pathname === `/api/v1/issues/${key}/asks`
     );
-    const decisions = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/issues/${key}/decisions`
-    );
+    const decisions = page.waitForResponse((response) => asksForDecisions(response.url(), key));
     await page.goto(`/issues/${key}/spec`);
     await expectQueriesSettled(page, watched, async () => {
       await expect(
@@ -173,7 +172,7 @@ Should we ship now?
     const choicesRead = await decisionAnswer.json();
     expect(askIDs).toContain(open.id);
     expect(askIDs).not.toContain(outside.id);
-    expect(choicesRead.entries).toHaveLength(1);
+    expect(choicesRead.items).toHaveLength(1);
     expect(requests).toHaveLength(2);
     expect(requests.some((request) => request.includes("view=spec-marks"))).toBe(true);
     expect(

@@ -1,7 +1,14 @@
-import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { expect, test } from "bun:test";
-
-import type { Artifact, ArtifactBlock, Comment, Decision, DisplayTree, IssueCoverage, IssueDetails } from "@legion/contracts";
+import type {
+  Artifact,
+  ArtifactBlock,
+  Comment,
+  Decision,
+  DisplayTree,
+  IssueCoverage,
+  IssueDetails,
+} from "@legion/contracts";
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { waitingItems } from "../dashboard/useWaitingItems";
 import { anchorQuote, changeAnchor } from "../decision-card/change-anchor";
 import { wordsOf } from "../refs/tree-fragment";
@@ -181,9 +188,7 @@ function entryOf(decision: Decision): DecisionEntry {
     declined_note: null,
     document: {
       artifact_id: spec.id,
-      block: node,
       block_id: decision.block_id,
-      ref: `dispatch://${KEY}/spec`,
     },
     from_ask: decision.asks ?? [],
     kept: decision.kept,

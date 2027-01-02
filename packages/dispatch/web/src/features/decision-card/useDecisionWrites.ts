@@ -1,8 +1,7 @@
-
-import type { DecisionEntry } from "../../api/node-list";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { api } from "../../api/client";
+import type { DecisionEntry } from "../../api/node-list";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";

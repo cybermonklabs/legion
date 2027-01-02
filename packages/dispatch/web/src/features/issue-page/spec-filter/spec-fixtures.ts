@@ -1,5 +1,12 @@
+import type {
+  Actor,
+  Artifact,
+  Decision,
+  DecisionLink,
+  IssueCoverage,
+  IssueDetails,
+} from "@legion/contracts";
 import type { DecisionEntry, IssueDecisions } from "../../../api/node-list";
-import type { Actor, Artifact, Decision, DecisionLink, IssueCoverage, IssueDetails } from "@legion/contracts";
 import { KEY } from "../../decision-card/decision-fixture";
 import {
   askRef,

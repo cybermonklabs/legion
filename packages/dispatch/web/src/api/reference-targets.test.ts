@@ -1,7 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 
-import { api, REFERENCE_TARGETS_MAX, REFERENCE_TARGETS_MAX_QUERY_CHARS } from "./client";
+import { api, REFERENCE_TARGETS_MAX_QUERY_CHARS } from "./client";
+import { BY_ADDRESS, NODE_ADDRESSES_MAX } from "./node-list";
+import { pathWithQuery } from "./paths";
 import { referenceTargetsQuery } from "./queries";
 
 function addresses(count: number): string[] {
@@ -22,12 +24,14 @@ function answerFor(refs: readonly string[]) {
   };
 }
 
+const queryOf = (batch: readonly string[]) => pathWithQuery("", { ...BY_ADDRESS, ref: batch });
+
 test("a set under the cap is one request, and the answer is the route's own", async () => {
   const read = spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
     Promise.resolve(answerFor(refs))
   );
   try {
-    const refs = addresses(REFERENCE_TARGETS_MAX);
+    const refs = addresses(NODE_ADDRESSES_MAX);
     const answer = await new QueryClient().fetchQuery(referenceTargetsQuery(refs));
     expect(read.mock.calls.length).toBe(1);
     expect(answer.targets.map((target) => target.ref)).toEqual([...refs].sort());
@@ -41,11 +45,11 @@ test("a set past the cap is read in batches of it, and every address is named on
     Promise.resolve(answerFor(refs))
   );
   try {
-    const refs = addresses(REFERENCE_TARGETS_MAX * 2 + 1);
+    const refs = addresses(NODE_ADDRESSES_MAX * 2 + 1);
     const answer = await new QueryClient().fetchQuery(referenceTargetsQuery(refs));
     expect(read.mock.calls.map((call) => call[0].length)).toEqual([
-      REFERENCE_TARGETS_MAX,
-      REFERENCE_TARGETS_MAX,
+      NODE_ADDRESSES_MAX,
+      NODE_ADDRESSES_MAX,
       1,
     ]);
     expect(answer.targets.map((target) => target.ref)).toEqual([...refs].sort());
@@ -60,13 +64,13 @@ test("a set inside the cap but past the request line's budget is read in batches
     Promise.resolve(answerFor(refs))
   );
   try {
-    const refs = longAddresses(REFERENCE_TARGETS_MAX);
+    const refs = longAddresses(NODE_ADDRESSES_MAX);
     const answer = await new QueryClient().fetchQuery(referenceTargetsQuery(refs));
     const batches = read.mock.calls.map((call) => call[0]);
     expect(batches.length).toBeGreaterThan(1);
     for (const batch of batches) {
-      expect(batch.length).toBeLessThanOrEqual(REFERENCE_TARGETS_MAX);
-      const query = new URLSearchParams(batch.map((ref) => ["ref", ref])).toString();
+      expect(batch.length).toBeLessThanOrEqual(NODE_ADDRESSES_MAX);
+      const query = queryOf(batch);
       expect(
         query.length,
         `a batch of ${batch.length} addresses writes ${query.length} characters of query string`
@@ -88,8 +92,6 @@ test("a set inside the cap but past the request line's budget is read in batches
     await new QueryClient().fetchQuery(referenceTargetsQuery([after, first]));
     expect(read.mock.calls.map((call) => call[0])).toEqual([[first], [after]]);
 
-    const queryOf = (batch: readonly string[]) =>
-      new URLSearchParams(batch.map((ref) => ["ref", ref])).toString();
     const head = "dispatch://CORE-1/spec#b-r0";
     const tail = "dispatch://CORE-1/spec#b-r1";
     const fill = REFERENCE_TARGETS_MAX_QUERY_CHARS - queryOf([head, tail]).length;

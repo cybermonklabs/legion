@@ -52,6 +52,7 @@ import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
 import { viewPanel } from "./issue-views";
+import { asksForCitedNodes, citedNodesAsked, decisionsRead } from "./node-list-reads";
 import { isPhone, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { standingValue } from "./settled";
@@ -1264,10 +1265,7 @@ function getPaths(traffic: ApiRequests): string[] {
 
 function referenceTargetReads(traffic: ApiRequests): string[][] {
   return traffic.requests.flatMap(({ method, path }) => {
-    const sent = new URL(path, "http://ask-body.test");
-    return method === "GET" && sent.pathname === "/api/v1/reference-targets"
-      ? [sent.searchParams.getAll("ref").sort()]
-      : [];
+    return method === "GET" && asksForCitedNodes(path) ? [citedNodesAsked(path).sort()] : [];
   });
 }
 
@@ -1464,10 +1462,10 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
-  const decisionsRead = specSurface
-    ? `${issue}/decisions?view=spec-marks`
+  const decisions = specSurface
+    ? decisionsRead(data.key, "spec-marks")
     : decisionsTab
-      ? `${issue}/decisions`
+      ? decisionsRead(data.key)
       : undefined;
   const citedByPersonAnswer = (sent: URL, path: string) =>
     path === askRead(data.asks.answered) ||
@@ -1523,9 +1521,9 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
     if (specSurface && path === askRead(data.decisions.person)) return true;
-    if (decisionsRead !== undefined) {
-      if (path === decisionsRead) return true;
-      if (sent.pathname === `${api}/reference-targets`) return true;
+    if (decisions !== undefined) {
+      if (path === decisions) return true;
+      if (asksForCitedNodes(path)) return true;
       const target = sent.searchParams.get("to");
       if (
         sent.pathname === `${api}/references` &&

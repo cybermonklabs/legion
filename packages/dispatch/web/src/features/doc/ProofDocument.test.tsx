@@ -4,7 +4,6 @@ import type {
   Ask,
   IssueDetails,
   IssueReferenceSummary,
-  ReferenceTarget,
   Version,
 } from "@legion/contracts";
 import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
@@ -14,6 +13,7 @@ import { http } from "msw";
 import { Link } from "react-router-dom";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
+import { citedNodesHandler } from "../../__tests__/listed-nodes";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -58,13 +58,7 @@ beforeEach(() => {
         title: "Review the spec",
       } satisfies IssueReferenceSummary)
     ),
-    http.get("/api/v1/reference-targets", ({ request }) =>
-      Response.json({
-        targets: new URL(request.url).searchParams
-          .getAll("ref")
-          .map((ref): ReferenceTarget => ({ gone: true, kind: "artifact", name: "", ref })),
-      })
-    ),
+    citedNodesHandler(() => ({ kind: "artifact", state: "gone" })),
     ...documentSurfaceHandlers()
   );
 });

@@ -1,5 +1,5 @@
-import type { DecisionEntry, IssueDecisions } from "../../../api/node-list";
 import type { Actor, CheckBlock, DisplayTree } from "@legion/contracts";
+import type { DecisionEntry, IssueDecisions } from "../../../api/node-list";
 import { decisionContent } from "../../decision-card/change-anchor";
 import { storedReading } from "../../decision-card/stored-reading";
 import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries";

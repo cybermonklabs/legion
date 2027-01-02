@@ -1,7 +1,6 @@
-import type { DecisionEntry } from "../../api/node-list";
 import { expect, test } from "bun:test";
-
 import { graphNode } from "../../__tests__/graph-fixture";
+import type { DecisionEntry } from "../../api/node-list";
 import { fromEntry } from "./adapters";
 import { decisionRef, KEY } from "./decision-fixture";
 
@@ -18,9 +17,7 @@ function model(fields: Partial<DecisionEntry> = {}): DecisionEntry {
     declined_note: null,
     document: {
       artifact_id: "doc",
-      block: `${KEY}/spec#store`,
       block_id: "store",
-      ref: `dispatch://${KEY}/spec`,
     },
     from_ask: null,
     kept: null,

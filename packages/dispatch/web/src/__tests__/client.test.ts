@@ -2097,13 +2097,16 @@ test("API client reads every person who can sign in, page by page", async () => 
 test("API client reads a project's architecture and a person's nodes from their routes", async () => {
   const stub = stubFetch();
   const client = createApiClient(stub.fetch);
+  const next = "/api/v2/nodes?person=a%26b%40example.com&limit=50&page_token=c2Vjb25k";
 
   await client.getArchitecture("CORE");
-  await client.listPersonNodes("a&b@example.com", { limit: 50, offset: 100 });
+  await client.listPersonNodes("a&b@example.com", 50);
+  await client.nextNodes(next);
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v2/projects/CORE/architecture"],
-    ["GET", "/api/v2/nodes?person=a%26b%40example.com&limit=50&offset=100"],
+    ["GET", "/api/v2/nodes?limit=50&person=a%26b%40example.com"],
+    ["GET", next],
   ]);
 });
 

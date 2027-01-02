@@ -1,7 +1,6 @@
-
-import type { DecisionEntry } from "../../api/node-list";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
+import type { DecisionEntry } from "../../api/node-list";
 import { referenceTargetsQuery } from "../../api/queries";
 import type { QueryErrorProps } from "../../components/QueryError";
 import { EVENT_FRESH } from "../refs/reference-queries";

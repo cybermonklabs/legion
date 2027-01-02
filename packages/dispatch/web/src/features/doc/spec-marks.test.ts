@@ -1,7 +1,7 @@
-import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { expect, test } from "bun:test";
 import type { ArtifactBlock, DecisionLink, GraphReferences } from "@legion/contracts";
 import { graphNode } from "../../__tests__/graph-fixture";
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import {
   changedSinceRead,
@@ -49,9 +49,7 @@ function entry(blockId: string, shaped: DecisionLink[], replaced = false): Decis
     declined_note: null,
     document: {
       artifact_id: "choices-id",
-      block: `CORE-1/choices-md#${blockId}`,
       block_id: blockId,
-      ref: "dispatch://CORE-1/artifact/choices-md",
     },
     from_ask: [],
     kept: null,

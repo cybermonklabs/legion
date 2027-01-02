@@ -1,5 +1,12 @@
+import type {
+  Actor,
+  Artifact,
+  AskResolutionWithTrees,
+  Decision,
+  DecisionLink,
+  IssueDetails,
+} from "@legion/contracts";
 import type { DecisionEntry, IssueDecisions } from "../../../api/node-list";
-import type { Actor, Artifact, AskResolutionWithTrees, Decision, DecisionLink, IssueDetails } from "@legion/contracts";
 import { decision, KEY, type MadeDecision } from "../../decision-card/decision-fixture";
 import type { TreeNode } from "../issue-tree";
 import type { NodeType } from "../page-words";

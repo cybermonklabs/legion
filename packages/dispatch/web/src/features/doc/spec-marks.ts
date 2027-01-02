@@ -1,9 +1,9 @@
-import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import type { ArtifactBlock, GraphReferences } from "@legion/contracts";
 import type { BlockMark } from "@legion/proof-editor";
 import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { api, documentReadRequest } from "../../api/client";
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { replaceQueryData } from "../../api/query-client";
 import type { ShownArtifact } from "../../api/read-shapes";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";

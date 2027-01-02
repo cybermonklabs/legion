@@ -1,4 +1,3 @@
-import type { IssueDecisions } from "../../../api/node-list";
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { Actor, ArtifactText, Comment, Decision, DecisionKeep } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
@@ -10,6 +9,7 @@ import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
 import { answerIssueComments } from "../../../__tests__/send-answers";
 import { ApiError, api } from "../../../api/client";
+import type { IssueDecisions } from "../../../api/node-list";
 import { abortOnReaderAct } from "../../../components/reader-acts";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";

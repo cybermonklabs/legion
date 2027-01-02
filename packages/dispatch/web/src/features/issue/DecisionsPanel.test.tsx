@@ -1,6 +1,15 @@
-import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { Artifact, ArtifactText, AskRead, Comment, DecisionKeep, DecisionLink, DisplayTree, IssueAskRow, ReferenceTarget } from "@legion/contracts";
+import type {
+  Artifact,
+  ArtifactText,
+  AskRead,
+  Comment,
+  DecisionKeep,
+  DecisionLink,
+  DisplayTree,
+  IssueAskRow,
+  ReferenceTarget,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -14,11 +23,11 @@ import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/que
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference } from "../refs/routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { DecisionsPanel } from "./DecisionsPanel";
-import type { DecisionsRead } from "./decision-entries";
 
 const documentId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const askId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -53,9 +62,7 @@ function entry(
     declined_note: null,
     document: {
       artifact_id: documentId,
-      block: `CORE-1/notes-md#${block}`,
       block_id: block,
-      ref: "dispatch://CORE-1/artifact/notes-md",
     },
     from_ask: [],
     kept: null,
@@ -136,7 +143,7 @@ function issueView(): IssueDecisions {
     text: "Which index should the table carry?",
     text_tree: undefined,
   });
-  return { entries: [open, table, named, file], };
+  return { entries: [open, table, named, file] };
 }
 
 beforeAll(async () => {

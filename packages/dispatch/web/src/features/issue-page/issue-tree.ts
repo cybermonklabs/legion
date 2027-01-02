@@ -1,5 +1,19 @@
+import type {
+  Actor,
+  ArtifactBlock,
+  Ask,
+  AskWithTrees,
+  Comment,
+  CommentWithTrees,
+  DisplayTree,
+  IssueCheckResults,
+  IssueChild,
+  IssueCoverage,
+  IssueDetails,
+  MessageRead,
+  ReferenceTarget,
+} from "@legion/contracts";
 import type { IssueDecisions } from "../../api/node-list";
-import type { Actor, ArtifactBlock, Ask, AskWithTrees, Comment, CommentWithTrees, DisplayTree, IssueCheckResults, IssueChild, IssueCoverage, IssueDetails, MessageRead, ReferenceTarget } from "@legion/contracts";
 import { storedReading } from "../decision-card/stored-reading";
 import type { ReferenceNameReading } from "../refs/reference-names";
 import type { TextSource } from "../refs/text-references";

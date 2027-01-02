@@ -1,4 +1,5 @@
 import type { Actor, ArtifactWithTrees } from "@legion/contracts";
+import type { NodePage } from "../../../web/src/api/node-list";
 import type { Result } from "../../../web/src/api/paths";
 import {
   answers,
@@ -188,26 +189,17 @@ export function issueTabReads(
     };
   });
 
-  const specMarks: Endpoint = {
+  const nodes: Endpoint = {
     answer: (world, ask) => {
-      const view = ask.query.getAll("view");
-      if (view.length === 0) {
-        throw new UnmodelledQuery("expected view=spec-marks");
+      if (singleQuery(ask, "kind") !== "decision" || singleQuery(ask, "view") !== "spec-marks") {
+        throw new UnmodelledQuery("expected kind=decision and view=spec-marks");
       }
-      if (view.length > 1 || view[0] !== "spec-marks") {
-        return refusal("INVALID_QUERY", "view must be given once, as spec-marks", 400);
-      }
-      issueOf(world, named(specMarks, ask).key);
-      return answers({
-        decisions: [],
-        document: null,
-        entries: [],
-        open_questions: [],
-      } satisfies Result<"/api/v1/issues/{key}/decisions", "get">);
+      issueOf(world, singleQuery(ask, "issue"));
+      return answers({ items: [], next: null, total: 0 } satisfies NodePage);
     },
     method: "GET",
-    path: "/api/v1/issues/{key}/decisions",
-    queries: ["view"],
+    path: "/api/v2/nodes",
+    queries: ["issue", "kind", "limit", "view"],
   };
 
   const handoffs: Endpoint = getEndpoint("/api/v1/issues/{key}/handoffs", (world, ask) => {
@@ -321,7 +313,7 @@ export function issueTabReads(
     readMark,
     markRead,
     coverage,
-    specMarks,
+    nodes,
     handoffs,
     results,
     architectureSources,

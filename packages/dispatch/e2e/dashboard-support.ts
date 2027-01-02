@@ -7,6 +7,7 @@ import {
   roundSummary,
   type WaitingItem,
 } from "./dashboard-seed";
+import { asksForCitedNodes, decisionsRead } from "./node-list-reads";
 import { expect, type Locator } from "./test";
 import { type ApiRequest, type ApiRequests, expectNothingLater } from "./traffic";
 
@@ -122,7 +123,6 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
     case issue:
       return query === "referenced_by_count=none";
     case `${issue}/handoffs`:
-    case `${issue}/decisions`:
     case `${issue}/coverage`:
     case `${issue}/summary`:
       return query === "";
@@ -134,8 +134,10 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
       return query === `issue=${seed.key}&state=unread`;
     case `${issue}/comments`:
       return query === `artifact=${seed.decisionsDocumentId}`;
-    case "/api/v1/reference-targets":
-      return true;
+    case "/api/v2/nodes":
+      return (
+        asksForCitedNodes(sent) || `${sent.pathname}${sent.search}` === decisionsRead(seed.key)
+      );
   }
   const own = /^\/api\/v1\/(?:comments|issues\/[^/]+\/messages)\/([^/]+)$/.exec(sent.pathname);
   return own !== null && threads.includes(own[1] ?? "");

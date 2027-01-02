@@ -1,6 +1,14 @@
-import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { AcceptSuggestionResponse, Artifact, AskWithTrees, Comment, CommentWithTrees, DecisionLink, DispatchEvent, IssueAskRow } from "@legion/contracts";
+import type {
+  AcceptSuggestionResponse,
+  Artifact,
+  AskWithTrees,
+  Comment,
+  CommentWithTrees,
+  DecisionLink,
+  DispatchEvent,
+  IssueAskRow,
+} from "@legion/contracts";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -13,6 +21,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DecisionDocuments } from "../decision-card/change-anchor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1341,9 +1350,7 @@ function decisionOf(
     declined_note: null,
     document: {
       artifact_id: `${document}-id`,
-      block: `CORE-1/${document}#${blockId}`,
       block_id: blockId,
-      ref: `dispatch://CORE-1/artifact/${document}`,
     },
     from_ask: [],
     kept: null,

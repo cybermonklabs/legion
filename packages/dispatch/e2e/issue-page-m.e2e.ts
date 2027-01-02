@@ -203,6 +203,7 @@ import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
+import { asksForCitedNodes, citedNodesAsked } from "./node-list-reads";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
@@ -2166,10 +2167,7 @@ test("a keyboard press of the history's Show more keeps the reference link it fo
     try {
       const page = await context.newPage();
       await page.setViewportSize(size);
-      for (const read of [
-        "**/api/v1/reference-targets?**",
-        `**/api/v1/issues/${seeded.cited}/summary`,
-      ]) {
+      for (const read of [asksForCitedNodes, `**/api/v1/issues/${seeded.cited}/summary`]) {
         await page.route(read, async (route) => {
           await names.promise;
           await route.continue();
@@ -2248,7 +2246,7 @@ test("the first new history entry keeps focus when its focused reference turns o
   try {
     const page = await context.newPage();
     await page.setViewportSize(DESKTOP);
-    for (const read of ["**/api/v1/reference-targets?**", `**/api/v1/asks/${missing}`]) {
+    for (const read of [asksForCitedNodes, `**/api/v1/asks/${missing}`]) {
       await page.route(read, async (route) => {
         await target.promise;
         await route.continue();
@@ -3911,7 +3909,7 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
   try {
     const page = await context.newPage();
     await page.setViewportSize(DESKTOP);
-    await page.route("**/api/v1/reference-targets?**", async (route) => {
+    await page.route(asksForCitedNodes, async (route) => {
       await titles.promise;
       await route.continue();
     });
@@ -4030,8 +4028,8 @@ async function afterTo(
   const blockers = new Set(
     ((await getIssue(key)).blocked_by ?? []).map((blocker) => `dispatch://${blocker}`)
   );
-  await page.route("**/api/v1/reference-targets?**", async (route) => {
-    const refs = new URL(route.request().url()).searchParams.getAll("ref");
+  await page.route(asksForCitedNodes, async (route) => {
+    const refs = citedNodesAsked(route.request().url());
     await (refs.some((ref) => blockers.has(ref)) ? held.titles : (held.waiting ?? held.titles));
     await route.continue();
   });
@@ -6054,7 +6052,7 @@ async function afterOpener(
   const context = await reader(browser, "alice");
   const page = await context.newPage();
   await page.setViewportSize(DESKTOP);
-  await page.route("**/api/v1/reference-targets?**", async (route) => {
+  await page.route(asksForCitedNodes, async (route) => {
     await titles;
     await route.continue();
   });

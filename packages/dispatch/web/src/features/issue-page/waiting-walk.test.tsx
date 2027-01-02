@@ -1,6 +1,13 @@
-import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { Comment, GraphReferences, IssueAskRow, IssueCoverage, IssueDetails, IssueReferences, MyRepliesResponse } from "@legion/contracts";
+import type {
+  Comment,
+  GraphReferences,
+  IssueAskRow,
+  IssueCoverage,
+  IssueDetails,
+  IssueReferences,
+  MyRepliesResponse,
+} from "@legion/contracts";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -18,6 +25,7 @@ import {
 } from "../../__tests__/proof-document";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { issueQuery, myRepliesKey } from "../../api/queries";
 import asksOpenBody from "../dashboard/fixtures/asks-open.json";
 import changesBody from "../dashboard/fixtures/changes.json";
@@ -603,7 +611,7 @@ function otherDocumentsD1(store: Store): { held: DecisionEntry; again: DecisionE
   const ref = `dispatch://${KEY}/artifact/${other.slug}`;
   const again: DecisionEntry = {
     ...held.decision,
-    document: { artifact_id: other.id, block: node, block_id: block, ref },
+    document: { artifact_id: other.id, block_id: block },
     node: { id: node, kind: "block" },
     ref: `${ref}#b-${block}`,
   };

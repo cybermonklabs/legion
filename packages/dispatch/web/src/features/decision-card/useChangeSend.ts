@@ -1,7 +1,6 @@
-
-import type { DecisionEntry } from "../../api/node-list";
 import type { QueryClient } from "@tanstack/react-query";
 import { type RefCallback, type RefObject, useCallback, useRef, useState } from "react";
+import type { DecisionEntry } from "../../api/node-list";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import type { KeptSurfaceWrite, KeyedWriteResult } from "../writes/useKeyedWrite";
 import { type ChangeInput, readChangeAnchor } from "./change-anchor";

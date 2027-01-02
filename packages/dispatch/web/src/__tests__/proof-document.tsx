@@ -1,4 +1,3 @@
-import type { NodePage } from "../api/node-list";
 import { afterEach, beforeEach, expect, spyOn } from "bun:test";
 import type { Artifact, ArtifactText, DocumentRead, IssueAskRow } from "@legion/contracts";
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
@@ -22,6 +21,7 @@ import { RefPreviewHost } from "../features/refs/RefPreview";
 import { documentReadHandler } from "./document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "./document-runtime";
 import { onRealTurns } from "./fake-clock";
+import { issueDecisionsHandler } from "./listed-nodes";
 
 export const artifact: Artifact = {
   created_at: "2026-09-09T00:00:00Z",
@@ -46,9 +46,7 @@ export function createQueryClient(): QueryClient {
 
 export function decisionsAndReadMarkHandlers(): RequestHandler[] {
   return [
-    http.get("/api/v2/nodes", () =>
-      Response.json({ items: [], next: null, total: 0 } satisfies NodePage)
-    ),
+    issueDecisionsHandler(),
     http.get("/api/v1/me/documents/:id/read", ({ params }) =>
       Response.json({
         artifact_id: String(params.id),

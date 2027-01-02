@@ -1,4 +1,3 @@
-import type { DecisionEntry } from "../../api/node-list";
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import type { Ask, Comment } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -11,6 +10,7 @@ import { marginClient } from "../../__tests__/draft-matrix-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { installResizeObserver, type ResizeControl } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
+import type { DecisionEntry } from "../../api/node-list";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { Margin } from "./Margin";

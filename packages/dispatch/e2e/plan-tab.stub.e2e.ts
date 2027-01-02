@@ -6,6 +6,7 @@
 import { expect, type Response } from "@playwright/test";
 
 import { createIssue, createIssueArtifact, createPlanReview, createProject } from "./api";
+import { citedNodesAsked } from "./node-list-reads";
 import { stubbed } from "./stub/stub-test";
 
 const spec = `:::requirement{#r1}
@@ -49,8 +50,7 @@ test("the Plan view shows each plan task with the requirements it serves and the
     if (
       (url.pathname === "/api/v1/references" &&
         url.searchParams.get("to")?.startsWith(`dispatch://${scene.issue}/`)) ||
-      (url.pathname === "/api/v1/reference-targets" &&
-        url.searchParams.getAll("ref").some((ref) => ref.startsWith(`dispatch://${scene.issue}/`)))
+      citedNodesAsked(url).some((ref) => ref.startsWith(`dispatch://${scene.issue}/`))
     ) {
       pointerReads.push(response);
     }
@@ -89,7 +89,7 @@ test("the Plan view shows each plan task with the requirements it serves and the
   ).reduce((sum, bytes) => sum + bytes, 0);
   console.log(`Plan names: ${pointerReads.length} requests, ${readBytes} decoded body bytes`);
   expect(pointerReads.map((response) => new URL(response.url()).pathname)).toEqual([
-    "/api/v1/reference-targets",
+    "/api/v2/nodes",
   ]);
   await page.screenshot({ path: testInfo.outputPath("plan-tasks.png") });
 });

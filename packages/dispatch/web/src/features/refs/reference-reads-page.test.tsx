@@ -1189,10 +1189,6 @@ function documentSummaryRead(slug: string): string {
   return `/api/v1/projects/CORE/artifacts/${slug}/summary`;
 }
 
-function namesRead(address: string): string {
-  return `/api/v1/reference-targets?${new URLSearchParams({ ref: address })}`;
-}
-
 const LEAD_COMMENT = "c-lead";
 const LEAD_READ = `/api/v1/comments/${LEAD_COMMENT}`;
 
@@ -1248,10 +1244,6 @@ function deletedDocumentsMember(
           status: 410,
         };
   }
-  const named = DELETED_DOCUMENTS.find((document) => read === namesRead(document.address));
-  if (named !== undefined) {
-    return { body: { targets: [namesTarget(named, restored)] }, status: 200 };
-  }
   if (read === LEAD_READ) {
     return {
       body: { comment: { ...comment, body: "Read these first.", id: LEAD_COMMENT }, replies: [] },
@@ -1276,7 +1268,7 @@ function restoreOf(document: DeletedDocument, seq: number): DispatchEvent {
   } as unknown as DispatchEvent;
 }
 
-test("the names reads of a page's deleted documents go in one request, though their summaries answer in two", async () => {
+test("the name of each deleted document of a page is read by its address, beside the bundle of summaries", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
   let restored = false;
@@ -1350,13 +1342,13 @@ test("the names reads of a page's deleted documents go in one request, though th
     expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
       [...firstSummaries, LEAD_READ].sort(),
       [issueSummaryRead("CORE-2")],
-      DELETED_DOCUMENTS.map((document) => namesRead(document.address)).sort(),
     ]);
-    expect(getReferenceTargets).not.toHaveBeenCalled();
+    const named = DELETED_DOCUMENTS.map((document) => [document.address]).sort();
+    expect(getReferenceTargets.mock.calls.map(([refs]) => refs).sort()).toEqual(named);
 
     setSystemTime(new Date(Date.now() + MIN_REFETCH_INTERVAL_MS));
     restored = true;
-    const sent = reads.mock.calls.length;
+    getReferenceTargets.mockClear();
     act(() => {
       DELETED_DOCUMENTS.forEach((document, index) => {
         refreshQueries(client, eventRefreshTargets(restoreOf(document, 40 + index), "alice"));
@@ -1368,12 +1360,7 @@ test("the names reads of a page's deleted documents go in one request, though th
       }
       expect(view.container.querySelector("[data-post-deleted]")).toBeNull();
     });
-    const refreshes = reads.mock.calls.slice(sent).map(([paths]) => paths);
-    expect(refreshes).toHaveLength(1);
-    expect(refreshes[0]).toEqual(
-      expect.arrayContaining(DELETED_DOCUMENTS.map((document) => namesRead(document.address)))
-    );
-    expect(getReferenceTargets).not.toHaveBeenCalled();
+    expect(getReferenceTargets.mock.calls.map(([refs]) => refs).sort()).toEqual(named);
   } finally {
     view.unmount();
     client.clear();

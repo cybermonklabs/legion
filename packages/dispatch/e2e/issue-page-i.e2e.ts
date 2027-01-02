@@ -176,6 +176,7 @@ import { withIssuePage } from "./issue-page-option";
 import { issueHeader } from "./issue-page-p";
 import { pressChord } from "./keyboard";
 import { onBody } from "./keyboard-issue";
+import { asksForCitedNodes } from "./node-list-reads";
 import { expectIssueReference } from "./reference-surfaces";
 import { rewriteScripts } from "./rewrite-scripts";
 import { spendPageClock } from "./round-trips";
@@ -235,7 +236,7 @@ async function focusedRow(page: Page): Promise<string | null> {
 }
 
 const holdNamesUntil = (names: Promise<void>) => (page: Page) =>
-  page.route("**/api/v1/reference-targets?**", async (route) => {
+  page.route(asksForCitedNodes, async (route) => {
     await names;
     await route.continue();
   });

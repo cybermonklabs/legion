@@ -1,6 +1,13 @@
-import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { ArtifactText, AskRead, Comment, DecisionKeep, DecisionLink, IssueDetails, ReferenceTarget, ReferenceTargets } from "@legion/contracts";
+import type {
+  ArtifactText,
+  AskRead,
+  Comment,
+  DecisionKeep,
+  DecisionLink,
+  IssueDetails,
+  ReferenceTarget,
+} from "@legion/contracts";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render as renderPlain, screen, waitFor, within } from "@testing-library/react";
@@ -24,6 +31,7 @@ import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { PENDING_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api } from "../../api/client";
+import type { DecisionEntry, IssueDecisions, ReferenceTargetsAnswer } from "../../api/node-list";
 import { DispatchQueryClient } from "../../api/query-client";
 import { selectedCardBg } from "../../theme/classes";
 import type { StatementWords } from "../decision-card/adapters";
@@ -61,9 +69,7 @@ function item(decision: Partial<DecisionEntry>): DecisionMarginItem {
     declined_note: null,
     document: {
       artifact_id: "choices-id",
-      block: "CORE-1/choices-md#d-1",
       block_id: "d-1",
-      ref: "dispatch://CORE-1/artifact/choices-md",
     },
     from_ask: [],
     kept: null,
@@ -1187,7 +1193,7 @@ function tie({ block, ref }: (typeof SHAPED)[number]): DecisionLink {
 
 test("a refused read of the statements' names is told after the decisions' region and outside it, and the Retry names the statements and clears the alert", async () => {
   const user = userEvent.setup();
-  const held = Promise.withResolvers<ReferenceTargets>();
+  const held = Promise.withResolvers<ReferenceTargetsAnswer>();
   const names = spyOn(api, "getReferenceTargets")
     .mockReturnValueOnce(held.promise)
     .mockImplementation(async (refs) => ({
@@ -1202,9 +1208,7 @@ test("a refused read of the statements' names is told after the decisions' regio
       ...item({
         document: {
           artifact_id: "choices-id",
-          block: "CORE-1/choices-md#d-2",
           block_id: "d-2",
-          ref: "dispatch://CORE-1/artifact/choices-md",
         },
         node: { id: "CORE-1/choices-md#d-2", kind: "decision" },
         ref: "dispatch://CORE-1/artifact/choices-md#b-d-2",

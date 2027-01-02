@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import type { IssueAskRow, IssueSummary } from "@legion/contracts";
 import type { Result } from "../../web/src/api/paths";
+import { decisionsRead } from "../node-list-reads";
 import type { Endpoint } from "./endpoint";
 import { issueEndpoints } from "./endpoints/issues";
 import { changeIssueState, isIssueClosed, issueState } from "./issue-state";
@@ -1271,8 +1272,8 @@ test("the Dashboard and Spec tab reads answer each issue of the shell that has a
       },
       status: 200,
     });
-    expect(await call(running, "GET", `/api/v1/issues/${key}/decisions?view=spec-marks`)).toEqual({
-      body: { decisions: [], document: null, entries: [], open_questions: [] },
+    expect(await call(running, "GET", decisionsRead(key, "spec-marks"))).toEqual({
+      body: { items: [], next: null, total: 0 },
       status: 200,
     });
     expect(await call(running, "GET", `/api/v1/me/documents/${spec}/read`)).toEqual({
@@ -1317,8 +1318,8 @@ test("the Dashboard and Spec tab reads leave unanswered what the world does not 
     "/api/v1/projects/INFRA/architecture-sources",
     "/api/v1/issues/CORE-2/coverage",
     "/api/v1/issues/CORE-3/coverage",
-    "/api/v1/issues/CORE-1/decisions",
-    "/api/v1/issues/CORE-9/decisions?view=spec-marks",
+    decisionsRead("CORE-1"),
+    decisionsRead("CORE-9", "spec-marks"),
   ]) {
     expect({ path, status: (await call(running, "GET", path)).status }).toEqual({
       path,
@@ -1329,8 +1330,8 @@ test("the Dashboard and Spec tab reads leave unanswered what the world does not 
     (await call(running, "PUT", `/api/v1/me/documents/${unknown}/read`, { body: { version: 1 } }))
       .status
   ).toBe(501);
-  expect(await call(running, "GET", "/api/v1/issues/CORE-2/decisions?view=spec-marks")).toEqual({
-    body: { decisions: [], document: null, entries: [], open_questions: [] },
+  expect(await call(running, "GET", decisionsRead("CORE-2", "spec-marks"))).toEqual({
+    body: { items: [], next: null, total: 0 },
     status: 200,
   });
   const seen = await report(running);
@@ -1338,9 +1339,9 @@ test("the Dashboard and Spec tab reads leave unanswered what the world does not 
   expect(seen.unanswered.length).toBe(13);
 });
 
-test("the Spec tab's reads refuse as Dispatch refuses a version and a view", async () => {
+test("the Spec tab's read mark refuses as Dispatch refuses a version", async () => {
   const { running } = shell();
-  const [key, spec] = SHELL_SPECS[0];
+  const [, spec] = SHELL_SPECS[0];
   const version = "version must be a whole number from 0 to 2147483647";
 
   for (const body of [{}, { version: null }, { version: -1 }, { version: 2_147_483_648 }]) {
@@ -1349,16 +1350,10 @@ test("the Spec tab's reads refuse as Dispatch refuses a version and a view", asy
       status: 400,
     });
   }
-  for (const view of ["view=all", "view=spec-marks&view=spec-marks"]) {
-    expect(await call(running, "GET", `/api/v1/issues/${key}/decisions?${view}`)).toEqual({
-      body: { code: "INVALID_QUERY", error: "view must be given once, as spec-marks" },
-      status: 400,
-    });
-  }
   expect(await call(running, "GET", `/api/v1/me/documents/${spec}/read`)).toMatchObject({
     body: { version: null },
   });
-  expect(await report(running)).toEqual({ checked: 7, offContract: [], unanswered: [] });
+  expect(await report(running)).toEqual({ checked: 5, offContract: [], unanswered: [] });
 });
 
 test("the Spec tab's part_of read answers each spec's node beside the blocks of its blocks read, and refuses as Dispatch refuses", async () => {

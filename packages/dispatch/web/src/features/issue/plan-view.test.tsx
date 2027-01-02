@@ -10,6 +10,7 @@ import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
+import { citedNodesHandler } from "../../__tests__/listed-nodes";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import { artifactBlocksQuery } from "../../api/queries";
@@ -146,25 +147,22 @@ beforeEach(() => {
     http.get("/api/v2/artifacts/:id", ({ params }) =>
       params.id === PLAN.id ? readBlocks() : Response.json({ blocks: [] })
     ),
-    http.get("/api/v1/reference-targets", async ({ request }) => {
-      const refused = await names();
-      if (refused !== undefined) return refused;
-      return Response.json({
-        targets: new URL(request.url).searchParams.getAll("ref").map((ref) => {
-          const id = ref.split("#b-")[1] ?? "";
-          const words = STEP_WORDS[id];
-          return {
-            gone: false,
-            kind: "block",
-            name:
+    citedNodesHandler(
+      (ref) => {
+        const id = ref.split("#b-")[1] ?? "";
+        const words = STEP_WORDS[id];
+        return {
+          block: {
+            text:
               words === undefined
                 ? "A statement of the spec."
                 : stepBlock(id, words, [requirement(VIEW_IDS.r1)]),
-            ref,
-          };
-        }),
-      });
-    }),
+          },
+          kind: "block",
+        };
+      },
+      () => names()
+    ),
     http.get("/api/v2/issues/:key/tree", async () => {
       treeReads += 1;
       const answer = await tree();

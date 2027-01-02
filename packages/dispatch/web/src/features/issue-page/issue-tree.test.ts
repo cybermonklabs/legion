@@ -1,8 +1,28 @@
-import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { beforeAll, expect, test } from "bun:test";
-import type { Artifact, ArtifactBlock, Ask, AskResolution, BlockAttributeValue, CheckBlock, CheckResult, Comment, Decision, DecisionLink, DisplayTree, IssueCheckResults, IssueChild, IssueCoverage, IssueDetails, Message, MessageRead, ReferenceTarget, RequirementCoverage } from "@legion/contracts";
+import type {
+  Artifact,
+  ArtifactBlock,
+  Ask,
+  AskResolution,
+  BlockAttributeValue,
+  CheckBlock,
+  CheckResult,
+  Comment,
+  Decision,
+  DecisionLink,
+  DisplayTree,
+  IssueCheckResults,
+  IssueChild,
+  IssueCoverage,
+  IssueDetails,
+  Message,
+  MessageRead,
+  ReferenceTarget,
+  RequirementCoverage,
+} from "@legion/contracts";
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement } from "react";
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { storedReading } from "../decision-card/stored-reading";
 import { askResolutionBadge } from "../refs/actor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -290,9 +310,7 @@ function entryOf(
     declined_note: null,
     document: {
       artifact_id: document.id,
-      block: node,
       block_id: decision.block_id,
-      ref: decision.ref.slice(0, decision.ref.indexOf("#")),
     },
     from_ask: decision.kind === "person" ? [] : (decision.asks ?? []),
     kept: decision.kept,
@@ -1813,9 +1831,7 @@ test("a person's decision is the answered ask's own node, which carries what it 
         ? null
         : {
             artifact_id: spec.id,
-            block: `${spec.ref_key}#${ask.block_id}`,
             block_id: ask.block_id,
-            ref: `dispatch://${KEY}/spec`,
           },
     kind: "person",
     multiple: false,
@@ -1929,9 +1945,7 @@ test("a reading sits under the ask or the decision it reads", () => {
         decided_by: { id: answer.user, kind: "user" },
         document: {
           artifact_id: spec.id,
-          block: `${spec.ref_key}#q1`,
           block_id: "q1",
-          ref: `dispatch://${KEY}/spec`,
         },
         kind: "person",
         multiple: false,

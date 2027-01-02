@@ -2491,7 +2491,7 @@
         "a long jump that lands on the reader's own rows keeps the first of them where it stood as the row above them is cut @phone": 6.59,
         "a long row in the first view is drawn cut on the first frame it is drawn in, and its height holds 60 frames later @phone": 6.53,
         "a node draws its kind at the right of its row and every node starts at one left edge @phone": 11.78,
-        "a row drawn from its fallback parse keeps its body container when reference-targets supplies its tree": 4.28,
+        "a row drawn from its fallback parse keeps its body container when the read of cited nodes supplies its tree": 4.28,
         "a row's Reply and Answer set the page's writer, and a decision asked to change draws it": 4.9,
         "an agent message and an answered question are cut at six lines, and the words of the reader and a waiting question are whole": 6.6,
         "an author is drawn by name and shape, and an agent's decision by its uncertainty @phone": 6.87,

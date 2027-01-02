@@ -1,10 +1,9 @@
-import type { DecisionEntry } from "../../api/node-list";
 import { beforeAll, expect, test } from "bun:test";
-
 import { displayTree } from "../../__tests__/display-trees";
+import type { DecisionEntry } from "../../api/node-list";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { changeAnchor } from "./change-anchor";
-import { decisionRef, KEY } from "./decision-fixture";
+import { decisionRef } from "./decision-fixture";
 
 function entry(
   blockId: string,
@@ -14,9 +13,7 @@ function entry(
   return {
     document: {
       artifact_id: "artifact-spec",
-      block: `${KEY}/spec#${blockId}`,
       block_id: blockId,
-      ref: `dispatch://${KEY}/spec`,
     },
     ref: decisionRef(blockId),
     text,

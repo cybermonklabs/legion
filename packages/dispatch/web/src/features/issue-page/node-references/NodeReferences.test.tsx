@@ -4,7 +4,6 @@ import type {
   GraphEdge,
   GraphReferences,
   ReferenceTarget,
-  ReferenceTargets,
 } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -14,6 +13,7 @@ import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { graphNode } from "../../../__tests__/graph-fixture";
 import { api } from "../../../api/client";
 import { accessChangeReads } from "../../../api/event-refresh";
+import type { ReferenceTargetsAnswer } from "../../../api/node-list";
 import { referenceTargetsQuery } from "../../../api/queries";
 import { refreshQueries } from "../../../api/query-refresh";
 import { markdownClassName } from "../../refs/markdown-engine";
@@ -686,7 +686,7 @@ test("a citing block whose names read has not answered, or answered it gone, is 
     ...ANSWER,
     edges: [task.edge],
   });
-  const held = Promise.withResolvers<ReferenceTargets>();
+  const held = Promise.withResolvers<ReferenceTargetsAnswer>();
   getReferenceTargets.mockImplementationOnce(() => held.promise);
   await userEvent.click(
     await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })

@@ -95,6 +95,15 @@ import { beginRead, endRead } from "../lib/read-observation";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
+import {
+  BY_ADDRESS,
+  decisionsOf,
+  type IssueDecisions,
+  issueDecisionsOf,
+  type NodePage,
+  type ReferenceTargetsAnswer,
+  referenceTargetOf,
+} from "./node-list";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -113,15 +122,6 @@ import {
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
-import {
-  BY_ADDRESS,
-  decisionsOf,
-  type IssueDecisions,
-  issueDecisionsOf,
-  type NodePage,
-  type ReferenceTargetsAnswer,
-  referenceTargetOf,
-} from "./node-list";
 import type { DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
 import { webRequestHeaders } from "./request-context";
 
@@ -2162,7 +2162,6 @@ export class DispatchApiClient {
     return this.#nodePage({ limit, person }, signal);
   }
 
-  /** Reads the page whose address the page before it gives as `next`. */
   nextNodes(next: string, signal?: AbortSignal): Promise<NodePage> {
     return this.json(next, { signal });
   }

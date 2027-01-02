@@ -1,11 +1,20 @@
-import type { DecisionEntry } from "../../api/node-list";
-import type { Actor, Anchor, Artifact, Ask, Comment, CommentWithTrees, DispatchEvent, DisplayTree } from "@legion/contracts";
+import type {
+  Actor,
+  Anchor,
+  Artifact,
+  Ask,
+  Comment,
+  CommentWithTrees,
+  DispatchEvent,
+  DisplayTree,
+} from "@legion/contracts";
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import { type QueryKey, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
+import type { DecisionEntry } from "../../api/node-list";
 import { issueAsksQuery, issueCommentsKey, userStateQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import { useReadAfterGap } from "../../api/read-after-gap";

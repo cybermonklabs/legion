@@ -1,8 +1,8 @@
 import type {
   Actor,
-  DecisionEntry as OldDecisionEntry,
   DisplayTree,
   IndexOwed,
+  DecisionEntry as OldDecisionEntry,
   ReferenceTarget,
 } from "@legion/contracts";
 import { referenceSpans } from "@legion/contracts/reference-spans";
@@ -69,7 +69,6 @@ const NODE_PAGE_MAX = 200;
 
 export const NODE_ADDRESSES_MAX = 200;
 
-/** What a read of nodes by their addresses sends beside the addresses. */
 export const BY_ADDRESS = { include: ["made_by"], limit: NODE_ADDRESSES_MAX } as const;
 
 export const decisionsOf = (issue: string, view: "spec-marks" | undefined) => ({
@@ -164,7 +163,6 @@ function compareDecisions(left: ListedDecision, right: ListedDecision): number {
   );
 }
 
-/** The open questions first, then what was decided, each oldest first. */
 export function issueDecisionsOf(pages: readonly NodePage[]): IssueDecisions {
   return {
     entries: pages

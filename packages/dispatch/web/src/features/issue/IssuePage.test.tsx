@@ -43,6 +43,7 @@ import { pickIn, pickRepo } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
+import { citedNodesHandler } from "../../__tests__/listed-nodes";
 import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
@@ -1845,7 +1846,7 @@ test.each([
           verification_artifact_id: verification.id,
         } satisfies IssueCheckResults);
       }),
-      http.get("/api/v1/reference-targets", () => Response.json({ targets: [] }))
+      citedNodesHandler(() => ({ kind: "block", state: "gone" }))
     );
     const client = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
     client.setQueryData(legionIssueQuery(issue.key).queryKey, {
@@ -1939,7 +1940,7 @@ test("IssuePage opens the Activity tab with the t v chord", async () => {
   }
 });
 
-const NO_DECISIONS = { entries: [], };
+const NO_DECISIONS = { entries: [] };
 
 const writtenIssue = {
   ...issue,

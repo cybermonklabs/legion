@@ -1,15 +1,9 @@
 /** @stack real the rows draw what the server stored and indexed - a document's blocks, the
  *  decisions read, a result, the one batched read of names - on the new page the reader's stored
  *  preference turns on */
-import {
-  type Actor,
-  DisplayTreeSchema,
-  type IssueCoverage,
-  type IssueDecisions,
-  type ReferenceTargets,
-} from "@legion/contracts";
+import { type Actor, DisplayTreeSchema, type IssueCoverage } from "@legion/contracts";
 import type { APIResponse, Locator, Page, Route } from "@playwright/test";
-
+import type { NodePage } from "../web/src/api/node-list";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { chipWords } from "../web/src/features/issue-page/node-row-chip";
 import {
@@ -62,6 +56,7 @@ import {
 } from "./issue-page-g";
 import { pressChord } from "./keyboard";
 import { answerTo } from "./keyed-writes";
+import { asksForCitedNodes, asksForDecisions, citedNodesAsked } from "./node-list-reads";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
@@ -411,13 +406,13 @@ test("a decision's chip naming a deleted comment stays inside its row at 360 px,
   await phase(browser, seedDeletedComment, async (page, seeded) => {
     const decision = blockNodeId(seeded.specSlug, seeded.tiedOlder);
     await page.route(
-      new RegExp(`/api/v1/issues/${seeded.key}/decisions(?:\\?|$)`, "u"),
+      (read) => asksForDecisions(read, seeded.key),
       async (route) => {
         const response = await route.fetch();
-        const read = (await response.json()) as IssueDecisions;
-        const tied = (read.entries ?? []).find(
-          (entry) => entry.document?.block_id === seeded.tiedOlder
-        );
+        const read = (await response.json()) as NodePage;
+        const tied = read.items.find(
+          ({ document }) => document?.block_id === seeded.tiedOlder
+        )?.decision;
         const link = tied?.shaped?.[0];
         if (tied === undefined || link === undefined) {
           throw new Error(`the decisions read answers no shaped link of ${seeded.tiedOlder}`);
@@ -936,7 +931,7 @@ test("a row's Reply and Answer set the page's writer, and a decision asked to ch
 
 // SLOW(>=2s): every node kind seeded, a coverage response read without trees, and the names
 // If this test fails because it is brittle, delete it.
-test("a row drawn from its fallback parse keeps its body container when reference-targets supplies its tree", async ({
+test("a row drawn from its fallback parse keeps its body container when the read of cited nodes supplies its tree", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -960,12 +955,11 @@ test("a row drawn from its fallback parse keeps its body container when referenc
       await route.continue({ headers });
     });
     const coverageResponse = answerTo(page, "GET", coveragePath);
-    const targetsPath = "/api/v1/reference-targets";
     const release = Promise.withResolvers<void>();
     const targets = Promise.withResolvers<{ response: APIResponse; route: Route }>();
     const issueReference = buildDispatchReference({ key: seeded.key, kind: "issue" });
-    await page.route(`**${targetsPath}?**`, async (route) => {
-      const refs = new URL(route.request().url()).searchParams.getAll("ref");
+    await page.route(asksForCitedNodes, async (route) => {
+      const refs = citedNodesAsked(route.request().url());
       if (!refs.includes(reference)) return route.continue();
       const response = await route.fetch();
       if (refs.includes(issueReference)) targets.resolve({ response, route });
@@ -990,11 +984,11 @@ test("a row drawn from its fallback parse keeps its body container when referenc
       const { response, route } = await targets.promise;
       expect(route.request().headers()["dispatch-trees"]).toBe("1");
       expect(response.status()).toBe(200);
-      const answered = (await response.json()) as ReferenceTargets;
-      const supplied = (answered.targets ?? []).filter((target) => target.ref === reference);
-      expect(supplied, "the held response did not contain the seeded target").toHaveLength(1);
-      expect(supplied[0]?.gone).toBe(false);
-      const serverTree = DisplayTreeSchema.parse(supplied[0]?.text_tree);
+      const answered = (await response.json()) as NodePage;
+      const supplied = answered.items.filter((node) => node.ref === reference);
+      expect(supplied, "the held response did not contain the seeded node").toHaveLength(1);
+      expect(supplied[0]?.state).not.toBe("gone");
+      const serverTree = DisplayTreeSchema.parse(supplied[0]?.block?.text_tree);
       expect(wordsOf(serverTree)).toContain("The measured rows are in");
       expect(wordsOf(serverTree)).toContain("One row per node, and one edge per row.");
 

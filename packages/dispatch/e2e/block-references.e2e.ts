@@ -14,6 +14,7 @@ import {
   latestVersion,
 } from "./api";
 import { blockId } from "./editor";
+import { citedNodesAsked } from "./node-list-reads";
 import { expect, type Locator, type Page, test } from "./test";
 
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
@@ -50,11 +51,8 @@ test("the Plan view names a current block and a pinned version in one read", asy
     content: `:::plan_task{#ship serves="${live} ${pin}"}\nShip the release.\n:::\n`,
   });
   const names = page.waitForResponse((response) => {
-    const url = new URL(response.url());
-    const refs = url.searchParams.getAll("ref");
-    return (
-      url.pathname === "/api/v1/reference-targets" && refs.includes(live) && refs.includes(pin)
-    );
+    const refs = citedNodesAsked(response.url());
+    return refs.includes(live) && refs.includes(pin);
   });
   await page.goto(`/issues/${issue.key}/plan`);
   const serves = page.getByTestId("plan-task-serves");

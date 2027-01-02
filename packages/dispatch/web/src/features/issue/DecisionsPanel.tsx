@@ -1,8 +1,8 @@
-import type { DecisionEntry } from "../../api/node-list";
 import type { Artifact, DisplayTree } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
+import type { DecisionEntry } from "../../api/node-list";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { decisionUnsureAccent } from "../../theme/classes";

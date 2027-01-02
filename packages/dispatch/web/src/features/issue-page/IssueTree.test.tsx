@@ -1,6 +1,14 @@
-import type { IssueDecisions } from "../../api/node-list";
 import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { type Artifact, type Comment, type Decision, type DisplayTree, ID_AMBIGUOUS, type IDCandidate, type IssueDetails, type MessageRead } from "@legion/contracts";
+import {
+  type Artifact,
+  type Comment,
+  type Decision,
+  type DisplayTree,
+  ID_AMBIGUOUS,
+  type IDCandidate,
+  type IssueDetails,
+  type MessageRead,
+} from "@legion/contracts";
 import { armListTabExit } from "@legion/proof-editor/list-tab-exit";
 import { bindRemoteMarks } from "@legion/proof-editor/roots";
 import {
@@ -33,7 +41,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
@@ -47,6 +54,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { primarySpec } from "../../api/issue-cache";
+import type { IssueDecisions } from "../../api/node-list";
 import {
   issueAsksQuery,
   issueCoverageQuery,
