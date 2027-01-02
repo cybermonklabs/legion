@@ -820,7 +820,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				return fail("start through its authenticated launcher", errors.Join(runtime.ErrTaskPreparation, runtime.ErrTaskPodHeld, err))
 			}
 		}
-		stopErr := r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)
+		stopErr := r.stopIssuedChild(ctx, spec.Claim, pod.Name, string(pod.UID), spec.Generation, err)
 		var refused launcherconn.StartRefusal
 		refusedStart := errors.As(err, &refused)
 		noProcess := errors.Is(err, runtime.ErrNoProcessStarted)
@@ -1152,7 +1152,7 @@ func (r *Runtime) awaitingPodRound(l *launch, pod *corev1.Pod, missing string) e
 	})
 }
 
-func (r *Runtime) stopIssuedChild(ctx context.Context, token claim.Token, podUID string, generation uint64, startErr error) error {
+func (r *Runtime) stopIssuedChild(ctx context.Context, token claim.Token, name, podUID string, generation uint64, startErr error) error {
 	var refused launcherconn.StartRefusal
 	if errors.As(startErr, &refused) {
 		return nil
@@ -1170,7 +1170,8 @@ func (r *Runtime) stopIssuedChild(ctx context.Context, token claim.Token, podUID
 			}
 		}()
 	}
-	if err := r.launchers.StopAwaiting(awaiting, stopping, token, podUID, r.stopFrame(generation)); err != nil {
+	ended := func(context.Context) bool { return r.podEnded(name, podUID) }
+	if err := r.stopUnlessEnded(awaiting, stopping, token, podUID, r.stopFrame(generation), ended); err != nil {
 		return fmt.Errorf("stop generation %d, which its unanswered Start may have begun: %w", generation, err)
 	}
 	return nil
@@ -1194,7 +1195,7 @@ func (r *Runtime) retryIssuedStop(token claim.Token, name, uid string, generatio
 		}
 		stop := r.stopFrame(generation)
 		stop.ID += "-" + uuid.NewString()
-		return r.launchers.Stop(stopping, token, uid, stop)
+		return r.stopUnlessEnded(stopping, stopping, token, uid, stop, func(context.Context) bool { return r.podEnded(name, uid) })
 	}
 }
 
