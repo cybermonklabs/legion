@@ -211,10 +211,12 @@ func TestCIWaitKeepsTheSlotOfAWaitWhoseCreateGotNoAnswer(t *testing.T) {
 // caller's limit, and leaves nothing to check again.
 func TestCIWaitHoldsNoSlotForAWaitWhoseCreateNATSDenied(t *testing.T) {
 	t.Parallel()
-	server, adminURL, deniedURL, _, _ := grantedHub(t)
-	publisher := setupPublishTestClientOn(t, adminURL)
+	denied := testnats.ListenerGrant(t, "ci-wait-slot-denied")
+	denied.Publish.Deny = append(denied.Publish.Deny, "$JS.API.CONSUMER.CREATE."+bus.Stream+".>")
+	server := testnats.StartGranted(t, testnats.GrantedUser{User: "denied", Password: "denied", Grant: denied})
+	publisher := setupPublishTestClientOn(t, server.AdminURL)
 	publishCIWaitFixture(t, publisher, ciWaitLimitSubject(42), "example/repo", 42, ciWaitLimitHead)
-	client, err := bus.Connect([]string{deniedURL}, heldClient(t, bus.WithReplicas(1))...)
+	client, err := bus.Connect([]string{asUser(t, server.URL(), "denied")}, heldClient(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatal(err)
 	}
