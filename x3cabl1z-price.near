@@ -1,0 +1,7 @@
+file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
+file price-plans.py 4065487a5b0053031d19d3b7af8177a41f97a566aa21c5e4fc82738364aef20d
+file c113-new-words-documents.sql fe22f072758ea51db9935221d2efff1ee365d33620c70aa578f5be1d48af0a27
+file c113-base-words-documents.sql ad5d4722b70fd65841ac3a6dd7c5bdc80903205435a41657b7ab1058678b45ba
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script server187.py is is=18.7 db=z_own_ends
+step script price-plans.py price db=z_own_ends head=c113- limit=300 run=yes
