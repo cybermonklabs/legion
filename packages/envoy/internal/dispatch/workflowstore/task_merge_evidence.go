@@ -904,13 +904,28 @@ func (w *TaskWorkflow) mergeEvidenceChecks(source PlanTask, contributors map[str
 	return checks
 }
 
+func (w *TaskWorkflow) sourceMergeChecks(task PlanTask, source *TaskAttempt) []PlanTask {
+	var repo string
+	var number int
+	if source.Report != nil {
+		pull := ResultPullRequest(source)
+		if pull == nil || w.MergeProducer(pull.Repository, pull.Number) != source {
+			return nil
+		}
+		repo, number = pull.Repository, pull.Number
+	} else if launch := source.LatestLaunch(); launch != nil && launch.Placement != nil {
+		repo, number = launch.Placement.Repository, launch.Placement.PullRequest
+	}
+	return w.mergeEvidenceChecks(task, w.MergeContributors(source), repo, number)
+}
+
 func (w *TaskWorkflow) contributionNamed(tasks map[string]*TaskAttempt, slug string) bool {
 	task := w.PlanTask(slug)
 	return task != nil && tasks[task.TaskKey()] != nil
 }
 
 func (w *TaskWorkflow) pendingMergeChecks(task PlanTask, source *TaskAttempt) []PlanTask {
-	checks := slices.Concat(w.MergePlanChecks(task), w.recordedMergeChecks(task, source))
+	checks := slices.Concat(w.MergePlanChecks(task), w.sourceMergeChecks(task, source))
 	pull := w.ReportedPull(source)
 	var contributors map[string]*TaskAttempt
 	return slices.DeleteFunc(checks, func(check PlanTask) bool {

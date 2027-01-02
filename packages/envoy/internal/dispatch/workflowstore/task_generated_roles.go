@@ -434,31 +434,6 @@ func (w *TaskWorkflow) MergeContributors(source *TaskAttempt) map[string]*TaskAt
 	return contributors
 }
 
-func (w *TaskWorkflow) recordedMergeChecks(task PlanTask, result *TaskAttempt) []PlanTask {
-	if result == nil {
-		return nil
-	}
-	pull := ResultPullRequest(result)
-	if pull == nil || w.MergeProducer(pull.Repository, pull.Number) != result {
-		return nil
-	}
-	return w.contributedMergeChecks(task, result, pull.Repository, pull.Number)
-}
-
-func (w *TaskWorkflow) runningMergeChecks(task PlanTask, attempt *TaskAttempt) []PlanTask {
-	var repo string
-	var number int
-	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil {
-		repo, number = launch.Placement.Repository, launch.Placement.PullRequest
-	}
-	return w.contributedMergeChecks(task, attempt, repo, number)
-}
-
-func (w *TaskWorkflow) contributedMergeChecks(task PlanTask, attempt *TaskAttempt, repo string, number int) []PlanTask {
-	checks := w.mergeEvidenceChecks(task, w.MergeContributors(attempt), repo, number)
-	return slices.DeleteFunc(checks, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() })
-}
-
 func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) bool {
 	if source.Report != nil && w.HasJoinedApproval(pull, source.Report.ID) && !slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) {
 		return true

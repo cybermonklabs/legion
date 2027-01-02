@@ -560,20 +560,14 @@ func (w *TaskWorkflow) ValidateRecordedMergeWaits() error {
 		if !w.EffectiveSeparatelyMerges(task) || slot == nil || slot.Cancelled || slot.DeliveryReady != nil && *slot.DeliveryReady {
 			continue
 		}
-		result := w.TaskResultAttempt(slot)
-		if result != nil && result.Delivered {
+		source := w.TaskResultAttempt(slot)
+		if source != nil && source.Delivered {
 			continue
 		}
-		var checks []PlanTask
-		switch {
-		case result == nil || !w.holdsRecordedInputs(result):
-			checks = w.contributedMergeChecks(task, w.plannedMergeSource(task), "", 0)
-		case result.Report != nil:
-			checks = w.recordedMergeChecks(task, result)
-		default:
-			checks = w.runningMergeChecks(task, result)
+		if source == nil || !w.holdsRecordedInputs(source) {
+			source = w.plannedMergeSource(task)
 		}
-		if len(checks) != 0 {
+		if checks := w.sourceMergeChecks(task, source); len(checks) != 0 {
 			recorded[task.ID] = checks
 		}
 	}
