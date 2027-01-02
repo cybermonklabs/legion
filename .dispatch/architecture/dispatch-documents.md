@@ -10,6 +10,7 @@ depends_on:
   dispatch-docs: build
   dispatch-doctext: build
   dispatch-duty: build
+  dispatch-editor-engine: build
   dispatch-graph: build
   dispatch-issues: build
   dispatch-lib: build
