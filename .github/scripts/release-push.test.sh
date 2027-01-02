@@ -201,6 +201,7 @@ echo "Case 11, add-asset: one new asset on a published release, never over one i
 # draft, and keeps every call of every add-asset case in add_asset_calls, which no call may
 # carry --clobber in.
 add_asset_calls=''
+mkdir "$work/add-asset-tmp"
 add_asset_run() {
   local state=$1 fail=$2
   shift 2
@@ -209,7 +210,7 @@ add_asset_run() {
   set +e
   out=$(cd "$work" && GITHUB_REPOSITORY=example/repo GH_TEST_DIR="$work" GH_TEST_RELEASE="$state" \
     GH_TEST_FAIL="$fail" GH_TEST_ASSETS="${held_assets:-}" GH_TEST_DRAFT="${draft_field:-}" \
-    PATH="$work/bin:$PATH" "$release_push" add-asset "$@" 2>&1)
+    TMPDIR="$work/add-asset-tmp" PATH="$work/bin:$PATH" "$release_push" add-asset "$@" 2>&1)
   rc=$?
   set -e
   calls=$(<"$work/calls")
@@ -262,6 +263,7 @@ add_asset_run published "" pkg-v1.0.1 grant.json other.json
 check "two assets: exits 2, calling no gh" "$(is "$rc|$calls" "2|")"
 check "no add-asset case above passed --clobber to gh, and they did upload" \
   "$(is "$(contains "$add_asset_calls" '\[--clobber\]')|$(contains "$add_asset_calls" '^\[release\]\[upload\]')" 'false|true')"
+check "no add-asset case above left anything in TMPDIR" "$(is "$(find "$work/add-asset-tmp" -mindepth 1)" '')"
 
 echo "Case 11c: aws-provider-decision decides from the AWS provider's own release: build, nothing, refuse or finish"
 # A bare origin and two clones, as the tag cases have them. The provider's tag is pushed from clone
@@ -274,7 +276,7 @@ echo "Case 11c: aws-provider-decision decides from the AWS provider's own releas
 # name it holds without --clobber as gh 2.98.0 does. $APD_FAIL=read fails the lookup as a 502.
 # gh-read.sh's read of the rate_limit route is answered with both budgets whole.
 apd="$work/apd"
-mkdir -p "$apd/bin"
+mkdir -p "$apd/bin" "$apd/tmp"
 cat > "$apd/bin/gh" <<'GH'
 #!/usr/bin/env bash
 if [ "$1 $2" = "api rate_limit" ]; then
@@ -359,7 +361,7 @@ apd_run() {
   : > "$apd/calls"
   set +e
   out=$(cd "$apd/repo/a" && env GITHUB_SHA="$sha" GITHUB_REPOSITORY=example/repo APD_DIR="$apd" \
-    APD_FAIL="${apd_fail:-}" PATH="$apd/bin:$PATH" "$release_push" aws-provider-decision "$@" 2>"$apd/err")
+    APD_FAIL="${apd_fail:-}" TMPDIR="$apd/tmp" PATH="$apd/bin:$PATH" "$release_push" aws-provider-decision "$@" 2>"$apd/err")
   rc=$?
   set -e
   err=$(<"$apd/err")
@@ -486,6 +488,7 @@ check "a \$GITHUB_SHA that is not 40 lower-case hex: refused" \
 apd_run "$y" "$apd_tag" "$apd_identity" "$apd_record"
 check "no file: refused naming what is needed" \
   "$(is "$rc|$out|$(contains "$err" 'a tag, a source identity, a record and at least one file are needed')" "1||true")"
+check "no aws-provider-decision case above left anything in TMPDIR" "$(is "$(find "$apd/tmp" -mindepth 1)" '')"
 
 echo
 echo "Case: check-built accepts a build of the Claude Envoy plugin and refuses what no build holds, writing nothing"

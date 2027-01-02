@@ -1057,7 +1057,7 @@ provider_go=$'      - uses: actions/setup-go@'"$SHA"$'\n'
 refuses "$PROVIDER" provider-build-write $'      contents: read\n' $'      contents: write\n' \
   "job 'prepare' runs dependency code (.*), but holds 'contents: write'" 2
 refuses "$PROVIDER" provider-build-secret "$provider_go" "$provider_go"$'        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n' \
-  "job 'prepare' runs dependency code (.*), but its text names secrets.DEPLOY_KEY"
+  "job 'prepare' names secrets.DEPLOY_KEY at step 'actions/setup-go@$SHA' env.DEPLOY_KEY; no release job holds a secret but GITHUB_TOKEN$"
 refuses "$PROVIDER" provider-no-tripwire "$provider_tripwire" '' \
   "job 'prepare' runs dependency code (.*), so its last step must be the tripwire" 2
 refuses "$PROVIDER" provider-tripwire-if "$provider_tripwire" $'      - if: always()\n        run: .github/scripts/release-push.sh no-credential\n' \
@@ -1072,18 +1072,14 @@ image_permissions=$'    permissions:\n      contents: read\n'
 refuses "$RELEASE" image-caller-inherit "$image_build" "$image_build"$'    secrets: inherit\n' \
   "job 'envoy_image_build' must not set secrets"
 check "image-caller-inherit: names every secret handed to the called job, at the caller's secrets line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    secrets: inherit$'): job 'envoy_image_build / image' runs dependency code (step 'Build the Listener archive' runs 'go'), but its caller's 'secrets: inherit' hands it every secret; a build job holds no secret but GITHUB_TOKEN$")"
-check "image-caller-inherit: names the deploy key among them" \
-  "$(contains "$out" "^::error::$RELEASE:[0-9]*: job 'envoy_image_build / image' is handed every secret, secrets.DEPLOY_KEY among them, by its caller's 'secrets: inherit'")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    secrets: inherit$'): job 'envoy_image_build / image' is handed every secret by its caller's 'secrets: inherit'; no release job holds a secret but GITHUB_TOKEN$")"
 refuses "$RELEASE" image-caller-secret "$image_test" "$image_test"$'    secrets:\n      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}\n' \
   "job 'envoy_image_test' must not set secrets"
 check "image-caller-secret: names the secret the caller passes, at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      NPM_TOKEN:'): job 'envoy_image_test / image' runs dependency code (.*), but its caller's secrets.NPM_TOKEN names secrets.NPM_TOKEN; a build job holds no secret but GITHUB_TOKEN$")"
-refuses "$RELEASE" image-caller-deploy-key "$image_test" "$image_test"$'    secrets:\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n' \
-  "job 'envoy_image_test / image' names secrets.DEPLOY_KEY at its caller's secrets.DEPLOY_KEY; no job may hold the deploy key$"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      NPM_TOKEN:'): job 'envoy_image_test / image' names secrets.NPM_TOKEN at its caller's secrets.NPM_TOKEN; no release job holds a secret but GITHUB_TOKEN$")"
 refuses "$RELEASE" image-caller-with-secret "$image_build"$'    with:\n      commit: ${{ needs.image_source.outputs.commit }}\n' \
   "$image_build"$'    with:\n      commit: ${{ secrets.NPM_TOKEN }}\n' \
-  "job 'envoy_image_build / image' runs dependency code (.*), but its caller's with.commit names secrets.NPM_TOKEN; a build job holds no secret but GITHUB_TOKEN$"
+  "job 'envoy_image_build / image' names secrets.NPM_TOKEN at its caller's with.commit; no release job holds a secret but GITHUB_TOKEN$"
 refuses "$RELEASE" image-caller-packages "$image_build" "${image_build/permissions: \*read_only/permissions:
       contents: read
       packages: write}" \
@@ -1098,7 +1094,7 @@ check "image-called-no-tripwire: names the job under each caller" \
   "$(contains "$out" "^::error::$IMAGE:[0-9]*: job 'envoy_image_test / image' runs dependency code (.*), so its last step must be the tripwire")"
 refuses "$IMAGE" image-called-secret $'        run: go build ./cmd/listener\n' \
   $'        env:\n          TOKEN: ${{ secrets.NPM_TOKEN }}\n        run: go build ./cmd/listener\n' \
-  "job 'envoy_image_build / image' runs dependency code (.*), but its text names secrets.NPM_TOKEN"
+  "job 'envoy_image_build / image' names secrets.NPM_TOKEN at step 'Build the Listener archive' env.TOKEN; no release job holds a secret but GITHUB_TOKEN$"
 
 root=$(fixture image-called-scope-from-caller)
 mutate "$root/$RELEASE" "$image_build" "${image_build/permissions: \*read_only/permissions:
@@ -1458,7 +1454,7 @@ mutate "$root/$RELEASE" $'          persist-credentials: false\n' $'          pe
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the site at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'ssh-key:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'actions/checkout@$SHA' with.ssh-key; no job may hold the deploy key\$")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'ssh-key:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'actions/checkout@$SHA' with.ssh-key; no release job holds a secret but GITHUB_TOKEN\$")"
 
 echo "case: the deploy key in a job-level env"
 root=$(fixture job-env-key)
@@ -1474,28 +1470,26 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the step" "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Create GitHub release' env.DEPLOY_KEY;")"
 
-echo "case: the deploy key under another env key"
-root=$(fixture other-env-key)
-mutate "$root/$RELEASE" $'          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          TAG:' $'          OTHER_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG:' 1
+echo "case: a step of the Listener's job 'publish' holds the deploy key"
+root=$(fixture listener-step-key)
+mutate "$root/$LISTENER" $'      - name: Publish the archives\n' \
+  $'      - name: Hold the key\n        if: steps.source.outcome == \'success\' && steps.source.outputs.current == \'true\'\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n        run: echo held\n      - name: Publish the archives\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the key" "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Create GitHub release' env.OTHER_KEY;")"
+check "names the key in that step, at its line" \
+  "$(contains "$out" "^::error::$LISTENER:$(line_of "$root/$LISTENER" '^          DEPLOY_KEY:'): job 'publish' names secrets.DEPLOY_KEY at step 'Hold the key' env.DEPLOY_KEY; no release job holds a secret but GITHUB_TOKEN$")"
+check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
 
-echo "case: a step that holds the deploy key is refused, whatever it runs"
-# shellcheck disable=SC2016 # the step's own shell expands these variables, not this one
-for held in \
-  'release-push="$GITHUB_WORKSPACE/.github/scripts/release-push.sh" add-asset "$TAG" asset.tgz' \
-  'raw-push=git push --force "git@github.com:$GITHUB_REPOSITORY.git" "HEAD:refs/heads/some-branch"' \
-  'echo=echo "::warning::the release needs inspection"'; do
-  root=$(fixture "listener-key-${held%%=*}")
-  mutate "$root/$LISTENER" $'      - name: Publish the archives\n' \
-    $'      - name: Hold the key\n        if: steps.source.outcome == \'success\' && steps.source.outputs.current == \'true\'\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n        run: |\n          '"${held#*=}"$'\n      - name: Publish the archives\n'
-  run_check "$root"
-  check "${held%%=*}: exits 1" "$(is "$status" 1)"
-  check "${held%%=*}: names the key in that step, at its line" \
-    "$(contains "$out" "^::error::$LISTENER:$(line_of "$root/$LISTENER" '^          DEPLOY_KEY:'): job 'publish' names secrets.DEPLOY_KEY at step 'Hold the key' env.DEPLOY_KEY; no job may hold the deploy key$")"
-  check "${held%%=*}: reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
-done
+echo "case: a publish job holding another secret and the whole secrets context"
+root=$(fixture publish-other-secrets)
+mutate "$root/$RELEASE" $'          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          TAG:' $'          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}\n          ALL: ${{ toJSON(secrets) }}\n          TAG:' 1
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the secret at its line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'NPM_TOKEN:'): job 'pi_envoy_publish' names secrets.NPM_TOKEN at step 'Create GitHub release' env.NPM_TOKEN; no release job holds a secret but GITHUB_TOKEN$")"
+check "names the whole secrets context" \
+  "$(contains "$out" "job 'pi_envoy_publish' names \${{ toJSON(secrets) }} at step 'Create GitHub release' env.ALL; no release job holds a secret but GITHUB_TOKEN$")"
+check "reports those two problems only" "$(contains "$out" '^2 release credential problem(s)$')"
 
 echo "case: the deploy key named by index, secrets['DEPLOY_KEY']"
 root=$(fixture deploy-key-index-syntax)
@@ -1503,8 +1497,8 @@ mutate "$root/$RELEASE" $'        run: bun install --frozen-lockfile\n' $'      
 add_publish_step "$root" $'      - name: Create GitHub release\n        env:\n          KEY: ${{ secrets["DEPLOY_KEY"] }}\n        run: .github/scripts/release-push.sh release "$TAG" "Pi Envoy v1" "tarball/$FILE"\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the build job's text" "$(contains "$out" "job 'pi_envoy_build' runs dependency code (.*), but its text names .*DEPLOY_KEY")"
-check "names the step of the credentialed job" "$(contains "$out" "job 'pi_envoy_publish' names .*DEPLOY_KEY at step 'Create GitHub release' env.KEY")"
+check "names the step of the build job" "$(contains "$out" "job 'pi_envoy_build' names secrets\['DEPLOY_KEY'\] at step .* env.KEY;")"
+check "names the step of the credentialed job" "$(contains "$out" "job 'pi_envoy_publish' names secrets\[\"DEPLOY_KEY\"\] at step 'Create GitHub release' env.KEY;")"
 
 echo "case: a build job holding id-token: write"
 root=$(fixture build-id-token)
@@ -1529,13 +1523,6 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the scope at the permissions line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    permissions:$'): job 'pi_envoy_build' runs dependency code (step './.github/actions/setup-bun' uses './.github/actions/setup-bun'), but holds 'packages: write'")"
-
-echo "case: a build job naming the deploy key"
-root=$(fixture build-deploy-key)
-mutate "$root/$RELEASE" $'        run: bun install --frozen-lockfile\n' $'        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n        run: bun install --frozen-lockfile\n' 1
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the text" "$(contains "$out" "job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.DEPLOY_KEY")"
 
 echo "case: a build job with no permissions block under a workflow granting contents: write"
 root=$(fixture build-inherits-write)
@@ -1673,13 +1660,6 @@ run_check "$root"
 check "rejects the additional Listener secret" "$(is "$status" 1)"
 check "names the Listener call's secret restriction" "$(contains "$out" "job 'envoy_publish' must pass no release secrets to this signer")"
 
-echo "case: the Listener publisher declares the deploy key"
-root=$(fixture listener-declared-key)
-mutate "$root/$LISTENER" $'  workflow_call:\n' $'  workflow_call:\n    secrets:\n      DEPLOY_KEY:\n        required: true\n'
-run_check "$root"
-check "rejects the Listener secret declaration" "$(is "$status" 1)"
-check "names the Listener signer's secret restriction" "$(contains "$out" "the Listener must not declare release secrets")"
-
 echo "case: the called Listener workflow has no artifact-read allowance"
 root=$(fixture listener-no-artifact-read)
 mutate "$root/$RELEASE" "$listener_uses"$'    permissions:\n      actions: read\n' \
@@ -1697,13 +1677,15 @@ check "rejects an unrelated worker secret" "$(is "$status" 1)"
 check "names the worker call's secret restriction" "$(contains "$out" "job 'publish' must pass no release secrets to this signer")"
 check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
 
-echo "case: the worker publisher declares an unrelated release secret"
-root=$(fixture worker-declared-secret)
-mutate "$root/.github/workflows/worker-image.yaml" $'  workflow_call:\n' \
-  $'  workflow_call:\n    secrets:\n      PUBLISH_TOKEN:\n        required: true\n'
-run_check "$root"
-check "rejects the worker secret declaration" "$(is "$status" 1)"
-check "names the worker signer's secret restriction" "$(contains "$out" "the worker must not declare release secrets")"
+echo "case: a signer declares a release secret"
+for signer in "$LISTENER" "$INFRA" "$WORKER"; do
+  root=$(fixture "declared-secret-${signer##*/}")
+  mutate "$root/$signer" $'  workflow_call:\n' $'  workflow_call:\n    secrets:\n      PUBLISH_TOKEN:\n        required: true\n'
+  run_check "$root"
+  check "$signer: exits 1" "$(is "$status" 1)"
+  check "$signer: names the declaration" "$(contains "$out" "^::error::$signer:[0-9]*: a signer must not declare release secrets$")"
+  check "$signer: reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
+done
 
 echo "case: another workflow calls the production signer"
 root=$(fixture signer-other-caller)
@@ -1909,10 +1891,10 @@ mutate "$root/$RELEASE" $'        run: bun install --frozen-lockfile\n' $'      
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the secret at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'NPM_TOKEN:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.NPM_TOKEN; a build job holds no secret but GITHUB_TOKEN")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'NPM_TOKEN:'): job 'pi_envoy_build' names secrets.NPM_TOKEN at step .* env.NPM_TOKEN; no release job holds a secret but GITHUB_TOKEN$")"
 check "names the whole secrets context" \
-  "$(contains "$out" "job 'pi_envoy_build' runs dependency code (.*), but its text names \${{ toJSON(secrets) }}; a build job holds no secret but GITHUB_TOKEN")"
-check "the same step's secrets.GITHUB_TOKEN, which a build job may hold, is not named" \
+  "$(contains "$out" "job 'pi_envoy_build' names \${{ toJSON(secrets) }} at step .* env.ALL; no release job holds a secret but GITHUB_TOKEN$")"
+check "the same step's secrets.GITHUB_TOKEN, which a job may hold, is not named" \
   "$(is "$(contains "$out" "names secrets.GITHUB_TOKEN")" false)"
 
 echo "case: a credentialed publisher runs a release helper by its workspace path"
@@ -1976,7 +1958,7 @@ runs:
         "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve legion-v1.2.3
 YAML
 mutate "$root/$RELEASE" $'      - run: echo hello\n' \
-  $'      - uses: ./.github/actions/reserve-release\n        with:\n          token: ${{ secrets.PUBLISH_TOKEN }}\n'
+  $'      - uses: ./.github/actions/reserve-release\n        with:\n          token: ${{ secrets.GITHUB_TOKEN }}\n'
 run_check "$root"
 check "an action that runs only a workspace-anchored release helper passes" "$(is "$status" 0)"
 
@@ -1984,15 +1966,13 @@ mutate "$action_file" $'        "$GITHUB_WORKSPACE/.github/scripts/release-creat
   $'        cd packages/other && .github/scripts/release-create.sh --reserve legion-v1.2.3\n'
 run_check "$root"
 check "a composite action that runs an unanchored release helper exits 1" "$(is "$status" 1)"
-check "names the action's command and the secret passed to it" \
-  "$(contains "$out" "whose step 'Reserve a tag' runs '.github/scripts/release-create.sh'), but its text names secrets.PUBLISH_TOKEN")"
+check "names the action's command and requires the tripwire" \
+  "$(contains "$out" "job 'changes' runs dependency code .*whose step 'Reserve a tag' runs '.github/scripts/release-create.sh'), so its last step must be the tripwire")"
 
 mutate "$action_file" 'cd packages/other && .github/scripts/release-create.sh --reserve legion-v1.2.3' \
   'bun install --frozen-lockfile'
 run_check "$root"
 check "a composite action that runs Bun exits 1" "$(is "$status" 1)"
-check "names the action's command and the secret passed to it" \
-  "$(contains "$out" "whose step 'Reserve a tag' runs 'bun'), but its text names secrets.PUBLISH_TOKEN")"
 check "requires the tripwire when the composite action runs dependency code" \
   "$(contains "$out" "job 'changes' runs dependency code .*whose step 'Reserve a tag' runs 'bun'.*its last step must be the tripwire")"
 
@@ -2015,11 +1995,11 @@ check "names the dependency action contained in the wrapper" \
 
 root=$(fixture missing-composite-action)
 mutate "$root/$RELEASE" $'      - run: echo hello\n' \
-  $'      - uses: ./.github/actions/fetch-release\n        with:\n          token: ${{ secrets.PUBLISH_TOKEN }}\n'
+  $'      - uses: ./.github/actions/fetch-release\n'
 run_check "$root"
 check "an unreadable local action exits 1" "$(is "$status" 1)"
-check "names the unreadable action and the secret passed to it" \
-  "$(contains "$out" "which has no action.yml in the checkout for this check to read), but its text names secrets.PUBLISH_TOKEN")"
+check "names the unreadable action and requires the tripwire" \
+  "$(contains "$out" "which has no action.yml in the checkout for this check to read), so its last step must be the tripwire")"
 
 echo "case: one walk reads each local composite action once, through a diamond 13 deep and a cycle"
 record_reads() {
@@ -2197,7 +2177,7 @@ mutate "$root/$RELEASE" $'        run: bun install --frozen-lockfile\n' \
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the secret at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'PUBLISH_TOKEN:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.PUBLISH_TOKEN; a build job holds no secret but GITHUB_TOKEN")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'PUBLISH_TOKEN:'): job 'pi_envoy_build' names secrets.PUBLISH_TOKEN at step 'Build, check and pack the plugin' env.PUBLISH_TOKEN; no release job holds a secret but GITHUB_TOKEN$")"
 
 echo "case: docker run in a credentialed job (docker buildx imagetools, docker login and docker buildx version stay allowed)"
 root=$(fixture docker-run)
@@ -2225,13 +2205,13 @@ mutate "$root/$RELEASE" $'permissions: {}\njobs:\n' $'permissions: {}\nenv:\n  D
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the workflow's env for the build job at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_build' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY; no release job holds a secret but GITHUB_TOKEN$")"
 check "names the workflow's env for a credentialed job at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY; no job may hold the deploy key\$")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY; no release job holds a secret but GITHUB_TOKEN\$")"
 check "names the workflow's env for the other credentialed job too" \
   "$(contains "$out" "job 'pi_legion_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY;")"
-check "the plain job, credentialed through the workflow's env, must set cache-mode: none" \
-  "$(contains "$out" "job 'changes' holds a credential, so it must set 'cache-mode: none'")"
+check "names the workflow's env for a job with no write scope and no dependency code" \
+  "$(contains "$out" "job 'changes' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY;")"
 
 echo "case: a workflow-level defaults.run.shell that is an interpreter"
 root=$(fixture workflow-shell-python)
@@ -2264,12 +2244,10 @@ mutate "$root/$RELEASE" $'          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n     
 mutate "$root/$RELEASE" $'          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          TAG:' $'          deploy_key: ${{ secrets.DEPLOY_KEY }}\n          TAG:'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "the plain job is credentialed: names the site at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'secrets.deploy_key }}$'): job 'changes' names secrets.DEPLOY_KEY at step 2 env.KEY; no job may hold the deploy key$")"
-check "the plain job is credentialed: wants cache-mode: none" \
-  "$(contains "$out" "job 'changes' holds a credential, so it must set 'cache-mode: none' to restore no cache (it is not set)")"
+check "a job with no write scope and no dependency code: names the site at its line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'secrets.deploy_key }}$'): job 'changes' names secrets.deploy_key at step 2 env.KEY; no release job holds a secret but GITHUB_TOKEN$")"
 check "names the value in another casing, under DEPLOY_KEY of a step" \
-  "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Create GitHub release' env.DEPLOY_KEY;")"
+  "$(contains "$out" "job 'pi_envoy_publish' names Secrets.deploy_key at step 'Create GitHub release' env.DEPLOY_KEY;")"
 check "names the env key deploy_key of a step" \
   "$(contains "$out" "job 'pi_legion_publish' names secrets.DEPLOY_KEY at step 'Create GitHub release' env.deploy_key;")"
 
@@ -2499,17 +2477,6 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the ./ path as dependency code in the credentialed job" \
   "$(contains "$out" "job 'pi_envoy_publish' holds a credential, but step 'Create GitHub release' runs './.github/scripts/release-push.sh'")"
-
-echo "case: the deploy key in a build job's render step"
-root=$(fixture build-render-deploy-key)
-mutate "$root/$RELEASE" $'        run: .github/scripts/release-plan.sh ' $'        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n        run: .github/scripts/release-plan.sh '
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-# shellcheck disable=SC2016 # the `${{ … }}` is the workflow's own text, matched literally
-check "names the key in a job that runs dependency code, at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^          DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}$'): job 'pi_envoy_build' runs dependency code (step './.github/actions/setup-bun' uses './.github/actions/setup-bun'), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN$")"
-check "names the step that holds the key" \
-  "$(contains "$out" ": job 'pi_envoy_build' names secrets.DEPLOY_KEY at step 'Render the changelog entries' env.DEPLOY_KEY; ")"
 
 echo "case: the test image publisher takes only a successful manual build from this repository"
 for missing in path conclusion head_repository head_branch event; do
