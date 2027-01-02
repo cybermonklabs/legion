@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -124,7 +125,7 @@ func theReasoningRoutesWriteEachNodeAndAnswerItsShapeOn(t *testing.T, routes api
 	if pointed.Code != http.StatusOK {
 		t.Fatalf("point the requirement at the constraint: status=%d body=%s", pointed.Code, pointed.Body.String())
 	}
-	pointer := apitest.DecodeBody[issues.PointerWrittenForTest](t, pointed)
+	pointer := apitest.DecodeBody[nodes.PointerWrittenForTest](t, pointed)
 	if pointer.Node.Address != rig.Requirement || pointer.To.Address != constraint.Address || pointer.From != nil ||
 		pointer.Kind != graphstore.TupleConstrainedBy || pointer.Action != issuekit.PointerAppendForTest {
 		t.Fatalf("the pointer answers %+v", pointer)
@@ -249,7 +250,7 @@ func aPointerRetargetMovesTheKindAndKeepsThePlaceOn(t *testing.T, routes apitest
 	if moved.Code != http.StatusOK {
 		t.Fatalf("retarget the lens's kind: status=%d body=%s", moved.Code, moved.Body.String())
 	}
-	answer := apitest.DecodeBody[issues.PointerWrittenForTest](t, moved)
+	answer := apitest.DecodeBody[nodes.PointerWrittenForTest](t, moved)
 	if answer.From == nil || answer.From.Address != "dispatch://lens_kind/trade-off" || answer.To.Address != "dispatch://lens_kind/botec" {
 		t.Fatalf("the retarget answers %+v", answer)
 	}

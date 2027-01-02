@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Artifact, Ask, Comment } from "@legion/contracts";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -22,7 +23,6 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
@@ -31,7 +31,9 @@ import { sentRequest } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import { requireEventReload } from "../../api/event-compatibility";
 import { issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, Ask, Comment } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { type KeyBindingDescription, useKeymap } from "../../hooks/keymap";
+import { hoverPreviewsOff } from "../../lib/ref-preview-card";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
 import { useIssuePageChoice } from "../issue-page/choice";
@@ -48,11 +50,8 @@ import {
 } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
-import { hoverPreviewsOff } from "../refs/ref-preview-card";
 import { DeploymentResilience } from "../shell/DeploymentResilience";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { type KeyBindingDescription, useKeymap } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { Margin } from "./Margin";
 import { MarginProvider, marginReplySendKey, useMargin } from "./margin-context";

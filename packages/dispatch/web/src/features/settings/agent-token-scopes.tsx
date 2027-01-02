@@ -1,11 +1,10 @@
+import type { DispatchTokenScope } from "@legion/contracts";
 import {
   DISPATCH_TOKEN_SCOPES,
   isExplicitOnlyScope,
 } from "@legion/contracts/dispatch-api-constants";
 import { Checkbox } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
-import type { DispatchTokenScope } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { Pill } from "../../components/Pill";
 import {

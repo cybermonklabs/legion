@@ -15,11 +15,8 @@ async function openDialog(page: Page) {
   return dialog;
 }
 
-test("with a list in the dialog, the notice that Tab leads to stays drawn above the dialog", async ({
-  page,
-}) => {
+test("the notice that Tab leads to is drawn above the dialog", async ({ page }) => {
   const dialog = await openDialog(page);
-  await expect(dialog.getByRole("listbox", { name: "Owners" })).toBeVisible();
   const covered = await page.getByTestId("notice").evaluate((notice) => {
     const box = notice.getBoundingClientRect();
     const missed: string[] = [];

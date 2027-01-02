@@ -200,6 +200,7 @@ export const myInbox: Endpoint = {
             (thread): MeInboxEntry => ({
               at: thread.reply.created_at,
               kind: "thread",
+              labels: [],
               thread,
               type: "question",
             })
@@ -232,10 +233,12 @@ function reply(thread: AskThread, given: ThreadReply): CommentWithTrees {
     author: actor(given.author),
     body: given.body,
     ...(postedReplies.has(given) ? {} : { body_tree: tree(given.body) }),
+    broadcast_id: null,
     created_at: given.at,
     deleted_at: null,
     deleted_by: null,
     deliveries: [],
+    direct_session_id: null,
     edited_at: null,
     id: given.id,
     issue_key: thread.issue.key,
@@ -358,7 +361,7 @@ const THREAD_PAGE_VALUES: Record<string, string> = {
     "one position: a UTC timestamp with six fractional digits and Z, a comma, and a lower-case UUID",
   limit: "one integer from 1 to 100",
   order: "activity",
-  person: "one value: in",
+  person: "one value: in or none",
 };
 
 const POSITION =
@@ -385,7 +388,7 @@ function threadPageProblem(query: URLSearchParams): string | undefined {
   if (before !== null && !POSITION.test(before)) return invalid("before");
   if (query.get("author") === "") return invalid("author");
   const person = query.get("person");
-  if (person !== null && person !== "in") return invalid("person");
+  if (person !== null && person !== "in" && person !== "none") return invalid("person");
   return undefined;
 }
 

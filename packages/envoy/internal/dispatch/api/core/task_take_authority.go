@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -26,6 +25,28 @@ func TaskSourceScope(ctx context.Context, q Queryer, writer IssueWriter, issue s
 	return nil
 }
 
+// provesArchitect reports whether the request's own login proves the session architect in project.
+func (writer IssueWriter) provesArchitect(architect, project string) bool {
+	return writer.Caller.ID == architect && writer.Caller.Proven && CredentialProvesSession(writer.Caller) &&
+		writer.Credential != nil && writer.Credential.Session == architect && writer.CallerProject.Is(project)
+}
+
+// architectSelectsUntakenPlan reports whether the request's own login may select the plan of issue, whose plan task no
+// team holds: the issue's current architect while the issue runs, or, for an open issue without an architect of its
+// own, the nearest architect above it.
+func architectSelectsUntakenPlan(ctx context.Context, q Queryer, writer IssueWriter, issue, project string) (bool, error) {
+	architect, of, err := nearestPlanArchitect(ctx, q, issue)
+	if err != nil || architect == "" || !writer.provesArchitect(architect, project) {
+		return false, err
+	}
+	if of == issue {
+		return true, RequireActiveTaskIssue(ctx, q, issue)
+	}
+	var open bool
+	err = q.QueryRow(ctx, `select closed_at is null from issues where key = $1`, issue).Scan(&open)
+	return open, err
+}
+
 func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter, issue, project, planAttempt, architectSession string) error {
 	_, err := taskPlanSelector(ctx, q, writer, issue, project, planAttempt, architectSession)
 	return err
@@ -40,11 +61,16 @@ func taskPlanSelector(ctx context.Context, q Queryer, writer IssueWriter, issue,
 		return "", err
 	}
 	if !held.Recorded {
-		if planAttempt == "" && writer.ProvesProjectDaemon(project) {
-			if architectSession == "" {
-				return "", nil
+		if planAttempt == "" {
+			if writer.ProvesProjectDaemon(project) {
+				if architectSession == "" {
+					return "", nil
+				}
+				return relayedTreeArchitect(ctx, q, issue, architectSession)
 			}
-			return relayedTreeArchitect(ctx, q, issue, architectSession)
+			if allowed, err := architectSelectsUntakenPlan(ctx, q, writer, issue, project); allowed || err != nil {
+				return "", err
+			}
 		}
 		return "", Errorf(apicode.RunReportForbidden, "take the issue's plan task before writing its plan")
 	}
@@ -76,8 +102,7 @@ func taskPlanSelector(ctx context.Context, q Queryer, writer IssueWriter, issue,
 	if planAttempt != "" && architectSession == architect && writer.ProvesProjectDaemon(held.TeamProject) {
 		return selector, nil
 	}
-	if writer.Caller.ID == architect && writer.Caller.Proven && CredentialProvesSession(writer.Caller) &&
-		writer.Credential != nil && writer.Credential.Session == architect && writer.CallerProject.Is(held.TeamProject) {
+	if writer.provesArchitect(architect, held.TeamProject) {
 		return selector, nil
 	}
 	return "", errNotPlanArchitect

@@ -1,5 +1,7 @@
-import { Button, Collapsible } from "@legion/design/ui";
+import { Collapsible } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
+
+import { QueryError } from "../../components/QueryError";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useUserPreference } from "../../hooks/userPreference";
 import { NAV_ROWS } from "./nav-look";
@@ -8,6 +10,8 @@ const asStored = (text: string | null) => text ?? "";
 const toStore = (text: string) => text;
 
 export interface SectionRead {
+  error: unknown;
+  errorUpdateCount: number;
   isPending: boolean;
   isLoadingError: boolean;
   isRefetchError: boolean;
@@ -67,25 +71,16 @@ export function NavSection({
   const replaces = read.isLoadingError || (retrying && read.isPending);
   const notice =
     retrying || read.isLoadingError || read.isRefetchError ? (
-      <div id={replaces ? controls : undefined}>
-        {retrying ? (
-          <p className="px-2 text-sm text-text-muted" role="status">
-            Loading {words}…
-          </p>
-        ) : (
-          <p className="px-2 text-sm text-danger" role="alert">
-            {read.isLoadingError ? "Could not load" : "Could not refresh"} {words}.
-          </p>
-        )}
-        <Button
-          aria-label={`Retry ${name}`}
-          onClick={retryRead}
-          pending={retrying}
-          ref={handOn}
-          variant="plain"
-        >
-          Retry
-        </Button>
+      <div className="px-2" id={replaces ? controls : undefined}>
+        <QueryError
+          error={read.error}
+          failure={read.errorUpdateCount}
+          message={`${replaces ? "Could not load" : "Could not refresh"} ${words}.`}
+          onRetry={retryRead}
+          retryName={`Retry ${name}`}
+          retryRef={handOn}
+          retrying={retrying}
+        />
       </div>
     ) : null;
 

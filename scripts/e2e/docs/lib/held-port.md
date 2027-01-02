@@ -26,20 +26,29 @@ python3 scripts/e2e/lib/held-port.py exec --from "$work/listener.sock" \
 an IPv6 address such as `::1` works) or, with `--from`, receives one from the keeper at `SOCKPATH`.
 It puts the socket on descriptor 3, inheritable, and keeps no other copy.
 It replaces `{port}` in each `--env` value and in CMD and its arguments, sets each `K=V` and `NAME=3`, writes the port and a newline to F (a temporary file in F's directory, then a rename, so a reader never sees half a number) and executes CMD in its own process: `$!` is the server's PID.
+With `--from` it also passes CMD the keeper's mark of this server, on an inheritable descriptor above 3; children that inherit it count as the server (see `keep`).
+A socket or a mark the helper has no descriptor to spare for, or that comes with more than one descriptor, is a failure before CMD runs.
 With `--pass NAME`, repeated for each name, CMD's environment is exactly each `NAME` of the helper's own environment, each `--env` pair and `NAME=3`, and nothing else, not even what Python adds to its own; a `NAME` the helper's environment lacks is refused before CMD runs.
 A caller that must keep a setting out of every process's arguments exports it to the helper and names it with `--pass` (`lib/rig.sh`'s `start_held --setting`).
 A failure before CMD runs exits 1 and names what failed on stderr; a CMD that cannot be executed exits 127 (not found) or 126, after F was written.
 Either way the socket closes with the process and the port is free again.
 
-`keep [--host H] --port-file F --socket SOCKPATH [--remove-socket-dir]` holds one listening socket for its whole life and serves the unix socket `SOCKPATH`, answering each connection with a copy of the held socket (SCM_RIGHTS).
+`keep [--host H] --port-file F --socket SOCKPATH [--remove-socket-dir] [--events E]` holds one listening socket for its whole life and serves the unix socket `SOCKPATH`, answering each connection with a copy of the held socket (SCM_RIGHTS).
 It writes F only once `SOCKPATH` listens, so a reader of F can start an `exec --from` at once.
 Every server started from it serves the same port, and a restart cannot lose the port to another process.
 It runs until killed: SIGTERM or SIGINT exits 0 and removes `SOCKPATH`; the caller's cleanup kills it.
 A unix socket's path holds at most 107 bytes, so a caller keeps `SOCKPATH` in a short directory of its own; with `--remove-socket-dir` the keeper removes that directory too on every exit, so the caller's cleanup, which stops it, cleans the directory up.
 
-Between two servers, a kept port still listens.
-The kernel accepts a connection into the socket's queue and nothing answers it until the next server starts and accepts it.
-A check that the server is down therefore sees a hang, not a refusal: poll with a timeout (`curl --max-time 2`) and take the timeout for down.
+Until the first server starts, a connection to a kept port waits in the socket's queue, and that server answers it.
+Once every server the keeper handed the socket to is gone, the keeper accepts each connection and resets it at once, until the next server asks for the socket: a check that the server is down sees a reset, not a hang.
+A server counts as gone only when the process that asked for the socket has exited and no process holds the mark `exec --from` passed it.
+So a server that forks its worker and exits keeps the port, and so does one the keeper cannot see by process ID (another PID namespace).
+A server that closes the mark and leaves the socket to a process that outlives the one that asked is taken for gone while it serves.
+
+With `--events E`, the keeper appends a line to E for each thing it does, in order: `handed N` when it hands a server the socket, `closed pidfd N` once the process that asked for it has exited, `closed mark N` once no process holds a server's mark, and `reset` when it resets a connection.
+N is how many servers hold the port after it.
+In one step the keeper resets before it closes what it saw go, so a reader that sees a close has seen every reset before it.
+`lib/test_held_port.py` reads these lines to show what the keeper did not do, without waiting for it.
 
 Every stage proof and rig takes its servers' ports this way.
 [`lib/rig.sh`](./rig.md#librigsh)'s `start_held`, `keep_port` and `start_kept` wrap it for the scripts that source the rig (Stage 1, `claude-backend-tmux.sh`, the docs rigs and the skill-scenarios rig).

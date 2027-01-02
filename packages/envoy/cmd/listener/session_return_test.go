@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -71,6 +73,13 @@ func (rig *relayRig) storedReady(t *testing.T, project string) (reports []listen
 func newReturnRig(t *testing.T, sessionID string) (*relayRig, *moveRecords) {
 	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	records := rig.followReturns(t, sessionID)
+	rig.relays.setOwned(endlessTerm())
+	return rig, records
+}
+
+func (rig *relayRig) followReturns(t *testing.T, sessionID string) *moveRecords {
+	t.Helper()
 	rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now))
 	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1))
 	if err != nil {
@@ -83,9 +92,26 @@ func newReturnRig(t *testing.T, sessionID string) (*relayRig, *moveRecords) {
 		t.Fatal(err)
 	}
 	rig.relays.cfg.handoff = &legionHandoff{agents: newLegionAgentRegistry(agents)}
-	records := followMoves(t, rig.sessionConsumerRig)
-	rig.relays.setOwned(endlessTerm())
-	return rig, records
+	return followMoves(t, rig.sessionConsumerRig)
+}
+
+func (rig *relayRig) bringBack(t *testing.T, records *moveRecords, sessionID string) {
+	t.Helper()
+	records.delivery.returned.ctx = nil
+	records.putReturned(t, sessionID, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+	records.delivery.askSide(testwait.Context(t), sessionID, nil)
+}
+
+func (rig *relayRig) finishWithReturn(t *testing.T, sessionID string) {
+	t.Helper()
+	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), sessionID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (rig *relayRig) awaitUnmarkedRow(t *testing.T, sessionID string) {
+	t.Helper()
+	waitFor(t, "the listener to see that no row of "+sessionID+" bears its stay's number", func() bool { return !tookReturn(rig.deps, sessionID, 2) })
 }
 
 func (r *moveRecords) leave(t *testing.T, rig *relayRig, sessionID string) {
@@ -292,7 +318,7 @@ func TestARegistrationThatHearsOfAReturnTooLateIsAskedForAgain(t *testing.T) {
 	records.delivery.returned.ctx = nil
 	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
 	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
-	if _, err := rig.deps.registry.TakeReturn(testwait.Context(t), session, 2, []string{otherTopic}, func() (bool, error) { return false, nil }); err != nil {
+	if err := rig.deps.registry.TakeReturn(testwait.Context(t), session, 2, []string{otherTopic}, func() (bool, error) { return false, nil }); err != nil {
 		t.Fatal(err)
 	}
 	rig.refusedSubscribe(t, consumerRegistration(session, "epoch-2")).requireRefused(t, http.StatusServiceUnavailable, listenerwire.CodePathUnknown)
@@ -431,6 +457,10 @@ func TestTopicsThatASessionEndedStayOutThoughItsKnownRecordIsDamaged(t *testing.
 	if err := records.delivery.takeReturn(testwait.Context(t), rig.deps, session, 2); err != nil {
 		t.Fatal(err)
 	}
+	if row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("before the session registers the row is %+v, %v; want none", row, err)
+	}
+	rig.subscribe(t, consumerRegistration(session, "epoch-2"))
 	row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session)
 	if err != nil || slices.Contains(row.Topics, otherTopic) || row.Stay != 2 {
 		t.Fatalf("the row is %+v, %v; want one of the stay 2 without the topic that the session ended", row, err)
@@ -466,6 +496,81 @@ func TestTopicsThatASessionEndedStayOutWhileNothingSaysThatItHadThem(t *testing.
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
 	row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), sessionID)
 	if want := []string{contracts.LegacyAgentSubject(sessionID)}; err != nil || !slices.Equal(row.Topics, want) || row.Stay != 2 {
+		t.Fatalf("the row is %+v, %v; want the topics %v of the stay 2", row, err, want)
+	}
+}
+
+func TestASessionWhoseRowIsLostSinceItsReturnRegistersWithTopicsOfItsOwn(t *testing.T) {
+	t.Parallel()
+	for name, lose := range map[string]func(rows natsgo.KeyValue, sessionID string) error{
+		"gone": func(rows natsgo.KeyValue, sessionID string) error { return rows.Delete(sessionID) },
+		"not decodable": func(rows natsgo.KeyValue, sessionID string) error {
+			_, err := rows.Put(sessionID, []byte("{"))
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const back, stayed = "ses_back_without_a_row", "ses_stayed_without_a_row"
+			rig, records := newReturnRig(t, back)
+			rig.bringBack(t, records, back)
+			rows := interestBucket(t, rig.sessionConsumerRig)
+			requireRow := func(when, sessionID string, stay uint64) {
+				t.Helper()
+				row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), sessionID)
+				if want := []string{contracts.LegacyAgentSubject(sessionID), topicBeforeTheMove}; err != nil || !slices.Equal(row.Topics, want) || row.Stay != stay {
+					t.Fatalf("%s the row of %s is %+v, %v; want the topics %v of the stay %d", when, sessionID, row, err, want, stay)
+				}
+			}
+			for sessionID, stay := range map[string]uint64{back: 2, stayed: 0} {
+				rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", heldFollowed))
+				if stay != 0 {
+					rig.finishWithReturn(t, sessionID)
+				}
+				if err := lose(rows, sessionID); err != nil {
+					t.Fatal(err)
+				}
+				waitFor(t, "the listener to see that the row is lost", func() bool {
+					_, held := rig.deps.registry.Cached(sessionID)
+					return !held
+				})
+				rig.subscribe(t, consumerRegistration(sessionID, "epoch-2", topicBeforeTheMove))
+				requireRow("after the registration", sessionID, stay)
+			}
+			rig.finishWithReturn(t, back)
+			requireRow("after the listener finished with the return again", back, 2)
+
+			rig.deps.known = new(session.KnownSessions)
+			rig.subscribe(t, consumerRegistration(back, "epoch-3", topicBeforeTheMove))
+			requireRow("after a registration without the known-session records", back, 2)
+		})
+	}
+}
+
+func TestATopicFollowedSinceAReturnStaysWhereTheRowLostItsStaysNumber(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_row_of_an_older_build"
+	rig, records := newReturnRig(t, sessionID)
+	rig.bringBack(t, records, sessionID)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	rig.finishWithReturn(t, sessionID)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2", topicBeforeTheMove))
+	row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), sessionID)
+	if err != nil || !slices.Contains(row.Topics, topicBeforeTheMove) {
+		t.Fatalf("control: the row is %+v, %v; want %s in it", row, err, topicBeforeTheMove)
+	}
+	want := row.Topics
+	row.Stay = 0
+	older, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := interestBucket(t, rig.sessionConsumerRig).Put(sessionID, older); err != nil {
+		t.Fatal(err)
+	}
+	rig.awaitUnmarkedRow(t, sessionID)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-3"))
+	if row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), sessionID); err != nil || !slices.Equal(row.Topics, want) || row.Stay != 2 {
 		t.Fatalf("the row is %+v, %v; want the topics %v of the stay 2", row, err, want)
 	}
 }

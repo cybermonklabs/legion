@@ -1,11 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
+import type { RecordResponse } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { api } from "../../api/client";
-import type { RecordResponse } from "../../api/types";
 import { MachineLoginPage } from "./MachineLoginPage";
 
 function machineRecord(decided: RecordResponse["decided"] = null): RecordResponse {

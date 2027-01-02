@@ -1,11 +1,12 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { Message, MessageDelivery } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-limits";
+import type { BroadcastCreated, CreateBroadcastV2Input } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import {
@@ -15,12 +16,6 @@ import {
   pressedLongAgo,
 } from "../../__tests__/kept-sends-harness";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type {
-  BroadcastCreated,
-  CreateBroadcastV2Input,
-  Message,
-  MessageDelivery,
-} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS, SendExpiredError } from "../writes/keyed-write";
 import { Writes } from "../writes/write-store";

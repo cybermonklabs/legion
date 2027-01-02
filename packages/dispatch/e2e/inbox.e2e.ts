@@ -41,6 +41,7 @@ import {
   askCard,
   askControls,
   backToList,
+  headMenu,
   inboxList,
   inboxPane,
   inboxRow,
@@ -124,7 +125,7 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     const reference = `dispatch://${issue.key}/ask/${blocking.id}`;
     await expect(blockingCard.getByRole("button", { name: /^Copy / })).toHaveCount(0);
     await blockingCard.locator("[data-ask-card-head] [data-ask-more]").click();
-    const handles = blockingCard.locator("[data-ask-more-menu]");
+    const handles = headMenu(page);
     const copyButtons = handles.getByRole("menuitem", { name: /^Copy / });
     await expect(copyButtons).toHaveCount(4);
     expect(

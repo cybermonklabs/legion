@@ -22,6 +22,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -860,7 +861,7 @@ func dropFallbackReaderConfig(t *testing.T) []byte {
 func readerConfig(t *testing.T) map[string]any {
 	t.Helper()
 	var config map[string]any
-	if err := yaml.Unmarshal(telemetry.ReaderConfig, &config); err != nil {
+	if err := yaml.Unmarshal(eventstoreaccess.ReaderConfig, &config); err != nil {
 		t.Fatalf("read the shipped reader's configuration: %v", err)
 	}
 	return config

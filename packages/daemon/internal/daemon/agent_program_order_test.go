@@ -1640,11 +1640,11 @@ func TestTheConfigurationOrdersOhMyPiForEachRole(t *testing.T) {
 	yaml := agentPods + `    pod:
       volumes: [{name: operator, config_map: {name: operator}}]
       volume_mounts: [{volume: operator, mount_path: /var/run/operator}]
-acp_roles: [` + runtime.JoinRoles(claim.RolesByCommand) + "]\nrole_config_files:\n"
-	for _, role := range claim.RolesByCommand {
+acp_roles: [` + runtime.JoinRoles(claim.Roles) + "]\nrole_config_files:\n"
+	for _, role := range claim.Roles {
 		yaml += fmt.Sprintf("  %s: [%s]\n", role, settings(role))
 	}
-	for _, role := range claim.RolesByCommand {
+	for _, role := range claim.Roles {
 		t.Run(string(role), func(t *testing.T) {
 			t.Parallel()
 			start := orderOfARole(t, yaml, role, "")
@@ -1660,7 +1660,7 @@ acp_roles: [` + runtime.JoinRoles(claim.RolesByCommand) + "]\nrole_config_files:
 			if !strings.Contains(text, "`dispatch task start`") || strings.Contains(text, "handoff_complete") {
 				t.Error("the role text does not tell the agent to get its task with a command")
 			}
-			for _, other := range claim.RolesByCommand {
+			for _, other := range claim.Roles {
 				if strings.Contains(text, title(other)) != (other == role) {
 					t.Errorf("the text of the %s has the part of the %s: %t", role, other, other != role)
 				}

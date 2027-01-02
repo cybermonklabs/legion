@@ -3,12 +3,14 @@
 # must fail: TestARefusalTellsTheSender/the_same_refusal_at_two_replicas
 --- a/packages/envoy/internal/catchup/calls/refuse.go
 +++ b/packages/envoy/internal/catchup/calls/refuse.go
-@@ -111,7 +111,7 @@
- 	if err := c.send(ctx, letters, repeated); err != nil {
+@@ -106,9 +106,7 @@
+ 	if at, err = c.keep(ctx, at, mailrules.TellRefusal(decision.Reservations, c.request.Seq)); err != nil {
  		return "", err
  	}
--	if at, err = c.keep(ctx, at, mailrules.TellRefusal(decision.Reservations, c.request.Seq)); err == nil && at.Wrote {
-+	if at, err = c.keep(ctx, at, mailrules.TellRefusal(decision.Reservations, c.request.Seq)); err == nil {
- 		c.settings.Copies(Rejected, 1)
- 	}
+-	if at.Wrote {
+-		c.settings.Copies(Rejected, 1)
+-	}
++	c.settings.Copies(Rejected, 1)
  	return native.SessionRefuseStatusRefused, nil
+ }
+ 

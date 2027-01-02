@@ -24,7 +24,7 @@ export async function answersCommand(
   if (!sessionId) throw new Error("host session id is required for dispatch answers");
   const cut = reading.cut;
   const response = await dispatchClient()
-    .sessionAnswers(sessionId, { commandOutcomes: true }, cut)
+    .sessionAnswers(sessionId, { commandOutcomes: true, targetedComments: true }, cut)
     .catch((error: unknown) => {
       if (answeredByOlderBuild(error)) {
         throw new Error(
@@ -318,8 +318,9 @@ export async function inboxCommand(
   context: ReadingContext<SessionContext>
 ): Promise<DispatchToolResult> {
   const {
-    reading: { identity, cut },
+    reading: { whoami, cut },
   } = context;
+  const viewer = whoamiPerson(await whoami());
   const client = context.newClient();
   const pending = cut === undefined ? settleSideRead(credentialRequests(client)) : undefined;
   if (cut !== undefined) {
@@ -336,7 +337,6 @@ export async function inboxCommand(
   const rows: InboxRow[] = (inbox.items ?? []).flatMap((item) =>
     item.kind === "ask" && item.ask !== undefined ? [item.ask] : []
   );
-  const viewer = whoamiPerson(identity);
   const warnings: string[] = [];
   const requests: readonly CredentialPendingRow[] | undefined =
     pending === undefined

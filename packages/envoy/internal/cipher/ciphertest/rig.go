@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -61,6 +62,7 @@ const (
 	GoogleMachineAudience = "https://broker.example/machines"
 	GooglePersonAudience  = "https://broker.example/signin"
 	GoogleMachineAccount  = "example-fleet@example-project.iam.gserviceaccount.com"
+	GoogleMachineSession  = "example-fleet-daemon"
 	googleFleet           = "example-fleet"
 )
 
@@ -204,6 +206,7 @@ type providerConfig struct {
 	paneAccounts   []string
 	paneEntries    []string
 	jobAccounts    string
+	googlePanes    bool
 
 	dispatchReadLimit time.Duration
 }
@@ -235,6 +238,13 @@ func WithPaneRegistrar(account, person, session string) ProviderOption {
 		c.paneAccounts = append(c.paneAccounts, account)
 		c.paneEntries = append(c.paneEntries, entry)
 	}
+}
+
+// WithGooglePaneRegistrar lists GoogleMachineAccount in BROKER_PANE_REGISTRARS, with an entry of
+// ExchangeProject that names ExchangePerson and fixes GoogleMachineSession. It needs
+// WithGoogleIssuer.
+func WithGooglePaneRegistrar() ProviderOption {
+	return func(c *providerConfig) { c.googlePanes = true }
 }
 
 func WithLease(lease time.Duration) Option {
@@ -427,8 +437,6 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		secondKey = second.PublishKey(t, "second-signing-key")
 		loginIssuers = []string{"first"}
 	}
-	// WithOIDCIssuer: a third issuer, an OIDC workload issuer BROKER_OIDC_ISSUERS lists, which
-	// signs with an ES256 key of its own, and the registrar pairs of its accounts (oidcRegistrars).
 	var oidcIssuer *oidctest.Issuer
 	var oidcKey *oidctest.Key
 	var oidcListing map[string]string
@@ -478,7 +486,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}, oidcListing)
 	identities := booted.Registry
 	enr, err := enroll.New(&enroll.Service{
-		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
+		Store: st, Lease: config.lease, Skew: time.Minute, Pod: booted.Pods, Issuers: booted.Issuers,
 		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, PodOperators: podOperators,
 		Subjects: identities, Policy: identities.Policy(),
 	}, requests.PendingEnder{})
@@ -666,7 +674,7 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 
 func bootIdentities(t testing.TB, env map[string]string, arm oidc.WaitArm) identityboot.Boot {
 	t.Helper()
-	b, err := identityboot.Open(t.Context(), identitySettings(t, env).WithWaitArm(arm),
+	b, err := identityboot.Open(t.Context(), identitySettings(t, env).WithShared(identity.Shared{SignInDomain: SignInDomain}).WithWaitArm(arm),
 		func(ctx context.Context, url string) (*oidc.Keys, error) {
 			return oidc.NewKeys(ctx, url, oidc.WithWaitArm(arm))
 		})
@@ -738,8 +746,11 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		if len(config.paneEntries) > 0 {
 			panes = map[string]string{"BROKER_EXCHANGE_ACCOUNTS": exchangeAccounts + " " + strings.Join(config.paneEntries, " ")}
 		}
-		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, panes,
-			map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": config.jobAccounts}).Registry
+		settings := map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": config.jobAccounts}
+		if config.googlePanes {
+			settings["BROKER_VM_EXCHANGE_ACCOUNTS"] = GoogleMachineAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + GoogleMachineSession
+		}
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, panes, settings).Registry
 	}
 	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
 	if err != nil {
@@ -774,6 +785,9 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	for _, account := range config.paneAccounts {
 		exchangeConfig.PaneRegistrars = append(exchangeConfig.PaneRegistrars, identity.Account{Kind: pods, Address: account})
+	}
+	if config.googlePanes {
+		exchangeConfig.PaneRegistrars = append(exchangeConfig.PaneRegistrars, identity.Account{Kind: google.Kind, Address: GoogleMachineAccount})
 	}
 	if config.google != nil {
 		exchangeConfig.MachineCredentials = enrollments.MachineCredentials()
@@ -913,7 +927,7 @@ func InsertSession(t *testing.T, db Execer, operator string) (enrollmentID strin
 
 func Principal(t testing.TB, m *requests.Machine, enrollmentID string) requests.SessionPrincipal {
 	t.Helper()
-	row, _, err := (&enroll.Service{Store: m.Store}).Lookup(t.Context(), enrollmentID)
+	row, _, err := (&enroll.Service{Store: m.Store, Subjects: m.Subjects}).Lookup(t.Context(), enrollmentID)
 	if err != nil {
 		t.Fatalf("read enrollment %s: %v", enrollmentID, err)
 	}

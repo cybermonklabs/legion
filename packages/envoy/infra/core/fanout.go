@@ -106,10 +106,10 @@ func (w FanoutWorkload) Env(natsURLs, nativeURLs []string, tokenFile string) ([]
 	if len(natsURLs) == 0 {
 		return nil, InputErrorf("natsUrls", "natsUrls needs at least one URL")
 	}
-	if err := checkFanoutURLs("natsUrls", natsURLs); err != nil {
+	if err := CheckTokenURLs("natsUrls", natsURLs); err != nil {
 		return nil, err
 	}
-	if err := checkFanoutURLs("nativeNatsUrls", nativeURLs); err != nil {
+	if err := CheckTokenURLs("nativeNatsUrls", nativeURLs); err != nil {
 		return nil, err
 	}
 	env := []string{"NATS_URLS=" + strings.Join(natsURLs, ",")}
@@ -126,7 +126,8 @@ func (w FanoutWorkload) Env(natsURLs, nativeURLs []string, tokenFile string) ([]
 	return env, nil
 }
 
-func checkFanoutURLs(input string, urls []string) error {
+// CheckTokenURLs refuses the hub's addresses of a service that signs in with its own token alone.
+func CheckTokenURLs(input string, urls []string) error {
 	for i, server := range urls {
 		at := fmt.Sprintf("%s[%d]", input, i)
 		switch {
@@ -137,7 +138,7 @@ func checkFanoutURLs(input string, urls []string) error {
 		case strings.ContainsFunc(server, unicode.IsSpace) || strings.ContainsFunc(server, unicode.IsControl):
 			return InputErrorf(input, "%s holds whitespace or a control character (not echoed)", at)
 		case strings.Contains(server, "@"):
-			return InputErrorf(input, "%s holds a credential (not echoed), and fan-out signs in with the token of its ServiceAccount alone", at)
+			return InputErrorf(input, "%s holds a credential (not echoed), and the service signs in with its own token alone", at)
 		case strings.Contains(server, ","):
 			return InputErrorf(input, "%s: %s", at, natsurl.CommaReason)
 		}
