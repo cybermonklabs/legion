@@ -482,11 +482,17 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 	chains := http.NewServeMux()
 	visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, func(route core.ApiRouteForTest) bool { return route.HidesRow != nil })
 	for _, route := range core.RoutesAndEntries(testserver.ServedRoutes(rig.Served)) {
-		if route.HidesRow == nil {
+		if route.HidesRow == nil || route.Ref.NamesOperation() {
 			continue
 		}
 		chains.Handle(apptest.RouteName(route), rig.HandlerWithNoGate(t, route))
 	}
+	apptest.ServeOperations(t, rig.Served, chains, func(route core.ApiRouteForTest) http.Handler {
+		if route.HidesRow == nil {
+			return http.NotFoundHandler()
+		}
+		return rig.HandlerWithNoGate(t, route)
+	})
 	sender := &testserver.UnreadableRowSender{Rig: rig, Chains: chains, Missing: uuid.NewString()}
 	for index, write := range writes {
 		t.Run(write.Route, func(t *testing.T) {

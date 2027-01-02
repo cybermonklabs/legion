@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations/conversationops"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -57,6 +58,7 @@ type Built struct {
 var modules = []Module{
 	{Name: core.ModuleAPI, Build: rowsOf(api.Bindings)},
 	{Name: core.ModuleV1Legacy, Build: rowsOf(api.V1LegacyBindings)},
+	{Name: conversationops.Module, Build: buildConversations},
 }
 
 func rowsOf(bindings func(core.Deps) []core.Route) func(core.Deps) Built {

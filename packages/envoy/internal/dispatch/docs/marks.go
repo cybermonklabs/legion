@@ -397,6 +397,11 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 
 		splice := (accept && (kind == "replace" || kind == "delete")) || (!accept && kind == "insert")
 		marksAlone = !splice
+		if accept || kind == "insert" {
+			if err := checkDecisionRead(ctx, valid, ref); err != nil {
+				return err
+			}
+		}
 		if !splice {
 			var unmarkErr error
 			transact(func(txn *crdt.Transaction) {

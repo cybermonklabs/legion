@@ -129,7 +129,7 @@ func newReasonWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*reas
 	}}}
 	server := httptest.NewServer(w.listener)
 	testcleanup.Add(t, server.Close)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: server.URL, NoAgentPublisher: true, Tracer: tracer})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: server.URL, NoAgentPublisher: true, Tracer: tracer, Register: apptest.RegisterModules})
 	w.member = reasonReader{name: "a member of the agent's project", login: apitest.SightControl, told: true}
 	w.outsider = reasonReader{name: "an outsider", login: apitest.SightOutsider}
 	w.restricted = reasonReader{name: "a restricted member", login: apitest.SightRestricted}
@@ -334,6 +334,15 @@ func reasonsIn(t *testing.T, body []byte) []string {
 				walk(item)
 			}
 		case map[string]any:
+			if tries, grouped := value["attempts"].([]any); grouped {
+				for _, each := range tries {
+					if try, held := each.(map[string]any); held {
+						if agent, names := try["agent"]; names {
+							try["target"], try["session_id"] = value["target"], agent
+						}
+					}
+				}
+			}
 			_, attempt := value["attempt"]
 			_, envelope := value["envelope_id"]
 			if attempt && envelope && (value["state"] != "pending" || value["error"] != nil) {
@@ -626,6 +635,7 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 		r.write(state, everyone, r.resolvedComment, map[string]any{"state": "open"}, reasonsOnComment)
 		r.write(state, everyone, r.unanchoredSuggestion, map[string]any{"state": "rejected"}, reasonsOnComment)
 		r.write(state, everyone, r.anchoredSuggestions(t), map[string]any{"state": "accepted"}, reasonsOnComment)
+		r.write("PUT /api/v2/comments/{id}/decision", everyone, r.unanchoredSuggestion, map[string]any{"decision": "rejected"}, reasonsOnComment)
 
 		caller := testserver.NewBrokerCaller(t)
 		daemon := testserver.LiveDaemonTokenOf(caller.Jkt, apitest.SightSeen)

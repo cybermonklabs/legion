@@ -4,13 +4,16 @@ package routes_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -46,6 +49,10 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 		}},
 		daemon: true,
 	},
+	"PUT /api/v2/comments/{id}/decision": {
+		postCall:     postCall{succeeds: true, askBlock: decidedAskBlock},
+		sendPrepared: decideWithAnAsk,
+	},
 	"PUT /api/v2/comments/{id}/state": {
 		postCall: postCall{succeeds: true, askBlock: acceptedAskBlock, body: map[string]any{"state": "accepted"}},
 		id:       func(f everyKindFixture) string { return f.suggestion },
@@ -53,6 +60,20 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/comments/{id}/deliveries": {postCall: noObject},
 	"POST /api/v2/messages/{id}/deliveries": {postCall: noObject},
 })
+
+const decidedAskBlock = "every-create-decided"
+
+func decideWithAnAsk(t *testing.T, rig *locksteps.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+	t.Helper()
+	document := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+fixture.issue, "decided.md", "# Decided\n\nWhat the decision replaces.\n").Artifact.ID
+	suggestion := apitest.CreateThreadComment(t, rig.Handler, fixture.issue, map[string]any{
+		"body": "Ask it instead.", "anchor": map[string]any{"artifact": document, "quote": "What the decision replaces."},
+		"suggestion": map[string]string{"replace_with": apitest.AskBlockMarkdown(decidedAskBlock, "Does a decided ask name its project?")},
+	}, "alice")
+	return apitest.DispatchRequest(t, rig.Handler, method, strings.Replace(pattern, "{id}", suggestion.ID, 1), map[string]any{
+		"decision": "accepted", "precondition": map[string]any{"document": apitest.ReadDocumentPrecondition(t, rig.Handler, document).Token},
+	}, "alice")
+}
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
 	"POST /api/v2/artifacts/{id}/comments": {
@@ -90,6 +111,10 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a before that is no time and id", Change: refusalQueryReplaced("before", "yesterday"), Code: apicode.PositionInvalid},
 		{Name: "an after above the newest thread", Change: refusalQueryReplaced("after", "2999-01-01T00:00:00.000000Z,"+uuid.NewString()), Code: apicode.PositionInvalid},
 		{Name: "an empty author", Change: refusalQueryReplaced("author", ""), Code: apicode.InvalidQuery},
+	},
+	"PUT /api/v2/comments/{id}/decision": {
+		{Name: "an accept that names nothing that was read", Change: refusalBody("decision", "accepted"), Code: apicode.PreconditionRequired},
+		{Name: "a decision that is neither of the two", Change: refusalBody("decision", "postponed"), Code: apicode.InvalidInput},
 	},
 	"PUT /api/v2/comments/{id}/state": {
 		{Name: "an accept of a suggestion on a plan document its plan task holds, by a caller that is not its holder", Change: refusalWriteToHeldPlan(heldPlanSuggestionAccept), Code: apicode.RunReportForbidden},

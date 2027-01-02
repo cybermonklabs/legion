@@ -298,15 +298,26 @@ func listClosedSets(r huma.Registry) {
 	}
 }
 
+// NullStaysLast is the extension of a schema whose Go type states null after its other type. The document writes the two in that
+// order and leaves the extension out.
+const NullStaysLast = "x-null-stays-last"
+
+type statesInPlace interface {
+	JSONSchemaBytes() ([]byte, error)
+	InlineJSONSchema()
+}
+
+// StatesInPlace reports whether t states its schema itself, where a field holds it. The document holds no component of it, as Huma's
+// own reading of its Go fields is not what it writes.
+func StatesInPlace(t reflect.Type) bool {
+	return t != nil && t.Implements(reflect.TypeFor[statesInPlace]())
+}
+
 func statedInPlace(member *huma.Schema, t reflect.Type) *huma.Schema {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	stated, ok := reflect.Zero(t).Interface().(interface {
-		JSONSchemaBytes() ([]byte, error)
-		InlineJSONSchema()
-	})
-	if !ok {
+	if !StatesInPlace(t) {
 		switch values, mapped := member.AdditionalProperties.(*huma.Schema); {
 		case t.Kind() == reflect.Map && mapped:
 			member.AdditionalProperties = statedInPlace(values, t.Elem())
@@ -316,12 +327,20 @@ func statedInPlace(member *huma.Schema, t reflect.Type) *huma.Schema {
 		return member
 	}
 	schema := &huma.Schema{}
-	encoded, err := stated.JSONSchemaBytes()
+	encoded, err := reflect.Zero(t).Interface().(statesInPlace).JSONSchemaBytes()
 	if err == nil {
 		err = json.Unmarshal(encoded, schema)
 	}
 	if err != nil {
 		panic(fmt.Sprintf("the schema that %s states: %v", GoTypeName(t), err))
+	}
+	if schema.Nullable {
+		var stated struct {
+			Types []string `json:"type"`
+		}
+		if json.Unmarshal(encoded, &stated) == nil && slices.Index(stated.Types, huma.TypeNull) > 0 {
+			schema.Extensions = map[string]any{NullStaysLast: true}
+		}
 	}
 	return schema
 }

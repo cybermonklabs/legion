@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"flag"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -30,6 +31,16 @@ func RegisterModules(mux api.RouteMux, lifetime context.Context, deps core.Deps)
 var hookedRegistries = sync.OnceValue(func() core.RouteRegistriesForTest {
 	return testserver.RegistriesWithRows(testserver.MadeUpCases()...)
 })
+
+// ServeOperations mounts the operations of the module list on mux for served, each behind the chain that chain gives its route in
+// place of the server's.
+func ServeOperations(t *testing.T, served *api.ServerForTest, mux api.RouteMux, chain func(core.ApiRouteForTest) http.Handler) {
+	t.Helper()
+	deps := *api.ServerDepsForTest(served)
+	if err := app.MountOperationsForTest(modules(deps.TestHooks.Enabled), deps, api.ServerBackgroundForTest(served), mux, chain); err != nil {
+		t.Fatalf("mount the operations of the module list: %v", err)
+	}
+}
 
 // WithRows mounts a server as RegisterModules does, with the test hooks and rows beside the routes of
 // its table, and is that table too.

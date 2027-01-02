@@ -700,6 +700,16 @@ const SCOPED_BODY = [
     fields: exclusions(["words_revision", "write precondition, not the replacement"]),
   },
   {
+    match: routes([["PUT", "/api/v2/comments/{id}/decision"]]),
+    fields: exclusions(
+      ["decision", "state or routing tags (accepted or rejected)"],
+      [
+        "precondition.document precondition.blocks.[].id precondition.blocks.[].token",
+        "write precondition, not the replacement",
+      ]
+    ),
+  },
+  {
     match: routes([["POST", "/api/v2/going-requests"]]),
     fields: exclusions(
       ["context.block context.path context.project", "unused context inputs on this route"],

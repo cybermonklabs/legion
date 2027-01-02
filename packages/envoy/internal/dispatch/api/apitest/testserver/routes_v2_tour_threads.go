@@ -132,6 +132,23 @@ func threadsTourSteps() []TourStep {
 		commentState("rejected", func(t *testing.T, tour *RouteTour) string { return tour.Suggestion(t, tour.Issue(t), false) },
 			map[string]any{"state": "rejected"}),
 		{
+			Method: http.MethodPut, Pattern: "/comments/{id}/decision", Status: http.StatusOK,
+			Setup:   on("id", func(t *testing.T, tour *RouteTour) string { return tour.Suggestion(t, tour.Issue(t), true) }, nil, map[string]any{"decision": "rejected"}, alice),
+			Missing: commentMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/comments/{id}/decision", Name: "accepted over the document that was read", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				id := tour.Suggestion(t, issue, true)
+				return TourRequest{
+					Path: map[string]string{"id": id}, As: alice,
+					Body: map[string]any{"decision": "accepted", "precondition": map[string]any{"document": apitest.ReadDocumentPrecondition(t, tour.Handler, issue.Document).Token}},
+				}
+			},
+			Missing: commentMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/comments", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 func (mount CallerMount) CodeName(code apicode.Code) string {
@@ -30,6 +31,14 @@ func (w *CallerWorld) Probe(t *testing.T, mount CallerMount, request *http.Reque
 	}
 	mux := http.NewServeMux()
 	switch {
+	case mount.Route.Ref.NamesOperation():
+		apptest.ServeOperations(t, w.Served, mux, func(route core.ApiRouteForTest) http.Handler {
+			if route.Method != mount.Method || route.Pattern != mount.Pattern {
+				return http.NotFoundHandler()
+			}
+			route.Handler = counter
+			return api.ServerRouteHandlerForTest(w.Served, route)
+		})
 	case !mount.Socket:
 		route := mount.Route
 		route.Handler = counter
