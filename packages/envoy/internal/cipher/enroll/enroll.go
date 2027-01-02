@@ -169,6 +169,13 @@ type Service struct {
 	// the single issuer in their exchange entry, instead of any launcher of the same service.
 	PodEnrollmentRegistrars map[string]string
 
+	// ServiceFromRoles is a broker whose role front enforces (BROKER_ROLE_FRONT): a service's
+	// token login took its service from its service-<name> role, so each use of its credential
+	// holds it to an issuer BROKER_K8S_OIDC_ISSUER still names and no longer to
+	// BROKER_SERVICE_LOGINS, the credential living at most an hour past the roles it was issued on;
+	// and a pod's enrollment is held to the roles of its token beside the lists (podHeldToRoles).
+	ServiceFromRoles bool
+
 	jtiPruneMu    sync.Mutex
 	jtiPruneAfter time.Time
 
@@ -342,6 +349,10 @@ func (s *Service) tokenLoginListed(subject, service string, issuer, operator *st
 		listing, listed := s.Policy.Listed(read.Principal)
 		return listed && listing.Service == service
 	}
+	if s.ServiceFromRoles {
+		_, held := oidc.IssuerName(s.Issuers, issuer)
+		return held
+	}
 	login, found := s.ServiceLogins[subject]
 	if !found {
 		return false
@@ -430,6 +441,11 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 		}
 		if err := s.podUnderTokenLogin(cred, claims, in); err != nil {
 			return Enrollment{}, err
+		}
+		if s.ServiceFromRoles {
+			if err := s.podHeldToRoles(ctx, claims); err != nil {
+				return Enrollment{}, err
+			}
 		}
 		issuer, ok := s.IssuerURL(claims.Issuer)
 		if !ok {
@@ -1409,6 +1425,89 @@ func (s *Service) podUnderTokenLogin(cred Credential, claims identity.PodClaims,
 			service = *cred.Service
 		}
 		return fmt.Errorf("%w: BROKER_SERVICES does not bind %s to %q, the service %s logs in as, nor to a service BROKER_SERVICE_ENROLLERS lists for it", ErrPodNotLaunched, claims.Subject, service, *cred.Subject)
+	}
+	return nil
+}
+
+// podHeldToRoles is Create's check of a pod's enrollment under an enforcing role front
+// (ServiceFromRoles), beside the lists' decisions, which still stand, so both must admit the pod.
+// The role front's headers of the pod's token, which the API put on ctx (identity.FrontRolesOf),
+// must name the one service-<name> role of the service BROKER_SERVICES binds the pod's account
+// to, where it binds one, since the pod's requests are that service's; and, where the exchange
+// maps the account to projects or a person (exchange.Set.MappedProjectsFrom), which the pod's
+// requests then name, its exchange-<project> and jobs-<project> roles must cover each project,
+// and a person must be the owner Dispatch names of the entry's one project, whose
+// exchange-<project> role the pod holds, since that role acts for that owner alone. A pod neither
+// list decides anything for, such as a person's pod, is asked for no role. A request with no
+// reading of the headers is refused (identity.ErrNoFrontReading), and so is a header the front
+// refused.
+func (s *Service) podHeldToRoles(ctx context.Context, claims identity.PodClaims) error {
+	account := claims.Subject
+	bound, serviced := s.ServicesByAccount[account]
+	person, projects, mapped := s.Policy.MappedProjectsFrom(s.Subjects.PodPrincipal(account), claims.Issuer)
+	if !serviced && !mapped {
+		return nil
+	}
+	front, read := identity.FrontRolesOf(ctx)
+	if !read {
+		return fmt.Errorf("%w: the enrollment of %s", identity.ErrNoFrontReading, account)
+	}
+	if refused := front.Refused(); refused != nil {
+		return refused
+	}
+	if serviced {
+		service, err := front.Service(account)
+		if err != nil {
+			return err
+		}
+		if service != bound {
+			return fmt.Errorf("%w: BROKER_SERVICES binds %s to the service %s, and the role front names it in the group of the service %s", identity.ErrRoleRefused, account, bound, service)
+		}
+	}
+	if !mapped {
+		return nil
+	}
+	owned, err := front.Projects(identity.ExchangeRolePrefix)
+	if err != nil {
+		return err
+	}
+	var jobs []string
+	for _, rest := range front.Roles.Named(identity.JobsRolePrefix) {
+		jobs = append(jobs, strings.ToUpper(rest))
+	}
+	for _, project := range projects {
+		if !slices.Contains(owned, project) && !slices.Contains(jobs, project) {
+			return fmt.Errorf("%w: the exchange maps %s to the project %s, and the role front names it in the group of neither %s%s nor %s%s",
+				identity.ErrRoleRefused, account, project, identity.ExchangeRolePrefix, strings.ToLower(project), identity.JobsRolePrefix, strings.ToLower(project))
+		}
+	}
+	if person == "" {
+		return nil
+	}
+	if len(projects) != 1 || !slices.Contains(owned, projects[0]) {
+		return fmt.Errorf("%w: the exchange maps %s to the person %s, and only the %s<project> role of its entry's one project acts for a person", identity.ErrRoleRefused, account, person, identity.ExchangeRolePrefix)
+	}
+	return s.ownsProject(ctx, account, person, projects[0])
+}
+
+// ownsProject refuses, under podHeldToRoles, a person who is not the owner Dispatch names of
+// project, whom the pod's exchange-<project> role acts for: identity.ErrRoleRefused for a project
+// Dispatch does not hold, one it names no owner of and another owner, and ErrProjectsUnchecked
+// where Dispatch cannot be asked.
+func (s *Service) ownsProject(ctx context.Context, account, person, project string) error {
+	if s.Projects == nil {
+		return fmt.Errorf("%w: this broker holds no client of Dispatch's project access (BROKER_PROJECT_ACCESS_URL), which names the owner of %s that %s acts for", ErrProjectsUnchecked, project, account)
+	}
+	answer, err := s.Projects.Access(ctx, project, "")
+	var missing *projectaccess.ProjectNotFoundError
+	switch {
+	case errors.As(err, &missing):
+		return fmt.Errorf("%w: Dispatch holds no project %s, whose owner %s would act for", identity.ErrRoleRefused, project, account)
+	case err != nil:
+		return fmt.Errorf("%w: %w", ErrProjectsUnchecked, err)
+	case answer.Owner != person:
+		return fmt.Errorf("%w: the exchange maps %s to the person %s, and Dispatch names %q the owner of %s, whom its %s%s role acts for",
+			identity.ErrRoleRefused, account, person, answer.Owner, project, identity.ExchangeRolePrefix, strings.ToLower(project))
 	}
 	return nil
 }

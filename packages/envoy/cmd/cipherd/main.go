@@ -385,8 +385,8 @@ func main() {
 	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
-		PodEnrollmentRegistrars: cfg.PodEnrollmentRegistrars,
-		Subjects:                identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
+		PodEnrollmentRegistrars: cfg.PodEnrollmentRegistrars, ServiceFromRoles: cfg.RoleFront.Enforced(),
+		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
 	}, requests.PendingEnder{})
 	fatal(err)
 	enr.Chain = enroll.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second)
@@ -518,7 +518,7 @@ func main() {
 	detached := &api.Detached{}
 	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
 	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock, Groups: followGroupSet(serving, st, registry),
-		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
+		APIAccounts: cfg.APIAccounts, RoleFront: cfg.RoleFront, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
 		AppOperations: newAppOperations(serving, cfg, current, secretStore, newGitHubApp(cfg, retry, kms), slog.Default()),

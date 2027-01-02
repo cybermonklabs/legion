@@ -60,18 +60,19 @@ type decideBody = wire.DecideRequest
 // named here for the same reason recordResponse is.
 type decisionResponse = wire.DecisionResponse
 
-func (s *server) approveRecord(w http.ResponseWriter, r *http.Request, callerName string) {
-	s.decideRecord(w, r, true, callerName)
+func (s *server) approveRecord(w http.ResponseWriter, r *http.Request, caller Account) {
+	s.decideRecord(w, r, true, caller)
 }
 
-func (s *server) denyRecord(w http.ResponseWriter, r *http.Request, callerName string) {
-	s.decideRecord(w, r, false, callerName)
+func (s *server) denyRecord(w http.ResponseWriter, r *http.Request, caller Account) {
+	s.decideRecord(w, r, false, caller)
 }
 
 // decideRecord refuses a secret request and decides a machine login, for a listed service only.
-// Its two rows are accountAuth rows, so before it runs authenticate has spent the source
+// Its two rows are accountScopedAuth rows, so before it runs authenticate has spent the source
 // address's bucket (DefaultAccountLimit), verified the caller's ServiceAccount token against
-// BROKER_API_ACCOUNTS and checked that the caller's name carries relaysDecisions: a caller with no
+// BROKER_API_ACCOUNTS, or its roles under an enforcing role front, and checked that the caller
+// holds relaysDecisions: a caller with no
 // token, or with one the broker does not accept, gets that refusal before any record is read, the
 // same refusal for an id that names a record as for one no record has, so the decide routes tell
 // no such caller which record ids exist. Only then is the record's kind read. A record id no
@@ -82,7 +83,8 @@ func (s *server) denyRecord(w http.ResponseWriter, r *http.Request, callerName s
 // decision is logged with the caller that relayed it and the approver it named, the record of who
 // acted, since that name is the caller's to state.
 // A box-approve request requires the browser flag before the handler reads the decision body.
-func (s *server) decideRecord(w http.ResponseWriter, r *http.Request, approve bool, callerName string) {
+func (s *server) decideRecord(w http.ResponseWriter, r *http.Request, approve bool, caller Account) {
+	callerName := caller.Name
 	recordID, ok := pathRecordID(w, r, "record", "RECORD_ID_INPUT")
 	if !ok {
 		return
@@ -96,7 +98,7 @@ func (s *server) decideRecord(w http.ResponseWriter, r *http.Request, approve bo
 		writeInternal(w, "read credential request kind", err)
 		return
 	case kind == wire.KindPersonSignInApprove:
-		if !approverAtBrowser(r, callerName) {
+		if !approverAtBrowser(r, caller) {
 			writeBrowserSignInRequired(w)
 			return
 		}

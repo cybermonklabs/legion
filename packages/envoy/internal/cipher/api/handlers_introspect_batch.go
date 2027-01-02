@@ -24,12 +24,12 @@ type introspectionBatchResponse = oauthwire.IntrospectionBatch
 // BROKER_EXCHANGE_INTROSPECTORS binds to other accounts than reader, the listed account the
 // caller's token proved, is answered not live at its position. The request runs under
 // wire.RequestDeadline, as scalar introspection does.
-func (s *server) introspectBatch(w http.ResponseWriter, r *http.Request, _ Account, reader identity.Account) {
+func (s *server) introspectBatch(w http.ResponseWriter, r *http.Request, listed Account, reader identity.Account) {
 	var body introspectionBatchBody
 	if !readIntrospectionBatchBody(w, r, &body) {
 		return
 	}
-	if s.deps.APIAccounts[reader].Name == "listener" && r.URL.Query().Get(oauthwire.FormMailProjects) == oauthwire.FormMailProjectsCurrent {
+	if listed.may(servesSessions) && r.URL.Query().Get(oauthwire.FormMailProjects) == oauthwire.FormMailProjectsCurrent {
 		r = r.WithContext(oauth.WithMailProjects(r.Context()))
 	}
 	read, err := s.deps.OAuth.IntrospectBatch(r.Context(), body.Tokens, reader)

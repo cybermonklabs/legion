@@ -815,8 +815,18 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	if errors.Is(err, podperson.ErrRosterUnavailable) {
 		return "", oauth2.ErrTemporarilyUnavailable.WithHint("The pod's roster is unavailable; try again.").WithWrap(err).WithDebugError(err)
 	}
+	if errors.Is(err, identity.ErrRoleRefused) {
+		return "", oauth2.ErrAccessDenied.WithHintf("The subject token was refused: %s.", err).WithWrap(err).WithDebugError(err)
+	}
 	if err != nil {
 		return "", oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: %s.", err).WithWrap(err).WithDebugError(err)
+	}
+	if claims.OwnerOf != "" {
+		owner, refused := p.projectOwner(ctx, claims.OwnerOf)
+		if refused != nil {
+			return "", refused
+		}
+		claims.Person, claims.Service = owner, ""
 	}
 	if claims.Session == oauthwire.DispatchJudge || claims.Service == oauthwire.DispatchJudge {
 		if subjectTokenType != oauthwire.SubjectTokenTypeKubernetes ||
@@ -1065,6 +1075,30 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 		return exchange.ApproverUnrestricted, nil
 	}
 	return exchange.ApproverUnknown, unknownMemberKind(projectaccess.ErrUnknownMemberKind)
+}
+
+// projectOwner is the owner Dispatch names for project (projectaccess.Answer.Owner), whom a pod's
+// token acts for where its exchange-<project> role gives it its scope (exchange.Claims.OwnerOf). It
+// fails closed: a broker that asks Dispatch nothing, a project Dispatch does not hold and a project
+// it names no owner of are refused access_denied, and a Dispatch that does not answer in time
+// temporarily_unavailable, since no list names the person any longer.
+func (p *Provider) projectOwner(ctx context.Context, project string) (string, error) {
+	if p.exchange.Projects == nil {
+		return "", oauth2.ErrAccessDenied.WithHintf("This broker asks Dispatch nothing, so it cannot read the owner of %s, whom a token of its %s%s role acts for.", project, identity.ExchangeRolePrefix, strings.ToLower(project))
+	}
+	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
+	answer, err := p.exchange.Projects.Access(read, project, "")
+	cancel()
+	var missing *projectaccess.ProjectNotFoundError
+	switch {
+	case errors.As(err, &missing):
+		return "", oauth2.ErrAccessDenied.WithHintf("Dispatch holds no project %s, so no owner of it is a token's person.", project).WithWrap(err).WithDebugError(err)
+	case err != nil:
+		return "", oauth2.ErrTemporarilyUnavailable.WithHintf("Dispatch could not be asked who owns %s, whom the token acts for; try again.", project).WithWrap(err).WithDebugError(err)
+	case strings.TrimSpace(answer.Owner) == "":
+		return "", oauth2.ErrAccessDenied.WithHintf("Dispatch names no owner of %s, so the token acts for no one.", project)
+	}
+	return answer.Owner, nil
 }
 
 func (p *Provider) personPodKind(ctx context.Context, person string) error {

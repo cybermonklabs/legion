@@ -70,14 +70,14 @@ func (s *server) introspect(w http.ResponseWriter, r *http.Request, listed Accou
 		writeError(w, http.StatusBadRequest, "TOKEN_REQUIRED", "token is required")
 		return
 	}
-	if s.deps.APIAccounts[reader].Name == "listener" && r.PostForm.Get(oauthwire.FormMailProjects) == oauthwire.FormMailProjectsCurrent {
+	if listed.may(servesSessions) && r.PostForm.Get(oauthwire.FormMailProjects) == oauthwire.FormMailProjectsCurrent {
 		r = r.WithContext(oauth.WithMailProjects(r.Context()))
 	}
 	read := s.deps.OAuth.IntrospectAs
 	asksForThePath := r.PostForm.Get(oauthwire.FormPath) == oauthwire.FormPathStored
 	switch {
 	case r.PostForm.Has(oauthwire.FormServes):
-		if refuseWithoutPower(w, listed, servesSessions, "POST "+introspectionPath+" with "+oauthwire.FormServes) {
+		if s.refuseWithoutPower(w, listed, servesSessions, "POST "+introspectionPath+" with "+oauthwire.FormServes) {
 			return
 		}
 		if !asksForThePath || r.PostForm.Get(oauthwire.FormServes) != oauthwire.FormServesLegacy {

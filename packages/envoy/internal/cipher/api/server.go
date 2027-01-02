@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 // DeviceLoginFunc opens a device login's record from the device authorization request's form and
@@ -56,6 +57,14 @@ type Deps struct {
 	// all; everything else about such a caller — its name, its powers and every refusal — is the
 	// Kubernetes caller's.
 	APIAccounts map[identity.Account]Account
+	// RoleFront is BROKER_ROLE_FRONT and BROKER_ROLE_GROUP: the Envoy and Open Policy Agent front
+	// before the broker, which sets rolefront.Header to the groups that hold each request's caller.
+	// The zero front is off, and then nothing reads the header: APIAccounts gives each listed
+	// caller its powers, and BROKER_POD_REGISTRARS' pairs its registrars. Under enforce the header
+	// decides those instead (rolePowers, roleAccount, the pod-register role), and a request to such
+	// a route without the header, with it twice or with an entry that is no group address is 403
+	// ROLE_HEADER_REFUSED: the broker never falls back to the lists.
+	RoleFront rolefront.Front
 	// Callers verifies those callers' identity tokens: the identity registry's API verifiers
 	// (identity.UseAPI), in its order, each against its issuer and the audiences the broker sets
 	// for its kind's API callers — every audience BROKER_K8S_OIDC_AUDIENCE lists for a Kubernetes
@@ -556,12 +565,22 @@ func serviceIdentity(account machine.ServiceAccount) string {
 	return account.Service + "@" + account.Host
 }
 
-// refuseWithoutPower writes 403 ACCOUNT_LACKS_POWER and reports true when the listed caller who
-// does not hold needs, the power route declares ("POST /v1/oauth/revoke", the method and the
-// pattern the broker mounted). accountWithPower calls it before the handler runs.
-func refuseWithoutPower(w http.ResponseWriter, who Account, needs power, route string) bool {
+// refuseWithoutPower writes the refusal of a caller who does not hold needs, the power route
+// declares ("POST /v1/oauth/revoke", the method and the pattern the broker mounted), and reports
+// true for one: 403 ACCOUNT_LACKS_POWER for a listed caller, and, under an enforcing role front,
+// 403 ROLE_REQUIRED naming the groups of the roles that give needs (rolesGiving), none of which the
+// front's header named. accountWithPower calls it before the handler runs.
+func (s *server) refuseWithoutPower(w http.ResponseWriter, who Account, needs power, route string) bool {
 	if who.may(needs) {
 		return false
+	}
+	if front := s.deps.RoleFront; front.Enforced() {
+		var groups []string
+		for _, role := range rolesGiving(needs) {
+			groups = append(groups, front.Group(role))
+		}
+		writeError(w, http.StatusForbidden, "ROLE_REQUIRED", fmt.Sprintf("the caller %q is in none of the groups that may call %s: %s", who.Name, route, strings.Join(groups, ", ")))
+		return true
 	}
 	writeError(w, http.StatusForbidden, oauthwire.AccountLacksPower, fmt.Sprintf("the caller %q may not call %s", who.Name, route))
 	return true
@@ -681,7 +700,7 @@ func writeVerdictRefusal(w http.ResponseWriter, v hold.Verdict) bool {
 
 func (s *server) accountWithPower(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
 	who, ok := s.accountCaller(w, r)
-	if !ok || refuseWithoutPower(w, who.account, route.Handler.power, route.Method+" "+route.Pattern) {
+	if !ok || s.refuseWithoutPower(w, who.account, route.Handler.power, route.Method+" "+route.Pattern) {
 		return caller{}, false
 	}
 	return who, true
@@ -712,8 +731,12 @@ func (s *server) recheckHold(ctx context.Context, person string) error {
 // the token proved. The token is verified as identityAccount verifies it; a sound one naming an
 // account BROKER_API_ACCOUNTS does not name, or whose entry does not name the issuer that signed
 // it (issuerNamed), is 403 ACCOUNT_NOT_LISTED, the one refusal that is the broker's list and not
-// the credential.
+// the credential. Under an enforcing role front the caller's roles decide in the list's place
+// (roleCaller).
 func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
+	if s.deps.RoleFront.Enforced() {
+		return s.roleCaller(w, r)
+	}
 	verified, ok := s.identityAccount(w, r)
 	if !ok {
 		return caller{}, false
@@ -727,6 +750,86 @@ func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, 
 		return caller{}, false
 	}
 	return caller{account: listed, proved: verified.Account}, true
+}
+
+// roleCaller is accountCaller under an enforcing role front (Deps.RoleFront): the request's
+// rolefront.Header is read first, and a request without it, with it twice or with an entry that is
+// no group address is 403 ROLE_HEADER_REFUSED before its token is verified. The caller's own token
+// is then verified as identityAccount verifies it, and the caller is roleAccount's, named the
+// account the token proved, with the powers of its roles and whatever BROKER_API_ACCOUNTS lists
+// for it or not: a caller no role admits reaches no route, whose power check then refuses it 403
+// ROLE_REQUIRED. BROKER_GITHUB_APP_REPOSITORIES still narrows the App operations of an account it
+// names (Account.Repositories), which only takes reach away.
+func (s *server) roleCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
+	roles, ok := s.roles(w, r)
+	if !ok {
+		return caller{}, false
+	}
+	verified, ok := s.identityAccount(w, r)
+	if !ok {
+		return caller{}, false
+	}
+	account := roleAccount(verified.Account.Address, roles)
+	account.Repositories = s.deps.APIAccounts[verified.Account].Repositories
+	return caller{account: account, proved: verified.Account}, true
+}
+
+// roles reads the roles the role front's header gives r's caller (rolefront.Front.Roles), or
+// writes 403 ROLE_HEADER_REFUSED saying why and reports false: no header, which only a request
+// that did not come through the front lacks, the header twice, or an entry that is no group
+// address. It is asked only under an enforcing front.
+func (s *server) roles(w http.ResponseWriter, r *http.Request) (rolefront.Roles, bool) {
+	roles, err := s.deps.RoleFront.Roles(r.Header)
+	if err != nil {
+		writeError(w, http.StatusForbidden, "ROLE_HEADER_REFUSED", err.Error())
+		return rolefront.Roles{}, false
+	}
+	return roles, true
+}
+
+// withFrontRoles is r carrying, on its context, the reading of its role front's roles header
+// rolesHeader and principal header principalHeader (identity.ReadFrontRoles,
+// identity.WithFrontRoles), refusals included, under an enforcing front, and r itself under any
+// other: a decision made past the API, such as a pod's token exchange or a service's token login,
+// then takes from the roles what a list decides under a front that does not enforce, and refuses
+// a header the front refused, where the API does not know yet whether a role decides the request.
+// withCallerRoles and withSubjectRoles name the headers.
+func (s *server) withFrontRoles(r *http.Request, rolesHeader, principalHeader string) *http.Request {
+	if !s.deps.RoleFront.Enforced() {
+		return r
+	}
+	return r.WithContext(identity.WithFrontRoles(r.Context(), identity.ReadFrontRoles(s.deps.RoleFront, r.Header, rolesHeader, principalHeader)))
+}
+
+// withCallerRoles is withFrontRoles of the headers the front sets for the caller's own bearer
+// token (rolefront.Header, rolefront.PrincipalHeader): a service route's caller.
+func (s *server) withCallerRoles(r *http.Request) *http.Request {
+	return s.withFrontRoles(r, rolefront.Header, rolefront.PrincipalHeader)
+}
+
+// withSubjectRoles is withFrontRoles of the headers the front sets for the token a request's body
+// presents (rolefront.SubjectRolesHeader, rolefront.SubjectPrincipalHeader): the subject token of
+// POST /v1/oauth/token, the token of a service's token login (POST /v1/launcher-credentials/token), the
+// pod token of POST /v1/enrollments and of POST /v1/oauth/exchange/pod-sessions. The front reads
+// that token from the body, verifies it and strips any copy of those headers a client sent.
+func (s *server) withSubjectRoles(r *http.Request) *http.Request {
+	return s.withFrontRoles(r, rolefront.SubjectRolesHeader, rolefront.SubjectPrincipalHeader)
+}
+
+// writeRoleRefusal answers err, a refusal the role front's roles made past the API
+// (identity.ErrRoleRefused), 403 ROLE_HEADER_REFUSED for a header the front refused and 403
+// ROLE_REQUIRED for roles that give the caller nothing the decision takes, and reports whether err
+// was one.
+func writeRoleRefusal(w http.ResponseWriter, err error) bool {
+	switch {
+	case !errors.Is(err, identity.ErrRoleRefused):
+		return false
+	case errors.Is(err, rolefront.ErrMissing), errors.Is(err, rolefront.ErrRepeated), errors.Is(err, rolefront.ErrMalformed):
+		writeError(w, http.StatusForbidden, "ROLE_HEADER_REFUSED", err.Error())
+	default:
+		writeError(w, http.StatusForbidden, "ROLE_REQUIRED", err.Error())
+	}
+	return true
 }
 
 // edgeListenerCaller authenticates an edge listener's own identity token for authenticate, the
@@ -895,10 +998,13 @@ func (s *server) liveIdentityToken(w http.ResponseWriter, err error, issuedAt, e
 func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	keysDeadline, release := identityKeysContext(r.Context())
 	defer release()
-	ctx := oidc.WithKeysDeadline(r.Context(), keysDeadline)
+	ctx := oidc.WithKeysDeadline(s.withCallerRoles(r).Context(), keysDeadline)
 	account, err := s.deps.MachineLogin.VerifyServiceCaller(ctx, bearer(r))
 	if errors.Is(err, machine.ErrPersonAccount) {
 		writeError(w, http.StatusForbidden, "PERSON_ACCOUNT", "this ServiceAccount is a person's pod's, and a person's account calls no service route")
+		return caller{}, false
+	}
+	if writeRoleRefusal(w, err) {
 		return caller{}, false
 	}
 	switch {

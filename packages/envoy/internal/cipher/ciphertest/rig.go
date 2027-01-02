@@ -207,8 +207,16 @@ type providerConfig struct {
 	paneEntries    []string
 	jobAccounts    string
 	googlePanes    bool
+	rolesDecide    bool
 
 	dispatchReadLimit time.Duration
+}
+
+// WithRolesDecide builds the provider's registry as a broker whose role front enforces builds its
+// own (identity.Shared.RolesDecide): a pod's trade and registration read the role front's headers
+// the API puts on the request, and no exchange entry.
+func WithRolesDecide() ProviderOption {
+	return func(c *providerConfig) { c.rolesDecide = true }
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -640,6 +648,11 @@ const exchangeAccounts = ExchangeAccount + "=" + ExchangeProject + "=" + Exchang
 
 func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, arm oidc.WaitArm, listings ...map[string]string) identityboot.Boot {
 	t.Helper()
+	return newIdentitiesWith(t, identity.Shared{SignInDomain: SignInDomain}, issuer, google, secondCluster, arm, listings...)
+}
+
+func newIdentitiesWith(t *testing.T, shared identity.Shared, issuer, google, secondCluster *oidctest.Issuer, arm oidc.WaitArm, listings ...map[string]string) identityboot.Boot {
+	t.Helper()
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
 		"BROKER_EXCHANGE_K8S_AUDIENCE":    ExchangeAudience,
@@ -665,12 +678,17 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 		env["BROKER_SIGNIN_DEVICE_AUDIENCE"] = GooglePersonAudience
 		env["BROKER_VM_SERVICES"] = googleFleet + "=" + GoogleMachineAccount
 	}
-	return bootIdentities(t, env, arm)
+	return bootIdentitiesWith(t, env, arm, shared)
 }
 
 func bootIdentities(t testing.TB, env map[string]string, arm oidc.WaitArm) identityboot.Boot {
 	t.Helper()
-	b, err := identityboot.Open(t.Context(), identitySettings(t, env).WithShared(identity.Shared{SignInDomain: SignInDomain}).WithWaitArm(arm),
+	return bootIdentitiesWith(t, env, arm, identity.Shared{SignInDomain: SignInDomain})
+}
+
+func bootIdentitiesWith(t testing.TB, env map[string]string, arm oidc.WaitArm, shared identity.Shared) identityboot.Boot {
+	t.Helper()
+	b, err := identityboot.Open(t.Context(), identitySettings(t, env).WithShared(shared).WithWaitArm(arm),
 		func(ctx context.Context, url string) (*oidc.Keys, error) {
 			return oidc.NewKeys(ctx, url, oidc.WithWaitArm(arm))
 		})
@@ -733,8 +751,8 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if accessLifetime == 0 {
 		accessLifetime = 15 * time.Minute
 	}
-	if config.identities != nil && (config.google != nil || config.secondCluster != nil || len(config.paneEntries) > 0 || config.jobAccounts != "") {
-		t.Fatal("ciphertest.WithGoogleIssuer, WithSecondCluster, WithPaneRegistrar or WithJobAccounts beside a registry NewRig built: that registry holds none of them")
+	if config.identities != nil && (config.google != nil || config.secondCluster != nil || len(config.paneEntries) > 0 || config.jobAccounts != "" || config.rolesDecide) {
+		t.Fatal("ciphertest.WithGoogleIssuer, WithSecondCluster, WithPaneRegistrar, WithJobAccounts or WithRolesDecide beside a registry NewRig built: that registry holds none of them")
 	}
 	identities := config.identities
 	if identities == nil {
@@ -746,7 +764,8 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		if config.googlePanes {
 			settings["BROKER_VM_EXCHANGE_ACCOUNTS"] = GoogleMachineAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + GoogleMachineSession
 		}
-		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, panes, settings).Registry
+		shared := identity.Shared{SignInDomain: SignInDomain, RolesDecide: config.rolesDecide}
+		identities = newIdentitiesWith(t, shared, issuer, config.google, config.secondCluster, config.keysWaitArm, panes, settings).Registry
 	}
 	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
 	if err != nil {
