@@ -34,6 +34,11 @@ This is new to read since `aaa17d015e0f`:
 - **F23:** the test that looked for the word "session" in every recorded cause is gone, with its two Bazel entries.
 - **F24, the API descriptions:** the routes of an agent's conversation and of broadcasts, the Inbox state, an issue's timeline and list, a withdrawn result, an issue's constraints, a dismissed thread and an artifact's text say "agent" throughout. Codex's "takes no messages yet" does too.
 - **The last places, from the goal check, the review and the tester:** an approval in the Inbox is "waiting on you" (it was "awaits you"), a `requirement` block that stands outside the spec is a "statement" on the issue page, and "the agent is not subscribed" answers an unsubscribe. A task or an issue "needs" another, in a notice, a refusal, an API description and the metrics' help. Nine more API descriptions say "agent". A stored cause such as "no live session file-sync" reads "no live agent file-sync", since a word of the id is no noun.
+- **The last list of the goal check:** about 75 more sentences of the API reference say "agent". So do the refusals that name who holds an issue ("agent planner-7 (Planner) claimed this issue at …"), the refusal of a follower that gets no replies, those of a handoff and a check-in, and the comment on a pull request that Dispatch closes. On the issue page, a check that serves something else says "Not a spec statement", and the Verification tab says "What this says it serves is not a statement of the spec."
+- **Two repairs of `ci` at `dce87948b5cb`:** `details-more.test.tsx` has the four lines that the formatter wants. The live retention test of `claude-envoy` has the seven lines of #22522, unchanged: round 2 could read no saved position, because round 1 did not wait for it.
+- **Four causes of a failed delivery:** the page and the command showed "session" for a CI finding whose fix another agent took, for an audience that Dispatch could not read, and for the two causes that name the send ("the send to session …"). `CAUSE_SESSION_PATTERN` matches them now, so rows that are stored already read "agent" too. The stored text of the first is again that of `main`.
+- **Three refusals:** the edit of another author's post, and both refusals of a reader outside a direct conversation, name "agent {id}". `no_role` in the API reference says "a pass recorded with no role", since a person's pass counts too.
+- **Two lines of the prompt that each role of an issue's pod reads:** "Human partner" stands as a word that a skill uses, and "Issues that yours needs" is the head of both lines on that subject.
 
 This was new to read at `aaa17d015e0f`, since `f43f2ab57415`:
 
@@ -105,5 +110,5 @@ Searches: `rg` over this repository for each old line of the list, and GitHub co
 
 **Rollout:** no order. The command prints its own words, whichever server answers. An older command against the new server prints the new messages of refusals. The broker reads the part `Statements` of a new spec when it judges a request for a secret, and the older name `Requirements` too. A broker older than this change reads only the Summary of a spec in the new outline, so it can refuse a secret that a statement allows until it is deployed.
 
-Checks: `dispatch results --issue INFRA-10508` at dce87948b5cbb2dc3c67cd4b78e213690897e5ba
+Checks: `dispatch results --issue INFRA-10508` at 6cf6e285da7660aaacc48dbf3fe19459d73e9f18
 
