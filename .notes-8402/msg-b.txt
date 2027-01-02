@@ -1,0 +1,27 @@
+fix(dispatch): a hot callback cannot fill V8's heaps before its call stops
+
+V8 ends a call past its memory limit only where the running code looks for a
+stop. With TurboFan off, its second compiler, Maglev, still put a callback
+such as forEach's into the loop that calls it, and that loop then never looked:
+six such calls filled the 4 GiB that V8 has for all heaps, and the process
+ended. Maglev now puts no function into another.
+
+A loop that calls nothing still looks only once in so many rounds, more in a
+larger function. So a test keeps each function of the editor's code below 4 KB
+of bytecode; the largest that a call runs has 2 KB.
+
+New tests: a hot forEach and a hot loop that calls nothing stop in time, greedy
+requests of the largest size stay in the room of their instances, and the
+largest texts that Dispatch accepts are read and written in all six instances
+at one time. Each of the two V8 flags has a control of its own.
+
+The control without the memory limit ends its process, and where the machine
+keeps core dumps, writing one took up to 45 seconds of the test's 60. The
+process now writes none, and it names the end that it expects.
+
+The tests of the editor's script give the event loop a turn in place of a
+sleep, as the rule for test files asks, and the script that writes Bun's
+answers has Biome's format.
+
+Omp-Session: 01a2d461-22d4-76b6-ab2f-92780523505d
+Legion-Role: implementer

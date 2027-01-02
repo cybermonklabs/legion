@@ -1,0 +1,27 @@
+feat(dispatch): large texts leave half of the editor's instances free
+
+Reading a large text takes seconds, and as many large calls as there are
+instances made every small edit wait for one of them. A large request now
+first takes one of the places for large requests, half as many as there are
+instances, and waits where all are taken. The wait ends with the call's
+context and with the engine.
+
+A request is large from 128 KiB, and a request to write a tree from 512 KiB:
+both then hold their instance for about 40 ms with an ordinary text.
+
+The place goes back after an error and after a panic too, and where the call
+threw its instance away, only once another has started: until then that
+instance is missing as well. A call that panics now also gives its instance
+back and stops its timer, which would otherwise have ended work in a heap that
+is gone.
+
+The test of the memory limit runs its three lists in one round and its two
+parses in another, which takes about half as long.
+
+New tests: small calls answer while large ones never end, a large call that
+waits ends with its context and with the engine, and a call that panics gives
+its instance and its place back. A control lets large calls take every
+instance.
+
+Omp-Session: 01a2d461-22d4-76b6-ab2f-92780523505d
+Legion-Role: implementer

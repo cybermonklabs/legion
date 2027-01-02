@@ -1,0 +1,18 @@
+name: Engine shapes
+on:
+  push:
+    branches: ['infra-8402/engine-shapes']
+permissions:
+  contents: read
+jobs:
+  measure:
+    name: paragraphs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 6}
+      - uses: ./.github/actions/setup-bun
+      - run: bash .github/paragraphs.sh
+        env:
+          BEFORE: cbca67ec5753a2e45830700bb0d9977bad7ed7d8

@@ -1,0 +1,19 @@
+dispatch: read many lines in one block in linear time
+
+Our link reader makes micromark stop at the start of each word, so a
+line of text comes as several pieces. `resolveAllText` joined the pieces
+with a splice for each join, and each splice moved every later event of
+the block. The patch of micromark joins them in one pass. Links, line
+breaks, escapes and code spans in one block had the same cost.
+
+Bold, italic and struck words had the same splice for each pair, and a
+closing sign with no opener looked back to the start of the block. Both
+resolvers now build their list of events in one pass.
+
+The blanks at the ends of lines had it too: `resolveAllLineSuffixes` now
+adds them in one pass. micromark 4.0.3 repairs that place as well, but it
+copies every event at the end of each quote and list item, so micromark
+stays at 4.0.2.
+
+Omp-Session: 01a2d461-22d4-76b6-ab2f-92780523505d
+Legion-Role: implementer

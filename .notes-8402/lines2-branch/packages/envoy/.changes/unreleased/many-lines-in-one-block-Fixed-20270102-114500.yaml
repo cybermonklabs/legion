@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch reads a long paragraph of many lines in a time that grows with its length, and no longer with the square of it.
+  The same holds for many bold, italic or struck words, links, line breaks, escapes or code spans in one paragraph.
+time: 2027-01-02T11:45:00Z
+custom:
+  Issue: INFRA-8402-many-lines-in-one-block

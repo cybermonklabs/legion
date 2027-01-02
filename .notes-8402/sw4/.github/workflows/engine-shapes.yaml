@@ -1,0 +1,27 @@
+name: Engine shapes
+on:
+  push:
+    branches: ['infra-8402/engine-shapes']
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, part: sizes, set: turns}
+    name: ${{ matrix.part }} ${{ matrix.set }} (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 6}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: packages/envoy/go.mod, cache: false, token: ''}
+      - uses: ./.github/actions/setup-bun
+      - run: bash .github/engine-measure.sh
+        env:
+          PART: ${{ matrix.part }}
+          SET: ${{ matrix.set }}
+          BEFORE: cbca67ec5753a2e45830700bb0d9977bad7ed7d8

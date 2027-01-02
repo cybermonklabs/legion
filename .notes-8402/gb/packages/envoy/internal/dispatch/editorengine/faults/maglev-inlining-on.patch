@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/editorengine/instance.go
++++ b/packages/envoy/internal/dispatch/editorengine/instance.go
+@@ -15,7 +15,7 @@
+ )
+ 
+ var keepTheStopCheckOfEachLoop = sync.OnceFunc(func() {
+-	v8.SetFlags("--no-turbofan", "--no-maglev-inlining")
++	v8.SetFlags("--no-turbofan")
+ })
+ 
+ const askCode = `(host, name) => {

@@ -1,0 +1,12 @@
+dispatch: read a long Markdown table in linear time
+
+micromark-extension-gfm-table 2.1.1 looks through its whole list of
+edits for each new edit, so the time to read a table grows with the
+square of its rows. 2.1.2 keeps the edits in a Map.
+
+The new test counts the steps of the package's loops, because a clock
+would let this growth pass: twice the rows took 3.9 times the steps, and
+take about twice the steps now.
+
+Omp-Session: 01a2d461-22d4-76b6-ab2f-92780523505d
+Legion-Role: implementer

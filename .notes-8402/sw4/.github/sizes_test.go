@@ -1,0 +1,248 @@
+//go:build editorengine
+
+package editorengine
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+func TestTimes(t *testing.T) {
+	engine, err := New(Config{Instances: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(engine.Close)
+	if err := engine.Install(pmdoc.SchemaJSON()); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Warm(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	each := func(unit string) func(int) string {
+		return func(n int) string { return strings.Repeat(unit, n) }
+	}
+	shapes := []struct {
+		name string
+		text func(int) string
+	}{
+		{"list items", each("- some words of an item\n")},
+		{"loose items", each("- some words of an item\n\n")},
+		{"nested items", func(n int) string {
+			var text strings.Builder
+			for at := range n {
+				text.WriteString(strings.Repeat("  ", at%6) + "- some words of an item\n")
+			}
+			return text.String()
+		}},
+		{"task items", each("- [ ] some words of an item\n")},
+		{"paragraphs", each("Some words of a paragraph with **bold** in it.\n\n")},
+		{"headings", each("## Some words of a heading\n\n")},
+		{"quotes", each("> some words of a quote\n\n")},
+		{"lines of one quote", each("> some words of a quote\n")},
+		{"code blocks", each("```\nsome code\n```\n\n")},
+		{"lines of one code block", func(n int) string { return "```\n" + strings.Repeat("some code\n", n) + "```\n" }},
+		{"table rows", func(n int) string {
+			return "| a | b | c |\n| - | - | - |\n" + strings.Repeat("| some words | b | c |\n", n)
+		}},
+		{"lines of one block", each("some words of a line\n")},
+		{"marks in one block", each("**some** words ")},
+		{"links in one block", each("[some](/words) of text ")},
+		{"breaks in one block", each("some words\\\n")},
+		{"escapes in one block", each("some\\*words ")},
+		{"code spans in one block", each("`some` words ")},
+		{"images", each("![some words](/a.png)\n\n")},
+		{"footnotes", func(n int) string {
+			var text strings.Builder
+			for at := range n {
+				fmt.Fprintf(&text, "words[^%d]\n\n", at)
+			}
+			for at := range n {
+				fmt.Fprintf(&text, "[^%d]: note\n\n", at)
+			}
+			return text.String()
+		}},
+		{"mixed", func(n int) string {
+			return strings.Repeat("## Words\n\nThe **b** and [c](/d) with `d` or *e*.\n\n- f\n- g **h**\n\n| j | k |\n| - | - |\n| l | *m* |\n\n> p\n\n", (n+9)/10)
+		}},
+	}
+	best := func(act func()) float64 {
+		act()
+		took := make([]float64, 5)
+		for at := range took {
+			began := time.Now()
+			act()
+			took[at] = float64(time.Since(began).Microseconds()) / 1000
+		}
+		slices.Sort(took)
+		return took[len(took)/2]
+	}
+	call := func(request any) string {
+		body, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, err := engine.Call(t.Context(), body)
+		if err != nil {
+			fmt.Printf("TIME a call fails: %v\n", err)
+		}
+		return string(answer)
+	}
+	for range 200 {
+		call(map[string]any{"op": "read", "markdown": shapes[len(shapes)-1].text(100), "ids": ids(200)})
+	}
+	for _, shape := range shapes {
+		if only := os.Getenv("ONLY"); only != "" && !strings.Contains(only, shape.name+";") {
+			continue
+		}
+		for _, n := range []int{100, 1000, 5000} {
+			text := shape.text(n)
+			read := map[string]any{"op": "read", "markdown": text, "ids": ids(8*n + 64)}
+			var answer struct{ Doc json.RawMessage }
+			if err := json.Unmarshal([]byte(call(read)), &answer); err != nil || len(answer.Doc) == 0 {
+				fmt.Printf("TIME %-24s %5d no document\n", shape.name, n)
+				continue
+			}
+			write := map[string]any{"op": "write", "doc": answer.Doc}
+			theirRead, theirWrite := best(func() { call(read) }), best(func() { call(write) })
+			ourRead, ourWrite := -1.0, -1.0
+			if doc, err := pmdoc.Parse(text); err == nil {
+				ourRead = best(func() { _, _ = pmdoc.Parse(text) })
+				ourWrite = best(func() { _, _ = pmdoc.Render(doc) })
+			} else {
+				fmt.Printf("TIME %-24s %5d the Go copy refuses: %.80s\n", shape.name, n, err)
+			}
+			fmt.Printf("TIME %-24s %5d %5d KB read %8.1f go %7.1f more %8.1f | write %8.1f go %7.1f more %8.1f\n", shape.name, n, len(text)>>10, theirRead, ourRead, theirRead-ourRead, theirWrite, ourWrite, theirWrite-ourWrite)
+		}
+	}
+}
+
+func TestAccepted(t *testing.T) {
+	of := func(head, unit, tail string) func(int) string {
+		return func(size int) string { return head + strings.Repeat(unit, (size-len(head)-len(tail))/len(unit)) + tail }
+	}
+	shapes := map[string]func(int) string{}
+	for _, digits := range []int{0, 1, 2, 4, 6, 8, 10, 14, 19, 29, 49} {
+		shapes[fmt.Sprintf("a code block with lines of %02d characters", digits)] = of("```\n", strings.Repeat("7", digits)+"\n", "```\n")
+	}
+	for name, make := range map[string]func(int) string{
+		"blank lines":              of("a", "\n", "a\n"),
+		"blank lines in a list":    of("- a", "\n", "  b\n"),
+		"math lines":               of("$$\n", "a\n", "$$\n"),
+		"html lines":               of("<div>\n", "a\n", "</div>\n"),
+		"comment lines":            of("<!--\n", "a\n", "-->\n"),
+		"comment words":            of("<!-- ", "a b ", "-->\n"),
+		"frontmatter lines":        of("---\n", "# a\n", "a: b\n---\n"),
+		"indented code":            of("    a\n", "    7\n", ""),
+		"code span with lines":     of("`", "a\n", "b`\n"),
+		"one word":                 of("a", "b", "\n"),
+		"words":                    of("a", " b", "\n"),
+		"commas":                   of("a", ", b", "\n"),
+		"exclamation marks":        of("a", "!", "\n"),
+		"colons":                   of("a", " :", "\n"),
+		"bars":                     of("a", " |", "\n"),
+		"ampersands":               of("a", " &", "\n"),
+		"less-than signs":          of("a", " <", "\n"),
+		"dollars with spaces":      of("a", " $ ", "\n"),
+		"stars with spaces":        of("a", " * ", "\n"),
+		"underscores":              of("a", "_b", "\n"),
+		"stars":                    of("a", "*", "\n"),
+		"backticks":                of("a", "` ", "\n"),
+		"opening brackets":         of("a", "[", "\n"),
+		"brackets":                 of("a", "[]", "\n"),
+		"backslashes":              of("a", "\\b", "\n"),
+		"tabs":                     of("a", "\t", "b\n"),
+		"spaces":                   of("a", " ", "b\n"),
+		"entities":                 of("a", "&amp;", "\n"),
+		"emoji":                    of("a", "\U0001f600", "\n"),
+		"accents":                  of("a", "\u00e9", "\n"),
+		"at signs":                 of("a", " a@", "\n"),
+		"addresses without an end": of("a", "www.a", "\n"),
+		"one long address":         of("https://e.org/", "a/", "\n"),
+		"one long link text":       of("[a", " b", "](/u)\n"),
+		"one cell":                 of("| a |\n| - |\n| b", " c", " |\n"),
+		"a heading":                of("# a", " b", "\n"),
+		"tildes":                   of("a", " ~", "\n"),
+		"quotation of blank lines": of("> a\n", ">\n", "> b\n"),
+		"directive characters":     of("a", " :b", "\n"),
+		"issue keys":               of("a", " AB-1", "\n"),
+		"digits with dots":         of("a", " 1.", "\n"),
+	} {
+		shapes[name] = make
+	}
+	var names []string
+	for name := range shapes {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		for _, size := range []int{1 << 20, 1 << 19, 1 << 18, 1 << 17} {
+			text := shapes[name](size - 2)
+			weight := pmdoc.MeasureDocument(text)
+			began := time.Now()
+			_, refused := pmdoc.Parse(text)
+			ours := time.Since(began)
+			if weight.TooHeavy() || refused != nil {
+				fmt.Printf("TIME %-42s %4d KB: Dispatch refuses it: counted %t, %.60v\n", name, size>>10, weight.Counted, refused)
+				continue
+			}
+			result := ""
+			over := false
+			for _, limit := range []uint64{128, 192, 256, 384, 512} {
+				engine, err := New(Config{Instances: 1, HeapLimit: limit << 20})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := engine.Install(pmdoc.SchemaJSON()); err != nil {
+					t.Fatal(err)
+				}
+				body, _ := json.Marshal(map[string]any{"op": "read", "markdown": text, "ids": ids(70000)})
+				inst, err := engine.acquire(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				began := time.Now()
+				_, err = inst.limited(t.Context(), 40*time.Second, func() (string, error) { return inst.ask(inst.callHost, string(body)) })
+				took := time.Since(began).Seconds()
+				engine.put(inst)
+				engine.Close()
+				switch {
+				case err == nil:
+					result += fmt.Sprintf(" fits in %d MiB, %.1f s", limit, took)
+				case errors.Is(err, ErrMemoryLimit):
+					result += fmt.Sprintf(" over %d MiB,", limit)
+				default:
+					result += fmt.Sprintf(" %.1f s %.60v", took, err)
+				}
+				over = over || err != nil
+				if !errors.Is(err, ErrMemoryLimit) {
+					break
+				}
+			}
+			mark := "ok  "
+			if over {
+				mark = "OVER"
+			}
+			fmt.Printf("TIME %s %-42s %4d KB %7d lines %5d elements go %.2f s:%s\n", mark, name, size>>10, strings.Count(text, "\n"), weight.Elements, ours.Seconds(), result)
+			if !over {
+				break
+			}
+		}
+	}
+}
+
+func ids(n int) []string {
+	of := make([]string, n)
+	for at := range of {
+		of[at] = fmt.Sprintf("b-%d", at)
+	}
+	return of
+}

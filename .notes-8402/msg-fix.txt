@@ -1,0 +1,16 @@
+test(dispatch): the engine's tests take seconds and sleep on no clock
+
+The control without the memory limit ends its process, and where the
+machine keeps core dumps, writing one took up to 45 seconds of the test's
+60. The process now writes none.
+
+Each of its heaps may now grow to 3 GiB, far past a fair share of V8's
+4 GiB, so no instance can end and give its room back before the process
+runs out. The control also names the end that it expects.
+
+The tests of the editor's script give the event loop a turn in place of a
+sleep, as main's rule for test files asks, and the script that writes Bun's
+answers has Biome's format.
+
+Omp-Session: 01a2d461-22d4-76b6-ab2f-92780523505d
+Legion-Role: implementer

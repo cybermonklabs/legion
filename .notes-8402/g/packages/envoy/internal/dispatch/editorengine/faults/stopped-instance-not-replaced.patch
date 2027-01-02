@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/dispatch/editorengine/engine_v8.go
++++ b/packages/envoy/internal/dispatch/editorengine/engine_v8.go
+@@ -281,12 +281,7 @@
+ 	}
+ 	e.starting.Go(func() {
+ 		defer leave()
+-		fresh, err := e.newInstance()
+-		if err != nil {
+-			e.vacate()
+-			return
+-		}
+-		e.put(fresh)
++		e.vacate()
+ 	})
+ }
+ 

@@ -1,0 +1,23 @@
+feat(dispatch): the server runs the editor's own Markdown code
+
+The server's Go code parses and writes Markdown beside the editor's code,
+and the two must agree in every case. internal/dispatch/editorengine runs
+the editor's code itself in V8, as the one script that
+packages/proof-editor builds. With DISPATCH_EDITOR_CODE=on each instance
+first reads, edits and writes a fixed text, and the server starts only when
+V8 gives the answers that Bun gave at build time.
+
+Each call has a limit of memory, of CPU time and of request size. V8 reports
+a passed memory limit only when the running code checks for a stop, and its
+next call drops a stop that is still open, so each call ends with a step
+that takes one. V8 runs without TurboFan, which can leave a hot loop with no
+such check: heaps then pass their limits until the process ends.
+
+V8 keeps every heap of a process in 4 GiB and doubles a heap's limit so that
+its call can end, so each instance counts four times and at most six run. A
+stopped instance is replaced in the background.
+
+Nothing calls the engine yet beside the start of the server.
+
+Omp-Session: 01a2d461-22d4-76b6-ab2f-92780523505d
+Legion-Role: implementer

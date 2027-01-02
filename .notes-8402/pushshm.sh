@@ -1,0 +1,3 @@
+cd $TMPDIR/engine-probe; G=/dev/shm/mini-8402/mini.git; r=refs/heads/infra-8402
+read -r M b c t < fix6.ids; l=$(sed -n 's/^lines \([0-9a-f]*\) measure.*/\1/p' lines3.ids | tail -1); m=$(sed 's/.*measure //' lines3.ids | tail -1); q=$(cat batch.id); k=$(grep -o "kill [0-9a-f]*" all.ids | cut -d' ' -f2); p=$(grep -o "paragraphs [0-9a-f]*" all.ids | cut -d' ' -f2)
+for i in $(seq 1 2); do s=$(date +%s); git -C $G -c pack.threads=1 -c pack.window=0 push -q -f origin $t:$r/engine-trial-full $k:$r/engine-kill $p:$r/engine-shapes $q:$r/engine-batch $m:$r/lines-measure 2>push.err && { echo "pushed all at try $i"; exit; }; echo "try $i, $(($(date +%s) - s)) s: $(tail -1 push.err | cut -c1-120)" >> push.log; sleep 2; done

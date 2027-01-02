@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/editorengine/instance.go
++++ b/packages/envoy/internal/dispatch/editorengine/instance.go
+@@ -112,7 +112,6 @@
+ 	if err != nil {
+ 		return "", err
+ 	}
+-	defer answer.Release()
+ 	return answer.String(), nil
+ }
+ 

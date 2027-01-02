@@ -1,0 +1,37 @@
+name: Engine kill
+on:
+  push:
+    branches: ['infra-8402/engine-kill']
+permissions:
+  contents: read
+jobs:
+  bazel:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    name: all targets with the controls ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/setup-bazel
+      - run: (sudo apt-get update && sudo apt-get install -y bpftrace) > /dev/null 2>&1 || true; command -v bpftrace || echo no bpftrace; sudo sysctl kernel.print-fatal-signals=1
+      - run: |
+          grep -m1 "model name" /proc/cpuinfo; free -m | sed -n 1,3p
+          sudo bpftrace -e 'tracepoint:signal:signal_generate /args->sig == 4 || args->sig == 5 || args->sig == 6 || args->sig == 7 || args->sig == 9 || args->sig == 11/ { time("%H:%M:%S "); printf("SIGNAL %d code %d to %s %d from %s %d\n", args->sig, args->code, args->comm, args->pid, comm, pid); }' > "$RUNNER_TEMP/signals" 2>&1 &
+          bash .github/watch.sh > "$RUNNER_TEMP/watch" 2>&1 & watch=$!
+          code=0; end=$((SECONDS + 2400)); round=0
+          while [ $SECONDS -lt $end ] && [ $code = 0 ]; do
+            round=$((round + 1)); date +%T
+            bazel test --nocache_test_results --test_output=errors --runs_per_test=editorengine_v8_test@4 //packages/envoy/internal/dispatch/editorengine/... > "$RUNNER_TEMP/out" 2>&1 || code=$?
+            echo "ROUND $round exit $code $(grep -A1 'editorengine_v8_test ' "$RUNNER_TEMP/out" | tr -s ' \n' ' ' | cut -c60-240)"
+            grep -h -- '--- .*TestGreedy' bazel-testlogs/packages/envoy/internal/dispatch/editorengine/editorengine_v8_test/*/test.log | tr '\n' ' '; echo
+          done
+          kill $watch || true; sudo pkill bpftrace || true
+          [ $code = 0 ] || tail -60 "$RUNNER_TEMP/out" | cut -c1-230
+          echo "== signals"; grep -c SIGNAL "$RUNNER_TEMP/signals" || head -3 "$RUNNER_TEMP/signals"; grep SIGNAL "$RUNNER_TEMP/signals" | grep -v "to \(linux-sandbox\|bash\|sleep\)" | tail -60
+          echo "== kernel"; sudo dmesg | grep -i "oom\|killed\|trap\|segfault\|potentially unexpected fatal\|general protection" | tail -30
+          echo "== least free memory"; sort -k3,3n "$RUNNER_TEMP/watch" | sed -n 1,12p
+          [ $code = 0 ] || { echo "== the last 90 seconds"; tail -180 "$RUNNER_TEMP/watch"; }
