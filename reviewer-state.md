@@ -65,8 +65,10 @@ Closed: #22171 had landed the same file on main.
 - review-20148.md is the draft of the review. Fill the places TESTER and SEARCH, then submit_review with the full head, then handoff_complete.
 
 ## 08:48Z
-- search_test at d25a01fdebef: run 20270102T082600Z-d25a01fdebef-2814, exit 0, six shards passed: False. The draft review holds it; only the places TESTER are left.
+- search_test at d25a01fdebef: run 20270102T082600Z-d25a01fdebef-2814, exit 0, 83 of 83 targets passed, the whole of api/tests/search. The draft review holds it; its places TESTER are left, and its head must change.
 - #22573 at 5311d24188b4: ci and merge-window green, GitHub counts my approval. My process reads that head now (LEGION_REVIEW_HEAD); give #20148's pull_request and full head by hand.
 - #22573 and #22835 were not merged at 08:38Z; the architect handles the merge train.
 - Nobody has approved #20148. At 08:38Z c-values-kept had no result there.
 - Second update round of the pod: ends 09:00:34Z.
+- 08:47Z: merge-window holds #20148 until #15987 merges. Both change cmd/dispatch/startup_store_loops.go: #15987 gives RunSchemaAdmission a second argument, we delete the job jobTermStatisticsRefresh below it. Both change multiprocess_test.go too. So a next head comes: a merge of main after #15987. Told implementer, tester, architect.
+- At that head: compare our lines with l-d25.txt, read the solved place, the 24 shards of cmd/dispatch run again (implementer), and judge the carry of c-values-kept and store_test from d25a01fdebef.

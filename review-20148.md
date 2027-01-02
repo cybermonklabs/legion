@@ -16,7 +16,7 @@ Applied from the base at a81f3478b34d4d3633df8fcad93d7294aec41c52: AGENTS.md, CO
 
 - **`c-values-kept`:** TESTER
 - **`ci` at this head** (run 53267753465, with `main` at `a81f3478b34d`): green, 1,318 tests, `go_vet_linux` and `go_vet_darwin` among them.
-- **Tests of the changed packages:** TESTER store_test. `search_test`, whose file the merge solved by hand: SEARCH. The eight targets that were red or moved at `c5aef536659d` pass here (run `20270102T081039Z-d25a01fdebef-cc5c`). The other 221 passed at `c5aef536659d`. After it come only one repaired test of this change and `main`, which touches no Go or SQL file of `store`, `docs`, `search` or `upkeep`.
+- **Tests of the changed packages:** TESTER store_test. `api/tests/search`, where the merge solved a test file by hand: all 83 targets pass at `d25a01fdebef`, the six shards of `search_test` among them (run `20270102T082600Z-d25a01fdebef-2814`, which I started). The eight targets that were red or moved at `c5aef536659d` pass here (run `20270102T081039Z-d25a01fdebef-cc5c`). The other 221 passed at `c5aef536659d`. After it come only one repaired test of this change and `main`, which touches no Go or SQL file of `store`, `docs`, `search` or `upkeep`.
 - **Departure:** there is no column `mergeable_read_since`, because `main` ended that cutoff itself. Both architects agreed: dispatch://INFRA-10507/comment/efc72aba-deb8-4fdc-8c31-3b7471e2e0b9 and dispatch://INFRA-10507/comment/13662d13-162e-4ca9-99b5-ae72ecd97018.
 - **Threads:** none.
 
