@@ -144,9 +144,23 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 		if !keptOutByConflictResult(r) || pr.GitHubReadiness == nil {
 			return r, nil, nil
 		}
-		own, err := b.ownConflictResult(ctx, staging.Repo, pr, member, gate, s, base)
-		if err != nil || !own.Ready {
-			return own, nil, err
+		conflicted, err := b.ownMergeConflicts(ctx, staging.Repo, member, base)
+		if err != nil {
+			b.log().Warn("dispatch: merge bot: own merge of a staged member on its base did not answer",
+				"repo", staging.Repo, "number", member.Number, "head", member.Head, "base", base, "error", err)
+			return Readiness{}, nil, errOwnMergeUnanswered
+		}
+		if conflicted {
+			return Readiness{Reason: LeftOutNotMergeable}, nil, nil
+		}
+		answered := answeredMergeable(pr)
+		if !found && !peerPending {
+			if a, ok := conflictOnlyAdmission(seen.evaluation, *s, pr, answered, member, base); ok {
+				found, gate = true, &a
+			}
+		}
+		if r := readyBeforeIssue(answered, gate, s.DefaultBranch, base, s.Producer.DispatchApp); !r.Ready {
+			return r, nil, nil
 		}
 	}
 	if !found && !peerPending {
@@ -165,36 +179,64 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 
 // keptOutByConflictResult is whether r keeps a staged member out for GitHub's conflict result
 // alone: GitHub answers CONFLICTING at the base (LeftOutNotMergeable), or has not answered its
-// result there (LeftOutFactMergeable).
+// result there (LeftOutFactMergeable). Such a member is judged by the bot's own merge instead
+// (readStagedMember), since GitHub can answer for a base that the branch has left: Dispatch's
+// worker merges the member's head on base, as a staging merges its members, and pushes nothing
+// (ownMergeConflicts). A conflict makes the member not_mergeable. A clean merge stands for GitHub's
+// MERGEABLE (answeredMergeable), and the member's other facts decide; where the window gave no
+// admission for that result alone, the admission that it gives otherwise stands
+// (conflictOnlyAdmission). A merge that does not answer is errOwnMergeUnanswered.
 func keptOutByConflictResult(r Readiness) bool {
 	return r.Reason == LeftOutNotMergeable || r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable
 }
 
-// ownConflictResult judges a staged member that GitHub's conflict result keeps out
-// (keptOutByConflictResult) by the bot's own merge instead, since GitHub can answer for a base that
-// the branch has left: Dispatch's worker merges member's head on base, as a staging merges its
-// members, and pushes nothing. A conflict makes the member not_mergeable. A clean merge stands for
-// GitHub's MERGEABLE, and the member's other facts decide, with the checks at its head in place of
-// those of the test merge that GitHub did not answer, as View.WouldTake takes them. A merge that
-// does not answer is errOwnMergeUnanswered.
-func (b *Bot) ownConflictResult(ctx context.Context, repo string, pr mergewindow.PullRequest, member Member,
-	gate *mergewindow.Admission, s *mergewindow.Snapshot, base string) (Readiness, error) {
-	conflicted, err := b.ownMergeConflicts(ctx, repo, member, base)
-	if err != nil {
-		b.log().Warn("dispatch: merge bot: own merge of a staged member on its base did not answer",
-			"repo", repo, "number", member.Number, "head", member.Head, "base", base, "error", err)
-		return Readiness{}, errOwnMergeUnanswered
-	}
-	if conflicted {
-		return Readiness{Reason: LeftOutNotMergeable}, nil
-	}
+// answeredMergeable is pr with GitHub's conflict result answered MERGEABLE, where the bot's own
+// merge of its head on its base is clean: the checks at its head stand for those of the test merge
+// that GitHub did not answer, as View.WouldTake takes them.
+func answeredMergeable(pr mergewindow.PullRequest) mergewindow.PullRequest {
 	answered := *pr.GitHubReadiness
 	answered.Conflict, answered.MergeabilityPending = mergewindow.MergeableYes, false
 	if answered.MergeChecks == nil {
 		answered.MergeChecks = &mergewindow.GitHubReadinessChecks{Commit: "unanswered", Contexts: []mergewindow.GitHubCheckEvidence{}}
 	}
 	pr.GitHubReadiness = &answered
-	return readyBeforeIssue(pr, gate, s.DefaultBranch, base, s.Producer.DispatchApp), nil
+	return pr
+}
+
+// conflictOnlyAdmission is the admission that the window gives member where GitHub's conflict
+// result alone keeps it from one: the window admits only a pull request whose readiness is Ready or
+// waits on an unread fact (mergewindow.AdmissionReadiness), and pr's is not Ready on GitHub's answer
+// and Ready on answered, MERGEABLE. Its verdict at the head then decides: Free, Held, WaitsForCap
+// and WaitsForLayer stand as the window gives them, and Not judged stands as Free only where the
+// one fact it has not read is pr's own conflict result. Any other verdict, or none, gives nothing.
+func conflictOnlyAdmission(e mergewindow.Evaluation, s mergewindow.Snapshot, pr, answered mergewindow.PullRequest, member Member, base string) (mergewindow.Admission, bool) {
+	held := mergewindow.AdmissionReadiness(s, pr, base)
+	if held.Ready || held.Unread != "" && held.Fact != mergewindow.UnreadMergeability ||
+		!mergewindow.AdmissionReadiness(s, answered, base).Ready {
+		return mergewindow.Admission{}, false
+	}
+	for _, h := range e.Heads {
+		if h.Head != member.Head {
+			continue
+		}
+		for _, v := range h.PullRequests {
+			if v.Number != member.Number {
+				continue
+			}
+			admission := mergewindow.Admission{Number: member.Number, Head: member.Head, Kind: v.Kind, Reason: v.Line}
+			switch v.Kind {
+			case mergewindow.Free, mergewindow.Held, mergewindow.WaitsForCap, mergewindow.WaitsForLayer:
+				return admission, true
+			case mergewindow.NotJudged:
+				if held.Unread != "" && len(v.Holders) == 0 && slices.Equal(v.Unread, []string{held.Unread}) {
+					admission.Kind = mergewindow.Free
+					return admission, true
+				}
+			}
+			return mergewindow.Admission{}, false
+		}
+	}
+	return mergewindow.Admission{}, false
 }
 
 // ownMergeConflicts is whether Dispatch's worker finds a conflict where it merges member's head on
