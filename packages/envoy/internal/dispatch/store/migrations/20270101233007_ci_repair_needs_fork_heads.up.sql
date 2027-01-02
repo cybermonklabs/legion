@@ -14,11 +14,13 @@
 -- (TestASlowReadOfTheNeedsStopsNothingElseInAPass). quiet_heads reads its unnest through a subquery
 -- of its own: a set-returning function in one arm of a union keeps a filter on that column out of
 -- every arm, and its ci_workflow_runs arm, which has no index on head_sha alone, would then read every
--- merge-group and default-branch run of 30 days. needs gives each need's number as a constant, so a
--- reader that asks for some needs (need 12 for the gap reads, 10 and 12 for the read of all commits)
--- drops the other arms before it plans them. The CTEs stay not materialized: a materialized CTE takes
--- no head filter, so one head's read would read every open head. quiet_heads' former-heads test names
--- a former head through its row's head repository too. Need 12 stays as 20261230123000 wrote it.
+-- merge-group and default-branch run of 30 days. needs gives each need's number as a constant. When a
+-- reader asks for some needs (need 12 for the gap reads, 10 and 12 for the read of all commits), the
+-- planner folds the need test of each other arm to false and makes no scan plan for that arm. It still
+-- expands those arms first, so they keep a part of their planning time. The CTEs stay not
+-- materialized: a materialized CTE takes no head filter, so one head's read would read every open
+-- head. quiet_heads' former-heads test names a former head through its row's head repository too.
+-- Need 12 stays as 20261230123000 wrote it.
 --
 -- Its number is above every migration of the set it was merged into: the runner applies each file a
 -- database has not recorded in version order (pgmigrate.PlanRun), so a file numbered below
