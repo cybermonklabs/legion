@@ -7,9 +7,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -145,7 +147,8 @@ func ciPlanRoleTypes(ctx context.Context, q store.Queryer, doc workflowstore.Pla
 	}
 	tree, err := stored.Tree()
 	if err != nil {
-		return nil, fmt.Errorf("read roles of the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)
+		return nil, core.SelectedPlanFault(ctx, q, doc,
+			docs.StoredVersionError(fmt.Errorf("read roles of the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)))
 	}
 	var roles map[string]string
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {

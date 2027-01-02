@@ -42,6 +42,7 @@ Retry `DOC_SERVICE_UNAVAILABLE` before you consider a rebuild: an unavailable ro
 A rebuild of a `DOCUMENT_UNLOADABLE` document with no new text keeps every edit that Dispatch could add to its text, if its stored updates still give a document that Dispatch can read and store.
 If not, it restores the latest saved version and discards every later edit, and its `source` is `saved_version`.
 A person decides whether to rebuild.
+On `/api/v2`, the message of a `409 DOC_SCHEMA` names the block at fault, where the fault is one block's and the document stores an id for it.
 Try an ordinary edit of a `409 DOC_SCHEMA` document first: it repairs one whose only fault is a typed block with no id.
 The other repair of the present document, which mends no read at a past time, uploads Markdown under the same document name and discards everything that Markdown omits, so a person decides whether to replace it.
 A replacement, and a rebuild from the latest saved version or from given Markdown, also take every open comment, suggestion and ask out of its place, even where the text stays, and the replacement can delete an element that a newer build wrote, which `DOC_SCHEMA` can hide.

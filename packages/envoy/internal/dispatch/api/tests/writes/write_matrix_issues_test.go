@@ -227,7 +227,7 @@ func TestACloseReadsStoredPlanRefusalsBeforeOutsideState(t *testing.T) {
 					targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksStatusChange)}, arguments: map[string]any{"status": "done", "include_children": true}},
 			}},
 		{name: "malformed-selected-version", approved: true, malformedPlan: true,
-			status: http.StatusBadRequest, code: "INVALID_MARKDOWN",
+			status: http.StatusConflict, code: "DOC_SCHEMA",
 			cases: []writeMatrixCase{
 				{tool: "dispatch_issue_update", state: "close-with-a-malformed-selected-plan-version",
 					targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksStatusChange)}, arguments: map[string]any{"status": "done"}},

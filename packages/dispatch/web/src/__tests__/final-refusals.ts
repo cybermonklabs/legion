@@ -20,6 +20,7 @@ export const FINAL_REFUSALS: readonly {
       [409, "ASK_EDITED"],
       [409, "ASK_NOT_DECLINABLE"],
       [413, "CAP_EXCEEDED"],
+      [409, "DOC_SCHEMA"],
       [400, "INVALID_ANSWER"],
       [400, "INVALID_ASK_BLOCK"],
       [400, "INVALID_MARKDOWN"],

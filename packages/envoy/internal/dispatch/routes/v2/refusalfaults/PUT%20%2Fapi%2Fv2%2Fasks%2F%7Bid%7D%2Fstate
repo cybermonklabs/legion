@@ -1,7 +1,5 @@
 ASK_REVISION_REQUIRED revision missing
 INVALID_ANSWER answer invalid
-INVALID_MARKDOWN document's block pointer breaks a rule
-INVALID_MARKDOWN the selected plan version is no valid document
 INVALID_RESOLUTION resolution invalid
 NOT_FOUND the selected plan version has no row
 REASON_REQUIRED reason missing
