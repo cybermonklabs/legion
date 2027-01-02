@@ -556,15 +556,17 @@ func TestMergeBotStoppedWhileAStackMergeRunsSettlesItAndMergesNothingMore(t *tes
 // read it and let the send go, right before the writer sends: the success post on head-2, the direct
 // merge of #2, or the stack merge of #2 and #3. The writer reads the stop again right before it
 // sends (sendgate) and sends nothing. The landing clears the journal's mark of the merge call, takes
-// back each success that no merge holds, and keeps the staging in flight until the resume; the stop
-// answers once the refused send returned. In the rows where the send's bound ends as the writer
-// reads the stop, the read fails, the writer still sends nothing, and the landing takes the same
-// path with the reason that it could not read the stop. The control sends with no stop.
+// back each success that no merge holds, marks the journal row as one whose call the stop kept back
+// (StopRefusedCall), and keeps the staging in flight until the resume; the stop answers once the
+// refused send returned. In the rows where the send's bound ends as the writer reads the stop, the
+// read fails, the writer still sends nothing, and the landing takes the same path with the reason
+// that it could not read the stop, which does not mark the row. The control sends with no stop.
 //
 // Fails where the guard's read is the last read of the stop before a merge call or a success post,
 // so that a stop committed while the guard reads GitHub and the journal, or while the writer waits,
-// lets the call go; or where the landing clears the mark of a refused call on the send's own bound,
-// so that a refusal on a bound that ended reads as a call whose outcome is unknown.
+// lets the call go; where the landing clears the mark of a refused call on the send's own bound,
+// so that a refusal on a bound that ended reads as a call whose outcome is unknown; or where the
+// journal row's mark does not follow the reason of its failure.
 func TestMergeBotStopCommittedAfterItsGuardReadSendsNothing(t *testing.T) {
 	stack := []string{"merge #1 head-1", "merge-async #3 head-3", "merge #4 head-4"}
 	for _, row := range []struct {
@@ -659,8 +661,12 @@ func TestMergeBotStopCommittedAfterItsGuardReadSendsNothing(t *testing.T) {
 			}
 			t.Logf("the bot posted the failure that takes back the success on head-2 %s after the operator's act", takenBackAt.Sub(actAt))
 			inFlight(t, r)
-			if a := journalRow(t, r, 2); a.StackCall || a.Layers[0].DirectPending {
+			a := journalRow(t, r, 2)
+			if a.StackCall || a.Layers[0].DirectPending {
 				t.Fatalf("the journal still marks the refused call of #2 as sent: %+v", a)
+			}
+			if a.StopRefusedCall() == row.ends {
+				t.Fatalf("the journal row of #2, whose failure says %q, answers StopRefusedCall %t: plan=%+v", want, a.StopRefusedCall(), a.FailurePlan)
 			}
 			resumeLandings(t, r)
 			r.landSteps(t, g, 4)

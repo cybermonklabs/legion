@@ -35,6 +35,7 @@ type mergeBotJournalEntryV2 struct {
 	ConfirmedAt     *time.Time               `json:"confirmed_at"`
 	RefusedAt       *time.Time               `json:"refused_at"`
 	FailurePostedAt *time.Time               `json:"failure_posted_at"`
+	StopRefusedCall bool                     `json:"stop_refused_call,omitempty"`
 	DrainID         string                   `json:"drain_id,omitempty"`
 }
 
@@ -94,7 +95,8 @@ func (s *Server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 		}
 		answer.Entries[i] = mergeBotJournalEntryV2{ID: a.ID, Staging: staging, Action: a.Action, MainBefore: a.Main, Layers: layers,
 			RefusedKind: a.RefusedKind, RefusedReason: sight.refusal(a), IntendedAt: a.IntendedAt.UTC(), PostedAt: mergeBotTime(a.PostedAt),
-			ConfirmedAt: mergeBotTime(a.ConfirmedAt), RefusedAt: mergeBotTime(a.RefusedAt), FailurePostedAt: mergeBotTime(a.FailurePostedAt)}
+			ConfirmedAt: mergeBotTime(a.ConfirmedAt), RefusedAt: mergeBotTime(a.RefusedAt), FailurePostedAt: mergeBotTime(a.FailurePostedAt),
+			StopRefusedCall: a.StopRefusedCall()}
 		if query.DrainIDs && a.Action == mergebot.MergeDrained {
 			answer.Entries[i].DrainID = a.DrainID
 		}

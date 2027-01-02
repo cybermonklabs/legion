@@ -97,6 +97,12 @@ func unsentReason(err error, otherwise string) (string, error) {
 	return otherwise, err
 }
 
+// StopRefusedCall reports whether an operator's stop kept the bot from sending the merge call of a.
+// A merge action makes at most one merge call, and its failure takes this reason only where the
+// stop kept that call back, so such an action's merge does not reach GitHub. A release before the
+// operator stop never wrote the reason.
+func (a MergeAction) StopRefusedCall() bool { return a.FailurePlan.Reason == operatorStopReason }
+
 func besideWaits(err error) error {
 	joined, ok := err.(interface{ Unwrap() []error })
 	if !ok {

@@ -282,7 +282,9 @@ outcome from GitHub. Until then a person can merge that head.
 
 To halt merging in an incident:
 
-1. Set the stop, get a `200`, and keep the requirement in the ruleset.
+1. Set the stop with `dispatch merge-bot-stop --repo <owner/name> --reason "<why>"`, go on only
+   where the command exits 0, and keep the requirement in the ruleset. The command exits 0 only on
+   a `200`; on a `503` or any other failure it exits 1.
 2. Read every page of `dispatch merge-bot-stops --repo <owner/name>`, as in step 4 of giving
    merging back below. The `200` does not cover a send that an earlier stop removed. Go on only where
    no record has a count under `SENDS REMOVED` (`removed_sends` is null on each record), or after
@@ -290,19 +292,13 @@ To halt merging in an incident:
 3. Read the journal, `GET /api/v2/merge-bot/journal?repo=<owner/name>&day=<YYYY-MM-DD>`, for each
    UTC day of the landings. Check that it shows no merge call without its result. An entry has its
    result where it has `confirmed_at` set and a `commit` on each of its `layers`, where it has a
-   `refused_kind` (GitHub refused or failed the merge, or each layer merged outside the bot), or
-   where its `posted_at` is null (the bot sent no merge call for it). For each other entry, check
-   that its pull request on GitHub is merged or closed, or that its head is no longer the `head` of
-   its layer. A `failure_posted_at` is not such a result: the call before that post can still reach
-   GitHub. This check is conservative. A stop set between the bot's success post and its merge call
-   leaves an entry with `posted_at` and `failure_posted_at` set and its pull request open at its
-   `head`, though the stop's gate refused that merge call. Such an entry, with the pull request of
-   each layer still open at the layer's `head` a minute or more after its `failure_posted_at`, has
-   its result where the stop of step 1 answered `200` and step 2 found no count under
-   `SENDS REMOVED`: each merge call of this release saves a send record before it goes out, a call
-   with no answer keeps its record until a stop reports it as a removed send, and GitHub ends its
-   work on a call that it answered within seconds. An entry that an earlier release wrote has no
-   send record: check it as above.
+   `refused_kind` (GitHub refused or failed the merge, or each layer merged outside the bot), where
+   its `posted_at` is null (the bot sent no merge call for it), or where it has
+   `stop_refused_call: true` (an operator's stop kept back the one merge call of the entry, so no
+   call went out). For each other entry, check that its pull request on GitHub is merged or closed,
+   or that its head is no longer the `head` of its layer. A `failure_posted_at` is not such a
+   result: the call before that post can still reach GitHub. An entry that a release before the
+   operator stop wrote never has `stop_refused_call`, so it gets the check on GitHub.
 4. Check that no open pull request's head carries a passing `merge-bot` check.
 
 To give merging back to people, do these steps in this order. One stop must stand, with no resume,
@@ -317,8 +313,9 @@ such record, no stop stands: start again at step 2.
 
 1. Tell the other people who may stop or resume the landings that a handback is under way, and
    that nobody resumes until it is done.
-2. Set the stop. Find the record of the stop that stands and note its `id`. Set the stop again and
-   go on only on a `200`; a stop that already stands keeps its record and its `id`. Find the record
+2. Set the stop. Find the record of the stop that stands and note its `id`. Set the stop again with
+   `dispatch merge-bot-stop --repo <owner/name> --reason "<why>"` and go on only where it exits 0
+   (a `200`); a stop that already stands keeps its record and its `id`. Find the record
    again and check that its `id` is the one that you noted. If it is not, start again at step 2.
 3. Check the journal and the heads, as in steps 3 and 4 of halting merging above.
 4. Read every page of `dispatch merge-bot-stops --repo <owner/name>`, until the output names no next
@@ -330,19 +327,21 @@ such record, no stop stands: start again at step 2.
    and a new stop starts a new record at zero.
 5. If any record removed sends, read the journal for every UTC day from the day of the bot's first
    merge call in the repository to today, with no gap: a day with a merge call and no completed
-   merge counts too. For each merge that the journal does not show as confirmed with its commit, check on
+   merge counts too. For each merge that the journal does not show as confirmed with its commit, and
+   that has no `stop_refused_call: true` (the stop kept back its merge call), check on
    GitHub that its pull request is merged or closed, or that its head is no longer the head that the
    journal names. Each merge call of the bot names that head, and GitHub refuses the call on any
    other head. A `merge-bot` failure in the journal is not such proof: the call before it can still
    reach GitHub. Until each of those pull requests is merged, closed or pushed to, the handback is
    not confirmed: keep the requirement. You can close the pull request or push to its head to end
    the risk.
-6. Right before you change the ruleset, run `dispatch merge-bot-stop` again and go on only on a
-   `200`. It checks again that each registered Dispatch process obeys the stop and that no send of
-   the bot that it reads is still out. Then find the record of the stop that stands and check that
-   its `id` is the one that you noted in step 2. If it is not, someone resumed in between: start
-   again at step 2. Do not roll Dispatch back below this release until merging is given back: a
-   process of an earlier release does not read the stop.
+6. Right before you change the ruleset, run
+   `dispatch merge-bot-stop --repo <owner/name> --reason "<why>"` again and go on only where it
+   exits 0 (a `200`). It checks again that each registered Dispatch process obeys the stop and that
+   no send of the bot that it reads is still out. Then find the record of the stop that stands and
+   check that its `id` is the one that you noted in step 2. If it is not, someone resumed in
+   between: start again at step 2. Do not roll Dispatch back below this release until merging is
+   given back: a process of an earlier release does not read the stop.
 7. Remove `merge-bot` and `merge-window` from the ruleset in one change.
 8. Set the repository's mode back to `stage`, through `drain` as above.
 9. Then the [train run by hand](#clean-groups-for-a-train-run-by-hand) merges again.
@@ -1563,8 +1562,11 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   what each kind, and an empty one, means), `refused_reason` (the refusal's words, or a fixed
   sentence for a reader who does not see one of the layers' pull requests),
   `intended_at` (when the bot wrote the row, before its post), `posted_at`, `confirmed_at`,
-  `refused_at` (when the bot first recorded the refusal) and `failure_posted_at` (when it first
-  recorded `merge-bot` failure posted on each head that did not merge). A layer's `commit` is empty
+  `refused_at` (when the bot first recorded the refusal), `failure_posted_at` (when it first
+  recorded `merge-bot` failure posted on each head that did not merge) and `stop_refused_call`
+  (`true` where an operator's stop kept back the row's one merge call, so no call went out; left
+  out on every other row, also on each row that a release before the operator stop wrote). A
+  layer's `commit` is empty
   and its `landed_at` null until the bot records its merge, as it confirms the row or posts its
   failure, also for a layer GitHub already merged. A row the bot wrote by the day GitHub merged a
   layer is in that day's answer, as a row written that day or open at its start; a row the bot
