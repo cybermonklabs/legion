@@ -1,9 +1,11 @@
 /** @stack real the attempt is the server's count of the daemon's writes, and a start written twice
  *  keeps the server's first */
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { presetPath } from "../web/src/features/issue-page/issue-address";
+import { issueStatusWord } from "../web/src/features/issue-page/page-words";
 import { listedSession, seedUnreadReply, setLiveSessions, setSessionLive } from "./agents";
 import {
   baseUrl,
@@ -16,6 +18,7 @@ import {
   putStep,
   recordCheckResult,
 } from "./api";
+import { fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
 import { recorderActor } from "./issue-page-g";
 import { daemonOf, putPlan, putStepExperiment, stepRun } from "./issue-page-m";
 import { expectView, openView, viewPanel } from "./issue-views";
@@ -348,6 +351,417 @@ test("a child whose work finished and whose production check has no pass reads u
   await expect(before).toHaveAttribute("data-pass-stands", "no");
   await expect(production).toHaveAttribute("data-pass-stands", "no");
   await expect(production.getByTestId("verification-check-no-results")).toBeVisible();
+});
+
+interface NativeCaller {
+  readonly key: CryptoKey;
+  readonly publicJwk: JsonWebKey;
+  readonly session: string;
+  readonly token: string;
+}
+
+interface NativeAttempt {
+  readonly decision?: string;
+  readonly id: string;
+  readonly inputs: readonly unknown[];
+  readonly launches: readonly { readonly retired: boolean; readonly session?: string }[];
+  readonly report?: { readonly id: string };
+  readonly started_at?: string;
+  readonly task: string;
+  readonly team_issue?: string;
+}
+
+interface NativeWorkflow {
+  readonly attempts: readonly NativeAttempt[];
+  readonly failure_rounds?: readonly {
+    readonly failed: readonly string[];
+    readonly superseded?: boolean;
+  }[];
+  readonly tasks: readonly {
+    readonly attempt?: string;
+    readonly dependency_inputs?: readonly unknown[];
+    readonly id: string;
+    readonly key: string;
+    readonly readiness_revision: number;
+    readonly team_run?: string;
+  }[];
+}
+
+async function nativeCaller(
+  session: string,
+  project: string,
+  scope: string
+): Promise<NativeCaller> {
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+    "sign",
+    "verify",
+  ]);
+  const { crv, kty, x, y } = await crypto.subtle.exportKey("jwk", pair.publicKey);
+  const publicJwk = { crv, kty, x, y };
+  const token = fakeBrokerToken({
+    active: true,
+    client_id: "dispatch-token-exchange",
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    jkt: await jwkThumbprint(publicJwk),
+    person: "alice",
+    project_scope: "named",
+    projects: [project],
+    scope,
+    session,
+    valid_for: 6,
+  });
+  return { key: pair.privateKey, publicJwk, session, token };
+}
+
+async function nativeCall<T>(
+  caller: NativeCaller,
+  method: string,
+  path: string,
+  body?: object,
+  headers: Record<string, string> = {}
+): Promise<T> {
+  const url = new URL(path, baseUrl);
+  const encoded = (text: string | ArrayBuffer) =>
+    Buffer.from(typeof text === "string" ? text : new Uint8Array(text)).toString("base64url");
+  const signing = [
+    { alg: "ES256", jwk: caller.publicJwk, typ: "dpop+jwt" },
+    {
+      ath: encoded(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(caller.token))),
+      htm: method,
+      htu: `${url.origin}${url.pathname}`,
+      iat: Math.floor(Date.now() / 1000),
+      jti: crypto.randomUUID(),
+    },
+  ]
+    .map((part) => encoded(JSON.stringify(part)))
+    .join(".");
+  const signature = await crypto.subtle.sign(
+    { hash: "SHA-256", name: "ECDSA" },
+    caller.key,
+    new TextEncoder().encode(signing)
+  );
+  const response = await fetch(url, {
+    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: {
+      Authorization: `DPoP ${caller.token}`,
+      DPoP: `${signing}.${encoded(signature)}`,
+      "Legion-Task-Return": "grouped",
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...headers,
+    },
+    method,
+  });
+  if (!response.ok) {
+    throw new Error(
+      `${method} ${path} as ${caller.session}: ${response.status} ${await response.text()}`
+    );
+  }
+  return (await response.json()) as T;
+}
+
+function nativeWork(issue: string, project: string) {
+  const team = crypto.randomUUID();
+  const path = `/api/v2/issues/${issue}`;
+  const daemon = nativeCaller(`legion-daemon:${project}`, project, "legion-status");
+  const workflow = async () => nativeCall<NativeWorkflow>(await daemon, "GET", `${path}/workflow`);
+  const launch = async (attempt: string, session: string) => {
+    const slot = (await workflow()).tasks.find((one) => one.attempt === attempt);
+    const binding = crypto.randomUUID();
+    await nativeCall(
+      await daemon,
+      "PUT",
+      `${path}/runs/${attempt}/launches/1?report_write_route=reports`,
+      {
+        binding_id: binding,
+        readiness_revision: slot?.readiness_revision,
+        session,
+        team_run: slot?.team_run ?? team,
+      }
+    );
+    const worker = await nativeCaller(session, project, "dispatch.write");
+    return {
+      attempt,
+      report: (facts: object) =>
+        nativeCall<{ id: string }>(
+          worker,
+          "PUT",
+          `${path}/runs/${attempt}/reports`,
+          { binding_id: binding, body: "{}", launch: 1, ...facts },
+          { "Idempotency-Key": crypto.randomUUID() }
+        ),
+    };
+  };
+  return {
+    async plan(tasks: readonly object[]) {
+      await nativeCall(await daemon, "PUT", `${path}/plans/${crypto.randomUUID()}`, {
+        generation: 1,
+        source: "default",
+        tasks,
+      });
+    },
+    async retry(
+      task: string,
+      session: string,
+      failed: { attempt: string; receipt: string },
+      findings: readonly string[]
+    ) {
+      const view = await workflow();
+      const slot = view.tasks.find((one) => one.id === task);
+      const source = view.attempts.find((one) => one.id === failed.attempt);
+      const { attempt } = await nativeCall<{ attempt: string }>(
+        await daemon,
+        "POST",
+        `${path}/tasks/${encodeURIComponent(slot?.key ?? task)}/take?return=true`,
+        {
+          dependency_inputs: slot?.dependency_inputs,
+          readiness_revision: slot?.readiness_revision,
+          request_id: crypto.randomUUID(),
+          retry: {
+            attempt: failed.attempt,
+            ci: [],
+            findings,
+            inputs: source?.inputs ?? [],
+            receipt: failed.receipt,
+            round: view.failure_rounds?.find(
+              (one) => one.superseded !== true && one.failed.includes(failed.attempt)
+            ),
+          },
+          team_issue: source?.team_issue,
+          team_run: slot?.team_run ?? team,
+        }
+      );
+      return launch(attempt, session);
+    },
+    async start(task: string, session: string) {
+      const slot = (await workflow()).tasks.find((one) => one.id === task);
+      const { attempt } = await nativeCall<{ attempt: string }>(
+        await daemon,
+        "POST",
+        `${path}/tasks/${task}/take`,
+        {
+          readiness_revision: slot?.readiness_revision,
+          request_id: crypto.randomUUID(),
+          team_run: team,
+        }
+      );
+      return launch(attempt, session);
+    },
+    workflow,
+  };
+}
+
+const viewedTasks = ["build", "inspect"] as const;
+const timelineTasks: Readonly<Record<string, string>> = { implement: "build", review: "inspect" };
+
+function runLine(
+  task: string,
+  attempt: string,
+  session: string,
+  state: string,
+  started: string | number | undefined
+) {
+  const from =
+    started === undefined || started === "" ? "no start" : new Date(started).toISOString();
+  return `${task} attempt ${attempt} in ${session} ${state} from ${from}`;
+}
+
+function recordedRuns(view: NativeWorkflow): string[] {
+  return viewedTasks
+    .flatMap((task) =>
+      view.attempts
+        .filter((attempt) => attempt.task === task)
+        .map((attempt, index) => {
+          const launch = attempt.launches.at(-1);
+          const state =
+            attempt.decision === "pass"
+              ? "passed"
+              : attempt.decision === "fail"
+                ? "failed"
+                : attempt.report !== undefined
+                  ? "ended"
+                  : launch?.retired === true
+                    ? "stopped"
+                    : "open";
+          return runLine(task, String(index + 1), launch?.session ?? "", state, attempt.started_at);
+        })
+    )
+    .sort();
+}
+
+async function parentTimelineRuns(page: Page, child: string): Promise<string[]> {
+  const marks = await page
+    .locator(`section[data-timeline] [data-timeline-child="${child}"] [data-timeline-run]`)
+    .evaluateAll((all) =>
+      all.map((mark) => [
+        mark.getAttribute("data-timeline-run") ?? "",
+        mark.getAttribute("aria-label") ?? "",
+      ])
+    );
+  return marks
+    .map(([id = "", words = ""]) => {
+      const [role = "", attempt = "", session = "", from = ""] = id.split(" ");
+      const last = words.split(", ").at(-1) ?? "";
+      const state =
+        last === "passed" || last === "stopped"
+          ? last
+          : last === "failed" || last === "sent back"
+            ? "failed"
+            : last === "still running"
+              ? "open"
+              : "ended";
+      return runLine(timelineTasks[role] ?? role, attempt, session, state, Number(from));
+    })
+    .sort();
+}
+
+async function childStepRuns(page: Page): Promise<string[]> {
+  const panel = viewPanel(page, "Plan");
+  const fold = panel.getByRole("button", { name: "Other task runs" });
+  if ((await fold.count()) === 1 && (await fold.getAttribute("aria-expanded")) === "false") {
+    await fold.click();
+  }
+  const runs: string[] = [];
+  for (const task of viewedTasks) {
+    const rows = await panel
+      .getByRole("table", { name: `Steps of task ${task}` })
+      .locator("tbody tr")
+      .evaluateAll((all) =>
+        all.map((row) => {
+          const cells = row.querySelectorAll(":scope > td");
+          const agent = cells[3];
+          return {
+            attempt: cells[5]?.textContent?.trim() ?? "",
+            ended: cells[7]?.querySelector("time") !== null,
+            result: cells[8]?.textContent?.trim() ?? "",
+            session:
+              agent?.querySelector("[title]")?.getAttribute("title") ??
+              agent?.textContent?.trim() ??
+              "",
+            started: cells[6]?.querySelector("time")?.getAttribute("datetime") ?? "",
+          };
+        })
+      );
+    for (const row of rows) {
+      const shown = row.result.split(",")[0] ?? "";
+      const state = ["passed", "failed", "stopped"].includes(shown)
+        ? shown
+        : row.ended
+          ? "ended"
+          : "open";
+      runs.push(runLine(task, row.attempt, row.session, state, row.started));
+    }
+  }
+  return runs.sort();
+}
+
+// SLOW(>=2s): drives a child's work, its failing review, the replacement and its passing review through the daemon's routes while the parent's timeline and the child's steps stay open.
+test("a child's work, its failed review and the one replacement read the same on the parent's timeline and the child's steps as they happen, and the production check stays pending", async ({
+  context,
+  page: parent,
+}, testInfo) => {
+  test.setTimeout(60_000);
+  await createProject({ key: "VWS", name: "Workflow views" });
+  const release = await createIssue({ project: "VWS", title: "Parser release" });
+  const work = await createIssue({ parent: release.key, project: "VWS", title: "Parser work" });
+  await patchIssue(work.key, { status: "in_progress" });
+  await createIssueArtifact(work.key, {
+    content:
+      ':::check{#parser-production when="after_merge"}\nThe deployed parser returns the corrected output.\n:::\n',
+    name: "verification.md",
+  });
+  const native = nativeWork(work.key, "VWS");
+  await native.plan([
+    { id: "build", needs: [], role: "implementer" },
+    { attests: ["build"], id: "inspect", needs: [], role: "reviewer" },
+  ]);
+  const builder = `ses_vws_build_${work.key.toLowerCase()}`;
+  const inspector = `ses_vws_inspect_${work.key.toLowerCase()}`;
+  const first = await native.start("build", builder);
+
+  const timelinePath = `${presetPath(release.key, "plan")}?issue_page=new`;
+  await parent.goto(timelinePath);
+  const childRow = parent.locator(`section[data-timeline] [data-timeline-child="${work.key}"]`);
+  await expect(childRow.locator("a[data-timeline-issue]")).toHaveText(work.title);
+  const child = await context.newPage();
+  await child.goto(timelinePath);
+  await child.locator(`[data-timeline-child="${work.key}"] a[data-timeline-issue]`).click();
+  await expect(child).toHaveURL(new RegExp(`/${work.key}(?:[/?#]|$)`));
+  await navigateInApp(child, `/issues/${work.key}/steps`);
+  for (const page of [parent, child]) {
+    await page.evaluate(() => {
+      (window as unknown as { stayed?: boolean }).stayed = true;
+    });
+  }
+
+  const reading = async (phase: string) => {
+    const view = await native.workflow();
+    const recorded = recordedRuns(view);
+    await expect
+      .poll(async () => ({
+        child: await childStepRuns(child),
+        parent: await parentTimelineRuns(parent, work.key),
+      }))
+      .toEqual({ child: recorded, parent: recorded });
+    writeFileSync(
+      testInfo.outputPath(`${phase}-attempts.json`),
+      JSON.stringify({ attempts: view.attempts, recorded }, null, 2)
+    );
+    for (const [side, page] of [
+      ["parent", parent],
+      ["child", child],
+    ] as const) {
+      await page.screenshot({ fullPage: true, path: testInfo.outputPath(`${phase}-${side}.png`) });
+    }
+  };
+
+  const built = await first.report({ commit: "a".repeat(40), summary: "First parser revision" });
+  const review = await native.start("inspect", inspector);
+  const failure = await review.report({
+    commit: "a".repeat(40),
+    failed_tasks: ["build"],
+    summary: "The parser output is wrong",
+    verdict: "fail",
+  });
+  await reading("failure");
+  const replacement = await native.retry(
+    "build",
+    builder,
+    { attempt: first.attempt, receipt: built.id },
+    [failure.id]
+  );
+  await reading("replacement");
+  await replacement.report({ commit: "b".repeat(40), summary: "Corrected parser output" });
+  const second = await native.start("inspect", inspector);
+  await second.report({
+    commit: "b".repeat(40),
+    summary: "The replacement passes",
+    verdict: "pass",
+  });
+  await reading("pending");
+
+  expect(
+    (await native.workflow()).attempts.filter((one) => one.task === "build").map((one) => one.id)
+  ).toEqual([first.attempt, replacement.attempt]);
+  expect(
+    await Promise.all(
+      [parent, child].map((page) =>
+        page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed)
+      )
+    )
+  ).toEqual([true, true]);
+  await expect(childRow.locator("[data-timeline-status]")).not.toHaveText(
+    new RegExp(`^${issueStatusWord("done")}\\b`)
+  );
+  await openView(child, "Verification");
+  const production = child
+    .getByTestId("verification-check")
+    .filter({ hasText: "The deployed parser returns the corrected output." });
+  await expect(production).toHaveAttribute("data-pass-stands", "no");
+  await expect(production.getByTestId("verification-check-no-results")).toBeVisible();
+  await child.screenshot({
+    fullPage: true,
+    path: testInfo.outputPath("pending-child-verification.png"),
+  });
 });
 
 test("History uses readable conversations for standalone handoffs", async ({ page }) => {
