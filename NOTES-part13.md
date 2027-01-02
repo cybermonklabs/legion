@@ -16,3 +16,16 @@ Scope: pull request A alone, branch `legion/INFRA-9351.login-without-cipher`. St
 
 - Waits for a branch of part 6. The note and the series of the copying, and the looks, wait for part 7 B. The row about `hub end --without-cipher` waits for part 8 and comes last.
 - It also brings its row in the guide's table of settings, a few lines on what it is for, and its own text in the changelog.
+
+## Fixes of part 2 (#22453), 2 January
+
+- One commit on `acaf9216900`: `a3a7ddb43fff2795e69f4b6ae06a647df18dcf0c`, branch `legion/INFRA-9351.wip-p2fix`. The nine findings that Main sent.
+- Red variants: `legion/INFRA-9351.wip-p2redA` (the new tests over the old code) and `legion/INFRA-9351.wip-p2redB` (the fix, with the order in `LoginReader.Read` turned and the code `HOLD_UNCHECKABLE` lost).
+- No stored fault had to be written anew: `nats-loss-introspection-redirect-followed` applies with fuzz 1, the other ones on these files as before.
+
+## Decisions of 2 January, 06:35Z
+
+- `envoy-admin hub end --without-cipher` belongs to part 8's builder. Nothing of it is built here.
+- `envoy-login migrate` opens as a pull request of its own once part 5 is on `main`. Its body text is `alone/migrate-body.md` (marks `@HEAD@` and `@MAIN@`). The fragment and the lines in `operate.md` are in `d995799e431193d3302121195c4aa3ca029d6727` already.
+- Plan version 23 is in force. Its part 13 A differs from version 17 only in who builds B.
+- Order of what is left of 13 A: the part that needs part 6 alone (the setting, `ENVOY_LOGIN_DATABASE_ID` may be missing, look 2, the guide's row, the fragment), then the part that needs 7 B (look 1 for a service only, the two refused settings, no note of the copying).
