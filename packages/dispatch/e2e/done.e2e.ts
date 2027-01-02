@@ -450,20 +450,10 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       answerCard(page, seed.changed).getByTestId(`ask-${seed.changed}`),
       `${at}: the question whose answer was changed is drawn with the Inbox's own card (AskCard): same components`
     ).toBeVisible();
-    const entries = inboxPane(page).locator(
-      `[data-done-record] li[data-answer-row="${seed.changed}"][data-done-entry="answer"]`
-    );
     await expect(
-      entries,
-      `${at}: the changed question's record lists both of the reader's answers`
-    ).toHaveCount(2);
-    await expect(
-      entries.nth(1),
-      `${at}: the replaced answer shows main's "${WORDS.replaced}"`
-    ).toContainText(WORDS.replaced);
-    await expect(entries.nth(0), `${at}: the changed question's current answer`).not.toContainText(
-      WORDS.replaced
-    );
+      inboxPane(page).locator(`[data-done-record] li[data-answer-row="${seed.changed}"]`),
+      `${at}: the changed question's record lists neither answer, since its card shows both`
+    ).toHaveCount(0);
     await leaveReadingView(page);
     for (const id of [seed.closed, seed.reopened]) {
       await showDoneRow(page, id);
@@ -702,8 +692,8 @@ test("the answered card's act line and record stand at the card body's inset", a
   const { context, page } = await aliceAt(browser, WIDE);
   try {
     await page.goto("/?show=done");
-    await selectRow(page, items.changed);
-    const card = answerCard(page, items.changed);
+    await selectRow(page, items.proxy);
+    const card = answerCard(page, items.proxy);
     await expect(card.locator("[data-ask-body]").first()).toBeVisible();
     await expect(agreeOf(card)).toBeVisible();
     await expect(card.locator("[data-done-record] h3")).toBeVisible();

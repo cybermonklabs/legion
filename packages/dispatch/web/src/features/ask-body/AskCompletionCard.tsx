@@ -1,7 +1,7 @@
 import type { Ask, AskAnswerWithTrees, AskEditWithTrees, AskWithTrees } from "@legion/contracts";
 import { actorActText } from "@legion/contracts/actor-label";
 import { Button, PaletteScope } from "@legion/design/ui";
-import { Fragment, type ReactNode, useCallback } from "react";
+import { Fragment, type ReactNode, useCallback, useContext, useLayoutEffect } from "react";
 import { Link } from "react-router-dom";
 import { Timestamp } from "../../components/list/age";
 import {
@@ -39,6 +39,7 @@ import { AskApprovalLink } from "./AskApprovalLink";
 import { AskBlockLink } from "./AskBlockLink";
 import { RecordAskHeader, useNotchRoom } from "./AskHeader";
 import { AskOptionList } from "./AskOptionList";
+import { AnswerResultDrawn } from "./answer-result-drawn";
 import { AskAgent } from "./ask-agent";
 import { ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
 import {
@@ -155,9 +156,15 @@ export function AskAnswerHistory({
   palette?: AskPalette;
   renderText: AskTextRenderer;
 }): ReactNode {
+  const drawn = useContext(AnswerResultDrawn);
   const source = askTextSource(ask);
   const earlier = answers.slice(0, -1);
   const latest = answers.at(-1);
+  const earlierAt = earlier.map((previous) => previous.at).join(" ");
+  useLayoutEffect(() => {
+    if (drawn === null || earlierAt === "") return;
+    return drawn(ask.id, earlierAt.split(" "));
+  }, [ask.id, drawn, earlierAt]);
   if (earlier.length === 0 || latest === undefined) return null;
   const tones = TONES[palette];
   const quiet = framed ? tones.quiet : tones.answeredQuiet;

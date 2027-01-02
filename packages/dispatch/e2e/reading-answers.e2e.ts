@@ -3,7 +3,8 @@
  * answered and replied on, the Reply thread is its `/me/replies` - and each key, address and
  * party draws with the title and name the server's issue summaries and agent registry answer
  */
-import { answerAsk, createAsk, createComment } from "./api";
+import { agreeWithAnswer, answerAsk, createAsk, createComment } from "./api";
+import { answerEvents } from "./done-seed";
 import { answerEntries, DONE, inboxPane, openAnswered, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import {
@@ -41,7 +42,7 @@ test("answers-subject: an answered ask's row in Done draws every form of a store
   await expectReadsReferences(answeredQuestionPreview(page, ask.id), world, "link");
 });
 
-// SLOW(>=2s): the reading world, an ask answered and changed to one of its options, and Done.
+// SLOW(>=2s): the reading world, an ask answered with one of its options, agreed with and changed, and Done.
 test("answers-chosen-options: an answer's chosen option in Done draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
@@ -52,12 +53,15 @@ test("answers-chosen-options: an answer's chosen option in Done draws every form
     { options: [{ label }, { label: "Later" }], question: PLAIN_QUESTION },
     asReadingSession
   );
-  const first = await answerAsk(ask.id, { expected_edited_at: null, selected: ["Later"] });
+  const first = await answerAsk(ask.id, { expected_edited_at: null, selected: [label] });
   if (first.answer === null) throw new Error("the first answer is not in its write's response");
+  const [agreed] = await answerEvents(ask.id);
+  if (agreed === undefined) throw new Error("the first answer has no event");
+  await agreeWithAnswer(ask.id, agreed);
   await answerAsk(ask.id, {
     expected_answer_at: first.answer.at,
     expected_edited_at: null,
-    selected: [label],
+    selected: ["Later"],
   });
 
   await openAnswered(page, ask.id);
@@ -68,7 +72,7 @@ test("answers-chosen-options: an answer's chosen option in Done draws every form
   );
 });
 
-// SLOW(>=2s): the reading world, an ask asked, answered and changed, and the ask opened in Done.
+// SLOW(>=2s): the reading world, an ask asked, answered, agreed with and changed, and the ask opened in Done.
 test("answers-answer: an answer's text in Done draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
@@ -78,13 +82,20 @@ test("answers-answer: an answer's text in Done draws every form of a stored refe
     { options: OPTIONS, question: PLAIN_QUESTION },
     asReadingSession
   );
-  const first = await answerAsk(ask.id, { expected_edited_at: null, selected: [], text: "First." });
+  const first = await answerAsk(ask.id, {
+    expected_edited_at: null,
+    selected: [],
+    text: readingText(world),
+  });
   if (first.answer === null) throw new Error("the first answer is not in its write's response");
+  const [agreed] = await answerEvents(ask.id);
+  if (agreed === undefined) throw new Error("the first answer has no event");
+  await agreeWithAnswer(ask.id, agreed);
   await answerAsk(ask.id, {
     expected_answer_at: first.answer.at,
     expected_edited_at: null,
     selected: [],
-    text: readingText(world),
+    text: "Later.",
   });
 
   await openAnswered(page, ask.id);

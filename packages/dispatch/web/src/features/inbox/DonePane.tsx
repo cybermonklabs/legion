@@ -50,18 +50,19 @@ const WORDS = DONE_WORDS.record;
 
 const PANE_LABEL = "Selected answered ask";
 
-const DrawnResults = createContext<ReadonlyMap<string, string>>(new Map());
+interface DrawnAnswer {
+  readonly askId: string;
+  readonly at: string;
+}
+
+const DrawnResults = createContext<readonly DrawnAnswer[]>([]);
 
 function DrawnResultScope({ children }: { children: ReactNode }): ReactNode {
-  const [drawn, setDrawn] = useState<ReadonlyMap<string, string>>(() => new Map());
-  const report = useCallback((askId: string, at: string | null) => {
-    setDrawn((was) => {
-      if ((was.get(askId) ?? null) === at) return was;
-      const next = new Map(was);
-      if (at === null) next.delete(askId);
-      else next.set(askId, at);
-      return next;
-    });
+  const [drawn, setDrawn] = useState<readonly DrawnAnswer[]>([]);
+  const report = useCallback((askId: string, ats: readonly string[]) => {
+    const shown = ats.map((at) => ({ askId, at }));
+    setDrawn((was) => [...was, ...shown]);
+    return () => setDrawn((was) => was.filter((answer) => !shown.includes(answer)));
   }, []);
   return (
     <AnswerResultDrawn value={report}>
@@ -219,8 +220,15 @@ function AnswerBy({ entry }: { entry: MyAnswerRow }): ReactNode {
   return (entry.answer?.selected ?? []).includes(REQUEST_CHANGES) ? WORDS.changes : WORDS.approved;
 }
 
-function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolean }): ReactNode {
-  const view = useContext(DoneViewContext);
+function RecordEntry({
+  agreed,
+  entry,
+  replaced,
+}: {
+  agreed: boolean;
+  entry: MyAnswerRow;
+  replaced: boolean;
+}): ReactNode {
   const source = textSourceOf("ask", entry.ask_id, entry.owner.issue?.key, entry.question_document);
   const meta = `flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${textMutedOnCanvas}`;
   if (entry.kind === "reply" && entry.reply !== undefined) {
@@ -259,7 +267,6 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
   }
   const answer = entry.answer;
   const state = answerState(entry, replaced);
-  const agreed = entry.event_id !== undefined && view?.marks.byEvent.has(entry.event_id) === true;
   return (
     <li
       className={`border-t py-2 ${borderDefault}`}
@@ -323,34 +330,40 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
   );
 }
 
-function loneAnswerAt(answered: AnsweredAsk): string | undefined {
-  const [only, ...more] = answered.entries;
-  if (more.length > 0 || only.kind !== "answer" || !only.current) return undefined;
-  if (only.through_token !== undefined && answeredThroughApproveToken(only)) return undefined;
-  return only.answer?.at;
-}
-
 function DoneRecord({ answered }: { answered: AnsweredAsk }): ReactNode {
-  const drawnAt = useContext(DrawnResults).get(answered.id);
+  const view = useContext(DoneViewContext);
+  const drawn = useContext(DrawnResults).filter((answer) => answer.askId === answered.id);
   const read = useQuery({ ...askThreadQuery(answered.id), enabled: false });
-  const lone = loneAnswerAt(answered);
-  const cardComing = drawnAt === undefined && read.isPending && read.isFetching;
-  if (lone !== undefined && (drawnAt === lone || cardComing)) return null;
+  const cardComing = drawn.length === 0 && read.isPending && read.isFetching;
+  const rows = answered.entries.flatMap((entry, index) => {
+    const agreed = entry.event_id !== undefined && view?.marks.byEvent.has(entry.event_id) === true;
+    const inCard = cardComing || drawn.some((answer) => answer.at === entry.answer?.at);
+    const saidAbove =
+      entry.kind === "answer" &&
+      inCard &&
+      !answeredThroughApproveToken(entry) &&
+      (entry.current || !agreed);
+    if (saidAbove) return [];
+    const replaced = answered.entries.slice(0, index).some((later) => later.kind === "answer");
+    return [{ agreed, entry, replaced }];
+  });
+  if (rows.length === 0) return null;
   return (
     <section aria-label={WORDS.label} className="mt-4" data-done-record={answered.id}>
       <h3 className={`text-xs font-semibold ${textMutedOnCanvas}`}>
-        {WORDS.label} · {answered.entries.length}
+        {WORDS.label} · {rows.length}
       </h3>
       <ul className="mt-1">
-        {answered.entries.map((entry, index) => (
+        {rows.map(({ agreed, entry, replaced }) => (
           <RecordEntry
+            agreed={agreed}
             entry={entry}
             key={
               entry.kind === "reply"
                 ? `reply:${entry.reply?.id}`
                 : `answer:${entry.event_id ?? entry.at}`
             }
-            replaced={answered.entries.slice(0, index).some((later) => later.kind === "answer")}
+            replaced={replaced}
           />
         ))}
       </ul>
