@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,9 +13,9 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
-)
 
-var biomeProvisioned bool
+	"github.com/sjawhar/envoy/testcheckout"
+)
 
 func setupBiomeTool() {
 	rloc := os.Getenv("LEGION_CARRY_BIOME")
@@ -38,17 +37,6 @@ func setupBiomeTool() {
 		os.Exit(1)
 	}
 	os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	biomeProvisioned = true
-}
-
-func requireBiome(t *testing.T) {
-	t.Helper()
-	if _, err := exec.LookPath("biome"); err != nil {
-		if biomeProvisioned {
-			t.Fatalf("biome declared via LEGION_CARRY_BIOME but not found on PATH: %v", err)
-		}
-		t.Skipf("biome is not on PATH and LEGION_CARRY_BIOME is not set: %v", err)
-	}
 }
 
 func biomeConfig() string {
@@ -82,7 +70,7 @@ func showContent(file string) string {
 }
 
 func TestBiomeFormat(t *testing.T) {
-	requireBiome(t)
+	testcheckout.BazelBuilt(t, "LEGION_CARRY_BIOME", "")
 	t.Parallel()
 
 	t.Run("apply reformats moved TypeScript", func(t *testing.T) {
