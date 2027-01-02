@@ -224,6 +224,18 @@ func harnessNonce(t *testing.T, conn *tls.Conn, claim string) string {
 	return nonce
 }
 
+// harnessExport is conn's keying material for the literal label and claim, as the test computes
+// it without the package.
+func harnessExport(t *testing.T, conn *tls.Conn, claim string) []byte {
+	t.Helper()
+	state := conn.ConnectionState()
+	exported, err := state.ExportKeyingMaterial(harnessLiteralLabel, []byte(claim), 32)
+	if err != nil {
+		t.Fatalf("export keying material for %q: %v", claim, err)
+	}
+	return exported
+}
+
 // harnessSwapCase swaps the case of each ASCII letter, which gives another base64url nonce.
 func harnessSwapCase(s string) string {
 	return strings.Map(func(r rune) rune {
@@ -506,10 +518,7 @@ func TestHarnessEnrollmentNonceIsTheConnectionsExporterForTheLiteralLabel(t *tes
 	pki := newHarnessPKI(t)
 	server, client := harnessDial(t, pki)
 	for _, claim := range []string{harnessTestClaim, "legion-demo-reviewer"} {
-		exported, err := client.Conn().ConnectionState().ExportKeyingMaterial(harnessLiteralLabel, []byte(claim), 32)
-		if err != nil {
-			t.Fatal(err)
-		}
+		exported := harnessExport(t, client.Conn(), claim)
 		want := base64.RawURLEncoding.EncodeToString(exported)
 		atClient := harnessNonce(t, client.Conn(), claim)
 		atServer := harnessNonce(t, server, claim)
@@ -535,7 +544,8 @@ func TestHarnessEnrollmentNonceRefusesTLS12AnIncompleteHandshakeNoConnectionAndA
 	if state := client12.ConnectionState(); state.Version != tls.VersionTLS12 || !state.HandshakeComplete {
 		t.Fatalf("the fixture did not complete a TLS 1.2 handshake: %#x %v", state.Version, state.HandshakeComplete)
 	}
-	if _, err := client12.ConnectionState().ExportKeyingMaterial(harnessLiteralLabel, []byte(harnessTestClaim), 32); err != nil {
+	state12 := client12.ConnectionState()
+	if _, err := state12.ExportKeyingMaterial(harnessLiteralLabel, []byte(harnessTestClaim), 32); err != nil {
 		t.Fatalf("the TLS 1.2 fixture exports no keying material, so it cannot show the version refusal: %v", err)
 	}
 	_, tls13 := harnessDial(t, pki)
@@ -588,10 +598,7 @@ func TestHarnessEnrollmentTargetIsTheURLTheSignerSigns(t *testing.T) {
 	}
 	pki := newHarnessPKI(t)
 	server, client := harnessDial(t, pki)
-	exported, err := client.Conn().ConnectionState().ExportKeyingMaterial(harnessLiteralLabel, []byte(harnessTestClaim), 32)
-	if err != nil {
-		t.Fatal(err)
-	}
+	exported := harnessExport(t, client.Conn(), harnessTestClaim)
 	nonce := base64.RawURLEncoding.EncodeToString(exported)
 	// The route is written out, so that a change of the package's route fails this test rather
 	// than being followed by it.
@@ -656,10 +663,7 @@ func TestSignHarnessEnrollmentProofRefusesAndSignsNothingForAnyOtherTarget(t *te
 	_, conn := harnessDial(t, pki)
 	nonce := harnessNonce(t, conn.Conn(), harnessTestClaim)
 	otherClaimNonce := harnessNonce(t, conn.Conn(), "legion-demo-reviewer")
-	exported, err := conn.Conn().ConnectionState().ExportKeyingMaterial(harnessLiteralLabel, []byte(harnessTestClaim), 32)
-	if err != nil {
-		t.Fatal(err)
-	}
+	exported := harnessExport(t, conn.Conn(), harnessTestClaim)
 	_, tls12 := harnessPair(t, harnessServerConfig(pki.daemon), &tls.Config{RootCAs: pki.roots, ServerName: harnessDaemonName, MaxVersion: tls.VersionTLS12})
 	_, unverified := harnessPair(t, harnessServerConfig(pki.daemon), &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13})
 	unstartedEnd, peerEnd := net.Pipe()
