@@ -418,6 +418,9 @@ func (e *Engine) EnterBoundReopen(ctx context.Context, tx pgx.Tx, join BoundReop
 	entered.TreeGeneration = join.root.TreeRun()
 	if fact.HasAncestorReopen() {
 		entered.ReadmittedSeq = fact.AncestorReopenSeq
+		if current == nil {
+			entered.Status = "todo"
+		}
 	}
 	if err := e.WriteIssue(ctx, tx, entered); err != nil {
 		return err
