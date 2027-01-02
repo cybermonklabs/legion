@@ -2484,9 +2484,12 @@ func catalogOf(entries ...string) []column {
 // and name, also an index or another relation with no column. It leaves that subtest out when only
 // another schema has the table, or when the table's name is a relation's name, a dot and more, and it
 // leaves out a column whose name ends in a dot when a relation's name is the column's table's name, a
-// dot and the column's name without that dot. It refuses as UNKNOWN when the untouched run read the
-// columns of no template. Each expected subtest name comes from go test. It runs no old catalog
-// assertion.
+// dot and the column's name without that dot. It runs the subtest of a column that ADD COLUMN IF NOT
+// EXISTS adds to a table of another schema that already has that column, and leaves out the subtest of
+// a column that ADD COLUMN adds to a table of another schema when only the public table of that name
+// has that column, also beside an ADD COLUMN IF NOT EXISTS of that column to the public table, which
+// adds nothing. It refuses as UNKNOWN when the untouched run read the columns of no template. Each
+// expected subtest name comes from go test. It runs no old catalog assertion.
 func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	t.Parallel()
 	module := t.TempDir()
@@ -2570,6 +2573,12 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 		{name: "a column of a CREATE TABLE IF NOT EXISTS of a table that only another schema has",
 			untouched: fields("claims.deaths"), catalog: append(catalogOf("claims.", "claims.deaths"), column{relation: relation{schema: "other", table: "goal_notes"}}, column{relation: relation{schema: "other", table: "goal_notes"}, name: "due_at"}),
 			migrated: fields("claims.deaths goal_notes.due_at"), migration: "create table if not exists goal_notes (due_at integer);", wantNotRun: []string{"goal_notes.due_at"}},
+		{name: "a column that ADD COLUMN IF NOT EXISTS adds to a table of another schema that already has it, whose subtest runs on the candidate-migrated schema alone",
+			untouched: fields("claims.deaths"), catalog: append(catalogOf("claims.", "claims.deaths"), column{relation: relation{schema: "other", table: "claims"}}, column{relation: relation{schema: "other", table: "claims"}, name: "tree_left"}),
+			migrated: fields("claims.deaths claims.tree_left"), migration: "alter table other.claims add column if not exists tree_left integer;", wantUnknown: []int{1}},
+		{name: "a column that ADD COLUMN adds to a table of another schema, which only the public table of that name has, beside an ADD COLUMN IF NOT EXISTS of it to the public table",
+			untouched: fields("claims.deaths"), catalog: append(catalogOf("claims.", "claims.deaths", "claims.tree_left"), column{relation: relation{schema: "other", table: "claims"}}),
+			migrated: fields("claims.deaths claims.tree_left"), migration: ifNotExists + "\nalter table other.claims add column tree_left integer;", wantNotRun: []string{"claims.tree_left"}},
 		{name: "a column the candidate adds when the untouched run read no template's columns",
 			untouched: fields("claims.deaths"), catalog: []column{}, migrated: fields("claims.deaths claims.tree_left"),
 			added: []string{"claims.tree_left"}, wantRefused: []string{noCatalog}, wantNotRun: []string{"claims.tree_left"}},
