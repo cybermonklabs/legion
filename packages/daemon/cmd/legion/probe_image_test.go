@@ -210,15 +210,17 @@ func TestProbeImageRefusesWhenTheRoleNamespaceCheckFails(t *testing.T) {
 
 func TestProbeImageRefusesAnImageWithoutTheModuleItsAgentsPreload(t *testing.T) {
 	dir := t.TempDir()
-	held := filepath.Join(dir, "held.ts")
-	if err := os.WriteFile(held, nil, 0o644); err != nil {
-		t.Fatal(err)
+	held, notADirectory := filepath.Join(dir, "held.ts"), filepath.Join(dir, "not-a-directory")
+	for _, file := range []string{held, notADirectory} {
+		if err := os.WriteFile(file, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, module := range []string{held, filepath.Join(dir, "missing.ts")} {
 		var stdout, stderr bytes.Buffer
 		cmd := newProbeImageCommand(&stdout, &stderr, "", module)
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
-		code := clicmd.Execute(t.Context(), cmd, []string{"--plugin-root", dir, "--envoy-plugin-root", dir, "--role-namespaces", held})
+		code := clicmd.Execute(t.Context(), cmd, []string{"--plugin-root", dir, "--envoy-plugin-root", dir, "--role-namespaces", notADirectory})
 		if named := strings.Contains(stderr.String(), module); code != 1 || named == (module == held) {
 			t.Errorf("probe-image with the preload module at %s = %d, stderr %q; want exit 1, and the module named only when it is missing", module, code, stderr.String())
 		}
