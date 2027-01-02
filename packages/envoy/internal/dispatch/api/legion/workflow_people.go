@@ -3,7 +3,6 @@ package legion
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -11,16 +10,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -117,88 +113,79 @@ type workflowWaitWriter struct {
 	actor  model.Actor
 }
 
-func (s *Server) writeWorkflowWait(w http.ResponseWriter, r *http.Request, write func(workflowWaitWriter) (workflowstore.WorkflowWait, *model.Event, error)) {
-	issue := r.PathValue("key")
-	if !s.RequireIssueV2(w, r, issue) {
-		return
+func (s *Server) writeWorkflowWait(ctx context.Context, target waitTarget, write func(workflowWaitWriter) (workflowstore.WorkflowWait, *model.Event, error)) (workflowstore.WorkflowWait, error) {
+	var none workflowstore.WorkflowWait
+	if err := s.RefuseMissingIssueV2(ctx, target.issue); err != nil {
+		return none, err
 	}
-	id, err := uuid.Parse(r.PathValue("id"))
+	id, err := uuid.Parse(target.id)
 	if err != nil || id == uuid.Nil {
-		core.WriteError(w, r, apicode.InvalidAsk, "wait id must be a nonzero UUID")
-		return
+		return none, core.Errorf(apicode.InvalidAsk, "wait id must be a nonzero UUID")
 	}
-	writer, err := s.RequestWriter(r, nil)
+	writer, err := target.writer()
 	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return
+		return none, err
 	}
 	if session := core.WorkflowPeopleSession(writer.Caller); session == "" || session != writer.Actor.ID {
-		s.WriteHandlerError(w, r, errWorkflowWaitAuthority)
-		return
+		return none, errWorkflowWaitAuthority
 	}
-	ctx := r.Context()
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
 	defer tx.Rollback(ctx)
-	status, err := s.LockIssue(ctx, tx, issue)
+	status, err := s.LockIssue(ctx, tx, target.issue)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
-	role, err := legionkit.ReadIssueActorRole(ctx, tx, issue, writer.Actor)
+	role, err := legionkit.ReadIssueActorRole(ctx, tx, target.issue, writer.Actor)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
 	if !role.DaemonProven || role.Role != core.SpecWriterArchitectRole {
-		s.WriteHandlerError(w, r, errWorkflowWaitAuthority)
-		return
+		return none, errWorkflowWaitAuthority
 	}
-	answer, event, err := write(workflowWaitWriter{ctx: ctx, tx: tx, issue: issue, id: id.String(), status: status, actor: writer.Actor})
+	answer, event, err := write(workflowWaitWriter{ctx: ctx, tx: tx, issue: target.issue, id: id.String(), status: status, actor: writer.Actor})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
 	if event != nil {
 		s.Publish(ctx, *event)
 	}
-	routing.WriteJSON(w, http.StatusOK, answer)
+	return answer, nil
 }
 
 func (s *Server) putWorkflowWait(w http.ResponseWriter, r *http.Request) {
-	request := core.V2Body[workflowWaitRequest](r)
+	answer, err := s.declareWait(r.Context(), s.waitTargetOf(r), core.V2Body[workflowWaitRequest](r))
+	s.answerWait(w, r, answer, err)
+}
+
+func (s *Server) declareWait(ctx context.Context, target waitTarget, request workflowWaitRequest) (waitAnswer, error) {
 	if request.TaskWait != nil {
 		if request.AskID != "" || request.AskRevision != 0 || request.Deadline != nil {
-			core.WriteError(w, r, apicode.InvalidAsk, "declare a task wait or an ask wait")
-			return
+			return waitAnswer{}, core.Errorf(apicode.InvalidAsk, "declare a task wait or an ask wait")
 		}
-		s.writeTaskWorkflowWait(w, r, report.TaskWaitEnd{TaskWaitProof: request.TaskWait.TaskWaitProof}, request.TaskWait)
-		return
+		return s.writeTaskWorkflowWait(ctx, target, report.TaskWaitEnd{TaskWaitProof: request.TaskWait.TaskWaitProof}, request.TaskWait)
 	}
 	input := workflowstore.WorkflowWaitDeclaration{AskID: request.AskID, AskRevision: request.AskRevision}
 	ask, err := uuid.Parse(input.AskID)
 	if err != nil || ask == uuid.Nil || input.AskRevision <= 0 {
-		core.WriteError(w, r, apicode.InvalidAsk, "the wait needs a nonzero ask UUID and a positive ask revision from this issue's workflow")
-		return
+		return waitAnswer{}, core.Errorf(apicode.InvalidAsk, "the wait needs a nonzero ask UUID and a positive ask revision from this issue's workflow")
 	}
 	input.AskID = ask.String()
 	if request.Deadline != nil {
 		if request.Deadline.IsZero() {
-			core.WriteError(w, r, apicode.InvalidAsk, "the deadline must name a time")
-			return
+			return waitAnswer{}, core.Errorf(apicode.InvalidAsk, "the deadline must name a time")
 		}
 		request.Deadline = new(request.Deadline.UTC().Truncate(time.Microsecond))
 	}
-	s.writeWorkflowWait(w, r, func(writer workflowWaitWriter) (workflowstore.WorkflowWait, *model.Event, error) {
+	wait, err := s.writeWorkflowWait(ctx, target, func(writer workflowWaitWriter) (workflowstore.WorkflowWait, *model.Event, error) {
 		return s.declareWorkflowWait(writer, input, request.Deadline)
 	})
+	return waitAnswer{wait: wait}, err
 }
 
 func (s *Server) declareWorkflowWait(writer workflowWaitWriter, input workflowstore.WorkflowWaitDeclaration, deadline *time.Time) (workflowstore.WorkflowWait, *model.Event, error) {
@@ -288,26 +275,27 @@ func requireUnstoppedWaitSession(ctx context.Context, tx pgx.Tx, issue, session 
 }
 
 func (s *Server) putWorkflowWaitAcknowledgement(w http.ResponseWriter, r *http.Request) {
-	input := core.V2Body[workflowWaitAcknowledgement](r)
+	answer, err := s.settleWait(r.Context(), s.waitTargetOf(r), core.V2Body[workflowWaitAcknowledgement](r))
+	s.answerWait(w, r, answer, err)
+}
+
+func (s *Server) settleWait(ctx context.Context, target waitTarget, input workflowWaitAcknowledgement) (waitAnswer, error) {
 	if input.TaskWait != nil {
 		if input.AnswerEvent != 0 || input.DeadlineEvent != 0 || input.Disposition != "" {
-			core.WriteError(w, r, apicode.InvalidAsk, "settle a task wait or acknowledge an ask answer")
-			return
+			return waitAnswer{}, core.Errorf(apicode.InvalidAsk, "settle a task wait or acknowledge an ask answer")
 		}
 		if !input.TaskWait.EndReason.Known() {
-			core.WriteError(w, r, apicode.InvalidAsk, fmt.Sprintf("end_reason %q is not deadline, matched, interrupted or agent_ended; leave it out when you do not know how the wait ended", input.TaskWait.EndReason))
-			return
+			return waitAnswer{}, core.Errorf(apicode.InvalidAsk, "end_reason %q is not deadline, matched, interrupted or agent_ended; leave it out when you do not know how the wait ended", input.TaskWait.EndReason)
 		}
-		s.writeTaskWorkflowWait(w, r, *input.TaskWait, nil)
-		return
+		return s.writeTaskWorkflowWait(ctx, target, *input.TaskWait, nil)
 	}
 	if (input.AnswerEvent > 0) == (input.DeadlineEvent > 0) || (input.Disposition != "received" && input.Disposition != "superseded") {
-		core.WriteError(w, r, apicode.InvalidAsk, "name either the answer event or the deadline declaration and a received or superseded disposition")
-		return
+		return waitAnswer{}, core.Errorf(apicode.InvalidAsk, "name either the answer event or the deadline declaration and a received or superseded disposition")
 	}
-	s.writeWorkflowWait(w, r, func(writer workflowWaitWriter) (workflowstore.WorkflowWait, *model.Event, error) {
+	wait, err := s.writeWorkflowWait(ctx, target, func(writer workflowWaitWriter) (workflowstore.WorkflowWait, *model.Event, error) {
 		return s.acknowledgeWorkflowWait(writer, input)
 	})
+	return waitAnswer{wait: wait}, err
 }
 
 func (s *Server) acknowledgeWorkflowWait(writer workflowWaitWriter, input workflowWaitAcknowledgement) (workflowstore.WorkflowWait, *model.Event, error) {
