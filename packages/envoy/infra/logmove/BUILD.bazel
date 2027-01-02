@@ -97,6 +97,7 @@ _LIVE_PARTS = {
     "new_messages": ["TestAMessageOnANewStoreThatIsHeldStays"],
     "readers": [
         "TestAQuietReaderThatStartsByTimeGoesOver",
+        "TestAReaderThatIsMadeAgainAfterTheCopyGoesOver",
         "TestAReaderThatConfirmsNothingGetsEachValueAgain",
         "TestTheSwitchWaitsForNoReader",
     ],

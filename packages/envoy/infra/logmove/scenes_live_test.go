@@ -193,6 +193,55 @@ func TestTheSwitchWaitsForNoReader(t *testing.T) {
 	s.requireOnTheNewServers()
 }
 
+// A program deletes its reader after the copy and makes it again from a later number, as Dispatch does at each start.
+// Another copy and the switch both take the reader as it is now.
+func TestAReaderThatIsMadeAgainAfterTheCopyGoesOver(t *testing.T) {
+	s := startHubs(t).scene(t)
+	log := s.name("LOG")
+	startAt := func(number uint64) {
+		t.Helper()
+		require.NoError(t, call(t.Context(), s.oldAt, "CONSUMER.CREATE."+log+".again", settings{"stream_name": log, "config": settings{
+			"durable_name": "again", "deliver_policy": "by_start_sequence", "opt_start_seq": number, "ack_policy": "explicit", "max_deliver": -1, "replay_policy": "instant",
+		}}, nil))
+	}
+	startsAt := func() int64 {
+		t.Helper()
+		there, err := readers(t.Context(), s.newAt, log)
+		require.NoError(t, err)
+		for _, r := range there {
+			if r.Name == "again" {
+				return r.Config.number("opt_start_seq")
+			}
+		}
+		return 0
+	}
+	for n := range 9 {
+		s.put("log."+s.tag+".counted", fmt.Sprint(n))
+	}
+	startAt(2)
+	m := s.move(&life{})
+	require.NoError(t, m.Copy(t.Context(), ""))
+	require.EqualValues(t, 2, startsAt())
+	for _, row := range []struct {
+		number uint64
+		then   func() error
+	}{
+		{4, func() error { return m.Copy(t.Context(), "") }},
+		{6, func() error { return m.Switch(t.Context()) }},
+	} {
+		require.NoError(t, call(t.Context(), s.oldAt, "CONSUMER.DELETE."+log+".again", settings{}, nil))
+		startAt(row.number)
+		require.NoError(t, row.then())
+		require.EqualValues(t, row.number, startsAt())
+	}
+	first, err := s.newAt.Fetch(t.Context(), apiPrefix+"CONSUMER.MSG.NEXT."+log+".again", []byte(`{"batch":1,"expires":4000000000}`), 1)
+	require.NoError(t, err)
+	require.Len(t, first, 1)
+	meta, err := first[0].Metadata()
+	require.NoError(t, err)
+	require.EqualValues(t, 6, meta.Sequence.Stream)
+}
+
 // A reader that confirms nothing has been given each value of a store, and nobody knows what its program took in. It
 // gets the last value of each key again.
 func TestAReaderThatConfirmsNothingGetsEachValueAgain(t *testing.T) {

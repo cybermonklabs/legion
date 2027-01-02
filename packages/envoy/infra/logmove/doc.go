@@ -41,12 +41,15 @@
 //     is asked for each of them first, since a list of subjects by pages can miss one, and where there are more than a
 //     thousand such messages the mirror is made anew. Each of these purges ends at the old store's last number, so one
 //     that a server carries out late deletes nothing new.
-//   - The switch waits for no reader, since the program of one can be stopped or can hold a message back for minutes.
-//     Each goes on at the message after the last one below which it acknowledged everything. What it acknowledged
-//     past a gap comes to it again.
+//   - The switch waits for no reader of a store that goes over, since the program of one can be stopped or can hold a
+//     message back for minutes. Each goes on at the message after the last one below which it acknowledged everything.
+//     What it acknowledged past a gap comes to it again.
 //   - The server sets a reader to a number, except one that started at the newest message or at the last one of each
 //     subject. So the new servers get such a reader as one that starts at number 1. One that starts at all messages
 //     would not do: Dispatch takes such a reader, when it has been given nothing, for one that stands at the end.
+//   - The server refuses another start for a reader that it has. Dispatch deletes its reader at each start and makes it
+//     again from a later number, also between the copy and the switch. So where the new servers refuse a reader's
+//     settings, it is deleted there, where no program uses it yet, and made again.
 //   - For a reader that acknowledges nothing, the server names the last message that it gave out. Its program may not
 //     have taken that in. So in a store that keeps one value for each key, such a reader gets each value again.
 //     Fan-out's readers of the log are of this kind too, and fan-out sets them to its own place itself.

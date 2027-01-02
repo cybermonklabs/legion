@@ -82,6 +82,7 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 		health = append(health, server.MonitorURL()+"/healthz")
 	}
 	kube := deployment(t)
+	var said named
 	run := func(word string, more ...string) error {
 		args := append([]string{word, "--old-servers", h.old.URL(), "--new-servers", h.new.URL(), "--token-file", token}, more...)
 		if word == "switch" || word == "back" {
@@ -90,7 +91,10 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 		o, err := parse(word, args)
 		require.NoError(t, err)
 		o.leaveFor, o.slowWrite, o.slowRequest = time.Second, time.Second, time.Second
-		return o.run(t.Context(), word, func() (kubernetes.Interface, error) { return kube, nil }, t.Logf)
+		return o.run(t.Context(), word, func() (kubernetes.Interface, error) { return kube, nil }, func(format string, args ...any) {
+			said.say(fmt.Sprintf(format, args...))
+			t.Logf(format, args...)
+		})
 	}
 	ends := testnats.Connect(t, h.old.URL())
 	require.NoError(t, run("copy", "--stores", bus.Stream))
@@ -145,6 +149,14 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, described(stand[name]), described(moved), name)
 	}
+
+	event := strings.Replace(events.Subjects[0], ">", "late", 1)
+	_, err = h.oldAt.Request(event, []byte("an event after the last look"), askWait)
+	require.NoError(t, err)
+	_, err = connect(t, h.new, accountOf(bus.Stream), "").Request(strings.Replace(log.Subjects[0], ">", "new", 1), []byte("on the new servers"), askWait)
+	require.NoError(t, err)
+	require.ErrorContains(t, run("back"), "the log is on the new servers")
+	require.Contains(t, said.String(), "its reader is on the new servers now and does not get it: the reader clickhouse-ci of ENVOY_CI_EVENTS stands at number 1 of 2")
 }
 
 func declaredPart(c settings) settings {

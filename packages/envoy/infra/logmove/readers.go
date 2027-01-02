@@ -67,11 +67,28 @@ func (m *Move) makeReaders(ctx context.Context, p *pair) ([]reader, error) {
 		return nil, err
 	}
 	for _, r := range stand {
-		if err := call(ctx, p.To, "CONSUMER.CREATE."+p.Stream+"."+r.Name, settings{"stream_name": p.Stream, "config": r.moved()}, nil); err != nil {
+		made := func() error {
+			return call(ctx, p.To, "CONSUMER.CREATE."+p.Stream+"."+r.Name, settings{"stream_name": p.Stream, "config": r.moved()}, nil)
+		}
+		err := made()
+		if refusedWith(err, codeConsumerRefused) {
+			if err = deleteReader(ctx, p.To, p.Stream, r.Name); err == nil {
+				err = made()
+			}
+		}
+		if err != nil {
 			return nil, fmt.Errorf("the reader %s: %w", r.Name, err)
 		}
 	}
 	return stand, nil
+}
+
+func deleteReader(ctx context.Context, at Asker, stream, name string) error {
+	err := call(ctx, at, "CONSUMER.DELETE."+stream+"."+name, settings{}, nil)
+	if refusedWith(err, codeConsumerNotFound) {
+		return nil
+	}
+	return err
 }
 
 func (m *Move) placeReaders(ctx context.Context, p *pair) error {

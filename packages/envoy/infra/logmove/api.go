@@ -22,6 +22,7 @@ const (
 	firstWait = 500 * time.Millisecond
 	askPause  = 200 * time.Millisecond
 
+	codeConsumerRefused  = 10012
 	codeConsumerNotFound = 10014
 	codeMessageNotFound  = 10037
 	codeStreamNotFound   = 10059

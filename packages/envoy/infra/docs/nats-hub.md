@@ -1431,13 +1431,18 @@ then on the way back would lose that message, so `back` ends the switch instead:
 servers, and the command says so and fails with code 1. Where a new store takes its first message while the
 old stores open again, `back` ends all the same. It keeps that store, names the message and fails. Send the
 message to the old servers, unless its sender has done so, then run `copy --again <store>`.
+Where `back` says that both servers have a store and that it stays as it is, that store takes messages on both
+sides, and no command changes it. Compare the two, send what only the new one has to the old servers, delete the new
+one by hand, and then make the copy.
 
 **When it names messages at its end:** a write can be on its way for longer than the eleven seconds that the
 switch waits after the hold. The old servers then store it after the last look, and no program reads it
 there. No program waits longer than ten seconds for an answer, so its sender has given up by then and sends
 it again, to the new servers. Three do not send again: the MCP bridge, a listener that hands on a role's
 message (it publishes `delivery_failed`), and a command that a person runs. They lose a message in the same
-way while the stores take nothing. For all others there is nothing to do.
+way while the stores take nothing. For all others there is nothing to do. An event of CI that the command
+names there is another matter. The old servers acknowledged it to the webhook listener, so nobody sends it again,
+and ClickHouse lacks it.
 
 **When the command dies, or ends with another exit code than 0 and 1,** start it again: `switch` goes on and
 `back` goes back. The move can then stand in the middle, where the stores take nothing, so whatever runs the

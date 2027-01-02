@@ -225,7 +225,7 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 	if err != nil {
 		return err
 	}
-	m := &Move{Old: old, API: oldAPI, Deliver: func(stream string) string { return mirrorPrefix + stream }, Limit: o.limit, SlowWrite: o.slowWrite, SlowRequest: o.slowRequest, Say: say}
+	m := &Move{Old: old, ReadOut: Reading{Stream: topology.CIEventsStream, Reader: topology.ClickHouseCIDurable}, API: oldAPI, Deliver: func(stream string) string { return mirrorPrefix + stream }, Limit: o.limit, SlowWrite: o.slowWrite, SlowRequest: o.slowRequest, Say: say}
 	streams, err := o.chosen()
 	if err != nil {
 		return err
@@ -279,7 +279,6 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 	if word == "back" {
 		return m.Back(ctx)
 	}
-	m.ReadOut = Reading{Stream: topology.CIEventsStream, Reader: topology.ClickHouseCIDurable}
 	return m.Switch(ctx)
 }
 

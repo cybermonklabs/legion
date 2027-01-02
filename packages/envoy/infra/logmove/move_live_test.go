@@ -302,6 +302,7 @@ type tardy struct {
 	Asker
 	subject string
 	once    sync.Once
+	arrived atomic.Bool
 }
 
 func (a *tardy) Ask(ctx context.Context, subject string, body []byte) ([]byte, error) {
@@ -312,7 +313,10 @@ func (a *tardy) Ask(ctx context.Context, subject string, body []byte) ([]byte, e
 	if !first {
 		return a.Asker.Ask(ctx, subject, body)
 	}
-	time.AfterFunc(time.Second, func() { _, _ = a.Asker.Ask(context.WithoutCancel(ctx), subject, body) })
+	time.AfterFunc(time.Second, func() {
+		_, err := a.Asker.Ask(context.WithoutCancel(ctx), subject, body)
+		a.arrived.Store(err == nil)
+	})
 	return nil, errors.New("the answer is lost")
 }
 
@@ -320,8 +324,10 @@ func (a *tardy) Ask(ctx context.Context, subject string, body []byte) ([]byte, e
 func TestAHoldThatArrivesLateIsTakenBack(t *testing.T) {
 	s := startHubs(t).copied(t)
 	m := s.move(&life{})
-	m.Old = &tardy{Asker: m.Old, subject: apiPrefix + "STREAM.UPDATE." + s.name("LOG")}
+	late := &tardy{Asker: m.Old, subject: apiPrefix + "STREAM.UPDATE." + s.name("LOG")}
+	m.Old, m.SlowRequest = late, 3*time.Second
 	require.ErrorContains(t, m.Switch(t.Context()), "the switch went back")
+	require.True(t, late.arrived.Load(), "the late request, before the watch ends")
 	s.requireOnTheOldServers()
 }
 
