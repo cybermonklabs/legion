@@ -165,7 +165,7 @@ func sourceApprovedWorkStarted(ctx context.Context, q store.Queryer, issue strin
 
 func designEverApproved(ctx context.Context, q store.Queryer, artifact string) (bool, error) {
 	var approved bool
-	err := q.QueryRow(ctx, `select exists (select 1 from artifact_reviews
-		where artifact_id = $1::uuid and state = 'approved' and `+docs.DesignReviewAuthoritySQL+`)`, artifact).Scan(&approved)
+	err := q.QueryRow(ctx, `select count(*) >= 2 from artifact_reviews
+		where artifact_id = $1::uuid and state = 'approved' and `+docs.DesignReviewAuthoritySQL, artifact).Scan(&approved)
 	return approved, err
 }
