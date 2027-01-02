@@ -178,8 +178,9 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
           );
         if (sibling !== undefined) return sibling.state.data;
       }
-      if (row !== undefined) return together.readRow(row.list, row.id, refresh);
-      const body = together.read(read, enables, refresh);
+      const atOnce = refresh || gathering === undefined;
+      if (row !== undefined) return together.readRow(row.list, row.id, atOnce);
+      const body = together.read(read, enables, atOnce);
       return answer === undefined ? body : body.then(answer);
     },
   } as TOptions;

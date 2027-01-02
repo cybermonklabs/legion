@@ -150,7 +150,7 @@ test("an issue reference under hold asks nothing until release and then names it
     expect(held.hook.result.current.target.title).toBeUndefined();
     expect(held.hook.result.current.target.missing).toBe(false);
     expect(held.hook.result.current.target.refused).toBe(false);
-    act(() => held.release());
+    await act(async () => held.release());
     expect(getIssueSummary).toHaveBeenCalledTimes(1);
     expect(getIssueSummary).toHaveBeenCalledWith("CORE-7");
     await act(async () => answer.resolve(HELD_ISSUE));
