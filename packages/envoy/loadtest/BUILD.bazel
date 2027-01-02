@@ -3618,6 +3618,7 @@ go_test(
 # gazelle:exclude search_kind_test.go
 # gazelle:exclude search_pool_file_test.go
 # gazelle:exclude search_prepare_test.go
+# gazelle:exclude search_quotes_test.go
 # gazelle:exclude search_replacement_test.go
 # gazelle:exclude search_replica_test.go
 # gazelle:exclude search_words_test.go

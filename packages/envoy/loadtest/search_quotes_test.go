@@ -40,7 +40,7 @@ func quotedProfile(t *testing.T) *searchProfileInput {
 }
 
 func madeQuotedPools() *searchPools {
-	p := &searchPools{Items: 1000, Projects: []searchProjectPool{{Key: "ONLY", Items: 1000}}, Phrases: []searchPhrase{
+	p := &searchPools{Items: 1000, Projects: []searchProjectPool{{Key: "ONLY", Items: 990}, {Key: "SMALL", Items: 10}, {Key: "EMPTY"}}, Phrases: []searchPhrase{
 		{Words: []string{"alpha", "beta"}, AllWordsClass: 3, PhraseClass: 3},
 		{Words: []string{"gamma", "delta", "epsilon"}, AllWordsClass: 4, PhraseClass: 4},
 	}}
