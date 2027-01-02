@@ -1,4 +1,5 @@
 {
+  "name": "title-dir-blank",
   "hook": "session-start",
   "host": "claude",
   "bun": [
@@ -15,5 +16,25 @@
       "dir": true
     }
   ],
-  "note": "session-state.ts removeChosenTitle: rm without recursive refuses a directory with Bun's SystemError"
+  "note": "session-state.ts removeChosenTitle: rm without recursive refuses a directory with Bun's SystemError",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: could not record the session title — Path is a directory: rm returned EISDIR (is a directory) ${ROOT}/pd/titles/s-1.txt\n",
+    "exit": 0,
+    "files": {
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
 }

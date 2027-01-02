@@ -1,4 +1,5 @@
 {
+  "name": "crash-env-file-under-file",
   "hook": "session-start",
   "host": "claude",
   "bun": [
@@ -7,8 +8,8 @@
   ],
   "stdin": "{\"session_id\":\"s-1\",\"source\":\"startup\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\"}",
   "env": {
-    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd",
-    "CLAUDE_ENV_FILE": "${ROOT}/f/env"
+    "CLAUDE_ENV_FILE": "${ROOT}/f/env",
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
   },
   "files": [
     {
@@ -17,5 +18,29 @@
     }
   ],
   "stderrCrash": true,
-  "note": "spec 2.2 step 4: CLAUDE_ENV_FILE under a file crashes in appendOnce's read with Node's ENOTDIR and its path"
+  "note": "spec 2.2 step 4: CLAUDE_ENV_FILE under a file crashes in appendOnce's read with Node's ENOTDIR and its path",
+  "recorded": {
+    "stdout": "",
+    "stderr": "ENOTDIR: not a directory, open '${ROOT}/f/env'\n    path: \"${ROOT}/f/env\",\n syscall: \"open\",\n   errno: -20,\n    code: \"ENOTDIR\"\n",
+    "exit": 1,
+    "files": {
+      "pd": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
 }
