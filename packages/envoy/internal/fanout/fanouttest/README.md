@@ -289,9 +289,10 @@ The two minutes before its window count like the window, but for the 2 seconds: 
   Count both before another day is played.
 
 - After the load it waits until each owed copy is stored and 2 seconds more, or until none of them came for 5 minutes.
-  Then it reads the log's times, and at its end the mailboxes once more, for a second copy that came meanwhile.
+  Then it reads the log's times, and at its end the lists and the mailboxes once more, for a list or a second copy that came meanwhile.
   That last reading begins 17 seconds after the first one's end (`SecondWithin`): a slice may take 15 seconds to change hands (`TakeoverWithin`), and the process that takes it has 2 seconds for its copies.
-  A second copy that comes after that is not seen.
+  Where that shows a list that did not stand before, it waits for the mail of that list as it did after the load.
+  A list or a second copy that comes after that is not seen.
 
 - It reads the log and the mailboxes on any of their servers, and ends only where the stream's leader has nothing more.
   A server that gives no entry for 4 seconds is left for another one, also where it still sends heartbeats.

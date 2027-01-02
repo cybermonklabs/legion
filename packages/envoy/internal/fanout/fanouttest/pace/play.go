@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -63,7 +64,7 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 		return err
 	}
 	rec.window, r.From, r.End = w, w.From, w.To
-	if err := (Config{Arrangement: a, Ends: cfg.Ends}).requireTime("the play", a.Lead+a.Span+fanouttest.LostAfter+fanouttest.SecondWithin+readWithin); err != nil {
+	if err := (Config{Arrangement: a, Ends: cfg.Ends}).requireTime("the play", a.Lead+a.Span+2*fanouttest.LostAfter+fanouttest.SecondWithin+readWithin); err != nil {
 		return err
 	}
 	starting, stopStarting := context.WithTimeout(ctx, startWithin)
@@ -128,6 +129,11 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 	case <-waiting.Done():
 	}
 	r.noteEnd(ctx, nil)
+	stood := loaded.ListSeqs
+	if rec.Lists, listsErr = beside.MoreLists(reading, cfg.Lists, w, loaded, lastOfLog, rec.Lists); !slices.Equal(stood, loaded.ListSeqs) {
+		rec.Stored, copiesErr = beside.AwaitCopies(reading, waiting, w, loaded, before)
+		r.noteEnd(ctx, nil)
+	}
 	if len(rec.Stored) > 0 {
 		before = rec.Stored[len(rec.Stored)-1].Seq
 	}

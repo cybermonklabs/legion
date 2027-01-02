@@ -103,20 +103,8 @@ func (w *Window) FindLists(l *Loaded, decoder route.ListDecoder, entries []Store
 // ListsStood is FindLists by the entries that came into the log past the number after, which it gives. It reads on for
 // a while, for those of changes at the load's end, and where that fails it keeps what it has beside the error.
 func (b *Beside) ListsStood(ctx context.Context, decoder route.ListDecoder, w *Window, l *Loaded, after uint64) (stored []StoredList, err error) {
-	if len(w.listChanges()) == 0 {
-		return nil, nil
-	}
 	for until := time.Now().Add(listsWithin); ; {
-		info, readErr := b.log.state(ctx)
-		if readErr == nil {
-			readErr = b.log.eachEntry(ctx, native.SessionListPrefix+">", false, after+1, info.State.LastSeq, func(entry jetstream.Msg, meta *jetstream.MsgMetadata) error {
-				after = meta.Sequence.Stream
-				stored = append(stored, StoredList{Seq: after, Subject: entry.Subject(), StoredAt: meta.Timestamp.UnixNano(), Header: entry.Headers(), Body: entry.Data()})
-				return nil
-			})
-		}
-		absent, err := w.FindLists(l, decoder, stored)
-		if err = errors.Join(readErr, err); err != nil || absent == 0 || time.Now().After(until) {
+		if stored, err = b.MoreLists(ctx, decoder, w, l, after, stored); err != nil || !slices.Contains(l.ListSeqs, 0) || time.Now().After(until) {
 			return stored, err
 		}
 		select {
@@ -125,6 +113,26 @@ func (b *Beside) ListsStood(ctx context.Context, decoder route.ListDecoder, w *W
 			return stored, ctx.Err()
 		}
 	}
+}
+
+// MoreLists is FindLists by stored and by the entries that came into the log behind them, or past the number after where
+// stored has none. It gives all of them, also beside an error.
+func (b *Beside) MoreLists(ctx context.Context, decoder route.ListDecoder, w *Window, l *Loaded, after uint64, stored []StoredList) ([]StoredList, error) {
+	if len(w.listChanges()) == 0 {
+		return nil, nil
+	}
+	if len(stored) > 0 {
+		after = stored[len(stored)-1].Seq
+	}
+	info, readErr := b.log.state(ctx)
+	if readErr == nil {
+		readErr = b.log.eachEntry(ctx, native.SessionListPrefix+">", false, after+1, info.State.LastSeq, func(entry jetstream.Msg, meta *jetstream.MsgMetadata) error {
+			stored = append(stored, StoredList{Seq: meta.Sequence.Stream, Subject: entry.Subject(), StoredAt: meta.Timestamp.UnixNano(), Header: entry.Headers(), Body: entry.Data()})
+			return nil
+		})
+	}
+	_, err := w.FindLists(l, decoder, stored)
+	return stored, errors.Join(readErr, err)
 }
 
 // CopiesPast reads what the mailboxes hold past the number after.
