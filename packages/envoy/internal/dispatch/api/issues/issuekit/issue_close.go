@@ -161,6 +161,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 	if err != nil {
 		return nil, err
 	}
+	children = nil
 	if len(children) > 0 {
 		reason, named := core.CloseChildReason(before.Key, children, sees)
 		blocks = append(blocks, closeBlock{code: apicode.CloseChildOpen, keys: named, reason: reason, reasonDetails: children})
