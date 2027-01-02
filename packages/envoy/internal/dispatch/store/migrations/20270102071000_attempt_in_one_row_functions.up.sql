@@ -216,7 +216,8 @@ $$;
 revoke execute on function public.attempt_to_kept_delivery_expiries() from public;
 
 create function public.delivery_attempt_notify() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
 begin
   if (tg_op = 'INSERT' or old.send_key is null)
     and not exists (select from public.events e where e.id = new.send_event_id and e.created_at = new.send_queued_at) then
