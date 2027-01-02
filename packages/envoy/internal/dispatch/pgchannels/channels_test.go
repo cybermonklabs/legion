@@ -49,7 +49,6 @@ var entries = map[string]entry{
 	"dispatch_excerpts_owed":          {},
 	"dispatch_github_authority":       {},
 	"dispatch_legion_settings":        {},
-	"dispatch_merge_group_cancel":     {},
 	"dispatch_merge_window":           {},
 	"dispatch_merge_window_refresh":   {},
 	"dispatch_rank_orders":            {},
