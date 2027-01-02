@@ -40,7 +40,6 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	holder := pair.startProcess(t, nil)
 	holder.waitHealthy(t)
 	run.process("first-head-holder", holder)
-	// The setting decides what a write records. A publisher obeys a mark without it.
 	recipientOrderSetting(t, holder, "")
 	instance := recipientOrderPublisher(t, pair.database, holder)
 	writer := pair.startProcess(t, map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_RECIPIENTS_AT_COMMIT": "on"})
@@ -89,8 +88,6 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	owed := []string{"session " + follower + " follower", "session " + session + " answer-party"}
 	run.requireCommitRecipients(pair.database, earlier)
 	run.requireCommitRecipients(pair.database, later, owed...)
-	// Only e2's mark owes this follower a copy once it has left, so its copy shows that the first
-	// holder sent by the mark.
 	run.follow(writer, ask, follower, false)
 	var follows bool
 	if err := pair.database.Pool.QueryRow(run.ctx, `select exists (select from ask_followers where ask_id = $1 and session_id = $2)`, ask, follower).Scan(&follows); err != nil || follows {
@@ -454,8 +451,6 @@ func recipientOrderRequireUnrecorded(t *testing.T, database *store.Store, ids ..
 	}
 }
 
-// requireCommitRecipients requires event's mark and exactly the recipient rows of want, each
-// "<kind> <addressee> <reason>", in their places.
 func (r *recipientOrderRun) requireCommitRecipients(database *store.Store, event recipientOrderEvent, want ...string) {
 	r.t.Helper()
 	var marked bool
