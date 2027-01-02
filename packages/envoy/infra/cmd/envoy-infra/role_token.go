@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/awsbody"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 const (
@@ -182,6 +183,10 @@ func runAWSRoleSignIn(ctx context.Context, audience, role, urls, user string, st
 	}
 	if strings.TrimSpace(urls) == "" || strings.Contains(urls, "@") {
 		stderrf(stderr, "envoy-infra aws-role-token: --nats needs the NATS servers, comma-separated, with no user name or password, which the NATS client would present in place of the token\n")
+		return 2
+	}
+	if _, at, why := natsurl.Check(strings.Split(urls, ",")); why != "" {
+		stderrf(stderr, "envoy-infra aws-role-token: --nats server %d: %s\n", at, why)
 		return 2
 	}
 	if user == "" {

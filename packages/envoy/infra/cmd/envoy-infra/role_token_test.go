@@ -1097,6 +1097,14 @@ func TestAWSRoleTokenSignInChecksTheRoleAndTheLogin(t *testing.T) {
 		require.Contains(t, out, "--nats needs the NATS servers")
 		require.NotContains(t, out, "fixture-url-password")
 	})
+	t.Run("refuses a URL that does not parse, without printing it", func(t *testing.T) {
+		args := as(role, natscred.ClickHouseUser)
+		args[6] = hub.URL() + "," + hub.URL() + "/fixture-%zz?fixture-query=fixture-value"
+		code, out := signIn(t, args...)
+		require.Equal(t, 2, code, out)
+		require.Contains(t, out, "--nats server 2: it does not parse as a URL")
+		require.NotContains(t, out, "fixture-", "a proxy's path or query can carry a credential")
+	})
 	t.Run("refuses --role without --sign-in", func(t *testing.T) {
 		code, out := signIn(t, "--audience", audience, "--file", filepath.Join(t.TempDir(), "token"), "--role", role)
 		require.Equal(t, 2, code)
