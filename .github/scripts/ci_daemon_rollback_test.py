@@ -1568,6 +1568,36 @@ def go_dry_run(module, *args):
     return files
 
 
+class GoTextTest(unittest.TestCase):
+    """plan's reading of Go text, which needs no go."""
+
+    def named_paths(self, source, seconds=30):
+        """named_paths of source, in a child process that may take at most seconds."""
+        code = ("import importlib.util, json, sys\n"
+                "spec = importlib.util.spec_from_file_location('rollback', sys.argv[1])\n"
+                "rollback = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(rollback)\n"
+                "print(json.dumps(sorted(rollback.named_paths(sys.stdin.read()))))\n")
+        try:
+            result = subprocess.run([sys.executable, "-I", "-c", code, str(SCRIPT)], input=source, text=True,
+                                    stdout=subprocess.PIPE, check=True, timeout=seconds)
+        except subprocess.TimeoutExpired:
+            self.fail(f"named_paths took more than {seconds} s on {source[:60]!r}")
+        return set(json.loads(result.stdout))
+
+    def test_comments_before_a_missing_token_take_linear_time(self):
+        # Reviewer19718's R4-L3 of round 4: with no ( or string after them, n adjacent comments took time 2^n
+        # (0.58 s for 21 on its machine), in the plan job's own process, where CLOSURE_SECONDS bounds nothing.
+        comments = " /**/" * 40
+        for case, source, want in (
+                ("after a Join", f"x := strings.Join{comments}\n", set()),
+                ("in a Join's arguments", f"x := filepath.Join({comments} y)\n", set()),
+                # Control: with the ( and the strings there, the same comments lead to the Join's path.
+                ("control: a Join after them", f'x := filepath.Join{comments}("a",{comments} "b")\n', {"a", "b", "a/b"})):
+            with self.subTest(case=case):
+                self.assertEqual(want, self.named_paths(source))
+
+
 class ReplayClosureTest(unittest.TestCase):
     """plan selects the template replay by the Go closure of what the replay builds. The expected
     selection comes from the fixture's Go side: what go's dry run of the replay's build compiles, or a
