@@ -8,6 +8,7 @@ go_library(
     srcs = [
         "apart.go",
         "attendance.go",
+        "daemon_session.go",
         "duties.go",
         "hand_on.go",
         "heartbeat.go",
@@ -69,6 +70,8 @@ go_test(
         "apart_live_test.go",
         "attendance_live_test.go",
         "attendance_test.go",
+        "daemon_session_live_test.go",
+        "daemon_session_test.go",
         "export_hooks_test.go",
         "export_test.go",
         "fanout_away_live_test.go",
@@ -193,6 +196,10 @@ _LIVE_PARTS = {
     "backup": [
         "TestListsFromABackup",
         "TestTheLogLacksTheNewestList",
+    ],
+    "daemons": [
+        "TestADaemonHearsOfNoSessionThatItMayNotSee",
+        "TestADaemonReadsAndStopsASessionWhereTheLogStands",
     ],
     "fanout_away": ["TestAListThatComesWhileFanoutIsAwayStopsNothing"],
     "gaps": ["TestEachLossIsToldOnce"],

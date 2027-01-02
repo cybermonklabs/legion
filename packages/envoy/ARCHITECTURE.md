@@ -123,12 +123,14 @@ The six share one module, which pins their dependency versions, and one image; t
   The answer is no lock, and a clock that runs ahead makes its copy the newer one.
   For the operator it says how a session's mail stands (`report`), gives handled mail once more (`give_again`) and repairs a place that lies above every copy (`set_place`).
   For the tool that moves a session back to the old path it ends the session's list (`move_end`), and counts what of its mail stays on the new one.
+  It tells a Legion daemon which processes of a session have a presence (`session_state`), and removes the presence of one that has ended (`session_stop`).
+  Both go by the listener's rule for private projects (`internal/visible`).
   Several replicas share the heartbeats through one queue group.
   For 91 seconds after its start and after each loss of its connection, a replica takes every heartbeat instead, since the hub gives a connection that has died its share of the queue for up to 80 seconds.
   A connection from that queue that is lost while its login is being replaced counts as such a loss too.
   It uses two logins, so that the one that answers a session has no right on any store.
-  Its stores can stand on two sets of NATS servers, the log's and the mail's: it then answers on the mail's servers alone, and its storage login signs in once on each set.
-  It works out the address of each answer to a session from the request's subject and `request_id`, and never uses one that it is given: between two accounts nobody can see where that leads.
+  Its stores can stand on two sets of NATS servers, the log's and the mail's: it then answers the sessions on the mail's servers alone and the Legion daemons on the log's alone, and each of its logins signs in once on each set.
+  It works out the address of each answer to a session or a Legion daemon from the request's subject and `request_id`, and never uses one that it is given: between two accounts nobody can see where that leads.
   Only the operator and the move tool name an address themselves.
   The service answers the operator there alone where the address lies below `natsgrant.CatchupOperatorInbox`, and the move tool where it lies below `natsgrant.CatchupSessionMoveInbox`; for any other one it reads and stores nothing.
   It keeps a record of itself beside the presences, since every reader of a missing presence relies on it.
@@ -190,7 +192,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `internal/catchup/oldmail` (`backlog`, `chains`, `copies`, `lists`, `stores`) brings those copies from the servers.
   `internal/catchup/duties` (`lists`, `stores`) does what one replica at a time does for all sessions.
   `internal/catchup/search` (`stores`) looks through the log for the stored messages of a topic, page by page, and never says that it has looked further than it has.
-  `internal/catchup/calls` (`lists`, `topics`, `chains`, `copies`, `forms`, `search`, `stores`, `mailrules`, `listentry`) answers what a session, an operator or the move tool asks, and knows no subject of a call, no login and no metric.
+  `internal/catchup/calls` (`lists`, `topics`, `chains`, `copies`, `forms`, `search`, `stores`, `mailrules`, `listentry`) answers what a session, an operator or the move tool asks, says which sessions a Legion daemon may see, and knows no subject of a call, no login and no metric.
   The duties get two of its steps as functions, since both judge replaced sessions: the one through an open look, and the one through the names of a renewed list.
   `internal/catchup/stores` (`listentry`, `jsonobject`) reads and writes the stores of the session mail.
   `internal/catchup/listentry` (`jsonobject`) holds the form of a list's entry in the log, which fan-out reads too.
@@ -5022,7 +5024,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The test argument `-every` plays all of these runs, with each fault at each call, save, item of the host and live copy where it changes something, but for the heartbeats after a script's first hour.
   A run that misses its fault fails, and one whose fault changes nothing of what happens is skipped.
 
-- `publish` stores the daemon's state lane and agent-input family in the notification stream, over the daemon's own connection and grant.
+- `publish` stores the daemon's state lane, worker lane and agent-input family in the notification stream, over the daemon's own connection and grant.
   A publication id ends in a nonce that the daemon stores in its outbox row before the first publish, so a duplicate answer is always the row's own earlier publish.
   A row that is sent again is stored once within the stream's duplicate window, which is as long as the stream keeps a message.
   A `Refused` answer never clears and an `Outage` can: a caller drops a row only on a refusal, so an answer that could be either, such as a lost acknowledgement, is an outage.

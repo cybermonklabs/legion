@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The read service (`cmd/catchup`) answers two calls of a Legion daemon whose login names its projects
+  (`daemon/-/-`). `session_state` says which processes of a session have a presence. `session_stop` removes
+  the presence of one process that has ended. Both hide a session as the listener does where all of its
+  projects are private and none is the daemon's. No daemon uses them yet, and the rights need no login
+  level. Update the auth service (`envoy-broker`) before this program: until then the hub refuses these two
+  subscriptions, and the heartbeats and all other calls go on. Where two sets of NATS servers hold the
+  stores, `catchup-answer` now signs in on the log's servers too, for these calls alone.
+  `envoy_catchup_calls_total` has the new values `session_state` and `session_stop` of its call label.
+time: 2027-01-02T16:00:00Z
+custom:
+    Issue: INFRA-8524

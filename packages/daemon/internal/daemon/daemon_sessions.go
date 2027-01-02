@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -10,11 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL string, credential listenerCredential, log *slog.Logger) func(string) {
+func cleanSessionStop(inFlight *sessionStopsInFlight, service *notify.SessionService, envoyURL string, credential listenerCredential, log *slog.Logger) func(string) {
 	if envoyURL == "" {
 		return nil
 	}
-	stop := sessionStop{sessions: credential.publisher(envoyURL), log: log}
+	stop := sessionStop{service: service, sessions: credential.publisher(envoyURL), log: log}
 	return func(session string) {
 		goneAt := time.Now()
 		counted := inFlight.start()
@@ -32,6 +33,19 @@ func (p plan) roleHolder(envoyURL string, pool *store.Pool, log *slog.Logger) fu
 		return nil
 	}
 	return p.roles(envoyURL, pool, log).RoleHolder
+}
+
+func (p plan) readSession(listener *notify.HTTPPublisher) func(context.Context, string) (notify.SessionRegistration, error) {
+	if p.sessionService == nil {
+		return listener.ReadSessionRegistration
+	}
+	return func(ctx context.Context, session string) (notify.SessionRegistration, error) {
+		registration, err := p.sessionService.ReadSessionRegistration(ctx, session)
+		if errors.Is(err, notify.ErrSessionNotServed) {
+			return listener.ReadSessionRegistration(ctx, session)
+		}
+		return registration, err
+	}
 }
 
 type sessionStopsInFlight struct {
@@ -75,6 +89,7 @@ func (s *sessionStopsInFlight) wait() {
 }
 
 type sessionStop struct {
+	service  *notify.SessionService
 	sessions *notify.HTTPPublisher
 	log      *slog.Logger
 	budget   time.Duration
@@ -87,6 +102,9 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
+	if s.service != nil && s.sendToService(ctx, session, goneAt) {
+		return
+	}
 	registration, err := s.sessions.ReadSessionRegistration(ctx, session)
 	if err != nil {
 		s.log.Warn("the Envoy listener did not answer what a dead role's session registration is, so no clean stop was sent",
@@ -113,4 +131,22 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 		return
 	}
 	s.log.Info("the Envoy session of a role whose process is gone was stopped", "session", session)
+}
+
+func (s sessionStop) sendToService(ctx context.Context, session string, goneAt time.Time) bool {
+	stopped, err := s.service.StopEnded(ctx, session, goneAt)
+	switch {
+	case errors.Is(err, notify.ErrSessionNotServed):
+		return false
+	case err != nil:
+		s.log.Warn("Envoy's read service did not confirm the clean stop of a dead role's session", "session", session, "error", err)
+	case len(stopped.Kept) > 0:
+		s.log.Info("Envoy's read service kept a registration of a dead role's session",
+			"session", session, "goneAt", goneAt.UnixMilli(), "stopped", stopped.Stopped, "reasons", stopped.Kept)
+	case stopped.Stopped == 0:
+		s.log.Info("Envoy's read service names no live process of a dead role's session", "session", session)
+	default:
+		s.log.Info("the Envoy session of a role whose process is gone was stopped", "session", session)
+	}
+	return true
 }

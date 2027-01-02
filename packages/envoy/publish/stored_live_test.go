@@ -52,6 +52,7 @@ func daemonGrant() natsgrant.Permissions {
 	grant := natsgrant.Daemon()
 	grant.Publish = append(slices.Clone(grant.Publish),
 		contracts.LegionStateSubject(token),
+		contracts.LegionWorkerSubject(token),
 		"notifications.legion."+token+"."+native.AgentInputSegment+"."+native.AgentInputVersion+".>",
 	)
 	return grant
@@ -237,39 +238,44 @@ func keyOf(key, subject string) string {
 	return key + ":" + subject[strings.LastIndexByte(subject, '.')+1:]
 }
 
-// A state row's first publish is stored at a sequence of its own, as the envelope's JSON under the
-// row's publication id as its Nats-Msg-Id, and the outbox's retry of the row under the same id
-// answers duplicate with that first sequence while the stream keeps one copy. It catches a
-// Publisher that publishes under no id or another one, whose retry the stream stores again as a
-// second copy, one that answers a duplicate as a failure or with a sequence of its own, and one
-// that stores a body readers cannot decode as the envelope.
-func TestAStateRowIsStoredOnceAndItsRetryAnswersDuplicateWithTheFirstSequence(t *testing.T) {
+// The first publish of a state row and of a worker row is stored at a sequence of its own, as the
+// envelope's JSON under the row's publication id as its Nats-Msg-Id, and the outbox's retry of the
+// row under the same id answers duplicate with that first sequence while the stream keeps one copy.
+// It catches a Publisher that publishes under no id or another one, whose retry the stream stores
+// again as a second copy, one that answers a duplicate as a failure or with a sequence of its own,
+// one that stores a body readers cannot decode as the envelope, and one that refuses the worker
+// lane as a subject no builder made.
+func TestAStateOrWorkerRowIsStoredOnceAndItsRetryAnswersDuplicateWithTheFirstSequence(t *testing.T) {
 	t.Parallel()
 	r := startRig(t)
-	subject := contracts.LegionStateSubject(token)
-	r.createStream(t, nil, subject)
+	rows := []row{
+		newRow(t, contracts.LegionStateSubject(token), "state:INFRA:1"),
+		newRow(t, contracts.LegionWorkerSubject(token), "worker:INFRA:1"),
+	}
+	r.createStream(t, nil, rows[0].subject, rows[1].subject)
 	p, _ := publisher(t, r.daemon(t, 0))
-	state := newRow(t, subject, "state:INFRA:1")
-
-	first, err := state.stored(r.ctx, p)
-	require.NoError(t, err)
-	require.Equal(t, publish.ResultStored, first.Result)
-	require.NotZero(t, first.Sequence)
-
-	again, err := state.stored(r.ctx, p)
-	require.NoError(t, err)
-	require.Equal(t, publish.Stored{Result: publish.ResultDuplicate, Sequence: first.Sequence}, again)
-	require.Equal(t, uint64(1), r.messages(t))
-
 	stream, err := r.admin.Stream(r.ctx, bus.Stream)
 	require.NoError(t, err)
-	held, err := stream.GetMsg(r.ctx, first.Sequence)
-	require.NoError(t, err)
-	require.Equal(t, subject, held.Subject)
-	require.Equal(t, string(state.id), held.Header.Get(jetstream.MsgIDHeader))
-	var body listenerwire.Envelope
-	require.NoError(t, json.Unmarshal(held.Data, &body))
-	require.Equal(t, state.env, body)
+
+	for _, row := range rows {
+		first, err := row.stored(r.ctx, p)
+		require.NoError(t, err, row.subject)
+		require.Equal(t, publish.ResultStored, first.Result, row.subject)
+		require.NotZero(t, first.Sequence, row.subject)
+
+		again, err := row.stored(r.ctx, p)
+		require.NoError(t, err, row.subject)
+		require.Equal(t, publish.Stored{Result: publish.ResultDuplicate, Sequence: first.Sequence}, again, row.subject)
+
+		held, err := stream.GetMsg(r.ctx, first.Sequence)
+		require.NoError(t, err, row.subject)
+		require.Equal(t, row.subject, held.Subject)
+		require.Equal(t, string(row.id), held.Header.Get(jetstream.MsgIDHeader))
+		var body listenerwire.Envelope
+		require.NoError(t, json.Unmarshal(held.Data, &body), row.subject)
+		require.Equal(t, row.env, body)
+	}
+	require.Equal(t, uint64(2), r.messages(t))
 }
 
 // Each kind of the daemon's agent-input family, an instruction and a control to one session, is
@@ -727,7 +733,7 @@ func TestAConnectionLostWhileAPublishWaitsForItsAcknowledgementIsNoAcknowledgeme
 	require.Equal(t, uint64(2), r.messages(t))
 }
 
-// A subject neither builder made, an id NewPublicationID did not make for the subject and an
+// A subject no builder made, an id NewPublicationID did not make for the subject and an
 // envelope that does not validate or names another topic are each refused before anything is
 // published: the connection's count of publishes stands still until Stored takes a row. It catches
 // a Publisher that publishes any subject the stream captures under notifications.legion., one that
@@ -750,6 +756,9 @@ func TestASubjectNoBuilderMadeOrAMalformedIDIsRefusedWithNothingPublished(t *tes
 		contracts.LegionWakeSubject(token),
 		"notifications.legion.INFRA.state",
 		"notifications.legion." + token + ".state.more",
+		"notifications.legion.INFRA.worker",
+		"notifications.legion." + token + ".worker.more",
+		contracts.LegionWorkerSubject("*"),
 		"notifications.legion." + token + ".input.v2." + session + "." + native.AgentInputInstruction,
 		"notifications.legion." + token + ".input.v1." + session + ".note",
 		"notifications.legion._.input.v1." + session + "." + native.AgentInputControl,

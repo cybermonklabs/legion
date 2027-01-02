@@ -687,6 +687,8 @@ var lifecycleKindInList = builtSQL(func() string {
 
 var stateKindNames = kindNames(laneKinds[LaneState])
 
+var noncedKindNames = kindNames(slices.Concat(laneKinds[LaneState], laneKinds[LaneWorker]))
+
 var dueRowsWhere builtSQL = ` where outbox.project = $6
 		and (cardinality($7::text[]) = 0 or outbox.kind = any($7::text[]))
 		and ` + outboxClaimable
@@ -706,7 +708,8 @@ var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from ou
 // existed, so the claim leaves it null rather than stamping its own time over a moment that was
 // earlier: a reader of the bound falls back to created_at for such a row.
 var claimRowSQL builtSQL = `update outbox set lease_token = $7, lease_until = $8,
-		first_attempt_at = coalesce(outbox.first_attempt_at, case when outbox.attempts = 0 then $1 end)
+		first_attempt_at = coalesce(outbox.first_attempt_at, case when outbox.attempts = 0 then $1 end),
+		publish_nonce = case when outbox.kind = any($9::text[]) then coalesce(outbox.publish_nonce, $10) end
 		where outbox.id = $6 and ` + outboxClaimable + `
 		returning ` + outboxColumns
 

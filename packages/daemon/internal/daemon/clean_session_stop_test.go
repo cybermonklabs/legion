@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -16,7 +17,12 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -162,7 +168,7 @@ func TestCleanSessionStopDeletesARegistrationWrittenBeforeTheProbesMoment(t *tes
 	server := listener.server(t)
 	var inFlight sessionStopsInFlight
 	defer inFlight.wait()
-	stop := cleanSessionStop(&inFlight, server.URL, listenerCredential{bearer: "envoy-token"}, quietLogger())
+	stop := cleanSessionStop(&inFlight, nil, server.URL, listenerCredential{bearer: "envoy-token"}, quietLogger())
 
 	stop("ses_dead")
 
@@ -396,7 +402,7 @@ func TestCleanSessionStopRunsOffTheMachinesDecision(t *testing.T) {
 	}
 	server := listener.server(t)
 	var inFlight sessionStopsInFlight
-	stop := cleanSessionStop(&inFlight, server.URL, listenerCredential{bearer: "envoy-token"}, quietLogger())
+	stop := cleanSessionStop(&inFlight, nil, server.URL, listenerCredential{bearer: "envoy-token"}, quietLogger())
 
 	returned := make(chan struct{})
 	go func() {
@@ -425,7 +431,7 @@ func TestCleanSessionStopRunsOffTheMachinesDecision(t *testing.T) {
 
 func TestNoCleanSessionStopWithoutAListener(t *testing.T) {
 	t.Parallel()
-	if stop := cleanSessionStop(&sessionStopsInFlight{}, "", listenerCredential{}, quietLogger()); stop != nil {
+	if stop := cleanSessionStop(&sessionStopsInFlight{}, nil, "", listenerCredential{}, quietLogger()); stop != nil {
 		t.Fatal("a daemon with no Envoy listener was given a clean stop to call")
 	}
 }
@@ -440,7 +446,7 @@ func TestCleanSessionStopSentAfterTheFinalWaitBeganStillDeletesTheRegistration(t
 	}
 	server := listener.server(t)
 	var inFlight sessionStopsInFlight
-	stop := cleanSessionStop(&inFlight, server.URL, listenerCredential{bearer: "envoy-token"}, quietLogger())
+	stop := cleanSessionStop(&inFlight, nil, server.URL, listenerCredential{bearer: "envoy-token"}, quietLogger())
 	inFlight.wait()
 
 	stop("ses_dead")
@@ -557,4 +563,80 @@ func awaitFinalWaitBegun(t *testing.T, stops *sessionStopsInFlight) {
 		}
 		return true
 	})
+}
+
+// The daemon asks Envoy's read service about a session first, and the listener only for a session that the service does
+// not serve. A service that says nothing leaves the session as it is.
+func TestTheDaemonAsksTheListenerOnlyForASessionThatTheReadServiceDoesNotServe(t *testing.T) {
+	t.Parallel()
+	goneAt := time.Now()
+	live := native.DaemonSessionState{Status: native.DaemonSessionHere, AbsenceKnown: true,
+		Entries: []native.DaemonSessionEntry{{ClientInstanceID: "inst_native", Revision: 7, StoredAt: goneAt.Add(-time.Second)}}}
+	for _, tc := range []struct {
+		name       string
+		state      *native.DaemonSessionState
+		registered bool
+		reads      int
+		deletes    int
+		logged     string
+	}{
+		{name: "the service holds a live process", state: &live, registered: true,
+			logged: "the Envoy session of a role whose process is gone was stopped"},
+		{name: "the service holds no process", state: &native.DaemonSessionState{Status: native.DaemonSessionHere, AbsenceKnown: true},
+			logged: "Envoy's read service names no live process of a dead role's session"},
+		{name: "the service does not serve the session", state: &native.DaemonSessionState{Status: native.DaemonSessionNotHere}, registered: true,
+			reads: 2, deletes: 1, logged: "the Envoy session of a role whose process is gone was stopped"},
+		{name: "the service is silent", logged: "Envoy's read service did not confirm the clean stop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := &listenerRecorder{held: storedRegistration{clientInstanceID: "inst_listener", lastSeen: goneAt.Add(-time.Second)}}
+			_, url := testnats.StartInProcess(t)
+			conn, answering := testnats.Connect(t, url), testnats.Connect(t, url)
+			for _, verb := range []string{native.DaemonSessionReadVerb, native.DaemonSessionStopVerb} {
+				subject, err := native.DaemonSessionSubject(verb, "legion")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := answering.Subscribe(subject, func(msg *nats.Msg) {
+					id := msg.Reply[strings.LastIndex(msg.Reply, ".")+1:]
+					answer, err := native.EncodeDaemonSessionStopAnswer(native.SessionCallAnswer[native.DaemonSessionStop]{RequestID: id,
+						Result: &native.DaemonSessionStop{Status: native.DaemonStopStopped}})
+					if verb == native.DaemonSessionReadVerb && tc.state != nil {
+						answer, err = native.EncodeDaemonSessionReadAnswer(native.SessionCallAnswer[native.DaemonSessionState]{RequestID: id, Result: tc.state})
+					}
+					if err != nil {
+						t.Errorf("encode the answer on %s: %v", subject, err)
+					}
+					if tc.state != nil {
+						_ = msg.Respond(answer)
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := answering.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			service, err := notify.NewSessionService("LEGION", func() *nats.Conn { return conn }, time.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var logged bytes.Buffer
+			publisher := notify.New(listener.server(t).URL, "envoy-token")
+			asking, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			registration, err := plan{sessionService: service}.readSession(publisher)(asking, "ses_dead")
+			if (err != nil) != (tc.state == nil) || registration.Registered != tc.registered {
+				t.Fatalf("the session reads %+v, %v; want registered %t, and an error only from a silent service", registration, err, tc.registered)
+			}
+			sessionStop{service: service, sessions: publisher, log: bufferedLogger(&logged), budget: 2 * time.Second}.send("ses_dead", goneAt)
+			if recorded := listener.snapshot(); recorded.read.requests != tc.reads || recorded.delete.requests != tc.deletes {
+				t.Fatalf("the listener got %d reads and %d deletes, want %d and %d", recorded.read.requests, recorded.delete.requests, tc.reads, tc.deletes)
+			}
+			if !strings.Contains(logged.String(), tc.logged) {
+				t.Fatalf("the stop logged %q, want %q", logged.String(), tc.logged)
+			}
+		})
+	}
 }

@@ -887,17 +887,6 @@ func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string
 	return refused, refusal.TopicNotInProject.String(), nil
 }
 
-func (h *privateHold) hides(projects []string) (bool, error) {
-	if h == nil || len(projects) == 0 || slices.ContainsFunc(projects, func(project string) bool { return slices.Contains(h.allowed, project) }) {
-		return false, nil
-	}
-	private, readable := h.source.current()
-	if !readable {
-		return false, errPrivateProjectsUnknown
-	}
-	return !slices.ContainsFunc(projects, func(project string) bool { return !slices.Contains(private, project) }), nil
-}
-
 type sessionScope struct {
 	projects []string
 	refused  []string
@@ -999,14 +988,12 @@ func (h *privateHold) hidesScope(scopes ...sessionScope) (bool, error) {
 		return false, nil
 	}
 	for _, scope := range scopes {
-		hidden, err := h.hides(scope.projects)
-		if !scope.known {
-			var unnamed []string
-			unnamed, err = h.unnamed()
-			hidden = len(unnamed) > 0
-		}
-		if err != nil || hidden {
-			return hidden, err
+		hidden, readable := visible.HidesSession(h.allowed, scope.projects, scope.known, h.source.visibilityList)
+		switch {
+		case !readable:
+			return false, errPrivateProjectsUnknown
+		case hidden:
+			return true, nil
 		}
 	}
 	return false, nil

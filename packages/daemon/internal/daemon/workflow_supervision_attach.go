@@ -99,8 +99,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox = w.newOutbox(supervision.plan.roles(supervision.cfg.EnvoyURL, w.pool, w.log),
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
+	w.outbox.laneStream = notify.NewLanes(w.conn.Load, time.Now)
 	w.outbox.reportSender = publisher.Send
-	w.outbox.readNoticeSession = publisher.ReadSessionRegistration
+	w.outbox.readNoticeSession = supervision.plan.readSession(publisher)
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
 	w.outbox.passedStartStop, w.outbox.beforeStartRecord = supervision.plan.passedStartStop, supervision.plan.beforeStartRecord
 	w.completeReport = api.NewReportCompleter(api.Options{

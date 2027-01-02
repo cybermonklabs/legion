@@ -66,6 +66,7 @@ type fakeCalls struct {
 	again   func(request calls.GiveAgainRequest) (calls.Given, error)
 	place   func(session string) (calls.PlaceSet, error)
 	ends    func(session string, request native.MoveEndRequest) (native.MoveEndResult, error)
+	daemon  func(project, session string) (serves bool, err error)
 	asked   atomic.Int64
 }
 
@@ -148,6 +149,11 @@ func (f *fakeCalls) EndByMove(_ context.Context, _ stores.Conns, session string,
 	return f.ends(session, request)
 }
 
+func (f *fakeCalls) ServesDaemon(_ context.Context, _ stores.Conns, project, session string) (bool, error) {
+	f.asked.Add(1)
+	return f.daemon(project, session)
+}
+
 type waveClock struct{ *clocktest.Fake }
 
 func (waveClock) AfterFunc(d time.Duration, end func()) clock.Timer {
@@ -157,14 +163,15 @@ func (waveClock) AfterFunc(d time.Duration, end func()) clock.Timer {
 const benchOldMailBytes = 2 << 30
 
 type benchWith struct {
-	calls     *fakeCalls
-	grant     *natsgrant.Permissions
-	prepare   func(*catchup.Service)
-	notReady  string
-	asksEnd   bool
-	noOldMail bool
-	twoSets   bool
-	dials     func(set topology.ServerSet, url string) string
+	calls      *fakeCalls
+	grant      *natsgrant.Permissions
+	prepare    func(*catchup.Service)
+	notReady   string
+	asksEnd    bool
+	noOldMail  bool
+	twoSets    bool
+	logRefuses bool
+	dials      func(set topology.ServerSet, url string) string
 }
 
 type bench struct {
@@ -191,10 +198,13 @@ func startBench(t *testing.T, with benchWith) *bench {
 		return fmt.Sprintf("{ user: %q, password: %q, permissions: { publish: { allow: %s }, subscribe: { allow: %s } } }",
 			user, benchToken, list(grant.Publish), list(grant.Subscribe))
 	}
-	config := fmt.Sprintf("authorization { users = [\n{ user: admin, password: admin }\n%s\n%s\n] }\nno_auth_user: admin\n",
-		entry(natsgrant.KindCatchupAnswer, answer), entry(natsgrant.KindCatchupStore, natsgrant.CatchupStore()))
 	start := func(set topology.ServerSet) (string, *natsgo.Conn) {
-		_, url := testnats.StartConfig(t, config, []string{"-js"}, true)
+		answering := entry(natsgrant.KindCatchupAnswer, answer)
+		if with.logRefuses && set == topology.LogServers {
+			answering = ""
+		}
+		_, url := testnats.StartConfig(t, fmt.Sprintf("authorization { users = [\n{ user: admin, password: admin }\n%s\n%s\n] }\nno_auth_user: admin\n",
+			answering, entry(natsgrant.KindCatchupStore, natsgrant.CatchupStore())), []string{"-js"}, true)
 		conn := testnats.Connect(t, url)
 		if with.dials != nil {
 			url = with.dials(set, url)

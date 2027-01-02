@@ -572,7 +572,7 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var stateAt *time.Time
 	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
 		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &out.Refusals, &stateSeq, &stateAt, &stateTx, &first, &checkFailure,
-		&out.FirstAttemptAt}, extra...)...); err != nil {
+		&out.FirstAttemptAt, &out.PublishNonce}, extra...)...); err != nil {
 		return OutboxRow{}, err
 	}
 	out.Kind = OutboxKind(kind)

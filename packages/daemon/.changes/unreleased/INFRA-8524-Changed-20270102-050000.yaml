@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The daemon asks Envoy's read service, over its own NATS connection, whether a session is still
+  registered, and for the clean stop of the session of a role whose process is gone. It asks the
+  listener's routes only for a session that the read service does not serve: no read service listens,
+  the service does not hold the session, or the daemon's NATS login may not ask it.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-8524
