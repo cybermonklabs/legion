@@ -122,7 +122,7 @@ func queueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple, appended *int
 	if !ok {
 		return nil
 	}
-	if !queueSourceLocks(b, nodes, len(tuples), func(index int) Tuple { return tuples[index] }, nil, store.GraphSourceLockInputs{}) {
+	if !queueSourceLocks(b, nodes, len(tuples), func(index int) Tuple { return tuples[index] }, nil) {
 		return nil
 	}
 	mark := int64(0)
@@ -141,14 +141,13 @@ func queueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple, appended *int
 }
 
 type Uncaused struct {
-	Nodes       []Node
-	Tuples      []UncausedTuple
-	SourceLocks store.GraphSourceLockInputs
-	changes     []runChange
-	mark        int64
-	baseAt      int
-	sentinel    bool
-	appended    *int64
+	Nodes    []Node
+	Tuples   []UncausedTuple
+	changes  []runChange
+	mark     int64
+	baseAt   int
+	sentinel bool
+	appended *int64
 }
 
 func Counting(write Uncaused, appended *int64) Uncaused {
@@ -197,7 +196,7 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 		queueRefusal(b, err)
 		return
 	}
-	if !queueSourceLocks(b, write.Nodes, len(write.Tuples), func(index int) Tuple { return write.Tuples[index].Tuple }, write.changes, write.SourceLocks) {
+	if !queueSourceLocks(b, write.Nodes, len(write.Tuples), func(index int) Tuple { return write.Tuples[index].Tuple }, write.changes) {
 		return
 	}
 	queueNodes(b, write.Nodes, write.mark, len(write.Tuples), func(index int) Tuple {
@@ -273,7 +272,7 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 		queueRefusal(b, err)
 		return
 	}
-	if !queueSourceLocks(b, write.Nodes, len(write.Tuples), stated, write.changes, write.SourceLocks) {
+	if !queueSourceLocks(b, write.Nodes, len(write.Tuples), stated, write.changes) {
 		return
 	}
 	check.queue(b)

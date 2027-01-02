@@ -1,4 +1,11 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
+import type {
+  DispatchEvent,
+  Issue,
+  IssueSummary,
+  StatusChangeAnswer,
+  UserState,
+} from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -50,15 +57,12 @@ import { boardMoveMutationKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { backgroundRead, readingAs } from "../../api/read-purpose";
-import type {
-  DispatchEvent,
-  Issue,
-  IssueSummary,
-  StatusChangeAnswer,
-  UserState,
-} from "../../api/types";
 import { pressLive, pressOfWrite } from "../../components/focus-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap } from "../../hooks/keymap";
+import { useDialog } from "../../hooks/useDialog";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { issueStatuses } from "../../lib/issue-status";
 import { runningAgent } from "../credentials/agent-fixture";
 import { issuePriority } from "../issue/issue-priority";
 import {
@@ -69,11 +73,7 @@ import {
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { agentsQuery } from "../refs/agent-registry-data";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
-import { useDialog } from "../shell/useDialog";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { issueStatuses } from "./board-model";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";
 import { IssueBoard } from "./IssueBoard";
 

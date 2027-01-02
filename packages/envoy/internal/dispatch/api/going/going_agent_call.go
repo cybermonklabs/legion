@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -26,7 +27,7 @@ import (
 
 func GoingAgentReadRoute(pattern string) bool {
 	switch pattern {
-	case "/api/v2/me", "/api/v2/limit-set", "/api/v2/priorities", "/api/v2/agents",
+	case "/api/v2/me", "/api/v2/schema", "/api/v2/priorities", "/api/v2/agents",
 		"/api/v2/issues", "/api/v2/issues/{key}", "/api/v2/projects/{key}/issues",
 		"/api/v2/projects/{key}/architecture",
 		"/api/v2/users", "/api/v2/projects", "/api/v2/projects/{key}/labels",
@@ -223,7 +224,11 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 }
 
 func (a *AgentListener) answerRead(ctx context.Context, caller core.ResolvedCaller, tool, path string) (agentwire.CallAnswer, error) {
-	if tool != agentwire.ReadRoster {
+	switch tool {
+	case agentwire.ReadRoster:
+	case "dispatch_limits":
+		return limitsOfSchema(a.serveRead(ctx, caller, path))
+	default:
 		return a.serveRead(ctx, caller, path), nil
 	}
 	listed, answer, err := core.GoingPages(url.Values{"sort": {"-last_seen"}}, func(row core.AgentResponse) string { return row.SessionID },
@@ -236,13 +241,27 @@ func (a *AgentListener) answerRead(ctx context.Context, caller core.ResolvedCall
 	return Of(a.S).goingRosterTold(ctx, caller.Actor, listed, answer)
 }
 
+func limitsOfSchema(answer agentwire.CallAnswer) (agentwire.CallAnswer, error) {
+	if answer.Status != http.StatusOK {
+		return answer, nil
+	}
+	var schema struct {
+		Limits json.RawMessage `json:"limits"`
+	}
+	if err := json.Unmarshal(answer.Body, &schema); err != nil {
+		return agentwire.CallAnswer{}, fmt.Errorf("read the limits of %d bytes of the schema: %w", len(answer.Body), err)
+	}
+	answer.Body, answer.ETag = schema.Limits, ""
+	return answer, nil
+}
+
 func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequest) (string, *apirefusal.AgentRefusal) {
 	var path string
 	switch request.Tool {
 	case "dispatch_whoami":
 		path = "/api/v2/me"
 	case "dispatch_limits":
-		path = "/api/v2/limit-set"
+		path = "/api/v2/schema"
 	case "dispatch_priorities":
 		path = "/api/v2/priorities"
 	case agentwire.ReadRoster:

@@ -285,7 +285,7 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 		both       = markedDocument{id: markedID(3), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{owedRow("CORE-1"), cutRow(1, "CORE-2")}}}
 		previous   = markedDocument{id: markedID(4), issue: "CORE-50", state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{cutRow(1, "CORE-1")}}}
 		noMention  = markedDocument{id: markedID(5), state: excerptState{latest: 2, freshness: 1}}
-		gone       = markedDocument{id: markedID(6)}
+		gone       = markedDocument{id: markedID(6), gone: true}
 		settledRow = markedDocument{id: markedID(7), state: excerptState{latest: 2, freshness: 2, rows: []excerptRow{cutRow(1, "CORE-1")}}}
 		rollback   = markedDocument{id: markedID(8), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{cutRow(1, "CORE-3")}}}
 	)
@@ -293,9 +293,6 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 	writeMarkedDocuments(t, database, nullRow, ours, both, previous, noMention, gone, settledRow, rollback)
 	for _, document := range []markedDocument{ours, both, previous, noMention, gone, settledRow, rollback} {
 		writeOwedRow(t, database.Pool, document.id, 2)
-	}
-	if _, err := database.Pool.Exec(ctx, `delete from artifacts where id = $1::uuid`, gone.id); err != nil {
-		t.Fatalf("delete the owed document %s: %v", gone.id, err)
 	}
 
 	served := func(mains bool, target string) []string {

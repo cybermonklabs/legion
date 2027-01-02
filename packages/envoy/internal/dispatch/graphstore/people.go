@@ -157,7 +157,9 @@ func QueueSessionRecorded(b *store.WriteBatch, session string, who model.Actor, 
 	if err != nil {
 		return err
 	}
-	b.Queue(fmt.Sprintf("record the session %s", session), "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
+	store.QueueAsOwner(b, store.OwnerRecordsReachedSession, func(b *store.WriteBatch) {
+		b.Queue(fmt.Sprintf("record the session %s", session), "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
+	})
 	return nil
 }
 
@@ -170,7 +172,9 @@ func QueueDeliveredTo(b *store.WriteBatch, kind, id, session string, who model.A
 	if err != nil {
 		return err
 	}
-	b.Queue(fmt.Sprintf("record the session %s %s reached", kind, id), "with "+arms+"\nselect 1", params...)
+	store.QueueAsOwner(b, store.OwnerRecordsReachedSession, func(b *store.WriteBatch) {
+		b.Queue(fmt.Sprintf("record the session %s %s reached", kind, id), "with "+arms+"\nselect 1", params...)
+	})
 	return nil
 }
 

@@ -61,9 +61,6 @@ func retireStagingHalfTx(ctx context.Context, tx pgx.Tx, repo string, id uuid.UU
 			return false, nil
 		}
 	}
-	if err := lockItemsOfStaging(ctx, tx, repo, id); err != nil {
-		return false, err
-	}
 	halves, consumed, stored, err := lockSplitTx(ctx, tx, repo, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil

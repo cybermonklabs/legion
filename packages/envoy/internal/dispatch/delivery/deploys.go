@@ -85,11 +85,12 @@ func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) err
 // An empty program list means selection depends on the whole repository's set.
 func LockCheckedDeploys(ctx context.Context, tx pgx.Tx, repo string, programs []string) error {
 	if len(programs) == 0 {
-		_, err := advisorystore.LockDeployProgramSet(repo, advisorystore.Exclusive).Exec(ctx, tx)
-		return err
+		lock := store.AdvisoryLock{Key: `hashtextextended('deploy-program-set:' || $1, 0)`, Arg: repo}
+		return store.LockRegistered(ctx, tx, lock, advisorystore.LockDeployProgramSet(repo, advisorystore.Exclusive), advisorystore.Exclusive)
 	}
 	for _, program := range programs {
-		if _, err := advisorystore.LockDeployProgram(repo, program, advisorystore.Shared).Exec(ctx, tx); err != nil {
+		lock := store.AdvisoryLock{Key: `hashtextextended('deploy:' || $1, 0)`, Arg: repo + ":" + program}
+		if err := store.LockRegistered(ctx, tx, lock, advisorystore.LockDeployProgram(repo, program, advisorystore.Shared), advisorystore.Shared); err != nil {
 			return err
 		}
 	}
@@ -291,9 +292,6 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	}
 	var boot bool
 	if err := tx.QueryRow(ctx, `select not exists(select 1 from deploys where repo = $1 and source = 'delivery_run')`, settings.DeployRepo).Scan(&boot); err != nil {
-		return 0, err
-	}
-	if err := lockRowsAheadOfDeploys(ctx, tx, settings.DeployRepo, candidates); err != nil {
 		return 0, err
 	}
 	actor, err := json.Marshal(DeployedEventActor)

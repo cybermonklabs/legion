@@ -1,9 +1,9 @@
 kind: Added
 body: |-
-  Dispatch now keeps with each stored row about a GitHub repository which projects it belongs to. These are the rows about
-  pull requests, commits, CI runs, deploys, merge groups and merge batches, and the events that copy them. The links and
-  the plans of the reference graph keep the same. Nothing answers from these columns yet, so nobody sees more or less than
-  before. After the release the worker's key fill walks these tables and gives the older rows their projects.
+  Dispatch now keeps with each stored row about a pull request, and with the events that copy it, which projects it belongs
+  to. The links and the plans of the reference graph keep the same. Nothing answers from these columns yet, so nobody sees
+  more or less than before. After the release the worker's key fill walks these tables and gives the older rows their
+  projects.
 time: 2027-01-01T15:00:00Z
 custom:
   Issue: INFRA-10020

@@ -708,6 +708,50 @@ func TestACallThatBeginsLateInATurnHasItsLimitWhenTheModelHasNone(t *testing.T) 
 	})
 }
 
+func TestACallThatEndedStaysEndedWhenItsJobReportsProgress(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		call := ""
+		r := limited(t, begins(func(turn *agentruntest.Turn) {
+			call = turn.Use("Bash", "a job", nil)
+			turn.Close(call)
+		}))
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		for range 5 {
+			pass(20 * time.Minute)
+			r.agent.Send(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "in_progress"})
+		}
+		pass(20*time.Minute - time.Second)
+		r.wantNoCancel("a second before the limit of the model call after it")
+		pass(2 * time.Second)
+		r.wantCancelFor(journal.ModelCall, journal.ModelCall)
+	})
+}
+
+func TestACallUnderTheIDOfAnEarlierOneHasItsOwnLimit(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := limited(t, begins(func(*agentruntest.Turn) {}))
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		begin := func(tool string) {
+			r.agent.Send(map[string]any{
+				"sessionUpdate": "tool_call", "toolCallId": "call_0", "status": "pending", "kind": "other", "title": tool,
+				"_meta": map[string]any{"claudeCode": map[string]any{"toolName": tool}},
+			})
+		}
+		begin("Agent")
+		pass(50 * time.Minute)
+		r.agent.Send(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "call_0", "status": "completed"})
+		begin("Bash")
+		pass(time.Hour - time.Second)
+		r.wantNoCancel("a second before the limit of the second call")
+		pass(2 * time.Second)
+		r.wantCancelFor("call_0", "Bash")
+	})
+}
+
 func TestACallFromBeforeTheConversationWasOpenHasItsLimit(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

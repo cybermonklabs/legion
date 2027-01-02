@@ -366,9 +366,22 @@ func (w repeatWriter) of62_8_0(t *testing.T) repeatWriter {
 	}
 	return sends(w.name+" of 62.8.0", "", func(event int64) (string, []any, error) {
 		_, params, err := w.build(event)
-		return string(sent), params, err
+		if err != nil || w.recorded == "frame.sql" {
+			return string(sent), params, err
+		}
+		params = params[sourceLockParams:]
+		if w.recorded == "arms.sql" {
+			claimed, err := claimParams([]Claim{racedClaim(event)})
+			if err != nil {
+				return "", nil, err
+			}
+			params = slices.Concat(params[len(claimed):], params[:len(claimed)])
+		}
+		return string(sent), params, nil
 	})
 }
+
+const sourceLockParams = 8
 
 type repeatRace struct {
 	before  func(event int64) (string, []any, error)

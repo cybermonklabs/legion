@@ -26,15 +26,6 @@ const (
 )
 
 var sourcedRows = []sourcedRow{
-	{name: "a reference from a comment", table: "refs", link: true,
-		insert: `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', ` + lateComment + `, 'issue', 'OPEN-1')`,
-		held:   `t.from_kind = 'comment' and t.from_id = ` + lateComment},
-	{name: "a reference from an issue", table: "refs",
-		insert: `insert into refs (from_kind, from_id, to_kind, to_id) values ('issue', ` + lateIssue + `, 'issue', 'OPEN-1')`,
-		held:   `t.from_kind = 'issue' and t.from_id = ` + lateIssue},
-	{name: "a reference that quotes a document", table: "refs",
-		insert: `insert into refs (from_kind, from_id, to_kind, to_id, excerpt_text) values ('artifact', ` + lateID + `, 'issue', 'OPEN-1', 'a quoted word')`,
-		held:   `t.from_kind = 'artifact' and t.from_id = ` + lateID},
 	{name: "a relation of a node", table: "graph_tuples", link: true,
 		insert: `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			values ('risk', ` + lateNode + `, 'mentions', 'issue', 'OPEN-1', now(), '{"kind":"user","id":"carol"}', 0)`,

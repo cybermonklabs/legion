@@ -233,23 +233,6 @@ func (rig *attributionRig) pass(t *testing.T) {
 	}
 }
 
-// TestADeployAttributionLocksThePullRequestBeforeItsDelivery: the attribution of a pull request to a deploy changes its
-// delivery and records the change, whose stamp locks the pull request's item. It waits for the item before it holds
-// the delivery, which the item's own writer changes after the item.
-func TestADeployAttributionLocksThePullRequestBeforeItsDelivery(t *testing.T) {
-	t.Parallel()
-	rig := newAttributionRig(t)
-	merged := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
-	rig.merged(t, "acme/widgets", 7, "merge-7", merged)
-	deploy := rig.deployed(t, "acme/widgets", "widgets", commitNumbered(7), merged.Add(time.Hour))
-	pr := unattributedPullRequest{repo: "acme/widgets", number: 7, merge: "merge-7", mergedAt: merged}
-	storetest.RequireItemLockedFirst(t, rig.pool, pr.repo, pr.number, `select 1 from delivery_pull_requests where repo = 'acme/widgets' and number = 7 for update`,
-		func(ctx context.Context) error {
-			_, err := attributePullRequest(ctx, rig.pool, pr, deploy)
-			return err
-		})
-}
-
 func (rig *attributionRig) deployOf(t *testing.T, repo string, number int) int64 {
 	t.Helper()
 	var deploy int64

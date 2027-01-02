@@ -178,6 +178,13 @@ run() {
   cli "$@" >"$work/out" 2>&1 || fail "$section" "$what" "dispatch $1 exited $?: $(<"$work/out")"
 }
 
+# shellcheck disable=SC2034 # $doc_token is this function's answer, read by its caller
+read_token() {
+  run "$1" "read $2's $3" doc-read --issue "$2" --artifact "$3"
+  doc_token="$(sed -n 's/^Document token: //p' "$work/out" | tail -n 1)"
+  [[ -n "$doc_token" ]] || fail "$1" "read $2's $3" "no document token in: $(<"$work/out")"
+}
+
 
 seeded_kinds='["best-practice","boring-solution","botec","conway","first-principles","inversion","pre-mortem","reversibility","second-order","trade-off"]'
 
@@ -259,12 +266,10 @@ invoke() {
 
 seeded_catalogue() {
   local held
-  send GET /api/v2/lens-kinds
+  send GET /api/v2/schema
   want_status 200 "$driver" "read the catalogue"
   cp "$work/body" "$work/catalogue.json"
-  jq -e '.total == (.items | length)' "$work/catalogue.json" >/dev/null ||
-    fail "$driver" "the read answers the whole catalogue" "$(body)"
-  held="$(jq -cS --argjson want "$seeded_kinds" '[.items[].id] as $ids | [$want[] | select(. as $id | $ids | index($id))]' \
+  held="$(jq -cS --argjson want "$seeded_kinds" '[.lens_kinds[].id] as $ids | [$want[] | select(. as $id | $ids | index($id))]' \
     "$work/catalogue.json")" || fail "$driver" "read the catalogue" "unreadable: $(body)"
   [[ "$held" == "$seeded_kinds" ]] ||
     fail "$driver" "the catalogue holds its ten kinds" "it holds $held of $seeded_kinds"

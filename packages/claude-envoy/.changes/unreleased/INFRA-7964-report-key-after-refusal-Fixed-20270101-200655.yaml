@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A task report that Dispatch refused with a conflict (409) asks Dispatch again under a new key
+  when it is sent again, from the agent or from a restart. Dispatch answers each repeat of a
+  report's key from the refusal it kept, and the saved report sent every retry under one key, so a
+  report refused before the event it waited for (a merger's report a few seconds before the merged
+  webhook) was refused on every later send. A key that Dispatch still runs (KEY_IN_FLIGHT), an input
+  refusal (400) and a send whose answer was lost keep their key.
+  A corrected report after such a refusal goes out as a new report, and once it is saved the
+  refused report is not sent again, also after a restart.
+  When a restart's send of a refused report is taken, the agent is told that the report now
+  stands. A later report with another verdict learns which verdict Dispatch holds and to write to
+  the issue's architect, instead of "No further report is needed".
+time: 2027-01-01T20:06:55Z
+custom:
+  Issue: INFRA-7964

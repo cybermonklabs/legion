@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -167,6 +171,127 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAReleaseThatWaitsGivesAnEndedServiceNothing: somebody holds the row of a grant, a release waits for it, and the
+// clean-up of an end waits for it too until it gives up. By then the end has cut the enrollment off: the release gives
+// nothing out, the enrollment gets no new grant and no airlock password is left, although nobody sends the end again.
+// The same holds for an enrollment whose own row a request holds when the end comes, also for a password that is given
+// out while the end waits for that row, and where the row stays held for so long that its lease was not cut.
+func TestAReleaseThatWaitsGivesAnEndedServiceNothing(t *testing.T) {
+	t.Parallel()
+	const account = "example-fleet@example-project.iam.gserviceaccount.com"
+	for _, row := range []struct {
+		name, kind    string
+		busy, through bool
+	}{
+		{name: "a pod", kind: serviceends.KindPod},
+		{name: "a busy pod", kind: serviceends.KindPod, busy: true},
+		{name: "an account's session", kind: serviceends.KindAccount},
+		{name: "a busy session of an account", kind: serviceends.KindAccount, busy: true},
+		{name: "a pod that stays busy", kind: serviceends.KindPod, busy: true, through: true},
+		{name: "a session of an account that stays busy", kind: serviceends.KindAccount, busy: true, through: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			m, enrolled, key, _ := newFixture(t)
+			name, record := "AUTO_TOKEN", account
+			if row.kind == serviceends.KindPod {
+				name, record = "SERVICE_KEY", "ending-pod"
+				enrolled, key = newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, record)
+			}
+			_, grant := grantOf(t, m, enrolled, key, "before the end", name)
+			if row.kind == serviceends.KindAccount {
+				if _, err := m.Store.Pool.Exec(ctx, `update launcher_credentials set service = $2, subject = $3, expires_at = now() + interval '59 minutes'
+					where id = (select launcher_credential_id from enrollments where id = $1)`, enrolled, fixtureService, google.MachineSubject(google.Identity{Account: account}, "key-of-the-machine")); err != nil {
+					t.Fatalf("make the session one of the account's machine: %v", err)
+				}
+			}
+			givePassword := func(password string) {
+				if _, err := m.Store.Pool.Exec(ctx, `insert into airlock_placeholders (placeholder_sha256, placeholder, grant_id, name, slot) values ($3, $3, $1, $2, 'value')`, grant, name, password); err != nil {
+					t.Fatalf("give out an airlock password: %v", err)
+				}
+			}
+			givePassword("before the end")
+			asker := fixturePrincipal(t, m, enrolled)
+			hold := func(row, id string) pgx.Tx {
+				conn, err := pgx.ConnectConfig(ctx, m.Store.Pool.Config().ConnConfig)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = conn.Close(context.Background()) })
+				holder, err := conn.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := holder.Exec(ctx, row, id); err != nil {
+					t.Fatal(err)
+				}
+				return holder
+			}
+			letGo := func(holder pgx.Tx) {
+				if err := holder.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitBehind := func(what string, holder pgx.Tx) {
+				testwait.Eventually(t, what, func() bool {
+					return len(storetest.LockWaitersBehind(t, m.Store.Pool, holder.Conn().PgConn().PID())) > 0
+				})
+			}
+			holder := hold(`select 1 from grants where id = $1 for no key update`, grant)
+			type answer struct {
+				values int
+				err    error
+			}
+			released := make(chan answer, 1)
+			go func() {
+				release, err := m.Values(ctx, grant, enrolled, ReleaseCall{})
+				released <- answer{len(release.Values), err}
+			}()
+			waitBehind("the release to wait for its grant's row", holder)
+
+			ender, err := enroll.New(&enroll.Service{Store: m.Store, Subjects: identities(t), Skew: time.Minute}, PendingEnder{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var request pgx.Tx
+			if row.busy {
+				request = hold(`select 1 from enrollments where id = $1 for share`, enrolled)
+			}
+			ended := make(chan error, 1)
+			go func() {
+				_, err := ender.EndService(ctx, serviceends.End{Kind: row.kind, Record: record, Reason: "its token leaked", By: "operator@example.com"})
+				ended <- err
+			}()
+			if row.busy {
+				waitBehind("the end to wait for the enrollment's row", request)
+				if !row.through {
+					givePassword("while the end waits")
+					letGo(request)
+				}
+			}
+			if err := testwait.Receive(t, "the end to answer", ended); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("the end behind a held grant answered %v; want it to run out of time", err)
+			}
+			var left int
+			var cut bool
+			if err := m.Store.Pool.QueryRow(ctx, `select (select count(*) from airlock_placeholders where grant_id = $1), lease_expires_at < now() from enrollments where id = $2`, grant, enrolled).Scan(&left, &cut); err != nil || left != 0 {
+				t.Errorf("%d airlock passwords of the ended enrollment are left, %v", left, err)
+			}
+			if cut == row.through {
+				t.Fatalf("the lease of the enrollment was cut: %t", cut)
+			}
+			letGo(holder)
+			if got := testwait.Receive(t, "the release to answer", released); got.values != 0 || !errors.Is(got.err, ErrGrantNotLive) {
+				t.Errorf("the release that waited through the end gave %d values, %v; want ErrGrantNotLive", got.values, got.err)
+			}
+			if request, err := m.CreateFresh(ctx, asker, signRequest(t, m, key, "after the end", name), ""); !errors.Is(err, pgx.ErrNoRows) {
+				t.Errorf("a request after the end got %+v, %v; want none", request, err)
+			}
+		})
 	}
 }
 

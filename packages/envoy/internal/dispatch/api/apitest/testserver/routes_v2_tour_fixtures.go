@@ -233,6 +233,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		}},
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
+		DuplicateBound:           apitest.NearCopyVerdictBound(t),
 		EnvoyURL:                 listenerURL,
 		App:                      &auth.AppConfig{ClientID: apitest.TourOAuthClient, PEM: pemText},
 		GithubAPIBase:            githubURL,
@@ -497,7 +498,7 @@ func (tour *RouteTour) ArchitectureRepo(t *testing.T) string {
 	}))
 	tour.Github.Answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", apitest.TourInstallation),
 		answerJSON(http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}))
-	tour.Github.Answer(http.MethodGet, "/repos/"+repo, answerJSON(http.StatusOK, map[string]any{}))
+	tour.Github.Answer(http.MethodGet, "/repos/"+repo, answerJSON(http.StatusOK, map[string]any{"default_branch": "main"}))
 	tour.Github.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/main", answerJSON(http.StatusOK, map[string]any{
 		"ref": "refs/heads/main", "object": map[string]string{"sha": apitest.ShaOne, "type": "commit"},
 	}))

@@ -245,9 +245,25 @@ func TestTheRepositoryListsAnswerTheRequestRoleAlone(t *testing.T) {
 	}
 }
 
+func openRepositoriesOfEachLink(t *testing.T) *Store {
+	t.Helper()
+	database := openRepositories(t)
+	changeRow(t, database, `
+		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by, created_at)
+			values ('VISA', 'acme/source', 'main', true, 1, '{"kind":"user","id":"carol"}', now());
+		insert into spec_sources (project_key, repo, branch, enabled, created_by, created_at, updated_at)
+			values ('VISA', 'acme/spec', 'main', true, '{"kind":"user","id":"carol"}', now(), now());
+		insert into issue_external_links (issue_key, url, kind)
+			select 'HIDE-1', 'https://github.com/' || repo || '/pull/900', 'url'
+			from unnest(array['acme/default', 'acme/source', 'acme/spec', 'acme/issue', 'acme/linked']) named(repo);
+		insert into issue_external_links (issue_key, url, kind) values ('VISA-1', 'https://github.com/acme/linked/pull/901', 'url')`)
+	settleItems(t, database)
+	return database
+}
+
 func TestTheRepositoryListsReadNoNamingRowWhileTheyHideNothing(t *testing.T) {
 	t.Parallel()
-	database := openRepositories(t)
+	database := openRepositoriesOfEachLink(t)
 	read := func(name, visibility string, open bool) (repositories []string, scans int) {
 		t.Helper()
 		tx, err := database.Pool.Begin(t.Context())
@@ -297,7 +313,7 @@ func TestTheRepositoryListsReadNoNamingRowWhileTheyHideNothing(t *testing.T) {
 // ever had, since a row keeps the name that it was stored with.
 func TestARenamedRepositoryIsInTheListsByEachOfItsNames(t *testing.T) {
 	t.Parallel()
-	database := openRepositories(t)
+	database := openRepositoriesOfEachLink(t)
 	changeRow(t, database, `insert into github_repository_observations
 		(source, source_key, repository_id, repository, previous_repository, action, observed_at, last_observed_at) values
 			('github_delivery', 'renamed', 71, 'acme/moved', 'acme/closed', 'renamed', now(), now())`)

@@ -51,14 +51,16 @@ func MentionExcerpts(markdown string, blocks []pmdoc.BlockOffset, located []text
 func RecordExcerpts(ctx context.Context, q BatchQueryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
 	batch := &pgx.Batch{}
-	restore := store.QueueStatementTimeout(batch, excerptWriteStatementTimeout)
+	restoreTimeout := store.QueueStatementTimeout(batch, excerptWriteStatementTimeout)
+	restorePlan := store.QueueListPlan(batch, len(ids))
 	var moved []Target
 	batch.Queue(recordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts).Query(func(rows pgx.Rows) error {
 		var err error
 		moved, err = scanTargets(rows, nil)
 		return err
 	})
-	restore()
+	restorePlan()
+	restoreTimeout()
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, fmt.Errorf("record reference excerpts of %s: %w", fromID, err)
 	}
@@ -70,7 +72,7 @@ const excerptWriteStatementTimeout = 150 * time.Second
 func QueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
 	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
-		b.Queue("record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
+		b.QueueList(len(ids), "record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
 	})
 }
 
@@ -112,7 +114,7 @@ func (r ExcerptRecord) Queue(b *store.WriteBatch) {
 		blockIDs[index], texts[index], cleared[index] = excerpt.BlockID, excerpt.Text, !found
 	}
 	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
-		b.Queue("record the differing reference excerpts of "+r.fromID, recordDifferingExcerptsStatement,
+		b.QueueList(n, "record the differing reference excerpts of "+r.fromID, recordDifferingExcerptsStatement,
 			r.fromID, r.version, kinds, ids, blockIDs, texts, cleared)
 	})
 }
@@ -536,29 +538,7 @@ func ClearExcerpts(b *store.WriteBatch, fromID string) {
 	})
 }
 
-// LockReferenceTargets locks the documents and what their references name, as a save does before it writes a reference. The
-// transaction already holds the documents' owner locks, so no save adds a reference that is not locked here. A batch passes
-// all of its documents in one call, since one call alone takes its locks in one order.
-func LockReferenceTargets(ctx context.Context, tx pgx.Tx, documents ...string) error {
-	rows, err := tx.Query(ctx, `
-		select from_id, to_kind, to_id from refs where from_kind = 'artifact' and from_id = any($1::text[])
-	`, documents)
-	if err != nil {
-		return fmt.Errorf("read what the references of %d documents name: %w", len(documents), err)
-	}
-	var inputs store.GraphSourceLockInputs
-	var document string
-	var target Target
-	if _, err := pgx.ForEachRow(rows, []any{&document, &target.Kind, &target.ID}, func() error {
-		appendReferenceSourceLock(&inputs, "artifact", document, target)
-		return nil
-	}); err != nil {
-		return fmt.Errorf("read what the references of %d documents name: %w", len(documents), err)
-	}
-	return store.LockGraphSources(ctx, tx, inputs)
-}
-
-const staleExcerptsBatch = 25
+const staleExcerptsBatch = 100
 
 const staleExcerptsWalkStart = "00000000-0000-0000-0000-000000000000"
 
@@ -690,11 +670,7 @@ func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, walkRo
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, "", 0, err
 	}
-	if err := LockReferenceTargets(ctx, tx, documents...); err != nil {
-		return nil, "", 0, err
-	}
 	seams.runAfterOwnersLocked(tx, documents)
-
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		restore := b.QueueStatementTimeout(excerptWriteStatementTimeout)
 		for _, document := range documents {

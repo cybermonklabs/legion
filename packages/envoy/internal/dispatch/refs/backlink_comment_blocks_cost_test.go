@@ -16,8 +16,6 @@ func TestIssueCountReadsNoCommentBlock(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedInOneTransaction(t, ctx, database.Pool, "comment block links", []struct{ what, statement string }{
-		{"stop the key stamps of the blocks", `alter table comment_blocks disable trigger zz_row_security_stamp;
-			alter table comment_block_refs disable trigger zz_row_security_stamp`},
 		{"project", `insert into projects (key,name,default_assignee) values ('IBLOCK','IBLOCK','alice')`},
 		{"issues", `insert into issues (key,project_key,number,title,created_by,rank) values ('IBLOCK-1','IBLOCK',1,'Target','{"kind":"user","id":"alice"}','U'), ('IBLOCK-2','IBLOCK',2,'Source','{"kind":"user","id":"alice"}','U')`},
 		{"comments", `insert into comments (issue_key,author,body) select 'IBLOCK-2','{"kind":"user","id":"alice"}','Comment '||n from generate_series(1,3000) n`},

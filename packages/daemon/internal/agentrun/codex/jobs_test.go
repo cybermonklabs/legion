@@ -259,9 +259,11 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 		ends      = `"Chunk ID: 30f2\nWall time: 4.6 seconds\nProcess exited with code 0\nOriginal token count: 3\nOutput:\nMARK42e1\n"`
 		closed    = `"write_stdin failed: stdin is closed for this session; rerun exec_command with tty=true to keep stdin open"`
 		stopped   = `"Wall time: 4.7 seconds\naborted by user"`
+		cellStops = `"aborted by user after 4.7s"`
 		cellRuns  = `[{"type":"input_text","text":"Script running with cell ID g2:1\nWall time 1.0 seconds\nOutput:\n"}]`
 		cellNames = `[{"type":"input_text","text":"Script completed\nWall time 1.0 seconds\nOutput:\n"},{"type":"input_text","text":"{\"chunk_id\":\"6f\",\"session_id\":45447,\"output\":\"\"}"}]`
 		cellEnds  = `[{"type":"input_text","text":"Script completed\nWall time 4.7 seconds\nOutput:\n"},{"type":"input_text","text":"done"}]`
+		cellFails = `[{"type":"input_text","text":"Script failed\nWall time 4.7 seconds\nOutput:\n"},{"type":"input_text","text":"Script error:\nUnknown process id 8032"}]`
 	)
 	response := func(at, payload string) string {
 		return `{"timestamp":"2026-12-30T22:30:` + at + `Z","type":"response_item","payload":` + payload + `}`
@@ -317,6 +319,11 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 		"it ran on, and an earlier script that ran on ended after it":                   {[]string{earlier, answer("35.000", "call_0", cellRuns), starts, first, waiting, end, answer("40.700", "call_2", cellEnds)}, over, true},
 		"a script collected the output":                                                 {[]string{starts, first, scripted, end, answer("40.700", "call_2", cellEnds)}, over, false},
 		"a script asked before its end":                                                 {[]string{starts, first, scripted, answer("39.000", "call_2", cellEnds), end}, over, true},
+		"a script asked for it and failed before the answer":                            {[]string{starts, first, script("38.000", "call_2", `await tools.write_stdin({session_id: 8032}); const r = await tools.write_stdin({session_id: 45447}); text(r.output);`), end, answer("40.700", "call_2", cellFails)}, over, true},
+		"a stop took the answer of the script that waited for it":                       {[]string{starting, end, answer("40.700", "call_1s", cellStops)}, over, false},
+		"a stop took the answer of a script that ran on and waited for it":              {[]string{starting, answer("37.000", "call_1s", cellRuns), waiting, end, answer("40.700", "call_2", stopped)}, over, false},
+		"a stop took the answer of a script that asked for it":                          {[]string{starts, first, scripted, end, answer("40.700", "call_2", cellStops)}, over, true},
+		"a script that started it failed":                                               {[]string{starting, end, answer("40.700", "call_1s", cellFails)}, over, true},
 
 		"the list has it as running":                         {[]string{starts, first, told(false, runsOn), end}, over, true},
 		"the list has it as ended":                           {[]string{starts, first, told(false, runsOn), end, told(false, exited)}, over, false},

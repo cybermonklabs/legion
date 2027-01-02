@@ -108,24 +108,6 @@ func TestARelationshipIsReadByWhoSeesEachItemThatItNames(t *testing.T) {
 	}
 }
 
-func readPlacedNumbers(t *testing.T, tx pgx.Tx, places []string) map[string][]int {
-	t.Helper()
-	rows, err := tx.Query(t.Context(), storedrowstest.NumbersSQL(places...))
-	if err != nil {
-		t.Fatal(err)
-	}
-	read := map[string][]int{}
-	var place string
-	var number int
-	if _, err := pgx.ForEachRow(rows, []any{&place, &number}, func() error {
-		read[place] = append(read[place], number)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return read
-}
-
 // TestAPullRequestIsReadAsItsCaseSays reads the stored pull requests and the lendings of a stack as each kind of reader,
 // with a private project and without one.
 func TestAPullRequestIsReadAsItsCaseSays(t *testing.T) {
@@ -138,58 +120,49 @@ func TestAPullRequestIsReadAsItsCaseSays(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, public := range []bool{false, true} {
-				inRolledBack(t, database, func(tx pgx.Tx) {
-					if public {
-						ownerExec(t, tx, `update projects set visibility = 'public'`)
-					}
-					requireRowsOfTheirCases(t, tx, world, public)
-				})
+			for place, query := range map[string]string{
+				"pull_request_heads":         `select array(select number from pull_request_heads order by number)`,
+				"merge_window_stack_lending": `select array(select stack_number from merge_window_stack_lending order by stack_number)`,
+			} {
+				for _, public := range []bool{false, true} {
+					requireRowsOfTheirCases(t, database, world, place, query, public)
+				}
 			}
 		})
 	}
 }
 
-func requireRowsOfTheirCases(t *testing.T, tx pgx.Tx, world *storedrowstest.World, public bool) {
+func requireRowsOfTheirCases(t *testing.T, database *Store, world *storedrowstest.World, place, query string, public bool) {
 	t.Helper()
-	places := []string{"merge_window_stack_lending", "pull_request_heads"}
-	stored := readPlacedNumbers(t, tx, places)
+	read := func(tx pgx.Tx) (numbers []int) {
+		t.Helper()
+		if err := tx.QueryRow(t.Context(), query).Scan(&numbers); err != nil {
+			t.Fatalf("read %s: %v", place, err)
+		}
+		return numbers
+	}
 	for _, reader := range storedrowstest.Readers {
-		asReader, err := tx.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if sight, viewer := storedrowstest.SightOf(reader, public); viewer {
-			if err := SetViewer(t.Context(), asReader, Viewer{Sees: sight.Projects, Open: sight.Open}); err != nil {
-				t.Fatal(err)
+		inRolledBack(t, database, func(tx pgx.Tx) {
+			if public {
+				ownerExec(t, tx, `update projects set visibility = 'public'`)
 			}
-		}
-		ownerExec(t, asReader, "set local role "+RequestRole)
-		read := readPlacedNumbers(t, asReader, places)
-		if err := asReader.Rollback(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		for _, place := range places {
-			if len(stored[place]) == 0 {
+			stored := read(tx)
+			if len(stored) == 0 {
 				t.Fatalf("the world holds no row of %s", place)
 			}
-			for _, number := range slices.Compact(slices.Clone(stored[place])) {
-				count := func(rows []int) (found int) {
-					for _, held := range rows {
-						if held == number {
-							found++
-						}
-					}
-					return found
-				}
-				subject, want := world.Subject(number), 0
-				if world.Gets(reader, place, subject, public) {
-					want = count(stored[place])
-				}
-				if got := count(read[place]); got != want {
-					t.Errorf("%s, every project public %t: %s gets %d rows of %s in %s, want %d", place, public, reader, got, subject.Kind, subject.Repo, want)
+			if sight, viewer := storedrowstest.SightOf(reader, public); viewer {
+				if err := SetViewer(t.Context(), tx, Viewer{Sees: sight.Projects, Open: sight.Open}); err != nil {
+					t.Fatal(err)
 				}
 			}
-		}
+			ownerExec(t, tx, "set local role "+RequestRole)
+			given := read(tx)
+			for _, number := range stored {
+				subject := world.Subject(number)
+				if got, want := slices.Contains(given, number), world.Reads(reader, subject, public); got != want {
+					t.Errorf("%s, every project public %t: %s reads the row of %s in %s: %t, want %t", place, public, reader, subject.Kind, subject.Repo, got, want)
+				}
+			}
+		})
 	}
 }

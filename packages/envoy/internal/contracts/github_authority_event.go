@@ -39,8 +39,10 @@ type GitHubAuthorityEvent struct {
 	Repository         string
 	PreviousRepository string
 	RepositoryIDs      []int64
+	AddedRepositories  []string
 	EveryRepository    bool
 	InstallationID     int64
+	Account            string
 	GitHubUserID       int64
 }
 
@@ -120,6 +122,9 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 		if data["repositories_truncated"] == "" {
 			data["repository_ids"] = ids.String()
 		}
+		if event == GitHubAuthorityKindInstallationRepositories && action == "added" {
+			data["added_repositories"] = githubAddedRepositories(body, data["installation_id"])
+		}
 	case GitHubAuthorityKindAuthorization:
 		id := githubAuthorityID(nested(body, "sender", "id"))
 		if id == "" {
@@ -129,6 +134,30 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 		data["sender"] = nestedString(body, "sender", "login")
 	}
 	return data
+}
+
+func githubAddedRepositories(body map[string]any, installationID string) string {
+	var names strings.Builder
+	for _, repository := range sliceValue(body["repositories_added"]) {
+		name := nestedString(mapValue(repository), "full_name")
+		owner, repo, found := strings.Cut(name, "/")
+		if !found || owner == "" || repo == "" || strings.ContainsAny(repo, "/") || strings.ContainsAny(name, ", \t\r\n") {
+			continue
+		}
+		size := names.Len() + len(name)
+		if names.Len() > 0 {
+			size++
+		}
+		if size > maxEnvelopeBodyRunes {
+			log.Printf("github installation_repositories added exceeded the named repository field bound installation_id=%s", installationID)
+			break
+		}
+		if names.Len() > 0 {
+			names.WriteByte(',')
+		}
+		names.WriteString(name)
+	}
+	return names.String()
 }
 
 func githubAuthorityID(value any) string {
@@ -210,6 +239,18 @@ func DecodeGitHubAuthorityEvent(item Envelope) (GitHubAuthorityEvent, bool, erro
 			return GitHubAuthorityEvent{}, false, err
 		}
 	case GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories:
+		if event.Account, err = read("account"); err != nil {
+			return GitHubAuthorityEvent{}, false, err
+		}
+		if kind == GitHubAuthorityKindInstallationRepositories && event.Action == "added" {
+			listed, err := read("added_repositories")
+			if err != nil {
+				return GitHubAuthorityEvent{}, false, err
+			}
+			if listed != "" {
+				event.AddedRepositories = strings.Split(listed, ",")
+			}
+		}
 		truncated, err := read("repositories_truncated")
 		if err != nil {
 			return GitHubAuthorityEvent{}, false, err

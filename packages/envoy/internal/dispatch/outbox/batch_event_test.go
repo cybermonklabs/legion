@@ -7,11 +7,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -33,16 +31,19 @@ func TestABatchEventStillLeavesWithItsNumbers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	at := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	rank := mergewindow.DeliveryRank{Known: true}
-	group := mergebot.Group{
-		Repo: repo, ID: uuid.Must(uuid.NewV7()), PassAt: at, Judgement: storetest.Judgement(t, database.Pool, at),
-		BaseSHA: "base", Size: 4, Mode: mergebot.ModePrint,
-		Members: []mergebot.Member{{Number: 7007, Head: "head-7007", Rank: rank}, {Number: 7008, Head: "head-7008", Rank: rank, Lower: 7007}},
-		LeftOut: []mergebot.LeftOut{{Number: 7010, Head: "head-7010", Rank: rank, Reason: mergebot.LeftOutWaitsForLayer, Behind: 7009}},
-	}
-	if recorded, err := mergebotstore.New(database.Pool).WithEvents(broker).RecordGroup(t.Context(), group); err != nil || !recorded {
-		t.Fatalf("record the batch: %t, %v", recorded, err)
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		projects, err := broker.LockRepositoryProjects(t.Context(), tx, repo)
+		if err != nil {
+			return err
+		}
+		_, err = broker.AppendOnProjects(t.Context(), tx, projects, model.GroupRecorded.New(model.Event{}, model.Actor{Kind: "system", ID: "merge-bot"},
+			model.GroupRecordedPayload{
+				Repo: repo, Group: uuid.Must(uuid.NewV7()), Judgement: 1, PassAt: time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC), Mode: "print",
+				Members: []model.GroupRecordedMember{{Number: 7007}, {Number: 7008, Lower: 7007}}, Waits: []model.GroupRecordedWait{{Number: 7010, Behind: 7009}},
+			}))
+		return err
+	}); err != nil {
+		t.Fatalf("record the batch: %v", err)
 	}
 	rows := map[string]int64{}
 	read, err := database.Pool.Query(t.Context(), `select project_key, id from events where type = $1 and target_project_keys = '{*}'`, model.GroupRecordedEventType)

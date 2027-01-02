@@ -2,9 +2,13 @@ package delivery
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -100,5 +104,62 @@ func TestTheFinalizedLookupReadsNoOtherEventOfTheIssue(t *testing.T) {
 		explaintest.RequireControlFails(t, caller.name, "without the index", "a lookup that reads the issue's other events", plan, func(t testing.TB) {
 			requireFinalizedLookupByIndex(t, plan, caller.name, finalizedPlanPulls, finalizedPlanPulls*finalizedPlanRecorded/finalizedPlanIssues)
 		})
+	}
+}
+
+// A pass works out the blockers of up to attributionMovesTogether merges ahead of their write, while it holds the locks of
+// what they name. Each of them looks at each other merge of the pass, so what it reads follows the pairs of those merges and
+// not every merge of the repository.
+func TestTheJoinedBlockerReadLeavesTheRepositorysOtherMergesUnread(t *testing.T) {
+	t.Parallel()
+	const unrelated, most, mostOfAPair = 5000, 200, 3
+	pool, ctx := deliveryTestPool(t)
+	storetest.SeedMergeSources(t, pool)
+	blockEachMergedIssue(t, ctx, pool)
+	storetest.SeedUnrelatedMerges(t, pool, unrelated)
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	stored := finalizedEventsOfStoredPulls(t, ctx, tx)
+	together := []model.Event{stored[storetest.MergeSourcesChain]}
+	for _, number := range slices.Backward(slices.Sorted(maps.Keys(stored))) {
+		if len(together) == attributionMovesTogether {
+			break
+		}
+		together = append(together, stored[number])
+	}
+	for _, pass := range []struct {
+		name      string
+		merges    []model.Event
+		predicted bool
+	}{
+		{"one written merge", together[:1], false},
+		{"one merge ahead of its write", together[:1], true},
+		{"a whole pass ahead of its write", together, true},
+	} {
+		recorded := &explaintest.RecordedTx{Tx: tx}
+		blockers, err := joinedFinalizationBlockers(ctx, recorded, pass.merges, pass.predicted)
+		if err != nil || len(blockers) != 3 {
+			t.Fatalf("%s: the merge that three pull requests merged through delivers the blockers %v, want their three issues: %v", pass.name, blockers, err)
+		}
+		statement := recorded.Holding(t, "merge_targets")
+		bound := float64(most + mostOfAPair*len(pass.merges)*len(pass.merges))
+		for _, mode := range explaintest.PlanCacheModes {
+			plan := explaintest.ExplainBuffered(t, ctx, tx, statement, mode, "json")
+			var read float64
+			for _, scan := range explaintest.ScanReads(t, plan) {
+				if scan.Relation == "pull_request_heads" {
+					read += scan.RowsRead
+				}
+			}
+			t.Logf("%s under %s: %.0f rows for %d merges", pass.name, mode, read, len(pass.merges))
+			if read == 0 || read > bound {
+				t.Errorf("%s under %s, beside %d other merges: the read of %d takes %.0f rows of pull_request_heads, want some and at most %.0f:\n%s",
+					pass.name, mode, unrelated, len(pass.merges), read, bound, explaintest.Outline(t, plan))
+			}
+		}
 	}
 }

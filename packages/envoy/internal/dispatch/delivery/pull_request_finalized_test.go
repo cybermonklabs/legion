@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const finalizedMerge = "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b"
@@ -43,7 +44,8 @@ func finalizedPayloads(t *testing.T, ctx context.Context, pool *store.Pool, issu
 }
 
 // A forecast reads the stored rows as if the finished pull requests were already written. It replaces a row only under the
-// stored name and number, and a pull request without a row stays without one.
+// stored name and number, and a pull request without a row stays without one. A replaced row stays without its base, which
+// each step between pull requests compares.
 func TestAForecastReadsTheStoredRowsWithWhatChanges(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -64,7 +66,7 @@ func TestAForecastReadsTheStoredRowsWithWhatChanges(t *testing.T) {
 		t.Helper()
 		rows, err := pool.Query(ctx, finalizedChanges+heads+`
 			select to_jsonb(seen)::text from (select repo, number, base_ref, head_sha, state, merge_commit_sha, issue_key, merged_at,
-				attribution_rule, pull_repository_id, pull_request_id, attribution_complete from heads) seen order by repo, number`, changed)
+				attribution_rule, pull_repository_id, pull_request_id, attribution_complete from heads where base_ref is not null) seen order by repo, number`, changed)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -94,6 +96,109 @@ func seedDefaultBranch(t *testing.T, ctx context.Context, pool *store.Pool) {
 		values ('acme/widgets', 'main', 'base', '{}', now()) on conflict (repo) do nothing
 	`); err != nil {
 		t.Fatalf("seed the default branch of acme/widgets: %v", err)
+	}
+}
+
+func blockEachMergedIssue(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	waiting := seedHeadIssue(t, ctx, pool, 94)
+	if _, err := pool.Exec(ctx, `insert into issue_links (issue_key, kind, target_key)
+		select $1, 'blocked_by', key from issues where project_key = $2`, waiting, storetest.MergeSourcesProject); err != nil {
+		t.Fatalf("make %s wait for each merged issue: %v", waiting, err)
+	}
+}
+
+func finalizedEventsOfStoredPulls(t *testing.T, ctx context.Context, tx pgx.Tx) map[int]model.Event {
+	t.Helper()
+	var repos []string
+	var numbers []int
+	if err := tx.QueryRow(ctx, `select array_agg(repo order by number), array_agg(number order by number) from pull_request_heads`).Scan(&repos, &numbers); err != nil {
+		t.Fatalf("read the stored pull requests: %v", err)
+	}
+	finalized, err := finalizedEvents(ctx, tx, repos, numbers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[int]model.Event{}
+	for _, event := range finalized {
+		pull, err := model.PullRequestFinalized.Payload(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found[pull.Number] = event
+	}
+	return found
+}
+
+func TestAMergeDeliversTheBlockersWhosePullRequestsMergedThroughIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	sources := storetest.SeedMergeSources(t, pool)
+	blockEachMergedIssue(t, ctx, pool)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	finalized := finalizedEventsOfStoredPulls(t, ctx, tx)
+	check := func(reader string, predicted bool) {
+		t.Helper()
+		delivered := map[int][]string{}
+		for number, event := range finalized {
+			blockers, err := joinedFinalizationBlockers(ctx, tx, []model.Event{event}, predicted)
+			if err != nil {
+				t.Fatalf("%s for #%d: %v", reader, number, err)
+			}
+			if len(blockers) > 0 {
+				delivered[number] = blockers
+			}
+		}
+		sources.Require(t, reader, delivered)
+	}
+	check("the blocker read", false)
+	check("the forecast", true)
+	if _, err := tx.Exec(ctx, `drop index if exists pull_request_heads_merged_repository_merge_commit`); err != nil {
+		t.Fatal(err)
+	}
+	check("the blocker read while its index is owed", false)
+
+	if _, err := tx.Exec(ctx, `delete from issue_links where target_key = 'MERGE-303'`); err != nil {
+		t.Fatal(err)
+	}
+	together := []model.Event{finalized[storetest.MergeSourcesChain], finalized[201]}
+	blockers, err := joinedFinalizationBlockers(ctx, tx, together, false)
+	if want := []string{"MERGE-202", "MERGE-302", "MERGE-304"}; err != nil || !slices.Equal(blockers, want) {
+		t.Errorf("two merges recorded together, with no issue waiting for MERGE-303, deliver the blockers %v, want %v: %v", blockers, want, err)
+	}
+}
+
+// Two merges that arrive in one write, one through the other, are forecast from their new states: each row that the walk
+// starts from, steps to or answers can be one that the write changes.
+func TestAForecastNamesTheBlockersThatTheWrittenMergesDeliver(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	storetest.SeedMergeSources(t, pool)
+	blockEachMergedIssue(t, ctx, pool)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	stored := finalizedEventsOfStoredPulls(t, ctx, tx)
+	arriving := []model.Event{stored[storetest.MergeSourcesChain], stored[302]}
+	written, err := joinedFinalizationBlockers(ctx, tx, arriving, false)
+	if want := []string{"MERGE-302", "MERGE-303", "MERGE-304"}; err != nil || !slices.Equal(written, want) {
+		t.Fatalf("the written merges deliver the blockers %v, want %v: %v", written, want, err)
+	}
+	if _, err := tx.Exec(ctx, `update pull_request_heads set state = 'open', head_sha = 'before-' || number, merge_commit_sha = ''
+		where number in ($1, 302)`, storetest.MergeSourcesChain); err != nil {
+		t.Fatal(err)
+	}
+	if before, err := joinedFinalizationBlockers(ctx, tx, arriving, false); err != nil || len(before) != 0 {
+		t.Fatalf("before the write the stored rows deliver the blockers %v, want none: %v", before, err)
+	}
+	if forecast, err := joinedFinalizationBlockers(ctx, tx, arriving, true); err != nil || !slices.Equal(forecast, written) {
+		t.Errorf("before the write the forecast names the blockers %v, want the %v that the written merges deliver: %v", forecast, written, err)
 	}
 }
 

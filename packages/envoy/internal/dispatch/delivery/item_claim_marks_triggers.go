@@ -173,7 +173,21 @@ create or replace function public.pull_request_items_item_heads() returns trigge
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
     insert into public.pull_request_item_heads (repo, number, head_sha, head_ref, read_via)
-    ` + store.StoredItemCommitsSQL("new.repo", "new.number") + `
+    select distinct new.repo, new.number, lower(stored.head_sha), coalesce(stored.head_ref, ''),
+        regexp_replace(lower(coalesce(stored.read_via, '')), '\.git$', '')
+    from (
+        select h.head_sha, h.head_ref, h.read_via
+        from public.pull_request_heads h
+        where regexp_replace(lower(h.repo), '\.git$', '') = new.repo and h.number = new.number
+        union all
+        select f.head_sha, null, (
+            select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)
+        from public.pull_request_former_heads f
+        where regexp_replace(lower(f.repo), '\.git$', '') = new.repo and f.number = new.number
+    ) stored
+    where stored.head_sha <> '' and (stored.head_ref is not null or not exists (
+        select from public.pull_request_heads h
+        where regexp_replace(lower(h.repo), '\.git$', '') = new.repo and h.number = new.number and lower(h.head_sha) = lower(stored.head_sha)))
     on conflict do nothing;
     return null;
 end $$;
@@ -372,6 +386,10 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 declare
     v_writes jsonb;
 begin
+    -- Each event of a project updates its row, and the statement below reads the pull requests before it compares the setting.
+    if not exists (select from new_rows n join old_rows o on o.key = n.key where lower(n.default_repo) is distinct from lower(o.default_repo)) then
+        return null;
+    end if;
     -- A default repository decides only whether the words of a pull request of that repository chose its issue. A head row says so
     -- by itself, and without an issue there is nothing to say.
     select jsonb_agg(distinct jsonb_build_object('repo', moved.repo, 'number', d.number)) into v_writes

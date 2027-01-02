@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-const eventsSourceRuleHead = `-- An event that copies a deploy, a pull request or a stack's lending takes the source rule of that row: where no project claims
--- the row, a full member reads it only if no project hidden from them keeps its repository. The policy of events asks for the
--- rule beside the event's project and its targets.
+const eventsSourceRuleHead = `-- An event that copies a pull request or a stack's lending takes the source rule of that row: where no project claims the row,
+-- a full member reads it only if no project hidden from them keeps its repository. The policy of events asks for the rule
+-- beside the event's project and its targets.
 `
 
 const eventKeysSourceRuleHead = `-- The function that finds the newest event of an agent asks for the source rule of an event that copies a row of a repository.

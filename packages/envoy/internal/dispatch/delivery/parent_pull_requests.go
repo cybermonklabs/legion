@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -387,7 +388,10 @@ type parentRowMove struct {
 }
 
 func (r *Reconcile) openParentRowMove(ctx context.Context, tx pgx.Tx, row parentRowCandidate) (parentRowMove, error) {
-	if err := lockStoredPullRequestHeads(ctx, tx, []string{row.repo, row.urlRepo}, []int{row.number, row.number}); err != nil {
+	if err := lockWrittenPullHeads(ctx, tx, []report.ResultPullRequest{
+		{Repository: row.repo, Number: row.number},
+		{Repository: row.urlRepo, Number: row.number},
+	}); err != nil {
 		return parentRowMove{}, err
 	}
 	var urlRepo *string
@@ -456,14 +460,12 @@ const moveCommitReadMark = `
 
 func lockMovedItemSources(ctx context.Context, tx pgx.Tx, from, to string, number int) error {
 	if _, err := tx.Exec(ctx, `
-		select public.lock_unfound_item_sources(array[$1::text, $2::text], array[$3::bigint, $3::bigint],
-			moved.unfound_issue_keys || array(select claim.body_issue_key from public.merge_bot_pull_request_claims claim
-				where claim.repo = $1 and claim.number = $3), moved.cited_addresses)
+		select public.lock_unfound_item_sources(array[$1::text, $2::text], array[$3::bigint, $3::bigint], moved.unfound_issue_keys, moved.cited_addresses)
 		from public.pull_request_item_claims(regexp_replace(lower($1::text), '\.git$', ''), $3::integer) moved`, from, to, number); err != nil {
 		return fmt.Errorf("lock the issues and links that it names: %w", err)
 	}
-	if err := lockHeadCommits(ctx, tx, PullRequestHead{Repo: to, Number: number}); err != nil {
-		return fmt.Errorf("lock its commits: %w", err)
+	if err := lockHeadNumber(ctx, tx, to, number); err != nil {
+		return fmt.Errorf("lock its number: %w", err)
 	}
 	return nil
 }

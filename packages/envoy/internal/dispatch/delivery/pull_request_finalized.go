@@ -176,10 +176,11 @@ const finalizedChanges = `with changed as (select * from jsonb_to_recordset($1::
 			as c(issue text, repository text, number int, head text, merge text, base text, state text))`
 
 const predictedHeads = `, heads as not materialized (
-			select h.repo, h.number, h.base_ref, h.head_sha, h.state, h.merge_commit_sha, h.issue_key, h.merged_at,
+			select h.repo, h.number,
+				case when not exists (select from changed c where c.repository = h.repo and c.number = h.number) then h.base_ref end as base_ref,
+				h.head_sha, h.state, h.merge_commit_sha, h.issue_key, h.merged_at,
 				h.attribution_rule, h.pull_repository_id, h.pull_request_id, h.attribution_complete
 			from pull_request_heads h
-			where not exists (select from changed c where c.repository = h.repo and c.number = h.number)
 			union all
 			select h.repo, h.number, c.base, c.head, c.state, c.merge, c.issue, h.merged_at,
 				h.attribution_rule, h.pull_repository_id, h.pull_request_id, true
@@ -211,10 +212,10 @@ func joinedFinalizationBlockers(ctx context.Context, tx pgx.Tx, finalized []mode
 	rows, err := tx.Query(ctx, finalizedChanges+overlay+`
 		select distinct h.issue_key
 		from changed
-		join `+headRows+` h on lower(h.repo) = lower(changed.repository) and h.base_ref = changed.base
-		`+strings.ReplaceAll(store.AttributedPullRequestMergeTargetJoin, "pull_request_heads", headRows)+`
+		`+strings.ReplaceAll(store.AttributedPullRequestMergeSourcesJoin("changed.repository", "changed.number")+`
+		`+store.AttributedPullRequestMergeTargetJoin, "pull_request_heads", headRows)+`
 		where landed.issue_key = changed.issue and landed.repo = changed.repository and landed.number = changed.number
-		  and h.issue_key <> landed.issue_key
+		  and h.base_ref = changed.base and h.issue_key <> landed.issue_key
 		  and landed.head_sha = changed.head and landed.merge_commit_sha = changed.merge
 		  and exists (select from issue_links l where l.kind = 'blocked_by' and l.target_key = h.issue_key)
 		order by h.issue_key`, merges)

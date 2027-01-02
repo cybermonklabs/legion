@@ -28,8 +28,9 @@ func TestAPlanBindsAKnownHeadAndItsUnattributedDeliveryOnAReusedConnection(t *te
 	for round, number := range []int{73, 74} {
 		apitest.WriteHead(t, rig.Database, repo, number, apitest.TaskWorkflowHead, "open", "")
 		apitest.SeedExec(t, rig.Database, "record the known head's source repository", `
-			insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
-			select repo, number, head_sha, event_at, $3, true from pull_request_heads where repo=$1 and number=$2`, repo, number, rig.Issue.Key)
+			insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo,
+				verified_pull_repository_id, verified_pull_request_id)
+			select repo, number, head_sha, event_at, $3, true, pull_repository_id, pull_request_id from pull_request_heads where repo=$1 and number=$2`, repo, number, rig.Issue.Key)
 		apitest.SeedExec(t, rig.Database, "store an unattributed delivery", `
 			insert into delivery_pull_requests (repo, number, title, url, author, merged_at)
 			values ($1, $2, 'Work', $3, 'octocat', now())`, repo, number, fmt.Sprintf("https://github.com/%s/pull/%d", repo, number))

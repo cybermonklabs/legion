@@ -148,6 +148,8 @@ func analyseTrigger(function, table, definition string, transitions []string) (a
 		") returns void language sql as $analysed$\n" + strings.Join(body, ";\n") + "\n$analysed$; drop function pg_temp.analysed" + after}, nil
 }
 
+var readCommentsInABranchOfCommentsAlone = []string{"block_grammar_owe", "refs_forms_owe", "refs_grammar_owe", "search_items_queue_by_id"}
+
 func analysedTriggers(t *testing.T, database *Store) []analysedTrigger {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select p.proname::text, t.tgrelid::regclass::text, pg_get_functiondef(p.oid),
@@ -155,7 +157,8 @@ func analysedTriggers(t *testing.T, database *Store) []analysedTrigger {
 				where every_use.tgfoid = p.oid and name is not null)
 		from pg_trigger t join pg_proc p on p.oid = t.tgfoid join pg_language l on l.oid = p.prolang
 		where not t.tgisinternal and p.pronamespace = 'public'::regnamespace and l.lanname = 'plpgsql' and p.prosrc !~* 'tg_table_name'
-		group by p.oid, p.proname, t.tgrelid order by 1, 2`)
+			and (p.proname <> all ($1::text[]) or t.tgrelid = 'public.comments'::regclass)
+		group by p.oid, p.proname, t.tgrelid order by 1, 2`, readCommentsInABranchOfCommentsAlone)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,8 +213,7 @@ func TestEveryTriggerFunctionNamesWhatTheMigrationsBeforeItMade(t *testing.T) {
 			}
 			for _, control := range []struct{ change, function string }{
 				{`alter table messages rename column in_reply_to to gone`, "messages_row_security_stamp"},
-				{`alter table pull_request_items rename column words_unread to gone`, "pull_request_reviews_row_security_stamp"},
-				{`alter table deploys rename column commit_sha to gone`, "deploys_row_security_propagate"},
+				{`alter table pull_request_items rename column words_unread to gone`, "merge_window_stack_lending_row_security_stamp"},
 				{`alter table key_fills rename column started_at to gone`, "pull_request_items_row_security_propagate"},
 				{`alter function dispatch_viewer_project() rename to gone`, "messages_row_security_stamp"},
 			} {

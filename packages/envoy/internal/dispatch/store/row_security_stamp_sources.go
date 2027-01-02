@@ -347,8 +347,6 @@ func (c *stampSourceCache) ownerValue(owner string) string {
 	return variable
 }
 
-func (c *stampSourceCache) condition(sql string) string { return c.ownerValue(sql) + "::boolean" }
-
 func (c *stampSourceCache) marker(_ RowSecurityTable, marker string) string {
 	return markerVariables[marker]
 }

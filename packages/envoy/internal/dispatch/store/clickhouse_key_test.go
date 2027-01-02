@@ -22,12 +22,15 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 		t.Fatalf("take the ClickHouse migration key on the test's own session: %v", err)
 	}
 	ran := make(chan struct{})
+	holderIdle, letFunctionUseHolder := context.WithCancel(ctx)
+	defer letFunctionUseHolder()
 	type inside struct{ clickHouseFree, migrationFree bool }
 	held := make(chan inside, 1)
 	done := make(chan error, 1)
 	go func() {
 		done <- store.WithClickHouseMigrationKey(ctx, func(context.Context, func(context.Context) error) error {
 			close(ran)
+			<-holderIdle.Done()
 			held <- inside{clickHouseFree: keyFree(t, holder, clickHouseMigrationLockKey), migrationFree: keyFree(t, holder, migrationLockKey)}
 			return nil
 		})
@@ -42,6 +45,7 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	if err := holder.QueryRow(ctx, "select pg_advisory_unlock($1)", clickHouseMigrationLockKey).Scan(&freed); err != nil || !freed {
 		t.Fatalf("let the key go: %t, %v", freed, err)
 	}
+	letFunctionUseHolder()
 	if err := testwait.Receive(t, "the runner to run its function once the key was free", done); err != nil {
 		t.Fatalf("WithClickHouseMigrationKey = %v, want nil", err)
 	}

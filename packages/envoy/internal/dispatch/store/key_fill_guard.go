@@ -113,23 +113,17 @@ func lockFedTables(fed map[string][]string) string {
 	return "lock table " + strings.Join(names, ", ") + " in row exclusive mode"
 }
 
-var settledClaimTables = slices.Concat(pullRequestClaimRoots, itemClaimTables, []string{"pull_request_item_claim_marks"})
+var settledClaimTables = []string{"delivery_pull_requests", "pull_request_heads", "pull_request_item_claim_marks", "pull_request_item_heads", "pull_request_items"}
 
 func (guard *keyFillGuard) allowItemClaims(l RowSecurityList) {
 	guard.settles = true
-	for _, name := range itemClaimTables {
-		for table, columns := range l.fedBy(name) {
-			if _, found := guard.fed[table]; !found {
-				guard.fed[table] = columns
-			}
+	for table, columns := range l.fedBy("pull_request_items") {
+		if _, found := guard.fed[table]; !found {
+			guard.fed[table] = columns
 		}
 	}
-	for _, name := range itemClaimTables {
-		delete(guard.fed, name)
-	}
-	for _, name := range pullRequestClaimRoots {
-		guard.judged[name] = l[name].JudgedTriggers
-	}
+	delete(guard.fed, "pull_request_items")
+	guard.judged["pull_request_heads"] = l["pull_request_heads"].JudgedTriggers
 	guard.lock = lockFedTables(guard.fed)
 }
 

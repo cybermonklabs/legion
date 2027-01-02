@@ -7,7 +7,8 @@ import (
 )
 
 var secondsOfItsOwn = map[string]string{
-	"agent_sessions": "they are the projects that the session has written to, which its own writer keeps and its policy does not read",
+	"agent_sessions":          "they are the projects that the session has written to, which its own writer keeps and its policy does not read",
+	"pull_request_item_heads": "no server fills them, and no table takes its project from it",
 }
 
 // TestTheRegistryKnowsEveryTableThatStoresSecondProjects compares the registry with the columns of a migrated database.

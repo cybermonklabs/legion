@@ -98,12 +98,47 @@ var contentSeedEvents = map[string]string{
 }
 
 func (l RowSecurityList) fillStatement(name string) (string, error) {
-	return l.keyStatement(name, l.fillRows(name))
+	rows, err := l.fillRows(name)
+	if err != nil {
+		return "", err
+	}
+	return l.keyStatement(name, rows)
 }
 
 func openKeyedStore(t *testing.T, materialized ...string) (*Store, RowSecurityList) {
 	t.Helper()
-	return openTestStore(t), maps.Clone(RowSecurityClasses)
+	database, classes := openTestStore(t), maps.Clone(RowSecurityClasses)
+	for _, name := range materialized {
+		table, found := classes[name]
+		if !found || !table.Keyed() || table.View || table.PartitionOf != "" || !table.Unkeyed || table.Activated || table.Surface == "" {
+			t.Fatalf("%s is not an uninstalled keyed fixture table", name)
+		}
+		table.Unkeyed, table.Activated = false, true
+		classes[name] = table
+	}
+	for _, name := range materialized {
+		table := classes[name]
+		columns := RowSecurityColumns(classes, name)
+		if table.HasTargets() {
+			columns = append(columns, RowSecurityColumn{Name: "copied_project_keys", Type: "text[]"},
+				RowSecurityColumn{Name: "copied_owner_required", Type: "boolean"}, RowSecurityColumn{Name: "copied_parties", Type: "text[]"})
+		}
+		if table.Writer {
+			columns = append(columns, RowSecurityColumn{Name: "writer_project", Type: "text"}, RowSecurityColumn{Name: "writer_person", Type: "text"},
+				RowSecurityColumn{Name: "writer_recorded", Type: "boolean"}, RowSecurityColumn{Name: "writer_decides", Type: "boolean"},
+				RowSecurityColumn{Name: "writer_project_known", Type: "boolean"}, RowSecurityColumn{Name: "writer_origin", Type: "text"},
+				RowSecurityColumn{Name: "recipient_project", Type: "text"})
+		}
+		if table.Recipient != "" {
+			columns = append(columns, RowSecurityColumn{Name: "recipient_person", Type: "text"}, RowSecurityColumn{Name: "recipient_decided", Type: "text"})
+		}
+		additions := make([]string, len(columns))
+		for index, column := range columns {
+			additions[index] = "add column if not exists " + pgx.Identifier{column.Name}.Sanitize() + " " + column.Type
+		}
+		changeRow(t, database, "alter table "+pgx.Identifier{"public", name}.Sanitize()+" "+strings.Join(additions, ", "))
+	}
+	return database, classes
 }
 
 func plant(t *testing.T, database *Store, table string, values map[string]any) {
@@ -194,6 +229,21 @@ func changeRow(t *testing.T, database *Store, statement string, args ...any) {
 	if err != nil {
 		t.Fatalf("%s: %v", statement, err)
 	}
+}
+
+// messagesAlone stops what the bridge and the search do with a message, for a test of the keys of the message tables
+// themselves: some name a person or a role on no issue, of which no server makes a message and no comment can be made.
+func messagesAlone(t *testing.T, database *Store) {
+	t.Helper()
+	changeRow(t, database, `alter table messages disable trigger write_comment_of_message;
+		alter table post_body_history disable trigger write_comment_history_of_message;
+		alter table item_person_mentions disable trigger write_comment_person_of_message;
+		alter table message_deliveries disable trigger write_comment_attempt_of_message;
+		alter table user_agent_thread_dismissed disable trigger write_comment_dismissal_of_message;
+		alter table message_send_request_keys disable trigger write_comment_send_key_of_message;
+		alter table going_request_posts disable trigger write_comment_source_of_message;
+		alter table ask_rewrites disable trigger name_question_comment_of_message;
+		alter table search_items disable trigger search_items_no_message`)
 }
 
 func beginKeyFills(t *testing.T, database *Store) {

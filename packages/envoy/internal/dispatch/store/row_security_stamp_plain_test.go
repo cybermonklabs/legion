@@ -281,19 +281,6 @@ var plainStampTables = map[string]plainStampTable{
 		to:   func(link plainLink) []string { return []string{link.to.item, link.to.beside, link.to.workflow} },
 		bare: bareMessage,
 	},
-	"refs": {
-		insert: `insert into %s (from_kind, from_id, to_kind, to_id, kind) select from_kind, from_id, to_kind, to_id, 'mentions' from ` + plainLinks,
-		link:   plainEnds, sources: anyEnd,
-		from: func(link plainLink) []string { return []string{link.from.item, link.from.beside} },
-		to:   itemAndNodeTo, bare: bareMessage,
-	},
-	"block_refs": {
-		insert: `insert into %s (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-			select a.id, 'b1', a.ref_key || '#b1', to_kind, to_id, 'mentions', 1 from ` + plainLinks + ` join public.artifacts a on a.ref_key = from_id`,
-		link:    `'artifact ' || split_part(from_node, '#', 1) || ' to ' || to_kind || ' ' || to_id`,
-		sources: func(end plainEnd) bool { return end.kind == "artifact" && strings.HasPrefix(end.id, "PLAIN-1/") },
-		from:    itemFrom, to: itemAndNodeTo, bare: bareDocument,
-	},
 	"message_block_refs": {
 		insert: `insert into %s (message_id, block_id, from_node, to_kind, to_id, kind)
 			select from_id::uuid, 'b1', 'message/' || from_id || '#b1', to_kind, to_id, 'mentions' from ` + plainLinks,
@@ -326,16 +313,11 @@ var plainStampTables = map[string]plainStampTable{
 	},
 }
 
-var plainStampCovered = map[string]string{
-	"ask_block_refs":     "message_block_refs",
-	"comment_block_refs": "message_block_refs",
-}
-
 func TestEveryStampWithAShortWayIsCompared(t *testing.T) {
 	t.Parallel()
 	var short []string
 	for name := range RowSecurityClasses {
-		if RowSecurityClasses.hasPlainStamp(name) {
+		if RowSecurityClasses[name].installed() && RowSecurityClasses.hasPlainStamp(name) {
 			short = append(short, name)
 		}
 	}
@@ -345,10 +327,7 @@ func TestEveryStampWithAShortWayIsCompared(t *testing.T) {
 		}
 	}
 	for _, name := range short {
-		if _, compared := plainStampTables[name]; compared {
-			continue
-		}
-		if _, compared := plainStampTables[plainStampCovered[name]]; !compared {
+		if _, compared := plainStampTables[name]; !compared {
 			t.Errorf("no comparison covers the short way of the stamp of %s", name)
 		}
 	}
@@ -359,10 +338,12 @@ func TestEveryStampWithAShortWayIsCompared(t *testing.T) {
 // against it. A row behind an end that neither way reads, such as the node of a message whose block cites, changes nothing.
 func TestTheShortWayOfAStampGivesTheKeysOfItsFullWay(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	ends := seedPlainEnds(t, database)
 	for _, name := range slices.Sorted(maps.Keys(plainStampTables)) {
-		t.Run(name, func(t *testing.T) { requireShortWay(t, database, name, ends) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			requireShortWay(t, database, name, seedPlainEnds(t, database))
+		})
 	}
 }
 

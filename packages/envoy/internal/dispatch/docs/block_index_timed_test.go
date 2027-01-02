@@ -339,7 +339,7 @@ func (h *lockHolds) facts(t *testing.T) {
 
 func (h *lockHolds) replica(t *testing.T, statement string, args ...any) {
 	t.Helper()
-	withoutTriggers(t, h.database, statement, args...)
+	storetest.PastTheTriggersWithoutTimeout(t, h.database, statement, args...)
 }
 
 // projectColumns are filled by a trigger at the next write of a row. The rows that stood before the trigger came

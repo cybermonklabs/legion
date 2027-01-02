@@ -60,12 +60,16 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 						}
 						return apitest.SessionRequest(t, handler, method, prefix+"/"+kind+"/"+id, as(writer, body))
 					}
-					snapshot := func(id string) string {
-						return apitest.StoredText(t, database, "the post", `select to_jsonb(p)::text from `+kind+` p where id = $1::uuid`, id)
+					table := kind
+					if kind == "messages" {
+						table = "comments"
 					}
-					event := strings.TrimSuffix(kind, "s") + ".edited"
+					snapshot := func(id string) string {
+						return apitest.StoredText(t, database, "the post", `select to_jsonb(p)::text from `+table+` p where id = $1::uuid`, id)
+					}
+					event := strings.TrimSuffix(table, "s") + ".edited"
 					if method == http.MethodDelete {
-						event = strings.TrimSuffix(kind, "s") + ".deleted"
+						event = strings.TrimSuffix(table, "s") + ".deleted"
 					}
 					id := create(actorWriter)
 					before := snapshot(id)
@@ -79,13 +83,13 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 					}
 					for _, writer := range identifierForms(actorWriter) {
 						own := create(writer)
-						if got := apitest.StoredText(t, database, "the post's author", `select author->>'id' from `+kind+` where id = $1::uuid`, own); got != writer {
+						if got := apitest.StoredText(t, database, "the post's author", `select author->>'id' from `+table+` where id = $1::uuid`, own); got != writer {
 							t.Errorf("author = %q, want %q", got, writer)
 						}
 						response := edit(own, writer)
 						apitest.WantStatus(t, "the exact author's correction", response, http.StatusOK)
 						if method == http.MethodDelete {
-							if apitest.CountRows(t, database, `select count(*) from `+kind+` where id = $1::uuid and deleted_at is not null`, own) != 1 {
+							if apitest.CountRows(t, database, `select count(*) from `+table+` where id = $1::uuid and deleted_at is not null`, own) != 1 {
 								t.Fatal("the post is not deleted")
 							}
 						} else {
@@ -93,7 +97,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 							if kind == "asks" {
 								column, want = "question", "Ship it tonight?"
 							}
-							if got := apitest.StoredText(t, database, "the correction", `select `+column+` from `+kind+` where id = $1::uuid`, own); got != want {
+							if got := apitest.StoredText(t, database, "the correction", `select `+column+` from `+table+` where id = $1::uuid`, own); got != want {
 								t.Errorf("corrected text = %q, want %q", got, want)
 							}
 						}

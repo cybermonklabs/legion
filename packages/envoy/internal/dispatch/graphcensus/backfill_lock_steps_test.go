@@ -404,6 +404,7 @@ func TestTheBackfillCompletesOnADatabaseFromBeforeTheSourceLocks(t *testing.T) {
 
 func TestTheBackfillTakesTheSourceLocksWhereTheirFunctionIsThere(t *testing.T) {
 	database := storetest.Open(t)
+	facts.DropHandWrittenRows(t, database.Pool)
 	comment := seedSourceLockRows(t, database)
 	if _, err := database.Pool.Exec(context.Background(), `insert into agent_sessions (id) values ($1)`, sourceLockFollower); err != nil {
 		t.Fatalf("write the follower's session: %v", err)

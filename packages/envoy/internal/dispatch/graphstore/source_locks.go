@@ -6,15 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// AppendSourceLocks adds the complete split write, including retractions and generated run facts.
-// The caller acquires the combined inputs before its transaction's earliest graph or item write.
-func (write Uncaused) AppendSourceLocks(inputs *store.GraphSourceLockInputs, run string) error {
-	inputs.Append(write.SourceLocks)
-	return appendSourceLocks(inputs, write.Nodes, len(write.Tuples), func(index int) Tuple {
-		return write.Tuples[index].Tuple
-	}, run, write.changes)
-}
-
 func appendSourceLocks(inputs *store.GraphSourceLockInputs, nodes []Node, count int, tuple func(int) Tuple, run string, changes []runChange) error {
 	for index := range nodes {
 		node := &nodes[index]
@@ -59,16 +50,12 @@ func appendSourceTuple(inputs *store.GraphSourceLockInputs, fromKind, fromID, ki
 	inputs.TupleToIDs = append(inputs.TupleToIDs, toID)
 }
 
-func queueSourceLocks(b *store.WriteBatch, nodes []Node, count int, tuple func(int) Tuple, changes []runChange, extra store.GraphSourceLockInputs) bool {
+func queueSourceLocks(b *store.WriteBatch, nodes []Node, count int, tuple func(int) Tuple, changes []runChange) bool {
 	var inputs store.GraphSourceLockInputs
-	inputs.Append(extra)
 	if err := appendSourceLocks(&inputs, nodes, count, tuple, b.Run(), changes); err != nil {
 		queueRefusal(b, err)
 		return false
 	}
-	if len(inputs.NodeKinds)+len(inputs.TupleFromKinds)+len(inputs.RefFromKinds)+len(inputs.DocumentIDs)+
-		len(inputs.AskIDs)+len(inputs.CommentIDs)+len(inputs.MessageIDs) != 0 {
-		store.QueueGraphSourceLocks(b, inputs)
-	}
+	store.QueueGraphSourceLocks(b, inputs)
 	return true
 }

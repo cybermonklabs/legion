@@ -1,5 +1,5 @@
+import type { Comment } from "@legion/contracts";
 import { useMemo, useRef, useState } from "react";
-
 import {
   api,
   apiErrorCodeIn,
@@ -8,7 +8,6 @@ import {
   type WriteMethod,
 } from "../../api/client";
 import type { ReadHold } from "../../api/query-client";
-import type { Comment } from "../../api/types";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { writeFailure } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";

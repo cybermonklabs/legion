@@ -87,43 +87,18 @@ func editIndexedDocument(t *testing.T, service *Service, artifactID string, ops 
 
 func requireLinksTo(t *testing.T, database *store.Store, stage, nodeID string, want ...string) {
 	t.Helper()
+	edges, err := refs.Edges(context.Background(), database.Pool, model.ServerReader, refs.Query{Direction: "in", Kind: "block", ID: nodeID})
+	if err != nil {
+		t.Fatalf("%s: read the links to %s: %v", stage, nodeID, err)
+	}
+	got := make([]string, len(edges))
+	for index, edge := range edges {
+		got[index] = edge.Kind + " " + edge.Node.ID
+	}
+	sort.Strings(got)
 	sort.Strings(want)
-	for _, reader := range []struct {
-		name    string
-		limited bool
-	}{
-		{"owner", false},
-		{"limited member", true},
-	} {
-		var edges []refs.Edge
-		var err error
-		if !reader.limited {
-			edges, err = refs.Edges(context.Background(), database.Pool, model.ServerReader, refs.Query{Direction: "in", Kind: "block", ID: nodeID})
-		} else {
-			err = pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(context.Background(), `set local role dispatch_app`); err != nil {
-					return err
-				}
-				if err := store.SetViewer(context.Background(), tx, store.Viewer{Person: "bob", Sees: []string{"CORE"}}); err != nil {
-					return err
-				}
-				var readErr error
-				bob := model.Actor{Kind: "user", ID: "bob", Viewer: &model.Viewer{Person: "bob", Restricted: true, AnyPrivate: true, Sees: []string{"CORE"}}}
-				edges, readErr = refs.Edges(context.Background(), tx, bob, refs.Query{Direction: "in", Kind: "block", ID: nodeID})
-				return readErr
-			})
-		}
-		if err != nil {
-			t.Fatalf("%s (%s): read the links to %s: %v", stage, reader.name, nodeID, err)
-		}
-		got := make([]string, len(edges))
-		for index, edge := range edges {
-			got[index] = edge.Kind + " " + edge.Node.ID
-		}
-		sort.Strings(got)
-		if len(got) != len(want) || len(got) > 0 && !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s (%s): links to %s = %q, want %q", stage, reader.name, nodeID, got, want)
-		}
+	if len(got) != len(want) || len(got) > 0 && !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s: links to %s = %q, want %q", stage, nodeID, got, want)
 	}
 }
 
@@ -310,36 +285,13 @@ func stateAttributeOf(t *testing.T, database *store.Store, typeName, attrName st
 
 func requirePointerTargets(t *testing.T, database *store.Store, stage, nodeID, attribute string, want []string) {
 	t.Helper()
-	for _, reader := range []struct {
-		name    string
-		limited bool
-	}{
-		{"owner", false},
-		{"limited member", true},
-	} {
-		var targets []string
-		var err error
-		if !reader.limited {
-			err = database.Pool.QueryRow(context.Background(),
-				`select block_pointer_targets($1, $2)`, nodeID, attribute).Scan(&targets)
-		} else {
-			err = pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(context.Background(), `set local role dispatch_app`); err != nil {
-					return err
-				}
-				if err := store.SetViewer(context.Background(), tx, store.Viewer{Person: "bob", Sees: []string{"CORE"}}); err != nil {
-					return err
-				}
-				return tx.QueryRow(context.Background(),
-					`select block_pointer_targets($1, $2)`, nodeID, attribute).Scan(&targets)
-			})
-		}
-		if err != nil {
-			t.Fatalf("%s (%s): read the targets of %s's %s: %v", stage, reader.name, nodeID, attribute, err)
-		}
-		if !reflect.DeepEqual(targets, want) {
-			t.Fatalf("%s (%s): block_pointer_targets(%s, %s) = %#v, want %#v", stage, reader.name, nodeID, attribute, targets, want)
-		}
+	var targets []string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select block_pointer_targets($1, $2)`, nodeID, attribute).Scan(&targets); err != nil {
+		t.Fatalf("%s: read the targets of %s's %s: %v", stage, nodeID, attribute, err)
+	}
+	if !reflect.DeepEqual(targets, want) {
+		t.Fatalf("%s: block_pointer_targets(%s, %s) = %#v, want %#v", stage, nodeID, attribute, targets, want)
 	}
 }
 

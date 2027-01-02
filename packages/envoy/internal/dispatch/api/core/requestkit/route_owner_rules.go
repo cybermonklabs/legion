@@ -25,6 +25,9 @@ func (*Server) JudgeOwnerRules(ctx context.Context, _ core.Queryer, _ core.RuleC
 func ownerRulesOf(route core.ApiRoute) func(context.Context) context.Context {
 	name := route.Method + " " + route.Pattern
 	rules := append(slices.Clone(everyRouteOwnerRules), route.OwnerRules...)
+	if RouteWrites(route) {
+		rules = append(rules, store.OwnerMaintainsRequestKeys)
+	}
 	return func(ctx context.Context) context.Context {
 		return store.WithOwnerRules(ctx, name, rules)
 	}
@@ -32,5 +35,6 @@ func ownerRulesOf(route core.ApiRoute) func(context.Context) context.Context {
 
 var everyRouteOwnerRules = []ownerrule.Rule{
 	store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerRecordsSessionUse, legion.OwnerReadsFence,
-	store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph, store.OwnerJudgesSpecForm,
+	store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph, store.OwnerRecordsReachedSession,
+	store.OwnerJudgesSpecForm, store.OwnerPublishesRankOrders,
 }

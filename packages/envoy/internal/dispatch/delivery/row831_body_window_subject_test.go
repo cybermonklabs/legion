@@ -17,11 +17,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/webhooktest"
 )
 
 type row831WebhookPublisher struct {
@@ -42,8 +41,7 @@ func row831SignedPullEnvelope(t *testing.T, raw []byte, projected bool) contract
 	t.Helper()
 	const signingSecret = "signed-window-observer-fixture"
 	publisher := new(row831WebhookPublisher)
-	handler := webhook.GitHubHandler(signingSecret, "@legion", "", publisher, nil,
-		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithBodies(projected))
+	handler := webhooktest.GitHubHandler(signingSecret, "@legion", "", publisher, nil, webhooktest.WithBodies(projected))
 	send := func(secret string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(raw))
 		req.Header.Set("X-GitHub-Event", "pull_request")

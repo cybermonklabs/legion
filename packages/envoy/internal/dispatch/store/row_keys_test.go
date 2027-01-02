@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -61,101 +60,45 @@ func TestTheKeyOfEveryTableCanBeReadFromItsParents(t *testing.T) {
 	}
 }
 
-func TestAPullRequestsNewIssueReachesItsRows(t *testing.T) {
+func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database, classes := openKeyedStore(t, "branch_commits")
 	ctx := context.Background()
-	for _, project := range []string{"ALPHA", "BETA", "GAMMA"} {
+	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
-		plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project})
 	}
-	plant(t, database, "repo_projects", map[string]any{"repo": "org/repo", "project": "ALPHA"})
-	for _, number := range []int{1, 2} {
-		plant(t, database, "pull_request_heads", map[string]any{"repo": "Org/Repo", "number": number, "state": "open"})
-		plant(t, database, "pull_request_reviews", map[string]any{"repo": "org/repo", "number": number, "state": "APPROVED"})
-		plant(t, database, "pull_request_window_files", map[string]any{"repo": "org/repo", "number": number})
-		plant(t, database, "delivery_runs", map[string]any{"repo": "org/repo", "run_id": number, "pr_number": number, "kind": "deploy"})
-		plant(t, database, "delivery_run_jobs", map[string]any{"repo": "org/repo", "run_id": number, "name": "build"})
+	plant(t, database, "repo_projects", map[string]any{"repo": "org/owned", "project": "ALPHA"})
+	for sha := range 300 {
+		plant(t, database, "branch_commits", map[string]any{"repo": "org/owned", "branch": "main", "sha": fmt.Sprint(sha)})
 	}
-	chain := []struct{ table, key string }{
-		{"pull_request_heads", "number"},
-		{"pull_request_reviews", "number"},
-		{"pull_request_window_files", "number"},
-		{"delivery_runs", "run_id"},
-		{"delivery_run_jobs", "run_id"},
-	}
-	read := func(q Queryer, table, key string, number int) (string, map[string]any) {
-		t.Helper()
-		var targets string
-		var content map[string]any
-		if err := q.QueryRow(ctx, fmt.Sprintf(`
-			select coalesce(to_jsonb(target_project_keys)::text, 'unknown'), to_jsonb(t) - `+pullRequestTargetMetadata+`
-			from %s t where %s = $1
-		`, table, key), number).Scan(&targets, &content); err != nil {
-			t.Fatalf("read %s of pull request %d: %v", table, number, err)
-		}
-		return targets, content
-	}
-	before := make(map[string]map[int]map[string]any, len(chain))
-	for _, row := range chain {
-		before[row.table] = make(map[int]map[string]any, 2)
-		for _, number := range []int{1, 2} {
-			_, before[row.table][number] = read(database.Pool, row.table, row.key, number)
-		}
-	}
-	fillRowSecurityKeys(t, database)
-	requireChain := func(q Queryer, number int, issue any, want string) {
-		t.Helper()
-		for _, row := range chain {
-			targets, content := read(q, row.table, row.key, number)
-			if targets != want {
-				t.Errorf("%s of pull request %d targets %s, want %s", row.table, number, targets, want)
-			}
-			source := before[row.table][number]
-			if row.table == "pull_request_heads" {
-				source = maps.Clone(source)
-				source["issue_key"] = issue
-			}
-			if !reflect.DeepEqual(content, source) {
-				t.Errorf("%s of pull request %d changed outside its targets and issue: %#v, want %#v", row.table, number, content, source)
-			}
-		}
-	}
-	requireChain(database.Pool, 1, nil, `[]`)
-	requireChain(database.Pool, 2, nil, `[]`)
+	plant(t, database, "branch_commits", map[string]any{"repo": "org/nobodys", "branch": "main", "sha": "a"})
+	keyRows(t, database, classes, "branch_commits")
+	wantBelongings(t, database, classes, map[string]string{
+		"branch_commits where sha = '299'":          "ALPHA - -",
+		"branch_commits where repo = 'org/nobodys'": "- deployment {}",
+	})
 
-	refused := errors.New("the write that moved the pull request failed")
-	move := func(issue any, targets string, outcome error) error {
-		return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `update pull_request_heads set issue_key = $1 where repo = 'Org/Repo' and number = 1`, issue); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `select public.settle_pull_request_item_claim_marks('org/repo', 1)`); err != nil {
-				return err
-			}
-			requireChain(tx, 1, issue, targets)
-			return outcome
-		})
+	owned := map[string]string{"repo": "org/owned"}
+	changeRow(t, database, `update repo_projects set project = 'BETA' where repo = 'org/owned'`)
+	if err := classes.copyKeys(ctx, database.Pool, "repo_projects", owned); err != nil {
+		t.Fatalf("give the repository's rows their new owner: %v", err)
 	}
-	if err := move("BETA-1", `["BETA"]`, refused); !errors.Is(err, refused) {
-		t.Fatalf("move the pull request in a transaction that fails: %v", err)
+	wantBelongings(t, database, classes, map[string]string{"branch_commits where repo = 'org/nobodys'": "- deployment {}"})
+	var left int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from branch_commits where repo = 'org/owned' and project_key is distinct from 'BETA'`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d commits of the repository kept another key than its new owner's (%v)", left, err)
 	}
-	requireChain(database.Pool, 1, nil, `[]`)
-	for _, next := range []struct {
-		issue   any
-		targets string
-	}{{"BETA-1", `["BETA"]`}, {"GAMMA-1", `["GAMMA"]`}, {nil, `[]`}} {
-		if err := move(next.issue, next.targets, nil); err != nil {
-			t.Fatalf("move the pull request to %v: %v", next.issue, err)
-		}
-		requireChain(database.Pool, 1, next.issue, next.targets)
-		requireChain(database.Pool, 2, nil, `[]`)
+
+	changeRow(t, database, `delete from repo_projects where repo = 'org/owned'`)
+	if err := classes.copyKeys(ctx, database.Pool, "repo_projects", owned); err != nil {
+		t.Fatalf("take the repository's rows from their owner: %v", err)
 	}
+	wantBelongings(t, database, classes, map[string]string{"branch_commits where sha = '0'": "- deployment {}"})
 }
 
 func TestAWorkflowNodesNewPlaceReachesItsTuples(t *testing.T) {
 	t.Parallel()
-	database, classes := openKeyedStore(t, "workflow_nodes", "workflow_tuples")
+	database, classes := openKeyedStore(t)
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
@@ -178,9 +121,50 @@ func TestAWorkflowNodesNewPlaceReachesItsTuples(t *testing.T) {
 	})
 }
 
+func TestTheFactsOfAWorkRecordFollowItsNodeInTheGraph(t *testing.T) {
+	t.Parallel()
+	database, classes := openKeyedStore(t)
+	maker := map[string]any{"kind": "session", "id": "maker"}
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
+	for id, kind := range map[string]string{"s1": "step", "m1": "milestone", "r1": "risk", "p1": "priority"} {
+		plant(t, database, "graph_nodes", map[string]any{"kind": kind, "id": id, "made_by": maker})
+		plant(t, database, "graph_tuples", map[string]any{"from_kind": kind, "from_id": id, "kind": "of-" + id, "to_kind": "value", "to_id": "v", "who": maker})
+	}
+	plant(t, database, "graph_tuples", map[string]any{"from_kind": "issue", "from_id": "ALPHA-1", "kind": "advances", "to_kind": "priority", "to_id": "p1", "who": maker, "asserted": true})
+	keyRows(t, database, classes, "graph_nodes", "graph_tuples")
+	wantBelongings(t, database, classes, map[string]string{
+		"graph_nodes where id = 's1'":          "- session:maker {} {} false {}",
+		"graph_nodes where id = 'p1'":          "- deployment {} {} false {}",
+		"graph_nodes where id = 'm1'":          "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-s1'":    "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-m1'":    "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-r1'":    "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-p1'":    "- deployment {} {} false {}",
+		"graph_tuples where kind = 'advances'": "ALPHA - - {} true {}",
+	})
+
+	for id, kind := range map[string]string{"s1": "step", "m1": "milestone", "r1": "risk"} {
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			return inReplicaRole(t.Context(), tx, `update graph_nodes set project_key = 'ALPHA', subject_project = 'ALPHA', owner = null where id = '`+id+`'`)
+		}); err != nil {
+			t.Fatalf("give %s its new place: %v", id, err)
+		}
+		if err := classes.copyKeys(context.Background(), database.Pool, "graph_nodes", map[string]string{"kind": kind, "id": id}); err != nil {
+			t.Fatalf("give the facts of %s its new place: %v", id, err)
+		}
+	}
+	wantBelongings(t, database, classes, map[string]string{
+		"graph_tuples where kind = 'of-s1'": "ALPHA - - {} false {}",
+		"graph_tuples where kind = 'of-m1'": "ALPHA - - {} false {}",
+		"graph_tuples where kind = 'of-r1'": "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-p1'": "- deployment {} {} false {}",
+	})
+}
+
 func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 	t.Parallel()
-	database, classes := openKeyedStore(t, "refs", "graph_nodes")
+	database, classes := openKeyedStore(t, "refs")
 	ctx := context.Background()
 	const (
 		file    = "11111111-1111-4111-8111-111111111111"
@@ -249,31 +233,22 @@ func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 
 func TestACopiedKeyReachesARowThatAnotherTransactionWasKeying(t *testing.T) {
 	t.Parallel()
-	database, classes := openKeyedStore(t)
+	database, classes := openKeyedStore(t, "commit_pull_reads")
 	ctx := context.Background()
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
-	plant(t, database, "workflow_nodes", map[string]any{"kind": "step", "id": "s1", "project_key": "ALPHA", "made_by": map[string]any{"kind": "session", "id": "maker", "project": "ALPHA"}})
-	plant(t, database, "workflow_tuples", map[string]any{"from_kind": "step", "from_id": "s1", "kind": "role", "to_kind": "value", "to_id": "tester"})
+	plant(t, database, "repo_projects", map[string]any{"repo": "org/repo", "project": "ALPHA"})
+	plant(t, database, "commit_pull_reads", map[string]any{"repo": "org/repo", "sha": "a"})
 	filling, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer filling.Rollback(ctx)
-	var first string
-	if err := filling.QueryRow(ctx, `update workflow_tuples set project_key = 'ALPHA' where from_id = 's1' returning project_key`).Scan(&first); err != nil || first != "ALPHA" {
-		t.Fatalf("key the row by its node's first project: %q (%v), want ALPHA", first, err)
+	if _, err := filling.Exec(ctx, `update commit_pull_reads set project_key = 'ALPHA'`); err != nil {
+		t.Fatalf("key the row by its repository's first owner: %v", err)
 	}
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `update workflow_nodes set project_key = 'BETA' where id = 's1'`)
-		return err
-	}); err != nil {
-		t.Fatalf("give the node its new project: %v", err)
-	}
+	changeRow(t, database, `update repo_projects set project = 'BETA'`)
 
 	copier, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -282,15 +257,10 @@ func TestACopiedKeyReachesARowThatAnotherTransactionWasKeying(t *testing.T) {
 	defer copier.Rollback(ctx)
 	copied := make(chan error, 1)
 	go func() {
-		copied <- errors.Join(classes.copyKeys(ctx, copier, "workflow_nodes", map[string]string{"kind": "step", "id": "s1"}), copier.Commit(ctx))
+		copied <- errors.Join(classes.copyKeys(ctx, copier, "repo_projects", map[string]string{"repo": "org/repo"}), copier.Commit(ctx))
 	}()
 	copierPID := BackendPID(copier)
 	testwait.Eventually(t, "the copy to wait for the row that the fill holds", func() bool {
-		select {
-		case err := <-copied:
-			t.Fatalf("the copy answered %v before it waited for the row that the fill holds", err)
-		default:
-		}
 		var waiting bool
 		if err := database.Pool.QueryRow(ctx, `select $1::int = any(select pid from pg_locks where not granted)`, copierPID).Scan(&waiting); err != nil {
 			t.Fatal(err)
@@ -300,10 +270,10 @@ func TestACopiedKeyReachesARowThatAnotherTransactionWasKeying(t *testing.T) {
 	if err := filling.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := testwait.Receive(t, "the copy of the node's new key", copied); err != nil {
-		t.Fatalf("give the node's tuples its new project: %v", err)
+	if err := testwait.Receive(t, "the copy of the new owner's key", copied); err != nil {
+		t.Fatalf("give the repository's rows their new owner: %v", err)
 	}
-	wantBelongings(t, database, classes, map[string]string{"workflow_tuples where from_id = 's1'": "BETA - - {} false {}"})
+	wantBelongings(t, database, classes, map[string]string{"commit_pull_reads where sha = 'a'": "BETA - -"})
 }
 
 func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {

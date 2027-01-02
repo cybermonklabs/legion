@@ -4,65 +4,54 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
-	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/attributiontext"
 )
 
 const (
-	ClosedRepo = "acme/closed"
-	SharedRepo = "acme/shared"
-	OpenedRepo = "acme/opened"
-	FreeRepo   = "acme/free"
+	closedRepo = "acme/closed"
+	sharedRepo = "acme/shared"
+	openedRepo = "acme/opened"
+	freeRepo   = "acme/free"
 
-	// OldName is the name that an issue of HUSH links a repository by, which GitHub gives as NewName since.
-	OldName = "acme/old-name"
-	NewName = "acme/new-name"
+	// oldName is the name that an issue of HUSH links a repository by, which GitHub gives as newName since.
+	oldName = "acme/old-name"
+	newName = "acme/new-name"
 
 	readThroughRepo = "acme/named-by-read-through"
 	openedByIssue   = "acme/opened-by-issue"
 
-	// FirstNumber starts a row of digits that no other value of the rows or of an answer holds. Each number, commit, batch
-	// and run of the world ends with its own, so that an answer shows which rows it was made from.
-	FirstNumber = 77710001
-	LastNumber  = FirstNumber + 998
-
-	sharedProgram = "web"
-
-	// OpenIssue is the issue of OPEN that its issue events stand on.
-	OpenIssue = Open + "-1"
+	firstNumber = 77710001
 )
 
 var issuesOf = map[string]map[string][]string{
 	Open: {
-		OpenedRepo: {Open + "-1", Open + "-3"}, SharedRepo: {Open + "-2", Open + "-4"}, openedByIssue: {Open + "-5"},
+		openedRepo: {Open + "-1", Open + "-3"}, sharedRepo: {Open + "-2", Open + "-4"}, openedByIssue: {Open + "-5"},
 	},
 	Hidden: {
-		ClosedRepo: {Hidden + "-1", Hidden + "-3"}, SharedRepo: {Hidden + "-2", Hidden + "-4"}, "acme/named-by-issue": {Hidden + "-5"},
+		closedRepo: {Hidden + "-1", Hidden + "-3"}, sharedRepo: {Hidden + "-2", Hidden + "-4"}, "acme/named-by-issue": {Hidden + "-5"},
 	},
 }
 
-const hiddenLink = Hidden + "-5"
+const (
+	openIssue  = Open + "-1"
+	hiddenLink = Hidden + "-5"
+)
 
-// Subject is what one row of each relation is about.
+// Subject is a pull request. Where a pull request lends it its rank, it is what the row of that stack is about too, whose
+// number of the stack is Number.
 type Subject struct {
-	Number      int       `json:"n"`
-	Repo        string    `json:"repo"`
-	Kind        Kind      `json:"kind"`
-	PullRequest bool      `json:"pull"`
-	Commit      string    `json:"commit"`
-	Batch       string    `json:"batch"`
-	Title       string    `json:"title"`
-	Branch      string    `json:"branch"`
-	URL         string    `json:"url"`
-	At          time.Time `json:"at"`
+	Number int    `json:"n"`
+	Repo   string `json:"repo"`
+	Kind   Kind   `json:"kind"`
+	Commit string `json:"commit"`
+	Title  string `json:"title"`
+	Branch string `json:"branch"`
+	URL    string `json:"url"`
 
 	TitleKeys  []string `json:"title_keys"`
 	BodyKeys   []string `json:"body_keys"`
@@ -70,18 +59,14 @@ type Subject struct {
 	Cites      []string `json:"cites"`
 	Unread     bool     `json:"unread"`
 	Merged     bool     `json:"merged"`
-	Program    string   `json:"program"`
 
+	OnlyLent    bool   `json:"only_lent"`
 	Headless    bool   `json:"headless"`
 	Unrecorded  bool   `json:"unrecorded"`
 	ReadThrough string `json:"read_through"`
 	Attributed  string `json:"attributed"`
-	Issue       string `json:"issue"`
 
-	FormerHeadOf []int `json:"former_head_of"`
-	Members      []int `json:"listed"`
-	LeftOut      []int `json:"left_out"`
-
+	Lower       int    `json:"lower"`
 	Lender      int    `json:"lender"`
 	LowerIssue  string `json:"lower_issue"`
 	LenderIssue string `json:"lender_issue"`
@@ -90,14 +75,14 @@ type Subject struct {
 	StagingOwed   string `json:"staging_owed"`
 }
 
-// World is what Seed stored.
+// World is what Seed stored. NamedBy holds the repositories that HUSH alone names, each by one link.
 type World struct {
-	Subjects          []*Subject
-	Repositories      map[string]Standing
-	NamedBy, OpenedBy map[string]string
+	NamedBy map[string]string
 
-	links   []link
-	numbers int
+	subjects  []*Subject
+	standings map[string]Standing
+	links     []link
+	numbers   int
 }
 
 type link struct {
@@ -108,12 +93,11 @@ type link struct {
 // DB is a pool of connections as the owner of the tables.
 type DB interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
 func (w *World) next() int {
 	w.numbers++
-	return FirstNumber + w.numbers - 1
+	return firstNumber + w.numbers - 1
 }
 
 func pullRequestURL(repo string, number int) string {
@@ -123,15 +107,11 @@ func pullRequestURL(repo string, number int) string {
 func (w *World) add(repo string, kind Kind) *Subject {
 	number := w.next()
 	subject := &Subject{
-		Number: number, Repo: repo, Kind: kind,
-		Commit: fmt.Sprintf("%040d", number), Batch: fmt.Sprintf("00000000-0000-4000-8000-%012d", number),
+		Number: number, Repo: repo, Kind: kind, Commit: fmt.Sprintf("%040d", number),
 		Title: fmt.Sprintf("Title %d", number), Branch: fmt.Sprintf("branch-%d", number), URL: pullRequestURL(repo, number),
-		Program:   fmt.Sprintf("web-%d", number),
-		At:        time.Date(2026, 12, 1, 0, 0, number-FirstNumber, 0, time.UTC),
 		TitleKeys: []string{}, BodyKeys: []string{}, BranchKeys: []string{}, Cites: []string{},
-		FormerHeadOf: []int{}, Members: []int{}, LeftOut: []int{},
 	}
-	w.Subjects = append(w.Subjects, subject)
+	w.subjects = append(w.subjects, subject)
 	return subject
 }
 
@@ -141,21 +121,25 @@ func (s *Subject) names(issue string) {
 	s.TitleKeys, s.Title = []string{issue}, fmt.Sprintf("%s: title %d", issue, s.Number)
 }
 
+func (s *Subject) lentBy(lower, lender *Subject, lowerIssue, lenderIssue string) {
+	s.Lower, s.Lender, s.LowerIssue, s.LenderIssue = lower.Number, lender.Number, lowerIssue, lenderIssue
+}
+
 func issue(project, repo string, place int) string {
 	if held := issuesOf[project][repo]; len(held) > place {
 		return held[place]
 	}
 	if project == Open {
-		return issuesOf[Open][OpenedRepo][place]
+		return issuesOf[Open][openedRepo][place]
 	}
-	return issuesOf[Hidden][ClosedRepo][place]
+	return issuesOf[Hidden][closedRepo][place]
 }
 
 var openKinds = []Kind{LinkedByOpen, BranchOpenBodyHidden, UnreadLinkedByOpen, Unread, Unclaimed, AttributedToHidden}
 
 func (w *World) pullRequest(repo string, kind Kind) *Subject {
 	s := w.add(repo, kind)
-	s.PullRequest, s.Members, s.Merged = true, []int{s.Number}, !slices.Contains(openKinds, kind)
+	s.Merged = !slices.Contains(openKinds, kind)
 	open, hidden := issue(Open, repo, 0), issue(Hidden, repo, 0)
 	switch kind {
 	case ClaimsHidden:
@@ -173,9 +157,9 @@ func (w *World) pullRequest(repo string, kind Kind) *Subject {
 	case BranchOpenBodyHidden:
 		s.BranchKeys, s.Branch, s.BodyKeys = []string{open}, strings.ToLower(open)+"-"+s.Branch, []string{hidden}
 	case ClaimsHiddenElsewhere:
-		elsewhere := issue(Hidden, SharedRepo, 0)
-		if repo == SharedRepo {
-			elsewhere = issue(Hidden, ClosedRepo, 0)
+		elsewhere := issue(Hidden, sharedRepo, 0)
+		if repo == sharedRepo {
+			elsewhere = issue(Hidden, closedRepo, 0)
 		}
 		s.names(elsewhere)
 	case ClaimsHiddenLinkedByOpen:
@@ -195,42 +179,31 @@ func (w *World) pullRequest(repo string, kind Kind) *Subject {
 	return s
 }
 
-func (w *World) list(repo string, kind Kind, members, leftOut []int) *Subject {
-	s := w.add(repo, kind)
-	s.Members, s.LeftOut = members, leftOut
-	return s
-}
-
 func (w *World) repository(repo string, standing Standing) {
-	w.Repositories[repo] = standing
+	w.standings[repo] = standing
 	pulls := map[Kind]*Subject{}
 	for _, kind := range pullRequestKinds {
-		if kind != AttributedToHidden && readersOf[kind][standing] != nil {
+		if readersOf[kind][standing] != nil {
 			pulls[kind] = w.pullRequest(repo, kind)
 		}
 	}
-	if lower, lender := pulls[ClaimsOpen], pulls[ClaimsOpenLinkedByOpen]; standing != Closed && lower != nil {
-		lower.Lender, lower.LowerIssue, lower.LenderIssue = lender.Number, lower.TitleKeys[0], lender.TitleKeys[0]
+	lower, lender := pulls[ClaimsOpen], pulls[ClaimsOpenLinkedByOpen]
+	if standing != Closed && lower != nil {
+		lower.lentBy(lower, lender, lower.TitleKeys[0], lender.TitleKeys[0])
 	}
 	if hidden := pulls[ClaimsHidden]; hidden != nil {
-		second, open := w.pullRequest(repo, ClaimsHidden), pulls[ClaimsOpen]
+		second := w.pullRequest(repo, ClaimsHidden)
 		second.names(issue(Hidden, repo, 1))
-		hidden.Lender, hidden.LowerIssue, hidden.LenderIssue = second.Number, hidden.TitleKeys[0], second.TitleKeys[0]
-		w.add(repo, FormerHeadOfHidden).FormerHeadOf = []int{hidden.Number}
-		w.add(repo, FormerHeadOfBoth).FormerHeadOf = []int{open.Number, hidden.Number}
-		both := w.list(repo, ListsBothHoldsHidden, []int{open.Number, hidden.Number}, []int{})
+		hidden.lentBy(hidden, second, hidden.TitleKeys[0], second.TitleKeys[0])
 		if standing == Shared {
-			both.Lender, both.LowerIssue, both.LenderIssue = hidden.Number, open.TitleKeys[0], hidden.TitleKeys[0]
+			both := w.add(repo, LentByHidden)
+			both.OnlyLent = true
+			both.lentBy(lower, hidden, lower.TitleKeys[0], hidden.TitleKeys[0])
 		}
-		w.list(repo, ListsBothLeavesHiddenOut, []int{open.Number}, []int{hidden.Number})
 	}
-	unstored := w.list(repo, ListsUnstored, nil, []int{})
-	unstored.Members = []int{unstored.Number}
-	w.add(repo, NoPullRequest)
-	w.add(repo, UnknownCommit)
 }
 
-// Share is a part of the world that holds rows in every relation, so that two tests can divide the repositories.
+// Share is a part of the world, so that two tests can divide the repositories.
 type Share string
 
 const (
@@ -239,7 +212,7 @@ const (
 )
 
 func build(shares []Share) *World {
-	w := &World{Repositories: map[string]Standing{}, NamedBy: map[string]string{}, OpenedBy: map[string]string{}}
+	w := &World{standings: map[string]Standing{}, NamedBy: map[string]string{}}
 	if slices.Contains(shares, OpenRepositories) {
 		w.openRepositories()
 	}
@@ -250,28 +223,21 @@ func build(shares []Share) *World {
 }
 
 func (w *World) openRepositories() {
-	w.repository(SharedRepo, Shared)
-	w.repository(OpenedRepo, Opened)
-	w.repository(FreeRepo, Free)
-	w.Of(SharedRepo, NoPullRequest).Program, w.add(SharedRepo, ShipsHidden).Program = sharedProgram, sharedProgram
-	w.list(SharedRepo, NamesHiddenBeside, []int{w.Of(SharedRepo, ClaimsOpen).Number, w.Of(SharedRepo, ClaimsHidden).Number}, []int{})
-	w.repository(NewName, Free)
-	for _, opened := range []struct{ repo, way string }{
-		{"acme/opened-by-default", "its default repository"},
-		{"acme/opened-by-architecture", "an architecture source"},
-		{"acme/opened-by-spec", "a spec source"},
-		{openedByIssue, "the repository of an issue"},
-	} {
-		w.OpenedBy[opened.repo], w.Repositories[opened.repo] = opened.way, Shared
-		w.add(opened.repo, NoPullRequest)
-		w.link(hiddenLink, "https://github.com/"+opened.repo)
+	w.repository(sharedRepo, Shared)
+	w.repository(openedRepo, Opened)
+	w.repository(freeRepo, Free)
+	w.repository(newName, Free)
+	for _, opened := range []string{"acme/opened-by-default", "acme/opened-by-architecture", "acme/opened-by-spec", openedByIssue} {
+		w.standings[opened] = Shared
+		w.pullRequest(opened, Unclaimed)
+		w.link(hiddenLink, "https://github.com/"+opened)
 	}
 }
 
 func (w *World) closedRepositories() {
-	w.repository(ClosedRepo, Closed)
-	w.named(OldName, "a link of an issue to a pull request")
-	w.link(hiddenLink, pullRequestURL(OldName, w.next()))
+	w.repository(closedRepo, Closed)
+	w.named(oldName, "a link of an issue to a pull request")
+	w.link(hiddenLink, pullRequestURL(oldName, w.next()))
 	w.named("acme/named-by-address", "a link of an issue to an address in the repository")
 	w.link(hiddenLink, "https://github.com/Acme/Named-By-Address/tree/main")
 	w.named("acme/named-by-default", "the default repository of a project")
@@ -279,78 +245,34 @@ func (w *World) closedRepositories() {
 	w.named("acme/named-by-spec", "a spec source")
 	w.named("acme/named-by-issue", "the repository of an issue")
 	w.named("acme/named-by-result", "the commit of a check's result")
-	w.named("acme/named-by-head", "the attribution of a pull request's head")
-	head := w.pullRequest("acme/named-by-head", AttributedToHidden)
-	head.Attributed, head.Unrecorded = hiddenLink, true
+	head := w.named("acme/named-by-head", "the attribution of a pull request's head")
+	head.Kind, head.Attributed, head.Unrecorded = AttributedToHidden, hiddenLink, true
 	w.named(readThroughRepo, "the repository that an attributed head is read through")
-	through := w.pullRequest(ClosedRepo, AttributedToHidden)
+	through := w.pullRequest(closedRepo, AttributedToHidden)
 	through.Attributed, through.ReadThrough = hiddenLink, readThroughRepo
-	w.named("acme/named-by-merge", "the attribution of a merged pull request")
-	merged := w.pullRequest("acme/named-by-merge", AttributedToHidden)
-	merged.Attributed, merged.Headless, merged.Merged = hiddenLink, true, true
+	merged := w.named("acme/named-by-merge", "the attribution of a merged pull request")
+	merged.Kind, merged.Attributed, merged.Headless, merged.Merged = AttributedToHidden, hiddenLink, true, true
 	w.named("acme/named-by-close", "an unfinished close of a pull request")
-	w.pullRequest("acme/named-by-close", Unclaimed)
-	w.named("acme/named-by-lending", "a stack that lends its rank")
-	lower, lender := w.pullRequest("acme/named-by-lending", Unclaimed), w.pullRequest("acme/named-by-lending", Unclaimed)
-	lower.Lender, lower.LowerIssue, lower.LenderIssue = lender.Number, OpenIssue, hiddenLink
-	w.named("acme/named-by-departure", "a departure from a staging that is not told")
-	w.pullRequest("acme/named-by-departure", Unclaimed).DepartureOwed = hiddenLink
-	w.named("acme/named-by-staging", "a member of a staging whose end is not told")
-	w.pullRequest("acme/named-by-staging", Unclaimed).StagingOwed = hiddenLink
+	lower := w.named("acme/named-by-lending", "a stack that lends its rank")
+	lower.lentBy(lower, w.pullRequest("acme/named-by-lending", Unclaimed), openIssue, hiddenLink)
+	w.named("acme/named-by-departure", "a departure from a staging that is not told").DepartureOwed = hiddenLink
+	w.named("acme/named-by-staging", "a member of a staging whose end is not told").StagingOwed = hiddenLink
 }
 
-func (w *World) named(repo, by string) {
-	w.NamedBy[repo], w.Repositories[repo] = by, Closed
-	w.add(repo, NoPullRequest)
-}
-
-func (w *World) holds(repo string) bool {
-	_, found := w.Repositories[repo]
-	return found
-}
-
-// Of answers the first subject of kind in repo.
-func (w *World) Of(repo string, kind Kind) *Subject {
-	for _, subject := range w.Subjects {
-		if subject.Repo == repo && subject.Kind == kind {
-			return subject
-		}
-	}
-	panic(fmt.Sprintf("storedrowstest: %s has no row of %q", repo, kind))
+func (w *World) named(repo, by string) *Subject {
+	w.NamedBy[repo], w.standings[repo] = by, Closed
+	return w.pullRequest(repo, Unclaimed)
 }
 
 // Subject answers what number is of.
 func (w *World) Subject(number int) *Subject {
-	for _, subject := range w.Subjects {
+	for _, subject := range w.subjects {
 		if subject.Number == number {
 			return subject
 		}
 	}
-	return nil
+	panic(fmt.Sprintf("storedrowstest: no row is of %d", number))
 }
-
-// As answers a world in which each named subject is of another kind, or its repository of another standing.
-func (w *World) As(kinds map[int]Kind, standings map[string]Standing) *World {
-	changed := &World{Repositories: map[string]Standing{}, NamedBy: w.NamedBy, OpenedBy: w.OpenedBy}
-	for repo, standing := range w.Repositories {
-		changed.Repositories[repo] = standing
-	}
-	for repo, standing := range standings {
-		changed.Repositories[repo] = standing
-	}
-	for _, subject := range w.Subjects {
-		copied := *subject
-		if kind, found := kinds[subject.Number]; found {
-			copied.Kind = kind
-		}
-		changed.Subjects = append(changed.Subjects, &copied)
-	}
-	return changed
-}
-
-// SettleClaims gives the pull requests that a statement marked their claims, as the end of a request does.
-const SettleClaims = `with marked as materialized (select distinct repo, number from public.pull_request_item_claim_marks order by repo, number)
-	select public.settle_pull_request_item_claim_marks(repo, number) from marked`
 
 const projectsSQL = `
 	insert into projects (key, name, default_assignee, owner, visibility, default_repo) values
@@ -382,94 +304,90 @@ const linkRowsSQL = `
 	insert into pull_request_closes (repo, number, issue_key, rule, status, idle_since, entered_at)
 		select repo, number, '` + hiddenLink + `', 'idle', 'todo', now(), now() from pull_request_heads where repo = 'acme/named-by-close'`
 
-const readWordsSQL = `insert into pull_request_items (repo, number, own_inputs)
+const settleClaimsSQL = `with marked as materialized (select distinct repo, number from public.pull_request_item_claim_marks order by repo, number)
+	select public.settle_pull_request_item_claim_marks(repo, number) from marked`
+
+const subjectsSQL = `
+	with s as materialized (
+		select *, ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid as batch
+		from jsonb_to_recordset($1::jsonb) as given(n integer, repo text, commit text, title text, branch text, url text,
+			title_keys text[], body_keys text[], branch_keys text[], cites text[], unread boolean, merged boolean,
+			only_lent boolean, headless boolean, unrecorded boolean, read_through text, attributed text,
+			lower integer, lender integer, lower_issue text, lender_issue text, departure_owed text, staging_owed text)
+	)
+`
+
+const pickedSQL = `left join lateral public.pull_request_item_pick(s.url, s.title_keys || s.body_keys, s.cites, s.branch_keys, '{}', s.repo, '{}', '{}', s.title_keys) picked on true`
+
+const headsSQL = subjectsSQL + `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url,
+		event_at, checked_at, opened_at, merged_at, merge_commit_sha, read_via)
+	select s.repo, s.n, s.commit, s.branch, 'main', case when s.merged then 'merged' else 'open' end, coalesce(nullif(s.attributed, ''), picked.issue_key),
+		case when s.attributed <> '' then 'external_link' else coalesce(picked.source, 'none') end, s.title, s.url, now(), now(), now(),
+		case when s.merged then now() end, case when s.merged then 'e' || right(s.commit, 39) else '' end, nullif(s.read_through, '')
+	from s ` + pickedSQL + ` where not s.headless and not s.only_lent`
+
+const deliveriesSQL = subjectsSQL + `insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, merge_commit_sha, issue_key,
+		attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
+		attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+	select s.repo, s.n, s.title, s.url, 'octocat', now(), case when s.merged then now() end, case when s.merged then 'e' || right(s.commit, 39) end,
+		coalesce(nullif(s.attributed, ''), picked.issue_key), words.title_keys, words.cites, words.branch_keys, words.none, words.none, words.none,
+		words.title_only, words.head_repo
+	from s ` + pickedSQL + `
+		left join lateral (select s.title_keys || s.body_keys as title_keys, s.title_keys as title_only, s.cites, s.branch_keys, '{}'::text[] as none, s.repo as head_repo
+			where not s.unread) words on true
+	where not s.unrecorded and not s.only_lent`
+
+const readWordsSQL = subjectsSQL + `insert into pull_request_items (repo, number, own_inputs)
 	select s.repo, s.n, jsonb_build_object('version', $2::integer, 'url', s.url, 'head_sha', h.head_sha, 'base_ref', h.base_ref, 'head_ref', h.head_ref,
 		'title', h.title, 'read_inputs_digest', h.read_inputs_digest, 'inputs', jsonb_build_object('TitleKeys', s.title_keys || s.body_keys,
 			'TitleOnlyKeys', s.title_keys, 'BranchKeys', s.branch_keys, 'CitedIssues', s.cites, 'CommitKeys', '{}'::text[], 'CommitTrailerKeys', '{}'::text[],
 			'BodyTrailerKeys', '{}'::text[], 'HeadRepo', s.repo))
 	from s join pull_request_heads h on h.repo = s.repo and h.number = s.n where not s.unread`
 
-const shippedSQL = `
-	update delivery_pull_requests set deploy_id = (select id from deploys where repo = '` + SharedRepo + `' and commit_sha = $2)
-	where repo = '` + SharedRepo + `' and number = $1`
+const departuresSQL = subjectsSQL + `insert into merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test)
+	select repo, batch, n, commit, departure_owed, 'own_failure', n, 'test' from s where departure_owed <> ''`
 
-const storedAtOnce = 4
+const stagingsSQL = subjectsSQL + `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, sha, commits, verdict, started_at, ended_at, told_members)
+	select repo, batch, batch, 'base', jsonb_build_array(jsonb_build_object('number', n, 'head', commit, 'position', 1,
+			'rank', jsonb_build_object('known', true, 'has_issue', true, 'issue_key', staging_owed))), commit, '[]', 'unknown', now(), now() + interval '1 second', '{}'
+	from s where staging_owed <> ''`
 
-func atOnce(ctx context.Context, count int, do func(ctx context.Context, place int) error) error {
-	group, ctx := errgroup.WithContext(ctx)
-	group.SetLimit(storedAtOnce)
-	for place := range count {
-		group.Go(func() error { return do(ctx, place) })
-	}
-	return group.Wait()
-}
+const lendingsSQL = subjectsSQL + `insert into merge_window_stack_lending (repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at)
+	select repo, lower, lower_issue, lender, lender_issue, n, 'main', now() from s where lender <> 0`
 
 // Seed stores shares of the world in a database that holds none of its projects and repositories.
 func Seed(ctx context.Context, db DB, shares ...Share) (*World, error) {
 	w := build(shares)
-	run := func(what, sql string, args ...any) error {
-		if _, err := db.Exec(ctx, sql, args...); err != nil {
-			return fmt.Errorf("store %s: %w", what, err)
-		}
-		return nil
-	}
 	var issues []map[string]string
-	for _, project := range []string{Open, Hidden} {
-		for repo, keys := range issuesOf[project] {
+	for _, held := range issuesOf {
+		for repo, keys := range held {
 			for _, key := range keys {
 				issues = append(issues, map[string]string{"key": key, "repo": repo})
 			}
 		}
 	}
-	if err := run("the projects", projectsSQL); err != nil {
-		return nil, err
-	}
-	if err := run("the issues", issuesSQL, encode(issues)); err != nil {
-		return nil, err
-	}
-	if err := run("the links", linksSQL, encode(w.links)); err != nil {
-		return nil, err
-	}
-	for _, name := range storedPullRequests {
-		if err := w.store(ctx, db, name); err != nil {
-			return nil, err
+	subjects := encode(w.subjects)
+	for _, rows := range []struct {
+		what, sql string
+		args      []any
+	}{
+		{"the projects", projectsSQL, nil},
+		{"the issues", issuesSQL, []any{encode(issues)}},
+		{"the links", linksSQL, []any{encode(w.links)}},
+		{"the heads", headsSQL, []any{subjects}},
+		{"the deliveries", deliveriesSQL, []any{subjects}},
+		{"the links of other rows", linkRowsSQL, nil},
+		{"the words that were read", readWordsSQL, []any{subjects, attributiontext.Version}},
+		{"the claims", settleClaimsSQL, nil},
+		{"the departures", departuresSQL, []any{subjects}},
+		{"the stagings", stagingsSQL, []any{subjects}},
+		{"the lendings", lendingsSQL, []any{subjects}},
+	} {
+		if _, err := db.Exec(ctx, rows.sql, rows.args...); err != nil {
+			return nil, fmt.Errorf("store %s: %w", rows.what, err)
 		}
 	}
-	if err := w.readAttributions(ctx, db); err != nil {
-		return nil, err
-	}
-	if err := run("the links of other rows", linkRowsSQL); err != nil {
-		return nil, err
-	}
-	if err := run("the words that were read", subjectsSQL+readWordsSQL, encode(w.Subjects), attributiontext.Version); err != nil {
-		return nil, err
-	}
-	if err := run("the claims", SettleClaims); err != nil {
-		return nil, err
-	}
-	for _, names := range storedAfterClaims {
-		if err := atOnce(ctx, len(names), func(ctx context.Context, place int) error { return w.store(ctx, db, names[place]) }); err != nil {
-			return nil, err
-		}
-	}
-	if w.holds(SharedRepo) {
-		if err := run("the shipped pull request", shippedSQL, w.Of(SharedRepo, ClaimsHidden).Lender, w.Of(SharedRepo, ShipsHidden).Commit); err != nil {
-			return nil, err
-		}
-		if err := run("the claims", SettleClaims); err != nil {
-			return nil, err
-		}
-	}
-	for _, event := range events {
-		if err := run("the events "+event.name, event.insert, encode(w.held(event.Place))); err != nil {
-			return nil, err
-		}
-	}
-	return w, run("the ends of the logs", `
-		update issues i set last_seq = (select max(e.seq) from events e where e.issue_key = i.key)
-			where i.project_key in ('`+Open+`', '`+Hidden+`') and exists (select from events e where e.issue_key = i.key);
-		update projects p set last_seq = (select max(e.seq) from events e where e.project_key = p.key)
-			where p.key in ('`+Open+`', '`+Hidden+`') and exists (select from events e where e.project_key = p.key)`)
+	return w, nil
 }
 
 func encode(value any) []byte {
@@ -478,40 +396,4 @@ func encode(value any) []byte {
 		panic(err)
 	}
 	return encoded
-}
-
-func (w *World) readAttributions(ctx context.Context, db DB) error {
-	rows, err := db.Query(ctx, `select repo, number, coalesce(issue_key, '') from (select repo, number, issue_key from delivery_pull_requests
-		union select repo, number, issue_key from pull_request_heads) stored where repo = any($1)`, slices.Collect(maps.Keys(w.Repositories)))
-	if err != nil {
-		return fmt.Errorf("read the attributions: %w", err)
-	}
-	var repo, issue string
-	var number int
-	if _, err := pgx.ForEachRow(rows, []any{&repo, &number, &issue}, func() error {
-		subject := w.Subject(number)
-		if subject == nil || subject.Repo != repo {
-			return fmt.Errorf("%s holds pull request %d, which is no subject of it", repo, number)
-		}
-		subject.Issue = issue
-		return nil
-	}); err != nil {
-		return fmt.Errorf("read the attributions: %w", err)
-	}
-	return nil
-}
-
-func (w *World) store(ctx context.Context, db DB, name string) error {
-	relation := relations[name]
-	if relation.insert == "" {
-		return nil
-	}
-	held := w.held(relation.Place)
-	if name == "pull_request_former_heads" {
-		held = w.Subjects
-	}
-	if _, err := db.Exec(ctx, subjectsSQL+relation.insert, encode(held)); err != nil {
-		return fmt.Errorf("store the rows of %s: %w", name, err)
-	}
-	return nil
 }

@@ -5,13 +5,6 @@ import { pressEachControlAtItsOwnPlace, waitOutTheSecondOfANewVersion } from "./
 
 pressEachControlAtItsOwnPlace();
 
-// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, and a key that must not press the button it reaches
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
-
-import { ApiError, api } from "../api/client";
 import type {
   AnswerAskInput,
   Artifact,
@@ -22,7 +15,14 @@ import type {
   Comment,
   CreateCommentInput,
   InboxRow,
-} from "../api/types";
+} from "@legion/contracts";
+// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, and a key that must not press the button it reaches
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { ApiError, api } from "../api/client";
+import { KeymapProvider } from "../components/KeymapProvider";
 import * as askBody from "../features/ask-body/AskBody";
 import { ApprovalChip } from "../features/doc/ApprovalChip";
 import { setFormRefusal } from "../features/doc/form-refusals";
@@ -33,7 +33,6 @@ import { Inbox } from "../features/inbox/Inbox";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { commentDeliveryFields } from "./comment-fixture";
 import { issueSummary, pictureDocument } from "./document-rows";
 import { realClock, tick } from "./fake-clock";

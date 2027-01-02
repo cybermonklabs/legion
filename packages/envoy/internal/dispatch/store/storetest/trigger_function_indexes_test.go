@@ -49,7 +49,6 @@ var triggerWholeReads = []triggerWholeRead{
 		bound:  "one row per content of a repository's check map; in a pod 2,000 took 3.7 ms",
 	},
 	{table: "merge_bot_tree_checks", function: "pull_request_item_heads_row_security_propagate", reason: "no server stores a row in it", bound: "empty"},
-	{table: "merge_bot_tree_checks", function: "pull_request_items_row_security_propagate", reason: "no server stores a row in it", bound: "empty"},
 	{
 		table: "issue_external_links", function: "check_states_owe_project_approval_requirement",
 		reason: "a project's first or last gated step can change the checks of each of its issues that links a pull request", bound: changedProject,
@@ -58,6 +57,15 @@ var triggerWholeReads = []triggerWholeRead{
 		table: "delivery_pull_requests", function: "projects_item_claims",
 		reason: "a project's new default repository marks the deliveries of the old and the new one that have no head row",
 		bound:  "read once when a person changes that setting of a project; in a pod 50,000 deliveries took 0.3 s",
+	},
+	{
+		table: "workflow_task_slots", function: "owe_workflow_task_readiness",
+		reason: "a change of a whole repository starts from the issues that hold a task, not from every pull request", bound: "one row per task of an issue's plan",
+	},
+	{
+		table: "comments", function: "message_comments_make",
+		reason: "it asks which of the given messages have no comment; the planner reads the whole key only of a small table",
+		bound:  "the messages of one statement or of one batch of the copy; in a pod with 1,500 comments it searched comments_pkey for each",
 	},
 	{table: "merge_bot_groups", function: "merge_bot_first_readiness_history", reason: displacedGroup, bound: displacedOnly + groupsStored},
 	{table: "merge_bot_groups", function: "merge_bot_repair_first_readiness", reason: displacedGroup, bound: displacedOnly + groupsStored},

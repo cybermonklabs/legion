@@ -1,14 +1,14 @@
+import type { Agent, MessageDeliveryMode } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button, Chip, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type ReactNode, type Ref, useId, useRef, useState } from "react";
-
-import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
 import { CONTROL } from "../../components/control-names";
 import { armHeldClick, heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { NARROW_OR_SHORT_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useFootInset } from "../../hooks/useFootInset";
 import { overPageBoxLimit } from "../../theme/classes";
 import {
@@ -21,7 +21,6 @@ import {
 import { capabilityLabel, deliveryCapabilities, deliveryMode } from "../conversation/delivery";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
-import { NARROW_OR_SHORT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import {
   type BroadcastPlan,
   type BroadcastSendState,

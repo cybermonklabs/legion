@@ -60,12 +60,18 @@ func (k *Keeper) NoteLed(ctx context.Context, store *stores.Store, session strin
 const nameRounds = 8
 
 // NameAgain gives the name of a replaced session back to the session at the end of its way, whose names can be from a
-// backup that is older than the handover. It changes nothing where the name stands or where nobody replaced the session,
-// and fails while a list on the way is not compared yet. It fails too while the names are closed for a handover that can
-// still come, since that gives away the names alone and leaves the unfinished ones behind. Where it came, the next try
-// leads to the session that took over. Names that stayed closed after a handover that never came are opened. Where they
-// have no room for all, they stay closed and the name waits in the unfinished ones of the record, since only the
-// session's own call can tell what ends for those that are left out.
+// backup that is older than the handover. It changes nothing where the name stands with its handover noted, or where
+// nobody replaced the session. It fails while a list on the way is not compared yet. It fails too while the names are
+// closed for a handover that can still come, since that gives away the names alone and leaves the unfinished ones
+// behind. Where it came, the next try leads to the session that took over. Names that stayed closed after a handover
+// that never came are opened, also where the session at the end has no entry, since it takes its names along once it
+// signs in. Where they have no room for all, they stay closed and the name waits in the unfinished ones of the record,
+// since only the session's own call can tell what ends for those that are left out.
+//
+// Before it writes the names, it puts the session into the unfinished ones of the reader's record. A reader that has
+// signed in before then would not look for what is unread in that mailbox until its next sign-in. A name that stands
+// without its handover can be missing there too, since a takeover or a sign-in that broke off writes the name first. In
+// the other order a stop between the two writes would leave the name standing, and the next try would change nothing.
 func (k *Keeper) NameAgain(ctx context.Context, store *stores.Store, session string) error {
 	_, held, err := store.ReadListCopy(ctx, session)
 	if err != nil {
@@ -95,32 +101,27 @@ func (k *Keeper) NameAgain(ctx context.Context, store *stores.Store, session str
 		if err != nil {
 			return err
 		}
-		_, waits, err := k.NoteLed(ctx, store, end.End, names, []string{session})
-		if errors.Is(err, ErrChanged) {
-			continue
-		}
-		if err != nil || len(waits) == 0 {
-			return err
-		}
-		reader, err := k.Finished(ctx, store, end.End, nil)
-		if err != nil {
-			return err
-		}
-		if !mailrules.LeftClosed(names.Names, reader.Newest, names.WrittenAt().UnixMilli(), now) {
-			return &TryAgain{Why: "the session that reads for the replaced one can be replaced itself at this moment"}
-		}
-		next, out, _ := mailrules.OpenNames(end.End, names.Names, slices.Concat(reader.Record.Unfinished, waits), nil, now)
-		if len(out) == 0 {
-			if _, err := k.PutNames(ctx, store, end.End, names, next); err != nil && !errors.Is(err, ErrChanged) {
+		var out []string
+		next, waits, changed := mailrules.NoteLed(end.End, names.Names, []string{session}, now)
+		if len(waits) != 0 {
+			reader, err := k.Finished(ctx, store, end.End, nil)
+			if err != nil {
 				return err
 			}
-			continue
+			if !mailrules.LeftClosed(names.Names, reader.Newest, names.WrittenAt().UnixMilli(), now) {
+				return &TryAgain{Why: "the session that reads for the replaced one can be replaced itself at this moment"}
+			}
+			next, out, changed = mailrules.OpenNames(end.End, names.Names, slices.Concat(reader.Record.Unfinished, waits), nil, now)
 		}
-		_, err = k.Note(ctx, store, reader.State, func(record *stores.Session) error {
-			forms.PutUnfinished(record, waits)
+		if !changed {
 			return nil
-		})
-		return err
+		}
+		if err := k.ReopenAt(ctx, store, from.State, end.End, []string{session}); err != nil || len(out) != 0 {
+			return err
+		}
+		if _, err := k.PutNames(ctx, store, end.End, names, next); err != nil && !errors.Is(err, ErrChanged) {
+			return err
+		}
 	}
 	return &TryAgain{Why: "the names of the replaced sessions change again and again", Err: ErrChanged}
 }

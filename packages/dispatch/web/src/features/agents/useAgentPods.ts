@@ -1,7 +1,7 @@
+import type { AgentPodRow } from "@legion/contracts";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { api, isNotOfferedYet } from "../../api/client";
-import type { AgentPodRow } from "../../api/types";
 
 // Cloud Monitoring samples Kubernetes system metrics once a minute.
 const AGENT_PODS_POLL_MS = 60_000;

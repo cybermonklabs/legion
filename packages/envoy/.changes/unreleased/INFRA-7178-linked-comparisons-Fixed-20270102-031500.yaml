@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `dispatch results` now compares the commits of results in a linked repository with that repository's
+  default branch together, up to eight at a time, as it already does for the issue's own repository.
+  Before, it compared them one after another, so an issue with many such results was slow to read. The
+  answers are the same, and the read makes no more GitHub calls than before.
+time: 2027-01-02T03:15:00Z
+custom:
+    Issue: INFRA-7178

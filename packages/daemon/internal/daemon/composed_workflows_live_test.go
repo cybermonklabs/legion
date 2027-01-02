@@ -57,6 +57,7 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		"review-pass-merge-only":        composedReviewPassMergeOnly,
 		"review-pass-ci-ok":             composedReviewPassCIOK,
 		"review-pass-ci-ok-after-merge": composedReviewPassCIOKAfterMerge,
+		"cancel-last-task":              TestComposedCancelLastTaskLive,
 		"nested-join":                   composedNestedJoin,
 		"pod-plan-to-close":             composedPodPlanToClose,
 	}
@@ -135,7 +136,7 @@ func composedReaders(t *testing.T) {
 	documentRef := dispatch.DocumentRef(parent.Key, false, "binding-md")
 	reference := "dispatch://" + child.Key
 	markdown := ":::plan_task{#child steps=\"implementer\" issue=\"" + reference + "\"}\nBuild the parser.\n:::\n"
-	schemaBody := composedHTTP(t, r, "readers-schema.json", http.MethodGet, "/api/v2/block-schema", nil, http.StatusOK)
+	schemaBody := composedHTTP(t, r, "readers-schema.json", http.MethodGet, "/api/v2/schema", nil, http.StatusOK)
 	var schema struct {
 		Version int `json:"version"`
 		Types   []struct {

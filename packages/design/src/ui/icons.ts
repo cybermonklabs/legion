@@ -1,3 +1,5 @@
+import { KIND_SIGNS } from "./kind-signs";
+
 const RING_6 = "M2 8a6 6 0 1 0 12 0a6 6 0 1 0-12 0";
 const RING_5_5 = "M2.5 8a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0-11 0";
 const BOX =
@@ -27,6 +29,7 @@ export const ICONS = {
   "arrow-left": ["M13.5 8h-11M6.5 4 2.5 8l4 4"],
   "chevron-left": ["M9.75 4.5 6.25 8l3.5 3.5"],
   "chevron-right": ["M6.25 4.5 9.75 8l-3.5 3.5"],
+  "chevron-up": ["M4.5 9.75 8 6.25l3.5 3.5"],
   calendar: [
     "M3.5 3.5h9a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z",
     "M2.5 6.75h11M5.25 2v2.75M10.75 2v2.75",
@@ -71,10 +74,7 @@ export const ICONS = {
   "square-plus": [BOX, "M8 5.25v5.5M5.25 8h5.5"],
   shift: ["M8 2.75 13.25 8H10.5v5.25h-5V8H2.75z"],
   inbox: ["m2.4 8.8 1.6-5.6h8l1.6 5.6v4H2.4z", "M2.4 8.8h3.2l.8 1.6h3.2l.8-1.6h3.2"],
-  agents: [
-    "M5.6 5.6a2.4 2.4 0 1 0 4.8 0a2.4 2.4 0 1 0-4.8 0",
-    "M3.2 13.6c.8-2.8 2.64-4 4.8-4s4 1.2 4.8 4",
-  ],
+  agents: [KIND_SIGNS.agent],
   priorities: ["M4 13.6V2.4", "M4 3.2h8L10 6l2 2.8H4"],
   project: ["M2.4 4.8h4l1.2 1.6h6v6.4H2.4z"],
   settings: [

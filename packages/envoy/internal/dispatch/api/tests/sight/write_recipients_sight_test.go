@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,7 +39,7 @@ const (
 )
 
 type recipientWorld struct {
-	*testserver.SightFixture
+	*routedrives.SightFixture
 	roles      *apitest.HeldRoles
 	statements *apitest.PoolStatements
 }
@@ -54,7 +55,7 @@ func newRecipientWorld(t *testing.T) *recipientWorld {
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database, RoleClaims: w.roles, Sessions: w.roles}, ids)
 	}
-	testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
+	routedrives.SightFixtureOn(t, rig, func(f *routedrives.SightFixture) {
 		w.SightFixture = f
 		apitest.SeedExec(t, rig.Database, "place an agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, agentOfSeen, apitest.SightSeen)
 		claimed := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+f.Seen.Issue+"/claim",
@@ -233,9 +234,22 @@ func TestAWriteNamesEachRecipientOnlyToWhoSeesIt(t *testing.T) {
 	apitest.SeedExec(t, w.Rig.Database, "the agent in sight is the limited member's own and used a login that names the project", `
 		insert into agent_sessions (id, target_project_keys, person) values ($1, array[$2::text], $3)
 		on conflict (id) do update set target_project_keys = excluded.target_project_keys, person = excluded.person`, agentOfSeen, apitest.SightSeen, apitest.SightRestricted)
-	got := recipientsOf(t, w.commented(t, apitest.SightRestricted, "role:"+roleHeld, uuid.NewString()))
-	if want := []model.WriteRecipient{role(roleHeld, "will_keep", nil), seen}; got.Known || !reflect.DeepEqual(got.Items, want) {
-		t.Errorf("a comment of a limited member, where their own agent's login names the project, names %s, want known false and %s", asJSON(t, got), asJSON(t, want))
+	for _, step := range []struct {
+		name   string
+		signIn bool
+		want   []model.WriteRecipient
+	}{
+		{"where only their token named the agent", false, []model.WriteRecipient{role(roleHeld, "will_keep", nil)}},
+		{"where they signed in to the agent", true, []model.WriteRecipient{role(roleHeld, "will_keep", nil), seen}},
+	} {
+		if step.signIn {
+			if _, err := access.TieSession(t.Context(), w.Rig.Database.Pool, agentOfSeen, apitest.SightRestricted, access.ProofHeld); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := recipientsOf(t, w.commented(t, apitest.SightRestricted, "role:"+roleHeld, uuid.NewString())); got.Known || !reflect.DeepEqual(got.Items, step.want) {
+			t.Errorf("a comment of a limited member, %s, names %s, want known false and %s", step.name, asJSON(t, got), asJSON(t, step.want))
+		}
 	}
 }
 

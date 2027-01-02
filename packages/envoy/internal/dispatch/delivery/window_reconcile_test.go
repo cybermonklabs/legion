@@ -1234,8 +1234,8 @@ func TestAPrunedMergeGroupDoesNotOpenAgain(t *testing.T) {
 		t.Fatalf("the open merge groups after late checks_requested of a destroyed and a pruned group = %v, %v; want none", read.MergeGroups, err)
 	}
 	var ancient int
-	if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_merge_groups where head_sha = 'ancient'`).Scan(&ancient); err != nil || ancient != 1 {
-		t.Fatalf("the group destroyed 73 hours ago has %d rows (%v), want it kept for the rows that take their pull requests from it", ancient, err)
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_merge_groups where head_sha = 'ancient'`).Scan(&ancient); err != nil || ancient != 0 {
+		t.Fatalf("the group destroyed 73 hours ago has %d rows (%v), want none", ancient, err)
 	}
 }
 

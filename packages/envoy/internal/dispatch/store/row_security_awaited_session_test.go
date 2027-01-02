@@ -121,7 +121,7 @@ var sessionEntries = []sessionEntry{
 			values ('{id}', 'issue', 'KEYCASE-1', 'user', 'carol', 'related', 0, 'session', '{session}')`}},
 	{name: "a person's settings for the agent", table: "events", where: "t.type = 'user_agent_state.updated' and t.payload ->> 'session_id' = '{session}'", reached: true,
 		inserts: []string{`insert into events (seq, notify, type, actor, payload) values (1, false, 'user_agent_state.updated', '` + carolWrites + `', '{"login":"carol","session_id":"{session}"}')`}},
-	{name: "a link of an issue to the agent", table: "graph_tuples", where: "t.to_kind = 'session' and t.to_id = '{session}'", reached: true,
+	{name: "a link of an issue to the agent", table: "graph_tuples", where: "t.kind = 'mentions' and t.to_kind = 'session' and t.to_id = '{session}'", reached: true,
 		inserts: []string{`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			values ('issue', 'KEYCASE-2', 'mentions', 'session', '{session}', now(), '` + carolWrites + `', 0)`}},
 	{name: "the agent's node", table: "graph_nodes", where: "t.kind = 'session' and t.id = '{session}'", reached: true,
@@ -137,23 +137,6 @@ var sessionEntries = []sessionEntry{
 				values ('step', '{id}', 'step', 'project', 'live', now(), '` + carolWrites + `', 0, 'SEEDB')`,
 			`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 				values ('step', '{id}', 'by', 'session', '{session}', now(), '` + carolWrites + `', 0)`,
-		}},
-	{name: "a reference to the agent", table: "refs", where: "t.to_kind = 'session' and t.to_id = '{session}'", reached: true,
-		inserts: []string{`insert into refs (from_kind, from_id, to_kind, to_id) values ('issue', 'KEYCASE-2', 'session', '{session}')`}},
-	{name: "a document's block that names the agent", table: "block_refs", where: "t.artifact_id = '{id}'", reached: true,
-		inserts: []string{
-			`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by) values ('{id}', 'KEYCASE-2', 'SEEDB', 'plan-{id}', 'Plan', 'doc', '` + carolWrites + `')`,
-			`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version) values ('{id}', 'b1', '{id}#b1', 'session', '{session}', 'mentions', 1)`,
-		}},
-	{name: "a question's block that names the agent", table: "ask_block_refs", where: "t.ask_id = '{id}'", reached: true,
-		inserts: []string{
-			`insert into asks (id, issue_key, author, question) values ('{id}', 'KEYCASE-2', '` + carolWrites + `', 'A question?')`,
-			`insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind) values ('{id}', 'b1', 'ask/{id}#b1', 'session', '{session}', 'mentions')`,
-		}},
-	{name: "a comment's block that names the agent", table: "comment_block_refs", where: "t.comment_id = '{id}'", reached: true,
-		inserts: []string{
-			`insert into comments (id, issue_key, author, body) values ('{id}', 'KEYCASE-2', '` + carolWrites + `', 'Words.')`,
-			`insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind) values ('{id}', 'b1', 'comment/{id}#b1', 'session', '{session}', 'mentions')`,
 		}},
 	{name: "a message's block that names the agent", table: "message_block_refs", where: "t.message_id = '{id}'", reached: true,
 		inserts: []string{
@@ -176,7 +159,6 @@ var sessionReadsWithoutAnEntry = map[string]string{
 	"graph_nodes_row_security_propagate":       "it compares the keys of links, whose stamps have entries",
 	"dispatch_lock_graph_inputs":               "it takes locks",
 	"dispatch_agent_standings":                 "it answers what a reader sees and stores nothing",
-	"dispatch_search_items_statement":          "it answers what a reader sees and stores nothing",
 	"dispatch_session_ask_keys":                "it answers what a reader sees and stores nothing",
 	"dispatch_session_last_event_keys":         "it answers what a reader sees and stores nothing",
 	"dispatch_session_write_event_keys":        "it answers what a reader sees and stores nothing",
@@ -232,7 +214,7 @@ func placeSession(t *testing.T, database *Store, session string, project any) {
 func fillEntries(t *testing.T, database *Store) {
 	t.Helper()
 	for range 2 {
-		for _, table := range []string{"artifact_versions", "artifacts", "messages", "comments", "broadcasts", "session_titles", "events", "message_deliveries", "comment_deliveries", "definitions", "workflow_nodes"} {
+		for _, table := range []string{"artifact_versions", "artifacts", "messages", "comments", "broadcasts", "session_titles", "events", "message_deliveries", "comment_deliveries", "definitions", "graph_nodes", "workflow_nodes", "graph_tuples"} {
 			statement, err := RowSecurityClasses.fillStatement(table)
 			if err != nil {
 				t.Fatal(err)
@@ -262,6 +244,7 @@ func TestNoKeyIsDecidedByASessionWithoutItsProject(t *testing.T) {
 	database := openTestStore(t)
 	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
+	messagesAlone(t, database)
 
 	const early = "placed-first"
 	placeSession(t, database, early, "SEEDA")
@@ -336,6 +319,7 @@ func TestASessionThatNobodyKnowsLeavesAnEntryToItsWriter(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	messagesAlone(t, database)
 	const waits, carols = "- - - {}", "- person:carol {person:carol} {}"
 	entries := sessionEntries[:3]
 	expect := func(when string, side int, want [3]string) {

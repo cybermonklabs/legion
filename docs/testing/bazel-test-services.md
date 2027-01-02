@@ -1,6 +1,6 @@
 # Optional servers for a target
 
-`go_test`, `harness_test` and `deadline_test` (and so `with_tools_test`, which passes it on) accept `services = ["postgres"]`, `["postgres17"]`, `["postgres_bun"]`, `["postgres_large"]`, `["postgres_dispatch"]`, `["postgres_dispatch_large"]`, `["seaweedfs"]`, `["moto"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
+`go_test`, `harness_test` and `deadline_test` (and so `with_tools_test`, which passes it on) accept `services = ["postgres"]`, `["postgres17"]`, `["postgres_bun"]`, `["postgres_large"]`, `["postgres_pg_stat"]`, `["postgres_dispatch"]`, `["postgres_dispatch_large"]`, `["seaweedfs"]`, `["moto"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
 `bun_test` uses the same wrapper.
 `bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
 The macros wrap an opted-in target in a `rules_itest` `service_test`.
@@ -79,6 +79,9 @@ When you change the action, also compare the SHA-256 of two builds with no cache
 A PostgreSQL service of a test with `size = "small"` keeps its data and log in a private directory under `/dev/shm` when there is room for its reservation: 512 MiB, 1,024 MiB for `postgres_dispatch_large`, or 2,048 MiB for `postgres_large`.
 A service can also set `medium_shm_mib` to use `/dev/shm` for tests with `size = "medium"` when there is room for that reservation.
 `postgres_dispatch` reserves 2,048 MiB for a medium test.
+On a remote worker each test has a `/dev/shm` of its own of 1 GiB, so a service that reserves more keeps its files on the disk there.
+So the cases of `cut_copies_answers_test` and `cut_copies_reads_test` are in two targets, and each runs one case at a time: two at once can fill more than 1 GiB.
+So each `second_addresses` part in `packages/envoy/internal/dispatch/api/tests/routes` runs four cases at a time: a case of a write keeps four databases to its end, so eight cases at once can fill 1 GiB.
 That directory is `/dev/shm/legion-test-servers-<uid>/<MiB>.<random>`: a server of any kind that keeps its files there names what it reserves, and a new one leaves the running ones what they reserved and have yet to write.
 The service keeps its files in the test's directory when `/dev/shm` cannot fit its reservation, when the test has no reservation for its size, or when `TEST_TMPDIR` is already in memory.
 The launcher stops a service in `/dev/shm` if its files exceed twice its reservation, which fails its test.

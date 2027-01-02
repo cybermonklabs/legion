@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A wait for a commit's checks at a listener (`GET /v1/github/checks/wait`) no longer ends in `401` when
+  the session's mail path is stored during the wait, or when the auth service has checked the session's
+  projects again and nothing has changed. It still ends in `401` once the caller or a right has changed.
+time: 2027-01-02T02:45:00Z
+custom:
+    Issue: INFRA-8537

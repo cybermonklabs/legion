@@ -899,6 +899,9 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 	}); err != nil || event == 0 {
 		t.Fatalf("append the batch event %d: %v", event, err)
 	}
+	if _, err := tx.Exec(ctx, store.SavePlanCacheMode); err != nil {
+		t.Fatalf("keep the plan_cache_mode that a statement sets again: %v", err)
+	}
 	position := int64(37)
 	controls := map[string]struct{ mode, name, locator string }{
 		"many blocks to one target/stamp": {"force_generic_plan", "the locator of five plain equalities", `r.artifact_id = p.owner_id and r.block_id = p.block_id
@@ -974,14 +977,17 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 				{"rehome", indexing.queueRehomed, "node_kind = 'ask' and node_address = $1::text", shape.count},
 			} {
 				t.Run(operation.name, func(t *testing.T) {
-					statements := linkWrites(explaintest.BatchedBy(t, func(recorded pgx.Tx) error {
+					statements := explaintest.BatchedBy(t, func(recorded pgx.Tx) error {
 						return store.RunWrite(ctx, recorded, func(b *store.WriteBatch) error {
 							operation.queue(b)
 							return nil
 						})
-					}))
+					})
+					statements = slices.DeleteFunc(statements, func(statement explaintest.Statement) bool {
+						return slices.Contains([]string{store.SavePlanCacheMode, store.LocalSettingSQL, store.RestorePlanCacheMode}, statement.SQL)
+					})
 					if len(statements) != 1 {
-						t.Fatalf("queued %d statements, want one", len(statements))
+						t.Fatalf("queued %d statements beside those that set how it is planned, want one", len(statements))
 					}
 					statement := statements[0]
 					// unnest pads the shorter array, so the last link named has a null target.
@@ -1101,7 +1107,7 @@ func TestADocumentsStatementsPassNoRowsOfOthersWithoutStatistics(t *testing.T) {
 				"where attrelid = 'public."+table+"'::regclass and attnum > 0 and not attisdropped")
 	}
 	replacement := PlanReplaceFrom([]Target{{Kind: "issue", ID: "HOT-1"}}, "artifact", document.artifact, nil, nil)
-	dropped := linkWrites(sentBy(t, ctx, replacement.queueDropped))
+	dropped := sentBy(t, ctx, replacement.queueDropped)
 	if len(dropped) != 1 {
 		t.Fatalf("the delete of one dropped reference sent %d statements, want one", len(dropped))
 	}

@@ -81,7 +81,7 @@ func TestAnOrdinarySaveTakesTheShortWayOfEveryStamp(t *testing.T) {
 			t.Fatalf("let the full way of %s refuse its rows: %v", name, err)
 		}
 	}
-	for _, table := range []string{"graph_nodes", "graph_tuples", "block_refs", "refs"} {
+	for _, table := range []string{"graph_nodes", "graph_tuples"} {
 		if _, short := stamps[table+"_row_security_stamp"]; !short {
 			t.Errorf("the save writes %s, whose stamp has no short way", table)
 		}
@@ -89,18 +89,15 @@ func TestAnOrdinarySaveTakesTheShortWayOfEveryStamp(t *testing.T) {
 	if err := save("SHORT", nil); err != nil {
 		t.Errorf("save an ordinary document: %v", err)
 	}
-	var nodes, mentions, links, references, abroad int
+	var nodes, mentions, abroad int
 	if err := database.Pool.QueryRow(ctx, `select (select count(*) from graph_nodes where kind = 'block' and id like 'BLKSHORT-1/%#%'),
 		(select count(*) from graph_tuples where kind = 'mentions' and from_id like 'BLKSHORT-1/%#%'),
-		(select count(*) from block_refs where to_id = 'BLKSHORT-1'),
-		(select count(*) from refs where from_kind = 'artifact' and to_id = 'BLKSHORT-1'),
-		(select count(*) from block_refs where to_id = $1 and project_key = 'BLKSHORT' and target_project_keys = '{BLKNEXT}')`, neighbour.issue).
-		Scan(&nodes, &mentions, &links, &references, &abroad); err != nil {
+		(select count(*) from graph_tuples where kind = 'mentions' and to_id = $1 and project_key = 'BLKSHORT' and target_project_keys = '{BLKNEXT}')`, neighbour.issue).
+		Scan(&nodes, &mentions, &abroad); err != nil {
 		t.Fatal(err)
 	}
-	if nodes != 3 || mentions != 3 || links != 2 || references != 1 || abroad != 1 {
-		t.Errorf("the save wrote %d nodes and %d mentions of its three blocks, %d links to its issue, %d of the document and %d to another project, want 3, 3, 2, 1 and 1",
-			nodes, mentions, links, references, abroad)
+	if nodes != 3 || mentions != 3 || abroad != 1 {
+		t.Errorf("the save wrote %d nodes and %d mentions of its three blocks, %d of them to another project, want 3, 3 and 1", nodes, mentions, abroad)
 	}
 	if err := save("GONE", func(document parentDocument) {
 		if _, err := database.Pool.Exec(ctx, `update graph_nodes set state = 'gone' where kind = 'artifact' and id = $1`, document.refKey); err != nil {

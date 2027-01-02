@@ -97,6 +97,7 @@ func tiePastBound(kind string) string {
 }
 
 var tieEdgePastBound = `(octet_length(edge.to_id) > ` + addressBound + `)`
+var followerPastBound = `select count(*) from ask_followers f where octet_length(f.session_id) > ` + addressBound
 
 func tieProjection(kind, note string, holders ...string) projection {
 	return projection{

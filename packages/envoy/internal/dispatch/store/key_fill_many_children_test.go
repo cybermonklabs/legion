@@ -249,7 +249,9 @@ func TestTheKeyFillStopsAtAMessageThatCarriesItsReplies(t *testing.T) {
 		for _, carries := range []bool{false, true} {
 			t.Run(fmt.Sprintf("stored first=%t/carries=%t", childrenFirst, carries), func(t *testing.T) {
 				t.Parallel()
-				database := openTestStore(t)
+				database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+					config.ConnConfig.RuntimeParams["deadlock_timeout"] = "2s"
+				})
 				limit := keyFillDeadlockTimeout(t, database) / 2
 				fillClock(t, database)
 				seedContentProjects(t, database)
@@ -365,16 +367,6 @@ var fewRows = map[string]string{
 	"events to word_questions":                "the pass over the events asks one question of an event",
 
 	"agent_sessions to graph_tuples": "a session with more than 200 of them leaves them to its mark",
-
-	"ci_workflow_runs to merge_bot_run_causes":      "a run has one cause for each attempt",
-	"ci_workflow_runs to merge_bot_staging_cancels": "a run belongs to one push of a staging branch",
-	"ci_workflow_runs to merge_bot_staging_pushes":  "a run belongs to one push of a staging branch",
-	"delivery_runs to merge_bot_run_causes":         "a run has one cause for each attempt",
-	"delivery_runs to merge_bot_staging_cancels":    "a run belongs to one push of a staging branch",
-	"delivery_runs to merge_bot_staging_pushes":     "a run belongs to one push of a staging branch",
-
-	"merge_window_merge_groups to merge_window_merge_groups": "a merge queue builds one group on another, and again after a group leaves",
-	"merge_window_merge_groups to merge_bot_run_causes":      "a group has the causes of its own runs",
 }
 
 // A row that the fill writes stamps every row that takes keys from it in the same transaction, unless the fill of their

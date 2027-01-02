@@ -209,7 +209,7 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 // CommitPullSettledFor. A record that lasts longer is then of the repository that had the name
 // before, and this one replaces it.
 func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, nameMoved bool) error {
-	if err := keepAnswer(ctx, pool, `
+	if err := execDiscoveryWrite(ctx, pool, `
 		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
 		on conflict (repo, sha) do update
 			set not_before = case
@@ -240,16 +240,6 @@ const (
 	giveUpOnLock = `set local lock_timeout = '1ms'`
 	waitForLocks = `set local lock_timeout to default`
 )
-
-func keepAnswer(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
-	return duty.WriteFenced(store.AsideFromRequest(ctx), pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		batch := &pgx.Batch{}
-		batch.Queue(giveUpOnLock)
-		batch.Queue(sql, args...)
-		batch.Queue(waitForLocks)
-		return tx.SendBatch(ctx, batch).Close()
-	})
-}
 
 func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
 	ctx = store.AsideFromRequest(ctx)

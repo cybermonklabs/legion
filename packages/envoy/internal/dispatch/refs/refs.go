@@ -170,55 +170,19 @@ func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpt
 	})
 }
 
-const unheldReference = `
-	where (target.kind, target.id) not in (
-		select standing.to_kind, standing.to_id from refs standing
-		where standing.from_kind = $1 and standing.from_id = $2)`
-
 const insertReferencesStatement = `
 	insert into refs (from_kind, from_id, to_kind, to_id, created_at)
 	select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
-	from unnest($3::text[], $4::text[]) as target(kind, id)` + unheldReference + `
+	from unnest($3::text[], $4::text[]) as target(kind, id)
 	on conflict (from_kind, from_id, to_kind, to_id) do nothing
 `
 
 const insertReferencesWithExcerptsStatement = `
 	insert into refs (from_kind, from_id, to_kind, to_id, created_at, excerpt_version, excerpt_block_id, excerpt_text)
 	select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now()), $6, target.block_id, target.text
-	from unnest($3::text[], $4::text[], $7::text[], $8::text[]) as target(kind, id, block_id, text)` + unheldReference + `
+	from unnest($3::text[], $4::text[], $7::text[], $8::text[]) as target(kind, id, block_id, text)
 	on conflict (from_kind, from_id, to_kind, to_id) do nothing
 `
-
-// AppendSourceLocks adds a source and every supplied target without limiting graph address length.
-func AppendSourceLocks(inputs *store.GraphSourceLockInputs, fromKind, fromID string, targets []Target) error {
-	if len(targets) == 0 {
-		appendReferenceSourceLock(inputs, fromKind, fromID, Target{})
-	}
-	for _, target := range targets {
-		appendReferenceSourceLock(inputs, fromKind, fromID, target)
-	}
-	return nil
-}
-
-func appendReferenceSourceLock(inputs *store.GraphSourceLockInputs, fromKind, fromID string, target Target) {
-	inputs.RefFromKinds = append(inputs.RefFromKinds, fromKind)
-	inputs.RefFromIDs = append(inputs.RefFromIDs, fromID)
-	inputs.RefToKinds = append(inputs.RefToKinds, target.Kind)
-	inputs.RefToIDs = append(inputs.RefToIDs, target.ID)
-}
-
-// AppendSourceLocks includes retained, added and removed references in the replacement's lock input.
-func (r Replacement) AppendSourceLocks(inputs *store.GraphSourceLockInputs) error {
-	if len(r.held)+len(r.changed) == 0 {
-		appendReferenceSourceLock(inputs, r.fromKind, r.fromID, Target{})
-	}
-	for _, targets := range [][]Target{r.held, r.changed} {
-		for _, target := range targets {
-			appendReferenceSourceLock(inputs, r.fromKind, r.fromID, target)
-		}
-	}
-	return nil
-}
 
 const isNamedTarget = `(r.to_kind, r.to_id) >= (p.to_kind, p.to_id)
 		  and (r.to_kind, r.to_id) <= (p.to_kind, p.to_id)
@@ -227,12 +191,6 @@ const isNamedTarget = `(r.to_kind, r.to_id) >= (p.to_kind, p.to_id)
 const isNamedReference = `r.from_kind = any(array[p.from_kind]) and r.from_id = any(array[p.from_id]) and ` + isNamedTarget
 
 func (r Replacement) queueDropped(b *store.WriteBatch) {
-	var inputs store.GraphSourceLockInputs
-	if err := r.AppendSourceLocks(&inputs); err != nil {
-		b.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
-		return
-	}
-	store.QueueGraphSourceLocks(b, inputs)
 	if len(r.dropped) == 0 {
 		return
 	}
@@ -240,7 +198,7 @@ func (r Replacement) queueDropped(b *store.WriteBatch) {
 	for index, target := range r.dropped {
 		kinds[index], ids[index] = target.Kind, target.ID
 	}
-	b.Queue("clear references", `
+	b.QueueList(len(ids), "clear references", `
 		with p as materialized (
 			select $1::text as from_kind, $2::text as from_id, named.*
 			from unnest($3::text[], $4::text[]) as named (to_kind, to_id)
@@ -322,38 +280,25 @@ func refTargets(found []text.Ref) ([]string, []string) {
 	return kinds, ids
 }
 
-func Stamp(ctx context.Context, tx pgx.Tx, fromKind, fromID string, eventID int64) error {
-	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) { queueStamp(b, fromKind, fromID, &eventID) })
-		return nil
-	})
-}
-
 func QueueStamp(b *store.WriteBatch, fromKind, fromID string) {
-	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) { queueStamp(b, fromKind, fromID, nil) })
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) { queueStamp(b, fromKind, fromID, store.LatestEventID) })
 }
 
-func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
-	refsID, refsArgs := store.LatestEventID, []any{fromKind, fromID}
-	blocksID, blocksArgs := store.LatestEventID, []any{fromID}
-	if eventID != nil {
-		refsID, refsArgs = "$3", append(refsArgs, *eventID)
-		blocksID, blocksArgs = "$2", append(blocksArgs, *eventID)
-	}
+func queueStamp(b *store.WriteBatch, fromKind, fromID, event string) {
 	b.Queue("stamp references", `
-		update refs set source_seq = `+refsID+`
-		where `+unstampedRefs("$1", "$2"), refsArgs...)
+		update refs set source_seq = `+event+`
+		where `+unstampedRefs("$1", "$2"), fromKind, fromID)
 	_, unstamped, held := unstampedBlockRefs(fromKind, fromID, "$1")
 	switch {
 	case !held:
 		return
 	case fromKind == "artifact":
 		restore := b.QueueStatementTimeout(blockRefsStampStatementTimeout)
-		b.Queue("stamp block references", `update block_refs set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+		b.Queue("stamp block references", `update block_refs set source_seq = `+event+` where `+unstamped, fromID)
 		restore()
 	default:
 		tables, _ := ItemKind(fromKind).tables()
-		b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+		b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+event+` where `+unstamped, fromID)
 	}
 }
 
@@ -382,7 +327,7 @@ func unstampedBlockRefs(fromKind, fromID, id string) (table, unstamped string, h
 	switch fromKind {
 	case "artifact":
 		return "block_refs", `artifact_id = ` + id + ` and source_seq is null`, true
-	case string(ItemComment), string(ItemMessage), string(ItemAsk):
+	case string(ItemComment), string(ItemAsk):
 		if uuid.Validate(fromID) != nil {
 			return "", "", false
 		}
@@ -441,7 +386,7 @@ func countedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	messages, err := resolveItemIssues(ctx, q, ItemMessage, lookups["message"])
+	messages, err := resolveItemIssues(ctx, q, ItemComment, lookups["message"])
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}

@@ -35,7 +35,11 @@ func (k *Keeper) comparedFor(ctx context.Context, store *stores.Store, session s
 	if at.StoreID != records {
 		return nil, k.failed(session, "the records have another identity", bus.ErrStreamIdentityChanged)
 	}
-	done, err := stores.DecodeCompared(duty.DoneFor)
+	open, word := slices.Contains(duty.Open, session), duty.DoneFor
+	if open {
+		word = duty.OpenFrom
+	}
+	last, err := stores.DecodeCompared(word)
 	if err != nil {
 		return nil, k.failed(session, "the comparison of the lists was not read", err)
 	}
@@ -48,14 +52,13 @@ func (k *Keeper) comparedFor(ctx context.Context, store *stores.Store, session s
 		return nil, k.failed(session, "the comparison of the lists was not read", err)
 	}
 	now := stores.Compared{LogID: log.Name, RecordsID: records}
-	open := slices.Contains(duty.Open, session)
 	facts := &dutyFacts{
-		done:         done.SameStores(now) && !open,
+		done:         last.SameStores(now) && !open,
 		uncopiedDone: uncopied.SameStores(now) && !open,
-		restored:     done == nil || mayHaveLost(log, done.LogID) && done.RecordsID != records,
+		restored:     last == nil || mayHaveLost(log, last.LogID) && last.RecordsID != records,
 	}
-	if done != nil && !open {
-		facts.records = done.RecordsID
+	if last != nil {
+		facts.records = last.RecordsID
 	}
 	if first.SameStores(now) {
 		facts.first = &first.LogLast
@@ -96,7 +99,7 @@ func (k *Keeper) WithoutCopy(ctx context.Context, store *stores.Store, at State,
 }
 
 func (k *Keeper) copied(ctx context.Context, store *stores.Store, session string) (bool, error) {
-	at, _, err := store.ReadListCopy(ctx, session)
+	at, _, err := store.ReadListCopyAgain(ctx, session)
 	if err != nil {
 		return false, k.failed(session, "the copy of the list was not read", err)
 	}

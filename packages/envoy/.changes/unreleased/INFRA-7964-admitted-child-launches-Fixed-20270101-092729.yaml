@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A child that a person or the project's controller placed in backlog before it ever ran, and that its
+  managing architect then moved to todo, launches its tasks. Before, Dispatch read the placement as a stop
+  that only a person or the controller could end, and refused each launch of the child with
+  `409 RUN_REPORT_CONFLICT` ("the run or launch is not current"), though the status rules let the architect
+  admit it. The architect's move now records `status_role: managing_architect`, which the launch gate reads
+  as a resume. The gate also reads a person who writes through a session with the person's own token
+  (`status_role: person`) as a person, for a stop and for a resume. The managing parent's park
+  (`status_role: managing_parent`) does not change.
+time: 2027-01-01T09:27:29Z
+custom:
+  Issue: INFRA-7964

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -395,7 +394,7 @@ func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 	if len(b.placedIDs) == 0 {
 		return
 	}
-	batch.Queue(fmt.Sprintf("project the parents of the blocks of %s", b.artifactID), `
+	batch.QueueList(len(b.placedIDs), fmt.Sprintf("project the parents of the blocks of %s", b.artifactID), `
 		update document_blocks d
 		set node_kind = $3, node_address = $4 || '#' || p.block_id, parent_block_id = p.parent, position = coalesce(p.position, d.position)
 		from unnest($2::text[], $5::text[], $6::integer[]) as p (block_id, parent, position)
@@ -403,23 +402,19 @@ func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 		  and (d.parent_block_id is distinct from p.parent
 		       or d.position is distinct from coalesce(p.position, d.position)
 		       or d.node_kind is distinct from $3
-		       or d.node_address is distinct from $4 || '#' || p.block_id)
+		       or d.node_address is distinct from $4 || '#' || p.block_id)`+store.EndListPlan(len(b.placedIDs))+`
 	`, b.artifactID, b.placedIDs, BlockNodeKind, b.refKey, b.placedParents, b.placedPositions)
 }
 
-func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, index BlockIndex, writer model.Actor) (tuples []graphstore.UncausedTuple, held []indexedLink, err error) {
-	defer func() {
-		if err == nil {
-			err = b.appendReferenceSourceLocks(&b.stated.SourceLocks)
-		}
-	}()
+func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {
 	written := make(map[blockPairKey]struct{}, len(b.pairs))
 	for _, pair := range b.pairs {
 		written[pair.key()] = struct{}{}
 	}
 	indexed := make(map[blockPairKey]indexedLink, len(index.links))
-	needsPublicationRead := false
+	var tuples []graphstore.UncausedTuple
 	var kept []indexedLink
+	needsPublicationRead := false
 	stillHeld := 0
 	for _, link := range index.links {
 		indexed[link.key()] = link
@@ -713,53 +708,14 @@ const isLinkOfItsBlock = `r.block_id = p.block_id
 
 const isNamedLink = `r.artifact_id = p.owner_id and ` + isLinkOfItsBlock
 
-// AppendSourceLocks includes the graph write and every planned, moved or retained citation target.
-func (b BlockIndexing) AppendSourceLocks(inputs *store.GraphSourceLockInputs) error {
-	return b.stated.AppendSourceLocks(inputs, "")
-}
-
-func (b BlockIndexing) appendReferenceSourceLocks(inputs *store.GraphSourceLockInputs) error {
-	source, err := uuid.Parse(b.artifactID)
-	if err != nil {
-		return fmt.Errorf("lock references of document %q: %w", b.artifactID, err)
-	}
-	add := func(target Target) {
-		inputs.DocumentIDs = append(inputs.DocumentIDs, source)
-		inputs.DocumentToKinds = append(inputs.DocumentToKinds, target.Kind)
-		inputs.DocumentToIDs = append(inputs.DocumentToIDs, target.ID)
-	}
-	add(Target{})
-	for _, pair := range b.pairs {
-		add(pair.target)
-	}
-	for _, target := range b.moved {
-		add(target)
-	}
-	for _, links := range [][]indexedLink{b.rehomed, b.copied, b.planned} {
-		for _, link := range links {
-			add(link.target)
-		}
-	}
-	return nil
-}
-
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
-	if len(b.dropped)+len(b.pairs) == 0 {
-		return
-	}
-	var inputs store.GraphSourceLockInputs
-	if err := b.appendReferenceSourceLocks(&inputs); err != nil {
-		batch.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
-		return
-	}
-	store.QueueGraphSourceLocks(batch, inputs)
 	store.QueueAsOwner(batch, store.OwnerWritesTextReferences, b.queueOwnBlockRefs)
 }
 
 func (b BlockIndexing) queueOwnBlockRefs(batch *store.WriteBatch) {
 	if len(b.dropped) > 0 {
 		blockIDs, kinds, toKinds, toIDs := pairColumns(b.dropped)
-		batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
+		batch.QueueList(len(b.dropped), fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
 			`+namedLinks("", "")+`
 			delete from block_refs r using p where `+isNamedLink+`
 		`, b.artifactID, blockIDs, kinds, toKinds, toIDs)
@@ -781,14 +737,14 @@ func (b BlockIndexing) queueOwnBlockRefs(batch *store.WriteBatch) {
 			nodeKinds[i], nodeAddresses[i] = &pair.nodeKind, &pair.nodeAddress
 		}
 	}
-	batch.Queue(fmt.Sprintf("name the nodes of the block mentions of %s that name none at version %d", b.artifactID, b.version), `
+	batch.QueueList(len(b.pairs), fmt.Sprintf("name the nodes of the block mentions of %s that name none at version %d", b.artifactID, b.version), `
 		`+namedLinks(", $9::text[], $10::text[]", ", node_kind, node_address")+`
 		update block_refs r
 		set node_kind = coalesce(p.node_kind, $6), node_address = coalesce(p.node_address, $7 || '#' || r.block_id)
 		from p
 		where `+isNamedLink+` and num_nulls(r.node_kind, p.block_id) = 1
 		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
-		  and octet_length(r.to_id) <= $8
+		  and octet_length(r.to_id) <= $8`+store.EndListPlan(len(b.pairs))+`
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)
 }
 
@@ -861,7 +817,7 @@ func (b BlockIndexing) queueCopied(batch *store.WriteBatch) {
 		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = link.blockID, link.kind.String(), link.target.Kind, link.target.ID
 		sourceSeqs[i] = *link.sourceSeq
 	}
-	batch.Queue(fmt.Sprintf("copy published block mention positions of %s", b.artifactID), `
+	batch.QueueList(len(b.copied), fmt.Sprintf("copy published block mention positions of %s", b.artifactID), `
 		`+namedLinks(", $6::bigint[]", ", source_seq")+`
 		update block_refs r set source_seq = p.source_seq
 		from p
@@ -886,11 +842,11 @@ func (b BlockIndexing) queueRehomed(batch *store.WriteBatch) {
 			nodeKinds[i], nodeAddresses[i] = &kind, &address
 		}
 	}
-	batch.Queue(fmt.Sprintf("move the block mentions of version %d of %s to the node each hangs on now", b.version, b.artifactID), `
+	batch.QueueList(len(b.rehomed), fmt.Sprintf("move the block mentions of version %d of %s to the node each hangs on now", b.version, b.artifactID), `
 		`+namedLinks(", $6::text[], $7::text[]", ", node_kind, node_address")+`
 		update block_refs r
 		set node_kind = p.node_kind, node_address = p.node_address
-		from p where `+isNamedLink+`
+		from p where `+isNamedLink+store.EndListPlan(len(b.rehomed))+`
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, nodeKinds, nodeAddresses)
 }
 

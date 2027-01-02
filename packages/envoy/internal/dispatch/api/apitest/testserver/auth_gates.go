@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -54,7 +54,7 @@ var UnmarkedGates = []string{
 	"select exists (select from projects p where p.key = any($1::text[])",
 	"select count(*) from issues i join readable_projects p on p.key = i.project_key",
 	"select " + access.SessionOfAnotherPersonSQL("$1", "$2"),
-	issues.GoneNodeUnderIssueQueryForTest,
+	nodes.GoneNodeUnderIssueQueryForTest,
 	core.ProjectNamedPeopleSQLForTest,
 	core.OwnedPodSessionsStatementForTest,
 	"select team_project, coalesce(task->>'team_issue', '')",
@@ -64,7 +64,7 @@ var UnmarkedGates = []string{
 	"select e.id, coalesce(e.project_key, i.project_key, ar.project_key, '')",
 	"select issue_key from check_results where id = $1",
 	"left join check_results result on result.id = listed.id",
-	"select number, lower(repo) = lower($1) from pull_request_former_heads",
+	"select number from pull_request_former_heads",
 	"select project_key from issues where repo = $1 and project_key is not null",
 	"select members from merge_bot_stagings where repo=$1 and id=any($2)",
 	"select coalesce(bool_and(newest.login = $2), false) from",

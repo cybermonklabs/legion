@@ -187,7 +187,10 @@ version_of() {
 }
 
 edit() {
-  run "$1" "$2" doc-edit --issue "$3" --artifact "$4" --ops-json "$5"
+  local doc_token
+  read_token "$1" "$3" "$4"
+  run "$1" "$2" doc-edit --issue "$3" --artifact "$4" --ops-json "$5" \
+    --precondition-json "$(jq -cn --arg t "$doc_token" '{document: $t}')"
   pass "$1" "$2"
 }
 

@@ -116,7 +116,7 @@ func readyDecisionKeep(t *testing.T, base testserver.RouteFixture) apitest.Locke
 	if err != nil {
 		t.Fatalf("load the document: %v", err)
 	}
-	decision, err := issuekit.Of(fixture.Served.Server).KeptDecision(t.Context(), model.Actor{Kind: "user", ID: "alice"}, document, blockID)
+	decision, err := issuekit.Of(fixture.Served.Server).KeptDecision(t.Context(), fixture.Database.Pool, model.Actor{Kind: "user", ID: "alice"}, document, blockID)
 	if err != nil {
 		t.Fatalf("read the decision %q: %v", blockID, err)
 	}
@@ -130,7 +130,7 @@ func readyDecisionKeep(t *testing.T, base testserver.RouteFixture) apitest.Locke
 			if answer.Code != http.StatusOK {
 				t.Fatalf("keep the decision once the lock was released: status=%d body=%s", answer.Code, answer.Body.String())
 			}
-			if keeps := fixture.RowCount(t, `select count(*) from decision_keeps where artifact_id = $1::uuid and kept_by = 'alice'`, artifactID); keeps != 1 {
+			if keeps := fixture.RowCount(t, `select count(*) from agreements where artifact_id = $1::uuid and login = 'alice'`, artifactID); keeps != 1 {
 				t.Fatalf("the document holds %d keeps, want alice's one", keeps)
 			}
 			apitest.RequireOnlyEvent(t, fixture.Database, after, "decision.kept", store.IssueOwner(fixture.IssueKey),

@@ -431,25 +431,25 @@ func readBranchCommit(ctx context.Context, q store.Queryer, repoFull, branch, sh
 }
 
 func recordBranchComparison(ctx context.Context, pool *store.Pool, repoFull, branch, sha string, onBranch bool, now time.Time) error {
-	return keepAnswer(ctx, pool, recordBranchCommit, repoFull, branch, sha, onBranch, now)
+	tx, err := pool.Begin(store.AsideFromRequest(ctx))
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if err := writeBranchCommit(ctx, tx, repoFull, branch, sha, onBranch, now); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
-const recordBranchCommit = `
+func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sha string, onBranch bool, now time.Time) error {
+	_, err := db.Exec(ctx, `
 		insert into branch_commits (repo, branch, sha, on_branch, checked_at)
 		values (lower($1), $2, $3, $4, $5)
 		on conflict (repo, branch, sha) do update set on_branch = excluded.on_branch, checked_at = excluded.checked_at
 		where not branch_commits.on_branch or excluded.on_branch
-	`
-
-const recordBranchTip = `
-		insert into branch_commits (repo, branch, sha, on_branch, checked_at)
-		select lower(repo), default_branch, $3, true, clock_timestamp() from merge_window_repositories where repo = $1 and default_branch = $2
-		on conflict (repo, branch, sha) do update set on_branch = true, checked_at = excluded.checked_at
-		where not branch_commits.on_branch
-	`
-
-func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sha string, onBranch bool, now time.Time) error {
-	if _, err := db.Exec(ctx, recordBranchCommit, repoFull, branch, sha, onBranch, now); err != nil {
+	`, repoFull, branch, sha, onBranch, now)
+	if err != nil {
 		return fmt.Errorf("record whether %s@%s is on %s: %w", repoFull, sha, branch, err)
 	}
 	return nil

@@ -17,13 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func grantedAdvisoryLocks(t *testing.T, ctx context.Context, pool *store.Pool, pid uint32) int {
+func grantedAdvisoryLocks(t *testing.T, ctx context.Context, pool *store.Pool, pid uint32, modes ...string) int {
 	t.Helper()
 	var count int
 	if err := pool.QueryRow(ctx, `
 		select count(*) from pg_locks
-		where pid = $1 and locktype = 'advisory' and granted
-	`, pid).Scan(&count); err != nil {
+		where pid = $1 and locktype = 'advisory' and granted and mode = any($2::text[])
+	`, pid, modes).Scan(&count); err != nil {
 		t.Fatalf("read granted advisory locks of backend %d: %v", pid, err)
 	}
 	return count
@@ -133,7 +133,7 @@ func TestRecordDeployedEventAcquiresPullRequestLockBeforeOwnerLock(t *testing.T)
 		if holdsTransactionID(t, pool, recorderPID) {
 			t.Fatal("recordDeployedEvent holds a transaction id while waiting on P")
 		}
-		if held := grantedAdvisoryLocks(t, ctx, pool, recorderPID); held != 0 {
+		if held := grantedAdvisoryLocks(t, ctx, pool, recorderPID, "ExclusiveLock", "ShareLock"); held != 0 {
 			t.Fatalf("recordDeployedEvent holds %d advisory lock(s) while waiting on P; want 0 (must not hold owner lock before P)", held)
 		}
 
@@ -226,7 +226,7 @@ func TestRecordDeployedEventAcquiresPullRequestLockBeforeOwnerLock(t *testing.T)
 		if holdsTransactionID(t, pool, recorderPID) {
 			t.Fatal("recordDeployedEvent holds a transaction id while waiting behind head write")
 		}
-		if held := grantedAdvisoryLocks(t, ctx, pool, recorderPID); held != 0 {
+		if held := grantedAdvisoryLocks(t, ctx, pool, recorderPID, "ExclusiveLock", "ShareLock"); held != 0 {
 			t.Fatalf("recordDeployedEvent holds %d advisory lock(s) while waiting behind head write; want 0", held)
 		}
 
@@ -313,8 +313,8 @@ func TestMoveParentRowAcquiresSortedPullRequestLocksBeforeRowLocks(t *testing.T)
 	if early, answeredEarly := storetest.WaitForQueuedBehind(t, lowHolder, moverPID, done); answeredEarly {
 		t.Fatalf("moveParentRow finished (moved %v, err %v) while destination P was held", early.moved, early.err)
 	}
-	if held := grantedAdvisoryLocks(t, ctx, pool, moverPID); held != 0 {
-		t.Fatalf("moveParentRow holds %d advisory lock(s) while waiting on lower key; want 0 (must lock in sorted key order)", held)
+	if held := grantedAdvisoryLocks(t, ctx, pool, moverPID, "ExclusiveLock"); held != 0 {
+		t.Fatalf("moveParentRow holds %d locks on names while waiting on lower key; want 0 (must lock in sorted key order)", held)
 	}
 	if holdsTransactionID(t, pool, moverPID) {
 		t.Fatal("moveParentRow holds a transaction id while waiting on lower P")
@@ -345,8 +345,8 @@ func TestMoveParentRowAcquiresSortedPullRequestLocksBeforeRowLocks(t *testing.T)
 	if early, answeredEarly := storetest.WaitForQueuedBehind(t, highHolder, moverPID, done); answeredEarly {
 		t.Fatalf("moveParentRow finished (moved %v, err %v) while source P was held", early.moved, early.err)
 	}
-	if held := grantedAdvisoryLocks(t, ctx, pool, moverPID); held != 1 {
-		t.Fatalf("moveParentRow holds %d advisory lock(s) while waiting on higher P, want its lower P lock alone", held)
+	if held := grantedAdvisoryLocks(t, ctx, pool, moverPID, "ExclusiveLock"); held != 1 {
+		t.Fatalf("moveParentRow holds %d locks on names while waiting on higher P, want its lower P lock alone", held)
 	}
 	if holdsTransactionID(t, pool, moverPID) {
 		t.Fatal("moveParentRow holds a transaction id while waiting on higher P")

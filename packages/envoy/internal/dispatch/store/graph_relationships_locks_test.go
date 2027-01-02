@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
@@ -43,7 +42,7 @@ func TestGraphSourceLocksTakeTheRowsOfATableInTheOrderOfAPropagation(t *testing.
 		changeRow(t, database, `insert into messages (id, issue_key, author, body, created_at)
 			values ($1, 'LOCKSRC-1', '{"kind":"user","id":"alice"}', 'a source', '2020-01-01'::timestamptz + make_interval(days => $2))`, id, day)
 	}
-	both, none := []uuid.UUID{uuid.MustParse(earlier), uuid.MustParse(lowerID)}, []string{"", ""}
+	both := []string{lowerID, earlier}
 	lock := func(inputs GraphSourceLockInputs) sessionWrite {
 		return func(ctx context.Context, tx pgx.Tx) error {
 			return LockGraphSources(ctx, tx, inputs)
@@ -53,10 +52,12 @@ func TestGraphSourceLocksTakeTheRowsOfATableInTheOrderOfAPropagation(t *testing.
 		_, err := tx.Exec(ctx, `update artifacts set project_key = 'LOCKDST' where id = $1`, document)
 		return err
 	}
-	comments := lock(GraphSourceLockInputs{CommentIDs: both, CommentToKinds: none, CommentToIDs: none})
-	results := lock(GraphSourceLockInputs{RefFromKinds: []string{"issue", "issue"}, RefFromIDs: []string{"LOCKSRC-1", "LOCKSRC-1"},
-		RefToKinds: []string{"result", "result"}, RefToIDs: []string{lowerID, earlier}})
-	messages := lock(GraphSourceLockInputs{MessageIDs: both, MessageToKinds: none, MessageToIDs: none})
+	mentions := func(kind string) sessionWrite {
+		return lock(GraphSourceLockInputs{TupleFromKinds: []string{"issue", "issue"}, TupleFromIDs: []string{"LOCKSRC-1", "LOCKSRC-1"},
+			TupleKinds: []string{"mentions", "mentions"}, TupleToKinds: []string{kind, kind}, TupleToIDs: both})
+	}
+	comments, results := mentions("comment"), mentions("result")
+	messages := lock(GraphSourceLockInputs{NodeKinds: []string{"message", "message"}, NodeIDs: both, NodeProjects: make([]*string, 2)})
 	takesOther := func(t *testing.T, table, first string, write sessionWrite) bool {
 		t.Helper()
 		other := earlier
@@ -140,16 +141,12 @@ func TestGraphSourceLocksTakeEveryKindInOneOrder(t *testing.T) {
 		row("agent_sessions", held), row("artifacts", held), row("asks", held), row("comments", held), row("comments", second),
 		row("check_results", held), row("handoffs", held), row("messages", held), row("graph_nodes", held),
 	}
-	id := uuid.MustParse(held)
 	inputs := GraphSourceLockInputs{
-		NodeKinds: []string{"component", "session", "session"}, NodeIDs: []string{"EVERY/" + held, held, "0-absent"}, NodeProjects: []*string{nil, nil, nil},
-		TupleFromKinds: []string{"issue"}, TupleFromIDs: []string{"EVERY-1"}, TupleKinds: []string{"mentions"},
-		TupleToKinds: []string{"comment"}, TupleToIDs: []string{second},
-		RefFromKinds: []string{"ask"}, RefFromIDs: []string{held}, RefToKinds: []string{"result"}, RefToIDs: []string{held},
-		DocumentIDs: []uuid.UUID{id}, DocumentToKinds: []string{"handoff"}, DocumentToIDs: []string{held},
-		AskIDs: []uuid.UUID{id}, AskToKinds: []string{""}, AskToIDs: []string{""},
-		CommentIDs: []uuid.UUID{id}, CommentToKinds: []string{"issue"}, CommentToIDs: []string{held},
-		MessageIDs: []uuid.UUID{id}, MessageToKinds: []string{""}, MessageToIDs: []string{""},
+		NodeKinds:      []string{"component", "session", "session", "message", "ask", "result", "artifact", "handoff", "comment"},
+		NodeIDs:        []string{"EVERY/" + held, held, "0-absent", held, held, held, held, held, held},
+		NodeProjects:   make([]*string, 9),
+		TupleFromKinds: []string{"issue", "issue"}, TupleFromIDs: []string{"EVERY-1", "EVERY-1"}, TupleKinds: []string{"mentions", "mentions"},
+		TupleToKinds: []string{"comment", "issue"}, TupleToIDs: []string{second, held},
 	}
 	requireTaken := func(when string, of source, want bool) {
 		t.Helper()
@@ -204,7 +201,6 @@ func TestGraphSourceLocksTouchOnlyTheTablesThatTheirInputsName(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
 	const id = "97000000-0000-4000-8000-000000000021"
-	ids := []uuid.UUID{uuid.MustParse(id)}
 	node := func(kind, id string) GraphSourceLockInputs {
 		return GraphSourceLockInputs{NodeKinds: []string{kind}, NodeIDs: []string{id}, NodeProjects: []*string{nil}}
 	}
@@ -233,13 +229,7 @@ func TestGraphSourceLocksTouchOnlyTheTablesThatTheirInputsName(t *testing.T) {
 		{"a value of an issue", tuple("issue", "value", "live"), []string{"graph_nodes"}},
 		{"a tuple to a component, whose project is fixed", tuple("issue", "component", "NAMED/"+id), []string{"graph_nodes"}},
 		{"a tuple to a handoff, which moves with its issue", tuple("issue", "handoff", id), []string{"graph_nodes", "handoffs"}},
-		{"a reference to a handoff", GraphSourceLockInputs{
-			RefFromKinds: []string{"issue"}, RefFromIDs: []string{"NAMED-1"}, RefToKinds: []string{"handoff"}, RefToIDs: []string{id},
-		}, []string{"graph_nodes", "handoffs"}},
-		{"a document with no reference", GraphSourceLockInputs{DocumentIDs: ids, DocumentToKinds: []string{""}, DocumentToIDs: []string{""}}, []string{"artifacts"}},
-		{"an ask with no reference", GraphSourceLockInputs{AskIDs: ids, AskToKinds: []string{""}, AskToIDs: []string{""}}, []string{"asks"}},
-		{"a comment with no reference", GraphSourceLockInputs{CommentIDs: ids, CommentToKinds: []string{""}, CommentToIDs: []string{""}}, []string{"comments"}},
-		{"a message with a result", GraphSourceLockInputs{MessageIDs: ids, MessageToKinds: []string{"result"}, MessageToIDs: []string{id}}, []string{"check_results", "graph_nodes", "messages"}},
+		{"a tuple to a result", tuple("issue", "result", id), []string{"check_results", "graph_nodes"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			tx, _ := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})

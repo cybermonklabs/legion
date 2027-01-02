@@ -548,6 +548,9 @@ func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record
 			// (applyTaskLifecycle), in the same transaction and before the handlers.
 			key, seq := recorded.Key, entry.seq
 			handlers = append([]intake.Handler{taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) error {
+				if err := store.LockAdmission(ctx, tx); err != nil {
+					return err
+				}
 				_, err := w.records.ResumeOwnStop(ctx, tx, key, own, seq)
 				return err
 			})}, w.handlers...)

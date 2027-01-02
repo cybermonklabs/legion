@@ -40,10 +40,9 @@ var priorityMembersKeepingFunctions = []string{
 	"priority_tuples_priority_members_recompute()",
 }
 
-const (
-	keepingFunctionSearchPath = "search_path=pg_catalog, public, pg_temp"
-	stampPlans                = "plan_cache_mode=force_generic_plan"
-)
+const keepingFunctionSearchPath = "search_path=pg_catalog, public, pg_temp"
+
+var stampPlans = []string{"plan_cache_mode=force_generic_plan", "enable_seqscan=off"}
 
 var plpgsqlNoise = regexp.MustCompile(`(?s)--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'`)
 
@@ -185,7 +184,7 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 			if !f.definer {
 				t.Errorf("%s runs as its invoker, want security definer: a writer's row security would hide issues from it", f.signature)
 			}
-			if config := slices.DeleteFunc(slices.Clone(f.config), func(setting string) bool { return setting == stampPlans }); !slices.Equal(config, []string{keepingFunctionSearchPath}) {
+			if config := slices.DeleteFunc(slices.Clone(f.config), func(setting string) bool { return slices.Contains(stampPlans, setting) }); !slices.Equal(config, []string{keepingFunctionSearchPath}) {
 				t.Errorf("%s sets %q, want [%s], and at most %s beside it", f.signature, f.config, keepingFunctionSearchPath, stampPlans)
 			}
 			if f.publicExecute {

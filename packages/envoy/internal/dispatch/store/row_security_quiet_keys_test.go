@@ -25,33 +25,23 @@ var propagatedKeyRuns = map[string]string{
 	"artifacts_scope_marks":                 comparesItsColumns,
 	"asks_scope_marks":                      comparesItsColumns,
 	"backlink_mark_artifacts":               comparesItsColumns,
-	"backlink_mark_ask_block_refs":          comparesItsColumns,
 	"backlink_mark_ask_blocks":              comparesItsColumns,
-	"backlink_mark_block_refs":              comparesItsColumns,
-	"backlink_mark_comment_block_refs":      comparesItsColumns,
 	"backlink_mark_comment_blocks":          comparesItsColumns,
 	"backlink_mark_document_blocks":         comparesItsColumns,
 	"backlink_mark_links":                   getsNoRow,
 	"backlink_mark_message_block_refs":      comparesItsColumns,
 	"backlink_mark_message_blocks":          comparesItsColumns,
 	"backlink_mark_pending":                 getsNoRow,
-	"backlink_mark_refs":                    comparesItsColumns,
 	"comment_list_marks_guard":              keepsTheMark,
 	"comment_side_table_watermark":          comparesItsColumns,
 	"comment_watermarks_guard":              keepsTheMark,
 	"comments_scope_marks":                  comparesItsColumns,
 	"comments_watermark":                    comparesItsColumns,
-	"delivery_run_jobs_changed":             comparesItsColumns,
-	"delivery_runs_changed":                 comparesItsColumns,
 	"issue_facts_changed":                   comparesItsColumns,
 	"issue_filings_changed":                 comparesItsColumns,
-	"maintain_pull_request_item_claims":     getsNoRow,
 	"meaning_vectors_embedding_clear_stmt":  comparesItsColumns,
-	"merge_window_notify":                   comparesItsColumns,
 	"messages_scope_marks":                  comparesItsColumns,
 	"note_search_items_unwritten":           "asks PostgreSQL whether the change gave an index an entry, finds that it gave none, and writes nothing",
-	"pull_request_former_heads_item_heads":  comparesItsColumns,
-	"pull_request_item_claim_marks_notify":  getsNoRow,
 	"search_coverage_count_embeddings":      comparesItsColumns,
 	"search_items_word_counts_after_update": comparesItsColumns,
 	"search_upkeep_embedding_rows":          comparesItsColumns,
@@ -93,8 +83,12 @@ end $$`)
 	changeRow(t, database, `create table planted_rows (id int);
 create function planted_work() returns trigger language plpgsql as $$ begin insert into planted_rows values (1); perform pg_notify('planted_channel', ''); return null; end $$;
 create trigger planted_work after update on comments for each row execute function planted_work()`)
+	var comments int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from comments`).Scan(&comments); err != nil {
+		t.Fatal(err)
+	}
 	planted := workOfFirstKeys(t, database, map[string]string{"comments": columns["comments"]})
-	if !slices.Contains(planted.ran, "planted_work") || !slices.Equal(planted.written, []string{"comments: planted_rows 1/0/0"}) || !slices.Equal(planted.notified, []string{"planted_channel"}) {
+	if !slices.Contains(planted.ran, "planted_work") || !slices.Equal(planted.written, []string{fmt.Sprintf("comments: planted_rows %d/0/0", comments)}) || !slices.Equal(planted.notified, []string{"planted_channel"}) {
 		t.Errorf("control: a trigger that writes a row and sends a notification is found as %+v", planted)
 	}
 }

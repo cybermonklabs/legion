@@ -38,14 +38,18 @@ func (l repositoryLink) names(seen bool) string {
 		where exists (select from ` + l.rows + l.where(l.repository+" = walked.repository", names) + ` offset 0)`
 }
 
-// everyNameOf selects each stored name of the repositories that links give, in lower case and without a .git suffix.
+// everyNameOf selects, in lower case and without a .git suffix, each name that links give a repository and each other name
+// that GitHub gave the same one: a row keeps the name that it was stored with.
 func everyNameOf(links []repositoryLink, seen bool) string {
 	return `
-			select distinct regexp_replace(stored.name, '\.git$', '') from public.pull_request_repository_names(array(
-				select distinct regexp_replace(given.repository, '\.git$', '') from (` +
+			select distinct regexp_replace(coalesce(known.name, given.name), '\.git$', '') from (
+				select distinct regexp_replace(repository, '\.git$', '') as name from (` +
 		armsOf(links, func(l repositoryLink) string { return l.names(seen) }) + `
-				) given (repository)
-			)) stored`
+				) linked (repository)
+			) given left join lateral (
+				select other.name from repository_identities asked join repository_identities other on other.repository_id = asked.repository_id
+				where asked.name = given.name
+			) known on true`
 }
 
 func repositoriesOfHidden(selected string) string {
@@ -54,6 +58,7 @@ func repositoriesOfHidden(selected string) string {
 			select array(select naming_project.key from public.projects naming_project
 				where not exists (select from unnest((select public.dispatch_viewer_projects())::text[]) seen (key) where seen.key = naming_project.key)
 				order by naming_project.key) as keys
+		), repository_identities as materialized (` + RepositoryIdentitiesSQLForNobody + `
 		)` + selected
 }
 

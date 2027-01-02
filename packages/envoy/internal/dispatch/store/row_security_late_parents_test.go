@@ -94,7 +94,7 @@ var judgedEdges = []judgedEdge{
 	},
 	{
 		children: []string{"comment_fallback_copies", "going_request_posts", "kept_delivery_expiries", "message_send_request_keys",
-			"search_text_versions", "user_agent_thread_dismissed"},
+			"search_text_versions", "user_agent_comment_thread_dismissed", "user_agent_thread_dismissed"},
 		parents: []string{"comments", "messages"},
 		why:     "a copy, a post of a Going request, an expiry, a request key, a version and a dismissal name a comment or a message that the server has stored",
 	},
@@ -126,7 +126,7 @@ var judgedEdges = []judgedEdge{
 		why:      "nothing writes a node of a result, a component or a handoff",
 	},
 	{
-		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples", "message_block_refs", "refs", "workflow_tuples"},
+		children: []string{"graph_nodes", "graph_tuples", "message_block_refs", "workflow_tuples"},
 		parents:  []string{"projects"},
 		on:       "kind = 'project'",
 		why:      "nothing writes a node of a project, and no reference or tuple can name one",
@@ -144,20 +144,26 @@ var judgedEdges = []judgedEdge{
 		why:      "a token can name a project that Dispatch gets later, and the item that the tuple speaks of shows its writer then too",
 	},
 	{
-		children: []string{"graph_tuples", "refs"},
-		parents:  []string{"artifacts", "asks", "check_results", "comments", "components", "graph_nodes", "handoffs", "issues", "messages"},
+		children: []string{"graph_tuples"},
+		parents:  []string{"issues"},
+		on:       "t.to_kind = 'priority'",
+		why:      "the link of an issue to a priority is the copy of one in priority_tuples, whose writer stores or reads the issue first",
+	},
+	{
+		children: []string{"graph_tuples"},
+		parents:  []string{"graph_nodes"},
 		on:       "t.from_id",
 		why: "the server reads or writes the source of a link before the link: only the tuples of a delivery do not look for a comment's node, which the " +
 			"transaction of the comment wrote. A session without a node gives a tuple the keys that the node takes",
 	},
 	{
-		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_tuples", "message_block_refs", "refs", "workflow_tuples"},
+		children: []string{"graph_tuples", "message_block_refs", "workflow_tuples"},
 		parents:  []string{"asks", "check_results", "comments", "handoffs", "messages"},
 		on:       "t.to_id",
 		why:      "the server draws the id of such an item in the transaction that writes it, so nothing earlier can name it",
 	},
 	{
-		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_tuples", "message_block_refs", "refs"},
+		children: []string{"graph_tuples", "message_block_refs"},
 		parents:  []string{"graph_nodes"},
 		on:       "case t.to_kind",
 		why: "a link to an item takes its target from the item; of the nodes without an item, an interaction, a lens, a risk, a constraint, a requirement and a check " +
@@ -175,6 +181,27 @@ var judgedEdges = []judgedEdge{
 		parents:  []string{"issues", "priority_nodes", "workflow_nodes"},
 		why:      "a write reads the issue, and makes or reads each node, before it appends a tuple that names them",
 	},
+	{
+		children: []string{"pull_request_heads", "pull_request_items"},
+		parents:  []string{"issues"},
+		on:       "t.item_claim_issue_keys",
+		why:      "a claim names an issue that exists, and the insert of an issue settles the claims of each pull request that names it again",
+	},
+	{
+		children: []string{"merge_window_stack_lending"},
+		parents:  []string{"issues"},
+		why:      "the merge window names only an issue that it has read",
+	},
+	{
+		children: []string{"issues_never_appended"},
+		parents:  []string{"issues"},
+		why:      "a trigger on issues writes the row in the transaction that writes the issue",
+	},
+	{
+		children: []string{"workflow_run_reports"},
+		parents:  []string{"issues"},
+		why:      "the launch that the report belongs to names the same issue by a foreign key",
+	},
 }
 
 type foreignKey struct {
@@ -183,12 +210,14 @@ type foreignKey struct {
 }
 
 func (key foreignKey) holds(child string, edge RowSecurityParent) bool {
+	if key.Child != child || key.Parent != edge.Table {
+		return false
+	}
 	var joined []string
 	for _, term := range conjuncts(edge.On) {
 		joined = append(joined, joinedColumns(term, "t")...)
 	}
-	return key.Child == child && key.Parent == edge.Table &&
-		!slices.ContainsFunc(key.Joins, func(join string) bool { return !slices.Contains(joined, join) })
+	return !slices.ContainsFunc(key.Joins, func(join string) bool { return !slices.Contains(joined, join) })
 }
 
 // alwaysLate says that the parent's insert reaches every row that the edge joins. A LateWhen that only asks whether the
@@ -226,7 +255,6 @@ func TestALateParentsInsertReachesItsRowsAlone(t *testing.T) {
 		table.FixedKeys = ""
 		classes[name] = table
 	}
-	judgedEdges := slices.Concat(judgedEdges, judgedRepositoryEdges)
 	needed := make([][]string, len(judgedEdges))
 	unexplained := func() (found []string) {
 		for _, child := range activePropagationTables(classes) {
@@ -305,7 +333,7 @@ func TestARowThatNamesAParentInTextLocksItsName(t *testing.T) {
 // in both orders. The link takes the item's project.
 func TestALinkAndTheItemThatItNamesMeetWhileTheItemIsStored(t *testing.T) {
 	t.Parallel()
-	const link = `insert into refs (from_kind, from_id, to_kind, to_id) values ('issue', 'KEYCASE-1', $1, $2)`
+	const link = `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind) select id, 'b', 'message/' || id || '#b', $1, $2, 'link' from messages`
 	for _, item := range []struct{ table, kind, id, insert string }{
 		{"issues", "issue", "KEYCASE-9", `insert into issues (key, project_key, number, title, rank, created_by) values ('KEYCASE-9', 'SEEDB', 9, 'late', 'V', '{"kind":"user","id":"dave"}')`},
 		{"artifacts", "artifact", "KEYCASE-2/late", `insert into artifacts (issue_key, project_key, slug, name, kind, created_by) values ('KEYCASE-2', 'SEEDB', 'late', 'late.md', 'doc', '{"kind":"user","id":"dave"}')`},
@@ -320,6 +348,7 @@ func TestALinkAndTheItemThatItNamesMeetWhileTheItemIsStored(t *testing.T) {
 					seedContentProjects(t, database)
 					changeRow(t, database, `insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values ('SEEDB', 'acme/widgets', 'main', 1, '{"kind":"user","id":"dave"}')`)
 					changeRow(t, database, `insert into architecture_snapshots (id, project_key, commit, files) values (900, 'SEEDB', 'c1', '{}')`)
+					changeRow(t, database, `insert into messages (issue_key, author, body) values ('KEYCASE-1', '{"kind":"user","id":"dave"}', 'names an item')`)
 					if control {
 						changeRow(t, database, fmt.Sprintf(`drop trigger %[1]s_value_lock on %[1]s`, item.table))
 					}
@@ -349,7 +378,7 @@ func TestALinkAndTheItemThatItNamesMeetWhileTheItemIsStored(t *testing.T) {
 					if err := second.Commit(ctx); err != nil {
 						t.Fatal(err)
 					}
-					targets := rowsAsStored(t, database, `select unnest(target_project_keys) from refs where to_id = '`+item.id+`'`)
+					targets := rowsAsStored(t, database, `select unnest(target_project_keys) from message_block_refs where to_id = '`+item.id+`'`)
 					if takes := slices.Contains(targets, "SEEDB"); takes == control {
 						t.Errorf("the link targets %q, want the item's project: %t", targets, !control)
 					}
@@ -357,4 +386,17 @@ func TestALinkAndTheItemThatItNamesMeetWhileTheItemIsStored(t *testing.T) {
 			}
 		}
 	}
+}
+
+func rowsAsStored(t *testing.T, database *Store, query string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), query)
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	read, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return read
 }

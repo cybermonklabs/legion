@@ -825,9 +825,6 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if stored == nil || cut != nil && !holdsRenderingUnder(schema, *stored, stamp, declared, digest, *cut) {
 		return excerptReadMismatch, nil
 	}
-	if err := refs.LockReferenceTargets(ctx, tx, document.FromID); err != nil {
-		return excerptRecorded, err
-	}
 	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {
 		return excerptRecorded, err
 	}

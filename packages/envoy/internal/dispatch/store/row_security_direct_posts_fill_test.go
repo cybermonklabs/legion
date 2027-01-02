@@ -77,9 +77,8 @@ func TestNoPostIsFilledWhileItsMessageWaits(t *testing.T) {
 
 var tableReadByStamp = regexp.MustCompile(`(?:from|join) public\.(\w+)`)
 
-// readForNoKeys are the tables of which a stamp reads what their rows say and none of their keys: a commit's place on a
-// branch, a repository's default branch, the pull requests whose head a commit is, a run's commit and the issue of a plan's task.
-var readForNoKeys = []string{"branch_commits", "ci_workflow_runs", "delivery_runs", "merge_window_repositories", "pull_request_former_heads", "pull_request_heads", "workflow_tuples"}
+// readForNoKeys are the tables of which a stamp reads what their rows say and none of their keys: the issue of a plan's task.
+var readForNoKeys = []string{"workflow_tuples"}
 
 // TestAStepPutAsideHoldsEachTableWhoseStampReadsIt: such a stamp gives a row no keys while the table that it reads has none.
 func TestAStepPutAsideHoldsEachTableWhoseStampReadsIt(t *testing.T) {

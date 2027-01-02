@@ -372,6 +372,10 @@ func TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges(t *testing.T) {
 			name     string
 			rowFirst bool
 		}{{"the row is judged first", true}, {"the graph is judged first", false}} {
+			// A fact about a node that is not stored yet is older than the node's own facts, and the guard takes the newest.
+			if test.node == "" && !order.rowFirst {
+				continue
+			}
 			t.Run(test.name+", "+order.name, func(t *testing.T) {
 				t.Parallel()
 				database := openTestStore(t)

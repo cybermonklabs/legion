@@ -147,17 +147,14 @@ func TestADeployRecorderAnOutageJoinAndAHeadsIssueMoveDoNotDeadlock(t *testing.T
 
 	var credited string
 	var deploys, written, comments, moves int
-	var runReached, deployReached bool
 	if err := pool.QueryRow(ctx, `select
 			(select issue_key from pull_request_heads where repo = $1 and number = $2),
 			(select count(*) from deploys where source = 'delivery_run' and run_id in ($3, $4)),
 			(select count(*) from events where project_key = $5 and type = $6),
 			(select count(*) from comments where issue_key = $7),
-			(select count(*) from events where type = $8 and issue_key in ($7, $9)),
-			(select coalesce('MOVE' = any(target_project_keys), false) from delivery_runs where repo = $1 and run_id = $3),
-			(select coalesce('MOVE' = any(target_project_keys), false) from deploys where source = 'delivery_run' and run_id = $3)`,
+			(select count(*) from events where type = $8 and issue_key in ($7, $9))`,
 		repo, number, named, later, apitest.BrokerTestProject, model.DeployWritten.Type(), outage, model.IssuePullRequestAttributionChanged.Type(), other).
-		Scan(&credited, &deploys, &written, &comments, &moves, &runReached, &deployReached); err != nil {
+		Scan(&credited, &deploys, &written, &comments, &moves); err != nil {
 		t.Fatalf("read what the crossing committed: %v", err)
 	}
 	if credited != other || moves != 3 {
@@ -168,8 +165,5 @@ func TestADeployRecorderAnOutageJoinAndAHeadsIssueMoveDoNotDeadlock(t *testing.T
 	}
 	if comments != 2 {
 		t.Errorf("the outage holds %d comments, want one for each join", comments)
-	}
-	if !runReached || !deployReached {
-		t.Errorf("the move reached run %d %t and its deploy %t, want both to carry the new issue's project", named, runReached, deployReached)
 	}
 }

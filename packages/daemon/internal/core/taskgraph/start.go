@@ -90,6 +90,10 @@ type StartWorker struct {
 	HoldsSession bool
 	// InPodRound says that an open update round replaces the worker's pod.
 	InPodRound bool
+	// Generation numbers the worker's last process.
+	Generation uint64
+	// KeyRegistered says that the broker confirmed the key of the live process.
+	KeyRegistered bool
 }
 
 // DispatchLaunch is the same launch as Dispatch records it.
@@ -99,6 +103,8 @@ type DispatchLaunch struct {
 	Open    bool
 	// ReportRoute says that the agent reports to Dispatch itself.
 	ReportRoute bool
+	// KeyBound says that only the process with the key that Dispatch bound may serve the launch.
+	KeyBound bool
 }
 
 // SessionFit says if the worker's session can serve the role and the model of the task.
@@ -139,6 +145,10 @@ type StartFacts struct {
 	// next one would.
 	RunsByCommand   bool
 	StartsByCommand bool
+	// RunsWithKey says that Dispatch knows the living process by a key that the daemon registers for its pod,
+	// StartsWithKey that it would know the next one so.
+	RunsWithKey   bool
+	StartsWithKey bool
 	// StartsForMessage says that a worker of this role starts for a message that belongs to no launch.
 	StartsForMessage bool
 	// AwaitsPod says that the issue's present pod already refused this start for want of its slot.
@@ -263,6 +273,8 @@ const (
 	// MissingSession waits until the worker and the launch name one session.
 	MissingSession
 	MissingRegistration
+	// MissingKey waits until the broker confirms the key of the live process.
+	MissingKey
 	MissingOpenPull
 	MissingFormerEnd
 	MissingSlot
@@ -301,6 +313,10 @@ type StartStep struct {
 	NoticeOnly bool
 	// Unbound says that Dispatch holds a session for a launch whose process is not recorded.
 	Unbound bool
+	// Keyed says that the launch is confirmed for the key of the live process, SessionUntold that the session
+	// which the start resumes is told only with the key of its new process.
+	Keyed         bool
+	SessionUntold bool
 }
 
 func startWaits(missing Missing) StartStep { return StartStep{Do: StartWaits, Missing: missing} }
@@ -325,7 +341,7 @@ func NextStart(f StartFacts) StartStep {
 	case byCommand && f.Message == MessageRelaunch:
 		return StartStep{Do: DropMessage}
 	case w.State == WorkerInTurn:
-		return startWaits(MissingTurnEnd)
+		return inTurn(f)
 	case f.AwaitsPod:
 		return startWaits(MissingPodRound)
 	case f.PodPlaceOnly:
@@ -358,6 +374,24 @@ func NextStart(f StartFacts) StartStep {
 		return startWaits(MissingOpenPull)
 	}
 	return way
+}
+
+// inTurn is the step for a worker in its turn. A worker that reads its tasks by command takes a launch of its own
+// issue that is bound to nothing yet as a free worker does, where its process and its session can stay as they
+// are. Every other step waits for the end of the turn.
+func inTurn(f StartFacts) StartStep {
+	l := f.Launch
+	unbound := l.Session == "" && l.Generation == 0 && !l.Process && !l.Prepared
+	if f.Worker.Process == ProcessRuns && f.RunsByCommand && !f.Outside && f.Message == MessageNone && unbound {
+		f.Worker.State = WorkerFree
+		step := NextStart(f)
+		switch {
+		case step.Do == ReadPlace, step.Do == ReadImportedPull, step.Do == ReadSessionFit,
+			step.Do == ConfirmLaunch && step.Way == AttachProcess, step.Do == AttachProcess:
+			return step
+		}
+	}
+	return startWaits(MissingTurnEnd)
 }
 
 // afterFailure says what a failed start of a process waits for, or how its launch ends.
@@ -480,7 +514,7 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 	dispatchOnly := !f.Outside && f.Dispatch.Session != "" && f.Dispatch.Open && l.Session == "" && l.Generation == 0 &&
 		!l.Process && !l.Prepared && !l.Ended
 	resume := !f.Outside && w.State == WorkerQueued && w.Process == ProcessNone && !l.Prepared && l.Generation == 0 &&
-		!l.Process && held != "" && (l.Session == held || dispatchOnly) && w.HoldsSession
+		!l.Process && held != "" && (l.Session == held || dispatchOnly) && w.HoldsSession && !f.Dispatch.KeyBound
 	if held != "" && !resume && !(attach && w.Session == held) {
 		if dispatchOnly && endedQueued && w.HoldsSession {
 			return StartStep{Do: RecordProcess}
@@ -494,6 +528,14 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 	if (step.Notice || step.NoticeOnly) && replace != "" {
 		return startWaits(MissingMessageEnd)
 	}
+	boundSession := f.Dispatch.ReportRoute && f.Dispatch.Session == w.Session
+	keyed := attach && (f.Dispatch.KeyBound || f.RunsWithKey && !boundSession)
+	switch {
+	case keyed && (l.Generation != 0 && l.Generation != w.Generation || l.Process && !w.OwnsLaunch):
+		return waits
+	case keyed && !w.KeyRegistered:
+		return startWaits(MissingKey)
+	}
 	awaits := l.Generation != 0 || replace == "" && !restart && runs
 	if !attach && !resume && awaits && f.Dispatch.ReportRoute {
 		return startWaits(MissingRegistration)
@@ -501,11 +543,11 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 	step.ByCommand = f.StartsByCommand
 	switch {
 	case attach:
-		step.Do, step.ByCommand = AttachProcess, f.RunsByCommand
+		step.Do, step.ByCommand, step.Keyed = AttachProcess, f.RunsByCommand, keyed
 	case awaits:
 		step.Do, step.ByCommand = AwaitSession, f.RunsByCommand
 	case resume:
-		step.Do = ResumeSession
+		step.Do, step.SessionUntold = ResumeSession, f.StartsWithKey && f.Dispatch.Session == ""
 	case replace != "":
 		step.Do, step.Reason = ReplaceSession, replace
 	case restart:

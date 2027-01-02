@@ -87,13 +87,13 @@ func eventPolicy(rule string) string {
 
 func openRepositoriesBesideAside(t *testing.T) *Store {
 	t.Helper()
-	database := openRepositories(t)
+	database := openRepositoriesOfEachLink(t)
 	changeRow(t, database, `insert into projects (key, name, default_assignee, owner, visibility) values ('ASIDE', 'Aside', 'carol', 'carol', 'private')`)
 	return database
 }
 
-// TestAnEventIsReadWithTheRowThatItCopies holds that an event which copies a deploy, a pull request or a lending is read by
-// whoever reads that row and the event's own project.
+// TestAnEventIsReadWithTheRowThatItCopies holds that an event which copies a pull request or a lending is read by whoever
+// reads that row and the event's own project.
 func TestAnEventIsReadWithTheRowThatItCopies(t *testing.T) {
 	t.Parallel()
 	database := openRepositoriesBesideAside(t)
@@ -121,6 +121,10 @@ func TestAnEventIsReadWithTheRowThatItCopies(t *testing.T) {
 	requireRepositoryRows(t, database, limitedOutsider, "without the source rule", former, copiedEvents, eachCopy("claimed", "closed", "opened", "unread")...)
 	requireRepositoryRows(t, database, openOutsider, "with neither the source rule nor the targets of the row", unfillCopiedEvents+"; "+former,
 		copiedEvents, eachCopy("claimed", "closed", "hidden", "opened", "unread")...)
+	column := func(name string) string { return pgx.Identifier{name}.Sanitize() }
+	events := RowSecurityClasses["events"]
+	inPlace := eventPolicy(rowSecurityTargetPredicate(events, column, requestRowViewer) + " and " + sourceRulePredicate(events, column, requestRowViewer))
+	requireRepositoryRows(t, database, openOutsider, "with the source rule in place of the project's", inPlace, copiedEvents, eachCopy("claimed", "elsewhere", "opened")...)
 	requireRepositoryRows(t, database, openOutsider, "while no project is private", `update projects set visibility = 'public'`, copiedEvents,
 		eachCopyAndBatch("claimed", "closed", "elsewhere", "hidden", "opened", "unread")...)
 }
@@ -128,12 +132,11 @@ func TestAnEventIsReadWithTheRowThatItCopies(t *testing.T) {
 func TestTheSourceRuleIsAddedToTheRuleOfEveryEvent(t *testing.T) {
 	t.Parallel()
 	former, rule := copiedEventRule(t, contentFinalRegistry(), requestRowViewer), copiedEventRule(t, RowSecurityClasses, requestRowViewer)
-	const types = `"type" in ('merge_window.stack_lending_changed', 'deploy.written', 'deploy.recorded', ` +
-		`'issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed')`
+	const types = `"type" in ('merge_window.stack_lending_changed', 'issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed')`
 	if added, found := strings.CutPrefix(rule, former+" and case when "+types+" then "); !found || !strings.HasSuffix(added, " else true end") {
-		t.Errorf("the rule of an event is\n\t%s\nwant the former rule\n\t%s\nand the source rule for six types", rule, former)
+		t.Errorf("the rule of an event is\n\t%s\nwant the former rule\n\t%s\nand the source rule for four types", rule, former)
 	}
-	for _, table := range []string{"deploys", "events", "merge_window_stack_lending", "pull_request_heads"} {
+	for _, table := range []string{"events", "merge_window_stack_lending", "pull_request_heads"} {
 		for name, missing := range map[string]func(*RowSecurityViewer){
 			"closed":       func(viewer *RowSecurityViewer) { viewer.ClosedRepositories = "" },
 			"hidden-named": func(viewer *RowSecurityViewer) { viewer.HiddenNamedRepositories = "" },
@@ -145,23 +148,6 @@ func TestTheSourceRuleIsAddedToTheRuleOfEveryEvent(t *testing.T) {
 			}
 		}
 	}
-}
-
-func TestTwoProjectsEventsOfOneDeployAreReadByTheirProjects(t *testing.T) {
-	t.Parallel()
-	database := openRepositories(t)
-	changeRow(t, database, `update issues set repo = 'acme/closed' where key = 'VISA-1'`)
-	changeRow(t, database, `insert into events (project_key, seq, type, actor, payload, notify)
-		select project, 1, 'deploy.written', '{"kind":"system","id":"test"}', jsonb_build_object('id', id, 'repo', repo), false
-		from deploys, unnest(array['VISA', 'HIDE']) opens(project) where repo = 'acme/closed'`)
-	const written = `select project_key from events where type = 'deploy.written' order by 1`
-	requireRepositoryRows(t, database, openOutsider, "as stored", "", written, "VISA")
-	requireRepositoryRows(t, database, openMember, "as stored", "", written, "HIDE", "VISA")
-
-	column := func(name string) string { return pgx.Identifier{name}.Sanitize() }
-	events := RowSecurityClasses["events"]
-	inPlace := eventPolicy(rowSecurityTargetPredicate(events, column, requestRowViewer) + " and " + sourceRulePredicate(events, column, requestRowViewer))
-	requireRepositoryRows(t, database, openOutsider, "with the source rule in place of the project's", inPlace, written, "HIDE", "VISA")
 }
 
 func TestALendingOfNoPullRequestTakesTheSourceRuleAlone(t *testing.T) {
@@ -192,12 +178,12 @@ func TestAnAnonymousViewerReadsACopiedEventOnlyWithBothKeys(t *testing.T) {
 	const rows = `(select name, type, '{"repo":"acme/free"}'::jsonb as payload, 'VISA' as subject_project, null::text as owner, null::text[] as parties,
 			targets::text[] as target_project_keys, false as target_owner_required, '{}'::text[] as target_parties, required as source_rule_required, unread as words_unread
 		from (values
-			('claimed', 'deploy.written', '{VISA}', false, false),
-			('hidden', 'deploy.written', '{HIDE}', false, false),
-			('null source rule', 'deploy.written', '{VISA}', null::boolean, false),
-			('null words', 'deploy.written', '{VISA}', false, null::boolean),
+			('claimed', 'issue.deployed', '{VISA}', false, false),
+			('hidden', 'issue.deployed', '{HIDE}', false, false),
+			('null source rule', 'issue.deployed', '{VISA}', null::boolean, false),
+			('null words', 'issue.deployed', '{VISA}', false, null::boolean),
 			('ordinary', 'issue.updated', '{}', null, null),
-			('source rule', 'deploy.written', '{VISA}', true, false)
+			('source rule', 'issue.deployed', '{VISA}', true, false)
 		) kept(name, type, targets, required, unread)) t`
 	rule, err := RowSecurityPredicate(RowSecurityClasses, "events", "t", viewer)
 	if err != nil {
