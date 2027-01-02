@@ -29,7 +29,7 @@ type timelineOutsideWrites struct {
 	Title     *string   `json:"title" required:"true" description:"The session's title; null where Dispatch holds none or the reader may not see the session."`
 	From      time.Time `json:"from" description:"The span's first write."`
 	To        time.Time `json:"to" description:"The span's last write; equal to from for a single write."`
-	Writes    int       `json:"writes"`
+	Writes    int       `json:"writes" description:"The span's writes; the events that one request appends are one write."`
 }
 
 type timelineFoldedOutsideWrites struct {
@@ -43,14 +43,11 @@ type timelineOutsideWrite struct {
 	at                    time.Time
 }
 
-// Derived events, Legion's own records and the controller's feed are no session's write; a
-// delivery receipt tells what became of another's post.
-var timelineNoWriteTypes = append([]string{"comment.anchor_refreshed", model.StepRecordedEventType,
-	model.PlanRecordedEventType, model.CheckInReminded, model.ControllerFeedEventType}, contracts.DispatchReceiptEventTypes()...)
-
-// An event that names a second issue is left out where the reader does not see that issue's
+// A write that names a second issue is left out where the reader does not see that issue's
 // project, as the issue's event log leaves it out.
-var timelineSecondIssueTypes = append(contracts.DispatchChildEventTypes(), "result.recorded", "result.retracted")
+var timelineSecondIssueTypes = slices.DeleteFunc(slices.Clone(timelineWriteTypes), func(kind string) bool {
+	return contracts.DispatchSecondIssueField(kind) == ""
+})
 
 // The read starts from each pair of an issue and a session that wrote on it (issue_sessions), so
 // it reads the events of the pairs it keeps and no other session's, through the index
@@ -94,9 +91,6 @@ func readTimelineOutsideWrites(ctx context.Context, q store.Queryer, keys, visib
 	var kind, source string
 	var actor []byte
 	if _, err := pgx.ForEachRow(rows, []any{&write.issue, &write.session, &write.at, &write.title, &kind, &source, &actor}, func() error {
-		if _, legions := legion.ParseSessionTitle(write.title); legions {
-			return nil
-		}
 		if hides && actor != nil {
 			var named model.Actor
 			if err := json.Unmarshal(actor, &named); err != nil {
@@ -105,6 +99,11 @@ func readTimelineOutsideWrites(ctx context.Context, q store.Queryer, keys, visib
 			if core.EventActorHidden(kind, named, source, viewer) {
 				return nil
 			}
+		}
+		// An event's created_at is its transaction's now(): the events of one write come together here.
+		if last := len(writes) - 1; last >= 0 && writes[last].issue == write.issue && writes[last].session == write.session &&
+			writes[last].at.Equal(write.at) {
+			return nil
 		}
 		writes = append(writes, write)
 		return nil
@@ -137,6 +136,12 @@ func (answer *issueTimeline) readOutsideWrites(ctx context.Context, tx pgx.Tx, d
 	if err != nil || !complete {
 		return err
 	}
+	// A title shows a session as Legion's only to a reader who sees the session: another reader's
+	// event feed is the same whatever the title, and so is the timeline.
+	writes = slices.DeleteFunc(writes, func(write timelineOutsideWrite) bool {
+		_, legions := legion.ParseSessionTitle(write.title)
+		return legions && seen[write.session]
+	})
 	answer.setOutsideWrites(writes, seen)
 	return nil
 }

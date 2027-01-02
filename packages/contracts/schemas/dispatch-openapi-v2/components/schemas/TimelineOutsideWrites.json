@@ -22,6 +22,7 @@
       "type": "string"
     },
     "writes": {
+      "description": "The span's writes; the events that one request appends are one write.",
       "type": "integer"
     }
   },

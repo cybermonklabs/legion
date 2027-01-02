@@ -73,11 +73,13 @@ var IssueTimelineText = fmt.Sprintf(" include=timeline adds timeline: the issue'
 	"fails or runs out of the budget, such a child keeps its first %[3]d in plan order and signs_incomplete is true. "+
 	"outside_writes tells when sessions that Legion did not launch wrote to Dispatch on the issue or its documents: one "+
 	"session's writes on one issue join into one span while each comes less than %[7]g hours after the one before, and a "+
-	"span tells that the session wrote, not how long it worked. No span comes from a write of a person or any other actor that "+
+	"span tells that the session wrote, not how long it worked. The events that one request appends share its time and count "+
+	"as one write. No span comes from a write of a person or any other actor that "+
 	"is not a session, of Legion's daemon, or of a session that ran a run in this answer, holds a role of one of its issues or "+
-	"has a title in Legion's form, nor from a delivery receipt, an anchor refresh, a record that Legion writes of its steps and "+
-	"plans, an event that the issue's event log hides from this reader, or an event whose actor that log shows this reader as "+
-	"Dispatch. A span carries its session's title only where the reader "+
+	"has a title in Legion's form, nor from an event that Dispatch adds for a write after it or on another issue (an anchor "+
+	"refresh, a check of an ask block, a child's change told on its parent, a stop told on a descendant, a deploy told on its "+
+	"issues), a delivery receipt, a record that Legion writes of its own work, an event that the issue's event log hides "+
+	"from this reader, or an event whose actor that log shows this reader as Dispatch. A span carries its session's title only where the reader "+
 	"sees the session, and only there is a session left out by the form of its title: for another reader such a session has "+
 	"spans with a null title. The issue and each started child carry at most %[8]d spans, the newest, with omitted_outside_writes "+
 	"counting the older ones left out, and the other children's come only as folded_outside_writes, at most %[9]d, with "+

@@ -2,13 +2,43 @@ package issues
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+func TestEveryEventTypeIsOnceAWriteOrNone(t *testing.T) {
+	t.Parallel()
+	decided := map[string]int{}
+	for _, kind := range slices.Concat(timelineWriteTypes, timelineNoWriteTypes) {
+		decided[kind]++
+	}
+	var undecided, unknown, twice []string
+	for _, kind := range contracts.DispatchEventTypes {
+		if decided[kind] == 0 {
+			undecided = append(undecided, kind)
+		}
+	}
+	for kind, times := range decided {
+		if !slices.Contains(contracts.DispatchEventTypes, kind) {
+			unknown = append(unknown, kind)
+		}
+		if times > 1 {
+			twice = append(twice, kind)
+		}
+	}
+	slices.Sort(unknown)
+	slices.Sort(twice)
+	if len(undecided)+len(unknown)+len(twice) != 0 {
+		t.Errorf("event types neither a write nor none: %q; not types Dispatch writes: %q; in both lists or twice in one: %q",
+			undecided, unknown, twice)
+	}
+}
 
 func outsideSpanWords(spans []timelineOutsideWrites) string {
 	var parts []string

@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/multitracer"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -161,13 +162,13 @@ func TestIssueTimelineOutsideWritesShowNoHiddenIssuesWritesAndNoHiddenSessionsTi
 		hidden = append(hidden, key)
 	}
 	start := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour).Truncate(time.Second)
-	secret, crossing, announcer := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	secret, crossing, recorder := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	writeAsSession(t, tour, hidden[0], "comment.created", secret, "Private helper", start)
 	writeAsSession(t, tour, hidden[1], "comment.created", secret, "", start.Add(time.Minute))
 	writeAsSession(t, tour, hidden[0], "comment.created", crossing, "Crossing helper", start.Add(2*time.Minute))
 	writeAsSession(t, tour, root.Key, "comment.created", crossing, "", start.Add(3*time.Minute))
-	apitest.InsertEventRow(t, tour.Database, root.Key, "child.added", `{"kind":"session","id":"`+announcer+`"}`,
-		`{"child_key":"`+hidden[0]+`"}`, start.Add(4*time.Minute))
+	apitest.InsertEventRow(t, tour.Database, root.Key, "result.recorded", `{"kind":"session","id":"`+recorder+`"}`,
+		`{"issue":"`+hidden[0]+`"}`, start.Add(4*time.Minute))
 
 	read := func(reader string) (timelineOutsideAnswer, string) {
 		t.Helper()
@@ -176,9 +177,9 @@ func TestIssueTimelineOutsideWritesShowNoHiddenIssuesWritesAndNoHiddenSessionsTi
 	}
 	control, _ := read("alice")
 	if got := control.child(t, hidden[0]); len(got) != 2 || len(control.FoldedOutsideWrites) != 1 || len(control.OutsideWrites) != 2 ||
-		control.OutsideWrites[0].Title == nil || *control.OutsideWrites[0].Title != "Crossing helper" || control.OutsideWrites[1].Session != announcer {
+		control.OutsideWrites[0].Title == nil || *control.OutsideWrites[0].Title != "Crossing helper" || control.OutsideWrites[1].Session != recorder {
 		t.Fatalf("control: alice reads the started private child's spans %+v, folded spans %+v and the issue's spans %+v, "+
-			"want two, one, and the crossing session's span with its title and the span of the session that added the private child",
+			"want two, one, and the crossing session's span with its title and the span of the session that recorded the private child's result",
 			got, control.FoldedOutsideWrites, control.OutsideWrites)
 	}
 	answer, body := read("bob")
@@ -189,11 +190,11 @@ func TestIssueTimelineOutsideWritesShowNoHiddenIssuesWritesAndNoHiddenSessionsTi
 			len(answer.ChildIssues), answer.FoldedOutsideWrites, answer.SignsIncomplete, strings.Contains(body, secret))
 	}
 	if got := answer.OutsideWrites; len(got) != 1 || got[0].Session != crossing || got[0].Title != nil || strings.Contains(body, "Crossing helper") ||
-		strings.Contains(body, announcer) {
-		t.Errorf("bob reads the issue's spans %+v, the crossing session's title in the answer: %t, and the session that added the "+
-			"private child: %t; want the crossing session's span on the issue he sees, without the title of a session he does not "+
+		strings.Contains(body, recorder) {
+		t.Errorf("bob reads the issue's spans %+v, the crossing session's title in the answer: %t, and the session that recorded the "+
+			"private child's result: %t; want the crossing session's span on the issue he sees, without the title of a session he does not "+
 			"see, and no span of an event that names a child he does not see", got, strings.Contains(body, "Crossing helper"),
-			strings.Contains(body, announcer))
+			strings.Contains(body, recorder))
 	}
 }
 
@@ -285,6 +286,101 @@ func TestIssueTimelineOutsideWritesTakeNoWriteWhoseActorTheFeedShowsAsDispatch(t
 				}
 			}
 		})
+	}
+}
+
+// A title in Legion's form leaves its session out only for a reader who sees the session: to
+// another, whose issue feed is the same whatever the session's title, the timeline is the same too.
+func TestIssueTimelineOutsideWritesLeaveOutALegionTitledSessionOnlyWhereTheReaderSeesIt(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	root := tour.Issue(t)
+	private := tour.Project(t)
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, private)
+	hidden := apitest.CreateIssue(t, tour.Handler, map[string]string{"project": private, "title": "A private issue"}, "alice")
+	session := uuid.NewString()
+	at := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour)
+	writeAsSession(t, tour, hidden.Key, "comment.created", session, "Legion implementer · "+hidden.Key, at)
+	writeAsSession(t, tour, root.Key, "comment.created", session, "", at.Add(time.Minute))
+	read := func(reader string) (string, string) {
+		t.Helper()
+		answer := timelineOf[timelineOutsideAnswer](t, apitest.WantStatus(t, "read the timeline as "+reader,
+			tour.Serve(timelineRequest(t, root.Key, reader)), http.StatusOK))
+		feed := apitest.WantStatus(t, "read the issue's event feed as "+reader, apitest.DispatchRequest(t, tour.Handler,
+			http.MethodGet, "/api/v2/issues/"+root.Key+"/events", nil, reader), http.StatusOK).Body.String()
+		var spans []string
+		for _, span := range answer.OutsideWrites {
+			spans = append(spans, fmt.Sprintf("%s titled %t ×%d", span.Session, span.Title != nil, span.Writes))
+		}
+		return fmt.Sprintf("%q signs_incomplete %t", spans, answer.SignsIncomplete), feed
+	}
+	if got, _ := read("alice"); got != `[] signs_incomplete false` {
+		t.Errorf("alice, who sees the session, reads %s; want no span of a session with a title in Legion's form", got)
+	}
+	legion, legionFeed := read("bob")
+	apitest.SeedExec(t, tour.Database, "give the session an ordinary title", `update session_titles set title = $2 where session_id = $1`,
+		session, "An ordinary title")
+	ordinary, ordinaryFeed := read("bob")
+	want := fmt.Sprintf(`["%s titled false ×1"] signs_incomplete false`, session)
+	if !strings.Contains(legionFeed, session) || legionFeed != ordinaryFeed || legion != want || ordinary != want {
+		t.Errorf("bob's feed names the session: %t, and is the same under either title: %t; his timeline under the title in "+
+			"Legion's form is %s and under an ordinary one %s; want %s under both", strings.Contains(legionFeed, session),
+			legionFeed == ordinaryFeed, legion, ordinary, want)
+	}
+}
+
+// One edit of a document is one write, whatever events Dispatch adds to it: an edit that moves an
+// ask's anchor also writes an ask.anchor_refreshed as the editing session.
+func TestIssueTimelineOutsideWritesCountAnEditThatMovesAnAskOnce(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, apitest.AnchorEventSpec)
+	rig.Ask(t, "Is beta right?", "beta")
+	before := apitest.LastEventID(t, rig.Database)
+	apitest.WantStatus(t, "edit the anchored text as a session", apitest.SessionRequest(t, rig.Handler, http.MethodPost,
+		"/api/v2/artifacts/"+rig.Spec+"/edits", map[string]any{"actor": apitest.SessionActor(),
+			"ops": []map[string]string{{"op": "replace", "find": "beta", "with": "different"}}}), http.StatusOK)
+	var session string
+	var types []string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select min(actor->>'id'), array_agg(type order by id) from events
+		where issue_key = $1 and id > $2 and actor->>'kind' = 'session'`, rig.Key, before).Scan(&session, &types); err != nil {
+		t.Fatalf("read the edit's events: %v", err)
+	}
+	answer := timelineOf[timelineOutsideAnswer](t, apitest.WantStatus(t, "read the timeline", apitest.DispatchRequest(t, rig.Handler,
+		http.MethodGet, "/api/v2/issues/"+rig.Key+"?include=timeline", nil, "alice"), http.StatusOK))
+	var writes []int
+	for _, span := range answer.OutsideWrites {
+		if span.Session == session {
+			writes = append(writes, span.Writes)
+		}
+	}
+	if !slices.Contains(types, "ask.anchor_refreshed") || answer.SignsIncomplete || !slices.Equal(writes, []int{1}) {
+		t.Errorf("the edit wrote %q as the session %s; the timeline's spans of the session count %v writes (signs_incomplete %t); "+
+			"want an ask.anchor_refreshed among the events, and one span of 1 write", types, session, writes, answer.SignsIncomplete)
+	}
+}
+
+// The events of one transaction share its time and are one write: a reply that reopens a thread
+// appends comment.created and comment.reopened. An event that Dispatch adds for a write made on
+// another issue or in an earlier transaction is none, though it names the session.
+func TestIssueTimelineOutsideWritesCountOneWriteForATransactionAndNoneForAnEventDispatchAddsLater(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	root := tour.Issue(t)
+	session := uuid.NewString()
+	start := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour).Truncate(time.Second)
+	writeAsSession(t, tour, root.Key, "comment.created", session, "", start)
+	writeAsSession(t, tour, root.Key, "comment.reopened", session, "", start)
+	writeAsSession(t, tour, root.Key, contracts.DispatchChildStatus, session, "", start.Add(time.Minute))
+	writeAsSession(t, tour, root.Key, "block.invalid", session, "", start.Add(2*time.Minute))
+	writeAsSession(t, tour, root.Key, "issue.updated", session, "", start.Add(3*time.Minute))
+	answer := timelineOf[timelineOutsideAnswer](t, apitest.WantStatus(t, "read the timeline",
+		tour.Serve(timelineRequest(t, root.Key, "alice")), http.StatusOK))
+	var got []string
+	for _, span := range answer.OutsideWrites {
+		got = append(got, fmt.Sprintf("%s %s-%s ×%d", span.Session, span.From.Sub(start), span.To.Sub(start), span.Writes))
+	}
+	if want := session + " 0s-3m0s ×2"; len(got) != 1 || got[0] != want || answer.SignsIncomplete {
+		t.Errorf("outside writes %q (signs_incomplete %t), want %q: the reply and the issue update", got, answer.SignsIncomplete, want)
 	}
 }
 

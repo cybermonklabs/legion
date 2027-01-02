@@ -200,6 +200,8 @@ func TestTheIssueReadStatesEachTimelineBoundAndTheMemberThatMarksIt(t *testing.T
 		{"its omitted_runs counts the rest", "child_issues"},
 		{"come only as folded_agent_spans, at most 2000, with omitted_folded_agent_spans counting the older spans left out", "omitted_folded_agent_spans"},
 		{"one session's writes on one issue join into one span while each comes less than 2 hours after the one before", "outside_writes"},
+		{"The events that one request appends share its time and count as one write", "outside_writes"},
+		{"nor from an event that Dispatch adds for a write after it or on another issue", "outside_writes"},
 		{"or an event whose actor that log shows this reader as Dispatch", "outside_writes"},
 		{"The issue and each started child carry at most 200 spans, the newest, with omitted_outside_writes", "omitted_outside_writes"},
 		{"come only as folded_outside_writes, at most 2000, with omitted_folded_outside_writes counting the older ones left out", "omitted_folded_outside_writes"},
