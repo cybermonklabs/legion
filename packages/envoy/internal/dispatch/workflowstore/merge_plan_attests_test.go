@@ -312,6 +312,8 @@ func TestWhichJoinAttemptsMakeARecordedMergeWait(t *testing.T) {
 		name                     string
 		joinPull, otherPull      *report.ResultPullRequest
 		running, failed, empty   bool
+		retired, unconfirmed     bool
+		round, waiting, stale    bool
 		joinAt, acceptAt         *report.Placement
 		onlyNext                 bool
 		cancelled, deliveryReady bool
@@ -323,8 +325,13 @@ func TestWhichJoinAttemptsMakeARecordedMergeWait(t *testing.T) {
 		{name: "the gate skips a cancelled acceptance", joinPull: &pull, cancelled: true},
 		{name: "the join's delivery is already ready", joinPull: &pull, deliveryReady: true},
 		{name: "the join's pass does not stand", joinPull: &pull, failed: true},
+		{name: "the join's reported pass waits for its checks", joinPull: &pull, waiting: true, wantCycle: true},
+		{name: "the join's waiting pass has an input that no longer stands", joinPull: &pull, waiting: true, stale: true},
 		{name: "the join runs and has not reported", running: true, joinAt: &atPull, wantCycle: true},
-		{name: "the join is taken and not launched", running: true, wantCycle: true},
+		{name: "the join is taken and not launched", running: true},
+		{name: "the join's launch is not confirmed", running: true, joinAt: &atPull, unconfirmed: true},
+		{name: "the join's last launch is retired", running: true, joinAt: &atPull, retired: true},
+		{name: "a join in an open failure round may launch on its recorded inputs", running: true, round: true, wantCycle: true},
 		{name: "the running join holds no recorded work", running: true, joinAt: &atPull, empty: true},
 		{name: "the running join's delivery is already ready", running: true, joinAt: &atPull, deliveryReady: true},
 		{name: "an acceptance placed at the running join's pull", running: true, joinAt: &atPull, acceptAt: &atPull, onlyNext: true, wantCycle: true},
@@ -348,11 +355,19 @@ func TestWhichJoinAttemptsMakeARecordedMergeWait(t *testing.T) {
 			}
 			joined := TaskAttempt{ID: "a-join", TaskKey: join.TaskKey(), Definition: report.AttemptPlanTask(join), Current: true}
 			if !tc.running {
-				joined.PassStands = !tc.failed
+				joined.PassStands = !tc.failed && !tc.waiting
 				joined.Report = &report.Receipt{Facts: report.Facts{PullRequest: tc.joinPull}}
 			}
+			if tc.waiting {
+				joined.Definition.Attests = []string{"runner"}
+				joined.Report = &report.Receipt{Launch: 1, Session: "s-join", Facts: report.Facts{Verdict: "pass", PullRequest: tc.joinPull}}
+			}
+			ran := report.TaskPass
+			if tc.stale {
+				ran = report.TaskFail
+			}
 			attempts := []TaskAttempt{
-				{ID: "a-runner", TaskKey: runner.TaskKey(), Definition: report.AttemptPlanTask(runner)},
+				{ID: "a-runner", TaskKey: runner.TaskKey(), Definition: report.AttemptPlanTask(runner), Report: &report.Receipt{}, Decision: ran},
 				joined,
 				{ID: "a-other", TaskKey: other.TaskKey(), Definition: report.AttemptPlanTask(other),
 					Report: &report.Receipt{Facts: report.Facts{PullRequest: tc.otherPull}}},
@@ -368,7 +383,21 @@ func TestWhichJoinAttemptsMakeARecordedMergeWait(t *testing.T) {
 				w.Attempt("a-join").Inputs = []AttemptInput{{Attempt: "a-runner"}}
 			}
 			if tc.joinAt != nil {
-				w.Attempt("a-join").Launches = []AttemptLaunch{{Number: 1, Placement: tc.joinAt}}
+				session := "s-join"
+				if tc.unconfirmed {
+					session = ""
+				}
+				w.Attempt("a-join").Launches = []AttemptLaunch{{Number: 1, Session: session, Placement: tc.joinAt, Retired: tc.retired}}
+			}
+			if tc.waiting {
+				w.Attempt("a-join").Launches = []AttemptLaunch{{Number: 1, Session: "s-join", Placement: &atPull}}
+				state := w.byAttempt["a-join"]
+				state.decision = report.TaskWaiting
+				w.byAttempt["a-join"] = state
+			}
+			if tc.round {
+				w.Open = true
+				w.FailureRounds = []TaskFailureRound{{ID: "round", Members: []string{"a-join"}}}
 			}
 			if tc.acceptAt != nil {
 				w.Attempt("a-accept").Launches = []AttemptLaunch{{Number: 1, Placement: tc.acceptAt}}
@@ -379,6 +408,138 @@ func TestWhichJoinAttemptsMakeARecordedMergeWait(t *testing.T) {
 			const cycle = "next (ready) needs join (delivered) needs accept (ready) needs next (ready)"
 			if tc.wantCycle && (err == nil || !strings.Contains(err.Error(), cycle)) || !tc.wantCycle && err != nil {
 				t.Fatalf("ValidateRecordedMergeWaits = %v, want cycle %t", err, tc.wantCycle)
+			}
+		})
+	}
+}
+
+func recordedWaitWorkflow(tasks []PlanTask, attempts ...TaskAttempt) *TaskWorkflow {
+	w := &TaskWorkflow{Plan: &Plan{Issue: "LEG-1", Tasks: tasks}, byAttempt: make(map[string]taskAttemptState),
+		byTaskKey: make(map[string]taskSlotState), bySlug: make(map[string]int)}
+	for i, task := range tasks {
+		w.Tasks = append(w.Tasks, TaskSlot{Key: task.TaskKey(), ID: task.ID})
+		w.byTaskKey[task.TaskKey()] = taskSlotState{index: i}
+		w.bySlug[task.ID] = i
+	}
+	for _, a := range attempts {
+		w.addAttempt(a)
+		saved := w.Attempt(a.ID)
+		saved.Inputs, saved.Launches = a.Inputs, a.Launches
+		w.Slot(a.TaskKey).Attempt = a.ID
+	}
+	return w
+}
+
+// A separately merging task's merge waits for the checks of the work that its result holds or will
+// hold, also where the selected plan shows neither that work nor that merge. top, which merges, is not
+// taken, and the plan no longer gives runner's work to mid, which top builds on and which does not
+// merge on its own, but mid's standing result holds that work, and top will take that result. The
+// join's result, reported while the join needed its inputs, gives the join its merge, though the plan
+// in which the join attests api alone does not. accept needs runner's review and next, and next needs
+// that merge, so each makes a cycle. Controls: mid's result never held runner's work, and next builds
+// on the join's work, so that the join does not merge on its own.
+func TestAMergeWaitThatOnlyTheRecordedResultsShowMakesACycle(t *testing.T) {
+	t.Parallel()
+	api := mergePlanTask("api", "implementer", new(false), nil)
+	runner := mergePlanTask("runner", "implementer", new(false), nil)
+	review := mergePlanTask("runner-review", "reviewer", nil, nil, "runner")
+	accept := mergePlanTask("accept", RoleAcceptance, nil, []string{"runner-review", "next"})
+	mid := mergePlanTask("mid", "joiner", new(false), []string{"api"})
+	midTasks := []PlanTask{api, runner, review, mid, mergePlanTask("top", "joiner", new(true), []string{"mid"}),
+		mergePlanTask("next", "implementer", new(true), []string{"top"}), accept}
+	joinTasks := func(nextRole string) []PlanTask {
+		return []PlanTask{api, runner, review, mergePlanTask("join", "joiner", nil, nil, "api"),
+			mergePlanTask("next", nextRole, nil, []string{"join"}), accept}
+	}
+	standing := func(task PlanTask, inputs ...string) TaskAttempt {
+		a := TaskAttempt{ID: "a-" + task.ID, TaskKey: task.TaskKey(), Definition: report.AttemptPlanTask(task), Current: true}
+		a.PassStands, a.Decision, a.Report = true, report.TaskPass, &report.Receipt{ID: "r-" + task.ID}
+		for _, input := range inputs {
+			a.Inputs = append(a.Inputs, AttemptInput{Attempt: "a-" + input})
+		}
+		return a
+	}
+	joined := standing(mergePlanTask("join", "joiner", nil, []string{"api", "runner"}), "api", "runner")
+	joined.Report.PullRequest = &report.ResultPullRequest{Repository: "acme/widgets", Number: 70}
+	midHeld := []TaskAttempt{standing(api), standing(runner), standing(mid, "api", "runner")}
+	midNeverHeld := []TaskAttempt{standing(api), standing(runner), standing(mid, "api")}
+	joinResult := []TaskAttempt{standing(api), standing(runner), joined}
+	for _, tc := range []struct {
+		name     string
+		tasks    []PlanTask
+		attempts []TaskAttempt
+		merger   string
+	}{
+		{name: "a task not taken yet builds on a standing result that holds work the plan drops", tasks: midTasks, attempts: midHeld, merger: "top"},
+		{name: "control: the standing result never held that work", tasks: midTasks, attempts: midNeverHeld},
+		{name: "a join's result gives it the merge that the plan does not", tasks: joinTasks("planner"), attempts: joinResult, merger: "join"},
+		{name: "control: next builds on the join's work", tasks: joinTasks("implementer"), attempts: joinResult},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := recordedWaitWorkflow(tc.tasks, tc.attempts...).ValidateRecordedMergeWaits()
+			cycle := "cycle of task dependencies through merge delivery: next (ready) needs " + tc.merger +
+				" (delivered) needs accept (ready) needs next (ready)"
+			if tc.merger == "" && err != nil || tc.merger != "" && (err == nil || !strings.Contains(err.Error(), cycle)) {
+				t.Fatalf("ValidateRecordedMergeWaits = %v, want a cycle through %q", err, tc.merger)
+			}
+		})
+	}
+}
+
+// A fix that a check of an undelivered current merge needs starts early only while the merge waits
+// for that check. The gate counts a pass at the pull request's head, and a pass that it carried to
+// that head, which for a review of the joined components is its check of their joined content. So
+// a review of the joined components at the head still waits for the gate, as does a pass at an older
+// head that the gate did not carry.
+func TestAMergeWaitsForNoCheckWhosePassTheGateCarriedToThePullRequestsHead(t *testing.T) {
+	t.Parallel()
+	const repo, number = "acme/widgets", 70
+	const head, older = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	runner := mergePlanTask("runner", "implementer", new(false), nil)
+	join := mergePlanTask("join", "joiner", new(true), []string{"runner"})
+	tasks := []PlanTask{runner, join, mergePlanTask("runner-review", "reviewer", nil, nil, "runner"),
+		mergePlanTask("join-review", "reviewer", nil, nil, "join"), mergePlanTask("accept", RoleAcceptance, nil, []string{"join-review"})}
+	launched := func(task PlanTask, commit string, placement report.Placement, inputs ...AttemptInput) TaskAttempt {
+		a := TaskAttempt{ID: "a-" + task.ID, TaskKey: task.TaskKey(), Definition: report.AttemptPlanTask(task), Inputs: inputs}
+		a.Current, a.PassStands, a.Decision = true, true, report.TaskPass
+		a.Report = &report.Receipt{ID: "r-" + task.ID, Launch: 1, Session: "s-" + task.ID, Facts: report.Facts{Verdict: "pass", Commit: commit}}
+		a.Launches = []AttemptLaunch{{Number: 1, Session: "s-" + task.ID, Placement: &placement}}
+		return a
+	}
+	for _, tc := range []struct {
+		name, check, commit string
+		carried, pending    bool
+	}{
+		{name: "a review at the pull request's head", check: "join-review", commit: head},
+		{name: "a review that the gate carried to the pull request's head", check: "join-review", commit: older, carried: true},
+		{name: "a review at an older head that the gate did not carry", check: "join-review", commit: older, pending: true},
+		{name: "an acceptance that the gate carried to the pull request's head", check: "accept", commit: older, carried: true},
+		{name: "a review of the joined components that the gate carried", check: "runner-review", commit: older, carried: true},
+		{name: "a review of the joined components at the pull request's head", check: "runner-review", commit: head, pending: true},
+		{name: "a review of the joined components that the gate did not carry", check: "runner-review", commit: older, pending: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ran := launched(runner, tc.commit, report.Placement{Repository: repo})
+			joined := launched(join, head, report.Placement{Repository: repo, PullRequest: number}, AttemptInput{Attempt: ran.ID})
+			joined.Report.PullRequest = &report.ResultPullRequest{Repository: repo, Number: number}
+			var attests []AttemptInput
+			switch tc.check {
+			case "runner-review":
+				attests = []AttemptInput{{Attempt: ran.ID, Attests: true}}
+			case "join-review":
+				attests = []AttemptInput{{Attempt: joined.ID, Attests: true}}
+			}
+			check := tasks[slices.IndexFunc(tasks, func(task PlanTask) bool { return task.ID == tc.check })]
+			checked := launched(check, tc.commit, report.Placement{Repository: repo}, attests...)
+			w := recordedWaitWorkflow(tasks, ran, joined, checked)
+			var carried []string
+			if tc.carried {
+				carried = []string{checked.Report.ID}
+			}
+			w.addPull(TaskPull{Repository: repo, Number: number, Head: head, State: "open"}, taskPullState{carriedReceipts: carried})
+			pending := slices.ContainsFunc(w.pendingMergeChecks(join, w.Attempt(joined.ID)), func(task PlanTask) bool { return task.ID == tc.check })
+			if pending != tc.pending {
+				t.Fatalf("the merge waits for %s: %t, want %t", tc.check, pending, tc.pending)
 			}
 		})
 	}
