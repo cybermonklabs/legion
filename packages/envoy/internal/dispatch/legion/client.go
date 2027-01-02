@@ -86,6 +86,7 @@ func (c *Client) State(ctx context.Context) (State, int64, error) {
 		request.Header.Set("Authorization", "Bearer "+c.bearer)
 	}
 	request.URL.RawQuery = url.Values{"view": {stateView}}.Encode()
+	// arch: sends id=dispatch-daemon-state in="Dispatch server" to="Legion daemon" via="HTTP or HTTPS" crosses="Full workflow and agent state for a project" direction="two-way" when="state_url"
 	response, err := c.http.Do(request)
 	if err != nil {
 		return State{}, 0, fmt.Errorf("%w: GET %s: %v", ErrUnavailable, StatePath, callFailure(err))

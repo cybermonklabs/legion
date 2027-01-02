@@ -16,6 +16,9 @@ import (
 
 const tokenTypeURN = "urn:ietf:params:oauth:token-type:"
 
+// ProxyBlockKindDPoP is the kind of a proxy block for a capability that the broker mints and holds.
+const ProxyBlockKindDPoP = "dpop"
+
 // DispatchJudge names the read account's fixed service and session.
 const DispatchJudge = "dispatch-judge"
 
@@ -593,12 +596,16 @@ type Introspection struct {
 	// It is what makes a stolen token useless: whoever reads this answer checks the caller's
 	// proof against it.
 	Thumbprint string `json:"jkt,omitempty"`
-	// Path is what the token names of its session's mail path, which the NATS auth service reads in
-	// the broker's own process. It is in no answer over HTTP.
+	// Path is what the token names of its session's mail path, which the login of the hub reads. Over
+	// HTTP it is in that login's answer alone (LoginFacts).
 	Path SessionPath `json:"-"`
-	// Records are the records whose end ends the token's right, which the NATS auth service labels
-	// the session's connection with. They are in no answer over HTTP.
+	// Records are the records whose end ends the token's right, which the login of the hub labels the
+	// session's connection with. Over HTTP they are in that login's answer alone (LoginFacts).
 	Records TokenRecords `json:"-"`
+	// HoldPerson is the person whose hold was asked about, "" where nobody stands behind the token: for
+	// a token that names no person, the one whom its machine or its login acts for. Over HTTP it is in
+	// the answer to the login of the hub alone (LoginFacts).
+	HoldPerson string `json:"-"`
 	// StoredPath is the mail path of the token's session as it is stored now, not as the token was
 	// told: legacy, native, none for a session without one, or unknown where it cannot be read and
 	// while a restore of the sessions' paths is not finished. Only an introspection that asks for
@@ -629,24 +636,40 @@ type Introspection struct {
 	Authority json.RawMessage `json:"authority,omitempty"`
 }
 
-// SessionPath is what a token names of its session's mail path (internal/cipher/sessionpath): the
-// path and the problem that its request was told, both "" where it was told neither, and what the
-// session's program can run, nil where the token request did not say.
+// SessionPath is what a token names of its session's mail path (internal/cipher/sessionpath).
 type SessionPath struct {
-	Path, Problem string
-	Programs      []string
+	// Path is the mail path that the token's request was told, absent where it was told none.
+	Path string `json:"path,omitempty"`
+	// Problem is why the token's request was told no path, or not the one that it asked for, absent where
+	// it was told no problem.
+	Problem string `json:"problem,omitempty"`
+	// Programs is the paths that the session's program can run, as the token's request said. It is absent
+	// where the request did not say, and empty where it said none.
+	Programs []string `json:"programs,omitzero"`
 }
 
-// TokenRecords are the ids of the records whose end ends a token's right, each "" where the token
-// rests on none. Request is the token's own. Credential is the machine login's, the Dispatch
-// sign-in's or the Google machine's. SignIn is a person's sign-in on a machine. Registration is a
-// session's registration for its pod, by the pod's uid and the session, or for its pane, by the
-// machine and the session. Pod or Account is whose platform token was traded for the token, where an
-// end of the operator can name it, and Issued is the second in which Google made the account's.
+// TokenRecords are the ids of the records whose end ends a token's right, each absent where the token
+// rests on none.
 type TokenRecords struct {
-	Request, Credential, SignIn, Registration string
-	Pod, Account                              string
-	Issued                                    int64
+	// Request is the id of the token's own record.
+	Request string `json:"token_request,omitempty"`
+	// Credential is the machine login, the Dispatch sign-in or the Google machine that the token comes from.
+	Credential string `json:"credential,omitempty"`
+	// SignIn is the person's sign-in on a machine that the token comes from. It is another record than the
+	// answer's own sign_in, which is a Dispatch sign-in and stands in credential here.
+	SignIn string `json:"person_sign_in,omitempty"`
+	// Registration is the session's registration for its pod, by the pod's uid and the session, or for its
+	// pane, by the machine and the session.
+	Registration string `json:"registration,omitempty"`
+	// Pod is the uid of the pod whose platform token was traded for the token, where an end of the operator
+	// can name it.
+	Pod string `json:"pod,omitempty"`
+	// Account is the account whose platform token was traded for the token, where an end of the operator
+	// can name it.
+	Account string `json:"account,omitempty"`
+	// Issued is the second in which Google made that account's token, since the epoch. It stands beside
+	// account, since an end of an account ends the tokens made before it.
+	Issued int64 `json:"account_token_issued_at,omitempty"`
 }
 
 // MaxIntrospectionBatchTokens is the most tokens one batch introspection (POST

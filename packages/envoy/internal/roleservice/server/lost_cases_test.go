@@ -435,7 +435,7 @@ func (s *signIns) machineWithTheKeyOf(t *testing.T, database, person, sessionID 
 	_, err = pool.Exec(ctx, `insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at)
 		values ($1, $2, $3, $4, '{}'::jsonb, now() + interval '1 hour')`, credential.ID, person, credential.Host, "of-"+sessionID)
 	require.NoError(t, err)
-	launcher, err := enroll.New(&enroll.Service{Store: &store.Store{Pool: pool}, Lease: time.Hour, Sessions: oauthstore.New(pool)}, requests.PendingEnder{})
+	launcher, err := enroll.New(&enroll.Service{Store: store.Over(pool), Lease: time.Hour, Sessions: oauthstore.New(pool)}, requests.PendingEnder{})
 	require.NoError(t, err)
 	_, err = launcher.Create(ctx, credential, enroll.Enrollment{Kind: "session", RuntimeID: "runtime-of-" + sessionID, Thumbprint: thumbprint, SessionID: &sessionID})
 	require.NoError(t, err)

@@ -44,7 +44,7 @@ type Database struct {
 	Pool   *pgxpool.Pool
 	Schema string
 
-	store *store.Store
+	db    *store.DB
 	apart bool
 
 	mu    sync.Mutex
@@ -57,9 +57,9 @@ type preparedPool struct {
 	ready func(context.Context, *pgx.Conn) error
 }
 
-// In is the login's tables in schema of st, a database that is open already and that Close leaves open.
-func In(st *store.Store, schema string) *Database {
-	return &Database{Pool: st.Pool, Schema: schema, store: st}
+// In is the login's tables in schema of db, a database that is open already and that Close leaves open.
+func In(db *store.DB, schema string) *Database {
+	return &Database{Pool: db.Pool, Schema: schema, db: db}
 }
 
 // MigrationDue says whether Migrate has something to do or to refuse. It waits for no lock of a broker
@@ -82,7 +82,7 @@ func (d *Database) MigrationDue(ctx context.Context) (bool, error) {
 // migrations until the server has ended the first one's connection: on a database that Open opened, at the
 // latest idleInTransaction after the last statement that came over it.
 func (d *Database) Migrate(ctx context.Context) error {
-	if err := d.store.MigrateSet(ctx, Migrations()); err != nil {
+	if err := d.db.MigrateSet(ctx, Migrations()); err != nil {
 		return fmt.Errorf("migrate the tables of the NATS login: %w", err)
 	}
 	return nil
@@ -90,7 +90,7 @@ func (d *Database) Migrate(ctx context.Context) error {
 
 // CheckVersions reads what the login's database records against this release's list, and writes nothing.
 func (d *Database) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, error) {
-	return d.store.CheckSetVersions(ctx, Migrations())
+	return d.db.CheckSetVersions(ctx, Migrations())
 }
 
 // LabelKey reads the key of the connections' labels. Its error wraps pgx.ErrNoRows where the key's row
@@ -101,6 +101,16 @@ func (d *Database) LabelKey(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("read the key of the connections' labels: %w", err)
 	}
 	return key, nil
+}
+
+// ID reads the id of the login's database, which Migrate gives each new one. Two programs that read the same id
+// use one database.
+func (d *Database) ID(ctx context.Context) (string, error) {
+	var id string
+	if err := d.Pool.QueryRow(ctx, `select id::text from `+pgx.Identifier{d.Schema, "login_database"}.Sanitize()).Scan(&id); err != nil {
+		return "", fmt.Errorf("read the id of the NATS login's database: %w", err)
+	}
+	return id, nil
 }
 
 const (
@@ -225,7 +235,7 @@ func (d *Database) Apart() bool { return d.apart }
 // Close closes the database where it stands apart. Whoever opened the one of In closes that.
 func (d *Database) Close() {
 	if d.apart {
-		d.store.Close()
+		d.db.Close()
 	}
 }
 
@@ -243,7 +253,7 @@ const (
 func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, opts ...store.Option) (*Database, error) {
 	var schema string
 	var fault error
-	st, err := store.New(ctx, setting, databaseURL, append(opts, func(pool *pgxpool.Config) {
+	db, err := store.NewDB(ctx, setting, databaseURL, append(opts, func(pool *pgxpool.Config) {
 		if pool.ConnConfig.ConnectTimeout <= 0 {
 			pool.ConnConfig.ConnectTimeout = dial
 		}
@@ -257,10 +267,10 @@ func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, 
 		return nil, err
 	}
 	if fault != nil {
-		st.Close()
+		db.Close()
 		return nil, fault
 	}
-	database := In(st, schema)
+	database := In(db, schema)
 	database.apart = true
 	return database, nil
 }

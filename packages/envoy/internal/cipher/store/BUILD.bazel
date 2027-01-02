@@ -6,6 +6,7 @@ go_library(
         "after_restore.go",
         "browser_sessions.go",
         "chainverifier.go",
+        "db.go",
         "github_event_subscriptions.go",
         "grantlog.go",
         "person_signin.go",

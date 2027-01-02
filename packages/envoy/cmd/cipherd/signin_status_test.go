@@ -287,7 +287,7 @@ func TestClientCheckLogsAFailedWriteOnceUntilItWritesAgain(t *testing.T) {
 		t.Fatalf("open the pool the failing store closes: %v", err)
 	}
 	closed.Close()
-	down := &store.Store{Pool: closed}
+	down := store.Over(closed)
 
 	ready := string(oidc.ClientCheckReady)
 	passClientChecks(t, []clientCheckPass{

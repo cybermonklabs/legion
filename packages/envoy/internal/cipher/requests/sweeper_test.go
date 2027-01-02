@@ -283,7 +283,7 @@ func TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain(t *testing.T) {
 		t.Fatalf("open the pool the failing store closes: %v", err)
 	}
 	closed.Close()
-	down := &store.Store{Pool: closed}
+	down := store.Over(closed)
 	capture := &logtest.Recorder{}
 	m.Wakes = &wake.Wakes{Pool: m.Store.Pool}
 	sweeper := &Sweeper{Enrollments: enrollments(t, down), Machine: &Machine{Store: down, Wakes: &wake.Wakes{Pool: closed}}, MachineLogins: machineLogins(t, &Machine{Store: down}), OAuth: oauthstore.New(closed), Interval: time.Hour, Log: slog.New(capture)}

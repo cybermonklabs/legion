@@ -46,11 +46,11 @@ type DeviceLoginFunc func(ctx context.Context, form url.Values, userCode string)
 
 type Deps struct {
 	PublicURL string
-	// APIAccounts is BROKER_API_ACCOUNTS: the account of each listed caller of the routes
+	// APIAccounts is BROKER_API_ACCOUNTS and BROKER_NATS_LOGIN_ACCOUNT: the account of each listed caller of the routes
 	// accountAuth authenticates — a ServiceAccount subject, or the Google account address a
 	// caller's Google identity token carries in its email claim, each with its kind — answering
-	// that caller: its name and the powers its name carries (AccountFor, which is the only way to
-	// build one). An account it does not name is refused, so an account taken off it stops calling
+	// that caller: its name and the powers its name carries (AccountFor, or NATSLoginAccount for the
+	// login of the NATS hub). An account it does not name is refused, so an account taken off it stops calling
 	// as soon as the broker reads it again, and a listed caller reaches only the routes whose power
 	// it holds. A Google caller is the Envoy listener on a VM, which holds no Kubernetes token at
 	// all; everything else about such a caller — its name, its powers and every refusal — is the
@@ -149,7 +149,8 @@ type Deps struct {
 	// edge-listener classes, and the approval and sign-in routes per source address.
 	// It is spent before verification or page reads. Nil means DefaultAccountLimit.
 	AccountLimit *ratelimit.Limit
-	// IntrospectionLimit bounds routes declaring readsTokensBack per source address.
+	// IntrospectionLimit bounds routes declaring readsTokensBack or readsForTheHubsLogin per source
+	// address.
 	// It is spent once before caller verification. Nil means DefaultIntrospectionLimit.
 	IntrospectionLimit *ratelimit.Limit
 	// TrustedProxyHeader names a request header (e.g. "X-Forwarded-For") the rate limiters'
@@ -225,6 +226,9 @@ type Deps struct {
 	// NATSEnds is the operator's route that ends a pod or a Google account's tokens, on every route and at the
 	// NATS hub. Every Deps mounts it, and NATSHold's operator is its one caller.
 	NATSEnds NATSEnds
+	// NATSLogin is what the login of the NATS hub that runs outside the broker asks about a token. POST
+	// /v1/nats/login/introspect is mounted only when it is set.
+	NATSLogin *NATSLogin
 	// SessionPaths is the routes of a session's mail path, under /v1/nats/sessions, which the
 	// operator and the move tool call (SessionPaths). Every Deps mounts them; the zero SessionPaths
 	// refuses every caller 403 not_operator, as the zero NATSHold does.
@@ -407,12 +411,16 @@ func Register(mux *http.ServeMux, deps Deps) {
 		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath || route.Pattern == accessLossesPath) {
 			continue
 		}
+		if deps.NATSLogin == nil && route.Pattern == natsLoginIntrospectPath {
+			continue
+		}
 		if deps.OAuth != nil && !deps.OAuth.DeviceGrant() && route.Pattern == deviceAuthorizationPath {
 			continue
 		}
 		if deps.Approval == nil && (strings.HasPrefix(route.Pattern, approvalRoutes) || strings.HasPrefix(route.Pattern, signInRoutes)) {
 			continue
 		}
+		// arch: receives id=listener-broker-repositories at="Secrets broker"
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.handle(route))
 	}
 }

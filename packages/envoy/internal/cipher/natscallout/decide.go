@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/machine"
-	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
@@ -632,8 +630,7 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 		if ctx.Err() != nil {
 			return Decision{}, budgetRefusal("the token's introspection")
 		}
-		var uncheckable *oauth.HoldUncheckableError
-		if errors.As(err, &uncheckable) {
+		if errors.Is(err, oauthwire.ErrHoldUncheckable) {
 			return Decision{}, refuse(labelHoldUncheckable, "hold unchecked: whether Dispatch holds the token's person cannot be read").because(err)
 		}
 		return Decision{}, refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection failed").because(err)
@@ -742,7 +739,7 @@ func (d answerDeadline) refusal(now time.Time) *Refusal {
 	return sessionRefusal(ciphertoken.Exhausted(d.answer))
 }
 
-const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
+const longestServiceToken = ciphertoken.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
 	caller, err := deps.ServiceToken(ctx, req.Password)

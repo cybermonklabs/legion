@@ -87,7 +87,8 @@ const (
 	// on one.
 	noPower power = 0
 	// readsTokensBack is reading the broker's own access tokens back (RFC 7662).
-	// Routes declaring it spend DefaultIntrospectionLimit before caller verification.
+	// Routes declaring it or readsForTheHubsLogin spend DefaultIntrospectionLimit before caller
+	// verification.
 	// A resource server needs this and nothing else.
 	readsTokensBack power = 1 << iota
 	// relaysDecisions is reading what a person has to decide and relaying the decisions
@@ -119,12 +120,16 @@ const (
 	// path (oauthwire.FormServes), which stores that path for a session without one. It is a word of a
 	// request that readsTokensBack already admits, so the handler asks for it and no route declares it.
 	servesSessions
+	// readsForTheHubsLogin is asking about a token as the login of the NATS hub does (POST
+	// /v1/nats/login/introspect), whose answer says more than any other caller is told. Only the account
+	// of BROKER_NATS_LOGIN_ACCOUNT holds it, and that account holds nothing else.
+	readsForTheHubsLogin
 )
 
 // Account is a caller of the accountAuth routes: the name BROKER_API_ACCOUNTS gives its
 // ServiceAccount, the powers that name carries, and the names of the issuers its token is taken
-// from. Only AccountFor builds one with powers, so a wiring site cannot invent a caller's
-// authority, and the zero Account reaches no such route.
+// from. Only AccountFor and NATSLoginAccount build one with powers, so a wiring site cannot invent a
+// caller's authority, and the zero Account reaches no such route.
 type Account struct {
 	// Name is what the caller calls as, the identity a handler logs when it acts.
 	Name   string
@@ -203,7 +208,14 @@ func AccountFor(name string) (Account, bool) {
 	return Account{Name: name, powers: powers}, true
 }
 
-// KnownCallers is every caller name the broker knows, sorted, so a refusal can name them all.
+// NATSLoginAccount is the account of BROKER_NATS_LOGIN_ACCOUNT. Its name is none that
+// BROKER_API_ACCOUNTS may give, so AccountFor does not know it.
+func NATSLoginAccount() Account {
+	return Account{Name: "nats-login", powers: readsForTheHubsLogin}
+}
+
+// KnownCallers is every caller name that BROKER_API_ACCOUNTS may give, sorted, so a refusal can name
+// them all.
 func KnownCallers() []string {
 	return slices.Sorted(maps.Keys(accountPowers))
 }
@@ -1109,6 +1121,16 @@ func routes() []apiRoute {
 		// is an AWS role at a broker without BROKER_NATS_AWS_AUDIENCE. A broker that cuts no connection stores the end for its routes alone and answers 409 cut_off, and the
 		// operator sends the request again once it cuts them, for an account only within two hours.
 		{http.MethodPost, natsEndsRoute, operatorAuth((*server).endNATSService)},
+		// Read a session's access token back for the login of the NATS hub that runs outside the broker. The
+		// answer is that of POST /v1/oauth/introspect, and in login it also has what no other caller is told:
+		// the mail path that the token names, the ids of the records whose end ends it, the person whose hold
+		// was asked about, and the id of the login's database. It reads the token as the broker's own login at
+		// the hub does, so a token that BROKER_EXCHANGE_INTROSPECTORS binds is live here where its entry names
+		// nats. left_ms in the form is how long the caller still has, from 1 to 30000 milliseconds, and the
+		// question ends with it; any other value is 400 INVALID_REQUEST. Only the account of
+		// BROKER_NATS_LOGIN_ACCOUNT may call it, and each request spends the introspection bucket. Mounted only
+		// when the broker runs its OAuth provider.
+		{http.MethodPost, natsLoginIntrospectPath, accountAuth(readsForTheHubsLogin, (*server).introspectForTheHubsLogin)},
 		// Read one session's mail path: the path the broker stores for it, legacy or native, none
 		// without one, or unknown for a word that this release does not know, the path's random id
 		// (link), what the session's program last said that it can run, both paths for an actor, and

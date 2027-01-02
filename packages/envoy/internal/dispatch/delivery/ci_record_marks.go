@@ -95,6 +95,7 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 	}
 	watching, stop := context.WithCancel(ctx)
 	defer stop()
+	// arch: receives id=listener-dispatch-ci-head-state at="Dispatch server"
 	watcher, err := kv.WatchKeys(watching, recordWatchKeys, jetstream.UpdatesOnly(), jetstream.IgnoreDeletes())
 	if err != nil {
 		return fmt.Errorf("watch the CI records: %w", err)

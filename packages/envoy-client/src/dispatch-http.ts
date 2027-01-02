@@ -2557,6 +2557,7 @@ export class DispatchClient {
     try {
       const route = await this.#credential.approveRoute?.(this.#credentialSignal(this.#signal));
       const via = route === undefined ? undefined : this.#throughProxy(route, this.#url(path));
+      // arch: sends id=agent-broker-access in="Agents (their plugins and worker shim)" to="Secrets broker" via="HTTP or HTTPS" crosses="Credential requests, grants, and application calls carried by the broker Airlock proxy" direction="two-way" when="AGENT_SECRETS_URL"
       return await this.#write("POST", path, WRITE_ROWS.reviewArtifact, body, { via });
     } catch (error) {
       throw scrubError(
@@ -3559,6 +3560,7 @@ export class DispatchClient {
     signal: AbortSignal | undefined,
     requestKey: string
   ): Promise<WorkflowRunReportReceipt> {
+    // arch: sends id=agent-dispatch-work in="Agents (their plugins and worker shim)" to="Dispatch server" via="HTTP or HTTPS" crosses="Issues, task records, questions, messages, artifacts, and verification reports" direction="two-way" when="DISPATCH_URL or dispatch.serverUrl"
     return this.#workflowRunReport(issue, run, input, { requestKey }, signal);
   }
 
