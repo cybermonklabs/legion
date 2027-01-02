@@ -31,9 +31,6 @@ func (o *OhMyPi) readSaves(params json.RawMessage) {
 		return
 	}
 	refused := unsaved{why: fmt.Errorf("the session store of Oh My Pi refused a write (%s)", cmp.Or(saves.Code, "no code"))}
-	if saves.Since != 0 {
-		refused.since = time.UnixMilli(saves.Since)
-	}
 	o.unsaved[saves.Session] = refused
 }
 
