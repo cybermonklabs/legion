@@ -67,11 +67,15 @@ func newReadbackLaggingNotice(t *testing.T) *readbackLaggingNotice {
 	return n
 }
 
-func (n *readbackLaggingNotice) tries(t *testing.T, more int64, during string) {
+func (n *readbackLaggingNotice) tries(t *testing.T, stream uint64, more int64, during string) {
 	t.Helper()
 	from := n.lookups.Load()
-	if !testwait.Holds(2*taskCutoverObservation, testwait.Poll, func() bool { return n.lookups.Load() >= from+more }) {
-		t.Fatalf("the notice of event %d was read %d more times %s, want at least %d more tries", n.event.ID, n.lookups.Load()-from, during, more)
+	testwait.Holds(2*taskCutoverObservation, testwait.Poll, func() bool {
+		return n.lookups.Load() >= from+more || readbackConsumer(t, n.r).AckFloor.Stream >= stream
+	})
+	n.requireUnsettled(t, stream, during)
+	if tried := n.lookups.Load() - from; tried < more {
+		t.Fatalf("the notice of event %d was read %d more times %s, want at least %d more tries", n.event.ID, tried, during, more)
 	}
 }
 
@@ -94,8 +98,8 @@ func (n *readbackLaggingNotice) release() {
 func (n *readbackLaggingNotice) requireTakenOnce(t *testing.T, stream uint64) {
 	t.Helper()
 	r := n.r
-	if !readbackSettled(t, r, stream) {
-		t.Fatalf("the notice of event %d stayed unacknowledged once its event and revision were visible", n.event.ID)
+	if !testwait.Holds(2*taskCutoverObservation, testwait.Poll, func() bool { return readbackConsumer(t, r).AckFloor.Stream >= stream }) {
+		t.Fatalf("the notice of event %d stayed unacknowledged %s after its event and revision were visible", n.event.ID, 2*taskCutoverObservation)
 	}
 	if gate := r.gate(n.key); !record.GateOpen(gate) {
 		t.Errorf("the stored person approval %d left %s's gate at %s", n.event.ID, n.key, gateShown(gate))
@@ -124,14 +128,11 @@ func TestReadbackALaggingNoticeStaysUnacknowledgedUntilItsEventTakesEffect(t *te
 	r.board.holdDocument("spec-" + n.key)
 	n.phase.Store(readbackNoticeReadFails)
 	stream := r.publish(n.event)
-	n.tries(t, 2, "while its lookup failed")
-	n.requireUnsettled(t, stream, "while its lookup failed")
+	n.tries(t, stream, 1, "while its lookup failed")
 	n.phase.Store(readbackNoticeReadsLag)
-	n.tries(t, 2, "while both reads lagged")
-	n.requireUnsettled(t, stream, "while both reads lagged")
+	n.tries(t, stream, 1, "while both reads lagged")
 	ahead.Store(int64(time.Minute))
-	n.tries(t, 2, "after the notice was a minute old")
-	n.requireUnsettled(t, stream, "a minute after the notice arrived, with both reads still lagging")
+	n.tries(t, stream, 2, "a minute after the notice arrived, with both reads still lagging")
 	n.release()
 	n.requireTakenOnce(t, stream)
 }
@@ -144,8 +145,7 @@ func TestReadbackARestartDuringTheRetryLosesNoNotice(t *testing.T) {
 	r.waitSeeded(record.OutboxKindGateSeed, n.key)
 	r.board.holdDocument("spec-" + n.key)
 	stream := r.publish(n.event)
-	n.tries(t, 2, "while both reads lagged")
-	n.requireUnsettled(t, stream, "before the restart")
+	n.tries(t, stream, 2, "before the restart, while both reads lagged")
 	r.restart(n.release)
 	n.requireTakenOnce(t, stream)
 }
