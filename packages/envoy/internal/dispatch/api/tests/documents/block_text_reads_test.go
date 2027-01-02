@@ -191,7 +191,8 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 		},
 		{
 			Name: "the covered block of a search's meaning hit",
-			Read: sent(hit, searchkit.SearchStatementsMeaningEveryForTest(present), testserver.PresentMeaningArguments(t, t.Context(), database, search, apitest.QueryVector(), textsModel)...),
+			Read: sent(hit, searchkit.SearchStatementsMeaningForTest(present), testserver.PresentQueueArguments(t, t.Context(), testserver.DirectServer(core.Deps{Store: database}), database, search,
+				searchkit.SearchStatementsMeaningForTest(present), apitest.QueryVector(), textsModel)...),
 			Want: "document " + kept,
 			Takes: []string{
 				refstest.TakeText(refstest.SeededItem(1), refstest.SeededWriter(1, latest)),

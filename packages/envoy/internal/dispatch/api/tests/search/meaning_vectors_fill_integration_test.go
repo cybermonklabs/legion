@@ -27,7 +27,7 @@ func TestMeaningVectorFillWorkerPausesAndResumes(t *testing.T) {
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('MFLT-1', 'MFLT', 1, 'Fill', '{"kind":"user","id":"alice"}', 'A')`,
 		`update embeddings set embedded_hash = content_hash, embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, model = 'test', embedded_at = now() where kind = 'issue' and id = 'MFLT-1'`,
 		`truncate meaning_vectors`,
-		`update meaning_vectors_fill set kind = '', id = '', done = false, paused = true, requires_backup = true, backup_ref = null`,
+		`update meaning_vectors_fill set kind = '', id = '', done = false, paused = true`,
 	} {
 		if _, err := db.Pool.Exec(ctx, sql); err != nil {
 			t.Fatal(err)
@@ -45,7 +45,7 @@ func TestMeaningVectorFillWorkerPausesAndResumes(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where id = 'MFLT-1'`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("paused fill wrote %d rows: %v", count, err)
 	}
-	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set backup_ref = 'test backup', paused = false`); err != nil {
+	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set paused = false`); err != nil {
 		t.Fatal(err)
 	}
 	c.Set(armed[0])
@@ -122,7 +122,7 @@ func TestMeaningVectorFillYieldsAndRetriesAfterWriterUnlocks(t *testing.T) {
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('MFYL-1', 'MFYL', 1, 'Fill', '{"kind":"user","id":"alice"}', 'A')`,
 		`update embeddings set embedded_hash = content_hash, embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, model = 'test', embedded_at = now() where kind = 'issue' and id = 'MFYL-1'`,
 		`truncate meaning_vectors`,
-		`update meaning_vectors_fill set kind = 'issue', id = '', done = false, paused = false, requires_backup = false`,
+		`update meaning_vectors_fill set kind = 'issue', id = '', done = false, paused = false`,
 	} {
 		if _, err := db.Pool.Exec(ctx, sql); err != nil {
 			t.Fatal(err)

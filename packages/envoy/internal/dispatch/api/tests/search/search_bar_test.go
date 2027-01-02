@@ -554,6 +554,13 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 			t.Fatalf("before the delete, the comment %s carries the delete mark %v by %#v", id, hit.DeletedAt, hit.DeletedBy)
 		}
 	}
+	requireNoKeywordHit(t, handler, "q=wibbleflorp")
+	messagePage := apitest.SearchResponse(t, handler, "q=wibbleflorp")
+	for _, id := range []string{deletedMessage, keptMessage} {
+		if hit := searchHit(t, messagePage, "message", id); hit.DeletedAt != nil || hit.DeletedBy != nil {
+			t.Fatalf("before the delete, the message %s carries the delete mark %v by %#v", id, hit.DeletedAt, hit.DeletedBy)
+		}
+	}
 
 	comment := apitest.DeleteThreadComment(t, handler, deletedComment, "alice")
 	message := apitest.DeleteIssueMessage(t, handler, deletedMessage, "alice")
@@ -573,22 +580,25 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 		}
 	}
 	marks := searchkit.SearchParameters{Viewer: apitest.EveryProjectViewer}
-	if err := searchkit.ServerReadAfterPageForTest(served.Server, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchkit.SearchReadsAfterPageForTest(searchkit.Of(served.Server).SearchReads(marks)), marks, commentPage.Results); err != nil {
-		t.Fatalf("stamp the page answered before the delete: %v", err)
+	for _, page := range []displaymodel.SearchResponse{commentPage, messagePage} {
+		if err := searchkit.ServerReadAfterPageForTest(served.Server, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchkit.SearchReadsAfterPageForTest(searchkit.Of(served.Server).SearchReads(marks)), marks, page.Results); err != nil {
+			t.Fatalf("stamp the page answered before the delete: %v", err)
+		}
 	}
-
-	requireNoKeywordHit(t, handler, "q=wibbleflorp")
-	messagePage := apitest.SearchResponse(t, handler, "q=wibbleflorp")
+	if fresh := apitest.SearchResponse(t, handler, "q=wibbleflorp"); apitest.SearchResultOf(fresh, "message", deletedMessage) != nil ||
+		apitest.SearchResultOf(fresh, "message", keptMessage) == nil {
+		t.Fatalf("after the delete, with its windows written back, results = %#v, want the message %s that stands and not the deleted %s: a delete takes the copies of its post",
+			fresh.Results, keptMessage, deletedMessage)
+	}
 	for _, want := range []struct {
 		kind, id string
 		page     displaymodel.SearchResponse
 		at       *time.Time
-		cleared  bool
 	}{
-		{"comment", deletedComment, commentPage, comment.DeletedAt, false},
-		{"comment", keptComment, commentPage, nil, false},
-		{"message", deletedMessage, messagePage, message.DeletedAt, true},
-		{"message", keptMessage, messagePage, nil, true},
+		{"comment", deletedComment, commentPage, comment.DeletedAt},
+		{"comment", keptComment, commentPage, nil},
+		{"message", deletedMessage, messagePage, message.DeletedAt},
+		{"message", keptMessage, messagePage, nil},
 	} {
 		hit := searchHit(t, want.page, want.kind, want.id)
 		if want.at == nil {
@@ -596,9 +606,6 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 				t.Fatalf("the %s %s, which stands, carries the delete mark %v by %#v", want.kind, want.id, hit.DeletedAt, hit.DeletedBy)
 			}
 			continue
-		}
-		if want.cleared && hit.Snippet != "" {
-			t.Fatalf("the deleted %s %s's snippet = %q, want the empty one its cleared body gives", want.kind, want.id, hit.Snippet)
 		}
 		if hit.DeletedAt == nil || !hit.DeletedAt.Equal(*want.at) {
 			t.Fatalf("the deleted %s %s's deleted_at = %v, want the delete's time %v", want.kind, want.id, hit.DeletedAt, *want.at)

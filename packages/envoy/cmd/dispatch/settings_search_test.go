@@ -13,20 +13,6 @@ import (
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
-	"DISPATCH_MEANING_VECTOR_ARMS": func(t *testing.T) {
-		for value, on := range map[string]bool{"": false, "off": false, "on": true} {
-			boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_VECTOR_ARMS": value})
-			if boot.MeaningVectorArms != on {
-				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: MeaningVectorArms = %v, want %v", value, boot.MeaningVectorArms, on)
-			}
-			if options := appContextOptions(boot, routes.AppContextOptions{}); options.MeaningVectorArms != on {
-				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: the router is handed MeaningVectorArms = %t, want %t", value, options.MeaningVectorArms, on)
-			}
-		}
-		for _, value := range []string{"ON", "On", " on", "1", "true", "yes", "enabled"} {
-			refusedWith(t, map[string]string{"DISPATCH_MEANING_VECTOR_ARMS": value}, `DISPATCH_MEANING_VECTOR_ARMS="`+value+`" (expected on or off)`)
-		}
-	},
 	"DISPATCH_MEANING_SLOTS": func(t *testing.T) {
 		for value, want := range map[string]int{"": 0, " ": 0, "2": 2, " 7 ": 7} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_SLOTS": value})

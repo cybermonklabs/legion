@@ -269,7 +269,6 @@
 ["TestTheDrainNamesNoAuthorOfABlockByAFirstVersionNoSessionWroteAlone"]	300
 ["TestTheDrainNamesTheSessionThatWroteTheFirstVersionHoldingTheBlock"]	300
 ["TestTheFirstPassOfAJustStartedProcessStartsAtTheNewestEvent"]	300
-["TestTheMeaningDocumentArmAnswersMainsRowsAndDates"]	300
 ["TestTheOrphanSweepTakesEveryLensOnItsDocumentGone"]	300
 ["TestTheReviewSequenceTriggerReadsItsTransactionsSavepoints"]	300
 ["TestTheReviewSequenceTriggerTakesNoEventOfATransactionStartedAtTheSameMoment"]	300

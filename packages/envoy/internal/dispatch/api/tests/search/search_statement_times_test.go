@@ -122,7 +122,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 				t.Errorf("the step %+v holds more than its name, its time and ok, and the keyword read's path", step)
 			}
 		}
-		if !slices.Equal(names, wantNames) {
+		if wantNames != nil && !slices.Equal(names, wantNames) {
 			t.Fatalf("the keyword read, the statement and its parts are %v, want %v", names, wantNames)
 		}
 		if record.Total == nil {
@@ -181,16 +181,19 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 		}
 	})
 
-	t.Run("the arms off", func(t *testing.T) {
+	t.Run("a read that counts its own matches", func(t *testing.T) {
 		parts.armed.Store(false)
-		(*api.ServerDepsForTest(w.served)).MeaningVectorArms = false
-		wantNames = []string{"bm25_read", "statement_page", "statement_count", "statement"}
-		search(t)
-
+		w.served.Hooks.MeaningArmsInline, w.served.Hooks.BeforeMeaningItem = false, nil
 		apitest.SearchComment(t, w.handler, w.issue, "bob", "The "+searchAtCutQuery+" is moored.")
 		query.Set("author", "bob")
-		wantNames = []string{"bm25_read", "statement_page", "statement"}
-		if _, total := search(t); total != 1 {
+		wantNames = nil
+		took, total := search(t)
+		for name, want := range map[string]bool{"bm25_read": true, "statement_page": true, "statement": true, "statement_count": false} {
+			if _, ran := took[name]; ran != want {
+				t.Errorf("the search by bob records the step %s: %v, want %v", name, ran, want)
+			}
+		}
+		if total != 1 {
 			t.Errorf("the search by bob totals %d, want his one comment", total)
 		}
 	})

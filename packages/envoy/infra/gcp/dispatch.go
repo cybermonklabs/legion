@@ -153,7 +153,6 @@ type DispatchArgs struct {
 	MeaningGraphBuildMemory   *string            `pulumi:"meaningGraphBuildMemory,optional"`
 	MeaningGraphBuildCpus     *int               `pulumi:"meaningGraphBuildCpus,optional"`
 	MeaningGraphBuildWorkers  *int               `pulumi:"meaningGraphBuildWorkers,optional"`
-	MeaningVectorArms         *bool              `pulumi:"meaningVectorArms,optional"`
 	MeaningSlots              *int               `pulumi:"meaningSlots,optional"`
 	MeaningPrewarmScope       *string            `pulumi:"meaningPrewarmScope,optional"`
 	MeaningPrewarmSessions    *int               `pulumi:"meaningPrewarmSessions,optional"`
@@ -805,7 +804,6 @@ type dispatchSettings struct {
 	meaningGraphBuildMemory                     *string
 	meaningGraphBuildCPUs                       *int
 	meaningGraphBuildWorkers                    *int
-	meaningVectorArms                           *bool
 	meaningSlots                                *int
 	meaningPrewarmScope                         *string
 	meaningPrewarmSessions                      *int
@@ -1267,7 +1265,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"meaningGraphBuildMemory", args.MeaningGraphBuildMemory != nil},
 		{"meaningGraphBuildCpus", args.MeaningGraphBuildCpus != nil},
 		{"meaningGraphBuildWorkers", args.MeaningGraphBuildWorkers != nil},
-		{"meaningVectorArms", args.MeaningVectorArms != nil},
 		{"meaningSlots", args.MeaningSlots != nil},
 		{"meaningPrewarmScope", args.MeaningPrewarmScope != nil},
 		{"meaningPrewarmSessions", args.MeaningPrewarmSessions != nil},
@@ -2321,7 +2318,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	s.meaningGraphBuildMemory, s.meaningGraphBuildCPUs, s.meaningGraphBuildWorkers = args.MeaningGraphBuildMemory, args.MeaningGraphBuildCpus, args.MeaningGraphBuildWorkers
-	s.meaningVectorArms, s.meaningPrewarmScope, s.meaningPrewarmSessions = args.MeaningVectorArms, args.MeaningPrewarmScope, args.MeaningPrewarmSessions
+	s.meaningPrewarmScope, s.meaningPrewarmSessions = args.MeaningPrewarmScope, args.MeaningPrewarmSessions
 	s.meaningSlots = args.MeaningSlots
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err

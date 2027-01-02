@@ -61,10 +61,9 @@ func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) 
 		values ('issue', 'LABL-1', 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
 	exec(`alter table embeddings enable trigger meaning_vectors_insert`)
 
-	moves("the fill set back to its start, paused for a backup", func() {
-		exec(`update meaning_vectors_fill set kind = '', id = '', done = false, paused = true, requires_backup = true, backup_ref = null`)
+	moves("the fill set back to its start and paused", func() {
+		exec(`update meaning_vectors_fill set kind = '', id = '', done = false, paused = true`)
 	})
-	stays("the backup recorded alone", func() { exec(`update meaning_vectors_fill set backup_ref = 'test backup'`) })
 	stays("a pause of the paused fill", func() { exec(`update meaning_vectors_fill set paused = true`) })
 	stays("batches of the paused fill, through the store and by the function itself", func() {
 		for range 3 {
@@ -154,7 +153,6 @@ func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) 
 			t.Fatalf("batch after done was cleared: %+v, want LABL-1 copied", result)
 		}
 	})
-	stays("requires_backup changed alone", func() { exec(`update meaning_vectors_fill set requires_backup = false`) })
 	moves("the pause", func() { exec(`update meaning_vectors_fill set paused = true`) })
 	stays("an update that writes kind, id, done and paused with the values they hold", func() {
 		exec(`update meaning_vectors_fill set kind = kind, id = id, done = done, paused = paused`)
@@ -172,7 +170,7 @@ func TestMeaningVectorFillProgressAtMovesWithEveryChangeOfTheFill(t *testing.T) 
 		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&clock); err != nil {
 			t.Fatal(err)
 		}
-		if err := tx.QueryRow(ctx, `insert into meaning_vectors_fill (done, paused, requires_backup) values (false, true, false)
+		if err := tx.QueryRow(ctx, `insert into meaning_vectors_fill (done, paused) values (false, true)
 			returning progress_at`).Scan(&at); err != nil {
 			t.Fatal(err)
 		}

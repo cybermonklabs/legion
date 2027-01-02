@@ -228,7 +228,7 @@ func TestASearchTurnsTheCacheOfNewRowsOffToItsLastStatement(t *testing.T) {
 		cache      string
 	}{
 		{"search by keywords", searchkit.SearchParametersKeywordStatementForTest(parameters), viewed, parameters, keywords, "off"},
-		{"full search by meaning", searchkit.SearchStatementsMeaningEveryForTest(searchkit.SearchParametersStatementsForTest(parameters)), viewed, parameters, meaning, "off"},
+		{"full search by meaning", searchkit.SearchStatementsMeaningForTest(searchkit.SearchParametersStatementsForTest(parameters)), viewed, parameters, meaning, "off"},
 		{"search by keywords at a past time", boundToCut(searchkit.SearchParametersKeywordStatementForTest(atCut)), asof.WithCut(viewed, cut), atCut, keywords, "on"},
 		{"full search by meaning at a past time", boundToCut(meaningAtCut), asof.WithCut(viewed, cut), atCut, meaning, "on"},
 	} {

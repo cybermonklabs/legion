@@ -145,15 +145,6 @@ func (s *Server) meaningVectorsFillOn(ctx context.Context, q store.Queryer) core
 	}, meaningVectorsFillReadFailedLine)
 }
 
-const MeaningVectorArmsHeader = "Dispatch-Meaning-Vector-Arms"
-
-func (s *Server) meaningVectorArmsFill(ctx context.Context, q store.Queryer, asked bool) core.FillState {
-	if !s.Deps.MeaningVectorArms && !asked {
-		return core.FillNotDone
-	}
-	return s.meaningVectorsFillOn(ctx, q)
-}
-
 const meaningVectorsFillReadFailedLine = "dispatch search: read whether the meaning vector fill is finished; until a read answers, a search leaves its meaning half out, marked degraded"
 
 func meaningVectorReached(arm *meaningVectorArmKind, project string, p meaningVectorParams) string {

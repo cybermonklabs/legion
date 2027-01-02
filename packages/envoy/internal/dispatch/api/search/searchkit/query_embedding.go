@@ -108,16 +108,15 @@ func (s *Server) queryEmbedBudget() time.Duration {
 	return cmp.Or(s.EmbedBudget, searchEmbedBudget)
 }
 
-func (e *QueryEmbedding) collect(deadline time.Time) (vector []float32, waited bool, err error) {
+func (e *QueryEmbedding) collect(deadline time.Time) (vector []float32, err error) {
 	if e.recorded {
-		return e.vector, false, cmp.Or(e.failure, e.err)
+		return e.vector, cmp.Or(e.failure, e.err)
 	}
 	wait := e.trace.start(SearchStepEmbedWait)
 	outcome := core.SearchOutcomeOK
 	select {
 	case <-e.done:
 	default:
-		waited = true
 		bound := time.NewTimer(time.Until(deadline))
 		var budget clock.Timer
 		var budgetEnded <-chan time.Time
@@ -153,7 +152,7 @@ func (e *QueryEmbedding) collect(deadline time.Time) (vector []float32, waited b
 	e.record()
 	e.trace.noteEmbedding(e.us, e.reason)
 	e.failure = cmp.Or(err, e.err)
-	return e.vector, waited, e.failure
+	return e.vector, e.failure
 }
 
 func (e *QueryEmbedding) unavailable() bool {

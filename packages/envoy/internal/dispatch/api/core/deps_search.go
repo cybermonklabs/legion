@@ -21,7 +21,6 @@ type SearchDeps struct {
 	// (searchPipelineInputs).
 	EmbedKeepWarmInterval time.Duration
 	EmbedKeepWarmIdentity string
-	MeaningVectorArms     bool
 	MeaningSlots          int
 	SearchAddedIssues     bool
 	SearchReranking       SearchReranking

@@ -39,13 +39,6 @@ type SearchEngineFieldsForTest struct {
 	Ranked string
 }
 
-type SearchStatementsFieldsForTest struct {
-	Keyword       string
-	MeaningEvery  string
-	MeaningJoined string
-	MeaningScoped string
-}
-
 type SearchStepClockFieldsForTest struct {
 	Name    string
 	Started time.Time

@@ -73,7 +73,7 @@ func TestAMeaningSearchOpensItsSnapshotWithBeginMeaningRead(t *testing.T) {
 	query := url.Values{"q": {"lighthouse"}}
 	parameters := searchParametersOf(t, served.Server, query)
 	response := serveSearchRoute(t, handler, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/search?"+query.Encode(), nil, "alice"))
-	meaning, _ := searchkit.MeaningStatementForForTest(searchkit.SearchStatementsSearchMeaningFormsForTest(searchkit.SearchParametersStatementsForTest(parameters)), parameters.Project, searchkit.SearchParametersFilteredForTest(parameters))
+	meaning := searchkit.SearchStatementsMeaningForTest(searchkit.SearchParametersStatementsForTest(parameters))
 	openings := trace.routeOpenings(t, "the meaning statement", searchStatementUnknown(parameters, response), meaning)
 	want := trace.methodOpening(t, "beginMeaningRead", func(ctx context.Context) (pgx.Tx, error) {
 		bound, _ := api.ServerSearchBoundsForTest(served, ctx)
@@ -115,8 +115,8 @@ func TestARelatedCheckOpensItsMeaningSnapshotsWithBeginMeaningScan(t *testing.T)
 		name string
 		sqls []string
 	}{
-		{"the check's meaning statement", []string{searchkit.RelatedMeaningScopedQueryForTest, searchkit.RelatedMeaningScopedExcludingForTest}},
-		{"the check's read of other projects' answered questions", []string{searchkit.RelatedOtherProjectsSQLForTest}},
+		{"the check's meaning statement", []string{searchkit.RelatedMeaningPlainForTest, searchkit.RelatedMeaningExcludingForTest}},
+		{"the check's read of other projects' answered questions", []string{searchkit.RelatedOtherProjectsBoundSQLForTest}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			requireTheMethodsOpening(t, "POST /api/v1/projects/RBEGIN/related", read.name,

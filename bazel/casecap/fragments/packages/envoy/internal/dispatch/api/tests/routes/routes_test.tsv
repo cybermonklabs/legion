@@ -45,7 +45,7 @@
 ["TestTheLiveSocketRefusesACutTokenNamingTheCut"]	300
 ["TestTheLiveSocketRefusesAReadOnlyPersonalToken"]	300
 ["TestThePastTimeIssueListingRefusesAFilterWithNoHistory"]	300
-["TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed"]	300
+["TestTheSeveralProjectMeaningStatementKeepsTheProjectsNamed"]	300
 ["TestTheTwoINFRA979ReadsAnswerAnETagAndA304"]	300
 ["TestTheV1AskAnswersKeepTheirBytes"]	300
 ["TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass"]	300

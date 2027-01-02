@@ -42,15 +42,13 @@ func presentPageStatement(parameters searchkit.SearchParameters, meaning bool) s
 	}
 	switch {
 	case several && until:
-		return searchkit.SearchStatementsMeaningSeveralJoinedUntilForTest(statements)
+		return searchkit.SearchStatementsMeaningSeveralUntilForTest(statements)
 	case until:
-		return searchkit.SearchStatementsMeaningJoinedUntilForTest(statements)
+		return searchkit.SearchStatementsMeaningUntilForTest(statements)
 	case several:
-		statement, _ := searchkit.MeaningStatementForSeveralForTest(searchkit.SearchStatementsSearchMeaningFormsForTest(statements), searchkit.SearchParametersFilteredForTest(parameters))
-		return statement
+		return searchkit.SearchStatementsMeaningSeveralForTest(statements)
 	}
-	statement, _ := searchkit.MeaningStatementForForTest(searchkit.SearchStatementsSearchMeaningFormsForTest(statements), (*searchkit.SearchParametersProjectForTest(&parameters)), searchkit.SearchParametersFilteredForTest(parameters))
-	return statement
+	return searchkit.SearchStatementsMeaningForTest(statements)
 }
 
 func presentPageArguments(ctx context.Context, parameters searchkit.SearchParameters, meaning bool) []any {

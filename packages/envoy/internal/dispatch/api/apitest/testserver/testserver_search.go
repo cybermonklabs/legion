@@ -17,7 +17,7 @@ import (
 )
 
 func searchTestInput(options apitest.SearchTestOptions) search.SearchDepsInput {
-	return search.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, MeaningVectorArms: options.MeaningVectorArms, MeaningSlots: options.MeaningSlots, SearchReranking: options.Reranking, SearchAddedIssues: options.SearchAddedIssues, SearchOneKeywordList: options.SearchOneKeywordList, SearchOneListRestricted: options.SearchOneListRestricted, SearchLiveMean: options.SearchLiveMean}
+	return search.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, MeaningSlots: options.MeaningSlots, SearchReranking: options.Reranking, SearchAddedIssues: options.SearchAddedIssues, SearchOneKeywordList: options.SearchOneKeywordList, SearchOneListRestricted: options.SearchOneListRestricted, SearchLiveMean: options.SearchLiveMean}
 }
 
 func searchTestDeps(options apitest.SearchTestOptions, deps *core.Deps) {
@@ -43,55 +43,39 @@ func searchTestRelatedBound(options apitest.SearchTestOptions, served *api.Serve
 	withRelatedBound(served, options.RelatedBound)
 }
 
-func WithMeaningVectorArms(t *testing.T, run func(*testing.T, TestServerOptions), open ...func(*testing.T) *store.Store) {
+// WithMeaningSearches runs run on a database whose fill of meaning_vectors has run to its end, and fails where a
+// server of it then counts that fill as unfinished or a search of the present by meaning ran without its meaning queue.
+func WithMeaningSearches(t *testing.T, run func(*testing.T, TestServerOptions), open ...func(*testing.T) *store.Store) {
 	t.Helper()
-	for _, arms := range []bool{false, true} {
-		name := "arms off"
-		if arms {
-			name = "arms on"
+	var database *store.Store
+	if len(open) != 0 {
+		database = open[0](t)
+	} else {
+		database = storetest.Open(t)
+	}
+	apitest.FillMeaningVectors(t, t.Context(), database)
+	run(t, TestServerOptions{Store: database})
+	servers := QuietServersOn(database.Pool.Config().ConnConfig.Database)
+	if len(servers) == 0 {
+		t.Fatal("the fixture registered no server on its database")
+	}
+	for _, registered := range servers {
+		AwaitBackgroundWrites(t, registered.Served)
+		if got := searchkit.ServerMeaningVectorsFillOnForTest(registered.Served.Server, t.Context(), database.Pool); got != core.FillDone {
+			t.Errorf("the server reads the meaning vector fill as %d, want %d", got, core.FillDone)
 		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			var database *store.Store
-			if len(open) != 0 {
-				database = open[0](t)
-			} else {
-				database = storetest.Open(t)
-			}
-			options := TestServerOptions{Store: database}
-			options.MeaningVectorArms = arms
-			if arms {
-				apitest.SeedExec(t, options.Store, "an unfinished meaning vector fill", `update meaning_vectors_fill set done = false`)
-				apitest.FillMeaningVectors(t, t.Context(), options.Store)
-			}
-			run(t, options)
-			servers := QuietServersOn(options.Store.Pool.Config().ConnConfig.Database)
-			if len(servers) == 0 {
-				t.Fatal("the fixture registered no server on its database")
-			}
-			for _, registered := range servers {
-				AwaitBackgroundWrites(t, registered.Served)
-				want := core.FillNotDone
-				if arms {
-					want = core.FillDone
-				}
-				if got := searchkit.ServerMeaningVectorArmsFillForTest(registered.Served.Server, t.Context(), options.Store.Pool, false); got != want {
-					t.Errorf("the server selects meaning vector fill state %d, want %d with arms on: %t", got, want, arms)
-				}
-			}
-			records := SearchRecordsWhere(t, options.Store, "true")
-			if len(records) == 0 {
-				t.Fatal("the fixture made no search record")
-			}
-			for _, record := range records {
-				if record.KeywordsOnly {
-					continue
-				}
-				want := arms && record.Filters.AsOf == ""
-				if vectors := strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest); vectors != want {
-					t.Errorf("search %s for %q as of %q recorded shape %q, want vector arms running: %t", record.ID, record.Words, record.Filters.AsOf, record.Shape, want)
-				}
-			}
-		})
+	}
+	records := SearchRecordsWhere(t, database, "true")
+	if len(records) == 0 {
+		t.Fatal("the fixture made no search record")
+	}
+	for _, record := range records {
+		if record.KeywordsOnly {
+			continue
+		}
+		want := record.Filters.AsOf == ""
+		if vectors := strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest); vectors != want {
+			t.Errorf("search %s for %q as of %q recorded shape %q, want its meaning queue run: %t", record.ID, record.Words, record.Filters.AsOf, record.Shape, want)
+		}
 	}
 }
