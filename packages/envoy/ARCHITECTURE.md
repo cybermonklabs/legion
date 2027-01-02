@@ -1335,6 +1335,7 @@ The six share one module, which pins their dependency versions, and one image; t
   It reads them while it holds the lock of the event's owner, so its read of the sessions that wrote a document visits each different list of sessions once, by an index, and not each of the document's versions (`recipients.DocumentCreditsSQL`).
   Until the catalog reads that index valid it reads every version, since the same walk without the index reads the versions again for each list.
   Under the row policies it reads every version too, because Postgres takes no index there by a function that is not leakproof, such as this index's.
+  The lists that run on the request pool send a text without that walk (`recipients.RequestDocumentCreditsSQL`), and the outbox, the writes of events and the older list of a thread's followers keep it.
   An edit also records, under a negative `place`, a session that left the thread, or that only a document credits on a claimed issue, where an earlier mention of its comment has not reached that session.
   A mention of a role counts for a session from the first attempt that names that session.
   The outbox decides that copy by every attempt of the mention: it holds the edit while one can still reach the session, sends it where none did, and sends nothing where one did.
@@ -2325,7 +2326,7 @@ The six share one module, which pins their dependency versions, and one image; t
   PostgreSQL applies the policy of a partitioned table only to a statement that names that table, so each partition carries the same policy from the transaction that makes it.
   Under a policy an index serves a request only for a leakproof comparison.
   Where there is none, a request takes the keys of readable rows from a function that runs as the owner and applies the policy's rule before any limit (the store's README, "The policies and the look-ups").
-  No statement of the server calls one yet.
+  The requests to end an agent's subscriptions are found so, by `dispatch_subscription_event_keys` (`core.AgentUnsubscribeRequests`).
 
 - A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that neither it nor `everyRouteOwnerRules` lists, nor `store.OwnerMaintainsRequestKeys` on a route whose method is not GET, is refused at run time.
   Every such route admits `store.OwnerMaintainsRequestKeys` because a write with an `Idempotency-Key` claims, settles and releases its key in `request_keys` and `request_key_steps`, which no request may read or write.

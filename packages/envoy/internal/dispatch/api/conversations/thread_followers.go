@@ -135,6 +135,9 @@ var (
 	threadRecipientsQuery = recipients.Recipients("$1::uuid[]")
 	threadLeavesQuery     = recipients.Leaves("$1::uuid[]")
 	specCreditsQuery      = recipients.PrimaryDocumentAuthors("$1::text[]")
+
+	requestThreadRecipientsQuery = recipients.RequestRecipients("$1::uuid[]")
+	requestSpecCreditsQuery      = recipients.RequestPrimaryDocumentAuthors("$1::text[]")
 )
 
 // ReadCommentThreadFollowers reads the sessions that a person's reply in the thread of root reaches, of those that the
@@ -188,7 +191,11 @@ func (s *Server) ThreadFollowersUnchecked(ctx context.Context, q core.Queryer, r
 	var route *string
 	thread := []string{root}
 	batch := &pgx.Batch{}
-	batch.Queue(threadRecipientsQuery, thread).Query(func(rows pgx.Rows) error {
+	recipientsQuery, creditsQuery := threadRecipientsQuery, specCreditsQuery
+	if s.StoreOf(ctx).Pool.IsRequest() {
+		recipientsQuery, creditsQuery = requestThreadRecipientsQuery, requestSpecCreditsQuery
+	}
+	batch.Queue(recipientsQuery, thread).Query(func(rows pgx.Rows) error {
 		var follower CommentThreadFollower
 		_, err := pgx.ForEachRow(rows, []any{nil, &follower.SessionID, &follower.How}, func() error {
 			followers = append(followers, follower)
@@ -215,7 +222,7 @@ func (s *Server) ThreadFollowersUnchecked(ctx context.Context, q core.Queryer, r
 	}
 	if issueKey != "" && recipients.ReachesSpecCredits(route, claimant) {
 		var err error
-		if followers, err = specCredits(ctx, q, issueKey, followers); err != nil {
+		if followers, err = specCredits(ctx, q, creditsQuery, issueKey, followers); err != nil {
 			return nil, err
 		}
 	}
@@ -223,7 +230,7 @@ func (s *Server) ThreadFollowersUnchecked(ctx context.Context, q core.Queryer, r
 }
 
 // SpecReach lists the sessions that a person's words on an issue reach for no other reason than that the issue's
-// spec credits them: none while the issue has a route, or a session that claims it.
+// spec credits them: none while the issue has a route, or a session that claims it. q can be under the row policies.
 func SpecReach(ctx context.Context, q core.Queryer, issueKey string) ([]string, error) {
 	var key, claimant string
 	var route *string
@@ -234,7 +241,7 @@ func SpecReach(ctx context.Context, q core.Queryer, issueKey string) ([]string, 
 	if err != nil {
 		return nil, fmt.Errorf("read whom %s reaches: %w", issueKey, err)
 	}
-	credited, err := specCredits(ctx, q, issueKey, nil)
+	credited, err := specCredits(ctx, q, requestSpecCreditsQuery, issueKey, nil)
 	sessions := make([]string, len(credited))
 	for index, follower := range credited {
 		sessions[index] = follower.SessionID
@@ -242,12 +249,12 @@ func SpecReach(ctx context.Context, q core.Queryer, issueKey string) ([]string, 
 	return sessions, err
 }
 
-func specCredits(ctx context.Context, q core.Queryer, issueKey string, followers []CommentThreadFollower) ([]CommentThreadFollower, error) {
+func specCredits(ctx context.Context, q core.Queryer, statement, issueKey string, followers []CommentThreadFollower) ([]CommentThreadFollower, error) {
 	listed := make(map[string]bool, len(followers))
 	for _, follower := range followers {
 		listed[follower.SessionID] = true
 	}
-	rows, err := q.Query(ctx, specCreditsQuery, []string{issueKey})
+	rows, err := q.Query(ctx, statement, []string{issueKey})
 	if err != nil {
 		return nil, fmt.Errorf("read the sessions the spec of %s credits: %w", issueKey, err)
 	}

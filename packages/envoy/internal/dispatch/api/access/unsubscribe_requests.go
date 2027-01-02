@@ -97,7 +97,7 @@ func (s *Server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Reques
 	}
 	var requests []core.RecordedUnsubscribeRequest
 	if !hidden {
-		requests, err = core.UnsubscribeRequests(r.Context(), pool, subscriptionSessionColumn, session.ID)
+		requests, err = core.AgentUnsubscribeRequests(r.Context(), pool, session.ID)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

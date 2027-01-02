@@ -37,6 +37,22 @@ const (
 const SessionListsIndex = "artifact_versions_session_lists"
 
 const (
+	creatorCredits = `	select d.key, a.created_by->>'id' as session_id, array[1, 0, 0]::bigint[] as rank
+	from documents d
+	join artifacts a on a.id = d.artifact_id and a.kind = 'doc'
+	where a.created_by->>'kind' = 'session' and a.created_by->>'id' <> ''
+	union all
+`
+	versionCredits = `	select d.key, credit.author->>'id', array[1, v.number, credit.position]::bigint[]
+	from documents d
+	join artifacts a on a.id = d.artifact_id and a.kind = 'doc'
+	join artifact_versions v on v.artifact_id = a.id
+	cross join lateral jsonb_array_elements(nullif(v.authors, 'null'::jsonb))
+		with ordinality as credit(author, position)
+	where `
+	creditsASession = `credit.author->>'kind' = 'session' and credit.author->>'id' <> ''
+`
+
 	versionSessions     = `jsonb_path_query_array(v.authors, '$[*] ? (@.kind == "session").id')`
 	versionSessionsHash = `md5((` + versionSessions + `)::text)::uuid`
 	nextSessionList     = `select ` + versionSessionsHash + ` as hash, v.number, ` + versionSessions + ` as sessions
@@ -81,25 +97,18 @@ const DocumentCreditsSQL = `
 			` + nextSessionList + `uuid_send(l.artifact_id) and ` + versionSessionsHash + ` > l.hash` + firstByHash + `
 		) list
 	)
-	select d.key, a.created_by->>'id' as session_id, array[1, 0, 0]::bigint[] as rank
-	from documents d
-	join artifacts a on a.id = d.artifact_id and a.kind = 'doc'
-	where a.created_by->>'kind' = 'session' and a.created_by->>'id' <> ''
-	union all
-	select l.key, credit.session_id, array[1, l.number, credit.position]::bigint[]
+` + creatorCredits + `	select l.key, credit.session_id, array[1, l.number, credit.position]::bigint[]
 	from lists l
 	cross join lateral jsonb_array_elements_text(l.sessions) with ordinality as credit(session_id, position)
 	where credit.session_id <> ''
 	union all
-	select d.key, credit.author->>'id', array[1, v.number, credit.position]::bigint[]
-	from documents d
-	join artifacts a on a.id = d.artifact_id and a.kind = 'doc'
-	join artifact_versions v on v.artifact_id = a.id
-	cross join lateral jsonb_array_elements(nullif(v.authors, 'null'::jsonb))
-		with ordinality as credit(author, position)
-	where not (select valid from index_stands)
-		and credit.author->>'kind' = 'session' and credit.author->>'id' <> ''
-`
+` + versionCredits + `not (select valid from index_stands)
+		and ` + creditsASession
+
+// RequestDocumentCreditsSQL is DocumentCreditsSQL for a reader that the row policies can hold: it gives the same rows and
+// reads every version. SessionListsIndex serves no such reader, and a walk that is planned and never run would still be a
+// read of the whole table to whoever judges the plan.
+const RequestDocumentCreditsSQL = "\n" + creatorCredits + versionCredits + creditsASession
 
 // ThreadFollows reads the sessions that follow the thread of the root comment root (a text
 // expression of its id) or left it: each row is a session's id (session_id), whether it follows
@@ -155,7 +164,14 @@ func threadUp(comments string) string {
 //
 // A session that left the thread is still read here: Leaves reads who left. People are left out,
 // and so is a comment that has no row.
-func Recipients(comments string) string {
+func Recipients(comments string) string { return recipientsBy(DocumentCreditsSQL, comments) }
+
+// RequestRecipients is Recipients by RequestDocumentCreditsSQL.
+func RequestRecipients(comments string) string {
+	return recipientsBy(RequestDocumentCreditsSQL, comments)
+}
+
+func recipientsBy(credits, comments string) string {
 	return `
 	with recursive
 	` + threadUp(comments) + `,
@@ -181,7 +197,7 @@ func Recipients(comments string) string {
 		select key, artifact_id from roots where artifact_id is not null
 	),
 	credits as (
-		` + DocumentCreditsSQL + `
+		` + credits + `
 	),
 	credited as (
 		select m.key, c.author->>'id' as session_id,
@@ -308,13 +324,22 @@ func ReachesSpecCredits(route *string, claimant string) bool {
 // issues' primary artifacts (artifacts.is_primary, one per issue at most), so an issue with no
 // primary document has no row.
 func PrimaryDocumentAuthors(issues string) string {
+	return primaryAuthorsBy(DocumentCreditsSQL, issues)
+}
+
+// RequestPrimaryDocumentAuthors is PrimaryDocumentAuthors by RequestDocumentCreditsSQL.
+func RequestPrimaryDocumentAuthors(issues string) string {
+	return primaryAuthorsBy(RequestDocumentCreditsSQL, issues)
+}
+
+func primaryAuthorsBy(credits, issues string) string {
 	return `
 	with documents as (
 		select issue_key as key, id as artifact_id
 		from artifacts
 		where issue_key = any(` + issues + `) and is_primary
 	),
-	credited as (` + DocumentCreditsSQL + `)
+	credited as (` + credits + `)
 	select key, session_id
 	from credited
 	group by key, session_id

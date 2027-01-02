@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 
@@ -50,6 +52,57 @@ func TestLoadPrimaryDocumentAuthorsReadsEveryIssueOfABatchInOneQuery(t *testing.
 			t.Fatalf("drop the index of session lists: %v", err)
 		}
 	}
+}
+
+// A reader under the row policies reads every version of a document, and every other one visits each list of sessions once
+// where the index of those lists stands.
+func TestEachReadingOfADocumentsCreditsGivesTheSame(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	seedSecondIssue(t, database, "T-2")
+	alice, creator := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "session", ID: "session-creator"}
+	writer, editor := model.Actor{Kind: "session", ID: "session-writer"}, model.Actor{Kind: "session", ID: "session-editor"}
+	seedSpec(t, database, "T-1", creator, []model.Actor{writer, alice}, nil, []model.Actor{{Kind: "session"}}, []model.Actor{editor, writer},
+		[]model.Actor{writer, alice}, []model.Actor{writer, editor}, []model.Actor{creator, editor})
+	spec := seedSpec(t, database, "T-2", alice, []model.Actor{alice}, []model.Actor{editor})
+	notes := seedDocument(t, database, new("T-1"), "notes", alice, []model.Actor{editor, creator}, []model.Actor{editor}, []model.Actor{writer, editor})
+	onSpec, onNotes := seedThreadComment(t, database, "T-2", spec, alice, nil), seedThreadComment(t, database, "T-1", notes, alice, nil)
+	seedThreadComment(t, database, "T-1", "", writer, &onNotes)
+	read := func(statement string, ids []string) []string {
+		t.Helper()
+		rows, err := database.Pool.Query(t.Context(), statement, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+			values, err := row.Values()
+			return fmt.Sprint(values...), err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	threads, issues := []string{onSpec, onNotes}, []string{"T-1", "T-2"}
+	recipientsOf, authorsOf := read(recipients.Recipients("$1::uuid[]"), threads), read(recipients.PrimaryDocumentAuthors("$1::text[]"), issues)
+	if len(recipientsOf) != 4 || len(authorsOf) != 4 {
+		t.Fatalf("the walk of the session lists gives the recipients %v and the authors %v, want 4 of each", recipientsOf, authorsOf)
+	}
+	same := func(reading, ofThreads, ofIssues string) {
+		t.Helper()
+		if is := read(ofThreads, threads); !slices.Equal(is, recipientsOf) {
+			t.Errorf("the recipients %s are %v, want %v", reading, is, recipientsOf)
+		}
+		if is := read(ofIssues, issues); !slices.Equal(is, authorsOf) {
+			t.Errorf("the authors %s are %v, want %v", reading, is, authorsOf)
+		}
+	}
+	same("for a request", recipients.RequestRecipients("$1::uuid[]"), recipients.RequestPrimaryDocumentAuthors("$1::text[]"))
+	if _, err := database.Pool.Exec(t.Context(), `drop index `+recipients.SessionListsIndex); err != nil {
+		t.Fatal(err)
+	}
+	same("with no index of session lists", recipients.Recipients("$1::uuid[]"), recipients.PrimaryDocumentAuthors("$1::text[]"))
 }
 
 func TestLoadCommentRecipientsReadsEveryThreadOfABatchInOneQuery(t *testing.T) {

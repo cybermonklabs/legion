@@ -280,4 +280,4 @@ func ScanFollower(row pgx.Row) (string, model.AskFollower, error) {
 	return askID, follower, nil
 }
 
-var followersOfEachStatement = rows.FollowersOfUnchecked(`$1::text[]::uuid[]`)
+var followersOfEachStatement = rows.FollowersOfUnchecked(`$1::uuid[]`)

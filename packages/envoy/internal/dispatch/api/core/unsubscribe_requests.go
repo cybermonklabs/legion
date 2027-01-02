@@ -20,6 +20,14 @@ type RecordedUnsubscribeRequest struct {
 }
 
 func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value any) ([]RecordedUnsubscribeRequest, error) {
+	return unsubscribeRequests(ctx, q, column+" = $1", value)
+}
+
+func AgentUnsubscribeRequests(ctx context.Context, q Queryer, agent string) ([]RecordedUnsubscribeRequest, error) {
+	return unsubscribeRequests(ctx, q, "id = any(array(select found.id from public.dispatch_subscription_event_keys(array[$1::text]) found))", agent)
+}
+
+func unsubscribeRequests(ctx context.Context, q Queryer, which string, value any) ([]RecordedUnsubscribeRequest, error) {
 	rows, err := q.Query(ctx, `
 		with subscription as (
 			select id, issue_key, artifact_id, type, payload, created_at,
@@ -28,7 +36,7 @@ func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value an
 				type = 'subscription.remove_requested'
 					and payload -> 'pending' is not distinct from 'true'::jsonb as half_done
 			from events
-			where `+column+` = $1
+			where `+which+`
 			  and type in ('subscription.removed', 'subscription.remove_requested')
 		)
 		select request.id, request.issue_key, request.artifact_id::text, request.payload ->> 'session_id', request.payload -> 'topics', request.created_at,

@@ -315,7 +315,7 @@ func (s *Server) knownToEnvoy(ctx context.Context, agent string) (bool, error) {
 }
 
 func (s *Server) askedToEnd(ctx context.Context, tx pgx.Tx, agent string, viewer model.Viewer) ([]follows.FollowNode, error) {
-	requests, err := core.UnsubscribeRequests(ctx, tx, "payload ->> 'session_id'", agent)
+	requests, err := core.AgentUnsubscribeRequests(ctx, tx, agent)
 	if err != nil {
 		return nil, err
 	}
