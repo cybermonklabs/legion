@@ -125,6 +125,8 @@ func TestTheCompositionHoldsEachOperationAtItsVersions(t *testing.T) {
 func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 	t.Parallel()
 	const path = "POST /api/v2/projects/{key}/paints"
+	const unasked = "api.Register: an operation gives Reread beside WithholdsStoredSuccess or a Recovery, and the server would not ask both: "
+	ofProject := routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject}
 	bound := routing.Bind(testserver.PaintOperation(nil), testserver.Paints, routing.Hooks{})
 	for _, refused := range []struct {
 		why    string
@@ -209,6 +211,14 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 		{"one operation named by two served addresses", app.Module{Name: "scratch", Served: []string{"POST /projects/{key}/paints", "POST /api/v1/projects/{key}/paints"}, Build: func(core.Deps) app.Built {
 			return app.Built{Operations: []routing.Binding{bound}}
 		}}, "scratch: its line says that POST /api/v1/projects/{key}/paints was served before, and it binds no such operation"},
+		{"a Reread beside WithholdsStoredSuccess", apptest.Serving("scratch", ruledBy[keyInPath](http.MethodPost, "/projects/{key}/paints", ofProject, routing.Hooks{
+			Reread:                 rereadNothing,
+			WithholdsStoredSuccess: func(context.Context, *routing.Request, []byte) (bool, error) { return false, nil },
+		})), unasked + path},
+		{"a Reread beside a Recovery", apptest.Serving("scratch", ruledBy[keyInPath](http.MethodPost, "/projects/{key}/paints", ofProject, routing.Hooks{
+			Reread:   rereadNothing,
+			Recovery: routing.Recover(func(context.Context, *routing.Request, struct{}) (*testserver.PaintOutput, error) { return nil, nil }, routing.ReplaysLost),
+		})), unasked + path},
 		{"a path that names a project whose sight it does not read", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
 			operation.Policy.ProjectOf, operation.Policy.Scope, operation.Policy.Sight = routing.ProjectPathNone, routing.ScopeDeployment, routing.SightOpenOnly
 		}), testserver.Paints, routing.Hooks{})), path + ": its path names a row, which sightOpenOnly serves without reading whether its caller sees that row (sightPath)"},
@@ -304,6 +314,10 @@ func selecting[I any](method, path string, policy routing.Policy) routing.Bindin
 	return ruledBy[I](method, path, policy, routing.Hooks{
 		KeyedFor: func(context.Context, *routing.Request) (routing.KeyedRule, bool) { return routing.KeyedRule{}, false },
 	})
+}
+
+func rereadNothing(context.Context, *routing.Request, string, int, []byte) (any, error) {
+	return nil, nil
 }
 
 func ruledBy[I any](method, path string, policy routing.Policy, hooks routing.Hooks) routing.Binding {
@@ -1185,6 +1199,306 @@ func TestAnOperationAsksItsHooksForAKeyedWriteInOrder(t *testing.T) {
 		}
 		if response.Code != sent.status || !strings.Contains(response.Body.String(), sent.says) {
 			t.Errorf("a write sent %s answered %d %s, want %d that says %s", sent.why, response.Code, response.Body, sent.status, sent.says)
+		}
+	}
+}
+
+type queriedPaintInput struct {
+	Key   string `path:"key"`
+	Again bool   `query:"again"`
+	Body  testserver.Paint
+}
+
+// TestAnOperationSelectsByTheQueryTheRequestsThatTakeNoKey, where Huma reads the request. Each such request runs the
+// write, and leaves its key free: the write that takes the same key after them runs once.
+func TestAnOperationSelectsByTheQueryTheRequestsThatTakeNoKey(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	var ran []bool
+	server := served(t, rig.Deps(), routing.Bind(testserver.PaintOperationOf(func(operation *routing.Operation[queriedPaintInput, testserver.PaintOutput]) {
+		operation.Policy.Versions = routing.OnlyV2
+	}), func(_ context.Context, in *queriedPaintInput) (*testserver.PaintOutput, error) {
+		ran = append(ran, in.Again)
+		return &testserver.PaintOutput{Status: http.StatusOK, Body: in.Body}, nil
+	}, routing.Hooks{
+		Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+		KeyedFor: func(_ context.Context, request *routing.Request) (routing.KeyedRule, bool) {
+			return routing.KeyedRule{Unkeyed: true}, slices.Equal(request.Values["again"], []string{"true"})
+		},
+	}))
+	for _, sent := range []struct {
+		query    string
+		replayed bool
+	}{{"?again=true", false}, {"?again=true", false}, {"", false}, {"", true}} {
+		request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/paints"+sent.query, testserver.Paint{Colour: "red"})
+		request.Header.Set(contracts.IdempotencyKeyHeader, "queried-first")
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		if replayed := response.Header().Get(contracts.IdempotencyReplayedHeader) == "?1"; response.Code != http.StatusOK || replayed != sent.replayed {
+			t.Errorf("the write with the query %q answered %d %v %s, want %d, replayed: %t", sent.query, response.Code, response.Header(), response.Body, http.StatusOK, sent.replayed)
+		}
+	}
+	if want := []bool{true, true, false}; !slices.Equal(ran, want) {
+		t.Errorf("the handler ran with again in its query: %v, want %v", ran, want)
+	}
+}
+
+type paintedPost struct {
+	ID   string  `json:"id"`
+	Body *string `json:"body,omitempty"`
+}
+
+type paintedPostOutput struct{ Body paintedPost }
+
+var paintedPostPolicy = routing.Policy{
+	Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
+	Versions: routing.OnlyV2, Refusals: []apicode.Refusal{core.ProjectNotCoveredRefusal, {Condition: apicode.CommentMissing, Code: apicode.CommentNotFound}},
+}
+
+func writingPosts(handler func(context.Context, *testserver.PaintInput) (*paintedPostOutput, error), hooks routing.Hooks) routing.Binding {
+	hooks.Project = func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil }
+	return routing.Bind(routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[testserver.PaintInput, paintedPostOutput]{
+		Huma: huma.Operation{Method: http.MethodPost, Path: "/projects/{key}/paints", Description: "Write a post in paint."}, Policy: paintedPostPolicy,
+	}), handler, hooks)
+}
+
+// TestAnOperationRereadsAKeptAnswerAsARowDoes: an operation and a row with one rule for a repeat, each
+// sent the same writes. The rule reads what was written as it is now, also where the body that was kept or the one
+// of now is empty. A kept success with no body goes back as it was kept. A kept refusal keeps its status and its code
+// alone, since this caller does not see every project.
+func TestAnOperationRereadsAKeptAnswerAsARowDoes(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	refusal, gone := apicode.Refuse(apicode.ProjectScope, "no longer the project's painter"), apicode.Refuse(apicode.CommentNotFound, "the post is gone")
+	var asked []string
+	var now *string
+	var refused, judged error
+	write := func(project string) (paintedPost, error) {
+		asked = append(asked, "the handler of "+project)
+		return paintedPost{ID: "the post", Body: now}, refused
+	}
+	reread := func(project, id string, status int, stored []byte) (paintedPost, error) {
+		var kept paintedPost
+		if err := json.Unmarshal(stored, &kept); err != nil || kept.Body == nil {
+			t.Errorf("the rule is given the kept answer %q, want one with a body: %v", stored, err)
+			return kept, judged
+		}
+		asked = append(asked, fmt.Sprintf("%s of %s, kept with %d as %q", id, project, status, *kept.Body))
+		return paintedPost{ID: id, Body: now}, judged
+	}
+	policy := paintedPostPolicy
+	operation := served(t, rig.Deps(), writingPosts(func(_ context.Context, in *testserver.PaintInput) (*paintedPostOutput, error) {
+		post, err := write(in.Key)
+		if err != nil {
+			return nil, err
+		}
+		return &paintedPostOutput{Body: post}, nil
+	}, routing.Hooks{
+		Reread: func(_ context.Context, request *routing.Request, id string, status int, stored []byte) (any, error) {
+			return reread(request.PathValue("key"), id, status, stored)
+		},
+	}))
+	row := http.NewServeMux()
+	rowServer := app.MountTableForTest(testserver.RegistriesWithRows(func(s *core.Server) core.RouteRow {
+		return core.RouteRow{
+			Method: http.MethodPost, Pattern: "/projects/{key}/varnishes", Versions: policy.Versions, Description: "Write a post in varnish.",
+			Resource: "varnishes", Kind: routing.KindCollection,
+			Caller: policy.Caller, Sight: policy.Sight, Scope: policy.Scope, ProjectOf: policy.ProjectOf,
+			Body:     routing.RequestBody{Kind: routing.BodyJSON, Type: testserver.Paint{}},
+			Shape:    core.RouteShape{Status: http.StatusOK, Response: paintedPost{}},
+			Refusals: policy.Refusals,
+			Handler: func(w http.ResponseWriter, r *http.Request) {
+				post, err := write(r.PathValue("key"))
+				if err != nil {
+					s.WriteHandlerError(w, r, err)
+					return
+				}
+				core.WriteJSON(w, http.StatusOK, post)
+			},
+			Reread: func(_ *core.Server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
+				post, err := reread(r.PathValue("key"), id, status, stored)
+				if err != nil {
+					s.WriteHandlerError(w, r, err)
+					return
+				}
+				s.WriteRefreshed(w, r, status, stored, post)
+			},
+		}
+	}))(row, t.Context(), rig.Deps())
+	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, rowServer) })
+	handler, wet, empty := []string{"the handler of BRK"}, []string{`the post of BRK, kept with 200 as "wet"`}, []string{`the post of BRK, kept with 200 as ""`}
+	for _, sent := range []struct {
+		why, key string
+		now      *string
+		refused  error
+		judged   error
+		asked    []string
+		status   int
+		says     string
+		replayed bool
+	}{
+		{why: "with a new key", key: "one", now: new("wet"), asked: handler, status: http.StatusOK, says: `"body":"wet"`},
+		{why: "again, the post changed since", key: "one", now: new("dry"), asked: wet, status: http.StatusOK, says: `"body":"dry"`, replayed: true},
+		{why: "again, the post emptied since", key: "one", now: new(""), asked: wet, status: http.StatusOK, says: `"body":""`, replayed: true},
+		{why: "again, its rule refusing", key: "one", now: new("dry"), judged: refusal, asked: wet, status: http.StatusForbidden, says: refusal.Message, replayed: true},
+		{why: "again, the post gone since", key: "one", judged: gone, asked: wet, status: http.StatusNotFound, says: gone.Message, replayed: true},
+		{why: "with a new key, its body empty", key: "two", now: new(""), asked: handler, status: http.StatusOK, says: `"body":""`},
+		{why: "again after an empty body", key: "two", now: new("dry"), asked: empty, status: http.StatusOK, says: `"body":"dry"`, replayed: true},
+		{why: "with a new key, no body in its answer", key: "three", asked: handler, status: http.StatusOK, says: `"id":"the post"`},
+		{why: "again after an answer with no body", key: "three", now: new("dry"), status: http.StatusOK, says: `"id":"the post"`, replayed: true},
+		{why: "with a new key, refused", key: "four", refused: refusal, asked: handler, status: http.StatusForbidden, says: refusal.Message},
+		{why: "again after a refusal", key: "four", now: new("dry"), status: http.StatusForbidden, says: "this request was refused when it was first sent", replayed: true},
+	} {
+		now, refused, judged = sent.now, sent.refused, sent.judged
+		answers := map[string]*httptest.ResponseRecorder{}
+		for noun, server := range map[string]http.Handler{"paints": operation, "varnishes": row} {
+			asked = nil
+			request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/"+noun, testserver.Paint{Colour: "red"})
+			request.Header.Set("Idempotency-Key", sent.key+"-"+noun)
+			response := httptest.NewRecorder()
+			server.ServeHTTP(response, request)
+			if !slices.Equal(asked, sent.asked) {
+				t.Errorf("a write of %s sent %s asked %q, want %q", noun, sent.why, asked, sent.asked)
+			}
+			if body := response.Body.String(); response.Code != sent.status || !strings.Contains(body, sent.says) ||
+				(response.Header().Get("Idempotency-Replayed") == "?1") != sent.replayed {
+				t.Errorf("a write of %s sent %s answered %d %v %s, want %d that says %q, replayed: %t", noun, sent.why, response.Code, response.Header(), body, sent.status, sent.says, sent.replayed)
+			}
+			response.Header().Del("Idempotency-Key")
+			answers[noun] = response
+		}
+		got, want := answers["paints"], answers["varnishes"]
+		if got.Code != want.Code || got.Body.String() != want.Body.String() || !reflect.DeepEqual(got.Header(), want.Header()) {
+			t.Errorf("sent %s, the operation answered %d %v %s, and the row %d %v %s",
+				sent.why, got.Code, got.Header(), got.Body.String(), want.Code, want.Header(), want.Body.String())
+		}
+	}
+}
+
+// TestAnOperationAsksRereadLastForAKeyedWrite: an operation can give AuthorizeStoredSuccess too. It is asked before
+// Reread, which gets what it leaves of the kept answer, and its refusal ends the order. Neither is asked where
+// BeforeClaim gives a kept decision, or where KeyedFor takes the request out of its key.
+func TestAnOperationAsksRereadLastForAKeyedWrite(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	refusal := apicode.Refuse(apicode.ProjectScope, "no longer the project's painter")
+	var asked []string
+	var kept bool
+	var judged error
+	hooked := func(hook string, stored []byte) {
+		var post paintedPost
+		if err := json.Unmarshal(stored, &post); err != nil || post.Body == nil {
+			t.Errorf("%s is given %q, want a post with a body: %v", hook, stored, err)
+			return
+		}
+		asked = append(asked, hook+" of "+*post.Body)
+	}
+	server := served(t, rig.Deps(), writingPosts(func(context.Context, *testserver.PaintInput) (*paintedPostOutput, error) {
+		asked = append(asked, "the handler")
+		return &paintedPostOutput{Body: paintedPost{ID: "the post", Body: new("wet")}}, nil
+	}, routing.Hooks{
+		AuthorizeRequestKey: func(context.Context, *routing.Request) error {
+			asked = append(asked, "AuthorizeRequestKey")
+			return nil
+		},
+		KeyedFor: func(_ context.Context, request *routing.Request) (routing.KeyedRule, bool) {
+			asked = append(asked, "KeyedFor")
+			return routing.KeyedRule{Unkeyed: true}, request.Body.(testserver.Paint).Colour == "blue"
+		},
+		BeforeClaim: func(context.Context, *routing.Request, string, string, string) (routing.Recovered, bool, error) {
+			asked = append(asked, "BeforeClaim")
+			return routing.Recovered{Body: paintedPost{ID: "the post", Body: new("dim")}}, kept, nil
+		},
+		AuthorizeStoredSuccess: func(_ context.Context, _ *routing.Request, stored []byte) ([]byte, error) {
+			hooked("AuthorizeStoredSuccess", stored)
+			return []byte(`{"id":"the post","body":"cut"}`), judged
+		},
+		Reread: func(_ context.Context, _ *routing.Request, id string, _ int, stored []byte) (any, error) {
+			hooked("Reread", stored)
+			return paintedPost{ID: id, Body: new("dry")}, nil
+		},
+	}))
+	for _, sent := range []struct {
+		why, colour string
+		kept        bool
+		judged      error
+		asked       string
+		status      int
+		says        string
+	}{
+		{why: "with a new key", colour: "red", asked: "AuthorizeRequestKey, KeyedFor, BeforeClaim, BeforeClaim, the handler", status: http.StatusOK, says: `"wet"`},
+		{why: "again", colour: "red", asked: "AuthorizeRequestKey, KeyedFor, BeforeClaim, AuthorizeStoredSuccess of wet, Reread of cut", status: http.StatusOK, says: `"dry"`},
+		{why: "again, its judge refusing", colour: "red", judged: refusal, asked: "AuthorizeRequestKey, KeyedFor, BeforeClaim, AuthorizeStoredSuccess of wet", status: http.StatusForbidden, says: refusal.Message},
+		{why: "again, a decision kept", colour: "red", kept: true, asked: "AuthorizeRequestKey, KeyedFor, BeforeClaim", status: http.StatusOK, says: `"dim"`},
+		{why: "that takes no key", colour: "blue", asked: "AuthorizeRequestKey, KeyedFor, the handler", status: http.StatusOK, says: `"wet"`},
+	} {
+		asked, kept, judged = nil, sent.kept, sent.judged
+		request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/paints", testserver.Paint{Colour: sent.colour})
+		request.Header.Set(contracts.IdempotencyKeyHeader, "one")
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		if got := strings.Join(asked, ", "); got != sent.asked {
+			t.Errorf("a write sent %s asked %s, want %s", sent.why, got, sent.asked)
+		}
+		if response.Code != sent.status || !strings.Contains(response.Body.String(), sent.says) {
+			t.Errorf("a write sent %s answered %d %s, want %d that says %s", sent.why, response.Code, response.Body, sent.status, sent.says)
+		}
+	}
+}
+
+// TestARereadSeesWhatItsCallerMayReadNow: a caller can lose the project after the gates in front have let the repeat pass.
+// The viewer of the hook does not see it any more, and the hook refuses. A caller who lost it before the repeat gets
+// the answer of the gate, as for a new write, and the hook is not asked. No answer after the loss holds the post.
+func TestARereadSeesWhatItsCallerMayReadNow(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	gone := apicode.Refuse(apicode.CommentNotFound, "the post is gone")
+	hides, asked := false, 0
+	server := served(t, rig.Deps(), writingPosts(func(context.Context, *testserver.PaintInput) (*paintedPostOutput, error) {
+		return &paintedPostOutput{Body: paintedPost{ID: "the post", Body: new("wet")}}, nil
+	}, routing.Hooks{
+		AuthorizeRequestKey: func(context.Context, *routing.Request) error {
+			if hides {
+				apitest.SeedExec(t, rig.Deps().Store, "BRK made private", `update projects set visibility = 'private', owner = 'bob' where key = 'BRK'`)
+			}
+			return nil
+		},
+		Reread: func(ctx context.Context, request *routing.Request, id string, _ int, _ []byte) (any, error) {
+			asked++
+			viewer, err := request.Callers.Viewer(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if !viewer.(model.Viewer).Reads("BRK") {
+				return nil, gone
+			}
+			return paintedPost{ID: id, Body: new("dry")}, nil
+		},
+	}))
+	send := func(key string) *httptest.ResponseRecorder {
+		request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/paints", testserver.Paint{Colour: "red"})
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		return response
+	}
+	if first, again := send("one"), send("one"); first.Code != http.StatusOK || again.Code != http.StatusOK || !strings.Contains(again.Body.String(), `"dry"`) || asked != 1 {
+		t.Fatalf("the write answered %d %s, and its repeat %d %s after %d asks, want the post as it is now", first.Code, first.Body, again.Code, again.Body, asked)
+	}
+	hides = true
+	lost := send("one")
+	if lost.Code != http.StatusNotFound || !strings.Contains(lost.Body.String(), gone.Message) || asked != 2 {
+		t.Errorf("the repeat of a caller who lost the project on the way answered %d %s after %d asks, want the hook's 404", lost.Code, lost.Body, asked)
+	}
+	hides = false
+	refused, anew := send("one"), send("two")
+	if refused.Code < http.StatusBadRequest || refused.Code != anew.Code || refused.Body.String() != anew.Body.String() || asked != 2 {
+		t.Errorf("the repeat of a caller who had lost the project answered %d %s after %d asks, and a new write %d %s, want one refusal for both and no ask",
+			refused.Code, refused.Body, asked, anew.Code, anew.Body)
+	}
+	for _, answer := range []*httptest.ResponseRecorder{lost, refused} {
+		if body := answer.Body.String(); strings.Contains(body, "wet") || strings.Contains(body, "dry") {
+			t.Errorf("an answer after the loss of the project holds the post: %s", body)
 		}
 	}
 }

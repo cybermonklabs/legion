@@ -180,6 +180,13 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // *Problem too, is answered as a 500. The server keeps no 4xx answer of an operation with this hook under the key,
 // since a refusal can name the same thing, so a repeat of a refused write runs again.
 //
+// Reread answers a repeat of a kept success with what was written as it is now. It is for a write whose success has an
+// id and a body at its top; any other kept success goes back as it was kept. id, status and stored are of the kept
+// success, as AuthorizeStoredSuccess leaves it, and answer is a value for the body of this one. The server writes it
+// with that status, and with the write_recipients that were kept. An error refuses the repeat. The server reads the
+// caller's projects again first, and request.Callers.Viewer(ctx) is that viewer. Reread stands beside neither
+// WithholdsStoredSuccess nor a Recovery, since the server would not ask both.
+//
 // KeyedFor selects the rule for a repeat by what one request asks. It runs for each request, with a key or
 // without, after AuthorizeRequestKey and before the key is looked up. Where selected is false, or the rule is not
 // Unkeyed, the other hooks are the rule. The hook finds the body in request.Body and its members in request.Members,
@@ -188,7 +195,7 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // nothing, since Huma refuses the request next.
 //
 // The server asks the hooks of a keyed write in this order: AuthorizeBeforeRun, KeepsDecision, AuthorizeRequestKey,
-// KeyedFor, BeforeClaim, and for the repeat of a stored success WithholdsStoredSuccess and AuthorizeStoredSuccess. A
+// KeyedFor, BeforeClaim, and for the repeat of a stored success WithholdsStoredSuccess, AuthorizeStoredSuccess and Reread. A
 // hook that answers the request is the last one asked. A request that takes no key is not answered from a decision:
 // BeforeClaim is not asked, and one whose run is over, or is another person's, is refused.
 type Hooks struct {
@@ -202,6 +209,7 @@ type Hooks struct {
 	KeepsDecision          func(ctx context.Context, request *Request, owner, key string) (kept bool, err error)
 	KeyedFor               func(ctx context.Context, request *Request) (rule KeyedRule, selected bool)
 	Recovery               *Recovery
+	Reread                 func(ctx context.Context, request *Request, id string, status int, stored []byte) (answer any, err error)
 	WithholdsStoredSuccess func(ctx context.Context, request *Request, stored []byte) (withheld bool, err error)
 }
 

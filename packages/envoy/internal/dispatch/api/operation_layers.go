@@ -52,6 +52,24 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 			return answer, allowed
 		}
 	}
+	if reread := route.Hooks.Reread; reread != nil {
+		route.Reread = func(_ *core.Server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
+			// The gates in front read the caller's projects, and the caller can have lost one since.
+			ctx, _, err := core.SnapshotViewerOf(r.Context(), s.Deps.Store.Pool)
+			if err != nil && !errors.Is(err, core.ErrNoRequestViewer) {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			r = r.WithContext(ctx)
+			var answer any
+			if humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
+				answer, err = reread(ctx, request, id, status, stored)
+				return err
+			}, s.answersBrokerLookup) {
+				s.WriteRefreshed(w, r, status, stored, answer)
+			}
+		}
+	}
 	if withholds := route.Hooks.WithholdsStoredSuccess; withholds != nil {
 		route.WithholdsStoredSuccess = func(r *http.Request, stored []byte) (bool, error) {
 			return withholds(r.Context(), s.requestValue(r), stored)

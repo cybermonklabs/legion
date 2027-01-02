@@ -19,6 +19,16 @@ func unstatedKeptAnswers(routes []core.ApiRoute) []string {
 	return refused
 }
 
+func rereadsBesideUnaskedHooks(routes []core.ApiRoute) []string {
+	var refused []string
+	for _, route := range routes {
+		if route.Hooks.Reread != nil && (route.Hooks.WithholdsStoredSuccess != nil || route.Hooks.Recovery != nil) {
+			refused = append(refused, route.Method+" "+route.Pattern)
+		}
+	}
+	return refused
+}
+
 // A lost answer of a write that names an issue or a project passes the rule, since it has no words. A write that answers
 // from a record of its own would say them after all, and the rule that a row's KeyedFor selects can. An operation's cannot.
 func recoveredNamingWrites(routes []core.ApiRoute) []string {
