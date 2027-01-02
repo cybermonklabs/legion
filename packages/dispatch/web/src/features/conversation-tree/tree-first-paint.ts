@@ -5,6 +5,7 @@ import { issueAsksQuery } from "../../api/queries";
 import { READER_ACTS } from "../../components/reader-acts";
 import { movesTheReader, thePageMovedIt } from "../../lib/readers-scroll";
 import type { ConversationNode } from "./conversation-wire";
+import { useReplacesList } from "./tree-replaces-list";
 import { type ConversationTreeRead, useConversationTree } from "./useConversationTree";
 
 export const ASKS_WAIT_MS = 1_000;
@@ -39,6 +40,8 @@ const READERS_CONTROL =
 
 const OPEN_LAYER = '[role="menu"], [role="dialog"], [role="alertdialog"], dialog';
 
+const TOUCH_FIRST = "(pointer: coarse)";
+
 const SCROLLING_KEYS: Record<string, true> = {
   " ": true,
   ArrowDown: true,
@@ -51,6 +54,7 @@ const SCROLLING_KEYS: Record<string, true> = {
 
 export interface ReaderFirst {
   readonly chose: () => boolean;
+  readonly opensLine: () => boolean;
   readonly scrolled: (row: HTMLElement | null) => boolean;
   readonly focusSoon: (rowId: string, focus: (scroll: boolean) => void) => void;
 }
@@ -66,6 +70,7 @@ export function useReaderFirst(
   drawn: boolean,
   boxOf: (element: HTMLElement) => Element | null
 ): ReaderFirst {
+  const replaces = useReplacesList();
   const [first] = useState(() => {
     const open = document.activeElement;
     const seen: Seen = { actedIn: new Set(), over: false, scrolled: new Set() };
@@ -73,9 +78,10 @@ export function useReaderFirst(
       const now = document.activeElement;
       return (
         !seen.over &&
-        now !== null &&
-        now !== open &&
-        (now.matches(READERS_CONTROL) || now.closest(OPEN_LAYER) !== null)
+        (replaces ||
+          (now !== null &&
+            now !== open &&
+            (now.matches(READERS_CONTROL) || now.closest(OPEN_LAYER) !== null)))
       );
     };
     const scrolled = (row: HTMLElement | null): boolean => {
@@ -87,7 +93,8 @@ export function useReaderFirst(
         if (!chose()) focus(!scrolled(document.getElementById(rowId)));
       });
     };
-    return { chose, focusSoon, scrolled, seen };
+    const opensLine = () => !window.matchMedia(TOUCH_FIRST).matches && !chose();
+    return { chose, focusSoon, opensLine, scrolled, seen };
   });
   useLayoutEffect(() => {
     if (drawn) return;
