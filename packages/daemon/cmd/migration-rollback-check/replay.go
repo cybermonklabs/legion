@@ -119,7 +119,7 @@ func writeReplayColumns(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	_, err = file.WriteString(lines.String())
+	_, err = file.WriteString(strings.TrimSuffix(lines.String(), "\n"))
 	return errors.Join(err, file.Close())
 }
 
