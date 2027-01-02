@@ -405,14 +405,15 @@ A Legion daemon whose login names its projects asks about a session by two calls
 
 | Answer | Call | When |
 | --- | --- | --- |
-| `here` | `session_state` | The log's last entry for the session is a list, or an end other than that of a move back |
+| `here` | `session_state` | The log's last entry for the session is a list, the session's own end, or a handover to the session that replaced it |
 | `stopped` | `session_stop` | The presence is removed |
 | `absent` | `session_stop` | No presence of that process is there |
 | `kept` | `session_stop` | The presence stays: it has another revision, was stored after the named time, or belongs to another process |
-| `not_here` | Both | The session is not on the new path, or the daemon may not see it |
+| `not_here` | Both | The log has no entry for the session, or the last one is the end by a move back to the old path. Or the daemon may not see the session |
+| `unavailable` | Both | The last entry or the presences cannot be read now, or, for a session of other projects, the list of private projects. After a stop, nobody knows whether the presence is removed |
 
 - A session is hidden from the daemon only where all projects of its rights are private and none of them is the daemon's own. The listener goes by the same rule. The daemon cannot tell a hidden session from one that is not there, since a word of its own would tell that a private session exists.
-- Where the list of private projects cannot be read, a call about a session of other projects is `unavailable`.
+- A read can name several processes, and a stop ends one of them. A new read helps only after `kept` for `newer_write`: the other two reasons say that what stands there is not the process that ended.
 - A missing process, or one that is gone, says that the session is away only where `absence_known` is `true`. Elsewhere the service was away itself.
 - Each answer goes to `_INBOX_envoy.daemon.<token>.catchup.<request_id>`, whatever address the request names. The daemon names that address as its reply all the same: the server says there that no replica listens.
 - An answer comes within 10 seconds, also to a call that waits for its place. At most 10 of these calls run at one time in each replica. At most 1,024 calls and 2 MiB of them are held, and one more is `unavailable` at once. No answer counts as `unavailable`.

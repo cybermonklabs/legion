@@ -1747,7 +1747,7 @@ request. In this case, `legion state` still shows the waiting count and reports 
 unavailable. With scoped intake, the daemon reports the age only when it holds the message.
 
 The login of a `daemon/-/-` entry can also ask Envoy's read service about a session.
-For each of its projects it holds the publish subjects `envoy.catchup.v1.session_state.daemon.<token>` and `envoy.catchup.v1.session_stop.daemon.<token>`, and it hears the answers below `_INBOX_envoy.daemon.<token>.>`.
+For each of its projects it holds the publish subjects `envoy.catchup.v1.session_state.daemon.<token>` and `envoy.catchup.v1.session_stop.daemon.<token>`, and it hears the answers below `_INBOX_envoy.daemon.<token>.catchup.>`.
 No daemon release sends these calls yet.
 A `daemon/-/*` login, and a daemon that signs in as a static user, do not hold them.
 

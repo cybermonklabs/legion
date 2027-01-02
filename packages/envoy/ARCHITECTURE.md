@@ -5442,8 +5442,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The verifier's rule `operator-import` refuses these two as well where they come from another account with JetStream.
   An account imports a service under its own name, and the render's check refuses a service import with a `to`.
 
-- The read service signs in with one token as `catchup-store`, whose grant reads and writes the stores, and as `catchup-answer`, whose grant answers the sessions, the operator and the move tool, so the login that answers holds no right on a store.
-  Where the stores stand on two sets of NATS servers, `catchup-store` signs in on both and `catchup-answer` only on the mail's.
+- The read service signs in with one token as `catchup-store`, whose grant reads and writes the stores, and as `catchup-answer`, whose grant answers the sessions, the operator, the move tool and the Legion daemons, so the login that answers holds no right on a store.
+  Where the stores stand on two sets of NATS servers, each signs in on both, and on the log's `catchup-answer` takes the calls of the Legion daemons alone.
+  A replica stays ready without that one sign-in, and no other call needs it.
   The login that answers, `catchup-answer`, needs a hub with one account or with the layout `native`.
   At the first hold and at the containment cut it stands in `SERVING`, which exports none of the addresses at which it answers the sessions, the operator and the move tool.
   At `native` it stands in `CLIENTS`, as the operator does, and its answers to the sessions cross as a service that `SESSION` offers.
@@ -5484,6 +5485,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It also refuses one that may hear such a call or send at the session's address for its answer, unless it is the login that answers the call.
   At each of the three steps it refuses every login of `CLIENTS` but the operator's that publishes on one of the operator's three calls of the read service.
   It also refuses every login there that publishes on `envoy.catchup.v1.move_end.tool.>`, by which the move tool ends the list of any session.
+  It lets only a daemon of named projects publish on `envoy.catchup.v1.session_state.daemon.*` and `envoy.catchup.v1.session_stop.daemon.*`, since a stop ends the record of an agent.
 
 - At the first hold and at the containment cut no static user changes one of fan-out's two stores or 24 readers, or takes a message from a reader.
   The verifier's rule `fanout-static-user` refuses each whose publish rules, less their denies, admit one of the calls of `natsgrant.FanoutCalls`.
