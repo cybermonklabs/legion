@@ -119,6 +119,7 @@ func (s *boundariesRun) parkTheRootUnderAWorkingChild(t *testing.T) {
 		return err == nil && ended.State == supervise.StateQueued
 	})
 	stops, releases := processEnds(r.rt, worker.token)
+	t.Logf("the child's worker %s ended after the root's backlog: %d stops, %d releases, ended work %+v", worker.token, stops, releases, ended.EndedWork)
 	if stops+releases != 1 || ended.Locator != nil || ended.Session != worker.session || ended.SessionFile != before.sessionFile || !ended.EndedWork.Turn {
 		t.Fatalf("the child's worker %s after the root's backlog: %d stops and %d releases, claim %s on %q (%q) with process %+v and ended work %+v; want one end, no process, its session %q (%q) kept and its turn cut",
 			worker.token, stops, releases, ended.State, ended.Session, ended.SessionFile, ended.Locator, ended.EndedWork, worker.session, before.sessionFile)
