@@ -75,10 +75,30 @@ func TestARefusedRenewalStopsItsRunForTheLostSource(t *testing.T) {
 	}
 }
 
+type stillClock struct {
+	*fakeClock
+}
+
+func (stillClock) Sleep(ctx context.Context, _ time.Duration) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
 // TestAStopReachesARunClaimedWhileARenewalWaits: the agent claims a run while its renewal, which
-// names no run, waits at the server. The next renewal names the run at once, so a stop of the run
-// reaches it within a second, as sections 4 and 5 of the design ask.
+// names no run, waits at the server. The next renewal names the run at once, whether the woken
+// renewal ends with its error, as over the network, or with the empty answer the server gives when
+// the request ends, so a stop of the run reaches it within a second, as sections 4 and 5 of the
+// design ask. The agent's clock never moves, so any pause before the next renewal shows.
 func TestAStopReachesARunClaimedWhileARenewalWaits(t *testing.T) {
+	t.Parallel()
+	for _, answered := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the woken renewal fails", true: "the woken renewal answers"}[answered], func(t *testing.T) {
+			stopReachesAClaimedRun(t, answered)
+		})
+	}
+}
+
+func stopReachesAClaimedRun(t *testing.T, answered bool) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -97,6 +117,9 @@ func TestAStopReachesARunClaimedWhileARenewalWaits(t *testing.T) {
 		case <-stopped:
 			return agentwire.RenewAnswer{Stopped: []string{run}}, nil
 		case <-ctx.Done():
+			if answered {
+				return agentwire.RenewAnswer{}, nil
+			}
 			return agentwire.RenewAnswer{}, ctx.Err()
 		case <-time.After(serverWait):
 			return agentwire.RenewAnswer{}, nil
@@ -122,7 +145,7 @@ func TestAStopReachesARunClaimedWhileARenewalWaits(t *testing.T) {
 		}
 		return agentwire.CallAnswer{}, ctx.Err()
 	}
-	agent := &Agent{Wire: wire}
+	agent := &Agent{Wire: wire, Clock: stillClock{newClock()}}
 	done := make(chan error, 1)
 	go func() { done <- agent.Run(ctx) }()
 	select {
