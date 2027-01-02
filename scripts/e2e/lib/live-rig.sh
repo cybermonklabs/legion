@@ -43,10 +43,11 @@ live_rig_model() {
 }
 
 live_rig_fetch_source() {
-  if git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null; then
-    echo checkout
-  else
+  if git -C "$1" config --type=bool --get-regexp '^remote\..*\.promisor$' '^true$' >/dev/null ||
+    ! git -C "$1" cat-file -e "$2^{commit}" 2>/dev/null; then
     echo "$live_rig_repository"
+  else
+    echo checkout
   fi
 }
 
