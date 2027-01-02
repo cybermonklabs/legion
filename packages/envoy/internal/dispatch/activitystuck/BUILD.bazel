@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "activitystuck",
+    srcs = [
+        "issues.go",
+        "pulls.go",
+        "stuck.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/activitystuck",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/activity",
+        "//packages/envoy/internal/dispatch/asks/rows",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "activitystuck_test",
+    srcs = [
+        "issues_test.go",
+        "pulls_test.go",
+        "seed_test.go",
+    ],
+    embed = [":activitystuck"],
+    deps = [
+        "//packages/envoy/internal/dispatch/activity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
