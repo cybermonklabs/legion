@@ -83,23 +83,14 @@ database=kind-case-pg-$$
 children=()
 
 claude_logs() {
-  local pod
   [ "$program" = claude-code ] || return 0
-  for pod in $(kind_k_within 60 -n legion get pods -l legion.dev/project --field-selector=status.phase=Running -o name); do
-    # shellcheck disable=SC2016
-    kind_k_within 120 -n legion exec "$pod" -- sh -c '
-      homes=$(for role in /proc/[0-9]*; do
-        home=$(tr "\0" "\n" <"$role/environ" | sed -n "s/^CLAUDE_CONFIG_DIR=//p")
-        [ -z "$home" ] || [ ! -d "$role/root$home" ] || echo "$home $role/root"
-      done 2>/dev/null | sort -u -k 1,1)
-      [ -n "$homes" ] || exit 1
-      echo "$homes" | while read -r home root; do
-        ls -la "$root$home/claude-envoy" >&2
-        find "$root$home/debug" "$root$home/projects" "$root/home/legion/.cache/claude-cli-nodejs" -type f
-      done | tar -czf - -T -' >"$work/claude.tgz" 2>"$work/claude.err" || { [ ! -s "$work/claude.tgz" ] || sed 1q "$work/claude.err" >&2; continue; }
-    mv "$work/claude.tgz" "$evidence/claude-${pod##*/}.tgz"
-    mv "$work/claude.err" "$evidence/claude-${pod##*/}.txt"
-  done
+  sudo -n find "$work/storage" -path '*/claude/*' -printf '%TT %M %s %P\n' 2>/dev/null | sort >"$work/claude.txt" || true
+  [ -s "$work/claude.txt" ] || return 0
+  sudo -n find "$work/storage" -type f \( -path '*/claude/debug/*' -o -path '*/claude/projects/*' -o -path '*/claude/envoy-*' \) -print0 2>/dev/null |
+    sudo -n tar -C "$work/storage" --null --ignore-failed-read --warning=no-file-changed --transform "s|^${work#/}/storage/||" -czf - -T - >"$work/claude.tgz" 2>"$work/claude.err" || true
+  tar -tzf "$work/claude.tgz" >/dev/null 2>&1 || { sed 1q "$work/claude.err" >&2; return 0; }
+  mv "$work/claude.tgz" "$evidence/claude.tgz"
+  mv "$work/claude.txt" "$evidence/claude.txt"
 }
 
 collect() {
