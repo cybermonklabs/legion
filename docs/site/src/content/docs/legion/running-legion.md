@@ -1695,6 +1695,26 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   the secrets broker before the pane opens, so list the box's machine identity in the broker's
   `BROKER_PANE_REGISTRARS` first: a pane whose registration the broker refuses does not start. A
   Claude Code pane presents the file's bearer.
+
+  A person's own daemon under `runtime: tmux` on a Compute Engine box needs three things before
+  the broker registers its panes:
+
+  - The box runs as a fleet service account that writes for that person: `BROKER_VM_SERVICES`
+    lists it, with a Dispatch project and the person.
+  - The account's exchange entry names them, `<account>=<PROJECT>=<person>` in
+    `BROKER_VM_EXCHANGE_ACCOUNTS`, and `BROKER_PANE_REGISTRARS` lists the same account. The broker
+    answers `403 MACHINE_REFUSED` to a registrar whose entry names no person, since a pane's token
+    acts for that person.
+  - The daemon's environment sets `AGENT_SECRETS_MACHINE_IDENTITY=metadata`, with
+    `AGENT_SECRETS_MACHINE_AUDIENCE` set to the broker's `BROKER_GOOGLE_OIDC_AUDIENCE`, so the
+    daemon presents the box's own Google identity token as the registrar. Without it the daemon
+    holds no machine identity to present, and no pane starts.
+
+  In theorem-labs/agent-infra, one `Fleet` entry in `shared/boxaccounts`, marked
+  `BrokerPrincipal` and with `DispatchPerson` and `DispatchProject`, gives the broker all of these
+  settings: the `broker/` program renders the account into `BROKER_VM_SERVICES`,
+  `BROKER_VM_EXCHANGE_ACCOUNTS` and `BROKER_PANE_REGISTRARS` (theorem-labs/agent-infra#30120).
+
   Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set, you
   may leave out `envoy_token_file` the same way: the daemon presents the listener a broker token of
   its own, each role trades its pod's identity for one of its own session, and no launch carries an
