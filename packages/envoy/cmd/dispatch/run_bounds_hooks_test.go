@@ -39,7 +39,7 @@ const (
 )
 
 // runBoundsRoomsPath is the path on which a server started with runBoundsRoomsEnv runs one pass of
-// its closer of unused document rooms as of runBoundsRoomsStep from now (docs.CloseUnusedAfter),
+// its closer of unused document rooms as of runBoundsRoomsStep from now (docs.CloseUnusedAfterHooksOff),
 // so that a test at rest reads the server with its rooms closed without waiting out their idle
 // minute and the closer's half-minute pass.
 const runBoundsRoomsPath = "/run-bounds-test/close-unused-rooms"
@@ -128,10 +128,7 @@ func closeRoomsOnAsk() {
 				http.Error(w, "run bounds test: the document service is not built yet", http.StatusServiceUnavailable)
 				return
 			}
-			if err := service.CloseUnusedAfter(runBoundsRoomsStep); err != nil {
-				http.Error(w, "run bounds test: close the unused rooms: "+err.Error(), http.StatusInternalServerError)
-				return
-			}
+			service.CloseUnusedAfterHooksOff(runBoundsRoomsStep)
 			w.WriteHeader(http.StatusNoContent)
 		})
 	})
