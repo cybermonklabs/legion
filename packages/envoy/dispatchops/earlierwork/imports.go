@@ -30,6 +30,7 @@ func documentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 func importWrite(resource string, more ...apicode.Refusal) routing.Policy {
 	return routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Scope: routing.ScopeProject,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Resource: resource, Kind: routing.KindItem, NoCommand: "program-only:" + resource,
 		Refusals: documentRefusals(append(more, issueMissing, reportInput, reportCaller, noSession, reportConflict,
 			apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
@@ -57,6 +58,7 @@ var CheckPreparedPull = routing.Declare(Operations, routing.Operation[PreparedPu
 			"If supplied, number and head must match the observed pull. Only reason prepared includes the pull and permits a prepared start."),
 	Policy: routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerReportDaemon}, Scope: routing.ScopeNoWrite, NoRequestKey: true,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Resource: "prepared-pull-check", Kind: routing.KindComputation, NoCommand: "program-only:task-workflow",
 		Refusals: []apicode.Refusal{issueMissing, reportInput, reportCaller, noSession},
 	},

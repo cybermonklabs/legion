@@ -15,6 +15,7 @@ import (
 func stepWrite(caller routing.CallerKind, resource string, kind routing.ResourceKind, key, id string) routing.Policy {
 	return routing.Policy{
 		Caller: routing.Caller{Kind: caller, Record: "a step record"}, Scope: routing.ScopeProject,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Resource: resource, Kind: kind, Key: key,
 		IDs: &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for " + id},
 		Refusals: []apicode.Refusal{

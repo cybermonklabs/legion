@@ -12,12 +12,7 @@ import (
 )
 
 // Operations is the module's set.
-var Operations = routing.NewSet("earlierwork", routing.Policy{
-	Versions:        routing.OnlyV2,
-	Sight:           routing.SightPath,
-	FullMembersOnly: true,
-	ProjectOf:       routing.ProjectPathIssue,
-})
+var Operations = routing.NewSet("earlierwork", routing.Policy{Versions: routing.OnlyV2, ProjectOf: routing.ProjectPathIssue})
 
 // operation leaves the values of a body to the handler, which refuses one outside its form with the code
 // that the daemon reads: Huma's own check would answer each INVALID_INPUT.

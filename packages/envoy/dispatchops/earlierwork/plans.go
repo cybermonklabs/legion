@@ -85,6 +85,7 @@ var WritePlan = routing.Declare(Operations, routing.Operation[PlanWrite, PlanAns
 		"does not exist is 404 ISSUE_NOT_FOUND, once its rule admits the writer."),
 	Policy: routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"}, Scope: routing.ScopeProject,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls},
 		Resource:   "plans", Kind: routing.KindItem, Key: "{id}",
 		IDs: &routing.IDRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
