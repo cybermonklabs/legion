@@ -1094,6 +1094,9 @@ var RowSecurityClasses = RowSecurityList{
 	"text_tree_rebuild":                    {Class: RowSecurityServer, Holds: "the text that a rebuild reached", Requests: true},
 	"text_trees":                           {Class: RowSecurityServer, Holds: "parsed text; requests read only authorized hashes through dispatch_read_display_trees", Requests: true},
 	"text_trees_legacy":                    {Class: RowSecurityServer, Holds: "a text, as its parsed tree", Requests: true, PartitionOf: "text_trees", Retirable: true},
+	"verification_group_decisions":         {Class: RowSecurityServer, Holds: "a repository, a merge group commit and the pull requests it merges, with their decisions"},
+	"verification_group_members":           {Class: RowSecurityServer, Holds: "a repository, a merge group commit and the pull requests it merges"},
+	"verification_owed_groups":             {Class: RowSecurityServer, Holds: "a repository and a merge group commit"},
 	"word_records_cursor":                  {Class: RowSecurityServer, Holds: "the event that a pass reached"},
 	"writing_check_events":                 {Class: RowSecurityServer, Holds: "a write that the writing checks judged, with its actor and project", Requests: true},
 
