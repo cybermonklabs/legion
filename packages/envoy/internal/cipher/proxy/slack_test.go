@@ -816,9 +816,9 @@ func privateRow(channels []string, listed ...string) projectaccesstest.Row {
 // its projects, granted the token and released it as a command would be.
 type slackBroker struct {
 	*rig
-	client   *http.Client
-	password string
-	dispatch *dispatchAt
+	client      *http.Client
+	placeholder string
+	dispatch    *dispatchAt
 	// clock is the proxy's Options.Clock: the wall clock, moved on by what a row has advanced it
 	// (clocktest.Held). The machine behind it reads the wall clock, so a value it releases
 	// expires by that, and the proxy, reading this one, takes it as that much closer to its end.
@@ -828,7 +828,7 @@ type slackBroker struct {
 // post sends p as the session's command does.
 func (b *slackBroker) post(t *testing.T, p slackPost) slackAnswer {
 	t.Helper()
-	return sendSlack(t, b.rig, b.client, b.password, p)
+	return sendSlack(t, b.rig, b.client, b.placeholder, p)
 }
 
 // newSlackBroker builds it, with Dispatch answering rows and the session naming projects. It skips
@@ -886,7 +886,7 @@ func newSlackBrokerOf(t *testing.T, source string, profiles []string, rows map[s
 
 	clock := clocktest.Held()
 	r := newServedRig(t, []string{slackAPIHost, slackFileHost}, proxyrules.Rules{}, Options{Grants: m, Clock: clock})
-	return &slackBroker{rig: r, client: r.client(release.Airlock.ProxyPassword), password: release.Airlock.ProxyPassword, dispatch: dispatch, clock: clock}
+	return &slackBroker{rig: r, client: r.client(release.Airlock.ProxyPassword), placeholder: release.Airlock.Names[slackName].Slots[requests.SlotValue], dispatch: dispatch, clock: clock}
 }
 
 // enrolSession writes a live session of slackPerson's naming projects, under a launcher credential
