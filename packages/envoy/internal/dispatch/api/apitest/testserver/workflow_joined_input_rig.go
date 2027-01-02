@@ -24,10 +24,11 @@ import (
 // The gate's forward-merge worker is absent, so a forward-merge read never answers.
 type JoinedInputRig struct {
 	TaskSettlementFixture
-	H    *mergewindowtest.Harness
-	Work string
-	Base string
-	Deps core.Deps
+	H         *mergewindowtest.Harness
+	Work      string
+	Base      string
+	Deps      core.Deps
+	Transport *apitest.JoinedContentGitTransport
 }
 
 func NewJoinedInputRigOn(t *testing.T, rig TaskWorkflowRig) JoinedInputRig {
@@ -47,7 +48,7 @@ func NewJoinedInputRigOn(t *testing.T, rig TaskWorkflowRig) JoinedInputRig {
 		t.Fatal(err)
 	}
 	transport.ContentsToken = token
-	return JoinedInputRig{TaskSettlementFixture: f, H: h, Work: work, Base: h.Origin.SHA("main"), Deps: deps}
+	return JoinedInputRig{TaskSettlementFixture: f, H: h, Work: work, Base: h.Origin.SHA("main"), Deps: deps, Transport: transport}
 }
 
 func (r JoinedInputRig) Git(t *testing.T, args ...string) string {

@@ -27,7 +27,7 @@ var callersTriggers = map[string]string{
 	"clear_launch_task_text": "it clears a launch that the view showed the writer, so the rights of its owner would add nothing",
 	"save_launch_task_text": "it writes the one launch that the writer names: as its owner it could write the text of a launch of a hidden project, " +
 		"and tell that such a launch has one",
-	"owe_workflow_task_readiness_trunk": ownerWithTheTaskTables,
+	"owe_workflow_task_readiness_base":  ownerWithTheTaskTables,
 	"owe_workflow_task_readiness_write": ownerWithTheTaskTables,
 	"record_launch_team_lifecycle":      ownerWithTheTaskTables,
 	"asks_normalize_approved_carries_version": "it copies a value of a review into the saved question, which names the document itself: " +

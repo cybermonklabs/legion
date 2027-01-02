@@ -63,9 +63,7 @@ func TestReadinessAcceptanceCarryMatrix(t *testing.T) {
 			}
 			o.Git(t, o.Repository(), "update-ref", "refs/heads/main", main)
 			o.Git(t, o.Repository(), "update-ref", "refs/heads/main", base, main)
-			if tag := h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, r.repo); tag.RowsAffected() != 1 {
-				t.Fatalf("advance the stored base: updated %d repository rows, want 1", tag.RowsAffected())
-			}
+			h.RecordBase(base)
 			r.base = base
 
 			accepted := own

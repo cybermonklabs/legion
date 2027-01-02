@@ -186,25 +186,19 @@ func AttributedPullRequestMergeSourcesJoin(repository, number string) string {
 ) h`
 }
 
-const PullRequestDefaultBranchJoins = `left join merge_window_repositories r on r.repo = lower(h.repo)
-	left join repository_default_branches b on b.repo = lower(h.repo)`
+const PullRequestDefaultBranchJoins = `left join repository_default_branches b on b.repo = lower(h.repo)`
 
-const RepositoryDefaultBranch = `case when r.read_at is null or b.read_at >= r.read_at
-	then b.default_branch else r.default_branch end`
+const RepositoryDefaultBranch = `b.default_branch`
 
-// RecordedDefaultBranchTip is the head of h's default branch that Dispatch recorded last, with the
-// joins of PullRequestDefaultBranchJoins (RecordedDefaultBranchTipOf).
-var RecordedDefaultBranchTip = RecordedDefaultBranchTipOf("r", "b")
+// RecordedDefaultBranchTip is RecordedDefaultBranchTipOf with the join of PullRequestDefaultBranchJoins.
+var RecordedDefaultBranchTip = RecordedDefaultBranchTipOf("b")
 
-// RecordedDefaultBranchTipOf is the head of a repository's default branch that Dispatch recorded
-// last, where window names the repository's row of merge_window_repositories and branches its row
-// of repository_default_branches: the window's base_sha where the window reads the repository, and
-// otherwise the newest commit of the default branch that Dispatch knows
-// (workflow_task_readiness_base_tips), which the settle of a joined delivery reads from GitHub. With
-// neither row it is null, and no carry matches it.
-func RecordedDefaultBranchTipOf(window, branches string) string {
-	return `case when ` + window + `.repo is not null then ` + window + `.base_sha else (select t.sha from workflow_task_readiness_base_tips t
-	where t.repo = ` + branches + `.repo and t.base_ref = ` + branches + `.default_branch) end`
+// RecordedDefaultBranchTipOf is the newest commit that Dispatch knows of a repository's default
+// branch, where branches names the repository's row of repository_default_branches. It is null while
+// Dispatch does not know the commit, as after a push that it did not get, and then no carry matches it.
+func RecordedDefaultBranchTipOf(branches string) string {
+	return `(select t.sha from workflow_task_readiness_base_tips t
+	where t.repo = ` + branches + `.repo and t.base_ref = ` + branches + `.default_branch)`
 }
 
 var ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.base_ref, false)
