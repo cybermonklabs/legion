@@ -213,6 +213,7 @@ type tasksPod struct {
 	dropsBranch    bool
 	refusedResumes []string
 	hold           func(ctx context.Context, method string, token claim.Token) error
+	started        func(method string, spec runtime.SpawnSpec)
 }
 
 type tasksPodLaunch struct {
@@ -232,7 +233,21 @@ func (p *tasksPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if _, err := p.Runtime.Spawn(ctx, spec); err != nil {
 		return runtime.Locator{}, err
 	}
-	return p.launch("Spawn", spec)
+	return p.startedBy("Spawn", spec)
+}
+
+func (p *tasksPod) startedBy(method string, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	loc, err := p.launch(method, spec)
+	if err != nil {
+		return loc, err
+	}
+	p.mu.Lock()
+	started := p.started
+	p.mu.Unlock()
+	if started != nil {
+		started(method, spec)
+	}
+	return loc, nil
 }
 
 func (p *tasksPod) Stop(ctx context.Context, loc runtime.Locator) error {
@@ -246,6 +261,12 @@ func (p *tasksPod) holdEffects(hold func(ctx context.Context, method string, tok
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.hold = hold
+}
+
+func (p *tasksPod) onStarted(started func(method string, spec runtime.SpawnSpec)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.started = started
 }
 
 func (p *tasksPod) held(ctx context.Context, method string, token claim.Token) error {
@@ -274,7 +295,7 @@ func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runti
 	if _, err := p.Runtime.Resume(ctx, prev, spec); err != nil {
 		return runtime.Locator{}, err
 	}
-	return p.launch("Resume", spec)
+	return p.startedBy("Resume", spec)
 }
 
 func (p *tasksPod) launch(method string, spec runtime.SpawnSpec) (runtime.Locator, error) {

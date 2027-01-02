@@ -1,16 +1,20 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,18 +22,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type deliverRig struct {
@@ -39,6 +51,7 @@ type deliverRig struct {
 	bus      *nats.Conn
 	js       jetstream.JetStream
 	children *deliverChildren
+	lapse    time.Duration
 	base     string
 	head     string
 	branch   string
@@ -47,9 +60,14 @@ type deliverRig struct {
 
 func newDeliverRig(t *testing.T, configure func(*tasksRig)) *deliverRig {
 	t.Helper()
-	d := &deliverRig{}
+	return newLapsingDeliverRig(t, configure, 0)
+}
+
+func newLapsingDeliverRig(t *testing.T, configure func(*tasksRig), lapse time.Duration) *deliverRig {
+	t.Helper()
+	d := &deliverRig{lapse: lapse}
 	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
-		d.listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "deliver-event")
+		d.listener = startDeliverListener(t, r.cfg.NatsURLs[0], lapse)
 		r.cfg.EnvoyURL = d.listener.url
 		if configure != nil {
 			configure(r)
@@ -63,7 +81,50 @@ func newDeliverRig(t *testing.T, configure func(*tasksRig)) *deliverRig {
 	}
 	d.children = newDeliverChildren(t)
 	r.pod.holdEffects(d.children.effect)
+	r.pod.onStarted(d.children.started)
 	return d
+}
+
+func startDeliverListener(t *testing.T, natsURL string, lapse time.Duration) *idleRigListener {
+	t.Helper()
+	if lapse == 0 {
+		return startIdleRigListener(t, natsURL, "deliver-event")
+	}
+	socket, port := heldSocket(t)
+	testbuild.ProvisionFixtureBucketsAs(t, natsURL, "")
+	conn := testnats.Connect(t, natsURL)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions, err := js.Stream(t.Context(), "KV_envoy_sessions")
+	if err != nil {
+		t.Fatalf("read the session bucket's stream: %v", err)
+	}
+	config := sessions.CachedInfo().Config
+	config.Duplicates = min(config.Duplicates, lapse)
+	if _, err := js.UpdateStream(t.Context(), config); err != nil {
+		t.Fatalf("shorten the session bucket's duplicate window to %s, below which the server refuses a maximum age: %v", lapse, err)
+	}
+	l := startProvisionedListener(t, natsURL, "deliver-event", socket, port, "ENVOY_SESSION_MAX_AGE="+lapse.String())
+	var health struct {
+		SessionMaxAge string `json:"session_max_age"`
+	}
+	replies, cancelReplies := replyContext(t)
+	defer cancelReplies()
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, l.url+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("read the Envoy listener's health: %v", err)
+	}
+	defer response.Body.Close()
+	if err := json.NewDecoder(response.Body).Decode(&health); err != nil || health.SessionMaxAge != lapse.String() {
+		t.Fatalf("the Envoy listener keeps a session's record for %q (%v), want the %s it was started with", health.SessionMaxAge, err, lapse)
+	}
+	return l
 }
 
 func (d *deliverRig) selectPlan(side bool) {
@@ -166,32 +227,34 @@ func (d *deliverRig) awaitWakeTaken(token claim.Token, after uint64) uint64 {
 }
 
 type deliverFrame struct {
-	event string
-	text  string
-	seq   uint64
-	acked bool
-	at    time.Time
+	event   string
+	text    string
+	seq     uint64
+	acked   bool
+	at      time.Time
+	opening int
 }
 
 type deliverSession struct {
-	t       *testing.T
-	d       *deliverRig
-	session string
-	role    claim.Token
-	mu      sync.Mutex
-	frames  []deliverFrame
-	unacked int
-	sub     *nats.Subscription
-	opened  int
+	t          *testing.T
+	d          *deliverRig
+	session    string
+	role       claim.Token
+	mu         sync.Mutex
+	frames     []deliverFrame
+	unfinished int
+	sub        *nats.Subscription
+	opened     int
+	stopBeat   func()
 }
 
 func (d *deliverRig) envoySession(session string, role claim.Token) *deliverSession {
 	return &deliverSession{t: d.t, d: d, session: session, role: role}
 }
 
-func (s *deliverSession) leaveUnanswered(frames int) {
+func (s *deliverSession) leaveUnfinished(frames int) {
 	s.mu.Lock()
-	s.unacked = frames
+	s.unfinished = frames
 	s.mu.Unlock()
 }
 
@@ -209,21 +272,88 @@ func (s *deliverSession) open() {
 	s.opened++
 	epoch := fmt.Sprintf("deliver-%s-%d", s.session, s.opened)
 	s.mu.Unlock()
+	registration := map[string]any{"session_id": s.session, "topics": []string{}, "self_subscribed": true,
+		"delivery": map[string]any{"consumer": true, "epoch": epoch}}
 	for _, call := range []struct {
 		path string
 		body map[string]any
 	}{
-		{"/v1/interests/subscribe", map[string]any{"session_id": s.session, "topics": []string{}, "self_subscribed": true,
-			"delivery": map[string]any{"consumer": true, "epoch": epoch}}},
+		{"/v1/interests/subscribe", registration},
 		{"/v1/roles/set", map[string]any{"session_id": s.session, "role": string(s.role)}},
 	} {
 		if status, answer := s.d.listener.call(call.path, call.body); status != http.StatusOK {
 			s.t.Fatalf("%s of %s = %d %s", call.path, s.session, status, answer)
 		}
 	}
+	if s.d.lapse > 0 {
+		s.beat(registration)
+	}
+}
+
+func (s *deliverSession) beat(registration map[string]any) {
+	s.t.Helper()
+	body, err := json.Marshal(registration)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	period := s.d.lapse / 5
+	stop, done := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	s.mu.Lock()
+	s.stopBeat = func() {
+		once.Do(func() {
+			close(stop)
+			<-done
+		})
+	}
+	s.mu.Unlock()
+	s.t.Cleanup(s.stopBeat)
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(period)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), period)
+			request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.d.listener.url+"/v1/interests/subscribe", bytes.NewReader(body))
+			if err == nil {
+				request.Header.Set("Content-Type", "application/json")
+				if s.d.listener.bearer != "" {
+					request.Header.Set("Authorization", "Bearer "+s.d.listener.bearer)
+				}
+				var response *http.Response
+				if response, err = http.DefaultClient.Do(request); err == nil {
+					_, _ = io.Copy(io.Discard, response.Body)
+					_ = response.Body.Close()
+					if response.StatusCode != http.StatusOK {
+						err = fmt.Errorf("status %d", response.StatusCode)
+					}
+				}
+			}
+			cancel()
+			if err != nil {
+				s.t.Logf("a heartbeat of %s to the Envoy listener failed: %v", s.session, err)
+			}
+		}
+	}()
+}
+
+func (s *deliverSession) quiet() {
+	s.mu.Lock()
+	stopBeat := s.stopBeat
+	s.stopBeat = nil
+	s.mu.Unlock()
+	if stopBeat != nil {
+		stopBeat()
+	}
 }
 
 func (s *deliverSession) close() {
+	s.quiet()
 	s.mu.Lock()
 	sub := s.sub
 	s.sub = nil
@@ -246,17 +376,17 @@ func (s *deliverSession) relayed(msg *nats.Msg) {
 	seq, _ := strconv.ParseUint(msg.Header.Get(idleRigStreamSeqHeader), 10, 64)
 	frame := deliverFrame{event: envelope.EventID, text: envelope.text(), seq: seq, at: time.Now()}
 	s.mu.Lock()
-	if s.unacked > 0 {
-		s.unacked--
-		s.frames = append(s.frames, frame)
-		s.mu.Unlock()
-		return
+	frame.opening = s.opened
+	frame.acked = s.unfinished == 0
+	if !frame.acked {
+		s.unfinished--
 	}
-	frame.acked = true
 	s.frames = append(s.frames, frame)
 	s.mu.Unlock()
 	_ = msg.Respond([]byte(idleRigRelayReceived))
-	_ = msg.Respond([]byte(idleRigRelayDone))
+	if frame.acked {
+		_ = msg.Respond([]byte(idleRigRelayDone))
+	}
 }
 
 func (s *deliverSession) seen() []deliverFrame {
@@ -283,22 +413,22 @@ type deliverChild struct {
 }
 
 type deliverChildren struct {
-	t    *testing.T
-	dir  string
-	mu   sync.Mutex
-	all  []*deliverChild
-	fail map[claim.Token]int
+	t       *testing.T
+	dir     string
+	mu      sync.Mutex
+	all     []*deliverChild
+	refusal map[claim.Token][]error
 }
 
 func newDeliverChildren(t *testing.T) *deliverChildren {
-	c := &deliverChildren{t: t, dir: t.TempDir(), fail: map[claim.Token]int{}}
+	c := &deliverChildren{t: t, dir: t.TempDir(), refusal: map[claim.Token][]error{}}
 	t.Cleanup(c.stopAll)
 	return c
 }
 
-func (c *deliverChildren) failNext(token claim.Token, times int) {
+func (c *deliverChildren) refuseNext(token claim.Token, refusals ...error) {
 	c.mu.Lock()
-	c.fail[token] = times
+	c.refusal[token] = append(c.refusal[token], refusals...)
 	c.mu.Unlock()
 }
 
@@ -307,21 +437,10 @@ func (c *deliverChildren) effect(_ context.Context, method string, token claim.T
 	defer c.mu.Unlock()
 	switch method {
 	case "Spawn", "Resume":
-		if c.fail[token] > 0 {
-			c.fail[token]--
-			return fmt.Errorf("the pod refused the process of %s", token)
+		if queued := c.refusal[token]; len(queued) > 0 {
+			c.refusal[token] = queued[1:]
+			return queued[0]
 		}
-		file := filepath.Join(c.dir, fmt.Sprintf("%s-%d.log", token, len(c.all)))
-		cmd := exec.Command("sh", "-c", `while :; do date +%s.%N >> "$0"; sleep 0.1; done`, file)
-		if err := cmd.Start(); err != nil {
-			return err
-		}
-		child := &deliverChild{token: token, file: file, cmd: cmd, done: make(chan struct{})}
-		go func() {
-			_ = cmd.Wait()
-			close(child.done)
-		}()
-		c.all = append(c.all, child)
 	case "Stop":
 		for _, child := range c.all {
 			if child.token == token {
@@ -330,6 +449,23 @@ func (c *deliverChildren) effect(_ context.Context, method string, token claim.T
 		}
 	}
 	return nil
+}
+
+func (c *deliverChildren) started(_ string, spec runtime.SpawnSpec) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	file := filepath.Join(c.dir, fmt.Sprintf("%s-%d.log", spec.Claim, len(c.all)))
+	cmd := exec.Command("sh", "-c", `while :; do date +%s.%N >> "$0"; sleep 0.1; done`, file)
+	if err := cmd.Start(); err != nil {
+		c.t.Errorf("start the process of %s: %v", spec.Claim, err)
+		return
+	}
+	child := &deliverChild{token: spec.Claim, file: file, cmd: cmd, done: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		close(child.done)
+	}()
+	c.all = append(c.all, child)
 }
 
 func (child *deliverChild) stop() {
@@ -379,7 +515,6 @@ func (c *deliverChildren) of(token claim.Token) []*deliverChild {
 	}
 	return of
 }
-
 
 func (d *deliverRig) launchesOf(token claim.Token) []runtime.SpawnSpec {
 	var specs []runtime.SpawnSpec
@@ -480,6 +615,45 @@ func (s *deliverSession) await(text string, frames int) []deliverFrame {
 	return of
 }
 
+const deliverLapse = 10 * time.Second
+
+func (d *deliverRig) lapsedHandOvers(session string) []string {
+	var lines []string
+	for line := range strings.SplitSeq(d.listener.log(), "\n") {
+		var entry struct {
+			Msg     string `json:"msg"`
+			Session string `json:"session_id"`
+			Reason  string `json:"reason"`
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && strings.HasPrefix(entry.Msg, "session relay stopped;") &&
+			entry.Session == session && entry.Reason == "session_gone" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func (d *deliverRig) awaitLapsedHandOver(session string) string {
+	d.t.Helper()
+	var lines []string
+	testwait.WithinPolling(d.t, 2*d.lapse, testwait.Poll, "the Envoy listener to hand over the relay of "+session+" as its record lapses", func() bool {
+		lines = d.lapsedHandOvers(session)
+		return len(lines) > 0
+	})
+	return lines[0]
+}
+
+func (d *deliverRig) sessionConsumerHolds(session string, seq uint64) (string, bool) {
+	d.t.Helper()
+	consumer, err := d.js.Consumer(d.t.Context(), "ENVOY_NOTIFICATIONS", consumernames.SessionFixedPrefix+session)
+	if err != nil {
+		return "not found: " + err.Error(), false
+	}
+	info := consumer.CachedInfo()
+	state := fmt.Sprintf("ack floor %d, %d unacknowledged, %d pending", info.AckFloor.Stream, info.NumAckPending, info.NumPending)
+	return state, info.AckFloor.Stream < seq && info.NumAckPending+int(info.NumPending) > 0
+}
+
 func (d *deliverRig) reviewAttempts() []dispatch.WorkflowAttempt {
 	d.t.Helper()
 	view := readTypedPlan(d.t, d.client, d.key)
@@ -496,14 +670,17 @@ func (d *deliverRig) reviewAttempts() []dispatch.WorkflowAttempt {
 // TestAKeptMessageWaitsForItsTaskAndReachesTheSessionThatTaskStartsOnce publishes a message to the role
 // of a selected reviewing task whose input task is still open, beside a third task whose agent works in
 // its own turn throughout. The message starts nothing. The input task's report lets the selected plan
-// start the reviewer; the daemon restarts between that start and the message's receipt, the reviewer's
-// session leaves the message's first delivery unacknowledged and comes back, and the reviewer, still in
-// the turn the message gave it, receives its task once that turn ends. One process and one attempt serve
-// the reviewer, the message is acknowledged once, and the busy task's process, custody, working copy and
-// Envoy session stay as they were.
+// start the reviewer; the daemon restarts between that start and the message's receipt. The reviewer's
+// session takes the message's delivery but never acknowledges it, and then stops its heartbeats: the
+// Envoy listener here keeps a session's record for deliverLapse after its last heartbeat, so the record
+// lapses and the listener hands the session's relay over, with the message left unacknowledged on the
+// session's consumer. The session then registers again and is given the message once, and the reviewer,
+// still in the turn the message gave it, receives its task once that turn ends. One process and one
+// attempt serve the reviewer, the message is acknowledged once, and the busy task's process, custody,
+// working copy and Envoy session stay as they were.
 func TestAKeptMessageWaitsForItsTaskAndReachesTheSessionThatTaskStartsOnce(t *testing.T) {
 	t.Parallel()
-	d := newDeliverRig(t, nil)
+	d := newLapsingDeliverRig(t, nil, deliverLapse)
 	d.selectPlan(true)
 	side := takeAttestationTask(d.tasksRig, d.client, "side", claim.RoleImplementer, d.base, 0)
 	work := takeAttestationTask(d.tasksRig, d.client, "work", claim.RoleImplementer, d.base, 0)
@@ -573,14 +750,32 @@ func TestAKeptMessageWaitsForItsTaskAndReachesTheSessionThatTaskStartsOnce(t *te
 	sideUnchanged("after the restart,")
 	agent := d.attachInATurn(spec)
 	reviewerEnvoy := d.envoySession(agent.session, reviewer)
-	reviewerEnvoy.leaveUnanswered(1)
+	reviewerEnvoy.leaveUnfinished(math.MaxInt)
 	reviewerEnvoy.open()
 	first := reviewerEnvoy.await(text, 1)[0]
+	reviewerEnvoy.quiet()
+	t.Logf("the Envoy listener handed over the lapsed relay of %s: %s", agent.session, d.awaitLapsedHandOver(agent.session))
+	if state, holds := d.sessionConsumerHolds(agent.session, first.seq); !holds {
+		t.Fatalf("once the listener handed over the lapsed relay of the reviewer's session, that session's consumer reads %s; want it standing with the kept message (stream seq %d) unacknowledged on it while the session is away",
+			state, first.seq)
+	}
 	reviewerEnvoy.close()
+	reviewerEnvoy.leaveUnfinished(0)
 	reviewerEnvoy.open()
-	again := reviewerEnvoy.await(text, 2)[1]
-	if again.event != first.event || first.acked || !again.acked {
-		t.Fatalf("the returning session was given %+v after the unanswered %+v, want the same event acknowledged", again, first)
+	back := "A note to the reviewer's session now that it is registered again."
+	d.sendToSession(agent.session, back, work.worker.session)
+	reviewerEnvoy.await(back, 1)
+	var returned []deliverFrame
+	var shown []string
+	for _, frame := range reviewerEnvoy.framesOf(text) {
+		if frame.opening == 2 {
+			returned = append(returned, frame)
+			shown = append(shown, fmt.Sprintf("event %s seq %d acknowledged %t", frame.event, frame.seq, frame.acked))
+		}
+	}
+	if len(returned) != 1 || returned[0].event != first.event || !returned[0].acked {
+		t.Fatalf("the reviewer's session, registered again after the listener handed over its lapsed relay, was given the kept message %d times (%s) before a later note; want it once, as event %s, acknowledged",
+			len(returned), strings.Join(shown, "; "), first.event)
 	}
 	sideUnchanged("while the reviewer is in the message's turn,")
 	if attempts := d.reviewAttempts(); len(attempts) != 1 {
@@ -742,14 +937,69 @@ func TestAMessageToAStoppedTaskOrToAnIssueInBacklogStartsNothing(t *testing.T) {
 	}
 }
 
+func (d *deliverRig) stopsOf(token claim.Token) int {
+	var stops int
+	for _, call := range d.rt.CallsOf("Stop") {
+		if call.Locator.Claim == token {
+			stops++
+		}
+	}
+	return stops
+}
+
+func (d *deliverRig) queueEndNotYetDue(role claim.Role) int64 {
+	d.t.Helper()
+	issue, err := store.ReadOnly(d.t.Context(), d.st.Pool(), "read the issue of the queued end", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		return record.NewStore().Issue(ctx, tx, d.key)
+	})
+	if err != nil || issue == nil {
+		d.t.Fatalf("read the issue %s: %v", d.key, err)
+	}
+	row := mustOutboxRow(d.t, d.key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: role,
+		Generation: issue.GenerationOf("end_session", role), Reason: "the daemon ends the idle session"}, time.Now().Add(time.Hour))
+	enqueueOutbox(d.t, d.st.Pool(), record.NewStore(), row)
+	var id int64
+	if err := d.st.Pool().QueryRow(d.t.Context(), `select id from outbox where issue = $1 and kind = $2 and payload->>'op' = 'end_session'
+		and payload->>'role' = $3 order by id desc limit 1`, d.key, string(record.OutboxKindSupervise), string(role)).Scan(&id); err != nil {
+		d.t.Fatalf("read the queued end of %s's %s: %v", d.key, role, err)
+	}
+	return id
+}
+
+func (d *deliverRig) runQueuedRow(id int64, what string) {
+	d.t.Helper()
+	if _, err := d.st.Pool().Exec(d.t.Context(), `update outbox set next_at = now() where id = $1`, id); err != nil {
+		d.t.Fatalf("make %s due: %v", what, err)
+	}
+	testwait.WithinPolling(d.t, stepRecordsWait, testwait.Poll, what+" to run and leave the outbox", func() bool {
+		var queued bool
+		if err := d.st.Pool().QueryRow(d.t.Context(), `select exists (select 1 from outbox where id = $1)`, id).Scan(&queued); err != nil {
+			d.t.Fatal(err)
+		}
+		return !queued
+	})
+}
+
+func (d *deliverRig) startRowsOf(role claim.Role) int {
+	d.t.Helper()
+	var rows int
+	if err := d.st.Pool().QueryRow(d.t.Context(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'op' = 'start'
+		and payload->>'role' = $3`, d.key, string(record.OutboxKindSupervise), string(role)).Scan(&rows); err != nil {
+		d.t.Fatal(err)
+	}
+	return rows
+}
+
 // TestAMessageThatStartsTheRootArchitectAgainReachesItOnceAfterAFailedStart ends the root architect's
-// session by its own exit on an active issue and then publishes a message to its role. The first process
-// start of the message's return fails: the claim shows that failure, and the daemon starts the architect
-// again on the session it kept. That session receives the message once and its first turn runs with the
-// one process up.
+// session by its own exit on an active issue, queues an end of that session that is not due yet, and then
+// publishes a message to its role. The pod's launcher refuses the first launch of the message's start: the
+// claim shows that refusal, and the daemon launches the architect again. The queued end runs after the
+// start and before the architect's first turn, and leaves the session the message started alone. That
+// session receives the message once, the start's one task gives it its first turn, and one launch and one
+// process serve the return.
 func TestAMessageThatStartsTheRootArchitectAgainReachesItOnceAfterAFailedStart(t *testing.T) {
 	t.Parallel()
-	d := newDeliverRig(t, nil)
+	d := newDeliverRig(t, func(r *tasksRig) { r.cfg.ProbeInterval = time.Second })
 	d.selectPlan(false)
 	work := takeAttestationTask(d.tasksRig, d.client, "work", claim.RoleImplementer, d.base, 0)
 	architect := d.worker(claim.RoleArchitect)
@@ -767,19 +1017,20 @@ func TestAMessageThatStartsTheRootArchitectAgainReachesItOnceAfterAFailedStart(t
 	architect.closeConn()
 	d.ended[token] = true
 	launches, processes := len(d.launchesOf(token)), len(d.children.of(token))
-	d.children.failNext(token, 1)
+	end := d.queueEndNotYetDue(claim.RoleArchitect)
+	d.children.refuseNext(token, fmt.Errorf("the pod's launcher refused the start of %s: %w", token, runtime.ErrReportsWait))
 	text := "The implementer asks whether the notes belong in this change."
 	before := d.lastWake(token)
 	d.publishToRole(token, text, "deliver-architect-return", work.worker.session)
 	d.awaitWakeTaken(token, before)
 	var failed api.OperatorClaim
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the failed start to show on the architect's claim", func() bool {
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the refused start to show on the architect's claim", func() bool {
 		failed = d.d.claim(token)
 		return failed.LastStartFailure != ""
 	})
-	t.Logf("failed start: %s at %v, state %s", failed.LastStartFailure, failed.LastStartFailureAt, failed.State)
+	t.Logf("refused start: %s at %v, state %s", failed.LastStartFailure, failed.LastStartFailureAt, failed.State)
 	var spec runtime.SpawnSpec
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the architect's start after the failed one", func() bool {
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the architect's launch after the refused one", func() bool {
 		specs := d.launchesOf(token)
 		if len(specs) <= launches {
 			return false
@@ -787,30 +1038,72 @@ func TestAMessageThatStartsTheRootArchitectAgainReachesItOnceAfterAFailedStart(t
 		spec = specs[len(specs)-1]
 		return true
 	})
+	startTask := workflow.SessionWakeTask(pods.WakeRoleMessage, string(token))
+	var givenMu sync.Mutex
+	var given []shimwire.Prompt
 	agent := d.newTaskAgent(spec)
+	agent.turnsAtArrival.Store(false)
+	agent.holdArchitectPrompt = func(prompt shimwire.Prompt) bool {
+		if !strings.Contains(prompt.Message, startTask) {
+			return false
+		}
+		givenMu.Lock()
+		given = append(given, prompt)
+		givenMu.Unlock()
+		return true
+	}
+	givenTasks := func() []shimwire.Prompt {
+		givenMu.Lock()
+		defer givenMu.Unlock()
+		return slices.Clone(given)
+	}
 	secret, registered := agent.registerSession(spec.BootToken, agent.session, true)
 	if !registered || !d.joinTaskAgent(spec, agent, &secret) {
-		t.Fatalf("the daemon refused the architect's start %d", spec.Generation)
+		t.Fatalf("the daemon refused the architect's launch %d", spec.Generation)
 	}
 	d.claims[token] = agent
 	delete(d.ended, token)
+	stops := d.stopsOf(token)
 	t.Logf("the architect ended on session %s and came back on %s", held.Session, agent.session)
 	envoy := d.envoySession(agent.session, token)
 	envoy.open()
 	first := envoy.await(text, 1)[0]
-	agent.awaitAlone(1)
+	taskWait := 20 * time.Second
+	if !testwait.Holds(taskWait, testwait.Poll, func() bool { return len(givenTasks()) > 0 }) {
+		t.Fatalf("the returned architect was given no task of the start its message asked for within %s; its claim is %s with pending %+v and %d start rows queued",
+			taskWait, d.d.claim(token).State, d.d.claim(token).Pending, d.startRowsOf(claim.RoleArchitect))
+	}
+	task := givenTasks()[0]
+	d.runQueuedRow(end, "the end of the architect's session queued before the message's start")
+	children := d.children.of(token)
+	if c := d.d.claim(token); c.Locator == nil || c.Session != agent.session || d.stopsOf(token) != stops ||
+		len(children) <= processes || !children[len(children)-1].running() {
+		t.Fatalf("after the end queued before the message's start ran, the architect is %s on session %s with process %v after %d stops, want the session the message started up with no stop before its first turn",
+			c.State, c.Session, c.Locator, d.stopsOf(token)-stops)
+	}
+	agent.startTurn(task)
+	agent.answer()
+	agent.endTurn()
+	agent.waitState(supervise.StateIdle)
 	marker := "A later note to the architect."
 	d.sendToSession(agent.session, marker, work.worker.session)
 	envoy.await(marker, 1)
 	if frames := envoy.framesOf(text); len(frames) != 1 || frames[0].event != first.event {
 		t.Fatalf("the returned architect's session received the message in %d frames, want one", len(frames))
 	}
-	after := d.launchesOf(token)
-	children := d.children.of(token)
-	if len(after) != launches+1 || len(children) <= processes || !children[len(children)-1].running() {
-		t.Fatalf("the message's return made %d launches and %d processes, want one launch with its process running after the failed start", len(after)-launches, len(children)-processes)
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the architect's start rows to leave the outbox", func() bool {
+		return d.startRowsOf(claim.RoleArchitect) == 0
+	})
+	testwait.Holds(3*time.Second, testwait.Poll, func() bool { return len(givenTasks()) > 1 })
+	if tasks := givenTasks(); len(tasks) != 1 {
+		t.Fatalf("the returned architect was given the task of the message's start %d times, want once", len(tasks))
 	}
-	if c := d.d.claim(token); c.Locator == nil || c.Session != agent.session {
-		t.Fatalf("after its first turn the returned architect is %s on session %s with process %v, want its process up on %s", c.State, c.Session, c.Locator, agent.session)
+	after, children := d.launchesOf(token)[launches:], d.children.of(token)[processes:]
+	if len(after) != 1 || len(children) != 1 || !children[0].running() {
+		t.Fatalf("the message's return made %d launches and %d processes after the refused launch, want one launch with its one process running", len(after), len(children))
+	}
+	if c := d.d.claim(token); c.Locator == nil || c.Session != agent.session || d.stopsOf(token) != stops {
+		t.Fatalf("after its first turn the returned architect is %s on session %s with process %v after %d stops, want its process up on %s",
+			c.State, c.Session, c.Locator, d.stopsOf(token)-stops, agent.session)
 	}
 }

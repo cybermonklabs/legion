@@ -1,0 +1,13 @@
+Fault: an end of the root architect's session queued before a message's start still acts when it runs after that start, and stops the session the message started before its first turn
+Expect: after the end queued before the message's start ran, the architect is queued on session \S+ with process <nil>
+diff --git a/packages/daemon/internal/workflow/role_run.go b/packages/daemon/internal/workflow/role_run.go
+index 1e0cd8e64c0..303ab35d8e0 100644
+--- a/packages/daemon/internal/workflow/role_run.go
++++ b/packages/daemon/internal/workflow/role_run.go
+@@ -12,5 +12,5 @@ func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, root *rec
+ 		return root != nil && root.LingersAt(stop.Linger)
+ 	case "end_session", "step_stop", "issue_close":
+-		return id <= 0 || id >= lastStart
++		return id <= 0 || id >= lastStart || stop.Op == "end_session"
+ 	default:
+ 		return false
