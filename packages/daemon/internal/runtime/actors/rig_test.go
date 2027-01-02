@@ -179,6 +179,9 @@ type rig struct {
 	// rolesUp holds, for each actor since its last launch, a channel closed once each role of
 	// its first adoption has said hello.
 	rolesUp map[string]chan struct{}
+	// firstRoles holds, for each actor since its last launch, the claims of the roles of its first
+	// adoption, whose launchers rolesConnected waits for.
+	firstRoles map[string][]claim.Token
 	// activation, when set, is the activation UID Agent Substrate answers at each resume in place of
 	// the fake's own; each launcher of the resumed actor says the activation its resume answered.
 	activation string
@@ -340,6 +343,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		launched: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
+		firstRoles: map[string][]claim.Token{},
 	}
 	g.runtimeConn, err = grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithChainUnaryInterceptor(g.countReads))
@@ -446,6 +450,13 @@ func (g *rig) launch(actor substrate.Actor) {
 				}
 				if !adopted {
 					adopted = true
+					tokens := make([]claim.Token, 0, len(frame.Roles))
+					for _, slot := range slices.Sorted(maps.Keys(frame.Roles)) {
+						tokens = append(tokens, g.claimOf(frame.Issue, claim.Agent(slot)))
+					}
+					g.mu.Lock()
+					g.firstRoles[actor.UID] = tokens
+					g.mu.Unlock()
 					close(rolesUp)
 				}
 			case shimwire.LauncherSavedList:
@@ -464,8 +475,9 @@ func (g *rig) launch(actor substrate.Actor) {
 }
 
 // rolesConnected waits until each role of the actor's first adoption since its launch has said
-// hello. Spawn returns once its own role's launcher is connected, and the other roles say hello
-// after it; a test that then closes the actor's record would race their hellos.
+// hello and the runtime has read its launcher's first state. Spawn returns once its own role's
+// launcher is connected, and the other roles connect after it; a test that then closes the actor's
+// record would race their hellos, and a cleanup would find their launchers not connected.
 func (g *rig) rolesConnected(uid string) {
 	g.t.Helper()
 	g.mu.Lock()
@@ -478,6 +490,20 @@ func (g *rig) rolesConnected(uid string) {
 	case <-rolesUp:
 	case <-g.ctx.Done():
 		g.t.Fatalf("the roles of actor %s did not all say hello: %v", uid, context.Cause(g.ctx))
+	}
+	// A role's launcher is connected once the runtime has read its first state, after its hello.
+	g.mu.Lock()
+	tokens := g.firstRoles[uid]
+	g.mu.Unlock()
+	if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool {
+		for _, token := range tokens {
+			if _, connected := g.r.launchers.State(token, uid); !connected {
+				return false
+			}
+		}
+		return true
+	}) {
+		g.t.Fatalf("the role launchers of actor %s did not all tell their state after their hellos", uid)
 	}
 }
 
