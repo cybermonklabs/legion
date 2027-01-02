@@ -2130,7 +2130,7 @@ func (q *taskIssueQueue) applyTodoBeforeLabelStop(ctx context.Context, event int
 			}
 			if replay {
 				id := intake.DispatchEventID(notice.Event)
-				if err := q.work.records.ForgetProcessed(ctx, tx, "dispatch", id); err != nil {
+				if err := record.NewStore().ForgetProcessed(ctx, tx, "dispatch", id); err != nil {
 					return err
 				}
 				pg.OnCommit(ctx, func() {
@@ -2206,7 +2206,7 @@ func (q *taskIssueQueue) canReplayLabelStop(ctx context.Context, tx pgx.Tx, todo
 		current.StoppedBy != "" || current.StopSeq != 0 || !current.Behind(todo.Seq) || current.ReadmittedSeq > stop.Seq {
 		return false, nil
 	}
-	seen, err := records.StopsSeen(ctx, tx, stop.Issue)
+	seen, err := record.NewStore().StopsSeen(ctx, tx, stop.Issue)
 	if err != nil || seen[stop.By].BySeq >= stop.BySeq {
 		return false, err
 	}
