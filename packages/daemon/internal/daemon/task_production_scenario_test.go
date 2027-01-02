@@ -90,7 +90,14 @@ Build on the delivered change.
 
 	s.replay(plain)
 	r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleTester}
-	r.restartAttestation()
+	r.d.stop()
+	rebindHeldPorts(t, &r.cfg)
+	r.boot()
+	for _, c := range r.claims {
+		if c.issue == legacy {
+			c.reconnect()
+		}
+	}
 	s.noAddedTester(plain, plan, 0)
 	s.verifiedOnce(plain)
 
