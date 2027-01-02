@@ -121,7 +121,9 @@ func (row RouteRow) BodyLimitForAPI() routing.BodyLimit {
 }
 
 // ApiRoute is one route of the server at one version of the API. Hooks are the lookups that the binding
-// of a module's operation gives its layers; a row has none.
+// of a module's operation gives its layers; a row has none. PassedOver refuses the query of a request that
+// Huma reads, and KeyedWrites asks it before it looks up the request's key; a route that the decoder reads
+// has none.
 type ApiRoute struct {
 	RouteRow  `dispatch:"private"`
 	Version   ApiVersion

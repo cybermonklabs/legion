@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// humasRefusals are what Huma's reader answers a request with, inside the handler of its route.
+// humasRefusals are what Huma's reader answers a request with.
 var humasRefusals = []apicode.Refusal{core.UndeclaredKeyRefusal, core.ValueInvalidRefusal, core.ValuePastBoundRefusal}
 
 // RouteAt is the route that the server serves the operation of facts as at version, and false where
@@ -42,7 +42,6 @@ func RouteAt(facts routing.OperationFacts, version core.ApiVersion) (core.ApiRou
 	route.WritesContent = facts.Body.WritesContent
 	route.Columns, route.StoresNothing = true, policy.Kind == routing.KindComputation
 	if route.HumaReads = at.Reader == routing.ReadByHuma; route.HumaReads {
-		route.PassedOver = facts.PassedOver
 		for _, refusal := range humasRefusals {
 			if !slices.Contains(route.Refusals, refusal) {
 				route.Refusals = append(slices.Clip(route.Refusals), refusal)

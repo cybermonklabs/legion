@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -25,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -126,13 +124,7 @@ func (served *remarks) send(ctx context.Context, text, key string) *httptest.Res
 }
 
 func sendRemark(ctx context.Context, server apptest.Server, method, target, text, key string) *httptest.ResponseRecorder {
-	request := httptest.NewRequestWithContext(ctx, method, target, strings.NewReader(`{"text":"`+text+`"}`))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set(identity.UserHeader, "alice")
-	request.Header.Set(contracts.IdempotencyKeyHeader, key)
-	response := httptest.NewRecorder()
-	server.Mux.ServeHTTP(response, request)
-	return response
+	return sendKept(ctx, server, method, target, `{"text":"`+text+`"}`, contracts.IdempotencyKeyHeader, key)
 }
 
 func (served *remarks) column(t *testing.T, query string, args ...any) []string {
@@ -294,22 +286,9 @@ func newKeptWrites(t *testing.T, methods ...string) *keptWrites {
 	return served
 }
 
-func sendKept(t *testing.T, server apptest.Server, method, target, body string, headers ...string) *httptest.ResponseRecorder {
-	t.Helper()
-	var sent io.Reader
-	if body != "" {
-		sent = strings.NewReader(body)
-	}
-	request := httptest.NewRequestWithContext(t.Context(), method, target, sent)
-	if body != "" {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	request.Header.Set(identity.UserHeader, "alice")
-	for index := 0; index < len(headers); index += 2 {
-		request.Header.Set(headers[index], headers[index+1])
-	}
+func sendKept(ctx context.Context, server apptest.Server, method, target, body string, headers ...string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	server.Mux.ServeHTTP(response, request)
+	server.Mux.ServeHTTP(response, scratchRequest{method: method, path: target, person: "alice", body: body, headers: headers}.build(ctx))
 	return response
 }
 
@@ -322,7 +301,7 @@ func TestEachWriteThatHumaReadsKeepsItsKey(t *testing.T) {
 	served := newKeptWrites(t, methods...)
 	for index, method := range methods {
 		for _, replayed := range []bool{false, true} {
-			response := sendKept(t, served.server, method, "/api/v2/projects/ACME/scratch-kept", "", contracts.IdempotencyKeyHeader, "a-kept-"+strings.ToLower(method))
+			response := sendKept(t.Context(), served.server, method, "/api/v2/projects/ACME/scratch-kept", "", contracts.IdempotencyKeyHeader, "a-kept-"+strings.ToLower(method))
 			remarkAnswered(t, method, response, http.StatusOK, fmt.Sprintf(`"runs":%d`, index+1), replayed)
 		}
 	}
@@ -356,22 +335,23 @@ func TestAQueryIsRefusedBeforeItsKeyIsRead(t *testing.T) {
 	for index, method := range []string{http.MethodPatch, http.MethodDelete} {
 		body, kept, invocation := bodies[method], "a-kept-"+strings.ToLower(method), "an-invocation-of-"+strings.ToLower(method)
 		first := fmt.Sprintf(`"runs":%d`, 2*index+1)
-		remarkAnswered(t, method, sendKept(t, served.server, method, target, body, contracts.IdempotencyKeyHeader, kept), http.StatusOK, first, false)
+		remarkAnswered(t, method, sendKept(t.Context(), served.server, method, target, body, contracts.IdempotencyKeyHeader, kept), http.StatusOK, first, false)
 		keysBefore, invocationsBefore := rows()
 		for _, refused := range queriesThatHumaRefuses {
-			unkeyed := sendKept(t, served.server, method, target+"?"+refused.query, body)
+			unkeyed := sendKept(t.Context(), served.server, method, target+"?"+refused.query, body)
 			for why, headers := range map[string][]string{
-				"no key":                         nil,
 				"a key that holds an answer":     {contracts.IdempotencyKeyHeader, kept},
 				"a text that is no key":          {contracts.IdempotencyKeyHeader, "no key"},
 				"a new key in a new invocation":  {contracts.IdempotencyKeyHeader, "a-step", contracts.DispatchInvocationIDHeader, invocation, contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64)},
 				"a new invocation without a key": {contracts.DispatchInvocationIDHeader, invocation, contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64)},
 			} {
 				why = fmt.Sprintf("%s ?%s with %s", method, refused.query, why)
-				response := sendKept(t, served.server, method, target+"?"+refused.query, body, headers...)
+				response := sendKept(t.Context(), served.server, method, target+"?"+refused.query, body, headers...)
 				remarkAnswered(t, why, response, http.StatusBadRequest, codeOf(refused.code.Name()), false)
-				if said := strings.Replace(response.Body.String(), `,"invocation_steps":[]`, "", 1); said != unkeyed.Body.String() {
-					t.Errorf("%s: answered %s, want what the request without a key is answered, %s", why, response.Body, unkeyed.Body)
+				said, steps := strings.Replace(response.Body.String(), `,"invocation_steps":[]`, "", 1), slices.Contains(headers, contracts.DispatchInvocationIDHeader)
+				if said != unkeyed.Body.String() || steps != (said != response.Body.String()) || response.Header().Get("Content-Type") != unkeyed.Header().Get("Content-Type") {
+					t.Errorf("%s: answered %s %s, want what the request without a key is answered, %s %s, and the steps of its invocation: %t", why,
+						response.Header().Get("Content-Type"), response.Body, unkeyed.Header().Get("Content-Type"), unkeyed.Body, steps)
 				}
 				if echoed := response.Header().Get(contracts.IdempotencyKeyHeader); echoed != "" {
 					t.Errorf("%s: the refusal names the key %q, want none, since nothing is kept under it", why, echoed)
@@ -381,8 +361,8 @@ func TestAQueryIsRefusedBeforeItsKeyIsRead(t *testing.T) {
 				t.Errorf("%s ?%s left %d keys and %d invocations, want the %d and %d before it", method, refused.query, keys, invocations, keysBefore, invocationsBefore)
 			}
 		}
-		remarkAnswered(t, method+" again", sendKept(t, served.server, method, target, body, contracts.IdempotencyKeyHeader, kept), http.StatusOK, first, true)
-		corrected := sendKept(t, served.server, method, target, body, contracts.IdempotencyKeyHeader, "a-step",
+		remarkAnswered(t, method+" again", sendKept(t.Context(), served.server, method, target, body, contracts.IdempotencyKeyHeader, kept), http.StatusOK, first, true)
+		corrected := sendKept(t.Context(), served.server, method, target, body, contracts.IdempotencyKeyHeader, "a-step",
 			contracts.DispatchInvocationIDHeader, invocation, contracts.DispatchInvocationDigestHeader, strings.Repeat("b", 64))
 		remarkAnswered(t, method+" corrected, in the same invocation", corrected, http.StatusOK, fmt.Sprintf(`"runs":%d`, 2*index+2), false)
 	}
@@ -439,16 +419,17 @@ func TestAQueryIsRefusedAfterWhatItsCallerMayNotDo(t *testing.T) {
 	for _, refused := range queriesThatHumaRefuses {
 		for why, headers := range map[string][]string{"no key": nil, "a key": keyed[:2], "a key and an invocation": keyed} {
 			of := func(document string) *httptest.ResponseRecorder {
-				return sendKept(t, server, http.MethodDelete, "/api/v2/artifacts/"+document+"/scratch-held?"+refused.query, "", headers...)
+				return sendKept(t.Context(), server, http.MethodDelete, "/api/v2/artifacts/"+document+"/scratch-held?"+refused.query, "", headers...)
 			}
 			hidden, missing := of(hiddenDocument), of(noDocument)
+			remarkAnswered(t, why+", with ?"+refused.query, hidden, http.StatusNotFound, codeOf(apicode.ArtifactNotFound.Name()), false)
 			if hidden.Code != missing.Code || !reflect.DeepEqual(hidden.Header(), missing.Header()) ||
 				strings.ReplaceAll(hidden.Body.String(), hiddenDocument, noDocument) != missing.Body.String() {
 				t.Errorf("?%s with %s: a hidden document answered %d %v %s, and a missing one %d %v %s", refused.query, why,
 					hidden.Code, hidden.Header(), hidden.Body, missing.Code, missing.Header(), missing.Body)
 			}
 		}
-		notTheirs := sendKept(t, server, http.MethodPost, "/api/v2/projects/ACME/scratch-remarks?"+refused.query, `{"text":"short"}`, keyed[:2]...)
+		notTheirs := sendKept(t.Context(), server, http.MethodPost, "/api/v2/projects/ACME/scratch-remarks?"+refused.query, `{"text":"short"}`, keyed[:2]...)
 		remarkAnswered(t, "a key that the module refuses, with ?"+refused.query, notTheirs, http.StatusConflict, codeOf(apicode.AskAnswered.Name()), false)
 	}
 }
