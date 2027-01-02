@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -259,11 +259,11 @@ func TestTheSeedsMessageBatchKeepsTheEarlierParsersRemovedBlock(t *testing.T) {
 		       count(*) filter (where b.block_id = 'b3' and b.position is null
 		         and b.made_at = $2 and b.changed_at = $2 and b.removed_at = $2
 		         and b.excerpt <> ''),
-		       (select count(*) from message_block_state s
+		       (select count(*) from comment_block_state s
 		        where s.windows_owed_at is null and exists (
-		          select 1 from embeddings e where e.kind = 'message_block'
-		            and e.id like 'message/' || s.message_id::text || '#%'))
-		from message_blocks b where b.message_id = $1::uuid
+		          select 1 from embeddings e where e.kind = 'comment_block'
+		            and e.id like 'comment/' || s.comment_id::text || '#%'))
+		from comment_blocks b where b.comment_id = $1::uuid
 	`, first.ID, first.CreatedAt).Scan(&blocks, &current, &removed, &windowed); err != nil {
 		t.Fatalf("read the reindexed message's blocks and windows: %v", err)
 	}
@@ -273,16 +273,16 @@ func TestTheSeedsMessageBatchKeepsTheEarlierParsersRemovedBlock(t *testing.T) {
 	}
 	var parent, block string
 	if err := f.database.Pool.QueryRow(ctx, `
-		select in_reply_to::text, replies_to_block from messages where id = $1::uuid
+		select reply_to::text, replies_to_block from comments where id = $1::uuid
 	`, reply.ID).Scan(&parent, &block); err != nil {
 		t.Fatalf("read the message reply: %v", err)
 	}
-	if parent != first.ID || block != "message/"+first.ID+"#b1" {
+	if parent != first.ID || block != "comment/"+first.ID+"#b1" {
 		t.Fatalf("the reply names message %q and block %q; want %q and its b1", parent, block, first.ID)
 	}
 	var sessionMentions int
 	if err := f.database.Pool.QueryRow(ctx, `
-		select count(*) from refs where from_kind = 'message' and from_id = $1
+		select count(*) from refs where from_kind = 'comment' and from_id = $1
 		  and to_kind = 'session' and to_id = 'seed-batch-session'
 	`, first.ID).Scan(&sessionMentions); err != nil {
 		t.Fatalf("read the message's session mention: %v", err)
@@ -335,7 +335,7 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 		run: &seedRun{
 			database: storetest.SingleConnection(t, database),
 			out:      io.Discard,
-			form:     versions.HeadForm,
+			form:     versionstest.HeadForm,
 			plan: &seedPlan{
 				vocabulary: newVocabulary(),
 				random:     newRandom(),

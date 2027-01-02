@@ -15,6 +15,7 @@ A repeat under any other key also arrives again where somebody deleted the copy 
 | `envoy-listener` | [`cmd/listener`](cmd/listener/README.md#run-model-an-active-pod-and-standbys) | the Envoy image, and the `legion-envoy-<arch>` archives of each `legion-envoy-v` release |
 | `envoy-role-service` | `cmd/role-service` | the Envoy image |
 | `envoy-probe` | `cmd/envoy-probe` | the Envoy image |
+| `envoy-follow` | `cmd/envoy-follow` ([for a program's developer](../../docs/site/src/content/docs/dispatch/follow-from-a-program.md)) | the Envoy image, and the `envoy-follow` archives of each `legion-envoy-v` release |
 | `envoy-admin` | `cmd/envoy-admin` ([session mail](deploy/session-mail.md), [session move](deploy/session-move.md)) | the Envoy image |
 | `envoy-dispatch` | `cmd/dispatch` | the Envoy image |
 | `envoy-broker` | `cmd/cipherd` | the Envoy image |
@@ -23,6 +24,7 @@ A repeat under any other key also arrives again where somebody deleted the copy 
 | `event-jobs` | `cmd/event-jobs` | the Envoy image and the proof collector's image |
 | `envoy-audit-reader` | `cmd/audit-reader` ([its guide](cmd/audit-reader/README.md)) | the Envoy image |
 | `envoy-catchup` | `cmd/catchup` | the Envoy image |
+| `envoy-fanout` | `cmd/fanout` ([its guide](cmd/fanout/README.md)) | the Envoy image |
 | `envoy-merge-bot-fault-proxy` | `cmd/merge-bot-fault-proxy` (the fault proxy of the merge bot's rehearsal; its package comment has its flags, switches and log) | the Envoy image |
 | `envoy-merge-window` | `cmd/merge-window` | the merge window's image |
 | `envoy-infra` and `pulumi-resource-envoy-infra` | `infra/cmd/envoy-infra` and `infra/cmd/pulumi-resource-envoy-infra` | the archives of each `envoy-infra-v` release, from `.github/workflows/release-envoy-infra.yaml` |
@@ -45,7 +47,7 @@ go vet ./...
 bazel test //packages/envoy/checks/subject-order:all
 ```
 
-The tests that run the query files of `docs/queries`, those of `internal/linequery` among them, use the DuckDB command-line program that `bazel/tools/pins.yaml` pins in its `duckdb` row (`duckdb-aarch64` on arm64).
+The tests that run the query files of `docs/queries`, those of `linequery` among them, use the DuckDB command-line program that `bazel/tools/pins.yaml` pins in its `duckdb` row (`duckdb-aarch64` on arm64).
 Set `DUCKDB` to that program's absolute path, or `go test ./...` fails there: such a test never skips.
 Take the program from the row's `primary` tarball and check its sha256 against the row's `digest`; under Bazel, `//bazel/tools:duckdb` declares the same file and the test's env sets `DUCKDB`.
 
@@ -79,7 +81,8 @@ A direct `-tags natslive` run of the listener's tests sets `TESTNATS_SERVER_2_15
 For a direct `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
 A direct run of a test that starts a container through testcontainers-go, such as `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
 On a pull request, GitHub's `ci` job runs the small tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects.
-On each of the merge bot's staging pushes it runs the affected `small` tests, and the deployment runs the full suite, with the tests that need Docker.
+On each of the merge bot's staging pushes it runs the affected `small` tests.
+The deployment runs the full suite, with the tests that need Docker, on `main` and on a schedule of its own: `docs/deployment.md`, "The full run of `main`".
 
 The listener's mode-dependent answer-order tests run full walks in the parts of `listener_order_norace_test`.
 Their race parts run the reduced scopes; `-short` is a developer cut, not the plain CI workload.

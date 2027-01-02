@@ -4,9 +4,12 @@
 # must fail: TestOneDroppedInfoAnswerStillFinishesAReadWithinFiveSeconds/after
 --- a/packages/envoy/internal/catchup/stores/snapshots.go
 +++ b/packages/envoy/internal/catchup/stores/snapshots.go
-@@ -15,4 +15,4 @@
+@@ -11,7 +11,7 @@
+ )
+ 
  const (
 -	infoWait      = 2 * time.Second
 +	infoWait      = bus.RequestTimeout
  	infoAgainWait = 4 * time.Second
- )
+ 
+ 	indexQuestions = 8

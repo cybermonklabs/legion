@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -255,7 +256,7 @@ func (w *orderWorld) awaitCopies(ctx context.Context) {
 	for {
 		w.mu.Lock()
 		waits := false
-		if w.owes && !w.held && w.order.reader != noCopies {
+		if w.owes && !w.held && w.order.hasCopies() {
 			for _, session := range []string{w.a, w.f} {
 				follows := session == w.f || w.order.reader == aFollows
 				waits = waits || follows && !w.copied[session] && w.holders[w.role] != session && w.named != session && !w.mayHave(session)
@@ -295,7 +296,7 @@ func (w *orderWorld) takes(holder string) bool {
 func (w *orderWorld) Send(ctx context.Context, request rolesend.Request) rolesend.Answer {
 	item := request.Envelope
 	w.mu.Lock()
-	ofPost := item.SourceEventID == "dispatch-post:"+w.order.kind()+":"+w.post
+	ofPost := strings.HasPrefix(item.SourceEventID, "dispatch-post:") && strings.HasSuffix(item.SourceEventID, ":"+w.post)
 	if !ofPost {
 		defer w.mu.Unlock()
 		holder := w.holders[request.Role]
@@ -361,7 +362,7 @@ func (w *orderWorld) Send(ctx context.Context, request rolesend.Request) rolesen
 // reply is session's reply to the first attempt of the post, which it has.
 func (w *orderWorld) reply(session string) {
 	body := fmt.Sprintf(`{"actor":{"kind":"session","id":%q},"attempt":1,"body":"Done."}`, session)
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/"+w.order.kind()+"s/"+w.post+"/reply", strings.NewReader(body))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/comments/"+w.post+"/reply", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()
@@ -545,24 +546,30 @@ func (w *orderWorld) begin(t *testing.T, o order) {
 
 	w.exec(t, `update event_delivery_state set published_at = now() where published_at is null`)
 	w.exec(t, `update delivery_intents set state = 'failed', settled_at = now() where state = 'pending'`)
-	w.exec(t, `delete from comment_thread_follows`)
 	// A comment also goes to each session that has written in its thread, so orders that shared one would each
 	// send to the sessions of all orders before them.
 	w.root = uuid.NewString()
 	w.exec(t, `insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'The thread.')`, w.root, relayIssue)
-	w.exec(t, `insert into comment_thread_follows (comment_id, session_id, follows) select $1, unnest($2::text[]), true`, w.root, func() []string {
-		if o.reader == aFollows {
-			return []string{w.a, w.f}
-		}
-		return []string{w.f}
-	}())
-	w.exec(t, `update issues set route = case when $1 then $2 end where key = $3`, o.reader == aHoldsRoute, "role:"+w.route, relayIssue)
-	path, body := "/comments", map[string]any{"body": "For the role.", "reply_to": w.root, "mentions": []map[string]any{{"target": "role:" + w.role}}}
-	if o.reader == noCopies {
-		path, body = "/messages", map[string]any{"body": "For the role.", "target": "role:" + w.role, "delivery": "steer"}
+	follows := []storetest.ThreadFollow{{Root: w.root, Session: w.f, Follows: true}}
+	if o.reader == aFollows {
+		follows = append(follows, storetest.ThreadFollow{Root: w.root, Session: w.a, Follows: true})
 	}
-	post := createdID(t, o.String(), dispatchAs(t, w.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+path, body))
-	event := eventOfPost(t, w.database, o.kind()+".created", post)
+	storetest.FollowThreads(t, w.database, follows...)
+	w.exec(t, `update issues set route = case when $1 then $2 end where key = $3`, o.reader == aHoldsRoute, "role:"+w.route, relayIssue)
+	var post string
+	created := "comment.created"
+	switch o.reader {
+	case carriedMessage:
+		post = w.baseMessageTo(t, "role:"+w.role, model.Message{IssueKey: new(relayIssue), Body: "For the role."}, nil)
+		created = "message.created"
+	case noCopies:
+		post = createdID(t, o.String(), dispatchAs(t, w.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/messages",
+			map[string]any{"body": "For the role.", "target": "role:" + w.role, "delivery": "steer"}))
+	default:
+		post = createdID(t, o.String(), dispatchAs(t, w.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/comments",
+			map[string]any{"body": "For the role.", "reply_to": w.root, "mentions": []map[string]any{{"target": "role:" + w.role}}}))
+	}
+	event := eventOfPost(t, w.database, created, post)
 	w.mu.Lock()
 	w.post, w.event = post, event
 	w.mu.Unlock()
@@ -585,24 +592,25 @@ func (w *orderWorld) open(t *testing.T) (post, last, event bool) {
 func (w *orderWorld) age(t *testing.T) {
 	t.Helper()
 	w.exec(t, `update delivery_intents set created_at = created_at - interval '73 hours', first_tried_at = first_tried_at - interval '73 hours' where post_id = $1`, w.post)
-	w.exec(t, `update `+w.order.kind()+`_deliveries set created_at = created_at - interval '73 hours' where `+w.order.kind()+`_id = $1`, w.post)
+	w.exec(t, `update comment_deliveries set created_at = created_at - interval '73 hours' where comment_id = $1`, w.post)
 }
 
-// expire has Envoy drop the post that it keeps for the role, and Dispatch read the notice of that.
+// expire has Envoy drop the Retry that it keeps for the role, and Dispatch read the notice of that. A Retry is of a
+// comment, also where the post's first attempt is a message's.
 func (w *orderWorld) expire(t *testing.T) {
 	t.Helper()
-	post := listenerwire.DispatchPost{Kind: w.order.kind(), ID: w.post}
+	post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: w.post}
 	w.mu.Lock()
 	kept := len(w.kept)
 	w.kept = slices.DeleteFunc(w.kept, func(request rolesend.Request) bool {
 		return request.Envelope.SourceEventID == envoybustest.DispatchPostEventID(post)
 	})
 	if len(w.kept) == kept {
-		w.unplayed = append(w.unplayed, "nothing of the post was kept that could expire")
+		w.unplayed = append(w.unplayed, "no Retry of the post was kept that could expire")
 	}
 	deps := w.atWay[w.service]
 	w.mu.Unlock()
-	err := inHolderTransaction(t.Context(), deps, holding(t, deps).instance, "the notice that "+w.order.kind()+" "+post.ID+" expired",
+	err := inHolderTransaction(t.Context(), deps, holding(t, deps).instance, "the notice that the Retry of "+post.ID+" expired",
 		func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
 			written, _, err := settleKeptDelivery(ctx, deps, tx, post, envoybustest.KeptCopyExpiry{EventID: "kept", Role: w.role})
 			return written, err
@@ -650,7 +658,7 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 	case nextAnswered:
 		w.disturb(t, "", repliedDelivered)
 	case nextRetry, nextRetryEnds:
-		answer := dispatchAs(t, w.serves[w.service], http.MethodPost, "/api/v1/"+o.kind()+"s/"+w.post+"/deliveries", map[string]any{"target": "role:" + w.role, "delivery": "steer"})
+		answer := dispatchAs(t, w.serves[w.service], http.MethodPost, "/api/v1/comments/"+w.post+"/deliveries", map[string]any{"target": "role:" + w.role, "delivery": "steer"})
 		if answer.Code != http.StatusCreated {
 			t.Fatalf("%s: the Retry: status=%d body=%s", o, answer.Code, answer.Body.String())
 		}
@@ -700,17 +708,17 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 	if post, _, event := w.open(t); post || event {
 		return []string{fmt.Sprintf("it never ends: an attempt is pending %t, the event is owed %t", post, event)}
 	}
-	table := w.order.kind() + "_deliveries"
 	var undelivered bool
 	var ends string
-	if err := w.database.Pool.QueryRow(t.Context(), `select bool_and(state = 'failed'), string_agg(state || coalesce(' (' || error || ')', ''), ', ' order by attempt) from `+table+
-		` where `+w.order.kind()+`_id = $1`, w.post).Scan(&undelivered, &ends); err != nil {
+	if err := w.database.Pool.QueryRow(t.Context(), `
+		select bool_and(state = 'failed'), string_agg(state || coalesce(' (' || error || ')', ''), ', ' order by attempt)
+		from comment_deliveries where comment_id = $1`, w.post).Scan(&undelivered, &ends); err != nil {
 		t.Fatalf("%s: read the attempts: %v", w.order, err)
 	}
 	var told []string
 	if err := w.database.Pool.QueryRow(t.Context(), `
 		select coalesce(array_agg(body order by created_at), '{}') from comments where author ->> 'kind' = 'system' and position($1 in body) > 0`,
-		"the "+w.order.kind()+" dispatch://"+relayIssue+"/"+w.order.kind()+"/"+w.post).Scan(&told); err != nil {
+		"the comment dispatch://"+relayIssue+"/comment/"+w.post).Scan(&told); err != nil {
 		t.Fatalf("%s: read the comments about its end: %v", w.order, err)
 	}
 
@@ -777,7 +785,7 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 	}
 	hasIt := func(session string) bool { return len(w.shown[session]) > 0 }
 	for _, session := range []string{w.a, w.f} {
-		if follows := w.order.reader != noCopies && (session == w.f || !w.gone); follows && !hasIt(session) {
+		if follows := w.order.hasCopies() && (session == w.f || !w.gone); follows && !hasIt(session) {
 			wrong = append(wrong, session[:1]+" misses the comment")
 		}
 	}

@@ -6,13 +6,13 @@ import (
 )
 
 func TestTheCheckAcrossKeysSeesEveryKeyItJudges(t *testing.T) {
-	entries := []string{"ghost: omp", "sub-owner: omp", "controller: omp", "controller: claude", "sub-owner: claude", "foo_bar: claude"}
+	entries := []string{"ghost: omp", "sub-owner: omp", "sub-owner: claude", "foo_bar: claude"}
 	for _, name := range []string{"launcher", "legion-testpg", "panic", "runtime", "testpg", "workload-identity", "session-writer"} {
 		entries = append(entries, name+": claude")
 	}
 	for _, entry := range entries {
 		name, _, _ := strings.Cut(entry, ":")
-		want := `worker_backends names "` + name + `", which is not an issue role (architect, planner, implementer, tester, reviewer, merger)`
+		want := `worker_backends names "` + name + `", which is not a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)`
 		path := writeConfigFile(t, minimalFile+"worker_backends: {"+entry+"}\n")
 		for loader, load := range map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation} {
 			if _, err := load(path, noEnv); err == nil || err.Error() != want {
@@ -23,7 +23,7 @@ func TestTheCheckAcrossKeysSeesEveryKeyItJudges(t *testing.T) {
 
 	_, err := Load(writeConfigFile(t, minimalFile+"worker_backends: {Checker: omp}\n"), noEnv)
 	want := "unknown key at line 18 under worker_backends, whose name has no key's shape (" + keyShapeWords +
-		"): it must be an issue role (architect, planner, implementer, tester, reviewer, merger)"
+		"): it must be a Legion role (architect, planner, implementer, tester, reviewer, merger, controller)"
 	if err == nil || err.Error() != want {
 		t.Fatalf("Load of a name outside the grammar = %v, want %q", err, want)
 	}

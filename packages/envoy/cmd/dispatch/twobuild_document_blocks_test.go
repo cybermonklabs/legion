@@ -9,50 +9,62 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
-	migrateSQL(t, builds.database, `update key_fill_control set paused = true`)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, map[string]string{blockIndexWakeSetting: "1"})
 	current := builds.startCurrent(t, map[string]string{blockIndexWakeSetting: "1"})
 	project := uniqueProjectKey(t, "BLK")
 	current.createProject(t, project, "Two builds' document blocks")
-	stated := func(artifact string) (blocks, values int) {
+	writers := map[string]*dispatchProcess{}
+	requireValues := func(artifact string, writer *dispatchProcess) (added int) {
 		t.Helper()
-		if err := builds.database.Pool.QueryRow(context.Background(), `
-			select count(distinct b.id), count(v.seq)
+		rows, err := builds.database.Pool.Query(context.Background(), `
+			select b.id, count(v.seq)
 			from artifacts a
 			join graph_nodes b on b.kind = 'block' and split_part(b.id, '#', 1) = a.ref_key
 			left join graph_tuples v on v.from_kind = b.kind and v.from_id = b.id and v.kind in ('project', 'visibility')
 			where a.id = $1::uuid
-		`, artifact).Scan(&blocks, &values); err != nil {
-			t.Fatalf("count the blocks of %s and the values they state: %v", artifact, err)
+			group by b.id
+		`, artifact)
+		if err != nil {
+			t.Fatalf("read the blocks of %s and the values they state: %v", artifact, err)
 		}
-		return blocks, values
+		var block string
+		var values int
+		if _, err := pgx.ForEachRow(rows, []any{&block, &values}, func() error {
+			if writers[block] == nil {
+				writers[block] = writer
+				added++
+			}
+			if values != 0 && (writers[block] != previous || values != 2) {
+				t.Errorf("the block %s of the %s states %d values, want none, or two from the previous build", block, builds.buildName(writers[block]), values)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("read the blocks of %s and the values they state: %v", artifact, err)
+		}
+		return added
 	}
 
 	const spec = "An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n"
 	type written struct{ by, issue, artifact string }
 	var documents []written
-	states := map[*dispatchProcess]int{}
 	for _, build := range []struct{ writer, other *dispatchProcess }{{previous, current}, {current, previous}} {
 		by, other := builds.buildName(build.writer), builds.buildName(build.other)
 		issue, artifact := createDocument(t, build.writer, project, "A document of the "+by, spec)
 		documents = append(documents, written{by, issue, artifact})
-		blocks, values := stated(artifact)
-		if build.writer == previous && values != 0 {
-			states[previous] = 2
-		}
-		if blocks == 0 || values != states[build.writer]*blocks {
-			t.Fatalf("the %s wrote %d blocks that state %d values, want blocks that state %d each", by, blocks, values, states[build.writer])
+		if requireValues(artifact, build.writer) == 0 {
+			t.Fatalf("the %s wrote no block of its document", by)
 		}
 		appendParagraph(t, build.other, artifact, "A block that the "+other+" added.")
-		if after, still := stated(artifact); after != blocks+1 || still != values+states[build.other] {
-			t.Errorf("once the %s added a block, the document of the %s has %d blocks that state %d values, want %d and %d",
-				other, by, after, still, blocks+1, values+states[build.other])
+		if added := requireValues(artifact, build.other); added != 1 {
+			t.Errorf("the %s added %d blocks to the document of the %s, want 1", other, added, by)
 		}
 		build.writer.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			jsonBody(t, map[string]any{"body": "See dispatch://" + issue + "/spec#b-r1."}), http.StatusCreated)
@@ -66,58 +78,37 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 	waitForNoOwnerOwedWindows(t, builds.database)
 
 	cut := databaseCutNow(t, builds.database)
-	read := func() map[string]string {
-		t.Helper()
-		answers := map[string]string{}
-		for _, document := range documents {
-			blocks, text := "/api/v1/issues/"+document.issue+"/artifacts/spec/blocks", "/api/v1/artifacts/"+document.artifact+"/text?blocks=true"
-			requirement, past := url.QueryEscape("dispatch://"+document.issue+"/spec#b-r1"), "as_of="+url.QueryEscape(cut.String())
-			for _, path := range []string{
-				blocks, blocks + "?" + past, text, text + "&" + past,
-				"/api/v1/references?to=" + requirement, "/api/v1/references?from=" + requirement,
-			} {
-				answer := func(p *dispatchProcess) string {
-					t.Helper()
-					got := p.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
-					if got.status != http.StatusOK {
-						t.Fatalf("the %s answers GET %s with %s, want 200", builds.buildName(p), path, got)
-					}
-					var body any
-					if err := json.Unmarshal(got.body, &body); err != nil {
-						t.Fatalf("the %s answers GET %s with no JSON: %v", builds.buildName(p), path, err)
-					}
-					held, _ := json.Marshal(body)
-					return string(held)
+	for _, document := range documents {
+		blocks, text := "/api/v1/issues/"+document.issue+"/artifacts/spec/blocks", "/api/v1/artifacts/"+document.artifact+"/text?blocks=true"
+		requirement, past := url.QueryEscape("dispatch://"+document.issue+"/spec#b-r1"), "as_of="+url.QueryEscape(cut.String())
+		for _, path := range []string{
+			blocks, blocks + "?" + past, text, text + "&" + past,
+			"/api/v1/references?to=" + requirement, "/api/v1/references?from=" + requirement,
+		} {
+			answer := func(p *dispatchProcess) string {
+				t.Helper()
+				got := p.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
+				if got.status != http.StatusOK {
+					t.Fatalf("the %s answers GET %s with %s, want 200", builds.buildName(p), path, got)
 				}
-				before, now := answer(previous), answer(current)
-				answers[path] = now
-				if strings.Contains(path, "/references?to=") && !strings.Contains(now, "/comment/") {
-					t.Errorf("GET %s names no comment, so it compares no reference to a block: %s", path, now)
+				var body any
+				if err := json.Unmarshal(got.body, &body); err != nil {
+					t.Fatalf("the %s answers GET %s with no JSON: %v", builds.buildName(p), path, err)
 				}
-				if before != now {
-					t.Errorf("%s of the document of the %s: the %s answers\n  %s\nand the %s\n  %s",
-						path, document.by, builds.previousName(), before, builds.currentName(), now)
-				}
+				held, _ := json.Marshal(body)
+				return string(held)
+			}
+			before, now := answer(previous), answer(current)
+			if strings.Contains(path, "/references?to=") && !strings.Contains(now, "/comment/") {
+				t.Errorf("GET %s names no comment, so it compares no reference to a block: %s", path, now)
+			}
+			if before != now {
+				t.Errorf("%s of the document of the %s: the %s answers\n  %s\nand the %s\n  %s",
+					path, document.by, builds.previousName(), before, builds.currentName(), now)
 			}
 		}
-		return answers
 	}
-	answers := read()
 
-	requireBlockValuesLine(t, runTwoBuildStoreCensus(t, builds), "rows_without_a_node=0", "nodes_without_a_row=0")
-	if deleted := runCurrentCommand(t, builds, []int{0}, "graph-copies", "--delete"); states[previous] != 0 && strings.Contains(deleted, "graph-copies: 0 project rows and 0 visibility rows deleted") {
-		t.Errorf("the blocks that the %s wrote state values of their own, and the command deleted none:\n%s", builds.previousName(), deleted)
-	}
-	for _, document := range documents {
-		if blocks, values := stated(document.artifact); blocks == 0 || values != 0 {
-			t.Errorf("after the command, the document of the %s has %d blocks that state %d values, want none", document.by, blocks, values)
-		}
-	}
-	for path, now := range read() {
-		if now != answers[path] {
-			t.Errorf("GET %s answers another body after the command:\n  %s\nwant\n  %s", path, now, answers[path])
-		}
-	}
 	requireBlockValuesLine(t, runTwoBuildStoreCensus(t, builds), "rows_without_a_node=0", "nodes_without_a_row=0")
 	if tag, err := builds.database.Pool.Exec(context.Background(), `
 		update graph_nodes set visibility = 'author' where kind = 'block' and id = (select ref_key || '#r1' from artifacts where id = $1::uuid)

@@ -1,5 +1,5 @@
 /** @stack real pastes and uploads, with the live editor and stored markdown read back */
-import type { ArtifactUploadResponse } from "../web/src/api/types";
+import type { ArtifactUploadResponse } from "@legion/contracts";
 import {
   REF_PREVIEW_CLOSE_DELAY_MS,
   REF_PREVIEW_OPEN_DELAY_MS,
@@ -15,10 +15,13 @@ import {
   editArtifact,
   getArtifact,
   getIssueArtifactText,
+  uploadIssueFile,
 } from "./api";
 import { documentEditor, openSpec, pickVersion, typeAtEnd } from "./editor";
 import { versionPath } from "./file-kinds";
+import { serveNextBuild, updateBanner } from "./foot-floats";
 import { gotoIssue } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
 import { viewPanel } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { pastePicture } from "./sends";
@@ -65,6 +68,11 @@ async function expectSucceeded(answer: Promise<Response>): Promise<Response> {
   return response;
 }
 
+async function storedPicture(answer: Promise<Response>): Promise<string> {
+  const { artifact } = (await (await expectSucceeded(answer)).json()) as ArtifactUploadResponse;
+  return versionPath(artifact);
+}
+
 test("a picture pasted into an issue message shows inline in the conversation", async ({
   browser,
 }) => {
@@ -80,7 +88,7 @@ test("a picture pasted into an issue message shows inline in the conversation", 
 
     const uploaded = posted(page, `/api/v1/issues/${issue.key}/artifacts`);
     await pastePicture(field, "shot.png");
-    await expectSucceeded(uploaded);
+    const src = await storedPicture(uploaded);
     const syntax = `![shot.png](dispatch://${issue.key}/artifact/shot-png@v1)`;
     await expect(field).toHaveValue(`The broken layout: ${syntax}`);
 
@@ -94,10 +102,7 @@ test("a picture pasted into an issue message shows inline in the conversation", 
       .getByRole("link", { name: "shot.png" })
       .filter({ has: page.locator("img") });
     await expect(link).toHaveAttribute("href", `/issues/${issue.key}/artifacts/shot-png?v=1`);
-    await expectDrawn(
-      link.locator("img"),
-      `/api/v1/issues/${issue.key}/artifacts/shot-png/versions/1`
-    );
+    await expectDrawn(link.locator("img"), src);
 
     await link.click();
     await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/shot-png?v=1`);
@@ -127,7 +132,7 @@ test("a picture pasted into an ask's answer shows inline in the answer", async (
 
     const uploaded = posted(page, `/api/v1/issues/${issue.key}/artifacts`);
     await pastePicture(answer, "screen.png");
-    await expectSucceeded(uploaded);
+    const src = await storedPicture(uploaded);
     const syntax = `![screen.png](dispatch://${issue.key}/artifact/screen-png@v1)`;
     await expect(answer).toHaveValue(syntax);
 
@@ -139,7 +144,7 @@ test("a picture pasted into an ask's answer shows inline in the answer", async (
 
     await page.goto(`/issues/${issue.key}/conversation`);
     const picture = viewPanel(page, "Conversation").getByRole("img", { name: "screen.png" });
-    await expectDrawn(picture, `/api/v1/issues/${issue.key}/artifacts/screen-png/versions/1`);
+    await expectDrawn(picture, src);
   } finally {
     await alice.close();
   }
@@ -167,27 +172,20 @@ test("a picture pasted into a direct message on the Agents page shows inline and
 
     const uploaded = posted(page, `/api/v1/agents/${planner.session_id}/artifacts`);
     await pastePicture(field, "shot.png");
-    await expectSucceeded(uploaded);
+    const src = await storedPicture(uploaded);
     const syntax = `![shot.png](dispatch://agent/${planner.session_id}/artifact/shot-png@v1)`;
     await expect(field).toHaveValue(syntax);
 
-    const sent = posted(page, `/api/v1/agents/${planner.session_id}/messages`);
+    const sent = posted(page, `/api/v2/agents/${planner.session_id}/comments`);
     await field.press("Control+Enter");
     expect((await expectSucceeded(sent)).request().postDataJSON()).toMatchObject({ body: syntax });
 
     const conversation = row.getByRole("list", { name: "Conversation with Planner" });
     const picture = conversation.getByRole("img", { name: "shot.png" });
-    await expectDrawn(
-      picture,
-      `/api/v1/agents/${planner.session_id}/artifacts/shot-png/versions/1`
-    );
+    await expectDrawn(picture, src);
 
     await picture.click();
-    const lightbox = await expectFullSize(
-      page,
-      "shot.png",
-      `/api/v1/agents/${planner.session_id}/artifacts/shot-png/versions/1`
-    );
+    const lightbox = await expectFullSize(page, "shot.png", src);
     await lightbox.click();
     await expect(lightbox).toHaveCount(0);
     await expect(page).not.toHaveURL(/\/artifacts\//);
@@ -212,7 +210,6 @@ test("a picture written into a spec draws in the editor and in a past version, w
     title: "Pictures in specs",
   });
   const syntax = `![shot.png](dispatch://${issue.key}/artifact/shot-png@v1)`;
-  const src = `/api/v1/issues/${issue.key}/artifacts/shot-png/versions/1`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -222,14 +219,13 @@ test("a picture written into a spec draws in the editor and in a past version, w
       .getByRole("textbox", { name: "Comment" });
     const uploaded = posted(page, `/api/v1/issues/${issue.key}/artifacts`);
     await pastePicture(field, "shot.png");
-    const answer = (await (await expectSucceeded(uploaded)).json()) as ArtifactUploadResponse;
+    const src = await storedPicture(uploaded);
     await expect(field).toHaveValue(syntax);
     const sent = posted(page, `/api/v1/issues/${issue.key}/comments`);
     await field.press("Control+Enter");
     await expectSucceeded(sent);
 
     const latestSyntax = `![latest shot](dispatch://${issue.key}/artifact/shot-png)`;
-    const latestSrc = versionPath(answer.artifact);
     await editArtifact(
       issue.primary_artifact_id,
       {
@@ -254,7 +250,7 @@ test("a picture written into a spec draws in the editor and in a past version, w
 
     await openSpec(page, issue.key, "Below the picture.");
     await expectDrawn(documentEditor(page).getByRole("img", { name: "shot.png" }), src);
-    await expectDrawn(documentEditor(page).getByRole("img", { name: "latest shot" }), latestSrc);
+    await expectDrawn(documentEditor(page).getByRole("img", { name: "latest shot" }), src);
 
     await documentEditor(page).getByRole("img", { name: "shot.png" }).click();
     const lightbox = await expectFullSize(page, "shot.png", src);
@@ -271,7 +267,7 @@ test("a picture written into a spec draws in the editor and in a past version, w
     await pickVersion(page, pictured);
     const versionView = page.getByTestId("version-view");
     await expectDrawn(versionView.getByRole("img", { name: "shot.png" }), src);
-    await expectDrawn(versionView.getByRole("img", { name: "latest shot" }), latestSrc);
+    await expectDrawn(versionView.getByRole("img", { name: "latest shot" }), src);
     await expect(versionView.getByRole("textbox", { name: "Document editor" })).toHaveAttribute(
       "contenteditable",
       "false"
@@ -472,7 +468,8 @@ test("a long-named picture in a comment draws, its link to a long-named document
       },
     });
     expect(upload.status(), await upload.text()).toBeLessThan(300);
-    const pictureSlug = ((await upload.json()) as ArtifactUploadResponse).artifact.slug;
+    const { id: pictureId, slug: pictureSlug } = ((await upload.json()) as ArtifactUploadResponse)
+      .artifact;
     const design = await createIssueArtifact(issue.key, {
       content: "# Design\n\nThe long-named design.\n",
       name: `${"d".repeat(longestKey - `${issue.key}/-md`.length)}.md`,
@@ -496,7 +493,7 @@ test("a long-named picture in a comment draws, its link to a long-named document
     const thread = page.locator(`[data-turn="comment:${comment.id}"]`);
     await thread.getByRole("button", { name: "Expand thread" }).click();
 
-    const src = `/api/v1/issues/${issue.key}/artifacts/${pictureSlug}/versions/1`;
+    const src = versionPath({ id: pictureId });
     const shot = thread.getByRole("img", { name: "shot" });
     await expect(shot).toHaveAttribute("src", src);
     await expectDrawn(shot, src);
@@ -539,4 +536,154 @@ test("a long-named picture in a comment draws, its link to a long-named document
   } finally {
     await alice.close();
   }
+});
+
+async function commentWithPicture() {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Full-size pictures" });
+  const { artifact } = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
+    name: "shot.png",
+  });
+  const comment = await createComment(issue.key, {
+    body: `![shot.png](dispatch://${issue.key}/artifact/${artifact.slug}@v1)`,
+    under: `dispatch://${issue.key}`,
+  });
+  const src = versionPath(artifact);
+  return { comment, issue, src };
+}
+
+async function pictureInTheTree(page: Page) {
+  const { comment, issue, src } = await commentWithPicture();
+  await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
+  const row = page.locator(`[data-tree-row="comment/${comment.id}"]`);
+  const shot = row.getByRole("img", { name: "shot.png" });
+  await expectDrawn(shot, src);
+  return { row, shot, src };
+}
+
+// SLOW(>=2s): a picture is uploaded, and its comment's row is opened with the page's list of keys after it.
+test("a picture open at full size keeps the focus and the page's keys from the page behind it, and Escape gives the focus back to the picture's link", async ({
+  browser,
+}) => {
+  const { comment, issue, src } = await commentWithPicture();
+  const alice = await asUser(browser, "alice");
+  await withIssuePage(alice, "alice");
+  try {
+    const page = await alice.newPage();
+    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    const shot = page
+      .locator(`[data-node-row][data-node-id="${comment.id}"]`)
+      .getByRole("img", { name: "shot.png" });
+    await expectDrawn(shot, src);
+    const keys = page.getByRole("dialog", { includeHidden: true, name: "Keyboard shortcuts" });
+
+    await shot.click();
+    const lightbox = await expectFullSize(page, "shot.png", src);
+    await expect(lightbox).toHaveAttribute("aria-modal", "true");
+    for (const key of [undefined, "Tab", "Tab", "Shift+Tab", "Shift+Tab"]) {
+      if (key !== undefined) await page.keyboard.press(key);
+      await expect
+        .poll(
+          () => lightbox.evaluate((dialog) => dialog.contains(document.activeElement)),
+          `the focus is in the open picture after ${key ?? "the click"}`
+        )
+        .toBe(true);
+    }
+    await page.keyboard.press("?");
+    await expect(keys).toHaveCount(0);
+    await expect(lightbox).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(lightbox).toHaveCount(0);
+    await expect(shot.locator("xpath=ancestor::a[1]")).toBeFocused();
+    await page.keyboard.press("?");
+    await expect(keys).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a picture is uploaded, and its comment's thread is opened.
+test("Escape closes a picture that is open over a thread of the issue page, and leaves the thread open", async ({
+  browser,
+}) => {
+  const { comment, issue, src } = await commentWithPicture();
+  const alice = await asUser(browser, "alice");
+  await withIssuePage(alice, "alice");
+  try {
+    const page = await alice.newPage();
+    const thread = `/issues/${issue.key}/threads/${comment.id}`;
+    await gotoIssue(page, thread);
+    const shot = page.getByRole("img", { name: "shot.png" }).filter({ visible: true }).last();
+    await expectDrawn(shot, src);
+
+    await shot.click();
+    const lightbox = await expectFullSize(page, "shot.png", src);
+    await page.keyboard.press("Escape");
+    await expect(lightbox).toHaveCount(0);
+    await expect(shot.locator("xpath=ancestor::a[1]")).toBeFocused();
+    await expect(page).toHaveURL(thread);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a picture is uploaded, and its comment's row is opened in the conversation tree.
+test("a picture in the conversation tree opens at full size, and Escape gives the focus back to its link", async ({
+  page,
+}) => {
+  const { shot, src } = await pictureInTheTree(page);
+
+  await shot.click();
+  const lightbox = await expectFullSize(page, "shot.png", src);
+  await expect(lightbox).toHaveAttribute("aria-modal", "true");
+  await page.keyboard.press("Escape");
+  await expect(lightbox).toHaveCount(0);
+  await expect(shot.locator("xpath=ancestor::a[1]")).toBeFocused();
+});
+
+// SLOW(>=2s): a picture is uploaded, and its comment's row is opened in the conversation tree.
+test("a picture that cannot be drawn at full size says so above the page, which stands still, and opens at the next press", async ({
+  page,
+}) => {
+  const { row, shot, src } = await pictureInTheTree(page);
+  const link = shot.locator("xpath=ancestor::a[1]");
+  const before = await row.boundingBox();
+  await page.evaluate(() => {
+    const make = document.createElement;
+    document.createElement = (name: string, options?: ElementCreationOptions) => {
+      if (name === "img") throw new Error("this window draws no picture");
+      return make.call(document, name, options);
+    };
+  });
+
+  await shot.click();
+  const message = page
+    .getByRole("alert")
+    .filter({ hasText: "Something went wrong in the picture." });
+  await expect(message).toBeInViewport({ ratio: 1 });
+  await expect(link).toBeFocused();
+  expect(await row.boundingBox()).toEqual(before);
+
+  await serveNextBuild(page);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(updateBanner(page)).toBeVisible();
+  await expect
+    .poll(async () => {
+      const [above, below] = await Promise.all(
+        [message, updateBanner(page)].map((part) => part.boundingBox())
+      );
+      return (below?.y ?? 0) - ((above?.y ?? 0) + (above?.height ?? 0));
+    }, "the message stands over the notice of a new version, with a gap")
+    .toBeGreaterThan(0);
+
+  await page.evaluate(() => Reflect.deleteProperty(document, "createElement"));
+  await shot.click();
+  const lightbox = await expectFullSize(page, "shot.png", src);
+  await expect(message).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(lightbox).toHaveCount(0);
+  await expect(link).toBeFocused();
 });

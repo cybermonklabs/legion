@@ -14,9 +14,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -97,6 +99,162 @@ func endOf(identity StepWrite, result string, ended time.Time) StepWrite {
 	identity.Result = new(result)
 	identity.EndedAt = new(ended)
 	return identity
+}
+
+func TestMilestoneFactsFollowIndividualWrites(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	const issue, id = "LEG-1", "first-eval"
+	write := func(before *Milestone, after Milestone, remove bool) {
+		t.Helper()
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			_, err := PutMilestone(ctx, tx, issue, before, after, remove)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(at *time.Time) Milestone {
+		t.Helper()
+		got, err := IssueMilestones(ctx, pool, issue, at)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("milestones at %v = %+v, %v, want one", at, got, err)
+		}
+		return got[0]
+	}
+	seen := 0
+	facts := func(want ...string) {
+		t.Helper()
+		var got []string
+		log := wholeLog(t, pool)
+		for _, entry := range log[seen:] {
+			if entry.fromKind == KindMilestone && entry.fromID == issue+"/"+id && entry.toKind == KindValue {
+				got = append(got, entry.kind)
+			}
+		}
+		seen = len(log)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("logged %v, want %v", got, want)
+		}
+	}
+	created := Milestone{ID: id, Name: "Evaluation", Tasks: []string{"evaluate"}, UpdatedAt: minute(0), UpdatedBy: daemon}
+	created.DoneAt = new(minute(0))
+	write(nil, created, false)
+	facts("done_at", "due_date", "issue", "name", "order", "removed", "tasks")
+
+	order := created
+	order.Order, order.UpdatedAt = 4, minute(1)
+	write(&created, order, false)
+	facts("order")
+	due := created
+	due.DueDate, due.UpdatedAt, due.UpdatedBy = new("2030-04-05"), minute(1), model.Actor{Kind: "user", ID: "ada"}
+	write(&created, due, false)
+	facts("due_date")
+
+	past := read(&due.UpdatedAt)
+	if past.Order != 4 || past.DueDate == nil || *past.DueDate != *due.DueDate ||
+		past.DueDateBy == nil || past.DueDateBy.ID != "ada" || past.DueDateSetAt == nil || !past.DueDateSetAt.Equal(due.UpdatedAt) ||
+		past.UpdatedBy.ID != "ada" || !slices.Equal(past.Tasks, []string{"evaluate"}) {
+		t.Errorf("same-time facts and their writers = %+v", past)
+	}
+	current := read(nil)
+	repeated := current
+	repeated.DueDate, repeated.UpdatedAt, repeated.UpdatedBy = new(*due.DueDate), minute(2), daemon
+	repeated.DoneAt = new(created.DoneAt.In(time.FixedZone("same instant", 0)))
+	requireSetsNothing(t, pool, "repeating a milestone write", KindMilestone, issue+"/"+id, func() {
+		write(&current, repeated, false)
+	})
+	facts()
+
+	deleted := current
+	deleted.UpdatedAt = minute(3)
+	write(&current, deleted, true)
+	facts("removed")
+	recreated := Milestone{ID: id, Name: "Follow-up", Tasks: []string{}, UpdatedAt: minute(4), UpdatedBy: daemon}
+	write(nil, recreated, false)
+	facts("done_at", "due_date", "name", "order", "removed", "tasks")
+	if got := read(nil); got.Name != "Follow-up" || got.Order != 0 || got.Tasks == nil || len(got.Tasks) != 0 ||
+		got.DoneAt != nil || got.DueDate != nil || got.DueDateBy != nil || got.DueDateSetAt != nil {
+		t.Errorf("recreated milestone inherited an earlier fact: %+v", got)
+	}
+	if got, err := IssueMilestones(ctx, pool, issue, &deleted.UpdatedAt); err != nil || len(got) != 0 {
+		t.Errorf("between removal and recreation got %+v, %v", got, err)
+	}
+	if got := read(&created.UpdatedAt); got.Name != "Evaluation" || got.Order != 0 || got.DueDate != nil {
+		t.Errorf("the initial milestone changed: %+v", got)
+	}
+	held, found, err := graphstore.ReadAnyNode(ctx, pool, KindMilestone, issue+"/"+id)
+	if err != nil || !found {
+		t.Fatalf("the milestone in the graph: %v, %v", found, err)
+	}
+	if got, want := held.Attributes, (graphstore.MilestoneAttributes{Issue: issue, Name: "Follow-up", Tasks: []string{}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the milestone in the graph holds %+v, want %+v", got, want)
+	}
+	write(nil, Milestone{ID: "second", Name: "Review", Order: -1, UpdatedAt: minute(5), UpdatedBy: daemon}, false)
+	write(nil, Milestone{ID: "ahead", Name: "Publish", UpdatedAt: minute(5), UpdatedBy: daemon}, false)
+	list, err := IssueMilestones(ctx, pool, issue, nil)
+	var ordered []string
+	for _, item := range list {
+		ordered = append(ordered, item.ID)
+	}
+	if err != nil || !slices.Equal(ordered, []string{"second", "ahead", id}) {
+		t.Errorf("milestone order = %v, %v", ordered, err)
+	}
+}
+
+func TestMilestoneWritesRollBackTogether(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	const issue = "LEG-1"
+	first := Milestone{ID: "first", Name: "Evaluation", Tasks: []string{}, UpdatedAt: minute(0), UpdatedBy: daemon}
+	second := Milestone{ID: "second", Name: "Handoff", Tasks: []string{}, UpdatedAt: minute(0), UpdatedBy: daemon}
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := PutMilestone(ctx, tx, issue, nil, first, false); err != nil {
+			return err
+		}
+		inside, err := IssueMilestones(ctx, tx, issue, nil)
+		if err != nil || len(inside) != 1 || inside[0].ID != first.ID {
+			t.Fatalf("first write inside the transaction = %+v, %v", inside, err)
+		}
+		_, err = PutMilestone(ctx, tx, issue, nil, second, true)
+		return err
+	})
+	if !errors.Is(err, errNoNode) {
+		t.Fatalf("the second write returned %v, want a missing milestone", err)
+	}
+	if got, err := IssueMilestones(ctx, pool, issue, nil); err != nil || len(got) != 0 {
+		t.Fatalf("the refused transaction left %+v, %v", got, err)
+	}
+	if log := wholeLog(t, pool); len(log) != 0 {
+		t.Fatalf("the refused transaction left %d tuples", len(log))
+	}
+}
+
+func TestMilestoneEstimateTuplesRefuseInvalidTimestamps(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	for _, field := range []string{"expected_at", "expected_first_at"} {
+		t.Run(field, func(t *testing.T) {
+			insert := func(value string) error {
+				_, err := pool.Exec(t.Context(), `insert into workflow_tuples
+					(from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+					values ('milestone', 'LEG-1/first', $1, 'value', $2, $3, '{}', 0)`, field, value, t0)
+				return err
+			}
+			for _, value := range []string{`"not a time"`, `"2030-02-31T17:00:00Z"`} {
+				var refused *pgconn.PgError
+				if err := insert(value); !errors.As(err, &refused) || refused.Code != "23514" ||
+					refused.ConstraintName != "workflow_milestone_member_fact_shape" {
+					t.Errorf("insert %s returned %v, want the milestone tuple check to refuse it", value, err)
+				}
+			}
+			for _, value := range []string{`"2030-02-28T17:00:00.123456789Z"`, `"0000-02-29T00:00:00Z"`, `null`} {
+				if err := insert(value); err != nil {
+					t.Errorf("insert %s returned %v, want a valid milestone tuple", value, err)
+				}
+			}
+		})
+	}
 }
 
 func TestAStepIsANodePartOfItsIssue(t *testing.T) {
@@ -556,7 +714,7 @@ func TestTwoEndsOfAStartedRunAtOneTimeKeepTheFirst(t *testing.T) {
 			return
 		}
 		defer second.Rollback(ctx)
-		backend <- store.BackendPID(second)
+		backend <- storetest.ConnOf(second).PgConn().PID()
 		if _, _, err := PutStep(ctx, second, end(ResultPassed, minute(2)), daemon, minute(2)); err != nil {
 			answered <- err
 			return
@@ -1005,6 +1163,23 @@ func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
 				t.Errorf("write %d appended seq %d, not above the log's last %d", index, tuple.seq, last)
 			}
 		}
+	}
+}
+
+func TestARetriedStepWriteAppendsOnce(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	write := endOf(startOf(implementer(uuid.NewString()), minute(0)), ResultPassed, minute(1))
+	write.Report = new(uuid.NewString())
+	put(t, pool, write, minute(1))
+	first := wholeLog(t, pool)
+	for _, relation := range []string{RelationPartOf, RelationReports} {
+		if !slices.ContainsFunc(first, func(tuple loggedTuple) bool { return tuple.kind == relation }) {
+			t.Fatalf("the first write appended %+v, want a %s tuple among them", first, relation)
+		}
+	}
+	put(t, pool, write, minute(2))
+	if again := wholeLog(t, pool); !slices.Equal(again, first) {
+		t.Fatalf("the same write again left the log at %d tuples, want the first write's %d, unchanged", len(again), len(first))
 	}
 }
 

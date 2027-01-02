@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/agent-tokens", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight:      routing.SightOwn,
+		Sight: routing.SightOwn, OnRequestPool: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerManagesPersonalTokens},
 		Read:       s.DeclaredRead("GET /api/v1/me/agent-tokens"),
 		Description: "The caller's personal agent tokens, newest first, each with its expires_at: " +
@@ -23,9 +23,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
 		Handler:  (&Server{Server: s}).listAgentTokensV2,
 		Resource: "agent-tokens", Kind: routing.KindCollection, Key: "{id}",
-		Query:       agentTokensV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.AgentToken]{}},
-		Refusals:    core.ListRefusals(),
-		RefusalForm: routing.RefusalProblem,
+		Query:    agentTokensV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[model.AgentToken]{}},
+		Refusals: core.ListRefusals(),
 	}
 })

@@ -10,6 +10,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -34,9 +35,13 @@ func (c *calls) read(update acpclient.Update, turns bool, facts ToolCall) (ended
 		*c = slices.DeleteFunc(*c, func(known call) bool { return !known.owed })
 	case kind.ToolCall != nil:
 		i := slices.IndexFunc(*c, func(known call) bool { return known.id == kind.ToolCall.ToolCallId })
-		if i < 0 || kind.ToolCall.ToolCallId == "" {
+		begun := call{id: kind.ToolCall.ToolCallId, since: time.Now()}
+		switch {
+		case i < 0 || begun.id == "":
 			i = len(*c)
-			*c = append(*c, call{id: kind.ToolCall.ToolCallId, since: time.Now()})
+			*c = append(*c, begun)
+		case (*c)[i].closed:
+			(*c)[i] = begun
 		}
 		(*c)[i].title, (*c)[i].closed = kind.ToolCall.Title, closes(kind.ToolCall.Status)
 		(*c)[i].facts.add(facts)
@@ -50,8 +55,8 @@ func (c *calls) read(update acpclient.Update, turns bool, facts ToolCall) (ended
 		if title, set := kind.ToolCallUpdate.Title.Value(); set && title != "" {
 			(*c)[i].title = title
 		}
-		if status, set := kind.ToolCallUpdate.Status.Value(); set {
-			(*c)[i].closed = closes(status)
+		if status, set := kind.ToolCallUpdate.Status.Value(); set && closes(status) {
+			(*c)[i].closed = true
 		}
 		return counted && !(*c)[i].counts()
 	}
@@ -80,7 +85,7 @@ func (c calls) open() []journal.Call {
 }
 
 func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
-	text := "A turn of yours was interrupted: the program that runs you ended in the middle of it. Nobody stopped your work on purpose."
+	text := "A turn of yours was interrupted: the program that runs you ended in the middle of it. Nobody stopped that turn on purpose."
 	if len(calls) == 0 {
 		text += "\n\nThis conversation shows no tool call of that turn without an answer."
 	} else {
@@ -93,6 +98,8 @@ func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
 	text += " A call from right before the end can be missing here. So before you repeat something that has an effect, for example a message that you send, check whether it was done."
 	return []acp.ContentBlock{acp.TextBlock(text + goOn(hasTask))}
 }
+
+const anew = "\n\nYou were started anew. So first run `dispatch task start` again, also when the text of your task is already in this conversation: without that, a report of yours is refused."
 
 func cancelledMessage(cancelled journal.Cancelled) []acp.ContentBlock {
 	overdue := cancelled.Overdue
@@ -121,10 +128,11 @@ func goOnPrompt(taskAgain bool) []acp.ContentBlock {
 }
 
 func goOn(taskAgain bool) string {
+	const over = " A request that a person stopped is over: do not go on with it."
 	if taskAgain {
-		return "\n\nYou were started anew. So first run `dispatch task start` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
+		return anew + " Then go on with your work where it broke off." + over
 	}
-	return "\n\nGo on with your work where it stopped."
+	return "\n\nGo on with your work where it broke off." + over
 }
 
 func failedPrompt(failure journal.TurnError, taskAgain bool) []acp.ContentBlock {
@@ -180,6 +188,36 @@ func missingBlock(block acp.ContentBlock) acp.ContentBlock {
 		kind, detail = "a file", block.Resource.Resource.TextResourceContents.Uri
 	}
 	return acp.TextBlock(fmt.Sprintf("[The message had %s here (%s), which this program does not take. Ask the sender for it in another form if you need it.]", kind, detail))
+}
+
+func shellReport(run *shellRun) string {
+	parts := []string{
+		"This shell command was run in your directory, by a person. Nothing is asked of you: this is the command and what it printed.",
+		"!" + run.Command,
+	}
+	if run.Result.Output == "" {
+		parts = append(parts, "The command printed nothing.")
+	} else {
+		fence := "```"
+		for strings.Contains(run.Result.Output, fence) {
+			fence += "`"
+		}
+		parts = append(parts, fence+"\n"+run.Result.Output+"\n"+fence)
+	}
+	if run.Cut {
+		parts = append(parts, fmt.Sprintf("The output was cut at %d characters.", shellCharacters))
+	}
+	switch code := run.Result.ExitCode; {
+	case run.Result.Ended == legionacp.ShellLimit:
+		parts = append(parts, fmt.Sprintf("The command was ended after %v, the longest that one can run.", shellLimit))
+	case run.Result.Ended == legionacp.ShellClosing:
+		parts = append(parts, "The command was ended with the program that runs you.")
+	case run.Result.Ended == legionacp.ShellUnknown:
+		parts = append(parts, "How the command ended is not known, so it can have had its effect or not.")
+	case code != nil && *code != 0:
+		parts = append(parts, fmt.Sprintf("The command ended with exit status %d.", *code))
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 func refusedPrompt(request savedRequest) []acp.ContentBlock {

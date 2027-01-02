@@ -114,6 +114,10 @@ func documentsTourSteps() []TourStep {
 			Missing: documentMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/artifacts/{id}", Name: "a version with its text and its blocks", Status: http.StatusOK,
+			Setup: onSpec(url.Values{"version": {"1"}, "include": {"text,blocks"}}, nil), Missing: documentMissing,
+		},
+		{
 			Method: http.MethodPatch, Pattern: "/artifacts/{id}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				document := tour.IssueDocument(t, tour.Issue(t).Key, "Tour notes.md", "# Notes\n\nWhat the tour saw.\n")
@@ -453,11 +457,7 @@ func (tour *RouteTour) SlugOf(t *testing.T, artifact string) string {
 
 func (tour *RouteTour) FirstBlock(t *testing.T, document string) string {
 	t.Helper()
-	read := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v1/artifacts/"+document+"/blocks", nil, "alice")
-	if read.Code != http.StatusOK {
-		t.Fatalf("read the blocks of %s: %d %s", document, read.Code, read.Body.String())
-	}
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, read)
+	blocks := apitest.DocumentBlocks(t, tour.Handler, document, "alice")
 	if len(blocks) == 0 {
 		t.Fatalf("the document %s holds no block", document)
 	}

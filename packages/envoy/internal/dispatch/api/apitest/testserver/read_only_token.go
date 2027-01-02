@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -17,11 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func ReadOnlyProbePath(pattern string) string {
 	path := apitest.RouteProbePath(pattern)
-	for _, name := range core.PatternWildcards(pattern) {
+	for _, name := range routing.PatternWildcards(pattern) {
 		path = strings.ReplaceAll(path, "{"+name+"}", "x")
 		path = strings.ReplaceAll(path, "{"+name+"...}", "x")
 	}
@@ -36,10 +36,12 @@ func (token ReadOnlyWalkToken) Presenting(t *testing.T, caller *BrokerCaller, me
 	return caller.Presenting(t, method, path, token.Token, body)
 }
 
-func (token ReadOnlyWalkToken) Probe(t *testing.T, caller *BrokerCaller, route core.ApiRouteForTest) *http.Request {
+// Probe asks for route where table serves it (AtPublicAddress).
+func (token ReadOnlyWalkToken) Probe(t *testing.T, caller *BrokerCaller, table []core.ApiRouteForTest, route core.ApiRouteForTest) *http.Request {
 	t.Helper()
-	request := token.Presenting(t, caller, route.Method, ReadOnlyProbePath(route.Pattern), RouteProbePayload(route))
-	if slices.Contains(core.PatternWildcards(route.Pattern), "session_id") {
+	asked := AtPublicAddress(t, table, route, ReadOnlyProbePath(route.Pattern), RouteProbePayload(route))
+	request := token.Presenting(t, caller, asked.Method, asked.Target, asked.Body)
+	if slices.Contains(routing.PatternWildcards(route.Pattern), "session_id") {
 		request.SetPathValue("session_id", apitest.RouteProbePath("{session_id}"))
 	}
 	request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
@@ -99,30 +101,6 @@ func ReadOnlyPersonalTokens(t *testing.T, rig *BrokerTokenRig) []ReadOnlyWalkTok
 	}
 	return tokens
 }
-
-func DeclaredClass(route core.ApiRouteForTest) core.ReadEntryForTest {
-	if core.ApiRouteColumnsForTest(&route) {
-		return declaredRowReads()[route.RowAddress().Method+" "+route.RowAddress().Pattern]
-	}
-	name := route.Method + " " + route.Pattern
-	for _, declaration := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
-		if declaration.Method+" "+declaration.Pattern == name ||
-			(declaration.TestHook && declaration.Method+" "+core.TestHookV2PatternForTest(declaration.Pattern) == name) {
-			return declaration.Read
-		}
-	}
-	return core.ReadEntryForTest{}
-}
-
-var declaredRowReads = sync.OnceValue(func() map[string]core.ReadEntryForTest {
-	reads := map[string]core.ReadEntryForTest{}
-	for _, row := range api.ServerRouteRowsForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		for _, stated := range append(row.EntriesOfCases(), row) {
-			reads[stated.Method+" "+stated.Pattern] = stated.Read
-		}
-	}
-	return reads
-})
 
 func RegisterRefusalOf(t *testing.T, registries core.RouteRegistriesForTest) (refusal string) {
 	t.Helper()

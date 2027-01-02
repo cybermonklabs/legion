@@ -33,7 +33,7 @@ func TestAFindingOrARiskWrittenWhileItsLensIsTakenGoneIsRefused(t *testing.T) {
 	finding := testserver.HoldGone(t, rig, "the finding added to "+lens.Address, testserver.LensTarget(lens), func() *httptest.ResponseRecorder {
 		return rig.Post(apitest.NodePath(lens.Address, "findings"), map[string]any{"text": "A finding written as its lens is taken out."}, "alice")
 	})
-	apitest.RequireGoneRefused(t, "the finding added to "+lens.Address+" as it is taken gone", finding, lens.Address)
+	apitest.RequireGoneRefused(t, finding, lens.Address)
 	requireNothingUnder(lens)
 
 	premortem := rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", nil)
@@ -43,6 +43,6 @@ func TestAFindingOrARiskWrittenWhileItsLensIsTakenGoneIsRefused(t *testing.T) {
 			"early_warning": "The lens reads gone", "prevention": "The write reads its lens again",
 		}, "alice")
 	})
-	apitest.RequireGoneRefused(t, "the risk written under "+premortem.Address+" as it is taken gone", risk, premortem.Address)
+	apitest.RequireGoneRefused(t, risk, premortem.Address)
 	requireNothingUnder(premortem)
 }

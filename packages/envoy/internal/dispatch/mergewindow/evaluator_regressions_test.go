@@ -62,7 +62,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPassStateReadFails(t *testing.T) {
 		begin raise exception 'reviewer injected pass-state read failure'; end $$;
 		create view merge_window_passes as
 		select repo, reviewer_unread_pass() as completed, pending, retry_at, failures,
-		       watched_at, mint_retry_at, mint_give_way_since
+		       watched_at, mint_retry_at, mint_give_way_since, not_read_since
 		from reviewer_pass_rows`)
 	next := h.Pass()
 	publicationSQL(t, h, `drop view merge_window_passes;

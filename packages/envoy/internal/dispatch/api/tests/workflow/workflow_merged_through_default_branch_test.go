@@ -4,6 +4,7 @@ package workflow_test
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -174,4 +176,75 @@ func TestFinishingAChangeWithNoMergeTaskDeliversNothingAndCloseNamesIt(t *testin
 		t.Fatalf("the protected merge of the change's pull request did not deliver it: %+v", got)
 	}
 	requireVerifiedCloseOnce(t, close)
+}
+
+func TestAttestedCommitWithoutAMergeTaskStaysOffTheDefaultBranch(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
+	rig.HoldSettlementRepository(t)
+	work := map[string]any{"id": "work", "role": "implementer", "merges": false}
+	review := map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}}
+	rig.SetPlan(t, work, review)
+	origin := mergewindowtest.NewOrigin(t)
+	checkout := origin.Clone(t)
+	base := origin.SHA("main")
+	origin.Git(t, checkout, "push", "--quiet", "origin", base+":refs/heads/main")
+	head := origin.Commit(t, checkout, base, "Implement the change", map[string]string{"work.txt": "ready for review\n"})
+	origin.Git(t, checkout, "push", "--quiet", "origin", head+":refs/heads/work")
+	apitest.SeedExec(t, f.Database, "record the protected default branch", `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, base)
+	writer := f.Worker(t, "session-writer")
+	produced := f.Take(t, "work", f.Team)
+	written := f.ReportFor(t, produced, f.ConfirmRevision(t, produced, writer, head), writer, report.Facts{
+		Summary: "Published the work branch", Commit: head, Body: "{}",
+	})
+	checker := f.Worker(t, "session-checker")
+	checked := f.Take(t, "review", f.Team)
+	passed := f.ReportFor(t, checked, f.ConfirmRevision(t, checked, checker, head), checker, report.Facts{
+		Summary: "Reviewed the work branch", Verdict: "pass", Commit: head, Body: "{}",
+	})
+	workflow := f.Workflow(t)
+	producer := apitest.TaskAttemptIn(t, workflow, produced)
+	if producer.Report == nil || producer.Report.ID != written.ID || producer.Report.Commit != head ||
+		producer.Delivered || producer.Report.PullRequest != nil || len(workflow.PullRequests) != 0 {
+		t.Fatalf("the finished work should keep its report without a pull request or delivery: %+v, pulls=%+v", producer, workflow.PullRequests)
+	}
+	if check := apitest.TaskAttemptIn(t, workflow, checked); !check.PassStands ||
+		!slices.Equal(check.Independent, []string{producer.TaskKey}) {
+		t.Fatalf("the finished work lacks its independent pass: %+v", check)
+	}
+	for _, slot := range workflow.Tasks {
+		if slot.Role == "merge" || slot.Role == "merger" {
+			t.Fatalf("the plan without a delivery task gained a merge task: %+v", slot)
+		}
+	}
+	if got := origin.Git(t, origin.Repository(), "rev-parse", "refs/heads/work"); got != head {
+		t.Fatalf("the work branch has %s, want the reported commit %s", got, head)
+	}
+	if got := origin.Git(t, origin.Repository(), "rev-parse", "refs/heads/main"); got != base {
+		t.Fatalf("the default branch moved from %s to %s for an unmerged task", base, got)
+	}
+	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+	testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)),
+		apicode.CloseDeliveryMissing, "no pull request of it merged into its repository's default branch with a merge commit")
+	if state := close.CloseState(t, close.Daemon); state.State != "open" || len(state.Blockers) != 1 ||
+		state.Blockers[0].Rule != apicode.CloseDeliveryMissing.Name() || close.Events(t, "issue.closed") != 0 {
+		t.Fatalf("the finished work should stay open solely for missing delivery: %+v", state)
+	}
+
+	rig.SetPlan(t, work, review, map[string]any{"id": "extra-review", "role": "reviewer", "attests": []string{"work"}})
+	amended := f.Workflow(t)
+	if slot := apitest.TaskSlotIn(t, amended, "extra-review"); !slot.Ready {
+		t.Fatalf("the additional checker did not become ready for the finished work: %+v", slot)
+	}
+	reviewed := apitest.TaskAttemptIn(t, amended, checked)
+	if reviewed.Report == nil || reviewed.Report.ID != passed.ID || reviewed.Report.Commit != head || !reviewed.PassStands ||
+		!slices.Equal(reviewed.Independent, []string{producer.TaskKey}) {
+		t.Fatalf("adding a checker replaced the original independent result %s: %+v", passed.ID, reviewed)
+	}
+	if work := apitest.TaskAttemptIn(t, amended, produced); work.Report == nil || work.Report.ID != written.ID {
+		t.Fatalf("adding a checker replaced the producer's receipt %s: %+v", written.ID, work)
+	}
 }

@@ -22,6 +22,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -124,7 +125,7 @@ func twoReplicaStore(t *testing.T, fixture storeFixture, wait ddlWait) *telemetr
 		t.Logf("%s starts with these rows outside the migration ledger (table, rows): %s", server, cmp.Or(strings.ReplaceAll(store.QueryOn(t, server, telemetrytest.Admin, "SELECT table, sum(rows) FROM system.parts WHERE database = 'events' AND active AND rows > 0 AND table != 'legion_schema_versions' GROUP BY table ORDER BY table"), "\n", "; "), "none"))
 	}
 	requireCleanStart(t, store)
-	store.StartReader(t)
+	store.StartShippedReader(t)
 	if !reaches(store, telemetrytest.TypedTables["legion_state_events"].Lane) {
 		t.Fatalf("the listener's stream does not capture %s, so no message of the run reaches events.legion_state_events", noLossSubject)
 	}
@@ -498,7 +499,7 @@ func durableInfo(t *testing.T, store *telemetrytest.Store) *nats.ConsumerInfo {
 
 const (
 	shippedAckWait = 60 * time.Second
-	redeliveryWait = 5 * time.Second
+	redeliveryWait = 10 * time.Second
 )
 
 func requireAckWait(t *testing.T, store *telemetrytest.Store, p phase, want time.Duration) nats.ConsumerConfig {
@@ -659,7 +660,7 @@ func TestNoLoss(t *testing.T) {
 	t.Logf("k-no-loss: the insert %s, its reader killed, ended on %s as its query log says: %q", readerHeld.QueryID, readerHeld.Server, barrier.Ended(t, readerHeld, kills.deadline))
 	killed.publishRange(t, store, killReaderAt+1, startReaderAt)
 	restore := shortenAckWait(t, store, kills)
-	store.StartReader(t)
+	store.StartShippedReader(t)
 	kills.awaitRetry(t, barrier, readerHeld)
 	t.Logf("k-no-loss: the %d messages of the held insert %s came back %s after their publish began; the shipped %s acknowledgement wait brings them back no sooner", len(readerHeld.Keys), readerHeld.QueryID, time.Since(publishing).Round(time.Millisecond), shippedAckWait)
 	requireAckWait(t, store, kills, redeliveryWait)
@@ -791,7 +792,7 @@ func TestNoLossControls(t *testing.T) {
 
 	drain := newPhase(t, "control: the shipped reader drains both controls", controlBudget)
 	restore := shortenAckWait(t, store, drain)
-	store.StartReader(t)
+	store.StartShippedReader(t)
 	for _, batch := range []noLossBatch{alone, refused} {
 		took, held := drain.await(t, store, batch, up, batch.n, time.Now())
 		t.Logf("control: the shipped reader, started in their place, stored %s on %s within %s: %s", batch.name, up, took, held.describe(batch.n))
@@ -887,7 +888,7 @@ func dropFallbackReaderConfig(t *testing.T) []byte {
 func readerConfig(t *testing.T) map[string]any {
 	t.Helper()
 	var config map[string]any
-	if err := yaml.Unmarshal(telemetry.ReaderConfig, &config); err != nil {
+	if err := yaml.Unmarshal(eventstoreaccess.ReaderConfig, &config); err != nil {
 		t.Fatalf("read the shipped reader's configuration: %v", err)
 	}
 	return config

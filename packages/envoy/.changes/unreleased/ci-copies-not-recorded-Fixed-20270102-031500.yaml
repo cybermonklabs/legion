@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  With the listener's CI copies on, Dispatch no longer writes `refused a message outside the CI
+  subjects` at ERROR, and no longer counts a refusal, for each copy of a merge group or of a pull
+  request that enters or leaves a merge queue. Only sessions read those copies, and nothing was lost.
+time: 2027-01-02T03:15:00Z
+custom:
+  Issue: INFRA-7179

@@ -114,8 +114,9 @@ select origin_lookup.pieces::text from q cross join r
 // and one on an issue of HIDDEN, each with a snippet origin. alice and bob find the three asks with their
 // snippets with every project public, on the owner's pool and on the request pool alike. Once HIDDEN is private
 // to alice, bob finds the asks of SEEN with the snippets, order, total and reachable that he finds once the ask
-// of HIDDEN is removed. The origin lookup of an ask reads asks by their id under the request role: a fenced
-// lookup keeps that index, and a leaky one, the control, loses it.
+// of HIDDEN is removed. The origin lookup of an ask reads asks by their id under the request role: on PostgreSQL
+// 18.7 and later a fenced lookup keeps that index, and a leaky one, the control, loses it. An older server keeps
+// the index in both, so the control cannot pass there, and the test logs that the index check is not applicable.
 func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchItemsWorkerRuns: true})
@@ -253,9 +254,13 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 		}
 	}
 
-	var server string
-	if err := database.Pool.QueryRow(t.Context(), `select current_setting('server_version')`).Scan(&server); err != nil {
-		t.Fatal(err)
+	if !slices.ContainsFunc(searchStatements.Texts(), func(text string) bool { return strings.Contains(text, "origin_hit") }) {
+		t.Fatalf("the searches sent no statement with the snippet origins as %s: %d statements", store.RequestRole, len(searchStatements.Texts()))
+	}
+	server, loses := storetest.ServerLosesLeakyIndexConditions(t, database.Pool)
+	if !loses {
+		t.Logf("the index check of the origin lookups is not applicable here: PostgreSQL %s keeps the index condition that the leaky lookup loses on PostgreSQL 18.7 and later", server)
+		return
 	}
 	onAsks := func(faults []storetest.IndexFault, sql string) []storetest.IndexFault {
 		return slices.DeleteFunc(slices.Clone(faults), func(fault storetest.IndexFault) bool { return fault.SQL != sql || fault.Table != "asks" })
@@ -271,9 +276,5 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	}
 	if lost := onAsks(faults, built); len(lost) != 0 {
 		t.Errorf("the origin lookup as the search builds it loses an index on asks (PostgreSQL %s): %v", server, lost)
-	}
-
-	if !slices.ContainsFunc(searchStatements.Texts(), func(text string) bool { return strings.Contains(text, "origin_hit") }) {
-		t.Fatalf("the searches sent no statement with the snippet origins as %s: %d statements", store.RequestRole, len(searchStatements.Texts()))
 	}
 }
