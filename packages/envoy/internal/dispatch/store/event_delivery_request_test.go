@@ -44,3 +44,41 @@ func TestTheDeliveryViewsReadTheEventLogByItsRule(t *testing.T) {
 		}
 	}
 }
+
+func TestTheSessionsThatACommentReachedAreReadWithTheComment(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	const openCopy, openAttempt = "7292d000-0000-4000-8000-000000000001", "7292d000-0000-4000-8000-000000000002"
+	const hiddenCopy, hiddenAttempt = "7292d000-0000-4000-8000-000000000003", "7292d000-0000-4000-8000-000000000004"
+	changeRow(t, database, `insert into comments (id, issue_key, author, body)
+		select c.id::uuid, i.key, '{"kind":"user","id":"carol"}', 'To a session'
+		from (values ('`+openCopy+`', 'SEEDA'), ('`+openAttempt+`', 'SEEDA'), ('`+hiddenCopy+`', 'SEEDB'), ('`+hiddenAttempt+`', 'SEEDB')) c(id, project)
+		join issues i on i.project_key = c.project`)
+	for _, reaches := range []string{
+		copyReaches(openCopy, "ses_reached"), attemptReaches(openAttempt, "ses_reached"),
+		copyReaches(hiddenCopy, "ses_reached"), attemptReaches(hiddenAttempt, "ses_reached"),
+	} {
+		changeRow(t, database, reaches)
+	}
+	changeRow(t, database, `update projects set visibility = 'private', owner = 'carol' where key = 'SEEDB'`)
+	for _, test := range []struct {
+		who            string
+		sees           []string
+		want, attempts []string
+	}{
+		{"a member of the private project", []string{"SEEDA", "SEEDB"},
+			[]string{openCopy, openAttempt, hiddenCopy, hiddenAttempt}, []string{openAttempt, hiddenAttempt}},
+		{"a full member outside", []string{"SEEDA"}, []string{openCopy, openAttempt}, []string{openAttempt}},
+	} {
+		readAsTextSearcher(t, database, Viewer{Person: "dave", Sees: test.sees, Open: true}, func(tx pgx.Tx) {
+			const reached = `select r.comment_id::text from comment_reached_sessions r`
+			if got := readNames(t, tx, reached+` join comments c on c.id = r.comment_id where r.session_id = 'ses_reached'`); !slices.Equal(got, test.want) {
+				t.Errorf("%s reads the comments %q with their sessions, want %q", test.who, got, test.want)
+			}
+			if got := readNames(t, tx, reached+` where r.comment_id in ('`+openAttempt+`', '`+hiddenAttempt+`')`); !slices.Equal(got, test.attempts) {
+				t.Errorf("%s reads the attempts of %q without their comments, want %q", test.who, got, test.attempts)
+			}
+		})
+	}
+}
