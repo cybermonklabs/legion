@@ -19,7 +19,6 @@ import { registerDom } from "../../../test/dom";
 const { act, fireEvent, render, within } = await registerDom("http://activity.test/timeline");
 // The page's modules load after registerDom, so that they find the DOM it sets up.
 const { default: timeline, minimapChunk } = await import("./index");
-const { stamp } = await import("./present");
 const { Inspector } = await import("./inspector");
 
 const firstScope: Scope = { kind: "roots", roots: ["SAMPLE-1"] };
@@ -123,6 +122,13 @@ function mockTimelineFetch(
   );
 }
 
+function openTimelineCoverage(container: HTMLElement) {
+  const button = within(container).getByRole("button", { name: "What is missing" });
+  expect(button.getAttribute("aria-controls")).toBe("timeline-coverage");
+  fireEvent.click(button);
+  expect(container.querySelector<HTMLDetailsElement>("#timeline-coverage")?.open).toBe(true);
+}
+
 async function scopeFixture(
   query: string,
   {
@@ -166,7 +172,8 @@ async function scopeFixture(
   } = {}
 ) {
   const from = Date.parse(window.from);
-  const to = Date.parse(recordedWork ? issueHoursEnd : window.to);
+  const workEnd = recordedWork ? new URLSearchParams(query).get("to") : window.to;
+  const to = Date.parse(workEnd ?? expect.unreachable());
   const source = createSources({}, async function* () {});
   const sources: Sources = {
     async *issues() {
@@ -469,40 +476,40 @@ test.each([
   {
     issueCoverage: "absent",
     receipt: null,
-    reason: /^Activity could not verify issue snapshots for this selection\.$/,
+    reason: /Activity could not verify issue snapshots for this selection\./g,
     count: 0,
   },
   {
     issueCoverage: "partial",
     receipt: "partial",
-    reason: /\bSome selected issue snapshots could not be read\.$/,
+    reason: /Some selected issue snapshots could not be read\./g,
     count: 0,
   },
   {
     issueCoverage: "missing snapshot",
     receipt: "partial",
-    reason: /\b1 issue in the read model has no retained snapshot\..*ancestors are unknown\.$/,
+    reason: /1 issue in the read model has no retained snapshot\.[^.]*ancestors are unknown\./g,
     count: 0,
   },
   {
     issueCoverage: "detached",
     receipt: "partial",
     reason:
-      /\b1 issue whose parent is in this selection is not placed under it in the read model\. Activity cannot verify which issues belong to this selection\.$/,
+      /1 issue whose parent is in this selection is not placed under it in the read model\. Activity cannot verify which issues belong to this selection\./g,
     count: 0,
   },
   {
     issueCoverage: "cycle",
     receipt: "partial",
     reason:
-      /\b2 issues in the read model have parents that never reach a top-level issue\b.*Their ancestors are unknown\.$/,
+      /2 issues in the read model have parents that never reach a top-level issue[^.]*\. Their ancestors are unknown\./g,
     count: 0,
   },
   {
     issueCoverage: "self-parent",
     receipt: "partial",
     reason:
-      /\b1 issue in the read model has parents that never reach a top-level issue\b.*Its ancestors are unknown\.$/,
+      /1 issue in the read model has parents that never reach a top-level issue[^.]*\. Its ancestors are unknown\./g,
     count: 0,
   },
   { issueCoverage: "complete", receipt: "complete", reason: null, count: 0 },
@@ -530,44 +537,26 @@ test.each([
       if (fixture.count === 1)
         await screen.findByRole("button", { name: `Inspect ${recordedIssue}` });
       else await screen.findByTestId("timeline-empty");
-      const figure = container.querySelector(".scope-summary > span:first-child");
-      const text = figure?.textContent ?? "";
+      const text = container.querySelector(".scope-summary > span:first-child")?.textContent;
+      const sessions = container.querySelector(".scope-summary > span:nth-child(2)")?.textContent;
       if (fixture.reason !== null) {
-        const reason = fixture.reason;
-        expect(text).toMatch(/^Issue count unknown\b/);
-        expect(text).not.toMatch(/\b0 issues?\b/);
-        const notes = [...(figure?.querySelectorAll(".work-coverage-note") ?? [])].map((note) =>
-          (note.textContent ?? "").replace(/^ · /, "")
+        expect(text).toBe("Issue count unknown");
+        expect(sessions).toBe("Sessions unknown");
+        expect(container.querySelectorAll(".scope-summary > span[aria-describedby]").length).toBe(
+          0
         );
-        // The note after the unknown count states the reason once, never also in the tree's note.
-        expect(notes.filter((note) => reason.test(note)).length).toBe(1);
+        openTimelineCoverage(container);
+        const detail = container.querySelector("#timeline-coverage")?.textContent;
+        expect(detail?.match(fixture.reason)).toHaveLength(1);
         expect(screen.queryByRole("heading", { name: /no issues in this scope/i })).toBeNull();
         expect(screen.getByRole("heading", { name: /issue list incomplete/i })).toBeDefined();
       } else if (fixture.count === 0) {
-        expect(text).toMatch(/^0 issues · /);
-        expect(text).not.toMatch(/recorded|unknown|could not verify/i);
+        expect(text).toBe("0 issues");
+        expect(sessions).toBe("0 sessions");
         expect(screen.getByRole("heading", { name: /no issues in this scope/i })).toBeDefined();
       } else {
-        expect(text).toMatch(/^1 issue · /);
-        expect(text).not.toMatch(/recorded|unknown|could not verify/i);
+        expect(text).toBe("1 issue");
       }
-      // The linked sessions are those of the root's issues, so the same proof covers their count.
-      const sessions = container.querySelector(".scope-summary > span:nth-child(2)");
-      const sessionText = sessions?.textContent ?? "";
-      if (fixture.reason !== null) {
-        const reason = fixture.reason;
-        // The session count points to the note beside the issue count instead of repeating it.
-        expect(sessionText).toBe("Session count unknown");
-        expect(sessions?.getAttribute("aria-describedby")).toBe("timeline-issue-note");
-        const note = container.querySelector("#timeline-issue-note");
-        expect(figure?.contains(note ?? null)).toBe(true);
-        expect((note?.textContent ?? "").replace(/^ · (?:Issue snapshots\. )?/, "")).toMatch(
-          reason
-        );
-        // The figures of the same sessions beside it read unknown without repeating it.
-        expect(summaryFigure(container, "Active effort:")).toBe("Active effort: Unknown");
-        expect(summaryFigure(container, "Classified waiting:")).toBe("Classified waiting: Unknown");
-      } else if (fixture.count === 0) expect(sessionText).toBe("0 linked sessions");
     } finally {
       client.clear();
       chart.mockRestore();
@@ -580,7 +569,7 @@ test.each([
   { root: emptyRoot, issues: [] },
   { root: recordedIssue, issues: [recordedIssue] },
 ])(
-  "a Timeline root without coverage receipts ($root) keeps only recorded counts",
+  "a Timeline root without coverage receipts ($root) distinguishes a known count from an unknown count",
   async ({ root, issues }) => {
     const scope: Scope = { kind: "roots", roots: [root] };
     const query = timelineQuery(root);
@@ -605,20 +594,17 @@ test.each([
       const screen = within(container);
       if (issues.length === 0) {
         const empty = await screen.findByTestId("timeline-empty");
-        const issueFigure = container.querySelector(".scope-summary > span:first-child");
-        expect(issueFigure?.textContent).toMatch(/\bissue count unknown\b/i);
-        expect(issueFigure?.querySelector(".work-coverage-note")?.textContent).toBe(
-          " · Activity could not verify issue snapshots for this selection."
-        );
         expect(empty.textContent).not.toMatch(/\bno issues\b/i);
       } else {
         await screen.findByRole("button", { name: `Inspect ${issues[0]}` });
-        const issueFigure = container.querySelector(".scope-summary > span:first-child");
-        expect(issueFigure?.textContent).toMatch(/^1 issue recorded · /);
-        expect(issueFigure?.textContent).toContain(
-          "Activity could not verify issue snapshots for this selection."
-        );
       }
+      expect(container.querySelector(".scope-summary > span:first-child")?.textContent).toBe(
+        issues.length === 0 ? "Issue count unknown" : "1 issue"
+      );
+      openTimelineCoverage(container);
+      expect(container.querySelector("#timeline-coverage")?.textContent).toContain(
+        unverifiedIssueSnapshotsReason
+      );
     } finally {
       client.clear();
       chart.mockRestore();
@@ -649,19 +635,19 @@ test("Timeline explains an empty experiment when its membership cannot establish
     const empty = await screen.findByTestId("timeline-empty");
     const summary = container.querySelector<HTMLElement>(".scope-summary") ?? expect.unreachable();
     expect(empty.textContent).not.toMatch(/\bno experiments\b/i);
-    const experiments = within(summary).getByText(/^experiment count\b[^.]*\bunknown\b/i);
-    const sessions = within(summary).getByText(/^(?:linked )?session count\b[^.]*\bunknown\b/i);
-    for (const count of [experiments, sessions])
-      expect(count.closest(".scope-summary > span")?.textContent).toContain(
-        String(membership?.detail)
-      );
+    expect(summary.querySelector("span:first-child")?.textContent).toBe("Experiment count unknown");
+    expect(summary.querySelector("span:nth-child(2)")?.textContent).toBe("Sessions unknown");
+    openTimelineCoverage(container);
+    expect(container.querySelector("#timeline-coverage")?.textContent).toContain(
+      membership?.detail ?? expect.unreachable()
+    );
   } finally {
     client.clear();
     fetchMock.mockRestore();
   }
 });
 
-test("the Timeline reports the count and shows a coverage action when transcript evidence is partial", async () => {
+test("the Timeline shows a coverage action when transcript evidence is partial", async () => {
   const partialScope: Scope = { kind: "roots", roots: ["SAMPLE-3"] };
   const partial = page(partialScope, "SAMPLE-30");
   partial.receipt.coverage.push({
@@ -671,8 +657,6 @@ test("the Timeline reports the count and shows a coverage action when transcript
     through: window.from,
     detail: "Transcript import is behind.",
   });
-  // Receipts for the issue links and memberships prove that the empty tree has no session, so
-  // its 0 compactions are a recorded 0, not unknown.
   const empty = page(nextScope, "SAMPLE-20");
   for (const source of ["issue links", "memberships"])
     empty.receipt.coverage.push({
@@ -683,28 +667,25 @@ test("the Timeline reports the count and shows a coverage action when transcript
       detail: null,
     });
   const fetchMock = mockTimelineFetch({
-    [timelineQuery("SAMPLE-1")]: () =>
-      Response.json({ ...page(firstScope, "SAMPLE-10"), recordedCompactions: 2 }),
-    [timelineQuery("SAMPLE-2")]: () => Response.json({ ...empty, recordedCompactions: 0 }),
-    [timelineQuery("SAMPLE-3")]: () => Response.json({ ...partial, recordedCompactions: 17 }),
+    [timelineQuery("SAMPLE-1")]: () => Response.json(page(firstScope, "SAMPLE-10")),
+    [timelineQuery("SAMPLE-2")]: () => Response.json(empty),
+    [timelineQuery("SAMPLE-3")]: () => Response.json(partial),
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     const { container, rerender } = render(view(client, firstScope));
     const screen = within(container);
-    const count = () =>
-      Number.parseInt(container.querySelector(".scope-summary output")?.textContent ?? "", 10);
     await screen.findByRole("button", { name: "Inspect SAMPLE-10" });
-    expect(count()).toBe(2);
     rerender(view(client, nextScope));
     await screen.findByRole("button", { name: "Inspect SAMPLE-20" });
-    expect(count()).toBe(0);
-    expect(screen.queryByRole("button", { name: /compaction.*coverage/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: "What is missing" })).toBeNull();
     rerender(view(client, partialScope));
     await screen.findByRole("button", { name: "Inspect SAMPLE-30" });
-    expect(count()).toBe(17);
-    fireEvent.click(screen.getByRole("button", { name: /compaction.*coverage/i }));
-    expect(container.querySelector<HTMLDetailsElement>("#timeline-coverage")?.open).toBe(true);
+    expect(container.querySelector<HTMLDetailsElement>("#timeline-coverage")?.open).toBe(false);
+    openTimelineCoverage(container);
+    expect(container.querySelector("#timeline-coverage")?.textContent).toContain(
+      "Transcript import is behind."
+    );
     expect(fetchMock).toHaveBeenCalledTimes(3);
   } finally {
     client.clear();
@@ -712,7 +693,7 @@ test("the Timeline reports the count and shows a coverage action when transcript
   }
 });
 
-test("explains unknown parents beside the issue tree count only", async () => {
+test("explains unknown parents in coverage for the issue tree only", async () => {
   const rootScope: Scope = { kind: "roots", roots: [recordedIssue] };
   const projectScope: Scope = { kind: "project", project: "SAMPLE" };
   const rootQuery = timelineQuery(recordedIssue);
@@ -724,6 +705,11 @@ test("explains unknown parents beside the issue tree count only", async () => {
   expect(project.receipt.scope).toEqual(projectScope);
   expect(root.totals.issues).toBe(1);
   expect(project.totals.issues).toBe(1);
+  const reason =
+    "1 issue in the read model is below an issue whose parent is unknown, because the newest snapshot that names that issue stops before a top-level issue. Its ancestors above that issue are unknown.";
+  root.receipt.coverage = root.receipt.coverage.map((item) =>
+    item.source === "issue snapshots" ? { ...item, state: "partial", detail: reason } : item
+  );
   const fetchMock = mockTimelineFetch({
     [rootQuery]: () => Response.json(root),
     [projectQuery.toString()]: () => Response.json(project),
@@ -734,15 +720,18 @@ test("explains unknown parents beside the issue tree count only", async () => {
     const screen = within(container);
     await screen.findByRole("button", { name: `Inspect ${recordedIssue}` });
     const issueFigure = container.querySelector(".scope-summary > span:first-child");
-    expect(issueFigure?.textContent).toMatch(/\b1 issue\b/i);
-    const reason = issueFigure?.querySelector(".work-coverage-note");
-    expect(reason?.textContent).toMatch(/\bparents?\b/i);
-    expect(reason?.textContent).not.toMatch(/\breach the store\b/i);
+    expect(issueFigure?.textContent).toBe("1 issue");
+    openTimelineCoverage(container);
+    expect(container.querySelector("#timeline-coverage")?.textContent).toContain(reason);
+    expect(container.querySelector("#timeline-coverage")?.textContent).not.toMatch(
+      /\breach the store\b/i
+    );
     rerender(view(client, projectScope));
     await screen.findByText("1 issue");
-    expect(
-      container.querySelector(".scope-summary > span:first-child .work-coverage-note")
-    ).toBeNull();
+    expect(container.querySelector(".scope-summary > span:first-child")?.textContent).toBe(
+      "1 issue"
+    );
+    expect(container.querySelector("#timeline-coverage")?.textContent).not.toContain(reason);
   } finally {
     client.clear();
     fetchMock.mockRestore();
@@ -800,7 +789,9 @@ test.each([
     if (mixed) {
       const populated = screen.getByRole("button", { name: `Inspect ${recordedIssue}` });
       const populatedEffort = populated.closest(".activity-lane")?.querySelector(".row-effort");
-      expect(populatedEffort?.lastElementChild?.textContent).toMatch(/^1 session$/i);
+      const title = populatedEffort?.querySelector(".row-effort-hours")?.getAttribute("title");
+      expect(title).toBe("1 session");
+      expect(populatedEffort?.querySelector(".sr-only")?.textContent).toBe("1 session");
     }
     if (gap) {
       const marker = within(effort).getByRole("button", { name: /\bunknown\b/i });
@@ -809,7 +800,8 @@ test.each([
       expect(effort.textContent).not.toMatch(/\b0 sessions\b/i);
       fireEvent.click(marker);
     } else {
-      expect(effort.lastElementChild?.textContent).toMatch(/^0 sessions$/i);
+      expect(effort.querySelector(".row-effort-hours")?.getAttribute("title")).toBe("0 sessions");
+      expect(effort.querySelector(".sr-only")?.textContent).toBe("0 sessions");
       fireEvent.click(inspect);
     }
     expect(new URLSearchParams(location.search).get("detail")).toBe(`issue:${issue}`);
@@ -945,15 +937,16 @@ test.each([
       const screen = within(container);
       await screen.findByRole("button", { name: "Inspect SAMPLE-10" });
       const caption = container.querySelector(".window-caption");
-      expect(caption?.textContent).toMatch(/\bUTC\b/);
+      expect(caption?.textContent).toBe("6 Apr, 00:00 to 6 Apr, 00:00 UTC · shorter than asked");
       expect([...(caption?.querySelectorAll("time") ?? [])].map((part) => part.dateTime)).toEqual([
         window.from,
         window.to,
       ]);
-      expect(screen.getByText(/shorter than requested/i)).toBeDefined();
       rerender(view(client, firstScope));
       await screen.findByRole("button", { name: "Inspect SAMPLE-10" });
-      expect(screen.queryByText(/shorter than requested/i)).toBeNull();
+      expect(container.querySelector(".window-caption")?.textContent).toBe(
+        "6 Apr, 00:00 to 6 Apr, 00:00 UTC"
+      );
     } finally {
       client.clear();
       fetchMock.mockRestore();
@@ -1016,34 +1009,35 @@ test.each([
   }
 });
 
-/** The one figure of the summary line whose text starts with `label`. */
-const summaryElement = (container: HTMLElement, label: string) =>
-  [...container.querySelectorAll(".scope-summary > *")].find((node) =>
-    (node.textContent ?? "").startsWith(label)
-  );
-/** The text of the one figure of the summary line that starts with `label`. */
-const summaryFigure = (container: HTMLElement, label: string) =>
-  summaryElement(container, label)?.textContent ?? "";
-
 const partialSnapshotsReason = "Some selected issue snapshots could not be read.";
 
 test.each([
-  { receipt: "complete", zeroHours: false, compactions: 0 },
-  { receipt: "partial", zeroHours: false, compactions: 0 },
-  { receipt: "absent", zeroHours: false, compactions: 0 },
-  { receipt: "partial", zeroHours: true, compactions: 2 },
-] as const)(
-  "a root with linked sessions under a $receipt receipt (no hours: $zeroHours, $compactions compactions) states its hours and compactions as recorded or unknown, with the reason",
-  async ({ receipt, zeroHours, compactions }) => {
-    const query = timelineQuery(recordedIssue, { to: issueHoursEnd });
+  {
+    receipt: "complete",
+    workEnd: new Date(Date.parse(window.from) + (100 * 60 + 36) * 60_000).toISOString(),
+    label: "101 h",
+    title: "100.6 h · 1 session",
+  },
+  { receipt: "partial", label: "2 h", title: "1 session" },
+  { receipt: "absent", label: "2 h", title: "1 session" },
+  {
+    receipt: "partial",
+    label: "Unknown",
+    title: "2 h unknown · 1 session",
+    unclassified: true,
+  },
+])(
+  "Agent hours shows $label with a $receipt snapshot receipt",
+  async ({ receipt, workEnd = issueHoursEnd, label, title, unclassified }) => {
+    const query = timelineQuery(recordedIssue, { to: workEnd });
     const { page: served } = await scopeFixture(query, {
       recordedWork: "own",
       linksComplete: true,
       membershipsComplete: true,
     });
     const parts = served.totals.timeByPart ?? expect.unreachable();
-    expect(served.totals.sessions).toBeGreaterThan(0);
-    expect(parts.work).toBeGreaterThan(0);
+    expect(served.totals.sessions).toBe(1);
+    expect(parts.work).toBe(Date.parse(workEnd) - Date.parse(window.from));
     const coverage = served.receipt.coverage.flatMap((row) =>
       row.source !== "issue snapshots" || receipt === "complete"
         ? [row]
@@ -1051,65 +1045,59 @@ test.each([
           ? [{ ...row, state: "partial" as const, through: null, detail: partialSnapshotsReason }]
           : []
     );
-    const zero = <T extends Record<string, number>>(record: T) =>
-      Object.fromEntries(Object.keys(record).map((key) => [key, 0])) as T;
-    const totals = zeroHours
-      ? {
-          ...served.totals,
-          timeByPart: zero(parts),
-          timeByState: zero(served.totals.timeByState ?? {}),
-        }
-      : served.totals;
+    const unknownWork = {
+      timeByPart: { ...parts, work: 0, unknown: parts.work },
+      timeByState: { unknown: parts.work },
+    };
     const shown = {
       ...served,
       receipt: { ...served.receipt, coverage },
-      totals,
-      recordedCompactions: compactions,
+      ...(unclassified && {
+        totals: { ...served.totals, ...unknownWork },
+        issues: {
+          ...served.issues,
+          rows: served.issues.rows.map((issue) => ({ ...issue, ...unknownWork })),
+        },
+      }),
     };
     const fetchMock = mockTimelineFetch({ [query]: () => Response.json(shown) });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     try {
       const { container } = render(view(client, served.receipt.scope, served.receipt.window));
-      await within(container).findByRole("button", { name: `Inspect ${recordedIssue}` });
-      const effort = summaryFigure(container, "Active effort:");
-      const waiting = summaryFigure(container, "Classified waiting:");
-      const issues = container.querySelector(".scope-summary > span:first-child")?.textContent;
-      const compacted = container.querySelector(".scope-summary output")?.textContent ?? "";
+      const inspect = await within(container).findByRole("button", {
+        name: `Inspect ${recordedIssue}`,
+      });
+      expect(container.querySelector(".lane-head")?.textContent).toContain("Agent hours");
+      expect(container.querySelector(".scope-summary > span:first-child")?.textContent).toBe(
+        "1 issue"
+      );
+      expect(container.querySelector(".scope-summary > span:nth-child(2)")?.textContent).toBe(
+        "1 session"
+      );
+      const cell = inspect.closest(".activity-lane")?.querySelector(".row-effort");
+      expect([...(cell?.children ?? [])].map(({ className }) => className)).toEqual([
+        "row-effort-hours",
+        "sr-only",
+      ]);
+      const hours = cell?.querySelector(".row-effort-hours");
+      expect(hours?.textContent).toBe(label);
+      expect(hours?.getAttribute("title")).toBe(title);
+      expect(cell?.querySelector(".sr-only")?.textContent).toBe(
+        unclassified ? "2 h unknown. 1 session" : "1 session"
+      );
       if (receipt === "complete") {
-        for (const figure of [effort, waiting]) {
-          expect(figure).not.toContain("recorded");
-          expect(figure).not.toContain("Unknown");
-        }
-        // A receipt that proves the tree proves its 0 compactions too.
-        expect(compacted).toBe("0 recorded compactions");
-        return;
+        const detail = container.querySelector("#timeline-coverage")?.textContent;
+        expect(detail).not.toContain(partialSnapshotsReason);
+        expect(detail).not.toContain(unverifiedIssueSnapshotsReason);
+      } else {
+        openTimelineCoverage(container);
+        const detail = container.querySelector("#timeline-coverage")?.textContent;
+        const reason =
+          receipt === "partial" ? partialSnapshotsReason : unverifiedIssueSnapshotsReason;
+        expect(detail?.split(reason)).toHaveLength(2);
+        expect(detail).not.toMatch(/Parent issues unknown/);
+        if (unclassified) expect(detail).toContain("2 h with unknown classification");
       }
-      const reason =
-        receipt === "partial" ? partialSnapshotsReason : unverifiedIssueSnapshotsReason;
-      // The issue figure of a tree gives the receipt's own reason, once.
-      expect(issues).toContain(reason);
-      expect(issues).not.toMatch(/Parent issues unknown/);
-      const summary = container.querySelector(".scope-summary")?.textContent ?? "";
-      expect(summary.split(reason).length).toBe(2);
-      const label = (ms: number) => (ms > 0 && !zeroHours ? /^[\d.<]+ h recorded$/ : /^Unknown$/);
-      expect(effort).toStartWith("Active effort: ");
-      expect(effort.slice("Active effort: ".length).split(" · ")[0]).toMatch(label(parts.work));
-      expect(waiting.slice("Classified waiting: ".length).split(" · ")[0]).toMatch(
-        label(parts.waiting)
-      );
-      // The compactions are those of the same sessions: a 0 is unknown, a positive count a
-      // recorded lower bound. Each figure points to the reason beside the issue count.
-      expect(compacted.split(" · ")[0]).toBe(
-        compactions === 0 ? "Compaction count unknown" : `${compactions} recorded compactions`
-      );
-      expect(container.querySelector("#timeline-issue-note")?.textContent).toContain(reason);
-      expect(
-        [
-          container.querySelector(".scope-summary output"),
-          summaryElement(container, "Active effort:"),
-          summaryElement(container, "Classified waiting:"),
-        ].map((figure) => figure?.getAttribute("aria-describedby"))
-      ).toEqual(["timeline-issue-note", "timeline-issue-note", "timeline-issue-note"]);
     } finally {
       client.clear();
       fetchMock.mockRestore();
@@ -1117,56 +1105,37 @@ test.each([
   }
 );
 
-test.each([
-  { issueCoverage: "absent", unknown: true },
-  { issueCoverage: "complete", unknown: false },
-] as const)(
-  "an empty root with a $issueCoverage receipt shows its compactions as unknown beside an unknown session count, and a proved 0 as 0",
-  async ({ issueCoverage, unknown }) => {
-    const query = timelineQuery(emptyRoot);
-    const served = await scopePage(query, {
-      issueCoverage,
-      linksComplete: true,
-      membershipsComplete: true,
-    });
-    expect(served.recordedCompactions).toBe(0);
-    const fetchMock = mockTimelineFetch({ [query]: () => Response.json(served) });
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    try {
-      const { container } = render(view(client, emptyScope));
-      const screen = within(container);
-      await screen.findByText(/Session count unknown|0 linked sessions/);
-      const compactions = container.querySelector(".scope-summary output")?.textContent;
-      if (!unknown) {
-        expect(compactions).toBe("0 recorded compactions");
-        return;
-      }
-      const sessions = summaryElement(container, "Session count unknown");
-      expect(sessions?.textContent).toBe("Session count unknown");
-      expect(sessions?.getAttribute("aria-describedby")).toBe("timeline-issue-note");
-      expect(container.querySelector("#timeline-issue-note")?.textContent).toContain(
-        unverifiedIssueSnapshotsReason
-      );
-      expect(compactions).toBe("Compaction count unknown");
-      // The link beside the counts opens a panel that states the same reason in its own row.
-      fireEvent.click(screen.getByRole("button", { name: /compaction coverage/i }));
-      const panel = container.querySelector<HTMLDetailsElement>("#timeline-coverage");
-      expect(panel?.open).toBe(true);
-      expect(panel?.textContent).toContain(unverifiedIssueSnapshotsReason);
-    } finally {
-      client.clear();
-      fetchMock.mockRestore();
-    }
+test("an empty root without a snapshot receipt explains why its session count is unknown", async () => {
+  const query = timelineQuery(emptyRoot);
+  const served = await scopePage(query, {
+    issueCoverage: "absent",
+    linksComplete: true,
+    membershipsComplete: true,
+  });
+  const fetchMock = mockTimelineFetch({ [query]: () => Response.json(served) });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    const { container } = render(view(client, emptyScope));
+    await within(container).findByTestId("timeline-empty");
+    expect(container.querySelector(".scope-summary > span:nth-child(2)")?.textContent).toBe(
+      "Sessions unknown"
+    );
+    openTimelineCoverage(container);
+    expect(container.querySelector("#timeline-coverage")?.textContent).toContain(
+      unverifiedIssueSnapshotsReason
+    );
+  } finally {
+    client.clear();
+    fetchMock.mockRestore();
   }
-);
+});
 
-// An 8-hour window, long enough for the chart, whose activity is measured through 03:08.
+const shadingFromCutoff = "Not measured after 6 Apr, 03:08 UTC";
 const longWindow = { from: "2025-04-06T00:00:00.000Z", to: "2025-04-06T08:00:00.000Z" };
 const measuredThrough = "2025-04-06T03:08:00.000Z";
 const snapshotReason =
   "1 issue in the read model has no retained snapshot. Its ancestors are unknown.";
 
-/** A page of `scope` over the long window whose issue-snapshot receipt is partial, with 2 sessions. */
 function partialSnapshotPage(scope: Scope, activityThrough: string): Timeline {
   const base = page(scope, "SAMPLE-10");
   return {
@@ -1181,7 +1150,6 @@ function partialSnapshotPage(scope: Scope, activityThrough: string): Timeline {
       ),
     },
     totals: { ...base.totals, sessions: 2, activityThrough },
-    recordedCompactions: 3,
   };
 }
 
@@ -1198,7 +1166,7 @@ test.each([
     key: { project: "SAMPLE" } as Record<string, string>,
   },
 ])(
-  "a Timeline summary of $scope.kind states the issue snapshots' reason once, beside the issue count, and its other figures point to it",
+  "the $scope.kind Timeline puts the issue snapshot reason once in coverage",
   async ({ scope, key }) => {
     const fetchMock = mockTimelineFetch({
       [longQuery(key)]: () => Response.json(partialSnapshotPage(scope, measuredThrough)),
@@ -1210,27 +1178,22 @@ test.each([
     try {
       const { container } = render(view(client, scope, longWindow));
       await within(container).findByRole("button", { name: "Inspect SAMPLE-10" });
-      const summary = container.querySelector(".scope-summary");
-      // Four times before: beside the issue count, the compactions, Active effort and waiting.
-      expect(summary?.textContent?.split(snapshotReason).length).toBe(2);
-      const note = container.querySelector("#timeline-issue-note");
-      expect(note?.closest(".scope-summary > span:first-child")).not.toBeNull();
-      expect(note?.textContent).toContain(snapshotReason);
-      const pointing = [...(summary?.querySelectorAll("[aria-describedby]") ?? [])];
-      expect(
-        pointing.map((figure) => [
-          figure.getAttribute("aria-describedby"),
-          figure.textContent?.split(" · ")[0],
-        ])
-      ).toEqual([
-        ["timeline-issue-note", "3 recorded compactions"],
-        ["timeline-issue-note", "Active effort: Unknown"],
-        ["timeline-issue-note", "Classified waiting: Unknown"],
-      ]);
-      // Where the data stops comes first after Active effort's figure, before any other note.
-      expect(summaryFigure(container, "Active effort:")).toBe(
-        `Active effort: Unknown · measured through ${stamp(measuredThrough)} UTC`
+      const facts = [...container.querySelectorAll(".scope-summary > *")].map(
+        (figure) => figure.textContent
       );
+      expect(facts).toEqual([
+        "1 issue",
+        "2 sessions",
+        "6 Apr, 00:00 to 6 Apr, 08:00 UTC",
+        "What is missing",
+      ]);
+      expect(container.querySelectorAll(".scope-summary > span[aria-describedby]").length).toBe(0);
+      expect(container.querySelectorAll(".scope-summary .work-coverage-note").length).toBe(0);
+      openTimelineCoverage(container);
+      const detail = container.querySelector("#timeline-coverage")?.textContent;
+      expect(detail?.split(snapshotReason)).toHaveLength(2);
+      const shading = container.querySelector(".mark-legend .activity-coverage-key")?.parentElement;
+      expect(shading?.textContent?.trim()).toBe(shadingFromCutoff);
     } finally {
       client.clear();
       chart.mockRestore();
@@ -1240,8 +1203,8 @@ test.each([
 );
 
 test.each([
-  { activityThrough: measuredThrough, legend: `Not measured after ${stamp(measuredThrough)} UTC` },
-  { activityThrough: longWindow.to, legend: "Incomplete activity coverage" },
+  { activityThrough: measuredThrough, legend: shadingFromCutoff },
+  { activityThrough: longWindow.to, legend: "Incomplete coverage" },
 ])("the chart legend names the shading $legend", async ({ activityThrough, legend }) => {
   const fetchMock = mockTimelineFetch({
     [longQuery({ root: "SAMPLE-1" })]: () =>
@@ -1254,7 +1217,7 @@ test.each([
   try {
     const { container } = render(view(client, firstScope, longWindow));
     await within(container).findByRole("button", { name: "Inspect SAMPLE-10" });
-    const shading = container.querySelector(".plot-legend .activity-coverage-key")?.parentElement;
+    const shading = container.querySelector(".mark-legend .activity-coverage-key")?.parentElement;
     expect(shading?.textContent?.trim()).toBe(legend);
   } finally {
     client.clear();
