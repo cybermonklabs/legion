@@ -3830,6 +3830,9 @@ func (m *Machine) resumeProcess(ctx context.Context, spec runtime.SpawnSpec) (ru
 
 func (m *Machine) prepareProcessStart(ctx context.Context, spec *runtime.SpawnSpec) error {
 	if err := m.checkProcessStart(ctx); err != nil {
+		if wait.OnlyRoutine(err) && !errors.Is(err, ErrLaunchWaits) {
+			return wait.Routine(fmt.Errorf("%w: %w", err, ErrLaunchWaits))
+		}
 		return err
 	}
 	issueArchitect := !spec.TaskScope && spec.Role == claim.RoleArchitect
