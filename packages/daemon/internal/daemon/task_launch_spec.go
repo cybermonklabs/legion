@@ -131,10 +131,6 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 			return record.PlanRole{Role: d.Role, Type: stepplan.TypeReview,
 				Prompt: "# Retro\n\nFollow `skill://legion-retro` for the assigned delivery."}, true, nil
 		}
-	} else if d.RolePrompt != nil && d.Role == string(c.Role) && !stepplan.IsLegionName(d.Role) {
-		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
-			return record.PlanRole{Role: d.Role, Type: stepplan.Type(d.Type), Model: d.Model, Prompt: *d.RolePrompt}, true, nil
-		}
 	} else if !claim.IsBuiltin(c.Role) {
 		var roles []stepplan.PlanRole
 		switch {
