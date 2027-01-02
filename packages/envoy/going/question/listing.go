@@ -681,7 +681,7 @@ func (a *answer) countFact(ctx context.Context, l listing, rows []map[string]any
 	matched := len(rows)
 	if l.source.whole && (matched > 0 || !l.countable) {
 		a.keepCount(l.described[0], matched)
-		fact := fmt.Sprintf("Number of %s: %d.", l.described[0], matched) + wholeCount
+		fact := fmt.Sprintf("Number of %s: %d.", l.described[0], matched)
 		if whole := len(l.rows); len(l.filters()) > 0 && l.source.of != "" {
 			switch others, keys := otherIssues(l.rows, rows); {
 			case matched < whole && matched > 0 && !l.asks && len(others) == 1:
@@ -696,7 +696,7 @@ func (a *answer) countFact(ctx context.Context, l listing, rows []map[string]any
 				fact += fmt.Sprintf(" That is every one of the %d %s: say so.", whole, l.source.of)
 			}
 		}
-		a.facts = append(a.facts, fact)
+		a.facts = append(a.facts, fact+wholeCount)
 		return nil
 	}
 	if l.countable {
