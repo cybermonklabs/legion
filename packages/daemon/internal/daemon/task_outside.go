@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -443,6 +446,11 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 			LaunchReady: attempt.Report == nil && !waitingAttempts[slot.Attempt] && (slot.LaunchReady || unselectedPlan),
 		}},
 	}
+	if facts.Runnable && !facts.Stopped && attempt.Report == nil && len(attempt.Launches) == 0 {
+		if kept, err := w.receiveOutsideTask(ctx, client, source, slot, attempt, local.Admitted); err != nil || !kept {
+			return err
+		}
+	}
 	fillTaskReturnFacts(source, &facts)
 	for _, action := range taskgraph.Decide(facts) {
 		switch action.Kind {
@@ -464,6 +472,80 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		}
 	}
 	return nil
+}
+
+func (w *workflowRuntime) receiveOutsideTask(ctx context.Context, client dispatch.TaskWorkflowClient, source dispatch.WorkflowSnapshot,
+	slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, admitted bool,
+) (bool, error) {
+	grant := outsideTaskGrantOf(source.Issue, attempt)
+	received, err := w.bootStore.OutsideTaskReceived(ctx, grant)
+	if err != nil || received {
+		return received, err
+	}
+	id := outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot)
+	returning, err := w.bootStore.OutsideTaskReleased(ctx, grant, id)
+	if err != nil {
+		return false, err
+	}
+	if !returning {
+		lack, err := w.outsideTaskLack(ctx, source, slot, attempt, admitted)
+		if err != nil {
+			return false, err
+		}
+		if lack == "" {
+			if err := w.tellOutsideTaskWaits(ctx, grant); err != nil {
+				return false, err
+			}
+			return true, w.bootStore.ReceiveOutsideTask(ctx, grant, slot.ReadinessRevision)
+		}
+		if err := w.tellArchitectOnce(ctx, grant.Team, "outside-task-given-back", grant.Attempt, fmt.Sprintf(
+			"Your team took task %s of %s, but the Legion daemon cannot start it: %s. The daemon gave the task back, so it is open again. "+
+				"Take it again when that is put right.", grant.Task, grant.Issue, lack), func(ctx context.Context, tx pgx.Tx) error {
+			return store.RecordOutsideTaskReleaseIn(ctx, tx, grant, id)
+		}); err != nil {
+			return false, err
+		}
+	}
+	receipt, owned, err := closeOwnedOutsideTaskGrant(ctx, client, source.Issue, slot, id)
+	if taskCustodyRefusal(err) || err == nil && !owned {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return false, w.openTaskGrant(ctx, client, source.Issue, attempt.TeamRun, receipt, source.Open)
+}
+
+func (w *workflowRuntime) outsideTaskLack(ctx context.Context, source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot,
+	attempt dispatch.WorkflowAttempt, admitted bool,
+) (string, error) {
+	if !admitted {
+		return attempt.TeamIssue + " holds no slot of the project", nil
+	}
+	if legacyProductionTask(slot.Key) {
+		return "the daemon no longer starts a generated production task", nil
+	}
+	if w.outsideTaskFits == nil {
+		return "", nil
+	}
+	repo, err := outsideTaskRepository(source, attempt.Definition)
+	if err != nil {
+		return err.Error(), nil
+	}
+	err = w.outsideTaskFits(ctx, attempt.TeamIssue, attempt.Definition, repo)
+	if errors.Is(err, api.ErrTaskTakeRefused) {
+		return strings.TrimPrefix(err.Error(), api.ErrTaskTakeRefused.Error()+": "), nil
+	}
+	return "", err
+}
+
+func (w *workflowRuntime) tellOutsideTaskWaits(ctx context.Context, grant store.OutsideTaskGrant) error {
+	hold, err := w.taskWorkHold(ctx, grant.Team)
+	if err != nil || hold != taskWorkPaused {
+		return err
+	}
+	return w.tellArchitectOnce(ctx, grant.Team, "outside-task-waits", grant.Attempt, fmt.Sprintf(
+		"Your team holds task %s of %s, and %s. The task starts when the pause ends.", grant.Task, grant.Issue, hold))
 }
 
 func (w *workflowRuntime) openReleasedOutsideTask(ctx context.Context, client dispatch.TaskWorkflowClient, source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
