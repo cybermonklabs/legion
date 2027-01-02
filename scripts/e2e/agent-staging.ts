@@ -807,11 +807,14 @@ async function copySaved(issue: string, who: string, role: string) {
   const copy = (pem: string) => copyBy(url, report.key, report.launch, pem);
   if (who === "daemon") return kubectl("exec", daemonName(), "--", "bun", "-e", copy(""));
   if (who !== "agent") throw new Error(`nobody is called ${who}`);
-  const keys = agentsIn(await workOf(issue), role);
+  const work = await workOf(issue);
+  const keys = agentsIn(work, role);
   const processes = processesIn(await inPod(pod, "bun", "-e", listing));
-  const running = programsIn(processes).find((each) => keys.includes(each.agent));
+  const running = (await runningIn(issue, work, processes)).find((each) =>
+    keys.includes(each.agent)
+  );
   if (!running) throw new Error(`no agent of the ${role} runs`);
-  return inPod(pod, "bun", "-e", copy(`${brokerKeys}/${running.agent}/key.pem`));
+  return inPod(pod, "bun", "-e", copy(`${brokerKeys}/${running.slot}/key.pem`));
 }
 
 type Process = {
@@ -987,6 +990,45 @@ async function claimsOf(...only: string[]): Promise<Claim[]> {
 function slotOf(claim: Claim, issue: string): string | undefined {
   if (claim.role === "controller") return claim.role;
   return claim.token.split(`-${issue.toLowerCase()}-`)[1];
+}
+
+// An agent that starts while the pod of its issue runs takes a free place of that pod, and its directory has the name of
+// the place. Only the session says which agent of the plan that is, and a place can get another agent later.
+const place = /^place-[1-9]\d*$/;
+function namedBy(
+  slots: string[],
+  work: Workflow,
+  claims: Claim[],
+  issue: string
+): Map<string, string> {
+  const launches = work.attempts.flatMap((attempt) => attempt.launches);
+  const keys = [...new Set(launches.flatMap(({ agent_key }) => agent_key || []))];
+  const nameOf = (slot: string) => {
+    const session = claims.find((each) => slotOf(each, issue) === slot)?.session;
+    return keys.find((key) => session && sessionOf(work, key) === session) ?? slot;
+  };
+  return new Map(slots.map((slot) => [slot, place.test(slot) ? nameOf(slot) : slot]));
+}
+async function runningIn(issue: string, work: Workflow, processes: Process[]) {
+  const running = programsIn(processes);
+  const slots = running.map(({ agent }) => agent);
+  const claims = slots.some((slot) => place.test(slot)) ? await claimsOf("--issue", issue) : [];
+  const names = namedBy(slots, work, claims, issue);
+  return running.map((each) => ({
+    ...each,
+    slot: each.agent,
+    agent: names.get(each.agent) ?? each.agent,
+  }));
+}
+
+function talksOf(agents: string[], sessions: string[]): string {
+  if (sessions.some((session) => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(session)))
+    throw new Error("a session has an ID that is no name");
+  const paths = [
+    ...agents.map((key) => `-path './${key}/claude/projects/*.jsonl'`),
+    ...sessions.map((session) => `-path './place-*/claude/projects/*/${session}.jsonl'`),
+  ];
+  return `find . \\( ${paths.join(" -o ")} \\) -type f`;
 }
 
 async function agentsOf(issue: string): Promise<{ claims: Claim[]; pods: Pod[] }> {
@@ -1619,7 +1661,7 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       const hidden = processes.find((each) => each.hidden);
       if (hidden)
         throw new Error(`nobody can read whose process ${hidden.pid} (${hidden.name}) is`);
-      return programsIn(processes).map((each) => ({
+      return (await runningIn(issue, work, processes)).map(({ slot: _slot, ...each }) => ({
         ...each,
         conversation: sessionOf(work, each.agent),
       }));
@@ -1627,9 +1669,8 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
     case "conversation": {
       const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
       const agents = agentsIn(work, role);
-      const paths = agents.map((key) => `-path './${key}/claude/projects/*.jsonl'`);
-      const files = await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`);
       const { all, runs } = sessionsOf(work, agents);
+      const files = await filesOf(pod, talksOf(agents, all));
       const claimed = runs
         ? []
         : await claimsOf("--issue", issue).then(
@@ -1707,8 +1748,9 @@ async function kill(issue: string, who: string, role: string): Promise<unknown> 
   let signal = "KILL";
   let pids: number[] = [];
   if (who === "agent") {
-    const keys = agentsIn(await workOf(issue), role);
-    pids = programsIn(processes)
+    const work = await workOf(issue);
+    const keys = agentsIn(work, role);
+    pids = (await runningIn(issue, work, processes))
       .filter((each) => keys.includes(each.agent))
       .flatMap((each) => each.pids);
   } else if (who === "envoy-agent") {
@@ -2652,6 +2694,44 @@ async function selfTest() {
     ),
     ["s5"]
   );
+
+  const namesIn = (work: Workflow, slots: string[], ...claims: Claim[]) => [
+    ...namedBy(slots, work, claims, "X-1").values(),
+  ];
+  const agentOne = { agent_key: "one", session: "s1" };
+  const inPlace1 = claimOf("place-1", "implementer", "s1");
+  same(
+    "the names of the agents in the places of a pod",
+    [
+      namesIn(launched(agentOne), ["place-1"], inPlace1),
+      namesIn(
+        launched({ ...agentOne, ended_at: "x" }, { ...agentOne, session: "s2" }),
+        ["place-1", "place-2"],
+        inPlace1,
+        claimOf("place-2", "implementer", "s2")
+      ),
+      namesIn(launched(agentOne), ["place-1"], claimOf("place-1", "implementer", "s3")),
+      namesIn(launched(agentOne), ["place-1"], claimOf("place-1", "implementer")),
+      namesIn(launched(agentOne), ["one", "architect", "task-1f"]),
+    ],
+    [["one"], ["place-1", "one"], ["place-1"], ["place-1"], ["one", "architect", "task-1f"]]
+  );
+  const volume = mkdtempSync(join(tmpdir(), "agent-staging-"));
+  for (const path of ["place-1/s1", "place-1/s9", "place-2/s2", "one/s0", "two/s1"]) {
+    const [slot, session] = path.split("/");
+    const folder = join(volume, slot, "claude/projects/-work");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `${session}.jsonl`), "");
+  }
+  const talks = await run(["sh", "-c", `cd '${volume}' && ${talksOf(["one"], ["s1", "s2"])}`]);
+  same(
+    "the files with the conversation of an agent",
+    talks.trimEnd().split("\n").sort(),
+    ["one/s0", "place-1/s1", "place-2/s2"].map((path) =>
+      `./${path}.jsonl`.replace("/s", "/claude/projects/-work/s")
+    )
+  );
+  rmSync(volume, { recursive: true });
 
   same("a conversation", conversationIn(files), [
     { at: 9.5, id: "1", kind: "message", name: "", text: "do it" },
