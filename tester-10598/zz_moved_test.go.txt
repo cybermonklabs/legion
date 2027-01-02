@@ -36,7 +36,7 @@ func TestZZMoved(t *testing.T) {
 		{"neither is recorded, mine moved", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{}}, "proven"},
 		{"one in each database, mine moved", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}, {mine: mineText}}, "proven"},
 		{"mine alone first, recorded, then moved", []crafted{{mine: mineText}, both, {keeper: keeperText, moved: mineText}}, []crafted{{mine: mineText}}, "stops"},
-		{"mine alone first, the keeper recorded, mine moved", []crafted{{mine: mineText}, both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}}, "proven"},
+		{"mine alone first, the keeper recorded, mine moved", []crafted{{mine: mineText}, both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}}, "stops"},
 		{"mine alone first, one in each database, mine moved", []crafted{{mine: mineText}, both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}, {mine: mineText}}, "stops"},
 		{"mine alone first, later: the keeper and the moved file recorded", []crafted{{mine: mineText}, both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText, moved: mineText}}, "proven"},
 		{"no twin, recorded, moved", []crafted{{mine: mineText}, {moved: mineText}}, []crafted{{mine: mineText}}, "stops"},
@@ -93,7 +93,7 @@ func TestZZMoved(t *testing.T) {
 					args []string
 				}{{"the next run, with no rows", nil}, {"the next run, with the rows", args[2:]}} {
 					code, stdout, stderr := c.run(again.args...)
-					fmt.Printf("ZZ      ~ %s: exit %d; asks for --recorded: %t; names a repeat of the command with --recorded: %t\n", again.name, code, strings.Contains(stderr+stdout, "--recorded <name>=<file>"), strings.Contains(stdout+stderr, "cut --recorded database0="))
+					fmt.Printf("ZZ      ~ %s: exit %d; asks for --recorded: %t; names a repeat of the command with --recorded: %t\n", again.name, code, strings.Contains(stderr+stdout, "--recorded <name>=<file>"), strings.Contains(stdout+stderr, "cut --recorded 'database0="))
 					for i, line := range strings.Split(strings.TrimSpace(stderr), "\n") {
 						if i < 3 && line != "" {
 							fmt.Printf("ZZ        > %.300s\n", line)
