@@ -1,9 +1,8 @@
+export { CardHeader } from "./CardHeader";
 export {
   CARD_HEADER_PLACES,
-  CardHeader,
   type CardHeaderActions,
   type CardHeaderIssue,
-  CardHeaderIssueTitle,
   type CardHeaderLink,
   type CardHeaderList,
   type CardHeaderMarks,
@@ -15,8 +14,9 @@ export {
   type CardHeaderProps,
   type CardHeaderSnooze,
   type CardHeaderTime,
-} from "./CardHeader";
+} from "./card-head-data";
 export { useFittedTitle } from "./card-head-fit";
+export { CardHeaderIssueTitle } from "./card-head-issue";
 export { EmptyState, type EmptyStateProps, type EmptyValue } from "./EmptyState";
 export type {
   ActionValue,
