@@ -61,6 +61,7 @@ const (
 	staticABI      = 1<<16 - 1
 	textKind       = 1
 	textKindFIPS   = 2
+	counterKind    = 23
 	headerNumbers  = len(magic) + 8 + 4
 	functionNumber = 16
 )

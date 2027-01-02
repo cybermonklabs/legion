@@ -185,13 +185,13 @@ func (v *proof) named(o *object, i int, at uint64) error {
 }
 
 // unnamed says that the program has no name for a symbol (cmd/link/internal/ld/symtab.go, symtab): what has its name from its content, what one file keeps
-// to itself, and types.
+// to itself, types, and counters.
 func (o *object) unnamed(i int) bool {
 	if o.isText(i) {
 		return false
 	}
 	name := o.called(i)
-	return o.hashed(i) || o.version(i) == staticABI || o.symbol(i)[12]&isItab != 0 ||
+	return o.hashed(i) || o.version(i) == staticABI || o.symbol(i)[12]&isItab != 0 || o.kind(i) == counterKind ||
 		bytes.HasPrefix(name, []byte("type:")) || bytes.HasPrefix(name, []byte("go:string.")) || bytes.HasPrefix(name, []byte("runtime.gcbits.")) ||
 		bytes.HasSuffix(name, []byte("\u00b7f"))
 }
@@ -472,6 +472,12 @@ func (v *proof) stands(n int, at uint64, table bool) error {
 			v.Named++
 		}
 	} else {
+		// Where a C linker made the program it does have the names of counters.
+		if o.kind(i) == counterKind {
+			if err := v.named(o, i, at); err != nil && !errors.Is(err, errNoName) {
+				return err
+			}
+		}
 		v.Unnamed++
 	}
 	v.at[n] = at
