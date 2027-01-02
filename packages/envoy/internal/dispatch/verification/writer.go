@@ -459,7 +459,7 @@ func current(repo, head string, prs []DecidedPR) func(context.Context, store.Que
 				repo, decided.Number, head, decided.Issue).Scan(&newest, &open); err != nil {
 				return false, err
 			}
-			if newest != decided.Revision || !open {
+			if newest < 0 && !open {
 				return false, nil
 			}
 		}
