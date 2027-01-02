@@ -228,6 +228,7 @@ func insertedText(t *testing.T, doc *crdt.Doc, text string, marks crdt.Attribute
 }
 
 const (
+	deletedContent     = 1
 	binaryContent      = 3
 	stringContent      = 4
 	formatContent      = 6
@@ -235,8 +236,11 @@ const (
 	anyContent         = 8
 	jsonContent        = 2
 	subdocumentContent = 9
+	hasKey             = 0x20
 
-	xmlTextType = 6
+	xmlElementType = 3
+	xmlHookType    = 5
+	xmlTextType    = 6
 )
 
 func craftedItem(client, clock uint64, kind byte, place, content func(*encoding.Encoder)) []byte {
@@ -400,6 +404,40 @@ func TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect(t *testing.T) {
 					e.WriteAny(strings.Repeat("\x01", 200_000))
 				})
 			}},
+		{name: "an element in the root of the marks with a name of 1,100,000 bytes", change: func(_ *testing.T, _ *crdt.Doc, client uint64) []byte {
+			return craftedItemInMarks(client, typeContent, func(e *encoding.Encoder) {
+				e.WriteUint8(xmlElementType)
+				e.WriteVarString(strings.Repeat("e", large))
+			})
+		}},
+		{name: "a hook in the root of the marks with a name of 1,100,000 bytes", change: func(_ *testing.T, _ *crdt.Doc, client uint64) []byte {
+			return craftedItemInMarks(client, typeContent, func(e *encoding.Encoder) {
+				e.WriteUint8(xmlHookType)
+				e.WriteVarString(strings.Repeat("h", large))
+			})
+		}},
+		{name: "a deleted entry of the marks with a key of 1,100,000 bytes", change: func(_ *testing.T, _ *crdt.Doc, client uint64) []byte {
+			return craftedItem(client, 0, deletedContent|hasKey, func(e *encoding.Encoder) {
+				e.WriteVarUint(1)
+				e.WriteVarString(marksMapName)
+				e.WriteVarString(strings.Repeat("k", large))
+			}, func(e *encoding.Encoder) { e.WriteVarUint(1) })
+		}},
+		{name: "the end of an author mark with a key of 1,100,000 bytes", change: func(t *testing.T, d *crdt.Doc, client uint64) []byte {
+			return craftedItemAfter(client, 0, lastTextID(editedText(t, d)), formatContent, func(e *encoding.Encoder) {
+				e.WriteVarString("proofAuthored--" + strings.Repeat("k", large))
+				e.WriteVarString("null")
+			})
+		}},
+		{name: "1,100,000 bytes in the link title of an image without a link", change: func(t *testing.T, d *crdt.Doc, _ uint64) []byte {
+			paragraph := elementOfType(t, d.GetXmlFragment(fragmentName), "paragraph")
+			return docspeer.Transact(d, func(tx *crdt.Transaction) {
+				image := crdt.NewYXmlElement("image")
+				paragraph.InsertElement(tx, paragraph.Len(), image)
+				image.SetAttribute(tx, "src", "https://example.com/a.png")
+				image.SetAttribute(tx, "linkTitle", strings.Repeat("t", large))
+			})
+		}},
 		{name: "1,100,000 bytes in the root of the marks", change: func(_ *testing.T, d *crdt.Doc, _ uint64) []byte {
 			root := d.GetText(marksMapName)
 			return docspeer.Transact(d, func(tx *crdt.Transaction) { root.Insert(tx, 0, strings.Repeat("r", large), nil) })
@@ -550,8 +588,12 @@ func TestATextThatDoesNotRenderKeepsItsSizeLimit(t *testing.T) {
 		insertedText(t, r.writer(t, 861), strings.Repeat("x", 4096), nil), [][2]uint64{{861, 0}})
 	writer := r.writer(t, 862)
 	fragment := writer.GetXmlFragment(fragmentName)
-	requireSaved(t, deleting, "a deletion", docspeer.Transact(writer, func(tx *crdt.Transaction) { fragment.Delete(tx, 1, 1) }))
-	requireSaved(t, deleting, "900 characters", insertedText(t, writer, strings.Repeat("s", 900), nil))
+	requireSaved(t, deleting, "the deletion of 11 paragraphs", docspeer.Transact(writer, func(tx *crdt.Transaction) { fragment.Delete(tx, 2, 11) }))
+	run := editedText(t, writer)
+	requireSaved(t, deleting, "the end of the callout and 4,096 characters in one edit", docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		fragment.Delete(tx, 1, 1)
+		run.Insert(tx, 0, strings.Repeat("s", 4096), nil)
+	}))
 }
 
 func TestAnEditThatStopsATextFromRenderingIsHeldToTheTextBeforeIt(t *testing.T) {
@@ -792,7 +834,6 @@ func TestAStoredWaitingEditIsJudgedForSizeAsTheRoomJudgesIt(t *testing.T) {
 
 func TestTextInsideAnAttributeIsHeldToTheLimitOfWhatTheTextDoesNotShow(t *testing.T) {
 	t.Parallel()
-	const hasKey = 0x20
 	for _, key := range []string{"note", ""} {
 		t.Run(fmt.Sprintf("the attribute %q", key), func(t *testing.T) {
 			t.Parallel()

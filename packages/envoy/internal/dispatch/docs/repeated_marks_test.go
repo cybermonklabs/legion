@@ -192,17 +192,47 @@ func TestOnlyCopiesOfASmallMarkAreCountedApart(t *testing.T) {
 	}
 }
 
+func TestOnlyAMarkNamedAsTheEditorNamesItCountsAsACopy(t *testing.T) {
+	t.Parallel()
+	for name, copied := range map[string]bool{
+		"proofAuthored": true, "proofAuthored--AbCd+/1=": true, "proofComment--AbCdEf12": true,
+		"proofAuthored--AbCdEf123": false, "proofAuthored--": false, "proofAuthored--AbCdEf12--AbCdEf12": false, "link": false,
+	} {
+		for _, value := range []any{nil, map[string]any{"by": "user:alice"}} {
+			if got := repeats(name, value); got != copied {
+				t.Errorf("the mark %q with %v counts as a copy: %t, want %t", name, value, got, copied)
+			}
+		}
+	}
+}
+
+func TestTheIDOfATypedBlockTakesNoHiddenContentOffTheCount(t *testing.T) {
+	t.Parallel()
+	for past := range 2 {
+		state := stateOfText(t, "Earlier.\n")
+		live, _ := liveSizeJudge(t, state)
+		writer := copyPageDocument(t, state, 1209)
+		fragment := writer.GetXmlFragment(fragmentName)
+		err := crdt.ApplyUpdateV1(live, docspeer.Transact(writer, func(tx *crdt.Transaction) {
+			callout, paragraph := crdt.NewYXmlElement("callout"), crdt.NewYXmlElement("paragraph")
+			fragment.InsertElement(tx, 1, callout)
+			callout.SetAttribute(tx, pmdoc.BlockIDAttr, strings.Repeat("i", 36))
+			callout.InsertElement(tx, 0, paragraph)
+			paragraph.SetAttribute(tx, "note", strings.Repeat("n", maxHiddenInsertBytes-len(`note""`)+past))
+		}), "page")
+		if refused := textLimitRefusalIn(err) != nil; refused != (past > 0) || err != nil && !refused {
+			t.Errorf("a callout beside %d bytes past the limit of hidden content: %v, want it refused %t", past, err, past > 0)
+		}
+	}
+}
+
 func TestTheIDsOfManyBlocksAreNotCountedAsHiddenContent(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		blocks int
-		id     func() string
-		saved  bool
-	}{
-		{"24,000 ids that a page made", 24_000, uuid.NewString, true},
-		{"20 texts of 60,000 bytes as ids", 20, func() string { return strings.Repeat("i", 60_000) }, false},
-	} {
+		name  string
+		bytes int
+		saved bool
+	}{{"ids of 64 bytes", 64, true}, {"ids of 65 bytes", 65, false}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			state := stateOfText(t, "Earlier.\n")
@@ -210,15 +240,15 @@ func TestTheIDsOfManyBlocksAreNotCountedAsHiddenContent(t *testing.T) {
 			writer := copyPageDocument(t, state, 1207)
 			fragment := writer.GetXmlFragment(fragmentName)
 			update := docspeer.Transact(writer, func(tx *crdt.Transaction) {
-				for range row.blocks {
+				for index := range 16_000 {
 					paragraph := crdt.NewYXmlElement("paragraph")
 					fragment.InsertElement(tx, 1, paragraph)
-					paragraph.SetAttribute(tx, pmdoc.BlockIDAttr, row.id())
+					paragraph.SetAttribute(tx, pmdoc.BlockIDAttr, fmt.Sprintf("%0*d", row.bytes, index))
 				}
 			})
 			requireLargerThanTheTextLimit(t, "the edit", update)
 			if err := crdt.ApplyUpdateV1(live, update, "page"); (err == nil) != row.saved {
-				t.Fatalf("an edit with %s: %v, want it saved %t", row.name, err, row.saved)
+				t.Fatalf("16,000 blocks with %s: %v, want them saved %t", row.name, err, row.saved)
 			}
 		})
 	}

@@ -3,10 +3,15 @@
 package docs
 
 import (
+	"context"
+	"errors"
 	"maps"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
@@ -15,6 +20,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func appendParagraphs(doc *crdt.Doc, texts ...string) func(*crdt.Transaction) {
@@ -188,8 +195,8 @@ func TestADeletionPastTheBoundIsNotConfirmedAndComesAgain(t *testing.T) {
 		if left := strings.Count(markdownIn(live), "one two three"); left != 3 {
 			t.Fatalf("%d paragraphs still have their word, want all 3", left)
 		}
-		lines := logs.Lines("dispatch: a page's document update that inserts nothing is not saved")
-		if strings.Count(lines, "is not saved") != messages || strings.Count(lines, room) != messages {
+		lines := logs.Lines("dispatch: a page's document update is not confirmed")
+		if strings.Count(lines, "is not confirmed") != messages || strings.Count(lines, room) != messages {
 			t.Fatalf("the log names the document for other than %d messages: %s", messages, lines)
 		}
 	}
@@ -262,6 +269,136 @@ func TestAWordReplacedInTooManyParagraphsIsRefusedAndTheNextEditSaved(t *testing
 			text.Insert(txn, 4, "2", nil)
 		}
 	}), 0)
+}
+
+func pastTheBound(t *testing.T, s *Service, room string, other *statusFramePage, client crdt.ClientID) (*crdt.Doc, []byte) {
+	t.Helper()
+	requireSaved(t, other, "the document", docspeer.Transact(other.doc, appendParagraphs(other.doc, slices.Repeat([]string{"one two three"}, 3)...)))
+	waitForLandedAppends(t, s, room)
+	s.srv.GetDoc(room).SetApplyBudget(func(any) crdt.ApplyBudget { return crdt.ApplyBudget{Decoded: -1, Structs: -1, Bytes: -1, Split: 2} })
+	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(other.doc, nil), client)
+	blocks := writer.GetXmlFragment(fragmentName).Children()[1:4]
+	return writer, docspeer.Transact(writer, func(txn *crdt.Transaction) {
+		for _, block := range blocks {
+			text := block.(*crdt.YXmlElement).Children()[0].(*crdt.YXmlText)
+			text.Delete(txn, 4, 3)
+			text.Insert(txn, 4, "2", nil)
+		}
+	})
+}
+
+func TestAnEditPastTheBoundTakesOutAWaitingEditOnlyWhereItRepeatsAllOfIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		repeated int
+	}{{"a part of it", 1}, {"all of it", 2}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s, room, page, other, _ := pageCheckRoom(t, "Seed.")
+			_, edit := pastTheBound(t, s, room, other, 1300)
+			var earlier, waiting [][]byte
+			pairs := [][2]uint64{{1300, 0}}
+			for _, client := range []crdt.ClientID{1301, 1302} {
+				writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(other.doc, nil), client)
+				earlier = append(earlier, docspeer.Transact(writer, appendParagraphs(writer, "Earlier.")))
+				if row.repeated == 2 {
+					pairs = append(pairs, [2]uint64{uint64(client), writer.StateVector()[client]})
+				}
+				waiting = append(waiting, docspeer.Transact(writer, appendParagraphs(writer, "It waited.")))
+			}
+			requireSaved(t, other, "an edit whose earlier part is missing", mergedEdits(t, waiting...))
+			waitForLandedAppends(t, s, room)
+
+			page.sendSync(ygsync.EncodeUpdate(mergedEdits(t, append([][]byte{edit}, waiting[:row.repeated]...)...)))
+			page.readUntil("the close after the edit past the bound", func() bool { return page.ended != nil })
+			requireSizeClose(t, page, "the edit past the bound", contracts.DocumentUpdateRefusedCloseReason, pairs)
+			refused := make(map[crdt.ClientID]uint64)
+			for _, pair := range pairs {
+				refused[crdt.ClientID(pair[0])] = pair[1]
+			}
+			requireRefusedClients(t, s.store, room, refused)
+
+			requireSaved(t, other, "the earlier part", mergedEdits(t, earlier...))
+			landed := 2
+			if row.repeated == 2 {
+				landed = 0
+			}
+			if text := markdownIn(s.srv.GetDoc(room)); strings.Count(text, "It waited.") != landed || strings.Count(text, "Earlier.") != 2 {
+				t.Fatalf("the document has %d parts of the edit that waited, want %d: %q", strings.Count(text, "It waited."), landed, text)
+			}
+		})
+	}
+}
+
+func TestARefusalLeavesAWaitingEditThatItsRoomHasNotRead(t *testing.T) {
+	t.Parallel()
+	s, room, _, other, _ := pageCheckRoom(t, "Seed.")
+	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(other.doc, nil), 1304)
+	docspeer.Transact(writer, appendParagraphs(writer, "Earlier."))
+	waiting := docspeer.Transact(writer, appendParagraphs(writer, "It waited."))
+	requireSaved(t, other, "an edit whose earlier part is missing", waiting)
+	waitForLandedAppends(t, s, room)
+	whole := mustInsertedRanges(t, waiting)
+	part := whole[0]
+	part.length--
+	decision := refusalDecision{items: firstClocks(whole), cause: crdt.ErrApplyBudget, alone: true, repeats: []guardedRange{part}}
+	if _, err := s.persistence.pgVersioned().refuseDecided(context.Background(), room, decision); !errors.Is(err, ErrRoomBehindHead) {
+		t.Fatalf("the refusal of a message that repeats a part of the waiting edit: %v, want the room behind its history", err)
+	}
+	requireRefusedClients(t, s.store, room, nil)
+	decision.repeats = whole
+	if _, err := s.persistence.pgVersioned().refuseDecided(context.Background(), room, decision); err != nil {
+		t.Fatalf("the refusal of a message that repeats all of the waiting edit: %v", err)
+	}
+	requireRefusedClients(t, s.store, room, map[crdt.ClientID]uint64{1304: whole[0].clock})
+}
+
+func TestAnEditPastTheBoundBeforeAWaitingEditIsNotRefused(t *testing.T) {
+	t.Parallel()
+	s, room, page, other, _ := pageCheckRoom(t, "Seed.")
+	writer, edit := pastTheBound(t, s, room, other, 1303)
+	requireSaved(t, other, "an edit whose earlier part is missing", docspeer.Transact(writer, appendParagraphs(writer, "It waited.")))
+	waitForLandedAppends(t, s, room)
+	answered := len(page.statuses)
+	page.sendSync(ygsync.EncodeUpdate(edit))
+	page.readUntil("the answer to the edit past the bound", func() bool { return len(page.statuses) > answered })
+	if status := page.statuses[answered]; status != 0 || page.ended != nil {
+		t.Fatalf("the edit was answered %d with the end %v, want 0 and no end", status, page.ended)
+	}
+	requireRefusedClients(t, s.store, room, nil)
+	s.srv.GetDoc(room).SetApplyBudget(splitBudget)
+	requireSaved(t, page, "the same edit within the bound", edit)
+	if text := markdownIn(s.srv.GetDoc(room)); !strings.Contains(text, "It waited.") || strings.Count(text, "one 2 three") != 3 {
+		t.Fatalf("the document lacks the edit that waited or the one before it: %q", text)
+	}
+}
+
+func TestAPageWithoutItsProjectStoresNoRefusal(t *testing.T) {
+	t.Parallel()
+	s, room, page, other, _ := pageCheckRoom(t, "Seed.")
+	var revoked atomic.Bool
+	check := func(context.Context, store.Queryer, string) (bool, error) { return !revoked.Load(), nil }
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.ServeHTTP(w, r.WithContext(WithDecidedSocketCaller(r.Context(), PersonCaller("mallory"), check)))
+	}))
+	testcleanup.Add(t, server.Close)
+	leaving := dialWritableStatusFramePage(t, server.URL, room)
+	leaving.handshake()
+	_, edit := pastTheBound(t, s, room, other, other.doc.ClientID())
+	revoked.Store(true)
+	leaving.sendSync(ygsync.EncodeUpdate(edit))
+	leaving.readUntil("the end of the page without its project", func() bool { return leaving.ended != nil })
+	waitForNoLiveDocument(t, s, room)
+	requireRefusedClients(t, s.store, room, nil)
+
+	again := dialWritableStatusFramePage(t, page.serverURL, room)
+	again.doc = other.doc
+	again.handshake()
+	requireSaved(t, again, "the next edit of the other page", docspeer.Transact(other.doc, appendParagraphs(other.doc, "Still saved.")))
+	if text := markdownIn(s.srv.GetDoc(room)); !strings.Contains(text, "Still saved.") {
+		t.Fatalf("the document lacks the other page's next edit: %q", text)
+	}
 }
 
 // Each of the inserts passes all that follows the place that it names.

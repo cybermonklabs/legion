@@ -10,21 +10,21 @@ func (r *roomRendering) textAfter(view *crdt.ApplyView, gone map[crdt.SharedType
 	r.paths.limitBlocks.Add(uint64(r.fragment.Len()))
 	before := r.measuredBefore()
 	after, _ := before.after(view, r.fragment, gone)
+	if len(after.broken) == 0 && (r.rendering != nil || after.rendering != nil) {
+		return after.size
+	}
 	if r.rendering == nil {
 		return r.textBytes() + after.size - before.size
 	}
-	if len(after.broken) > 0 {
-		deleted := 0
-		var scratch noteScratch
-		view.EachDeleted(func(item crdt.DeletedItem) bool {
-			if !item.Inserted {
-				deleted += r.shownItemBytes(&scratch, item.Parent, item.Key, item.Content, item.Type)
-			}
-			return true
-		})
-		return max(after.size, before.size+r.messages.shown-deleted)
-	}
-	return after.size
+	deleted := 0
+	var scratch noteScratch
+	view.EachDeleted(func(item crdt.DeletedItem) bool {
+		if !item.Inserted {
+			deleted += r.shownItemBytes(&scratch, item.Parent, item.Key, item.Content, item.Type)
+		}
+		return true
+	})
+	return max(after.size, before.size+r.messages.shown-deleted)
 }
 
 func (r *roomRendering) noteText(view *crdt.ApplyView) {
