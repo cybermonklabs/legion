@@ -10,8 +10,7 @@ fake-route slack POST /chat.postMessage posted.json
 
 exits 2 $WORK/bin/omp -c '"$@"; exit $?' omp $CLI_BINARY slack message send --channel C00000000 --message hello
 ! stdout .
-stderr 'agent session'
-stderr 'message-file'
+stderr '\Aenvoy slack message send was not called: 1 problem\n- Use --message-file PATH or --message-file - inside an agent session; the shell can expand an inline --message body before Envoy sees it \(omp \(pid \d+\) is the nearest harness ancestor; the session is OMP_SESSION_ID 4b0c9b7e-2f8a-4c1e-9d3a-7f6e5d4c3b2a\)\.\n- Allowed flags: --channel, --fields, --help, --json, --message, --message-file, --thread-ts\n- Example: envoy slack message send --channel C01234567 --message-file -\n\z'
 ! exists $FAKE_ARGS
 fake-idle slack
 

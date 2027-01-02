@@ -77,8 +77,8 @@ func TestSlackPostWhoseAnswerIsLostMayHavePosted(t *testing.T) {
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 	options, _ := slackOptions(t, r, slack.URL)
 	text := fail(t, connect(t, options), "slack_post", map[string]any{"channel": "C00000000", "text": "hi"})
-	if !strings.Contains(text, "\nApplied: unknown") || len(slack.Calls()) != 1 {
-		t.Errorf("a lost answer: %q after %d posts; want one post and its outcome unknown", text, len(slack.Calls()))
+	if !strings.HasPrefix(text, "SLACK_UNANSWERED: ") || !strings.Contains(text, "\nApplied: unknown") || len(slack.Calls()) != 1 {
+		t.Errorf("a lost answer: %q after %d posts; want one post, the code SLACK_UNANSWERED and its outcome unknown", text, len(slack.Calls()))
 	}
 }
 
@@ -110,19 +110,25 @@ func TestSlackPostKeepsTheSessionTheSocketNamedFirst(t *testing.T) {
 
 func TestSlackPostFailuresGiveThePostersMessageAndWhetherItApplied(t *testing.T) {
 	for _, tc := range []struct {
-		name, message, applied string
-		answer                 slackposttest.Answer
+		name, want string
+		answer     slackposttest.Answer
 	}{
-		{"a refusal", "Slack refused chat.postMessage: not_in_channel", "no", slackposttest.JSON(map[string]any{"ok": false, "error": "not_in_channel"})},
-		{"a lost answer", "Slack did not answer chat.postMessage: the message may have been posted, and posting it again may post it twice", "unknown", slackposttest.Answer{Drop: true}},
+		{"a refusal", "SLACK_REFUSED: Slack refused chat.postMessage: not_in_channel\n- Slack answered not_in_channel.\nApplied: no",
+			slackposttest.JSON(map[string]any{"ok": false, "error": "not_in_channel"})},
+		{"a lost answer", "SLACK_UNANSWERED: Slack did not answer chat.postMessage: the message may have been posted, and posting it again may post it twice\nApplied: unknown\n" +
+			"The post may have landed, and posting again may post it twice. Look in the channel before you post again.",
+			slackposttest.Answer{Drop: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			slack := slackposttest.NewSlack(t, slackposttest.Fixed(tc.answer), nil)
 			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 			options, _ := slackOptions(t, r, slack.URL)
 			text := fail(t, connect(t, options), "slack_post", map[string]any{"channel": "C00000000", "text": "hi"})
-			if !strings.Contains(text, tc.message) || !strings.Contains(text, "\nApplied: "+tc.applied) {
-				t.Errorf("%q; want the poster's message and Applied: %s", text, tc.applied)
+			if text != tc.want {
+				t.Errorf("slack_post after %s:\n%s\nwant the code of slackpost.Code and the poster's message, then whether it applied (R17 P6 (a))\n%s", tc.name, text, tc.want)
+			}
+			if posts := len(slack.Calls()); posts != 1 {
+				t.Errorf("%d posts after %s, want one", posts, tc.name)
 			}
 		})
 	}
