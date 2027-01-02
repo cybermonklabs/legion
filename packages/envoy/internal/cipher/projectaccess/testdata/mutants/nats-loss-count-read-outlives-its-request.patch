@@ -3,12 +3,12 @@
 # must fail: TestALiveMailAnswerReadsTheCountsWithinItsOwnTime
 --- a/packages/envoy/internal/cipher/projectaccess/counts.go
 +++ b/packages/envoy/internal/cipher/projectaccess/counts.go
-@@ -109,7 +109,7 @@
+@@ -127,7 +127,7 @@
+ 		if oauthstore.HasShortReads(ctx) {
+ 			whole = oauthstore.WithShortReads(whole)
  		}
- 		asked := slices.Collect(maps.Keys(l.expected))
- 		clear(l.expected)
--		now, err := read(l.ctx, asked)
-+		now, err := read(context.WithoutCancel(l.ctx), asked)
+-		now, err := read(whole, asked)
++		now, err := read(context.WithoutCancel(whole), asked)
  		maps.Copy(l.counts, orUncounted(asked, now, err))
  	}
  	counts := accesscount.Counts{}
