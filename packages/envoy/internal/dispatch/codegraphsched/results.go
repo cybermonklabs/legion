@@ -183,24 +183,19 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 			result, outcome = &verified, "ok"
 		}
 	}
-	var sequenceFloor int64
-	if updateFallback(request.Kind, outcome) {
+	fallback := updateFallback(request.Kind, outcome)
+	if buildKind(request.Kind) && (result != nil || fallback) {
 		chain := Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine}
 		indexes, err := s.ports.ReadState(ctx, chain)
-		fallbackReadErr = indexInventoryError(request.ChainID, indexes, err)
-		if missing := missingIndexRegions(indexes); len(missing) > 0 {
-			fallbackReadErr = errors.Join(fallbackReadErr, fmt.Errorf("chain %s: UNKNOWN: initialized regional index missing in %v", request.ChainID, missing))
+		if err := ownsLease(); err != nil {
+			return err
 		}
-		if fallbackReadErr == nil {
-			var receipts SeedReceipts
-			indexes, receipts, fallbackReadErr = s.readSeedIndexInventory(ctx, chain, indexes)
-			if fallbackReadErr == nil {
-				if err := checkSeedReceiptJoins(receipts, indexes); err != nil {
-					fallbackReadErr = fmt.Errorf("chain %s: UNKNOWN: %w", chain.ID, err)
-				}
-			}
+		if err := s.checkSequenceHistory(ctx, chain, indexes); err != nil {
+			return err
 		}
-		sequenceFloor = regionalSequenceFloor(indexes)
+		if fallback {
+			fallbackReadErr = establishedIndexError(request.ChainID, indexes, err)
+		}
 	}
 	if result != nil && (request.Kind == KindWithdraw || request.Kind == KindBucketGC) {
 		state, readErr = s.ports.ReadState(ctx, Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine})
@@ -252,7 +247,7 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 		if err := checkTerminalEvidence(ctx, tx, attempt, verifiedReceipt || activeMismatchRetry); err != nil {
 			return err
 		}
-		if fallbackReadErr != nil && chain.accepts(request) {
+		if fallbackReadErr != nil && chain.lastError != sequenceHistoryLost && chain.accepts(request) {
 			return fallbackReadErr
 		}
 		if initializerReadErr != nil && sameIndexStorage(chain, request) {
@@ -275,7 +270,7 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 		if !buildKind(request.Kind) {
 			return finishAuxiliary(ctx, tx, chain, attempt, outcome, state, now)
 		}
-		failure, err := finishBuild(ctx, tx, chain, attempt, outcome, now, sequenceFloor)
+		failure, err := finishBuild(ctx, tx, chain, attempt, outcome, now)
 		if failure {
 			failed = &chain.Chain
 		}
@@ -292,8 +287,11 @@ func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, resu
 	return errors.Join(err, readErr)
 }
 
-func finishBuild(ctx context.Context, tx pgx.Tx, chain chainState, attempt attemptRow, outcome string, now time.Time, sequenceFloor int64) (bool, error) {
+func finishBuild(ctx context.Context, tx pgx.Tx, chain chainState, attempt attemptRow, outcome string, now time.Time) (bool, error) {
 	request := attempt.request
+	if chain.lastError == sequenceHistoryLost {
+		return false, endRun(ctx, tx, attempt.runID, "superseded", sequenceHistoryLost, now)
+	}
 	if !chain.accepts(request) || outcome == "disabled" {
 		return false, endRun(ctx, tx, attempt.runID, "superseded", outcome, now)
 	}
@@ -311,7 +309,7 @@ func finishBuild(ctx context.Context, tx pgx.Tx, chain chainState, attempt attem
 		return false, endRun(ctx, tx, attempt.runID, "done", outcome, now)
 	}
 	if updateFallback(request.Kind, outcome) {
-		sequence, err := nextRunSequence(chain.lastSequence, sequenceFloor)
+		sequence, err := nextRunSequence(chain.lastSequence)
 		if err != nil {
 			return false, err
 		}
@@ -365,7 +363,7 @@ func finishAuxiliary(ctx context.Context, tx pgx.Tx, chain chainState, attempt a
 			if outcome != "disabled" && (outcome == "refused" || request.Attempt > len(retryWait)) {
 				if _, err := tx.Exec(ctx, `update codegraph_chains
 					set last_error = $3, state = 'failing', covered_version = due_version
-					where test = $1 and chain_id = $2`, request.Test, request.ChainID, indexInitializationFailed); err != nil {
+					where test = $1 and chain_id = $2 and last_error <> $4`, request.Test, request.ChainID, indexInitializationFailed, sequenceHistoryLost); err != nil {
 					return err
 				}
 				return endRun(ctx, tx, attempt.runID, "failed", outcome, now)

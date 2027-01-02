@@ -164,13 +164,27 @@ func jobHeld(ctx context.Context, db queries, test bool, chainID string, kind Jo
 var errWriterDeferred = errors.New("CodeGraph writer is held or no longer queued")
 
 func (s *Scheduler) permitWriter(ctx context.Context, request JobRequest, ownsLease func() error, retirementReadbacks []string) func() error {
-	if request.Kind != KindInitializeIndex && request.Kind != KindRetire && (!request.Test || (holdKind(request.Kind) == "" && request.Kind != KindWithdraw)) {
+	build := buildKind(request.Kind)
+	if !build && request.Kind != KindInitializeIndex && request.Kind != KindRetire && (!request.Test || (holdKind(request.Kind) == "" && request.Kind != KindWithdraw)) {
 		return ownsLease
 	}
 	admitted := false
 	return func() error {
-		if err := ownsLease(); err != nil || admitted {
+		if err := ownsLease(); err != nil {
 			return err
+		}
+		if admitted {
+			if build {
+				allowed, err := submissionAllowed(ctx, s.db, request)
+				if err != nil {
+					return err
+				}
+				if !allowed {
+					return errWriterDeferred
+				}
+				return ownsLease()
+			}
+			return nil
 		}
 		err := duty.WatchedLeaseTransaction(ctx, s.db, func(tx pgx.Tx) error {
 			if err := lockTenant(ctx, tx, request.Test); err != nil {
@@ -182,7 +196,7 @@ func (s *Scheduler) permitWriter(ctx context.Context, request JobRequest, ownsLe
 			} else if held {
 				return errWriterDeferred
 			}
-			if buildKind(request.Kind) || request.Kind == KindInitializeIndex {
+			if build || request.Kind == KindInitializeIndex {
 				if allowed, err := submissionAllowed(ctx, tx, request); err != nil {
 					return err
 				} else if !allowed {
