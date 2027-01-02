@@ -3,7 +3,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -34,19 +33,30 @@ var requests = sync.OnceValue(func() *os.File {
 	return out
 })
 
-// record writes down a request once, where it reaches its first route: a route that picks a case asks
-// each case with a copy of the request, and the copies share one body.
-func record(r *http.Request) *http.Request {
+// bodyAsRead keeps what the server reads of a body. Tests watch when the server reads, so the recorder
+// reads nothing itself, and the copies of a request with which a route picks its case share this body.
+type bodyAsRead struct {
+	io.ReadCloser
+	lock sync.Mutex
+	kept []byte
+}
+
+func (b *bodyAsRead) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.lock.Lock()
+	defer b.lock.Unlock()
+	b.kept = append(b.kept, p[:n]...)
+	return n, err
+}
+
+// record writes down a request once, where it reaches its first route. end writes the line of a request
+// that has a body, once the route has answered.
+func record(r *http.Request) (recorded *http.Request, end func()) {
 	out := requests()
 	if out == nil || r.Context().Value(recordedKey{}) != nil {
-		return r
+		return r, func() {}
 	}
 	r = r.WithContext(context.WithValue(r.Context(), recordedKey{}, true))
-	var body []byte
-	if r.ContentLength > 0 && r.Header.Get("Expect") == "" {
-		body, _ = io.ReadAll(r.Body)
-		r.Body = io.NopCloser(bytes.NewReader(body))
-	}
 	test, callers := "", make([]uintptr, 200)
 	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
 	for more := true; more; {
@@ -56,17 +66,32 @@ func record(r *http.Request) *http.Request {
 			test, _, _ = strings.Cut("Test"+name, ".")
 		}
 	}
-	line, _ := json.Marshal(map[string]any{"test": test, "method": r.Method, "url": r.URL.String(), "head": r.Header, "body": string(body)})
-	if _, err := out.Write(append(line, '\n')); err != nil {
-		panic(err)
+	line := map[string]any{"test": test, "method": r.Method, "url": r.URL.String(), "head": r.Header.Clone(), "body": ""}
+	write := func() {
+		text, _ := json.Marshal(line)
+		if _, err := out.Write(append(text, '\n')); err != nil {
+			panic(err)
+		}
 	}
-	return r
+	if r.Body == nil || r.Body == http.NoBody {
+		write()
+		return r, func() {}
+	}
+	body := &bodyAsRead{ReadCloser: r.Body}
+	r.Body = body
+	return r, func() {
+		body.lock.Lock()
+		line["body"] = string(body.kept)
+		body.lock.Unlock()
+		write()
+	}
 }
 
 func withHeldAnswers(route core.ApiRoute, mounted http.HandlerFunc) http.HandlerFunc {
 	hold := heldV2Answers
 	return func(w http.ResponseWriter, r *http.Request) {
-		r = record(r)
+		r, written := record(r)
+		defer written()
 		if hold == nil || route.Version != core.ApiV2 {
 			mounted(w, r)
 			return
