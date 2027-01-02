@@ -771,8 +771,10 @@ func (s *RepairStep) claimPage(ctx context.Context, debts []receiptDebt, through
 
 // claimReceiptsIn claims, for each debt whose copy a ready loss range holds, the rows of its object
 // through the boundary, as main claims them: a row of the object whose copy came after the range is
-// claimed with it, since the one read at the boundary answers it too. A debt that names no copy
-// sequence (copySeq 0, which no list of debts gives) is placed by its raw_seq, as main places it.
+// claimed with it, since the one read at the boundary answers it too. The debt stands at the exact copy
+// sequence of its stored row (ci_receipt_exact_copy_seq): a row that names no copy sequence, as every
+// row of main's release does, at its raw_seq, as main places it, and a row with no accepted copy in no
+// range.
 func (s *RepairStep) claimReceiptsIn(ctx context.Context, tx pgx.Tx, debts []receiptDebt, through int64, leaseGone time.Duration) ([]int, error) {
 	objects := make([]lanerepair.Object, len(debts))
 	raws, copies, deliveries := make([]int64, len(debts)), make([]int64, len(debts)), make([]string, len(debts))
@@ -796,8 +798,6 @@ func (s *RepairStep) claimReceiptsIn(ctx context.Context, tx pgx.Tx, debts []rec
 			and d.raw_stream = $12
 			and (d.status_created_at, coalesce(d.status_id, 0)) is not distinct from (a.status_created_at, coalesce(a.status_id, 0))
 			and exists (select 1 from ci_event_positions p where p.durable = $11 and p.worker = 0 and p.stream_epoch = $9)
-			and exists (select 1 from ci_loss_recovery l where l.stream_epoch = $9 and l.phase = 'ready'
-				and coalesce(nullif(a.copy_seq, 0), a.raw_seq) between l.first_seq and l.last_seq)
 			and not exists (select 1 from ci_receipt_debts prior where prior.repo = a.repo
 				and (prior.kind <> 'status' or prior.head_sha = a.head_sha) and prior.kind = a.kind and prior.object_id = a.object_id
 				and prior.context = a.context and prior.attempt = a.attempt and prior.stream_epoch = $9
@@ -806,8 +806,9 @@ func (s *RepairStep) claimReceiptsIn(ctx context.Context, tx pgx.Tx, debts []rec
 					is not distinct from (d.status_created_at, coalesce(d.status_id, 0)))
 				and prior.claimed_through > 0 and prior.claimed_through >= `+claimReachOfA+`)
 			and not exists (select 1 from ci_event_parked p where p.delivery = a.delivery and p.kind = a.kind and p.reason in ('no_handler', 'lock_conflict'))
-			and exists (select 1 from ci_receipt_uncovered u where
-				(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch) =
+			and exists (select 1 from ci_receipt_uncovered u join ci_loss_recovery l on l.stream_epoch = $9 and l.phase = 'ready'
+					and `+exactSeqOfU+` between l.first_seq and l.last_seq
+				where (u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch) =
 				(a.repo, a.head_sha, a.kind, a.object_id, a.context, a.attempt, $9)
 				and u.raw_seq = a.raw_seq and u.delivery_guid = a.delivery and u.claimed_through < u.raw_seq
 				and u.raw_stream = $12)
