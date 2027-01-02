@@ -148,6 +148,10 @@ func TestNextStartNamesOneStep(t *testing.T) {
 			f.Worker, f.Place, f.Confirmed = free, PlaceMatches, true
 			f.Worker.StalePlugin, f.Worker.Generation, f.Launch.Generation, f.Launch.Session = true, 3, 3, "kept"
 		}, StartStep{Do: AttachProcess}},
+		{"a launch bound to a live process on another plugin contract before its session is recorded stays with that process", func(f *StartFacts) {
+			f.Worker, f.Place, f.Confirmed = free, PlaceMatches, true
+			f.Worker.StalePlugin, f.Worker.Generation, f.Launch.Generation = true, 3, 3
+		}, StartStep{Do: AttachProcess}},
 		{"a worker in its turn on another plugin contract is given no task", func(f *StartFacts) {
 			f.Worker, f.Place, f.Fit.Read = free, PlaceMatches, true
 			f.Worker.State, f.Worker.StalePlugin = WorkerInTurn, true

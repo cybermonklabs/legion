@@ -809,8 +809,6 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 	return w.giveEntryOfTaskLaunch(ctx, m)
 }
 
-// start starts a process for the task: in the session of the launch, in the kept session at another commit or on
-// the current plugin where its live process speaks a refused contract, or in a new one.
 func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over bool, err error) {
 	w, m := s.w, s.m
 	delivery, bound, err := s.bindText(ctx, step)
