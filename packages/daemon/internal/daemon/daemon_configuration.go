@@ -202,6 +202,7 @@ type plan struct {
 	secrets                 map[string]string
 	listener                listenerCredential
 	roleService             *notify.RoleServiceClient
+	sessionService          *notify.SessionService
 	nats                    natsConnection
 	callerRecords           kubernetes.Interface
 	instructions            string

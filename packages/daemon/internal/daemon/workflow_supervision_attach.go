@@ -101,7 +101,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.laneStream = notify.NewLanes(w.conn.Load, time.Now)
 	w.outbox.reportSender = publisher.Send
-	w.outbox.readNoticeSession = publisher.ReadSessionRegistration
+	w.outbox.readNoticeSession = supervision.plan.readSession(publisher)
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
 	w.outbox.passedStartStop, w.outbox.beforeStartRecord = supervision.plan.passedStartStop, supervision.plan.beforeStartRecord
 	w.completeReport = api.NewReportCompleter(api.Options{

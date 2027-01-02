@@ -17,25 +17,14 @@ import (
 	"github.com/sjawhar/envoy/rolecaller"
 )
 
-// LaneRefusalLasts bounds how long Lanes takes a lane as outside the login's grant without asking the server again. A
-// new login asks at once, and the bound is for a server that changes the grant of a login that stands.
-const LaneRefusalLasts = 15 * time.Minute
-
 // Lanes stores the daemon's own state and worker messages in Envoy's stream, over the daemon's own NATS connection.
 type Lanes struct {
 	connection func() *nats.Conn
-	now        func() time.Time
+	outside    grantRefusals
 
 	mu        sync.Mutex
 	conn      *nats.Conn
 	publisher *publish.Publisher
-	outside   map[string]laneRefusal
-}
-
-type laneRefusal struct {
-	refused *publish.Refused
-	login   uint64
-	until   time.Time
 }
 
 // LaneMessage is one message to Topic, a StateTopic or a WorkerTopic. ID and Nonce make the id under which the stream
@@ -49,7 +38,7 @@ type LaneMessage struct {
 
 // NewLanes stores over the connection that connection gives, which is nil while the daemon has none.
 func NewLanes(connection func() *nats.Conn, now func() time.Time) *Lanes {
-	return &Lanes{connection: connection, now: now, outside: map[string]laneRefusal{}}
+	return &Lanes{connection: connection, outside: grantRefusals{now: now}}
 }
 
 // Store stores m. Its error is an ErrMessageRefused where no retry of the message can be stored. It is a
@@ -64,7 +53,15 @@ func (l *Lanes) Store(ctx context.Context, m LaneMessage) error {
 	if err != nil {
 		return unstorable(m.Topic, err)
 	}
-	publisher, login, err := l.login(m.Topic)
+	conn := l.connection()
+	if conn == nil {
+		return fmt.Errorf("publish to %s: the daemon has no NATS connection: %w", m.Topic, nats.ErrDisconnected)
+	}
+	login := conn.Stats().Reconnects
+	if refused := l.outside.standing(conn, m.Topic); refused != nil {
+		return refused
+	}
+	publisher, err := l.publisherOn(conn)
 	if err != nil {
 		return err
 	}
@@ -77,33 +74,22 @@ func (l *Lanes) Store(ctx context.Context, m LaneMessage) error {
 	case publish.ReasonSubject, publish.ReasonPublicationID, publish.ReasonEnvelope:
 		return unstorable(m.Topic, refused)
 	case publish.ReasonOutsideGrant:
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		l.outside[m.Topic] = laneRefusal{refused: refused, login: login, until: l.now().Add(LaneRefusalLasts)}
+		l.outside.keep(conn, login, m.Topic, refused)
 	}
 	return refused
 }
 
-func (l *Lanes) login(topic string) (*publish.Publisher, uint64, error) {
-	conn := l.connection()
-	if conn == nil {
-		return nil, 0, fmt.Errorf("publish to %s: the daemon has no NATS connection: %w", topic, nats.ErrDisconnected)
-	}
-	login := conn.Stats().Reconnects
+func (l *Lanes) publisherOn(conn *nats.Conn) (*publish.Publisher, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.conn != conn {
 		publisher, err := publish.New(conn, publish.Options{})
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		l.conn, l.publisher = conn, publisher
-		clear(l.outside)
 	}
-	if known, ok := l.outside[topic]; ok && known.login == login && l.now().Before(known.until) {
-		return nil, 0, known.refused
-	}
-	return l.publisher, login, nil
+	return l.publisher, nil
 }
 
 func unstorable(topic string, err error) error {
