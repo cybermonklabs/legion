@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -96,7 +97,7 @@ func (s *Server) putProjectController(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.RoleHolderForbidden, core.ControllerPublicationRefusal)
 		return
 	}
-	if given := string(input.Revision); !daemon && given != "" && given != "null" {
+	if given := string(input.Revision); !daemon && given != "" && given != "null" && strings.HasPrefix(r.URL.Path, "/api/internal/") {
 		if _, err := strconv.ParseInt(given, 10, 64); err != nil {
 			core.WriteError(w, r, apicode.InvalidProject, "invalid controller publication revision")
 			return
