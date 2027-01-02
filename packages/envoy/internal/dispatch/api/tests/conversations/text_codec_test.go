@@ -187,14 +187,15 @@ func TestABareReferenceStandsInCodeWhereTheCodecSaysSo(t *testing.T) {
 		name string
 		send func(body string) *httptest.ResponseRecorder
 	}{{"a comment", comment}, {"a question", ask}} {
+		body := "What holds " + cited + " up for " + write.name + "?"
 		texts, references := stored()
 		answer(doctext.ErrUnavailable)
-		requireBodyRefusal(t, write.name, write.send("What holds "+cited+" up?"), apicode.DocServiceUnavailable)
+		requireBodyRefusal(t, write.name, write.send(body), apicode.DocServiceUnavailable)
 		if nowTexts, nowReferences := stored(); nowTexts != texts || nowReferences != references {
 			t.Errorf("%s without an answer left %d texts and %d references, want %d and %d", write.name, nowTexts, nowReferences, texts, references)
 		}
 		answer(nil)
-		if written := write.send("What holds " + cited + " up?"); written.Code != http.StatusCreated {
+		if written := write.send(body); written.Code != http.StatusCreated {
 			t.Fatalf("%s: status=%d body=%s", write.name, written.Code, written.Body)
 		}
 		if asked := answer(nil); asked != 1 {
