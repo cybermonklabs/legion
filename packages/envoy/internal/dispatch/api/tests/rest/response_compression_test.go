@@ -242,7 +242,7 @@ func TestADownloadIsNotCompressed(t *testing.T) {
 	issue := apitest.IssueWithComments(t, handler, "DOWN", 0)
 	pixels := strings.Repeat("pixels, and plenty of them, all alike. ", 100)
 	uploaded := apitest.UploadImage(t, handler, issue, "picture.png", pixels)
-	target := "/api/v1/issues/" + issue + "/artifacts/" + uploaded.Artifact.Slug + "/versions/1"
+	target := "/api/v2/artifacts/" + uploaded.Artifact.ID + "/versions/1"
 
 	answer := answerUnder(t, handler, target, "gzip")
 	if answer.Code != http.StatusOK {

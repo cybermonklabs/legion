@@ -344,10 +344,10 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		rig := newClientCloseRig(t, testserver.TestServerOptions{Settle: time.Hour})
 		apitest.CreateTestProject(t, rig.handler, "TEST")
 		issue := apitest.TitleIssue(t, rig.handler, "Documents removed behind a held lock")
-		const lock, route = "lock table user_document_reads in share mode", "/api/v1/artifacts/{id}"
+		const lock, route = "lock table user_document_reads in share mode", "/api/v2/artifacts/{id}"
 		remove := func(document model.Artifact) func(context.Context) *http.Request {
 			return func(ctx context.Context) *http.Request {
-				return apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice").WithContext(ctx)
+				return apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice").WithContext(ctx)
 			}
 		}
 		closed := apitest.EmptyDocument(t, rig.handler, issue.Key, "Closed removal")
@@ -409,7 +409,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 	t.Run("a file-picker upload committed after its client closed during the key read", func(t *testing.T) {
 		t.Parallel()
 		rig := newHeldCancelRig(t, testserver.TestServerOptions{})
-		const route = "/api/v1/agents/{session_id}/artifacts"
+		const route = "/api/v2/artifacts"
 		upload := func(ctx context.Context) *http.Request {
 			body, contentType, err := apitest.MultipartUpload(
 				map[string]string{"name": "closed-picker.txt", "upload_source": "file-picker"},
@@ -417,7 +417,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+apitest.AgentSession+"/artifacts", body).WithContext(ctx)
+			request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts?agent="+apitest.AgentSession, body).WithContext(ctx)
 			request.Header.Set("Content-Type", contentType)
 			request.Header.Set("X-Dispatch-User", "alice")
 			request.Header.Set(contracts.IdempotencyKeyHeader, "closed-picker-upload")
@@ -470,7 +470,7 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 		apitest.CreateReferenceAPIProject(t, rig.handler, "CUTS")
 		issue := apitest.CreateReferenceAPIIssue(t, rig.handler, "CUTS")
 		document := testserver.CreateProjectDocument(t, rig.handler, "CUTS", "Cuts", "A block the references list draws.\n")
-		blocks := apitest.DecodeBody[[]apitest.BlockWithReferences](t, apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/blocks", nil, "alice"))
+		blocks := apitest.DocumentBlocks(t, rig.handler, document.ID, "alice")
 		if len(blocks) != 1 {
 			t.Fatalf("the document's blocks are %+v, want one", blocks)
 		}

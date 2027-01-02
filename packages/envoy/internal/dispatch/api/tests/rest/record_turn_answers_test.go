@@ -85,10 +85,11 @@ func (r recordRig) block(document, id string) string {
 
 func (r recordRig) upload(t *testing.T, name, content string) turnRequest {
 	t.Helper()
-	return r.post("/artifacts", map[string]any{
+	uploads := "/api/v2/artifacts?issue=" + r.issue
+	return turnRequest{name: "the upload of " + name, method: http.MethodPost, target: uploads, body: map[string]any{
 		"name": name, "content": content,
-		"precondition": apitest.UploadBaseNamed(t, r.process.handler, "/api/v1/issues/"+r.issue+"/artifacts", name),
-	})
+		"precondition": apitest.UploadBaseNamed(t, r.process.handler, uploads, name),
+	}}
 }
 
 func (r recordRig) lens(t *testing.T, kind string, triggeredBy *string) issues.LensInvokedForTest {

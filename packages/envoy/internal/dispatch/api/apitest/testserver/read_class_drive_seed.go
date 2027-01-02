@@ -425,7 +425,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	w.Values["guide"] = guide.Artifact.ID
 	w.Values["guideSlug"] = guide.Artifact.Slug
 	fileName := "notes" + suffix + ".txt"
-	file := apitest.MultipartRequest(t, w.Rig.Handler, "/api/v1/agents/"+session+"/artifacts", map[string]string{"name": fileName},
+	file := apitest.MultipartRequest(t, w.Rig.Handler, "/api/v2/artifacts?agent="+session, map[string]string{"name": fileName},
 		fileName, "text/plain", []byte("Plain notes in S's conversation."), ada)
 	if file.Code != http.StatusCreated {
 		t.Fatalf("upload a file to S's conversation: status=%d body=%s", file.Code, file.Body.String())

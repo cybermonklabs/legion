@@ -85,11 +85,11 @@ func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 
 	t.Run("an issue upload is refused by the upload gate before the handler", func(t *testing.T) {
 		t.Parallel()
-		const route = "POST /api/v2/issues/{key}/artifacts"
-		response := apitest.TokenRequest(t, mux, http.MethodPost, "/api/v2/issues/ACME-1/artifacts", map[string]any{"name": "notes.md"},
+		const route = "POST /api/v2/artifacts"
+		response := apitest.TokenRequest(t, mux, http.MethodPost, "/api/v2/artifacts?issue=ACME-1", map[string]any{"name": "notes.md"},
 			"agent-token", "upload-to-a-store-less-server")
 		if response.Code != http.StatusServiceUnavailable || response.Body.String() != unavailableProblem {
-			t.Errorf("POST /api/v2/issues/ACME-1/artifacts on a server with no store answered %d %s, want 503 %s",
+			t.Errorf("POST /api/v2/artifacts?issue=ACME-1 on a server with no store answered %d %s, want 503 %s",
 				response.Code, response.Body.String(), unavailableProblem)
 		}
 		if got := apitest.TakeRoutePolicyViolations(route); len(got) != 0 {

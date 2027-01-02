@@ -252,11 +252,13 @@ func TestAPointerNoIndexCanMakeValidIsRefusedForGoodWhileItsTargetIsOwed(t *test
 			[]string{"check k9", "already holds a recorded result"}},
 		{"an owed pointer beside a check with a result that becomes CI's, in an edit", "INVALID_CI_CHECK",
 			func() *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/artifacts/"+proved+"/edits", map[string]any{"ops": []map[string]any{
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+proved+"/edits", map[string]any{"ops": []map[string]any{
 					{"op": "insert", "after": "end", "markdown": apitest.CheckServing("c1", requirement)},
 					{"op": "retype", "block": "k9", "type": "check", "attributes": map[string]any{
 						"negative_control": apitest.CiCheckNegativeControl, "ci_check": apitest.CiCheckRun}},
-				}}, "alice")
+				},
+					"precondition": apitest.UploadBase(t, rig.Handler, proved),
+				}, "alice")
 			},
 			[]string{"check k9", "already holds a recorded result"}},
 		{"an upload of a project document", "INVALID_MARKDOWN",

@@ -398,11 +398,11 @@ func (f *fixture) countedWrites(t *testing.T, reimport func()) model.Issue {
 	f.named(t, issue)
 	const verification = ":::check{#k1 surface=\"cli\" run=\"go test\"}\nA check with a stored result.\n:::\n"
 	f.upload(t, issue.Key, "verification.md", verification)
-	data := f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+	data := f.request(t, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key,
 		map[string]any{"name": "temporary.md", "content": ""}, http.StatusCreated)
 	var upload struct{ Artifact model.Artifact }
 	must(t, json.Unmarshal(data, &upload))
-	f.request(t, http.MethodDelete, "/api/v1/artifacts/"+upload.Artifact.ID, nil, http.StatusNoContent)
+	f.request(t, http.MethodDelete, "/api/v2/artifacts/"+upload.Artifact.ID, nil, http.StatusNoContent)
 	f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", map[string]any{
 		"check": "k1", "verdict": "pass", "commit": strings.Repeat("1", 40), "surface": "cli",
 		"negative_control": "Dropped the counted write and saw the run fail.",

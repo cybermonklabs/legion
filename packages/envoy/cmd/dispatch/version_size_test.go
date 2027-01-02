@@ -334,7 +334,7 @@ type versionText struct {
 func (r *versionSizeRig) text(t *testing.T, artifactID string) versionText {
 	t.Helper()
 	var text versionText
-	if err := json.Unmarshal(r.process.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", http.StatusOK), &text); err != nil || text.Token == "" {
+	if err := json.Unmarshal(r.process.call(t, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", "", http.StatusOK), &text); err != nil || text.Token == "" {
 		t.Fatalf("read the text of %s: %v", artifactID, err)
 	}
 	return text
@@ -346,7 +346,7 @@ func (r *versionSizeRig) upload(t *testing.T, name, content, base string) (strin
 	if base != "" {
 		body["precondition"] = map[string]string{"document": base}
 	}
-	answer := r.process.call(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", jsonBody(t, body), http.StatusCreated)
+	answer := r.process.call(t, http.MethodPost, "/api/v2/artifacts?issue="+r.issue, jsonBody(t, body), http.StatusCreated)
 	var uploaded struct {
 		Artifact struct {
 			ID string `json:"id"`
@@ -386,7 +386,7 @@ func (r *versionSizeRig) uploadNext(t *testing.T, spec, content, base string, ne
 
 func (r *versionSizeRig) nameVersion(t *testing.T, artifactID string) int {
 	t.Helper()
-	answer := r.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/versions", `{"summary":"version size"}`, http.StatusCreated)
+	answer := r.process.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/versions", `{"summary":"version size"}`, http.StatusCreated)
 	var named struct {
 		Number int `json:"number"`
 	}

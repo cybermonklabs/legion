@@ -552,7 +552,7 @@ func TestAPinnedBlockCarriesItsFacts(t *testing.T) {
 	`, spec, v2.Number); err != nil {
 		t.Fatalf("write a version as an older build would: %v", err)
 	}
-	removed := testserver.EditIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{{"op": "delete", "block": "ship_it"}})
+	removed := testserver.EditIssueDocumentFrom(t, handler, issue.Key, "spec", "bob", apitest.UploadBase(t, handler, spec), []map[string]any{{"op": "delete", "block": "ship_it"}})
 	if removed.Number != 4 {
 		t.Fatalf("the deletion is version %d, want 4", removed.Number)
 	}

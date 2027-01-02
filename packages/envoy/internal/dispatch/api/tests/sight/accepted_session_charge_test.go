@@ -397,7 +397,7 @@ func TestARefusedOrResolvingKeyedWriteIsChargedAlikeAtBothCalls(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload names an overlong session", "A spec")
 			measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusBadRequest)
 			for _, call := range []string{"first", "second"} {
-				upload := chargedRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", "agent-token",
+				upload := chargedRequest(t, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, "agent-token",
 					map[string]any{"name": "", "content": "# Notes\n", "actor": map[string]any{"kind": "session", "id": session.id}})
 				upload.Header.Set("Idempotency-Key", "a-keyed-upload-by-an-overlong-session")
 				measured.Send(t, upload, session.id[:256])
@@ -484,13 +484,13 @@ func TestARefusedOrResolvingKeyedWriteIsChargedAlikeAtBothCalls(t *testing.T) {
 //nolint:paralleltest // it swaps the default logger (captureLog).
 func TestAnUploadAnUnchangedAnswerAndADirectReadAreChargedToTheirSession(t *testing.T) {
 	namedActor := map[string]any{"kind": "session", "id": namedSession}
-	t.Run("both calls of a keyed v1 multipart upload whose form names the session", func(t *testing.T) {
+	t.Run("both calls of a keyed multipart upload whose form names the session", func(t *testing.T) {
 		rig := newSharesRig(t)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
 		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload names its session in its form", "A spec")
 		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated)
-		measured.Send(t, multipartUpload(t, "/api/v1/issues/"+issue.Key+"/artifacts"), namedSession)
-		measured.Send(t, multipartUpload(t, "/api/v1/issues/"+issue.Key+"/artifacts"), namedSession)
+		measured.Send(t, multipartUpload(t, "/api/v2/artifacts?issue="+issue.Key), namedSession)
+		measured.Send(t, multipartUpload(t, "/api/v2/artifacts?issue="+issue.Key), namedSession)
 	})
 
 	t.Run("the replay of a keyed upload whose run committed and never stored its answer", func(t *testing.T) {
@@ -498,7 +498,7 @@ func TestAnUploadAnUnchangedAnswerAndADirectReadAreChargedToTheirSession(t *test
 		rig.options.Store = tracedStore(t, settleNeverLands{})
 		handler, stored, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
 		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload whose answer was never stored", "A spec")
-		target := "/api/v1/issues/" + issue.Key + "/artifacts"
+		target := "/api/v2/artifacts?issue=" + issue.Key
 		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated)
 		measured.Send(t, multipartUpload(t, target), namedSession)
 		lapsed, err := stored.Pool.Exec(context.Background(), `
@@ -516,7 +516,7 @@ func TestAnUploadAnUnchangedAnswerAndADirectReadAreChargedToTheirSession(t *test
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
 		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload names its session in its body", "A spec")
 		upload := func() *http.Request {
-			req := chargedRequest(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", "agent-token",
+			req := chargedRequest(t, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, "agent-token",
 				map[string]any{"name": "notes.md", "content": "# Notes\n", "actor": namedActor})
 			req.Header.Set("Idempotency-Key", "a-keyed-v2-upload")
 			return req
@@ -926,7 +926,7 @@ func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
 		rig.options.Store = tracedStore(t, ended)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
 		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload whose replay fails", "A spec")
-		upload := func() *http.Request { return multipartUpload(t, "/api/v1/issues/"+issue.Key+"/artifacts") }
+		upload := func() *http.Request { return multipartUpload(t, "/api/v2/artifacts?issue="+issue.Key) }
 		apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated).Send(t, upload(), namedSession)
 		ended.armed.Store(true)
 		apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusInternalServerError).Send(t, upload(), namedSession)

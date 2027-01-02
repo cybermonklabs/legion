@@ -22,7 +22,7 @@ func CreateCorruptedDocument(t *testing.T, handler http.Handler, database *store
 
 func CreateBeforeDocument(t *testing.T, handler http.Handler, issueKey, name string) model.Artifact {
 	t.Helper()
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issueKey, map[string]string{
 		"name": name, "content": "before\n",
 	}, "alice")
 	if created.Code != http.StatusCreated {

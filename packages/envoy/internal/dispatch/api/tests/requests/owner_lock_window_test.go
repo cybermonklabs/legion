@@ -107,7 +107,7 @@ func readyDecisionKeep(t *testing.T, base testserver.RouteFixture) apitest.Locke
 	t.Helper()
 	fixture := base.Issue(t, "Keep a decision")
 	apitest.RequireAgentWrite(t, "the agent's decisions", apitest.SessionRequest(t, fixture.Handler, http.MethodPost,
-		"/api/v1/issues/"+fixture.IssueKey+"/artifacts", map[string]any{
+		"/api/v2/artifacts?issue="+fixture.IssueKey, map[string]any{
 			"name": "choices.md", "content": apitest.KeptDocument, "actor": apitest.SessionActor(),
 		}), http.StatusCreated)
 	testserver.AwaitSettledDocuments(t, fixture.Database)
@@ -175,7 +175,7 @@ func (*newDocumentTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatc
 
 func TestAnUploadOfANewProjectDocumentWaitsForItsOwnerHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
-	const path = "/api/v1/projects/LOCK/artifacts"
+	const path = "/api/v2/artifacts?project=LOCK"
 	for _, row := range []struct {
 		kind   string
 		upload func(*testing.T, http.Handler) *httptest.ResponseRecorder

@@ -184,7 +184,7 @@ func TestAListWhoseMarkerChangedGivesItsIDAtACut(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "ASDL", "Lists read at a cut", "# Spec\n\nThe spec.\n")
 	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "Intro.\n\n- One.\n- Two.\n\n* Three.\n").Artifact
 	testserver.EditIssueDocument(t, handler, issue.Key, notes.Slug, []map[string]any{{"op": "insert", "after": "Intro.", "markdown": "- Added."}})
-	text := "/api/v1/artifacts/" + notes.ID + "/text?blocks=true"
+	text := "/api/v2/artifacts/" + notes.ID + "?include=text,blocks"
 	idsOf := func(what string, answer apitest.AsOfAnswer) map[string]string {
 		t.Helper()
 		var read documentkit.ArtifactTextForTest
@@ -480,7 +480,7 @@ func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 		apitest.AnswerDecisionBlock(t, handler, wave, "alice", []string{"Two"}, "", nil)
 		apitest.AwaitTextShows(t, handler, copied, "its answered source", apitest.Contains(`state="answered"`, `copied_from="`+wave+`"`), nil)
 		for document, want := range map[string]string{source: `#wave state="open"`, copied: `#wave state="open" copied_from="` + wave + `"`} {
-			then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+document+"/text", cut), true)
+			then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v2/artifacts/"+document+"?include=text", cut), true)
 			asks := apitest.AskLines(apitest.DecodeBody[struct {
 				Asks []model.TextAsk `json:"asks"`
 			}](t, then).Asks)
@@ -515,7 +515,7 @@ func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 	}
 	shows := func(document, want string) {
 		t.Helper()
-		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+document+"/text", cut), true)
+		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v2/artifacts/"+document+"?include=text", cut), true)
 		asks := apitest.AskLines(apitest.DecodeBody[struct {
 			Asks []model.TextAsk `json:"asks"`
 		}](t, then).Asks)
@@ -555,8 +555,8 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 	want := map[string]string{
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text?blocks=true": `"asks":[{"block_id":"wave","state":"open"}]`,
-		"/api/v1/artifacts/" + copied + "/text?blocks=true":                  `"asks":[{"block_id":"wave","state":"open","copied_from":"` + wave + `"`,
+		"/api/v2/artifacts/" + issue.PrimaryArtifactID + "?include=text,blocks": `"asks":[{"block_id":"wave","state":"open"}]`,
+		"/api/v2/artifacts/" + copied + "?include=text,blocks":                  `"asks":[{"block_id":"wave","state":"open","copied_from":"` + wave + `"`,
 	}
 	read := func(target string) apitest.RowsRead {
 		t.Helper()
@@ -655,15 +655,16 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 	owner := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nThe first version.\n")
 	notes := apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nThe second version.\n").Artifact
-	uploadFile := func(content string) model.Artifact {
+	uploadFile := func(content string, fields map[string]string) apitest.UploadedArtifact {
 		t.Helper()
-		response := apitest.MultipartRequest(t, handler, owner+"/artifacts", map[string]string{"name": "data.txt"}, "data.txt", "text/plain", []byte(content), "alice")
+		response := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, fields, "data.txt", "text/plain", []byte(content), "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("upload data.txt: status=%d body=%s", response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[apitest.UploadedArtifact](t, response).Artifact
+		return apitest.DecodeBody[apitest.UploadedArtifact](t, response)
 	}
-	data := uploadFile("The data as first sent.")
+	first := uploadFile("The data as first sent.", map[string]string{"name": "data.txt"})
+	data := first.Artifact
 	route := "GET /api/v1/artifacts/{id}/versions/{number}"
 	versions, files := "/api/v1/artifacts/"+notes.ID+"/versions/", "/api/v1/artifacts/"+data.ID+"/versions/"
 	type versionRead struct {
@@ -704,7 +705,8 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time())
 	apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nThe third version, made after the cut.\n")
-	uploadFile("The data as sent again after the cut.")
+	uploadFile("The data as sent again after the cut.",
+		map[string]string{"name": "data.txt", "precondition": apitest.EncodeUploadBase(t, apitest.VersionBase(t, first.Version))})
 	testserver.SettleServed(t, served)
 
 	for index, read := range reads {

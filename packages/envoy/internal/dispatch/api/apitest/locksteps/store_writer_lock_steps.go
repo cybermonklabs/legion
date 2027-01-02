@@ -743,7 +743,7 @@ func (r *StoreWriterRig) ApprovalHandBack() apitest.StoreWriter {
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			session := r.usedSession(t, ctx, "lock-steps-requester")
 			apitest.Created(t, "write the version that moves the approval request to its agent", apitest.DispatchRequest(t, r.Handler, http.MethodPost,
-				"/api/v1/issues/"+r.Issue+"/artifacts", map[string]any{
+				"/api/v2/artifacts?issue="+r.Issue, map[string]any{
 					"name": "spec.md", "content": "# Spec\n\nWhat the writers write, as " + session + " reads it.\n",
 					"precondition": apitest.UploadBase(t, r.Handler, r.spec),
 				}, "alice"))
@@ -775,7 +775,7 @@ func (r *StoreWriterRig) DocumentUpload() apitest.StoreWriter {
 			return apitest.StoreWriterRun{
 				Made: r.heldBlockNode(graphstore.ArtifactRefKey(r.Issue, "", "", model.ArtifactSlug(name))),
 				Write: func() error {
-					return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues/"+r.Issue+"/artifacts", map[string]any{
+					return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v2/artifacts?issue="+r.Issue, map[string]any{
 						"name": name, "content": "# " + name + "\n\n" + apitest.HeldBlockMarkdown("What the upload indexes."),
 					}, "alice"), http.StatusCreated)
 				},
@@ -805,7 +805,7 @@ func (r *StoreWriterRig) DocumentEdit() apitest.StoreWriter {
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			paragraph := r.fresh("A paragraph the lock steps edit adds, number")
 			return apitest.StoreWriterRun{Write: func() error {
-				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v1/artifacts/"+r.Document+"/edits", map[string]any{
+				return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v2/artifacts/"+r.Document+"/edits", map[string]any{
 					"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": paragraph + "."}},
 				}, "alice"), http.StatusOK)
 			}}

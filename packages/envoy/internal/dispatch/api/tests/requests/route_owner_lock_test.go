@@ -52,7 +52,7 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the project proven sessions on route", route: "PATCH /api/v2/projects/{key} of proven_sessions (patchProjectV2)", ready: readyProjectProvenSessionsOn, events: []string{"project.updated"}},
 	{name: "the project proven sessions off route", route: "PATCH /api/v2/projects/{key} of proven_sessions (patchProjectV2)", ready: readyProjectProvenSessionsOff, events: []string{"project.updated"}},
 	{name: "the project default repository route", route: "PATCH /api/v2/projects/{key} of default_repository (patchProjectV2)", ready: readyProjectDefaultRepository, events: []string{"project.updated"}},
-	{name: "the project file upload route", route: "POST /api/v1/projects/{key}/artifacts on a file it has (storeArtifact)", ready: readyProjectFileUpload, events: []string{"artifact.version"}},
+	{name: "the project file upload route", route: "POST /api/v2/artifacts on a file that the project has (storeArtifact)", ready: readyProjectFileUpload, events: []string{"artifact.version"}},
 	{name: "the ask follow route", route: "PUT /api/v1/asks/{id}/followers/{session_id}", ready: readyAskFollow, events: []string{"ask.follower_added"}},
 	{name: "the comment thread follow route", route: "PUT /api/v2/comments/{id}/followers/{session_id}", ready: readyThreadFollow, events: []string{"thread.follower_added"}},
 	{name: "the architecture source route on a new repository", route: "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (putArchitectureSourceV2)", ready: withSeparateRouteFixture(architectureSourceWindow.adds), events: []string{"settings.architecture_source.updated"}},
@@ -281,7 +281,7 @@ func readyNamedVersion(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 	fixture := base.Issue(t, "Named version")
 	return fixture.RouteWrite(t, "the named version",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+fixture.ArtifactID+"/versions",
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+fixture.ArtifactID+"/versions",
 				map[string]string{"summary": "The version the held lock delays"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -297,7 +297,7 @@ func readyDocumentEdit(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 	fixture := base.IssueWithSpec(t, "Document edit", "before\n")
 	return fixture.RouteWrite(t, "the document's edit",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+fixture.ArtifactID+"/edits", map[string]any{
+			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+fixture.ArtifactID+"/edits", map[string]any{
 				"ops":   []map[string]string{{"op": "replace", "find": "before", "with": "after"}},
 				"actor": apitest.SessionActor(),
 			})
@@ -474,15 +474,16 @@ func readyProjectDefaultAssignee(t *testing.T, base *ownerLockServer) apitest.Lo
 func readyProjectFileUpload(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := testserver.RouteFixture{Options: testserver.TestServerOptions{Files: filestest.NewMemory()}}.Issue(t, "Project file upload")
-	first := apitest.MultipartRequest(t, fixture.Handler, "/api/v1/projects/LOCK/artifacts", map[string]string{"name": "shot.png"},
+	first := apitest.MultipartRequest(t, fixture.Handler, "/api/v2/artifacts?project=LOCK", map[string]string{"name": "shot.png"},
 		"shot.png", "image/png", apitest.PngBytes("first"), "alice")
 	if first.Code != http.StatusCreated {
 		t.Fatalf("upload the project's file: status=%d body=%s", first.Code, first.Body.String())
 	}
-	file := apitest.DecodeBody[apitest.UploadedArtifact](t, first).Artifact
+	shot := apitest.DecodeBody[apitest.UploadedArtifact](t, first)
+	file, base := shot.Artifact, apitest.EncodeUploadBase(t, apitest.VersionBase(t, shot.Version))
 	write := fixture.RouteWrite(t, "the file's next version",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.MultipartRequest(t, handler, "/api/v1/projects/LOCK/artifacts", map[string]string{"name": "shot.png"},
+			return apitest.MultipartRequest(t, handler, "/api/v2/artifacts?project=LOCK", map[string]string{"name": "shot.png", "precondition": base},
 				"shot.png", "image/png", apitest.PngBytes("second"), "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {

@@ -33,7 +33,7 @@ func TestPlanDocumentWritesRequireTheCurrentPlanHolder(t *testing.T) {
 
 	edit := func(t *testing.T, actor testserver.TourCaller, document, text string, status int) {
 		t.Helper()
-		request := source.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v1/artifacts/" + document + "/edits"}}),
+		request := source.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/artifacts/" + document + "/edits"}}),
 			testserver.TourRequest{As: actor, Body: map[string]any{
 				"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": text}}, "summary": text,
 			}}, "")

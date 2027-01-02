@@ -38,7 +38,7 @@ func seedProjectWith(t *testing.T, rig *BrokerTokenRig, key, name string, plant 
 		Key string `json:"key"`
 	}](t, issue).Key}
 
-	document := rig.AsPerson(t, http.MethodPost, "/api/v1/projects/"+key+"/artifacts", map[string]any{
+	document := rig.AsPerson(t, http.MethodPost, "/api/v2/artifacts?project="+key, map[string]any{
 		"name": "notes.md", "content": "# Notes\n\nA project document." + plant("planted22document", "the text of a project document's first version", "HIDDEN's notes.md, version 1"),
 	})
 	if document.Code != http.StatusCreated {

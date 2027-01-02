@@ -70,7 +70,7 @@ func (r RunDocumentRig) StoredNode(t *testing.T, what, refKey string) (string, [
 
 func (r RunDocumentRig) MadeForRun(t *testing.T) model.Artifact {
 	t.Helper()
-	made := RequestForRun(t, r.Handler, http.MethodPost, "/api/v1/issues/"+r.Issue+"/artifacts", map[string]any{"name": "notes.md"}, "alice", r.Run)
+	made := RequestForRun(t, r.Handler, http.MethodPost, "/api/v2/artifacts?issue="+r.Issue, map[string]any{"name": "notes.md"}, "alice", r.Run)
 	if made.Code != http.StatusCreated {
 		t.Fatalf("make the blank document under the run's header: status=%d body=%s", made.Code, made.Body.String())
 	}

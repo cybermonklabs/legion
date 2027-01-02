@@ -290,7 +290,7 @@ func TestAFileVersionWhoseOpenOutlivesTheDefaultSendsItsFile(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: stored})
 	issue := testserver.FileIssue(t, handler)
 	content := apitest.PngBytes(strings.Repeat("x", 4096))
-	upload := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "slow.png"}, "slow.png", "image/png", content, "alice")
+	upload := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue, map[string]string{"name": "slow.png"}, "slow.png", "image/png", content, "alice")
 	if upload.Code != http.StatusCreated {
 		t.Fatalf("upload = %d %s", upload.Code, upload.Body.String())
 	}

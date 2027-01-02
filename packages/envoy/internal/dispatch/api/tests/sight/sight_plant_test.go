@@ -249,7 +249,7 @@ func (p sightPlanter) signed(method, path string, body any) *httptest.ResponseRe
 
 func (p sightPlanter) verified(what, key string) {
 	p.t.Helper()
-	uploaded, wrote := p.wrote("the check that CI proves on "+what, p.as("alice", http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+	uploaded, wrote := p.wrote("the check that CI proves on "+what, p.as("alice", http.MethodPost, "/api/v2/artifacts?issue="+key,
 		map[string]any{"name": "verification.md", "content": sightCICheck}), http.StatusCreated)
 	if wrote {
 		p.settled(uploaded.Artifact.ID)
