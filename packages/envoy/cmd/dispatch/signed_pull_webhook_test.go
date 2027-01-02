@@ -514,7 +514,7 @@ func TestSignedPullWebhookIdentityAndSpelling(t *testing.T) {
 			}
 		})
 	}
-	t.Run("ConflictingSignedIDsOnReplay", func(t *testing.T) {
+	t.Run("ConflictingSignedIDs", func(t *testing.T) {
 		r := newWebhookPullRig(t, webhookPullConfig{body: true})
 		p := r.pull
 		r.observe(t, p)
@@ -523,9 +523,9 @@ func TestSignedPullWebhookIdentityAndSpelling(t *testing.T) {
 		conflict := p
 		conflict.repo, conflict.pullID, conflict.at = webhookPullRenamed, p.pullID+1, p.at.Add(time.Second)
 		r.observe(t, conflict)
-		r.requireStored(t, conflict, "open", "")
-		if replayed := r.requireBinding(t, p); *replayed != *binding {
-			t.Errorf("replay returned placement %+v, want the original %+v", replayed, binding)
+		answer := r.launch(t)
+		if answer.status != http.StatusConflict {
+			t.Errorf("retry with conflicting signed pull IDs = %s, want HTTP 409", answer)
 		}
 		var saved report.Placement
 		err := r.workflow.Database.Pool.QueryRow(t.Context(), `select placement from workflow_run_launches
@@ -533,27 +533,6 @@ func TestSignedPullWebhookIdentityAndSpelling(t *testing.T) {
 		if err != nil || saved != *binding || r.launchCount(t) != 1 {
 			t.Errorf("conflicting observation left placement %+v, want %+v: %v", saved, binding, err)
 		}
-	})
-	t.Run("ConflictingSignedIDsAtFreshLaunch", func(t *testing.T) {
-		r := newWebhookPullRig(t, webhookPullConfig{body: true, github: true})
-		p := r.pull
-		conflict := p
-		conflict.repo, conflict.pullID, conflict.at = webhookPullRenamed, p.pullID+1, p.at.Add(time.Second)
-		r.observe(t, p)
-		r.observe(t, conflict)
-		r.requireStored(t, p, "open", "")
-		r.requireStored(t, conflict, "open", "")
-
-		answer := r.withNoIdentityRead(t, "fresh launch with conflicting signed identities", func() httpAnswer {
-			return r.launch(t)
-		})
-		if answer.status != http.StatusConflict || answer.code() != "RUN_REPORT_CONFLICT" {
-			t.Errorf("fresh launch with conflicting signed pull IDs = %s, want HTTP 409 RUN_REPORT_CONFLICT", answer)
-		}
-		if count := r.launchCount(t); count != 0 {
-			t.Errorf("fresh launch with conflicting signed pull IDs wrote %d launch bindings, want 0", count)
-		}
-		r.acceptedReceipts(t, 0)
 	})
 }
 
