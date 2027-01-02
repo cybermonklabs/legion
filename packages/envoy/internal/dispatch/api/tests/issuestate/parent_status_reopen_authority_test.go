@@ -47,6 +47,48 @@ func TestAProjectControllerCanReopenAClosedChildAndItsParent(t *testing.T) {
 	requireReopenedRuleParent(t, issues, parent)
 }
 
+func TestOnlyAPersonCanMoveAStoppedRootToTodo(t *testing.T) {
+	t.Parallel()
+	const project = apitest.BrokerTestProject
+	rig, agent := newRuleControllerRig(t, project)
+	issues := testserver.RuleRig{Handler: rig.Handler, Database: rig.Database}
+	todo := map[string]any{"status": "todo"}
+	asController := func(t *testing.T, issue string) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Serve(agent.Presenting(t, http.MethodPatch, "/api/v2/issues/"+issue, ruleControllerToken, todo))
+	}
+
+	for _, parked := range []string{"backlog", "icebox"} {
+		t.Run(parked, func(t *testing.T) {
+			root := issues.FileIn(t, project, "Root before a person parks it", "in_progress", "")
+			apitest.SetIssueStatus(t, rig.Handler, root, parked)
+			reply := asController(t, root)
+			apitest.RequireTaken(t, "controller Todo on a stopped root", reply, http.StatusConflict)
+			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, reply)
+			if refusal.Code != "ROOT_STOPPED" || refusal.Error != "A stop holds this root. Only a person can move it to todo." {
+				t.Fatalf("controller Todo refusal = %+v, want ROOT_STOPPED with the person's remedy", refusal)
+			}
+			issues.RequireIssue(t, root, parked, "")
+
+			reply = issues.Send(t, apitest.RuleWrite{Method: http.MethodPatch, Path: "/api/v2/issues/" + root, Body: todo})
+			apitest.RequireTaken(t, "person Todo immediately after the refused write", reply, http.StatusOK)
+			issues.RequireIssue(t, root, "todo", "")
+		})
+	}
+	t.Run("stopped child", func(t *testing.T) {
+		parent := issues.FileIn(t, project, "Parent of a stopped child", "in_progress", "")
+		child := issues.FileIn(t, project, "Child before a person parks it", "in_progress", parent)
+		apitest.SetIssueStatus(t, rig.Handler, child, "backlog")
+		apitest.RequireTaken(t, "controller Todo on a stopped child", asController(t, child), http.StatusOK)
+		issues.RequireIssue(t, child, "todo", parent)
+	})
+	t.Run("unstopped root", func(t *testing.T) {
+		root := issues.FileIn(t, project, "Root filed in Backlog", "backlog", "")
+		apitest.RequireTaken(t, "controller Todo on an unstopped root", asController(t, root), http.StatusOK)
+		issues.RequireIssue(t, root, "todo", "")
+	})
+}
+
 func TestAReplacedProjectControllerCannotReopenAClosedChild(t *testing.T) {
 	t.Parallel()
 	rig, agent := newRuleControllerRig(t, apitest.BrokerTestProject)
