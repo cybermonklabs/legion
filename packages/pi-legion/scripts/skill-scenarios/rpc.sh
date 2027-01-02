@@ -219,7 +219,7 @@ rpc_start_controller() {
 rpc_answers() {
   local id=state-${EPOCHREALTIME/./}
   rpc_send "$(jq -cn --arg id "$id" '{type: "get_state", id: $id}')" || return 2
-  rpc_session=$(rpc_answer "$id" data.sessionId) || {
+  rpc_session=$(rpc_answer "$id" data.sessionId "$LEGION_PROOF_DEADLINE_MS") || {
     [ "$?" = 1 ] || return 2
     return 1
   }

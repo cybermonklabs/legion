@@ -596,7 +596,6 @@ bun_test(
     )
     for part, pattern in {
         "lifecycle": "^(RPC.completed.records|rpc_settled|launch_rpc.lifecycle)",
-        "planning": "^launch_rpc.planning",
         "completion": "^launch_rpc.completion",
     }.items()
 ]

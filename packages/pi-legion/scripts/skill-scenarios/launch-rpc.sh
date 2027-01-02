@@ -29,7 +29,6 @@ set -o pipefail
       printf '{"at":"%(%Y-%m-%dT%H:%M:%S)T.%sZ","ms":%s,"got":%s}\n' "$s" "$u" "$s${u:0:3}" "$frame"
       case $frame in
       *'"type":"agent_end"'* | *'"type":"session_settled"'*) printf . >&3 ;;
-      *'"type":"message_end"'*'"handOver":"startup"'*) printf . >&3 ;;
       *'"type":"response"'*) printf . >&4 ;;
       esac
     done
