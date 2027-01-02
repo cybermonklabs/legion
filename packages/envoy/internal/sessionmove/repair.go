@@ -55,7 +55,9 @@ func laterThanSignIn(who string, change, newest *Change) *Reason {
 func isBehind(path Path, record native.Transfer) bool {
 	newest := path.newest()
 	switch {
-	case newest == nil || newest.TransferID == record.TransferID || isSame(newest, record.Change):
+	case newest == nil:
+		return isOldPath(path.Path) == (record.To == native.SideLegacy)
+	case newest.TransferID == record.TransferID || isSame(newest, record.Change):
 		return false
 	case isOwn(record.Change, record):
 		return newest.Side != record.To
@@ -259,9 +261,6 @@ func (e evidence) beforeLegacy(stay uint64, served bool) *native.TransferChange 
 	if list := e.found.entries.listOf(stay); list != nil {
 		start = e.startOfList(list)
 	}
-	if e.isLost() {
-		start.Lost = mayMiss(newest)
-	}
 	return e.earlier(stay, native.SideNative, start)
 }
 
@@ -275,6 +274,26 @@ func (e evidence) earlier(place uint64, side native.Side, start *native.Transfer
 	}
 	start.At = change.At
 	return change
+}
+
+func (e evidence) untold(record native.Transfer) []native.TransferLoss {
+	if !e.isLost() || record.State != native.TransferOpen || record.To != native.SideLegacy {
+		return nil
+	}
+	return mayMiss(e.path.newest())
+}
+
+func isOwing(record native.Transfer, now time.Time) bool {
+	change := record.Change
+	if record.State != native.TransferClosed || change == nil || change.Side != native.SideLegacy || change.Start == nil || change.Start.Back == nil {
+		return false
+	}
+	back := change.Start.Back
+	return back.EndOwed != nil || back.Places != nil && now.Before(back.Places.Until)
+}
+
+func (e evidence) leavesMailOnLegacy() bool {
+	return e.path.newest() == nil && !isOldPath(e.path.Path) && (!e.isLost() || e.oldSideHasPlace())
 }
 
 func (e evidence) letterMayBeOwed() bool {

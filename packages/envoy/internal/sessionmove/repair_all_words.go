@@ -1,6 +1,7 @@
 package sessionmove
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -29,9 +30,12 @@ func (a *everyone) wouldGive() Result {
 		to native.Side
 		by choiceBy
 	}
-	groups, stored := map[group]int{}, 0
+	groups, stored, givenUp := map[group]int{}, 0, 0
 	var aside []string
 	for _, s := range a.sessions {
+		if hasChangedNothing(s.entry) && s.pathToBe() != string(s.entry.Record.To) {
+			givenUp++
+		}
 		switch ask := s.choice.ask; {
 		case ask != nil:
 			groups[group{ask.To, s.choice.by}]++
@@ -57,6 +61,9 @@ func (a *everyone) wouldGive() Result {
 	if stored > 0 {
 		fmt.Fprintf(&text, "%6d have their path already\n", stored)
 	}
+	if givenUp > 0 {
+		fmt.Fprintf(&text, "%6d with an open move that had changed nothing, which is given up\n", givenUp)
+	}
 	others := "the old path when it comes back"
 	if a.OldPathEnded {
 		others = "the new path when it comes back, since the old one has ended"
@@ -70,38 +77,63 @@ func (a *everyone) wouldGive() Result {
 	return Result{code, fmt.Sprintf("would set %s while nobody may sign in. Nothing was written.\n%s", counted(sum, "session"), text.String())}
 }
 
-func gavePaths(named []*oneOfAll, aside []string) Result {
+func (s *oneOfAll) pathToBe() string {
+	if s.choice.ask != nil {
+		return string(s.choice.ask.To)
+	}
+	return s.path.Path
+}
+
+func gavePaths(looksAt []*oneOfAll, aside []asideOne) Result {
 	var text strings.Builder
-	left := 0
-	for _, s := range named {
-		if s.left != "" {
+	named, set, left := 0, 0, 0
+	for _, s := range looksAt {
+		if s.choice.by != byNobody {
+			named++
+		}
+		switch {
+		case s.left != "":
 			left++
 			fmt.Fprintf(&text, "  left %s: %s\n", printable(s.session), printable(s.left))
+		case s.choice.by != byNobody:
+			set++
 		}
 	}
-	text.WriteString(asideWords(aside))
-	first := fmt.Sprintf("set and read back: %d of %d. ", len(named)-left, len(named))
-	if left > 0 {
+	first := fmt.Sprintf("set and read back: %d of %d. ", set, named)
+	unmarked, words := asideWords(aside)
+	text.WriteString(words)
+	if left += unmarked; left > 0 {
 		return Result{ExitOpen, fmt.Sprintf("%sLeft: %d. Run the same command again.\n%s", first, left, text.String())}
 	}
 	return Result{ExitOpen, first + "None left.\n" + text.String() + "Now let sessions sign in, and then run the same command again: it repairs the records.\n"}
 }
 
-func asideWords(aside []string) string {
-	var text strings.Builder
-	for _, session := range aside {
-		fmt.Fprintf(&text, "  set aside %s. End its agent, and give the agent a new session\n", printable(session))
+func asideWords(aside []asideOne) (unmarked int, words string) {
+	var left, text strings.Builder
+	for _, s := range aside {
+		note := ""
+		switch {
+		case errors.Is(s.unmarked, ErrNotReturned):
+			note = fmt.Sprintf(" (its record could not be written: %v)", s.unmarked)
+		case s.unmarked != nil:
+			unmarked++
+			fmt.Fprintf(&left, "  left %s: its record does not say unknown yet (%s)\n", printable(s.session), printable(s.unmarked.Error()))
+			continue
+		}
+		fmt.Fprintf(&text, "  set aside %s%s. End its agent, and give the agent a new session\n", printable(s.session), note)
 	}
-	return text.String()
+	return unmarked, left.String() + text.String()
 }
 
-func (a *everyone) repairedAll(broken []*oneOfAll) Result {
-	var left, would strings.Builder
-	var letters []string
+func (a *everyone) repairedAll(broken []*oneOfAll, aside []asideOne) Result {
+	var left, would, toTell strings.Builder
 	done, told, open, lefts, code := 0, 0, false, 0, ExitDone
 	for _, s := range broken {
 		text := strings.ReplaceAll(strings.TrimRight(s.result.Text, "\n"), "\n", "\n  ")
 		switch {
+		case s.result.Text == "":
+			lefts, open = lefts+1, true
+			fmt.Fprintf(&left, "  left %s: not begun\n", printable(s.session))
 		case s.result.Code == ExitDone && a.Check:
 			done++
 			fmt.Fprintf(&would, "  %s %s\n", printable(s.session), text)
@@ -110,12 +142,12 @@ func (a *everyone) repairedAll(broken []*oneOfAll) Result {
 				told++
 			}
 			if s.repair.repair.letter {
-				letters = append(letters, printable(s.session))
+				fmt.Fprintf(&toTell, "  %s:%s", printable(s.session), strings.TrimPrefix(letterWords, " "))
+			}
+			if s.repair.repair.leavesMail {
+				fmt.Fprintf(&toTell, "  %s:%s", printable(s.session), strings.TrimPrefix(mailWords, " "))
 			}
 		default:
-			if s.result.Text == "" {
-				s.result.Code, text = ExitOpen, "not begun"
-			}
 			lefts++
 			open = open || s.result.Code == ExitOpen
 			if s.result.Code == ExitRefused {
@@ -124,6 +156,8 @@ func (a *everyone) repairedAll(broken []*oneOfAll) Result {
 			fmt.Fprintf(&left, "  left %s: %s\n", printable(s.session), text)
 		}
 	}
+	unmarked, words := asideWords(aside)
+	lefts, open = lefts+unmarked, open || unmarked > 0
 	if code == ExitDone && open {
 		code = ExitOpen
 	}
@@ -146,9 +180,5 @@ func (a *everyone) repairedAll(broken []*oneOfAll) Result {
 	if open {
 		first += ". Run the same command again"
 	}
-	text := first + ".\n" + would.String() + left.String()
-	for _, session := range letters {
-		text += "  " + session + ":" + strings.TrimPrefix(letterWords, " ")
-	}
-	return Result{code, text + asideWords(a.Without)}
+	return Result{code, first + ".\n" + would.String() + left.String() + toTell.String() + words}
 }

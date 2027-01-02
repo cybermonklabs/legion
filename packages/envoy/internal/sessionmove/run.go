@@ -215,7 +215,14 @@ func (r *run) lookFor(ctx context.Context, record native.Transfer) (OldState, er
 }
 
 func (r *run) checkTheRight(ctx context.Context) *Result {
-	for r.Check {
+	if !r.Check {
+		return nil
+	}
+	return r.mayWrite(ctx)
+}
+
+func (r *run) mayWrite(ctx context.Context) *Result {
+	for {
 		err := r.Records.Writable(ctx, r.Session)
 		switch {
 		case err == nil:
@@ -228,7 +235,6 @@ func (r *run) checkTheRight(ctx context.Context) *Result {
 		}
 		r.waits(ctx, "the records", err, retry)
 	}
-	return nil
 }
 
 func (r *run) takeOver(ctx context.Context) Result {
@@ -591,7 +597,7 @@ func (r *run) end(ctx context.Context, why *Reason) *Result {
 	}
 	entry, err := r.readOnce(ctx)
 	r.stored, r.storedErr = entry, err
-	record, held := entry.Record, r.record.State == native.TransferOpen
+	record, held := entry.Record, r.record.State == native.TransferOpen && r.record.Run != ""
 	var result Result
 	switch {
 	case err != nil:

@@ -199,7 +199,7 @@ An empty-disk server joins automatically only while both others are up and curre
 A session registered after a backup and ended before its restore can disappear from all records.
 Later direct mail to it then has no mailbox and no recipient; a successor can miss it.
 A session still running registers again at its next heartbeat.
-Path and move-record recovery require the deployment's separate move procedure; this build does not provide that procedure.
+For the paths of the sessions and the records of their moves, follow [After the loss of the sign-in service's database](session-move.md#after-the-loss-of-the-sign-in-services-database).
 
 ## Exit codes
 

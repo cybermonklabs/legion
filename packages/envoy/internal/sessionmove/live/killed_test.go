@@ -28,6 +28,9 @@ func (m *mover) actionKilledAtWrite(t *testing.T, action string, at func(number 
 	number, killed := 0, make(chan struct{})
 	server, _, _ := strings.Cut(m.servers, ",")
 	relay := testnats.StartPublishRewriteRelayOn(t, server, recordSubject+m.ID, func(data []byte) ([]byte, error) {
+		if len(data) == 0 {
+			return data, nil
+		}
 		number++
 		record, err := native.DecodeTransfer(data)
 		if err != nil || !at(number, record) {

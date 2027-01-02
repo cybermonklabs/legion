@@ -43,15 +43,13 @@ func choosePath(sessionID string, path Path, entry Entry, last *ListEntry, oldPa
 		named, by = inLog, byLog
 	}
 	isStored := stored != nil && stored.Place >= placeOf(named)
-	if isStored && named == nil && path.Path == PathUnknown {
-		named = stored
+	if isStored && path.Path == PathUnknown {
+		named, by = stored, bySignIn
 	}
 	switch {
 	case oldPathEnded && named != nil && named.Side == native.SideLegacy && (stored == nil || stored.Place <= named.Place):
 		return pathChoice{by: byOperator}
-	case isStored && path.Path == PathUnknown:
-		return pathChoice{bySignIn, restoreOf(stored)}
-	case isStored:
+	case isStored && path.Path != PathUnknown:
 		return pathChoice{by: bySignIn}
 	case named != nil:
 		return pathChoice{by, restoreOf(named)}

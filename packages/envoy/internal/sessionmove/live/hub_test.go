@@ -66,6 +66,8 @@ func openRecord() native.Transfer {
 	}
 }
 
+const brokenHeader = "NATS/1.0\r\nName value\r\n\r\n"
+
 func TestTheRecordsAtTheHub(t *testing.T) {
 	t.Parallel()
 	const stream, subject = "KV_" + native.TransfersBucket, "$KV." + native.TransfersBucket + "." + moved
@@ -83,6 +85,29 @@ func TestTheRecordsAtTheHub(t *testing.T) {
 			t.Errorf("the write at %d gave %v, want %v", revision, err, want)
 		}
 	}
+	t.Run("with a broken header are damaged", func(t *testing.T) {
+		t.Parallel()
+		s := livetest.Start(t, "")
+		raw, err := native.EncodeTransfer(openRecord())
+		if err != nil {
+			t.Fatal(err)
+		}
+		testnats.PublishHeaderBlock(t, s.URL, "", subject, []byte(brokenHeader), raw)
+		records := open(t, s.URL).Records()
+		entry := testwait.Until(t, "the record to be stored", func() (sessionmove.Entry, bool) {
+			entry := read(t, records)
+			return entry, entry.Revision != 0
+		})
+		if entry.Damage == nil || entry.Record.State != "" {
+			t.Errorf("a record with a broken header gave %+v", entry)
+		}
+		if _, err := records.Write(testwait.Context(t), openRecord(), entry.Revision); err != nil {
+			t.Fatal(err)
+		}
+		if entry := read(t, records); entry.Damage != nil || entry.Record.TransferID != openRecord().TransferID {
+			t.Errorf("the record written anew gave %+v", entry)
+		}
+	})
 	t.Run("are read and written by their revision", func(t *testing.T) {
 		t.Parallel()
 		s := livetest.Start(t, "")

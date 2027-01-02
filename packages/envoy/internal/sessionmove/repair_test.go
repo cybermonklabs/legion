@@ -67,6 +67,33 @@ func damaged(side func(testing.TB) *nativeSide, also ...func(n *nativeSide)) fun
 	}
 }
 
+func openMove(t testing.TB) *nativeSide {
+	n := neverMoved(t)
+	n.opens(otherMove, native.SideNative)
+	return n
+}
+
+func openWayBack(t testing.TB) *nativeSide {
+	n := begunOnNative(t)
+	n.opens(wayBack, native.SideLegacy)
+	return n
+}
+
+func (n *nativeSide) opens(transfer string, to native.Side) {
+	n.store(native.Transfer{
+		State: native.TransferOpen, SessionID: session, TransferID: transfer, To: to, OpenedAt: morning, Run: otherMove, Log: n.world.log,
+		Step: native.TransferStepAsk, StepSince: morning, PathLink: n.Link, Request: &native.TransferRequest{To: to, After: n.Link},
+	})
+}
+
+func pathIsSet(side func(testing.TB) *nativeSide, path native.Side) func(testing.TB) *nativeSide {
+	return func(t testing.TB) *nativeSide {
+		n := side(t)
+		n.Path, n.Link = string(path), n.NewLink()
+		return n
+	}
+}
+
 func repairStories() []repairStory {
 	missing := func(side func(testing.TB) *nativeSide) func(testing.TB) *nativeSide {
 		return func(t testing.TB) *nativeSide {
@@ -89,12 +116,10 @@ func repairStories() []repairStory {
 		n.copyStay = 3
 		return n
 	}
-	openOfAnother := func(t testing.TB) *nativeSide {
-		n := neverMoved(t)
-		n.store(native.Transfer{
-			State: native.TransferOpen, SessionID: session, TransferID: otherMove, To: native.SideNative, OpenedAt: morning, Run: otherMove, Log: n.world.log,
-			Step: native.TransferStepAsk, StepSince: morning, PathLink: n.Link, Request: &native.TransferRequest{To: native.SideNative, After: n.Link},
-		})
+	wentBackFromTheStart := func(t testing.TB) *nativeSide {
+		n := begunOnNative(t)
+		n.Move(wayBack, native.SideLegacy)
+		n.Changes[0].At = morning.Add(-oldLogins)
 		return n
 	}
 	noPlace := func(n *nativeSide) { n.consumer = false }
@@ -110,11 +135,17 @@ func repairStories() []repairStory {
 		{"a move that was stopped between the sides", damaged(stoppedBetween), "repaired: native serves ses_moved after 480, change 1\n", native.SideNative, 1, "480 server", 1},
 		{"a move that was stopped between the sides, without a place", damaged(stoppedBetween, noPlace),
 			"repaired: native serves ses_moved from the oldest kept message, change 1\n  place: unknown (consumer_missing), so messages may be missing\n", native.SideNative, 1, "99 none consumer_missing", 1},
-		{"an open move", openOfAnother, "repaired: native serves ses_moved after 480, change 1\n", native.SideNative, 1, "480 server", 0},
+		{"an open move", openMove, "repaired: native serves ses_moved after 480, change 1\n", native.SideNative, 1, "480 server", 0},
 		{"a way back whose consumer stands", damaged(wentBackBefore, endedList, func(n *nativeSide) { n.consumer, n.stay, n.comesAfter = true, 2, 0 }),
 			"repaired: legacy serves ses_moved, change 2. It goes on where it was.\n  messages may be missing since 2026-02-27T09:50:11Z or earlier, and the agent is told\n", native.SideLegacy, 2, "480 server", 1},
+		{"an open move without a change, on a path that is native already", pathIsSet(openMove, native.SideNative),
+			"repaired: native serves ses_moved. It goes on where it was.\n  its mail on legacy does not come along. Tell its agent that messages may be missing\n", native.SideNative, 0, "", 1},
+		{"an open way back without a change, on a path that is legacy already", pathIsSet(openWayBack, native.SideLegacy),
+			"repaired: legacy serves ses_moved. It goes on where it was.\n  place: unknown, so the listener starts at the oldest kept message, and messages may be missing\n", native.SideLegacy, 0, "", 1},
+		{"a way back of a session that began on native", damaged(wentBackFromTheStart),
+			"repaired: legacy serves ses_moved after 610, change 1\n  messages may be missing since 2026-02-27T09:50:11Z or earlier, and the agent is told\n  stays behind: its own unread mail since 2026-03-02T09:12:22Z, as far as it is on topics that it no longer follows\n", native.SideLegacy, 1, "610 new_side", 1},
 		{"a way back whose consumer is gone", damaged(wentBackBefore),
-			"repaired: legacy serves ses_moved after 610, change 2\n  stays behind: its own unread mail since 2026-03-02T09:12:22Z, as far as it is on topics that it no longer follows\n", native.SideLegacy, 2, "610 new_side", 1},
+			"repaired: legacy serves ses_moved after 610, change 2\n  messages may be missing since 2026-02-27T09:50:11Z or earlier, and the agent is told\n  stays behind: its own unread mail since 2026-03-02T09:12:22Z, as far as it is on topics that it no longer follows\n", native.SideLegacy, 2, "610 new_side", 1},
 	}
 }
 
@@ -123,10 +154,14 @@ func (s repairStory) requireRepaired(t testing.TB, n *nativeSide, out output) {
 	record := n.record()
 	var place uint64
 	var start string
+	isTold := false
 	if change := record.Change; change != nil {
 		if place = change.Place; change.Start != nil {
-			start = strings.TrimSpace(fmt.Sprintf("%d %s %s", change.Start.Seq, change.Start.Source, change.Start.Reason))
+			start, isTold = strings.TrimSpace(fmt.Sprintf("%d %s %s", change.Start.Seq, change.Start.Source, change.Start.Reason)), len(change.Start.Lost) == 1
 		}
+	}
+	if isTold != strings.Contains(s.text, "messages may be missing since ") {
+		t.Errorf("the record tells the agent of a loss: %t\n%s", isTold, n.raw)
 	}
 	if record.State != native.TransferClosed || n.Path != string(s.path) || place != s.place || start != s.start || len(n.Changes) != int(s.place) {
 		t.Errorf("the sign-in service says %s after %d changes, the start is %q, and the record\n%s\nthe output was\n%s%s", n.Path, len(n.Changes), start, n.raw, out.progress, out.Text)
@@ -201,6 +236,38 @@ func TestARepairCutAnywhereIsFinishedByTheSameCommand(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestALostWayBackStaysLostUntilItsPlaceIsRead(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		lose    func(n *nativeSide)
+		stopped string
+	}{
+		"damaged": {func(n *nativeSide) { n.damage("{") }, "not known: the record of ses_moved cannot be read, so a move can be open.\n"},
+		"missing": {func(n *nativeSide) { n.raw, n.revision, n.decodedAt, n.decoded = nil, 0, 0, native.Transfer{} }, "stopped: no move of ses_moved is open. Nothing was written.\n"},
+	} {
+		n := wentBackBefore(t)
+		tc.lose(n)
+		n.Changes[1].At = morning
+		raw := string(n.raw)
+		ctx, stop := context.WithCancel(context.Background())
+		n.world.before("ask for a new link", stop)
+		out := n.repairs(ctx, sessionmove.Repair{})
+		stop()
+		if out.Code != sessionmove.ExitOpen || !strings.HasPrefix(out.Text, tc.stopped) || string(n.raw) != raw {
+			t.Errorf("%s: stopped before its first record it ended with %d, the record is %q, and it said\n%s", name, out.Code, n.raw, out.Text)
+		}
+		n.world.before("write the record at "+string(native.TransferStepEnd), func() {
+			if waited := n.clock.Now().Sub(morning); string(n.raw) != raw || waited < oldLogins {
+				t.Errorf("%s: %s after the way back the record is %s", name, waited, n.raw)
+			}
+		})
+		out = n.repairs(context.Background(), sessionmove.Repair{})
+		if record := n.record(); out.Code != sessionmove.ExitDone || record.State != native.TransferClosed || record.Change.Start == nil || len(record.Change.Start.Lost) != 1 || strings.Count(out.Text, "and the agent is told\n") != 1 {
+			t.Errorf("%s: the next run ended with %d, the record is %s, and it said\n%s", name, out.Code, n.raw, out.Text)
+		}
 	}
 }
 
@@ -303,6 +370,32 @@ func TestARepairGoesOnlyForward(t *testing.T) {
 		if want := " waits for a person, since "; out.Code != sessionmove.ExitOpen || !strings.Contains(out.Text, want) || !strings.Contains(out.Text, "  holds_role: ") || n.Requests != 1 || n.Path != "native" {
 			t.Errorf("the repair ended with %d after %d requests, on the path %s, and\n%s", out.Code, n.Requests, n.Path, out.Text)
 		}
+		raw, opened := string(n.raw), "open: move "+n.record().TransferID+" waits for "
+		dry := func(set func(*sessionmove.Repair)) output {
+			command := sessionmove.Repair{Check: true}
+			set(&command)
+			out := n.repairs(context.Background(), command)
+			if !strings.HasPrefix(out.Text, opened) || string(n.raw) != raw {
+				t.Errorf("the dry run of the open move said\n%sand the record is %s", out.Text, n.raw)
+			}
+			return out
+		}
+		if out = dry(func(*sessionmove.Repair) {}); out.Code != sessionmove.ExitRefused || !strings.Contains(out.Text, "It would stay open for a person:\n  holds_role: example-reviewer. ") {
+			t.Errorf("the dry run of the open move ended with %d and\n%s", out.Code, out.Text)
+		}
+		for name, set := range map[string]func(*sessionmove.Repair){
+			"names the role":                 func(c *sessionmove.Repair) { c.Served = roles(t, "example-reviewer") },
+			"says that the old path is over": func(c *sessionmove.Repair) { c.OldPathEnded = true },
+		} {
+			if out = dry(set); out.Code != sessionmove.ExitDone || strings.Contains(out.Text, "holds_role") {
+				t.Errorf("the dry run that %s ended with %d and\n%s", name, out.Code, out.Text)
+			}
+		}
+		n.listErr = errDown
+		if out = dry(func(*sessionmove.Repair) {}); out.Code != sessionmove.ExitRefused || !strings.Contains(out.Text, "Nobody can tell whether a role would hold it open:\n  old_side_unread: ") {
+			t.Errorf("the dry run that cannot read the topics ended with %d and\n%s", out.Code, out.Text)
+		}
+		n.listErr = nil
 		n.clock.Advance(time.Hour)
 		if out = n.repairs(context.Background(), sessionmove.Repair{}); out.Code != sessionmove.ExitOpen || n.Path != "native" || len(n.Changes) != 1 {
 			t.Errorf("an hour later it ended with %d, on the path %s, and\n%s", out.Code, n.Path, out.Text)
@@ -343,14 +436,97 @@ func TestARepairGoesOnlyForward(t *testing.T) {
 	})
 }
 
-func TestARepairNamesASessionWhoseLetterMayNeverHaveBeenSent(t *testing.T) {
+func TestARepairNamesASessionWhoseAgentHearsNothing(t *testing.T) {
 	t.Parallel()
-	const letter = "  a letter about its way back may never have been sent. Tell its agent that messages may be missing\n"
-	for told, want := range map[uint64]string{0: letter, 2: ""} {
-		n := damaged(neverMoved, func(n *nativeSide) { n.stay, n.told = 2, sessionmove.Told{Stay: told} })(t)
-		out := n.repairs(context.Background(), sessionmove.Repair{})
-		requireText(t, fmt.Sprintf("the repair after a letter for %d", told), out.Text, "repaired: legacy serves ses_moved. It goes on where it was.\n"+want)
+	const (
+		letter = "a letter about its way back may never have been sent. Tell its agent that messages may be missing\n"
+		mail   = "its mail on legacy does not come along. Tell its agent that messages may be missing\n"
+	)
+	told := func(stay uint64) func(n *nativeSide) {
+		return func(n *nativeSide) { n.stay, n.told = 2, sessionmove.Told{Stay: stay} }
 	}
+	for name, tc := range map[string]struct {
+		side   func(testing.TB) *nativeSide
+		serves native.Side
+		want   string
+	}{
+		"a way back whose letter was not sent":     {damaged(neverMoved, told(0)), native.SideLegacy, letter},
+		"a way back whose letter was sent":         {damaged(neverMoved, told(2)), native.SideLegacy, ""},
+		"a session that got native without a move": {damaged(pathIsSet(neverMoved, native.SideNative)), native.SideNative, mail},
+	} {
+		n := tc.side(t)
+		lines, progress := "", ""
+		if tc.want != "" {
+			lines, progress = "  "+tc.want, "TIME tell     "+tc.want
+		}
+		serves := fmt.Sprintf("%s serves ses_moved", tc.serves)
+		check := n.repairs(context.Background(), sessionmove.Repair{Check: true})
+		requireText(t, name+", the dry run", check.Text, "would repair: "+serves+". It goes on where it was. Nothing was written.\n"+lines)
+
+		raw := string(n.raw)
+		n.on(func() bool { return n.record().State == native.TransferClosed }, func() { panic(died{}) })
+		killed := n.repairs(context.Background(), sessionmove.Repair{})
+		_, said, _ := strings.Cut(withoutTimes(killed.progress), "\n")
+		if string(n.raw) == raw || said != progress+"TIME fenced   requests from before are void\n" {
+			t.Errorf("%s: the repair that was killed after its write left the record %s and said\n%s", name, n.raw, killed.progress)
+		}
+		out := n.repairs(context.Background(), sessionmove.Repair{})
+		requireText(t, name+", the same command again", out.Text, "in order: "+serves+". Nothing was written.\n")
+
+		whole := tc.side(t).repairs(context.Background(), sessionmove.Repair{})
+		requireText(t, name+", the whole repair", whole.Text, "repaired: "+serves+". It goes on where it was.\n"+lines)
+	}
+}
+
+func TestASessionThatBeganOnNativeIsInOrderThere(t *testing.T) {
+	t.Parallel()
+	for name, side := range map[string]func(testing.TB) *nativeSide{
+		"without a record": begunOnNative,
+		"after a way back that was given up": func(t testing.TB) *nativeSide {
+			n := begunOnNative(t)
+			n.Programs = []native.Side{native.SideNative}
+			n.opens(wayBack, native.SideLegacy)
+			if out := n.goBack(); out.Code != sessionmove.ExitRefused {
+				t.Fatalf("the way back ended with %d and\n%s", out.Code, out.Text)
+			}
+			return n
+		},
+	} {
+		n := side(t)
+		raw := string(n.raw)
+		for _, check := range []bool{true, false} {
+			out := n.repairs(context.Background(), sessionmove.Repair{Check: check})
+			requireText(t, name, out.Text, "in order: native serves ses_moved. Nothing was written.\n")
+			if out.Code != sessionmove.ExitDone || string(n.raw) != raw {
+				t.Errorf("%s, dry run %t: it ended with %d, and the record is %q", name, check, out.Code, n.raw)
+			}
+		}
+	}
+}
+
+func TestARepairThatMayNotWriteGivesThePathNoNewLink(t *testing.T) {
+	t.Parallel()
+	n := damaged(onNative)(t)
+	n.unwritten = sessionmove.ErrDenied
+	out := n.repairs(context.Background(), sessionmove.Repair{})
+	if out.Code != sessionmove.ExitRefused || n.Fences != 0 || !strings.Contains(out.Text, "Nothing was written.\n  no_right: ") {
+		t.Errorf("it ended with %d after %d new links and\n%s", out.Code, n.Fences, out.Text)
+	}
+}
+
+func TestARecordOfASessionThatTheOldPathCannotNameIsRepaired(t *testing.T) {
+	t.Parallel()
+	const id = "team/worker"
+	n := onNative(t)
+	record := unknown()
+	record.SessionID = id
+	n.store(record)
+	var progress strings.Builder
+	mover := n.mover(&progress)
+	mover.Records, mover.Operator = recordsOf{records{world: n.world}, id}, operator{world: n.world}
+	n.lookErr = errors.New("the old side cannot name it")
+	result := mover.Repair(context.Background(), sessionmove.Repair{Session: id})
+	requireText(t, "the repair", result.Text, "repaired: native serves "+id+", change 1. It goes on where it was.\n")
 }
 
 func TestARepairWaitsForTheLoginsOfTheOtherSide(t *testing.T) {

@@ -2,6 +2,7 @@ package live_test
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,15 +13,15 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func (m *mover) hearsNext(t *testing.T, want, never string) {
+func (m *mover) hearsNext(t *testing.T, want ...string) {
 	t.Helper()
-	for {
-		switch got := string(m.client.Next(t).Msg.Data); {
-		case strings.Contains(got, want):
-			return
-		case strings.Contains(got, never):
-			t.Fatalf("the session got %q, which it had finished on native", never)
+	for len(want) > 0 {
+		got := string(m.client.Next(t).Msg.Data)
+		at := slices.IndexFunc(want, func(text string) bool { return strings.Contains(got, text) })
+		if at < 0 {
+			t.Fatalf("the session got\n%s\nwant one of %q and nothing else", got, want)
 		}
+		want = slices.Delete(want, at, at+1)
 	}
 }
 
@@ -65,8 +66,8 @@ func TestASessionGoesOverAndBack(t *testing.T) {
 		answer := m.registers(t, m.Follows)
 		return answer.body, answer.status == http.StatusOK
 	})
-	m.hearsNext(t, "unread on native", "finished on native")
-	m.hearsNext(t, "while the move is open", "finished on native")
+	m.hearsNext(t, "unread on native")
+	m.hearsNext(t, "while the move is open")
 	result, code := run.end(t)
 	record, _ := m.record(t)
 	if start := record.Change.Start; code != sessionmove.ExitDone || record.Change.Place != 2 || start.Seq != finished || start.Source != native.StartSourceNewSide || len(start.Lost) > 0 || start.Back.Places != nil {

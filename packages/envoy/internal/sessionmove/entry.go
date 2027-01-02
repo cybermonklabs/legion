@@ -49,7 +49,7 @@ func sideOf(record native.Transfer, path string) native.Side {
 	switch {
 	case record.Change != nil:
 		return record.Change.Side
-	case record.To == native.SideLegacy && path == string(native.SideNative):
+	case path == string(native.SideNative):
 		return native.SideNative
 	}
 	return native.SideLegacy

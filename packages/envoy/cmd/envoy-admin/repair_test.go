@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -80,7 +82,21 @@ func TestAWrongCallOfARepairReachesNobody(t *testing.T) {
 		t.Errorf("without a hub --all ended with %d and\n%s%s", code, out.String(), errout.String())
 	}
 	out.Reset()
-	if code := run(t.Context(), []string{"session", "repair", "--help"}, nil, &out, &errout); code != 0 || out.String() != repairUsage || errout.Len() != 0 {
+	if code := run(t.Context(), []string{"session", "repair", "--help"}, nil, &out, &errout); code != 0 || errout.Len() != 0 {
 		t.Errorf("--help ended with %d and\n%s%s", code, out.String(), errout.String())
+	}
+	named := regexp.MustCompile(`(?m)^  (--[a-z-]+)( <\w+>)?`).FindAllStringSubmatch(out.String(), -1)
+	if len(named) == 0 {
+		t.Errorf("--help names no flag:\n%s", out.String())
+	}
+	for _, flag := range named {
+		args := []string{"session", "repair", "ses_moved", flag[1]}
+		if flag[2] != "" {
+			args = append(args, "ses_other")
+		}
+		errout.Reset()
+		if code := run(t.Context(), args, nil, io.Discard, &errout); code != sessionmove.ExitUsage || strings.Contains(errout.String(), "a flag or its value cannot be read") {
+			t.Errorf("%v, whose flag the help names, ended with %d and\n%.200s", args, code, errout.String())
+		}
 	}
 }

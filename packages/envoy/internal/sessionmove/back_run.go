@@ -360,6 +360,11 @@ func (b *back) read(ctx context.Context) *Result {
 		return end
 	}
 	record := endingBack(b.record, found, since, b.Clock.Now())
+	if b.repair != nil {
+		record = withStart(record, func(start *native.TransferStart, _ *native.TransferBack) {
+			start.Lost = joined(append(start.Lost, b.repair.untold...)...)
+		})
+	}
 	b.say("place", startWords(start))
 	b.say("topics", fmt.Sprintf("%d taken along", len(start.Topics)-len(b.notBrought(&start))))
 	return b.write(ctx, record)

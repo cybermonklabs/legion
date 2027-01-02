@@ -10,6 +10,7 @@ import (
 const (
 	goesOnWhereItWas = "It goes on where it was."
 	letterWords      = "  a letter about its way back may never have been sent. Tell its agent that messages may be missing\n"
+	mailWords        = "  its mail on legacy does not come along. Tell its agent that messages may be missing\n"
 	placeWordsOfNone = "  place: unknown, so the listener starts at the oldest kept message, and messages may be missing\n"
 	topicsOfNoList   = "  topics: nobody knows any longer which it followed last, so messages may be missing, and the agent is told\n"
 )
@@ -53,6 +54,15 @@ func oneReason(all []Reason) *Reason {
 	return &one
 }
 
+func (r *repairing) sayToTell(say func(label, text string)) {
+	if r.letter {
+		say("tell", strings.TrimSpace(letterWords))
+	}
+	if r.leavesMail {
+		say("tell", strings.TrimSpace(mailWords))
+	}
+}
+
 func (r *run) repaired() Result {
 	record := r.record
 	_, start := stayOf(record.Change)
@@ -90,6 +100,9 @@ func (r *run) standsWords(rest string) (first, lines string) {
 		if r.repair.letter {
 			lines += letterWords
 		}
+		if r.repair.leavesMail {
+			lines += mailWords
+		}
 	case side == native.SideNative:
 		if change.Start.Reason == native.FloorUnknownNoList {
 			lines += topicsOfNoList
@@ -101,15 +114,26 @@ func (r *run) standsWords(rest string) (first, lines string) {
 	return first, lines
 }
 
+func (r *run) wouldBe() Result {
+	first, rest, _ := strings.Cut(strings.TrimPrefix(r.repaired().Text, "repaired: "), "\n")
+	return Result{ExitDone, "would repair: " + strings.TrimSuffix(first, ".") + ". Nothing was written.\n" + rest}
+}
+
 func (r *run) wouldRepair(record native.Transfer, old OldState) Result {
-	const nothing = "Nothing was written.\n"
 	if record.State == native.TransferClosed {
 		r.record, r.repair.stands = record, true
-		first, rest, _ := strings.Cut(strings.TrimPrefix(r.repaired().Text, "repaired: "), "\n")
-		return Result{ExitDone, "would repair: " + first + " " + nothing + rest}
+		return r.wouldBe()
 	}
-	text := fmt.Sprintf("would repair: %s goes on as a move, and nobody serves %s until it is over. %s", changeWords(recorded(record.Change)), r.Session, nothing)
-	if record.To == native.SideLegacy || r.repair.oldPathEnded {
+	text := fmt.Sprintf("would repair: %s goes on as a move, and nobody serves %s until it is over. Nothing was written.\n%s",
+		changeWords(recorded(record.Change)), r.Session, lossWords(r.repair.untold))
+	if record.To == native.SideLegacy {
+		return Result{ExitDone, text}
+	}
+	return r.wouldGoOn(text, old)
+}
+
+func (r *run) wouldGoOn(text string, old OldState) Result {
+	if r.repair.oldPathEnded {
 		return Result{ExitDone, text}
 	}
 	if against := r.Served.sort(r.Session, old).against; len(against) > 0 {

@@ -128,7 +128,7 @@ func (n newSide) Entries(ctx context.Context, sessionID string) (sessionmove.Lis
 }
 
 func listError(err error) error {
-	if errors.Is(err, bus.ErrUnreadableSubject) {
+	if errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrBrokenHeader) {
 		return fmt.Errorf("%w: %w", sessionmove.ErrBadList, err)
 	}
 	return err

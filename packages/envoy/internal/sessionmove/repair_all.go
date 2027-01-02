@@ -258,7 +258,7 @@ func (a *everyone) asks(ctx context.Context, patience time.Duration, request fun
 			isLimit = unanswered.Code == rateLimited
 		}
 		switch now := a.Clock.Now(); {
-		case isLimit:
+		case isLimit && now.Sub(began) < firstReadsLast:
 			a.answered.Store(now.UnixNano())
 		case now.Sub(began) >= patience:
 			if a.answered.Load() < began.UnixNano() {
@@ -312,18 +312,20 @@ func (a *everyone) givePaths(ctx context.Context) Result {
 	if paths, err = a.changedPaths(ctx); err != nil {
 		return a.endsAt(ctx, err)
 	}
-	named := a.those(func(s *oneOfAll) bool { return s.choice.by != byNobody })
-	if err := sideBySide(ctx, readsAtOnce, named, func(ctx context.Context, s *oneOfAll) error { return a.readBack(ctx, s, paths) }); err != nil {
+	looksAt := a.those(func(s *oneOfAll) bool { return s.choice.by != byNobody || hasChangedNothing(s.entry) })
+	if err := sideBySide(ctx, readsAtOnce, looksAt, func(ctx context.Context, s *oneOfAll) error { return a.readBack(ctx, s, paths) }); err != nil {
 		return a.endsAt(ctx, err)
 	}
-	aside := make([]string, len(a.Without))
-	for i, session := range a.Without {
-		aside[i] = a.setAside(ctx, session)
-	}
+	aside := a.setAside(ctx)
 	if ctx.Err() != nil {
 		return a.stops(ctx, Reason{})
 	}
-	return gavePaths(named, aside)
+	return gavePaths(looksAt, aside)
+}
+
+func hasChangedNothing(entry Entry) bool {
+	record := entry.Record
+	return entry.Damage == nil && record.State == native.TransferOpen && record.Step == native.TransferStepAsk && !isOwn(record.Change, record)
 }
 
 func (a *everyone) give(ctx context.Context, s *oneOfAll) error {
@@ -365,7 +367,8 @@ func (a *everyone) readBack(ctx context.Context, s *oneOfAll, paths map[string]P
 	}
 	changed, isChanged := paths[s.session]
 	record := s.entry.Record
-	isOpen := s.entry.Damage == nil && record.State == native.TransferOpen && (isOwn(record.Change, record) || record.Step != native.TransferStepAsk)
+	hasChanged := !hasChangedNothing(s.entry)
+	isOpen := s.entry.Damage == nil && record.State == native.TransferOpen && hasChanged
 	if s.path = changed; isOpen || !isChanged {
 		err := a.asks(ctx, requestsLast, func() (err error) {
 			s.path, err = a.Operator.Read(ctx, s.session)
@@ -378,6 +381,7 @@ func (a *everyone) readBack(ctx context.Context, s *oneOfAll, paths map[string]P
 	}
 	newest := s.path.newest()
 	switch ask := s.choice.ask; {
+	case s.choice.by == byNobody:
 	case ask != nil && ask.TransferID == "":
 		if s.path.Path != string(ask.To) {
 			s.left = fmt.Sprintf("the sign-in service says %s, and not %s", s.path.Path, ask.To)
@@ -385,10 +389,29 @@ func (a *everyone) readBack(ctx context.Context, s *oneOfAll, paths map[string]P
 	case newest == nil || s.path.Path == PathUnknown || isOldPath(s.path.Path) != (newest.Side == native.SideLegacy) || ask != nil && newest.Place < ask.Place:
 		s.left = fmt.Sprintf("the sign-in service says %s and names %s", s.path.Path, changeWords(newest))
 	}
-	if isOpen && s.left == "" {
+	switch {
+	case s.left != "":
+	case isOpen:
 		s.left = a.renew(ctx, record, s)
+	case !hasChanged && isOldPath(s.path.Path) != (record.To == native.SideLegacy):
+		s.left = a.giveUp(ctx, record, s)
 	}
 	return ctx.Err()
+}
+
+func (a *everyone) giveUp(ctx context.Context, record native.Transfer, s *oneOfAll) (left string) {
+	record.Run = a.id
+	if record.To == native.SideLegacy {
+		record = closed(record)
+	} else {
+		record.Request = nil
+		record = atStep(record, native.TransferStepOldSide, a.Clock.Now())
+	}
+	if err := a.writes(ctx, record, s.entry.Revision); err != nil {
+		return fmt.Sprintf("its open move, which had changed nothing, is not given up (%v)", err)
+	}
+	a.runOf(s.session).say("given up", "move "+record.TransferID+", which had changed nothing")
+	return ""
 }
 
 func (a *everyone) renew(ctx context.Context, record native.Transfer, s *oneOfAll) (left string) {
@@ -422,15 +445,27 @@ func (a *everyone) writes(ctx context.Context, record native.Transfer, revision 
 	return err
 }
 
-func (a *everyone) setAside(ctx context.Context, session string) string {
-	entry, err := a.Records.Read(ctx, session)
-	if err == nil && (entry.Damage != nil || entry.Record.State != native.TransferUnknown) {
-		err = a.writes(ctx, native.Transfer{State: native.TransferUnknown, SessionID: session}, entry.Revision)
+type asideOne struct {
+	session  string
+	unmarked error
+}
+
+func (a *everyone) setAside(ctx context.Context) []asideOne {
+	aside := make([]asideOne, len(a.Without))
+	for i, session := range a.Without {
+		aside[i].session = session
+		if a.Check {
+			continue
+		}
+		aside[i].unmarked = a.runOf(session).firstRead(ctx, "the records", func() error {
+			entry, err := a.Records.Read(ctx, session)
+			if err != nil || entry.Damage == nil && entry.Record.State == native.TransferUnknown {
+				return err
+			}
+			return a.writes(ctx, native.Transfer{State: native.TransferUnknown, SessionID: session}, entry.Revision)
+		}, isRecordFault)
 	}
-	if err != nil {
-		return fmt.Sprintf("%s (its record could not be written: %v)", session, err)
-	}
-	return session
+	return aside
 }
 
 func (a *everyone) repairRecords(ctx context.Context) Result {
@@ -441,23 +476,25 @@ func (a *everyone) repairRecords(ctx context.Context) Result {
 	if err != nil {
 		return a.endsAt(ctx, err)
 	}
+	aside := a.setAside(ctx)
 	broken := a.those(func(s *oneOfAll) bool {
 		verdict, against := judge(s.session, s.path, s.entry, s.last)
-		return s.unread != nil || against != nil || verdict != isInOrder
+		return s.unread != nil || against != nil || verdict != isInOrder || isOwing(s.entry.Record, a.Clock.Now())
 	})
 	a.say("read", fmt.Sprintf("%d sessions, and the records of %d are not in order", len(a.sessions), len(broken)))
 	running, stop := context.WithCancel(ctx)
 	defer stop()
 	slots := make(chan struct{}, signInsAtOnce)
-	unlimited := a.Mover
+	a.Operator = &limitedOperator{a.Operator, slots}
+	asks := a.Mover
+	asks.SignIn = &limitedSignIn{a.SignIn, slots, func() {}}
 	a.SignIn = &limitedSignIn{a.SignIn, slots, func() {
-		if isRestoring, _ := unlimited.readsTheMode(running); isRestoring {
+		if isRestoring, _ := asks.readsTheMode(running); isRestoring {
 			stop()
 		}
 	}}
-	a.Operator = &limitedOperator{a.Operator, slots}
 	_ = sideBySide(running, repairsAtOnce, broken, a.repairOne)
-	return a.repairedAll(broken)
+	return a.repairedAll(broken, aside)
 }
 
 func (a *everyone) repairOne(ctx context.Context, s *oneOfAll) error {

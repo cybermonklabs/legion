@@ -83,6 +83,7 @@ func TestEachSessionGetsThePathOfItsLineAfterARestore(t *testing.T) {
 		"a damaged record alone":            {entry: Entry{Revision: 1, Damage: errOtherSession}, by: byNobody},
 
 		"the old path has ended: the record leads there":            {entry: recordedAt(4, legacy, ofRecord), ended: true, by: byOperator},
+		"the old path has ended: an unknown path led there":         {path: storedAt(PathUnknown, 4, legacy, stored), entry: recordedAt(3, toNative, ofRecord), ended: true, by: byOperator},
 		"the old path has ended: the log leads there":               {entry: recordedAt(3, toNative, ofRecord), last: endedByMove(4), ended: true, by: byOperator},
 		"the old path has ended: the stored change leads there too": {path: storedAt("legacy", 4, legacy, stored), entry: recordedAt(4, legacy, stored), ended: true, by: byOperator},
 		"the old path has ended: a later change is stored":          {path: storedAt("native", 5, toNative, stored), entry: recordedAt(4, legacy, ofRecord), ended: true, by: bySignIn},
@@ -109,7 +110,7 @@ func TestTheIDOfAChangeFromTheLogNamesItsSessionNumberAndPath(t *testing.T) {
 		}
 		seen[id] = true
 	}
-	if first, again := changeOfLog("ses_1", 2, native.SideNative), changeOfLog("ses_1", 2, native.SideNative); first != again {
-		t.Error("the same change gets another id")
+	if got, want := changeOfLog("ses_1", 2, native.SideNative), "50117f8fbe25ba5010a555c7d614fecd"; got != want {
+		t.Errorf("the change has the id %s, and every version of the command has to give it %s", got, want)
 	}
 }

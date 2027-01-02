@@ -37,6 +37,7 @@ type stack struct {
 	onRestore   func(count int)
 	onRead      func()
 	busy, most  atomic.Int64
+	answersTake time.Duration
 	ids         int
 }
 
@@ -179,7 +180,10 @@ func (n stackNewSide) MoveEnd(ctx context.Context, id string, request native.Mov
 type stackSignIn struct{ *stack }
 
 func (s *stack) isAsked() func() {
-	s.most.Store(max(s.most.Load(), s.busy.Add(1)))
+	now := s.busy.Add(1)
+	for most := s.most.Load(); now > most && !s.most.CompareAndSwap(most, now); most = s.most.Load() {
+	}
+	time.Sleep(s.answersTake)
 	return func() { s.busy.Add(-1) }
 }
 
@@ -208,6 +212,7 @@ func (s stackSignIn) Change(ctx context.Context, id string, request sessionmove.
 type stackOperator struct{ *stack }
 
 func (o stackOperator) Read(_ context.Context, id string) (sessionmove.Path, error) {
+	defer o.isAsked()()
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if n := o.each[id]; n != nil && o.operatorErr == nil {
@@ -372,9 +377,9 @@ func TestEverySessionGetsItsPathAndNumberBack(t *testing.T) {
 
 	s.restoring = false
 	out = s.repairs(context.Background(), sessionmove.RepairAll{})
-	requireText(t, "the run once sessions may sign in", out.Text, "repaired: 3 records. Nothing is left.\n")
-	if out.Code != sessionmove.ExitDone || s.most.Load() > 2 {
-		t.Errorf("it ended with %d, and had %d requests to the sign-in service under way at a time:\n%s", out.Code, s.most.Load(), out.progress)
+	requireText(t, "the run once sessions may sign in", out.Text, "repaired: 3 records, and 1 agent is told of a gap. Nothing is left.\n")
+	if out.Code != sessionmove.ExitDone {
+		t.Errorf("it ended with %d:\n%s", out.Code, out.progress)
 	}
 	s.requireServed(map[string]string{
 		"ses_by_record": "native closed 1", "ses_back_by_record": "legacy closed 2", "ses_by_log": "legacy closed 2",
@@ -431,7 +436,8 @@ Use the newest version of this command, recover the store or the log, or set a s
 	}
 	s.restoring = false
 	out = s.repairs(context.Background(), aside)
-	requireText(t, "the last run", out.Text, "repaired: 3 records. Nothing is left.\n"+lines+"  set aside ses_lost"+ends)
+	requireText(t, "the last run", out.Text, "repaired: 3 records, and 1 agent is told of a gap. Nothing is left.\n"+lines+
+		"  set aside ses_lost (its record could not be written: the store lists the record and does not return it)"+ends)
 	if out.Code != sessionmove.ExitDone {
 		t.Errorf("the last run ended with %d", out.Code)
 	}
@@ -545,20 +551,267 @@ func TestARestoreOfTheRecordsRepairsEachAndSetsNoPath(t *testing.T) {
 	s.requireServed(map[string]string{"ses_on_native": "native closed 1", "ses_back": "legacy closed 2", "ses_never": "legacy closed 0"})
 }
 
+func TestARunForAllHasTwoRequestsToTheSignInServiceAtATime(t *testing.T) {
+	t.Parallel()
+	each := map[string]*nativeSide{}
+	for i := range 6 {
+		each[fmt.Sprintf("ses_%d", i)] = damaged(onNative)(t)
+	}
+	s := newStack(t, each)
+	s.answersTake = 2 * time.Millisecond
+	if out := s.repairs(context.Background(), sessionmove.RepairAll{}); out.Code != sessionmove.ExitDone || s.most.Load() != 2 {
+		t.Errorf("it ended with %d, and had %d requests under way at a time:\n%s", out.Code, s.most.Load(), out.Text)
+	}
+}
+
+func TestAnOpenMoveThatChangedNothingIsGivenUpForThePathThatStands(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		side     func(testing.TB) *nativeSide
+		path     native.Side
+		oldEnded bool
+		mostly   string
+	}{
+		"to native, and the old path has ended":  {openMove, native.SideNative, true, "  ses_open: its mail on legacy does not come along. Tell its agent that messages may be missing\n"},
+		"to native, and the old path still runs": {openMove, native.SideLegacy, false, ""},
+		"to legacy":                              {openWayBack, native.SideLegacy, false, ""},
+	} {
+		for _, restored := range []bool{true, false} {
+			n := tc.side(t)
+			n.entries = nil
+			s := newStack(t, map[string]*nativeSide{"ses_open": n})
+			all := sessionmove.RepairAll{OldPathEnded: tc.oldEnded}
+			if restored {
+				s.restored()
+				out := s.repairs(context.Background(), all)
+				requireText(t, name, out.Text, "set and read back: 0 of 0. None left.\n"+noneLeft)
+				s.restoring = false
+			}
+			n.Path, n.Link = string(tc.path), n.NewLink()
+			out := s.repairs(context.Background(), all)
+			requireText(t, name, out.Text, "repaired: 1 record. Nothing is left.\n"+tc.mostly)
+			if out.Code != sessionmove.ExitDone {
+				t.Errorf("%s: it ended with %d", name, out.Code)
+			}
+			s.requireServed(map[string]string{"ses_open": string(tc.path) + " closed 0"})
+			out = s.repairs(context.Background(), all)
+			requireText(t, name+", again", out.Text, "repaired: 0 records. Nothing is left.\n")
+		}
+	}
+}
+
+func TestARunForAllNamesTheAgentWhoseLetterMayNeverHaveBeenSent(t *testing.T) {
+	t.Parallel()
+	each := map[string]*nativeSide{}
+	for id, told := range map[string]uint64{"ses_told": 2, "ses_untold": 0} {
+		each[id] = damaged(neverMoved, func(n *nativeSide) { n.stay, n.told = 2, sessionmove.Told{Stay: told} })(t)
+	}
+	out := newStack(t, each).repairs(context.Background(), sessionmove.RepairAll{})
+	requireText(t, "the run", out.Text, "repaired: 2 records. Nothing is left.\n  ses_untold: a letter about its way back may never have been sent. Tell its agent that messages may be missing\n")
+}
+
+func TestARunForAllSettlesWhatAWayBackStillOwes(t *testing.T) {
+	t.Parallel()
+	owing := func() (*nativeSide, *stack) {
+		n := closedBack(t)
+		record := n.record()
+		record.Change.Start.Back = &native.TransferBack{EndOwed: &native.TransferEndOwed{Stay: 1, LogID: logID, LogSeq: n.last().Seq}}
+		n.store(record)
+		return n, newStack(t, map[string]*nativeSide{"ses_owes": n})
+	}
+	const owed = "  owed: the end of its list on native. Run the same command again.\n"
+	n, s := owing()
+	raw := string(n.raw)
+	out := s.repairs(context.Background(), sessionmove.RepairAll{Check: true})
+	requireText(t, "the dry run", out.Text, "would repair: 1 record. Nothing was written.\n  ses_owes would repair: legacy serves ses_owes after 480, change 2. Nothing was written.\n  "+owed)
+	if out.Code != sessionmove.ExitDone || string(n.raw) != raw {
+		t.Errorf("the dry run ended with %d, and the record is %s", out.Code, n.raw)
+	}
+	out = s.repairs(context.Background(), sessionmove.RepairAll{})
+	requireText(t, "the run", out.Text, "repaired: 1 record. Nothing is left.\n")
+	if out.Code != sessionmove.ExitDone || n.record().Change.Start.Back != nil {
+		t.Errorf("the run ended with %d, and the record is %s", out.Code, n.raw)
+	}
+	out = s.repairs(context.Background(), sessionmove.RepairAll{})
+	requireText(t, "the run again", out.Text, "repaired: 0 records. Nothing is left.\n")
+
+	n, s = owing()
+	n.answers = func(native.MoveEndRequest) (native.MoveEndResult, error) {
+		return native.MoveEndResult{}, &sessionmove.MoveEndRefused{Code: native.SessionCallRefusalBadRequest}
+	}
+	out = s.repairs(context.Background(), sessionmove.RepairAll{})
+	requireText(t, "a run that the read service refuses", out.Text, "repaired: 0 records. Left: 1. Run the same command again.\n  left ses_owes: repaired: legacy serves ses_owes after 480, change 2\n  "+owed)
+	if out.Code != sessionmove.ExitOpen {
+		t.Errorf("it ended with %d", out.Code)
+	}
+}
+
+func TestARunForAllThatIsStoppedNamesEachSessionThatItDidNotBegin(t *testing.T) {
+	t.Parallel()
+	const many = 300
+	for _, check := range []bool{true, false} {
+		each := map[string]*nativeSide{}
+		for i := range many {
+			each[fmt.Sprintf("ses_%03d", i)] = damaged(begunOnNative)(t)
+		}
+		s := newStack(t, each)
+		ctx, stop := context.WithCancel(context.Background())
+		var reads atomic.Int64
+		s.onRead = func() {
+			if reads.Add(1) == 2 {
+				stop()
+			}
+		}
+		out := s.repairs(ctx, sessionmove.RepairAll{Check: check})
+		stop()
+		left, begins := strings.Count(out.Text, "  left ses_"), "repaired: %d records. Left: %d. Run the same command again.\n"
+		if check {
+			begins = "would repair: %d records. Nothing was written. Left: %d. Run the same command again.\n"
+		}
+		if out.Code != sessionmove.ExitOpen || !strings.HasPrefix(out.Text, fmt.Sprintf(begins, many-left, left)) || !strings.Contains(out.Text, ": not begun\n") {
+			t.Errorf("with the dry run %t it ended with %d, names %d sessions as left, and begins\n%.300s", check, out.Code, left, out.Text)
+		}
+	}
+}
+
+func TestASessionSetAsideIsLeftUntilItsRecordSaysSo(t *testing.T) {
+	t.Parallel()
+	n := onNative(t)
+	s := newStack(t, map[string]*nativeSide{"ses_aside": n})
+	s.restored()
+	aside := sessionmove.RepairAll{Without: []string{"ses_aside"}}
+	const ends = ". End its agent, and give the agent a new session\n"
+	n.unreadable = errDown
+	out := s.repairs(context.Background(), aside)
+	requireText(t, "a run whose store is silent", out.Text, "set and read back: 0 of 0. Left: 1. Run the same command again.\n  left ses_aside: its record does not say unknown yet (no answer)\n")
+	if waited := s.clock.Now().Sub(morning); waited < 3*time.Minute {
+		t.Errorf("it gave up after %s", waited)
+	}
+	s.clock.asleep = func() { n.unreadable = nil }
+	out = s.repairs(context.Background(), aside)
+	requireText(t, "a run whose store answers again", out.Text, "set and read back: 0 of 0. None left.\n  set aside ses_aside"+ends+noneLeft)
+	if n.record().State != native.TransferUnknown {
+		t.Errorf("the record is %s", n.raw)
+	}
+
+	s.restoring = false
+	n.store(native.Transfer{State: native.TransferClosed, SessionID: session, TransferID: otherMove, To: native.SideLegacy, OpenedAt: morning, Run: otherMove, Log: n.world.log})
+	raw := string(n.raw)
+	out = s.repairs(context.Background(), sessionmove.RepairAll{Without: aside.Without, Check: true})
+	if string(n.raw) != raw || out.Code != sessionmove.ExitDone {
+		t.Errorf("the dry run ended with %d and wrote %s", out.Code, n.raw)
+	}
+	n.unreadable = errDown
+	out = s.repairs(context.Background(), aside)
+	requireText(t, "the last run, whose store is silent", out.Text, "repaired: 0 records. Left: 1. Run the same command again.\n  left ses_aside: its record does not say unknown yet (no answer)\n")
+	n.unreadable = nil
+	out = s.repairs(context.Background(), aside)
+	requireText(t, "the last run", out.Text, "repaired: 0 records. Nothing is left.\n  set aside ses_aside"+ends)
+	if n.record().State != native.TransferUnknown {
+		t.Errorf("the record is %s", n.raw)
+	}
+}
+
 func TestARunThatRepairsStopsOnceNobodyMaySignIn(t *testing.T) {
 	t.Parallel()
-	n := damaged(onNative)(t)
-	s := newStack(t, map[string]*nativeSide{"ses_on_native": n})
-	reads := 0
+	each := map[string]*nativeSide{}
+	for i := range 6 {
+		each[fmt.Sprintf("ses_%d", i)] = damaged(onNative)(t)
+	}
+	s := newStack(t, each)
+	s.answersTake = 2 * time.Millisecond
+	var reads atomic.Int64
 	s.onRead = func() {
-		if reads++; reads == 2 {
+		if reads.Add(1) == 2 {
+			s.mu.Lock()
+			defer s.mu.Unlock()
 			s.restoring = true
 		}
 	}
-	raw := string(n.raw)
 	out := s.repairs(context.Background(), sessionmove.RepairAll{})
-	if out.Code != sessionmove.ExitOpen || string(n.raw) != raw || !strings.HasPrefix(out.Text, "repaired: 0 records. Left: 1. Run the same command again.\n") {
-		t.Errorf("it ended with %d and\n%s%s", out.Code, out.progress, out.Text)
+	if out.Code != sessionmove.ExitOpen || s.most.Load() > 2 || !strings.HasPrefix(out.Text, "repaired: 0 records. Left: 6. Run the same command again.\n") {
+		t.Errorf("it ended with %d, had %d requests under way at a time, and said\n%s%s", out.Code, s.most.Load(), out.progress, out.Text)
+	}
+	for id, n := range each {
+		if string(n.raw) != "{" {
+			t.Errorf("the record of %s is %s", id, n.raw)
+		}
+	}
+}
+
+func TestAMoveThatHadChangedNothingIsGivenUpAfterARestore(t *testing.T) {
+	t.Parallel()
+	stoppedWayBack := func(t testing.TB) *nativeSide {
+		n := onNative(t)
+		n.on(n.step(native.TransferStepAsk), func() { panic(died{}) })
+		n.goBack()
+		return n
+	}
+	for name, tc := range map[string]struct {
+		side    func(testing.TB) *nativeSide
+		path    native.Side
+		changes int
+		named   int
+		left    string
+	}{
+		"to native":                      {side: openMove, path: native.SideLegacy, left: "repaired: 1 record. Nothing is left.\n"},
+		"to legacy":                      {side: stoppedWayBack, path: native.SideNative, changes: 1, named: 1, left: "repaired: 0 records. Nothing is left.\n"},
+		"to legacy, and began on native": {side: openWayBack, path: native.SideNative, named: 1, left: "repaired: 0 records. Nothing is left.\n"},
+	} {
+		for _, empty := range []bool{true, false} {
+			what := fmt.Sprintf("%s, an empty database %t", name, empty)
+			n := tc.side(t)
+			asked, id := n.Requests, n.record().TransferID
+			s := newStack(t, map[string]*nativeSide{"ses_open": n})
+			if empty {
+				s.restored()
+			}
+			s.restoring = true
+			check := s.repairs(context.Background(), sessionmove.RepairAll{Check: true})
+			if !strings.Contains(check.Text, "\n     1 with an open move that had changed nothing, which is given up\n") {
+				t.Errorf("%s: the dry run said\n%s", what, check.Text)
+			}
+
+			n.world.before("write the record at "+string(n.givenUpAt()), func() { n.revision++ })
+			out := s.repairs(context.Background(), sessionmove.RepairAll{})
+			if want := fmt.Sprintf("set and read back: 0 of %d. Left: 1. Run the same command again.\n  left ses_open: its open move, which had changed nothing, is not given up (", tc.named); !strings.HasPrefix(out.Text, want) {
+				t.Errorf("%s: beside another writer the run said\n%s", what, out.Text)
+			}
+			out = s.repairs(context.Background(), sessionmove.RepairAll{})
+			requireText(t, what, out.Text, fmt.Sprintf("set and read back: %d of %[1]d. None left.\n", tc.named)+noneLeft)
+			if want := "ses_open TIME given up move " + id + ", which had changed nothing\n"; !strings.Contains(withoutTimes(out.progress), want) {
+				t.Errorf("%s: the run said\n%s", what, out.progress)
+			}
+
+			s.restoring = false
+			if n.Path == sessionmove.PathNone {
+				n.Path, n.Link = string(tc.path), n.NewLink()
+			}
+			out = s.repairs(context.Background(), sessionmove.RepairAll{})
+			requireText(t, what, out.Text, tc.left)
+			if record := n.record(); record.State != native.TransferClosed || n.Path != string(tc.path) || len(n.Changes) != tc.changes || n.Requests != asked+len(s.restores) || record.Kept != (tc.path == native.SideLegacy) {
+				t.Errorf("%s: the path is %s after %d changes and %d requests, %d of them restores, and the record\n%s", what, n.Path, len(n.Changes), n.Requests-asked, len(s.restores), n.raw)
+			}
+		}
+	}
+}
+
+func (n *nativeSide) givenUpAt() native.TransferStep {
+	if n.record().To == native.SideNative {
+		return native.TransferStepOldSide
+	}
+	return ""
+}
+
+func TestALimitThatDoesNotEndLeavesTheSession(t *testing.T) {
+	t.Parallel()
+	s := newStack(t, map[string]*nativeSide{"ses_by_record": onNative(t)})
+	s.restored()
+	s.silent["ses_by_record"] = &sessionmove.Unanswered{Code: "RATE_LIMITED", Again: time.Second, Err: errors.New("it answered RATE_LIMITED")}
+	out := s.repairs(context.Background(), sessionmove.RepairAll{})
+	requireText(t, "the run", out.Text, "set and read back: 0 of 1. Left: 1. Run the same command again.\n  left ses_by_record: no answer (it answered RATE_LIMITED)\n")
+	if waited := s.clock.Now().Sub(morning); waited < 3*time.Minute || waited > 4*time.Minute {
+		t.Errorf("it gave up after %s", waited)
 	}
 }
 

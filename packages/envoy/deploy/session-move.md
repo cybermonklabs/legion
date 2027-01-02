@@ -287,18 +287,22 @@ Its result has the same lines as the one of a move.
 | --- | --- | --- |
 | 0 | `in order` | Nothing: the record is good, and nothing was written. |
 | 0 | `would repair` | The answer of a dry run. Run the command without `--check`. |
-| 0 | `repaired` | Nothing, unless the line about a letter stands below it. |
+| 0 | `repaired` | Nothing, unless a line below it tells you to tell the agent. |
 | 1 | `would repair`, with `It would stay open for a person` | Act on the reasons below it first, such as with `--served-roles`. |
 | 1 | `refused` | Act on the reason below it. Nothing was written. |
 | 75 | `still open`, `stopped`, `not known`, `taken over` | As [for a move](#how-it-ends), with the repair as the same command. |
 
-One line asks you for an act:
+Two lines ask you for an act:
 
 ```text
 a letter about its way back may never have been sent. Tell its agent that messages may be missing
+its mail on legacy does not come along. Tell its agent that messages may be missing
 ```
 
-The session came back to the old path before, and nobody can tell whether its agent heard what stayed behind.
+With the first, the session came back to the old path before, and nobody can tell whether its agent heard what stayed behind.
+With the second, the session got the native path without a move while the old one could still have unread mail for it.
+The same line comes with the label `tell` while the command runs, before it writes anything.
+So keep the output of a run that ended early: once the record is good, the same command says `in order` and no longer names the line.
 Send the agent a direct message that messages may be missing, with the time of its way back if you know it.
 
 A way back that no store names any more can also be lost for a session that the native path serves now.
@@ -338,6 +342,8 @@ It takes them from the records and from the lists in the log.
      --operator-token-file /run/operator/token
    ```
 
+   Add `--old-path-ended` to this and each later run where the stack has ended the listener's path.
+
 3. Run the same command without `--check`, until it says `None left.`
    It ends with 75 each time, also then, since the records still wait.
    It writes the new links into the open records too.
@@ -345,9 +351,13 @@ It takes them from the records and from the lists in the log.
    It reads every record and every list before it sets the first path.
    Where it cannot read one, it sets none and names the session: a wrong path could lose mail.
 
+   It gives up each open move that had not asked for a change yet, and says so with the label `given up`.
+   Such a session stays on the path that it had, so start the move again later if you still want it.
+
 4. Let sessions sign in again one minute after the last request, with the offer of `native` taken back.
    If Dispatch's database came back older too, the hub's page says what comes before that.
-   Set `BROKER_NATS_SESSION_PROFILES` to `legacy` on every pod of the sign-in service.
+   Where the stack has ended the old path, nothing serves `legacy`, so the offer stays: set `BROKER_NATS_SESSION_PROFILES` to `legacy,native`, leave the other two settings as before the loss, and go on with step 5.
+   Else set `BROKER_NATS_SESSION_PROFILES` to `legacy` on every pod of the sign-in service.
    In the same step take out `BROKER_NATS_NATIVE_SESSIONS`, and `BROKER_NATS_NEW_SESSION_PATH`, which is then `legacy`.
    A session that has its path back on `native` stays there.
    Each session without a path starts on the old one.
@@ -356,9 +366,10 @@ It takes them from the records and from the lists in the log.
 
 5. Run the same command once more.
    It sees that sessions may sign in, and repairs each record that needs it.
+   It also settles what a way back still owes.
    Then it says `Nothing is left.`
 
-6. After the 72 hours `native` may come back for every session and for new ones.
+6. Where the offer was taken back, `native` may come back after the 72 hours for every session and for new ones.
    From then on the hub refuses each agent that signs in through an actor's token and has the old path stored (`not_moved`).
    Move each such agent to the native path.
 
@@ -366,12 +377,13 @@ Without a restore, the command does only step 5, for example after a recovery of
 
 | The line | What to do |
 | --- | --- |
-| `left <session>: no answer …` | Run the same command again. |
+| `left <session>: no answer …`, `left <session>: not begun` | Run the same command again. |
+| `left <session>: its record does not say unknown yet …` | The store did not take the write for a session that you set aside. Run the same command again. |
 | `left <session>: old_path_ended …` | [Set the session aside](#setting-a-session-aside). |
 | `left <session>: …`, after sessions may sign in | The text is what the repair of this session alone says. Act on it as [above](#repairing-a-record). |
 | `sign_in_unclear` | The pods of the sign-in service do not agree, or the two tokens are wrong. Give each pod the same mode, and run the command again. |
 | `invalid` | At least one pod of the sign-in service is not in the mode after a restore. Give it the setting, and run the command again. |
-| `<session>: a letter about its way back …` | Tell this agent that messages may be missing, as [above](#repairing-a-record). |
+| `<session>: a letter about its way back …`, `<session>: its mail on legacy …` | Tell this agent that messages may be missing, as [above](#repairing-a-record). |
 
 ### Setting a session aside
 

@@ -103,6 +103,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/mailrules",
         "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",

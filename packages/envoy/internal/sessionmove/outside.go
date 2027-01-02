@@ -166,7 +166,7 @@ const rateLimited = "RATE_LIMITED"
 
 // Unanswered is a request that has no answer yet: the same one may be sent again, after Again where
 // the service gave a time. Closed says that the service answered and takes no request for now, and Code is the word
-// that it answered with, "" where it gave no answer.
+// that it answered with, or http_ and the status where its answer held none, and "" where it gave no answer.
 type Unanswered struct {
 	Code   string
 	Closed bool

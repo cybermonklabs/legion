@@ -583,13 +583,17 @@ The six share one module, which pins their dependency versions, and one image; t
   Before it writes a new record it lets the operator give the path a new link, so no request of an earlier run can take effect any more, and that run's writes name a revision that is gone.
   Where the side that the path names already holds the session's place, the new record is closed at once.
   Else it opens the change that the sign-in service stores, and goes on by the steps of a move, but never turns back: where a move would, it stays open and names the reason.
+  Where the lost record was one of a way back, the command writes the new one only once the native logins have ended and the place is read: a record has room for a loss only from that step on, and a run that stops earlier leaves the record lost, so the next one still knows that the agent has to hear of it.
+  A move that waits for its change is given up where the sign-in service names no change and the path is the side that the move goes to, since that service refuses the request for ever.
   A server that does not answer ends the repair before its first write, since silence is no sign that a store holds nothing.
 
 - After the loss of the database that holds the paths, `envoy-admin session repair --all` gives each moved session its path and its number back.
   The sign-in service then stands in the mode after a restore (`BROKER_NATS_SESSION_PROFILES=restore`), in which it lets no session in and takes the operator's requests.
   The command reads every record of moves and every list before its first request, and goes by the later of the two numbers.
+  In the same run it gives up each open move that had changed nothing: the request of such a move can still name a good link, and a later run would carry the move out.
   It sends nothing while one of them cannot be read, unless the operator sets that session aside by name, since a wrong path would part a session from its unread mail.
   It repairs records only once sessions may sign in again, each as a repair of that session alone, so one damaged session keeps none of the others out.
+  It says that nothing is left only once no way back still owes anything and the record of each session that was set aside says `unknown`.
 
 - The native client (`nativeclient`) is a library: a Go program that contains it takes part in Envoy as an agent's session does, holds roles and gets their mail and the session's own.
   Its fault runs are a file of `packages/contracts` (`fixtures/envoy-native/role-mail-runs.json`), so a library in another language can be held to the same rules.
@@ -5620,10 +5624,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A listener serves a session only while the record of its moves permits it (`internal/sessionpath`), and it asks the bucket's leader before each act that makes or starts something: a registration, a repair, a relay's restart and a new socket.
   A heartbeat that changes nothing, an open socket and the relays' loop go by what the listener last read, which a look at all records every 20 seconds keeps up to date: a read for each would hold up every session.
   Two paths that serve one session deliver each message twice, so the record comes before what the session's token says of its path, and no answer about a token that permits the old side is kept for a later act.
+  One token comes before the record: once the session has come back, a token that names the native path with the number of that same change stops the old side, since the stored path of a session that rests for long enough ends, and the session can then begin anew on the new side.
   What is kept, until the record changes and for at most 24 hours, is that a token named another path, since a repair and a relay have no token to ask by.
   The listener that hears this word need not be the one that delivers, so it marks the session's registration entry (`session.SessionEntry.ElsewhereAdmission`), which every listener watches, and each of them then stops serving the session.
   A listener whose last look at the records failed cannot tell whether a record says otherwise, so it stops at its next complete look.
-  The mark also outlasts a record that the listener reads and that names no change, since such a record says nothing of the path.
+  The mark also outlasts a record that the listener reads and that names no change or the way back, since the one says nothing of the path and the other is no newer than the program's word.
   The mark names the registration that it follows and counts for that one alone, so the next registration that a listener accepts ends it everywhere, also where an older build copies the field into the new entry.
   Without an answer the listener keeps what stands for the session, makes nothing new, and tells the program to try again: an outage of the records stops no delivery that runs.
   A side that is not the old one stays so until another answer is known, since the outage would else start what the listener has stopped.

@@ -100,6 +100,18 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 		if last, err = side.LastEntry(testwait.Context(t), moved); last != nil || !errors.Is(err, sessionmove.ErrBadList) {
 			t.Errorf("a last entry that is no list gave %+v, %v", last, err)
 		}
+		const broken = "ses_broken_header"
+		testnats.PublishHeaderBlock(t, s.URL, "", native.SessionListPrefix+broken, []byte(brokenHeader), []byte("{}"))
+		testwait.Until(t, "the store to hold the entry", func() (struct{}, bool) {
+			entries, err = side.Entries(testwait.Context(t), broken)
+			return struct{}{}, err != nil
+		})
+		if !errors.Is(err, sessionmove.ErrBadList) {
+			t.Errorf("an entry with a broken header gave %+v, %v", entries, err)
+		}
+		if last, err = side.LastEntry(testwait.Context(t), broken); last != nil || !errors.Is(err, sessionmove.ErrBadList) {
+			t.Errorf("a last entry with a broken header gave %+v, %v", last, err)
+		}
 	})
 	t.Run("how far fan-out has read", func(t *testing.T) {
 		t.Parallel()

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -73,6 +74,7 @@ type world struct {
 	topics            []string
 	lanes             map[string]sessionmove.Lane
 	placeErr, listErr error
+	lookErr           error
 	changing          bool
 	misses            int
 	permitted         time.Time
@@ -125,6 +127,10 @@ func (w *world) newID() string {
 	w.idsHanded++
 	return fmt.Sprintf("%032x", w.idsHanded)
 }
+
+var timeOfDay = regexp.MustCompile(`\d\d:\d\d:\d\dZ`)
+
+func withoutTimes(progress string) string { return timeOfDay.ReplaceAllString(progress, "TIME") }
 
 func (w *world) before(name string, do func()) {
 	if w.befores == nil {
@@ -333,8 +339,8 @@ func (o oldSide) Look(_ context.Context, _ string) (state sessionmove.OldState, 
 			state.Lost = native.FloorUnknownConsumerMissing
 		}
 	})
-	if lost != nil {
-		return sessionmove.OldState{}, lost
+	if err = cmp.Or(lost, o.lookErr); err != nil {
+		return sessionmove.OldState{}, err
 	}
 	return state, nil
 }

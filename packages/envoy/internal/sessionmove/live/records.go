@@ -38,6 +38,10 @@ func (r records) Read(ctx context.Context, sessionID string) (sessionmove.Entry,
 	}
 	stored, err := bus.LastValue(ctx, r.hub.api(), recordStream, recordSubject+key, writer)
 	switch {
+	case errors.Is(err, bus.ErrBrokenHeader):
+		entry := sessionmove.ReadEntry(sessionID, stored.Data, stored.Seq)
+		entry.Record, entry.Damage = native.Transfer{}, err
+		return entry, nil
 	case err != nil:
 		return sessionmove.Entry{}, recordError(err)
 	case stored.Seq == 0 || stored.Marker:

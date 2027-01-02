@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/sessionmove"
 	"github.com/sjawhar/envoy/internal/sessionmove/live/livetest"
@@ -17,7 +18,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const operatorToken = "the-token-of-the-operator"
+const (
+	operatorToken = "the-token-of-the-operator"
+	letterOfALoss = "some messages can have been lost or left behind"
+)
 
 type movedSession struct {
 	*mover
@@ -78,7 +82,7 @@ func (m *movedSession) wentBack(t *testing.T, fanout livetest.NewSide) {
 	m.Put(t, native.TransfersBucket, record)
 	m.client = listenertest.StartStandIn(t, m.Admin, m.ID, listenertest.Done)
 	m.servedAgain(t)
-	m.hearsNext(t, "unread on native", "finished on native")
+	m.hearsNext(t, "unread on native")
 	m.awaitConfirmed(t, m.unread)
 }
 
@@ -125,11 +129,17 @@ func TestADamagedRecordIsRepaired(t *testing.T) {
 		m.mail(t, m.Follows, "waits for the repair")
 		m.isRefused(t, "before the repair")
 
-		m.actionKilledAtWrite(t, "repair", func(number int, _ native.Transfer) bool { return number == 2 }, true, "--operator-token-file", m.operator)
+		first := func(number int, _ native.Transfer) bool { return number == 1 }
+		m.actionKilledAtWrite(t, "repair", first, false, "--operator-token-file", m.operator)
+		if entry, err := m.Bucket(t, native.TransfersBucket).Get(m.ID); err != nil || string(entry.Value()) != livetest.Words {
+			t.Fatalf("the repair that was killed before its first write left the record %v, %v", entry, err)
+		}
+		m.isRefused(t, "after the repair that was killed before its first write")
+		m.actionKilledAtWrite(t, "repair", first, true, "--operator-token-file", m.operator)
 		run := m.startsRepair(t)
 		m.servedAgain(t)
-		run.repaired(t, fmt.Sprintf("repaired: legacy serves %s after %d, change 2\n  stays behind: its own unread mail since TIME, as far as it is on topics that it no longer follows\n", m.ID, m.finished))
-		m.hearsNext(t, "waits for the repair", "finished on native")
+		run.repaired(t, fmt.Sprintf("repaired: legacy serves %s after %d, change 2\n  messages may be missing since TIME or earlier, and the agent is told\n  stays behind: its own unread mail since TIME, as far as it is on topics that it no longer follows\n", m.ID, m.finished))
+		m.hearsNext(t, letterOfALoss, "unread on native", "waits for the repair")
 
 		record, revision := m.record(t)
 		if answer := m.comesLate(); answer.Code != http.StatusConflict || m.signedInPath() != string(native.SideLegacy) {
@@ -139,6 +149,7 @@ func TestADamagedRecordIsRepaired(t *testing.T) {
 			t.Errorf("the record is %+v at revision %d, and then %d", record, revision, now)
 		}
 		m.awaitConfirmed(t, m.mail(t, m.Follows, "after the repair"))
+		m.hearsNext(t, "after the repair")
 	})
 	t.Run("gone back, and its consumer stands", func(t *testing.T) {
 		t.Parallel()
@@ -151,9 +162,9 @@ func TestADamagedRecordIsRepaired(t *testing.T) {
 		}
 		m.startsRepair(t).repaired(t, "repaired: legacy serves "+m.ID+", change 2. It goes on where it was.\n  messages may be missing since TIME or earlier, and the agent is told\n")
 		m.servedAgain(t)
-		m.hearsNext(t, "some messages can have been lost or left behind", "on native")
+		m.hearsNext(t, letterOfALoss)
 		m.mail(t, m.Follows, "after the repair")
-		m.hearsNext(t, "after the repair", "on native")
+		m.hearsNext(t, "after the repair")
 		if now := m.consumer(t); now == nil || !now.Created.Equal(stood.Created) {
 			t.Errorf("the consumer was %+v and is %+v", stood, now)
 		}
@@ -167,6 +178,9 @@ func TestADamagedRecordIsRepaired(t *testing.T) {
 		start := record.Change.Start
 		if record.State != native.TransferClosed || record.Change.Side != native.SideNative || record.Change.Place != 1 || start.Source != native.StartSourceNewSide || start.Reason != "" || len(start.Lost) > 0 || start.Seq >= m.finished {
 			t.Errorf("the record is %+v, and its start %+v", record, start)
+		}
+		if !mailrules.MoveAccess(mailrules.MoveAccessFacts{State: string(record.State), LastCameBy: 1, RecordChange: record.Change.Place, OnNewPath: record.Change.Side == native.SideNative}).Serve {
+			t.Errorf("the read service does not serve a session with the record %+v", record)
 		}
 		m.hasTheListenerAsk(t)
 		if stands := m.consumer(t); stands != nil {

@@ -1372,7 +1372,10 @@ again:
 4. If Dispatch's database came back older too, keep `restore` until you have followed "After a restore of
    Dispatch's database" in `docs/site/src/content/docs/broker/operate.md`, and Dispatch has given out its
    list after its own comparison. Until then it gives a session the projects of its backup.
-   One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` to `legacy` on each of these
+   Where the stack has ended the old path, run the command of step 3 with `--old-path-ended`, and one minute
+   after the last request set `BROKER_NATS_SESSION_PROFILES` to `legacy,native` on each of these copies. Leave
+   the other two settings as before the loss, run the command once more, and leave out step 5.
+   Else, one minute after the last request, set `BROKER_NATS_SESSION_PROFILES` to `legacy` on each of these
    copies, and take out `BROKER_NATS_NATIVE_SESSIONS` and `BROKER_NATS_NEW_SESSION_PATH`, since neither
    goes without the offer. A session that is on `native` stays there. The programs ask every 30 seconds in
    that time and come back by themselves. Each session without a path gets `legacy` when it signs in, or

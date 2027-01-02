@@ -32,6 +32,8 @@ type repairing struct {
 	oldPathEnded bool
 	stands       bool
 	letter       bool
+	leavesMail   bool
+	untold       []native.TransferLoss
 }
 
 // Repair does one call for one session. It ends when one side serves the session again, when only a person can go on,
@@ -96,17 +98,19 @@ func (r *run) repairOnce(ctx context.Context) (end *Result, waited bool) {
 		r.waits(ctx, "the log", errLogReplaced, retry)
 		return nil, false
 	}
-	r.repair.letter = seen.letterMayBeOwed()
+	r.repair.letter, r.repair.leavesMail = seen.letterMayBeOwed(), seen.leavesMailOnLegacy()
 	r.say("found", fmt.Sprintf("the record %s. The sign-in service: %s", r.foundWords(entry), signInWords(path)))
-	if end := r.checkTheRight(ctx); end != nil {
+	r.repair.sayToTell(r.say)
+	if end := r.mayWrite(ctx); end != nil {
 		return end, false
 	}
 	record := seen.newRecord(r.NewID(), path.Link, r.Clock.Now())
+	r.repair.untold = seen.untold(record)
 	if r.Check {
 		result := r.wouldRepair(record, seen.old)
 		return &result, false
 	}
-	if record.State == native.TransferClosed && newest != nil && newest.Side == native.SideLegacy && !newest.Ended {
+	if (record.State == native.TransferClosed || r.repair.untold != nil) && newest != nil && newest.Side == native.SideLegacy && !newest.Ended {
 		r.tell("for the native logins to end, which takes up to 12 minutes")
 		r.pause(ctx, pollLogins)
 		return nil, true
@@ -123,7 +127,9 @@ func (r *run) repairOnce(ctx context.Context) (end *Result, waited bool) {
 		record.PathLink = cmp.Or(link, newest.Link)
 	}
 	r.revision = entry.Revision
-	if end := r.write(ctx, record); end != nil {
+	if r.repair.untold != nil {
+		r.hold(atStep(record, native.TransferStepRead, r.Clock.Now()), entry.Revision)
+	} else if end := r.write(ctx, record); end != nil {
 		return end, false
 	}
 	if record.State == native.TransferClosed {
@@ -140,7 +146,25 @@ func (r *run) goOnWith(ctx context.Context, entry Entry) Result {
 	if r.To = entry.Record.To; r.To == native.SideLegacy {
 		return (&back{run: r}).takeOver(ctx)
 	}
-	return r.takeOver(ctx)
+	result := r.takeOver(ctx)
+	if !r.Check || result.Code != ExitDone || !goesForward(entry.Record) {
+		return result
+	}
+	var old OldState
+	err := r.firstRead(ctx, "the old side", func() (err error) {
+		if old, err = r.lookFor(ctx, entry.Record); err == nil && !errors.Is(old.ListErr, ErrBadRow) {
+			err = old.ListErr
+		}
+		return err
+	}, func(err error) bool { return errors.Is(err, ErrDenied) })
+	if err != nil {
+		return Result{ExitRefused, result.Text + "Nobody can tell whether a role would hold it open:\n" + unreadReason("old_side_unread", "", "", err).line()}
+	}
+	return r.wouldGoOn(result.Text, old)
+}
+
+func goesForward(record native.Transfer) bool {
+	return !record.Delete && record.Step != native.TransferStepOldSide && (record.Request == nil || record.Request.To == native.SideNative)
 }
 
 func (r *run) goOnToEnd(ctx context.Context) Result {
@@ -153,6 +177,9 @@ func (r *run) goOnToEnd(ctx context.Context) Result {
 
 func (r *run) inOrder(ctx context.Context, path Path, entry Entry) Result {
 	r.To, r.record, r.revision = entry.Record.To, entry.Record, entry.Revision
+	if r.Check && isOwing(entry.Record, r.Clock.Now()) {
+		return r.wouldBe()
+	}
 	settled := Result{Code: ExitDone}
 	if change := entry.Record.Change; change != nil && change.Side == native.SideLegacy && change.Start != nil && !r.Check {
 		settled = (&back{run: r}).settle(ctx)
@@ -245,6 +272,9 @@ func (r *run) gather(ctx context.Context, path Path, entry Entry, entries ListEn
 	if err != nil {
 		why := unreadReason("stores_unread", nativeStores+" cannot be read: ", "", err)
 		return e, &why
+	}
+	if !r.OldSide.CanName(r.Session) {
+		return e, nil
 	}
 	err = r.firstRead(ctx, "the old side", func() (err error) {
 		if e.old, err = r.OldSide.Look(ctx, r.Session); err == nil && !errors.Is(e.old.ListErr, ErrBadRow) {
