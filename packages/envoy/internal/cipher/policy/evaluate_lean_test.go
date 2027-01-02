@@ -412,24 +412,30 @@ var (
 	evaluateFixedCases = 4000
 )
 
+// TestEvaluateAgreesOnFixedSeeds compares the two sides on every case genEvaluateCase makes of
+// the fixed seeds' byte strings, as it makes it and with withRequesterRules, and counts the
+// completed comparisons of each seed and form.
 func TestEvaluateAgreesOnFixedSeeds(t *testing.T) {
 	if !policyCopy.Available() {
 		t.Skip(skipNoPolicyModel)
 	}
 	seeds, cases := leanwire.FixedSeeds(t, evaluateFixedSeeds, evaluateFixedCases)
-	compared := 0
+	evaluated, restricted := map[uint64]int{}, map[uint64]int{}
 	for _, seed := range seeds {
 		for _, data := range leanwire.FixedInputs(seed, cases) {
 			c := genEvaluateCase(data)
 			policyCopy.Compare(t, evaluateProbes(c))
+			evaluated[seed]++
 			policyCopy.Compare(t, evaluateProbes(withRequesterRules(c, data)))
-			compared += 2
+			restricted[seed]++
 		}
 	}
-	if total := 2 * cases * len(seeds); compared == 0 || compared != total {
-		t.Fatalf("compared %d of %d generated cases", compared, total)
+	for _, seed := range seeds {
+		if cases == 0 || evaluated[seed] != cases || restricted[seed] != cases {
+			t.Fatalf("seed %d: compared %d Evaluate cases and %d with requester rules, want %d of each", seed, evaluated[seed], restricted[seed], cases)
+		}
 	}
-	t.Logf("compared %d cases from %d seeds", compared, len(seeds))
+	t.Logf("compared %d Evaluate cases and %d with requester rules from %d seeds", cases*len(seeds), cases*len(seeds), len(seeds))
 }
 
 func TestTheCopysSpacesAreUnicodeIsSpace(t *testing.T) {

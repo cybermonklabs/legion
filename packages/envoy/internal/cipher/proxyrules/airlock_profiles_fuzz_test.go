@@ -256,30 +256,53 @@ var (
 	fixedCases = 4000
 )
 
+// fixedGenerators is each comparison TestAirlockAgreesOnFixedSeeds makes of one byte string.
+var fixedGenerators = []struct {
+	name    string
+	compare func(t *testing.T, data []byte)
+}{
+	{"ordinary", func(t *testing.T, data []byte) { compare(t, genCase(data)) }},
+	{"exact routes", func(t *testing.T, data []byte) { compare(t, exactCase(genCase(data), data)) }},
+	{"profiles", func(t *testing.T, data []byte) { airlockCopy.Compare(t, profileProbes(genProfileCase(data))) }},
+	{"profile operations", func(t *testing.T, data []byte) {
+		airlockCopy.Compare(t, profileProbes(withProfileOperations(genProfileCase(data), data)))
+	}},
+	{"profile exact routes", func(t *testing.T, data []byte) {
+		airlockCopy.Compare(t, profileProbes(withExactRoutes(withProfileOperations(genProfileCase(data), data), data)))
+	}},
+}
+
+// wantFixedGenerators names the generators TestAirlockAgreesOnFixedSeeds must count in full, so
+// a generator dropped from fixedGenerators fails it.
+var wantFixedGenerators = []string{"ordinary", "exact routes", "profiles", "profile operations", "profile exact routes"}
+
 // TestAirlockAgreesOnFixedSeeds compares the two sides on every case FuzzAirlock's and
-// FuzzKindProfiles' generators make of the fixed seeds' byte strings, and fails when the
-// valid-UTF-8 filter left too few to mean anything.
+// FuzzKindProfiles' generators make of the fixed seeds' byte strings, and counts the completed
+// comparisons of each seed and generator.
 func TestAirlockAgreesOnFixedSeeds(t *testing.T) {
 	if !airlockCopy.Available() {
 		t.Skip(skipNoModel)
 	}
 	seeds, cases := leanwire.FixedSeeds(t, fixedSeeds, fixedCases)
-	compared := 0
+	counts := map[uint64]map[string]int{}
 	for _, seed := range seeds {
+		counts[seed] = map[string]int{}
 		for _, data := range leanwire.FixedInputs(seed, cases) {
-			c := genCase(data)
-			compare(t, c)
-			compare(t, exactCase(c, data))
-			p := genProfileCase(data)
-			airlockCopy.Compare(t, profileProbes(p))
-			p = withProfileOperations(p, data)
-			airlockCopy.Compare(t, profileProbes(p))
-			airlockCopy.Compare(t, profileProbes(withExactRoutes(p, data)))
-			compared += 5
+			for _, g := range fixedGenerators {
+				g.compare(t, data)
+				counts[seed][g.name]++
+			}
 		}
 	}
-	if total := 5 * cases * len(seeds); compared != total {
-		t.Fatalf("compared %d cases, want %d", compared, total)
+	total := 0
+	for _, name := range wantFixedGenerators {
+		for _, seed := range seeds {
+			if n := counts[seed][name]; cases == 0 || n != cases {
+				t.Fatalf("seed %d: the %s generator compared %d cases, want %d", seed, name, n, cases)
+			}
+			total += cases
+		}
+		t.Logf("%s: %d comparisons", name, cases*len(seeds))
 	}
-	t.Logf("compared %d cases from %d seeds", compared, len(seeds))
+	t.Logf("compared %d cases from %d seeds", total, len(seeds))
 }

@@ -162,9 +162,139 @@
       ],
       "faults": [
         {
+          "name": "go-any-port",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-any-port.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-backslash",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-backslash.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-carries-value",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-carries-value.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-cipher-repository-forwarded",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-cipher-repository-forwarded.patch",
+          "violates": "goAgrees"
+        },
+        {
           "name": "go-covers-starts-with",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-covers-starts-with.patch",
           "violates": "profilesAgree"
+        },
+        {
+          "name": "go-dot-segment",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-dot-segment.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-dot-segment-parameter",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-dot-segment-parameter.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-double-encoding",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-double-encoding.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-double-encoding-raw-literals",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-double-encoding-raw-literals.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-empty-segment",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-empty-segment.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-encoded-slash",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-encoded-slash.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-extra-header",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-extra-header.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-hostless-entry",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-hostless-entry.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-method-override",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-method-override.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-method-override-parameter",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-method-override-parameter.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-method-override-parameter-raw",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-method-override-parameter-raw.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-method-parameter-ampersand-only",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-method-parameter-ampersand-only.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-method-parameter-nul-kept",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-method-parameter-nul-kept.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-no-host-check",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-no-host-check.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-no-widen",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-no-widen.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-override-kind-allow-only",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-override-kind-allow-only.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-path-rules-ungated",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-path-rules-ungated.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-prefix-starts-with",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-prefix-starts-with.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "go-row-ignores-host",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-row-ignores-host.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "lean-all-headers",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/lean-all-headers.patch",
+          "violates": "swapHeader_of_not_allowed"
+        },
+        {
+          "name": "lean-carries-value",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/lean-carries-value.patch",
+          "violates": "check_ok"
+        },
+        {
+          "name": "lean-cipher-repository-forwarded",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/lean-cipher-repository-forwarded.patch",
+          "violates": "T1_structure"
         },
         {
           "name": "lean-covers-ignores-host",
@@ -175,6 +305,26 @@
           "name": "lean-covers-ignores-operation",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/lean-covers-ignores-operation.patch",
           "violates": "covers_body_sound"
+        },
+        {
+          "name": "lean-method-carries-value",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/lean-method-carries-value.patch",
+          "violates": "T1_structure"
+        },
+        {
+          "name": "lean-method-override-parameter",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/lean-method-override-parameter.patch",
+          "violates": "check_ok"
+        },
+        {
+          "name": "lean-no-widen",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/lean-no-widen.patch",
+          "violates": "no_widen"
+        },
+        {
+          "name": "lean-repeat-header-of-name",
+          "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/lean-repeat-header-of-name.patch",
+          "violates": "T1_structure"
         },
         {
           "name": "lean-replaces-request-bytes",
