@@ -1,0 +1,15 @@
+Fault: a saved file that nobody can read counts as an unsent report, so an unreadable file keeps the pod
+Expect: nobody ever sends the file that nobody can read
+diff --git a/packages/daemon/internal/agentrun/saved.go b/packages/daemon/internal/agentrun/saved.go
+index dfaae94f4f44..97ecfe51adc5 100644
+--- a/packages/daemon/internal/agentrun/saved.go
++++ b/packages/daemon/internal/agentrun/saved.go
+@@ -90,3 +90,7 @@ func UnsentReports(directory string, loginMade time.Time) (unsent []launcherwire
+ 		}
+-		request, _ := launcherwire.DecodeSavedRequest(data)
++		request, decodeErr := launcherwire.DecodeSavedRequest(data)
++		if decodeErr != nil {
++			unsent = append(unsent, launcherwire.SavedReport{Key: key})
++			continue
++		}
+ 		if report, is := request.(launcherwire.SavedReport); is && !report.SavedAt.Before(loginMade) {
