@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -53,13 +54,13 @@ func (s *Server) requireAuthoredCancellation(ctx context.Context, q core.Queryer
 	return nil
 }
 
-func (s *Server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, issue string, document workflowstore.PlanDocument, tasks []workflowstore.PlanTask) error {
+func (s *Server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, issue string, document workflowstore.PlanDocument, tasks []workflowstore.PlanTask) (bool, error) {
 	if document.ArtifactID == "" || document.Version == 0 {
-		return nil
+		return true, nil
 	}
 	ref, markdown, blocks, err := s.readPlanTaskBlocks(ctx, q, issue, document)
 	if err != nil {
-		return err
+		return false, err
 	}
 	byID := make(map[string]model.ArtifactBlock, len(blocks))
 	for _, block := range blocks {
@@ -70,7 +71,7 @@ func (s *Server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, iss
 	for i := range tasks {
 		block := byID[tasks[i].ID]
 		if block.BlockID == "" || tasks[i].BlockID != "" && tasks[i].BlockID != block.BlockID {
-			return core.Errorf(apicode.PlanInput, "task %s does not name its block in the selected plan document", tasks[i].ID)
+			return false, core.Errorf(apicode.PlanInput, "task %s does not name its block in the selected plan document", tasks[i].ID)
 		}
 		tasks[i].BlockID = block.BlockID
 		tasks[i].Workspace = nil
@@ -87,10 +88,43 @@ func (s *Server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, iss
 			}
 		}
 		if child != tasks[i].ChildIssue {
-			return core.Errorf(apicode.PlanInput, "task %s child_issue must match the selected plan document's issue", tasks[i].ID)
+			return false, core.Errorf(apicode.PlanInput, "task %s child_issue must match the selected plan document's issue", tasks[i].ID)
 		}
 	}
-	return bindPlanTaskBriefs(markdown, ref, blocks, byID, tasks)
+	if err := bindPlanTaskBriefs(markdown, ref, blocks, byID, tasks); err != nil {
+		return false, err
+	}
+	return sameTaskGraph(issue, ref, blocks, tasks), nil
+}
+
+func sameTaskGraph(issue, ref string, blocks []model.ArtifactBlock, tasks []workflowstore.PlanTask) bool {
+	authored, typing, err := registeredTasksOfDocument(issue, ref, blocks)
+	if err != nil || len(authored) != len(tasks) {
+		return false
+	}
+	graph := make(map[string]report.PlanTaskInput, len(authored))
+	for _, task := range authored {
+		graph[task.ID] = task
+	}
+	given := make(map[string]bool, len(tasks))
+	for _, task := range tasks {
+		want, held := graph[task.ID]
+		var needs []string
+		if task.Needs != nil {
+			needs = *task.Needs
+		}
+		if !held || given[task.ID] || task.Role != want.Role || !typing[task.ID].admits(task.Type, want.Type) ||
+			!sameWords(needs, *want.Needs) || !sameWords(task.Attests, want.Attests) ||
+			(task.Merges == nil) != (want.Merges == nil) || task.Merges != nil && *task.Merges != *want.Merges {
+			return false
+		}
+		given[task.ID] = true
+	}
+	return true
+}
+
+func sameWords(given, want []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(given)), slices.Sorted(slices.Values(want)))
 }
 
 func (s *Server) readPlanTaskBlocks(ctx context.Context, q core.Queryer, issue string, document workflowstore.PlanDocument) (string, string, []model.ArtifactBlock, error) {

@@ -197,6 +197,7 @@ export const PlanRecordedPayloadSchema = /* @__PURE__ */ lazySchema(
   () =>
     PlanRecordSchema.extend({
       changed: z.array(z.string()).nonempty(),
+      selector_session: z.string().min(1).optional(),
     })
 );
 

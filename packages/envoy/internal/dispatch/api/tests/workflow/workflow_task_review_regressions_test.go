@@ -1040,6 +1040,10 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 	const repository = "acme/source"
 	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), repository)
 	source.SetPlan(t, apitest.GraphTask("work"))
+	work := "dispatch://" + source.Issue.Key + "/artifact/plan-md#b-work"
+	supplied := ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nImplement the work.\n:::\n\n" +
+		fmt.Sprintf(":::plan_task{#verify role=\"tester\" needs=%q attests=%q}\nVerify the work.\n:::\n", work, work)
+	artifact := apitest.UploadVersionsTo(t, source.Handler, source.Issue.Key, "plan.md", supplied)
 	consumer := testserver.DefaultDependencyIssue(t, tour)
 	consumer.SetPlan(t, apitest.GraphTask("waiting", "dispatch://"+source.Issue.Key))
 	holder, team := testserver.ActiveTaskTeam(t, tour)
@@ -1101,8 +1105,9 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 	planID := uuid.NewString()
 	path := "/plans/" + planID
 	body := map[string]any{
-		"source": "default", "generation": 2, "plan_attempt": grant.Attempt, "architect_session": architect,
-		"tasks": []map[string]any{apitest.GraphTask("work"), apitest.GraphTester("verify", "work")},
+		"source": "owner", "generation": 2, "artifact_id": artifact, "version": 1,
+		"plan_attempt": grant.Attempt, "architect_session": architect,
+		"tasks": []map[string]any{apitest.GraphTask("work"), apitest.WithFields(apitest.GraphTester("verify", "work"), map[string]any{"needs": []string{"work"}})},
 	}
 	write := func() model.PlanRecord {
 		t.Helper()
@@ -1163,9 +1168,10 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 				t.Fatal(err)
 			}
 			var record model.PlanRecordedEventPayload
-			if err := json.Unmarshal(payload, &record); err != nil || record.Issue != source.Issue.Key || !reflect.DeepEqual(record, stored.Record) {
+			if err := json.Unmarshal(payload, &record); err != nil || !reflect.DeepEqual(record, stored.Record) {
 				t.Fatalf("the selected plan payload changed: %s (%v)", payload, err)
 			}
+			requirePlanSelector(t, payload, "")
 			if token == approvedToken {
 				if !reflect.DeepEqual(row.Actor, stored.Actor) {
 					t.Errorf("approved reader lost the canonical writer actor: got %+v, want %+v", row.Actor, stored.Actor)

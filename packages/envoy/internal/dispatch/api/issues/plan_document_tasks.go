@@ -43,7 +43,7 @@ func (s *Server) readDocumentTasks(ctx context.Context, issue string, input core
 	if err != nil {
 		return input, err
 	}
-	tasks, err := planTasksOfDocument(issue, ref, blocks)
+	tasks, _, err := planTasksOfDocument(issue, ref, blocks)
 	if err != nil {
 		return input, err
 	}
@@ -58,8 +58,17 @@ func (s *Server) readDocumentTasks(ctx context.Context, issue string, input core
 // plan_task block under another one is a detail of that task, and no task of its own. A task that attests others and
 // names no role is a reviewer's where another task names a role. The refusal names every task that cannot run, up to
 // mostPlanDocumentReasons.
-func planTasksOfDocument(issue, document string, blocks []model.ArtifactBlock) ([]report.PlanTaskInput, error) {
-	read := planDocumentReading{issue: issue, document: document, held: map[string]bool{}, parents: map[string]string{}, roles: map[string]map[string]string{}}
+func planTasksOfDocument(issue, document string, blocks []model.ArtifactBlock) ([]report.PlanTaskInput, map[string]planRoleTyping, error) {
+	return readPlanTasksOfDocument(issue, document, blocks, false)
+}
+
+func registeredTasksOfDocument(issue, document string, blocks []model.ArtifactBlock) ([]report.PlanTaskInput, map[string]planRoleTyping, error) {
+	return readPlanTasksOfDocument(issue, document, blocks, true)
+}
+
+func readPlanTasksOfDocument(issue, document string, blocks []model.ArtifactBlock, dropDetailNeeds bool) ([]report.PlanTaskInput, map[string]planRoleTyping, error) {
+	read := planDocumentReading{issue: issue, document: document, held: map[string]bool{}, parents: map[string]string{},
+		roles: map[string]map[string]string{}, typing: map[string]planRoleTyping{}, dropDetailNeeds: dropDetailNeeds}
 	for _, block := range blocks {
 		read.add(block)
 	}
@@ -79,9 +88,27 @@ func planTasksOfDocument(issue, document string, blocks []model.ArtifactBlock) (
 		if read.omitted != 0 {
 			read.reasons = append(read.reasons, fmt.Sprintf("This answer names the first %d reasons. It omits %d.", mostPlanDocumentReasons, read.omitted))
 		}
-		return nil, core.Errorf(apicode.PlanInput, "%s", strings.Join(read.reasons, " "))
+		return nil, nil, core.Errorf(apicode.PlanInput, "%s", strings.Join(read.reasons, " "))
 	}
-	return tasks, nil
+	return tasks, read.typing, nil
+}
+
+type planRoleTyping int
+
+const (
+	roleTypedByPlan planRoleTyping = iota
+	roleTypedByName
+	roleTypedByNobody
+)
+
+func (typing planRoleTyping) admits(given, resolved string) bool {
+	switch typing {
+	case roleTypedByNobody:
+		return false
+	case roleTypedByName:
+		return given == resolved || given == ""
+	}
+	return given == resolved
 }
 
 type planDocumentBlock struct {
@@ -94,12 +121,14 @@ type planDocumentReading struct {
 	// held has an entry for each block of the version: true for a plan_task block.
 	held map[string]bool
 	// parents holds the block of this document that a plan_task block stands under.
-	parents  map[string]string
-	tasks    []planDocumentBlock
-	roles    map[string]map[string]string
-	runnable bool
-	reasons  []string
-	omitted  int
+	parents         map[string]string
+	tasks           []planDocumentBlock
+	roles           map[string]map[string]string
+	typing          map[string]planRoleTyping
+	runnable        bool
+	dropDetailNeeds bool
+	reasons         []string
+	omitted         int
 }
 
 func (d *planDocumentReading) refuse(format string, values ...any) {
@@ -215,13 +244,16 @@ func (d *planDocumentReading) task(block planDocumentBlock) report.PlanTaskInput
 func (d *planDocumentReading) defineRole(task *report.PlanTaskInput) {
 	kind, legion := legionRoleTypes[task.Role]
 	if legion {
-		task.Type = kind
+		task.Type, d.typing[task.ID] = kind, roleTypedByName
 		return
 	}
-	planned := d.roles[task.Role]
+	planned, declared := d.roles[task.Role]
 	task.Type = planned["type"]
-	if task.Role == "joiner" {
-		task.Type = "joining"
+	switch {
+	case task.Role == "joiner":
+		task.Type, d.typing[task.ID] = "joining", roleTypedByName
+	case !declared:
+		d.typing[task.ID] = roleTypedByNobody
 	}
 	if task.Model == "" {
 		task.Model = planned["model"]
@@ -241,6 +273,8 @@ func (d *planDocumentReading) references(id, attribute, value string, others boo
 			name = word
 		case !local || !d.held[name]:
 			d.refuse("task %s names %q in %s, which is no task of this version", id, word, attribute)
+			continue
+		case d.detail(name) && d.dropDetailNeeds && attribute == "needs":
 			continue
 		case d.detail(name):
 			d.refuse("task %s names %s in %s, which is a detail of another task", id, name, attribute)

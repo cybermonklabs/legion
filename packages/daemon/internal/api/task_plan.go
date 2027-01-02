@@ -62,12 +62,8 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 		id = held.ID
 		group = held.Group
 	}
-	var session string
-	if attempt != "" {
-		session = grant.Session
-	}
 	selected, ok := s.putRegisteredTaskPlan(w, r, client, issue, id, dispatch.TaskPlanWrite{
-		PlanAttempt: attempt, ArchitectSession: session,
+		PlanAttempt: attempt, ArchitectSession: grant.Session,
 		Generation: generation, Source: "owner", Group: group, Tasks: tasks,
 		Cancellations: req.Cancellations,
 		Transfers:     req.Transfers,
@@ -124,7 +120,8 @@ func (s *server) putRegisteredTaskPlan(w http.ResponseWriter, r *http.Request, c
 			s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: refusal.Message}}))
 			return dispatch.WorkflowPlan{}, false
 		}
-		if refusal != nil && refusal.Status == http.StatusForbidden && write.PreviousVersion != nil {
+		if refusal != nil && refusal.Status == http.StatusForbidden &&
+			(write.PreviousVersion != nil || write.ArchitectSession != "" && refusal.Code == "RUN_REPORT_FORBIDDEN") {
 			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 			return dispatch.WorkflowPlan{}, false
 		}

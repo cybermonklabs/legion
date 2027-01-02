@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
@@ -69,6 +70,13 @@ const (
 const rigServerURL = "https://dispatch.example"
 
 const rigUnlistedAccount = "system:serviceaccount:example-ns:not-listed"
+
+const (
+	rigPublicReaderAccount = "system:serviceaccount:example-ns:example-public-reader"
+	rigPublicReaderSession = "example-public-reader"
+)
+
+const rigHiddenProject = "HIDDEN"
 
 const (
 	rigCheck  = "k4-rig"
@@ -111,7 +119,17 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 	return newDispatchBrokerRigWith(t, lifetime, (*dispatchBrokerRig).setUp)
 }
 
+type dispatchBrokerRigSettings struct {
+	dispatchEnv []string
+	broker      []ciphertest.Option
+}
+
 func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*dispatchBrokerRig)) *dispatchBrokerRig {
+	t.Helper()
+	return newDispatchBrokerRigOn(t, lifetime, seed, dispatchBrokerRigSettings{})
+}
+
+func newDispatchBrokerRigOn(t *testing.T, lifetime time.Duration, seed func(*dispatchBrokerRig), settings dispatchBrokerRigSettings) *dispatchBrokerRig {
 	t.Helper()
 	for _, name := range []string{"BROKER_TEST_DATABASE_URL", "LEGION_TEST_PG_DSN"} {
 		if os.Getenv(name) == "" {
@@ -146,9 +164,9 @@ func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*d
 		direct: &http.Client{Timeout: 30 * time.Second}, bun: bun, dispatchCLI: dispatchCLI, brokerClients: brokerClients,
 		lanes: newProxyLanes(t, rigLanes),
 	}
-	r.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(lifetime))
+	r.broker = ciphertest.NewRig(t, append([]ciphertest.Option{ciphertest.WithAccessLifetime(lifetime)}, settings.broker...)...)
 	r.dispatch, r.proxy, r.url, r.outside = startBrokerDispatch(t, brokerDispatchSetup{
-		root: root, brokerURL: r.broker.URL, listener: r.listener,
+		root: root, brokerURL: r.broker.URL, listener: r.listener, extra: settings.dispatchEnv,
 		accountTokenFile: r.file("dispatch-account-token", r.broker.UIToken), lanes: r.lanes,
 	})
 	r.registrar = r.file("daemon-account-token", r.broker.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour))
@@ -850,7 +868,18 @@ func (r *dispatchBrokerRig) sharedDaemonClient(sharedTokenFile string) *dispatch
 
 func (r *dispatchBrokerRig) otherProjectBrokerClient() *cipherclient.Client {
 	r.t.Helper()
-	subject := r.file("other-project-daemon-token", r.broker.MintSubjectToken(r.t, ciphertest.OtherProjectAccount, "rig-pod-other-daemon"))
+	return r.podBrokerClient("other-project-daemon-token", ciphertest.OtherProjectAccount, "rig-pod-other-daemon", ciphertest.OtherProjectSession)
+}
+
+func (r *dispatchBrokerRig) publicReaderClient() *http.Client {
+	r.t.Helper()
+	client := r.podBrokerClient("public-reader-token", rigPublicReaderAccount, "rig-pod-public-reader", rigPublicReaderSession)
+	return &http.Client{Transport: cipherclient.NewTokenTransport(client, http.DefaultTransport)}
+}
+
+func (r *dispatchBrokerRig) podBrokerClient(file, account, pod, session string) *cipherclient.Client {
+	r.t.Helper()
+	subject := r.file(file, r.broker.MintSubjectToken(r.t, account, pod))
 	getenv := getenvOf(map[string]string{cipherclient.IdentityVar: cipherclient.IdentityKubernetes, cipherclient.MachineTokenFileVar: subject})
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {
@@ -861,7 +890,7 @@ func (r *dispatchBrokerRig) otherProjectBrokerClient() *cipherclient.Client {
 		r.t.Fatal(err)
 	}
 	client, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New(r.broker.URL), Key: key, Subject: identity, Session: ciphertest.OtherProjectSession,
+		BrokerURL: cipheraddr.New(r.broker.URL), Key: key, Subject: identity, Session: session,
 		NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: quietLogger(),
 	})
 	if err != nil {
@@ -2571,6 +2600,773 @@ func (r *dispatchBrokerRig) assertTokensOf(session string, write rigWrite) {
 				write.client, write.write, record, token.Session, token.Active, session)
 		}
 	}
+}
+
+func editedJSON(t *testing.T, raw []byte, edit func(map[string]any)) json.RawMessage {
+	t.Helper()
+	var object map[string]any
+	if err := json.Unmarshal(raw, &object); err != nil {
+		t.Fatal(err)
+	}
+	edit(object)
+	edited, err := json.Marshal(object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return edited
+}
+
+func jsonObjectWith(list any, key, value string) map[string]any {
+	items, _ := list.([]any)
+	for _, item := range items {
+		if object, ok := item.(map[string]any); ok && object[key] == value {
+			return object
+		}
+	}
+	return map[string]any{}
+}
+
+func readSuppliedPlanProof(t *testing.T, client *http.Client, endpoint string, answer any) int {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusOK && answer != nil {
+		if err := json.NewDecoder(response.Body).Decode(answer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return response.StatusCode
+}
+
+func servedSuppliedPlanRead(t *testing.T, client *http.Client, endpoint string) []byte {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s answered %d: %.300s", request.URL.Path, response.StatusCode, body)
+	}
+	return body
+}
+
+func servedSuppliedPlanPages(pages [][]byte) []byte {
+	return append(append([]byte("[\n"), bytes.Join(pages, []byte(",\n"))...), "\n]\n"...)
+}
+
+func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, witness suppliedPlanWitness) map[string][]byte {
+	t := r.t
+	t.Helper()
+	issue, artifact := witness.issue, witness.artifact
+	files := map[string][]byte{}
+	issueBody := servedSuppliedPlanRead(t, client, r.url+"/api/v2/issues/"+issue)
+	files["issue.json"] = issueBody
+	var held struct {
+		Status  string `json:"status"`
+		LastSeq *int64 `json:"last_seq"`
+	}
+	if err := json.Unmarshal(issueBody, &held); err != nil || held.Status == "" || held.LastSeq == nil {
+		t.Fatalf("the public reader's read of %s holds no status and last_seq: %v", issue, err)
+	}
+	const eventPageSize = 200
+	var events []json.RawMessage
+	var eventPages [][]byte
+	var seq, lastEvent int64
+	for {
+		body := servedSuppliedPlanRead(t, client, fmt.Sprintf("%s/api/v1/issues/%s/events?after=%d&limit=%d", r.url, issue, seq, eventPageSize))
+		eventPages = append(eventPages, body)
+		var page []json.RawMessage
+		if err := json.Unmarshal(body, &page); err != nil {
+			t.Fatalf("the public reader's events of %s are no list: %v", issue, err)
+		}
+		for _, item := range page {
+			var event struct {
+				Seq int64 `json:"seq"`
+				ID  int64 `json:"id"`
+			}
+			if err := json.Unmarshal(item, &event); err != nil || event.Seq != seq+1 {
+				t.Fatalf("the public reader's events of %s skip a sequence after %d: %v", issue, seq, err)
+			}
+			seq, lastEvent = event.Seq, max(lastEvent, event.ID)
+		}
+		events = append(events, page...)
+		if len(page) < eventPageSize {
+			break
+		}
+	}
+	files["issue-events.json"] = servedSuppliedPlanPages(eventPages)
+	var created struct {
+		Type string `json:"type"`
+		ID   int64  `json:"id"`
+	}
+	if len(events) == 0 || json.Unmarshal(events[0], &created) != nil || created.Type != "issue.created" || created.ID <= 0 || seq < *held.LastSeq {
+		t.Fatalf("the public reader's events of %s do not run from issue.created through last_seq %d", issue, *held.LastSeq)
+	}
+	workflowBody := servedSuppliedPlanRead(t, client, r.url+"/api/v2/issues/"+issue+"/workflow")
+	files["workflow.json"] = workflowBody
+	var workflow dispatch.WorkflowSnapshot
+	if err := json.Unmarshal(workflowBody, &workflow); err != nil || workflow.Issue != issue || workflow.Plan == nil ||
+		workflow.Plan.ID != witness.planID || workflow.Plan.ArtifactID == nil || *workflow.Plan.ArtifactID != artifact ||
+		workflow.Plan.Version == nil || *workflow.Plan.Version != 1 {
+		t.Fatalf("the public reader's workflow of %s does not name the supplied plan: %v", issue, err)
+	}
+	const logPageSize = 1000
+	from := created.ID - 1
+	through := from
+	var issueLog []json.RawMessage
+	var rows []suppliedPlanLogRow
+	var logPages [][]byte
+	var selection suppliedPlanLogEvent
+	for {
+		body := servedSuppliedPlanRead(t, client, fmt.Sprintf("%s/api/v2/events?after=%d&limit=%d", r.url, through, logPageSize))
+		logPages = append(logPages, body)
+		var page struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			t.Fatalf("the public reader's event log is no list: %v", err)
+		}
+		for _, item := range page.Items {
+			var row suppliedPlanLogRow
+			if err := json.Unmarshal(item, &row); err != nil || row.ID <= through {
+				t.Fatalf("the public reader's event log is out of order after %d: %v", through, err)
+			}
+			through = row.ID
+			var record struct {
+				Issue string `json:"issue"`
+			}
+			if (row.IssueKey == nil || *row.IssueKey != issue) && (json.Unmarshal(row.Payload, &record) != nil || record.Issue != issue) {
+				continue
+			}
+			issueLog = append(issueLog, item)
+			rows = append(rows, row)
+			if row.Type == "plan.recorded" {
+				var event suppliedPlanLogEvent
+				if err := json.Unmarshal(item, &event); err != nil {
+					t.Fatal(err)
+				}
+				if event.Payload.Issue == issue && event.Payload.ID == witness.planID {
+					selection = event
+				}
+			}
+		}
+		if len(page.Items) < logPageSize {
+			break
+		}
+	}
+	files["events-log.json"] = servedSuppliedPlanPages(logPages)
+	if selection.ID == 0 || through < lastEvent {
+		t.Fatalf("the public reader's event log after %d does not show the selection of %s by %s through the issue's last event", from, issue, witness.selector)
+	}
+	if err := witness.selectionHolds(selection); err != nil {
+		t.Fatalf("the public reader's selection of %s: %v", issue, err)
+	}
+	if err := witness.logHolds(selection, rows); err != nil {
+		t.Fatalf("the public reader's event log of %s: %v", issue, err)
+	}
+	if err := witness.logHolds(selection, suppliedPlanEarlyStep(t, issue, selection, rows)); err == nil {
+		t.Fatalf("the public reader's event log of %s admits a positional step before its selection", issue)
+	}
+	if err := witness.logHolds(selection, suppliedPlanWithoutStep(rows, witness.step)); err == nil {
+		t.Fatalf("the public reader's event log of %s admits a log with no positional step", issue)
+	}
+	documentBody := servedSuppliedPlanRead(t, client, r.url+"/api/v1/artifacts/"+artifact+"/versions/1?blocks=true&task-identities=true")
+	files["plan-v1.json"] = documentBody
+	version, graph, err := suppliedPlanDocumentGraph(issue, documentBody)
+	if err != nil || version.Number != 1 || !sameSuppliedPlanGraph(graph, witness.graph) {
+		t.Fatalf("the public reader's version 1 of the plan of %s is %s, want %s: %v",
+			issue, suppliedPlanGraphText(graph), suppliedPlanGraphText(witness.graph), err)
+	}
+	var blocks struct {
+		Blocks json.RawMessage `json:"blocks"`
+	}
+	if err := json.Unmarshal(documentBody, &blocks); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := json.MarshalIndent(map[string]any{
+		"workflow": json.RawMessage(workflowBody), "events": events, "log": issueLog,
+		"log_from": from, "log_through": through, "issue_last_seq": *held.LastSeq,
+		"supplied_artifact_id": artifact, "supplied_plan_blocks": blocks.Blocks,
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["observed.json"] = observed
+	return files
+}
+
+func (r *dispatchBrokerRig) uploadSuppliedPlan(issue, text string) string {
+	r.t.Helper()
+	var upload struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	r.call(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", false, map[string]any{
+		"name": "plan.md", "actor": rigSetupActor, "content": text,
+	}, http.StatusCreated, &upload)
+	if upload.Artifact.ID == "" {
+		r.t.Fatalf("the supplied plan upload to %s did not return its artifact", issue)
+	}
+	r.call(http.MethodPatch, "/api/v1/issues/"+issue, true, map[string]any{
+		"labels": []string{"legion"}, "status": "in_progress",
+	}, http.StatusOK, nil)
+	return upload.Artifact.ID
+}
+
+func (r *dispatchBrokerRig) roleDispatchClient(role *rigRole) *dispatch.HTTPClient {
+	r.t.Helper()
+	transport, err := composedRoleTransport(r.broker.URL, role.session, getenvOf(map[string]string{
+		cipherclient.IdentityVar:         cipherclient.IdentityKubernetes,
+		cipherclient.MachineTokenFileVar: role.subject, cipherclient.KeyDirVar: role.keyDir,
+	}))
+	if err != nil {
+		r.t.Fatalf("the broker credential of %s: %v", role.session, err)
+	}
+	return dispatch.New(r.url, api.DaemonAPIVersion(), transport, dispatch.WritesAs(role.session))
+}
+
+func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
+	t.Parallel()
+	began := time.Now()
+	r := newDispatchBrokerRigOn(t, 15*time.Minute, (*dispatchBrokerRig).setUp, dispatchBrokerRigSettings{
+		dispatchEnv: []string{"DISPATCH_CREATE_HELD_PLAN_FIELDS=on"},
+		broker: []ciphertest.Option{ciphertest.WithExchangeJobAccounts(
+			rigPublicReaderAccount + "=public," + rigP + "=" + rigPublicReaderSession)},
+	})
+	t.Logf("the rig started in %s", time.Since(began).Round(time.Millisecond))
+	ctx, issue := t.Context(), r.pIssue
+	planText := func(issue string) string {
+		input := "dispatch://" + issue + "/artifact/plan-md#b-i"
+		return ":::plan_task{#i role=\"implementer\" merges=\"false\"}\nImplement the supplied widget.\n:::\n\n" +
+			fmt.Sprintf(":::plan_task{#r role=\"reviewer\" needs=%q attests=%q}\nReview the supplied widget.\n:::\n", input, input)
+	}
+	expected := []suppliedPlanTask{
+		{ID: "i", Role: "implementer", Needs: []string{}, Attests: []string{}, Merges: new(false)},
+		{ID: "r", Role: "reviewer", Needs: []string{"i"}, Attests: []string{"i"}},
+	}
+	planTasks := []dispatch.WorkflowTask{
+		{ID: "i", Role: "implementer", Type: "implementation", Merges: new(false)},
+		{ID: "r", Role: "reviewer", Needs: []string{"i"}, Attests: []string{"i"}},
+	}
+	artifact := r.uploadSuppliedPlan(issue, planText(issue))
+	direct := r.createIssue(rigP, "A supplied plan its architect selects with its own credential", "")
+	directArtifact := r.uploadSuppliedPlan(direct, planText(direct))
+	r.createProject(rigHiddenProject, "The rig's second private project")
+	hiddenIssue := r.createIssue(rigHiddenProject, "An issue of a private project the public reader's grant leaves out", "")
+	conn, err := pgx.Connect(ctx, r.dispatch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := []string{rigP, rigHiddenProject}
+	updated, err := conn.Exec(ctx, `update projects set visibility = 'private' where key = any($1)`, private)
+	closeErr := conn.Close(ctx)
+	if err != nil || closeErr != nil || updated.RowsAffected() != int64(len(private)) {
+		t.Fatalf("set the isolated issuer project and the second private project private: %v %v", err, closeErr)
+	}
+	architect := r.registeredRole("supplied-plan-architect")
+	worker := r.registeredRole("supplied-plan-worker")
+	reviewer := r.registeredRole("supplied-plan-reviewer")
+	directWorker := r.registeredRole("supplied-plan-direct-worker")
+	subject, _ := r.daemonSubject()
+	writer, transport := r.daemonClient(subject)
+	reader := &http.Client{Transport: transport}
+	outsider := &http.Client{Transport: cipherclient.NewTokenTransport(r.otherProjectBrokerClient(), http.DefaultTransport)}
+	documentURL := func(artifact string) string {
+		return r.url + "/api/v1/artifacts/" + artifact + "/versions/1?blocks=true&task-identities=true"
+	}
+	if status := readSuppliedPlanProof(t, outsider, documentURL(artifact), nil); status != http.StatusNotFound {
+		t.Fatalf("a foreign broker credential could read the private plan: status %d", status)
+	}
+	if err := writer.PutRoleHolders(ctx, issue, []dispatch.RoleHolder{{Role: "architect", Session: architect.session}}); err != nil {
+		t.Fatal(err)
+	}
+	empty, err := writer.WorkflowSnapshot(ctx, issue)
+	if err != nil || empty.Plan != nil || len(empty.Attempts) != 0 {
+		t.Fatalf("work already selected or held before registration: %v", err)
+	}
+	var supplied json.RawMessage
+	if status := readSuppliedPlanProof(t, reader, documentURL(artifact), &supplied); status != http.StatusOK {
+		t.Fatalf("the daemon could not read the supplied document before its selection (HTTP %d)", status)
+	}
+	unselected, graph, err := suppliedPlanDocumentGraph(issue, supplied)
+	if err != nil || !sameSuppliedPlanGraph(graph, expected) {
+		t.Fatalf("the supplied document before selection is %s, want %s: %v",
+			suppliedPlanGraphText(graph), suppliedPlanGraphText(expected), err)
+	}
+	pinned := suppliedPlanDocumentKeys(unselected)
+	if pinned["i"] == "" || pinned["r"] == "" || pinned["i"] == pinned["r"] {
+		t.Fatalf("the supplied document pins no block key of its own to each task: %+v", pinned)
+	}
+	team, planID := uuid.NewString(), uuid.NewString()
+	take := dispatch.TaskTake{TeamRun: team}
+	refusedTake := func(what, issue, task string, revision int64, status int, code string) {
+		t.Helper()
+		_, err := writer.TakeTask(ctx, issue, task, dispatch.TaskTake{
+			TeamRun: team, RequestID: uuid.NewString(), ReadinessRevision: revision,
+		})
+		refused, ok := errors.AsType[*dispatch.Error](err)
+		if !ok || refused.Status != status || refused.Code != code {
+			t.Fatalf("%s: taking %s of %s answered %v, want %d %s", what, task, issue, err, status, code)
+		}
+	}
+	refusedTake("the early-work control", issue, pinned["i"], empty.Revision, http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
+	write := dispatch.TaskPlanWrite{
+		Generation: 1, Source: "owner", Group: "owner", ArchitectSession: architect.session,
+		PlanDocument: &dispatch.PlanDocument{ArtifactID: artifact, Version: 1}, Tasks: planTasks,
+	}
+	forged := write
+	forged.ArchitectSession = worker.session
+	if _, err := writer.PutTaskPlan(ctx, issue, planID, forged); err == nil {
+		t.Fatal("the private issuer accepted a different architect")
+	} else if refused, ok := errors.AsType[*dispatch.Error](err); !ok || refused.Status != http.StatusForbidden {
+		t.Fatalf("the forged-architect control did not reach the authority fence: %v", err)
+	}
+	if _, err := writer.PutTaskPlan(ctx, issue, planID, write); err != nil {
+		t.Fatal(err)
+	}
+	type eventPage struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	type selectionRead struct {
+		event suppliedPlanLogEvent
+		rows  []suppliedPlanLogRow
+	}
+	readLog := func(issue, planID string) selectionRead {
+		const pageSize = 100
+		read := selectionRead{}
+		var after int64
+		for {
+			var page eventPage
+			endpoint := fmt.Sprintf("%s/api/v2/events?after=%d&limit=%d", r.url, after, pageSize)
+			if status := readSuppliedPlanProof(t, reader, endpoint, &page); status != http.StatusOK {
+				t.Fatalf("the authenticated event log answered %d", status)
+			}
+			for _, item := range page.Items {
+				var row suppliedPlanLogRow
+				if err := json.Unmarshal(item, &row); err != nil {
+					t.Fatal(err)
+				}
+				if row.ID <= after {
+					t.Fatal("the authenticated event log returned unordered IDs")
+				}
+				after = row.ID
+				owner, err := suppliedPlanLogIssue(row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if owner != issue {
+					continue
+				}
+				if row.Type == "plan.recorded" {
+					var event suppliedPlanLogEvent
+					if err := json.Unmarshal(item, &event); err != nil {
+						t.Fatal(err)
+					}
+					if event.Payload.ID == planID {
+						read.event = event
+					}
+				}
+				read.rows = append(read.rows, row)
+			}
+			if len(page.Items) < pageSize {
+				return read
+			}
+		}
+	}
+	readDocument := func(issue, artifact string) json.RawMessage {
+		t.Helper()
+		var answer json.RawMessage
+		if status := readSuppliedPlanProof(t, reader, documentURL(artifact), &answer); status != http.StatusOK {
+			t.Fatalf("the separate document read did not return the supplied revision (HTTP %d)", status)
+		}
+		version, graph, err := suppliedPlanDocumentGraph(issue, answer)
+		if err != nil || version.Number != 1 ||
+			!strings.Contains(version.Markdown, "Implement the supplied widget.") ||
+			!strings.Contains(version.Markdown, "Review the supplied widget.") {
+			t.Fatalf("the separate document read did not return the supplied revision: %v", err)
+		}
+		if !sameSuppliedPlanGraph(graph, expected) {
+			t.Fatalf("the pinned document's task graph %+v, want %+v", graph, expected)
+		}
+		return answer
+	}
+	witness := suppliedPlanWitness{
+		issue: issue, artifact: artifact, planID: planID, selector: architect.session,
+		writer: dispatch.DaemonSession(rigP), project: rigP, graph: expected,
+	}
+	event := testwait.Until(t, "the authenticated HTTP log to show the committed selection", func() (suppliedPlanLogEvent, bool) {
+		read := readLog(issue, planID)
+		return read.event, read.event.ID != 0
+	})
+	if err := witness.selectionHolds(event); err != nil {
+		t.Fatalf("the relayed selection of %s: %v", issue, err)
+	}
+	var hidden eventPage
+	eventURL := fmt.Sprintf("%s/api/v2/events?after=%d&before=%d", r.url, event.ID-1, event.ID+1)
+	if status := readSuppliedPlanProof(t, outsider, eventURL, &hidden); status != http.StatusOK || len(hidden.Items) != 0 {
+		t.Fatalf("a foreign broker credential could read the private selection (HTTP %d)", status)
+	}
+	originalDocument := readDocument(issue, artifact)
+	t.Run("a changed or dropped role, edge or merge is another graph in either view", func(t *testing.T) {
+		for _, change := range []struct {
+			task, attribute, value string
+			omit                   bool
+		}{
+			{task: "r", attribute: "role", value: "implementer"},
+			{task: "r", attribute: "needs"},
+			{task: "r", attribute: "attests", value: "r"},
+			{task: "i", attribute: "merges", value: "true"},
+			{task: "i", attribute: "merges", omit: true},
+		} {
+			what := fmt.Sprintf("%s %s=%q", change.task, change.attribute, change.value)
+			if change.omit {
+				what = fmt.Sprintf("%s without its %s", change.task, change.attribute)
+			}
+			document := editedJSON(t, originalDocument, func(version map[string]any) {
+				block := jsonObjectWith(version["blocks"], "id", change.task)
+				attributes, _ := block["attributes"].([]any)
+				if change.omit {
+					block["attributes"] = slices.DeleteFunc(attributes, func(item any) bool {
+						held, _ := item.(map[string]any)
+						return held["name"] == change.attribute
+					})
+					return
+				}
+				attribute := jsonObjectWith(attributes, "name", change.attribute)
+				if len(attribute) == 0 {
+					block["attributes"] = append(attributes, map[string]any{"name": change.attribute, "value": change.value, "kind": "string"})
+				}
+				attribute["value"] = change.value
+			})
+			if _, graph, err := suppliedPlanDocumentGraph(issue, document); err != nil || sameSuppliedPlanGraph(graph, expected) {
+				t.Errorf("the document with %s still reads as the expected graph (%v)", what, err)
+			}
+			served, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var changed suppliedPlanLogEvent
+			if err := json.Unmarshal(editedJSON(t, served, func(row map[string]any) {
+				payload, _ := row["payload"].(map[string]any)
+				task := jsonObjectWith(payload["tasks"], "id", change.task)
+				switch {
+				case change.omit:
+					delete(task, change.attribute)
+				case change.attribute == "role":
+					task["role"] = change.value
+				case change.attribute == "merges":
+					task["merges"] = change.value == "true"
+				default:
+					task[change.attribute] = strings.Fields(change.value)
+				}
+			}), &changed); err != nil {
+				t.Fatal(err)
+			}
+			if sameSuppliedPlanGraph(suppliedPlanEventGraph(changed), expected) {
+				t.Errorf("the event with %s still reads as the expected graph", what)
+			}
+			if err := witness.selectionHolds(changed); err == nil {
+				t.Errorf("the relayed selection with %s still holds", what)
+			}
+		}
+	})
+	view, err := writer.WorkflowSnapshot(ctx, issue)
+	if err != nil || len(view.Tasks) != 2 || view.Tasks[0].ID != "i" || !view.Tasks[0].Ready ||
+		view.Tasks[1].ID != "r" || view.Tasks[1].Ready {
+		t.Fatalf("the plan did not make its selected task ready: %v", err)
+	}
+	if view.Tasks[0].Key != pinned["i"] || view.Tasks[1].Key != pinned["r"] {
+		t.Fatalf("the selected tasks hold the keys %q and %q, want the document's own block keys %q and %q",
+			view.Tasks[0].Key, view.Tasks[1].Key, pinned["i"], pinned["r"])
+	}
+	take.RequestID, take.ReadinessRevision = uuid.NewString(), view.Tasks[0].ReadinessRevision
+	grant, err := writer.TakeTask(ctx, issue, view.Tasks[0].Key, take)
+	if err != nil || grant.Attempt == "" {
+		t.Fatalf("take work after selection: %v", err)
+	}
+	view, err = writer.WorkflowSnapshot(ctx, issue)
+	if err != nil || len(view.Tasks) != 2 || view.Tasks[0].ID != "i" {
+		t.Fatalf("read the attempt before launching it: %v", err)
+	}
+	refusedTake("the out-of-order review control", issue, pinned["r"], view.Tasks[1].ReadinessRevision,
+		http.StatusConflict, "RUN_REPORT_CONFLICT")
+	implementBinding := report.Binding{
+		TeamRun: team, BindingID: uuid.NewString(), Session: worker.session,
+		ReadinessRevision: view.Tasks[0].ReadinessRevision, Revision: rigCommit,
+	}
+	if _, err := writer.ConfirmTaskLaunch(ctx, issue, grant.Attempt, 1, implementBinding); err != nil {
+		t.Fatal(err)
+	}
+	view, err = writer.WorkflowSnapshot(ctx, issue)
+	first := slices.IndexFunc(view.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == grant.Attempt })
+	if err != nil || first < 0 {
+		t.Fatalf("read the exact first start: %v", err)
+	}
+	start := view.Attempts[first]
+	if len(view.Attempts) != 1 || start.PlanID != planID || start.PlanVersion != 1 || start.StartedAt == nil ||
+		!start.StartedAt.After(event.CreatedAt) || len(start.Launches) != 1 {
+		t.Fatal("the first start was not ordered after selection of the exact supplied version")
+	}
+	stepID := uuid.NewString()
+	if err := writer.PutStep(ctx, issue, stepID, stepWritten(record.StepRecord{
+		Task: "i", Step: 1, Kind: "step", Role: "implementer", Type: "implementation",
+		Agent: "supplied-plan-implementer", Generation: 1, StartedAt: start.StartedAt,
+	})); err != nil {
+		t.Fatalf("record the actual positional implementation start: %v", err)
+	}
+	receipt, err := writer.SubmitRunReport(ctx, issue, start.ID, report.Submission{
+		Launch: 1, BindingID: implementBinding.BindingID, Session: worker.session,
+		Facts: report.Facts{Summary: "Implemented the supplied widget.", Commit: rigCommit, Body: `{}`},
+	})
+	if err != nil || receipt.Status != report.Accepted || !receipt.ForLaunch(issue, start.ID, 1, worker.session) {
+		t.Fatalf("Dispatch did not accept the exact implementation report: %v", err)
+	}
+	view, err = writer.WorkflowSnapshot(ctx, issue)
+	if err != nil || len(view.Tasks) != 2 || view.Tasks[1].ID != "r" || !view.Tasks[1].Ready {
+		t.Fatalf("the accepted report did not make its reviewer ready: %v", err)
+	}
+	take.RequestID, take.ReadinessRevision = uuid.NewString(), view.Tasks[1].ReadinessRevision
+	reviewGrant, err := writer.TakeTask(ctx, issue, view.Tasks[1].Key, take)
+	if err != nil || reviewGrant.Attempt == "" {
+		t.Fatalf("take the dependent review: %v", err)
+	}
+	view, err = writer.WorkflowSnapshot(ctx, issue)
+	if err != nil || len(view.Tasks) != 2 || view.Tasks[1].ID != "r" {
+		t.Fatalf("read the review before launching it: %v", err)
+	}
+	if _, err := writer.ConfirmTaskLaunch(ctx, issue, reviewGrant.Attempt, 1, report.Binding{
+		TeamRun: team, BindingID: uuid.NewString(), Session: reviewer.session,
+		ReadinessRevision: view.Tasks[1].ReadinessRevision, Revision: rigCommit,
+	}); err != nil {
+		t.Fatalf("confirm the dependent review launch: %v", err)
+	}
+	view, err = writer.WorkflowSnapshot(ctx, issue)
+	if err != nil || len(view.Attempts) != 2 {
+		t.Fatalf("read both exact launched attempts: %v", err)
+	}
+	first = slices.IndexFunc(view.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == start.ID })
+	second := slices.IndexFunc(view.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == reviewGrant.Attempt })
+	if first < 0 || second < 0 {
+		t.Fatal("the workflow snapshot omitted the implementation or review attempt")
+	}
+	start, review := view.Attempts[first], view.Attempts[second]
+	if start.Report == nil || start.Report.ID != receipt.ID || start.Report.ReceivedAt == nil ||
+		start.StartedAt == nil || !start.Report.ReceivedAt.After(*start.StartedAt) ||
+		review.PlanID != planID || review.PlanVersion != 1 || review.StartedAt == nil ||
+		!review.StartedAt.After(*start.Report.ReceivedAt) || len(review.Launches) != 1 ||
+		!slices.Equal(review.Inputs, []dispatch.WorkflowInput{{Attempt: start.ID, Attests: true}}) {
+		t.Fatal("the review did not start on the supplied version after the exact report with its implementation as input")
+	}
+	sealed := witness
+	sealed.receipt, sealed.run, sealed.step, sealed.task, sealed.started = receipt.ID, start.ID, stepID, "i", start.StartedAt
+	rows := testwait.Until(t, "the sealed log to show the accepted report and positional start", func() ([]suppliedPlanLogRow, bool) {
+		read := readLog(issue, planID)
+		return read.rows, read.event.ID == event.ID && !errors.Is(sealed.logHolds(event, read.rows), errSuppliedPlanLogIncomplete)
+	})
+	if err := sealed.logHolds(event, rows); err != nil {
+		t.Fatalf("the relayed event log of %s: %v", issue, err)
+	}
+	if err := sealed.logHolds(event, suppliedPlanEarlyStep(t, issue, event, rows)); err == nil {
+		t.Fatalf("the relayed event log of %s admits a positional step before its selection", issue)
+	}
+	planRow, stepRow := suppliedPlanLogRow{}, suppliedPlanLogRow{}
+	for _, row := range rows {
+		if row.Type == "plan.recorded" && row.ID == event.ID {
+			planRow = row
+		}
+		if row.Type == "step.recorded" {
+			var step suppliedPlanStepRecord
+			if err := json.Unmarshal(row.Payload, &step); err != nil {
+				t.Fatal(err)
+			}
+			if step.ID == stepID {
+				stepRow = row
+			}
+		}
+	}
+	if planRow.ID != event.ID || stepRow.ID == 0 {
+		t.Fatalf("the sealed log of %s holds no served selection and positional step row: %+v %+v", issue, planRow, stepRow)
+	}
+	t.Run("a log row's owner comes from its record", func(t *testing.T) {
+		other := r.pDaemon
+		for _, served := range []suppliedPlanLogRow{planRow, stepRow} {
+			if owner, err := suppliedPlanLogIssue(served); err != nil || owner != issue {
+				t.Errorf("the served %s %d belongs to %q (%v), want %s", served.Type, served.ID, owner, err, issue)
+			}
+			unkeyed := served
+			unkeyed.IssueKey = nil
+			if owner, err := suppliedPlanLogIssue(unkeyed); err != nil || owner != issue {
+				t.Errorf("the served %s %d with a null issue_key belongs to %q (%v), want %s", served.Type, served.ID, owner, err, issue)
+			}
+			conflicting := served
+			conflicting.IssueKey = &other
+			if owner, err := suppliedPlanLogIssue(conflicting); err == nil {
+				t.Errorf("the served %s %d with the issue_key %s read as %q, want an error", served.Type, served.ID, other, owner)
+			}
+			moved := unkeyed
+			moved.Payload = editedJSON(t, served.Payload, func(payload map[string]any) { payload["issue"] = other })
+			if owner, err := suppliedPlanLogIssue(moved); err != nil || owner == issue {
+				t.Errorf("the served %s %d with the payload issue %s belongs to %q (%v), want another issue", served.Type, served.ID, other, owner, err)
+			}
+		}
+	})
+	public := r.publicReaderClient()
+	publicMe := servedSuppliedPlanRead(t, public, r.url+"/api/v2/me")
+	var me struct {
+		Kind         string  `json:"kind"`
+		Person       *string `json:"person"`
+		Session      *string `json:"session"`
+		Service      *string `json:"service"`
+		ProjectScope *string `json:"project_scope"`
+	}
+	if err := json.Unmarshal(publicMe, &me); err != nil || me.Kind != "agent" || me.Person != nil ||
+		me.Session == nil || *me.Session != rigPublicReaderSession || me.Service == nil || *me.Service != rigPublicReaderAccount ||
+		me.ProjectScope == nil || *me.ProjectScope != "public" {
+		t.Fatalf("Dispatch does not take the public reader for a public-scope job with no person: %v", err)
+	}
+	if status := readSuppliedPlanProof(t, public, r.url+"/api/v2/issues/"+hiddenIssue, nil); status != http.StatusNotFound {
+		t.Fatalf("the public reader could read %s of the second private project: status %d", hiddenIssue, status)
+	}
+	publicReads := map[string]map[string][]byte{issue: r.publicSuppliedPlanRead(public, sealed)}
+	if bytes.Contains(publicReads[issue]["events-log.json"], []byte(hiddenIssue)) {
+		t.Fatalf("the public reader's event log names %s of the second private project", hiddenIssue)
+	}
+	if err := writer.PutRoleHolders(ctx, direct, []dispatch.RoleHolder{{Role: "architect", Session: architect.session}}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := writer.WorkflowSnapshot(ctx, direct)
+	if err != nil || snapshot.Plan != nil || snapshot.PlanTask == nil {
+		t.Fatalf("the direct issue has no plan task to hold: %v", err)
+	}
+	directTeam, directPlan := uuid.NewString(), uuid.NewString()
+	if held, err := writer.TakeTask(ctx, direct, "@plan", dispatch.TaskTake{
+		TeamRun: directTeam, RequestID: uuid.NewString(), ReadinessRevision: snapshot.PlanTask.ReadinessRevision,
+	}); err != nil || held.Attempt == "" {
+		t.Fatalf("the daemon did not take the direct issue's plan task: %v", err)
+	}
+	if _, err := r.roleDispatchClient(architect).PutTaskPlan(ctx, direct, directPlan, dispatch.TaskPlanWrite{
+		Generation: 1, Source: "owner", Group: "owner",
+		PlanDocument: &dispatch.PlanDocument{ArtifactID: directArtifact, Version: 1}, Tasks: planTasks,
+	}); err != nil {
+		t.Fatalf("the architect did not select the plan with its own credential: %v", err)
+	}
+	directEvent := testwait.Until(t, "the authenticated HTTP log to show the architect's own selection", func() (suppliedPlanLogEvent, bool) {
+		read := readLog(direct, directPlan)
+		return read.event, read.event.ID != 0
+	})
+	directWitness := suppliedPlanWitness{
+		issue: direct, artifact: directArtifact, planID: directPlan, selector: architect.session,
+		writer: architect.session, project: rigP, graph: expected,
+	}
+	if err := directWitness.selectionHolds(directEvent); err != nil {
+		t.Fatalf("the architect's own selection of %s: %v", direct, err)
+	}
+	directDocument := readDocument(direct, directArtifact)
+	view, err = writer.WorkflowSnapshot(ctx, direct)
+	if err != nil || len(view.Tasks) != 2 || view.Tasks[0].ID != "i" || !view.Tasks[0].Ready {
+		t.Fatalf("the architect's plan did not make its first task ready: %v", err)
+	}
+	directGrant, err := writer.TakeTask(ctx, direct, view.Tasks[0].Key, dispatch.TaskTake{
+		TeamRun: directTeam, RequestID: uuid.NewString(), ReadinessRevision: view.Tasks[0].ReadinessRevision,
+	})
+	if err != nil || directGrant.Attempt == "" {
+		t.Fatalf("take the direct issue's work after selection: %v", err)
+	}
+	view, err = writer.WorkflowSnapshot(ctx, direct)
+	if err != nil || len(view.Tasks) != 2 || view.Tasks[0].ID != "i" {
+		t.Fatalf("read the direct attempt before launching it: %v", err)
+	}
+	if _, err := writer.ConfirmTaskLaunch(ctx, direct, directGrant.Attempt, 1, report.Binding{
+		TeamRun: directTeam, BindingID: uuid.NewString(), Session: directWorker.session,
+		ReadinessRevision: view.Tasks[0].ReadinessRevision, Revision: rigCommit,
+	}); err != nil {
+		t.Fatalf("confirm the direct issue's first launch: %v", err)
+	}
+	view, err = writer.WorkflowSnapshot(ctx, direct)
+	first = slices.IndexFunc(view.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == directGrant.Attempt })
+	if err != nil || first < 0 {
+		t.Fatalf("read the direct issue's first start: %v", err)
+	}
+	directStart := view.Attempts[first]
+	if directStart.PlanID != directPlan || directStart.PlanVersion != 1 || directStart.StartedAt == nil ||
+		!directStart.StartedAt.After(directEvent.CreatedAt) || len(directStart.Launches) != 1 {
+		t.Fatal("the direct issue's first start was not ordered after the architect's selection of the exact supplied version")
+	}
+	directStepID := uuid.NewString()
+	if err := writer.PutStep(ctx, direct, directStepID, stepWritten(record.StepRecord{
+		Task: "i", Step: 1, Kind: "step", Role: "implementer", Type: "implementation",
+		Agent: "supplied-plan-implementer", Generation: 1, StartedAt: directStart.StartedAt,
+	})); err != nil {
+		t.Fatalf("record the direct issue's positional implementation start: %v", err)
+	}
+	directWitness.step, directWitness.task, directWitness.started = directStepID, "i", directStart.StartedAt
+	directRows := testwait.Until(t, "the direct log to show the positional start", func() ([]suppliedPlanLogRow, bool) {
+		read := readLog(direct, directPlan)
+		return read.rows, read.event.ID == directEvent.ID &&
+			!errors.Is(directWitness.logHolds(directEvent, read.rows), errSuppliedPlanLogIncomplete)
+	})
+	if err := directWitness.logHolds(directEvent, directRows); err != nil {
+		t.Fatalf("the direct event log of %s: %v", direct, err)
+	}
+	if err := directWitness.logHolds(directEvent, suppliedPlanEarlyStep(t, direct, directEvent, directRows)); err == nil {
+		t.Fatalf("the direct event log of %s admits a positional step before its selection", direct)
+	}
+	if err := directWitness.logHolds(directEvent, suppliedPlanWithoutStep(directRows, directStepID)); err == nil {
+		t.Fatalf("the direct event log of %s admits a log with no positional step", direct)
+	}
+	publicReads[direct] = r.publicSuppliedPlanRead(public, directWitness)
+	attemptProof := func(attempt dispatch.WorkflowAttempt) map[string]any {
+		return map[string]any{"id": attempt.ID, "task": attempt.Task, "task_key": attempt.TaskKey,
+			"plan_id": attempt.PlanID, "plan_version": attempt.PlanVersion, "started_at": attempt.StartedAt, "inputs": attempt.Inputs}
+	}
+	if dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); dir != "" {
+		evidence, err := json.MarshalIndent(map[string]any{
+			"event": event, "document": originalDocument, "events": rows,
+			"first_start": attemptProof(start), "review_start": attemptProof(review),
+			"implementation_report": map[string]any{"id": start.Report.ID, "run": start.Report.Run,
+				"status": start.Report.Status, "received_at": start.Report.ReceivedAt},
+			"direct": map[string]any{"issue": direct, "plan_id": directPlan, "event": directEvent,
+				"document": directDocument, "first_start": attemptProof(directStart)},
+		}, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "supplied-plan-selection.json"), evidence, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		readerDir := filepath.Join(dir, "public-reader")
+		for key, files := range publicReads {
+			if err := os.MkdirAll(filepath.Join(readerDir, key), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for name, body := range files {
+				if err := os.WriteFile(filepath.Join(readerDir, key, name), body, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := os.WriteFile(filepath.Join(readerDir, "me.json"), publicMe, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("the proof ran in %s", time.Since(began).Round(time.Millisecond))
 }
 
 func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {

@@ -85,10 +85,15 @@ type TaskPlanWrite struct {
 
 func (c *HTTPClient) PutTaskPlan(ctx context.Context, issue, id string, plan TaskPlanWrite) (WorkflowPlan, error) {
 	var selected WorkflowPlan
-	err := c.request(ctx, http.MethodPut, workflowIssuePath(issue)+"/plans/"+url.PathEscape(id), struct {
+	var headers http.Header
+	if plan.Source == "owner" && plan.PlanAttempt == "" && plan.ArchitectSession != "" {
+		headers = http.Header{report.PlanRelayArchitectHeader: {plan.ArchitectSession}}
+		plan.ArchitectSession = ""
+	}
+	_, err := c.exchangeWithHeaders(ctx, c.httpClient, http.MethodPut, workflowIssuePath(issue)+"/plans/"+url.PathEscape(id), "", struct {
 		TaskPlanWrite
 		Actor actor `json:"actor"`
-	}{TaskPlanWrite: plan, Actor: c.actor(issue)}, &selected)
+	}{TaskPlanWrite: plan, Actor: c.actor(issue)}, &selected, headers)
 	ownerSelected := plan.Source == "default" && selected.Source == "owner" && selected.Generation >= int64(plan.Generation)
 	if err == nil && !ownerSelected && (selected.ID != id || selected.Generation != int64(plan.Generation)) {
 		err = fmt.Errorf("Dispatch returned another task plan for %s", issue)

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -89,6 +90,47 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 		}
 	default:
 		t.Fatal("registration answered without sending the claimed plan to Dispatch")
+	}
+}
+
+func TestRegisterTaskPlanRelaysTheRedeemedArchitectWithoutAnAttempt(t *testing.T) {
+	t.Parallel()
+	const issue, child = "LEGION-208", "LEGION-209"
+	h, documents, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{
+		issue: {Issue: issue, Project: "LEGION", Open: true},
+		child: {Issue: child, Project: "LEGION", Open: true},
+	}, "")
+	seedTree(t, h, issue)
+	parent := issue
+	documents.issues[child] = dispatch.Issue{Key: child, Status: "triage", Parent: &parent}
+	const childDoc = "0b6e4d2a-7c51-4f3e-8a9d-2e1f0c4b5a67"
+	for doc, owner := range map[string]string{planDoc: issue, childDoc: child} {
+		documents.documents[doc] = owner
+		documents.approvals[doc] = dispatch.Approval{LatestVersion: 1}
+		documents.givePlan(doc, 1, dispatch.DocumentBlock{
+			ID: "work", BlockID: "54471dd0-900d-47c9-8d1b-ce4b9233a9cc", Type: plan.TaskBlockType, Text: "Do the work.",
+			Attributes: map[string]string{"role": "implementer"},
+		})
+	}
+	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
+	if answer := registerPlan(h, "unissued-grant", issue, planDoc, 1); answer.Code != http.StatusForbidden {
+		t.Fatalf("registration without a redeemed grant = %d %s", answer.Code, answer.Body)
+	}
+	select {
+	case <-writes:
+		t.Fatal("a request without a grant reached Dispatch")
+	default:
+	}
+	for _, target := range []struct{ issue, doc string }{{issue, planDoc}, {child, childDoc}} {
+		if answer := registerPlan(h, architect.grant(t), target.issue, target.doc, 1); answer.Code != http.StatusOK {
+			t.Fatalf("register the supplied plan for %s = %d %s", target.issue, answer.Code, answer.Body)
+		}
+		got := requireTaskPlanWrite(t, writes)
+		if !strings.HasPrefix(got.path, "/api/v2/issues/"+target.issue+"/plans/") || got.relayArchitect != architect.session ||
+			bytes.Contains(got.body, []byte(`"architect_session"`)) || got.PlanAttempt != "" ||
+			got.PlanDocument == nil || got.ArtifactID != target.doc || got.Version != 1 {
+			t.Fatalf("the no-attempt relay lost the redeemed selector or exact plan document: %+v", got)
+		}
 	}
 }
 
@@ -373,6 +415,100 @@ func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) 
 	}
 }
 
+func TestDispatchsRefusalOfTheRelayedArchitectAnswersAsA403(t *testing.T) {
+	t.Parallel()
+	const root, refused, scoped = "LEGION-208", "LEGION-209", "LEGION-210"
+	const heldDoc, scopedDoc = "7d2c9b14-5e3a-4f80-b1c6-9a0e8d4f2b35", "0b6e4d2a-7c51-4f3e-8a9d-2e1f0c4b5a67"
+	const attempt = "86e7a510-52ae-4016-aef3-9779bbbf02b6"
+	forbidden := Failure{Code: "RUN_REPORT_FORBIDDEN", Error: "only the plan holder's current architect can write the plan"}
+	type refusalCase struct {
+		issue, doc, attempt string
+		refusal             Failure
+		status              int
+		code, message       string
+	}
+	cases := []refusalCase{
+		{issue: root, doc: heldDoc, attempt: attempt, refusal: forbidden, status: http.StatusForbidden, code: forbidden.Code, message: forbidden.Error},
+		{issue: refused, doc: planDoc, refusal: forbidden, status: http.StatusForbidden, code: forbidden.Code, message: forbidden.Error},
+		{issue: scoped, doc: scopedDoc, status: http.StatusBadGateway, code: "DISPATCH_UNAVAILABLE", message: "Dispatch did not confirm the task plan selection",
+			refusal: Failure{Code: "PROJECT_SCOPE", Error: "this request's credential names LEGION, and this write resolves to no project that it may write"}},
+	}
+	writes := make(chan taskPlanWireWrite, len(cases))
+	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, _ := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+		issue, tail, _ := strings.Cut(path, "/")
+		at := slices.IndexFunc(cases, func(tc refusalCase) bool { return tc.issue == issue })
+		switch {
+		case at >= 0 && r.Method == http.MethodGet && tail == "workflow":
+			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true}
+			if held := cases[at].attempt; held != "" {
+				snapshot.Plan = &dispatch.WorkflowPlan{ID: "authored", Generation: 1, Group: "owner"}
+				snapshot.PlanTask = &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Attempt: held}
+				snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: held, Task: "@plan", TaskKey: "@plan", Current: true, TeamIssue: issue}}
+			}
+			_ = json.NewEncoder(w).Encode(snapshot)
+		case at >= 0 && r.Method == http.MethodPut && strings.HasPrefix(tail, "plans/"):
+			got := taskPlanWireWrite{path: r.URL.Path, relayArchitect: r.Header.Get("Legion-Plan-Relay-Architect")}
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+				t.Errorf("decode the plan relay: %v", err)
+			}
+			writes <- got
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(cases[at].refusal)
+		default:
+			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(board.Close)
+	client := dispatch.New(board.URL, DaemonAPIVersion(), board.Client().Transport,
+		dispatch.WritesAs(dispatch.DaemonSession(testDispatchProject)))
+	h, _, documents := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
+		opts.Dispatch = taskPlanRelayFixture{Client: opts.Dispatch, TaskPlanClient: client}
+	})
+	seedTree(t, h, root)
+	parent := root
+	documents.documents = map[string]string{}
+	documents.approvals = map[string]dispatch.Approval{}
+	documents.plans = map[string]dispatch.DocumentVersion{}
+	for _, tc := range cases {
+		documents.documents[tc.doc] = tc.issue
+		documents.approvals[tc.doc] = dispatch.Approval{LatestVersion: 1}
+		if tc.issue != root {
+			documents.issues[tc.issue] = dispatch.Issue{Key: tc.issue, Status: "backlog", Parent: &parent}
+		}
+		documents.givePlan(tc.doc, 1, dispatch.DocumentBlock{
+			ID: "work", BlockID: "54471dd0-900d-47c9-8d1b-ce4b9233a9cc", Type: plan.TaskBlockType, Text: "Do the work.",
+			Attributes: map[string]string{"role": "implementer"},
+		})
+	}
+	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
+	recordedPlans := func() int {
+		t.Helper()
+		var plans int
+		if err := h.store.Pool().QueryRow(t.Context(), "select count(*) from issue_plans").Scan(&plans); err != nil {
+			t.Fatalf("count the recorded plans: %v", err)
+		}
+		return plans
+	}
+	before := recordedPlans()
+	for _, tc := range cases {
+		refusedSaying(t, registerPlan(h, architect.grant(t), tc.issue, tc.doc, 1), tc.status, tc.code, tc.message)
+		got := requireTaskPlanWrite(t, writes)
+		relayed := got.relayArchitect
+		if tc.attempt != "" {
+			relayed = got.ArchitectSession
+		}
+		if !strings.HasPrefix(got.path, "/api/v2/issues/"+tc.issue+"/plans/") || got.PlanAttempt != tc.attempt || relayed != architect.session {
+			t.Fatalf("Dispatch got %s under attempt %q relaying %q, want the plan of %s under attempt %q relaying %s",
+				got.path, got.PlanAttempt, relayed, tc.issue, tc.attempt, architect.session)
+		}
+	}
+	if after := recordedPlans(); after != before {
+		t.Fatalf("the refused registrations recorded %d plans", after-before)
+	}
+}
+
 func TestRegisterPlanRelaysDispositionOnlyForTaskForm(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -567,9 +703,10 @@ func TestRegisterPlanRefusesCancellationWithoutASelectedAuthoredTask(t *testing.
 
 type taskPlanWireWrite struct {
 	dispatch.TaskPlanWrite
-	Actor struct{ ID string } `json:"actor"`
-	path  string
-	body  json.RawMessage
+	Actor          struct{ ID string } `json:"actor"`
+	path           string
+	body           json.RawMessage
+	relayArchitect string
 }
 
 func newPlanWireHarness(t *testing.T, snapshots map[string]dispatch.WorkflowSnapshot, rejectIssue string) (*harness, *statusRecorder, <-chan taskPlanWireWrite) {
@@ -624,6 +761,7 @@ func newPlanWireHarnessFailing(t *testing.T, snapshots map[string]dispatch.Workf
 		case found && r.Method == http.MethodPut && planPath:
 			var got taskPlanWireWrite
 			got.path = r.URL.Path
+			got.relayArchitect = r.Header.Get("Legion-Plan-Relay-Architect")
 			if err := json.NewDecoder(r.Body).Decode(&got.body); err != nil {
 				t.Errorf("read the plan relay: %v", err)
 				w.WriteHeader(http.StatusBadRequest)

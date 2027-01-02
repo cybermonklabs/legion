@@ -126,6 +126,70 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
+func TestAuthoredCancellationReplaysAcrossDaemonRelayVersions(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
+	for _, tc := range []struct {
+		name  string
+		hints [2]string
+	}{
+		{name: "old daemon writes, new daemon retries", hints: [2]string{"", "session-architect"}},
+		{name: "new daemon writes, old daemon retries", hints: [2]string{"session-architect", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := testserver.NewTaskWorkflowRig(t)
+			testserver.ActivateTaskTeamIssue(t, rig)
+			const keepBlock = ":::plan_task{#keep role=\"implementer\" merges=\"false\"}\nKeep the work.\n:::\n"
+			const blocks = keepBlock + "\n" + ":::plan_task{#drop role=\"implementer\" merges=\"false\"}\nDrop the work.\n:::\n"
+			artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", blocks, keepBlock+"\nKeep the source text.\n")
+			path := "/plans/" + uuid.NewString()
+			keep, drop := apitest.GraphTask("keep"), apitest.GraphTask("drop")
+			apitest.WantStatus(t, "select the authored plan before custody",
+				rig.Call(t, http.MethodPut, path, rig.Daemon, map[string]any{
+					"source": "owner", "generation": 1, "artifact_id": artifact, "version": 1, "tasks": []any{keep, drop},
+				}), http.StatusOK)
+			put := func(hint, reason string) *httptest.ResponseRecorder {
+				request := rig.RequestFor(t, http.MethodPut, path, rig.Daemon, map[string]any{
+					"source": "owner", "generation": 1, "artifact_id": artifact, "version": 2, "tasks": []any{keep},
+					"cancellations": []report.PlanTaskCancellation{{Task: "drop", Reason: reason}},
+				})
+				if hint != "" {
+					request.Header.Set("Legion-Plan-Relay-Architect", hint)
+				}
+				return rig.Serve(request)
+			}
+			const reason = "The removed work is no longer required."
+			head := apitest.EventHead(t, rig.Database)
+			first := apitest.WantStatus(t, "cancel one task", put(tc.hints[0], reason), http.StatusOK)
+			before := apitest.PlanEventsOf(t, rig.Database, rig.Issue.Key)
+			var cancelled []int64
+			for _, event := range before {
+				if event.ID > head {
+					cancelled = append(cancelled, event.ID)
+				}
+			}
+			if len(cancelled) != 1 {
+				t.Fatalf("the cancellation wrote %d plan events, want one", len(cancelled))
+			}
+			requireSelector := func(when string) {
+				t.Helper()
+				selector, found := apitest.AuthorizedPlanSelector(t, rig.Handler, rig.Database, head, cancelled[0])
+				if found != (tc.hints[0] != "") || selector != tc.hints[0] {
+					t.Fatalf("%s, the authorized log names selector %q (present %t), want %q", when, selector, found, tc.hints[0])
+				}
+			}
+			requireSelector("before the replay")
+			replay := apitest.WantStatus(t, "replay using the other daemon's request", put(tc.hints[1], reason), http.StatusOK)
+			after := apitest.PlanEventsOf(t, rig.Database, rig.Issue.Key)
+			if first.Body.String() != replay.Body.String() || !reflect.DeepEqual(before, after) {
+				t.Fatal("the change in relay version replaced the cancellation answer or appended an event")
+			}
+			requireSelector("after the replay")
+			apitest.RequireRefused(t, put(tc.hints[1], "A different reason."), http.StatusBadRequest, apicode.PlanInput.Name())
+		})
+	}
+}
+
 func TestARemovedTaskKeepsItsSlotAndReasonWhenALaterPlanRestoresIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

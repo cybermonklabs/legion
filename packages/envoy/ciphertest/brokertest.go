@@ -54,6 +54,10 @@ func WithAccessLifetime(d time.Duration) Option {
 	return internal.WithAccessLifetime(d)
 }
 
+func WithExchangeJobAccounts(entries string) Option {
+	return internal.WithExchangeJobAccounts(entries)
+}
+
 // Principal is the principal that Dispatch and the Envoy listener read off a broker session
 // token's introspection, which a listener's successors answer names for the session that
 // replaced another.

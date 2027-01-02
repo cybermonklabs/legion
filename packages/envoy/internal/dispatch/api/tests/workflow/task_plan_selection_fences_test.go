@@ -3,6 +3,7 @@
 package workflow_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -115,6 +116,403 @@ func TestDaemonPlanRelayRequiresTheCurrentArchitectSession(t *testing.T) {
 	if after.Plan == nil || after.Plan.ID != id || after.PlanCustody == nil || after.PlanCustody.Attempt != before.PlanCustody.Attempt {
 		t.Fatalf("the accepted relay did not keep the plan attempt: %+v", after)
 	}
+}
+
+func TestSuppliedPlanSelectionRecordsTheVerifiedArchitect(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"direct", "held relay", "relay before custody"} {
+		t.Run(mode, func(t *testing.T) {
+			f := testserver.NewTaskSettlementFixture(t)
+			const architectID = "session-architect"
+			work := "dispatch://" + f.Issue.Key + "/artifact/plan-md#b-work"
+			authored := ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n\n" +
+				fmt.Sprintf(":::plan_task{#check role=\"tester\" needs=%q attests=%q}\nCheck the widget.\n:::\n", work, work)
+			artifact := apitest.UploadVersionsTo(t, f.Handler, f.Issue.Key, "plan.md", authored)
+			if mode == "relay before custody" {
+				testserver.ActivateTaskTeamIssue(t, f.TaskWorkflowRig)
+			} else {
+				testserver.ActivateTaskTeamRun(t, f.TaskWorkflowRig, f.Team)
+			}
+			unselected := testserver.ReadDependencyWorkflow(t, f.TaskWorkflowRig)
+			if unselected.Plan != nil || slices.ContainsFunc(unselected.Attempts, func(a report.TaskAttempt) bool {
+				return a.TaskKey != "@plan" || len(a.Launches) != 0 || a.Report != nil
+			}) {
+				t.Fatalf("work started before the supplied plan was selected: %+v", unselected)
+			}
+			architect := f.Worker(t, architectID)
+			id := uuid.NewString()
+			path := "/plans/" + id
+			body := map[string]any{"source": "owner", "generation": 1, "plan_group": "owner", "artifact_id": artifact, "version": 1,
+				"tasks": []map[string]any{apitest.GraphTask("work"), apitest.WithFields(apitest.GraphTester("check", "work"), map[string]any{"needs": []string{"work"}})}}
+			caller, writer := architect, architectID
+			if mode != "direct" {
+				caller, writer = f.Daemon, core.LegionDaemonSessionOfForTest(f.Issue.Key)
+				if mode == "held relay" {
+					body["architect_session"] = architectID
+					if unselected.PlanCustody == nil || unselected.PlanCustody.Attempt == "" {
+						t.Fatal("held relay has no planning attempt")
+					}
+					body["plan_attempt"] = unselected.PlanCustody.Attempt
+				}
+			}
+			relay := ""
+			if mode == "relay before custody" {
+				relay = architectID
+			}
+			before := apitest.EventHead(t, f.Database)
+			apitest.WantStatus(t, "the wrong credential cannot take the architect's name",
+				callPlanRelay(t, f.TaskWorkflowRig, f.Worker(t, "session-wrong-holder"), path, architectID, body), http.StatusForbidden)
+			apitest.WantStatus(t, "a missing document revision cannot be selected",
+				callPlanRelay(t, f.TaskWorkflowRig, caller, path, relay, apitest.WithFields(body, map[string]any{"version": 2})), http.StatusBadRequest)
+			if mode == "held relay" {
+				apitest.WantStatus(t, "a daemon cannot relay a forged holder",
+					f.Call(t, http.MethodPut, path, caller, apitest.WithFields(body, map[string]any{"architect_session": "session-forged"})), http.StatusForbidden)
+				apitest.WantStatus(t, "a daemon cannot relay a stale planning attempt",
+					f.Call(t, http.MethodPut, path, caller, apitest.WithFields(body, map[string]any{"plan_attempt": uuid.NewString()})), http.StatusConflict)
+			}
+			apitest.WantStatus(t, "register the exact supplied plan",
+				callPlanRelay(t, f.TaskWorkflowRig, caller, path, relay, body), http.StatusOK)
+			eventID := planEventAfter(t, f.RouteTour, f.Issue.Key, before)
+			var raw json.RawMessage
+			if err := f.Database.Pool.QueryRow(t.Context(), `select payload from events where id = $1`, eventID).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			requirePlanSelector(t, raw, "")
+			_, log := apitest.ReadEventLogBehindHorizon(t, f.Handler, f.Database, "the committed supplied-plan selection", func(rows []apitest.EventLogRow) bool {
+				return slices.ContainsFunc(rows, func(row apitest.EventLogRow) bool { return row.ID == eventID })
+			})
+			var event struct {
+				Actor     model.Actor `json:"actor"`
+				CreatedAt time.Time   `json:"created_at"`
+				Payload   struct {
+					model.PlanRecord
+					Selector string `json:"selector_session"`
+				} `json:"payload"`
+			}
+			if err := json.Unmarshal(log[eventID], &event); err != nil {
+				t.Fatal(err)
+			}
+			if !event.Actor.Proven || event.Actor.ID != writer || event.Payload.Selector != architectID ||
+				event.Payload.Issue != f.Issue.Key || event.Payload.ID != id || event.Payload.Source != "owner" ||
+				event.Payload.ArtifactID == nil || *event.Payload.ArtifactID != artifact ||
+				event.Payload.Version == nil || *event.Payload.Version != 1 || event.Payload.Generation != 1 {
+				t.Fatalf("committed selection lacks the authenticated writer, distinct verified selector or immutable version: %+v", event)
+			}
+			apitest.WantStatus(t, "replay the same selection", callPlanRelay(t, f.TaskWorkflowRig, caller, path, relay, body), http.StatusOK)
+			if got := planEventAfter(t, f.RouteTour, f.Issue.Key, before); got != eventID {
+				t.Fatalf("replay changed selection event %d to %d", eventID, got)
+			}
+			if mode == "relay before custody" {
+				testserver.ActivateTaskTeamRun(t, f.TaskWorkflowRig, f.Team)
+			}
+			bound := slices.IndexFunc(event.Payload.Tasks, func(task report.PlanTask) bool { return task.ID == "work" })
+			if bound < 0 || event.Payload.Tasks[bound].BlockID == "" {
+				t.Fatalf("the committed selection binds no block to the first task: %+v", event.Payload.Tasks)
+			}
+			attempt := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the first supplied task by its block",
+				f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(event.Payload.Tasks[bound].BlockID)+"/take", f.Daemon,
+					apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, "work"))), http.StatusOK)).Attempt
+			launched, _ := f.LaunchAt(t, attempt, f.Worker(t, "session-work"), apitest.TaskWorkflowHead)
+			apitest.WantStatus(t, "launch the first supplied task", launched, http.StatusOK)
+			started := testserver.ReadDependencyWorkflow(t, f.TaskWorkflowRig).Attempts
+			index := slices.IndexFunc(started, func(a report.TaskAttempt) bool { return a.ID == attempt })
+			if index < 0 {
+				t.Fatal("the first supplied task did not start")
+			}
+			if a := started[index]; a.PlanID != id || a.PlanVersion != 1 || a.StartedAt == nil ||
+				!a.StartedAt.After(event.CreatedAt) || len(a.Launches) != 1 {
+				t.Fatalf("first start did not follow selection of the exact version: %+v; selection at %s", a, event.CreatedAt)
+			}
+		})
+	}
+}
+
+func TestSuppliedPlanLogHidesTheSameProjectArchitectFromAnUnauthorizedReader(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	project := core.LegionProjectOfForTest(rig.Issue.Key)
+	selectorPrivate, writerPrivate := rig.RouteTour.Project(t), rig.RouteTour.Project(t)
+	makeSightProjectPrivate(t, rig.RouteTour, selectorPrivate)
+	makeSightProjectPrivate(t, rig.RouteTour, writerPrivate)
+	const architect = "session-architect"
+	const text = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n"
+	artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", text)
+	testserver.ActivateTaskTeamIssue(t, rig)
+	apitest.SeedExec(t, rig.Database, "place the local architect also in a private project", `
+		insert into session_projects (session_id, project_key) values ($1, $2), ($1, $3)`,
+		architect, project, selectorPrivate)
+	caller := testserver.NewBrokerCaller(t)
+	readers := []struct {
+		token    string
+		projects []string
+		selector string
+	}{
+		{token: "writer-only-plan-reader", projects: []string{project, writerPrivate}},
+		{token: "selector-only-plan-reader", projects: []string{project, selectorPrivate}},
+		{token: "both-plan-reader", projects: []string{project, selectorPrivate, writerPrivate}, selector: architect},
+	}
+	for _, reader := range readers {
+		answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+		answer.Projects = reader.projects
+		rig.BrokerSays(reader.token, answer)
+	}
+	apitest.WantStatus(t, "the outsider can read the public source issue", rig.Serve(caller.Presenting(t, http.MethodGet,
+		"/api/v2/issues/"+rig.Issue.Key, readers[0].token, nil)), http.StatusOK)
+	before := apitest.EventHead(t, rig.Database)
+	id := uuid.NewString()
+	apitest.WantStatus(t, "select the supplied plan through the public project's daemon",
+		callPlanRelay(t, rig, rig.Daemon, "/plans/"+id, architect, map[string]any{
+			"source": "owner", "generation": 1, "artifact_id": artifact, "version": 1,
+			"tasks": []map[string]any{apitest.GraphTask("work")},
+		}), http.StatusOK)
+	eventID := planEventAfter(t, rig.RouteTour, rig.Issue.Key, before)
+	writer := core.LegionDaemonSessionOfForTest(rig.Issue.Key)
+	apitest.SeedExec(t, rig.Database, "place the writer in a different private project before reading the receipt", `
+		insert into session_projects (session_id, project_key) values ($1, $2)`, writer, writerPrivate)
+	path := fmt.Sprintf("/api/v2/events?after=%d", before)
+	for _, reader := range readers {
+		page := apitest.AwaitHorizonRead(t, rig.Database, "read the committed plan as "+reader.token,
+			func() []model.Event {
+				response := apitest.WantStatus(t, path, rig.Serve(caller.Presenting(t, http.MethodGet, path, reader.token, nil)), http.StatusOK)
+				return apitest.DecodeBody[core.PageForTest[model.Event]](t, response).Items
+			}, func(events []model.Event) bool {
+				return slices.ContainsFunc(events, func(event model.Event) bool { return event.ID == eventID })
+			}, func(events []model.Event) string { return fmt.Sprintf("%d rows", len(events)) })
+		for _, event := range page {
+			if event.ID != eventID {
+				continue
+			}
+			if event.Actor.ID != writer || !event.Actor.Proven {
+				t.Fatalf("the public writer was not preserved: %+v", event.Actor)
+			}
+			raw, err := json.Marshal(event.Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requirePlanSelector(t, raw, reader.selector)
+		}
+	}
+}
+
+func requirePlanSelector(t *testing.T, payload json.RawMessage, want string) {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		t.Fatal(err)
+	}
+	raw, found := fields["selector_session"]
+	if want == "" {
+		if found {
+			t.Fatal("the plan event discloses a selector this reader must not receive")
+		}
+		return
+	}
+	var got string
+	if err := json.Unmarshal(raw, &got); err != nil || got != want {
+		t.Fatalf("the authorized plan event did not identify the verified architect: %q (%v)", got, err)
+	}
+}
+
+func TestSuppliedPlanLegacyRelayDoesNotInventASelector(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const authored = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n"
+	artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", authored,
+		authored+"\nKeep the change small.\n", authored+"\nPreserve the output.\n")
+	planID := uuid.NewString()
+	for i, session := range []string{"session-of-no-recorded-architect", "session-local-not-yet-published", ""} {
+		begin := apitest.EventHead(t, rig.Database)
+		body := map[string]any{"source": "owner", "generation": 1, "artifact_id": artifact, "version": i + 1,
+			"tasks": []map[string]any{apitest.GraphTask("work")}}
+		path := "/plans/" + planID
+		switch i {
+		case 1:
+			apitest.WantStatus(t, "activate an issue without publishing its architect's session yet",
+				rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+					"labels_add": []string{"legion"}, "status": "in_progress",
+				}), http.StatusOK)
+		case 2:
+			apitest.WantStatus(t, "publish the current architect",
+				rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon, map[string]any{
+					"holders": []map[string]any{{"role": "architect", "session": "session-architect"}},
+				}), http.StatusOK)
+			apitest.WantStatus(t, "refuse a hint that conflicts with the recorded current architect",
+				callPlanRelay(t, rig, rig.Daemon, path, "session-replaced", body), http.StatusForbidden)
+		}
+		apitest.WantStatus(t, "a plan without proof of a selector still selects its version",
+			callPlanRelay(t, rig, rig.Daemon, path, session, body), http.StatusOK)
+		eventID := planEventAfter(t, rig.RouteTour, rig.Issue.Key, begin)
+		_, log := apitest.ReadEventLogBehindHorizon(t, rig.Handler, rig.Database, "the legacy selection", func(rows []apitest.EventLogRow) bool {
+			return slices.ContainsFunc(rows, func(row apitest.EventLogRow) bool { return row.ID == eventID })
+		})
+		var row struct {
+			Payload json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal(log[eventID], &row); err != nil {
+			t.Fatal(err)
+		}
+		requirePlanSelector(t, row.Payload, "")
+	}
+}
+
+func TestSuppliedPlanRelayVerifiesTheArchitectOfTheParkedChildsTree(t *testing.T) {
+	t.Parallel()
+	const parentArchitect, childArchitect = "session-parent-architect", "session-child-architect"
+	for _, tc := range []struct {
+		name, childHolder, relayed, selector string
+	}{
+		{name: "the parent's architect plans a child with no architect", relayed: parentArchitect, selector: parentArchitect},
+		{name: "a session outside the tree cannot plan the child", relayed: "session-outside-the-tree"},
+		{name: "the parent's architect plans a child with its own architect", childHolder: childArchitect, relayed: parentArchitect, selector: parentArchitect},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			parent := testserver.NewTaskWorkflowRig(t)
+			child := parent
+			child.Issue = apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the nested issue",
+				apitest.DispatchRequest(t, parent.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+					"project": core.LegionProjectOfForTest(parent.Issue.Key), "title": "The nested work", "force": true,
+				}, "alice"), http.StatusCreated))
+			apitest.WantStatus(t, "nest the parked child under the parent", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+				map[string]any{"parent": parent.Issue.Key}), http.StatusOK)
+			publish := func(rig testserver.TaskWorkflowRig, session string) {
+				t.Helper()
+				apitest.WantStatus(t, "publish the architect of "+rig.Issue.Key, rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon,
+					map[string]any{"holders": []map[string]any{{"role": "architect", "session": session}}}), http.StatusOK)
+			}
+			startRelayIssue(t, parent)
+			publish(parent, parentArchitect)
+			if tc.childHolder != "" {
+				publish(child, tc.childHolder)
+			}
+			const authored = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n"
+			artifact := apitest.UploadVersionsTo(t, child.Handler, child.Issue.Key, "plan.md", authored)
+			before := apitest.EventHead(t, child.Database)
+			response := callPlanRelay(t, child, child.Daemon, "/plans/"+uuid.NewString(), tc.relayed, map[string]any{
+				"source": "owner", "generation": 1, "artifact_id": artifact, "version": 1,
+				"tasks": []map[string]any{apitest.GraphTask("work")},
+			})
+			if tc.selector == "" {
+				apitest.RequireRefused(t, response, http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+				if plan, err := workflowstore.NewestPlan(t.Context(), child.Database.Pool, child.Issue.Key); err != nil || plan != nil {
+					t.Fatalf("the refused relay stored a plan for the child: %+v (%v)", plan, err)
+				}
+				return
+			}
+			apitest.WantStatus(t, "register the child's supplied plan", response, http.StatusOK)
+			eventID := planEventAfter(t, child.RouteTour, child.Issue.Key, before)
+			if got, found := apitest.AuthorizedPlanSelector(t, child.Handler, child.Database, before, eventID); !found || got != tc.selector {
+				t.Fatalf("the authorized log names selector %q (present %t), want %q", got, found, tc.selector)
+			}
+		})
+	}
+}
+
+func TestSuppliedPlanSelectorNeedsTheDocumentsTaskGraph(t *testing.T) {
+	t.Parallel()
+	const implemented = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n\n" +
+		":::plan_task{#docs role=\"implementer\" merges=\"false\"}\nDocument the widget.\n:::\n\n"
+	check := func(fields map[string]any) map[string]any {
+		return apitest.WithFields(apitest.WithFields(apitest.GraphTester("check", "work"), map[string]any{"needs": []string{"work"}}), fields)
+	}
+	work, docs := apitest.GraphTask("work"), apitest.GraphTask("docs")
+	for _, tc := range []struct {
+		name     string
+		tasks    []map[string]any
+		selected bool
+	}{
+		{name: "the document's graph", tasks: []map[string]any{work, docs, check(nil)}, selected: true},
+		{name: "an authored block omitted", tasks: []map[string]any{work, check(nil)}},
+		{name: "a changed role", tasks: []map[string]any{work, docs, check(map[string]any{"role": "reviewer"})}},
+		{name: "changed needs", tasks: []map[string]any{work, docs, check(map[string]any{"needs": []string{"docs"}})}},
+		{name: "changed attests", tasks: []map[string]any{work, docs, check(map[string]any{"attests": []string{"docs"}})}},
+		{name: "a changed merge", tasks: []map[string]any{apitest.WithFields(work, map[string]any{"merges": true}), docs, check(nil)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			target := "dispatch://" + rig.Issue.Key + "/artifact/plan-md#b-work"
+			authored := implemented + fmt.Sprintf(":::plan_task{#check role=\"tester\" needs=%q attests=%q}\nCheck the widget.\n:::\n", target, target)
+			artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", authored)
+			testserver.ActivateTaskTeamIssue(t, rig)
+			before := apitest.EventHead(t, rig.Database)
+			apitest.WantStatus(t, "the daemon relays the architect's plan", callPlanRelay(t, rig, rig.Daemon, "/plans/"+uuid.NewString(), "session-architect",
+				map[string]any{"source": "owner", "generation": 1, "artifact_id": artifact, "version": 1, "tasks": tc.tasks}), http.StatusOK)
+			eventID := planEventAfter(t, rig.RouteTour, rig.Issue.Key, before)
+			selector, found := apitest.AuthorizedPlanSelector(t, rig.Handler, rig.Database, before, eventID)
+			if found != tc.selected || tc.selected && selector != "session-architect" {
+				t.Fatalf("the authorized log names selector %q (present %t), want present %t", selector, found, tc.selected)
+			}
+		})
+	}
+}
+
+func TestDirectPlanSelectorStaysHiddenWithItsHiddenArchitect(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	project, private := core.LegionProjectOfForTest(rig.Issue.Key), rig.RouteTour.Project(t)
+	makeSightProjectPrivate(t, rig.RouteTour, private)
+	const architect = "session-architect"
+	work := "dispatch://" + rig.Issue.Key + "/artifact/plan-md#b-work"
+	authored := ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n\n" +
+		fmt.Sprintf(":::plan_task{#check role=\"tester\" needs=%q attests=%q}\nCheck the widget.\n:::\n", work, work)
+	artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", authored)
+	testserver.ActivateTaskTeam(t, rig)
+	apitest.SeedExec(t, rig.Database, "place the architect also in a private project", `
+		insert into session_projects (session_id, project_key) values ($1, $2), ($1, $3)`, architect, project, private)
+	caller := testserver.NewBrokerCaller(t)
+	readers := []struct {
+		token    string
+		projects []string
+		selector string
+	}{
+		{token: "public-plan-reader", projects: []string{project}},
+		{token: "private-plan-reader", projects: []string{project, private}, selector: architect},
+	}
+	for _, reader := range readers {
+		answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+		answer.Projects = reader.projects
+		rig.BrokerSays(reader.token, answer)
+	}
+	before := apitest.EventHead(t, rig.Database)
+	apitest.WantStatus(t, "the architect selects the supplied plan with its own credential",
+		rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Worker(t, architect), map[string]any{
+			"source": "owner", "generation": 1, "plan_group": "owner", "artifact_id": artifact, "version": 1,
+			"tasks": []map[string]any{apitest.GraphTask("work"), apitest.WithFields(apitest.GraphTester("check", "work"), map[string]any{"needs": []string{"work"}})},
+		}), http.StatusOK)
+	eventID := planEventAfter(t, rig.RouteTour, rig.Issue.Key, before)
+	path := fmt.Sprintf("/api/v2/events?after=%d", before)
+	for _, reader := range readers {
+		page := apitest.AwaitHorizonRead(t, rig.Database, "read the committed plan as "+reader.token,
+			func() []model.Event {
+				response := apitest.WantStatus(t, path, rig.Serve(caller.Presenting(t, http.MethodGet, path, reader.token, nil)), http.StatusOK)
+				return apitest.DecodeBody[core.PageForTest[model.Event]](t, response).Items
+			}, func(events []model.Event) bool {
+				return slices.ContainsFunc(events, func(event model.Event) bool { return event.ID == eventID })
+			}, func(events []model.Event) string { return fmt.Sprintf("%d rows", len(events)) })
+		for _, event := range page {
+			if event.ID != eventID {
+				continue
+			}
+			if event.Actor.ID != architect {
+				t.Fatalf("%s reads the actor %q, want the architect", reader.token, event.Actor.ID)
+			}
+			raw, err := json.Marshal(event.Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requirePlanSelector(t, raw, reader.selector)
+		}
+	}
+}
+
+func callPlanRelay(t *testing.T, rig testserver.TaskWorkflowRig, caller testserver.TourCaller, path, relay string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	request := rig.RequestFor(t, http.MethodPut, path, caller, body)
+	if relay != "" {
+		request.Header.Set("Legion-Plan-Relay-Architect", relay)
+	}
+	return rig.Serve(request)
 }
 
 func TestGeneratedDefaultNeedsAnAttestationUnderHeldPlanCustody(t *testing.T) {

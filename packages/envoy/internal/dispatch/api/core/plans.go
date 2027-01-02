@@ -105,7 +105,7 @@ func (s *Server) admitTaskPlanWriter(r *http.Request, key string, input PlanReco
 		return err
 	}
 	if !held.Recorded {
-		if allowed, err := architectSelectsUntakenPlan(r.Context(), s.Deps.Store.Pool, writer, key, project); allowed || err != nil {
+		if selector, err := architectSelectsUntakenPlan(r.Context(), s.Deps.Store.Pool, writer, key, project); selector != "" || err != nil {
 			return err
 		}
 		return Errorf(apicode.StepWriter, "the issue's proven daemon, or its nearest current architect, selects its task plan")

@@ -42,11 +42,21 @@ func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request,
 	}
 	key, tasks := r.PathValue("key"), input.StoreTasks()
 	_, taskForm := input.PlanForm(tasks)
-	if err := core.RequireTaskPlanVersion(r.Context(), s.Deps.Store.Pool, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks)); err != nil {
+	if _, err := core.TaskPlanVersionSelector(r.Context(), s.Deps.Store.Pool, writer, key, core.LegionProjectOf(key), input.PlanAttempt, planRelayArchitect(r, input, taskForm), planVersionTasks(taskForm, tasks)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return nil, false
 	}
 	return stored, true
+}
+
+func planRelayArchitect(r *http.Request, input core.PlanRecordInput, taskForm bool) string {
+	if input.PlanAttempt != "" {
+		return input.ArchitectSession
+	}
+	if taskForm && input.Source != nil && *input.Source == workflowstore.PlanSourceOwner {
+		return r.Header.Get(report.PlanRelayArchitectHeader)
+	}
+	return ""
 }
 
 func lockedEligibilityNotices(ctx context.Context, tx pgx.Tx, blockers, locked []string, writer model.Actor) ([]model.Event, error) {
@@ -110,6 +120,7 @@ type planGitHubReads struct {
 func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool, gitHub *planGitHubReads) {
 	key, planID := r.PathValue("key"), r.PathValue("id")
 	var actor model.Actor
+	var selector string
 	ctx := r.Context()
 	var project string
 	var writer core.IssueWriter
@@ -120,6 +131,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	document := input.Document()
 	tasks := input.StoreTasks()
 	textEdit, taskForm := input.PlanForm(tasks)
+	architectSession := planRelayArchitect(r, input, taskForm)
 	hasDisposition := input.HasDisposition()
 	if textEdit && (unchanged == nil || input.Tasks == nil || len(tasks) != 0 || len(input.Archives) != 0 || hasDisposition) {
 		core.WriteError(w, r, apicode.PlanInput, "an imported plan text edit can only change its document version")
@@ -171,7 +183,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			s.WriteAuthenticationError(w, r, err)
 			return
 		}
-		if err := core.RequireTaskPlanVersion(ctx, s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks)); err != nil {
+		if _, err := core.TaskPlanVersionSelector(ctx, s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, architectSession, planVersionTasks(taskForm, tasks)); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -203,7 +215,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		archives = gitHub.archives
-		if err := s.bindPlanTaskIdentities(ctx, s.Deps.Store.Pool, key, document, tasks); err != nil {
+		if _, err := s.bindPlanTaskIdentities(ctx, s.Deps.Store.Pool, key, document, tasks); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -257,6 +269,16 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		if holder.TeamIssue != "" && holder.TeamIssue != key {
 			owners = append(owners, store.IssueOwner(holder.TeamIssue))
 		}
+		var authority []string
+		if !holder.Recorded {
+			if authority, err = core.PlanAuthorityIssues(ctx, tx, key); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			for _, issue := range authority {
+				owners = append(owners, store.IssueOwner(issue))
+			}
+		}
 		for issue, waiter := range dependencies.Waiting {
 			owners = append(owners, store.IssueOwner(issue))
 			if waiter.NoticeIssue != issue {
@@ -283,8 +305,15 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 				err = core.ErrReportStale
 			}
 		}
+		if err == nil && !holder.Recorded {
+			var locked []string
+			locked, err = core.PlanAuthorityIssues(ctx, tx, key)
+			if err == nil && !slices.Equal(locked, authority) {
+				err = core.Errorf(apicode.RunReportConflict, "the issues above %s changed while its plan was written, and nothing was stored; send the write again", key)
+			}
+		}
 		if err == nil {
-			err = core.RequireTaskPlanVersion(ctx, tx, writer, key, project, input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks))
+			selector, err = core.TaskPlanVersionSelector(ctx, tx, writer, key, project, input.PlanAttempt, architectSession, planVersionTasks(taskForm, tasks))
 		}
 		if err == nil && taskForm {
 			eligibility, err = lockedEligibilityNotices(ctx, tx, []string{key}, waitingOn, actor)
@@ -320,7 +349,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	var reasons map[string]string
-	var passesOver bool
+	var passesOver, graphMatches bool
 	if taskForm {
 		ownerPlan := previous != nil && previous.Source == workflowstore.PlanSourceOwner ||
 			input.Source != nil && *input.Source == workflowstore.PlanSourceOwner
@@ -363,7 +392,8 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-		} else if err := s.bindPlanTaskIdentities(ctx, tx, key, document, tasks); err != nil {
+			graphMatches = true
+		} else if graphMatches, err = s.bindPlanTaskIdentities(ctx, tx, key, document, tasks); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -496,6 +526,13 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	record := core.PlanRecord(written)
+	receipt := planRecordedWrite{PlanRecordedEventPayload: model.PlanRecordedEventPayload{
+		PlanRecord: record, Changed: workflowstore.RecordFields(set),
+	}}
+	if graphMatches && selected != nil && selected.ID == written.ID && selected.Source == workflowstore.PlanSourceOwner &&
+		selected.Document != nil && (previous == nil || previous.ID != selected.ID || !reflect.DeepEqual(previous.Document, selected.Document)) {
+		receipt.selector = selector
+	}
 	if hasDisposition {
 		if dispositionWrite == nil || selected == nil || selected.ID != written.ID ||
 			selected.Document != nil && selected.Document.Version != dispositionWrite.version ||
@@ -503,17 +540,47 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			core.WriteError(w, r, apicode.PlanInput, "task dispositions require a newly selected plan version")
 			return
 		}
-		s.commitPlanDisposition(w, r, tx, dispositionWrite, actor, set, record, selected, dependencies.Waiting, cancelledWorkers, obsoletePulls, appended)
+		s.commitPlanDisposition(w, r, tx, dispositionWrite, actor, receipt, selected, dependencies.Waiting, cancelledWorkers, obsoletePulls, appended)
 		return
 	}
 	if len(dependencies.Waiting) != 0 && selected != nil && selected.ID == written.ID {
-		s.commitPlanWithNotices(w, r, tx, actor, written, set, selected, dependencies.Waiting, appended)
+		s.commitPlanWithNotices(w, r, tx, actor, receipt, selected, dependencies.Waiting, appended)
 		return
 	}
-	// A plan's plan.recorded is a record about its issue that no issue owns, so it moves no issue's sequence.
-	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
-		return model.PlanRecorded.New(model.Event{}, actor, model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed})
-	}, record, appended...)
+	if len(receipt.Changed) > 0 {
+		event, err := s.appendPlanRecord(ctx, tx, actor, receipt)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		appended = append(appended, event)
+	}
+	s.commitRecordAnswer(w, r, tx, record, appended...)
+}
+
+type planRecordedWrite struct {
+	model.PlanRecordedEventPayload
+	selector string
+}
+
+func (write planRecordedWrite) event(actor model.Actor) model.Event {
+	return model.PlanRecorded.New(model.Event{}, actor, write.PlanRecordedEventPayload)
+}
+
+func (write planRecordedWrite) bindSelector(ctx context.Context, tx pgx.Tx, eventID int64) error {
+	if write.selector == "" {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `insert into public.plan_selection_receipts (event_id, selector_session) values ($1, $2)`, eventID, write.selector)
+	return err
+}
+
+func (s *Server) appendPlanRecord(ctx context.Context, tx pgx.Tx, actor model.Actor, write planRecordedWrite) (model.Event, error) {
+	event, err := s.AppendEvent(ctx, tx, write.event(actor))
+	if err != nil {
+		return model.Event{}, err
+	}
+	return event, write.bindSelector(ctx, tx, event.ID)
 }
 
 type planDispositionWrite struct {
@@ -554,13 +621,12 @@ func (s *Server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, tx pgx.Tx, sent *planDispositionWrite,
-	actor model.Actor, set []string, record model.PlanRecord, selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits, cancelledWorkers, obsoletePulls []legionkit.TaskNoticeMessage,
+	actor model.Actor, receipt planRecordedWrite, selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits, cancelledWorkers, obsoletePulls []legionkit.TaskNoticeMessage,
 	appended []model.Event,
 ) {
 	ctx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	event, err := s.AppendEvent(ctx, tx, model.PlanRecorded.New(model.Event{}, actor,
-		model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}))
+	event, err := s.appendPlanRecord(ctx, tx, actor, receipt)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -592,14 +658,14 @@ func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		}
 		_, err := tx.Exec(ctx, `insert into workflow_plan_cancellation_answers
 			(plan_id, plan_version, request_body, answer, event_id, event_ids)
-			values ($1, $2, $3, $4, $5, $6)`, sent.id, sent.version, sent.body, record, event.ID, ids)
+		values ($1, $2, $3, $4, $5, $6)`, sent.id, sent.version, sent.body, receipt.PlanRecord, event.ID, ids)
 		return err
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.PublishAt(ctx, ledger.CommittedAt(), committed...)
-	routing.WriteJSON(w, http.StatusOK, record)
+	routing.WriteJSON(w, http.StatusOK, receipt.PlanRecord)
 }
 
 // refuseLegacyPlanWrite runs under the issue owner lock, before a positional plan is written. Once the
@@ -705,13 +771,11 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 }
 
 func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor,
-	written workflowstore.Plan, set []string, selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits, appended []model.Event,
+	receipt planRecordedWrite, selected *workflowstore.Plan, waiting issuekit.RemovedTaskWaits, appended []model.Event,
 ) {
 	ctx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	record := core.PlanRecord(written)
-	planEvent, err := s.QueueEvent(ledger, model.PlanRecorded.New(model.Event{}, actor,
-		model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}))
+	planEvent, err := s.QueueEvent(ledger, receipt.event(actor))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -721,12 +785,14 @@ func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.Commit(ctx); err != nil {
+	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return receipt.bindSelector(ctx, tx, planEvent.ID)
+	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.PublishAt(ctx, ledger.CommittedAt(), append(core.AppendedEvents(append([]*model.Event{planEvent}, notices...)...), appended...)...)
-	routing.WriteJSON(w, http.StatusOK, record)
+	routing.WriteJSON(w, http.StatusOK, receipt.PlanRecord)
 }
 
 func changesTaskPlanGraph(previous *workflowstore.Plan, planID string, tasks []workflowstore.PlanTask) bool {

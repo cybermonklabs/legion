@@ -4308,6 +4308,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The row in `session_projects_filled` says that the pairs of the acts before those triggers are written too; without it, a caller finds no session but its own while a project is private.
   The table has no unique key, so that a write never waits for another's open insert, and two writes at once can store one pair twice: ask whether a pair exists, and never count them.
 
+- The committed `plan.recorded` event identifies its authenticated writer, which can be the daemon.
+  A sidecar written in the same transaction identifies the verified architect who selected a new authored task-plan version for an issue in its own project.
+  Dispatch writes it only when the written tasks are the tasks that it reads from the selected document version, with the reader of a `tasks_from_document` write, so the architect's own selection and the daemon's written-out relay of one document both get it.
+  That comparison drops a need of a detail, as task-form registration does. Dispatch holds no deployment's role definitions, so a task whose role is neither a built-in Legion role nor declared by a `plan_role` block of the document gets no sidecar; the plan still commits, with no selector.
+  Before a team holds the issue's plan task, an architect, through its own session or relayed by the daemon, is verified only as the architect that owns the plan by the daemon's custody rule: the proven architect of the nearest issue that runs, either the issue itself or an issue above it in its project, and an architect above the issue only while the issue is open.
+  The plan write reads that architect under the owner locks of the issue and of each issue above it in its project, since a write of an issue's role holders, status or labels holds that issue's owner lock.
+  Authorized readers of both `GET /api/v1/events/log` and `GET /api/v2/events` get `selector_session`, since both read through `ReadEventLog`.
+  A reader gets it only when they can see the event, its writer and its selector.
+  Stored event payloads, Envoy publications, live feeds and owner-scoped event lists omit it.
+
 - An events view whose reader stops seeing a project ends, and its next start says that the replay is not complete, so the page reads again all that it holds.
   The event that took the project away names the project, so it goes only to those who still see it.
   The view reads its reader again before it sends an event that can take a project away, since the database's notice of the change can come later or never.
