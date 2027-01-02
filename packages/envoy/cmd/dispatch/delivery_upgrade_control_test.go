@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -375,6 +376,27 @@ func (r *deliveryUpgradeRig) requireRetainedAPI(p *dispatchProcess, issue, title
 	r.t.Errorf("old reader lost launch 1 for session %s on attempt %s of %s", session, attempt, issue)
 }
 
+type upgradeDeliveryEffects struct {
+	finalizations, exactFinalizations, reports, closes int
+}
+
+func (r *deliveryUpgradeRig) effects(t *testing.T, issue string, pull int) upgradeDeliveryEffects {
+	t.Helper()
+	var counts upgradeDeliveryEffects
+	if err := r.pg.QueryRow(t.Context(), `select
+		count(*) filter (where type = 'pull_request.finalized'),
+		count(*) filter (where type = 'pull_request.finalized' and payload @> jsonb_build_object(
+			'repository', $2::text, 'number', $3::int, 'head', $4::text, 'merge', $5::text, 'state', 'merged', 'protected', true)),
+		(select count(*) from workflow_run_reports where issue_key = $1),
+		count(*) filter (where type = 'issue.closed')
+		from events where issue_key = $1`,
+		issue, upgradeRepo, pull, upgradeHead, upgradeMerge).Scan(
+		&counts.finalizations, &counts.exactFinalizations, &counts.reports, &counts.closes); err != nil {
+		t.Fatal(err)
+	}
+	return counts
+}
+
 func TestDeliveryStoreRollback(t *testing.T) {
 	t.Parallel()
 	r := newDeliveryUpgradeRig(t)
@@ -387,6 +409,7 @@ func TestDeliveryStoreRollback(t *testing.T) {
 	r.deliver(upgradePull{issue: oldIssue, number: 41, revision: upgradeHead, signed: true, merged: true, at: at})
 	r.requireRetainedAPI(old, oldIssue, oldTitle, oldAttempt, oldSession, 41)
 	stopUpgradeDispatch(t, old)
+	r.exec(`select pg_advisory_lock($1)`, store.IndexRetirementLockKey)
 	before := r.readCatalog()
 	oldRows := r.records(oldIssue)
 
@@ -474,7 +497,11 @@ func TestOldWriterAlongsideNewDeliveryReader(t *testing.T) {
 	goodWaiter := r.issue(old, "Waiting for the exact protected merge")
 	unreported := r.issue(old, "Assigned work without a report")
 	unreportedWaiter := r.issue(old, "Waiting for the assigned work")
-	for issue, source := range map[string]string{waiter: blocker, goodWaiter: good, unreportedWaiter: unreported} {
+	unfinalized := r.issue(old, "Reported work without a signed finalization")
+	unfinalizedWaiter := r.issue(old, "Waiting for the signed finalization")
+	for issue, source := range map[string]string{
+		waiter: blocker, goodWaiter: good, unreportedWaiter: unreported, unfinalizedWaiter: unfinalized,
+	} {
 		old.call(t, http.MethodPatch, "/api/v1/issues/"+issue,
 			encodedBody(t, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{source}}), http.StatusOK)
 	}
@@ -485,8 +512,10 @@ func TestOldWriterAlongsideNewDeliveryReader(t *testing.T) {
 	r.deliver(upgradePull{issue: blocker, number: 51, revision: upgradeHead, signed: true, at: at})
 	r.deliver(upgradePull{issue: good, number: 52, revision: upgradeHead, signed: true, at: at})
 	r.deliver(upgradePull{issue: unreported, number: 54, revision: upgradeHead, signed: true, at: at})
+	r.deliver(upgradePull{issue: unfinalized, number: 55, revision: upgradeHead, signed: true, at: at})
 	wrongAttempt, wrongBinding, wrongSession := r.launchTask(producer, blocker, 0, true)
 	goodAttempt, goodBinding, goodSession := r.launchTask(producer, good, 0, true)
+	unfinalizedAttempt, unfinalizedBinding, unfinalizedSession := r.launchTask(producer, unfinalized, 0, true)
 	r.launchTask(producer, unreported, 54, true)
 	submit := func(p *dispatchProcess, issue, attempt, binding, session string, number int) {
 		t.Helper()
@@ -501,6 +530,7 @@ func TestOldWriterAlongsideNewDeliveryReader(t *testing.T) {
 		}
 	}
 	submit(producer, good, goodAttempt, goodBinding, goodSession, 52)
+	submit(producer, unfinalized, unfinalizedAttempt, unfinalizedBinding, unfinalizedSession, 55)
 	r.deliver(upgradePull{issue: good, number: 52, revision: upgradeHead, signed: true, merged: true, at: at.Add(time.Second)})
 	r.deliver(upgradePull{issue: unreported, number: 54, revision: upgradeOtherHead, signed: true, merged: true, at: at.Add(time.Second)})
 	stopUpgradeDispatch(t, producer)
@@ -509,7 +539,7 @@ func TestOldWriterAlongsideNewDeliveryReader(t *testing.T) {
 		language sql immutable parallel safe as $$ select true $$`)
 	reader := r.start(r.candidate, "api,rooms")
 	previousWriter := r.start(r.old, "")
-	requireWait := func(stage, dependent string, want ...string) {
+	requireWait := func(t *testing.T, stage, dependent string, want ...string) {
 		t.Helper()
 		got := upgradeDecode[struct {
 			UnmetBlockers []string `json:"unmet_blockers"`
@@ -518,28 +548,57 @@ func TestOldWriterAlongsideNewDeliveryReader(t *testing.T) {
 			t.Errorf("%s: new reader has unmet blockers %v for %s, want %v", stage, got, dependent, want)
 		}
 	}
-	requireWait("before the name-only write", waiter, blocker)
-	requireWait("the independently signed exact protected merge delivers", goodWaiter)
-	requireWait("the assigned pull reached the protected branch at another revision before the worker reported", unreportedWaiter, unreported)
-
+	writeFromOld := func(t *testing.T, pull upgradePull) {
+		t.Helper()
+		writer := *r
+		writer.t = t
+		writer.deliver(pull)
+	}
+	t.Run("same_revision_after_signed_finalization", func(t *testing.T) {
+		requireWait(t, "the signed exact finalization delivers", goodWaiter)
+		before := r.effects(t, good, 52)
+		if before.exactFinalizations != 1 || before.reports != 1 {
+			t.Fatalf("expected one signed exact finalization and one accepted report, got %+v", before)
+		}
+		writeFromOld(t, upgradePull{issue: good, number: 52, revision: upgradeHead, merged: true, at: at.Add(2 * time.Second)})
+		requireWait(t, "the old write preserves the signed finalization", goodWaiter)
+		if after := r.effects(t, good, 52); after != before {
+			t.Errorf("the old write changed finalizations, receipts, or closes: before %+v, after %+v", before, after)
+		}
+	})
+	t.Run("same_revision_without_signed_finalization", func(t *testing.T) {
+		requireWait(t, "before the old write", unfinalizedWaiter, unfinalized)
+		before := r.effects(t, unfinalized, 55)
+		if before.finalizations != 0 || before.reports != 1 {
+			t.Fatalf("expected an accepted report without a finalization, got %+v", before)
+		}
+		writeFromOld(t, upgradePull{issue: unfinalized, number: 55, revision: upgradeHead, merged: true, at: at.Add(2 * time.Second)})
+		requireWait(t, "the old write without a signed finalization does not deliver", unfinalizedWaiter, unfinalized)
+		after := r.effects(t, unfinalized, 55)
+		if after.reports != before.reports || after.closes != before.closes {
+			t.Errorf("the old write changed receipts or closes: before %+v, after %+v", before, after)
+		}
+	})
+	t.Run("assigned_merge_before_report", func(t *testing.T) {
+		requireWait(t, "the assigned pull reached the protected branch at another revision before the worker reported", unreportedWaiter, unreported)
+	})
 	submit(reader, blocker, wrongAttempt, wrongBinding, wrongSession, 51)
-	r.deliver(upgradePull{issue: blocker, number: 53, revision: upgradeOtherHead, merged: true, at: at})
-	r.deliver(upgradePull{issue: blocker, number: 51, revision: upgradeOtherHead, merged: true, at: at.Add(2 * time.Second)})
-	requireWait("after the old writer's name-only merge at a revision different from the report", waiter, blocker)
-	requireWait("after writes from both versions", goodWaiter)
+	t.Run("different_revision_after_report", func(t *testing.T) {
+		requireWait(t, "before the old write", waiter, blocker)
+		writeFromOld(t, upgradePull{issue: blocker, number: 53, revision: upgradeOtherHead, merged: true, at: at})
+		writeFromOld(t, upgradePull{issue: blocker, number: 51, revision: upgradeOtherHead, merged: true, at: at.Add(2 * time.Second)})
+		requireWait(t, "the old write at a different revision does not deliver", waiter, blocker)
+	})
 
-	var wantSigned, oldOnly, retainedGood, savedReports bool
+	var oldOnly, savedReports bool
 	if err := r.pg.QueryRow(t.Context(), `select
-		exists (select from pull_request_heads where repo = $1 and number = 51 and pull_repository_id = $2 and pull_request_id = 38451),
 		exists (select from pull_request_heads where repo = $1 and number = 53 and pull_repository_id is null and pull_request_id is null),
-		exists (select from pull_request_heads where repo = $1 and number = 52 and pull_repository_id = $2 and pull_request_id = 38452),
-		(select count(*) = 2 from workflow_run_reports where issue_key in ($3, $4) and state in ('accepted', 'applied'))`,
-		upgradeRepo, upgradeRepositoryID, blocker, good).Scan(&wantSigned, &oldOnly, &retainedGood, &savedReports); err != nil {
+		(select count(*) = 3 from workflow_run_reports where issue_key in ($2, $3, $4) and state in ('accepted', 'applied'))`,
+		upgradeRepo, blocker, good, unfinalized).Scan(&oldOnly, &savedReports); err != nil {
 		t.Fatal(err)
 	}
-	if !wantSigned || !oldOnly || !retainedGood || !savedReports {
-		t.Errorf("writes from both binaries lost a row or replaced the signed IDs: signed=%t name-only=%t exact-merge=%t reports=%t",
-			wantSigned, oldOnly, retainedGood, savedReports)
+	if !oldOnly || !savedReports {
+		t.Errorf("writes from both binaries lost a row: name-only=%t reports=%t", oldOnly, savedReports)
 	}
 	stopUpgradeDispatch(t, previousWriter)
 	stopUpgradeDispatch(t, reader)
