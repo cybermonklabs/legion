@@ -199,7 +199,7 @@ function planDocument(requirements: readonly string[]): string {
   return `How the page is built.\n\n${blocks.join("\n\n")}\n`;
 }
 
-export type LoadSeed = { readonly key: string };
+export type LoadSeed = { readonly key: string; readonly quietKey: string };
 
 async function seedShape(): Promise<LoadSeed> {
   const started = Date.now();
@@ -279,11 +279,16 @@ async function seedShape(): Promise<LoadSeed> {
   const nodes = await writeNodes(key, [...requirementOps, ...checkOps]);
   const requirements = nodes.slice(0, SHAPE.requirements).map((node) => node.address);
   await createIssueArtifact(key, { content: planDocument(requirements), name: "plan.md" });
-  await awaitBlockIndexDrained([key]);
+  const quiet = await createIssue({
+    force: true,
+    project: PROJECT,
+    title: "An issue with nothing to count yet",
+  });
+  await awaitBlockIndexDrained([key, quiet.key]);
   console.log(
     `LOAD seed ${key}: ${SHAPE.requirements} requirements, ${SHAPE.checks} checks, ${SHAPE.planTasks} plan tasks, ${SHAPE.children} children, ${SHAPE.asks} asks (${SHAPE.answered} answered), ${comments.length + 1} comments (${SHAPE.posts} posts, ${SHAPE.replies} replies, 1 on text); cursor ${cursor} ms, drain ${drained} ms, ${Date.now() - started} ms in all`
   );
-  return { key };
+  return { key, quietKey: quiet.key };
 }
 
 export const loadSeed: BlockSeed<LoadSeed> = {
