@@ -1,0 +1,20 @@
+Fault: With only unchanged work, the unchanged passes are the delivery and the whole-issue waiter starts before verified close
+Expect: TOUR2-1 readiness/evidence = \{.*Ready:true .*\}, want revisions \[\]$
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -455,3 +455,3 @@
+ 	}
+-	var delivered []TaskDependencyResult
++	var delivered, unchanged []TaskDependencyResult
+ 	if workflow.Plan.TaskForm() {
+@@ -472,2 +472,3 @@
+ 				if stands {
++					unchanged = append(unchanged, TaskDependencyResult{Issue: issue, TaskKey: attempt.TaskKey, Attempt: attempt.ID})
+ 					continue
+@@ -484,2 +485,5 @@
+ 		return delivered, nil
++	}
++	if len(unchanged) != 0 {
++		return unchanged, nil
+ 	}
