@@ -1,0 +1,296 @@
+//go:build !race && testhooks
+
+package docs
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type t6Kind struct {
+	Name   string
+	Stored int
+	Count  int
+	Typed  bool
+	Real   string
+	Extra  bool
+	Blocks int
+}
+
+type t6Doc struct {
+	ID      string   `json:"id"`
+	Kind    string   `json:"kind"`
+	Stored  int64    `json:"stored"`
+	Before  int64    `json:"before"`
+	After   int64    `json:"after"`
+	PerByte float64  `json:"per_byte"`
+	Extra   bool     `json:"extra"`
+	Group   string   `json:"group"`
+	Typed   []string `json:"typed"`
+}
+
+func t6Markdown(random *rand.Rand, paragraphs int) string {
+	var out strings.Builder
+	for n := range paragraphs {
+		switch {
+		case n%12 == 0:
+			fmt.Fprintf(&out, "## %s\n\n", proseWords(random, 5))
+		case n%12 == 5:
+			for range 4 {
+				fmt.Fprintf(&out, "- %s\n", proseWords(random, 9))
+			}
+			out.WriteString("\n")
+		case n%36 == 9:
+			out.WriteString("| a | b | c |\n| --- | --- | --- |\n")
+			for range 5 {
+				fmt.Fprintf(&out, "| %s | %s | %s |\n", proseWords(random, 3), proseWords(random, 3), proseWords(random, 3))
+			}
+			out.WriteString("\n")
+		default:
+			fmt.Fprintf(&out, "%s with **%s**.\n\n", proseWords(random, 40), proseWords(random, 2))
+		}
+	}
+	return out.String()
+}
+
+// t6Type is a person who types in the page: each run carries the editor's own mark.
+func t6Type(txn *crdt.Transaction, random *rand.Rand, texts []*crdt.YXmlText, edits int, by string) {
+	for n := range edits {
+		text := texts[random.IntN(len(texts))]
+		length := text.Len()
+		if length > 400 {
+			text.Delete(txn, random.IntN(length-200), 150)
+			length = text.Len()
+		}
+		at := 0
+		if length > 0 {
+			at = random.IntN(length)
+		}
+		text.Insert(txn, at, proseWords(random, 1+random.IntN(8))+" ", crdt.Attributes{"proofAuthored": crdt.Attributes{
+			"id": fmt.Sprintf("m%08x%04x", random.Uint32(), n), "by": "user:" + by, "at": int64(1_767_000_000_000 + random.Int64N(1e9)),
+		}})
+	}
+}
+
+func t6History(t *testing.T, seed uint64, kind t6Kind) []byte {
+	random := rand.New(rand.NewPCG(7364, seed))
+	doc := newDocumentCopy()
+	if err := decodeStoredState(doc, markdownRows(t, t6Markdown(random, max(8, kind.Blocks, min(1500, kind.Stored/4_000))))[0]); err != nil {
+		t.Errorf("open the first text: %v", err)
+		return nil
+	}
+	edits := max(50, min(1000, kind.Stored/2_000))
+	for written := 0; ; {
+		session := doc.Clone(crdt.WithClientID(crdt.ClientID(random.Uint32())))
+		texts := documentTexts(session)
+		update := docspeer.Transact(session, func(txn *crdt.Transaction) {
+			if kind.Typed {
+				t6Type(txn, random, texts, edits, "alice")
+			} else {
+				editWords(txn, random, texts, edits)
+			}
+		})
+		if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+			t.Errorf("take a session's edits: %v", err)
+			return nil
+		}
+		if written += len(update); written < kind.Stored {
+			continue
+		}
+		if state := crdt.EncodeStateAsUpdateV1(doc, nil); len(state) >= kind.Stored {
+			return state
+		}
+	}
+}
+
+func t7DocumentsOfTheirOwnIssues(t *testing.T, database *store.Store, n int) []string {
+	ids := createDocuments(t, database, 1)
+	rows, err := database.Pool.Query(context.Background(), `
+		with opened as (
+			insert into issues (key, project_key, number, title, created_by, rank)
+			select 'DOC-' || g, 'DOC', g, 'Document', '{"kind":"user","id":"alice"}', 'U' from generate_series(2, $1::int) g
+			returning key
+		), created as (
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			select key, 'DOC', 'document-of-' || lower(key), 'document.md', 'doc', false, '{"kind":"user","id":"alice"}' from opened
+			returning id
+		), seeded as (
+			insert into doc_updates (artifact_id, version, update, content_changed)
+			select created.id, 1, u.update, true from created, doc_updates u where u.artifact_id = $2 and u.version = 1
+		)
+		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version)
+		select created.id, 1, v.markdown, v.authors, 1 from created, artifact_versions v where v.artifact_id = $2 and v.number = 1
+		returning artifact_id::text
+	`, n, ids[0])
+	if err != nil {
+		t.Fatalf("create the documents: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("scan a document: %v", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil || len(ids) != n {
+		t.Fatalf("created %d of %d documents: %v", len(ids), n, err)
+	}
+	return ids
+}
+
+//nolint:paralleltest // it fills a database for the built server.
+func TestT6SeedThePeak(t *testing.T) {
+	dsn, out := os.Getenv("T6_PEAK_DSN"), os.Getenv("T6_PEAK_OUT")
+	if dsn == "" || out == "" {
+		t.Skip("no database to fill")
+	}
+	kinds := []t6Kind{
+		{Name: "edited 13.6 MB", Stored: 13_600_000, Count: 3},
+		{Name: "edited 8 MB", Stored: 8_000_000, Count: 1},
+		{Name: "typed 8 MB", Stored: 8_000_000, Count: 1, Typed: true},
+		{Name: "edited 4 MB", Stored: 4_000_000, Count: 2},
+		{Name: "typed 4 MB", Stored: 4_000_000, Count: 1, Typed: true},
+		{Name: "edited 250 kB", Stored: 250_000, Count: 55},
+		{Name: "typed 250 kB", Stored: 250_000, Count: 54, Typed: true},
+		{Name: "extra 13.6 MB", Stored: 13_600_000, Count: 1, Extra: true},
+		{Name: "extra 8 MB", Stored: 8_000_000, Count: 1, Extra: true},
+		{Name: "extra 250 kB", Stored: 250_000, Count: 18, Extra: true},
+		{Name: "full", Count: 1, Extra: true},
+		{Name: "one MiB, 8.2 MB", Stored: 8_200_000, Count: 1, Extra: true, Blocks: 1900},
+	}
+	if os.Getenv("T6_PEAK_ONLY") == "full" {
+		kinds = []t6Kind{{Name: "full", Count: 1, Extra: true}}
+	}
+	states, err := filepath.Glob(filepath.Join(os.Getenv("T6_PEAK_STATES"), "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range states {
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > 1_000_000 {
+			kinds = append(kinds, t6Kind{Name: fmt.Sprintf("real %.1f MB", float64(info.Size())/1e6), Count: 1, Real: path})
+		}
+	}
+	type job struct {
+		kind    t6Kind
+		history []byte
+		doc     t6Doc
+	}
+	var jobs []*job
+	for _, kind := range kinds {
+		for range kind.Count {
+			jobs = append(jobs, &job{kind: kind})
+		}
+	}
+	turns, work := make(chan struct{}, 6), sync.WaitGroup{}
+	for index, j := range jobs {
+		work.Go(func() {
+			turns <- struct{}{}
+			defer func() { <-turns }()
+			if j.kind.Real != "" {
+				read, err := os.ReadFile(j.kind.Real)
+				if err != nil {
+					t.Errorf("read a real state: %v", err)
+					return
+				}
+				j.history = read
+			} else if j.kind.Name == "full" {
+				j.history = mergedRow(t, alternateRows(1, 500_000))[0]
+			} else {
+				j.history = t6History(t, uint64(index), j.kind)
+			}
+			doc := newDocumentCopy()
+			if err := decodeStoredState(doc, j.history); err != nil {
+				t.Errorf("%s does not load: %v", j.kind.Name, err)
+				return
+			}
+			stored := int64(len(j.history))
+			j.doc = t6Doc{Kind: j.kind.Name, Stored: stored, Before: roomCharge(stored), After: openCharge(doc, stored, 0), Extra: j.kind.Extra}
+			j.doc.PerByte = float64(j.doc.After) / float64(stored)
+			if j.kind.Name == "edited 250 kB" {
+				session := doc.Clone(crdt.WithClientID(crdt.ClientID(900_000 + index)))
+				for turn := range 4 {
+					update := docspeer.Transact(session, limitParagraph(fmt.Sprintf("T6 typed turn %d in page %d.", turn, index)))
+					j.doc.Typed = append(j.doc.Typed, base64.StdEncoding.EncodeToString(update))
+				}
+			}
+		})
+	}
+	work.Wait()
+	if t.Failed() {
+		return
+	}
+	const fullCopies, tenCopies = 110, 280
+	var ten []*job
+	for _, j := range jobs {
+		if !j.kind.Extra {
+			ten = append(ten, j)
+		}
+	}
+	copyOf := func(j *job, group string) {
+		copied := *j
+		copied.doc.Group, copied.doc.Typed, copied.doc.Extra, copied.kind.Extra = group, nil, true, true
+		copied.kind.Name = group + ": " + j.kind.Name
+		jobs = append(jobs, &copied)
+	}
+	for index := range tenCopies {
+		if len(ten) == 0 {
+			break
+		}
+		copyOf(ten[index%len(ten)], "ten")
+	}
+	for _, j := range jobs {
+		if j.kind.Name == "full" {
+			for range fullCopies {
+				copyOf(j, "full")
+			}
+			break
+		}
+	}
+	database, err := store.Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("open the database: %v", err)
+	}
+	defer database.Pool.Close()
+	ids := t7DocumentsOfTheirOwnIssues(t, database, len(jobs))
+	docs := make([]t6Doc, 0, len(jobs))
+	totals := map[string][4]int64{}
+	for index, j := range jobs {
+		storeRows(t, database, ids[index], [][]byte{j.history})
+		j.doc.ID = ids[index]
+		docs = append(docs, j.doc)
+		sum := totals[j.kind.Name]
+		totals[j.kind.Name] = [4]int64{sum[0] + 1, sum[1] + j.doc.Stored, sum[2] + j.doc.Before, sum[3] + j.doc.After}
+	}
+	names := make([]string, 0, len(totals))
+	for name := range totals {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		sum := totals[name]
+		fmt.Printf("SEED|%s|documents %d|stored %d|charged before the load %d|by the new prices %d|%.1f for each stored byte\n",
+			name, sum[0], sum[1], sum[2], sum[3], float64(sum[3])/float64(sum[1]))
+	}
+	written, err := json.Marshal(docs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, written, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
