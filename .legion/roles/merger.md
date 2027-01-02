@@ -14,17 +14,23 @@
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
 - **Reads on a wake.**
-  This item changes which GitHub reads a wake makes, not which topics you follow or which events wake you.
+  Add no subscription for these reads: they set which GitHub reads a wake makes, not which events wake you.
   On each wake, read the rules, and on the merge bot’s route the current head’s checks.
-  Read the pull request in the first turn of your assignment, after a relaunch, and at the deadline of a wait that no event ended.
+  Read the pull request in the first turn of your assignment, after a relaunch, and on the first wake after a `wake_at` you set has passed, whether that deadline or an event woke you.
+  Where your wait sets no `wake_at`, also read it on each wake by a message or by a comment that mentions your role.
   After that, read it on a wake only where the wake’s event shows that it may have changed.
-  A pull request event shows that when it closes, reopens or merges the pull request, or when its `head_sha`, `base_ref` or `draft` differs from your last read.
+  A pull request event shows that when it closes, reopens or merges the pull request, or when its `head_sha`, `base_ref`, `stack_base_ref` or `draft` differs from your last read.
+  A message, or a comment that mentions your role, shows that when it says the pull request merged, closed or has a new head.
   Any other event shows that when its `head_sha` or `sha` is not the head you last read.
+  An event with neither field, such as a Legion notice, shows no change.
   A pull request event that changes none of these, such as a label, an assignee, a review request or a title edit, shows no change.
-  On the merge bot’s route, read the head’s reviews in the first turn, after a relaunch, at the deadline of a wait that no event ended, on a wake by a review event, and when the head moves.
-  The train route makes no check or review read on a wake; “Diagnosis” still reads a failed check.
-  Skip a pull request or review read only where you followed its topic (`github.cybermonklabs.legion.pr.<number>` for the pull request, `github.cybermonklabs.legion.pr.<number>.review` for reviews) before your last read of it, so that each later change reached you as an event.
-  Otherwise read it on each wake.
+  Skip a pull request read only where you followed `github.cybermonklabs.legion.pr.<number>` (`github.cybermonklabs.legion.pr.<number>.>` includes it) before your last read of it; otherwise read it on each wake.
+  A move of `main` sends no pull request event, so on a wake that skips the pull request read, run `git fetch origin main` and `git merge-tree --write-tree` of the head you last read onto `origin/main`; if it shows a conflict, read the pull request.
+  On the merge bot’s route, read the head’s reviews in the first turn, after a relaunch, on the first wake after the route became the merge bot’s, on the first wake after a `wake_at` you set has passed, on a wake by a review event, and when the head moves.
+  On the merge bot’s route, skip a review read only where you followed `github.cybermonklabs.legion.pr.<number>.review` (or `github.cybermonklabs.legion.pr.<number>.>`) before your last read of the reviews; otherwise read them on each wake.
+  Before you send a missing required review to anyone, read the head’s reviews once, unless that wake already read them.
+  The train route makes no per-wake check or review read: “Diagnosis” still reads a failed check, and a base merge still checks the approval GitHub requires at the new head.
+  If you do not know the head you last read, or whether you followed its topic before that read, read it.
   On a wake that makes a write or a verdict, such as a `READY`, a `hold #<number>` line, a pushed base merge, a return or a notice to the architect, read the pull request’s live head once first, unless that wake already read it.
   If the live head is not the head you judged, make no verdict on the old head.
   The issue’s comments are Dispatch’s, not GitHub’s: read them on each wake as the routes below say.
@@ -44,9 +50,9 @@
   The issue key never changes it.
   A holder last seen within the hour, live or unresponsive, selects the train.
   If the role is unclaimed, its holder is gone or the role read fails, no route takes the pull request.
-  Then send the architect one notice with the rules and the role read, read nothing more, and end the turn.
+  Then send the architect one notice with the rules and the role read, read nothing more than “Reads on a wake” asks, and end the turn.
 
-- **Read the open pull request’s head and source with `gh pr view -R cybermonklabs/legion <number> --json headRefOid,isCrossRepository`.**
+- **When “Reads on a wake” asks for a pull request read, read its head and source in one call with `gh pr view -R cybermonklabs/legion <number> --json headRefOid,baseRefName,isDraft,state,mergedAt,isCrossRepository`, adding any field a step below needs.**
   Make each wait below as “In an issue's pod” says.
   Where a wait takes a time, read the current time with `date -u` first.
 
@@ -65,7 +71,7 @@
   A repair that must wait sends its hold first, as below.
   The train lands a repair before other pull requests, a repair of `main` first.
   Send that message again for each new head, and record its first line in the issue’s comments as below.
-  When the wait ends, read the pull request; wait again until it merges.
+  When the wait ends, read the pull request as “Reads on a wake” says; wait again until it merges.
   Move the head only to resolve a conflict yourself, or for a failed check: follow “Diagnosis”, read the train’s comment on the pull request for its compile check, and rerun none of its checks.
   If the change did not cause the failure, tell the architect once with the evidence and wait as above.
 
