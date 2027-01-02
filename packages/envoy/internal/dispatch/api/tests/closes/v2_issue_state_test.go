@@ -667,7 +667,8 @@ func TestIssueStateCloseTakesItsIssueTreeOnce(t *testing.T) {
 		since := statements.Mark()
 		apitest.RequireTaken(t, put.name, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(put.issue),
 			map[string]any{"state": "done"}, "alice"), put.status)
-		if taken := statements.Count(since, "pg_advisory_xact_lock", fmt.Sprint(advisorystore.DependencyTreeLockNamespace)); taken != 1 {
+		tried := statements.Containing(since, fmt.Sprintf("(%d, ", advisorystore.DependencyTreeLockNamespace))
+		if taken := tried + statements.Count(since, "pg_advisory_xact_lock", fmt.Sprint(advisorystore.DependencyTreeLockNamespace)); taken != 1 {
 			t.Errorf("%s took its issue tree %d times, want once", put.name, taken)
 		}
 	}

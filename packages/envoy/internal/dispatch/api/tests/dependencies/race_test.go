@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -335,6 +336,7 @@ func raceBeside(t *testing.T, rig *dependencyRig, first *writing, others []*http
 
 func (roles dependencyRoles) outcome(answers []*httptest.ResponseRecorder) string {
 	roles.t.Helper()
+	testserver.PublishRankOrders(roles.t, roles.rig.Database)
 	names := map[string]string{}
 	for role, key := range roles.issues {
 		names[key] = role

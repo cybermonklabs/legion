@@ -326,7 +326,6 @@ func (run *StatusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 	if err == nil {
 		err = run.finish(issue)
 	}
-	r = r.WithContext(core.WithFenceRefusalSoFar(r.Context()))
 	changed := []core.StatusChangeEntry{}
 	if run.Resumed != nil {
 		changed = append(changed, run.Resumed.Changed...)

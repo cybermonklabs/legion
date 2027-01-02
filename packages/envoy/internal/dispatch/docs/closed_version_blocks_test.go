@@ -131,7 +131,7 @@ func TestHeldVersionBlocksMatchesEveryBlockOfAVersionBehindOnlyInAskStates(t *te
 		t.Fatalf("read the live document: %v", err)
 	}
 	if !strings.Contains(live, `state="resolved"`) {
-		t.Fatalf("the sweep left live text %q, want the ask block resolved", live)
+		t.Fatalf("the write of the ask states left live text %q, want the ask block resolved", live)
 	}
 
 	markdown, blocks := heldBlocksOf(t, service, spec)

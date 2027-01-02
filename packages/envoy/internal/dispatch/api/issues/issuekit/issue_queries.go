@@ -47,6 +47,8 @@ var IssueStatusOutsidePlace = len(model.IssueStatuses) + 1
 
 var IssueStatusCase = IssueStatusOrderSQL("i.status", false)
 
+const IssueKeyQuery = `select key from issues where key = $1`
+
 const IssueClaimColumns = `i.claimed_by, i.claimed_at`
 
 const IssueProgressColumns = `i.tasks_done, i.tasks_total, coalesce(progress.children_done, 0), coalesce(progress.children_total, 0)`

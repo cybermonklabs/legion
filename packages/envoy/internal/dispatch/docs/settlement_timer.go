@@ -102,6 +102,12 @@ func (s *Service) takeOverSettlementLocked(state *roomState) bool {
 	return stopped || s.isSettleTimerArmed(state.settle) || state.settling > 0
 }
 
+func (s *Service) supersedeSettlementLocked(state *roomState) bool {
+	state.roomGeneration = s.nextRoomGeneration()
+	state.settleFailures = 0
+	return s.takeOverSettlementLocked(state)
+}
+
 func (s *Service) takeSettleTimer(timer clock.Timer) bool {
 	if timer == nil {
 		return false

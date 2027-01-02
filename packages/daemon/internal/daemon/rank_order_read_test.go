@@ -31,6 +31,7 @@ type lateOrderRig struct {
 	*busRig
 	running, earlier, first string
 	order                   atomic.Pointer[dispatch.RankOrder]
+	rosters                 atomic.Int64
 	work                    atomic.Pointer[workflowRuntime]
 }
 
@@ -46,12 +47,41 @@ func newLateOrderRig(t *testing.T) *lateOrderRig {
 	cutoverBoard(r.busRig, func(w http.ResponseWriter, req *http.Request) bool {
 		return serveRankOrder(t, w, req, *r.order.Load())
 	})
-	r.boot(func(o *overrides) { o.taskQueue = func(queue *taskIssueQueue) { r.work.Store(queue.work) } })
+	r.boot(func(o *overrides) { o.taskQueue = r.watchRosters })
 	return r
+}
+
+func (r *lateOrderRig) watchRosters(queue *taskIssueQueue) {
+	r.work.Store(queue.work)
+	retained := queue.retained
+	queue.retained = func(ctx context.Context, project string) ([]string, error) {
+		if len(queue.roster) == 0 {
+			r.rosters.Add(1)
+		}
+		return retained(ctx, project)
+	}
+}
+
+func (r *lateOrderRig) finishRosters() {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the boot to have asked for its last roster", func() bool {
+		var left int
+		if err := r.st.Pool().QueryRow(r.t.Context(), `select count(*) from outbox where kind = $1`, string(record.OutboxKindGatedStepsPublish)).Scan(&left); err != nil {
+			r.t.Fatal(err)
+		}
+		return left == 0
+	})
+	queue := r.work.Load().taskIssues
+	queue.mu.Lock()
+	queue.requestRoster()
+	before := r.rosters.Load()
+	queue.mu.Unlock()
+	testwait.Eventually(r.t, "the last roster to have read the order", func() bool { return r.rosters.Load() > before })
 }
 
 func (r *lateOrderRig) saveOrder(revision int64, keys ...string) {
 	r.t.Helper()
+	r.finishRosters()
 	w := r.work.Load()
 	type work struct{ owed, reconciles uint64 }
 	var before work
@@ -354,24 +384,24 @@ func (r *backlogStopRig) list(key, rank, status string) {
 		dispatch.IssueSummary{Key: key, Title: key, ResolvedRepo: "acme/widgets", Status: status, Rank: rank, HandedOver: true, LastSeq: 1})
 }
 
-func (r *backlogStopRig) offerMove(t *testing.T, issue, changed string, change func(*dispatch.IssueSummary), settled func(error)) {
+func (r *backlogStopRig) offerMove(t *testing.T, issue, status string, settled func(error)) {
 	t.Helper()
 	r.moves++
 	id := 5000 + r.moves
-	moved := r.client.moveWithEventID(t, id, issue, changed, backlogStopPerson, change)
+	moved := r.client.moveWithEventID(t, id, issue, "status", backlogStopPerson, backlogStopTo(status))
 	hint := intake.IssueHint{Issue: issue, Event: id, Revision: moved.Seq, Kind: "issue.updated", Lifecycle: true}
 	if moved.Status == record.DoneStatus {
 		hint.Kind, hint.Lifecycle = "issue.closed", false
 	}
 	if !r.w.taskIssues.offer(t.Context(), hint, settled) {
-		t.Fatalf("the queue refused the change of %s at %s", changed, issue)
+		t.Fatalf("the queue refused the move of %s to %s", issue, status)
 	}
 }
 
 func (r *backlogStopRig) move(t *testing.T, issue, status string) {
 	t.Helper()
 	settled := make(chan error, 1)
-	r.offerMove(t, issue, "status", backlogStopTo(status), func(err error) { settled <- err })
+	r.offerMove(t, issue, status, func(err error) { settled <- err })
 	if err := testwait.Receive(t, issue+"'s move to "+status+" to be settled", settled); err != nil {
 		t.Fatalf("the move of %s to %s came back for another delivery: %v", issue, status, err)
 	}
@@ -427,11 +457,7 @@ func TestAnOrderThatCannotBeReadHoldsNoEventAndNoSlotBack(t *testing.T) {
 					return read(ctx, project)
 				})
 
-				acknowledged := make(chan error, 1)
-				rig.offerMove(t, event.issue, "status", backlogStopTo(event.to), func(err error) { acknowledged <- err })
-				if err := testwait.Receive(t, event.name+" to be settled", acknowledged); err != nil {
-					t.Fatalf("%s came back for another delivery: %v", event.name, err)
-				}
+				rig.move(t, event.issue, event.to)
 				if got := asked.Load(); got != 0 {
 					t.Errorf("%s was settled after %d reads of the order, want none", event.name, got)
 				}
@@ -461,8 +487,7 @@ func TestEachPassGivesTheOrderItsOwnTime(t *testing.T) {
 	}{
 		{"the owed pass", time.Second, 4 * time.Second, func(t *testing.T, rig *backlogStopRig) { rig.settleAdmission(t) }},
 		{"a listing", 0, time.Second, func(t *testing.T, rig *backlogStopRig) {
-			rig.w.wakeIssueReconcile(backlogStopWaiting)
-			rig.settle(t)
+			rig.giveUp(t, backlogStopWaiting)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -587,8 +612,7 @@ func TestASaveWhileAPassReadsTheIssuesCountsForItsSlot(t *testing.T) {
 	}{
 		{"the owed pass", true, func(t *testing.T, rig *backlogStopRig) { rig.settleAdmission(t) }},
 		{"a listing", false, func(t *testing.T, rig *backlogStopRig) {
-			rig.w.wakeIssueReconcile(backlogStopWaiting)
-			rig.settle(t)
+			rig.giveUp(t, backlogStopWaiting)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -631,11 +655,7 @@ func TestTwoNewIssuesOfOnePassGoByTheOrderThatItReads(t *testing.T) {
 	order := dispatch.RankOrder{Project: "CAPTURE", Revision: 1, Keys: []string{backlogStopRoot, backlogStopWaiting}}
 	rig.readOrder(time.Hour, func(context.Context, string) (dispatch.RankOrder, error) { return order, nil })
 	for _, key := range []string{backlogStopRoot, backlogStopWaiting} {
-		rig.offerMove(t, key, "status", backlogStopTo(record.DoneStatus), func(err error) {
-			if err != nil {
-				t.Errorf("the close of %s came back for another delivery: %v", key, err)
-			}
-		})
+		rig.move(t, key, record.DoneStatus)
 		rig.settle(t)
 	}
 	rig.settleAdmission(t)
@@ -666,21 +686,21 @@ func TestAStopActsAtOnceWhileAPassWaitsForTheOrder(t *testing.T) {
 		rig.list(others[i], "D", "backlog")
 	}
 	asked, answer := make(chan struct{}, 1), make(chan struct{})
-	rig.readOrderFrom(t, time.Hour, func(w http.ResponseWriter, req *http.Request) {
+	rig.readOrder(time.Hour, func(ctx context.Context, project string) (dispatch.RankOrder, error) {
 		select {
 		case asked <- struct{}{}:
 		default:
 		}
 		select {
 		case <-answer:
-		case <-req.Context().Done():
-			return
+			return dispatch.RankOrder{Project: project, Revision: 2, Keys: slices.Concat([]string{backlogStopWaiting, waitingLast}, others)}, nil
+		case <-ctx.Done():
+			return dispatch.RankOrder{}, ctx.Err()
 		}
-		serveSecondOrder(t, w, req, slices.Concat([]string{backlogStopWaiting, waitingLast}, others)...)
 	})
 	settled := make(chan string, len(others)+1)
 	offer := func(issue, status string) {
-		rig.offerMove(t, issue, "status", backlogStopTo(status), func(err error) {
+		rig.offerMove(t, issue, status, func(err error) {
 			if err != nil {
 				t.Errorf("%s came back for another delivery: %v", issue, err)
 			}
