@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type HandledIdentity,
   HandledIdentitySchema,
+  type Held,
   heldAs,
+  namesOf,
   repeats,
   STILL_HELD,
 } from "@legion/envoy-client/host/identity";
@@ -19,6 +19,7 @@ import {
   CardStoreFullError,
   cardBytes,
   cardForm,
+  cardStoreRoot,
   eventCardForm,
   fitCard,
   isEventCardIdentity,
@@ -33,31 +34,27 @@ function messageOf(entry: unknown): unknown {
   return typeof entry === "object" && entry !== null && "message" in entry ? entry.message : entry;
 }
 
-function identityOf(entry: unknown, sessionId: string): HandledIdentity | undefined {
+function identityOf(
+  entry: unknown,
+  sessionId: string
+): { readonly identity: HandledIdentity; readonly legacy: boolean } | undefined {
   const message = messageOf(entry);
   if (
     typeof message !== "object" ||
     message === null ||
     stringField(message, "customType") !== ENVOY_MESSAGE ||
-    !("details" in message) ||
-    typeof message.details !== "object" ||
-    message.details === null
-  )
+    !("details" in message)
+  ) {
     return undefined;
-  if (!("subagentIdentity" in message.details)) {
-    return "subagentDelivery" in message.details ? cardIdentity(sessionId, message) : undefined;
   }
-  const parsed = HandledIdentitySchema.safeParse(message.details.subagentIdentity);
-  return parsed.success ? parsed.data : undefined;
-}
-
-function linesOf(entries: readonly unknown[], identity: HandledIdentity): readonly number[] {
-  return entries.flatMap((entry, index) => {
-    const previous = identityOf(entry, identity.sessionId);
-    return previous !== undefined && repeats(heldAs(previous, STILL_HELD), identity, 0)
-      ? [index]
-      : [];
-  });
+  const { details } = message;
+  if (typeof details !== "object" || details === null) return undefined;
+  if (!("subagentIdentity" in details)) {
+    const identity = "subagentDelivery" in details ? cardIdentity(sessionId, message) : undefined;
+    return identity === undefined ? undefined : { identity, legacy: true };
+  }
+  const parsed = HandledIdentitySchema.safeParse(details.subagentIdentity);
+  return parsed.success ? { identity: parsed.data, legacy: false } : undefined;
 }
 
 function isAnswer(message: unknown): boolean {
@@ -65,9 +62,81 @@ function isAnswer(message: unknown): boolean {
   return stringField(message, "role") === "assistant" && reason !== "aborted" && reason !== "error";
 }
 
-function answered(entries: readonly unknown[], identity: HandledIdentity): boolean {
-  const [line] = linesOf(entries, identity);
-  return line !== undefined && entries.slice(line + 1).some((entry) => isAnswer(messageOf(entry)));
+interface IndexedCard {
+  readonly ordinal: number;
+  readonly held: Held;
+}
+
+const entryKey = (entry: unknown): unknown => stringField(entry, "id") ?? entry;
+
+class SubagentJournal {
+  readonly #cards = new Map<string, IndexedCard[]>();
+  readonly #legacy = new Map<string, IndexedCard[]>();
+  #host = "";
+  #length = 0;
+  #first: unknown;
+  #last: unknown;
+  #lastAnswer = -1;
+  revision = 0;
+
+  read(host: string, entries: readonly unknown[]): void {
+    const samePrefix =
+      host === this.#host &&
+      entries.length >= this.#length &&
+      (this.#length === 0 ||
+        (this.#first === entryKey(entries[0]) &&
+          this.#last === entryKey(entries[this.#length - 1])));
+    if (samePrefix && entries.length === this.#length) return;
+    if (!samePrefix) {
+      this.#host = host;
+      this.#length = 0;
+      this.#lastAnswer = -1;
+      this.#cards.clear();
+      this.#legacy.clear();
+    }
+    for (let ordinal = this.#length; ordinal < entries.length; ordinal += 1) {
+      const entry = entries[ordinal];
+      if (isAnswer(messageOf(entry))) this.#lastAnswer = ordinal;
+      const card = identityOf(entry, host);
+      if (card === undefined) continue;
+      const index = card.legacy ? this.#legacy : this.#cards;
+      const row = { ordinal, held: heldAs(card.identity, STILL_HELD) };
+      for (const { text } of namesOf(card.identity)) {
+        const rows = index.get(text);
+        if (rows === undefined) index.set(text, [row]);
+        else rows.push(row);
+      }
+    }
+    this.#length = entries.length;
+    this.#first = entryKey(entries[0]);
+    this.#last = entryKey(entries[this.#length - 1]);
+    this.revision += 1;
+  }
+
+  lines(identity: HandledIdentity): readonly number[] {
+    const matches = new Set<number>();
+    this.#match(this.#cards, identity, matches);
+    if (this.#legacy.size > 0) {
+      this.#match(this.#legacy, { ...identity, sessionId: this.#host }, matches);
+    }
+    return [...matches].sort((left, right) => left - right);
+  }
+
+  answeredAfter(ordinal: number | undefined): boolean {
+    return ordinal !== undefined && this.#lastAnswer > ordinal;
+  }
+
+  #match(
+    index: ReadonlyMap<string, readonly IndexedCard[]>,
+    identity: HandledIdentity,
+    matches: Set<number>
+  ): void {
+    for (const { text } of namesOf(identity)) {
+      for (const { ordinal, held } of index.get(text) ?? []) {
+        if (!matches.has(ordinal) && repeats(held, identity, 0)) matches.add(ordinal);
+      }
+    }
+  }
 }
 
 interface PendingMail {
@@ -111,7 +180,7 @@ export function showSubagentNotice(
       try {
         const sessionID = context?.sessionManager?.getSessionId();
         if (sessionID === undefined) return undefined;
-        return saveWholeCard(join(tmpdir(), "envoy-cards"), sessionID, eventId, text);
+        return saveWholeCard(cardStoreRoot(), sessionID, eventId, text);
       } catch (error) {
         if (error instanceof CardStoreFullError) throw error;
         return undefined;
@@ -132,6 +201,10 @@ export class SubagentInbox {
   readonly #hold: StoreHold;
   readonly #outage: RecordsOutage;
   readonly #closed = new AbortController();
+  readonly #journal = new SubagentJournal();
+  readonly #unreceipted = new Set<PendingMail>();
+  #receiptPoll: Timer | undefined;
+  #reconciledRevision = -1;
   #eventTail = Promise.resolve();
   #room: (() => void) | undefined;
   #unwrittenBytes = 0;
@@ -203,6 +276,9 @@ export class SubagentInbox {
       throw error;
     } finally {
       this.#pending.delete(key);
+      if (this.#unreceipted.delete(pending) && this.#unreceipted.size === 0) {
+        this.#stopReceiptPoll();
+      }
       this.#freeRoom(pending);
     }
   }
@@ -217,7 +293,7 @@ export class SubagentInbox {
         this.#settle(pending);
         continue;
       }
-      const identity = identityOf(message, pending.identity.sessionId);
+      const identity = identityOf(message, pending.identity.sessionId)?.identity;
       if (identity === undefined) continue;
       if (!repeats(heldAs(pending.identity, STILL_HELD), identity, 0)) continue;
       if (context !== undefined) pending.context = context;
@@ -227,6 +303,7 @@ export class SubagentInbox {
 
   async close(): Promise<void> {
     this.#closed.abort(new Error("the task subagent is closing"));
+    this.#stopReceiptPoll();
     this.#outage.close();
     await Promise.all(
       [...this.#pending.values()].map(async (pending) => {
@@ -244,9 +321,10 @@ export class SubagentInbox {
             const saved = await this.#save(pending.context, pending.host, pending.identity);
             if (saved.kind === "unavailable") throw new Error(saved.reason);
           }
-          const entries = pending.context.sessionManager.getEntries();
-          copies = linesOf(entries, pending.identity).length;
-          if (copies === 0 || (pending.needsAnswer && !answered(entries, pending.identity))) {
+          const journal = this.#readJournal(pending.context);
+          const lines = journal.lines(pending.identity);
+          copies = lines.length;
+          if (copies === 0 || (pending.needsAnswer && !journal.answeredAfter(lines[0]))) {
             throw new Error("the task subagent closed before it answered the message");
           }
           pending.settled.resolve();
@@ -287,9 +365,10 @@ export class SubagentInbox {
       pending.ended.signal.throwIfAborted();
       if (!this.#host.open()) throw new Error("the task subagent is closed");
       if (pending.saving !== undefined) return;
-      const entries = context.sessionManager.getEntries();
-      const copies = linesOf(entries, identity).length;
-      if (answered(entries, identity)) {
+      const journal = this.#readJournal(context);
+      const lines = journal.lines(identity);
+      const copies = lines.length;
+      if (journal.answeredAfter(lines[0])) {
         pending.needsAnswer = false;
         this.#savePending(pending);
         return;
@@ -301,7 +380,7 @@ export class SubagentInbox {
       const bytes = cardBytes(words);
       const form = isEvent ? eventCardForm(bytes, this.#unwrittenBytes) : cardForm(bytes);
       if (form === undefined) {
-        this.#saveHandedFromJournal(context, entries);
+        this.#saveHandedFromJournal(context, journal);
         await this.#waitForRoom();
         continue;
       }
@@ -326,6 +405,8 @@ export class SubagentInbox {
     pending.handedAfterCopies = copies;
     pending.unwrittenBytes = cardBytes(content);
     this.#unwrittenBytes += pending.unwrittenBytes;
+    this.#unreceipted.add(pending);
+    this.#receiptPoll ??= setInterval(() => this.#pollReceipts(), 250);
     const sending = this.#host.send(content, {
       subagentDelivery: key,
       subagentIdentity: pending.identity,
@@ -341,14 +422,45 @@ export class SubagentInbox {
     });
   }
 
-  #saveHandedFromJournal(context: SessionContext, entries: readonly unknown[]): void {
+  #readJournal(context: SessionContext): SubagentJournal {
+    const manager = context.sessionManager;
+    this.#journal.read(manager.getSessionId(), manager.getEntriesView?.() ?? manager.getEntries());
+    return this.#journal;
+  }
+
+  #pollReceipts(): void {
+    const context = this.#host.context();
+    if (context === undefined || !this.#host.open()) return;
+    let journal: SubagentJournal;
+    try {
+      journal = this.#readJournal(context);
+    } catch {
+      return;
+    }
+    this.#saveHandedFromJournal(context, journal);
+  }
+
+  #stopReceiptPoll(): void {
+    clearInterval(this.#receiptPoll);
+    this.#receiptPoll = undefined;
+  }
+
+  #saveHandedFromJournal(context: SessionContext, journal: SubagentJournal): void {
+    if (journal.revision === this.#reconciledRevision) return;
+    this.#reconciledRevision = journal.revision;
     const host = context.sessionManager.getSessionId();
-    for (const pending of this.#pending.values()) {
+    for (const pending of this.#unreceipted) {
       const before = pending.handedAfterCopies;
-      if (before === undefined || pending.saving !== undefined || pending.host !== host) continue;
-      if (linesOf(entries, pending.identity).length <= before) continue;
-      pending.context = context;
-      this.#savePending(pending, before);
+      if (before === undefined || pending.host !== host) continue;
+      const written = journal.lines(pending.identity)[before];
+      if (written === undefined) continue;
+      if (journal.answeredAfter(written)) pending.needsAnswer = false;
+      if (pending.saving === undefined) {
+        pending.context = context;
+        this.#savePending(pending, before);
+      } else {
+        this.#settle(pending);
+      }
     }
   }
 
@@ -356,7 +468,7 @@ export class SubagentInbox {
     const ready = Promise.withResolvers<void>();
     this.#room = ready.resolve;
     try {
-      await this.#pause(ready);
+      await this.#until(ready.promise);
     } finally {
       this.#room = undefined;
     }
@@ -396,7 +508,7 @@ export class SubagentInbox {
       }
       if (
         identity !== undefined &&
-        linesOf(context.sessionManager.getEntries(), identity).length <= copiesBefore
+        this.#readJournal(context).lines(identity).length <= copiesBefore
       ) {
         throw new Error("the child's journal does not list the message it was given");
       }
@@ -444,7 +556,8 @@ export class SubagentInbox {
     return waiting.promise;
   }
 
-  async #pause(ready = Promise.withResolvers<void>()): Promise<void> {
+  async #pause(): Promise<void> {
+    const ready = Promise.withResolvers<void>();
     const timer = setTimeout(ready.resolve, 250);
     try {
       await this.#until(ready.promise);

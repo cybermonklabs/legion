@@ -10,6 +10,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type HandledIdentity, REPEAT_LINES } from "@legion/envoy-client/host/identity";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
@@ -67,7 +68,18 @@ const EVENT_SOURCES: readonly string[] = ["github", "program", "dispatch-repair"
 const PERSON_SOURCES: readonly string[] = ["human", "slack", "whatsapp", "ghostwispr"];
 
 export function isPersonCardIdentity(identity: HandledIdentity, byPerson = false): boolean {
-  return identity.person !== undefined || byPerson || PERSON_SOURCES.includes(identity.source);
+  if (identity.source === "dispatch") return byPerson;
+  return identity.person !== undefined || PERSON_SOURCES.includes(identity.source);
+}
+
+export function dispatchByPerson(rendered: {
+  readonly dispatchActor?: { readonly kind: string } | undefined;
+}): boolean {
+  return rendered.dispatchActor === undefined || rendered.dispatchActor.kind === "user";
+}
+
+export function cardStoreRoot(): string {
+  return join(tmpdir(), `envoy-cards-${process.getuid?.() ?? "nouid"}`);
 }
 
 export function isEventCardIdentity(identity: HandledIdentity, byPerson = false): boolean {
@@ -124,33 +136,42 @@ function referenceField(input: string | undefined, max = 192): string {
   }
 }
 
+function largestFitting(fits: (max: number) => boolean, limit: number): number {
+  let low = 0;
+  let high = limit;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fits(middle)) low = middle;
+    else high = middle - 1;
+  }
+  return low;
+}
+
 function referencedStub(
   reference: CardReference,
   body: string,
   footer: (shown: number) => string,
   limit: number
 ): string {
-  const render = (max: number, preview: string): string =>
-    encode({
-      envoy: {
-        id: referenceField(reference.eventId, max),
-        topic: referenceField(reference.topic, max),
-        ...(reference.sender ? { from: referenceField(reference.sender, max) } : {}),
-        preview,
-        note: footer(Buffer.byteLength(preview)),
-      },
-    });
-  let low = 0;
-  let high = limit;
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    if (Buffer.byteLength(render(middle, "")) <= limit) low = middle;
-    else high = middle - 1;
-  }
-  let bytes = limit - Buffer.byteLength(render(low, ""));
+  const sender = reference.sender || undefined;
+  const fieldsWithin = (exact: number, from: number): Readonly<Record<string, string>> => ({
+    id: referenceField(reference.eventId, exact),
+    topic: referenceField(reference.topic, exact),
+    ...(sender === undefined ? {} : { from: referenceField(sender, from) }),
+  });
+  const render = (fields: Readonly<Record<string, string>>, preview: string): string =>
+    encode({ envoy: { ...fields, preview, note: footer(Buffer.byteLength(preview)) } });
+  const fits = (exact: number, from: number): boolean =>
+    Buffer.byteLength(render(fieldsWithin(exact, from), "")) <= limit;
+  const exact = largestFitting((max) => fits(max, 0), limit);
+  const fields = fieldsWithin(
+    exact,
+    largestFitting((max) => fits(exact, max), limit)
+  );
+  let bytes = limit - Buffer.byteLength(render(fields, ""));
   for (;;) {
     const preview = cutAtLine(body, bytes).trimEnd();
-    const stub = render(low, preview);
+    const stub = render(fields, preview);
     const excess = Buffer.byteLength(stub) - limit;
     if (excess <= 0 || bytes <= 0) return stub;
     bytes -= excess;
@@ -341,25 +362,33 @@ export function saveWholeCard(
   }
   let bytes = cards.reduce((total, card) => total + card.bytes, 0);
   let count = cards.length;
-  if (count >= keep || bytes + words.length > KEEP_BYTES_PER_SESSION) {
-    cards.sort((a, b) => a.at - b.at || a.path.localeCompare(b.path));
-    for (const card of cards) {
-      if (
-        card.at >= now - DAY_MS ||
-        (count < keep && bytes + words.length <= KEEP_BYTES_PER_SESSION)
-      ) {
-        break;
-      }
-      if (card.name.endsWith(MESSAGE_ENDING)) continue;
+  const removed = new Set<string>();
+  const trim = (candidates: readonly { path: string; bytes: number }[], roomy: () => boolean) => {
+    for (const card of candidates) {
+      if (roomy()) return;
+      if (removed.has(card.path)) continue;
       rmSync(card.path, { force: true });
+      removed.add(card.path);
       bytes -= card.bytes;
       count -= 1;
     }
-  }
+  };
+  const fitsStore = () =>
+    count < MOST_CARDS_PER_SESSION && bytes + words.length <= MOST_CARD_BYTES_PER_SESSION;
+  cards.sort((a, b) => a.at - b.at || a.path.localeCompare(b.path));
+  const events = cards.filter((card) => !card.name.endsWith(MESSAGE_ENDING));
+  trim(
+    [
+      ...events.filter((card) => card.at < now - DAY_MS),
+      ...cards.filter(
+        (card) => card.name.endsWith(MESSAGE_ENDING) && card.at < now - SESSION_AGE_MS
+      ),
+    ],
+    () => count < keep && bytes + words.length <= KEEP_BYTES_PER_SESSION
+  );
+  if (kind === "message") trim(events, fitsStore);
   removeExpiredSessions(root, directory, now);
-  if (count >= MOST_CARDS_PER_SESSION || bytes + words.length > MOST_CARD_BYTES_PER_SESSION) {
-    throw new CardStoreFullError(eventID);
-  }
+  if (!fitsStore()) throw new CardStoreFullError(eventID);
   const write = randomUUID();
   const file = join(directory, `${name}~${write}${kind === "message" ? MESSAGE_ENDING : ".txt"}`);
   const pending = join(directory, `.incoming-${write}`);

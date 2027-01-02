@@ -30,6 +30,7 @@ import {
   STOP_WITHDREW,
   type StoppedUserTurn,
 } from "@legion/pi-shared/stop-told";
+import { dispatchByPerson } from "./card-room";
 import type { CardDelivery, TurnClaim, UnwrittenFrames } from "./unwritten-frames";
 
 type Content = string | readonly ContentBlock[];
@@ -175,7 +176,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
       },
       rendered.delivery,
       begin,
-      { topic: message.subject, byPerson: rendered.dispatchActor?.kind === "user" }
+      { topic: message.subject, byPerson: dispatchByPerson(rendered) }
     );
   };
 

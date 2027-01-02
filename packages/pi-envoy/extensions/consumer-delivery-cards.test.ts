@@ -944,6 +944,129 @@ describe("consumer delivery", () => {
       })
     );
 
+    function targetedComment(
+      n: number,
+      label: string,
+      actor: { readonly kind: string; readonly id: string }
+    ): string {
+      const comment = `22222222-2222-4222-8222-${String(n).padStart(12, "0")}`;
+      return JSON.stringify({
+        event_id: label,
+        source: "dispatch",
+        source_event_id: String(n),
+        topic: "notifications.agent.ses_delivery",
+        dedupe_key: label,
+        issued_at: 1,
+        payload_summary: `Comment ${label}`,
+        trace_id: label,
+        payload: JSON.stringify({
+          event: {
+            id: n,
+            seq: n,
+            actor,
+            issue_key: "CORE-1",
+            type: "comment.created",
+            payload: {
+              artifact_id: null,
+              artifact_name: "spec.md",
+              artifact_slug: "spec",
+              author: actor,
+              body: `${"x".repeat(71_000)}\nend of ${label}`,
+              created_at: "2026-09-12T00:00:00Z",
+              deliveries: [],
+              mentions: [],
+              id: comment,
+              issue_key: "CORE-1",
+              project_key: "CORE",
+              reply_to: null,
+              ask_id: null,
+            },
+          },
+          delivery: {
+            attempt: 1,
+            mode: "aside",
+            comment_id: comment,
+            target: "session:ses_delivery",
+          },
+        }),
+      });
+    }
+
+    test(
+      "targeted Dispatch comments from agents are cut or wait while a targeted person's comment goes whole",
+      inRow(async () => {
+        const session = await bootConsumer("dispatch-targeted-actor", { turn: "streaming" });
+        try {
+          const inboxes = [1, 2, 3, 4].map((n) => {
+            const kind = n === 4 ? "user" : "session";
+            const actor = { kind, id: kind === "user" ? "reader" : "ses_writer" };
+            return session.relay(n, targetedComment(n, `dispatch-targeted-${kind}-${n}`, actor));
+          });
+          await until(
+            "every targeted comment's received",
+            rowProbe(() => inboxes.every((inbox) => session.replies(inbox).includes("received")))
+          );
+          await settle();
+          const bytesOf = (label: string) =>
+            session
+              .cards(label)
+              .reduce((total, { content }) => total + Buffer.byteLength(content), 0);
+          for (const n of [1, 2, 3]) {
+            expect(bytesOf(`dispatch-targeted-session-${n}`)).toBeLessThanOrEqual(2_048);
+          }
+          const person = session.cards("dispatch-targeted-user-4").map(({ content }) => content);
+          expect(person).toEqual([expect.stringContaining("end of dispatch-targeted-user-4")]);
+          expect(Buffer.byteLength(person[0] ?? "")).toBeGreaterThan(65_536);
+        } finally {
+          await session.stop();
+        }
+      })
+    );
+
+    test(
+      "a Dispatch card whose actor cannot be read goes whole past a full relay budget",
+      inRow(async () => {
+        const session = await bootConsumer("dispatch-unread-actor", { turn: "streaming" });
+        try {
+          const inboxes = [1, 2].map((n) =>
+            session.relay(
+              n,
+              JSON.stringify({
+                ...JSON.parse(peer(`unread-actor-${n}`)),
+                payload: JSON.stringify("b".repeat(65_000)),
+              })
+            )
+          );
+          const label = "dispatch-unread-actor";
+          inboxes.push(
+            session.relay(
+              3,
+              JSON.stringify({
+                event_id: label,
+                source: "dispatch",
+                source_event_id: "3",
+                topic: "notifications.agent.ses_delivery",
+                dedupe_key: label,
+                issued_at: 1,
+                payload_summary: `${"x".repeat(71_000)}\nend of ${label}`,
+                trace_id: label,
+              })
+            )
+          );
+          await until(
+            "every frame's received",
+            rowProbe(() => inboxes.every((inbox) => session.replies(inbox).includes("received")))
+          );
+          await settle();
+          const card = session.cards(label).map(({ content }) => content);
+          expect(card).toEqual([expect.stringContaining(`end of ${label}`)]);
+          expect(Buffer.byteLength(card[0] ?? "")).toBeGreaterThan(65_536);
+        } finally {
+          await session.stop();
+        }
+      })
+    );
+
     test(
       "is prompted with the body the comment route answers",
       inRow(async () => {

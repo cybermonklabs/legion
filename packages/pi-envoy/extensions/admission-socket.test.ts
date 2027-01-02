@@ -800,4 +800,69 @@ describe("on Envoy's native path", () => {
       expect(host.shown("words moved")).toHaveLength(1);
     })
   );
+
+  test(
+    "inert cards that wait for a model request keep no idle session busy, and only a sent request frees room for more",
+    withAdmissionSocket(async (socket) => {
+      const { host, envoy } = await startAdmitted("inert-room");
+      expect((await request(socket, "status")).turn_running).toBe(false);
+      const names = Array.from(
+        { length: 82 },
+        (_, n) => `inert-room-${String(n).padStart(3, "0")}`
+      );
+      const payload = JSON.stringify("x".repeat(64_000));
+      for (const name of names) {
+        const raw = sessionMail(name, { source: "github", source_session: undefined, payload });
+        void envoy.library.give(name, raw, { mail: { handled_elsewhere: "yes" } });
+        await until(
+          `the hand-over of ${name}`,
+          rowProbe(() =>
+            host
+              .journal()
+              .rows.some(
+                (row) =>
+                  row.type === "custom" &&
+                  JSON.stringify(row).includes('"kind":"hand-over"') &&
+                  JSON.stringify(row).includes(`evt-${name}"`)
+              )
+          )
+        );
+      }
+      await settle();
+      const shownBytes = () =>
+        names.flatMap((name) =>
+          host.shown(`evt-${name}`).map(({ content }) => Buffer.byteLength(content))
+        );
+      const sum = (bytes: readonly number[]) => bytes.reduce((total, size) => total + size, 0);
+      const first = shownBytes();
+      expect(sum(first)).toBeLessThanOrEqual(131_072);
+      expect(first.length).toBeGreaterThan(1);
+      expect(first.length).toBeLessThan(names.length);
+
+      const running: boolean[] = [];
+      for (let beat = 0; beat < 4; beat++) {
+        await host.beat();
+        running.push((await request(socket, "status")).turn_running);
+      }
+      expect(running).toEqual([false, false, false, false]);
+      expect((await request(socket, "close")).turn_running).toBe(false);
+      await request(socket, "open");
+      expect(shownBytes()).toEqual(first);
+
+      for (let run = 0; run < 2; run++) {
+        await host.startTurn("not sent");
+        await host.abortTurn();
+        await host.beat();
+      }
+      expect(shownBytes()).toEqual(first);
+
+      await host.startTurn();
+      await host.endTurn();
+      await host.beat();
+      const second = shownBytes().slice(first.length);
+      expect(second.length).toBeGreaterThan(0);
+      expect(sum(second)).toBeLessThanOrEqual(131_072);
+      expect((await request(socket, "status")).turn_running).toBe(false);
+    })
+  );
 });

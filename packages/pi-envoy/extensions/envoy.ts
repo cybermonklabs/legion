@@ -478,6 +478,8 @@ import {
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
 import {
   CardStoreFullError,
+  cardStoreRoot,
+  dispatchByPerson,
   isEventCardIdentity,
   STUB_BYTES,
   saveWholeCard,
@@ -2578,7 +2580,7 @@ function keepWholeCard(
 ): string | undefined {
   try {
     const file = saveWholeCard(
-      join(tmpdir(), "envoy-cards"),
+      cardStoreRoot(),
       sessionID,
       identity.eventId ?? createHash("sha256").update(text).digest("hex"),
       text,
@@ -2587,7 +2589,7 @@ function keepWholeCard(
     );
     return Buffer.byteLength(JSON.stringify(file)) <= STUB_BYTES / 2
       ? file
-      : `envoy-cards/${basename(dirname(file))}/${basename(file)} under the system temporary directory`;
+      : `${basename(dirname(dirname(file)))}/${basename(dirname(file))}/${basename(file)} under the system temporary directory`;
   } catch (error) {
     if (error instanceof CardStoreFullError) throw error;
     logger.warn("envoy: a cut card could not be saved whole", {
@@ -5565,7 +5567,7 @@ function installDelivery(
         isUserTurnCandidate(rendered),
         {
           topic: envelope?.topic ?? publicForm(relayed.subject),
-          byPerson: rendered.dispatchActor?.kind === "user",
+          byPerson: dispatchByPerson(rendered),
           turn: held === undefined || !takesCardsBack(vars) ? undefined : handedTurn(held, "card"),
           isCurrent: () => relayOpen(owner),
         }
@@ -12034,7 +12036,7 @@ function installSubagentRelays(
           rendered.content,
           direct && { mayBeRepeat: direct.mayBeRepeat === true },
           frame.subject,
-          rendered.dispatchActor?.kind === "user"
+          dispatchByPerson(rendered)
         );
         if (rendered.envelope !== undefined && !vars.shuttingDown) noteInbox(rendered.envelope);
       } catch (error) {
@@ -12920,7 +12922,6 @@ function installRunHooks(
 
   pi.on("agent_start", async (_event, context) => {
     const session = eventSessionID(context);
-    if (session === vars.sessionID) unwritten.runStarted(session);
     const turn = vars.agentStreamTurn;
     if (
       !vars.shuttingDown &&
@@ -13233,15 +13234,18 @@ function installAdmissionSocket(
     );
   };
 
-  // Work Envoy holds that the host does not count: frames taken and not yet settled, cards and
-  // turns waiting to be written, an ask self-check, and turn starts waiting for open.
-  const envoyBusy = (): boolean =>
-    heldSessions.size > 0 ||
-    (vars.relay?.delivery.unsettled() ?? 0) > 0 ||
-    (nativeOf(vars)?.session.unsettled() ?? 0) > 0 ||
-    unwritten.waiting() > 0 ||
-    askCheckBusy() ||
-    admission.waiting > 0;
+  const envoyBusy = (): boolean => {
+    const forRequest = unwritten.waitingForRequest();
+    const frames =
+      (vars.relay?.delivery.unsettled() ?? 0) + (nativeOf(vars)?.session.unsettled() ?? 0);
+    return (
+      heldSessions.size > 0 ||
+      frames > forRequest.messages ||
+      unwritten.waiting() > forRequest.cards ||
+      askCheckBusy() ||
+      admission.waiting > 0
+    );
+  };
 
   const status = async (): Promise<AdmissionStatus | undefined> => {
     const context = root;

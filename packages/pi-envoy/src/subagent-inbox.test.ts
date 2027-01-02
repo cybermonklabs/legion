@@ -8,7 +8,7 @@ import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { decode } from "@toon-format/toon";
 import { onPassClock, settle } from "../test/extension-harness";
-import { saveWholeCard } from "./card-room";
+import { cardStoreRoot, saveWholeCard } from "./card-room";
 import { ChildRefusedError, childRefusalOf } from "./ended-subagent-mail";
 import { SubagentInbox, showSubagentNotice } from "./subagent-inbox";
 
@@ -246,16 +246,81 @@ test("a waiting event finds a new child journal line without a message_end notif
       confirmed.resolve();
       await settle();
       expect(child.handed).toEqual([blocker, event(0)]);
-      expect(jest.getTimerCount()).toBe(idleTimers);
+      expect(jest.getTimerCount()).toBe(idleTimers + 1);
       child.showQueued();
       await expect(deliveries).resolves.toEqual([
         { status: "fulfilled", value: undefined },
         { status: "fulfilled", value: undefined },
       ]);
+      expect(jest.getTimerCount()).toBe(idleTimers);
     } finally {
       confirmed.resolve();
       await child.inbox.close();
       await deliveries;
+    }
+  }));
+
+test("polling a full inbox leaves detail reads flat while the child journal is unchanged", () =>
+  onPassClock(async (clock) => {
+    const child = fixture(async () => undefined, { queues: true });
+    const deliveries = deliverBurst(child.inbox);
+    let historyReads = 0;
+    try {
+      await settle();
+      expect(child.handed.length).toBeGreaterThan(1);
+      expect(child.handed.length).toBeLessThan(100);
+      for (let index = 0; index < 128; index += 1) {
+        const details = { subagentIdentity: event(1_000 + index) };
+        child.entries.push({
+          type: "custom_message",
+          customType: "envoy-message",
+          get details() {
+            historyReads += 1;
+            return details;
+          },
+        });
+      }
+      await clock.advance(250);
+      const firstRead = historyReads;
+      expect(firstRead).toBeGreaterThan(0);
+      await clock.steps(750, 250);
+      expect(historyReads).toBe(firstRead);
+    } finally {
+      child.entries.length = 0;
+      await child.inbox.close();
+      await deliveries;
+    }
+  }));
+
+test("a lone child card without message_end gets a receipt after its journal save", () =>
+  onPassClock(async (clock) => {
+    const idleTimers = jest.getTimerCount();
+    const confirmed = Promise.withResolvers<void>();
+    let saves = 0;
+    const child = fixture(
+      () => {
+        saves += 1;
+        return confirmed.promise;
+      },
+      { queues: true }
+    );
+    const lone = child.inbox.deliver(event(0), "lone child event");
+    const outcome = Promise.allSettled([lone]);
+    try {
+      await settle();
+      expect(child.handed).toEqual([event(0)]);
+      child.showQueued(1, { announce: false });
+      expect(child.entries).toHaveLength(1);
+      await clock.steps(750, 250);
+      expect(saves).toBe(1);
+      expect(await Promise.race([lone, "pending"])).toBe("pending");
+      confirmed.resolve();
+      await expect(outcome).resolves.toEqual([{ status: "fulfilled", value: undefined }]);
+      expect(jest.getTimerCount()).toBe(idleTimers);
+    } finally {
+      confirmed.resolve();
+      await child.inbox.close();
+      await outcome;
     }
   }));
 
@@ -450,7 +515,7 @@ test("an oversized child notice names the full Envoy card store in its stub", ()
     expect(tmpdir()).toBe(root);
     const { context } = fixture();
     const stored = saveWholeCard(
-      join(root, "envoy-cards"),
+      cardStoreRoot(),
       context.sessionManager.getSessionId(),
       "existing",
       "a fresh card"

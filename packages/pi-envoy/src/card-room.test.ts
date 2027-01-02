@@ -16,15 +16,19 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { type HandledIdentity, MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
+import { decode } from "@toon-format/toon";
 import {
   CARD_MAX_BYTES,
   type CardContent,
   cardBytes,
   cardForm,
+  cardStoreRoot,
+  dispatchByPerson,
   eventCardForm,
   fitCard,
   isEventCardIdentity,
   isPersonCardIdentity,
+  KEPT_CARDS_PER_SESSION,
   STUB_BYTES,
   saveWholeCard,
 } from "./card-room";
@@ -70,31 +74,61 @@ describe("whose card it is", () => {
     }
   );
 
-  test("a card that names a person is a person's card whatever its source", () => {
-    const person = {
-      resource: "message",
-      id: "m1",
-      target: "s1",
-      mode: "aside",
-      attempt: 1,
-    } as const;
-    for (const source of ["github", "program", "dispatch-repair", "dispatch"]) {
+  const person = {
+    resource: "comment",
+    id: "c1",
+    target: "session:s1",
+    mode: "aside",
+    attempt: 1,
+  } as const;
+
+  test("a card that names a person is a person's card from any source but Dispatch", () => {
+    for (const source of ["github", "program", "dispatch-repair"]) {
       expect(isPersonCardIdentity(identityFrom(source, { person }))).toBe(true);
       expect(isEventCardIdentity(identityFrom(source, { person }))).toBe(false);
     }
   });
 
-  test("a card from github, a program or a Dispatch repair is an event card", () => {
+  test("a targeted Dispatch card that names a delivery is an event card unless the caller says a person wrote it", () => {
+    const targeted = identityFrom("dispatch", { person });
+    expect(isPersonCardIdentity(targeted)).toBe(false);
+    expect(isEventCardIdentity(targeted)).toBe(true);
+    expect(isPersonCardIdentity(targeted, false)).toBe(false);
+    expect(isEventCardIdentity(targeted, false)).toBe(true);
+    expect(isPersonCardIdentity(targeted, true)).toBe(true);
+    expect(isEventCardIdentity(targeted, true)).toBe(false);
+  });
+
+  test("a card from github, a program or a Dispatch repair is an event card, whatever the caller says of its writer", () => {
     for (const source of ["github", "program", "dispatch-repair"]) {
       expect(isPersonCardIdentity(identityFrom(source))).toBe(false);
       expect(isEventCardIdentity(identityFrom(source))).toBe(true);
+      expect(isPersonCardIdentity(identityFrom(source), true)).toBe(false);
+      expect(isEventCardIdentity(identityFrom(source), true)).toBe(true);
     }
+  });
+
+  test("a Dispatch card whose actor cannot be read is a person's card, as is one a user wrote", () => {
+    expect(dispatchByPerson({})).toBe(true);
+    expect(dispatchByPerson({ dispatchActor: undefined })).toBe(true);
+    expect(dispatchByPerson({ dispatchActor: { kind: "user" } })).toBe(true);
+    expect(dispatchByPerson({ dispatchActor: { kind: "session" } })).toBe(false);
+    expect(dispatchByPerson({ dispatchActor: { kind: "service" } })).toBe(false);
+    expect(isPersonCardIdentity(identityFrom("dispatch"), dispatchByPerson({}))).toBe(true);
+    expect(isEventCardIdentity(identityFrom("github"), dispatchByPerson({}))).toBe(true);
   });
 
   test("session mail is never an event card", () => {
     for (const source of ["github", "program", "dispatch-repair", "dispatch"]) {
       expect(isEventCardIdentity(identityFrom(source, { sessionMail: true }))).toBe(false);
     }
+  });
+});
+
+describe("the card store", () => {
+  test("each Unix user has a directory of its own under the temporary directory", () => {
+    expect(dirname(cardStoreRoot())).toBe(tmpdir());
+    expect(basename(cardStoreRoot())).toBe(`envoy-cards-${process.getuid?.() ?? "nouid"}`);
   });
 });
 
@@ -220,7 +254,26 @@ describe("a stub of a card", () => {
       sender: "s".repeat(1_000),
     });
     expect(Buffer.byteLength(long)).toBeLessThanOrEqual(STUB_BYTES);
-    expect(long).toMatch(/\n {2}from: s+…\n {2}preview:/);
+    expect(long).toMatch(/\n {2}from: s*…\n {2}preview:/);
+  });
+
+  test("a stub gives the event id, topic and note their room before the sender, and the sender before the preview", () => {
+    const eventId = `id-${"i".repeat(517)}`;
+    const topic = `notifications.${"t".repeat(506)}`;
+    const sender = `sender-${"s".repeat(1_793)}`;
+    const path = `/cards/${"d".repeat(784)}/event.txt`;
+    const shown = fitCard(rows(5_000), stub, keptAt(path), { eventId, topic, sender });
+    expect(Buffer.byteLength(shown)).toBeLessThanOrEqual(STUB_BYTES);
+    const { envoy } = decode(shown) as { envoy: Record<string, string> };
+    expect(envoy.id).toBe(eventId);
+    expect(envoy.topic).toBe(topic);
+    expect(envoy.from).toMatch(/^sender-s+…$/);
+    expect(envoy.note).toContain(`the whole card is in ${path}]`);
+    const short = decode(
+      fitCard(rows(5_000), stub, keptAt(path), { eventId, topic, sender: "ses_writer" })
+    ) as { envoy: Record<string, string> };
+    expect(short.envoy.from).toBe("ses_writer");
+    expect(short.envoy.preview).toContain("row 0:");
   });
 
   test("a block after truncated text cannot displace the card's opening text", () => {
@@ -543,6 +596,59 @@ describe("the file that keeps a whole card", () => {
     );
     expect(readdirSync(dirname(message))).toHaveLength(2_048);
     expect(saveWholeCard(root, "s1", "m-0", "words", undefined, "message")).toBe(message);
+    expect(() => saveWholeCard(root, "s1", "m-new", "more words", undefined, "message")).toThrow(
+      /card store of this session is full/
+    );
+    expect(readdirSync(dirname(message))).toHaveLength(2_048);
+  });
+
+  test("an agent message takes the room of the oldest event cards of any age in a full store", () => {
+    const root = newRoot();
+    const directory = freshSession(root, Array(2_048).fill(1));
+    const words = `the agent's message\n${rows(2_000)}`;
+    expect(Buffer.byteLength(words)).toBeGreaterThan(CARD_MAX_BYTES);
+    const message = saveWholeCard(root, "s1", "m1", words, undefined, "message");
+    expect(readFileSync(message, "utf8")).toBe(words);
+    expect(readdirSync(directory)).toHaveLength(2_048);
+    expect(existsSync(join(directory, "fresh-0.txt"))).toBe(false);
+  });
+
+  test("an agent message takes the room of fresh event cards in a store full by size", () => {
+    const root = newRoot();
+    const mebibytes64 = 64 * 1024 * 1024;
+    const directory = freshSession(root, [mebibytes64, mebibytes64, mebibytes64, mebibytes64]);
+    const words = `the agent's message\n${rows(2_000)}`;
+    const message = saveWholeCard(root, "s1", "m1", words, undefined, "message");
+    expect(readFileSync(message, "utf8")).toBe(words);
+    expect(readdirSync(directory)).toHaveLength(4);
+  });
+
+  test("an agent message older than 7 days goes on its own, so a store of aged messages takes new cards", () => {
+    const root = newRoot();
+    const recent = saveWholeCard(root, "s1", "m-0", "recent words", undefined, "message");
+    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60_000);
+    for (let n = 1; n <= 2_047; n += 1) {
+      const file = join(dirname(recent), basename(recent).replace("m-0", `m-${n}`));
+      writeFileSync(file, "aged words", { mode: 0o600 });
+      utimesSync(file, eightDaysAgo, eightDaysAgo);
+    }
+    const event = saveWholeCard(root, "s1", "e-new", "event");
+    expect(readFileSync(event, "utf8")).toBe("event");
+    expect(readFileSync(recent, "utf8")).toBe("recent words");
+    expect(readdirSync(dirname(recent)).length).toBeLessThanOrEqual(KEPT_CARDS_PER_SESSION);
+  });
+
+  test("an aged agent message goes only after the event cards past 24 hours", () => {
+    const root = newRoot();
+    const message = saveWholeCard(root, "s1", "m-1", "aged words", undefined, "message");
+    const event = saveWholeCard(root, "s1", "e-1", "event");
+    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60_000);
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60_000);
+    utimesSync(message, eightDaysAgo, eightDaysAgo);
+    utimesSync(event, twoDaysAgo, twoDaysAgo);
+    saveWholeCard(root, "s1", "e-2", "event", 2);
+    expect(existsSync(event)).toBe(false);
+    expect(readFileSync(message, "utf8")).toBe("aged words");
   });
 
   test("an agent message and an event card with the same id and words keep separate files", () => {
