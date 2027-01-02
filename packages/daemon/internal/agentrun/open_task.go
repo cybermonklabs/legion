@@ -114,7 +114,7 @@ func (r *runner) judge(t *turn, ending *journal.Ending) (question *item, waiting
 		open = journal.Launch{}
 	}
 	switch {
-	case started && !said(task) && !r.over(task):
+	case started && strings.Count(t.message, questionKey) < 5:
 		open, text = task, silentPrompt(task, r.running)
 	case len(waiting) > 0:
 		open = waiting[0]
@@ -173,7 +173,7 @@ func (r *runner) questionID(t *turn, open journal.Launch, requests []savedReques
 			return after
 		}
 	}
-	return id
+	return id + "/" + t.message
 }
 
 func launches(saved []savedRequest, task journal.Launch) (worked []journal.Launch) {
