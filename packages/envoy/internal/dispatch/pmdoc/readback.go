@@ -46,6 +46,11 @@ func (r WrittenReadBack) AsStored(stored *RenderedDocument) (WrittenReadBack, Te
 	return r, written.ReadChanges(stored, written.RunsTo(stored.Tree), nil)
 }
 
+// Rendering is the rendering that r read back. It is nil in what AsStored answers.
+func (r WrittenReadBack) Rendering() *RenderedDocument {
+	return r.written
+}
+
 func ReadBack(doc *Node) (*Node, error) {
 	return readBack(doc, maxSpanCells, nil)
 }
