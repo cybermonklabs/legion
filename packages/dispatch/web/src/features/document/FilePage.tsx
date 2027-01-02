@@ -1,6 +1,5 @@
+import type { Artifact } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { Artifact } from "../../api/types";
 import { ArtifactBlobView, ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { type Comparison, VersionComparison } from "../artifacts/VersionComparison";
 import type { DocumentToolbar } from "../doc/ProofDocument";

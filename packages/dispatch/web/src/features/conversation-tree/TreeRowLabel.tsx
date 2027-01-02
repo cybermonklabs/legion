@@ -1,8 +1,7 @@
+import type { Ask } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-
 import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
 import { GLYPH_TOKENS, NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import {
   RowLabelBox,

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -23,7 +24,7 @@ func TestASettingNamesAHiddenAgentWithoutItsOrigin(t *testing.T) {
 	options := testserver.ArchitectureAppOptions(t, apitest.SpecSourceFake("acme/seen"))
 	options.TestHooks = true
 	rig := testserver.NewBrokerTokenRigOn(t, options)
-	f := testserver.SightFixtureOn(t, rig, func(*testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, rig, func(*routedrives.SightFixture) {
 		apitest.SeedExec(t, rig.Database, "SEEN's architecture source", `insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values ($1, 'acme/seen', 'main', 7, $2)`, apitest.SightSeen, settingsAgent)
 		apitest.SeedExec(t, rig.Database, "SEEN's Legion daemon", `insert into legion_settings (project, state_url, created_by) values ($1, 'https://daemon.example.com', $2)`, apitest.SightSeen, settingsAgent)
 		apitest.SeedExec(t, rig.Database, "the delivery settings", `
