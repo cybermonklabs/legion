@@ -75,19 +75,19 @@ async function copy(
         case "POST /api/v1/projects":
         case `PATCH /api/v1/issues/${KEY}`:
         case "POST /api/v1/comments/comment-copy/resolve":
-        case "POST /api/v1/asks/ask-copy/answer":
+        case "PUT /api/v2/asks/ask-copy/state":
           return json({});
         case "GET /api/v1/issues":
           return json([]);
         case "POST /api/v1/issues":
           return json({ key: KEY });
-        case `POST /api/v1/issues/${KEY}/asks`:
+        case `POST /api/v2/issues/${KEY}/asks`:
           if (String(body?.question).length > 1000) return json({ code: "CAP_EXCEEDED" }, 400);
           return json({ id: "ask-copy" });
-        case "PATCH /api/v1/asks/ask-copy":
+        case "PATCH /api/v2/asks/ask-copy":
           return failEdit ? json({ code: "EDIT_FAILED" }, 500) : json({ id: "ask-copy" });
-        case "GET /api/v1/asks/ask-copy":
-          return json({ ask: { answer: null, edited_at: null } });
+        case "GET /api/v2/asks/ask-copy":
+          return json({ answer: null, edited_at: null, thread: {} });
         case `POST /api/v1/issues/${KEY}/comments`:
           return json({ id: "comment-copy" });
       }
@@ -145,8 +145,8 @@ const longAsk = {
 
 test("an ask past the create limit opens cut to fit, then its writer edits in the whole question", async () => {
   const { calls, tally } = await copy({ asks: [longAsk] });
-  const create = calls.find((c) => c.method === "POST" && c.path === `/api/v1/issues/${KEY}/asks`);
-  const edit = calls.find((c) => c.method === "PATCH" && c.path === "/api/v1/asks/ask-copy");
+  const create = calls.find((c) => c.method === "POST" && c.path === `/api/v2/issues/${KEY}/asks`);
+  const edit = calls.find((c) => c.method === "PATCH" && c.path === "/api/v2/asks/ask-copy");
   const opening = String(create?.body?.question);
   expect(opening.length).toBe(1000);
   expect(QUESTION.startsWith(opening.slice(0, -1))).toBe(true);
@@ -154,7 +154,7 @@ test("an ask past the create limit opens cut to fit, then its writer edits in th
   expect(edit?.auth).toBe(create?.auth);
   expect(edit?.body?.actor).toEqual(create?.body?.actor);
   expect(create?.body?.actor).toEqual(SESSION);
-  expect(calls.some((c) => c.path === "/api/v1/asks/ask-copy/answer")).toBe(true);
+  expect(calls.some((c) => c.path === "/api/v2/asks/ask-copy/state")).toBe(true);
   expect(tally.copied).toMatchObject({ answer: 1, ask: 1 });
   expect(tally.refused).toEqual([]);
 });

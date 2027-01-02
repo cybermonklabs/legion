@@ -288,7 +288,7 @@ class FakeDispatch {
             : json({ code: "ISSUE_NOT_FOUND" }, 404),
       ],
       [
-        /^POST \/api\/v1\/artifacts\/([^/]+)\/approval-requests$/,
+        /^POST \/api\/v2\/artifacts\/([^/]+)\/approval-requests$/,
         (id) => {
           const artifact = this.artifacts.find((a) => a.id === id);
           if (artifact === undefined) return json({ code: "ARTIFACT_NOT_FOUND" }, 404);
@@ -332,7 +332,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/asks$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/asks$/,
         (issue) => {
           const ask: FakeAsk = {
             id: this.id("ask"),
@@ -352,10 +352,11 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/asks\/([^/]+)\/answer$/,
+        /^PUT \/api\/v2\/asks\/([^/]+)\/state$/,
         (id) => {
           const ask = this.asks.find((a) => a.id === id);
           if (ask === undefined) return json({ error: "not found" }, 404);
+          if (body?.state !== "answered") return json({ code: "STATE_INVALID" }, 400);
           if (body?.expected_edited_at !== ask.edited_at) return json({ code: "ASK_EDITED" }, 409);
           ask.state = "answered";
           ask.answer = {
@@ -368,7 +369,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^GET \/api\/v1\/issues\/([^/]+)\/asks$/,
+        /^GET \/api\/v2\/issues\/([^/]+)\/asks$/,
         (issue) => {
           const reads = (this.asksReads.get(issue) ?? 0) + 1;
           this.asksReads.set(issue, reads);
@@ -391,7 +392,8 @@ class FakeDispatch {
                 block_id: block.block_id,
               });
           }
-          return json(this.asks.filter((a) => a.issue_key === issue));
+          const items = this.asks.filter((a) => a.issue_key === issue);
+          return json({ items, limit: 200, offset: 0, total: items.length });
         },
       ],
       [
@@ -699,7 +701,7 @@ function source(oldSpec?: string): string {
 }
 const writes = () =>
   dispatch.calls
-    .filter((call) => call.method === "POST")
+    .filter((call) => call.method !== "GET")
     .map((call) => `${call.who} ${call.path.replace(/[^/]+-\d+/g, "<id>")}`);
 
 describe("spec-writing", () => {
@@ -710,9 +712,9 @@ describe("spec-writing", () => {
     expect(writes()).toEqual([
       "alice /api/v1/issues",
       "alice /api/v1/issues/<id>/messages",
-      "agent /api/v1/issues/<id>/asks",
+      "agent /api/v2/issues/<id>/asks",
       "alice /api/v1/issues/<id>/messages",
-      "alice /api/v1/asks/<id>/answer",
+      "alice /api/v2/asks/<id>/state",
       "alice /api/v1/issues/<id>/messages",
       "alice /api/v1/issues/<id>/messages",
     ]);
@@ -812,10 +814,10 @@ describe("spec-writing", () => {
       await seed.specWriting(path.join(freshDir("seed"), "fixture.json"), src);
       expect(writes(), ask).toEqual([
         "alice /api/v1/issues",
-        "agent /api/v1/issues/<id>/asks",
+        "agent /api/v2/issues/<id>/asks",
         "alice /api/v1/issues/<id>/messages",
         "alice /api/v1/issues/<id>/messages",
-        "alice /api/v1/asks/<id>/answer",
+        "alice /api/v2/asks/<id>/state",
       ]);
     }
   });
@@ -967,12 +969,13 @@ describe("answer", () => {
       `${JSON.stringify({ ask: "agent-open", selected: ["Yes"], text: "Yes, do it." })}\n`
     );
     await seed.answer(fixture(dir, spec), answers);
-    expect(dispatch.calls.filter((call) => call.method === "POST")).toEqual([
+    expect(dispatch.calls.filter((call) => call.method !== "GET")).toEqual([
       {
-        method: "POST",
-        path: "/api/v1/asks/agent-open/answer",
+        method: "PUT",
+        path: "/api/v2/asks/agent-open/state",
         who: "alice",
         body: {
+          state: "answered",
           selected: ["Yes"],
           text: "Yes, do it.",
           expected_edited_at: "2026-10-24T10:05:00Z",
@@ -1012,12 +1015,16 @@ describe("approve", () => {
     );
     const dir = runDir();
     await seed.approve(fixture(dir, spec));
-    expect(dispatch.calls.filter((call) => call.method === "POST")).toEqual([
+    expect(dispatch.calls.filter((call) => call.method !== "GET")).toEqual([
       {
-        method: "POST",
-        path: "/api/v1/asks/approval-spec/answer",
+        method: "PUT",
+        path: "/api/v2/asks/approval-spec/state",
         who: "alice",
-        body: { selected: ["Approve"], expected_edited_at: "2026-10-24T11:00:00Z" },
+        body: {
+          state: "answered",
+          selected: ["Approve"],
+          expected_edited_at: "2026-10-24T11:00:00Z",
+        },
       },
     ]);
   });

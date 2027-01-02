@@ -21,7 +21,6 @@ import {
   getAsk,
   getIssueEvents,
   handAskOn,
-  listAskFollowers,
   rejectSuggestion,
   requestApproval,
   withOpenedAsk,
@@ -722,7 +721,7 @@ async function deferAskQuote(
     "SETUP: the Conversation asks read count settles",
     async () => asksReads
   );
-  const followers = await listAskFollowers(seed.askId);
+  const followers = await getAsk(seed.askId);
   expect(
     (followers.followers ?? []).some((row) => row.session_id === followerId),
     "SETUP: the new follower must not already follow the target ask"

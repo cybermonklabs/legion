@@ -439,7 +439,7 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
 
   const listed = await listMyAnswers();
   expect(listed.total).toBe(3);
-  expect((listed.rows ?? []).map((row) => [row.kind, row.ask_id, row.ref])).toEqual([
+  expect((listed.items ?? []).map((row) => [row.kind, row.ask_id, row.ref])).toEqual([
     ["answer", changed.id, `/issues/${changedIssue.key}/asks/${changed.id}`],
     ["answer", anchored.id, `/issues/${anchoredIssue.key}/asks/${anchored.id}`],
     ["reply", replied.id, `/issues/${repliedIssue.key}/asks/${replied.id}`],
@@ -555,7 +555,7 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     await alice.close();
   }
 
-  expect((await listMyAnswers({}, { login: "bob" })).rows).toEqual([]);
+  expect((await listMyAnswers({}, { login: "bob" })).items).toEqual([]);
   const bob = await asUser(browser, "bob");
   try {
     const page = await bob.newPage();
