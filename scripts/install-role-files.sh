@@ -11,7 +11,6 @@ roles_source=""
 role_dest=""
 skill_table=""
 target_dir=""
-shared_skills=""
 declare -A community_roots
 
 while [ $# -gt 0 ]; do
@@ -23,7 +22,6 @@ while [ $# -gt 0 ]; do
     --roles-source) roles_source="$2"; shift 2 ;;
     --role-dest) role_dest="$2"; shift 2 ;;
     --skill-table) skill_table="$2"; shift 2 ;;
-    --shared-skills) shared_skills="$2"; shift 2 ;;
     --community-root)
       key="${2%%=*}"
       value="${2#*=}"
@@ -81,24 +79,6 @@ allow_model_invocation() {
   printf '%s\n' "$text" > "$file"
 }
 
-if [ -n "$shared_skills" ]; then
-  [ -d "$shared_skills" ] || refuse "no directory of shared skills at $shared_skills"
-  row_skills+=$'\n'
-  shared_row=shared
-  for entry in "$shared_skills"/*/; do
-    [ -d "$entry" ] || refuse "$shared_skills holds no skill"
-    name=$(basename "$entry")
-    case "$role/$name" in
-      reviewer/*) ;;
-      */thermonuclear-*) continue ;;
-    esac
-    [[ "$row_skills" != *" $name"[$' \n']* ]] ||
-      refuse "the shared skill $name has the name of a skill in the row of $role"
-    shared_row+=" $name"
-  done
-  row_skills+=$shared_row
-fi
-
 skill_keys=()
 skill_names=()
 skill_sources=()
@@ -107,7 +87,6 @@ while read -r source_key listed; do
   for name in $listed; do
     case "$source_key" in
       legion) source_dir="$skills_source/$name" ;;
-      shared) source_dir="$shared_skills/$name" ;;
       *)
         root="${community_roots[$source_key]:-}"
         [ -n "$root" ] || refuse "no community root for $source_key; use --community-root $source_key=<dir>"
@@ -126,7 +105,7 @@ done <<< "$row_skills"
 
 if [ "${#installed[@]}" -gt 0 ]; then
   mkdir -p "${installed[@]}"
-  for source_key in legion superpowers compound-engineering shared; do
+  for source_key in legion superpowers compound-engineering; do
     copies=()
     declare -A copied=()
     for i in "${!skill_keys[@]}"; do
