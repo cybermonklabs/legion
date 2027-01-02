@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	githubrows "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -161,9 +162,8 @@ func TestAFailedAndAHeldSnippetReadLeaveNoClaimUnderRowSecurity(t *testing.T) {
 	}
 	requireNoClaim := func(when string) {
 		t.Helper()
-		var claims int
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from duty_holds where name like 'github-read:%'`).Scan(&claims); err != nil || claims != 0 {
-			t.Errorf("%s %d claims stand, %v, want none", when, claims, err)
+		if claims := githubrows.CountReadClaims(t, rig.Database.Pool); claims != 0 {
+			t.Errorf("%s %d claims stand, want none", when, claims)
 		}
 	}
 	setFailing := func(failing bool) {

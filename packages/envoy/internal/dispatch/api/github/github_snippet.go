@@ -187,6 +187,7 @@ func (s *Server) readSnippet(ctx context.Context, w http.ResponseWriter, caller 
 		return none, nil
 	}
 	var grant dispatchgithub.Grant
+	generation, askUntil := authority.Generation, authority.Now.Add(dispatchgithub.SnippetReadTimeout)
 	for checks := 0; ; checks++ {
 		reader, err = s.currentSnippetReader(ctx, reader)
 		if err != nil {
@@ -197,7 +198,13 @@ func (s *Server) readSnippet(ctx context.Context, w http.ResponseWriter, caller 
 		if err != nil {
 			return nil, err
 		}
+		if authority.Generation != generation && authority.Now.Before(askUntil) {
+			generation, checks = authority.Generation, 0
+		}
 		verdict, evidence := dispatchgithub.Judge(authority.State)
+		if verdict == dispatchgithub.Serve && file.RepositoryID != authority.RepositoryID {
+			verdict = dispatchgithub.Deny
+		}
 		if verdict == dispatchgithub.Serve {
 			grant = evidence
 			break

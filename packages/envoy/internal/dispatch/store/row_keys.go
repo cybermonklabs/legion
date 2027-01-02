@@ -8,13 +8,27 @@ import (
 )
 
 func (l RowSecurityList) batchStatement(name string) (string, error) {
+	rows, err := l.fillRows(name)
+	if err != nil {
+		return "", err
+	}
 	aliases, strayed := l.comparedRow(name)
-	return l.keyStatementAnswering(name, l.fillRows(name), "returning "+aliases+strayed+" as strayed",
+	return l.keyStatementAnswering(name, rows, "returning "+aliases+strayed+" as strayed",
 		"(select count(*) from stale), (select count(*) from changed), (select count(*) from changed where strayed)")
 }
 
-func (l RowSecurityList) fillRows(name string) string {
+func (l RowSecurityList) fillRows(name string) (string, error) {
 	compared := "(" + l.unfilledRow(name, "t") + ")"
+	for _, parent := range edgesThatCopy(l[name].Parents, false) {
+		read, err := columnsRead(parent.On, "p")
+		if err != nil {
+			return "", err
+		}
+		readsKey := slices.ContainsFunc(l.KeyColumns(parent.Table), func(key string) bool { return slices.Contains(read, key) })
+		if readsKey && l[parent.Table].Placed == "" && l.HoldsOwner(name) {
+			compared += " or t." + l[name].KeyColumn() + " is null"
+		}
+	}
 	if markers := l.reachableMarkers()[name]; len(markers) != 0 {
 		compared += " or (" + l[name].holdsMarker("t."+l[name].TargetColumn(), markers) + ")"
 	}
@@ -28,7 +42,7 @@ func (l RowSecurityList) fillRows(name string) string {
 	for _, on := range follows {
 		compared += " or exists (select from public." + name + " p where " + on + ")"
 	}
-	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared + `) and ` + plannedAsFewRows("t")
+	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared + `) and ` + plannedAsFewRows("t"), nil
 }
 
 func plannedAsFewRows(t string) string {
@@ -78,10 +92,14 @@ func (l RowSecurityList) followers(name string) (statements followerStatements, 
 	aliases, strayed := l.comparedRow(name)
 	returning := "returning " + aliases + "held.id::text, " + strayed + " as strayed"
 	const answer = "(select count(*) from stale), array(select id from changed), (select count(*) from changed where strayed)"
-	if statements.walk, err = l.keyStatementAnswering(name, l.fillRows(name), returning, answer); err != nil {
+	rows, err := l.fillRows(name)
+	if err != nil {
 		return followerStatements{}, false, err
 	}
-	rows := "select t.ctid as row_place, t.* from public." + name + " t where t.id = any($3::uuid[])"
+	if statements.walk, err = l.keyStatementAnswering(name, rows, returning, answer); err != nil {
+		return followerStatements{}, false, err
+	}
+	rows = "select t.ctid as row_place, t.* from public." + name + " t where t.id = any($3::uuid[])"
 	if statements.fill, err = l.keyStatementAnswering(name, rows, returning, answer); err != nil {
 		return followerStatements{}, false, err
 	}
