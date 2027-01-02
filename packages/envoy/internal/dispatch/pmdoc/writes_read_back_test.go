@@ -53,6 +53,7 @@ func TestCodeWhoseFenceOpensNoBlockKeepsIt(t *testing.T) {
 	for _, markdown := range []string{
 		"x ```a ``\n    ``` y\n",
 		"- x ```a ``\n      ``` y\n",
+		"x ``` ``a\n    ``` y\n",
 		"````  ``` \n ````**`y`**\n",
 		"- [x] ```a\n`` b```\n",
 		"```a `` b\nc``` d\n",
