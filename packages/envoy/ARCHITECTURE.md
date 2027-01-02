@@ -244,8 +244,9 @@ The six share one module, which pins their dependency versions, and one image; t
   Under the log's own id fan-out writes such a number only once it has seen that the newest message of its places still stands.
   A session that was away for two changes names neither of the two, and the first can have been a real loss, so it hears the longer gap.
   A number of a store counts only under the identity of the store under which it was read.
-  A recovery gives the mailboxes their new identity before the log gets its own, and a log that lost nothing keeps its identity.
-  One of the log counts under the identity just before the present one too, up to the last number that both hold (`forms.CountedIn`): for what a session or its reader has handled, for a CI event that a session asks for by its number, and for the message of a copy that is refused without its text.
+  A recovery gives the mailboxes their new identity before the log gets its own.
+  A log that lost nothing keeps its `envoy_stream_id`, and fan-out gives it a new loss value beside the new mailboxes, so its identity is another one all the same.
+  A number of the log counts under the identity just before the present one too, up to the last number that both hold (`forms.CountedIn`): for what a session or its reader has handled, for a CI event that a session asks for by its number, and for the message of a copy that is refused without its text.
   Fan-out's row names two identities of the log, its own and that of its list, and the number of the list counts under the second alone.
   After a loss in the log fan-out stores the row of a session only once it owes that session something.
   Until then an earlier row that names the list in force is no sign that fan-out has passed it over, and a heartbeat does not call the list read.
@@ -494,7 +495,9 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
   Dispatch's code in `cmd/dispatch`, `internal/dispatch` and `dispatchwire` imports Cipher only through the public `cipher*` packages at this module's root, never through `internal/cipher`, `internal/cipherclient` or `internal/ciphertoken`.
-  The test of `internal/dispatch/access/losshttp` alone imports them, because it runs the broker itself beside the listener's program.
+  Its tests import neither `ciphertest` nor a package of the broker's server.
+  They use `cipherfake` for the broker's approver routes, its token endpoint and the note that it takes of a lost box, and the tests of issue creation and of two builds side by side run the compiled `cmd/cipherd`.
+  The one test of Dispatch's that runs the broker itself beside the listener's program is `internal/lossdispatchtest/losshttp`, outside those folders.
   Those three internal Cipher packages import no package of Dispatch.
   Access-token issuance, stored expiry, advertised lifetime, validation and introspection share wall time by default.
   A fixture can select one semantic access-lifecycle clock across those owners without moving proof time, unrelated grant lifetimes, database maintenance or I/O cancellation.
@@ -4974,8 +4977,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each listener writes it while it reaches the store, also with no session, except the one beside Dispatch and a host's, which serve no session and would hide a stop of the others.
 
 - `tests/models/way-a` is the model of fan-out, which copies each message of the log into the mailbox of every session that it is for: it holds the order of fan-out's writes, the takeover of a slice, and what each loss leaves behind.
-  `modelreplay/waya` reads a trace of that model's module `wayA` into Go values, and gives each step to the part of the code that is attached for it.
-  The live tests of `internal/catchup/calls` attach the read service's call `list` and its renewals; fan-out is not attached.
+  `modelreplay/waya` reads a trace of that model into Go values, and gives each step to the part of the code that is attached for it.
+  The live tests of `internal/catchup/calls` attach the read service's call `list` and its renewals.
+  The package's own tests attach fan-out: the loop of a slice, its start after a recovery with the pass over old mail, and the writer of copies.
+  Its package comment names the steps of fan-out that no test carries out, and what is not compared.
 
 - `internal/rolemailruns` plays the shared fault runs for role mail (`packages/contracts/fixtures/envoy-native/role-mail-runs.json`) on any client that implements its `Client`, against a model of the role service and of the host, on a virtual clock.
   Scripts whose steps the TypeScript player does not know are in `more-runs.json` beside it, and only this player plays them.
@@ -5620,8 +5625,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener that has missed the latest move leaves a consumer with a higher number alone, since that one serves the session now.
   A topic that only such a consumer lacks is no lost one, since the native path brought that topic's mail.
   The listener takes the record's topics over before it plans the first registration of the stay or ends a topic of the session, and once, since the agent follows and leaves topics from then on.
-  A row that had nothing to keep and was deleted since gets none of them again: the known-session record still tells that they were taken over.
-  While that record cannot be read, the listener makes no row in place of one that is gone, and tells the program to try again.
+  The known-session record tells that they were taken over, also where the row or its number of the stay is lost since, and then no topic changes: a topic that the agent has ended would come back, and one that it has followed since would go.
+  A stored row gets its number again, and a row that is gone or does not decode is left so, because an empty one in its place would say that the session follows nothing, and the listener would narrow the consumer's filter to it.
+  The session's own registration is not refused for such a row, since nothing else ends the loss: it stores a row with the topics that it names and with the number of the stay.
+  While the known-session record cannot be read, the listener writes no row that lacks the number, and tells the program to try again.
   A record that does not decode counts as none: the registration replaces it only after this step, so a refusal here would come again each time.
   It ends no topic either while its last answer is that another path serves the session and the record of its move cannot be read: the session can have come back since, and the topic would come back with it.
   Once a consumer of the stay stands, the listener tells the session's project that its deliveries reach it again (`listenerwire.DeliveryReady`), and it tells the session in one letter what may be missing.

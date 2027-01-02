@@ -9,15 +9,14 @@ import { knownSessionQuery } from "./known-sessions";
 function answerKnownSessions(): URLSearchParams[] {
   const asked: URLSearchParams[] = [];
   answerRequests(
-    http.get("/api/v1/agents/known", ({ request }) => {
+    http.get("/api/v2/known-sessions", ({ request }) => {
       const query = new URL(request.url).searchParams;
       asked.push(query);
-      return Response.json({
-        sessions: query
-          .getAll("id")
-          .filter((id) => id === "s-listed")
-          .map((id) => ({ session_id: id, title: "Planner" })),
-      });
+      const items = query
+        .getAll("id")
+        .filter((id) => id === "s-listed")
+        .map((id) => ({ session_id: id, title: "Planner" }));
+      return Response.json({ items, limit: 100, offset: 0, total: items.length });
     })
   );
   return asked;

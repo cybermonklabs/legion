@@ -25,7 +25,13 @@ import {
   type Row as TableRow,
   useReactTable,
 } from "@tanstack/react-table";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ComponentPropsWithoutRef,
+  type ReactNode,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { putTheBoxAt } from "../lib/readers-place";
 import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
 import { borderDefault, surfaceBg, textSecondaryOnCanvas } from "../theme/shell-classes";
@@ -39,6 +45,7 @@ import {
   useFrameWindow,
   WindowRows,
 } from "./list/ListFrame";
+import { listRow } from "./list/list-row";
 import { WINDOW_OVERSCAN } from "./list/overscan";
 import { Pager, type PagerOptions } from "./Pager";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
@@ -633,27 +640,40 @@ export function DataTable<Row>({
   );
 }
 
-export interface DataTableCellsProps<Row> {
+export interface DataTableRowProps<Row>
+  extends LineProps,
+    Omit<ComponentPropsWithoutRef<"tr">, "className" | "tabIndex"> {
   readonly row: TableRow<Row>;
   readonly cellClass?: (cell: Cell<Row, unknown>) => string;
-  readonly children?: ReactNode;
-  readonly highlight?: string;
+  readonly chosen?: boolean;
 }
 
-export function DataTableCells<Row>({
+export function DataTableRow<Row>({
   cellClass,
   children,
-  highlight,
+  chosen = false,
+  index,
+  measure,
   row,
-}: DataTableCellsProps<Row>): ReactNode {
+  ...props
+}: DataTableRowProps<Row>): ReactNode {
+  const look = listRow(chosen);
   return (
-    <>
+    <tr
+      {...props}
+      {...look}
+      className={`align-top hover:*:data-pinned:bg-inherit ${look.className}`}
+      data-index={index}
+      ref={measure}
+      tabIndex={-1}
+    >
       {row.getVisibleCells().map((cell) => {
         const pinned = cell.column.getIsPinned() === "left";
         return (
           <td
             // biome-ignore lint/plugin/literal-style: this layer orders the table's own parts: a pinned cell lies over the cells that scroll under it
-            className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${highlight ?? surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, children !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""} ${touchPadding(cell.column)}`}
+            className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${chosen ? "bg-inherit" : surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, children !== undefined) ? "border-r" : ""} ${cellClass?.(cell) ?? ""} ${touchPadding(cell.column)}`}
+            data-pinned={pinned || undefined}
             key={cell.id}
             style={{
               width: cell.column.getSize(),
@@ -671,6 +691,6 @@ export function DataTableCells<Row>({
           {children}
         </td>
       )}
-    </>
+    </tr>
   );
 }

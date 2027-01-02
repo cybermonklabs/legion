@@ -288,6 +288,7 @@ function RoleDocumentPanel({
               firstTextTiming={PANEL_CONTENT}
               onEditorHandle={onEditorHandle}
               onFirstText={setDocumentHasWords}
+              ItemMatches={ItemMatchList}
               isClosed={isClosed}
               owner={{ key: issueKey, kind: "issue" }}
               paragraphsActive={active}
@@ -306,7 +307,10 @@ function SpecDocument({
   besideTree,
   issueKey,
   ...documentProps
-}: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
+}: Omit<
+  Extract<ComponentProps<typeof ArtifactDocument>, { owner: { kind: "issue" } }>,
+  "requirementCoverage"
+> & {
   besideTree: boolean;
   issueKey: string;
 }): ReactNode {
