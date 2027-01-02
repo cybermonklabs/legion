@@ -413,14 +413,12 @@ func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
 	return err == nil && len(left) == 0, err
 }
 
-func keyFillSteps() []string {
-	keyFills := rowSecurityKeyFills()
-	steps := make([]string, len(keyFills))
-	for index, fill := range keyFills {
-		steps[index] = fill.table
-		if fill.progress != "" {
-			steps[index] = fill.progress
-		}
+func keyFillSteps() []string { return stepsOf(rowSecurityKeyFills()) }
+
+func stepsOf(fills []keyFill) []string {
+	steps := make([]string, len(fills))
+	for index, fill := range fills {
+		steps[index] = cmp.Or(fill.progress, fill.table)
 	}
 	return steps
 }
@@ -441,8 +439,6 @@ func endKeyFillStep(step string) string {
 			next_block = 0, stale = 0, unsourced = 0`
 }
 
-// endStepsOfLeavingTables ends each row of key_fills that a restore opened again although no step can walk its table any more:
-// the table left the key fill, its name is a view now, or RetireSearchUpkeep dropped it.
 func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
 	var leaving []string
 	for name, table := range classes {

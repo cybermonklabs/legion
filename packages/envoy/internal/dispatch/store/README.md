@@ -419,7 +419,10 @@ From the merge until every server runs the new build, start no fill and let no p
 **A table that takes keys from another one leaves the key fill a release before the one that drops it.**
 Its entry in `RowSecurityClasses` names that release's migration in `Leaving`, and the key fill and the propagations then pass it by.
 That migration writes each propagation that named the table again without it, and ends the table's row in `key_fills` with the statement of `endKeyFillStep`.
-The key fill ends such a row again wherever a restore has opened it, and no other step waits for it.
+`RowSecurityLeavingSQL` renders it, but not for a table that a parent names in `Changes`, or that is the last one to which a parent passes its keys: change that parent first.
+It also refuses a table with a second step in the key fill, such as `message_deliveries`, because the key fill ends only the step with the table's name behind a restore.
+The key fill ends such a row again wherever a restore has opened it (`endStepsOfLeavingTables`), and no other step waits for it.
+It does the same for a name that is a view now, and for a table that `RetireSearchUpkeep` dropped.
 When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
 The migration that drops it also deletes its row in `key_fills`: no release knows the row after that, so nothing would end it once a restore had opened it again.
 
