@@ -15,8 +15,7 @@
 -- columns) changes no Verification document and marks nothing.
 set local lock_timeout = '3s';
 
-create trigger check_scope_owe_document_role after insert or delete on artifacts
-  for each row execute function check_scope_owe_document_role();
+-- fault: no insert or delete trigger on artifacts
 create trigger check_scope_owe_document_role_update after update of role, issue_key, slug on artifacts
   for each row when ((old.role, old.issue_key, old.slug) is distinct from (new.role, new.issue_key, new.slug))
   execute function check_scope_owe_document_role();
