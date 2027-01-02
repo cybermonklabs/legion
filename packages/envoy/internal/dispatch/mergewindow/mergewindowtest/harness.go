@@ -694,12 +694,19 @@ type headRow struct {
 	reviewID                      int
 }
 
+type WorkerPhase struct {
+	Calls int   `json:"calls"`
+	NS    int64 `json:"ns"`
+}
+
 // Harness is the merge window end to end over a test database: the intake's record of events
 // (Deliver), the reconcile (Reconcile), the evaluator (Pass) with a real conflict worker over the
 // origin fixture, and a fake GitHub that records what the evaluator posts (Posted). Attributor is
 // the one the evaluator loads its snapshots by, and, with ReadsHeads, the one the reconcile writes
 // head rows by.
 type Harness struct {
+	ConflictWorkerTiming func() (map[string]WorkerPhase, map[string]conflicts.GitCommandStats)
+
 	t             *testing.T
 	Store         *store.Store
 	Origin        *Origin
@@ -778,11 +785,40 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 	t.Helper()
 	cieventstest.ServeForTest(t, database.Pool)
 	origin := NewOrigin(t)
-	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
+	workerHandler := conflicts.NewHandler(t.TempDir(), origin.URL(), 4)
+	var handler http.Handler = workerHandler
+	var workerTiming func() (map[string]WorkerPhase, map[string]conflicts.GitCommandStats)
+	if strings.HasPrefix(t.Name(), "TestMergeWindowVerdictForEveryPullRequest/") && !strings.HasSuffix(t.Name(), "/cold_700_without_statistics") {
+		var mu sync.Mutex
+		phases := make(map[string]WorkerPhase)
+		record := func(phase string, elapsed time.Duration) {
+			mu.Lock()
+			defer mu.Unlock()
+			m := phases[phase]
+			m.Calls++
+			m.NS += elapsed.Nanoseconds()
+			phases[phase] = m
+		}
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			workerHandler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), conflicts.WorkerPhaseKey{}, record)))
+		})
+		workerTiming = func() (map[string]WorkerPhase, map[string]conflicts.GitCommandStats) {
+			mu.Lock()
+			defer mu.Unlock()
+			snapshot := make(map[string]WorkerPhase, len(phases))
+			for phase, m := range phases {
+				snapshot[phase] = m
+			}
+			stats, _ := conflicts.Stats(workerHandler, Repo)
+			return snapshot, stats.Git
+		}
+	}
+	worker := httptest.NewServer(handler)
 	t.Cleanup(worker.Close)
 	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"}}
 	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{heads: map[string]cievents.Head{}, absent: map[string]bool{}, refused: map[string]bool{}},
 		Clock: clocktest.Held(), heads: map[int]*headRow{}}
+	h.ConflictWorkerTiming = workerTiming
 	h.reader = h.CI
 	for _, option := range options {
 		option(h)

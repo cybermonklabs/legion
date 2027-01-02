@@ -455,7 +455,19 @@ func cacheKeyOf(req Request, q Question) cacheKey {
 	return cacheKey{MethodVersion, req.Repo, req.Base, q.Below, q.Head, q.Protected}
 }
 
+type WorkerPhaseKey struct{}
+
+func startWorkerPhase(ctx context.Context, phase string) func() {
+	record, _ := ctx.Value(WorkerPhaseKey{}).(func(string, time.Duration))
+	if record == nil {
+		return func() {}
+	}
+	started := time.Now()
+	return func() { record(phase, time.Since(started)) }
+}
+
 func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a Answer)) {
+	defer startWorkerPhase(ctx, "answer")()
 	pending := make([]int, 0, len(req.Questions))
 	groups := make([][]string, 0, len(req.Questions))
 	for i, q := range req.Questions {
@@ -477,8 +489,10 @@ func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a 
 	if len(pending) == 0 {
 		return
 	}
+	prepare := startWorkerPhase(ctx, "prepare")
 	repo, err := h.repository(req.Repo)
 	if err != nil {
+		prepare()
 		for _, idx := range pending {
 			put(idx, errorAnswer(req.Questions[idx], err))
 		}
@@ -492,12 +506,18 @@ func (h *handler) answerAll(ctx context.Context, req Request, put func(k int, a 
 		}
 		prepared = append(prepared, pending[k])
 	}
+	prepare()
 	if len(prepared) == 0 {
 		return
 	}
+	enter := startWorkerPhase(ctx, "enter")
 	h.runBeforeBaseEntered(req)
 	repo.enterBase(ctx, req.Base)
+	enter()
+	land := startWorkerPhase(ctx, "land")
 	h.landAll(ctx, repo, req, prepared)
+	land()
+	defer startWorkerPhase(ctx, "judge")()
 	subBatches := min(len(prepared), h.subBatches)
 	baseSize := len(prepared) / subBatches
 	extra := len(prepared) % subBatches

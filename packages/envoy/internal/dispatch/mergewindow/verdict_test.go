@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -54,6 +55,7 @@ type verdictSiblingProfile struct {
 	start          time.Time
 	spent          [verdictPhaseCount]time.Duration
 	calls          [verdictPhaseCount]int
+	logWorker      func()
 	evaluatorMu    sync.Mutex
 	evaluatorSpent map[string]time.Duration
 	evaluatorCalls map[string]int
@@ -103,6 +105,9 @@ func startVerdictSiblingProfile(t *testing.T) *verdictSiblingProfile {
 			fmt.Fprintf(&evaluator, " %s_ns=%d %s_calls=%d", phase, profile.evaluatorSpent[phase].Nanoseconds(), phase, profile.evaluatorCalls[phase])
 		}
 		t.Logf("cold verdict small evaluator: case=%q%s", t.Name(), evaluator.String())
+		if profile.logWorker != nil {
+			profile.logWorker()
+		}
 	})
 	return profile
 }
@@ -177,6 +182,19 @@ func newVerdictRig(t *testing.T) *verdictRig {
 	rig.profile = profile
 	if profile != nil {
 		rig.h.Evaluator.RecordVerdictPhase = profile.recordEvaluator
+		profile.logWorker = func() {
+			if rig.h.ConflictWorkerTiming == nil {
+				t.Error("the real small-leaf conflict worker has no timing observer")
+				return
+			}
+			phases, commands := rig.h.ConflictWorkerTiming()
+			metrics, err := json.Marshal(map[string]any{"phases": phases, "commands": commands})
+			if err != nil {
+				t.Errorf("encode real conflict worker metrics: %v", err)
+				return
+			}
+			t.Logf("cold verdict real worker: case=%q metrics=%s", t.Name(), metrics)
+		}
 	}
 	return rig
 }
