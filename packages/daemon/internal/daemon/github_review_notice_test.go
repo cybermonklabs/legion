@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -79,6 +83,41 @@ func TestAReviewKeepsItsOriginalKeyWhenTheListenerRollsBack(t *testing.T) {
 	testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, false, "predecessor-listener")
 }
 
+func TestAReviewWhoseBranchHolderMovedIsSentOnceMoreToTheHolderNamedNow(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, false, "holder-moved")
+}
+
+func TestAReviewWhoseBranchHolderMovedTwiceReachesTheArchitect(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, false, "holder-moved-twice")
+}
+
+func TestAReviewWhoseArchitectMovedReachesOnlyTheArchitectNamedNow(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "octocat", "COMMENTED", false, false, false, "architect-moved")
+}
+
+func TestAReviewOfAStoppedProducerReachesTheArchitectAndLeavesTheProducerStopped(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, false, "stopped-producer")
+}
+
+func TestAReviewOfAFinishedTreeDoesNotReviveItsStoppedArchitect(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "octocat", "COMMENTED", false, false, false, "finished-tree")
+}
+
+func TestAnOutsideReviewReachesTheTreeOfItsCurrentAssignment(t *testing.T) {
+	t.Parallel()
+	for _, schedule := range []string{"prepared", "session-missing", "retired", "ended", "scope-ended", "legacy-branch"} {
+		t.Run(schedule, func(t *testing.T) {
+			t.Parallel()
+			testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, true, schedule)
+		})
+	}
+}
+
 func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, outside bool, schedules ...string) {
 	t.Helper()
 	ctx := t.Context()
@@ -94,7 +133,20 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	if outside {
 		source, sourceProject = "SOURCE-102", "SOURCE"
 	}
-	const branch = "review-fixture/producer-chosen-branch"
+	schedule := ""
+	if len(schedules) != 0 {
+		schedule = schedules[0]
+	}
+	prepared, legacyBranch := schedule == "prepared", schedule == "legacy-branch"
+	branch := "review-fixture/producer-chosen-branch"
+	placement := &report.Placement{Workspace: "issue", PlaceKey: source, Repository: repo}
+	switch {
+	case prepared:
+		branch = claim.IssueBranch(source) + ".review-fixture"
+		placement = &report.Placement{Workspace: "worktree", PlaceKey: branch, Repository: repo}
+	case legacyBranch:
+		branch = claim.IssueBranch(custodyTestIssue)
+	}
 	submitted, err := time.Parse(time.RFC3339, at)
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +167,8 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	var token claim.Token
 	var session string
 	var team dispatch.WorkflowSnapshot
+	var producer *supervise.Machine
+	var producerCalls []string
 	if held {
 		life, err := st.OpenTreeLifecycle(ctx, rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 		if err != nil {
@@ -126,7 +180,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 			}
 		}
 		worker, machine, _ := readyExecutionWorker(t, rig, life.Epoch, "review-branch-worker")
-		token, session = worker, machine.Claim().Session
+		token, session, producer = worker, machine.Claim().Session, machine
 		take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 1)
 		if outside && err == nil {
 			take, err = st.ReserveOutsideTaskTake(ctx, custodyTestIssue, take.TeamRun, source, "build", 1,
@@ -138,26 +192,57 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 		if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
 			t.Fatal(err)
 		}
-		key := claim.TaskLaunch{Issue: source, Task: "build", Attempt: custodyTestAttempt, Launch: 1}
-		launch, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, token)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := st.RecordTaskLaunchBranch(ctx, launch, branch); err != nil {
-			t.Fatal(err)
-		}
-		if err := st.BindTaskProcess(ctx, launch, machine.Claim().Generation); err != nil {
-			t.Fatal(err)
-		}
-		if err := st.RecordTaskSession(ctx, launch, session); err != nil {
-			t.Fatal(err)
-		}
 		definition := dispatch.WorkflowTask{ID: "build", Role: "implementer", Type: "implementation"}
+		attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, Task: "build", TaskKey: "build", Current: true,
+			TeamProject: "LEGION", TeamIssue: custodyTestIssue, TeamRun: take.TeamRun, Definition: definition}
+		if prepared {
+			attempt.PreparedPlacement = placement
+		} else {
+			key := claim.TaskLaunch{Issue: source, Task: "build", Attempt: custodyTestAttempt, Launch: 1}
+			launch, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !legacyBranch {
+				if err := st.RecordTaskLaunchBranch(ctx, launch, branch); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := st.BindTaskProcess(ctx, launch, machine.Claim().Generation); err != nil {
+				t.Fatal(err)
+			}
+			if schedule != "session-missing" {
+				if err := st.RecordTaskSession(ctx, launch, session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bound := dispatch.WorkflowLaunch{Number: 1, Session: session, BindingID: launch.BindingID, Placement: placement}
+			switch schedule {
+			case "session-missing":
+				bound.Session = ""
+			case "retired":
+				bound.Retired = true
+			case "ended":
+				bound.EndedAt = &submitted
+			case "scope-ended":
+				bound.ScopeEndedAt = &submitted
+			}
+			attempt.Launches = []dispatch.WorkflowLaunch{bound}
+			if schedule == "stopped-producer" {
+				if err := machine.Handle(ctx, supervise.RequestStop{Claim: worker, By: supervise.AskedByOperator, Asked: true}); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Returns(t, "the producer's stop to end its decisions", machine.Wait)
+				saved, err := st.ReadTaskLaunch(ctx, key, take.TeamRun)
+				if c := machine.Claim(); err != nil || c.State != supervise.StateQueued || c.Locator != nil ||
+					saved.EndedAt != nil || saved.ExecutionEndedAt != nil || saved.ScopeEnd != nil || saved.Session != session {
+					t.Fatalf("the stop left the producer %s with locator %v and its launch %+v (%v); want it queued with its launch open", c.State, c.Locator, saved, err)
+				}
+				producerCalls = rig.rt.Methods()
+			}
+		}
 		snapshot.Tasks = []dispatch.WorkflowTaskSlot{{ID: "build", Key: "build", Role: "implementer", TeamRun: take.TeamRun, Attempt: custodyTestAttempt}}
-		snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, Task: "build", TaskKey: "build", Current: true,
-			TeamProject: "LEGION", TeamIssue: custodyTestIssue, TeamRun: take.TeamRun, Definition: definition,
-			Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: session, BindingID: launch.BindingID,
-				Placement: &report.Placement{Workspace: "issue", PlaceKey: source, Repository: repo}}}}}
+		snapshot.Attempts = []dispatch.WorkflowAttempt{attempt}
 		team = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 			PlanTask: &dispatch.WorkflowTaskSlot{Key: "@plan", Attempt: "team-plan", TeamRun: take.TeamRun},
 			Attempts: []dispatch.WorkflowAttempt{{ID: "team-plan", TaskKey: "@plan", TeamProject: "LEGION", TeamRun: take.TeamRun, Current: true}}}
@@ -168,16 +253,47 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	} else {
 		token = mustClaimToken(t, custodyTestIssue, claim.RoleArchitect)
 	}
-	schedule := ""
-	if len(schedules) != 0 {
-		schedule = schedules[0]
+	var stoppedArchitect *supervise.Machine
+	var architectCalls []string
+	var starts int
+	if schedule == "finished-tree" {
+		if _, err := st.Pool().Exec(ctx, `update issues set phase = 'done', status = 'done', linger_until = now() + interval '1 hour'
+			where key = $1`, custodyTestIssue); err != nil {
+			t.Fatal(err)
+		}
+		m, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: token, Project: rig.project,
+			Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleArchitect, State: supervise.StateQueued})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rig.conns.Register(token, fake.NewConn())
+		if err := m.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+			t.Fatal(err)
+		}
+		rig.sayReady(token, m)
+		if err := m.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator, Asked: true}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Returns(t, "the architect's stop to end its decisions", m.Wait)
+		if c := m.Claim(); c.State != supervise.StateQueued || c.Locator != nil {
+			t.Fatalf("the stop left the architect %s with locator %v, want it queued with no process", c.State, c.Locator)
+		}
+		stoppedArchitect, architectCalls = m, rig.rt.Methods()
+		if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2`,
+			custodyTestIssue, record.OutboxKindSupervise).Scan(&starts); err != nil {
+			t.Fatal(err)
+		}
 	}
 	headMovesAfterPin := schedule == "head-moved-after-pin"
 	predecessorListener := schedule == "predecessor-listener"
 	pinnedBeforeSend := schedule == "pinned" || schedule == "unknown-history" || headMovesAfterPin || predecessorListener
 	unknownHistory := schedule == "unknown-history"
 	fallbackLostAnswer := schedule == "fallback-lost-answer"
-	wantFallback := schedule == "pinned" || schedule == "refused" || fallbackLostAnswer
+	holderMovedOnce, holderMovedTwice := schedule == "holder-moved", schedule == "holder-moved-twice"
+	architectMoves := schedule == "architect-moved"
+	ineligibleHolder := prepared || schedule == "session-missing" || schedule == "retired" || schedule == "ended" || schedule == "scope-ended"
+	wantFallback := schedule == "pinned" || schedule == "refused" || fallbackLostAnswer || holderMovedTwice ||
+		schedule == "stopped-producer" || ineligibleHolder
 	if headMovesAfterPin {
 		current = moved
 	}
@@ -188,7 +304,13 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	var readbacks atomic.Int32
 	var directKey atomic.Value
 	var architectKey atomic.Value
-	var sent []string
+	var architectMoved atomic.Bool
+	var sent, architectTargets []string
+	holderMoved := func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(listenerwire.EdgeRefusal{Error: "the role's holder changed before the review was stored",
+			Reason: listenerwire.ReviewSendHolderMoved})
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -208,6 +330,12 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{"id": 4321, "seq": 1, "issue_key": source, "type": wireevents.GitHubReviewSubmittedEvent,
 				"actor": map[string]string{"kind": "system", "id": "delivery-github-review"}, "payload": readback}}})
+		case "/v1/roles/" + string(architect):
+			holder := "ses-architect"
+			if fallbackLostAnswer && architectKey.Load() != nil || architectMoved.Load() {
+				holder = "ses-replacement-architect"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"holder": holder, "holder_state": "live"})
 		case "/v1/roles/" + string(token):
 			if gone.Load() {
 				w.WriteHeader(http.StatusNotFound)
@@ -215,12 +343,6 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"holder": session, "holder_state": "live"})
-		case "/v1/roles/" + string(architect):
-			holder := "ses-architect"
-			if fallbackLostAnswer && architectKey.Load() != nil {
-				holder = "ses-replacement-architect"
-			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"holder": holder, "holder_state": "live"})
 		case "/v1/messages/send-review":
 			if predecessorListener && !listenerUpgraded.Load() {
 				w.WriteHeader(http.StatusNotFound)
@@ -233,15 +355,25 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 			err := json.NewDecoder(r.Body).Decode(&got)
 			if err == nil && got.Payload != nil {
 				fallbackAttempt.Add(1)
-				if got.TargetSession != "ses-architect" || got.Role != string(architect) ||
+				architectSession := "ses-architect"
+				if architectMoved.Load() {
+					architectSession = "ses-replacement-architect"
+				}
+				if got.TargetSession != architectSession || got.Role != string(architect) ||
 					got.IdempotencyKey == "" || !got.ConnectedOnly || got.Handoff == nil || *got.Handoff {
 					t.Error("the review fallback did not use the exact architect's live session")
+				}
+				if architectMoves && !architectMoved.Load() {
+					architectMoved.Store(true)
+					holderMoved(w)
+					return
 				}
 				var notice record.Notice
 				if err := json.Unmarshal([]byte(*got.Payload), &notice); err != nil {
 					t.Error(err)
 				}
 				sent = append(sent, notice.Reason)
+				architectTargets = append(architectTargets, got.TargetSession)
 				architectKey.Store(got.IdempotencyKey)
 				if fallbackLostAnswer {
 					w.WriteHeader(http.StatusServiceUnavailable)
@@ -260,6 +392,10 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 				t.Errorf("review retried with key %q, want original key %q", got.IdempotencyKey, old)
 			}
 			directKey.Store(got.IdempotencyKey)
+			if holderMovedTwice || holderMovedOnce && directAttempt.Load() == 1 {
+				holderMoved(w)
+				return
+			}
 			if schedule == "refused" {
 				gone.Store(true)
 				w.WriteHeader(http.StatusConflict)
@@ -397,11 +533,28 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 		}
 		return
 	}
+	if schedule == "finished-tree" {
+		var after int
+		if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2`,
+			custodyTestIssue, record.OutboxKindSupervise).Scan(&after); err != nil {
+			t.Fatal(err)
+		}
+		c := stoppedArchitect.Claim()
+		if pending != 0 || directAttempt.Load() != 0 || resolutionAttempt.Load() != 0 || fallbackAttempt.Load() != 0 || len(sent) != 0 {
+			t.Errorf("the review of a finished tree whose architect stopped left %d pending rows (%q), %d direct attempts, %d resolutions and %d architect sends, recipients %v; want it delivered to nobody",
+				pending, lastError, directAttempt.Load(), resolutionAttempt.Load(), fallbackAttempt.Load(), sent)
+		}
+		if calls := rig.rt.Methods(); after != starts || !slices.Equal(calls, architectCalls) || c.State != supervise.StateQueued || c.Locator != nil {
+			t.Errorf("the review revived the stopped architect: supervise rows %d -> %d, runtime calls %v -> %v, architect %s with locator %v",
+				starts, after, architectCalls, calls, c.State, c.Locator)
+		}
+		return
+	}
 	if pending != 0 {
 		t.Errorf("the reviewed issue retains %d review notices after replay: %q", pending, lastError)
 	}
 	wantResolutions := int32(1)
-	if schedule == "" || headMovesAfterPin {
+	if schedule == "" || headMovesAfterPin || holderMovedOnce || architectMoves || schedule == "stopped-producer" || ineligibleHolder || legacyBranch {
 		wantResolutions = 0
 	}
 	if resolutionAttempt.Load() != wantResolutions {
@@ -409,12 +562,30 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	}
 	if wantFallback {
 		wantDirect := int32(1)
-		if pinnedBeforeSend || fallbackLostAnswer {
+		switch {
+		case pinnedBeforeSend || fallbackLostAnswer || schedule == "stopped-producer" || ineligibleHolder:
 			wantDirect = 0
+		case holderMovedTwice:
+			wantDirect = 2
 		}
 		if directAttempt.Load() != wantDirect || fallbackAttempt.Load() != 1 {
 			t.Errorf("%s left %d direct HTTP attempts and %d architect publications, want %d and 1",
 				schedule, directAttempt.Load(), fallbackAttempt.Load(), wantDirect)
+		}
+	}
+	if holderMovedOnce && (directAttempt.Load() != 2 || fallbackAttempt.Load() != 0) {
+		t.Errorf("a branch holder that moved once left %d direct attempts and %d architect sends, want 2 and 0", directAttempt.Load(), fallbackAttempt.Load())
+	}
+	if architectMoves && (directAttempt.Load() != 0 || fallbackAttempt.Load() != 2 || !slices.Equal(architectTargets, []string{"ses-replacement-architect"})) {
+		t.Errorf("an architect that moved once left %d direct attempts and %d architect sends, stored for %v; want 0, 2 and the replacement alone",
+			directAttempt.Load(), fallbackAttempt.Load(), architectTargets)
+	}
+	if legacyBranch && (directAttempt.Load() != 1 || fallbackAttempt.Load() != 0) {
+		t.Errorf("a launch bound before branches were recorded left %d direct attempts and %d architect sends, want 1 and 0", directAttempt.Load(), fallbackAttempt.Load())
+	}
+	if schedule == "stopped-producer" {
+		if c, calls := producer.Claim(), rig.rt.Methods(); c.State != supervise.StateQueued || c.Locator != nil || !slices.Equal(calls, producerCalls) {
+			t.Errorf("the review revived the stopped producer: %s with locator %v, runtime calls %v -> %v", c.State, c.Locator, producerCalls, calls)
 		}
 	}
 	if schedule == "lost-answer" && (directAttempt.Load() != 1 || fallbackAttempt.Load() != 0) {
