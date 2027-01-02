@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
@@ -212,7 +212,7 @@ func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDoc
 func MeasureDocument(markdown string) DocumentSize {
 	countReadBack(len(markdown))
 	size := DocumentSize{Bytes: len(markdown)}
-	unmarked, _ := text.WithoutLeadingMark(markdown)
+	unmarked, _ := dispatchtext.WithoutLeadingMark(markdown)
 	source := []byte(unmarked)
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, NewWriteBudget(), 0)
@@ -271,7 +271,7 @@ func (b *WriteBudget) RefusePlainText(texts ...string) error {
 			switch {
 			case text[index] == '\n':
 				weight += lineFeedWeight
-			case loneCRAt(text, index) || strings.IndexByte(plainTextSyntax, text[index]) >= 0:
+			case dispatchtext.LoneCRAt(text, index) || strings.IndexByte(plainTextSyntax, text[index]) >= 0:
 				weight += escapeWeight
 			}
 		}

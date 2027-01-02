@@ -10,7 +10,7 @@ import (
 
 // Places is where the display read of a text draws code, where the text's top-level blocks
 // stand, each a range of the text's own bytes as it was handed in, and how many matches its tree
-// marks. pmdoc's readDisplayPlaces makes it.
+// marks.
 type Places struct {
 	// Code is the bytes the read draws as code text, in order, with ranges that touch merged: each
 	// byte of the text that a code span's text or a code block's text is copied from, and none the

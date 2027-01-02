@@ -273,7 +273,7 @@ func (reader *headlineTagReader) commentCloser(from int) int {
 	if from >= reader.uncommented {
 		return -1
 	}
-	closer := indexFrom(reader.source, "-->", from)
+	closer := text.IndexFrom(reader.source, "-->", from)
 	if closer < 0 {
 		reader.uncommented = from
 	}

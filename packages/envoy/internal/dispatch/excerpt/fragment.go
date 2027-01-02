@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const notSpaceOrParen = `[^()\s\v\p{Zs}\x{2028}\x{2029}\x{feff}]`
@@ -79,7 +79,7 @@ func SearchSnippet(headline, source, start, stop string, read func(markdown stri
 	if countWords(source) <= SearchSnippetWords {
 		return SearchCut{Markdown: source[:at] + headline + source[end:], placement: setBack, to: len(source), placed: true}
 	}
-	code := text.CodeRanges(source)
+	code := dispatchtext.CodeRanges(source)
 	var whole string
 	var held Places
 	readWhole := func() {
@@ -148,7 +148,7 @@ func (setBack headlineSetBack) pieces(pieces []Piece, offset, from, to int) []Pi
 	return AppendPiece(pieces, offset, offset+to-setBack.end, setBack.end)
 }
 
-func widenSnippet(source string, from, to int, code []text.CodeRange, tags []headlineTag) (int, int) {
+func widenSnippet(source string, from, to int, code []dispatchtext.CodeRange, tags []headlineTag) (int, int) {
 	links := searchSnippetLink.FindAllStringIndex(source, -1)
 	for {
 		moved := false
@@ -193,7 +193,7 @@ func snippetSpace(char byte) bool {
 	return false
 }
 
-func codeBlockHolding(code []text.CodeRange, offset int) (text.CodeRange, bool) {
+func codeBlockHolding(code []dispatchtext.CodeRange, offset int) (dispatchtext.CodeRange, bool) {
 	for _, candidate := range code {
 		if candidate.Start > offset {
 			break
@@ -202,7 +202,7 @@ func codeBlockHolding(code []text.CodeRange, offset int) (text.CodeRange, bool) 
 			return candidate, true
 		}
 	}
-	return text.CodeRange{}, false
+	return dispatchtext.CodeRange{}, false
 }
 
 func snippetLineStart(source string, offset int) int {
@@ -358,7 +358,7 @@ func mendCutLink(text string, link *regexp.Regexp) (string, [2]cutRemoval) {
 		}
 	}
 	for _, at := range syntax[:2] {
-		if at >= 0 && EscapedByBackslashes(text, at) {
+		if at >= 0 && dispatchtext.EscapedByBackslashes(text, at) {
 			return text, unmended
 		}
 	}
@@ -505,7 +505,7 @@ func cutDelimiterRuns(text string, spans []cutSpan) []cutDelimiterRun {
 			end++
 		}
 		index = end
-		if EscapedByBackslashes(text, start) {
+		if dispatchtext.EscapedByBackslashes(text, start) {
 			start++
 		}
 		if start == end {
@@ -587,7 +587,7 @@ func cutBacktickRuns(text string) []cutBacktickRun {
 			at++
 		}
 		open := start
-		if EscapedByBackslashes(text, start) {
+		if dispatchtext.EscapedByBackslashes(text, start) {
 			open++
 		}
 		runs = append(runs, cutBacktickRun{start: start, open: open, stop: at, closer: -1})
@@ -604,17 +604,6 @@ func cutBacktickRuns(text string) []cutBacktickRun {
 		later[run.stop-run.start] = index
 	}
 	return runs
-}
-
-func indexFrom(text, needle string, from int) int {
-	if from >= len(text) {
-		return -1
-	}
-	at := strings.Index(text[from:], needle)
-	if at < 0 {
-		return -1
-	}
-	return from + at
 }
 
 func lastBacktickRun(text string, spans []cutSpan) (start, stop int, code bool) {
@@ -641,7 +630,7 @@ func lastBacktickRun(text string, spans []cutSpan) (start, stop int, code bool) 
 	for start > 0 && text[start-1] == '`' {
 		start--
 	}
-	if !code && EscapedByBackslashes(text, start) {
+	if !code && dispatchtext.EscapedByBackslashes(text, start) {
 		start++
 	}
 	if start == stop {
@@ -710,49 +699,4 @@ func classifyFragmentCharacter(char rune) fragmentGroup {
 	default:
 		return fragmentWord
 	}
-}
-
-func CodeSpans(text string) [][2]int {
-	var spans [][2]int
-	for index := 0; index < len(text); {
-		if text[index] != '`' || EscapedByBackslashes(text, index) {
-			index++
-			continue
-		}
-		runEnd := index
-		for runEnd < len(text) && text[runEnd] == '`' {
-			runEnd++
-		}
-		fence := text[index:runEnd]
-		closer := indexFrom(text, fence, runEnd)
-		for closer >= 0 && closer+len(fence) < len(text) && text[closer+len(fence)] == '`' {
-			past := closer
-			for past < len(text) && text[past] == '`' {
-				past++
-			}
-			closer = indexFrom(text, fence, past)
-		}
-		if closer < 0 {
-			index = runEnd
-			continue
-		}
-		spans = append(spans, [2]int{index, closer + len(fence)})
-		index = closer + len(fence)
-	}
-	return spans
-}
-
-func WithoutBacktickEscapes(text string) string {
-	if !strings.Contains(text, "\\`") {
-		return text
-	}
-	var unescaped strings.Builder
-	unescaped.Grow(len(text))
-	for index := range len(text) {
-		if text[index] == '\\' && index+1 < len(text) && text[index+1] == '`' && EscapedByBackslashes(text, index+1) {
-			continue
-		}
-		unescaped.WriteByte(text[index])
-	}
-	return unescaped.String()
 }

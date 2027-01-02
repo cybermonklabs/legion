@@ -1143,28 +1143,6 @@ func textLineFeeds(nodes []*Node) ([]*Node, bool) {
 	return out, changed
 }
 
-func HoldsALoneCR(text string) bool {
-	for from := 0; ; {
-		index := strings.IndexByte(text[from:], '\r')
-		if index < 0 {
-			return false
-		}
-		if loneCRAt(text, from+index) {
-			return true
-		}
-		from += index + 1
-	}
-}
-
-func LoneCRLineFeeds(text string) string {
-	if !HoldsALoneCR(text) {
-		return text
-	}
-	written := []byte(text)
-	loneCRsAsLineFeeds(written)
-	return string(written)
-}
-
 func withNulsWritten(node *Node, children []*Node) *Node {
 	attrs, _ := node.Attrs.mapStrings(node.Type, false, nulAsReplacement)
 	out := &Node{Type: node.Type, Attrs: attrs, Text: nulAsReplacement(node.Text), Marks: slices.Clone(node.Marks), Children: children}

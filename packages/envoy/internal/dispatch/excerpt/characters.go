@@ -13,11 +13,3 @@ func LiteralEnd(char rune) bool {
 func DirectivePunctuation(char rune) bool {
 	return unicode.IsPunct(char) || unicode.IsSymbol(char)
 }
-
-func EscapedByBackslashes[T string | []byte](value T, index int) bool {
-	run := 0
-	for run < index && value[index-1-run] == '\\' {
-		run++
-	}
-	return run%2 == 1
-}
