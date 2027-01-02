@@ -1220,7 +1220,10 @@ func TestAWarmResumeMarksTheSaveUnconfirmedBeforeItsCall(t *testing.T) {
 }
 
 // The owner adopts no role over a launcher link of another activation than the one its record
-// holds: it resumes the actor and waits for the link of the recorded activation.
+// holds: it resumes the actor and waits for the link of the recorded activation. The role
+// launchers of the recorded activation keep running through it, so the start goes to them; a rig
+// PID 1 that started them again would race the start with their new hellos. The control is an owner
+// that trusts the link of another activation: it calls no ResumeActor, and the test fails there.
 func TestTheOwnerAdoptsNothingOverALinkOfAnotherActivation(t *testing.T) {
 	t.Parallel()
 	g, owners, _ := newRecoveryRig(t)
@@ -1229,6 +1232,7 @@ func TestTheOwnerAdoptsNothingOverALinkOfAnotherActivation(t *testing.T) {
 	activation := g.owner(testIssue).Activation
 	g.mu.Lock()
 	g.launched[actor.UID] = false
+	g.keepRoles[actor.UID] = true
 	g.mu.Unlock()
 	g.launch(substrate.Actor{Ref: refOf(actor), ActivationUID: "an-earlier-activation"})
 	stale := g.r.links.Link(actor.UID, actor.UID)

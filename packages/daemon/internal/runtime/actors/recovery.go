@@ -983,9 +983,16 @@ type failedStarts struct {
 
 func (r *Runtime) watchFailedStarts(owner Owner, role string, restarts []Restart) {
 	since, generation, failing := failingRun(restarts, role)
-	key := owner.UID + "/" + role
 	now := r.now()
+	if r.settleFailedStarts(owner, role, since, failing, now) {
+		r.alertFailedStarts(owner, role, since, generation, now)
+	}
+}
+
+func (r *Runtime) settleFailedStarts(owner Owner, role string, since time.Time, failing bool, now time.Time) bool {
+	key := owner.UID + "/" + role
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	watch := r.failedStarts[key]
 	if watch != nil && (!failing || !watch.since.Equal(since)) {
 		if watch.timer != nil {
@@ -995,8 +1002,7 @@ func (r *Runtime) watchFailedStarts(owner Owner, role string, restarts []Restart
 		watch = nil
 	}
 	if !failing {
-		r.mu.Unlock()
-		return
+		return false
 	}
 	if watch == nil {
 		watch = &failedStarts{since: since}
@@ -1010,10 +1016,7 @@ func (r *Runtime) watchFailedStarts(owner Owner, role string, restarts []Restart
 	if !watch.alerted {
 		watch.timer = time.AfterFunc(since.Add(FailedStartsAlertAfter).Sub(now), func() { r.failedStartsDue(owner, role, since) })
 	}
-	r.mu.Unlock()
-	if due {
-		r.alertFailedStarts(owner, role, since, generation, now)
-	}
+	return due
 }
 
 func (r *Runtime) failedStartsDue(owner Owner, role string, since time.Time) {
