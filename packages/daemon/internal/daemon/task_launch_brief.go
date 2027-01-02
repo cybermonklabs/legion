@@ -85,6 +85,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	fmt.Fprintf(&text, "Work on task %s of %s as %s.", launch.Task, launch.Issue, definition.Role)
 	if p.Revision != "" {
 		fmt.Fprintf(&text, "\n\nUse %s at revision %s.", p.Repository, p.Revision)
+		if (taskLaunchSpec{Definition: definition, Placement: p, Outside: isOutsideTaskLaunch(launch), Worker: launch.Claim}).usesMergeCopy() {
+			fmt.Fprintf(&text, " The command that opens your working copy at this revision is `jj -R \"$LEGION_WORKSPACE\" new %s`: run it first.", p.Revision)
+		}
 	}
 	if reviewBase != "" && taskUsesReviewRange(definition) {
 		fmt.Fprintf(&text, "\n\nUse %s as the base commit for this review.", reviewBase)
