@@ -1829,12 +1829,41 @@ The post comes before the attempt because a Stop of a session locks its posts fi
   A statement that waits for a row reads that row anew and every other row as it was before the wait, so a lock inside the write would judge what the holder left by the old rows.
 
 - A statement that writes attempts of several issues holds the lock of each issue, or writes one attempt for each commit, as the renewal of claims does (`renewPendingIntentClaims`).
-  At the commit, each change of an attempt writes its issue's row of `comment_watermarks` (`comment_deliveries_watermark`), in an order that the order of the attempts does not decide.
+  At the commit, each change of a column that a list of comments can show writes the issue's row of `comment_watermarks` (`comment_deliveries_watermark`), in an order that the order of the attempts does not decide.
+  A write of the `send_*` columns alone writes no such row.
 
 - The rule is for the statements of the Go code.
   A trigger of the database that writes either table does not lock the attempt: `comments_row_security_propagate`, for one, passes a post's keys on to its notices behind the lock of the post alone.
 
 - `PruneKeptDeliveryExpiries` takes no lock of an attempt: it deletes only notices that no attempt can need any more.
+
+## The sending on the attempt's row
+
+The `send_*` columns of `comment_deliveries` hold what an attempt's row in `delivery_intents` holds, and `send_ended_envelopes` holds what `kept_delivery_expiries` says of its copies.
+The release that added them keeps both tables for the build before it, and triggers pass each write of one side on to the other in the same transaction (`20270102045000_attempt_in_one_row_functions`).
+
+**An attempt without its key (`send_key`) gets no row in `delivery_intents`.**
+Do not make the trigger fill that row in when the attempt is stored, for two reasons:
+
+- The build before stores the attempt first and then its own row in `delivery_intents`, with no `on conflict`.
+  A row that the trigger had made by then stands at the same key of `delivery_intents_attempt`, so PostgreSQL refuses the second insert, and the person's comment goes with it.
+
+- An attempt of an older build can stand as `pending` for good with no row in the queue.
+  A row for it would send that old post now.
+
+So store the attempt first, and set its key, its event, `send_queued_at` and `send_tries` together in one later statement of the same transaction, or give all of them in the insert.
+
+- The attempt and the row find each other by the post, the target, the number of the attempt, the key and the time at which it was queued.
+  Where two rows of the queue name one attempt, the attempt follows the first one.
+
+- The claim goes to the row only while both the attempt and its sending are open.
+  A relay of the build before ends a row by the claim that it took, also where an answer has ended the attempt meanwhile.
+
+- A transaction that sets `dispatch.attempt_followed` to `on` with `set_config(…, true)` writes one side alone.
+  Only a copy that compares both sides itself may do so.
+
+- `comment_deliveries_watermark` names the columns whose change marks a list of comments as changed.
+  Add a new column of `comment_deliveries` there if a list shows it.
 
 ## Event delivery state
 
