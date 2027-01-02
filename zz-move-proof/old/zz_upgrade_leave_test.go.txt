@@ -294,6 +294,12 @@ func leaveForTheUpgrade(t *testing.T, row leaveRow) {
 		`select 'pause ' || (jsonb_strip_nulls(to_jsonb(p)))::text from project_pauses p order by id`,
 		`select 'pausestop ' || (jsonb_strip_nulls(to_jsonb(s)))::text from project_pause_stops s order by id`,
 		`select 'schema ' || count(*)::text || ' ' || max(version)::text from schema_version`,
+		`select 'fields run ' || jsonb_build_object('id', record->>'id', 'record type', record->>'type', 'record role', record->>'role', 'record generation', record->>'generation', 'record has a session', record ? 'session', 'record keys', (select jsonb_agg(k order by k) from jsonb_object_keys(record) k), 'role', role, 'claim', claim, 'issue generation', generation, 'entry', entry, 'starts', starts, 'run', run, 'plan version', plan_version, 'plan artifact set', plan_artifact <> '', 'started', started_at)::text from step_starts where kind = 'step' order by started_at`,
+		`select 'fields message ' || jsonb_build_object('delivery', to_jsonb(d)->'delivery_id', 'claim', to_jsonb(d)->'claim', 'entry', to_jsonb(d)->'entry', 'generation', to_jsonb(d)->'generation', 'prompted', to_jsonb(d)->'prompted', 'marked by set', coalesce(to_jsonb(d)->>'marked_by', '') <> '', 'shim record set', to_jsonb(d)->'shim_record' is not null and to_jsonb(d)->'shim_record' <> 'null'::jsonb)::text from pending_task_deliveries d`,
+		`select 'fields plan ' || jsonb_build_object('version', version, 'generation', generation, 'source', source)::text from issue_plans order by version`,
+		`select 'fields planrole ' || jsonb_build_object('role', role, 'type', type, 'model', model, 'plan version', plan_version, 'generation', generation)::text from plan_roles order by role`,
+		`select 'fields planstep ' || jsonb_build_object('role', role, 'type', type, 'position', position, 'generation', generation, 'task', task)::text from plan_steps order by position`,
+		`select 'fields claim ' || jsonb_build_object('claim', token, 'state', state, 'session', to_jsonb(c)->'session', 'generation', to_jsonb(c)->'generation', 'serving generation', to_jsonb(c)->'serving_generation', 'served entry', to_jsonb(c)->'served_entry', 'given entry', to_jsonb(c)->'given_entry', 'session run role', to_jsonb(c)->'session_run'->'role', 'session run type', to_jsonb(c)->'session_run'->'type', 'session run model', to_jsonb(c)->'session_run'->'workerModel')::text from claims c order by token`,
 	} {
 		for _, line := range texts(query) {
 			fmt.Printf("OLD %s ROW %.1800s\n", name, line)

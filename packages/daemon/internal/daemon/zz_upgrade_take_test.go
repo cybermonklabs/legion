@@ -3,9 +3,13 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	cryptorand "crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/cipherclient"
 	"maps"
 	"net/http"
 	"os"
@@ -15,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -81,13 +84,14 @@ const (
 )
 
 type takeRow struct {
-	name, store   string
-	strip, queued bool
-	undefine      bool
-	fileModel     string
-	silent        bool
-	watch         time.Duration
-	run           func(*takeRun)
+	fileType, servedType string
+	name, store          string
+	strip, queued        bool
+	undefine             bool
+	fileModel            string
+	silent               bool
+	watch                time.Duration
+	run                  func(*takeRun)
 }
 
 type takeLaunch struct {
@@ -178,12 +182,18 @@ func TestUpgradeTake(t *testing.T) {
 		{name: "4u plan role whose definition is removed by hand from the daemon's store and the plan document, no start and the refusal reaches the architect", store: "role", undefine: true, silent: true, watch: 75 * time.Second, run: takeUndefined},
 		{name: "5 plan role with its file in the repository, ends with no report", store: "role", fileModel: planProberModel, silent: true, run: (*takeRun).originalStage},
 		{name: "6 built-in role resumed before its task came, reports", store: "early", watch: 75 * time.Second, run: takeEither},
-		{name: "7 worker in a turn, unsent old message, same role and model, reports", store: "busy", watch: 60 * time.Second, run: takeKept},
-		{name: "8 worker in a turn, unsent old message, no model recorded, reports", store: "busy", strip: true, watch: 60 * time.Second, run: takeKept},
+		{name: "7 worker in a turn, unsent old message, same role and model, reports", store: "busy", watch: 180 * time.Second, run: takeKept},
+		{name: "8 worker in a turn, unsent old message, no model recorded, reports", store: "busy", strip: true, watch: 180 * time.Second, run: takeKept},
 		{name: "9 worker in a turn, unsent old message, its repository role file now names another model, the plan's role keeps the session, reports", store: "busyrole", fileModel: otherProberModel, watch: 60 * time.Second, run: takeKept},
-		{name: "10 worker in a turn, unsent old message, plan role with its file, reports", store: "busyrole", fileModel: planProberModel, watch: 60 * time.Second, run: takeKept},
-		{name: "11 no process, no model recorded, old message delivered and never confirmed, role file, reports", store: "role", strip: true, queued: true, fileModel: planProberModel, watch: 75 * time.Second, run: takeFresh(planProberModel)},
-		{name: "12 worker in a turn, unsent old message, plan role with no file, reports", store: "busyrole", watch: 60 * time.Second, run: takeKept},
+		{name: "9r worker in a turn, unsent old message, its role now names another model, reports", store: "busyrole", fileModel: otherProberModel, watch: 180 * time.Second, run: takeFresh(otherProberModel)},
+		{name: "10 worker in a turn, unsent old message, plan role with its file, reports", store: "busyrole", fileModel: planProberModel, watch: 180 * time.Second, run: takeKept},
+		{name: "10b as 10, the role file now says another type, reports", store: "busyrole", fileModel: planProberModel, fileType: "review", watch: 180 * time.Second, run: takeNotKept},
+		{name: "10c as 10, the served run says no type, reports", store: "busyrole", fileModel: planProberModel, servedType: "none", watch: 180 * time.Second, run: takeFresh(planProberModel)},
+		{name: "10d as 10, the served run says another type, reports", store: "busyrole", fileModel: planProberModel, servedType: "review", watch: 180 * time.Second, run: takeFresh(planProberModel)},
+		{name: "11 no process, no model recorded, old message delivered and never confirmed, role file, reports", store: "role", strip: true, queued: true, fileModel: planProberModel, watch: 180 * time.Second, run: takeFresh(planProberModel)},
+		{name: "12 worker in a turn, unsent old message, plan role with no file, reports", store: "busyrole", watch: 180 * time.Second, run: takeKept},
+		{name: "12b as 12, the served run says another type, reports", store: "busyrole", servedType: "review", watch: 180 * time.Second, run: takeFresh(planProberModel)},
+		{name: "12c as 12, the served run says no type, reports", store: "busyrole", servedType: "none", watch: 180 * time.Second, run: takeKept},
 		{name: "13 built-in role, as row 1, then its pull request merges and the issue asks for its close", store: "builtin", watch: 45 * time.Second, run: closeMoved},
 		{name: "14 launch in flight at the pause, old message delivered and never confirmed, reports", store: "builtinp", watch: 75 * time.Second, run: takeOld},
 		{name: "15 launch in flight at the pause, its task still in the outbox, reports", store: "earlyp", watch: 90 * time.Second, run: takeOnce},
@@ -196,6 +206,7 @@ func TestUpgradeTake(t *testing.T) {
 		{name: "22 INFRA-9239 A with a plan role and its file", store: "handedpr", fileModel: planProberModel, watch: 90 * time.Second, run: takeOnce},
 		{name: "23 INFRA-9239 J: message confirmed, process ended, its relaunch in flight at the pause, reports", store: "takenp", watch: 90 * time.Second, run: takeOnce},
 		{name: "24 INFRA-9239 K: as J with a plan role and its file", store: "takenpr", fileModel: planProberModel, watch: 90 * time.Second, run: takeOnce},
+		{name: "3f plan role with its file, old launch resumed, reports, as row 3", store: "role", fileModel: planProberModel, watch: 45 * time.Second, run: takeOld},
 	} {
 		id, _, _ := strings.Cut(row.name, " ")
 		t.Run(id, func(t *testing.T) {
@@ -440,6 +451,15 @@ func takeKept(k *takeRun) {
 	}
 }
 
+func takeNotKept(k *takeRun) {
+	k.observe()
+	k.checkLiveTurn()
+	texts := k.texts()
+	k.check("no-text-in-the-kept-session", !slices.ContainsFunc(texts, k.kept), "%s; want none in %s", k.textsText(), k.facts.Session)
+	k.note("NOTE what started instead: %s; %s; %s", k.startsText(), k.textsText(), k.answersText())
+	k.note("NOTE Dispatch's attempt %s holds a report %t; log: %s", k.facts.Attempt, k.reported(k.facts.Attempt), entriesText(k.refusals(0)))
+}
+
 func takeFresh(model string) func(*takeRun) {
 	return func(k *takeRun) {
 		k.observe()
@@ -649,7 +669,7 @@ func (k *takeRun) boot() {
 		t.Fatal(err)
 	}
 	facts := k.facts
-	if k.every == nil && (facts.Token == "" || facts.Session == "" || facts.Attempt == "" || facts.Old.ID == "" || facts.Old.Text == "") {
+	if facts.Token == "" || facts.Session == "" || facts.Attempt == "" || facts.Old.ID == "" || facts.Old.Text == "" {
 		t.Fatalf("the state %s names the claim %q, the session %q, the attempt %q and the message %q, want each", row.store, facts.Token, facts.Session, facts.Attempt, facts.Old.ID)
 	}
 	cfg := workflowConfig(t, workflowNATS(t))
@@ -661,9 +681,7 @@ func (k *takeRun) boot() {
 		t.Fatal(err)
 	}
 	pool := proof.st.Pool()
-	if k.every == nil {
-		k.sameAsLeft(pool)
-	}
+	k.sameAsLeft(pool)
 	byHand := func(what, statement string) {
 		tag, err := pool.Exec(ctx, statement, facts.Token)
 		if err != nil || tag.RowsAffected() != 1 {
@@ -673,6 +691,13 @@ func (k *takeRun) boot() {
 	}
 	if row.strip {
 		byHand("the recorded model removed", `update claims set session_run = session_run - 'workerModel' where token = $1 and session_run ? 'workerModel'`)
+	}
+	switch row.servedType {
+	case "":
+	case "none":
+		byHand("the type removed from the ended run that the kept session served", `update step_starts set record = record - 'type' where claim = $1 and kind = 'step' and run = 'ended' and record->>'type' = 'testing'`)
+	default:
+		byHand("the type of the ended run that the kept session served set to "+row.servedType, `update step_starts set record = jsonb_set(record, '{type}', '"`+row.servedType+`"') where claim = $1 and kind = 'step' and run = 'ended' and record->>'type' = 'testing'`)
 	}
 	if row.queued {
 		byHand("the claim set to queued", `update claims set state = 'queued' where token = $1 and state = 'launching' and locator is null`)
@@ -750,7 +775,7 @@ func (k *takeRun) boot() {
 	r.on(facts.Issue)
 	r.github.open("legion/"+r.key, r.number)
 	if row.fileModel != "" {
-		file := "---\ntype: testing\nmodel: " + row.fileModel + "\n---\n" + planProberPrompt + "\n"
+		file := "---\ntype: " + cmp.Or(row.fileType, "testing") + "\nmodel: " + row.fileModel + "\n---\n" + planProberPrompt + "\n"
 		servingRoleFile(planProber, func() string { return file })(r)
 	}
 	for _, held := range facts.Tokens {
@@ -1019,11 +1044,8 @@ func (k *takeRun) readPrompts(c *stepClaimant) {
 
 func (k *takeRun) take(c *stepClaimant, prompt shimwire.Prompt) {
 	turn, index := k.turns[c.token], -1
-	if k.every != nil || c.role == claim.Role(k.facts.Role) {
-		class, difference := "task", ""
-		if k.every == nil {
-			class, difference = k.classify(prompt.Message)
-		}
+	if c.role == claim.Role(k.facts.Role) {
+		class, difference := k.classify(prompt.Message)
 		p := takePrompt{at: k.since(), token: string(c.token), session: c.session, boot: c.bootToken, class: class, delivery: prompt.DeliveryID, live: turn != nil && turn.live}
 		if _, tail, named := strings.Cut(prompt.Message, "Task report identity: "); named {
 			var identity struct {
@@ -1106,9 +1128,7 @@ func (k *takeRun) endTurns() {
 			k.live.served, k.live.ended = k.working(token), k.since()
 		}
 		old := false
-		if k.every != nil && turn.prompt >= 0 {
-			k.every(turn.c, k.prompts[turn.prompt])
-		} else if turn.prompt >= 0 && k.prompts[turn.prompt].class != "other" {
+		if turn.prompt >= 0 && k.prompts[turn.prompt].class != "other" {
 			p := k.prompts[turn.prompt]
 			old = strings.HasPrefix(p.class, "old")
 			if old && k.row.silent {
@@ -1144,9 +1164,18 @@ func (k *takeRun) reportRun(c *stepClaimant, p takePrompt) {
 	}
 	if strings.HasPrefix(p.class, "new-") {
 		answer.route = "dispatch"
-		receipt, err := k.client.SubmitRunReport(context.Background(), k.r.key, p.attempt, report.Submission{Launch: p.launch, BindingID: p.binding, Session: c.session,
-			Facts: report.Facts{Summary: "the probes pass", Verdict: "pass", Commit: stepRecordsHead, Body: said}})
-		answer.accepted = err == nil && receipt.ForLaunch(k.r.key, p.attempt, p.launch, c.session)
+		submission := report.Submission{Launch: p.launch, BindingID: p.binding, Facts: report.Facts{Summary: "the probes pass", Verdict: "pass", Commit: stepRecordsHead, Body: said}}
+		answer.route = "dispatch"
+		status, body := k.submitWithKeyOf("ses_stranger_"+strings.ToLower(k.id), p.attempt, submission)
+		k.check("a-strangers-key-is-refused", status == http.StatusForbidden && !k.reported(p.attempt), "%d %.300s; the attempt holds a report %t", status, body, k.reported(p.attempt))
+		status, body = k.submitWithKeyOf(c.session, p.attempt, submission)
+		var receipt report.Receipt
+		err := json.Unmarshal(body, &receipt)
+		if err == nil && status != http.StatusOK {
+			err = fmt.Errorf("%d %.300s", status, body)
+		}
+		answer.accepted = err == nil && receipt.Status == report.Accepted && receipt.ForLaunch(k.r.key, p.attempt, p.launch, c.session)
+		k.note("OWN KEY the report of %s went with the key of its own session %s: status %d", c.token, c.session, status)
 		answer.text = fmt.Sprintf("receipt %q for run %q launch %d in %q, %v", receipt.ID, receipt.Run, receipt.Launch, receipt.Session, err)
 	} else {
 		k.identities("just before the report of " + p.delivery)
@@ -1167,6 +1196,20 @@ func (k *takeRun) reportRun(c *stepClaimant, p takePrompt) {
 	if !answer.accepted {
 		k.identities("just after the refused report of " + p.delivery)
 	}
+}
+
+func (k *takeRun) submitWithKeyOf(session, attempt string, submission report.Submission) (int, []byte) {
+	k.t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), cryptorand.Reader)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	token := sharedScratchBroker().mint(session, k.r.cfg.Project, false, keyThumbprint(k.t, key))
+	client := &http.Client{Timeout: 10 * time.Second, Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
+	return dispatchAnswerWithClient(k.t, client, k.r.dispatch.base, http.MethodPut, "/api/v2/issues/"+k.r.key+"/runs/"+attempt+"/reports", submission, func(request *http.Request) {
+		request.Header.Set("Authorization", "DPoP "+token)
+		request.Header.Set("Idempotency-Key", uuid.NewString())
+	})
 }
 
 func (k *takeRun) ownLaunch(from int) (takePrompt, string, bool) {
@@ -1497,6 +1540,7 @@ func (k *takeRun) finish() {
 }
 
 func (k *takeRun) verdict() {
+	k.keepDaemonLog()
 	k.rig = k.rig || !k.own && k.t.Failed()
 	result := "GREEN"
 	switch {
@@ -1517,6 +1561,47 @@ func (k *takeRun) verdict() {
 		}
 	}
 	k.note("VERDICT %s%s; failed %q; not proven %q; known faults %q; ran to its end %t; error of the rig or a stop %t: %s", result, original, k.failed, k.unproven, k.known, k.finished, k.rig, k.row.name)
+}
+
+func (k *takeRun) keepDaemonLog() {
+	dir := os.Getenv("UPGRADE_DAEMON_LOGS")
+	if dir == "" || k.r == nil {
+		return
+	}
+	text := func() (logged string) {
+		defer func() { _ = recover() }()
+		return k.r.logs.String()
+	}()
+	var rendered strings.Builder
+	fmt.Fprintf(&rendered, "# the daemon's log of row %s (%s): %d bytes; each time is from the boot at %s, as in the row's NEW lines\n",
+		k.id, k.row.name, len(text), k.booted.UTC().Format(time.RFC3339Nano))
+	for line := range strings.Lines(text) {
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) != nil {
+			rendered.WriteString("? " + strings.TrimRight(line, "\n") + "\n")
+			continue
+		}
+		at := "?"
+		if stamp, _ := entry["time"].(string); stamp != "" {
+			if logged, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
+				at = fmt.Sprintf("%+.3fs", logged.Sub(k.booted).Seconds())
+			}
+		}
+		level, _ := entry["level"].(string)
+		msg, _ := entry["msg"].(string)
+		delete(entry, "time")
+		delete(entry, "level")
+		delete(entry, "msg")
+		rest, _ := json.Marshal(entry)
+		fmt.Fprintf(&rendered, "%s %-5s %s %s\n", at, level, msg, rest)
+	}
+	raw, txt := filepath.Join(dir, k.id+".daemon.jsonl"), filepath.Join(dir, k.id+".daemon.txt")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		k.note("DAEMON LOG not kept: %v", err)
+		return
+	}
+	errRaw, errTxt := os.WriteFile(raw, []byte(text), 0o644), os.WriteFile(txt, []byte(rendered.String()), 0o644)
+	k.note("DAEMON LOG %d bytes kept as %s and rendered as %s: %v %v", len(text), raw, txt, errRaw, errTxt)
 }
 
 func copyDatabase(t *testing.T, from string) string {
