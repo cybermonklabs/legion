@@ -959,7 +959,7 @@ func (m *newsModel) quiesce() {
 			m.do("tick")
 			m.do("reconcile")
 			m.do("starts")
-			// The daemon reads an issue's tasks again whenever a worker of it reports idle (taskClaimObservation).
+			// The daemon reads an issue's tasks again whenever a worker of it reports idle (taskClaimCustody).
 			if child := readIssue(m.t, m.r.pool, pathChild); rev.machine.Claim().Pending == nil && child != nil && len(child.Running) > 0 &&
 				(m.launchOwed || rev.machine.Claim().GivenEntryOf(claim.RoleReviewer) < rolePhaseRow(m.t, m.r.pool, pathChild, claim.RoleReviewer).Entry) {
 				m.trace = append(m.trace, "the reviewer holds nothing: the child's tasks are read again")
