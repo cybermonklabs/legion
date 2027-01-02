@@ -264,7 +264,7 @@ type importedMoves struct {
 // 10:00 to 10:40. The positional issue's task b then runs at 10:50 and still holds its run, under a
 // worker in a turn. The import of the imported issue is staged with the columns, import id and
 // generation the cutover's capture (capture_task_workflow_imports) gives it, and accepted as the
-// daemon accepts Dispatch's receipt (store.CompleteTaskWorkflowImport), which sets imported_at. After
+// daemon accepts Dispatch's receipt (store.CompleteTaskWorkflowImportCustody), which sets imported_at. After
 // that its task b runs as the positional one's does: so each of its retained rows holds a move the
 // state would show, a's run end, b's run start, b's worker and the plan in force.
 func seedImportedBesidePositional(t *testing.T) importedMoves {
@@ -356,7 +356,7 @@ func seedImportedBesidePositional(t *testing.T) importedMoves {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CompleteTaskWorkflowImport(ctx, f.st.Pool(), f.imported.Key, id, receipt, nil); err != nil {
+	if _, err := store.CompleteTaskWorkflowImportCustody(ctx, f.st.Pool(), f.imported.Key, id, receipt, nil); err != nil {
 		t.Fatalf("accept the import of %s: %v", f.imported.Key, err)
 	}
 	if err := f.st.Pool().QueryRow(ctx, `select imported_at from task_workflow_imports where issue = $1 and imported_at is not null`,
@@ -512,7 +512,7 @@ const (
 	importStaged importStage = "staged, imported_at null"
 	// importSent: the daemon sent the payload, and Dispatch's receipt is not stored; imported_at is null.
 	importSent importStage = "sent, imported_at null"
-	// importAccepted: the daemon accepted Dispatch's receipt (store.CompleteTaskWorkflowImport).
+	// importAccepted: the daemon accepted Dispatch's receipt (store.CompleteTaskWorkflowImportCustody).
 	importAccepted importStage = "imported"
 )
 
@@ -631,7 +631,7 @@ func seedTreeMoves(t *testing.T, members ...stagedMember) treeMoves {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := store.CompleteTaskWorkflowImport(ctx, r.st.Pool(), m.issue.Key, id, receipt, nil); err != nil {
+			if _, err := store.CompleteTaskWorkflowImportCustody(ctx, r.st.Pool(), m.issue.Key, id, receipt, nil); err != nil {
 				t.Fatalf("accept the import of %s: %v", m.issue.Key, err)
 			}
 		}
