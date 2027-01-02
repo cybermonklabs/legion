@@ -259,25 +259,23 @@ func TestMergeBotStackLandsAfterASuccessOnEveryLayer(t *testing.T) {
 	}
 }
 
-func TestMergeBotStackLandsOnlyWhereTheLastMergeLeftMain(t *testing.T) {
+func TestMergeBotStackLandsOnTheMainThatMovedAfterTheLastMerge(t *testing.T) {
 	r, g, h := newStackLandRig(t)
-	first := true
+	var moved string
 	g.onMerge = func() {
-		if first {
-			first = false
-			g.commitN++
-			sha := fmt.Sprintf("outside-%d", g.commitN)
-			g.commits[sha] = mergebot.Commit{Tree: "outside", Parents: []string{g.main}}
-			g.main = sha
+		if moved == "" {
+			moved = outsidePush(g)
 		}
 	}
-	r.step(t)
+	g.pending = 1
+	r.landSteps(t, g, 6)
 	writes, _, _ := h.record()
-	if len(writes) != 0 || !slices.Equal(g.merges(), []string{"merge #1 head-1"}) || g.check("head-2") == "success" || g.check("head-3") == "success" {
-		t.Fatalf("with main moved: stack writes=%v merges=%v head-2 %q head-3 %q", writes, g.merges(), g.check("head-2"), g.check("head-3"))
+	if want := []string{"PUT /repos/" + stagingRepo + "/pulls/3/merge-async"}; !slices.Equal(writes, want) {
+		t.Fatalf("with main moved: stack writes = %v, want %v", writes, want)
 	}
-	if landed(t, r) || !strings.Contains(landingFailure(t, r), "main") {
-		t.Fatalf("the group did not stop: staging=%+v failure=%q", r.first(t), landingFailure(t, r))
+	requireLanded(t, r, g, "merge #1 head-1", "merge-async #3 head-3", "merge #4 head-4")
+	if second := g.commits[g.pulls[2].mergeCommit]; len(second.Parents) != 1 || second.Parents[0] != moved {
+		t.Fatalf("the stack's lower layer = %+v; want it on the moved main %s", second, moved)
 	}
 }
 

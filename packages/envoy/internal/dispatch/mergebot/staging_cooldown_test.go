@@ -275,8 +275,8 @@ func (w *waitReads) StagingMemberCooldowns(ctx context.Context, repo string, mem
 	return w.StagingStore.StagingMemberCooldowns(ctx, repo, members)
 }
 
-func (w *waitReads) ClaimStagingStep(context.Context, string, time.Duration) (bool, error) {
-	return false, nil
+func (w *waitReads) ClaimStagingStep(context.Context, string, time.Duration) (mergebot.StagingClaim, error) {
+	return mergebot.StagingClaim{}, nil
 }
 
 // Rule 4: a step builds the group again when a wait of one of its pull requests begins. Under size

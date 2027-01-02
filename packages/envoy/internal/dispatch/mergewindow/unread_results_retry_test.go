@@ -248,6 +248,8 @@ func TestMergeWindowJudgesPastAKnownRefusalWhileMergeabilityIsUnread(t *testing.
 			}
 			if v, ok := r.verdict(t, 2); !ok || v.Kind != mergewindow.NotJudged || v.Asked["the git worker's conflict result for #1"] != 1 {
 				t.Fatalf("#2's verdict is %+v (judged %t), want not judged, with #1 named as the one that may hold it", v, ok)
+			} else if own, _ := r.verdict(t, 1); !own.AwaitsOnlyItsConflictResult() || v.AwaitsOnlyItsConflictResult() {
+				t.Fatalf("the verdicts of #1 and #2 are %+v and %+v; want #1 alone to wait for its own conflict result and for nothing else", own, v)
 			}
 		})
 	}

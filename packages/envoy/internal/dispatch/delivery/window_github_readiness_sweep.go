@@ -476,7 +476,7 @@ func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 func (repo windowReadinessRepo) readsReviewCheckPolicy(p windowGitHubPull) bool {
 	task, ok := repo.taskSubjects[p.Number]
 	repositoryID, pullID := p.readinessPullIDs()
-	return ok && p.State == "OPEN" && p.Mergeable != "CONFLICTING" &&
+	return ok && p.State == "OPEN" &&
 		windowReviewDecision(p.ReviewDecision) == "REVIEW_REQUIRED" && windowReadinessRulesRef(p) != "" &&
 		task.head == p.Head && task.base == p.BaseRef &&
 		repositoryID > 0 && pullID > 0 && task.repositoryID == repositoryID && task.pullID == pullID
@@ -915,10 +915,12 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		wait := windowReadinessRetry
 		if pending {
 			wait = windowConflictRetry
-			if held == nil || held.Base != o.Base || held.Conflict != "UNKNOWN" {
-				fence.Retries = 0
-			}
 		}
+		if fence.Pending != pending || pending && (held == nil || held.Base != o.Base || held.Conflict != "UNKNOWN" ||
+			invalidated != nil && !invalidated.Before(held.ReadAt)) {
+			fence.Retries = 0
+		}
+		fence.Pending = pending
 		fence.Retry = pending || !covered && (owed || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
 		if fence.Retry {
 			fence.Retries++

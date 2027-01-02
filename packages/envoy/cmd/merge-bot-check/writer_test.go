@@ -174,6 +174,16 @@ func stackPartial(r *writerRecord) {
 	r.OpenPulls = append(r.OpenPulls, openPull(103, sha("a103")))
 }
 
+func mergedWhileTheBotPostedFailure(r *writerRecord) {
+	call := &r.Journal[1]
+	call.Action, call.ConfirmedAt, call.FailurePostedAt = "failure_posted", nil, atp("2026-12-22T03:00:05Z")
+	r.Journal = slices.Insert(r.Journal, 2, writerJournalRow{
+		ID: 4, Staging: call.Staging, Action: "found_done", MainBefore: call.MainBefore,
+		Layers:     []mergebot.MergeLayer{{Number: 104, Head: sha("a104"), Commit: sha("c104")}},
+		IntendedAt: at("2026-12-22T03:01:00.2Z"), ConfirmedAt: atp("2026-12-22T03:01:00.6Z"),
+	})
+}
+
 func runWriter(t *testing.T, r any, flags ...string) (int, string) {
 	t.Helper()
 	b, err := json.Marshal(r)
@@ -257,7 +267,7 @@ func TestWriterFromFile(t *testing.T) {
 		{"found-done-other-parent", "day-pass", func(r *writerRecord) {
 			insertBelow(r, sha("c104"), sha("c1b1"), "2026-12-22T02:30:00Z", "2026-12-22T02:30:00Z", "pr_merge")
 			r.Merges[sha("c1b1")] = []writerPull{mergedPull(111, sha("a111"), sha("c1b1"), "2026-12-22T02:30:00Z", &runActor{Login: "sjawhar", ID: 5074378})}
-		}, 1, "found done: #104's squash commit " + sha("c104") + " is on " + sha("c1b1") + ", not on " + sha("c103") + ", the commit its row read"},
+		}, 1, "commit " + sha("c1b1") + " on main (#111, merged by sjawhar at 2026-12-22T02:30:00Z) has no journal row"},
 		{"success-standing", "day-pass", func(r *writerRecord) {
 			r.Checks[sha("a106")] = append(r.Checks[sha("a106")], botRun(9108, "success", "2026-12-22T05:00:00Z"))
 		}, 1, "a merge-bot success from App 5341240 (check run 9108, posted 2026-12-22T05:00:00Z) stands at the day's end on #106's head " + sha("a106") + ", which the bot is not merging"},
@@ -267,7 +277,7 @@ func TestWriterFromFile(t *testing.T) {
 			r.Merges[sha("c103")][0].Head.SHA = sha("a1f3")
 			r.Checks[sha("a1f3")] = []writerCheckRun{botRun(9203, "success", "2026-12-22T02:00:01Z")}
 		}, 1, "#103 merged at " + sha("a1f3") + ", not at " + sha("a103") + ", the head its group tested"},
-		{"layer-wrong-parent", "day-pass", func(r *writerRecord) { slices.Reverse(r.Journal[0].Layers) }, 1, "#103's squash commit " + sha("c103") + " is on " + sha("c102") + ", not on " + sha("0a0a") + ", the commit its row read"},
+		{"layer-wrong-parent", "day-pass", func(r *writerRecord) { slices.Reverse(r.Journal[0].Layers) }, 1, "#103's squash commit " + sha("c103") + " is on " + sha("c102") + ", which holds the bot's merge of #102 (" + sha("c102") + ") above " + sha("0a0a") + ", the commit its row read"},
 		{"history-unreadable", "day-pass", func(r *writerRecord) { r.Main = nil }, 3, "origin/main's first-parent history was not read"},
 		{"history-no-boundary", "day-pass", func(r *writerRecord) { r.Main = r.Main[:4] }, 3, "origin/main's first-parent history ends at " + sha("c102") + ", and none of it landed before 2026-12-22T00:00:00Z"},
 		{"merges-unread", "day-pass", func(r *writerRecord) { delete(r.Merges, sha("c103")) }, 3, "the pull request GitHub merged as " + sha("c103") + ", on origin/main's first-parent history, was not read"},
@@ -290,7 +300,7 @@ func TestWriterFromFile(t *testing.T) {
 		{"merge-unconfirmed-other-parent", "day-pass", func(r *writerRecord) {
 			unconfirmed(r)
 			r.Journal[1].MainBefore = sha("c102")
-		}, 1, "#104's squash commit " + sha("c104") + " is on " + sha("c103") + ", not on " + sha("c102") + ", the commit its row read"},
+		}, 1, "#104's squash commit " + sha("c104") + " is on " + sha("c103") + ", which holds the bot's merge of #103 (" + sha("c103") + ") above " + sha("c102") + ", the commit its row read"},
 		{"merge-unconfirmed-success-replaced", "day-pass", func(r *writerRecord) {
 			unconfirmed(r)
 			r.Checks[sha("a104")] = append(r.Checks[sha("a104")], botRun(9200, "failure", "2026-12-22T03:00:10Z"))
@@ -305,6 +315,16 @@ func TestWriterFromFile(t *testing.T) {
 			other := r.Journal[1]
 			other.ID = 5
 			r.Journal = slices.Insert(r.Journal, 2, other)
+		}, 1, "commit " + sha("c104") + " on main is the squash commit of 2 journal rows, not one"},
+		{"merge-in-a-failure-row-and-its-count", "day-pass", mergedWhileTheBotPostedFailure, 0, "main: 3 commits on 2026-12-22"},
+		{"merge-in-two-rows-at-other-heads", "day-pass", func(r *writerRecord) {
+			mergedWhileTheBotPostedFailure(r)
+			r.Journal[2].Layers[0].Head = sha("a1f4")
+			r.Checks[sha("a1f4")] = []writerCheckRun{}
+		}, 1, "commit " + sha("c104") + " on main is the squash commit of 2 journal rows, not one"},
+		{"merge-in-two-rows-of-other-stagings", "day-pass", func(r *writerRecord) {
+			mergedWhileTheBotPostedFailure(r)
+			r.Journal[2].Staging = "019b4a00-0000-7000-8000-000000000009"
 		}, 1, "commit " + sha("c104") + " on main is the squash commit of 2 journal rows, not one"},
 		{"squash-two-parents", "day-pass", func(r *writerRecord) { commitOf(r, sha("c104")).Parents = []string{sha("c103"), sha("d0d0")} }, 1, "#104's squash commit " + sha("c104") + " has 2 parents, not one"},
 		{"layer-commit-off-main", "day-pass", func(r *writerRecord) { r.Journal[1].Layers[0].Commit = sha("c1ff") }, 1, "#104's squash commit " + sha("c1ff") + " is not on main's first-parent history"},
@@ -366,7 +386,7 @@ func TestWriterFromFile(t *testing.T) {
 			stackPartial(r)
 			insertBelow(r, sha("c102"), sha("c1b3"), "2026-12-22T01:00:00Z", "2026-12-22T01:00:00Z", "pr_merge")
 			r.Merges[sha("c1b3")] = []writerPull{mergedPull(113, sha("a113"), sha("c1b3"), "2026-12-22T01:00:00Z", &runActor{Login: "sjawhar", ID: 5074378})}
-		}, 1, "#102's squash commit " + sha("c102") + " is on " + sha("c1b3") + ", not on " + sha("0a0a") + ", the commit its row read"},
+		}, 1, "commit " + sha("c1b3") + " on main (#113, merged by sjawhar at 2026-12-22T01:00:00Z) has no journal row"},
 		{"stack-run-gap", "day-pass", func(r *writerRecord) {
 			stackFailed(r, 0, 103, "2026-12-22T02:00:11Z")
 			r.Journal[0].Layers[0].Commit = ""
@@ -454,6 +474,48 @@ func TestWriterFromFile(t *testing.T) {
 			}
 			code, text := runWriter(t, r, writerTargetFlags(legionWriter)...)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+		})
+	}
+}
+
+// TestWriterFollowsALandingPastAMovedMain checks the writer against a landing that goes on past a
+// main that another merge moved: a row's first layer may sit on a later commit of main than the
+// one its row read, main may move between a row's read and its write, and a row may read main
+// above the bot's merge before it. Only the other merge, which no journal row records, fails the
+// day, also where the bot made it. A first layer below the commit its row read still fails.
+func TestWriterFollowsALandingPastAMovedMain(t *testing.T) {
+	t.Parallel()
+	other := func(r *writerRecord, name string, number int, landed string, by *runActor) {
+		insertBelow(r, sha("c104"), sha(name), landed, landed, "pr_merge")
+		r.Merges[sha(name)] = []writerPull{mergedPull(number, sha(fmt.Sprintf("a%d", number)), sha(name), landed, by)}
+	}
+	for _, tc := range []struct {
+		name          string
+		edit          func(r *writerRecord)
+		fault, absent string
+	}{
+		{"squash-above-its-read", func(r *writerRecord) { other(r, "c1c0", 120, "2026-12-22T03:00:01Z", pusher) },
+			"commit " + sha("c1c0") + " on main (#120, merged by sjawhar at 2026-12-22T03:00:01Z) has no journal row", "#104's squash commit"},
+		{"other-merge-between-the-read-and-the-write", func(r *writerRecord) { other(r, "c1c3", 123, "2026-12-22T02:59:59Z", pusher) },
+			"commit " + sha("c1c3") + " on main (#123, merged by sjawhar at 2026-12-22T02:59:59Z) has no journal row", "which main no longer held"},
+		{"read-above-the-last-merge", func(r *writerRecord) {
+			other(r, "c1c1", 121, "2026-12-22T02:30:00Z", pusher)
+			r.Journal[1].MainBefore = sha("c1c1")
+		}, "commit " + sha("c1c1") + " on main (#121, merged by sjawhar at 2026-12-22T02:30:00Z) has no journal row", "no stop between them"},
+		{"squash-above-an-unrecorded-merge-of-the-bot", func(r *writerRecord) { other(r, "c1c2", 122, "2026-12-22T03:00:01Z", botActor()) },
+			"commit " + sha("c1c2") + " on main (#122, merged by legion-implementer[bot] at 2026-12-22T03:00:01Z) has no journal row", "#104's squash commit"},
+		{"squash-below-its-read", func(r *writerRecord) { r.Journal[1].MainBefore = sha("c104") },
+			"found done: #104's squash commit " + sha("c104") + " is on " + sha("c103") + ", not on " + sha("c104") + ", the commit its row read", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[writerRecord](t, "writer", "day-pass")
+			tc.edit(&r)
+			code, text := runWriter(t, r)
+			checkResult(t, fixtureCase{tc.name, 1, tc.fault}, code, text)
+			if tc.absent != "" && strings.Contains(text, tc.absent) {
+				t.Errorf("the writer blames the bot's landing past a moved main (%q): %s", tc.absent, text)
+			}
 		})
 	}
 }
