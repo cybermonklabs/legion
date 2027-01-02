@@ -683,6 +683,10 @@ func (k *takeRun) connectLive() {
 				k.note("LIVE %s was launched again before its old process connected: %v", token, err)
 				continue
 			}
+			if k.row.store == "reopened" {
+				k.note("LIVE %s of the reopened issue is refused, and the row goes on without it: %v", token, c.refusedHello(err))
+				continue
+			}
 			k.t.Fatal(c.refusedHello(err))
 		}
 		if stored.Locator != nil {
