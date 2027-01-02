@@ -99,6 +99,9 @@ func newPlacementRig(t *testing.T, kinds ...config.NATSServiceKind) *placementRi
 		entries[i] = placementEntry(kind)
 		tokens[string(kind)+"-token"] = platformToken{account: placementAccountOf(kind), issued: now, expiry: now.Add(time.Hour)}
 	}
+	if token, listed := tokens[string(config.NATSClickHouse)+"-token"]; listed {
+		tokens[clickHousePlatformToken] = token
+	}
 	services, err := config.ParseNATSServices(strings.Join(entries, " "), boot.Settings{})
 	require.NoError(t, err)
 	issuer, issuerPublic := newIssuer(t)

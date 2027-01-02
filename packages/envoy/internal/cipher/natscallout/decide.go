@@ -522,7 +522,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // phase, and every other client it would admit is refused (outsideTheHold), but for the
 // connection-cut login, which is refused while that row reads held and admitted while it cannot
 // be read (decideConnectionCut). The buckets Job is admitted only while the row reads released, and
-// refused while it reads prepare or held or cannot be read (decideBuckets). Each reads the row once, after the credential verified, so a
+// refused while it reads prepare or held or cannot be read (decideBuckets); a broker that reads no
+// row (BROKER_NATS_HOLD_READ false) admits it as it admits every other client. Each reads the row once, after the credential verified, so a
 // client refused for its credential costs the broker's
 // Postgres nothing. A session's answer is held to its deadline after each later step of its
 // decision that can wait: that read, the read of its path, and on sessionpath.Native the store of

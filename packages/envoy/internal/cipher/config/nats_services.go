@@ -329,7 +329,7 @@ func parseNATSService(text string, identities boot.Settings, parseAccount natsAc
 		case NATSClickHouse:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the event store's reader to its exchange projects, which its grant cannot be held to: its durables read every project's notifications, so write *", NATSServicesVariable, text)
 		case NATSBuckets:
-			return NATSService{}, fmt.Errorf("%s entry %q holds the buckets Job to its exchange projects, which its grant cannot be held to: it creates and restores the operator-managed buckets, and no project scope can hold a stream create, so write *", NATSServicesVariable, text)
+			return NATSService{}, fmt.Errorf("%s entry %q holds the buckets Job to its exchange projects, which its grant cannot be held to: it creates the operator-managed buckets, and no project scope can hold a stream create, so write *", NATSServicesVariable, text)
 		case NATSWakeAdvisories:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the wake-advisories subscriber to its exchange projects, which its grant cannot be held to: it reads the wakes of every project from the notification stream and watches the readers that %s enrolls, so write *", NATSServicesVariable, text, NATSWakeReadersVariable)
 		case NATSCaptureRead:

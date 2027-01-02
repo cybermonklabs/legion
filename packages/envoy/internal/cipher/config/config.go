@@ -1353,7 +1353,9 @@ type Config struct {
 	// buckets, envoy-infra buckets create, whose grant makes the operator-managed buckets, holds no
 	// restore and subscribes only _INBOX_envoy_buckets.> (natsgrant.BucketsCreate), keeps its stream
 	// create under BROKER_NATS_STREAMS_OPERATOR_MADE and is admitted only while the writer hold reads
-	// released: it takes no machine id, requires * and uses the CONNECT user service;
+	// released (with BROKER_NATS_HOLD_READ false, the default, the auth service reads no hold and
+	// admits it as it admits every other client): it takes no machine id, requires * and uses the
+	// CONNECT user service;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold, and which may also list and end
 	// any person's sign-ins (/v1/person-signins) and that person's own machine logins

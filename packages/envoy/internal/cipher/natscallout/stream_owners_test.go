@@ -26,7 +26,7 @@ func serviceAnswers(t *testing.T) map[string]natsgrant.Permissions {
 		}
 	}
 	answers["session"] = []natsgrant.Permissions{sessionAnswer(t, newSession(t, "ses_a", time.Hour))}
-	answers["clickhouse"] = []natsgrant.Permissions{natsgrant.ClickHouse()}
+	answers["clickhouse-jwt"] = []natsgrant.Permissions{natsgrant.ClickHouse()}
 	grants := map[string]natsgrant.Permissions{}
 	for name, answer := range answers {
 		require.Len(t, answer, 1, "the service admits %s with %d grants, want 1", name, len(answer))

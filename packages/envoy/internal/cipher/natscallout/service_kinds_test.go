@@ -4,8 +4,10 @@ package natscallout
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/jwt/v2"
@@ -75,10 +77,11 @@ func TestTheBucketsJobKeepsItsStreamCreateAndGetsNoRestore(t *testing.T) {
 	}
 }
 
-// The buckets Job is admitted only while the writer hold reads released, a broker with no hold view
-// included, which reads released: it is placed in CLIENTS at each step and in the broker's account at
+// The buckets Job is admitted only while the writer hold reads released, and by a broker with no hold
+// view (BROKER_NATS_HOLD_READ false), which reads no row and decides as if it read released, as it
+// does for every other client: it is placed in CLIENTS at each step and in the broker's account at
 // no step. While the hold reads prepare or held it is refused buckets_not_released, and while the
-// row is missing or cannot be read, hold_unknown.
+// row is missing or cannot be read, hold_unknown. Both labels are written out, as a dashboard reads them.
 func TestTheBucketsJobIsAdmittedOnlyWhileTheHoldIsReleased(t *testing.T) {
 	t.Parallel()
 	inPhase := func(phase natsgrant.OperatorPhase) func(*testing.T, *placementRig) {
@@ -90,10 +93,10 @@ func TestTheBucketsJobIsAdmittedOnlyWhileTheHoldIsReleased(t *testing.T) {
 	}{
 		"released":  {set: inPhase(natsgrant.OperatorPhaseReleased)},
 		"no-view":   {set: func(_ *testing.T, r *placementRig) { r.deps.Hold = nil }},
-		"prepare":   {set: inPhase(natsgrant.OperatorPhasePrepare), refused: labelBucketsUnreleased},
-		"held":      {set: inPhase(natsgrant.OperatorPhaseHeld), refused: labelBucketsUnreleased},
-		"no-row":    {set: func(_ *testing.T, r *placementRig) { r.hold.set(holdAnswer{}) }, refused: labelHoldUnknown},
-		"no-answer": {set: func(_ *testing.T, r *placementRig) { r.hold.set(holdAnswer{err: errors.New("no answer")}) }, refused: labelHoldUnknown},
+		"prepare":   {set: inPhase(natsgrant.OperatorPhasePrepare), refused: "buckets_not_released"},
+		"held":      {set: inPhase(natsgrant.OperatorPhaseHeld), refused: "buckets_not_released"},
+		"no-row":    {set: func(_ *testing.T, r *placementRig) { r.hold.set(holdAnswer{}) }, refused: "hold_unknown"},
+		"no-answer": {set: func(_ *testing.T, r *placementRig) { r.hold.set(holdAnswer{err: errors.New("no answer")}) }, refused: "hold_unknown"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -115,10 +118,19 @@ func TestTheBucketsJobIsAdmittedOnlyWhileTheHoldIsReleased(t *testing.T) {
 	}
 }
 
+// clickHousePlatformToken is the platform token of the placement rig's clickhouse entry: a JWT whose
+// header names RS256, as a Kubernetes ServiceAccount token's and a Google identity token's do, which
+// no NATS key signs, so the auth service takes it for the reader's platform token and not for its
+// NATS user JWT.
+var clickHousePlatformToken = func() string {
+	part := func(text string) string { return base64.RawURLEncoding.EncodeToString([]byte(text)) }
+	return part(`{"alg":"RS256","kid":"example","typ":"JWT"}`) + "." + part(`{"sub":"`+placementAccountOf(config.NATSClickHouse)+`"}`) + "." + part("signature")
+}()
+
 // clickHouseToken is the request of ClickHouse's reader that presents the platform token of the
 // rig's clickhouse entry, from a server whose tags are tags.
 func (r *placementRig) clickHouseToken(tags ...string) Request {
-	req := serviceRequest(string(config.NATSClickHouse) + "-token")
+	req := serviceRequest(clickHousePlatformToken)
 	req.User, req.Received, req.ServerTags = natscred.ClickHouseUser, r.deps.now(), tags
 	return req
 }
@@ -130,6 +142,7 @@ func TestTheClickHouseUserIsRoutedByItsPassword(t *testing.T) {
 	r.deps.StreamsOperatorMade = true
 	jwtRequest := r.request(t, clickHouseOccupant, nil)
 	require.Equal(t, credentialClickHouse, credentialKind(jwtRequest))
+	require.Len(t, strings.Split(r.clickHouseToken().Password, "."), 3, "the reader's platform token is shaped as a JWT")
 	require.Equal(t, credentialService, credentialKind(r.clickHouseToken()))
 
 	t.Run("a platform token is answered as the clickhouse entry, without the ClickHouse issuer", func(t *testing.T) {

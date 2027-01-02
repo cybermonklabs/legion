@@ -579,6 +579,7 @@ func TestParseNATSServicesRefusesInvalidSessionWatchEntries(t *testing.T) {
 }
 
 func TestParseNATSServicesReadsTheClickHouseAndBucketsKinds(t *testing.T) {
+	t.Parallel()
 	const role = "arn:aws:iam::111122223333:role/example-event-store"
 	const pod = "system:serviceaccount:example-ns:example-buckets"
 	settings := withRoles(t)
@@ -604,6 +605,7 @@ func TestParseNATSServicesReadsTheClickHouseAndBucketsKinds(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesInvalidClickHouseAndBucketsEntries(t *testing.T) {
+	t.Parallel()
 	const account = "system:serviceaccount:example-ns:example-reader"
 	for _, tc := range []struct{ name, raw, why string }{
 		{"clickhouse with a machine ID", "clickhouse/host-a/*=" + account, "names a machine id, which a clickhouse's grant does not take"},
@@ -616,6 +618,7 @@ func TestParseNATSServicesRefusesInvalidClickHouseAndBucketsEntries(t *testing.T
 		{"buckets beside another service of its account", "buckets/-/*=" + account + " jsread/-/*=" + account, "one account connects as one service for each CONNECT user"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := ParseNATSServices(tc.raw, noIssuers)
 			require.ErrorContains(t, err, tc.why)
 		})

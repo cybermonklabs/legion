@@ -32,7 +32,7 @@ func everyOccupant() []natslayout.Occupant {
 
 // TestANewServerAdmitsThoseWhoHaveAnAccountThere holds the auth service at the step native to the reviewed list
 // of its placements. Whoever is not in the list is refused, since the one account left for it is the auth
-// service's own.
+// service's own. ClickHouse's reader is refused by its platform token as by its NATS user JWT.
 func TestANewServerAdmitsThoseWhoHaveAnAccountThere(t *testing.T) {
 	t.Parallel()
 	accounts := map[natslayout.Occupant]string{}
@@ -53,6 +53,9 @@ func TestANewServerAdmitsThoseWhoHaveAnAccountThere(t *testing.T) {
 			r.refusedAs(t, "no_account", occupant, nativeTag)
 		}
 	}
+	_, _, refused := r.answered(t, r.clickHouseToken(nativeTag))
+	require.NotNil(t, refused, "the reader's platform token at native")
+	require.Equal(t, "no_account", refused.Label, "the reader's platform token at native: %s", refused.Reason)
 }
 
 func TestTheReaderOfOneStoreAccountIsOnNewServersAlone(t *testing.T) {
