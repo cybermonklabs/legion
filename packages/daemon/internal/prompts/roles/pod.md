@@ -49,24 +49,30 @@
   A `ci-ok` result that says `Not tested: the merge window holds this pull request`, a skipped check, or a draft run supplies no test evidence.
   Diagnose a failed required CI job, a conflict, or a staging failure the merge bot attributes to the change.
 - **Verification checks.** For a pull request, use the Verification checks that name its branch in `branches`. If none name it, use the checks without `branches`.
-- **Manual checks.** Assign each manual pre-merge check for the submitted work using the plan's checking assignment.
-  Use this procedure for manual results in Verification, including after a repeat test or review.
+- **Manual checks.** Manual checks are non-CI `before_merge` checks. Use the plan's checking assignment for the submitted work.
+  Run these checks only when the assignment or the base-merge procedure below makes you the checker. Use this procedure also after a repeat test or review.
   If both a tester and a reviewer cover the work, only the tester decides.
   If no tester covers the work, only its assigned reviewer decides, even when a tester covers other work.
   Use the same checking assignment rule for joined work, custom checking roles and replacement workers.
   The checker must have written none of the implementation being checked, including the work of each producer in a join.
-  If neither role covers the work under a retained plan, keep the plan's original independent checker assignment. In the architect-only experiment, the architect runs the checks.
-  Only a two-parent merge of the pull request's destination branch into its working branch is a base merge. Treat other commits as ordinary.
-  On each ordinary commit that Dispatch selects, the assigned checker runs every applicable manual check with its negative control, even when its inputs are unchanged. Include newly applicable checks.
-  Use the exact commit in the accepted completion report from the producer or joiner. For an opening or imported pull request with neither, use the recorded pull request binding and the authorized checking assignment. A push alone starts no manual check.
-  On a replacement or restart, keep a saved decision if it still counts for that commit and check definition. Run a changed check with its negative control even at the same commit.
+  If neither role covers the work on a retained plan, the originally assigned checker runs the check with its negative control and records a fresh result.
+  When the original assignment names the independent architect, that architect decides the check. Read the original assignment in Dispatch when you take over that role. The retained plan needs no new review task.
+  In the architect-only experiment, the architect runs the check.
+  An ordinary commit is any commit except a two-parent merge of the pull request's destination branch into its working branch.
+  On each ordinary commit that Dispatch selects, run every applicable manual check with its negative control, even when its inputs are unchanged. Include newly applicable checks.
+  If an agent produced or joined the work, use the exact commit in its accepted completion report. For an opening or imported pull request with neither, use the recorded pull request binding and the plan's authorized checking assignment. Dispatch renews that assignment on the new authorized commit without starting an implementer.
+  A link or push alone does not select a commit. A push alone starts no manual check.
+  After a restart, use the same assignment order for missing results after a destination-only merge. Skip a saved decision only if it still counts for this work and check definition. Run a changed check with its negative control even at the same commit.
 - **Base merge.** A conflict stops pull-request CI. Merge the base into the working branch only for a conflict or an up-to-date rule.
   A base merge alone does not restart a task, so the role that sees the new head tells the role that decides, or the architect when no one holds that role.
-  At a head that is a base merge, each applicable non-CI `before_merge` check needs its own result, and one role decides it.
+  At a head that is a base merge, each applicable manual check needs its own result, and one role decides it.
   If the merger made the merge, the merger decides. Otherwise use the assignment for this work under “Manual checks”. When neither role covers the work on a retained plan, the independent architect named in the original instructions decides.
-  Carry a pass only after Dispatch's conflict worker confirms that the whole range contains only two-parent merges of the pull request's destination branch into the working branch (`ForwardMergeOnly` or `BaseMergesOnly`).
-  For each earlier result, have the conflict worker classify the range from that result's source commit to the current head.
-  If an input changed or is uncertain, run the check with its negative control. Run it also if the worker cannot confirm the range or there is no qualifying earlier pass.
+  For each earlier result, classify its range from that result's source commit to the current head.
+  Use `dispatch proxy` and its socket to GET `/api/v2/repositories/<owner>/<repo>/forward-merge?base=<destination branch>&from=<source commit>&to=<current head>`. URL-encode the destination branch.
+  Carry a pass only if the reply has `read: true` and either `base_merges_only: true` or `forward_merge_only: true`. A pending, unreadable or refused answer cannot carry the result.
+  The current head must contain the source commit, and every commit outside the source and destination histories must be a two-parent merge of the destination branch into the working branch. The destination can be a branch other than `main`. A confirmed merge can include conflict resolutions or edits.
+  An ordinary commit in the range or a history that omits the source commit requires fresh evidence. If the producer's reported commit no longer qualifies, select the work again before running checks at the new head. A confirmed destination-only merge needs no new producer report.
+  If an input changed or is uncertain, run the check with its negative control. Run it also when there is no qualifying earlier pass.
   To carry a pass, record why it still holds with `dispatch result --issue <issue> --check <id> --commit <merge head> --carried-from <commit of that pass> --reason "<one line>"`.
   The source must be a different current or former head of the same open or merged pull request and have a standing pass for the same check definition. A carry copies the newest pass that still stands at the source commit. If that pass is the implementer's or Dispatch refuses the carry, such as for a live check, run the check with its negative control.
   No other role records a result for the check at that head, and an implementer records none for its own base merge.
