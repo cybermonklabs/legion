@@ -1,0 +1,33 @@
+//go:build testhooks
+
+package main
+
+import "testing"
+
+// the sets that c-no-silent-loss names and my other files lack: domains, all tables of a schema, and each set without its form
+func TestZZFinal(t *testing.T) {
+	kept := shipped
+	defer func() { shipped = kept }()
+	server := testServer(t)
+	app := scratchRoles(t, server, "app")[0]
+	role := "do $$ begin if to_regrole('" + app + "') is null then create role " + app + " nologin; end if; end $$;\n"
+	for _, row := range []struct{ name, made, revoke, gone, says string }{
+		{"two domains", "do $$ begin create domain f as integer; create domain g as integer; end $$;\n", "revoke usage on domain f, g from public, " + app, "do $$ begin drop domain f; end $$;\n", "are left: public.g."},
+		{"all tables of a schema", "create table f (id integer primary key);\ncreate table g (id integer primary key);\n", "revoke select on all tables in schema public from " + app, "do $$ begin drop table f; end $$;\n", "did not look"},
+		{"without the form: both functions go", "create function f() returns integer language sql as $q$ select 1 $q$;\ncreate function g() returns integer language sql as $q$ select 1 $q$;\n", "revoke execute on function f(), g() from public, " + app, "do $$ begin drop function f(); drop function g(); end $$;\n", ""},
+		{"without the form: both types go", "do $$ begin create type f as enum ('a'); create type g as enum ('a'); end $$;\n", "revoke usage on type f, g from public, " + app, "do $$ begin drop type f; drop type g; end $$;\n", ""},
+		{"without the form: both domains go", "do $$ begin create domain f as integer; create domain g as integer; end $$;\n", "revoke usage on domain f, g from public, " + app, "do $$ begin drop domain f; drop domain g; end $$;\n", ""},
+		{"without the form: both schemas go", "do $$ begin create schema f; create schema g; end $$;\n", "revoke usage on schema f, g from " + app, "do $$ begin drop schema f; drop schema g; end $$;\n", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			shipped = declarations{guards: []guard{{file: "20261201000001_role.up.sql", statements: []string{"do $$"}, role: app}},
+				dumped: []guard{{file: "20261201000003_revoke.up.sql", statements: []string{"revoke"}}}}
+			c := newCutCheckout(t, crafted{"20261201000001_role.up.sql": role, "20261201000002_objects.up.sql": row.made, "20261201000003_revoke.up.sql": row.revoke + ";\n", zzForm: row.gone})
+			var says []string
+			if row.says != "" {
+				says = []string{row.says}
+			}
+			zzRun(t, c, c.set, zzCase{name: row.name, want: "proven", says: says})
+		})
+	}
+}
