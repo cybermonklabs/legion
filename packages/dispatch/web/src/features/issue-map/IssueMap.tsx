@@ -1,4 +1,8 @@
-import type { IssueMapCard, IssueMapHead, IssueMapLane } from "@legion/contracts";
+import type {
+  IssueMapCard,
+  IssueMapHead,
+  IssueMapLane,
+} from "@legion/contracts/dispatch-api-internal";
 import { useQuery } from "@tanstack/react-query";
 import {
   Component,

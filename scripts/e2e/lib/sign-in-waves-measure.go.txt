@@ -4,9 +4,12 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	randv2 "math/rand/v2"
 	"net"
 	"os"
+	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,10 +30,12 @@ const (
 	wavesOver  = "over"
 )
 
+const wavesViolation = "authorization"
+
 func wavesTold(err error) string {
 	switch {
 	case strings.Contains(err.Error(), "Authorization Violation"):
-		return "authorization"
+		return wavesViolation
 	case strings.Contains(err.Error(), "Authentication Timeout"):
 		return "authentication_timeout"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
@@ -39,46 +44,183 @@ func wavesTold(err error) string {
 	return "connection_lost"
 }
 
-// wave signs in with every session at once, and again 2 to 3 s after each refusal. during runs beside it.
-func (s *wavesSide) wave(t *testing.T, during func()) (began time.Time, row map[string]any) {
+// wavesTally is what the sessions of one wave were told.
+type wavesTally struct {
+	mu                    sync.Mutex
+	began                 time.Time
+	took                  []time.Duration
+	refused, refusedTwice int
+	refusedWithoutAPath   int
+	told, tokens          map[string]int
+	lastToken             time.Duration
+}
+
+func (w *wavesTally) with(do func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	do()
+}
+
+// answered writes down how a sign-in ended, and says whether the session is in.
+func (w *wavesTally) answered(err error) (in bool) {
+	w.with(func() {
+		if in = err == nil; in {
+			w.took = append(w.took, time.Since(w.began))
+			return
+		}
+		w.refused++
+		w.told[wavesTold(err)]++
+	})
+	return in
+}
+
+// wave signs in with every session at once, and again 2 to 3 s after each refusal. during runs beside it. In a
+// wave wavesAgain each session does what our client does instead (comeBack). That wave always has its row, also
+// where sessions are still out at its end.
+func (s *wavesSide) wave(t *testing.T, server *wavesServer, kind string, during func()) (began time.Time, row map[string]any) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	again, lasts := kind == wavesAgain, 5*time.Minute
+	if again {
+		lasts = wavesAgainLasts
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), lasts)
 	defer cancel()
-	var mu sync.Mutex
-	var signing sync.WaitGroup
-	start, connections := make(chan struct{}), make([]net.Conn, len(s.sessions))
-	took, refused, told := []time.Duration{}, 0, map[string]int{}
-	for i, session := range s.sessions {
+	var signing, beside sync.WaitGroup
+	start, in, connections := make(chan struct{}), make(chan struct{}), make([]net.Conn, len(s.sessions))
+	tally := &wavesTally{told: map[string]int{}, tokens: map[string]int{}}
+	for i := range s.sessions {
 		signing.Go(func() {
 			<-start
+			if again {
+				connections[i] = s.comeBack(ctx, i, tally)
+				return
+			}
 			for ctx.Err() == nil {
-				connection, err := s.signIn(ctx, session)
-				mu.Lock()
-				if err == nil {
-					connections[i], took = connection, append(took, time.Since(began))
-					mu.Unlock()
+				connection, err := s.signIn(ctx, s.sessions[i])
+				if tally.answered(err) {
+					connections[i] = connection
 					return
 				}
-				refused++
-				told[wavesTold(err)]++
-				mu.Unlock()
 				testwait.Within(ctx.Done(), 2*time.Second+randv2.N(time.Second))
 			}
 		})
 	}
 	began = time.Now()
-	signing.Go(during)
+	tally.began = began
+	var seconds []wavesSecond
+	beside.Go(during)
+	beside.Go(func() {
+		seconds = s.watch(t, server, began, in, func() (in, refused int) {
+			tally.with(func() { in, refused = len(tally.took), tally.refused })
+			return in, refused
+		})
+	})
 	close(start)
 	signing.Wait()
-	if len(took) != len(s.sessions) {
-		t.Fatalf("%s: %d of %d sessions got in, and the others were told %v", s.name, len(took), len(s.sessions), told)
+	close(in)
+	beside.Wait()
+	took := tally.took
+	if len(took) != len(s.sessions) && !again {
+		t.Fatalf("%s: %d of %d sessions got in, and the others were told %v", s.name, len(took), len(s.sessions), tally.told)
 	}
 	slices.Sort(took)
+	connections = slices.DeleteFunc(connections, func(connection net.Conn) bool { return connection == nil })
 	cut := wavesCut(connections)
 	for _, connection := range connections {
 		_ = connection.Close()
 	}
-	return began, map[string]any{"refused": refused, "told": told, "cut": cut, "last_ms": took[len(took)-1].Milliseconds(), "median_ms": took[len(took)/2].Milliseconds()}
+	row = map[string]any{"refused": tally.refused, "told": tally.told, "cut": cut, "in": len(took), "seconds": seconds}
+	if len(took) > 0 {
+		row["last_ms"], row["median_ms"] = took[len(took)-1].Milliseconds(), took[len(took)/2].Milliseconds()
+	}
+	if again {
+		soon, _ := slices.BinarySearch(took, wavesAgainIn)
+		row["in_after_five_minutes"], row["refused_twice"], row["refused_without_a_path"] = soon, tally.refusedTwice, tally.refusedWithoutAPath
+		row["tokens"], row["last_token_ms"] = tally.tokens, tally.lastToken.Milliseconds()
+	}
+	return began, row
+}
+
+type wavesSecond struct {
+	At      int64   `json:"at_ms"`
+	In      int     `json:"in"`
+	Refused int     `json:"refused"`
+	Used    []int64 `json:"cpu_ms"`
+	Pod     *int64  `json:"pod_cpu_ms"`
+}
+
+func (s *wavesSide) watch(t *testing.T, server *wavesServer, began time.Time, in <-chan struct{}, counted func() (in, refused int)) (seconds []wavesSecond) {
+	t.Helper()
+	before, pod, refused := s.processorTimes(t), server.podTime(), 0
+	for ended := false; !ended; {
+		_, ended = testwait.Within(in, time.Until(began.Add(time.Duration(len(seconds)+1)*time.Second)))
+		second := wavesSecond{At: time.Since(began).Milliseconds()}
+		second.In, second.Refused = counted()
+		second.Refused, refused = second.Refused-refused, second.Refused
+		now, nowPod := s.processorTimes(t), server.podTime()
+		for i := range now {
+			second.Used = append(second.Used, now[i]-before[i])
+		}
+		if pod != nil && nowPod != nil {
+			used := *nowPod - *pod
+			second.Pod = &used
+		}
+		before, pod, seconds = now, nowPod, append(seconds, second)
+	}
+	return seconds
+}
+
+func (s *wavesSide) processorTimes(t *testing.T) []int64 {
+	t.Helper()
+	times := make([]int64, len(s.brokers))
+	for i, broker := range s.brokers {
+		used, err := wavesTime(broker.Cmd.Process.Pid, false)
+		if err != nil {
+			t.Errorf("%s: the use of process %d: %v", s.name, i, err)
+		}
+		times[i] = used
+	}
+	return times
+}
+
+var wavesPodUsage = regexp.MustCompile(`(?m)^usage_usec (\d+)$`)
+
+// podTime is the processor time in ms of the pod that holds the driver, without a PostgreSQL server of the
+// script's own, which has processors of its own there.
+func (s *wavesServer) podTime() *int64 {
+	text, _ := os.ReadFile("/sys/fs/cgroup/cpu.stat")
+	found := wavesPodUsage.FindSubmatch(text)
+	if found == nil {
+		return nil
+	}
+	used, err := strconv.ParseInt(string(found[1]), 10, 64)
+	if err != nil {
+		return nil
+	}
+	used /= 1000
+	if s.disk != nil {
+		server, err := s.disk.time()
+		if err != nil {
+			return nil
+		}
+		used -= server
+	}
+	return &used
+}
+
+// podProcessors is how many processors the driver, the hubs and the processes have together. Beside a server of the
+// script's own they run on whole ones of theirs (_waves_processors), and the limit of the pod can hold a part more.
+func (s *wavesServer) podProcessors() float64 {
+	visible, own := float64(runtime.NumCPU()), 0
+	if s.disk != nil {
+		own = s.disk.processors
+	}
+	var quota, period float64
+	text, _ := os.ReadFile("/sys/fs/cgroup/cpu.max")
+	if n, _ := fmt.Sscan(string(text), &quota, &period); n == 2 && period > 0 {
+		return min(quota/period-float64(own), visible)
+	}
+	return visible
 }
 
 // wavesCut counts the connections that got in and no longer stand.
@@ -115,20 +257,38 @@ func (s *wavesSide) exec(t *testing.T, statement string) {
 	}
 }
 
+func (s *wavesSide) query(t *testing.T, statement string, into any, args ...any) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), s.loginURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if err := conn.QueryRow(t.Context(), statement, args...).Scan(into); err != nil {
+		t.Fatalf("%s: %s: %v", s.name, statement, err)
+	}
+}
+
 // prepare makes the sessions those of kind, and gives them new tokens before the old ones end. It empties only
-// the tables that the side has, since a baseline can be from before one of them.
+// the tables that the side has, since a baseline can be from before one of them. For wavesAgain the paths were
+// last used two days ago too, and every session gets a token that names no path.
 func (s *wavesSide) prepare(t *testing.T, kind string) {
 	t.Helper()
 	if time.Since(s.renewed) > wavesTokenLasts/2 {
-		s.renew()
+		s.renew(wavesWorkers, s.path)
 	}
 	switch kind {
 	case wavesNew:
 		s.exec(t, `do $$ begin execute (select 'truncate ' || string_agg(oid::regclass::text, ', ') from pg_class where relkind = 'r'
 			and pg_table_is_visible(oid) and relname in ('session_paths', 'session_path_changes', 'session_lists', 'session_list_looks')); end $$`)
-	case wavesOver:
+	case wavesOver, wavesAgain:
 		s.exec(t, `update session_lists set ends_at = clock_timestamp() - interval '1 second'`)
 		s.exec(t, `vacuum session_lists`)
+	}
+	if kind == wavesAgain {
+		s.exec(t, `update session_paths set used_at = clock_timestamp() - interval '2 days'`)
+		s.exec(t, `vacuum session_paths`)
+		s.withoutPaths(t, func() { s.renew(wavesAgainWorkers, "") })
 	}
 }
 
@@ -187,14 +347,7 @@ func (s *wavesSide) cutStates() []any {
 
 func (s *wavesSide) withoutAPath(t *testing.T) (missing int) {
 	t.Helper()
-	conn, err := pgx.Connect(t.Context(), s.loginURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(context.Background()) }()
-	if err := conn.QueryRow(t.Context(), `select $1 - count(*) from session_paths`, len(s.sessions)).Scan(&missing); err != nil {
-		t.Fatal(err)
-	}
+	s.query(t, `select $1 - count(*) from session_paths`, &missing, len(s.sessions))
 	return missing
 }
 
@@ -255,15 +408,24 @@ func wavesListenDrops(t *testing.T) (drops int) {
 	return 0
 }
 
-// measured is one wave of kind in which every commit of the server stands still for hang.
+// measured is one wave of kind in which every commit of the server stands still for hang. Its row says broken_wave
+// where the test ends before the row is whole, as where a process no longer tells its counters.
 func (s *wavesSide) measured(t *testing.T, server *wavesServer, kind string, turn int, hang time.Duration) {
 	t.Helper()
 	s.prepare(t, kind)
 	endedRows, cutStates := s.endedRows(t), s.cutStates()
 	reasons, drops, before := s.reasons(t), wavesListenDrops(t), server.counters(t)
+	var beganAt time.Time
+	s.query(t, `select clock_timestamp()`, &beganAt)
 	s.hubLost()
 	var stop wavesStop
-	began, row := s.wave(t, func() { stop = server.standStill(hang) })
+	began, row := s.wave(t, server, kind, func() { stop = server.standStill(hang) })
+	row["kind"], row["side"], row["wave"], row["turn"], row["hang_ms"] = "broken_wave", s.name, kind, turn, hang.Milliseconds()
+	row["sessions"] = len(s.sessions)
+	defer func() { wavesEmit(t, row) }()
+	if row["in"] != len(s.sessions) {
+		s.renewed = time.Time{}
+	}
 	if stop.err != nil {
 		t.Fatalf("stop the commits: %v", stop.err)
 	}
@@ -275,9 +437,13 @@ func (s *wavesSide) measured(t *testing.T, server *wavesServer, kind string, tur
 		}
 	}
 	after := server.counters(t)
-	row["kind"], row["side"], row["wave"], row["turn"], row["hang_ms"] = "wave", s.name, kind, turn, hang.Milliseconds()
-	row["sessions"], row["reasons"], row["without_a_path"] = len(s.sessions), why, s.withoutAPath(t)
+	row["reasons"], row["without_a_path"] = why, s.withoutAPath(t)
 	row["ended_rows"], row["connection_cut"] = endedRows, cutStates
+	if kind == wavesAgain {
+		var renewed int
+		s.query(t, `select count(*) from session_paths where used_at > $1`, &renewed, beganAt)
+		row["renewed"] = renewed
+	}
 	row["hub_lost"], row["listen_drops"] = s.hubLost(), wavesListenDrops(t)-drops
 	row["slow_commits_ms"], row["longest_commit_ms"] = server.slowCommits(began, stop).Milliseconds(), server.longestCommit(began, time.Now()).Milliseconds()
 	row["stopped_at_ms"] = 0
@@ -285,7 +451,7 @@ func (s *wavesSide) measured(t *testing.T, server *wavesServer, kind string, tur
 		row["stopped_at_ms"] = stop.began.Sub(began).Milliseconds()
 	}
 	row["commits"], row["log_syncs"], row["postgres_cpu_ms"] = after.commits-before.commits, after.syncs-before.syncs, after.cpu-before.cpu
-	wavesEmit(t, row)
+	row["kind"] = "wave"
 }
 
 func (s *wavesServer) requireDurableCommits(t *testing.T) {
@@ -300,11 +466,6 @@ func (s *wavesServer) requireDurableCommits(t *testing.T) {
 			t.Fatalf("PostgreSQL runs with %s = %s: its commits do not wait for the disk", name, value)
 		}
 	}
-	began := time.Now()
-	for range 1000 {
-		if _, err := s.control.Exec(t.Context(), `insert into waves_probe values (0)`); err != nil {
-			t.Fatal(err)
-		}
-	}
-	wavesEmit(t, map[string]any{"kind": "database", "settings": settings, "one_commit_us": time.Since(began).Microseconds() / 1000})
+	commit := s.oneCommit(t)
+	wavesEmit(t, map[string]any{"kind": "database", "settings": settings, "one_commit_us": commit.all.Microseconds()})
 }

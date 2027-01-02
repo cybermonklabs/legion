@@ -2004,7 +2004,7 @@ func (r *goalLive) checkGoalRouting(artifact dispatch.Artifact) {
 	}
 	check := func(kind string, quiet bool, count int) {
 		var frames []storedMessage
-		testwait.WithinPolling(r.t, 30*time.Second, 250*time.Millisecond, "the goal document's "+kind+" event to reach the owner topic", func() bool {
+		testwait.WithinPolling(r.t, 30*time.Second, 250*time.Millisecond, "the goal document's "+kind+" event to reach "+subject+kind, func() bool {
 			frames = records(kind)
 			return len(frames) >= count
 		})

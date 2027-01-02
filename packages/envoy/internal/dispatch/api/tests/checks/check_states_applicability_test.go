@@ -466,7 +466,7 @@ func TestTheSettlerRepairsLinkedPullMembershipAfterAnOlderPublish(t *testing.T) 
 	rig.Exec(t, `update issues set repo = null where key = $1`, parent)
 	oldPublish("the parent's repository is cleared", own, admitted)
 
-	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
+	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": linkedProject, "name": "Linked project"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", linkedProject, response.Code, response.Body.String())
 	}

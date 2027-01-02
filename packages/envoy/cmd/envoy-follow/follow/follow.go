@@ -7,12 +7,22 @@
 //
 // It holds no rule on topics: what Envoy answers says which of them count.
 //
+// One copy of a program does the work at a time: the one that started last. Each asks Envoy for a newer one before each
+// POST and before each change of the list, since what an older copy confirmed would never reach the newer one. A copy
+// that has heard of a newer one hands on nothing until it hears that the newer one has ended, and ends itself after ten
+// minutes, also while Envoy is silent. A copy that has heard of none hands on messages of its own topics without a fresh
+// word of Envoy. A gap, a message of another topic and a change of the list wait for that word, and so does each message
+// that stands behind such a gap or message.
+//
 // A program's rights name no project, so today the library never says to it that a project is gone
 // (nativeclient.WordProjectGone) or that mail of one can be missing (nativeclient.SessionNews.Missing). The host answers
-// both all the same, since nativeclient asks that of each host.
+// both all the same, since nativeclient asks that of each host. The gap that it makes of such missing mail has an id of
+// the times that the library names, and after a restart the library can name others. So that gap could come again under
+// a second id.
 package follow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -90,13 +100,16 @@ func CheckAddress(to string) error {
 // Run follows the topics until ctx ends, and then returns nil. It gives back what the program has not taken before it
 // returns.
 //
+// The copy's id is made before the first sign-in, which can wait for long: the id says which of two copies started last.
+//
 // It tells Envoy that the program was never moved from an old path: a program has none, and Envoy serves no session that
 // leaves this out.
 func Run(ctx context.Context, s Settings) error {
 	list := newTopicList(s.Topics)
-	if err := errors.Join(CheckAddress(s.To), tooLong(list.wants)); err != nil {
+	if err := errors.Join(CheckAddress(s.To), CheckTopics(s.Topics)); err != nil {
 		return err
 	}
+	instance := uuid.Must(uuid.NewV7()).String()
 	f := &follower{Settings: s}
 	first, err := f.firstSignIn(ctx)
 	if err != nil {
@@ -116,21 +129,28 @@ func Run(ctx context.Context, s Settings) error {
 	run, fails := context.WithCancelCause(ctx)
 	defer fails(nil)
 	started, session := make(chan struct{}), (*nativeclient.Session)(nil)
+	newer := newNewerCopy(s.Clock, f.say, fails, func(ctx context.Context, maxAge time.Duration) (bool, bool) { return session.NewerCopy(ctx, maxAge) })
 	h := &host{
 		program: f.program, rights: rights, list: list, say: f.say, fails: fails,
-		out:     newHandover(s.To, &http.Transport{MaxIdleConnsPerHost: 1, IdleConnTimeout: time.Minute}, s.Clock, f.say),
+		out:     newHandover(s.To, &http.Transport{MaxIdleConnsPerHost: 1, IdleConnTimeout: time.Minute}, s.Clock, f.say, newer.letsPost),
 		session: func() sessionOf { <-started; return session },
+		newer:   newer, clock: s.Clock, isDue: make(chan struct{}, 1),
 	}
-	instance := uuid.Must(uuid.NewV7()).String()
 	session, err = nativeclient.Start(nativeclient.Config{
 		Session: f.program, ClientInstanceID: instance, Host: h, Rights: rights, Dial: f.dial, Clock: s.Clock, Log: s.Log,
-		Presence: presence, Mail: &nativeclient.SessionMail{ListConfirmedAt: s.Clock.Now()},
+		Presence: presence, Mail: &nativeclient.SessionMail{ListConfirmedAt: s.Clock.Now()}, NewerWanted: true,
 	})
 	if err != nil {
 		return err
 	}
 	close(started)
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		h.watches(run)
+	}()
 	h.out.run(run)
+	<-watched
 	last, cancel := s.Clock.WithTimeout(context.WithoutCancel(ctx), stopWithin)
 	defer cancel()
 	session.Stop(last)
@@ -144,7 +164,7 @@ func presence() native.Presence {
 	machine, _ := os.Hostname()
 	dir, _ := os.Getwd()
 	return native.FitPresence(native.Presence{
-		Plugin: command, PluginVersion: buildversion.String(), MachineID: machine, Host: machine, Dir: dir, Title: command,
+		Plugin: command, PluginVersion: cmp.Or(buildversion.ConnectionBuild(), buildversion.String()), MachineID: machine, Host: machine, Dir: dir, Title: command,
 	})
 }
 
