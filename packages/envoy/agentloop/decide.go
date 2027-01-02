@@ -81,6 +81,10 @@ type systemOneUsage struct {
 	OutputTokens int `json:"output_tokens"`
 }
 
+// Decide asks the System One endpoint the typed questions of req. An answer to a choice keeps
+// only the probabilities of the options its question offered. A result in which such an answer
+// gives probabilities to none of them is FaultMalformed, as a malformed answer is, and holds no
+// answers.
 func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 	if err := req.validate(); err != nil {
 		return DecideResult{}, err
@@ -135,11 +139,34 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 		case len(answer.Answers) == 0 || answer.Usage == nil:
 			result.Fault, result.Detail = FaultMalformed, fmt.Sprintf("the answer holds no answers or no usage: %.500q", raw)
 		default:
-			result.Answers = answer.Answers
 			result.Usage = answer.Usage.priced(req.Model.Price)
+			if id := keepOffered(req.Questions, answer.Answers); id != "" {
+				result.Fault, result.Detail = FaultMalformed, fmt.Sprintf("the answer to %s gives probabilities only to options its question did not offer", id)
+			} else {
+				result.Answers = answer.Answers
+			}
 		}
 	}
 	return result, nil
+}
+
+func keepOffered(questions map[string]Question, answers map[string]Decision) string {
+	for _, id := range slices.Sorted(maps.Keys(answers)) {
+		question, asked := questions[id]
+		answer := answers[id]
+		var options map[string]json.RawMessage
+		if !asked || question.Type != "choice" || len(answer.Probabilities) == 0 || json.Unmarshal(question.Criteria, &options) != nil {
+			continue
+		}
+		maps.DeleteFunc(answer.Probabilities, func(option string, _ float64) bool {
+			_, offered := options[option]
+			return !offered
+		})
+		if len(answer.Probabilities) == 0 {
+			return id
+		}
+	}
+	return ""
 }
 
 // Warm opens the connection that Decide uses to the endpoint, so that the first decision does not

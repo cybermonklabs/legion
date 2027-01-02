@@ -127,6 +127,42 @@ func TestDecideSendsTheQuestionsAndReadsEveryAnswerShape(t *testing.T) {
 	}
 }
 
+func TestDecideKeepsOnlyTheProbabilitiesOfTheOptionsAChoiceOffered(t *testing.T) {
+	t.Parallel()
+	s := newStandIn(t, reply{body: []byte(`{"model":"systemone-standin","answers":{` +
+		`"fruit":{"type":"choice","choice":"plum","confidence":0.7,"probabilities":{"plum":0.7,"pear":0.2,"block:-1":0.1}},` +
+		`"clarity":{"type":"score","score":2,"confidence":0.6,"probabilities":{"0":0.1,"1":0.3,"2":0.6}}},` +
+		`"usage":{"input_tokens":400,"output_tokens":60}}`)})
+	result, err := Decide(context.Background(), newDecideFixture(t, s))
+	if err != nil || result.Fault != "" {
+		t.Fatalf("result %+v, %v; want the answers: %s", result, err, result.Detail)
+	}
+	if got, want := result.Answers["fruit"].Probabilities, map[string]float64{"plum": 0.7, "pear": 0.2}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the fruit answer holds the probabilities %v, want %v: an option the question did not offer is dropped", got, want)
+	}
+	if got, want := result.Answers["clarity"].Probabilities, map[string]float64{"0": 0.1, "1": 0.3, "2": 0.6}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the clarity answer holds the probabilities %v, want %v: a score keeps its own", got, want)
+	}
+}
+
+func TestDecideRefusesAChoiceWhoseProbabilitiesNameNoOptionItOffered(t *testing.T) {
+	t.Parallel()
+	s := newStandIn(t, reply{body: []byte(`{"model":"systemone-standin","answers":{` +
+		`"answered":{"type":"noul","noul":0.92},` +
+		`"fruit":{"type":"choice","choice":"plum","confidence":1,"probabilities":{"block:-1":1}}},` +
+		`"usage":{"input_tokens":400,"output_tokens":60}}`)})
+	result, err := Decide(context.Background(), newDecideFixture(t, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Fault != FaultMalformed || result.Answers != nil || !strings.Contains(result.Detail, "fruit") {
+		t.Errorf("result %+v, want %s naming fruit and no answers", result, FaultMalformed)
+	}
+	if result.Usage.Input != 400 || result.Usage.Output != 60 {
+		t.Errorf("usage %+v, want the tokens the refused answer spent", result.Usage)
+	}
+}
+
 func asJSON(t *testing.T, v any, into any) {
 	t.Helper()
 	raw, err := json.Marshal(v)
