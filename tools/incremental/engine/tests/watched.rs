@@ -1208,6 +1208,30 @@ fn what_is_left_of_a_kept_text_whose_removal_was_cut_off_goes() {
     }
 }
 
+/// What the store kept of a file can be cut short, as by a full disk or a machine that stops. Then it can name another file, which holds
+/// what the check had made, or hold half of what the file was. Nothing is written by it, and it stays for a person to look at.
+#[test]
+fn a_kept_text_that_is_cut_short_changes_no_file() {
+    for part in ["path", "was", "made"] {
+        let scratch = Scratch::new();
+        let (path, root) = (scratch.path("plan.txt-long"), scratch.path(""));
+        let kept = scratch.store().keep_original(&path, b"was before", b"made").unwrap().expect("nothing is kept yet");
+        let whole = fs::read(kept.join(part)).unwrap();
+        let cut = if part == "made" { &whole[..2] } else { &whole[..whole.len() - 5] };
+        fs::write(kept.join(part), cut).unwrap();
+        // Where the path is cut short it names this file of a person's.
+        scratch.write("plan.txt", "made");
+        scratch.write("plan.txt-long", if part == "made" { "ma" } else { "made" });
+        let before = ["plan.txt", "plan.txt-long"].map(|name| scratch.read(name));
+        for _ in 0..2 {
+            let edited = scratch.store().put_back(&root).unwrap();
+            assert_eq!(["plan.txt", "plan.txt-long"].map(|name| scratch.read(name)), before, "{part}: WRITTEN");
+            assert!(edited.is_empty(), "{part}: nobody edited it");
+            assert!(kept.join("was").exists(), "{part}: LOST: the only copy of what the file was");
+        }
+    }
+}
+
 #[test]
 fn a_file_that_a_killed_check_changed_is_put_back_with_its_permissions() {
     let scratch = Scratch::new();

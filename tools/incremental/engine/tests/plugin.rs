@@ -532,7 +532,7 @@ fn a_flipped_bit_or_a_missing_end_refuses_the_whole_file() {
             fs::write(path, bytes).unwrap();
             let mut store = scratch.store();
             let maker = Maker { plugin: "closures".to_owned(), version: "1".to_owned(), ..Maker::default() };
-            let layers = store.layers(&maker, |_| 0).unwrap();
+            let layers = store.layers(&maker, |_| 0).unwrap().1;
             let there = [!store.records("u").is_empty(), !layers.is_empty(), !store.stamps().unwrap().files.is_empty()];
             assert_eq!(store.refused.len(), 1);
             assert_eq!(there, [0, 1, 2].map(|other| other != kind));

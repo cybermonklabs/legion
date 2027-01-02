@@ -8,7 +8,7 @@ use common::*;
 use incremental::ability::{ABILITIES, Ability, Sign};
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
-use incremental::message::{Answer, Asked, Observer, Question, Why};
+use incremental::message::{Answer, Asked, Complete, Full, Given, Observer, Output, Question, Ran, Why};
 use incremental::plugin::Program;
 use incremental::reason::NotUsed;
 use incremental::store::{Maker, Store};
@@ -41,6 +41,65 @@ fn ability(name: &str, concerns: &[Sign]) -> Ability {
 }
 
 const UNITS: [&str; 4] = ["opened", "looked", "listed", "asked nothing"];
+
+/// The version stays and the plug-in learns to name one more input of its unit. The list of inputs that the version before gave is kept
+/// for a next run, and the run that the ability starts must not take it: its record would lack that input for good.
+#[test]
+fn a_list_of_inputs_from_before_an_ability_is_asked_anew() {
+    let _turn = TURN.lock();
+    let scratch = Scratch::new();
+    let root = scratch.path("");
+    let asks = Question::Asks("one".into());
+    let plugin = |knows_b: bool| {
+        let names: &[&str] = if knows_b { &["a", "b"] } else { &["a"] };
+        let asks: Vec<_> = names.iter().map(|name| file(name)).collect();
+        let answer = move |_: Option<&str>, question: &Question| match question {
+            Question::Asks(_) => Given::Full(Full {
+                value: Some(json!({"asks": asks, "complete": true})),
+                rests_on: vec![file("recipe")],
+                complete: Complete::Yes,
+                ..full()
+            }),
+            _ => yes(question),
+        };
+        let root = root.clone();
+        let run = move |name: &str| {
+            let text = ["a", "b"].map(|name| fs::read_to_string(root.join(name)).unwrap()).concat();
+            let outputs = BTreeMap::from([("text".to_owned(), Output::Text(text))]);
+            Ran { complete: Complete::Unsaid, outputs, ..done(name, vec![]) }
+        };
+        let mut plugin = Closures::new(vec![unit("one")], answer, run);
+        plugin.abilities = if knows_b { vec![ability("b", &[Sign::default()])] } else { Vec::new() };
+        plugin
+    };
+    for name in ["a", "b", "recipe"] {
+        scratch.write(name, "1");
+    }
+    std::thread::sleep(Duration::from_millis(30)); // so that an answer that rests on them is kept
+    let mut before = plugin(false);
+    scratch.drive(&mut before);
+    assert_eq!(before.times(&asks), 1);
+    let mut same = plugin(false);
+    assert_eq!(scratch.drive(&mut same)["one"], KEPT);
+    assert_eq!(same.times(&asks), 0, "UNKNOWN: no list is kept from run to run, so this shows nothing");
+
+    let mut after = plugin(true);
+    assert!(matches!(scratch.drive(&mut after)["one"], End::Ran(..)));
+    assert_eq!(after.times(&asks), 1, "the list of the version before was taken");
+    // Only once.
+    let mut again = plugin(true);
+    assert_eq!(scratch.drive(&mut again)["one"], KEPT);
+    assert_eq!(again.times(&asks), 0);
+    scratch.write("b", "2");
+    let ends = scratch.drive(&mut plugin(true));
+    assert!(matches!(ends["one"], End::Ran(..)), "WRONG KEEP: {ends:?}");
+    // Two checkouts with one store, one with each: neither takes the other's list.
+    for knows_b in [false, true] {
+        let mut one = plugin(knows_b);
+        scratch.drive(&mut one);
+        assert_eq!(one.times(&asks), 1, "knows b: {knows_b}");
+    }
+}
 
 /// Each unit asks one question of its own or none, whose answer stays the same.
 fn plugin(abilities: &[Ability]) -> Closures<'static> {

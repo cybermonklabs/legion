@@ -133,6 +133,11 @@ impl Abilities {
         }
     }
 
+    /// Their names, as a record has them.
+    pub fn names(&self) -> &str {
+        &self.names
+    }
+
     /// The first ability that this record concerns and that it was made without.
     pub fn lacked(&self, record: &Record, facts: &Facts) -> Option<&Ability> {
         if self.all.is_empty() {

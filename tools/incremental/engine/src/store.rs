@@ -1256,8 +1256,8 @@ impl Store {
         }))
     }
 
-    /// The layers that were kept last for this version of this plug-in.
-    pub fn layers(&mut self, maker: &Maker, asker_no: impl FnMut(String) -> u32) -> Result<Map<Key, Layer>> {
+    /// The layers that were kept last for this version of this plug-in, with the abilities that it had then.
+    pub fn layers(&mut self, maker: &Maker, asker_no: impl FnMut(String) -> u32) -> Result<(String, Map<Key, Layer>)> {
         self.read(&layers_of(maker), |facts, bytes| file::read_layers(facts, maker, asker_no, bytes))
     }
 
@@ -2077,12 +2077,14 @@ impl Store {
 
     /// Keeps the content of a file of the project before a check gives it another one. Gives where, to be removed once the
     /// file is as it was. `None` where that of an earlier check is still there: the file was not put back since, and that is the
-    /// only copy of what it was.
+    /// only copy of what it was. The digests of both contents stand before the path, and the directory has its name by the path, so
+    /// that what is damaged later is found ([`Store::put_back`]).
     pub fn keep_original(&self, path: &Path, was: &[u8], made: &[u8]) -> Result<Option<PathBuf>> {
         let name = path.as_os_str().as_bytes();
         let (scratch, place) = (self.scratch(), self.dir.join("originals").join(world::digest(name)));
         fs::create_dir(&scratch).on(scratch.display())?;
-        for (part, bytes) in [("path", name), ("was", was), ("made", made)] {
+        let of = [world::digest(was).as_bytes(), b" ", world::digest(made).as_bytes(), b" ", name].concat();
+        for (part, bytes) in [("path", &of[..]), ("was", was), ("made", made)] {
             fs::write(scratch.join(part), bytes).on(scratch.display())?;
         }
         match fs::rename(&scratch, &place) {
@@ -2101,7 +2103,8 @@ impl Store {
     }
 
     /// Puts the files of this project back that a check changed and that it could not put back, because it was killed. Gives
-    /// each that somebody edited since then or removed, with where its old content is, and leaves it alone.
+    /// each that somebody edited since then or removed, with where its old content is, and leaves it alone. Where what was kept is
+    /// damaged, it says so and changes nothing: a path that is cut short names another file, and half a content is nobody's.
     pub fn put_back(&self, root: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
         // What the killed check had moved from its place is there again then, or beside it.
         self.clean(root)?;
@@ -2118,11 +2121,25 @@ impl Store {
                 continue;
             }
             let read = |part: &str| fs::read(place.join(part)).on(place.display());
-            let path = PathBuf::from(OsString::from_vec(read("path")?));
-            if !path.starts_with(root) {
+            let (of, was, made) = (read("path")?, read("was")?, read("made")?);
+            let mut parts = of.splitn(3, |byte| *byte == b' ');
+            let (of_was, of_made, path) = (parts.next(), parts.next(), parts.next());
+            // By the name of the directory: a path that is cut short is another one.
+            let path = path.filter(|path| place.file_name() == Some(OsStr::new(&world::digest(path))));
+            let path = path.map(|path| PathBuf::from(OsStr::from_bytes(path)));
+            if path.as_ref().is_some_and(|path| !path.starts_with(root)) {
                 continue;
             }
-            let (was, made) = (read("was")?, read("made")?);
+            let is = |digest: Option<&[u8]>, bytes: &[u8]| digest == Some(world::digest(bytes).as_bytes());
+            let are_whole = is(of_was, &was) && is(of_made, &made);
+            let Some(path) = path.filter(|_| are_whole) else {
+                crate::aside::tell(&format!(
+                    "{}: a check that was killed had changed a file, and what is kept of that file here is damaged, so nothing was put \
+                     back. Look at what is left of it, and remove this directory when you are done with it",
+                    place.display()
+                ));
+                continue;
+            };
             // The check writes each content whole, so anything else is somebody's.
             let is_back = match fs::read(&path) {
                 Ok(now) if now == was => true,

@@ -3,6 +3,7 @@
 //! The first line has the format and the SHA-256 of all that follows. Then come numbers, seven bits to a byte with the
 //! lowest first, and texts, each after its length. A file with anything wrong in it is refused whole.
 
+use crate::ability::ABILITIES;
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo};
 use crate::hidden::{is_hidden, name_of};
 use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
@@ -1334,7 +1335,7 @@ pub fn read_differs(facts: &mut Facts, maker: &Maker, bytes: &[u8]) -> Result<Di
     read().ok_or_else(|| Error::new("it is not written as this version says"))
 }
 
-/// These layers as a file.
+/// These layers as a file, with the abilities of who gave them ([`ABILITIES`]) and nothing else of what the caller says of itself.
 pub fn write_layers(facts: &Facts, maker: &Maker, askers: &[Rc<String>], layers: &Map<Key, Layer>) -> Vec<u8> {
     let mut table = Table::new(facts, layers.values().flat_map(|layer| layer.notes.iter().copied()));
     let mut rest = Writer::default();
@@ -1360,26 +1361,29 @@ pub fn write_layers(facts: &Facts, maker: &Maker, askers: &[Rc<String>], layers:
         notes.iter().for_each(|note| rest.count(table.note(*note)));
     }
     let mut to = Writer::default();
-    to.maker(&Maker { by: BTreeMap::new(), ..maker.clone() });
+    let mut maker = maker.clone();
+    maker.by.retain(|name, _| name == ABILITIES);
+    to.maker(&maker);
     table.write(&mut to);
     to.0.extend_from_slice(&rest.0);
     to.finish(LAYERS).1
 }
 
-/// Reads a file of layers. Those of another plug-in, or of another version of it, are none.
+/// Reads a file of layers, with the abilities of who gave them. Those of another plug-in, or of another version of it, are none.
 pub fn read_layers(
     facts: &mut Facts,
     maker: &Maker,
     asker_no: impl FnMut(String) -> u32,
     bytes: &[u8],
-) -> Result<Map<Key, Layer>> {
+) -> Result<(String, Map<Key, Layer>)> {
     let mut from = Reader::open(LAYERS, None, bytes)?;
     let wrong = || Error::new("it is not written as this version says");
-    let of = from.maker().ok_or_else(wrong)?;
+    let mut of = from.maker().ok_or_else(wrong)?;
     if (&of.plugin, &of.version) != (&maker.plugin, &maker.version) {
-        return Ok(Map::default());
+        return Ok(Default::default());
     }
-    layers(&mut from, facts, asker_no).filter(|_| from.0.is_empty()).ok_or_else(wrong)
+    let layers = layers(&mut from, facts, asker_no).filter(|_| from.0.is_empty()).ok_or_else(wrong)?;
+    Ok((of.by.remove(ABILITIES).unwrap_or_default(), layers))
 }
 
 /// The contents of all files that a file of layers names as values, whatever plug-in made it.

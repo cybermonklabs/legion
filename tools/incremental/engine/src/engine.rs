@@ -801,7 +801,10 @@ impl<'a> Engine<'a> {
         let abilities = plugin.as_ref().map_or_else(Vec::new, |plugin| plugin.abilities());
         let abilities = Abilities::new(abilities, crate::start::RECORDER_HEARS)?;
         abilities.note(&mut maker);
-        let Ready { today, stamps, .. } = ready;
+        let Ready { mut today, stamps, .. } = ready;
+        if plugin.is_some() {
+            today.heard_with(abilities.names());
+        }
         world.remember(stamps);
         store.clean(world.root())?;
         let read_in_run = plugin.as_deref_mut().filter(|plugin| plugin.asks_read_in_run()).map(|plugin| {
