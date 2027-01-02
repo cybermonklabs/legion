@@ -120,7 +120,7 @@ func (l *Database) prepare(ctx context.Context) error {
 	if err := l.migrateWhereDue(ctx); err != nil {
 		return err
 	}
-	reading, cancel := context.WithCancel(ctx)
+	reading, cancel := context.WithTimeout(ctx, loginDatabaseRead)
 	defer cancel()
 	key, err := l.LabelKey(reading)
 	if err != nil {
