@@ -271,7 +271,7 @@ func TestAnEditAnswersATokenOnlyToASenderOfTheDocumentsToken(t *testing.T) {
 	rewrite := []map[string]any{{"op": "replace", "find": "A paragraph.", "with": "Another paragraph."}}
 	same := []map[string]any{{"op": "replace", "find": "A paragraph.", "with": "A paragraph."}}
 	none := []map[string]any{}
-	const v2, v1, slug = "/api/v2/artifacts/{id}/edits", "/api/v1/artifacts/{id}/edits", "/api/v1/issues/{key}/artifacts/{slug}/edits"
+	const v2, v1 = "/api/v2/artifacts/{id}/edits", "/api/v1/artifacts/{id}/edits"
 	nothing := func(*testing.T, string) map[string]any { return map[string]any{} }
 	count := func(*testing.T, string) map[string]any { return map[string]any{"delete_count": 0} }
 	document := func(t *testing.T, id string) map[string]any {
@@ -299,13 +299,12 @@ func TestAnEditAnswersATokenOnlyToASenderOfTheDocumentsToken(t *testing.T) {
 		{"no token on the old route", v1, insert, nothing, true},
 		{"no token on an empty batch on the old route", v1, none, nothing, true},
 		{"block tokens alone on the old route", v1, rewrite, blocks, true},
-		{"no token on the old route by slug", slug, insert, nothing, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			artifact := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, strings.ReplaceAll(row.name, " ", "-")+".md", unquotedRemovalSpec).Artifact
 			body := row.sent(t, artifact.ID)
 			body["ops"] = row.ops
-			path := strings.NewReplacer("{id}", artifact.ID, "{key}", issue, "{slug}", artifact.Slug).Replace(row.path)
+			path := strings.Replace(row.path, "{id}", artifact.ID, 1)
 			key := uuid.NewString()
 			first := apitest.KeyedRequest(t, handler, http.MethodPost, path, body, "alice", key)
 			replay := apitest.KeyedRequest(t, handler, http.MethodPost, path, body, "alice", key)

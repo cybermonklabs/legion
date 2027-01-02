@@ -212,7 +212,7 @@ func (s *UnreadableRowSeeds) CheckInWrites() []UnreadableRowWrite {
 func (s *UnreadableRowSeeds) CheckIn(title string) apitest.UnreadableRowSeed {
 	return func(t *testing.T, place apitest.UnreadableRowPlace) (string, string) {
 		issue := s.Rig.Issue(t, place.Project, title+" in "+place.Project, map[string]any{"spec": "# Spec\n\nAn issue with a check-in.\n"})
-		edit := apitest.SessionRequest(t, s.Rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts/spec/edits", map[string]any{
+		edit := apitest.SessionRequest(t, s.Rig.Handler, http.MethodPost, "/api/v2/artifacts/"+apitest.IssueDocumentID(t, s.Rig.Handler, issue, "spec")+"/edits", map[string]any{
 			"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A line the session wrote."}},
 			"summary": "The session's line",
 			"actor":   map[string]any{"kind": "session", "id": apitest.BrokerTestSession},

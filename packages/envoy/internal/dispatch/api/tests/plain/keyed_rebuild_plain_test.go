@@ -56,8 +56,6 @@ func keyedRebuildWrites() []keyedRebuildWrite {
 		{"/api/v2/projects/{key}/artifacts", http.StatusCreated, keyedRebuildUpload},
 		{"/api/v1/artifacts/{id}/edits", http.StatusOK, keyedRebuildEdit},
 		{"/api/v2/artifacts/{id}/edits", http.StatusOK, keyedRebuildEdit},
-		{"/api/v1/issues/{key}/artifacts/{slug}/edits", http.StatusOK, keyedRebuildEdit},
-		{"/api/v1/projects/{key}/artifacts/{slug}/edits", http.StatusOK, keyedRebuildEdit},
 	}
 }
 
@@ -137,7 +135,7 @@ func rebuildKeyedPart(t *testing.T) {
 			if strings.HasSuffix(write.route, "/artifacts") {
 				base = apitest.UploadBase(t, handler, document.ID)
 			}
-			target := strings.NewReplacer("{key}", key, "{id}", document.ID, "{slug}", document.Slug).Replace(write.route)
+			target := strings.NewReplacer("{key}", key, "{id}", document.ID).Replace(write.route)
 			send := func(text string) *httptest.ResponseRecorder {
 				return apitest.KeyedRequest(t, handler, http.MethodPost, target, write.body(name, text, base), "alice", request)
 			}
