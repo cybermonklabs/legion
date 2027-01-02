@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
@@ -91,35 +92,76 @@ func attemptPath(dir string, session uuid.UUID, call string) string {
 }
 
 // keepAttempt keeps a, only in this executor's own record directory: once that directory was
-// replaced, the path may name a successor's, whose kept attempt this would replace.
+// replaced, the path may name a successor's, whose kept attempt this would replace. The identity
+// check finds a replacement made before it; the file itself is written beneath the directory
+// descriptor this executor holds, so a replacement made after the check cannot redirect it.
 func (e *Executor) keepAttempt(session uuid.UUID, call string, a callAttempt) error {
 	if err := e.checkIdentity(); err != nil {
 		return fmt.Errorf("executor: keep the attempt of %s: %w", call, err)
+	}
+	if e.afterIdentityCheck != nil {
+		e.afterIdentityCheck()
+	}
+	if err := validCall(call); err != nil {
+		return err
 	}
 	data, err := json.Marshal(a)
 	if err != nil {
 		return err
 	}
-	path := attemptPath(e.cfg.Dir, session, call)
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	name := call + ".attempt"
+	err = e.inOwnSessionDir(session, func(dir int) error {
+		tmp := "." + name + "." + uuid.NewString()
+		fd, err := unix.Openat(dir, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+		if err != nil {
+			return err
+		}
+		f := os.NewFile(uintptr(fd), tmp)
+		_, err = f.Write(data)
+		if err == nil {
+			err = f.Sync()
+		}
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err == nil {
+			err = unix.Renameat(dir, tmp, dir, name)
+		}
+		if err != nil {
+			_ = unix.Unlinkat(dir, tmp, 0)
+		}
+		return err
+	})
 	if err != nil {
-		return fmt.Errorf("executor: keep the attempt of %s: %w", call, err)
-	}
-	_, err = tmp.Write(data)
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp.Name())
 		return fmt.Errorf("executor: keep the attempt of %s: %w", call, err)
 	}
 	return nil
+}
+
+// inOwnSessionDir runs op on a descriptor of the session's directory inside the record directory
+// this executor holds. The session's directory is opened beneath the held descriptor, never by
+// its path: once the record directory's path names a successor's directory, the held descriptor
+// still names this executor's own, so nothing op does can reach the successor's files. Every
+// name op is given is one component, so it resolves inside that directory.
+func (e *Executor) inOwnSessionDir(session uuid.UUID, op func(dir int) error) error {
+	if len(e.locks) == 0 {
+		return errors.New("executor: this executor holds no record directory")
+	}
+	conn, err := e.locks[0].dir.SyscallConn()
+	if err != nil {
+		return fmt.Errorf("executor: the held record directory: %w", err)
+	}
+	dir, openErr := -1, error(nil)
+	if err := conn.Control(func(root uintptr) {
+		dir, openErr = unix.Openat(int(root), session.String(), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	}); err != nil {
+		return fmt.Errorf("executor: the held record directory: %w", err)
+	}
+	if openErr != nil {
+		return fmt.Errorf("executor: open the directory of session %s in the held record directory: %w", session, openErr)
+	}
+	defer func() { _ = unix.Close(dir) }()
+	return op(dir)
 }
 
 // keptAttempt is the call's kept attempt, and whether one is kept.
@@ -136,14 +178,25 @@ func (e *Executor) keptAttempt(session uuid.UUID, call string) (callAttempt, boo
 }
 
 // dropAttempt forgets the call's kept attempt once its result is durable, only in this executor's
-// own record directory, as keepAttempt keeps it.
+// own record directory, as keepAttempt keeps it: beneath the held descriptor, after the identity
+// check.
 func (e *Executor) dropAttempt(session uuid.UUID, call string) {
 	if err := e.checkIdentity(); err != nil {
 		e.cfg.Logf("executor: leave the kept attempt of %s: %v", call, err)
 		return
 	}
-	if err := toolwrap.RemoveFile(attemptPath(e.cfg.Dir, session, call)); err != nil {
+	if e.afterIdentityCheck != nil {
+		e.afterIdentityCheck()
+	}
+	if err := validCall(call); err != nil {
 		e.cfg.Logf("executor: %v", err)
+		return
+	}
+	err := e.inOwnSessionDir(session, func(dir int) error {
+		return unix.Unlinkat(dir, call+".attempt", 0)
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		e.cfg.Logf("executor: forget the kept attempt of %s: %v", call, err)
 	}
 }
 

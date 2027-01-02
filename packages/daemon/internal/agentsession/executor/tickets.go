@@ -73,6 +73,13 @@ func (t *ticketCloses) take(session uuid.UUID) []ticketClose {
 	return owed
 }
 
+// owes reports whether any close is kept for the session.
+func (t *ticketCloses) owes(session uuid.UUID) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.pending[session]) > 0
+}
+
 // takeAttempt takes the one kept close of an attempt, so no other caller tries it while the
 // caller holds it. The caller keeps it again when it cannot close it.
 func (t *ticketCloses) takeAttempt(session, attempt uuid.UUID) (ticketClose, bool) {
