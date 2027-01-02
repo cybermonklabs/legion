@@ -795,16 +795,17 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 		t.Helper()
 		var ways []string
 		for _, scan := range explaintest.ScanReads(t, searchPlanAtTheCut(t, w.database, statement, nil, "costs off")) {
-			if scan.Relation == "document_search" && (scan.Node.Index != "" || strings.Contains(scan.Node.Filter+scan.Node.RecheckCond, "@@")) {
+			if scan.Relation == "document_search" && strings.Contains(scan.Node.Filter+scan.Node.RecheckCond+scan.Node.IndexCond, "@@") {
 				ways = append(ways, scan.Node.String())
 			}
 		}
 		return ways
 	}
-	for _, project := range []string{"", "ASWO"} {
+	sentOf := func(project string) explaintest.Statement {
+		t.Helper()
 		query := meaning(`"locker holds"`)
 		query.Set("project", project)
-		sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), cut.String(), "statements that read the documents' words",
+		return searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), cut.String(), "statements that read the documents' words",
 			func(sql string) bool { return strings.Contains(sql, searchkit.SearchAsOfPriceOfWordsForTest) },
 			func(answer displaymodel.SearchResponse) string {
 				if len(answer.Results) == 0 {
@@ -812,6 +813,9 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 				}
 				return ""
 			})
+	}
+	for _, project := range []string{"", "ASWO"} {
+		sent := sentOf(project)
 		if ways := waysToDocuments(sent); !slices.Equal(ways, []string{"Bitmap Heap Scan on document_search", "Bitmap Index Scan using document_search_vector"}) {
 			t.Errorf("a search of project %q finds its documents by %q, want the word index", project, ways)
 		}
@@ -821,6 +825,59 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 			t.Errorf("a search of project %q with no price for the words finds its documents by %q, want the whole table, or this test shows nothing", project, ways)
 		}
 	}
+
+	searches := []url.Values{apitest.Keywords(`"locker holds"`), apitest.Keywords("marlinspike -quiet"), apitest.Keywords("locker OR watch")}
+	answers := func() []any {
+		t.Helper()
+		var found []any
+		for _, query := range searches {
+			query.Set("kind", "document")
+			found = append(found, w.searchAt(t, query, cut).raw["results"])
+		}
+		return found
+	}
+	read := func(sent explaintest.Statement) (byWordIndex bool, fromRows float64) {
+		t.Helper()
+		for _, node := range explaintest.Nodes(t, searchPlanAtTheCut(t, w.database, sent, nil, "analyze, costs off")) {
+			byWordIndex = byWordIndex || node.Index == "document_search_vector" && node.Loops > 0
+			if node.FunctionName == "dispatch_document_words" {
+				fromRows += node.Rows * node.Loops
+			}
+		}
+		return byWordIndex, fromRows
+	}
+	before := answers()
+	if byWordIndex, fromRows := read(sentOf("")); !byWordIndex || fromRows != 0 {
+		t.Errorf("where no document has its words in rows, a search reads the word index: %t, and %.0f documents from rows, want the index alone", byWordIndex, fromRows)
+	}
+	requireSame := func(stored int) {
+		t.Helper()
+		for n, now := range answers() {
+			if !reflect.DeepEqual(now, before[n]) {
+				t.Errorf("with the words of %d documents in rows, the search at the cut for %q answers\n%.600v\nwant\n%.600v", stored, searches[n].Get("q"), now, before[n])
+			}
+		}
+	}
+	for stored := 0; stored < 600; {
+		documents, err := w.database.DocumentsWithoutWordRows(t.Context(), true)
+		if err != nil || len(documents) == 0 {
+			t.Fatalf("DocumentsWithoutWordRows after %d documents: %d, %v", stored, len(documents), err)
+		}
+		first := stored == 0
+		for _, document := range documents {
+			if done, err := w.database.StoreDocumentWords(t.Context(), document); err != nil || !done {
+				t.Fatalf("store the words of document %s in rows: %t, %v", document.ArtifactID, done, err)
+			}
+			stored++
+		}
+		if first {
+			requireSame(stored)
+		}
+	}
+	if byWordIndex, fromRows := read(sentOf("")); byWordIndex || fromRows == 0 {
+		t.Errorf("where fewer than %d documents have no rows, a search reads the word index: %t, and %.0f documents from rows, want rows and no index", searchkit.FewDocumentsBehind, byWordIndex, fromRows)
+	}
+	requireSame(600)
 }
 
 const changedDocuments = `

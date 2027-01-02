@@ -26,6 +26,25 @@ func takeEveryVersionsWordsOut(t *testing.T, database *store.Store) {
 	storetest.PastTheTriggers(t, database, "write past the triggers", `update artifact_versions set search = null`, `update document_search set search = null`)
 }
 
+func storeTheRowsOfEachDocument(t *testing.T, database *store.Store, stored func(document string)) {
+	t.Helper()
+	for {
+		documents, err := database.DocumentsWithoutWordRows(t.Context(), true)
+		if err != nil {
+			t.Fatalf("DocumentsWithoutWordRows: %v", err)
+		}
+		if len(documents) == 0 {
+			return
+		}
+		for _, document := range documents {
+			if done, err := database.StoreDocumentWords(t.Context(), document); err != nil || !done {
+				t.Fatalf("store the words of document %s in rows: %t, %v", document.ArtifactID, done, err)
+			}
+			stored(document.ArtifactID)
+		}
+	}
+}
+
 func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASMW", "Stow the marlinspike", "The marlinspike notes.")
@@ -38,6 +57,9 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 	upload("kept.md", "# Kept\n\nThe sextant lies aft.\n")
 	const keptText = "# Kept\n\nA marlinspike lies below, beside a second marlinspike and a third marlinspike.\n"
 	kept := upload("kept.md", keptText)
+	both := upload("both.md", "# Both\n\nA marlinspike hangs on the belaying pin.\n")
+	apart := upload("apart.md", "# Apart\n\nMarlinspike the anchor, then marlinspike marlinspike. The pin lies beside the belaying rail.\n")
+	hyphen := upload("hyphen.md", "# Hyphen\n\nThe marlinspike waits for an e2e-test.\n")
 	cut := w.Cut(t)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time())
 	upload("changed.md", "# Changed\n\nThe belaying pin lies forward.\n")
@@ -59,21 +81,29 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 		return query
 	}
 	searches := map[string]url.Values{
-		"a word":                       apitest.Keywords("marlinspike"),
-		"a word by meaning":            meaning("marlinspike"),
-		"a word in the project":        with(apitest.Keywords("marlinspike"), "project", "ASMW"),
-		"a phrase":                     apitest.Keywords(`"marlinspike lies"`),
-		"a phrase in the project":      with(apitest.Keywords(`"marlinspike lies"`), "project", "ASMW"),
-		"a word and one to leave out":  apitest.Keywords("marlinspike -forward"),
-		"only a word to leave out":     apitest.Keywords("the -sextant"),
-		"a word under a status":        with(apitest.Keywords("marlinspike"), "status", "triage"),
-		"a word under another status":  with(apitest.Keywords("marlinspike"), "status", "icebox"),
-		"a word of an author":          with(apitest.Keywords("marlinspike"), "author", "bob"),
-		"a word that came later":       apitest.Keywords("belaying"),
-		"a word since after the cut":   with(apitest.Keywords("marlinspike"), "updated_since", cut.Time().AddDate(0, 0, 1).Format(time.RFC3339)),
-		"a word since before the cut":  with(apitest.Keywords("marlinspike"), "updated_since", cut.Time().AddDate(0, 0, -1).Format(time.RFC3339)),
-		"a word of documents alone":    with(apitest.Keywords("marlinspike"), "kind", "document"),
-		"a word of a version replaced": apitest.Keywords("sextant"),
+		"a word":                            apitest.Keywords("marlinspike"),
+		"a word by meaning":                 meaning("marlinspike"),
+		"a word in the project":             with(apitest.Keywords("marlinspike"), "project", "ASMW"),
+		"a phrase":                          apitest.Keywords(`"marlinspike lies"`),
+		"a phrase in the project":           with(apitest.Keywords(`"marlinspike lies"`), "project", "ASMW"),
+		"a word and one to leave out":       apitest.Keywords("marlinspike -forward"),
+		"only a word to leave out":          apitest.Keywords("the -sextant"),
+		"a word under a status":             with(apitest.Keywords("marlinspike"), "status", "triage"),
+		"a word under another status":       with(apitest.Keywords("marlinspike"), "status", "icebox"),
+		"a word of an author":               with(apitest.Keywords("marlinspike"), "author", "bob"),
+		"a word that came later":            apitest.Keywords("belaying"),
+		"a word since after the cut":        with(apitest.Keywords("marlinspike"), "updated_since", cut.Time().AddDate(0, 0, 1).Format(time.RFC3339)),
+		"a word since before the cut":       with(apitest.Keywords("marlinspike"), "updated_since", cut.Time().AddDate(0, 0, -1).Format(time.RFC3339)),
+		"a word of documents alone":         with(apitest.Keywords("marlinspike"), "kind", "document"),
+		"a word of a version replaced":      apitest.Keywords("sextant"),
+		"a word and a mark":                 apitest.Keywords("marlinspike:*"),
+		"a word's beginning":                apitest.Keywords("marlinsp:*"),
+		"a word and a phrase to leave out":  apitest.Keywords(`marlinspike -"belaying pin"`),
+		"a word and a hyphen to leave out":  apitest.Keywords("marlinspike -e2e-test"),
+		"a word or one to leave out":        apitest.Keywords("sextant OR -marlinspike"),
+		"a word to leave out alone":         apitest.Keywords("-marlinspike"),
+		"a phrase around a word not stored": apitest.Keywords(`"marlinspike the anchor"`),
+		"a phrase of one word two times":    apitest.Keywords(`"marlinspike marlinspike"`),
 	}
 	names := slices.Sorted(maps.Keys(searches))
 	targets := make([]string, len(names))
@@ -106,16 +136,24 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 		t.Helper()
 		var found []string
 		answer := w.searchAt(t, apitest.Keywords("marlinspike"), cut)
-		for _, id := range []string{stands, changed, kept, w.spec, later} {
+		for _, id := range []string{stands, changed, kept, w.spec, both, apart, hyphen, later} {
 			if answer.hit("document", id) != nil {
 				found = append(found, id)
 			}
 		}
 		return found
 	}
-	before, all := answers(), []string{stands, changed, kept, w.spec}
+	before, all := answers(), []string{stands, changed, kept, w.spec, both, apart, hyphen}
 	if found := documents("with every word stored"); !slices.Equal(found, all) {
 		t.Fatalf("with every word stored, the search at the cut finds the documents %v, want %v", found, all)
+	}
+	if !reflect.DeepEqual(before["a word and a mark"], before["a word"]) || len(before["a word's beginning"].([]any)) != 0 {
+		t.Fatalf("the search at the cut for marlinspike:* answers\n%v\nand for marlinsp:*\n%v\nwant the answers of marlinspike, and none, because a search matches whole words", before["a word and a mark"], before["a word's beginning"])
+	}
+	for name, want := range map[string]int{"a word and a phrase to leave out": 6, "a word and a hyphen to leave out": 6, "a phrase around a word not stored": 1, "a phrase of one word two times": 1} {
+		if found := before[name].([]any); len(found) != want {
+			t.Fatalf("the search at the cut for %s answers %d items, want %d:\n%v", name, len(found), want, found)
+		}
 	}
 	requireSame := func(when string) {
 		t.Helper()
@@ -137,8 +175,19 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 		}
 		requireSame("once version " + filled.ID + " has its words again")
 	}
+	storeTheRowsOfEachDocument(t, w.database, func(document string) { requireSame("once document " + document + " has its words in rows") })
+	storetest.PastTheTriggers(t, w.database, "write past the triggers", `update document_search set search = strip(search)`)
+	for _, name := range names {
+		if name == "a word by meaning" {
+			continue
+		}
+		if now := w.searchAt(t, searches[name], cut).raw["results"]; !reflect.DeepEqual(now, before[name]) {
+			t.Errorf("with the words of the newest versions in rows alone, the search at the cut for %s answers\n%v\nwant\n%v", name, now, before[name])
+		}
+	}
 
 	takeEveryVersionsWordsOut(t, w.database)
+	storetest.PastTheTriggers(t, w.database, "write past the triggers", `delete from document_words`, `update document_search set words_no = null, words_version = null`)
 	apitest.SeedExec(t, w.database, "make no words", `create or replace function public.document_version_words(p_text text) returns tsvector
 		language sql immutable strict as 'select ''''::tsvector'`)
 	if found := documents("without words"); len(found) != 0 {
