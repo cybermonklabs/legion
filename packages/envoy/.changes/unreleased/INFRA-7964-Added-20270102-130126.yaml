@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  When a pull request leaves a land-mode merge bot staging for a failure that its agent must repair, the merge bot's comment on the issue also goes as a steer to the agent of that pull request. This is for a failure of its own change, a failure when it was tested alone, a check that the run did not prove, a conflict, a stale stack layer, or a third unknown failure. The agent is the merger of the pull request if its launch still runs and it holds the issue's merger role. Otherwise it is the newest work that reported the pull request at the failed head, if its launch still runs. The comment now also gives the staging commit. A staging that started or ended in stage mode sends no steer, and its comment says that the merge bot is in stage mode. If the issue's task records cannot be read, the comment is written with no steer.
+time: 2027-01-02T13:01:26Z
+custom:
+  Issue: INFRA-7964
