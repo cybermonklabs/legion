@@ -39,6 +39,8 @@ Each record says with which abilities it was made, by their names, and one from 
 A record that was made without an ability is not used where the ability concerns it: the unit runs once more, and its reason is what `lacks` says.
 What the program itself had answered before it had exactly these abilities is asked once more, whatever they concern: a list of inputs can lack what the ability finds.
 An ability concerns a record with a question that fits one of `concerns` with its answer.
+What the unit of the record saw in part then (`sees`) counts as its questions do, with all lists that this names.
+If the store no longer has such a list, the ability concerns the record.
 `asked` is how the question begins as JSON, `has` is a text somewhere in that JSON, and `answered` is how the answer begins.
 What you leave out fits everything, so `{}` fits every record, and an empty list fits none.
 All other units stay kept, and the engine asks your program nothing for this.

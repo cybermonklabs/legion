@@ -80,6 +80,8 @@ pub(super) struct Lists {
     unanswered: Option<QuestionNo>,
     /// The digests of the lists that the store has, once it was read.
     stored: Option<HashSet<views::Digest>>,
+    /// Those that a record names and that were looked for in vain ([`Engine::take_seen`]).
+    lost: HashSet<views::Digest>,
     keeps: Option<Keeps>,
     has_new_keeps: bool,
     refused: Option<Refusals>,
@@ -105,8 +107,22 @@ pub(super) struct Lists {
 pub(super) struct Sight {
     /// `None` where it sees nothing in part, and `Some(None)` where nobody knows what.
     pub view: Option<Option<ViewNo>>,
-    /// Those of its questions whose answers can change while units run.
-    pub loose: Vec<NoteNo>,
+    /// Those of its questions whose answers can change while units run. Others get them by [`Sight::notes_now`].
+    loose: Vec<NoteNo>,
+}
+
+impl Sight {
+    /// All the notes on which a unit rests as it is asked today: these, which a record of it has or which are known before it runs,
+    /// and those of what it sees in part now whose answers can change while units run. No record has the latter among its questions.
+    /// Each with whether it is one of these: then it has the answer of now, which is the same for every asker.
+    ///
+    /// What the run of a record saw has the list of then in place of that one: [`Views::any_then`].
+    pub fn notes_now<'n>(
+        &'n self,
+        notes: impl IntoIterator<Item = &'n NoteNo>,
+    ) -> impl Iterator<Item = (NoteNo, bool)> {
+        notes.into_iter().map(|note| (*note, false)).chain(self.loose.iter().map(|note| (*note, true)))
+    }
 }
 
 /// A unit whose records are compared, the newest first.
@@ -168,6 +184,11 @@ impl Lists {
                 Entry::Note(_) | Entry::Loose(_) => None,
             }));
         })
+    }
+
+    /// Those that were met or taken in.
+    pub fn views(&self) -> &Views {
+        &self.views
     }
 
     /// How many lists were taken in from the store.
@@ -715,6 +736,30 @@ impl Engine<'_> {
             }
         }
         Ok(found)
+    }
+
+    /// Takes in the list that the unit of each of these records saw, where that says whether an ability concerns the record which it
+    /// was made without ([`Engine::is_unseen`]). Whether there was one to look for.
+    pub(super) fn take_seen<'r>(&mut self, records: impl Iterator<Item = &'r Rc<Record>>) -> Result<bool> {
+        let unseen = records.filter(|record| self.is_unseen(record));
+        let lists: Vec<views::Digest> = unseen.filter_map(|record| Some(record.sees.as_ref()?.view)).collect();
+        if lists.is_empty() {
+            return Ok(false);
+        }
+        self.read_lists()?;
+        for list in lists {
+            if self.lists.views.find(&mut self.store.facts, &list).is_none() {
+                self.lists.lost.insert(list);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether an ability that this record was made without can concern it by the list that its unit saw, and nobody looked for that
+    /// list yet.
+    pub(super) fn is_unseen(&self, record: &Record) -> bool {
+        let is_open = |sees: &Sees| self.lists.views.met(&sees.view).is_none() && !self.lists.lost.contains(&sees.view);
+        record.sees.as_ref().is_some_and(is_open) && self.abilities.asks_list(record)
     }
 
     fn read_lists(&mut self) -> Result<()> {

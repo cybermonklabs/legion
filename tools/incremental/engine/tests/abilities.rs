@@ -8,10 +8,12 @@ use common::*;
 use incremental::ability::{ABILITIES, Ability, Sign};
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
-use incremental::message::{Answer, Asked, Complete, Full, Given, Observer, Output, Question, Ran, Why};
+use incremental::message::{
+    Answer, Asked, Complete, Full, Given, Observer, Output, Question, Ran, Seen, Unit, Used, Why,
+};
 use incremental::plugin::Program;
 use incremental::reason::NotUsed;
-use incremental::store::{Maker, Store};
+use incremental::store::{LOOKED_AT, Maker, Store};
 use incremental::world::World;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -288,6 +290,189 @@ fn the_answer_counts_only_for_the_question_that_fits() {
     assert_eq!(scratch.drive(&mut plugin)["both"], KEPT);
     plugin.abilities = vec![ability("one", &[sign(r#"{"own":["other","#, "", "to read: yes")])];
     assert!(matches!(scratch.drive(&mut plugin)["both"], End::Ran(Why::Excluded(_), _)));
+    told();
+}
+
+/// A unit that sees this in part. `maker` comes before it, which has an output and gives lists their names.
+fn sees(name: &str, list: &[Seen]) -> Unit {
+    Unit { sees: Some(list.to_vec()), ..needs(name, &["maker"]) }
+}
+
+fn with_answer(question: Question) -> Seen {
+    Seen::Got(question, Answer::Found("to read: yes".to_owned()))
+}
+
+/// Each unit that sees something in part says that it used one key, and no two answers differ under any. So such a unit is kept
+/// whatever its list has, and only an ability starts it once more.
+fn seeing(units: Vec<Unit>) -> Closures<'static> {
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(..) => found("to read: yes"),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let mut ran = done(name, Vec::new());
+        match name {
+            "maker" => drop(ran.outputs.insert("names".to_owned(), Output::Text("1".to_owned()))),
+            // It sees nothing in part, so it can have used nothing of that.
+            "blind" => {}
+            _ => ran.used = Some(Used { keys: vec![(vec![1], vec![1])], list: false }),
+        }
+        ran
+    };
+    let mut plugin = Closures::new(units, answer, run);
+    plugin.differs = Box::new(|_| Some(Vec::new()));
+    plugin
+}
+
+/// What a unit sees in part is in no question of its record, and counts as one: however its list has it, and where the run saw it
+/// and the unit does not see it any more.
+#[test]
+fn what_a_unit_saw_in_part_counts_as_what_it_asked() {
+    let _turn = TURN.lock();
+    let other = || with_answer(own("other", "thing"));
+    let view = |name: &str| Seen::Asked(Question::View(name.to_owned()));
+    let names = || Question::Output("maker".to_owned(), "names".to_owned());
+    let of_file = || sign(r#"{"file":"a.txt""#, "", "");
+    let of_opens = || sign(r#"{"own":["opens","#, "", "to read: yes");
+    // `near` names `far`, which has the file.
+    let maker = || {
+        let lists = [("near", vec![view("far")]), ("far", vec![Seen::Asked(file("a.txt"))])];
+        Unit { views: lists.map(|(name, list)| (name.to_owned(), list)).into(), ..unit("maker") }
+    };
+    // What `seer` sees as it runs, what it sees later, and which units the ability concerns.
+    type Case = (&'static str, Sign, Vec<Seen>, Vec<Seen>, &'static [&'static str]);
+    let same = |what, sign, list: Vec<Seen>, concerned: &'static [&'static str]| -> Case {
+        (what, sign, list.clone(), list, concerned)
+    };
+    let cases: [Case; 7] = [
+        same("a file", of_file(), vec![Seen::Asked(file("a.txt"))], &["beside", "seer"]),
+        same("a question with its answer", of_opens(), vec![other(), with_answer(own("opens", "it"))], &["seer"]),
+        same("an output", sign(r#"{"output":["maker","#, "", ""), vec![Seen::Asked(names())], &["seer"]),
+        same("a list that a list names", of_file(), vec![view("near")], &["beside", "seer"]),
+        ("only as it ran", of_opens(), vec![other(), with_answer(own("opens", "it"))], vec![other()], &["seer"]),
+        same("another question", of_opens(), vec![with_answer(own("closes", "it"))], &[]),
+        same("another answer", sign(r#"{"own":["other","#, "", "error"), vec![other()], &[]),
+    ];
+    // All are compared at once, so that one that fails hides no other one.
+    let (mut started, mut expected) = (Vec::new(), Vec::new());
+    for (what, sign, first, later, concerned) in cases {
+        let scratch = Scratch::new();
+        scratch.write("a.txt", "1");
+        let units = |list: &[Seen]| vec![maker(), sees("seer", list), sees("beside", &[view("near")]), unit("blind")];
+        let mut plugin = seeing(units(&first));
+        assert_eq!(ran(&scratch.drive(&mut plugin)).0.len(), 4, "{what}");
+        plugin.units = units(&later);
+        assert_eq!(ran(&scratch.drive(&mut plugin)).0, [""; 0], "{what}: each holds without an ability");
+        told();
+        plugin.abilities = vec![ability("one", &[sign])];
+        let ends = scratch.drive(&mut plugin);
+        let (units, why) = ran(&ends);
+        started.push((what, units.join(", ")));
+        expected.push((what, concerned.join(", ")));
+        if let Some(why) = why {
+            assert!(matches!(&why, Why::Excluded(why) if why.why == lacks("one")), "{what}: {why:?}");
+        }
+        assert_eq!(ran(&scratch.drive(&mut plugin)).0, [""; 0], "{what}: each starts once");
+    }
+    assert_eq!(started, expected);
+    told();
+}
+
+/// Without the list of what its run saw nobody can say that an ability does not concern a unit, so it does.
+#[test]
+fn an_ability_with_a_sign_concerns_a_unit_whose_list_the_store_lost() {
+    let _turn = TURN.lock();
+    let scratch = Scratch::new();
+    let list = |of: &str| [with_answer(own("other", "thing")), with_answer(own("other", of))];
+    let units = |of: &str| vec![unit("maker"), sees("seer", &list(of)), sees("same", &list("as before"))];
+    let mut plugin = seeing(units("then"));
+    assert_eq!(ran(&scratch.drive(&mut plugin)).0.len(), 3);
+    // `seer` sees another list now, and a note says that its record holds by that one too.
+    plugin.units = units("now");
+    assert_eq!(ran(&scratch.drive(&mut plugin)).0, [""; 0]);
+    let no_question = |has: &str| vec![ability("one", &[sign("", has, "")])];
+    plugin.abilities = no_question("\"nobody asks this\"");
+    assert_eq!(ran(&scratch.drive(&mut plugin)).0, [""; 0], "with the list it is known to concern none");
+    let views = scratch.store_dir().join("views");
+    let lists = names(&views);
+    assert!(!lists.is_empty());
+    lists.iter().for_each(|name| fs::remove_file(views.join(name)).unwrap());
+    for abilities in [vec![], vec![ability("one", &[])]] {
+        plugin.abilities = abilities;
+        assert_eq!(ran(&scratch.drive(&mut plugin)).0, [""; 0], "nothing asks for the list");
+    }
+    told();
+    plugin.abilities = no_question("\"nobody asks this\"");
+    let ends = scratch.drive(&mut plugin);
+    // What `same` sees now is what its run saw, so nobody has to read that.
+    let (units, why) = ran(&ends);
+    assert_eq!(units, ["seer"]);
+    assert!(matches!(&why, Some(Why::Excluded(why)) if why.why == lacks("one")), "{why:?}");
+    assert_eq!(ran(&scratch.drive(&mut plugin)).0, [""; 0]);
+    told();
+}
+
+/// The lists of what units saw are many and large. Only a record that was made without an ability that has signs has its list
+/// read.
+#[test]
+fn no_list_is_read_where_no_record_lacks_an_ability_with_signs() {
+    let _turn = TURN.lock();
+    const COUNT: usize = 40;
+    let scratch = Scratch::new();
+    let units = |also: &[Seen]| {
+        let list = |no: usize| [&[with_answer(own("of", &no.to_string()))], also].concat();
+        let seers = (0..COUNT).map(|no| sees(&format!("seer {no}"), &list(no)));
+        std::iter::once(unit("maker")).chain(seers).collect::<Vec<_>>()
+    };
+    let signed = |name: &str| ability(name, &[sign("", "\"nobody asks this\"", "")]);
+    let mut plugin = seeing(units(&[]));
+    plugin.abilities = vec![signed("one")];
+    // How many units ran, and how many lists were read.
+    let counts = |plugin: &mut Closures| {
+        let mut engine = scratch.engine(plugin);
+        let ends = drive(&mut engine, &[], 1).unwrap();
+        (ran(&ends).0.len(), engine.lists_taken_in())
+    };
+    assert_eq!(counts(&mut plugin), (COUNT + 1, 0));
+    // Each sees another list from now on. So its first one is in the store alone, and each comparison reads it, once.
+    plugin.units = units(&[with_answer(own("joins", "all"))]);
+    assert_eq!(counts(&mut plugin), (0, COUNT));
+    assert_eq!(counts(&mut plugin), (0, 0), "none lacks an ability");
+    plugin.abilities.push(ability("two", &[]));
+    assert_eq!(counts(&mut plugin), (0, 0), "one without a sign concerns none");
+    plugin.abilities.push(signed("three"));
+    assert_eq!(counts(&mut plugin), (0, COUNT), "so this count sees a list that is read");
+    told();
+}
+
+/// A unit whose files went back stands on an older result, of which a decision reads no more than it looks at. What its run saw
+/// in part says for each of these whether the ability concerns it.
+#[test]
+fn an_older_result_counts_by_what_its_run_saw_in_part() {
+    let _turn = TURN.lock();
+    let scratch = Scratch::new();
+    let units = |no: usize| vec![unit("maker"), sees("seer", &[with_answer(own("at", &format!("the {no}.")))])];
+    let mut plugin = seeing(units(0));
+    plugin.run = Box::new(|name| {
+        let asked = if name == "seer" { vec![Asked::Alone(file("a.txt"))] } else { Vec::new() };
+        Ran { used: (name == "seer").then(Used::default), ..done(name, asked) }
+    });
+    let mut drive_at = |no: usize, abilities: &[Ability]| {
+        scratch.write("a.txt", &no.to_string());
+        (plugin.units, plugin.abilities) = (units(no), abilities.to_vec());
+        scratch.drive(&mut plugin).remove("seer").unwrap()
+    };
+    for no in 0..LOOKED_AT + 8 {
+        assert!(matches!(drive_at(no, &[]), End::Ran(..)), "{no}");
+    }
+    assert_eq!(drive_at(0, &[]), KEPT, "the oldest one holds again");
+    let one = [ability("one", &[sign("", "\"the 1.\"", "")])];
+    for no in [0, 2, 7, LOOKED_AT] {
+        assert_eq!(drive_at(no, &one), KEPT, "{no}: it saw another question");
+    }
+    let end = drive_at(1, &one);
+    assert!(matches!(end, End::Ran(..)), "{end:?}");
+    assert_eq!(drive_at(1, &one), KEPT);
     told();
 }
 

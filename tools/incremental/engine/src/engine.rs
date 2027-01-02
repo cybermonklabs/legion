@@ -1081,22 +1081,18 @@ impl<'a> Engine<'a> {
         // them. Whether the unit ran while the path changed is asked from its own moment, so that stays one look for each.
         self.world.moved();
         let mut now_of: Map<QuestionNo, Option<Answer>> = Map::default();
+        let sees_nothing = Sight::default();
         // One that ran and stays has its word already: the next run starts it.
         for unit in units.filter(|unit| !self.later.contains_key(*unit)) {
             let Some(record) = self.used(unit).or_else(|| self.of_last(unit).cloned()) else { continue };
             let held = self.held.get(unit);
-            // What it saw when it was decided, and where it ran, what it saw then can be what it was or what it is now.
-            let asked = record.notes.iter().flat_map(|list| list.iter()).map(|note| {
-                let note = facts.notes.get(*note);
-                (note, held.and_then(|held| held.seen.get(&note.question)))
-            });
-            // What it sees in part is in no question of its record.
-            let in_part = held.into_iter().flat_map(|held| &held.sight.loose).map(|note| {
-                let note = facts.notes.get(*note);
-                (note, Some(&note.answer))
-            });
-            for (note, seen) in asked.chain(in_part) {
+            let sight = held.map_or(&sees_nothing, |held| &held.sight);
+            for (note, in_part) in sight.notes_now(record.notes.iter().flat_map(|list| list.iter())) {
+                let note = facts.notes.get(note);
                 let Some(path) = up.get(&note.question) else { continue };
+                // What it saw when it was decided, and where it ran, what it saw then can be what it was or what it is now.
+                let seen =
+                    if in_part { Some(&note.answer) } else { held.and_then(|held| held.seen.get(&note.question)) };
                 let question = facts.questions.get(note.question);
                 let now = &*now_of.entry(note.question).or_insert_with(|| self.world.answer(question));
                 let ran_unseen = held.is_some_and(|held| {
@@ -2018,10 +2014,10 @@ impl<'a> Engine<'a> {
             // What it saw in part is in no question of its record, so nothing else compares that, whatever it is. Many units see
             // the same list.
             let sight = self.held.get(&unit.unit).map(|held| &held.sight);
-            if let Some(sight) = sight.filter(|sight| !sight.loose.is_empty())
+            if let Some(sight) = sight.filter(|sight| sight.notes_now([]).next().is_some())
                 && let Some(list) = sight.view.flatten()
             {
-                lists.entry(list).or_insert_with(|| sight.loose.clone());
+                lists.entry(list).or_insert_with(|| sight.notes_now([]).map(|(note, _)| note).collect());
                 by_list.push((unit, list));
             }
             let mut is_open = |note: &NoteNo| {
@@ -2944,9 +2940,9 @@ impl<'a> Engine<'a> {
         if changed.is_empty() {
             return None;
         }
-        let notes = record.notes.iter().flat_map(|list| list.iter()).chain(&candidate.sight.loose);
-        let questions = notes.map(|note| self.store.facts.notes.get(*note).question);
-        questions.into_iter().find(|one| changed.contains(&(None, *one)) || changed.contains(&(candidate.asker, *one)))
+        let notes = candidate.sight.notes_now(record.notes.iter().flat_map(|list| list.iter()));
+        let mut questions = notes.map(|(note, _)| self.store.facts.notes.get(note).question);
+        questions.find(|one| changed.contains(&(None, *one)) || changed.contains(&(candidate.asker, *one)))
     }
 
     /// What the engine finds now for the questions of the newest record that it answers itself, whether that may be used or
@@ -3063,19 +3059,32 @@ impl<'a> Engine<'a> {
             candidates.push((unit, asker, asks, questions));
         }
         self.find_all(&of_asker)?;
-        let candidates = candidates.into_iter().zip(sights).map(|((unit, asker, asks, questions), sight)| {
+        let mut all = Vec::with_capacity(units.len());
+        for ((unit, asker, asks, questions), sight) in candidates.into_iter().zip(sights) {
             let mut note = |asker, question| {
                 let answer = self.answer(asker, question).clone();
                 self.store.facts.notes.number(Note { question, answer })
             };
             let before: Vec<NoteNo> = questions.into_iter().map(|question| note(asker, question)).collect();
-            // One that may not be used, such as that of a run that failed, takes no place from one that may.
-            let may_hold = |record: &&Rc<Record>| self.excluded(record, withdrawn).is_none();
-            let older = self.older_of_same(&unit.unit, &before).filter(may_hold).take(OLDER);
-            let records = self.results(&unit.unit).take(LOOKED_AT).chain(older);
+            // One that may not be used, such as that of a run that failed, takes no place from one that may. Where the list that its
+            // unit saw says which it is, that is taken in first, for no more of them than are looked at.
+            let older = loop {
+                let may_hold =
+                    |record: &&Rc<Record>| self.is_unseen(record) || self.excluded(record, withdrawn).is_none();
+                let older = self.older_of_same(&unit.unit, &before).filter(may_hold).take(OLDER);
+                let older: Vec<Rc<Record>> = older.cloned().collect();
+                if !self.take_seen(older.iter())? {
+                    break older;
+                }
+            };
+            let newest: Vec<Rc<Record>> = self.results(&unit.unit).take(LOOKED_AT).cloned().collect();
+            self.take_seen(newest.iter())?;
             let lost = self.lost(unit);
-            let why_not = |record: &Record| self.excluded(record, withdrawn).or_else(|| lost.clone());
-            let mut records: Vec<_> = records.map(|record| (record.clone(), why_not(record))).collect();
+            let why_not = |record: Rc<Record>| {
+                let why = self.excluded(&record, withdrawn).or_else(|| lost.clone());
+                (record, why)
+            };
+            let mut records: Vec<_> = newest.into_iter().chain(older).map(why_not).collect();
             let own = self.ran_already(&unit.unit, withdrawn);
             let its = own.as_ref().and_then(|own| records.iter_mut().find(|(one, _)| one.first() == own.first()));
             let ran = its.zip(own.clone()).map(|(its, own)| {
@@ -3092,7 +3101,7 @@ impl<'a> Engine<'a> {
             let (good, failed): (Vec<_>, Vec<_>) =
                 records.into_iter().partition(|(record, _)| record.ended == Ended::Done);
             let records = good.into_iter().chain(failed).collect();
-            Candidate {
+            all.push(Candidate {
                 unit: &unit.unit,
                 asker,
                 asks,
@@ -3103,9 +3112,9 @@ impl<'a> Engine<'a> {
                 ran,
                 carry_runs: unit.carry_runs,
                 only: None,
-            }
-        });
-        Ok(candidates.collect())
+            });
+        }
+        Ok(all)
     }
 
     /// The records of this unit that are not among the newest and have these answers to what is known of it before it runs. Of
@@ -3138,8 +3147,10 @@ impl<'a> Engine<'a> {
             }
             let is_new = |record: &&Rc<Record>| !one.records.iter().any(|(has, _)| Rc::ptr_eq(has, record));
             let others = self.older_of_same(one.unit, &one.before).filter(is_new);
-            let usable = others.filter(|record| self.excluded(record, withdrawn).is_none());
-            older.extend(usable.map(|record| (no, record.clone())));
+            let others: Vec<Rc<Record>> = others.cloned().collect();
+            self.take_seen(others.iter())?;
+            let usable = others.into_iter().filter(|record| self.excluded(record, withdrawn).is_none());
+            older.extend(usable.map(|record| (no, record)));
             if !one.records.iter().any(|(record, _)| self.is_there(record)) {
                 let mut others = self.results(one.unit).filter(is_new);
                 there.extend(others.find(|record| self.is_there(record)).map(|record| (no, record.clone())));
@@ -3166,6 +3177,7 @@ impl<'a> Engine<'a> {
                 *only = first.map(|after| place + after);
             }
         }
+        self.take_seen(there.iter().map(|(_, record)| record))?;
         for (no, record) in there {
             let records = &mut candidates[no].records;
             if !records.iter().any(|(has, _)| Rc::ptr_eq(has, &record)) {
@@ -3688,7 +3700,7 @@ impl<'a> Engine<'a> {
     /// and of which nobody can tell whose it is. What ran in this run stays, and the next run decides about it.
     fn lacks_or_rests(&self, candidate: &Candidate, doubted: &Writes, record: &Rc<Record>) -> Option<Excluded> {
         self.lacks(candidate, record).or_else(|| {
-            let rests = self.rests_on_left(doubted, candidate.asker, record, &candidate.sight.loose);
+            let rests = self.rests_on_left(doubted, candidate.asker, record, &candidate.sight);
             rests.filter(|_| !candidate.is_own(record))
         })
     }
@@ -3903,7 +3915,7 @@ impl<'a> Engine<'a> {
             let what = format!("{} {} made it, and this is {} {}", then.plugin, then.version, now.plugin, now.version);
             return Some(Excluded::new(NotUsed::Version, what));
         }
-        if let Some(ability) = self.abilities.lacked(record, &self.store.facts) {
+        if let Some(ability) = self.abilities.lacked(record, &self.store.facts, self.lists.views()) {
             return Some(Excluded::new(NotUsed::Version, ability.lacks.clone()));
         }
         withdrawn.forbids(record.first()).map(|why| Excluded::new(NotUsed::Withdrawn, why))
@@ -4397,9 +4409,9 @@ impl<'a> Engine<'a> {
         let facts = &self.store.facts;
         let falls = |no: QuestionNo| !writes.of(no, facts.questions.get(no)).is_empty();
         let mut asked = asked.map(|(no, at)| at.map_or_else(|| falls(no), |at| at.is_some_and(|at| writes.falls(at))));
-        // What a unit sees in part is in no question of its records ([`Engine::find_asked`]).
-        let mut in_part =
-            self.held.values().flat_map(|held| &held.sight.loose).map(|note| facts.notes.get(*note).question);
+        // The questions of the records are among those of `asked`.
+        let in_part = self.held.values().flat_map(|held| held.sight.notes_now([]));
+        let mut in_part = in_part.map(|(note, _)| facts.notes.get(note).question);
         asked.any(|falls| falls) || in_part.any(falls) || self.today.rested(facts).any(falls)
     }
 
@@ -4425,24 +4437,23 @@ impl<'a> Engine<'a> {
         asked: impl Fn(QuestionNo, &Question) -> Option<T>,
         rest: impl Fn(QuestionNo, &Question) -> Option<T>,
     ) -> Option<T> {
-        let held = self.held.get(unit);
-        // What it sees in part is in no question of its records.
-        let in_part = held.into_iter().flat_map(|held| &held.sight.loose);
-        let notes = records.flat_map(|record| record.notes.iter().flat_map(|list| list.iter())).chain(in_part);
+        let (held, sees_nothing) = (self.held.get(unit), Sight::default());
+        let notes = records.flat_map(|record| record.notes.iter().flat_map(|list| list.iter()));
+        let notes = held.map_or(&sees_nothing, |held| &held.sight).notes_now(notes).map(|(note, _)| note);
         let asker = held.and_then(|held| held.asker);
         self.find_noted(self.today.layered_grounds(&self.store.facts, asker), notes, asked, rest)
     }
 
     /// The same for these notes of a unit, with what the answers that it gets rest on.
-    fn find_noted<'n, T>(
+    fn find_noted<T>(
         &self,
         mut grounds: Grounds,
-        notes: impl Iterator<Item = &'n NoteNo>,
+        notes: impl Iterator<Item = NoteNo>,
         asked: impl Fn(QuestionNo, &Question) -> Option<T>,
         rest: impl Fn(QuestionNo, &Question) -> Option<T>,
     ) -> Option<T> {
         let facts = &self.store.facts;
-        let questions: BTreeSet<QuestionNo> = notes.map(|note| facts.notes.get(*note).question).collect();
+        let questions: BTreeSet<QuestionNo> = notes.map(|note| facts.notes.get(note).question).collect();
         questions.into_iter().find_map(|number| {
             let question = facts.questions.get(number);
             if World::answers(question) {
@@ -5359,7 +5370,9 @@ impl<'a> Engine<'a> {
     fn can_have_read(&self, files: &Writes) -> bool {
         let asker = |unit: &String| self.held.get(unit).and_then(|held| held.asker);
         let mut ran = self.settled.keys().filter_map(|unit| Some((unit, self.ran_in_this(unit)?.1)));
-        self.may_read_at(files) || ran.any(|(unit, record)| self.asks_at(files, asker(unit), &record, &[]).is_some())
+        // What they see in part was asked about before, with the records from before this run.
+        let asks = |unit, record: &Record| self.asks_at(files, asker(unit), record, &Sight::default()).is_some();
+        self.may_read_at(files) || ran.any(|(unit, record)| asks(unit, &record))
     }
 
     /// Where such files lie, each with its path as the one who writes there.
@@ -5378,9 +5391,9 @@ impl<'a> Engine<'a> {
         doubted: &Writes,
         asker: Option<AskerNo>,
         record: &Record,
-        loose: &[NoteNo],
+        sight: &Sight,
     ) -> Option<Excluded> {
-        let at = self.asks_at(doubted, asker, record, loose)?;
+        let at = self.asks_at(doubted, asker, record, sight)?;
         let at = Path::new(&at);
         let file = self.doubted.get(at).map(|unit| (unit, "file"));
         let (unit, what) = file.or_else(|| self.doubted_dirs.get(at).map(|unit| (unit, "directory")))?;
@@ -5397,8 +5410,8 @@ impl<'a> Engine<'a> {
         Some(Excluded::new(NotUsed::LeftBehind { path, unit }, why))
     }
 
-    /// The first of these files about which this record asks.
-    fn asks_at(&self, files: &Writes, asker: Option<AskerNo>, record: &Record, loose: &[NoteNo]) -> Option<String> {
+    /// The first of these files about which this record asks, or its unit by what it sees in part now.
+    fn asks_at(&self, files: &Writes, asker: Option<AskerNo>, record: &Record, sight: &Sight) -> Option<String> {
         if files.is_empty() {
             return None;
         }
@@ -5408,7 +5421,8 @@ impl<'a> Engine<'a> {
             let looked = |_: &String| !matches!(question, Question::File(at) | Question::Tree(at) if is_led_to(at));
             at(no, question).filter(looked)
         };
-        let notes = record.notes.iter().flat_map(|list| list.iter()).chain(loose);
+        let notes = sight.notes_now(record.notes.iter().flat_map(|list| list.iter()));
+        let notes = notes.map(|(note, _)| note);
         self.find_noted(self.today.grounds_of_next(&self.store.facts, asker), notes, asked, at)
     }
 
@@ -7192,9 +7206,8 @@ impl<'a> Engine<'a> {
     /// The known questions of the plug-in for this unit, each with what was found before it ran.
     fn known_of_plugin(&self, unit: &str) -> Vec<(Key, Answer)> {
         let Some(held) = self.held.get(unit).filter(|_| self.plugin.is_some()) else { return Vec::new() };
-        let notes = held.before.iter().map(|note| (held.asker, note));
-        let notes = notes.chain(held.sight.loose.iter().map(|note| (None, note)));
-        let notes = notes.map(|(asker, note)| (asker, self.store.facts.notes.get(*note)));
+        let notes = held.sight.notes_now(&held.before);
+        let notes = notes.map(|(note, in_part)| (held.asker.filter(|_| !in_part), self.store.facts.notes.get(note)));
         let is_own = |note: &Note| {
             matches!(self.store.facts.questions.get(note.question), Question::Own(..) | Question::Asks(_))
         };

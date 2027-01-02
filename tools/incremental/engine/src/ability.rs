@@ -1,9 +1,10 @@
 //! What a version of a plug-in can hear and check. A record says with which of these it was made. So a repair of something that an
 //! earlier version could miss starts only the units that it can have missed it of, and each of them once.
 
-use crate::facts::{Facts, QuestionNo};
+use crate::facts::{Facts, Map, NoteNo};
 use crate::message::{Answer, Observer, Question};
 use crate::store::{Maker, Record};
+use crate::views::{ViewNo, Views};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -23,12 +24,24 @@ pub struct Ability {
     pub name: String,
     /// What a version without it could do wrong, for a reader: `an earlier version could miss …`.
     pub lacks: String,
-    /// Which records it concerns: those with a question that one of these fits.
+    /// Which records it concerns: those with a question that one of these fits. What the unit of a record saw in part then counts as
+    /// the questions of the record do ([`Unit::sees`](crate::message::Unit::sees)).
     pub concerns: Vec<Sign>,
     /// Where this is there, it concerns only the records of runs that this one observed. The engine says it for what its recorder hears,
     /// which is so for the units of every plug-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_by: Option<Observer>,
+}
+
+impl Ability {
+    /// Whether only the questions of this record say whether this concerns it.
+    fn asks_signs(&self, record: &Record) -> bool {
+        self.is_of_its_observer(record) && !self.concerns.is_empty() && !self.concerns.contains(&Sign::default())
+    }
+
+    fn is_of_its_observer(&self, record: &Record) -> bool {
+        self.observed_by.is_none() || self.observed_by == record.observed_by
+    }
 }
 
 /// Fits a question of a record with its answer. An empty text fits everything, so a sign of empty texts fits each record.
@@ -99,6 +112,8 @@ pub struct Abilities {
     /// The makers of records that were asked about, each with the abilities that it lacks. One maker is of a whole file of records.
     lacks: RefCell<HashMap<*const Maker, Lacks>>,
     signs: RefCell<Vec<Known>>,
+    /// For each of them, whether it concerns who saw this list, as far as they were compared ([`Views::any_then`]).
+    lists: RefCell<Vec<Map<ViewNo, bool>>>,
 }
 
 impl Abilities {
@@ -122,7 +137,8 @@ impl Abilities {
         let signs = all.iter().enumerate();
         let signs = signs.flat_map(|(of, one)| one.concerns.iter().map(move |sign| (of, sign.clone())));
         let signs = signs.map(|(of, sign)| Known { of, sign, fits: Vec::new() }).collect();
-        Ok(Self { all, names, lacks: RefCell::default(), signs: RefCell::new(signs) })
+        let lists = all.iter().map(|_| Map::default()).collect();
+        Ok(Self { all, names, lacks: RefCell::default(), signs: RefCell::new(signs), lists: RefCell::new(lists) })
     }
 
     /// Notes them in the maker of the records that are written from now on.
@@ -138,13 +154,20 @@ impl Abilities {
         &self.names
     }
 
-    /// The first ability that this record concerns and that it was made without.
-    pub fn lacked(&self, record: &Record, facts: &Facts) -> Option<&Ability> {
+    /// The first ability that concerns this record and that it was made without. Where it takes the list that its unit saw to say
+    /// that ([`Abilities::asks_list`]), and `views` does not have that one, it counts as one of those that the ability concerns.
+    pub fn lacked(&self, record: &Record, facts: &Facts, views: &Views) -> Option<&Ability> {
         if self.all.is_empty() {
             return None;
         }
         let lacks = self.lacks(&record.maker);
-        lacks.iter().find(|of| self.concerns(**of, record, facts)).map(|of| &self.all[*of])
+        lacks.iter().find(|of| self.concerns(**of, record, facts, views)).map(|of| &self.all[*of])
+    }
+
+    /// Whether the list of what its unit saw in part has to be there to say which ability this record lacks. Of a record that was
+    /// made with each ability that has signs, nobody has to read it.
+    pub fn asks_list(&self, record: &Record) -> bool {
+        record.sees.is_some() && self.lacks(&record.maker).iter().any(|of| self.all[*of].asks_signs(record))
     }
 
     /// Whether this says what a version without one of them could do wrong.
@@ -164,27 +187,26 @@ impl Abilities {
         lacks.clone()
     }
 
-    fn concerns(&self, of: usize, record: &Record, facts: &Facts) -> bool {
-        let Ability { concerns, observed_by, .. } = &self.all[of];
-        if observed_by.is_some() && *observed_by != record.observed_by {
-            return false;
-        }
-        // So it is without a look at any question, also of a record that has none.
-        if concerns.contains(&Sign::default()) {
-            return true;
+    fn concerns(&self, of: usize, record: &Record, facts: &Facts, views: &Views) -> bool {
+        let one = &self.all[of];
+        if !one.asks_signs(record) {
+            // A sign that fits everything says so without a look at any question, also of a record that has none.
+            return one.is_of_its_observer(record) && !one.concerns.is_empty();
         }
         let mut signs = self.signs.borrow_mut();
-        signs.iter_mut().filter(|known| known.of == of).any(|Known { sign, fits, .. }| {
-            let mut does_fit = |number: QuestionNo| {
-                let place = number as usize;
+        let fits_one = |note: NoteNo| {
+            let note = facts.notes.get(note);
+            signs.iter_mut().filter(|known| known.of == of).any(|Known { sign, fits, .. }| {
+                let place = note.question as usize;
                 if fits.len() <= place {
                     fits.resize(place + 1, None);
                 }
-                *fits[place].get_or_insert_with(|| sign.fits(facts.questions.get(number)))
-            };
-            let notes = record.notes.iter().flat_map(|list| list.iter()).map(|note| facts.notes.get(*note));
-            notes.into_iter().any(|note| does_fit(note.question) && sign.fits_answer(&note.answer))
-        })
+                *fits[place].get_or_insert_with(|| sign.fits(facts.questions.get(note.question)))
+                    && sign.fits_answer(&note.answer)
+            })
+        };
+        // Without the list nobody can say that its unit saw none of these.
+        views.any_then(record, &mut self.lists.borrow_mut()[of], fits_one).unwrap_or(true)
     }
 }
 
