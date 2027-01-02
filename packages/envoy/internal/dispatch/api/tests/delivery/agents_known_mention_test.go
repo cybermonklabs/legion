@@ -46,18 +46,18 @@ func TestAMentionMakesItsSessionKnownOnceTheListenerAnswersForIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			front := newListenerLog(t, tc.listener(t))
+			front := apitest.NewListenerLog(t, tc.listener(t))
 			release := front.Hold(t)
-			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: front.url, Relay: true, EnvoyTimeout: apitest.PastAnyRun})
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: front.Url, Relay: true, EnvoyTimeout: apitest.PastAnyRun})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A mention on its way", "before")
 			target := "session:" + tc.session
 			comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 				"body": "Over to dispatch://agent/" + tc.session + ".", "mentions": []map[string]any{{"target": target}},
 			}))
-			lookup := listenerLookupPath(target)
-			testwait.Until(t, "the mention's lookup to reach the listener", func() ([]listenerRequest, bool) {
+			lookup := apitest.ListenerLookupPath(target)
+			testwait.Until(t, "the mention's lookup to reach the listener", func() ([]apitest.ListenerRequest, bool) {
 				requests := front.Since(0)
-				return requests, slices.ContainsFunc(requests, func(request listenerRequest) bool { return request.path == lookup })
+				return requests, slices.ContainsFunc(requests, func(request apitest.ListenerRequest) bool { return request.Path == lookup })
 			})
 
 			if row := apitest.CommentAttemptRow(t, database, comment.ID, target, 1); row != "pending///" {

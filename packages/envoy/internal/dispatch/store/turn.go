@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -603,6 +602,7 @@ func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant
 }
 
 func (w *turnWriter) standAt(ctx context.Context, tx *turnTx, wants []turnWant) error {
+	w.queue.noteStandsAt(w.turn, wants)
 	busy, err := w.standFor(ctx, tx.Tx, wants)
 	if err == nil {
 		return nil
@@ -711,130 +711,7 @@ func byMode(wants []turnWant) (alone, shared []turnLock) {
 	return alone, shared
 }
 
-// LockAdvisory takes lock for tx's transaction. It waits as ExecLockWait does, and only tries while
-// BeginInTurn opens the transaction.
-func LockAdvisory(ctx context.Context, tx pgx.Tx, lock AdvisoryLock) error {
-	return lockAdvisories(ctx, tx, []turnLock{{advisory: lock}}, turnExclusive, false)
-}
-
-// LockAdvisoryShared takes lock as LockAdvisory does, and stands beside each other write that shares it.
-func LockAdvisoryShared(ctx context.Context, tx pgx.Tx, lock AdvisoryLock) error {
-	return lockAdvisories(ctx, tx, []turnLock{{advisory: lock}}, turnShared, false)
-}
-
-// LockAdvisories takes the lock of each of args under one key, as LockAdvisory takes one. Those that
-// it waits for, it takes in the order of their keys.
-func LockAdvisories(ctx context.Context, tx pgx.Tx, key string, args []string) error {
-	return lockAdvisories(ctx, tx, advisoriesOf(AdvisoryLock{Key: key}, args), turnExclusive, true)
-}
-
-// LockAdvisoriesAndRead takes the locks as LockAdvisories does and then scans the one row of read into
-// dest. While BeginInTurn opens the transaction, both go in one round trip.
-func LockAdvisoriesAndRead(ctx context.Context, tx pgx.Tx, key string, args []string, read string, readArgs []any, dest ...any) error {
-	locks := advisoriesOf(AdvisoryLock{Key: key}, args)
-	if turn := openingTurn(tx); turn != nil && len(locks) != 0 {
-		return turn.take(ctx, tx, locks, turnExclusive, true, &guardedRead{sql: read, args: readArgs, dest: dest})
-	}
-	if err := lockAdvisories(ctx, tx, locks, turnExclusive, true); err != nil {
-		return err
-	}
-	return tx.QueryRow(ctx, read, readArgs...).Scan(dest...)
-}
-
-// LockAdvisoriesShared takes the locks as LockAdvisories does, and stands beside each other write that
-// shares them.
-func LockAdvisoriesShared(ctx context.Context, tx pgx.Tx, key string, args []string) error {
-	return lockAdvisories(ctx, tx, advisoriesOf(AdvisoryLock{Key: key}, args), turnShared, true)
-}
-
-func advisoriesOf(lock AdvisoryLock, args []string) []turnLock {
-	locks := make([]turnLock, len(args))
-	for index, arg := range args {
-		lock.Arg = arg
-		locks[index] = turnLock{advisory: lock}
-	}
-	return locks
-}
-
-func lockAdvisories(ctx context.Context, tx pgx.Tx, locks []turnLock, mode turnMode, listed bool) error {
-	if len(locks) == 0 {
-		return nil
-	}
-	if turn := openingTurn(tx); turn != nil {
-		return turn.take(ctx, tx, locks, mode, listed, nil)
-	}
-	statement, args := turnStatement(locks, mode)
-	return ExecLockWait(ctx, tx, statement, args...)
-}
-
-// LockRows runs sql, a statement that ends with the clause of its row lock (for update, for share),
-// and answers its command tag. It waits as ExecLockWaitTag does. While BeginInTurn opens the
-// transaction it only tries, so a row that another transaction has ends the opening, which runs again
-// some milliseconds later.
-func LockRows(ctx context.Context, tx pgx.Tx, sql string, args ...any) (pgconn.CommandTag, error) {
-	turn := openingTurn(tx)
-	if turn == nil {
-		return ExecLockWaitTag(ctx, tx, sql, args...)
-	}
-	var tag pgconn.CommandTag
-	err := turn.tryRows(func() (err error) {
-		tag, err = tx.Exec(ctx, sql+onlyTried, args...)
-		return err
-	})
-	return tag, err
-}
-
-// ReadLockedRows is LockRows for a statement that reads the rows it locks. It calls read for each.
-func ReadLockedRows(ctx context.Context, tx pgx.Tx, read func(pgx.CollectableRow) error, sql string, args ...any) error {
-	collect := func(rows pgx.Rows) error {
-		_, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) { return struct{}{}, read(row) })
-		return err
-	}
-	if turn := openingTurn(tx); turn != nil {
-		batch := &pgx.Batch{}
-		batch.Queue(sql+onlyTried, args...).Query(collect)
-		return turn.tryRows(func() error { return tx.SendBatch(ctx, batch).Close() })
-	}
-	batch := &LockBatch{}
-	QueueLockWait(batch, "", sql, args...).Query(collect)
-	return SendBatch(ctx, tx, batch)
-}
-
-const onlyTried = " nowait"
-
-func (t *turnTx) tryRows(try func() error) error {
-	if t.busy {
-		return errTurnBusy
-	}
-	err := try()
-	if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.busy, t.elsewhere = true, turnLock{rows: true}
-		t.writer.queue.noteFound(t.writer.turn, t.elsewhere)
-		return errTurnBusy
-	}
-	if err == nil {
-		t.writer.noteHeld()
-	}
-	return err
-}
-
-// LockRow is LockRows for one row that sql reads into dest, for duty.CheckFence: this package
-// imports duty, which finds the method on its transaction.
-func (t *turnTx) LockRow(ctx context.Context, sql string, args []any, dest ...any) error {
-	return t.lockRow(ctx, t.Tx, sql, args, dest)
-}
-
-// LockRow is the method of the transaction that s is a savepoint of.
-func (s *turnSavepoint) LockRow(ctx context.Context, sql string, args []any, dest ...any) error {
-	return s.root.lockRow(ctx, s.Tx, sql, args, dest)
-}
-
-func (t *turnTx) lockRow(ctx context.Context, tx pgx.Tx, sql string, args, dest []any) error {
-	if !t.opening {
-		return tx.QueryRow(ctx, sql, args...).Scan(dest...)
-	}
-	return t.tryRows(func() error { return tx.QueryRow(ctx, sql+onlyTried, args...).Scan(dest...) })
-}
+//carry:part turn_locks.go
 
 type turnTx struct {
 	pgx.Tx
@@ -980,19 +857,17 @@ func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mod
 	}
 	results := q.SendBatch(ctx, batch)
 	rows, err := results.Query()
-	var held []string
+	var answered []string
 	if err == nil {
-		held, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		answered, err = pgx.CollectRows(rows, pgx.RowTo[string])
 	}
 	if err != nil {
 		_ = results.Close()
 		return fmt.Errorf("try %s: %w", locks[0].name(), err)
 	}
-	if missing := slices.DeleteFunc(slices.Clone(locks), func(lock turnLock) bool {
-		return slices.Contains(held, lock.tryAnswer())
-	}); len(missing) > 0 {
-		t.busy, t.elsewhere = true, missing[0]
-		t.writer.queue.noteFound(t.writer.turn, missing...)
+	if busy := foundBusy(locks, mode, answered); len(busy) > 0 {
+		t.busy, t.elsewhere = true, busy[0]
+		t.writer.queue.noteFound(t.writer.turn, busy...)
 		_ = results.Close()
 		return errTurnBusy
 	}

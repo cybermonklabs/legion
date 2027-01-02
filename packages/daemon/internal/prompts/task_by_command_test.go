@@ -32,7 +32,7 @@ func TestTheTextOfEachRoleForATaskByCommandNamesNoLegionOperation(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		paths := map[string]string{"the Claude Code part": composer.Part("claude-mechanics.md")}
+		paths := map[string]string{"the Claude Code part": composer.Part("claude-mechanics.md"), "the Codex part": composer.Part("codex-mechanics.md")}
 		for _, role := range rolesByCommand {
 			composed, err := composer.Compose(role, false)
 			if err != nil {
@@ -73,11 +73,14 @@ func TestTheTextOfEachRoleForATaskByCommandNamesNoLegionOperation(t *testing.T) 
 		if len(named(today[name])) == 0 {
 			t.Errorf("today's %s holds none of %q, so this test could not see one", name, legionToolWords)
 		}
-		if name != "the Claude Code part" && !strings.Contains(text, "`dispatch task start`") {
+		if name != "the Claude Code part" && name != "the Codex part" && !strings.Contains(text, "`dispatch task start`") {
 			t.Errorf("%s for a task by command does not name `dispatch task start`", name)
 		}
 		if prefixed := pluginsName.FindString(text); prefixed != "" {
 			t.Errorf("%s for a task by command names a skill or a helper as %q, and the agent knows it by its name alone", name, prefixed)
+		}
+		if name == "the Codex part" && (strings.Contains(text, "envoy_") || !strings.Contains(text, "`envoy --help`")) {
+			t.Errorf("%s for a task by command names a tool of Envoy or not `envoy --help`, and Codex has only the command", name)
 		}
 		if name == "the Claude Code part" {
 			for _, words := range []string{"with the name of the skill alone", "select `fresh-reader`"} {
@@ -199,7 +202,7 @@ func TestATaskByCommandHasNoTextForATypeThatNoWorkerHas(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"claude-mechanics.md", "common.md", "architect+architect-child+architect-operations+pod+common.md",
+	want := []string{"claude-mechanics.md", "codex-mechanics.md", "common.md", "architect+architect-child+architect-operations+pod+common.md",
 		"architect+architect-root+architect-operations+pod+common.md", "architect-operations+pod+common.md", "checker+pod+common.md",
 		"common+controller-headless.md", "common+controller-interactive.md", "controller+common+controller-headless.md", "controller+common+controller-interactive.md",
 		"implementer+pod+common.md", "merger+pod+common.md", "planner+pod+common.md", "pod+common.md", "reviewer+pod+common.md", "tester+pod+common.md",
