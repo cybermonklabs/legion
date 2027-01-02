@@ -135,12 +135,13 @@ export function ArtifactHeader({
     [toolbar?.versions, artifact.versions]
   );
   const [versionsOpen, setVersionsOpen] = useState(false);
-  const { afterOptions, onScrollEnd, versions } = useVersionPages(
+  const { afterOptions, onScrollEnd, ...listed } = useVersionPages(
     artifact.id,
-    toolbar?.versionCount,
+    comparison === undefined ? toolbar?.versionCount : undefined,
     seed,
     versionsOpen
   );
+  const versions = comparison?.versions ?? listed.versions;
   const versionLabels = new Map(versions.map((item) => [String(item.number), versionLabel(item)]));
   const shown = version === undefined ? "" : String(version);
   const shownVersion = versionShown(versions, version);
@@ -256,6 +257,7 @@ export function ArtifactHeader({
             approvedVersion={toolbar?.approvedVersion}
             hasCurrent
             label="Version"
+            older={comparison.older}
             onOpenChange={setVersionsOpen}
             onPick={openVersion}
             open={versionsOpen}

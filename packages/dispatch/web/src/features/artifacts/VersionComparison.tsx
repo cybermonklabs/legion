@@ -4,6 +4,7 @@ import { versionsNewestFirst } from "../../api/artifact-version";
 import { useAddressNavigate, usePageAddress } from "../../lib/page-address";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { ComparedVersions, useComparedTexts } from "./ComparedVersions";
+import type { OlderVersions } from "./useVersionPages";
 import { VersionMenu } from "./VersionMenu";
 
 interface ComparedPair {
@@ -12,6 +13,7 @@ interface ComparedPair {
 }
 
 export interface Comparison {
+  readonly older: OlderVersions | undefined;
   readonly pair: ComparedPair | undefined;
   readonly pick: (picked: Partial<ComparedPair>) => void;
   readonly toggle: () => void;
@@ -22,7 +24,7 @@ export interface Comparison {
 export function useComparison(
   artifact: Artifact | undefined,
   version: number | undefined,
-  versions: readonly Version[] = versionsNewestFirst(artifact?.versions ?? null)
+  older?: OlderVersions
 ): Comparison {
   const { hash, pathname, search } = usePageAddress();
   const navigate = useAddressNavigate();
@@ -36,9 +38,11 @@ export function useComparison(
   const { pair } = held;
   const isDoc = artifact?.kind === "doc";
   const shown = useComparedTexts(artifact?.id ?? "", pair?.from, pair?.to ?? "current", false);
+  const versions = versionsNewestFirst(artifact?.versions ?? null);
   const newest = versions[0]?.number;
   const shownOlder = versions.find(({ number }) => number === version && number !== newest);
   return {
+    older,
     pair,
     pick: (picked) => {
       if (pair !== undefined) setHeld({ address, pair: { ...pair, ...picked } });
@@ -71,6 +75,7 @@ function ComparedVersion({
   hasCurrent,
   label,
   name,
+  older,
   onPick,
   value,
   versions,
@@ -78,6 +83,7 @@ function ComparedVersion({
   readonly hasCurrent: boolean;
   readonly label: "From" | "To";
   readonly name: string;
+  readonly older: OlderVersions | undefined;
   readonly onPick: (version: number | undefined) => void;
   readonly value: number | undefined;
   readonly versions: readonly Version[];
@@ -90,6 +96,7 @@ function ComparedVersion({
         <VersionMenu
           hasCurrent={hasCurrent}
           label={`Compare ${name} ${label.toLowerCase()}`}
+          older={older}
           onOpenChange={setOpen}
           onPick={onPick}
           open={open}
@@ -103,11 +110,13 @@ function ComparedVersion({
 
 export function VersionComparison({
   artifact,
+  older,
   pair: { from, to },
   pick,
   versions,
 }: {
   readonly artifact: Artifact;
+  readonly older: OlderVersions | undefined;
   readonly pair: ComparedPair;
   readonly pick: Comparison["pick"];
   readonly versions: readonly Version[];
@@ -119,6 +128,7 @@ export function VersionComparison({
           hasCurrent={false}
           label="From"
           name={artifact.name}
+          older={older}
           onPick={(picked) => pick({ from: picked })}
           value={from}
           versions={versions}
@@ -127,6 +137,7 @@ export function VersionComparison({
           hasCurrent={artifact.kind === "doc"}
           label="To"
           name={artifact.name}
+          older={older}
           onPick={(picked) => pick({ to: picked })}
           value={to}
           versions={versions}
