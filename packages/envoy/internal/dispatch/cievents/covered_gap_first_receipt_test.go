@@ -14,8 +14,13 @@ import (
 // success. Main keeps the gap and marks the success status_before_lane_gap, and so does the covered-gap
 // rule while such a receipt can stand for a copy of the range: a status receipt of the range's copy
 // stream epoch, unanswered, of a delivery that no applied copy covers, whose lower bound is at or below
-// the range's last copy, stored no more than 11 minutes before the range's earliest copy. The receipt
-// is stored once directly and once through the receipt intake, as the listener stores it.
+// the range's last copy, whose latest first receipt was stored no more than 11 minutes before the
+// range's earliest copy. The receipt is stored directly, then through the receipt intake as the
+// listener stores it: a first attempt whose copy publish failed 20 minutes before the range's earliest
+// copy, then a redelivery whose copy the broker accepted and lost in the range. The row keeps the first
+// attempt's lower bound and takes the redelivery's publish as its received_at. The receipt of an accepted
+// copy published before the redelivery's first receipt and applied after it gives the row its exact
+// copy and its own publish, the time of the row's first applied exact receipt.
 // Controls (the gap clears): no receipt; a receipt of another copy stream epoch; one whose lower bound
 // is past the range; one stored 12 minutes before the range's earliest copy; one answered; one whose
 // delivery's copy applied (a redelivery's); a check run's first receipt; a status receipt whose copy
@@ -23,8 +28,9 @@ import (
 // Mutants: the guard left out (the first receipt leaves the success served; fails); the lower bound
 // not compared (the receipt past the range keeps the gap; fails); the time bound not compared (the
 // early receipt keeps the gap; fails); the applied delivery not read (fails); the guard on every kind
-// (the check run's first receipt keeps the gap; fails); no ci_receipt_debts_first_only (the rule reads
-// no index; fails).
+// (the check run's first receipt keeps the gap; fails); a redelivery's first receipt leaves received_at
+// at the first attempt's (the redelivery's lost copy leaves the success served; fails); no
+// ci_receipt_debts_first_only (the rule reads no index; fails).
 func TestALostStatusCopyWithOnlyItsFirstReceiptKeepsTheLaneGap(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
@@ -92,9 +98,25 @@ func TestALostStatusCopyWithOnlyItsFirstReceiptKeepsTheLaneGap(t *testing.T) {
 	}
 
 	registry := NewRegistry()
-	applyReceipts(t, pool, registry, statusReceiptRaw(t, "lost-failure", testEpoch, 6, 1, stamp(20), 102, false))
+	first := statusReceiptRaw(t, "lost-failure", testEpoch, 3, 1, stamp(20), 102, false)
+	first.PublishedAt = earliest.Add(-20 * time.Minute)
+	applyReceipts(t, pool, registry, first)
+	if marked() {
+		t.Errorf("control: with the first attempt's first receipt alone, stored 20 minutes before the range's earliest copy, ci/x is marked")
+	}
+	redelivered := statusReceiptRaw(t, "lost-failure", testEpoch, 6, 2, stamp(20), 102, false)
+	redelivered.PublishedAt = at(150)
+	applyReceipts(t, pool, registry, redelivered)
+	var raw int64
+	var received time.Time
+	if err := pool.QueryRow(ctx, `select raw_seq, received_at from ci_receipt_debts where delivery_guid = 'lost-failure'`).Scan(&raw, &received); err != nil {
+		t.Fatal(err)
+	}
+	if raw != 3 || !received.Equal(at(150)) {
+		t.Errorf("after the redelivery's first receipt the row holds lower bound %d received at %s; want 3 at %s", raw, received, at(150))
+	}
 	if !marked() {
-		t.Errorf("with the failing status's first receipt from the intake, ci/x is not marked %s; main keeps the gap", GapStatusBeforeLaneGap)
+		t.Errorf("with the redelivery's first receipt of the failing status from the intake, ci/x is not marked %s; main keeps the gap", GapStatusBeforeLaneGap)
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -117,7 +139,17 @@ func TestALostStatusCopyWithOnlyItsFirstReceiptKeepsTheLaneGap(t *testing.T) {
 	if end == nil || scans == 0 {
 		t.Errorf("the lane gap's end is %v after %d scans of ci_receipt_debts_first_only; want the gap's end, read through the index", end, scans)
 	}
-	applyReceipts(t, pool, registry, statusReceiptRaw(t, "lost-failure", testEpoch, 6, 2, stamp(20), 102, true))
+	accepted := statusReceiptRaw(t, "lost-failure", testEpoch, 6, 3, stamp(20), 102, true)
+	accepted.PublishedAt = at(120)
+	applyReceipts(t, pool, registry, accepted)
+	var exact int64
+	if err := pool.QueryRow(ctx, `select raw_seq, received_at from ci_receipt_debts where delivery_guid = 'lost-failure'`).Scan(&exact, &received); err != nil {
+		t.Fatal(err)
+	}
+	if exact != 6 || !received.Equal(at(120)) {
+		t.Errorf("after the accepted copy's receipt, published before the redelivery's first receipt, the row holds copy %d received at %s; want 6 at %s",
+			exact, received, at(120))
+	}
 	head := readHead(t, pool, testRepo, sha)
 	if gap, ok := head.Touched("ci/x"); !ok || gap.Reason != GapCICopyNotApplied {
 		t.Errorf("control: with the failing status's copy accepted, ci/x reads %+v, %t; want %s", gap, ok, GapCICopyNotApplied)
