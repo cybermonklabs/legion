@@ -237,6 +237,7 @@ export class ViewportAnchor extends Component<
       id: this.idOf(row),
       inner,
       offset: whereTheReaderIs(scroller),
+      owed: 0,
       top: row.getBoundingClientRect().top,
     };
   }
@@ -447,9 +448,14 @@ export class ViewportAnchor extends Component<
     if (!holds) {
       const scrolled = offset - held.offset;
       if (drift !== 0) {
+        if (drift === -scrolled) return;
+        if (Math.abs(drift) < 1) {
+          this.rebaseHeld();
+          return;
+        }
         const left = keptAt - scrolled;
         const box = scroller?.getBoundingClientRect() ?? this.view();
-        if (drift === -scrolled || !overlaps({ bottom: left + own.height, top: left }, box)) return;
+        if (!overlaps({ bottom: left + own.height, top: left }, box)) return;
         drift += scrolled;
         if (inner !== null) inner.top -= scrolled;
       }
@@ -457,12 +463,16 @@ export class ViewportAnchor extends Component<
     }
     held.top = at.top - drift;
     if (drift === 0) return;
-    this.moveBy(drift);
+    const due = drift + held.owed;
+    this.moveBy(due);
     this.restampHeld(held.id, held.top, held.top);
-    const short = drift - (whereTheReaderIs(scroller) - offset);
-    if (short === 0 || this.owns === null) return;
-    held.top += short;
-    if (inner !== null) inner.top += short;
+    if (this.owns === null) return;
+    const short = due - (whereTheReaderIs(scroller) - offset);
+    const moved = short - held.owed;
+    held.owed = Math.abs(short) < 1 ? short : 0;
+    if (moved === 0) return;
+    held.top += moved;
+    if (inner !== null) inner.top += moved;
     if (
       !overlaps(element.getBoundingClientRect(), scroller?.getBoundingClientRect() ?? this.view())
     ) {

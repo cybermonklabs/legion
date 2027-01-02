@@ -719,7 +719,7 @@ func testReturnFailedReview(t *testing.T) {
 
 	nextPull := r.correctPull(pull, 1)
 	corrected := r.workReport(fix, nextPull, "Correct the missing widget case", false)
-	freshTester, freshReviewer := r.nextWorkerDelivery(tester), r.nextWorkerDelivery(reviewer)
+	freshTester, freshReviewer := r.nextWorkerDelivery(tester), r.restartedWorker(r.home, reviewer, nextPull.head)
 	r.observeStart("test", freshTester.start)
 	r.observeStart("review", freshReviewer.start)
 	r.requireChecker(freshTester, corrected, nextPull)
@@ -993,7 +993,7 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 	}
 	r.assertSingleWorkerReport("workspace-receipt-"+changed.ID, changed)
 	r.assertSingleWorkerReport("workspace-receipt-"+unchanged.ID, unchanged)
-	checker := r.nextWorkerDelivery(reviewer)
+	checker := r.restartedWorker(r.home, reviewer, nextPull.head)
 	r.observeStart("review-a", checker.start)
 	r.requireChecker(checker, changed, nextPull)
 	currentReview := report.Facts{Summary: "Review the replacement's reported revision", Verdict: "pass", Commit: nextPull.head, Body: `{}`}
@@ -1128,7 +1128,7 @@ func testReturnSixRounds(t *testing.T) {
 			tester = r.start("test", claim.RoleTester)
 			reviewer = r.start("review", claim.RoleReviewer)
 		} else {
-			tester, reviewer = r.nextWorkerDelivery(tester), r.nextWorkerDelivery(reviewer)
+			tester, reviewer = r.nextWorkerDelivery(tester), r.restartedWorker(r.home, reviewer, pull.head)
 			r.observeStart("test", tester.start)
 			r.observeStart("review", reviewer.start)
 		}

@@ -71,23 +71,23 @@ var informedByKinds = []string{graphstore.KindAsk, graphstore.KindComment, graph
 var informedBySQL = `
 	select key.kind, key.id
 	from unnest($1::text[], $2::text[]) with ordinality as key(kind, id, position)
-	where not exists (
-		select 1 from graph_nodes n
-		where n.kind = key.kind and n.id = key.id and n.state <> '` + graphstore.StateGone + `'
-		  and ` + refs.VisibleRow("n", "$4") + `
-		  and case key.kind
-			when '` + graphstore.KindAsk + `' then exists (
-				select 1 from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where a.id = key.id::uuid and a.issue_key = $3)
-			when '` + graphstore.KindComment + `' then exists (
-				select 1 from comments c where c.id = key.id::uuid and c.issue_key = $3 and c.deleted_at is null)
-			when '` + graphstore.KindMessage + `' then exists (
-				select 1 from messages m where m.id = key.id::uuid and m.issue_key = $3 and m.deleted_at is null)
-			else coalesce((
-				select p.asserted from graph_tuples p
-				where p.from_kind = n.kind and p.from_id = n.id and p.kind = '` + graphstore.TuplePartOf + `'
-				  and p.to_kind = '` + graphstore.KindIssue + `' and p.to_id = $3
-				order by p.seq desc limit 1), false)
-		  end)
+	where not case key.kind
+		when '` + graphstore.KindComment + `' then ` + refs.VisibleKind(graphstore.KindComment, "key.id", "$4") + ` and exists (
+			select 1 from comments c where c.id = key.id::uuid and c.issue_key = $3 and c.deleted_at is null)
+		else exists (
+			select 1 from graph_nodes n
+			where n.kind = key.kind and n.id = key.id and n.state <> '` + graphstore.StateGone + `'
+			  and ` + refs.VisibleRow("n", "$4") + `
+			  and case key.kind
+				when '` + graphstore.KindAsk + `' then exists (
+					select 1 from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where a.id = key.id::uuid and a.issue_key = $3)
+				else coalesce((
+					select p.asserted from graph_tuples p
+					where p.from_kind = n.kind and p.from_id = n.id and p.kind = '` + graphstore.TuplePartOf + `'
+					  and p.to_kind = '` + graphstore.KindIssue + `' and p.to_id = $3
+					order by p.seq desc limit 1), false)
+			  end)
+	end
 	order by key.position
 	limit 1`
 
@@ -100,7 +100,7 @@ func (b *batch) informedByAddress(source nodeKey) string {
 
 func (b *batch) unreadable(address string) error {
 	return refuse(apicode.InformedByUnreadable,
-		"informed_by names %s, which is no ask, comment, message or constraint of issue %s that this writer reads", address, b.issue)
+		"informed_by names %s, which is no ask, comment or constraint of issue %s that this writer reads", address, b.issue)
 }
 
 func (b *batch) informedBy(ctx context.Context, key nodeKey, addresses []string) ([]nodeKey, error) {
@@ -116,12 +116,12 @@ func (b *batch) informedBy(ctx context.Context, key nodeKey, addresses []string)
 		id, err := uuid.Parse(ref.ID)
 		if !ok || err != nil || ref.Block != "" || ref.Document != "" || !slices.Contains(informedByKinds, ref.Kind) {
 			return nil, refuse(apicode.NodeOperationInput,
-				"informed_by names %q, which is no address of an ask, a comment, a message or a constraint", address)
+				"informed_by names %q, which is no address of an ask, a comment or a constraint", address)
 		}
 		if ref.Kind != graphstore.KindConstraint && ref.IssueKey != b.issue {
 			return nil, b.unreadable(address)
 		}
-		if source := (nodeKey{kind: ref.Kind, id: id.String()}); !slices.Contains(sources, source) {
+		if source := (nodeKey{kind: graphstore.PostKind(ref.Kind), id: id.String()}); !slices.Contains(sources, source) {
 			sources = append(sources, source)
 		}
 	}
@@ -157,7 +157,7 @@ func (b *batch) informedByChanges(ctx context.Context, key nodeKey, addresses []
 	var changes []graphstore.Tuple
 	var kept []nodeKey
 	for _, was := range held {
-		if source := (nodeKey{kind: was.ToKind, id: was.ToID}); slices.Contains(wanted, source) {
+		if source := (nodeKey{kind: graphstore.PostKind(was.ToKind), id: was.ToID}); slices.Contains(wanted, source) {
 			kept = append(kept, source)
 			continue
 		}
