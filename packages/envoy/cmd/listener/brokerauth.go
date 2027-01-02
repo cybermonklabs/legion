@@ -343,11 +343,7 @@ func sameCheckWaitBrokerCaller(current, admitted ciphertoken.Caller) bool {
 	}
 	current.Projects, admitted.Projects = nil, nil
 	current.Consented, admitted.Consented = nil, nil
-	for _, caller := range []*ciphertoken.Caller{&current, &admitted} {
-		caller.NotHeldUntil, caller.ProjectsCheckedAt = time.Time{}, 0
-		caller.StoredPath, caller.StoredPathPlace, caller.OnlyPath = "", nil, ""
-		caller.PathProblem, caller.PathInstall, caller.ListDiffers = "", "", ""
-	}
+	current.NotHeldUntil, admitted.NotHeldUntil = time.Time{}, time.Time{}
 	return reflect.DeepEqual(current, admitted)
 }
 

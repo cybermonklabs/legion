@@ -56,15 +56,11 @@ func eventWaitHandler(d *listenerDeps, waits, ciCopyWaits *checkWaitLimits, logg
 		}
 		projects, edge := heldProjects(r)
 		access := waitAccess{projects: projects, edge: edge, repositories: d.repositories}
-		slot := &openWait{client: d.client, limits: waits, body: "an event wait takes no request body", gone: checkWaitConsumerGone}
-		if _, ok := ciCopyFilter(wait.Subject); ok {
-			slot.limits, slot.gone = ciCopyWaits, ciCopyWaitConsumerGone
-		}
-		eventWaitRoute.serve(w, r, d, logger, wait.Timeout, wait.Deadline, slot, func(ctx context.Context) ([]byte, func(), error) {
+		eventWaitRoute.serve(w, r, d, logger, wait.Timeout, wait.Deadline, nil, func(ctx context.Context) ([]byte, func(), error) {
 			if err := access.checkSubject(ctx, wait.Subject); err != nil {
 				return nil, nil, err
 			}
-			return waitForEvent(ctx, d.client, wait, slot.keep, func(subject string, data []byte) (bool, error) {
+			return waitForEvent(ctx, d.client, wait, nil, func(subject string, data []byte) (bool, error) {
 				if shown, err := access.shows(ctx, subject, data); err != nil || !shown {
 					return shown, err
 				}
