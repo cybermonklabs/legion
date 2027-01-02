@@ -111,6 +111,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND", "2097152")
 		},
+		"DISPATCH_SEARCH_PAGES_WARM_BYTES": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_SEARCH_PAGES_WARM_BYTES", "107374182400")
+		},
 		"DISPATCH_MEANING_GRAPH_BUILD_CPUS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_GRAPH_BUILD_CPUS", "4")
 		},
@@ -121,7 +124,7 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_PREWARM_SESSIONS", "2")
 		},
 		meaningSlotsSetting: func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(nil), meaningSlotsSetting, "8")
+			startsThenRefusesThePlus(t, signInEnvironment(nil), meaningSlotsSetting, "7")
 		},
 		"DISPATCH_TEXT_FILL_PAUSE_BACKENDS": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_TEXT_FILL_PAUSE_BACKENDS", "2")
@@ -131,6 +134,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		},
 		"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(azureGroup(rewriteDefineModel, nil)), rewriteDefineModel+"TOKENS_PER_MINUTE", "60000")
+		},
+		"DISPATCH_ASK_COMPARE_MODEL_TOKENS_PER_MINUTE": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(anthropicGroup(askCompareModel, nil)), askCompareModel+"TOKENS_PER_MINUTE", "40000")
 		},
 		"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(anthropicGroup(commandBarModel, nil)), commandBarModel+"TOKENS_PER_MINUTE", "40000")

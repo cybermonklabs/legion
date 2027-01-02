@@ -5,12 +5,12 @@
 # must fail: TestTheLogLacksTheNewestList
 --- a/packages/envoy/internal/catchup/lists/write.go
 +++ b/packages/envoy/internal/catchup/lists/write.go
-@@ -222,7 +222,7 @@
+@@ -230,7 +230,7 @@
  		since = max(since, *w.TakenUp)
  	}
- 	send := mailrules.BeforeListSend(mailrules.ListSendFacts{
+ 	return mailrules.BeforeListSend(mailrules.ListSendFacts{
 -		Write: *attempt, LogID: r.Log.Name, LogLast: r.Log.Info.State.LastSeq, Finished: r.inLog(), Before: r.before,
 +		Write: *attempt, LogID: r.Log.Name, LogLast: max(r.Log.Info.State.LastSeq, w.Above), Finished: r.inLog(), Before: r.before,
  		Fanout: r.fanout, Row: r.row, Base: r.Base, Above: r.markAbove(),
  		Now: c.now, Since: since, Takeover: takeover, Lost: Why(w.Why) == Lost, GapNoted: w.Noted,
- 	})
+ 	}), nil

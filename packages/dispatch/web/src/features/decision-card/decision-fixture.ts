@@ -1,4 +1,4 @@
-import type { Decision, DecisionEntry } from "@legion/contracts";
+import type { Decision, DecisionEntry } from "../../api/types";
 
 export const KEY = "CORE-1";
 

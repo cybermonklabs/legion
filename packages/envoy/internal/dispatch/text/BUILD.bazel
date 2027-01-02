@@ -8,6 +8,7 @@ go_library(
         "anchored_diff.go",
         "bytes.go",
         "code.go",
+        "code_spans.go",
         "dashboard_pages.go",
         "diff.go",
         "digit_byte.go",
@@ -21,6 +22,9 @@ go_library(
         "party_escape.go",
         "reference_images.go",
         "refs.go",
+        "refs_address.go",
+        "refs_extract.go",
+        "refs_page.go",
         "storable_text.go",
         "table_rows.go",
         "testhooks.go",
@@ -32,11 +36,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/text",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/weborigin",
         "@com_github_pmezard_go_difflib//difflib",
-        "@org_golang_x_text//encoding/unicode",
     ],
 )
 
@@ -63,6 +65,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/text/text_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/go-unicode-isspace.json",  # keep
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
     ],
     embed = [":text"],
     deps = [

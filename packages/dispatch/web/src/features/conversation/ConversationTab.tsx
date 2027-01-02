@@ -1,4 +1,3 @@
-import type { UserState } from "@legion/contracts";
 import { Button, type Segment } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -12,11 +11,13 @@ import {
   useRef,
   useState,
 } from "react";
+
 import { api, issueStateRequest } from "../../api/client";
 import { continuingRead } from "../../api/continued-read";
 import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import type { UserState } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
 import { JumpToLatest } from "../../components/JumpToLatest";
 import { SegmentedControl } from "../../components/SegmentedControl";
@@ -32,6 +33,7 @@ import {
   borderDefault,
   card,
   dangerText,
+  dockedRoom,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { placeInView, whatScrolls } from "../doc/readers-place";
@@ -320,15 +322,14 @@ export const ConversationTab = memo(function ConversationTab({
         <DraftOffer
           body={phone.parked.body}
           drop={{ label: "Discard my draft", press: phone.dropParked }}
-          lead={
-            <GoneReply
-              actor={phone.replyTo.actor}
-              deleted={parkedFor === "deleted"}
-              parentKind={phone.replyTo.parentKind}
-            />
-          }
           replacement={phone.parked.replacement}
-        />
+        >
+          <GoneReply
+            actor={phone.replyTo.actor}
+            deleted={parkedFor === "deleted"}
+            parentKind={phone.replyTo.parentKind}
+          />
+        </DraftOffer>
       );
   }
   const newestShown = loading ? undefined : shown.at(0);
@@ -526,8 +527,7 @@ export const ConversationTab = memo(function ConversationTab({
       ) : (
         <ViewportAnchor
           as="section"
-          // biome-ignore lint/plugin/literal-style: room for the composer and the button that stay over the end of the list
-          className="flex min-h-[60dvh] flex-col gap-3 pb-56 sm:pb-16 xl:pb-0"
+          className={`flex min-h-[calc(60dvh-var(--docked-room))] flex-col gap-3 ${dockedRoom}`}
           enabled={() => visible && phoneThread === undefined && !follow.pinnedToTop()}
           item="data-turn"
           label="Conversation"

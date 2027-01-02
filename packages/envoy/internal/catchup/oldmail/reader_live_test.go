@@ -222,8 +222,12 @@ func TestAConsumerThatIsNotThereIsSaidUntilItIsDeclared(t *testing.T) {
 	require.Empty(t, run.Entries)
 	_, err = r.Entries(testnats.Context(t), stores.Identity{Name: mailNow}, []chains.Wanted{{Session: reader, Seq: 1}})
 	require.ErrorIs(t, err, errNoAnswer)
+	silent, known := r.ConsumerSilent(testnats.Context(t))
+	require.Equal(t, []bool{true, true}, []bool{silent, known})
 	h.declares()
 	r.gets(reader, mail)
+	silent, known = r.ConsumerSilent(testnats.Context(t))
+	require.Equal(t, []bool{false, true}, []bool{silent, known})
 }
 
 func TestAReadAfterABadSecondAsksForTheLeaderAgain(t *testing.T) {

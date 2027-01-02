@@ -60,7 +60,7 @@ var claudeTurn = []string{
 }
 
 const claudeShown = `
-user (message d1)
+user (message d1) (user ana@example.com)
   text: List the files.
 assistant
   reasoning: I should look.
@@ -85,7 +85,7 @@ var codexTurn = []string{
 }
 
 const codexShown = `
-user (message d1)
+user (message d1) (user ana@example.com)
   text: Run it.
 assistant
   reasoning: Plan.
@@ -110,7 +110,7 @@ var ompTurn = []string{
 }
 
 const ompShown = `
-user (message d1)
+user (message d1) (user ana@example.com)
   text: Read both.
 assistant
   reasoning: Two reads.
@@ -183,7 +183,7 @@ func TestAMessageDuringAReplyLeavesTheReplyWhole(t *testing.T) {
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
 assistant
   text: One two.
-user (message d2)
+user (message d2) (user ana@example.com)
   text: Be short.
 assistant (streaming)
   text: Yes.`)
@@ -199,15 +199,13 @@ func TestWhoWroteAMessage(t *testing.T) {
 		`{"sessionUpdate":"user_message_chunk","messageId":"x3","content":{"type":"text","text":"Typed."}}`,
 	)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
-user (message d0)
+user (message d0) (user ana@example.com)
   text: Loaded.
-user (event)
-  text: Legion:
+user (message x1) (system Legion)
   text: Do the task.
-user (from 7d1c)
-  text: Envoy message from 7d1c:
+user (message x2) (session 7d1c)
   text: Are you done?
-user
+user (system Unknown writer)
   text: Typed.`)
 }
 
@@ -235,7 +233,7 @@ func TestAStopEndsTheCallThatCameBeforeTheStartOfItsTurn(t *testing.T) {
 		turnEnded("t2", "cancelled"),
 	)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
-user (message d1)
+user (message d1) (user ana@example.com)
   text: Watch the build.
 assistant
   monitor { "job": "build" } "the build"
@@ -408,7 +406,7 @@ func TestPictures(t *testing.T) {
 	)
 	source := newSource(t, l, agentstream.NewMemory())
 	shown := newScreen(t).apply(watch(t, source).replay().Frames)
-	shown.want("user (message d1)\n  text: Look:\n  picture image/png 560000\nassistant (streaming)\n  text: I see it.")
+	shown.want("user (message d1) (user ana@example.com)\n  text: Look:\n  picture image/png 560000\nassistant (streaming)\n  text: I see it.")
 	var cursor string
 	for _, row := range shown.rows {
 		for _, image := range row.Message.Images {
@@ -593,7 +591,7 @@ func TestACommandThatNeverStopsPrinting(t *testing.T) {
 	source := newSource(t, l, agentstream.NewMemory())
 	replay := watch(t, source).replay()
 	newScreen(t).apply(replay.Frames).want(`
-user (message d2)
+user (message d2) (user ana@example.com)
   text: Next
 assistant
   text: Answer`)
@@ -612,14 +610,77 @@ func TestAMessageThatTheAgentRefused(t *testing.T) {
 		turnEnded("t1", "end_turn"),
 		fmt.Sprintf(refused, "plan_mode"),
 		strings.Replace(fmt.Sprintf(refused, "odd"), `"d1"`, `"d2"`, 1),
+		strings.Replace(fmt.Sprintf(refused, "program_died"), `"d1"`, `"d3"`, 1),
 	)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
-user (message d1) (event)
-  text: Not sent, this agent has no plan mode:
+user (message d1) (user ana@example.com) (refused This agent has no plan mode.)
   text: /plan do this
-user (message d2) (event)
-  text: Not sent, odd:
+user (message d2) (user ana@example.com) (refused odd)
+  text: /plan do this
+user (message d3) (user ana@example.com) (refused The agent's program ended three times while it had this message. The conversation does not have it.)
   text: /plan do this`)
+}
+
+func TestAMessageThatAStopLeftUnread(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	state := func(id, name string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"_message_state","messageId":%q,"state":%q}`, id, name)
+	}
+	l.say(programSession, turnStarted("t1"), person("d1", "First."), person("d2", "Second."), said("m1", "Hm."),
+		turnEnded("t1", "cancelled"), state("d1", "waiting"), state("d2", "dropped"), state("d9", "waiting"))
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	page := newScreen(t).apply(v.replay().Frames)
+	page.want(`
+user (message d1) (user ana@example.com) (waiting)
+  text: First.
+user (message d2) (user ana@example.com) (dropped)
+  text: Second.
+assistant
+  text: Hm.`)
+
+	l.say(programSession, turnStarted("t2"), state("d1", "saved"), person("d2", "Second."), state("d2", "saved"))
+	want := `
+user (message d1) (user ana@example.com)
+  text: First.
+user (message d2) (user ana@example.com) (dropped)
+  text: Second.
+assistant
+  text: Hm.
+user (message d2) (user ana@example.com)
+  text: Second.`
+	v.waitFor("the messages went in", page, func() bool { return strings.TrimSpace(page.text()) == strings.TrimSpace(want) })
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(want)
+}
+
+func TestCorrectedWordsBelongToTheirMessage(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	corrected := "d1@2026-12-30T05:01:12.123456Z"
+	l.say(programSession, turnStarted("t1"), person("d1", "Stop at tne."), person(corrected, "Stop at ten."), turnEnded("t1", "cancelled"),
+		fmt.Sprintf(`{"sessionUpdate":"_message_state","messageId":%q,"state":"dropped"}`, corrected))
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+user (message d1) (user ana@example.com)
+  text: Stop at tne.
+user (message d1) (user ana@example.com) (dropped)
+  text: Stop at ten.`)
+}
+
+func TestAnEarlierPageShowsAStateThatCameAfterItsTurn(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	state := func(id, name string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"_message_state","messageId":%q,"state":%q}`, id, name)
+	}
+	l.say(programSession, turnStarted("t0"), person("d0", "Before."), turnEnded("t0", "end_turn"),
+		turnStarted("t1"), person("d1", "First."), person("d2", "Second."), person("d3", "Third."), turnEnded("t1", "cancelled"),
+		turnStarted("t2"), said("m1", "Now "), state("d1", "dropped"), state("d2", "dropped"), state("d3", "waiting"), said("m1", "more."),
+		person("d1", "First."), state("d1", "saved"), state("d3", "saved"), turnEnded("t2", "end_turn"))
+	for i := range 10 {
+		turn := fmt.Sprint("b", i)
+		l.say(programSession, turnStarted(turn), person("d"+turn, "And this."), turnEnded(turn, "end_turn"))
+	}
+	partsGiveTheWhole(t, l, 300)
 }
 
 func TestAToolResultInTheFormForAClientThatCanRewind(t *testing.T) {
@@ -748,7 +809,7 @@ func TestALineThatComesWhileAPageJoins(t *testing.T) {
 	joined := watch(t, newSource(t, l, agentstream.NewMemory()))
 	page := newScreen(t).apply(joined.replay().Frames)
 	joined.waitFor("the line that came meanwhile", page, func() bool { return strings.Contains(page.text(), "Meanwhile.") })
-	page.want("user (message d1)\n  text: Before.\nuser (message d2)\n  text: Meanwhile.")
+	page.want("user (message d1) (user ana@example.com)\n  text: Before.\nuser (message d2) (user ana@example.com)\n  text: Meanwhile.")
 
 	other := startLauncher(t)
 	other.say(programSession, person("d1", "Before."))
@@ -765,7 +826,7 @@ func TestALineThatComesWhileAPageJoins(t *testing.T) {
 	other.log, other.start, other.lines = "log-2", logStart+60_000, nil
 	other.mu.Unlock()
 	other.say(programSession, person("d3", "In the new lines."))
-	newScreen(t).apply(v.replay().Frames).want("user (message d3)\n  text: In the new lines.")
+	newScreen(t).apply(v.replay().Frames).want("user (message d3) (user ana@example.com)\n  text: In the new lines.")
 }
 
 func TestAConnectionThatIsLostMissesNothing(t *testing.T) {

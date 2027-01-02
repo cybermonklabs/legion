@@ -13,7 +13,7 @@ mb_put() {
 	local name=$1 file=$2 object answer generation digest token size
 	object=$MB_PREFIX$MB_JOB/$name
 	token=$(mb_token)
-	answer=$(curl -fsS --max-time 300 -X POST -H "Authorization: Bearer $token" \
+	answer=$(curl -fsS --max-time 300 -X POST -H @<(printf 'Authorization: Bearer %s' "$token") \
 		-H 'Content-Type: application/octet-stream' --data-binary "@$file" \
 		"https://storage.googleapis.com/upload/storage/v1/b/$MB_BUCKET/o?uploadType=media&ifGenerationMatch=0&name=$(jq -rn --arg o "$object" '$o|@uri')")
 	generation=$(jq -er --arg o "$object" 'select(.name == $o) | .generation' <<<"$answer")
@@ -25,15 +25,9 @@ mb_put() {
 
 mb_manifest() {
 	local manifest="$out/run-manifest.json"
-	if [[ -z ${PROOF_POD_NAME:-} || -z ${PROOF_POD_UID:-} || -z ${PROOF_JOB_UID:-} ]]; then
-		echo "merge-bot: the command has incomplete pod identity" >&2
-		exit 2
-	fi
 	jq -n --arg commit "$MB_COMMIT" --arg targets "$(cat "$out/targets.sha256")" --slurpfile objects "$out/objects.jsonl" \
-		--arg pod "$PROOF_POD_NAME" --arg pod_uid "$PROOF_POD_UID" --arg job_uid "$PROOF_JOB_UID" \
-		'{commit: $commit, targets_sha256: $targets, pod: $pod, pod_uid: $pod_uid, job_uid: $job_uid, objects: $objects}' >"$manifest"
+		'{commit: $commit, targets_sha256: $targets, objects: $objects}' >"$manifest"
 	mb_put run-manifest.json "$manifest"
-	sha256sum "$manifest" | cut -d' ' -f1 >"$RUNNER_TEMP/legion-remote-test-manifest.sha256"
 }
 
 mb_check_checkout() {
@@ -43,6 +37,10 @@ mb_check_checkout() {
 	[[ $commit == "$MB_COMMIT" && -z $dirty ]] ||
 		{ echo "merge-bot: the checkout does not match the tree of $MB_COMMIT" >&2; exit 2; }
 }
+
+# bazel starts Bazel's server with the heap that main's CI gives the full CI graph: the 1 GiB heap
+# of the workspace's .bazelrc runs out of memory in the plan's cquery.
+bazel() { command bazel --host_jvm_args=-Xmx4g "$@"; }
 mb_check_checkout
 read -r -a options <<<"$MB_BAZEL_OPTIONS"
 bazel_args=("${options[@]}")
@@ -78,14 +76,40 @@ bazel query --output=label_kind --query_file="$out/selected.query" >"$out/label-
 awk '$1 != "test_suite"' "$out/label-kinds.selected" >"$out/label-kinds.all"
 awk '$1 == "test_suite" { print $NF, "test_suite" }' "$out/label-kinds.selected" >"$out/dropped"
 awk 'FILENAME == ARGV[1] { kept[$NF] = 1; next } !kept[$NF] { print $NF, "manual" }' "$out/label-kinds.selected" "$out/label-kinds.every" >>"$out/dropped"
+# compatible prints, of the labels that end the lines of $1, the ones whose targets are compatible
+# with the platform that its other arguments give. It reads each target's label from str(target),
+# which names an alias itself, where cquery's target.label names the target the alias names
+# (bazelbuild/bazel#18421). It prints no label that $1 does not hold, such as a file label that
+# cquery prints beside a target, and it fails where cquery gives no answer for a label of $1.
 compatible() {
 	{ printf 'set('; awk '{ printf "\"%s\" ", $NF }' "$1"; printf ')\n'; } >"$1.cquery"
 	[[ -s $1 ]] || return 0
 	bazel cquery "${bazel_args[@]}" "${@:2}" --query_file="$1.cquery" --output=starlark \
-		--starlark:expr='"" if "IncompatiblePlatformProvider" in providers(target) else str(target.label)' |
-		sed -E -e 's/^@{1,2}//' -e '/^$/d' | sort -u
+		--starlark:expr='("incompatible" if "IncompatiblePlatformProvider" in providers(target) else "compatible") + " " + str(target)' >"$1.answers"
+	awk '
+		FILENAME == ARGV[1] { asked[$NF] = 1; next }
+		($1 != "compatible" && $1 != "incompatible") || substr($2, 1, 1) != "<" {
+			print "the compatibility cquery printed a line that names no target: " $0 >"/dev/stderr"
+			failed = 1
+			exit
+		}
+		{
+			label = ($2 == "<alias" && $3 == "target") ? $4 : $NF
+			sub(/>$/, "", label)
+			sub(/^@@?/, "", label)
+			answered[label] = 1
+			if ($1 == "compatible" && label in asked) print label
+		}
+		END {
+			if (failed) exit 1
+			for (label in asked) if (!(label in answered)) { missing++; example = label }
+			if (missing) {
+				print "the compatibility cquery gave no answer for " missing " labels, such as " example >"/dev/stderr"
+				exit 1
+			}
+		}' "$1" "$1.answers" | sort -u
 }
-compatible "$out/label-kinds.all" "--platforms=$MB_NATIVE_PLATFORM" >"$out/native"
+compatible "$out/label-kinds.all" ${MB_NATIVE_PLATFORM:+"--platforms=$MB_NATIVE_PLATFORM"} >"$out/native"
 awk 'FILENAME == ARGV[1] { keep[$0] = 1; next } !keep[$NF]' "$out/native" "$out/label-kinds.all" >"$out/label-kinds.other"
 compatible "$out/label-kinds.other" "--platforms=$MB_ARM_PLATFORM" >"$out/arm"
 cat "$out/native" "$out/arm" >"$out/compatible"

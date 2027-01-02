@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/fanout/slice/reads.go b/packages/envoy/internal/fanout/slice/reads.go
+--- a/packages/envoy/internal/fanout/slice/reads.go
++++ b/packages/envoy/internal/fanout/slice/reads.go
+@@ -145,11 +145,6 @@
+ 		c.r.queue.put(func() { c.noteLoss(*signOf(found.Known, named)) })
+ 		return errNumberLost
+ 	}
+-	c.r.queue.put(func() {
+-		for _, m := range named {
+-			c.reads.add(m)
+-		}
+-	})
+ 	return nil
+ }
+ 

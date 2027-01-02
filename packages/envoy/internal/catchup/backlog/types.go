@@ -9,7 +9,8 @@ const (
 	RetryLeast = 5 * time.Second
 	RetryMost  = 30 * time.Second
 	// QuestionHold is how long a question waits for its copies. One call that a replica hands on to another can ask two in
-	// a row. Both end within its 5 seconds, each up to 0.1 seconds late, and leave 0.3 for the page.
+	// a row, and 4 of its 5 seconds are for reading. So the first ends by itself, up to 0.1 seconds late, and the second
+	// ends with the reading: its session then hears when to ask again, and its copies stay with the reader.
 	QuestionHold = 2250 * time.Millisecond
 	PageMinimum  = 20
 	PageMaximum  = 100
@@ -37,6 +38,8 @@ const (
 type Copy interface {
 	BacklogNumber() uint64
 	BacklogBefore() uint64
+	// BacklogBytes is what the copy takes of the memory while the reader holds it. It never changes.
+	BacklogBytes() int
 }
 
 // Request carries a row's descending list above After, not proof of the chain.
@@ -110,7 +113,7 @@ type Lookup[T Copy] struct {
 	waiting *session[T]
 }
 
-// Stats reports copies and sessions still held by the reader and its near reading position.
+// Stats reports the bytes of the copies and the sessions still held by the reader, and its near reading position.
 type Stats struct {
 	Ways, Held, Waiting int
 	Position            uint64

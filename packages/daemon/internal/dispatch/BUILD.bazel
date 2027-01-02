@@ -16,6 +16,7 @@ go_library(
     srcs = [
         "client.go",
         "close.go",
+        "goal_plan.go",
         "keyed.go",
         "keyed_generated.go",
         "lists.go",
@@ -103,6 +104,7 @@ go_test(
     ],
     embed = [":dispatch"],
     services = ["postgres"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = [
         "x86_64",

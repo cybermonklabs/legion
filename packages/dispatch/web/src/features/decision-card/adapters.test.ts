@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import type { DecisionEntry } from "@legion/contracts";
+
 import { graphNode } from "../../__tests__/graph-fixture";
+import type { DecisionEntry } from "../../api/types";
 import { fromEntry } from "./adapters";
 import { decisionRef, KEY } from "./decision-fixture";
 

@@ -38,14 +38,12 @@ var ErrProjectAccessUnavailable = errors.New("the broker could not ask Dispatch 
 var errProjectNotNamed = errors.New("project not named")
 
 // airlockProjectRecheck bounds how long the airlock proxy may hold the values of a grant that
-// holds a project-tagged name, and a project-channels value released to a credential that names
-// any project: every such AirlockSecret expires no later than the read time plus this, and the
-// proxy drops a value within its own mintAgainBefore of that expiry, so a pod holding values
-// re-runs the release checks (checkRelease: AirlockValues for a request, AirlockCheck for the
-// proxy's watch of carried calls, which checks again each ten minutes after) within this bound of
-// the read. Whether a project is private, and which channels its owner allows, are Dispatch's, not
-// the policy version's, so nothing else would make the proxy read a held value again when access is
-// lost or a named project turns private.
+// holds a project-tagged name: every AirlockSecret of such a grant expires no later than the read
+// time plus this, and the proxy drops a value within its own mintAgainBefore of that expiry, so a
+// pod holding values re-runs the release checks (checkRelease: AirlockValues for a request,
+// AirlockCheck for the proxy's watch of carried calls, which checks again each ten minutes after)
+// within this bound of the read. Whether a project is private is Dispatch's, not the policy
+// version's, so nothing else would make the proxy check a held value again when access is lost.
 const airlockProjectRecheck = 10 * time.Minute
 
 // projectFacts is what a release's policy check reads of Dispatch for one credential and one set
@@ -58,7 +56,7 @@ type projectFacts struct {
 	// result of, resolved only when a requested name carries a project-channels tag, which is the
 	// one rule that reads them (policy.Requester.ListsPrivate).
 	named []string
-	// person is who the credential acts for, for the channel limit's own reads. It is empty for a
+	// person is who the credential acts for, for channelsOf's own reads. It is empty for a
 	// credential that acts for no person, a job entry's pod or machine among them, whose list is
 	// its entry's (credentialProjects): such a credential sees no private project, so projects
 	// holds none of its list and the channel limit asks Dispatch nothing about it.
@@ -327,78 +325,29 @@ func (l *logThrottle) due(key string) bool {
 	return true
 }
 
-// channelReadReserve is what the airlock's release (AirlockValues) keeps of its grant read's bound,
-// wire.ReleaseDeadline (25 seconds, the proxy's grantReads), after channelLimit's reads of
-// Dispatch: the project facts it reads again afresh (collectProjectFacts) and each private
-// project's channels (channelsOf). They come after the release's checks, its store reads and its
-// mints, and end that long before the read's deadline (projectaccess.ReadContext), with no limit of
-// their own, since nothing reads Dispatch after them; a context with no deadline gets no limit
-// here, only the client's own. A read it ends is one Dispatch did not answer, which limits the
-// token to no channel, as during an outage, and what is left is the one transaction that records
-// the release (auditGrantUsed): it takes the grant's row for share, which can wait on a revoke or
-// an adoption committing, reads that the grant and its enrollment are still live, and writes the
-// grant.used row, without which no value leaves the broker. It takes milliseconds on a database
-// that answers, and the reserve holds it on one that is slow.
-const channelReadReserve = 2 * time.Second
-
-// channelLimit is the channels a grant's credential may post to, and whether it is limited at
-// all. It is limited when the grant holds a project-channels name and one of the projects its
-// credential names is private (policy.Requester.ListsPrivate, read from the unfiltered list). The
-// channels are then those every such project's owner allowed: the intersection, sorted, never
-// nil, so content of any named project lands only where all of their owners allow. They are empty
-// when the person can no longer see one of those projects, when a project's answer carries no
-// slack_channels key, when Dispatch did not answer, and when the lists share no channel; they
-// are never unlimited. A grant holding no project-channels name, or a credential naming no
-// private project, is unlimited and asks Dispatch nothing here; the answers it reads otherwise
-// are the ones projectFacts already put in the client's cache.
-//
-// It reads the project facts again, since a loss of access can have come during the values' reads
-// since checkRelease, and afresh where those reads aged the release's own facts past atDecision's
-// bound. It decides on them and on its own reads of the channels, held to that bound like any other
-// decision: a limit whose answers aged past it twice, or that losses of access overtook twice, is
-// the limit to no channel. Its reads of Dispatch end
-// channelReadReserve before ctx's deadline (projectaccess.ReadContext), and one they cut short is
-// one Dispatch did not answer, the limit to no channel, so the release has its time to record its
-// use.
-func (m *Machine) channelLimit(ctx context.Context, checked grantRelease) ([]string, bool) {
-	names := make([]string, len(checked.granted))
-	for i, g := range checked.granted {
-		names[i] = g.name
-	}
-	if !anyChannelLimited(checked.set, names) {
-		return nil, false
-	}
-	read, cancel := projectaccess.ReadContext(ctx, 0, channelReadReserve)
-	defer cancel()
-	if projectaccess.Stale(m.Projects, checked.facts.asked) {
-		read = projectaccess.Fresh(read)
-	}
-	limit, err := atDecision(read, m.Projects, func(ctx context.Context) (channelGrant, time.Time, error) {
-		facts, err := m.collectProjectFacts(ctx, checked.enr, names, checked.set)
-		if err != nil {
-			return channelGrant{}, time.Time{}, err
-		}
-		limit, asked := m.channelsOf(ctx, facts)
-		return limit, projectaccess.Oldest(facts.asked, asked), nil
-	})
-	if err != nil {
-		return []string{}, true
-	}
-	return limit.channels, limit.limited
-}
-
-// channelGrant is what channelLimit answers: the channels, and whether they limit at all.
+// channelGrant is the Slack channels a credential may post to with its project-channels names, and
+// whether they limit it at all. The channels of a limited credential are never nil.
 type channelGrant struct {
 	channels []string
 	limited  bool
 }
 
-// channelsOf is channelLimit's decision on facts, and when the oldest answer it read itself was
-// asked: zero when it read none.
-func (m *Machine) channelsOf(ctx context.Context, facts projectFacts) (channelGrant, time.Time) {
+// channelsOf is the limit that facts, read for names of which one carries a project-channels tag,
+// put on a credential, and when the oldest answer it read itself was asked: zero when it read none.
+// The credential is limited when one of the projects it names is private
+// (policy.Requester.ListsPrivate, read from the unfiltered list). The channels are then those that
+// every such project's owner allowed: the intersection, sorted, so that content of any named project
+// lands only where all of their owners allow. They are empty when the person no longer sees one of
+// those projects, when a project's answer carries no slack_channels key, and when the lists share no
+// channel; they are never unlimited.
+//
+// A question that Dispatch does not answer is ErrProjectAccessUnavailable and no limit: it says
+// nothing about the channels, and a limit to none would end calls that lost nothing. The questions
+// are the ones collectProjectFacts asked for facts, so the client answers them from its memory.
+func (m *Machine) channelsOf(ctx context.Context, facts projectFacts) (channelGrant, time.Time, error) {
 	none := channelGrant{channels: []string{}, limited: true}
 	if !facts.requester(policy.Requester{}).ListsPrivate() {
-		return channelGrant{}, time.Time{}
+		return channelGrant{}, time.Time{}, nil
 	}
 	var allowed []string
 	var asked time.Time
@@ -408,16 +357,16 @@ func (m *Machine) channelsOf(ctx context.Context, facts projectFacts) (channelGr
 			continue
 		}
 		if !slices.Contains(facts.projects, project) {
-			return none, asked
+			return none, asked, nil
 		}
 		answer, err := m.Projects.Access(ctx, project, facts.person)
 		if err != nil {
-			return none, asked
+			return channelGrant{}, time.Time{}, fmt.Errorf("%w: %v", ErrProjectAccessUnavailable, err)
 		}
 		asked = projectaccess.Oldest(asked, answer.AskedAt)
 		if !answer.SlackChannelsPresent {
 			m.logChannelsMissing(project)
-			return none, asked
+			return none, asked, nil
 		}
 		listed := slices.Compact(slices.Sorted(slices.Values(answer.SlackChannels)))
 		if first {
@@ -427,9 +376,9 @@ func (m *Machine) channelsOf(ctx context.Context, facts projectFacts) (channelGr
 		allowed = slices.DeleteFunc(allowed, func(channel string) bool { return !slices.Contains(listed, channel) })
 	}
 	if allowed == nil {
-		return none, asked
+		return none, asked, nil
 	}
-	return channelGrant{channels: allowed, limited: true}, asked
+	return channelGrant{channels: allowed, limited: true}, asked, nil
 }
 
 // logChannelsMissing writes ChannelsMissingMessage for project once per projectaccess.CacheTTL.
@@ -820,7 +769,8 @@ func withAccessMemo(ctx context.Context) context.Context {
 // The read that asks a question first starts it on the list's clock rather than on ctx (start),
 // and waits for it as every other read does, so a row whose context ends, because a project hid
 // it or its own clock ran out, ends its own wait and no question another row waits on: each
-// question is asked once for the list. A kept answer older than projectaccess.CacheTTL is asked
+// question is asked once for the list. A row still waiting when the list's clock ends waits on for
+// the answer that the broker kept (storedAnswer). A kept answer older than projectaccess.CacheTTL is asked
 // again, as is one cut short (accessMemoEntry.cut), so atDecision's second collection reads afresh
 // exactly what aged; a kept failure stands for the list, so a project Dispatch could not answer
 // for leaves off every row naming it at the cost of one read, and no other row. Once the list's
@@ -845,7 +795,7 @@ func (m *Machine) access(ctx context.Context, project, person string) (projectac
 				return entry.answer, entry.err
 			}
 			if !entry.wait(ctx) {
-				return projectaccess.Answer{}, ctx.Err()
+				return memo.storedAnswer(ctx, entry)
 			}
 			return entry.answer, entry.err
 		}
@@ -854,7 +804,7 @@ func (m *Machine) access(ctx context.Context, project, person string) (projectac
 			memo.joined()
 		}
 		if !entry.wait(ctx) {
-			return projectaccess.Answer{}, ctx.Err()
+			return memo.storedAnswer(ctx, entry)
 		}
 		if !entry.cut && !projectaccess.Stale(m.Projects, answeredAt(entry.answer, entry.err)) {
 			return entry.answer, entry.err
@@ -874,8 +824,7 @@ func (m *Machine) access(ctx context.Context, project, person string) (projectac
 // caller goes away, and never with ctx alone. It starts nothing once ctx or the list's clock has
 // ended, before or while it waits for a slot. The list's own end is read apart from ctx's: a
 // list's clock cancels the contexts derived from it one after another, so a row's ctx can still
-// read as live just after the clock has ended, and the question it would start then would reach
-// Dispatch before onList's cancel, which runs on a goroutine of its own, ends it.
+// read as live just after the clock has ended.
 func (memo *accessMemo) start(ctx context.Context, log *slog.Logger, a projectaccess.Access, question accessMemoQuestion, entry *accessMemoEntry) bool {
 	if ctx.Err() != nil || memo.list.Err() != nil {
 		return false
@@ -891,27 +840,30 @@ func (memo *accessMemo) start(ctx context.Context, log *slog.Logger, a projectac
 		<-memo.slots
 		return false
 	}
-	asking, cancel := memo.onList(ctx)
+	asking := memo.onList(ctx)
 	go func() {
 		defer func() { <-memo.slots }()
-		defer cancel()
 		entry.settle(log, func() (projectaccess.Answer, error) { return a.Access(asking, question.project, question.person) }, func(err error) bool { return err != nil && asking.Err() != nil })
 	}()
 	return true
 }
 
-// onList is a context carrying ctx's values that ends when the list's clock does (memo.list): at
-// its deadline, or when the list's caller goes away. ctx's own end, or its cancel, ends it not.
-func (memo *accessMemo) onList(ctx context.Context) (context.Context, context.CancelFunc) {
-	asking, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(memo.list, cancel)
-	if end, ok := memo.list.Deadline(); ok {
-		var cancelAt context.CancelFunc
-		asking, cancelAt = context.WithDeadline(asking, end)
-		return asking, func() { stop(); cancelAt(); cancel() }
-	}
-	return asking, func() { stop(); cancel() }
+// onList is a context carrying ctx's values that ends when and as the list's clock does (memo.list): with
+// DeadlineExceeded at its deadline, and with Canceled when the list's caller goes away. ctx's own end, or
+// its cancel, ends it not.
+func (memo *accessMemo) onList(ctx context.Context) context.Context {
+	return listQuestion{Context: memo.list, row: context.WithoutCancel(ctx)}
 }
+
+// listQuestion is the context of the list's clock with the values of a row. A context of the row's own that
+// the clock's end cancels would not do: the question would end with Canceled, as one whose caller went away
+// does, and the client then reads no kept answer (projectaccess.Unanswered).
+type listQuestion struct {
+	context.Context
+	row context.Context
+}
+
+func (q listQuestion) Value(key any) any { return q.row.Value(key) }
 
 // ended is a context carrying ctx's values that has already ended, for a read that must ask
 // Dispatch nothing: the client answers it from its cache, or fails at once.
@@ -945,6 +897,22 @@ func (entry *accessMemoEntry) wait(ctx context.Context) bool {
 	case <-ctx.Done():
 		return false
 	}
+}
+
+// storedAnswer is entry's answer for a row whose ctx ended while it waited. The end of the list's clock
+// ends the question to Dispatch, and its read then turns to the answer that the broker kept, which has
+// until projectaccess.KeptUntil's end: the row waits for that read, and takes its answer or failure as
+// it is. A row that a project hid, one on a shorter clock of its own and a list whose caller went away
+// wait no longer.
+func (memo *accessMemo) storedAnswer(ctx context.Context, entry *accessMemoEntry) (projectaccess.Answer, error) {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) && memo.list.Err() != nil {
+		select {
+		case <-entry.done:
+			return entry.answer, entry.err
+		case <-projectaccess.KeptUntil(ctx).Done():
+		}
+	}
+	return projectaccess.Answer{}, ctx.Err()
 }
 
 // slot takes one of the list's MaySeeAtOnce questions of Dispatch, waiting while ctx lasts, and

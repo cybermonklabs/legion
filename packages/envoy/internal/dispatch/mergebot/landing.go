@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 func (b *Bot) landSurfaces() (LandStore, LandReads, LandWrites, error) {
@@ -117,6 +117,7 @@ func (l *landing) step(ctx context.Context) error {
 		if _, confirmed := confirmedIn(merges, unit); !confirmed && mode != ModeDrain {
 			workflows, profileErr = l.b.membersChangeWorkflows(ctx, l.s.Repo, unit)
 		}
+		now := l.b.now()
 		done, commit, pulls, err := l.landed(ctx, merges, unit, mainAt)
 		if err != nil || done == unitStopped {
 			return err
@@ -156,6 +157,11 @@ func (l *landing) step(ctx context.Context) error {
 		}
 		if profileErr != nil {
 			return profileErr
+		}
+		if id, until, waits := directCallMayStillLand(merges, unit, now); waits {
+			l.b.log().InfoContext(ctx, "dispatch: merge bot: waiting until a merge call with no answer can no longer land",
+				"repo", l.s.Repo, "staging", l.s.ID, "merge", id, "until", until)
+			return nil
 		}
 		rest := members[slices.IndexFunc(members, func(m Member) bool { return m.Number == unit[0].Number }):]
 		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, pulls, workflows, rest, mainAt, i == 0)
@@ -807,12 +813,13 @@ func landTrailers(run string, members []Member) string {
 }
 
 func hasLandTrailers(ctx context.Context, message, run string, allowMissing bool, members ...Member) (bool, error) {
-	cmd := exec.CommandContext(ctx, "git", "--git-dir=/dev/null", "interpret-trailers", "--parse", "--no-divider")
-	cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"}
-	cmd.Stdin = strings.NewReader(message)
-	out, err := cmd.Output()
+	out, err := conflicts.GitCommand{
+		Env:    []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"},
+		Config: []string{"--git-dir=/dev/null"},
+		Stdin:  []byte(message),
+	}.Run(ctx, "interpret-trailers", "--parse", "--no-divider")
 	if err != nil {
-		return false, fmt.Errorf("git interpret-trailers: %w", err)
+		return false, err
 	}
 	var train []string
 	for line := range strings.SplitSeq(string(out), "\n") {
@@ -853,15 +860,19 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 	if !first {
 		return false, nil
 	}
-	now, err := l.reads.Commit(ctx, l.s.Repo, head)
+	return commitsShareTree(ctx, l.reads, l.s.Repo, head, mainAt)
+}
+
+func commitsShareTree(ctx context.Context, reads LandReads, repo, a, b string) (bool, error) {
+	x, err := reads.Commit(ctx, repo, a)
 	if err != nil {
 		return false, err
 	}
-	base, err := l.reads.Commit(ctx, l.s.Repo, mainAt)
+	y, err := reads.Commit(ctx, repo, b)
 	if err != nil {
 		return false, err
 	}
-	return now.Tree == base.Tree, nil
+	return x.Tree == y.Tree, nil
 }
 
 func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
@@ -1162,6 +1173,22 @@ func heldInDoubt(merges []MergeAction, except uuid.UUID) map[int]int64 {
 		}
 	}
 	return held
+}
+
+func directCallMayStillLand(merges []MergeAction, unit []Member, now time.Time) (int64, time.Time, bool) {
+	for _, a := range merges {
+		if !a.directPending() || !a.ConfirmedAt.IsZero() || a.PostedAt.IsZero() {
+			continue
+		}
+		layer := a.Layers[0]
+		if !slices.ContainsFunc(unit, func(m Member) bool { return m.Number == layer.Number && m.Head == layer.Head }) {
+			continue
+		}
+		if until := a.PostedAt.Add(landUnitBudget + mergewindow.GitHubWorks + mergewindow.GitHubClockSkew); now.Before(until) {
+			return a.ID, until, true
+		}
+	}
+	return 0, time.Time{}, false
 }
 
 func topMoved(ctx context.Context, store LandStore, reads LandReads, repo string, a MergeAction) (bool, error) {

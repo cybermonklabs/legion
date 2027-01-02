@@ -53,6 +53,7 @@ go_test(
     srcs = [
         "ask_scope_payload_test.go",
         "bodies_test.go",
+        "both_kinds_test.go",
         "corrections_test.go",
         "ends_test.go",
         "entries_test.go",
@@ -87,6 +88,7 @@ go_test(
     embed = [":textversions"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",

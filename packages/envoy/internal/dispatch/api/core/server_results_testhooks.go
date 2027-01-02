@@ -2,7 +2,10 @@
 
 package core
 
-import "context"
+import (
+	"context"
+	"sync/atomic"
+)
 
 type resultsTestHooks struct {
 	ResultsPrefetched      func()                                                      `json:"-" dispatch:"private"`
@@ -54,5 +57,15 @@ func (h *resultsTestHooks) BeforeStoredHeadsRead(ctx context.Context, repo, sha 
 func (h *resultsTestHooks) beforeResultsLearningWait(ctx context.Context, issue string) {
 	if h.ResultsLearningWait != nil {
 		h.ResultsLearningWait(ctx, issue)
+	}
+}
+
+type resultsReadTestHooks struct {
+	waiting atomic.Pointer[func(context.Context)]
+}
+
+func (h *resultsReadTestHooks) beforeTake(ctx context.Context, slots chan struct{}) {
+	if observe := h.waiting.Load(); observe != nil && len(slots) == cap(slots) {
+		(*observe)(ctx)
 	}
 }

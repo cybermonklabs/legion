@@ -1,5 +1,6 @@
-import type { Actor, Ask } from "@legion/contracts";
 import type { ReactNode } from "react";
+
+import type { Actor, Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { useTooltips } from "../../components/tooltips";
 import {

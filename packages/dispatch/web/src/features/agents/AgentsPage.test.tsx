@@ -56,7 +56,7 @@ import type {
   Agent,
   AgentPodRow,
   BroadcastCreated,
-  CreateBroadcastInput,
+  CreateBroadcastV2Input,
   IssueSummary,
   Message,
   MessageDelivery,
@@ -798,25 +798,16 @@ test("matchesFilters keeps a session any picked group, machine or role holds, fr
   expect(narrow({ machines: ["build-host"] }, "active", "reviewer-host")).toBe(false);
 });
 
-test("filterOptions offers what the live sessions occupy, and what the filters name besides", () => {
+test("filterOptions offers what the live sessions occupy", () => {
   const live = [
     session({ host: "build-host", roles: ["planner"], session_id: "one", title: "One" }),
     session({ host: "archive-host", roles: [], session_id: "two", title: "Two" }),
   ];
 
-  expect(filterOptions(live, [], [])).toEqual({
+  expect(filterOptions(live)).toEqual({
     machines: ["archive-host", "build-host"],
     roles: ["planner"],
   });
-
-  expect(filterOptions(live, ["ended-host"], []).machines).toEqual([
-    "archive-host",
-    "build-host",
-    "ended-host",
-  ]);
-  expect(filterOptions(live, ["build-host"], []).machines).toEqual(["archive-host", "build-host"]);
-  expect(filterOptions(live, [], ["merger"]).roles).toEqual(["merger", "planner"]);
-  expect(filterOptions(live, [], ["planner"]).roles).toEqual(["planner"]);
 });
 
 test("matchesFilters names a labelled session's machine by its label, and its search finds it by its pod too", () => {
@@ -843,7 +834,7 @@ test("filterOptions offers a machine label once for all its pods, and none of th
     session({ host: "example-box", session_id: "three" }),
   ];
 
-  expect(filterOptions(live, [], []).machines).toEqual(["example-box", "example-devpods"]);
+  expect(filterOptions(live).machines).toEqual(["example-box", "example-devpods"]);
 });
 
 test("a row names and links the machine label of its session, and a session with none by its host", async () => {
@@ -3348,7 +3339,7 @@ interface BroadcastSpy {
   };
 }
 
-function posted(page: BroadcastSpy, index: number): CreateBroadcastInput {
+function posted(page: BroadcastSpy, index: number): CreateBroadcastV2Input {
   const call = page.createBroadcast.mock.calls[index];
   if (call === undefined) throw new Error(`no broadcast request ${index}`);
   return call[0];
@@ -4081,7 +4072,7 @@ test("a broadcast out or refused when the page reloads is there again after it",
   before.createBroadcast
     .mockImplementationOnce(refuseBroadcast)
     .mockReturnValueOnce(Promise.withResolvers<BroadcastCreated>().promise);
-  let out: CreateBroadcastInput | undefined;
+  let out: CreateBroadcastV2Input | undefined;
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     for (const body of ["Refused.", "Out."]) {
@@ -4987,7 +4978,7 @@ test("the role filter reads the page's address, so a role reference opens the se
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     const role = await filterTrigger(user, region, "role");
-    expect(role.textContent).toContain("1");
+    expect(role.textContent).toBe("Roleplanner");
     expect(screen.getByTestId("location-search").textContent).toBe("?role=planner");
     await within(region).findByRole("heading", { level: 2, name: "Planner" });
     expect(
@@ -5030,16 +5021,13 @@ test("a link naming a machine opens the page filtered to it, and the filter can 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     expect(within(region).getByRole("button", { name: "Filter · 1" })).toBeTruthy();
-    expect(
-      within(region).getByRole("button", { name: "Remove Machine: deploy-host filter" })
-    ).toBeTruthy();
     expect(screen.getByTestId("location-search").textContent).toBe("?machine=deploy-host");
     expect(
       within(region).queryByRole("heading", { level: 2, name: "Planner" })
     ).not.toBeInTheDocument();
 
     const machine = await filterTrigger(user, region, "machine");
-    expect(machine.textContent).toContain("1");
+    expect(machine.textContent).toBe("Machinedeploy-host");
 
     await user.click(machine);
     const picked = await screen.findByRole("option", { name: /deploy-host/u });
@@ -5103,7 +5091,7 @@ test("the machine filter is a searchable multi-select that keeps the rows of eve
     expect(within(row).queryAllByRole("combobox").length).toBe(0);
 
     const machine = await filterTrigger(user, region, "machine");
-    expect(machine.textContent).toBe("Machine");
+    expect(machine.textContent).toBe("MachineAny");
     await user.click(machine);
     expect(optionTexts("machine")).toEqual(["build-host", "deploy-host", "review-host"]);
 
@@ -5114,11 +5102,11 @@ test("the machine filter is a searchable multi-select that keeps the rows of eve
 
     await user.click(filterOption("machine", "build-host"));
     await user.click(filterOption("machine", "deploy-host"));
-    expect(machine.textContent).toBe("Machine · 2");
+    expect(machine.textContent).toBe("Machinebuild-host +1");
     expect(titles()).toEqual(["Planner", "Deployer"]);
 
     await user.click(screen.getByRole("button", { name: "Clear machine" }));
-    expect(machine.textContent).toBe("Machine");
+    expect(machine.textContent).toBe("MachineAny");
     expect(titles()).toEqual(["Planner", "Deployer", "Reviewer"]);
   } finally {
     page.view.unmount();
@@ -5143,7 +5131,7 @@ test("the group and role filters are searchable multi-selects of their own", asy
     await type(user, screen.getByRole("combobox", { name: "Search groups" }), "act");
     expect(optionTexts("group")).toEqual(["Active"]);
     await user.click(filterOption("group", "Active"));
-    expect(group.textContent).toBe("Group · 1");
+    expect(group.textContent).toBe("GroupActive");
     expect(titles()).toEqual(["Deployer"]);
     expect(groupCount(region, "needs-you")).toBe("(0)");
     expect(groupCount(region, "active")).toBe("(1)");
@@ -5157,7 +5145,7 @@ test("the group and role filters are searchable multi-selects of their own", asy
     await type(user, screen.getByRole("combobox", { name: "Search roles" }), "plan");
     expect(optionTexts("role")).toEqual(["planner"]);
     await user.click(filterOption("role", "planner"));
-    expect(role.textContent).toBe("Role · 1");
+    expect(role.textContent).toBe("Roleplanner");
     expect(titles()).toEqual(["Planner"]);
   } finally {
     page.view.unmount();
@@ -5220,18 +5208,78 @@ test("a machine pick that would take the list past 1,000 characters is refused, 
     await waitFor(() => expect(machineList()).toBe(kept));
 
     await user.click(filterOption("machine", "deploy-host"));
-    await waitFor(() =>
-      expect(within(panelOf(machine)).queryByText(words)?.textContent).toBe(words)
-    );
+    await waitFor(() => expect(screen.queryByText(words)?.textContent).toBe(words));
     expect(machineList()).toBe(kept);
-    expect(machine.textContent).toBe("Machine · 100");
+    expect(within(region).getByRole("button", { name: "Filter · 100" })).toBeTruthy();
+
+    await type(user, screen.getByRole("combobox", { name: "Search machines" }), "host");
+    expect(screen.queryByText(words)).toBeNull();
   } finally {
     page.view.unmount();
     page.restore();
   }
 });
 
-test("a link naming a group and a role opens the page narrowed to them, and its chips take them off", async () => {
+test("a refused machine pick's words go once a Group pick is written", async () => {
+  const user = userEvent.setup();
+  const hosts = Array.from({ length: 99 }, (_, index) => `host-${String(index).padStart(4, "0")}`);
+  const page = renderAgents({
+    initialEntry: `/agents?machine=${[...hosts, "build-host"].join(",")}`,
+    listedAgents: [...agents, deployerAgent()],
+  });
+  const words =
+    "Not added: the address keeps at most 1,000 characters of machines, and this pick would make 1,012.";
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await user.click(await filterTrigger(user, region, "machine"));
+    await user.click(filterOption("machine", "deploy-host"));
+    await waitFor(() => expect(screen.queryByText(words)?.textContent).toBe(words));
+
+    await user.click(screen.getByRole("button", { name: "Filter by group" }));
+    await user.click(filterOption("group", "Active"));
+    await waitFor(() =>
+      expect(
+        new URLSearchParams(screen.getByTestId("location-search").textContent ?? "").get("group")
+      ).toBe("active")
+    );
+    await user.click(screen.getByRole("button", { name: "Filter by machine" }));
+    expect(screen.getByRole("listbox", { name: "Machine options" })).toBeTruthy();
+    expect(screen.queryByText(words)).toBeNull();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a letter typed on the closed machine row opens its search with the letter in it, and Down walks to the next row", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents({ listedAgents: [...agents, deployerAgent()] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const group = await filterTrigger(user, region, "group");
+    expect(group).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    const machine = screen.getByRole("button", { name: "Filter by machine" });
+    expect(machine).toHaveFocus();
+    expect(machine).toHaveAttribute("aria-expanded", "false");
+
+    await user.keyboard("d");
+    const search = screen.getByRole("combobox", { name: "Search machines" });
+    expect(machine).toHaveAttribute("aria-expanded", "true");
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("d");
+    await user.keyboard("e");
+    expect(search).toHaveValue("de");
+    expect(optionTexts("machine")).toEqual(["deploy-host"]);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a link naming a group and a role opens the page narrowed to them, and unticking each in its Filter row takes it off", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
     initialEntry: "/agents?group=active&role=deployer",
@@ -5247,13 +5295,15 @@ test("a link naming a group and a role opens the page narrowed to them, and its 
     expect(titles()).toEqual(["Deployer"]);
     expect(within(region).getByRole("button", { name: "Filter · 2" })).toBeTruthy();
 
-    await user.click(within(region).getByRole("button", { name: "Remove Group: Active filter" }));
+    await user.click(await filterTrigger(user, region, "group"));
+    await user.click(filterOption("group", "Active"));
     await waitFor(() =>
       expect(screen.getByTestId("location-search").textContent).toBe("?role=deployer")
     );
     expect(titles()).toEqual(["Deployer"]);
 
-    await user.click(within(region).getByRole("button", { name: "Remove Role: deployer filter" }));
+    await user.click(await filterTrigger(user, region, "role"));
+    await user.click(filterOption("role", "deployer"));
     await waitFor(() => expect(screen.getByTestId("location-search").textContent).toBe(""));
     expect(titles()).toEqual(["Planner", "Deployer", "Reviewer"]);
   } finally {

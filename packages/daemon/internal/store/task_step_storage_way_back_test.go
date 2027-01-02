@@ -86,6 +86,7 @@ func TestTaskCutoverRemovesPositionalStorageAndRestoresEarlierRows(t *testing.T)
 	if notices := rowsAsText(t, st, importedNotice); !slices.Equal(notices, oldNotice) {
 		t.Errorf("cutover notices = %v, want one original notice for its architect %v", notices, oldNotice)
 	}
+	execAll(t, st, wayBackOf(t, 20270101215500, "step end times"))
 	if _, err := st.Pool().Exec(ctx, wayBackOf(t, positionalTaskStorageVersion, "the task cutover")); err != nil {
 		t.Fatalf("run the positional storage migration's way back: %v", err)
 	}
@@ -259,9 +260,11 @@ func TestTaskCutoverRecapturesOtherProjectBeforeRepack(t *testing.T) {
 	if got := rowsAsText(t, st, title); !slices.Equal(got, []string{"Before retry"}) {
 		t.Fatalf("second project kept the stale capture: %v", got)
 	}
+	// The capture holds each row as the cutover read it. The outbox's first-attempt column comes in a
+	// later migration, so the row as it stands now is compared without it.
 	if got := rowsAsText(t, st, `select i.legacy->'runs'->0->'declared_wait'->>'id' from task_workflow_imports i
-		join outbox o on o.issue = i.issue and o.kind = 'supervise' and o.first_reading is null
-		where i.issue = 'OTHER-1' and i.legacy->'outbox' @> jsonb_build_array(to_jsonb(o) - 'first_reading')`); !slices.Equal(got, []string{"new-wait"}) {
+		join outbox o on o.issue = i.issue and o.kind = 'supervise' and o.first_reading is null and o.task_check_failure is null
+		where i.issue = 'OTHER-1' and i.legacy->'outbox' @> jsonb_build_array(to_jsonb(o) - array['first_reading', 'task_check_failure', 'first_attempt_at'])`); !slices.Equal(got, []string{"new-wait"}) {
 		t.Fatalf("the final capture did not include the other writer's wait and exact owed start: %v", got)
 	}
 }

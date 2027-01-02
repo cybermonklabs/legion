@@ -1,12 +1,18 @@
+import type { Actor, IssueSummary, UpdateIssueInput } from "@legion/contracts";
 import { rankItem, rankings } from "@tanstack/match-sorter-utils";
 import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
-import type { Actor, IssueSummary, UpdateIssueInput } from "../../api/types";
 import type { LayoutColumns } from "../../components/table-layout";
+import { inWindow, readWindow } from "../../lib/closed-window";
+import {
+  type IssueStatus,
+  issueStatuses,
+  openIssueStatuses,
+  statusText,
+} from "../../lib/issue-status";
 import { copyAddress, type TableAddressView } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
-import { type IssueStatus, issueStatuses, openIssueStatuses, statusText } from "./board-model";
 
 export interface Item {
   readonly issue: IssueSummary;
@@ -45,7 +51,8 @@ export type ColumnFilterSpec =
       readonly always?: readonly string[];
       readonly normalize?: (value: string) => string;
     }
-  | { readonly kind: "text"; readonly value: (item: Item) => string };
+  | { readonly kind: "text"; readonly value: (item: Item) => string }
+  | { readonly kind: "range"; readonly at: (item: Item) => string | null };
 
 export type ColumnId =
   | "select"
@@ -53,6 +60,7 @@ export type ColumnId =
   | "queue"
   | "key"
   | "title"
+  | "closed"
   | "status"
   | "assignee"
   | "author"
@@ -142,6 +150,12 @@ export const COLUMNS: readonly ColumnSpec[] = [
     filter: { kind: "text", value: (item) => item.issue.title },
   },
   {
+    id: "closed",
+    size: 120,
+    min: 108,
+    filter: { kind: "range", at: (item) => item.issue.closed_at },
+  },
+  {
     id: "status",
     size: 148,
     min: 148,
@@ -220,6 +234,7 @@ const groupable: readonly string[] = COLUMNS.filter(
   (column) => column.filter?.kind === "picks" && column.filter.group !== undefined
 ).map((column) => column.id);
 export const canGroupBy = (id: string) => groupable.includes(id);
+const agentColumns: readonly string[] = ["author", "claim"] satisfies ColumnId[];
 export const COLUMN_MIN: Readonly<Partial<Record<string, number>>> = Object.fromEntries(
   COLUMNS.map((column) => [column.id, column.min])
 );
@@ -233,10 +248,10 @@ const phoneMin = (id: ColumnId): number => COMPACT_COLUMN_MIN[id] ?? COLUMN_MIN[
 export const ISSUE_TABLE_COLUMNS: LayoutColumns = {
   ids: COLUMNS.map((column) => column.id),
   rowAttribute: ISSUE_ROW_ATTRIBUTE,
-  hiddenByDefault: { updated: false } satisfies Partial<Record<ColumnId, boolean>>,
+  hiddenByDefault: { closed: false, updated: false } satisfies Partial<Record<ColumnId, boolean>>,
   sizes: Object.fromEntries(COLUMNS.map((column) => [column.id, column.size])),
   minimums: COLUMN_MIN,
-  fits: { key: { phoneOnly: true } },
+  fits: { key: {} },
   pins: {
     wide: { columns: COLUMNS.filter((column) => column.pinned).map(({ id }) => id), share: 0.6 },
     phone: {
@@ -262,6 +277,20 @@ export const defaultView: View = {
   selection: null,
 };
 export const SERVER_ORDER: SortingState = [];
+
+export function usesAgentNames(
+  { filters, grouping, search, sorting }: View,
+  openFilter: string | undefined
+): boolean {
+  return (
+    search.trim() !== "" ||
+    [
+      ...[...filters, ...sorting].map(({ id }) => id),
+      ...grouping,
+      ...(openFilter === undefined ? [] : [openFilter]),
+    ].some((id) => agentColumns.includes(id))
+  );
+}
 
 export const ISSUE_QUERY_COLUMNS = ["status", "key", "title", "priority", "asks"] as const;
 
@@ -369,6 +398,8 @@ export function matchesFilters(item: Item, filters: ColumnFiltersState, except?:
     const filter = columnFilterSpec(id);
     if (filter?.kind === "text")
       return filter.value(item).toLowerCase().includes(String(value).toLowerCase());
+    if (filter?.kind === "range")
+      return inWindow(filter.at(item), readWindow(String(value), Date.now()));
     if (!Array.isArray(value) || value.length === 0) return true;
     return filter?.kind === "picks" && filter.match === "all"
       ? value.every((picked: string) =>
@@ -482,7 +513,7 @@ export function readUrl(
           {
             id,
             value:
-              filter?.kind === "text"
+              filter?.kind === "text" || filter?.kind === "range"
                 ? params.get(param)
                 : params
                     .getAll(param)

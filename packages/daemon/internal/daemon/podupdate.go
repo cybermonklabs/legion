@@ -475,8 +475,8 @@ func runsInItsPod(c supervise.Claim) bool {
 // stays from turn to turn until Dispatch takes the report (supervise's settle keeps a task launch's
 // delivery). A task the agent has not begun holds no pod: an open round keeps it for the new pod
 // (supervise's podRoundHoldsNextTask). The agent the launcher runs holds no such delivery, since its
-// task comes by command; it began the task this daemon let it start (taskwayRuns.unfinishedTask). For
-// both, whether the task ended is what the task reconcile last read of Dispatch's attempt (taskEnds).
+// task comes by command; taskwayRuns.unfinishedTask says what it has begun. For both, whether the task
+// ended is what the task reconcile last read of Dispatch's attempt (taskEnds).
 func unfinishedTask(c supervise.Claim, runs *taskwayRuns, ends *taskEnds) bool {
 	if !runsInItsPod(c) {
 		return false

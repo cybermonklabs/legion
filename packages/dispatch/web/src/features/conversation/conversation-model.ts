@@ -4,7 +4,7 @@ import type {
   IssueAskThreadRow,
   MessageRead,
   MessageWithTrees,
-} from "@legion/contracts";
+} from "../../api/types";
 import { sameObjects } from "../../lib/same-objects";
 import { compareTimestamps } from "../../lib/timestamps";
 import { conversationItemId } from "../issue/pins";

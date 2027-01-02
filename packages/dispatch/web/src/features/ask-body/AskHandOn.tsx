@@ -1,5 +1,6 @@
-import type { Ask } from "@legion/contracts";
 import { type ReactNode, useContext, useState } from "react";
+
+import type { Ask } from "../../api/types";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { PeoplePicker } from "../../components/PeoplePicker";

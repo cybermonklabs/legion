@@ -1,10 +1,10 @@
+import type { IssueSummary } from "@legion/contracts";
 import { Button, SortButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender } from "@tanstack/react-table";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { documentIssueQuery } from "../../api/issue-query";
 import { userStateQuery } from "../../api/queries";
-import type { IssueSummary } from "../../api/types";
 import { ColumnFilter } from "../../components/ColumnFilter";
 import {
   DataTable,
@@ -17,9 +17,9 @@ import { StatusGlyph } from "../../components/list/status";
 import { Pill } from "../../components/Pill";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
+import { issueStatuses, statusText } from "../../lib/issue-status";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
-import { issueStatuses, statusText } from "./board-model";
 import { useIssueTableColumns } from "./issues-table-columns";
 import {
   ALL_ROWS,
@@ -43,6 +43,7 @@ const layoutSpec: LayoutColumns = {
   rowAttribute: ISSUE_ROW_ATTRIBUTE,
   sizes: { status: 100, key: 136, title: 360, priority: 109, asks: 104 },
   minimums: { status: 88, key: 96, title: 160, priority: 96, asks: 92 },
+  fits: { key: {} },
   pins: {
     wide: { columns: ["status", "key", "title"], share: 0.72 },
     phone: { columns: ["status", "title"], share: 0.85, widths: {}, flexibleMin: 160 },
@@ -87,11 +88,11 @@ export function IssueQueryTable({
   readonly stateKey: string;
 }): ReactNode {
   const start = useMemo(() => issueQueryStart(query), [query]);
-  const { view, setFilters, setPagination, setSorting } = useTableView(
+  const { view, setFilters, setPagination, setSorting } = useTableView({
+    sorting: SERVER_ORDER,
+    start,
     stateKey,
-    SERVER_ORDER,
-    start
-  );
+  });
   const { filters } = view;
   const [openFilter, setOpenFilter] = useState<string>();
   const statusFilter = filters.find(({ id }) => id === "status")?.value;
@@ -189,7 +190,9 @@ export function IssueQueryTable({
             ...listed,
             cell: (context) => (
               <div className="min-w-0 space-y-1">
-                {flexRender(keyCell, context)}
+                <div className="*:wrap-anywhere *:whitespace-normal">
+                  {flexRender(keyCell, context)}
+                </div>
                 {flexRender(column.cell, context)}
               </div>
             ),

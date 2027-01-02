@@ -28,6 +28,7 @@ type launchGatedStore struct {
 	supervise.Store
 	release     *projectRelease
 	check       func(context.Context, supervise.Claim) error
+	podTries    func(context.Context, supervise.Claim) error
 	codexIssues *codexIssuePolicy
 }
 
@@ -38,8 +39,11 @@ func (s launchGatedStore) CheckLaunch(ctx context.Context, c supervise.Claim) er
 	if _, err := s.codexIssues.checkClaim(ctx, c); err != nil {
 		return err
 	}
-	if s.check != nil {
-		if err := s.check(ctx, c); err != nil {
+	for _, check := range []func(context.Context, supervise.Claim) error{s.check, s.podTries} {
+		if check == nil {
+			continue
+		}
+		if err := check(ctx, c); err != nil {
 			return err
 		}
 	}
@@ -146,6 +150,15 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if root.Key != c.Issue || root.Project != w.dispatchProject || root.Parent != nil || root.LastSeq < readmission.Seq ||
 		!root.HandedOver || (root.Status != "todo" && root.Status != "in_progress") {
 		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
+	}
+	if w.taskIssues != nil && w.taskIssues.client != nil {
+		snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, c.Issue)
+		snapshot = workflowReadmissionForIssue(snapshot, issue)
+		if fact := intake.TaskReadmissionFact(snapshot); err == nil && fact != nil && fact.Todo != nil &&
+			fact.Todo.Seq == readmission.Seq && snapshot.Issue == c.Issue && snapshot.Project == root.Project &&
+			snapshot.Revision == root.LastSeq && snapshot.Open && snapshot.Labeled && snapshot.Status == root.Status {
+			return nil
+		}
 	}
 	superseded, err := intake.TaskRootStartSuperseded(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.LastSeq)
 	if err != nil {

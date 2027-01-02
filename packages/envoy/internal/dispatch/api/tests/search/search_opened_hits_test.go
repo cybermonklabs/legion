@@ -69,9 +69,9 @@ func openedHitOf(hit displaymodel.SearchResult, rank int) map[string]any {
 	return map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": rank}
 }
 
-func openHit(t *testing.T, handler http.Handler, version, search, login, key string, body map[string]any) *httptest.ResponseRecorder {
+func openHit(t *testing.T, handler http.Handler, search, login, key string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.KeyedRequest(t, handler, http.MethodPost, version+"/search-records/"+search+"/opened-hits", body, login, key)
+	return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/search-records/"+search+"/opened-hits", body, login, key)
 }
 
 func requireOpenedHitRefused(t *testing.T, what string, response *httptest.ResponseRecorder, code apicode.Code) {
@@ -83,7 +83,7 @@ func requireOpenedHitRefused(t *testing.T, what string, response *httptest.Respo
 
 func openPageHit(t *testing.T, handler http.Handler, search string, page []displaymodel.SearchResult, kind, id string) *httptest.ResponseRecorder {
 	t.Helper()
-	return openHit(t, handler, "/api/v2", search, "alice", uuid.NewString(), openedHitOf(displaymodel.SearchResult{Kind: kind, ID: id}, rankOnPage(t, page, kind, id)))
+	return openHit(t, handler, search, "alice", uuid.NewString(), openedHitOf(displaymodel.SearchResult{Kind: kind, ID: id}, rankOnPage(t, page, kind, id)))
 }
 
 func rankOnPage(t *testing.T, page []displaymodel.SearchResult, kind, id string) int {
@@ -127,7 +127,7 @@ func TestAnOpenedHitIsStoredOnlyForTheCallersOwnSearchAtItsRank(t *testing.T) {
 	later, laterHits := searchPage(t, handler, "/api/v1/search?q=lanternwick&offset=3&limit=3", 1)
 	api.ServerDetachedForTest(served).Wait()
 
-	opened := openHit(t, handler, "/api/v1", search, "alice", uuid.NewString(), openedHitOf(hits[1], 2))
+	opened := openHit(t, handler, search, "alice", uuid.NewString(), openedHitOf(hits[1], 2))
 	if opened.Code != http.StatusCreated {
 		t.Fatalf("alice's own second hit at rank 2 answered %d %s, want 201", opened.Code, opened.Body.String())
 	}
@@ -151,7 +151,7 @@ func TestAnOpenedHitIsStoredOnlyForTheCallersOwnSearchAtItsRank(t *testing.T) {
 		{"an id no search record has", uuid.NewString(), "alice", openedHitOf(hits[1], 2), apicode.SearchRecordNotFound},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			response := openHit(t, handler, "/api/v1", row.search, row.login, uuid.NewString(), row.body)
+			response := openHit(t, handler, row.search, row.login, uuid.NewString(), row.body)
 			requireOpenedHitRefused(t, row.name, response, row.code)
 			requireOpenedHits(t, database, "after "+row.name, search, stored)
 			if row.search != search {
@@ -162,9 +162,9 @@ func TestAnOpenedHitIsStoredOnlyForTheCallersOwnSearchAtItsRank(t *testing.T) {
 
 	t.Run("a search read at offset 3", func(t *testing.T) {
 		requireOpenedHitRefused(t, "its first hit at rank 1, its place on the page",
-			openHit(t, handler, "/api/v2", later, "alice", uuid.NewString(), openedHitOf(laterHits[0], 1)), apicode.OpenedHitNotAtRank)
+			openHit(t, handler, later, "alice", uuid.NewString(), openedHitOf(laterHits[0], 1)), apicode.OpenedHitNotAtRank)
 		requireOpenedHits(t, database, "its first hit at rank 1", later)
-		if response := openHit(t, handler, "/api/v2", later, "alice", uuid.NewString(), openedHitOf(laterHits[0], 4)); response.Code != http.StatusCreated {
+		if response := openHit(t, handler, later, "alice", uuid.NewString(), openedHitOf(laterHits[0], 4)); response.Code != http.StatusCreated {
 			t.Fatalf("its first hit at rank 4 answered %d %s, want 201", response.Code, response.Body.String())
 		}
 		requireOpenedHits(t, database, "its first hit at rank 4", later, storedOpenedHit{Rank: 4, Kind: laterHits[0].Kind, ItemID: laterHits[0].ID})
@@ -181,7 +181,7 @@ func TestAnOpenedHitBeforeItsSearchIsStoredIsStoredOnTheRetry(t *testing.T) {
 	body := openedHitOf(hits[0], 1)
 
 	first := uuid.NewString()
-	requireOpenedHitRefused(t, "the hit opened while the record waits", openHit(t, handler, "/api/v1", search, "alice", first, body), apicode.SearchRecordNotFound)
+	requireOpenedHitRefused(t, "the hit opened while the record waits", openHit(t, handler, search, "alice", first, body), apicode.SearchRecordNotFound)
 	requireOpenedHits(t, database, "the hit opened while the record waits", search)
 
 	release()
@@ -192,14 +192,14 @@ func TestAnOpenedHitBeforeItsSearchIsStoredIsStoredOnTheRetry(t *testing.T) {
 	stored := storedOpenedHit{Rank: 1, Kind: hits[0].Kind, ItemID: hits[0].ID}
 	for attempt := range 2 {
 		what := fmt.Sprintf("the retry under a new key, sent %d time(s)", attempt+1)
-		response := openHit(t, handler, "/api/v1", search, "alice", retry, body)
+		response := openHit(t, handler, search, "alice", retry, body)
 		if response.Code != http.StatusCreated || apitest.Replayed(response) != (attempt > 0) {
 			t.Fatalf("%s answered %d %s (replayed %v), want 201", what, response.Code, response.Body.String(), apitest.Replayed(response))
 		}
 		requireOpenedHits(t, database, what, search, stored)
 	}
 
-	again := openHit(t, handler, "/api/v1", search, "alice", first, body)
+	again := openHit(t, handler, search, "alice", first, body)
 	requireOpenedHitRefused(t, "the same body under the first key", again, apicode.SearchRecordNotFound)
 	if !apitest.Replayed(again) {
 		t.Errorf("the same body under the first key answered its 404 afresh, want the first answer replayed")
@@ -346,12 +346,12 @@ func TestAnOpenedHitSentAtBothItsAddressesIsStoredOnce(t *testing.T) {
 		firstInternal bool
 	}{{readsNot, seen.Key, false}, {reads, hidden.Key, true}} {
 		key := uuid.NewString()
-		first, repeat := opens(hit.token, hit.firstInternal, hit.id, key), opens(hit.token, !hit.firstInternal, hit.id, key)
+		first := opens(hit.token, hit.firstInternal, hit.id, key)
 		if first.Code != http.StatusCreated || apitest.Replayed(first) {
 			t.Errorf("the hit %s, first at the internal address: %t, answered %d %s (replayed: %t), want 201", hit.id, hit.firstInternal, first.Code, first.Body.String(), apitest.Replayed(first))
 		}
-		if repeat.Code != http.StatusCreated || !apitest.Replayed(repeat) || repeat.Body.String() != first.Body.String() {
-			t.Errorf("the hit %s again at its other address answered %d %s (replayed: %t), want the first answer: %s", hit.id, repeat.Code, repeat.Body.String(), apitest.Replayed(repeat), first.Body.String())
+		for _, internal := range []bool{hit.firstInternal, !hit.firstInternal} {
+			apitest.RequireAnswerAgain(t, fmt.Sprintf("the hit %s again, at the internal address: %t,", hit.id, internal), first, opens(hit.token, internal, hit.id, key))
 		}
 	}
 	requireOpenedHits(t, rig.Database, "two hits, each sent at both addresses", search,
