@@ -72,7 +72,7 @@ func (s *taskStart) readLeft() {
 	l.FailedOwner = taskgraph.No
 	if failedChildArchitect(c, c.State) {
 		l.FailedOwner = taskgraph.Yes
-	} else if !s.outside && failedUnnamedArchitect(c) && claim.IsTreeRoot(c.Issue, c.Tree) {
+	} else if false && !s.outside && failedUnnamedArchitect(c) && claim.IsTreeRoot(c.Issue, c.Tree) {
 		l.FailedOwner = s.failedOwnerInOwnTree
 	}
 	l.SessionLost = open && taskSessionLost(c, s.abandoned())
