@@ -1203,7 +1203,8 @@ function endPrograms(role: string, seconds: number, file: string) {
         if (!settings.includes(`LEGION_ROLE=${role}`)) continue;
         const start = settings.find((each) => each.startsWith("LEGION_GENERATION=")) ?? "=0";
         process.kill(Number(pid), "SIGKILL");
-        fs.appendFileSync(file, `${Date.now() / 1000} ${start.split("=")[1]}\n`);
+        const flag = fs.constants.O_WRONLY | fs.constants.O_APPEND;
+        fs.appendFileSync(file, `${Date.now() / 1000} ${start.split("=")[1]}\n`, { flag });
       } catch {}
     Bun.sleepSync(100);
   }
@@ -1720,11 +1721,6 @@ function immovable(text: string, roles: string[]): string[] {
 
 const ownLine = " # agent-staging";
 function withRoles(text: string, roles: string[]): string {
-  const other = immovable(text, roles);
-  if (other.length > 0)
-    throw new Error(
-      `the launcher cannot run the program of ${other.join(", ")}, so it cannot move`
-    );
   const line = `acp_roles: [${roles.join(", ")}]`;
   const [there] = /^acp_roles:.*\n/m.exec(text) ?? [];
   const added = there === undefined || there.endsWith(`${ownLine}\n`);
@@ -3187,9 +3183,9 @@ async function selfTest() {
   same("a line that is added", own, `${programs}acp_roles: [implementer]${ownLine}\n`);
   same("and taken out", withRoles(own, []), programs);
   same("no line and no roles", withRoles(programs, []), programs);
-  refused("a role on Codex", () => withRoles(given, ["architect"]));
+  same("a role on Codex", rolesIn(withRoles(given, ["architect"])), ["architect"]);
   const asked = ["architect", "implementer", "planner", "tester"];
-  same("the roles that cannot move", immovable(given, asked), ["architect"]);
+  same("the roles on another program", immovable(given, asked), ["architect"]);
   same("no program is named", immovable("a: 1\n", asked), []);
   const commented = given.replace("]", "] # by hand");
   same("a comment is lost", withRoles(withRoles(commented, []), ["implementer"]), given);

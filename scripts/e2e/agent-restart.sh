@@ -31,7 +31,8 @@
 # Each needs AGENT_STAGING: the absolute path of scripts/e2e/agent-staging.ts on staging or on a copy, or of a stand-in,
 # which causes each fault and reads what happened. Its head has its calls. The runs daemon-down, daemon-stops,
 # daemon-rollout, no-daemon and cannot-start end the daemon of the whole project, and cannot-start and no-controller
-# hold its controller, so no other run may go on beside them.
+# hold its controller. The daemon counts the failed saves of six-saves-fail over the whole project. So no other run may go
+# on beside these seven.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 # With --runtime tmux, AGENT_RESTART_FAULT is an absolute executable of the staging environment. It is called as
@@ -817,7 +818,7 @@ talk='
   def sent($published; $agents; $from):
     [[$published[] | select($from != null and .at >= $from and
         (.to | startswith("notifications.role.") or (startswith("notifications.") | not)))] |
-      group_by([.to, .key // .at])[] | ([.[] | select(took)] | first) as $taken | ($taken // .[0]) +
+      group_by([.to, (.key // "" | select(. != "")) // .at])[] | ([.[] | select(took)] | first) as $taken | ($taken // .[0]) +
         {took: ($taken != null), waits: ($taken == null and any(.[]; .status == null))} |
       {at, to: (.to | receiver($agents)), kind: (.payload.kind? // null), text: (.payload.reason? // .text), took, waits}];
   def told($published; $agents; $from): [sent($published; $agents; $from)[] | select(.took)];'
@@ -1485,7 +1486,7 @@ finish() {
     kill -KILL -- "-$sender" 2>/dev/null || :
   fi
   if [ -n "$faulty" ] && ! both staging off; then
-    printf 'the fault is still on for %s\n' "$issue" >&2
+    printf 'the fault is still on for %s\n' "$issue${second:+ or $second}" >&2
   fi
   if [ -n "$down" ] && [ -n "$each" ]; then
     staging "do" daemon start || printf 'the daemon of the project is still down\n' >&2
@@ -1499,7 +1500,7 @@ finish() {
     [ ! -d "$dir" ] || cp -- "$turn_dir/turn" "$dir/turn.txt" 2>/dev/null || true
     rm -rf -- "$turn_dir"
   fi
-  [ -z "$barred" ] || staging "do" unbar "$barred" || printf 'the program of the %s is still ended at each start\n' "$barred" >&2
+  [ -z "$barred" ] || staging "do" unbar "$barred" || printf 'the program of the %s can still be ended at each start, for up to 30 minutes\n' "$barred" >&2
   for place in "$dir/child" "$dir/second" "$dir"; do
     [ -e "$place/manifest.json" ] || continue
     # A signal can end staging-run.ts before it removes its lock, and each later command then fails.
