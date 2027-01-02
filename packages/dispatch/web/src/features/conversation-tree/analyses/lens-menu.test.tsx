@@ -9,11 +9,12 @@ import { answerRequests } from "../../../__tests__/network";
 import { ApiError, api, type WriteRequest } from "../../../api/client";
 import { KeymapProvider } from "../../../components/KeymapProvider";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { treeRowOf, treeRowPath } from "../../refs/page-routes";
 import ConversationTreeTab from "../ConversationTreeTab";
 import type { ConversationNode, ConversationPage } from "../conversation-wire";
 import { conversationPage, IDS, KEY, READ_MARK_ANSWERS, treeNode } from "../tree-fixtures";
 import { TREE_WORDS } from "../tree-words";
-import { lensAddress, lensRead, PRE_MORTEM } from "./analysis-fixtures";
+import { findingRead, lensAddress, lensRead, PRE_MORTEM } from "./analysis-fixtures";
 import { analysisRowId } from "./analysis-nodes";
 
 const WORDS = TREE_WORDS.analyses;
@@ -70,11 +71,16 @@ interface Server {
 interface Drawn {
   readonly gets: () => readonly string[];
   readonly row: (id: string) => HTMLElement | null;
+  readonly show: (id: string) => void;
   readonly sent: () => readonly WriteRequest[];
   readonly user: UserEvent;
 }
 
-async function withTree(server: Server, body: (drawn: Drawn) => Promise<void>): Promise<void> {
+async function withTree(
+  server: Server,
+  body: (drawn: Drawn) => Promise<void>,
+  target: string | null = null
+): Promise<void> {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -94,15 +100,16 @@ async function withTree(server: Server, body: (drawn: Drawn) => Promise<void>): 
     () => get.mockRestore(),
     () => send.mockRestore()
   );
-  const view = render(
+  const tab = (at: string | null) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <KeymapProvider>
-          <ConversationTreeTab isClosed={false} issueKey={KEY} target={null} />
+          <ConversationTreeTab isClosed={false} issueKey={KEY} target={at} />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(tab(target));
   try {
     await waitFor(() =>
       expect(view.container.querySelector(`[data-tree-row="${POST_ROW}"]`)).not.toBeNull()
@@ -111,6 +118,7 @@ async function withTree(server: Server, body: (drawn: Drawn) => Promise<void>): 
       gets: () => get.mock.calls.map((call) => String(call[0])),
       row: (id) => view.container.querySelector<HTMLElement>(`[data-tree-row="${CSS.escape(id)}"]`),
       sent: () => send.mock.calls.map((call) => call[0] as WriteRequest),
+      show: (id) => view.rerender(tab(id)),
       user: userEvent.setup({ pointerEventsCheck: PointerEventsCheckLevel.Never }),
     });
   } finally {
@@ -343,5 +351,45 @@ test("lenses on the issue itself stand among the top rows of the drawn tree", as
       (drawn) => drawn.getAttribute("data-tree-row")
     );
     expect(tops).toEqual([POST_ROW, analysisRowId("lens", lensAddress(2)), LATER_ROW]);
+  });
+});
+
+const FINDING = findingRead(1, "f1", "The canary hides the error.");
+const FINDING_ROW = analysisRowId("finding", FINDING.address);
+
+function withFinding(): Server {
+  return {
+    kinds: () => Promise.resolve(KINDS),
+    page: conversationPage([post({ lenses: [{ ...INVOKED, findings: [FINDING] }] }), laterPost()]),
+    send: () => Promise.reject(new Error("nothing is sent")),
+  };
+}
+
+async function landsOn(drawn: Drawn, scrolled: readonly Element[]): Promise<void> {
+  const finding = await waitFor(() => {
+    const found = drawn.row(FINDING_ROW);
+    if (found === null) throw new Error("the finding draws no row");
+    return found;
+  });
+  await waitFor(() => expect(document.activeElement).toBe(finding));
+  expect(scrolled).toContain(finding);
+  expect(document.querySelector(`#${finding.id}`)).toBe(finding);
+}
+
+test("a tree opened on a finding row's id focuses that row on screen, and the row's element id is a fragment that finds it", async () => {
+  expect(FINDING_ROW).toContain("#");
+  const address = new URL(treeRowPath(KEY, FINDING_ROW), "https://dispatch.test");
+  expect([address.hash, treeRowOf(address.search)]).toEqual(["", FINDING_ROW]);
+  const scrolled = watchScroll();
+  await withTree(withFinding(), (drawn) => landsOn(drawn, scrolled), FINDING_ROW);
+});
+
+test("a finding row picked by its id after the tree opened takes the focus on screen", async () => {
+  const scrolled = watchScroll();
+  await withTree(withFinding(), async (drawn) => {
+    await waitFor(() => expect(drawn.row(FINDING_ROW)).not.toBeNull());
+    await frames(4);
+    act(() => drawn.show(FINDING_ROW));
+    await landsOn(drawn, scrolled);
   });
 });
