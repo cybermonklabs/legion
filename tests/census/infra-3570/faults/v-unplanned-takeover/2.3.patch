@@ -1,0 +1,26 @@
+Fault: the adopted-plan selection is bypassed in the window after a holder releases the plan task: Dispatch takes a plan write for a plan task with no current holder and lets the source daemon take tasks before another team takes the released plan task
+Expect: the home daemon launched task \S+ attempt \S+ for \S+ after team run \S+ of \S+ released its plan task and before another team took it
+diff --git a/packages/envoy/internal/dispatch/api/core/task_take_authority.go b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
+index 4c28ec2f1fb2..7d0f0d37a08d 100644
+--- a/packages/envoy/internal/dispatch/api/core/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
+@@ -36,4 +36,7 @@ func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter
+ 		return Errorf(apicode.RunReportForbidden, "take the issue's plan task before writing its plan")
+ 	}
++	if !held.Current {
++		return nil
++	}
+ 	if !held.Current || planAttempt != "" && planAttempt != held.Attempt {
+ 		return ErrReportStale
+diff --git a/packages/envoy/internal/dispatch/api/legion/task_take_authority.go b/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
+index bb2904cc6bd2..2e325f07fb5e 100644
+--- a/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
+@@ -39,7 +39,4 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter,
+ 			authority.TeamIssue, authority.TeamPlanAttempt = workflow.Issue, attempt
+ 		}
+-		if workflow.PlanCustody.Attempt == "" && workflow.PlanCustody.ReleaseID != "" {
+-			return authority, core.Errorf(apicode.RunReportForbidden, "take the released plan task before starting work for the local issue")
+-		}
+ 		return authority, nil
+ 	}
