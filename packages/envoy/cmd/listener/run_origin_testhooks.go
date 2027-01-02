@@ -23,3 +23,11 @@ func beforeCheckWaitDelete(ctx context.Context) {
 		hold()
 	}
 }
+
+type durableReadWaitHold struct{}
+
+func beforeDurableReadWait(ctx context.Context, queued func() bool) {
+	if hold, ok := ctx.Value(durableReadWaitHold{}).(func(func() bool)); ok {
+		hold(queued)
+	}
+}

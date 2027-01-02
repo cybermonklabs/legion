@@ -149,6 +149,34 @@ func TestADurableReadEndsAtItsFirstErrorAnswer(t *testing.T) {
 	}
 }
 
+func TestADurableReadWhoseRequestsAreAllHeldEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	started := make(chan struct{}, 1+len(durableReadRepeatsAfter))
+	release := make(chan struct{})
+	defer close(release)
+	read := func(context.Context) (*natsgo.ConsumerInfo, time.Time, error) {
+		started <- struct{}{}
+		<-release
+		return &natsgo.ConsumerInfo{Name: "listener-held-read"}, time.Now(), nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	answers := make(chan durableAnswer, 1)
+	go func() {
+		info, at, err := readDurableAgain(ctx, read)
+		answers <- durableAnswer{info: info, at: at, err: err}
+	}()
+	testwait.Receive(t, "the read's first request to be held", started)
+	cancel()
+	answer, ended := testwait.Within(answers, time.Second)
+	if !ended {
+		t.Fatalf("the read whose every request was held had not returned a second after its context ended, want the context's end at once")
+	}
+	if !errors.Is(answer.err, context.Canceled) || answer.info != nil || !answer.at.IsZero() {
+		t.Fatalf("the read whose every request was held past its context's end answered (%+v, %s, %v), want the context's end", answer.info, answer.at, answer.err)
+	}
+}
+
 func sinceFirst(times []time.Time) []time.Duration {
 	gaps := make([]time.Duration, len(times))
 	for index, at := range times {
