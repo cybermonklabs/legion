@@ -39,7 +39,11 @@ It then reads with the same cursor until the change shows, 30 s at most, and onl
 
 ## `approved-version-news.sh`
 
-  one request names both documents, a root under `root-issues` gates `criteria` beside `spec`, one approval opens both rows, and a new Verification version closes one;
+Part one is a driver with no agent, against the real Dispatch server this checkout builds, its events on a `nats-server` of the run's own, and the whole daemon `legion start` boots, over a PostgreSQL the caller names:
+the news of an approved spec version waits behind a reviewer's open turn, then names the changed section and both versions, and the issue stays in reviewing until the reviewer's `request_backward_move`;
+one request names both documents, a root under `root-issues` gates `criteria` beside `spec`, one approval opens both rows, and a new Verification version closes one;
+a checks-only version reaches the architect holding an accepting root, an implementing root's implementer, the reviewer a tester's pass starts, the merger a closed gate held back, and, in a tree with children, the root's holder alone;
+an answered ask block, a merged root and a daemon under `gates.design: off` send nothing, each in a window a delivery of the same run arrives in.
 
 Where the schema holds the told record (`design_news_told`), each member seeded in a phase with work takes a holder row that the driver writes by hand: version 1 of each document whose step the driver records for its tree.
 The start path cannot write that row here: its raise of an entry writes the row from the tree's gate as it stands, and each gate's step is recorded and opened in its own step, after the boot.
@@ -47,6 +51,7 @@ The start path cannot write that row here: its raise of an entry writes the row 
 A2 runs first, and each gate's step is recorded and opened in its own step: the driver records the step itself, applying the daemon's `GateRegistered` fact as part two's setup does, and the person approves.
 The negative control must fail at a delivery of A2, before any other step runs.
 
+Each role is brought to ready over the daemon's worker stream as its pane's shim brings it, answering the negotiation and the state probes, working each prompt as one turn, and opening a turn of its own where a step needs one running;
 it calls the daemon's routes with grants minted for its registered session: `handoff_complete` and `request_backward_move`.
 
 | step | driven by | read back as |
@@ -361,9 +366,24 @@ The preflight label also checks that a whitespace-only Docker server version pre
 Each target sets `DELIVERY_INTENTS_E2E_CASE` to its case and hands the run the seven programs of `//packages/envoy:delivery_intents_binaries` in `DELIVERY_INTENTS_E2E_BINARIES`, the driver's bundle (`//scripts:delivery_intents_driver_bundle`, the driver with the `nats` client built in) in `DELIVERY_INTENTS_E2E_DRIVER`, a PostgreSQL server of its own (the `postgres` service, which sets `LEGION_TEST_PG_DSN`) and Bun.
 So the run builds nothing and unpacks no dependency install, and each program writes its log in the test's undeclared outputs while the run goes, so a target killed at its deadline keeps the lines written until then.
 
+- `LEGION_TEST_PG_DSN` — required
+
+  a scratch PostgreSQL server with `pgvector` available and `pg_textsearch` in `shared_preload_libraries`, on `127.0.0.1`, `localhost` or `::1`: `lib/loopback-dsn.py` asks libpq which host the DSN names, and the run refuses every other answer.
   The run creates two databases of its own there, Dispatch's and the broker's, and attempts to drop both on exit.
+  Shell create/drop reads this variable by name through `lib/delivery-intents-db.py`.
+  The driver uses the same helper to read `DATABASE_URL` from the private `dispatch-env.json`.
+  The helper validates the loopback address with the existing libpq parser and gives the unchanged connection string directly to libpq, so passwords and TLS key passphrases retain their quoting and never reach a process's arguments.
+  SQL or connection failures exit nonzero; result rows use `|` between fields, a newline between rows, and empty text for NULL.
+  The preflight and each SQL connection refuse every `service` parameter, including an empty value or an encoded parameter name.
+  Preflight and connection failures print fixed categories without DSN-derived values; SQL failures print safe operation context and SQLSTATE.
+
+- `DELIVERY_INTENTS_E2E_BINARIES` — unset, which builds every program from this checkout
 
   a directory holding `listener`, `natsd`, `fixturebuckets`, `dispatch`, `dev-oidc-issuer`, `broker` and `role-service`, the names `//packages/envoy:delivery_intents_binaries` gives them:
+  the run takes those and builds nothing, and refuses `--build-from` beside it.
+  A relative path is read under `TEST_SRCDIR`, as a Bazel target's `$(rlocationpath)` names it
+
+- `DELIVERY_INTENTS_E2E_EVIDENCE_DIR` — `TEST_UNDECLARED_OUTPUTS_DIR` under `bazel test`, else unset
 
   when set, each program writes its log in this directory while the run goes, the Dispatch server's as `dispatch.log`, so a run stopped before its cleanup keeps the lines written until then; the run fails before its cases if it cannot write there
 
@@ -379,6 +399,8 @@ Dispatch's NATS user may itself publish to a session and to a role, so no copy s
 So each of the five also reads the role service's own count, `envoy_role_service_sends_total` for `caller_kind="dispatch"`: it must equal the number of Dispatch's messages to a role that the stream stored since the case began, and a send that went around the service makes the two differ.
 
 - `mention-role-service` and `mention-role-moved-service` — as `mention-role` and `mention-role-moved`
+
+  the same copies
 
 - `role-held` — `dintents-a` holds the role and the role service is stopped; the person comments mentioning the role, sends a message to it, and comments on an issue that is routed to it; after 10 seconds the driver starts the role service
 
@@ -401,11 +423,28 @@ If a database cannot be dropped, cleanup warns; that warning alone does not chan
 
 ## `dispatch-github-verified.sh`
 
-  `go-github`, `go test -tags testhooks -count=1 -v ./internal/dispatch/githubapp/ ./internal/dispatch/github/`, both packages whole;
+- `c-snippet`
 
-  `go-store`, `go-store-locale` and `go-github`, as above;
+  `go-store`, `go test -tags testhooks -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestTheCheckRowsAgreeWithTheirGoCode$|^TestEveryPredicateCheckAgreesWithItsGoCode$' ./internal/dispatch/store/ ./internal/dispatch/store/integration/` (a serving commit without `store/integration` gets `./internal/dispatch/store/` alone);
+  `go-github`, `go test -tags testhooks -count=1 -v ./internal/dispatch/githubapp/ ./internal/dispatch/github/`, both packages whole;
+  `go-api-github`, `go test -tags testhooks -count=1 -v -run GitHub ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/delivery/ ./internal/dispatch/api/tests/github/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/closes/ ./internal/dispatch/api/tests/issuestate/ ./internal/dispatch/api/tests/legion/ ./internal/dispatch/api/tests/workflow/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/requests/ ./internal/dispatch/api/tests/routes/`;
+  `go-api-read-class`, `go test -tags testhooks -count=1 -v -run 'EveryRead|ReadClass' ./internal/dispatch/api/tests/asks/ ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/conversations/ ./internal/dispatch/api/tests/artifacts/ ./internal/dispatch/api/tests/issuelists/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/projects/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/requests/ ./internal/dispatch/api/tests/routes/`;
+  `ui-list` and `ui`, `e2e/github-line-snippets.e2e.ts` under the verified profile;
+  `cache-list` and `cache`, `e2e/github-snippet-cache.multiprocess.e2e.ts` under the cache profile;
+  `places-list` and `places`, `e2e/github-snippet-places.e2e.ts` under the ordinary profile
+
+- `c-github-account`
+
+  `go-store` and `go-github`, as above;
+  `go-githuboauth`, `go test -tags testhooks -count=1 -v ./internal/dispatch/githuboauth/`;
+  `go-routes`, `go test -tags testhooks -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/`;
+  `go-cmd-dispatch`, `go test -tags testhooks -count=1 -v -run 'Settings|README|GitHub' -skip '^TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository$' ./cmd/dispatch/`, which skips the one test it matches that needs ClickHouse, since the driver starts none;
+  `account-list` and `account`, `e2e/github-account-link.multiprocess.e2e.ts` under the verified profile, whose identity rows also run against the signed-IAP pair `DISPATCH_E2E_IAP_SERVER_BIN` names
+
+- `c-snippet-lifetimes`
 
   `go-github`, as above, with its exact-boundary deadline tests;
+  `cache-list` and `cache`, whose lifetime rows run under both API versions
 
 ## `dispatch-record-events/run.sh`
 
@@ -463,10 +502,18 @@ The actual command chain is `packages/envoy-client/bin/dispatch.ts` → `runDisp
 
 - the version read stores this build's rendering of a version when it differs from the stored bytes (`api/core/requestkit/artifacts.go`): `reads` fails at `stored bytes of … unchanged by the reads`
 
-a running Dispatch reads a stored text that starts with a byte order mark, U+FEFF, as the browser's Markdown parser does, driven over HTTP through the real `envoy-dispatch` built from this checkout and started by the browser suite's harness (`packages/dispatch/e2e/harness-up.ts`), on a database of its own for each of its three parts in a loopback PostgreSQL the caller names:
+- `leading-mark-reads.sh`
+
+  a running Dispatch reads a stored text that starts with a byte order mark, U+FEFF, as the browser's Markdown parser does, driven over HTTP through the real `envoy-dispatch` built from this checkout and started by the browser suite's harness (`packages/dispatch/e2e/harness-up.ts`), on a database of its own for each of its three parts in a loopback PostgreSQL the caller names:
+  one leading U+FEFF is dropped before the first line and a second one is text;
+  every position the server answers beside a rendering, and every search snippet, points into the text as stored;
+  and no read changes the stored bytes or the version count.
+  A throwaway change to the checkout that breaks one of these fails the part that reads it, which is the negative control
 
 ## `left-session-claims.sh`
 
+The rig is the person-handover proofs' (`internal/daemon/person_handover_scratch_dispatch_test.go`), with `newPersonHandoverRigOn` at the script's broker and checkout:
+the real Dispatch server `packages/envoy` builds, with the agent token the daemon's `dispatch_token_file` carries, the trusted identity header a person's act goes through, its events on the broker and a database of its own;
 and the daemon in the driver's process, booted through `run` with `dispatch_url` at that server, reading those events, on a database of its own, with a cap of three and the design gate off, so a root's tree opens with no approval and starts its planning.
 Dispatch judges a session's claim by that session's record in the Envoy registry, which it reads from the listener by id, and refuses to judge one whose listener does not answer (`ClaimBlockedBy` and `FetchHolderLiveness` in `packages/envoy/internal/dispatch/api/issues/issuekit/issue_claim.go`).
 
@@ -530,7 +577,13 @@ A listed container whose inspect fails also refuses unless the client exited nor
 
 ## `lib/live-daemon-proof.sh`
 
+The drivers share their Go harness the same way:
+`internal/daemon/live_proof_test.go` (no build tag, so the package's ordinary `go test` builds it too) holds the broker and log variables (`LEGION_E2E_NATS_URL`, `LEGION_E2E_DAEMON_LOG`);
+the configuration the daemon boots with (`newLiveProof` reads `LEGION_E2E_NATS_URL`, skips when it is unset, and builds the workflow configuration around it);
+the stream the daemon's intake consumes;
 the Dispatch board stand-in (`liveDispatch`, in `internal/daemon/dispatch_board_test.go` beside it, which holds each issue's status, parent and labels and 404s an issue it does not hold), which the drivers of `handoff-records.sh`, `late-completion.sh`, `plan-guidance.sh`, `plan-task-size.sh`, `owner-steps-client.sh`, `role-holders-real-sessions.sh`, `task-copies.sh`, `issue-branch-after-merge.sh` and `approved-version-news.sh` replace with the real Dispatch server;
+the store; the seeding of a tree into the next free admission slots (`admit`);
+and the envelope, `processed_events` and notice reads and writes a step makes, the notices read by the issue whose architect they tell (`architectNotices`), and GitHub's merge of a pull request (`publishMergeOf`).
 
 ## `lib/proofs.bzl`
 
@@ -635,6 +688,8 @@ A script that traps `INT` and `TERM` for its own teardown, as `lib/two-builds.sh
 each trap calls the teardown with that status, or is an `exit` with it, which the `EXIT` trap reads.
 A `HUP` that the script does not trap reaches its `EXIT` trap as status 0 and reads FAIL by the mark.
 
+- `run_status STATUS`
+
   prints STATUS, or 1 for a status of 0 the run did not reach its end with, for a teardown that keeps evidence for a failure (as `lib/kind-sandbox.sh`'s `kind_sandbox_teardown` does), so a killed run keeps its evidence too
 
 A subshell starts with the value the shell had when it forked, so a run made in a subshell sets its own mark, and the script around it calls its own `run_end`.
@@ -738,6 +793,7 @@ Its airlock guard then ends the daemon and its tmux server five minutes before t
 `single-node-acceptance.sh` runs `packages/envoy/deploy/compose/single-node.compose.yml` under a compose project of its own, with an override file the script writes that gives its NATS `cpus: 1` and `mem_limit: 512m` and its listener `cpus: 2` and `mem_limit: 1g`, and `docker compose down -v` removes the project's NATS volume when the run ends.
 
 A kind proof's test driver containers on the kind network get `--cpus 2 --memory 2g`:
+each runs one static binary from the work directory, a Go test driver that runs the daemon against the cluster or, in `share-volumes-kind.sh`'s probe, `legion probe-boot`.
 
 PostgreSQL and NATS containers that the kind proof scripts start with `docker run` use the service limits above.
 Kind's node container, which `kind create cluster` starts (`lib/kind-sandbox.sh`), has no limit, because the kubelet inside it reads the host's capacity, not a cgroup cap.
@@ -782,6 +838,16 @@ env LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE="$model_key_fi
 ```
 
 On the proxy route, from an agent session's pod with Docker and a `gh` of the proof human, the run takes neither review input:
+
+```sh
+env LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE="$model_key_file" \
+  LEGION_E2E_MODEL_BASE_URL="$model_base_url" \
+  bash scripts/e2e/single-node-acceptance.sh --scenario two-merges --expect refused --source "$baseline"
+
+env LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE="$model_key_file" \
+  LEGION_E2E_MODEL_BASE_URL="$model_base_url" \
+  bash scripts/e2e/single-node-acceptance.sh --scenario two-merges --expect two-merges --source "$candidate"
+```
 
 The broker route runs on a devbox from the operator's own Oh My Pi session, whose `gh` is the proof human (`require_proof_human`, `lib/workflow.sh`).
 
