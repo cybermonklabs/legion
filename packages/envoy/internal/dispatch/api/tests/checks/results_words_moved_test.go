@@ -262,8 +262,8 @@ func addRecordedFixtureCIChecks(t *testing.T, rig apitest.HeadRuleRig, artifact 
 		}
 		block := open + ` ci_check="test job"}` + "\n" + rest
 		markdown = strings.Replace(markdown, *read.Text, block, 1)
-		_, err = rig.Database.Pool.Exec(ctx, `insert into document_block_texts (artifact_id, block_id, version, text)
-			values ($1, $2, $3, $4) on conflict (artifact_id, block_id, version) do update set text = excluded.text`, artifact, id, version, block)
+		_, err = rig.Database.Pool.Exec(ctx, `insert into document_block_texts (artifact_id, block_id, version, kept_text)
+			values ($1, $2, $3, $4) on conflict (artifact_id, block_id, version) do update set kept_text = excluded.kept_text`, artifact, id, version, block)
 		if err != nil {
 			t.Fatal(err)
 		}

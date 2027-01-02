@@ -1774,12 +1774,11 @@ func writeHolderUnchecked(w http.ResponseWriter, logger *logging.Logger, role, h
 }
 
 func holderNamed(ctx context.Context, r *http.Request, d *listenerDeps, holderID string) (bool, error) {
-	named, err := edgeScopeOf(r, nil).namesHolderConfirmed(ctx, d.sessions, holderID)
-	if err != nil || !named || holderID == "" {
-		return named, err
+	scope := edgeScopeOf(r, nil)
+	if holderID == "" {
+		return scope == nil, nil
 	}
-	hidden, err := d.privateProjects.holdOf(r).hidesSession(d.sessions, d.known, holderID)
-	return !hidden, err
+	return sessionShown(ctx, d, scope, d.privateProjects.holdOf(r), holderID)
 }
 
 func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
@@ -1915,9 +1914,9 @@ func listedInterests(ctx context.Context, registry *store.Registry, sessions *se
 	if err != nil {
 		return nil, err
 	}
-	rows := make([]listenerwire.InterestRow, 0, len(items))
+	rows, records := make([]listenerwire.InterestRow, 0, len(items)), known.Look()
 	for _, item := range items {
-		hidden, err := hold.hidesSession(sessions, known, item.SessionID)
+		hidden, err := hold.hidesSessionIn(records, sessions, item.SessionID)
 		if errors.Is(err, errRecordUnread) {
 			continue
 		}
