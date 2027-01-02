@@ -20,8 +20,9 @@
 //   - A mirror starts with one copy. One that starts with three can stay behind for good, so it gets the others
 //     once it holds messages. The mirror of a store whose messages live for less than 12 hours gets them only
 //     at the switch, since its first message can be gone before the copies agree on it.
-//   - A mirror with a limit of its own stores other messages under the numbers of those that the limit
-//     refused, so it has none until the switch.
+//   - A mirror with a limit of its own on messages or bytes stores other messages under the numbers of those that
+//     the limit refused, so it has neither until the switch. It keeps the store's limit on their age, so a message
+//     ends on both sides.
 //   - A mirror hears nothing of a last message that is gone, nor of a message that a program deletes by a
 //     call. So a mirror is complete too where the old store has no message past its last number, and at the
 //     switch the subjects that the old store has no message of any more are deleted from it. The old store's leader

@@ -238,9 +238,11 @@ func TestAMirrorWithManyDeletedMessagesIsMadeAnew(t *testing.T) {
 	m := s.move(&life{})
 	require.NoError(t, m.Copy(t.Context(), ""))
 	require.NoError(t, purge(t.Context(), s.oldAt, s.name("LOG"), settings{"filter": "log." + s.tag + ".gone.>"}))
+	s.listener.Store(false)
 	err := m.Switch(t.Context())
 	require.ErrorContains(t, err, "nothing is changed")
 	require.ErrorContains(t, err, "copy --again "+s.name("LOG"))
+	require.True(t, s.listener.Load(), "the listener that an earlier switch stopped runs again")
 	require.NoError(t, m.Copy(t.Context(), s.name("LOG")))
 	require.NoError(t, m.Switch(t.Context()))
 	s.requireOnTheNewServers()
@@ -456,6 +458,43 @@ func diesAtEach(t *testing.T, first int, again string) {
 				require.ErrorContains(t, err, "has taken messages")
 			}
 			require.NoError(t, m.Switch(t.Context()))
+			s.requireOnTheNewServers()
+		})
+	}
+}
+
+// The pod dies on the way back, and its Job starts the switch again. No store stays held, and the webhook listener
+// runs: the switch ends the way back, or goes on where the way back had changed no store yet.
+func TestASwitchEndsAWayBackThatDied(t *testing.T) {
+	h := startHubs(t)
+	crossed := func(t *testing.T) *scene {
+		s := h.copied(t)
+		m := s.move(&life{})
+		pairs, err := m.look(t.Context())
+		require.NoError(t, err)
+		require.NoError(t, m.cross(t.Context(), pairs))
+		return s
+	}
+	whole := &life{}
+	s := crossed(t)
+	require.NoError(t, s.move(whole).Back(t.Context()))
+	s.requireOnTheOldServers()
+	for n := range len(whole.changes) {
+		t.Run(fmt.Sprintf("after change %d", n+1), func(t *testing.T) {
+			t.Parallel()
+			s, l := crossed(t), &life{dieAt: n + 1}
+			err := s.move(l).Back(t.Context())
+			if !l.over() {
+				require.NoError(t, err)
+				t.Skipf("this way back needed only %d changes", len(l.changes))
+			}
+			require.ErrorIs(t, err, errDied)
+			t.Logf("it died after %s", l.changes[n])
+			if err := s.move(&life{}).Switch(t.Context()); err != nil {
+				t.Log(err)
+				s.requireOnTheOldServers()
+				return
+			}
 			s.requireOnTheNewServers()
 		})
 	}

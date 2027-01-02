@@ -71,6 +71,7 @@ go_test(
 )
 
 _EACH_DEATH = [
+    "TestASwitchEndsAWayBackThatDied",
     "TestASwitchGoesOnAfterADeathAtAnEvenChange",
     "TestASwitchGoesOnAfterADeathAtAnOddChange",
     "TestTheWayBackGoesOnAfterADeathAtAnEvenChange",
