@@ -188,6 +188,9 @@ func (m *sessionRelays) controllerDeliveryFrame(ctx context.Context, sessionID, 
 	switch item.DispatchDeliveryClass() {
 	case "":
 		if epoch == "" && !bus.RequiresControllerDeliveryClass(msg.Subject, item) {
+			if m.cfg.controllerDeliveryGate && !isSentToTheSession(sessionID, msg.Subject, item) {
+				return m.interestCopyFrame(sessionID, msg.Subject)
+			}
 			return framePasses()
 		}
 	case contracts.ControllerDeliveryDeliberate:
@@ -205,7 +208,66 @@ func (m *sessionRelays) controllerDeliveryFrame(ctx context.Context, sessionID, 
 	return frameGivesBack()
 }
 
+const controllerInterestCopyRefused = "controller_interest_copy_refused"
+
+func isSentToTheSession(sessionID, subject string, item contracts.Envelope) bool {
+	if _, feed := bus.ControllerFeedOf(item); feed || isSecretRequestWake(subject, item) {
+		return true
+	}
+	if form, ok := contracts.PerSessionFormOf(subject); ok {
+		return form.Kind == contracts.PerSessionFormNotice && form.Session == sessionID
+	}
+	return strings.HasPrefix(subject, contracts.AgentTopicPrefix) && agentSubjectSession(subject) == sessionID
+}
+
+func (m *sessionRelays) interestCopyFrame(sessionID, subject string) frameVerdict {
+	held, err := m.cfg.registry.RolesHeldBy(sessionID)
+	if err != nil {
+		return frameGivesBack()
+	}
+	addressed, controller := addressedRole(subject), false
+	for _, role := range held {
+		if role == addressed {
+			return framePasses()
+		}
+		if _, lane := bus.ControllerNoticeLane(role); lane {
+			controller = true
+		}
+	}
+	if controller {
+		return frameDrops(controllerInterestCopyRefused)
+	}
+	return framePasses()
+}
+
+func addressedRole(subject string) string {
+	name, lane := bus.ControllerNoticeRole(subject)
+	if !lane {
+		if name, lane = strings.CutPrefix(subject, contracts.RoleTopicPrefix); !lane {
+			return ""
+		}
+	}
+	claim, err := contracts.RoleClaimOf(name)
+	if err != nil {
+		return ""
+	}
+	return claim.Key
+}
+
+func isSecretRequestWake(subject string, item contracts.Envelope) bool {
+	if form, ok := contracts.PerSessionFormOf(subject); ok && form.Kind == contracts.PerSessionFormBrokerWake {
+		return true
+	}
+	var payload struct {
+		Type string `json:"type"`
+	}
+	return item.Source == "envoy" && json.Unmarshal([]byte(item.Payload), &payload) == nil && payload.Type == "secret-request"
+}
+
 func isOriginSizeNotice(sessionID string, msg bus.SessionMessage, item contracts.Envelope) bool {
+	if identifiedSessionNotice(sessionID, msg.Subject, msg.Header.Get("Nats-Msg-Id"), item) {
+		return originSizeText(item)
+	}
 	if item.Source != "envoy" || item.SourceSession != "" || item.Role != "" ||
 		msg.Subject != contracts.LegacyAgentSubject(sessionID) || item.Topic != msg.Subject {
 		return false
@@ -218,6 +280,10 @@ func isOriginSizeNotice(sessionID string, msg bus.SessionMessage, item contracts
 		msg.Header.Get("Nats-Msg-Id") != handedOverMsgID(sessionID, item.EventID) {
 		return false
 	}
+	return originSizeText(item)
+}
+
+func originSizeText(item contracts.Envelope) bool {
 	lines := strings.SplitN(item.Payload, "\n", 4)
 	return len(lines) == 4 && lines[1] == "The event ID of the message is "+item.SourceEventID+"." &&
 		(lines[2] == originSizeNoticeExplanation || lines[2] == outgrownCopyNoticeExplanation) &&
@@ -225,12 +291,17 @@ func isOriginSizeNotice(sessionID string, msg bus.SessionMessage, item contracts
 }
 
 func isKeptRoleDeadLetter(sessionID string, msg bus.SessionMessage, item contracts.Envelope) bool {
-	if item.Source != "envoy" || item.SourceSession != "" || item.Role != "" ||
-		msg.Subject != contracts.LegacyAgentSubject(sessionID) || item.Topic != msg.Subject ||
-		!strings.HasPrefix(item.PayloadSummary, "Envoy dropped your message to role ") {
+	if !strings.HasPrefix(item.PayloadSummary, "Envoy dropped your message to role ") {
 		return false
 	}
 	messageID := msg.Header.Get("Nats-Msg-Id")
+	if identifiedSessionNotice(sessionID, msg.Subject, messageID, item) {
+		return true
+	}
+	if item.Source != "envoy" || item.SourceSession != "" || item.Role != "" ||
+		msg.Subject != contracts.LegacyAgentSubject(sessionID) || item.Topic != msg.Subject {
+		return false
+	}
 	if strings.HasPrefix(messageID, deadLetterKeyPrefix) && item.EventID == id.Keyed(messageID) {
 		return strings.HasPrefix(item.DedupeKey, deadLetterKeyPrefix)
 	}

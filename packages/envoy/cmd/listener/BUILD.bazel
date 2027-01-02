@@ -1111,6 +1111,7 @@ go_test(
         "controller_delivery_keep_test.go",
         "controller_feed_intake_test.go",
         "controller_feed_receipts_cutover_test.go",
+        "controller_interest_copy_test.go",
         "controller_role_service_guard_test.go",
         "copy_on_dispatch_form_test.go",
         "copy_outgrows_limit_test.go",

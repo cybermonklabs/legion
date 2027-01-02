@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  With the controller delivery gate on, a listener no longer relays to a session that holds a project's controller role a copy with no controller delivery class that reaches it because of a follow: a Dispatch issue, GitHub, Slack, a team topic or a followed pull request's merge state. It acknowledges the copy and logs `listener withheld a frame from a session` with reason `controller_interest_copy_refused`. The copy still reaches the session when it is one of the controller's three feeds, a secret request's wake, or stored on the session's own agent subject, its own notice form, the topic of a role it holds, or its project's controller lane `notifications.legion.<P>.controller`. The listener reads the controller role from its role claim view, not from Dispatch, and gives the copy back while that view cannot be served. A kept-role dead letter or an origin-size notice stored on the session's notice form `notifications.envoy.notice._.<session>` now gets the same verdict as on the session's agent subject: a session that holds a controller role does not receive it (reasons `kept_role_dead_letter_refused` and `origin_size_notice_refused`), and no session receives an origin-size notice that has no controller delivery class.
+time: 2027-01-01T16:01:16Z
+custom:
+  Issue: INFRA-9487
