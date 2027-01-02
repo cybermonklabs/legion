@@ -288,6 +288,17 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			members: map[string]any{"approve_url": "https://secrets.example.com/approve/rec1", "answer_id": "answer-5"},
 		},
 		{
+			name: "an approval of a secret request, its page kept, by PATCH", v2Route: "PATCH /api/v2/me/credential-requests/{id}",
+			v2Path: "/api/v2/me/credential-requests/rec1", v2Body: map[string]any{"state": "approved"},
+			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/rec1/approve",
+			call: brokercall.Decision, status: http.StatusForbidden,
+			body: `{"code":"DECIDE_ON_BROKER_PAGE","error":"decide it on the broker's page: https://secrets.example.com/approve/rec1",` +
+				`"approve_url":"https://secrets.example.com/approve/rec1","answer_id":"answer-5"}`,
+			want:    apicode.DecideOnBrokerPage,
+			message: "a secret request is decided only on the secrets broker's own page, not through Dispatch",
+			members: map[string]any{"approve_url": "https://secrets.example.com/approve/rec1", "answer_id": "answer-5"},
+		},
+		{
 			name: "a deny whose code's lookup the broker refuses", v2Route: "PUT /api/v2/credential-requests/{id}/state",
 			v2Path: "/api/v2/credential-requests/rec1/state", v2Body: map[string]any{"state": "denied", "code": code},
 			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/rec1/deny", v1Body: map[string]any{"code": code},
@@ -297,8 +308,26 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			members: map[string]any{"answer_id": "answer-6"},
 		},
 		{
+			name: "a deny whose code's lookup the broker refuses, by PATCH", v2Route: "PATCH /api/v2/me/credential-requests/{id}",
+			v2Path: "/api/v2/me/credential-requests/rec1", v2Body: map[string]any{"state": "denied", "code": code},
+			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/rec1/deny", v1Body: map[string]any{"code": code},
+			call: brokercall.MachineLookup, status: http.StatusBadRequest,
+			body: `{"code":"INVALID_LOOKUP","error":"body must be one valid JSON object","answer_id":"answer-6"}`,
+			want: apicode.InvalidLookup, message: "the machine login lookup is not one the secrets broker accepts",
+			members: map[string]any{"answer_id": "answer-6"},
+		},
+		{
 			name: "a dismissal of a request still pending", v2Route: "PUT /api/v2/credential-requests/{id}/state",
 			v2Path: "/api/v2/credential-requests/rec1/state", v2Body: map[string]any{"state": "dismissed"},
+			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/rec1/dismiss",
+			call: brokercall.Dismissal, status: http.StatusConflict,
+			body: `{"code":"RECORD_PENDING","error":"the request can still be decided","answer_id":"answer-7"}`,
+			want: apicode.RecordPending, message: "this credential request is still pending, so it cannot be dismissed",
+			members: map[string]any{"answer_id": "answer-7"},
+		},
+		{
+			name: "a dismissal of a request still pending, by PATCH", v2Route: "PATCH /api/v2/me/credential-requests/{id}",
+			v2Path: "/api/v2/me/credential-requests/rec1", v2Body: map[string]any{"state": "dismissed"},
 			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/rec1/dismiss",
 			call: brokercall.Dismissal, status: http.StatusConflict,
 			body: `{"code":"RECORD_PENDING","error":"the request can still be decided","answer_id":"answer-7"}`,
@@ -441,11 +470,23 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 			map[string]any{"state": "approved"}, brokercall.Decision,
 		},
 		{
+			"an approval, by PATCH", "PATCH /api/v2/me/credential-requests/{id}", "/api/v2/me/credential-requests/rec1",
+			map[string]any{"state": "approved"}, brokercall.Decision,
+		},
+		{
 			"a deny whose code is looked up first", "PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/rec1/state",
 			map[string]any{"state": "denied", "code": code}, brokercall.MachineLookup,
 		},
 		{
+			"a deny whose code is looked up first, by PATCH", "PATCH /api/v2/me/credential-requests/{id}", "/api/v2/me/credential-requests/rec1",
+			map[string]any{"state": "denied", "code": code}, brokercall.MachineLookup,
+		},
+		{
 			"a dismissal", "PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/rec1/state",
+			map[string]any{"state": "dismissed"}, brokercall.Dismissal,
+		},
+		{
+			"a dismissal, by PATCH", "PATCH /api/v2/me/credential-requests/{id}", "/api/v2/me/credential-requests/rec1",
 			map[string]any{"state": "dismissed"}, brokercall.Dismissal,
 		},
 		{"a machine-login lookup", "POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": code}, brokercall.MachineLookup},
