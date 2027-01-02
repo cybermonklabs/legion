@@ -575,8 +575,10 @@ func readyProjectGatedSteps(t *testing.T, base *ownerLockServer) apitest.LockedI
 	after := apitest.LastEventID(t, fixture.Database)
 	write := fixture.RouteWrite(t, "the project's gated steps",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/gated-steps",
-				map[string]any{"steps": []string{"spec"}, "actor": apitest.SessionActor()}, "agent-token")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, base.rig.DaemonOf(t, project)(http.MethodPut, "/api/v1/projects/"+project+"/gated-steps",
+				map[string]any{"steps": []string{"spec"}}))
+			return response
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusOK {

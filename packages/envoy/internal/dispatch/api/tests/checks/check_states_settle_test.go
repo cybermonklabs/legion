@@ -351,7 +351,7 @@ func TestApprovingAVerificationChangeWakesCheckSettlementAtTheSameHead(t *testin
 	t.Parallel()
 	const check = "receipt"
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesBlock(check, apitest.CiCheckOrdinary, "The command exits successfully."))
-	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, rig.Database, apitest.CiJobProject, []string{model.GatedStepSpec})
 	apitest.ApproveVersion(t, rig.Handler, rig.Verification, "alice", 1)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	testserver.EachHeadResult(t, rig.Handler, rig.Issue, check, "tester", "pass", apitest.EachHeadH1)
@@ -386,7 +386,7 @@ func TestRequestingChangesToApprovedVerificationRestoresThePriorApproval(t *test
 	t.Parallel()
 	const check = "receipt"
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesBlock(check, apitest.CiCheckOrdinary, "The command exits successfully."))
-	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, rig.Database, apitest.CiJobProject, []string{model.GatedStepSpec})
 	apitest.ApproveVersion(t, rig.Handler, rig.Verification, "alice", 1)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	testserver.EachHeadResult(t, rig.Handler, rig.Issue, check, "tester", "pass", apitest.EachHeadH1)
@@ -430,7 +430,7 @@ func TestChangingAProjectsApprovalRequirementOwesCheckSettlement(t *testing.T) {
 	t.Parallel()
 	const check = "receipt"
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesBlock(check, apitest.CiCheckOrdinary, "The command exits successfully."))
-	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, rig.Database, apitest.CiJobProject, []string{model.GatedStepSpec})
 	apitest.ApproveVersion(t, rig.Handler, rig.Verification, "alice", 1)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	testserver.EachHeadResult(t, rig.Handler, rig.Issue, check, "tester", "pass", apitest.EachHeadH1)
@@ -440,15 +440,15 @@ func TestChangingAProjectsApprovalRequirementOwesCheckSettlement(t *testing.T) {
 	if draft := testserver.SettleOwed(t, rig); len(draft) != 0 {
 		t.Fatalf("the draft published %v instead of keeping the approved result", apitest.EventLines(draft))
 	}
-	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{model.GatedStepCriteria})
+	apitest.SetGatedSteps(t, rig.Database, apitest.CiJobProject, []string{model.GatedStepCriteria})
 	if marks := apitest.MarksOf(t, rig.Database, rig.Issue); marks != 0 {
 		t.Fatalf("changing the named step without changing the approval requirement left %d marks", marks)
 	}
 
-	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{})
+	apitest.SetGatedSteps(t, rig.Database, apitest.CiJobProject, []string{})
 	apitest.WantEvents(t, "stopping approval at the same head", testserver.SettleOwed(t, rig), apitest.StateWant{Check: check, Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
 
-	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, rig.Database, apitest.CiJobProject, []string{model.GatedStepSpec})
 	apitest.WantEvents(t, "requiring approval again at the same head", testserver.SettleOwed(t, rig), apitest.StateWant{Check: check, Head: apitest.EachHeadH1, State: "yes", Reason: ""})
 }
 

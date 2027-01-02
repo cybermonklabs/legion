@@ -138,10 +138,11 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings(t *te
 // setting is turned on, and true after it.
 func TestSpecWriteAGatedStepsEventCarriesTheStoredSetting(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	rig := testserver.NewBrokerTokenRig(t)
+	handler, database := rig.Handler, rig.Database
 	const project = "PROVEN"
 	apitest.CreateAdviceProject(t, handler, project)
-	apitest.PublishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
+	publishGatedSteps(t, rig, project, []string{model.GatedStepSpec})
 	if update := apitest.LatestProjectUpdate(t, database, project); update.ProvenSessions == nil || *update.ProvenSessions {
 		t.Errorf("with the setting off, the gated-steps event carries proven_sessions %v, want false", update.ProvenSessions)
 	}
@@ -149,7 +150,7 @@ func TestSpecWriteAGatedStepsEventCarriesTheStoredSetting(t *testing.T) {
 		t.Fatalf("turn %s's setting on: status=%d body=%s", project, on.Code, on.Body.String())
 	}
 	steps := []string{model.GatedStepCriteria, model.GatedStepSpec}
-	apitest.PublishGatedSteps(t, handler, project, steps)
+	publishGatedSteps(t, rig, project, steps)
 	update := apitest.LatestProjectUpdate(t, database, project)
 	if !slices.Equal(update.GatedSteps, steps) {
 		t.Fatalf("the last project.updated event carries the gated steps %v, want the %v just published", update.GatedSteps, steps)
@@ -169,17 +170,22 @@ func TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft(t *testing.T) {
 	t.Parallel()
 	const project = "REPO"
 	for _, write := range []struct {
-		name, method, path string
-		body               map[string]any
+		name string
+		send func(t *testing.T, rig *testserver.BrokerTokenRig) *httptest.ResponseRecorder
 	}{
-		{"a proven-sessions patch", http.MethodPatch, "/api/v2/projects/" + project, map[string]any{"proven_sessions": true, "actor": apitest.SessionActor()}},
-		{"a gated-steps publication", http.MethodPut, "/api/v1/projects/" + project + "/gated-steps", map[string]any{"steps": []string{model.GatedStepSpec}, "actor": apitest.SessionActor()}},
+		{"a proven-sessions patch", func(t *testing.T, rig *testserver.BrokerTokenRig) *httptest.ResponseRecorder {
+			return apitest.AgentRequest(t, rig.Handler, http.MethodPatch, "/api/v2/projects/"+project,
+				map[string]any{"proven_sessions": true, "actor": apitest.SessionActor()}, testserver.PersonalTokenHolding(t, rig.Database, model.ScopeSettings))
+		}},
+		{"a gated-steps publication", func(t *testing.T, rig *testserver.BrokerTokenRig) *httptest.ResponseRecorder {
+			return rig.Serve(rig.DaemonOf(t, project)(http.MethodPut, "/api/v1/projects/"+project+"/gated-steps", map[string]any{"steps": []string{model.GatedStepSpec}}))
+		}},
 	} {
 		t.Run(write.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			handler, database := testserver.NewTestHandlerWithStore(t)
-			writer := testserver.PersonalTokenHolding(t, database, model.ScopeSettings)
+			rig := testserver.NewBrokerTokenRig(t)
+			handler, database := rig.Handler, rig.Database
 			apitest.CreateAdviceProject(t, handler, project)
 
 			holder, err := database.Pool.Begin(ctx)
@@ -192,7 +198,7 @@ func TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft(t *testing.T) {
 			}
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
-				answered <- apitest.AgentRequest(t, handler, write.method, write.path, write.body, writer)
+				answered <- write.send(t, rig)
 			}()
 			if early, answeredEarly, _ := storetest.AwaitOwnerLockWaiter(t, database, write.name, answered); answeredEarly {
 				t.Fatalf("%s answered %d %s while this test held %s's owner lock", write.name, early.Code, early.Body.String(), project)

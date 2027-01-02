@@ -134,8 +134,7 @@ func TestFrozenApprovedVersionLostBoundConfirmationCannotDeliverChangedScopeLive
 	f.proxy.forward(relay.URL)
 
 	r.cfg.Gates.Design = []record.DesignStep{record.DesignStepCriteria}
-	dispatchCallAs(t, r.baseURL, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/gated-steps",
-		map[string]any{"steps": []string{"criteria"}}, nil, asSession)
+	f.gateSteps(r, "criteria")
 	verification := r.uploadDocument(issue.Key, "verification.md",
 		":::check{#read-limit surface=\"api\" run=\"Read a request.\"}\nThe read includes every record.\n:::\n")
 	r.boot()
@@ -300,8 +299,7 @@ func frozenSpecLaunchLive(t *testing.T, requestV3 bool) {
 	// The issue-level scheduler reads the approved Verification requirement.
 	// The task take independently reads U's published Spec hold.
 	r.cfg.Gates.Design = []record.DesignStep{record.DesignStepCriteria}
-	dispatchCallAs(t, r.baseURL, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/gated-steps",
-		map[string]any{"steps": []string{"criteria"}}, nil, asSession)
+	f.gateSteps(r, "criteria")
 	verification := r.uploadDocument(issue.Key, "verification.md",
 		":::check{#read-limit surface=\"api\" run=\"Read a request.\"}\nThe read includes every record.\n:::\n")
 	r.boot()

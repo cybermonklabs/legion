@@ -318,6 +318,7 @@ type AuthorityRule struct {
 	Value       string
 	Absent      bool
 	Anyone      bool
+	Daemon      bool
 	Scopes      Scopes
 	Alternative ScopeRule
 }
@@ -328,6 +329,16 @@ func AnyoneChanges(fields ...string) []AuthorityRule {
 	rules := make([]AuthorityRule, 0, len(fields))
 	for _, field := range fields {
 		rules = append(rules, AuthorityRule{Where: AuthorityWhere{In: PartBody, Name: field}, Anyone: true})
+	}
+	return rules
+}
+
+// DaemonChanges states of each field of a body that the Legion daemon of the route's project alone
+// changes it. The route's handler asks the caller for that proof where the field has a value.
+func DaemonChanges(fields ...string) []AuthorityRule {
+	rules := AnyoneChanges(fields...)
+	for index := range rules {
+		rules[index].Anyone, rules[index].Daemon = false, true
 	}
 	return rules
 }

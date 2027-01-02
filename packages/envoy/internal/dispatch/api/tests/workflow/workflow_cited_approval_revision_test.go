@@ -23,7 +23,7 @@ func TestCitedTaskApprovalAdvancesReadiness(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewTaskWorkflowRig(t)
 		apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
-		apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
+		apitest.SetGatedSteps(t, rig.Database, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
 		apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 1)
 		const name = "archive-scope.md"
 		doc := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, name,
@@ -46,7 +46,7 @@ func TestCitedTaskApprovalAdvancesReadiness(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewTaskWorkflowRig(t)
 		apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
-		apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
+		apitest.SetGatedSteps(t, rig.Database, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
 		testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 2, "Return two archive entries.")
 		testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 3, "Return three archive entries.")
 		apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 3)

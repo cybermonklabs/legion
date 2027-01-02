@@ -422,8 +422,7 @@ func (f *composedOutside) holdSpec(source scratchIssue) {
 
 func (f *composedOutside) holdSpecIn(rig *personHandoverRig, source scratchIssue) {
 	f.t.Helper()
-	dispatchCallAs(f.t, f.board.base, http.MethodPut, "/api/v1/projects/"+rig.cfg.Project+"/gated-steps",
-		map[string]any{"steps": []string{"spec"}}, nil, asSession)
+	f.gateSteps(rig, "spec")
 	f.holdIssueSpec(rig, source)
 }
 
@@ -432,6 +431,12 @@ func (f *composedOutside) holdIssueSpec(rig *personHandoverRig, source scratchIs
 	f.callWith(f.clients[rig], "hold-spec-"+source.Key, http.MethodPatch, "/api/v2/issues/"+source.Key, map[string]any{
 		"design_gates": []map[string]any{{"step": "spec", "artifact_id": source.PrimaryArtifactID, "holds": true}},
 	}, http.StatusOK)
+}
+
+func (f *composedOutside) gateSteps(rig *personHandoverRig, steps ...string) {
+	f.t.Helper()
+	f.callWith(f.clients[rig], "gate-steps-"+rig.cfg.Project, http.MethodPut, "/api/v1/projects/"+rig.cfg.Project+"/gated-steps",
+		map[string]any{"steps": steps}, http.StatusOK)
 }
 
 func (f *composedOutside) document(issue string, tasks ...string) string {

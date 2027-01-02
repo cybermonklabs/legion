@@ -150,7 +150,7 @@ func TestATaskTakeAnInstallOvertakesJudgesItsSourceApprovalAgain(t *testing.T) {
 			apitest.UseServedBlockSchema(t)
 			rig := testserver.NewTaskWorkflowRig(t)
 			apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
-			apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
+			apitest.SetGatedSteps(t, rig.Database, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
 			testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 2, "Return two entries from this archive.")
 			apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 2)
 			testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 3, "Return three entries from this archive.")

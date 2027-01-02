@@ -37,12 +37,18 @@ func (s *Server) putProjectGatedSteps(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	project, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, r.PathValue("key"))
+	if err == nil {
+		err = s.refuseGatedStepsWriter(r, actor, project.Key)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	steps, ok := validGatedSteps(w, r, "steps", input.Steps)
 	if !ok {
 		return
 	}
-
-	project := model.Project{Key: r.PathValue("key")}
 
 	tx, err := s.BeginProjectWrite(r.Context(), project.Key)
 	if err != nil {
@@ -65,6 +71,45 @@ func (s *Server) putProjectGatedSteps(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Publish(r.Context(), *event)
 	routing.WriteJSON(w, http.StatusOK, projectGatedSteps{Project: project.Key, Steps: project.GatedSteps})
+}
+
+func (s *Server) keyedProjectPatch(r *http.Request) (core.KeyedRoute, bool) {
+	return core.KeyedRoute{ReadsRow: s.repeatsGatedSteps}, core.V2Body[PatchProjectV2Input](r).GatedSteps != nil
+}
+
+func (s *Server) repeatsGatedSteps(w http.ResponseWriter, r *http.Request) bool {
+	project, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, r.PathValue("key"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	actor, ok := s.RequireActor(w, r, core.V2Body[PatchProjectV2Input](r).Actor)
+	if !ok {
+		return false
+	}
+	if err := s.refuseGatedStepsWriter(r, actor, project.Key); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
+
+func (s *Server) refuseGatedStepsWriter(r *http.Request, actor model.Actor, project string) error {
+	caller, _, ok := core.AdmittedCallerOf(r)
+	if !ok {
+		return core.ErrNoAdmittedCaller
+	}
+	writer, err := s.IssueWriterAs(r, caller, actor)
+	if err != nil {
+		return err
+	}
+	if writer.ProvesProjectDaemon(project) {
+		return nil
+	}
+	core.DropKeyedAnswer(r.Context())
+	return core.Errorf(apicode.StepWriter,
+		"only the Legion daemon of project %s writes its gated steps: session %s, on its own broker token that names the project and holds %s",
+		project, core.LegionDaemonSessionPrefix+project, model.ScopeLegionStatus)
 }
 
 func validGatedSteps(w http.ResponseWriter, r *http.Request, member string, sent *[]string) ([]string, bool) {

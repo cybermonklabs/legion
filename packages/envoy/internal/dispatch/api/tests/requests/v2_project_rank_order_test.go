@@ -14,12 +14,13 @@ import (
 
 func TestV2ProjectPatchNamingRankOrderChangesNothingByIt(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	rig := testserver.NewBrokerTokenRig(t)
+	handler, database := rig.Handler, rig.Database
 	apitest.CreateTestProject(t, handler, "RANK")
 	apitest.StoreRankOrder(t, database, "RANK", "priority_first")
 
-	response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/RANK",
-		map[string]any{"rank_order": "board_rank_alone", "gated_steps": []string{"spec"}}, "alice")
+	response := rig.Serve(rig.DaemonOf(t, "RANK")(http.MethodPatch, "/api/v2/projects/RANK",
+		map[string]any{"rank_order": "board_rank_alone", "gated_steps": []string{"spec"}}))
 	if response.Code != http.StatusOK {
 		t.Fatalf("patch gated_steps and rank_order: status=%d body=%s", response.Code, response.Body.String())
 	}

@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -135,7 +136,14 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 	}
 
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": burstableLiveRepository.String()}, nil)
-	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"gated_steps": []string{"spec"}}, nil)
+	database, err := pgx.Connect(t.Context(), r.scratch.database)
+	if err != nil {
+		t.Fatalf("open the scratch Dispatch's database: %v", err)
+	}
+	defer database.Close(context.Background())
+	if _, err := database.Exec(t.Context(), `update projects set gated_steps = array['spec'] where key = $1`, r.cfg.Project); err != nil {
+		t.Fatalf("store the gated steps of %s: %v", r.cfg.Project, err)
+	}
 	var projects wholeList[json.RawMessage]
 	dispatchCall(t, r.scratch.base, http.MethodGet, "/api/v2/projects?limit=200", nil, &projects)
 	row := issueCreateProject(t, projects, r.cfg.Project)

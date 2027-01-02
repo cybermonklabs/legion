@@ -26,7 +26,7 @@ func workflowAskTourSteps() []TourStep {
 		project := core.LegionProjectOfForTest(issue.Key)
 		rig := TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, project, nil).As}
 		rig.SetPlan(t, map[string]any{"id": "take", "role": "implementer"})
-		apitest.PublishGatedSteps(t, tour.Handler, project, []string{model.GatedStepSpec})
+		apitest.SetGatedSteps(t, tour.Database, project, []string{model.GatedStepSpec})
 		return issue, rig.Daemon
 	}
 	openAsks := func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) string {

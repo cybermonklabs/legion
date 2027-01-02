@@ -44,7 +44,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"open, or null where the daemon does not know, which Dispatch's merge bot reads, and which keeps its "+
 			"stored value where it is left out. Both are taken from the Legion daemon of the issue's own project "+
 			"alone, on its own broker token that names the project and holds legion-status: a patch of any other "+
-			"caller that names design_gates is refused with 403, STEP_WRITER where no other rule refuses it first, and "+
+			"caller that names design_gates is refused, with 403 STEP_WRITER where no other rule refuses it first, and "+
 			"writes none of its fields; and "+
 			"refuse_open_foreign_children, true beside a status of "+
 			"retro or done, which the Legion daemon's acceptance writes send: while a child of another project is open "+

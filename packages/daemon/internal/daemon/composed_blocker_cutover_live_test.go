@@ -19,16 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-//nolint:paralleltest // it sets LEGION_E2E_COMPOSED_EVIDENCE, where its scratch Dispatch and daemons write their logs.
+//nolint:paralleltest // its scratch Dispatch and daemons write their logs into the one directory composedEvidence names, which a proof beside it would share.
 func TestComposedBlockerDeliveryCutover(t *testing.T) {
 	testdb.ServerDSN(t)
-	if os.Getenv("LEGION_E2E_COMPOSED_EVIDENCE") == "" {
-		dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
-		if dir == "" {
-			dir = t.TempDir()
-		}
-		t.Setenv("LEGION_E2E_COMPOSED_EVIDENCE", dir)
-	}
 	f := newComposedOutside(t, "blocker-delivery-cutover")
 	f.withholdControllerTicks()
 	clock := &composedCutoverClock{}
