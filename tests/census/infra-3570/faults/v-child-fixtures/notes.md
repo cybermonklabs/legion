@@ -86,7 +86,14 @@ Faults 44–47 make the checker accept an absent case, another commit, a cached 
 
 An uncounted shakedown ran both inventory targets with `-test.run` naming the 69 inventory tests at 7ac5387e8cf0, before the last repair commits.
 Its run 20270102T110548Z-7ac5387e8cf0-82f0 has one attempt per target and no cached result, and the checker passed 614 of 614 rows.
-The counted run is at the final repair head.
+The counted run is at the final repair head, 981a3f8a3be31eae0c477347799d6a083aacd516.
+It ran both inventory targets with `-test.v` and `-test.run` naming the 69 inventory tests, and with --nocache_test_results.
+Its run is 20270102T120850Z-981a3f8a3be3-4806, exit 0.
+The build events name COMMIT_SHA 981a3f8a3be3 and hold one test result for each target: run 1, shard 1, attempt 1, PASSED, not cached, with an attempt count of 1.
+The run record's sha256 is 39d12723b1ad7e864be6a94a4c76c096d5422842628b3686da5e2295681cdfd5.
+The sha256 of its artifacts is b3cb8fd906426f6b4474be93ce509c5756e2fb8e813efe7c2b6daa90b104ee4e, the digest that the run record names.
+With `inventory.tsv` of sha256 e8e175273f3b20366cc96a9519c37b0379dbf74b4d615dbd1bc34cb9728763bb, `evidence-inventory.py --revision 981a3f8a3be31eae0c477347799d6a083aacd516` passed 614 of 614 rows, with no row MISSING, FAIL, SKIPPED, CACHED or RETRIED.
+Every row of each of the 53 originals and the two supplements passed.
 
 ## Assertion comparison, root by root
 
