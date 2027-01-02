@@ -381,10 +381,10 @@ func TestAKeyedCommentWhoseEventWaitCannotRunReadsAsMainAndIsNeverPostedTwice(t 
 		readAt []time.Duration
 		report string
 	}{
-		{name: "this legion has no legion events wait, with the comment listed from 20 s",
-			state: ghRelayCommentState{realWait: true, visible: 20 * time.Second}, readAt: []time.Duration{15 * time.Second, 20 * time.Second}, report: `this legion has no "legion events wait" command`},
-		{name: "this legion has no legion events wait, with the comment listed from 20 s to 100 s",
-			state: ghRelayCommentState{realWait: true, visible: 20 * time.Second, gone: 100 * time.Second}, readAt: []time.Duration{15 * time.Second, 20 * time.Second}, report: `this legion has no "legion events wait" command`},
+		{name: "this legion's events wait with no Envoy named, with the comment listed from 20 s",
+			state: ghRelayCommentState{realWait: true, visible: 20 * time.Second}, readAt: []time.Duration{15 * time.Second, 20 * time.Second}, report: ghRelayNoEnvoyReport},
+		{name: "this legion's events wait with no Envoy named, with the comment listed from 20 s to 100 s",
+			state: ghRelayCommentState{realWait: true, visible: 20 * time.Second, gone: 100 * time.Second}, readAt: []time.Duration{15 * time.Second, 20 * time.Second}, report: ghRelayNoEnvoyReport},
 		{name: "a wait that fails, with the comment listed from 20 s",
 			state: ghRelayCommentState{fail: true, visible: 20 * time.Second}, readAt: []time.Duration{15 * time.Second, 20 * time.Second}, report: "unknown command"},
 		{name: "a wait that fails, with the comment listed from 20 s to 100 s",
@@ -403,8 +403,8 @@ func TestAKeyedCommentWhoseEventWaitCannotRunReadsAsMainAndIsNeverPostedTwice(t 
 			if !slices.Equal(head.readAt, tc.readAt) || !slices.Equal(base.readAt, tc.readAt) {
 				t.Fatalf("head read at %v and main at %v, want both at %v: without an event the relay reads as the flag-off relay does", head.readAt, base.readAt, tc.readAt)
 			}
-			if !strings.Contains(head.stderr, "could not wait for GitHub's event") || !strings.Contains(head.stderr, tc.report) || strings.Contains(head.stderr, "exit status") != tc.state.fail {
-				t.Fatalf("head's stderr = %q, want the failed wait reported with %q, and a legion events wait process started only where the script stands in for one", head.stderr, tc.report)
+			if !strings.Contains(head.stderr, "could not wait for GitHub's event") || !strings.Contains(head.stderr, tc.report) {
+				t.Fatalf("head's stderr = %q, want the failed wait reported with %q", head.stderr, tc.report)
 			}
 			if tc.state.realWait && len(head.waits) != 0 {
 				t.Fatalf("head's scripted waits = %+v, want none: this case runs the relay's own wait", head.waits)
@@ -412,6 +412,8 @@ func TestAKeyedCommentWhoseEventWaitCannotRunReadsAsMainAndIsNeverPostedTwice(t 
 		})
 	}
 }
+
+const ghRelayNoEnvoyReport = "legion events wait: exit status 1: legion events wait: ENVOY_URL must name the Envoy listener"
 
 func TestAnInterruptedCommentWhoseReadsFailSlowlyReadsGitHubNoMoreThanMain(t *testing.T) {
 	t.Parallel()

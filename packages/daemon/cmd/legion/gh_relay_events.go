@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -22,23 +21,12 @@ const ghKeyedEventsVar = "LEGION_GH_KEYED_EVENTS"
 
 const ghEventsWaitDeadline = 3
 
-var errGhEventsWaitMissing = errors.New(`this legion has no "legion events wait" command`)
-
 var ghKeyedEventWait = func(ctx context.Context, subject string, since time.Time, rest time.Duration, fields []string) (listenerwire.Envelope, bool, error) {
-	if !ghEventsWaitRegistered() {
-		return listenerwire.Envelope{}, false, errGhEventsWaitMissing
-	}
 	legion, err := os.Executable()
 	if err != nil {
 		return listenerwire.Envelope{}, false, err
 	}
 	return ghEventsWait(ctx, legion, subject, since, rest, fields)
-}
-
-func ghEventsWaitRegistered() bool {
-	root := newRoot(io.Discard, io.Discard, workspaceProcess{})
-	target, _, err := root.Find([]string{"events", "wait"})
-	return err == nil && target != nil && target.CommandPath() == root.CommandPath()+" events wait"
 }
 
 func ghEventsWait(ctx context.Context, legion, subject string, since time.Time, rest time.Duration, fields []string) (listenerwire.Envelope, bool, error) {
