@@ -85,7 +85,6 @@ It makes what the listener's endpoints for Dispatch read, too (`-dispatch-endpoi
 A second listener serves them in every case, under the machine id that it shares with Dispatch, and no session registers at it: the broker lets only the listener beside Dispatch serve them.
 The role service (`cmd/role-service`) is the driver's, as the server is, and only the cases at `DISPATCH_ROLE_DELIVERY=service` start it.
 The server itself is the driver's: `dispatch-delivery-intents.ts` starts it with the environment the script wrote for it and nothing else, `SIGKILL`s it where a case asks for that, and starts it again on the keeper's socket, which is the same port every time.
-That environment sets `DISPATCH_NATIVE_REMOVAL_STEP=off`, as every launcher of the server in this repository does: a build that reads it refuses to start in server mode without it, and an older one accepts it and reads none of it.
 
 The two sessions, `dintents-a` and `dintents-b`, register through `POST /v1/interests/subscribe` asking for their own consumers, and the driver stands in for both:
 it answers each relay frame on `notifications.envoy.deliver.<session>` `received` and then `done`, as a plugin does, answers the send route's connection probe, and counts the copies each consumer was handed.
@@ -169,7 +168,7 @@ So each of the five also reads the role service's own count, `envoy_role_service
 
   the same copies
 
-- `role-held` — `dintents-a` holds the role and the role service is stopped; the person comments mentioning the role, sends a message to it, and comments on an issue that is routed to it; after 10 seconds the driver starts the role service
+- `role-held` — `dintents-a` holds the role and the role service is stopped; the person comments mentioning the role, does so again with the delivery `aside`, and comments on an issue that is routed to it; after 10 seconds the driver starts the role service
 
   no copy in those 10 seconds, for either session or in the stream, though the waiting event's `attempt_count` shows that the outbox tried it; then one copy of each for `dintents-a`, as Dispatch's, one of each in the stream, and Dispatch takes the reply of `dintents-a` to the comment
 

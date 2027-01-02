@@ -7,7 +7,6 @@ import type {
   Comment,
   IssueDetails,
   IssueSummary,
-  MessageRead,
 } from "@legion/contracts";
 import { outage } from "@legion/contracts/http-status";
 import { credentialDeadline, type RequestCredential } from "@legion/envoy-client/bearer";
@@ -124,10 +123,6 @@ export class ProductionDispatch {
 
   comments(key: string): Promise<Comment[]> {
     return this.#list(["api", "v1", "issues", key, "comments"]);
-  }
-
-  messages(key: string): Promise<MessageRead[]> {
-    return this.#list(["api", "v1", "issues", key, "messages"]);
   }
 
   asks(key: string): Promise<Ask[]> {

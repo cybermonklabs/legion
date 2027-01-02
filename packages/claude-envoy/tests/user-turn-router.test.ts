@@ -64,7 +64,7 @@ import {
   userTurnStateFile,
 } from "../src/user-turn-state"
 import { settled, waitFor } from "./channel-session-harness"
-import { personPostFrame } from "./dispatch-frames"
+import { personPost, personPostFrame } from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
 import { NO_TRANSCRIPT } from "./no-transcript"
 import { recordedTakes } from "./recorded-takes"
@@ -80,7 +80,7 @@ afterAll(async () => {
 })
 const turnDirectory = temporaryDirectories("claude-envoy-turns")
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
-const REPLY_URL = `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`
+const REPLY_URL = `https://dispatch.test/api/v1/comments/${MESSAGE}/direct-replies`
 const REPLY_LANDED = new DispatchWriteLandedError(IDEMPOTENCY_KEY_COMMITTED, 409, "POST", REPLY_URL)
 const PICTURE = `dispatch://agent/${SESSION}/artifact/blue-png@v1`
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2])
@@ -103,24 +103,15 @@ function personSends(
     dedupe_key: `agent.${SESSION}.${id}:${overrides.mode ?? "steer"}`,
     issued_at: 1_760_000_000_000,
     payload_summary: body,
-    payload: JSON.stringify({
-      event: {
-        actor: { id: "alice", kind: "user" },
-        issue_key: null,
-        payload: {
-          author: { id: "alice", kind: "user" },
-          body,
-          created_at: "2026-09-30T00:00:00Z",
-          deliveries: [],
-          id,
-          in_reply_to: null,
-          issue_key: null,
-          target: `session:${SESSION}`,
-        },
-        type: "message.created",
-      },
-      delivery: { attempt: overrides.attempt ?? 1, mode: overrides.mode ?? "steer" },
-    }),
+    payload: JSON.stringify(
+      personPost({
+        session: SESSION,
+        postId: id,
+        body,
+        mode: overrides.mode ?? "steer",
+        attempt: overrides.attempt ?? 1,
+      }),
+    ),
     trace_id: "trace-send",
   })
 }
@@ -178,7 +169,6 @@ interface Harness {
   readonly replySessions: (string | undefined)[]
   readonly order: string[]
   readonly accepts: { readonly id: string; readonly attempt: number }[]
-  readonly takes: { readonly id: string; readonly attempt: number }[]
   readonly dispatchBounds: number[]
   readonly observe: (event: ModEvent) => void
   readonly warnings: string[]
@@ -211,7 +201,6 @@ async function harness(input: {
   const replySessions: Harness["replySessions"] = []
   const order: string[] = []
   const accepts: { id: string; attempt: number }[] = []
-  const takes: { id: string; attempt: number }[] = []
   const dispatchBounds: number[] = []
   const warnings: string[] = []
   const session = modSession({
@@ -232,18 +221,10 @@ async function harness(input: {
     dispatch: async (ms) => {
       dispatchBounds.push(ms)
       return {
-        acceptMessageDelivery: async (id: string, attempt: number) => {
-          accepts.push({ id, attempt })
-          if (input.accept === undefined) return { message_id: id, body: "", delivery: "steer" }
-          return input.accept(id, attempt)
-        },
         acceptCommentDelivery: async (id: string, attempt: number) => {
-          takes.push({ id, attempt })
-          const answer =
-            input.accept === undefined ? { body: "", delivery: "steer" } : input.accept(id, attempt)
-          return typeof answer === "object" && answer !== null
-            ? { ...answer, message_id: undefined, comment_id: id }
-            : answer
+          accepts.push({ id, attempt })
+          if (input.accept === undefined) return { comment_id: id, body: "", delivery: "steer" }
+          return input.accept(id, attempt)
         },
         ...(input.servesPicture === true
           ? {
@@ -286,7 +267,6 @@ async function harness(input: {
   })
   return {
     accepts,
-    takes,
     dispatchBounds,
     close: () => router.idle(),
     directory,
@@ -321,7 +301,7 @@ async function harness(input: {
 }
 
 function accepted(body: string) {
-  return { message_id: MESSAGE, body, delivery: "steer" }
+  return { comment_id: MESSAGE, body, delivery: "steer" }
 }
 
 function frame(raw: string) {
@@ -466,7 +446,7 @@ test("a Send becomes the person's own message only once Dispatch has accepted th
 
     expect(took).toBe(true)
     expect(session.accepts).toEqual([{ id: MESSAGE, attempt: 1 }])
-    expect(session.dispatchBounds).toEqual([10_000])
+    expect(session.dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS.comment])
     expect(mod.madeOf("session.message")).toEqual([
       {
         content: [{ type: "text", text: "ship it" }],
@@ -489,7 +469,7 @@ test("an accept that answers 404, throws, or times out leaves the card and puts 
     () => {
       throw new Error("the request timed out")
     },
-    () => ({ message_id: MESSAGE }),
+    () => ({ comment_id: MESSAGE }),
   ]) {
     const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
     const session = await harness({ link: mod.link, accept: refuse })
@@ -704,8 +684,7 @@ test("a direct post becomes the person's own message only once Dispatch has take
   try {
     expect(await session.router.route(frame(personPosts("a forger's words", 2)))).toBe(true)
 
-    expect(session.takes).toEqual([{ id: MESSAGE, attempt: 2 }])
-    expect(session.accepts).toEqual([])
+    expect(session.accepts).toEqual([{ id: MESSAGE, attempt: 2 }])
     expect(session.dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS.comment])
     expect(mod.madeOf("session.message")).toEqual([
       {
@@ -744,28 +723,26 @@ test("a direct post's command is answered on its direct delivery", async () => {
 
 // If this test fails because it is brittle, delete it.
 test("a take that Dispatch refuses as withdrawn shows the post neither as a turn nor as a card", async () => {
-  for (const post of [personSends, personPosts]) {
-    const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
-    const session = await harness({
-      link: mod.link,
-      accept: () => {
-        throw new DispatchServiceError(
-          "ACCEPT_WITHDRAWN",
-          409,
-          "a Stop of this session withdrew attempt 1",
-        )
-      },
-    })
-    try {
-      expect(await session.router.route(frame(post("ship it")))).toBe("withdrawn")
+  const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+  const session = await harness({
+    link: mod.link,
+    accept: () => {
+      throw new DispatchServiceError(
+        "ACCEPT_WITHDRAWN",
+        409,
+        "a Stop of this session withdrew attempt 1",
+      )
+    },
+  })
+  try {
+    expect(await session.router.route(frame(personSends("ship it")))).toBe("withdrawn")
 
-      expect([...session.accepts, ...session.takes]).toEqual([{ id: MESSAGE, attempt: 1 }])
-      expect(mod.calls).toEqual([])
-      expect(session.replies).toEqual([])
-      expect(session.warnings).toEqual([takeWithdrawn(MESSAGE)])
-    } finally {
-      await session.close()
-    }
+    expect(session.accepts).toEqual([{ id: MESSAGE, attempt: 1 }])
+    expect(mod.calls).toEqual([])
+    expect(session.replies).toEqual([])
+    expect(session.warnings).toEqual([takeWithdrawn(MESSAGE)])
+  } finally {
+    await session.close()
   }
 })
 
@@ -1498,7 +1475,7 @@ test("an accept that landed with no answer back keeps the card, saying the accep
     IDEMPOTENCY_KEY_COMMITTED,
     409,
     "POST",
-    `https://dispatch.test/api/v1/messages/${MESSAGE}/deliveries/1/accept`,
+    `https://dispatch.test/api/v2/comments/${MESSAGE}/deliveries/1/state`,
   )
   const session = await harness({
     link: mod.link,
@@ -1755,7 +1732,7 @@ test("a later post with the words of one that a Stop withdrew, or that became a 
     })
     const session = await harness({
       link: mod.link,
-      accept: (id) => ({ ...accepted("continue"), message_id: id }),
+      accept: (id) => ({ ...accepted("continue"), comment_id: id }),
     })
     const row = (uuid: string, id: string): ModEvent => ({
       kind: "append",
@@ -1905,7 +1882,7 @@ test("one post more than the session can hold ends none of those that wait", asy
   })
   const session = await harness({
     link: mod.link,
-    accept: (id) => ({ ...accepted("continue"), message_id: id }),
+    accept: (id) => ({ ...accepted("continue"), comment_id: id }),
   })
   const idOf = (index: number) => `88888888-8888-4888-8888-${String(index).padStart(12, "0")}`
   const ends: unknown[] = []

@@ -6,7 +6,11 @@ import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
 import { legacyDispatchIssueSubject, uncapturedTopicWarning } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
-import { HELD_REPORT_AFTER_MS, HELD_REPORT_GAP_MS } from "@legion/envoy-client/host/held-messages";
+import {
+  HELD_REPORT_AFTER_MS,
+  HELD_REPORT_DEADLINE_MS,
+  HELD_REPORT_GAP_MS,
+} from "@legion/envoy-client/host/held-messages";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { hostRecord } from "@legion/envoy-client/host/records";
 import type { HostWord } from "@legion/envoy-client/host/session-transport";
@@ -17,6 +21,7 @@ import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { lateCopy } from "@legion/test-fixtures/late-message";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import {
@@ -642,6 +647,58 @@ describe("mail on the native path", () => {
     })
   );
 
+  test.each([{ end: "stops" }, { end: "is left" }, { end: "moves to a new id with no notice" }])(
+    "a session that $end while a person's message waits for the record leaves Dispatch's 1",
+    async ({ end }) =>
+      await inRow(async () => {
+        const dispatch = new RecordedDispatch();
+        const answer = dispatch.answer.bind(dispatch);
+        const counts: number[] = [];
+        dispatch.answer = (url, init) => {
+          if (init?.method !== "PATCH" || !url.pathname.endsWith(`/agents/${RECORDED_SESSION}`)) {
+            return answer(url, init);
+          }
+          const { held_messages: held } = JSON.parse(init.body?.toString() ?? "{}");
+          if (held !== undefined) counts.push(held.count);
+          return Response.json({ outcome: "changed" });
+        };
+        const { host, envoy } = await start(`held-${end}`, new StandInEnvoy(), { dispatch });
+        const raw = personMail({ body: WORDS });
+        dispatch.stores(raw);
+        const journal = host.journal();
+        journal.hold((row) => names(row, RECORDED_MESSAGE));
+        const { elapse } = holdPlainTimeouts();
+        const passes = async (ms: number): Promise<void> => {
+          setSystemTime(new Date(Date.now() + ms));
+          await elapse();
+        };
+        void envoy.library.give("m-1", raw);
+        await until(
+          "the message to wait for the record",
+          rowProbe(() => journal.waiting().length > 0)
+        );
+        await passes(HELD_REPORT_AFTER_MS);
+        await until(
+          "the report of the held message",
+          rowProbe(() => counts.at(-1) === 1)
+        );
+        await passes(HELD_REPORT_GAP_MS);
+
+        if (end === "stops") await host.shutDown();
+        else if (end === "is left") {
+          await host.switchTo(new ConfirmedJournal([], NEXT_SESSION), "resume");
+        } else {
+          host.moveTo(new ConfirmedJournal([], NEXT_SESSION));
+          await passes(HELD_REPORT_GAP_MS);
+          await settle();
+          await host.beat();
+        }
+        await passes(HELD_REPORT_DEADLINE_MS);
+        await settle();
+        expect(counts).toEqual([0, 1]);
+      })()
+  );
+
   test(
     "a person's message that this session took, with no end and no line in its record, is typed once",
     inRow(async () => {
@@ -655,15 +712,16 @@ describe("mail on the native path", () => {
   );
 
   test.each([
-    { first: "was handled", change: "a later edit time", isBusy: false, post: false },
-    { first: "waits in a busy turn", change: "a later edit time", isBusy: true, post: false },
-    { first: "was handled", change: "another recipient", isBusy: false, post: true },
+    { first: "was handled", change: "a later edit time", isBusy: false },
+    { first: "waits in a busy turn", change: "a later edit time", isBusy: true },
+    { first: "was handled", change: "another recipient", isBusy: false },
   ])(
     "a frame that names a person's message that $first, with $change, is a card and no second turn",
-    async ({ isBusy, post }) =>
+    async ({ isBusy, change }) =>
       await inRow(async () => {
-        const { host, envoy } = await start(`changed-frame-${isBusy}-${post}`);
-        const raw = personMail({ body: WORDS, post });
+        const isForAnother = change === "another recipient";
+        const { host, envoy } = await start(`changed-frame-${isBusy}-${isForAnother}`);
+        const raw = personMail({ body: WORDS });
         host.dispatch.stores(raw);
         if (isBusy) await host.startTurn();
         const first = envoy.library.give("m-1", raw);
@@ -676,8 +734,8 @@ describe("mail on the native path", () => {
 
         const body = "words of the later frame";
         const editedAt = new Date(Date.now() + 1_000).toISOString();
-        const changed = post
-          ? personMail({ body, post, event: "later" })
+        const changed = isForAnother
+          ? personMail({ body, event: "later" })
               .replaceAll(`session:${RECORDED_SESSION}`, "session:ses_other")
               .replace(`agent.${RECORDED_SESSION}.`, "agent.ses_other.")
           : personMail({ body, editedAt, event: "later" });
@@ -1606,11 +1664,13 @@ describe("a move from the relay to the native path", () => {
   ] as const;
   test.each(
     (["native", "relay"] as const).flatMap((next) =>
-      runsAcrossTheMove.map((work) => ({ ...work, next }))
+      runsAcrossTheMove.flatMap((work) =>
+        ["in time", "late"].map((comes) => ({ ...work, next, comes }))
+      )
     )
   )(
-    "$kind that runs as the path moves to the $next path is done once and has one answer",
-    async ({ kind, mail, reports, next }) =>
+    "$kind that runs as the path moves to the $next path, and comes again there $comes, is done once and has one answer",
+    async ({ kind, mail, reports, next, comes }) =>
       await inRow(async () => {
         const cwd = workDirectory();
         const runs = join(cwd, "runs");
@@ -1620,7 +1680,7 @@ describe("a move from the relay to the native path", () => {
           await finished.promise;
         };
         const envoy = new StandInEnvoy(next === "native" ? "legacy" : "native");
-        const label = `${kind.replaceAll(" ", "-")}-to-${next}`;
+        const label = `${kind.replaceAll(" ", "-")}-to-${next}-${comes.replace(" ", "-")}`;
         const { host } = await start(label, envoy, {
           cwd,
           runEphemeralTurn: async () => {
@@ -1655,10 +1715,11 @@ describe("a move from the relay to the native path", () => {
         }
 
         let isAnswered = false;
-        const inbox = next === "relay" ? host.relay(1, raw) : undefined;
+        const again = comes === "late" ? lateCopy(raw) : raw;
+        const inbox = next === "relay" ? host.relay(1, again) : undefined;
         const word = (
           inbox === undefined
-            ? envoy.library.give("m-1", raw)
+            ? envoy.library.give("m-1", again)
             : settlement(host, inbox).then(() => host.settled(inbox).join())
         ).finally(() => {
           isAnswered = true;
@@ -1869,7 +1930,7 @@ describe("a move from the relay to the native path", () => {
           await host.endTurn();
           await settle();
         }
-        const accept = isDispatchSlow ? holdRequest(host.dispatch, "/accept") : undefined;
+        const accept = isDispatchSlow ? holdRequest(host.dispatch, "/state") : undefined;
         const word = envoy.library.give("m-1", personMail({ body: WORDS, mode }));
         await settleUntil(() => host.typed.length > 1 || accept?.isAsked() === true);
         if (isBusy) await host.endTurn();
@@ -1886,7 +1947,7 @@ describe("a move from the relay to the native path", () => {
     "a Stop after Oh My Pi wrote a message that had waited as the path moved does not say that it did not run",
     inRow(async () => {
       const { host, envoy, raw } = await queuedAtTheMove("stopped-after-the-move");
-      const accept = holdRequest(host.dispatch, "/accept");
+      const accept = holdRequest(host.dispatch, "/state");
       const word = envoy.library.give("m-1", raw);
       await settle();
       await host.step();

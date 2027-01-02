@@ -567,9 +567,15 @@ func dispatchHandoff(session, payload string) intake.Handoff {
 	}
 }
 
-func messageHandoff(session, messageID string, attempt int, body string) intake.Handoff {
-	return dispatchHandoff(session, frame("message.created", person, new("LEGION-9"),
-		map[string]any{"id": messageID, "issue_key": "LEGION-9", "body": body, "target": "session:" + session},
+func postHandoff(session, commentID string, attempt int, body string) intake.Handoff {
+	return dispatchHandoff(session, frame("comment.created", person, new("LEGION-9"),
+		map[string]any{"id": commentID, "issue_key": "LEGION-9", "body": body},
+		map[string]any{"attempt": attempt, "mode": "btw", "comment_id": commentID, "target": "session:" + session}))
+}
+
+func lateMessage(id string, issue *string, attempt int, body string) intake.Handoff {
+	return dispatchHandoff("ses_tester", frame("message.created", person, issue,
+		map[string]any{"id": id, "issue_key": issue, "body": body, "target": "session:ses_tester"},
 		map[string]any{"attempt": attempt, "mode": "btw"}))
 }
 

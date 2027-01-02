@@ -171,18 +171,6 @@ export function commentFollowersBody() {
   };
 }
 
-export function messageBody() {
-  return {
-    id: UUID,
-    issue_key: ISSUE,
-    author: actor,
-    body: "Implementation started.",
-    to: [],
-    created_at: AT,
-    deliveries: [],
-  };
-}
-
 export function artifactBody(name = "design.md", kind = "doc") {
   return {
     id: ARTIFACT_ID,
@@ -305,6 +293,14 @@ export function issueResultsBody() {
       },
     ],
   };
+}
+
+export type ChecksBody = Readonly<Record<string, unknown>> & {
+  readonly checks: readonly unknown[];
+};
+
+export function checksPageBody({ checks, ...around }: ChecksBody) {
+  return { ...around, items: checks, total: checks.length, limit: 200, offset: 0 };
 }
 
 export function checkResultRecordedBody() {

@@ -987,12 +987,12 @@ The six share one module, which pins their dependency versions, and one image; t
 - What Dispatch answers about one agent (`/agents/{session_id}`, in `internal/dispatch/api`) to a reader who may not see it is what it answers about an agent that it does not know, so that no answer tells the two apart.
   While no project is private, these routes run for each full member the statements that know nothing of this rule.
   A limited member is held to it then too.
-  An agent's messages and files ask whether the reader may read the agent's conversation (`access.SessionClause` with `access.SessionContentClause`, which `access.PartyClause` holds for a file), and the message list also asks for each message (`access.MessageClause`).
+  An agent's messages and files ask whether the reader may read the agent's conversation (`access.SessionClause` with `access.SessionContentClause`, which `access.PartyClause` holds for a file), and the message list also asks for each message (`access.PostClause`).
   An agent reads what it wrote itself, also to an agent whose answers it may not read, so each list, count and mark of a person's conversations with agents asks for the answers of the agent that is addressed (`access.ConversationClause`) and not for the first message.
   Each reply in it then follows the rule for messages (`inboxsql.ReplyRead`), with two exceptions.
   A new reply ends a dismissal for the person whether they may read it or not, because a trigger does that (`user_agent_thread_dismissed_clear`).
   An answer that the daemon writes in the name of the addressed agent is in the lists, and `GET /messages/{id}` holds it back while a project is private, because it goes by the session of the daemon's credential.
-  A message to an agent that its sender may not see, or that nobody knows, is stored and tried as every other, but the answer and each later read show its attempt as it was at the commit (`access.AttemptClause`) and name no recipient, because the result of the attempt can hold the agent's title.
+  A message to an agent that its sender may not see, or that nobody knows, is stored and tried as every other, but the answer and each later read show its attempt as it was at the commit (`access.ConversationClause`) and name no recipient, because the result of the attempt can hold the agent's title.
   A stop for such an agent is not sent.
   The answer kept for a stop's idempotency key goes back only to a caller who still sees the agent.
   Another agent can answer or report a failure in the place of the one that was asked.
@@ -1004,7 +1004,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Where the request's person may not name the session because it is a Legion daemon's, the refusal comes before that rule: the session's name holds a project's key, so every such name gets one refusal (`core.NamesDaemonSession`).
   The unsubscribe requests of a session close by that rule too, to each caller whose credential proves no session, but not for a session that now acts for the caller's own person: its program has to end what it follows in a project that this person no longer sees.
   For the same callers the list of any other session leaves out a request about an issue or a document of a project that is hidden from them.
-  Each direct message in the answers goes by its parties (`access.DirectMessageClause`), as in the conversation itself.
+  Each direct message in the answers goes by its parties (`access.DirectPostClause`), as in the conversation itself.
   While a project is private, the answers of a session of which Dispatch has no record close as well, to every caller but the session itself and a personal token (`sessionanswers.Unfound`).
 
 - Of somebody else's agent, a limited member sees its id, its kind and whom it works for, and no more, while every project is public too (`access.SessionClause`, `access.HiddenSessionClause`).
@@ -1124,17 +1124,22 @@ The six share one module, which pins their dependency versions, and one image; t
   A hold whose write to Postgres failed lives only in that client until it ends, which is safe because it stops that client's own requests alone.
   Another process then learns of that limit only when GitHub refuses a request of its own.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
-  At the present, the `ETag` of a comment list or of an issue's page of events is made for one reader or from the answer's bytes, because the document that a `#id` names can differ by reader, and a visibility change can write no event.
-  The store's triggers move a comment list's watermark with every write that decides a listed document, so for a list at the present the validator reads no comment and a `304` to a reader who sees every row costs the same at any length.
+
+- At the present, the `ETag` of a comment list or of an issue's page of events is made for one reader or from the answer's bytes, because the document that a `#id` names can differ by reader, and a visibility change can write no event.
+  The store's triggers move a comment list's watermark with every write that decides a listed document.
+  The first index of a comment's blocks moves no watermark, so for a list at the present the validator also names each comment of the list that owes that index: a reply shows the paragraph it names once the index has written it.
+  While no comment owes that index, the validator reads no comment and a `304` to a reader who sees every row costs the same at any length.
+  While more comments of the database owe it than one read takes whole (`owedIndexesReadWhole`), as right after the copy of the moved posts, the validator reads the list's own comments, so its cost grows with the list and not with the database.
   `GET /api/v2/issues/{key}/comment-threads` with `after` is the exception: it finds the issue's newest thread among all its comments before it compares the `ETag`, because an `after` above that thread is refused and never answered `304`.
   Where a process keeps the rows of a comment list for several readers, a build for another reader first reads again each kept row whose documents can differ by reader: without that read, the row would show one reader the documents of another.
-  One exception is `ReceivingBodies` (`internal/dispatch/api/core/wirekit/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
+
+- One exception to the caches is `ReceivingBodies` (`internal/dispatch/api/core/wirekit/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
   A process also keeps its boot's keyword ranking in memory, so a process that started before its database held `pg_textsearch` ranks differently from one that started after.
   Each process reads the database's state again at boot, so a restart loses no state another request needs.
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
   Its marking triggers and the guards of its own tables fire in every session, and each process whose roles include `worker` runs the worker that counts the marked asks again.
-  A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked: after one, the operator runs `insert into public.backlink_pending (kind, key) values ('everything', '')`.
+  A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to eight of the eleven counted tables unmarked: after one, the operator runs `insert into public.backlink_pending (kind, key) values ('everything', '')`.
 
 - At its start the server gives the Go runtime a memory limit of three quarters of its container's (`memorybudget.SetGoLimit`), and `GOMEMLIMIT` wins over it.
   Without it, the runtime does not know the container's limit, and lets the heap grow to twice what is live even past that.
@@ -1286,8 +1291,9 @@ The six share one module, which pins their dependency versions, and one image; t
   Nothing that every reader may see stands under a node its author reserved.
   A file of an agent's conversation takes no comment and no ask.
   A read that loads a node tests a reservation on it, whatever its kind, and holds a comment or an ask on a conversation's file to that conversation's parties.
-  The reads guard two other states alone that break one of these rules.
-  A comment with no issue and no document, which a later build writes, resolves to no node, block, block text or short id (`ItemKind.andOwned`).
+  A direct post, a comment that one session owns rather than an issue or document, breaks one of these rules: each read by its id, and the list of its session's conversations, holds it to the rule of its conversation (`access.CommentClause`), and its blocks resolve to no node and no text (`ItemKind.andOwned`).
+  It counts as no reference of what it names, for any reader: each statement that lists or counts the sources of a target asks `refs.DirectPostSource` or drops the post after the load.
+  The reads guard one other state that breaks one of these rules.
   A constraint, a lens, a finding or a risk that names no project and no parties and still stands on a node is shown only to a reader who sees every project (`storeSourceReadable`).
   A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
   The first write of a document's block leaves out the block's `project` row and its `visibility` row in `graph_tuples` where the document's node already holds the same value.
@@ -1697,6 +1703,21 @@ The six share one module, which pins their dependency versions, and one image; t
   It also gives the shell command that installs the newest `dispatch` into a new directory under `/tmp` and leaves the installed plugin as it is, because a session keeps the `dispatch` command it started with long after a deploy.
   For this answer and that of an ended `/api/v2` route, a request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
 
+- One thing has one record, one kind and one command.
+  Each table, each kind of node or link and each command states the one thing that it holds or the one job that it does.
+  No two state the same, a new one names the one that it replaces or the nearest one and why that one cannot do it, and one that is to go names its end and the issue that deletes it.
+  The statement of a table stands in `internal/dispatch/store/table_statements.txt` (`internal/dispatch/store/README.md`, "Rolling releases"), and the statement of a node kind, a node type or a link kind in `internal/dispatch/statements/kinds.txt`.
+  Only the statement of a node type also names the kind of its nodes, and the types that the statements give are those of the schema, no more and no fewer.
+  A type with another kind, a type in the place of a kind and a kind in the place of a type are refused.
+  The statement of a command is the first sentence of its `description` in `packages/contracts/src/dispatch-tools` or `packages/contracts/src/dispatch-route-tools`, and the statement of a command without a declaration stands in `COMMANDS_OUTSIDE_THE_SPECS` (`packages/envoy-client/src/dispatch-command.ts`).
+  An entry there has the same parts as a declaration, `nearest`, `replaces` and `until`, and the test of that list holds it to the same rules, because `internal/dispatch/statements` reads only the declarations.
+  `dispatch --help` prints both.
+  The rules are `internal/dispatch/statements`, which only tests use, so the running server refuses no kind: a kind that one server does not know can come from another one during a release, and a refusal could cost a person a save.
+  The tests see each kind that `internal/dispatch/graphstore/kinds.go` declares, the links of the block schema among them, a kind of link in `GraphEdgeKinds` and in the view `graph_edges`, a kind of node in that view and among the types of a migrated database, and every kind that a test leaves in its database.
+  Each database that `storetest`, or `isolatedDatabase` of `store`'s tests, makes for a test is read before it is dropped, and one that a test makes by itself is not.
+  So a kind of node or link, or a type, that stands in none of these declarations is refused before the merge only if a small test writes it into such a database.
+  A new type of block is seen once a migration adds its type of node.
+
 - `/api/internal` holds the calls that only Dispatch's own programs make, such as the Legion daemon, the plugins' `legion` tool and the web page.
   An internal address is a second address of a row (`RouteRow.Internal`), or the only one of a row whose `Versions` is `OnlyInternal`, and never a copy of a row.
   `POST /api/internal/rum/forward` alone is no row: `internal/dispatch/routes/mounted_paths.go` mounts it, as it mounts its public address, since no caller rule of a row answers an agent's token with the forward's `401 NO_IDENTITY`.
@@ -1724,9 +1745,6 @@ The six share one module, which pins their dependency versions, and one image; t
   The worker names in `reported` each launch whose report it has made and Dispatch does not have yet, so that it gets the next one.
   A session with no open launch, or with none that is ready, gets `404 NO_TASK_READY`.
   `409 TASK_LAUNCH_TAKEN` names the newest launch when that launch was taken from the session and no other is open.
-
-- One thing has one table.
-  `internal/dispatch/store/table_statements.txt` says what each table holds, no two tables hold the same thing, and a table that is to go names its end and the issue that deletes it (`internal/dispatch/store/README.md`, "Rolling releases").
 
 - One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
   The triggers that stamp a row with these keys and pass its changed keys to the rows below it are made from that list, so a table states where its project comes from once.
@@ -1772,6 +1790,12 @@ The six share one module, which pins their dependency versions, and one image; t
   The error says that a retry helps, and a later read with the same cursor, once the session's use can be recorded, gives the messages.
   Every other request goes on beside a private project, so a record that cannot be written holds up no agent of another project.
   Where the project's Legion fence holds up the record, the request does not go on without it: it waits within its transaction bound, because its own write needs the same gate.
+
+- Before the secrets broker hands out a login that names projects, it has Dispatch record the login in the session's row of `agent_sessions` (`RecordIssuedLogin`, at `POST /api/internal/access/logins`).
+  Dispatch hides an agent by the projects that its row names, so the row has to name them before the agent can get or send a message.
+  The record is what the first request under the login stores, so that request finds it written, and it records the login itself where the broker could not.
+  It also ties the session to the login's person (`session_owners`), so that nobody else's token can name the agent before the agent's first request.
+  A session that is another person's stays theirs until that request, which asks the broker who holds the session's name.
 
 - While a project is private, a full member who may not see it finds each agent that Dispatch has a record of, and reads its conversation, unless a record names a project that the member does not see.
   `session_clause_visible` holds that rule for one agent and `access.RosterSessionsSQL` for a list of them, and `TestRosterSessionsMatchTheScalarVisibilityRule` holds the two equal.
@@ -2319,9 +2343,11 @@ The six share one module, which pins their dependency versions, and one image; t
   Its statement asks a function that runs as the tables' owner (`dispatch_session_of_another`), so either pool gives the same answer.
   No access check leaves the server when a route moves, because the policies hold a request only while row security is on or a person is limited, and a project can turn private before that.
   Where a row that the caller may not see decides what the route does, the handler reads that row as the tables' owner, under an owner rule that each calling route declares (`store.AsOwnerIn`): under the policies a hidden row looks like a missing one.
+  The key of a write stays on the system pool: its claim, the renewal of its lease, its kept answer, its release, and the note that a write outside the database begins.
+  Only what has to commit with the write is in the handler's own transaction: the mark that the write committed, and the point from which a repeat goes on.
+  It runs there as the tables' owner, under `store.OwnerMaintainsRequestKeys`.
   A route whose sight class answers a limited member has moved, or sets `FullMembersOnly`, or has an empty file in `internal/dispatch/api/testdata/owner-pool-routes/` (`TestEachRouteRunsOnTheRequestPoolOrIsListed`).
   A route that moves loses its file in the same change, and a new route gets none: the test cannot tell a new route from an old one, so a reviewer looks for that.
-  The one exception is a new route that takes an `Idempotency-Key`: it gets a file, and moves once the tables of the kept answers are closed to requests.
   Each route that moves brings a test that sends it beside a request pool in each state of row security (`testserver.InEachRowSecurityState`), and then hides the rows that it reads from the role of requests (`storetest.HideFromRequests`), as `TestProjectLabelsAnswerTheSameInEachStateOfRowSecurity` does.
   Without the second part, a statement that still runs as the tables' owner stays unseen.
   Hiding the rows shows nothing for a route that reads only through a function that runs as the tables' owner: there the test requires the role of each of its statements (`storetest.RequestRoles`).
@@ -2397,6 +2423,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The related-item check's meaning stage is the exception: it takes the keyword matches of the stage before it, and matches again only where the caller's access has changed since.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.
   An issue-only search can answer a key without either ranker only after confirming that its project exists and is readable in that transaction; otherwise a key-shaped word takes the full search, so it reveals no hidden project.
+  A full search for only an issue key keeps the same rule, and then answers from the recorded references with neither ranker.
   A present search of one bare number of at least 10 digits, with no kind named, classifies its bounded candidates by their own text outside link addresses, independently of the list that found them, so an unavailable keyword index cannot change a returned holder's lead.
   Its first statement returns the finished candidates, scores, passages and totals; the meaning search runs once.
   The same transaction reads only those candidates' current source fields whose indexed vectors match the quoted number, then projects each field separately through the Markdown parser.
@@ -2411,7 +2438,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The reranker only orders the first 50 hits (`SearchRerankDepth`), and the issues that the query names by key stay first; a reranker that fails, answers no result, answers a position twice or one that is no hit of the page, or is out of time, leaves the fused order (`rerank_fallback`).
   A search whose every word is a key of a project its caller can read is never reranked: the statement that reads the query tests the keys' projects, the answering transaction tests them again where the first test failed, and both reads count in the request's access time.
 
-- A kept attempt to deliver a message goes back to a caller who may not read what became of it (`access.AttemptClause`) as the message's first attempt, as that was committed: the agent that wrote the message still reads it after the one that it wrote to is hidden.
+- A kept attempt to deliver a message goes back to a caller who may not read what became of it (`access.ConversationClause`) as the message's first attempt, as that was committed: the agent that wrote the message still reads it after the one that it wrote to is hidden.
   A new attempt gets the same answer, because its number and its time tell whether the first was still open; for the same reason a route that names a later attempt answers such a caller as if there were none.
   A kept broadcast names no recipient once one of its copies went to such an agent.
 
@@ -2556,7 +2583,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The trigger `issues_key_has_project_prefix` guards it in the database: an update of either column of `issues` that leaves a key outside its project's key fails with `check_violation`, whatever the statement's form.
   The `/api/v2` list's `roots=`, its cut of inherited `advances` (`v2_cut_roots`), the index `issues_cross_parents` and the parents and priority sources that the `/api/v1` issue list hides from a reader read an issue's project from its key and read no row of it, so each rests on that invariant.
   So do the v1 list's `parent=` and the blockers it names, the priority listing, `/api/v1/issues/resolve` and the issue map.
-  So do two access clauses, `access.MessageClause` for a message and `access.ItemClause` for a comment or an ask of a references read: each reads the project of the item's issue from the item's `issue_key`, a foreign key to `issues` (`access.KeyProjectSQL`).
+  So does the access clause `access.ItemClause` for a comment or an ask of a references read: it reads the project of the item's issue from the item's `issue_key`, a foreign key to `issues` (`access.KeyProjectSQL`).
   `GET /handoffs/{id}` reads a handoff's project from `handoffs.issue_key` in the same way.
   A references read decides in the same way whether its reader may be told an issue's parent: it reads the parent's project from `parent_key`, also a foreign key to `issues`.
   So do the lists of a person's answers and reviews for each parent on the way up to the `root` that an item names (`refs.IssueWalks`).
@@ -2744,6 +2771,39 @@ The six share one module, which pins their dependency versions, and one image; t
   A plan, step or role-holder change can change whether an absent-job result counts.
   Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
+- A batch of Dispatch's CI intake holds up to 400 messages, because its check of the position and its waits for the disk cost the same for each size (`ciFetchMax`).
+  The intake applies it in groups of statements, one round trip a group, because the database's round trip and not its work limits how many events a second it writes (`cievents/apply_group.go`).
+  A handler with a `Plan` gives its reads, its decision and its writes apart, and names the keys of every row that it reads or writes.
+  A message goes into the round after the highest round of all earlier messages that share a key with it, so each message still reads what the messages before it in the stream wrote.
+  A `Plan` that leaves out a key makes two messages of one row read the same old state, so a new read or write of a handler needs its key.
+  A message stands alone, between the groups, where its kind has no handler, more than one, or one without a `Plan`.
+  The first group starts with a savepoint.
+  Where the database refuses a statement of a group, or another transaction stored a row between the batch's read and its write, the intake goes back to that savepoint and applies the messages from there in pieces of 100, and one at a time in a piece that goes back again, so one refused message costs its batch time and no other message its apply.
+  A lock conflict does not go back: it ends the batch, which is delivered again.
+  Neighbouring receipts are one insert, and of two copies of a receipt only the first goes into it.
+  The locks of all their objects are taken before it, in the order of the keys, because the insert copies the claim that the repair holds on an object: a claim that is given back meanwhile must not stay on the new receipt.
+  Where another message stands between the receipts of a batch, they are several inserts, so the locks of all of them are taken before the first group: taken insert by insert, they would stand in another order than the repair's.
+  A receipt that names no stream for its copy comes from a listener before the dedicated streams, and is accepted only on `ENVOY_NOTIFICATIONS`, so its copy is on that stream too.
+
+- The merge window's view of a head is not part of the batch in which the CI intake writes the head's events.
+  The intake's loop notes each head that a committed batch changed, and one worker beside the loops writes the views of up to 20 noted heads at a time (`delivery/ci_event_window_views.go`).
+  The views of a round are one transaction with a savepoint for each view, because a commit's wait for the disk costs more than a view (`delivery/ci_event_window_round.go`).
+  The round holds the rows of its views until it commits, and the merge window's own writes lock the same rows in another order.
+  So only the first view of a round waits for a lock, and for 2 seconds at most, because one pull request whose row is held must not hold up the views of all others.
+  Its head is then put off and tried again, and the other views go on without it.
+  A later view gives way after 10 ms: the round commits what it has, and that view is the first of the next round.
+  PostgreSQL also looks for a deadlock from the side of a write that has waited `deadlock_timeout` for a row of the round, and would end that write if the round waited too at that moment, so a round older than half of that time takes no further lock.
+  An event of a head between the read and the write of a round refuses its view.
+  A round takes the refused heads after all others, because a head that still changes has running CI and cannot merge yet, while a quiet one can need only its last view.
+  A head with many events could still lose each round.
+  After each round the worker therefore takes the oldest head that was refused and has waited more than 2 seconds (`windowViewsAloneAfter`), and reads and writes it alone, because one head is read faster than 20.
+  It takes no lock on the head before the read, because the intake would wait for it.
+  The deferred trigger of a view's cause locks its pull request's facts, so the round runs it with its view and not at the commit, where it would wait while the round holds every row.
+  While a view is behind its record, the merge window has the head's checks as unread, because a view is read only while its `ci_head_evidence` generation is the record's (`ci_window_evidence_current`).
+  A view is refused too while a receipt of its head has no copy.
+  The worker does not keep such a head noted, because the intake notes it again with the message that covers the receipt, also where that message is a marker that names no head itself.
+  The noted heads are in memory only, so each bind of one of the intake's three durables (`dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`) reads the open heads whose view is behind and notes them.
+
 - The loss recovery asks GitHub for commit statuses 20 to a query (`internal/dispatch/cievents/repair_groups.go`), because a pass has a hundred requests and an outage of hours loses more statuses than that many single reads can fetch.
   A page of statuses is claimed, stored and freed with one statement each, because a round trip to the database for each of 20 objects would take longer than GitHub's answer.
   The claim of a page takes only the object locks that are free and leaves the other receipts for later: a page that waited for one lock would hold the 19 others.
@@ -2884,6 +2944,21 @@ The six share one module, which pins their dependency versions, and one image; t
   The listener client asks each relay whether its send limit has passed after authorization before every HTTP try; the relay judges the limit on the clock that set it.
   A try stopped there follows the unsent-delivery cleanup; a request already started keeps its answer window, since ending it early would leave delivery uncertain.
   Calls that carry no send limit keep the client's ordinary request window.
+
+- A post is a comment whose owner is an issue, a document or one session (`comments_one_owner_or_session`); a post owned by a session is a direct post of that session's conversation (`comments.direct_session_id`).
+  Every stored message is the comment of the same id, and the message routes are adapters over comments, so an older caller loses no write.
+  A post sent as a message is has that stored on its attempts (`comment_deliveries.queues_unknown_session`): every post of a message route, and a person's comment on an issue, with no ask and no anchor, whose request gave one recipient in `mentions` and a `delivery`.
+  The mark decides three things: the attempt waits for a session that the listener does not know yet, the message lists hold the post, and a reply that names nobody goes to its recipient (`addressed_to`), but not one written under it in the issue's tree.
+  The request decides it, not the text, since the text of a post to one agent can name another.
+  While the build before this one, which writes messages, may still serve on the database, triggers carry each act of it from a message to the comment.
+  Only a delete and an attempt at the message's own target go from the comment to the message.
+  An attempt has one number, whichever build opened it.
+  The copy of the moved posts (`store.CopyMovedPosts`) is the first release pass after the migrations: it makes the comment of every message in batches that each commit, and this build serves only once it is done.
+  No Go code of this build reads or writes a message table, but that copy and the key fill; the store's README, "Every stored message is a comment with the same id", has the bridge's rules and the copy's.
+  The message tables go once each step of the key fill that reads a message table is done.
+  An attempt can hold a message-kind intent and a comment-kind intent while the two builds serve; only the first-committed intent sends, under its own key, and the other settles with its outcome.
+  Both the event batch and the intent pass use the outbox's one relay guard, including a relay that reaches the first intent through its twin, rather than relying on the listener's duplicate response, which carries no stored envelope.
+  When the pass reads both intents of a pair, it relays only the first-committed intent and settles the other on the following pass, since a refused relay takes no back-off and can otherwise stop the lane without arming a retry.
 
 - Each Dispatch event type has one Go payload type, which its writers and its readers share.
   An append takes a value of a payload type that is declared for the event's type, so no writer stores a member that the type does not name.
@@ -4274,7 +4349,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `step.recorded`, `plan.recorded`, `check_in.reminded` and `milestone.recorded` need a statement even while everything is public, because the issue in their payload supplies their project.
   A step goes also by the projects that its writers name.
   An event of a direct conversation goes by all parties of its post, a message or a comment, as the stored post does (`access.PartyClause`), so a post whose parties are not stored reaches nobody while a project is private.
-  Only `message.created`, `message.answered`, `message.edited` and `message.deleted` say what the message is; every other event of a message says what became of it and also has to pass by the parties of its conversation (`access.DirectEventClause`), so an agent that wrote to an agent it may not see learns nothing of what became of its message.
+  Only `comment.created`, `comment.answered`, `comment.edited` and `comment.deleted`, and the four `message.*` events of the same names from an older build, say what a post is; every other event of a post says what became of it and also has to pass by the parties of its conversation (`access.DirectEventClause`), so an agent that wrote to an agent it may not see learns nothing of what became of its message.
   One that says what became of a delivery to a role (`contracts.DispatchReceiptEventTypes`) needs a reader who sees each project that the role's name gives (`access.ReadsDelivery`), because it tells whether anybody holds the role; the session that the delivery reached reads its own.
   A read that answers with something visible because of a message goes by the same rule: `GET /agents/{session_id}/answers?after=` names an item only for an event that the reader may read, and an agent's conversations stand in the order of the newest answer that they may read.
   A person's mark on an agent goes, for a full member, by whether the reader sees the agent (`access.SessionClause`), and a limited member gets only their own, because the row policies give an event without a project to full members.
@@ -4473,9 +4548,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - While a project is private or being prepared to be private (`store.HiddenProjectSQL`), each copy of an item that Dispatch sends to one agent or one role names the hidden projects that protect the item, in the event's member `protected_projects` (`contracts.ProtectedProjectsField`, `access.ProtectedProjectsSQL`).
   The list is sorted and holds the event's own project too where that one is hidden.
-  The projects are those that the database stored for the item: of the `events` row for a copy of an event and for a mention, of the `messages` row for a message, without what its attempts add for the author of an error, and of the `definitions` row for the question that a Define asks the agent that wrote the ask.
-  A mention in a comment that has no stored `comment.created` event goes by the comment's own project alone.
-  A row for readers of every project (`store.EveryProjectTarget`), such as a reply that quotes Dispatch's own note about an undelivered event, names each hidden project.
+  The projects are those that the database stored for the item: of the `events` row for a copy of an event and for a mention, without what the attempts add for the author of an error, and of the `definitions` row for the question that a Define asks the agent that wrote the ask.
+  A moved message takes them from its own `message.created` or `message.answered` event, which holds a copy of its message's projects, and never from `messages`, which a later release drops; and a mention in any other comment without a stored `comment.created` event goes by the comment's own project alone.
+  A direct post is of no project, and the second projects of its own event do not count: they name every project, because Dispatch decides none for an event without an owner.
+  Its projects are those in which a broker's token placed the agents that wrote it and get it, the one that its writer's credential gave, those of each post that it quotes, and that of the ask that Dispatch asks its author to write again (`directPostProjectsSQL`, `internal/dispatch/api/conversations/relay_comment_intent.go`).
+  A row for readers of every project (`store.EveryProjectTarget`) names each hidden project.
   A row whose projects are not all decided goes out with those that are known.
   The list is of the moment of the send, so a retry and a role copy that is kept again read it anew: the outbox reads it with its events, the relay with the claim of the attempt (`agentFrame`), and a Define with the claim of its question (`ClaimSideQuestion`).
   A copy on the topic of an issue, a document or a project names no hidden project, because the topic's own project decides who reads it.
@@ -5746,6 +5823,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener that alone holds a session's start, since the server has no consumer from which to read it, writes it down before it lets the session go.
   A host's listener reads no record of moves: its user has no right to them, since the host's sessions share that user, and it gives no session a consumer.
 
+- After a session's move to the new path ends, its program may ask the listener for the old path for 30 more minutes (`sessionpath.LateAfter`), and only then does it count as left behind.
+  That refusal is the right answer and comes again with each try, so an alarm on the number of refusals would limit how many sessions can move at one time.
+  The time runs from the moment at which the hub stored the closed record, not from the first refusal, so a listener that starts anew does not begin the 30 minutes again.
+  After a way back that was refused it runs from the change to the new path, since the record of the way back has replaced the one that told the end.
+
 - A session that comes back from the native path begins where the record of its move says, with the topics that the record names (`bus.SessionReturn`, `sessionRelays.finishReturnOnce`).
   Its consumer, the note of a deleted one, its row of topics and its known-session record each bear the number of the stay.
   One with a lower number, or with none, is of a time before the native path served the session: its place would skip mail or repeat it, and its topics would bring back one that the agent has ended.
@@ -5799,7 +5881,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener's calls to the role service and the answers cross no account, since both sign in to `CLIENTS`.
 
 - The search word counts the term picker reads (`search_word_counts` and `search_word_projects`, migration `20261219040000`) are kept per project, and rest on three facts.
-  A row of a project is readable by exactly the readers of the project, apart from a node reserved for its author, which no kind of `search_items` takes: `internal/dispatch/access/items.go` reduces each owned row, document and message to the project test, and no access is per document.
+  A row of a project is readable by exactly the readers of the project, apart from a node reserved for its author, which no kind of `search_items` takes: `internal/dispatch/access/items.go` reduces each owned row and document to the project test, and no access is per document.
   For each project that is not on the counts' not-filled list, the counts equal an aggregate of its `search_items` rows at every commit, since statement triggers on `search_items` keep them in the transaction of each statement that writes it, whichever build or step runs it.
   The counts follow a write when the search items worker takes it, and lag it until then: they weigh the words a check searches by, and the number of a project's items chooses how a search reads its one keyword list (`keywordListPath`), and a word that stands in enough of them gives that list's search its total (`searchTotalFilledSQL`), so no answer names or returns an item from them.
   Every writer of an item's text or `project_key` takes `lockSearchItemsQuery`, and none runs in a person's or an agent's write.
@@ -5818,7 +5900,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A search at a past time walks no graph, whatever the setting or its header says: it compares every embedded text, because a walk can miss one.
   It compares issues, asks and messages first by the half-precision vectors in the rows of `meaning_vectors` (`search_texts_copied`), each text by the copy under its own project.
 
-- With the arms off, or before that fill is done, they send the statements of `internal/dispatch/api/search/searchkit/search_meaning_before_arms.go`, which walk `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block`, or read a small project's vectors exactly through `embeddings_kind_project`.
+- With the arms off, or before that fill is done, they send the statements of `internal/dispatch/api/search/searchkit/search_meaning_before_arms.go`, which walk `embeddings_cosine_issue` and `embeddings_cosine_ask_part`, or read a small project's vectors exactly through `embeddings_kind_project`.
   Each graph holds every project's vectors of its kind, so on a walk a row the reader may not read is never returned or counted, and can still change which readable items a search finds by meaning.
   So with the arms on, a process that cannot read the fill's record does not fall back to those statements: a search of the present answers without its meaning half, marked, the related-item check answers by keywords, and the cross-project leg is dropped.
 
@@ -6119,6 +6201,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A person who becomes a limited member also ends the tokens of machines that are held for them (`oauthwire.Claims.HeldFor`), but one who loses a project does not, since a machine has its projects by the operator's entry.
   It knows a loss by its id, so one that is told again ends nothing.
   It keeps each for 40 days, since a Dispatch that is restored from a backup has forgotten it.
+
+- The secrets broker tells Dispatch of each login that names projects, public ones too, after it has committed the login and before it answers the trade (`projectaccess.Logins`).
+  A trade that is refused is thus told to nobody, and the claim on the session's name has already refused one that would put another person on somebody's agent.
+  The login goes out whatever Dispatch answers, since a broker that refused it would stop every agent whenever Dispatch is away.
+  The first login that Dispatch does not take waits a second at most, and while one is behind, the later ones do not wait.
+  Every 2 seconds the next of those that are behind is told, in turn, and the others right after it once Dispatch answers.
+  One that has waited for an hour when its turn comes is given up.
+  A broker that restarts has forgotten them, and tells Dispatch of each at the login's next renewal, which comes before the login ends.
+  A login that names no project is not told: no project hides its agent, and a row that names none would show an agent that Dispatch does not know.
 
 - The secrets broker counts the losses of each person and of each project (`internal/cipher/accesscount`), so that no answer of Dispatch from before a loss gives a token after it.
   A trade reads the counts of the people and the projects that it asks Dispatch about.

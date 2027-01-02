@@ -178,7 +178,7 @@ func TestAQuestionIsAnsweredOnThePinnedOhMyPiAndPosted(t *testing.T) {
 	e := newEngineRig(t, agentNoted, replyCall("toolu_1", "answered", answerText))
 	session, file := e.agentSession()
 	before := len(e.endpoint.requestBodies())
-	e.receive(messageHandoff(session, "m-1", 1, "What is the code word?"))
+	e.receive(postHandoff(session, "m-1", 1, "What is the code word?"))
 	e.drain()
 	q := e.only()
 	posts := e.dispatch.posts()
@@ -221,7 +221,7 @@ func TestAClaudeCodeConversationIsAnUnknownFormatAndStartsNoOhMyPi(t *testing.T)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	e.receive(messageHandoff(session, "m-1", 1, "Why plum?"))
+	e.receive(postHandoff(session, "m-1", 1, "Why plum?"))
 	e.drain()
 	if starts := e.starts.Load(); starts != 0 {
 		t.Fatalf("the engine started %d Oh My Pi processes for a Claude Code conversation; want none", starts)
@@ -234,7 +234,7 @@ func TestAClaudeCodeConversationIsAnUnknownFormatAndStartsNoOhMyPi(t *testing.T)
 	}
 	q := e.only()
 	const reply = "My conversation holds a format the daemon cannot read or write, so I cannot answer from it. I passed your question to the Legion controller."
-	if want := (passed{q.ID, string(ReasonUnknownFormat), "user:person@example.com", "dispatch://LEGION-9/message/m-1"}); q.State != store.QuestionPassedOn ||
+	if want := (passed{q.ID, string(ReasonUnknownFormat), "user:person@example.com", "dispatch://LEGION-9/comment/m-1"}); q.State != store.QuestionPassedOn ||
 		len(e.rec.passed) != 1 || e.rec.passed[0] != want {
 		t.Fatalf("question = %s, passed on %+v; want it passed to the controller once as %+v", q.State, e.rec.passed, want)
 	}

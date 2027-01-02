@@ -26,13 +26,13 @@ function problemsFor(name: string, args: unknown): string[] {
 describe("ToolInputError", () => {
   // If this test fails because it is brittle, delete it.
   test("counts the problems and lists each on its own line", () => {
-    const error = new ToolInputError("dispatch_message", ["--body is required (string)"]);
+    const error = new ToolInputError("dispatch_comment", ["--body is required (string)"]);
     expect(error.message).toBe(
       [
-        "dispatch message was not called: 1 problem",
+        "dispatch comment was not called: 1 problem",
         "- --body is required (string)",
-        "- Allowed flags: --issue, --issue-file, --body, --body-file, --in-reply-to, --in-reply-to-file, --image, --help, --dry-run",
-        "- Example: dispatch message --issue DSP-1 --body 'Implementation started.'",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --note, --no-note, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'",
       ].join("\n")
     );
     expect(error.problems).toEqual(["--body is required (string)"]);
@@ -94,7 +94,7 @@ describe("formatZodIssues", () => {
   // If this test fails because it is brittle, delete it.
   test("names a missing field, an unknown flag, and a bad enum value", () => {
     expect(
-      problemsFor("dispatch_message", { issue: "DSP-42", message: "x", urgency: "no" })
+      problemsFor("dispatch_comment", { issue: "DSP-42", message: "x", urgency: "no" })
     ).toEqual(["--body is required (string)", "unknown flag --message", "unknown flag --urgency"]);
     expect(problemsFor("dispatch_resolve_ask", { ask: "a", kind: "no", reason: "r" })).toEqual([
       '--kind must be one of retracted|resolved; got "no"',

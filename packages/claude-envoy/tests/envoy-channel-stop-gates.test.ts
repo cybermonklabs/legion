@@ -49,7 +49,7 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
-import { personSendFrame } from "./dispatch-frames"
+import { personPostFrame } from "./dispatch-frames"
 import { startFakeMod } from "./fake-mod"
 import { sessionModSocket } from "./mod-socket-scratch"
 import { isolatePaneEnvironment } from "./pane-environment"
@@ -834,10 +834,10 @@ test("a stop closes the mod link before it ends the session, so the error of a c
         const read = await readStandinBody(request)
         if (read.refusal !== undefined) return read.refusal
         const { pathname: path } = new URL(request.url)
-        if (path === `/api/v1/messages/${messageId}/deliveries/1/accept`) {
-          return Response.json({ message_id: messageId, body: "/compact", delivery: "steer" })
+        if (path === `/api/v2/comments/${messageId}/deliveries/1/state`) {
+          return Response.json({ comment_id: messageId, body: "/compact", delivery: "steer" })
         }
-        if (path !== `/api/v1/messages/${messageId}/reply`) {
+        if (path !== `/api/v1/comments/${messageId}/direct-replies`) {
           return new Response(`unexpected request: ${request.method} ${path}`, { status: 404 })
         }
         replies.push(JSON.stringify(read.body))
@@ -879,10 +879,10 @@ test("a stop closes the mod link before it ends the session, so the error of a c
   run.broker.deliverRelay(sessionId, {
     subject: legacyAgentSubject(sessionId),
     seq: 1,
-    payload: personSendFrame({
+    payload: personPostFrame({
       session: sessionId,
       eventId: "evt-command-at-stop",
-      messageId,
+      postId: messageId,
       body: "/compact",
       issuedAt: Date.now(),
     }),

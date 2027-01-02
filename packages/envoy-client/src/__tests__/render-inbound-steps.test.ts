@@ -244,11 +244,16 @@ describe("parseDispatchFrame", () => {
     expect(frame.delivery).toBeUndefined();
   });
 
-  test("a targeted message reads with the delivery it requests", () => {
-    const frame = eventFrame(verdict("targeted message"));
+  test("a targeted comment reads with the delivery it requests", () => {
+    const frame = eventFrame(verdict("targeted comment"));
 
-    expect(frame.event.type).toBe("message.created");
-    expect(frame.delivery).toEqual({ attempt: 1, mode: "btw" });
+    expect(frame.event.type).toBe("comment.created");
+    expect(frame.delivery).toEqual({
+      attempt: 1,
+      mode: "steer",
+      comment_id: "11111111-1111-4111-8111-111111111111",
+      target: "session:ses_target",
+    });
     expect(frame.quiet).toBeUndefined();
   });
 
@@ -642,34 +647,29 @@ describe("readDispatchEvent", () => {
 describe("targetedDelivery", () => {
   const message = eventFrame(verdict("targeted message"));
   const comment = eventFrame(verdict("targeted comment"));
-  const messageID = "11111111-1111-4111-8111-111111111111";
+  const commentID = "11111111-1111-4111-8111-111111111111";
 
-  test("a targeted message is a message delivery, with the command that answers it on its issue", () => {
-    expect(targetedDelivery(message.event, message.delivery)).toEqual({
+  test("a direct post is a delivery of its comment, with the command that answers it", () => {
+    const direct = eventFrame(verdict("direct post"));
+    const id = "f1041f8c-ff8f-46e8-8b5f-bbe3f3febf2f";
+
+    expect(targetedDelivery(direct.event, direct.delivery)).toEqual({
       delivery: {
-        resource: "message",
-        id: messageID,
+        resource: "comment",
+        id,
         attempt: 1,
-        mode: "btw",
-        replyFields: {},
-        issueKey: "CORE-1",
-        body: "Can this ship?",
+        mode: "steer",
+        replyFields: { target: "session:s-alpha" },
+        issueKey: null,
+        body: "A direct post of the capture (16bcc1c7-5540-4c27-abe8-77d0caa74ca8)",
+        direct: true,
       },
-      reply: { command: `dispatch message --issue CORE-1 --body ... --in-reply-to ${messageID}` },
+      reply: { command: `dispatch comment --body ... --reply-to ${id}` },
     });
   });
 
-  test("a person's direct message, on no issue, is answered by the message it threads under alone", () => {
-    const direct = eventFrame(verdict("conversation message"));
-
-    expect(targetedDelivery(direct.event, direct.delivery)).toMatchObject({
-      delivery: { resource: "message", issueKey: null, mode: "steer", body: "Look at the build." },
-      reply: { command: `dispatch message --body ... --in-reply-to ${messageID}` },
-    });
-  });
-
-  test("a message cut short, and one copy of a broadcast, say so on the delivery", () => {
-    const wire = JSON.parse(verdict("targeted message")) as {
+  test("a post cut short, and one copy of a broadcast, say so on the delivery", () => {
+    const wire = JSON.parse(verdict("direct post")) as {
       event: { payload: Record<string, unknown> };
     };
     wire.event.payload["body_truncated"] = true;
@@ -686,7 +686,7 @@ describe("targetedDelivery", () => {
     expect(targetedDelivery(comment.event, comment.delivery)).toEqual({
       delivery: {
         resource: "comment",
-        id: messageID,
+        id: commentID,
         attempt: 1,
         mode: "steer",
         replyFields: { target: "session:ses_target" },
@@ -696,11 +696,10 @@ describe("targetedDelivery", () => {
     });
   });
 
-  test("a delivery of the other resource, no delivery, and any other event are no delivery", () => {
+  test("no delivery, and any other event, are no delivery", () => {
     expect(targetedDelivery(message.event, comment.delivery)).toBeUndefined();
-    expect(targetedDelivery(comment.event, message.delivery)).toBeUndefined();
-    expect(targetedDelivery(message.event, undefined)).toBeUndefined();
-    expect(targetedDelivery(eventOf("ask.opened", openAsk), message.delivery)).toBeUndefined();
+    expect(targetedDelivery(comment.event, undefined)).toBeUndefined();
+    expect(targetedDelivery(eventOf("ask.opened", openAsk), comment.delivery)).toBeUndefined();
   });
 });
 
@@ -978,7 +977,7 @@ describe("dispatchCutBody", () => {
       )
     ).toEqual({
       bodyNote: "the body is its first part only; read it whole with GET /api/v1/comments/c-4",
-      cutItem: { resource: "comment", id: "c-4", issueKey: "DSP-1" },
+      cutItem: { id: "c-4", issueKey: "DSP-1" },
     });
   });
 
@@ -989,8 +988,8 @@ describe("dispatchCutBody", () => {
       )
     ).toEqual({
       bodyNote:
-        "this event carries no body: it was too large for the bus; read it whole with GET /api/v1/messages/m-1",
-      cutItem: { resource: "message", id: "m-1", issueKey: null },
+        "this event carries no body: it was too large for the bus; read it whole with GET /api/v1/comments/m-1",
+      cutItem: { id: "m-1", issueKey: null },
     });
   });
 
@@ -1019,7 +1018,7 @@ describe("dispatchCutBody", () => {
       )
     ).toEqual({
       bodyNote: "the body is its first part only; read it whole with GET /api/v1/comments/c-4",
-      cutItem: { resource: "comment", id: "c-4", issueKey: "DSP-1" },
+      cutItem: { id: "c-4", issueKey: "DSP-1" },
     });
   });
 });
@@ -1051,27 +1050,33 @@ describe("humanEditTrailer", () => {
 });
 
 describe("dispatchEventCard", () => {
-  test("a direct message on the session's inbox names no owner and no target, and is the delivery the frame requests", () => {
-    const frame = eventFrame(verdict("conversation message"));
-    const inbox = "notifications.agent.ses_target";
+  test("a direct post on the session's inbox names no owner and no target, and is the delivery the frame requests", () => {
+    const frame = eventFrame(verdict("direct post"));
+    const inbox = "notifications.agent.s-alpha";
 
-    const card = dispatchEventCard(frame, context({ topic: inbox }, inbox, "ses_target"));
+    const card = dispatchEventCard(frame, context({ topic: inbox }, inbox, "s-alpha"));
 
     expect(card.card).toEqual({
-      type: "message.created",
+      type: "comment.created",
       attempt: 1,
-      actor: { kind: "user", id: "alice" },
-      payload: { id: "11111111-1111-4111-8111-111111111111", body: "Look at the build." },
+      actor: { kind: "user", id: "alice", proven: true },
+      payload: {
+        id: "f1041f8c-ff8f-46e8-8b5f-bbe3f3febf2f",
+        direct_session_id: "s-alpha",
+        body: "A direct post of the capture (16bcc1c7-5540-4c27-abe8-77d0caa74ca8)",
+        created_at: "2026-12-24T01:36:54.064986Z",
+        mentions: [{ target: "session:s-alpha", delivery: "steer", session_id: "s-alpha" }],
+      },
     });
-    expect(card.delivery).toMatchObject({ resource: "message", issueKey: null, mode: "steer" });
+    expect(card.delivery).toMatchObject({ direct: true, issueKey: null, mode: "steer" });
     expect(card.targetedPost).toEqual({
       attempt: 1,
-      message: "11111111-1111-4111-8111-111111111111",
+      comment: "f1041f8c-ff8f-46e8-8b5f-bbe3f3febf2f",
     });
     expect(card.reply).toEqual({
-      command: "dispatch message --body ... --in-reply-to 11111111-1111-4111-8111-111111111111",
+      command: "dispatch comment --body ... --reply-to f1041f8c-ff8f-46e8-8b5f-bbe3f3febf2f",
     });
-    expect(card.actor).toEqual({ kind: "user", id: "alice" });
+    expect(card.actor).toEqual({ kind: "user", id: "alice", proven: true });
     expect(card.inReplyTo).toBeUndefined();
   });
 
@@ -1128,7 +1133,7 @@ describe("dispatchEventCard", () => {
     expect(card.bodyNote).toBe(
       "the body is its first part only; read it whole with GET /api/v1/comments/c-4"
     );
-    expect(card.cutItem).toEqual({ resource: "comment", id: "c-4", issueKey: null });
+    expect(card.cutItem).toEqual({ id: "c-4", issueKey: null });
     expect(card.pictures).toEqual([shot]);
     expect(card.trailer).toBe("");
   });
@@ -1414,7 +1419,7 @@ describe("inboundCardRecord", () => {
     expect(record).toMatchObject({
       re: "dispatch://DSP-1/message/message-1",
       dispatch: event.card,
-      body_note: "the body is its first part only; read it whole with GET /api/v1/messages/m-2",
+      body_note: "the body is its first part only; read it whole with GET /api/v1/comments/m-2",
     });
     expect(record).not.toHaveProperty("summary");
   });

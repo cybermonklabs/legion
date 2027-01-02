@@ -14,7 +14,7 @@ describe("the dispatch command surface", () => {
       args: { issue: "ACME-12" },
       dryRun: false,
     });
-    expect(parseCommand(["message", "ACME-12", "--body", "hi"], noFiles)).toMatchObject({
+    expect(parseCommand(["comment", "ACME-12", "--body", "hi"], noFiles)).toMatchObject({
       kind: "call",
       args: { issue: "ACME-12", body: "hi" },
     });
@@ -37,9 +37,9 @@ describe("the dispatch command surface", () => {
   });
 
   test("a key-shaped word after the first argument is refused, not taken as --issue", () => {
-    expect(parseCommand(["message", "--body", "hi", "SHA-256"], noFiles)).toEqual({
+    expect(parseCommand(["comment", "--body", "hi", "SHA-256"], noFiles)).toEqual({
       kind: "refused",
-      tool: "dispatch_message",
+      tool: "dispatch_comment",
       problems: [
         "unexpected argument SHA-256: a bare issue key is the --issue only as the first argument; otherwise write --issue SHA-256",
       ],
@@ -227,6 +227,28 @@ describe("the dispatch command surface", () => {
     });
   });
 
+  test("an identifier with a control character is refused, and one with white space at its end is not", () => {
+    for (const [argv, flag, shown, noun] of [
+      [["read", "--issue", "ACME-1\nmore"], "--issue", "ACME-1\\nmore", "issue"],
+      [["results", "--issue", "ACME-1", "--at", "abc\nmore"], "--at", "abc\\nmore", "commit"],
+      [["issues", "--project", "\nmore"], "--project", "\\nmore", "project"],
+      [["resolve-comment", "--comment", "c1\r\nmore"], "--comment", "c1\\r\\nmore", "comment"],
+      [["comment", "--session", "s\u0007", "--body", "Hi."], "--session", "s\\a", "session"],
+    ] as const) {
+      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
+        kind: "refused",
+        problems: [
+          `${flag} is "${shown}", which holds a control character, so the call names no ${noun}`,
+        ],
+      });
+    }
+    const file = { readText: () => "ACME-1\n" };
+    expect(parseCommand(["read", "--issue-file", "issue.txt"], file)).toMatchObject({
+      kind: "call",
+      args: { issue: "ACME-1\n" },
+    });
+  });
+
   test("a value of only white space, or . or .., is refused, naming the flag", () => {
     const blank = (flag: string, noun: string) =>
       `${flag} is only white space, so the call names no ${noun}`;
@@ -245,12 +267,9 @@ describe("the dispatch command surface", () => {
         dots("--retract", "..", "result"),
       ],
       [["resolve-comment", "--comment", "."], dots("--comment", ".", "comment")],
+      [["comment", "--session", "..", "--body", "Hello."], dots("--session", "..", "session")],
       [
-        ["send-to-agent", "--session", "..", "--body", "Hello."],
-        dots("--session", "..", "session"),
-      ],
-      [
-        ["send-to-agent", "--session", "", "--body", "Hello."],
+        ["comment", "--session", "", "--body", "Hello."],
         "--session is empty, so the call names no session: a variable that gives it may be empty or unset",
       ],
       [
@@ -292,10 +311,7 @@ describe("the dispatch command surface", () => {
       [["read", "--issue", "../"], dots("--issue", "../", "issue")],
       [["read", "--issue", ".//"], dots("--issue", ".//", "issue")],
       [["resolve-comment", "--comment", "/"], dots("--comment", "/", "comment")],
-      [
-        ["send-to-agent", "--session", "...", "--body", "Hello."],
-        dots("--session", "...", "session"),
-      ],
+      [["comment", "--session", "...", "--body", "Hello."], dots("--session", "...", "session")],
       [["doc-read", "--project", "ACME", "--artifact", "./"], dots("--artifact", "./", "document")],
       [["issue", "--project", "./", "--title", "A title"], dots("--project", "./", "project")],
       [["search", "--project", "./", "--query", "ship it"], dots("--project", "./", "project")],

@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test"
+import { lateCopy } from "@legion/test-fixtures/late-message"
 import { until } from "@legion/test-fixtures/wait"
 import { CommandAtWorkError } from "../src/command-starters"
 import { otherProcess } from "./other-process"
@@ -84,7 +85,9 @@ test("while another terminal runs a command, each copy goes back, the log says o
   })
   const ends: string[] = []
   try {
-    for (let copy = 0; copy < 4; copy += 1) ends.push(await settled(relay(raw)))
+    for (const copy of [raw, raw, lateCopy(raw), lateCopy(raw, { issueKey: "CORE-1" })]) {
+      ends.push(await settled(relay(copy)))
+    }
   } finally {
     stderr.mockRestore()
   }

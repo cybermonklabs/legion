@@ -393,10 +393,11 @@ Each host supplies the session identity, working directory and shell environment
   On the native path the mail host names its own waits too (`held` in `src/host/session-mail-host.ts`): those of a person's message, and of no other.
   It reads the records before it asks for the message's row, since a host can wait for its records in that question too, and such a wait does not count.
   One session has one reporter for both paths, since a second one would erase the first one's number.
-  The number goes out once a message has waited 10 seconds, again when it changes, and as 0 when no message waits, at a clean end, and once at each start.
-  An end waits only for a 0 that it owes, and tries that 0 again after a failure while the process runs.
-  A host that can open one session twice takes its reporters from `heldMessagesOfSessions`: the later one of a session sends a count above 0 only once the earlier one's last request is answered, so a late 0 cannot erase it.
-  Its own 0 goes out at once when that last request is a 0 too, and it takes over a 0 that the earlier one still owed.
+  The number goes out once a message has waited 10 seconds, again when it changes, as 0 when no message waits, and once at each start.
+  An end sends nothing: Dispatch shows the number only while the session is live, and keeps the last report until the session's next start reports the present value.
+  So at a stop or a leave the host ends the reporter before it lets any wait go, or the waits it lets go would send a smaller number.
+  Oh My Pi can change the session's id before it tells the plugin, as when another process takes the session's file; the reporter of the id it left then sends nothing.
+  A host that can open one session twice takes its reporters from `heldMessagesOfSessions`: the later one of a session sends its first report only once the earlier one's last request is answered, so Dispatch keeps the newer value.
   No delivery waits for that report, and a Dispatch without the route (404, 405 or `API_ROUTE_ENDED`) or one that refuses the session with 403 hears nothing more until the next start.
 
 - A person's request to unsubscribe has one owner for every host with records, `createRemovals` (`src/host/removals.ts`): the host only says what it follows, how it saves, and how it asks the listener.
@@ -460,6 +461,7 @@ Each host supplies the session identity, working directory and shell environment
   The names of a session's message leave its source out, since its card does not print one.
   A session can have the name of a source, so a card that prints such a name and wants no reply fits both, and it is read as the session's: that identity also holds the words' digest, and so hides no event of the source.
   An attempt is named as Dispatch's own key names it, by the message, its recipient and the number, so a copy in another mode is the same attempt.
+  The late frame of a message that an older server sent is no person's turn, but it names its attempt in the same way (`lateMessage`), so what the records hold of that attempt counts for it: its end, its saved answer and its command.
   The mode counts in one case: an attempt that was passed over, such as a late side question, hides only copies in its own mode, since nobody saw it and it started nothing.
   A copy that was passed over because another session of the same program had it (`heldElsewhere`) hides no other copy that would show, since this session never saw it.
   A corrected text of an attempt is a message of its own, also under the same key, and what a host keeps of the words, such as their row and input, stands under that text (`wordsKey`).
@@ -2025,6 +2027,8 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   The parser answers the name with one line that holds the whole `dispatch api` call, so an agent that learned the command from an older text can still do the job.
   Where the caller's shell names no usable session, or a host that the program does not know, the line first says what to set right.
   A test looks each such call up in the server's OpenAPI documents, so the change that removes a route also changes the line that names it.
+  Where another command does the same work, the data holds that command alone, and the line names it, in a Codex session too.
+  A removed flag is a row of `RETIRED_FLAGS` in `src/dispatch-command.ts`, which says what to use in its place.
 
 - A client never leaves a topic out of a registration for being outside the stream subjects it was built with; the listener judges each topic against the deployed stream.
   During a roll that stream can capture subjects a newer build added, and a topic left out would drop out of the session's consumer filter.

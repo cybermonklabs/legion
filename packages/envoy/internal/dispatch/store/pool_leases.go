@@ -35,6 +35,10 @@ import (
 //   - document-compaction: the hourly document compaction sweep
 //     (docs.Service.RunCompactionSweep), first tick at start, with or without NATS.
 //   - block-index: the block-index reconciliation.
+//   - moved-posts: the moved posts' tick (docs.MovedPostsLease), which the block-index loop runs
+//     beside its own on its goroutine and its one connection, each tick under its own lease. Under
+//     the block index's name, a worker of the release before, which runs no such tick, could hold
+//     the marks back for a whole rollout.
 //   - object-nodes: the object pass (docs.ObjectNodesLease), apart from the block index because it can
 //     hold its lease for more than a minute.
 //   - refs-forms-one-source: the reference forms drain (docs.RefsFormsLease), at the block index's
@@ -71,8 +75,8 @@ import (
 //     goes before the BM25 counts fill in one job on one caller.
 //   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
 //     (documents.RunAnchorArtifactSpellingFill).
-//   - parent-status-repair-once-ready and retire-plain-refresh-tokens: the two sequential boot
-//     repairs (bootRepairJobs in cmd/dispatch), which share one caller.
+//   - parent-status-repair-once-ready, retire-plain-refresh-tokens and rewrite-links: the three
+//     sequential boot repairs (bootRepairJobs in cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
 //   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
