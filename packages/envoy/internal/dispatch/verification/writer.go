@@ -158,6 +158,11 @@ func (w *Writer) catchUp(ctx context.Context, lease *pgxpool.Conn) error {
 	}
 	err := pgx.BeginFunc(ctx, lease, func(tx pgx.Tx) error {
 		var changed bool
+		if !w.caughtUp {
+			if _, err := tx.Exec(ctx, `delete from verification_owed`); err != nil {
+				return err
+			}
+		}
 		if err := tx.QueryRow(ctx, `
 			with recorded as (
 				insert into verification_writer_scope as s (app_id, repos) values ($1, $2::text[])
