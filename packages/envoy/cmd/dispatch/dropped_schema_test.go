@@ -438,15 +438,23 @@ func droppedSchemaDelegatedToken(t *testing.T, broker *ciphertokentest.StubBroke
 	return http.Header{"Authorization": signed.Header.Values("Authorization"), "Dpop": signed.Header.Values("DPoP")}
 }
 
-func droppedSchemaPostgresLog(t *testing.T, database *store.Store) (string, int) {
+func testServerLogDirectory(t *testing.T) string {
 	t.Helper()
+	root := os.Getenv("TEST_SRCDIR")
+	if root == "" {
+		t.Skip("TEST_UNDECLARED_OUTPUTS_DIR names the directory where the Bazel test server writes its Postgres log (bazel/postgres/pg_server.sh), and TEST_SRCDIR is unset, so this test runs outside Bazel: run its target with --bazel")
+	}
 	outputs := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
 	if outputs == "" {
-		t.Fatal("TEST_UNDECLARED_OUTPUTS_DIR is unset: the row reads the test server's Postgres log there (bazel/postgres/pg_server.sh), so it runs under dispatch_test")
+		t.Fatalf("TEST_UNDECLARED_OUTPUTS_DIR is unset under Bazel (TEST_SRCDIR=%s): the test reads the test server's Postgres log there (bazel/postgres/pg_server.sh)", root)
 	}
-	path := filepath.Join(outputs, "postgres-"+strconv.Itoa(int(database.Pool.Config().ConnConfig.Port))+".log")
-	lines := droppedSchemaLogLines(t, path)
-	return path, len(lines)
+	return outputs
+}
+
+func droppedSchemaPostgresLog(t *testing.T, directory string, database *store.Store) (string, int) {
+	t.Helper()
+	path := filepath.Join(directory, "postgres-"+strconv.Itoa(int(database.Pool.Config().ConnConfig.Port))+".log")
+	return path, len(droppedSchemaLogLines(t, path))
 }
 
 func droppedSchemaLogLines(t *testing.T, path string) []string {
@@ -487,12 +495,13 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 // done record, whose step-off boot fails on the dropped schema; a read that gives less where no
 // message table stands.
 func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
+	logs := testServerLogDirectory(t)
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	full := &droppedSchemaSide{name: "the full schema", database: storetest.Open(t)}
 	dropped := &droppedSchemaSide{name: "the dropped schema", database: storetest.Open(t)}
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch-c1", droppedSchemaStamp, serverTag)
-	logPath, logFrom := droppedSchemaPostgresLog(t, dropped.database)
+	logPath, logFrom := droppedSchemaPostgresLog(t, logs, dropped.database)
 	sides := []*droppedSchemaSide{full, dropped}
 	listener := startReleaseOneListener(t, nil, "full", "dropped")
 	broker := ciphertokentest.NewStubBroker(t)
