@@ -39,8 +39,8 @@ const HoursNowSpan = 3 * time.Hour
 // and every hour of the chart when every figure is null beside store_refused. A missing hour is
 // null in every Agents list; Now is null when a missing hour touches its span, and LastWorkAt when
 // a missing hour comes after it; the other figures count only the hours the store gave. While an
-// hour is missing, the Page's Total is null beside TotalUnknown, since an issue whose agent data
-// lies only in that hour is not listed. A page draws a gap at a missing hour, never a 0, and says
+// hour is missing, or while no agent figure is known, the Page's Total is null beside TotalUnknown
+// when the scope holds a done issue that is not listed: its agent data may lie only in that hour. A page draws a gap at a missing hour, never a 0, and says
 // beside each other figure how many hours it leaves out.
 // Coverage is always CoverageListedSessions, whatever the scope, the reader or the data; a page
 // shows it as "not all agents are counted". Scope holds the figures of the whole scope.
@@ -78,7 +78,7 @@ type HoursTotals struct {
 
 // HoursRow is the part of an IssueRow that the chart adds with view=hours: the agents at work at
 // once in each hour of the chart, rounded to two decimals, the largest of them, the agent hours of
-// the chart's hours, the end of the last hour with work (at most the cut), the agents running now,
+// the chart's hours, the end of the last hour with work (at most the cut), the agents at work now,
 // and the events the row's strip draws. WaitingAgents, UnknownAgents, WaitingHours and UnknownHours
 // are the same figures for the waiting part and the unknown part, as in HoursTotals. An issue with
 // no hour row in the store has each agent figure null beside Unknown; an issue with hour rows has a

@@ -10,10 +10,10 @@
 // hour the store does not give is null in every agents list and listed in missing_hours, and the
 // other figures count the hours the store gave. Any other refusal, such as the limit on bytes read
 // or a store that lacks the view, makes each agent figure null beside store_refused and lists every
-// hour of the chart in missing_hours. While an hour is missing, the total of the rows is null beside
-// total_unknown: an issue whose agent data lies only in a missing hour is not listed. The store gives
-// only the issues that had agents, and the reader keeps those of the scope, counting each part as it
-// comes.
+// hour of the chart in missing_hours. While an hour is missing, or while no agent figure is known,
+// the total of the rows is null beside total_unknown when the scope holds a done issue that is not
+// listed: its agent data may lie only in a missing hour. The store gives only the issues that had agents, and the reader keeps
+// those of the scope, counting each part as it comes.
 //
 // A session counts on an issue through a span tie of the store, or through a claim of the issue
 // that the session held in Dispatch (issue.claimed up to the issue's next claim change). The reader
@@ -486,12 +486,21 @@ func readHours(ctx context.Context, read activity.Read, store activity.HoursStor
 			Scope:        totals,
 		},
 	}
-	if c.count > 0 && len(read.Scope.Issues) > 0 {
+	if c.count > 0 && doneLeftOut(issues, counted) {
 		if u := totalUnknown(unknown, len(missingHours)); u != nil {
 			result.Total, result.TotalUnknown = nil, u
 		}
 	}
 	return result, nil
+}
+
+func doneLeftOut(issues []issueFacts, counted tallies) bool {
+	for _, issue := range issues {
+		if t := counted.issues[issue.key]; !open(issue.state) && (t == nil || !t.held) {
+			return true
+		}
+	}
+	return false
 }
 
 func totalUnknown(unknown *activity.Unknown, missing int) *activity.Unknown {

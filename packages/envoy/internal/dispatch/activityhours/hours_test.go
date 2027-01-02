@@ -595,6 +595,34 @@ func TestTheChartSaysItsTotalIsNotKnownWhileAMissingHourMayHoldADoneIssue(t *tes
 	}
 }
 
+func TestTheChartKeepsAnExactTotalWhileNoDoneIssueCanBeMissing(t *testing.T) {
+	t.Parallel()
+	_, read := seedExample(t)
+	openOnly := activity.Scope{Project: "HRS", Issues: []string{"HRS-1", "HRS-2"}, Visible: read.Scope.Visible, Viewer: read.Scope.Viewer}
+	read.Scope = openOnly
+	read.Recheck = func(context.Context) (activity.Scope, error) { return openOnly, nil }
+	for _, c := range []struct {
+		name  string
+		store activity.HoursStore
+	}{
+		{"no store", nil},
+		{"a refusal", &fakeStore{rows: exampleRows(), err: errors.New("code 241")}},
+		{"the hour at 08:00 missing", &fakeStore{rows: exampleRows(), tooLarge: func(window activity.Window) bool {
+			from := window.From.Truncate(time.Hour)
+			return window.To.Sub(from) > 2*time.Hour || from.Equal(chartAt(8, 0))
+		}}},
+	} {
+		page, err := Reader(c.store)(context.Background(), read)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if page.Total == nil || *page.Total != 2 || page.TotalUnknown != nil || len(page.Items) != 2 {
+			t.Errorf("%s: %d rows of total %s beside %s, want an exact total 2: every issue of the scope is open and listed",
+				c.name, len(page.Items), show(page.Total), show(page.TotalUnknown))
+		}
+	}
+}
+
 func TestTheChartStopsAtItsLimitOfStoreReadsAndLeavesOutTheOldestHours(t *testing.T) {
 	t.Parallel()
 	_, read := seedExample(t)

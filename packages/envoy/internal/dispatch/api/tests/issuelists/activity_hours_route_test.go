@@ -46,9 +46,9 @@ func TestTheChartAnswersItsHoursToAReaderOfTheProject(t *testing.T) {
 		t.Errorf("%s answers telemetry %+v and hours %s, want not_configured, the chart's hours from %s and the scope's figures "+
 			"null beside not_configured", path, page.Telemetry, response.Body.String(), from.Truncate(time.Hour))
 	}
-	if page.Total != nil || page.TotalUnknown == nil || page.TotalUnknown.Reason != activity.ReasonNotConfigured || len(page.Items) != 2 {
-		t.Fatalf("%s answers %d rows of total %v beside %+v, want both open issues of SEEN and the total null beside "+
-			"not_configured: a done issue with agent data may be missing", path, len(page.Items), page.Total, page.TotalUnknown)
+	if page.Total == nil || *page.Total != 2 || page.TotalUnknown != nil || len(page.Items) != 2 {
+		t.Fatalf("%s answers %d rows of total %v beside %+v, want both open issues of SEEN and an exact total 2: SEEN has "+
+			"no done issue that could be missing", path, len(page.Items), page.Total, page.TotalUnknown)
 	}
 	for _, row := range page.Items {
 		if !strings.HasPrefix(row.Key, "SEEN-") || row.Hours == nil || row.Open != nil || row.Hours.Marks == nil ||

@@ -63,8 +63,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"halves like a part the store refuses for its size, never with a part of its claims, and one hour with " +
 			"more is named in hours.missing_hours. An issue with no agent data there has each of them null beside the reason no_agent_data, " +
 			"and a private project, a store the deployment lacks or a store that refused a read makes every one " +
-			"null beside its reason; a store that refused a read, or gave no hour of the chart (such as a store " +
-			"that lacks the view), also names every hour of the chart in hours.missing_hours. A part of the window whose answer passes the store's limit on result rows is " +
+			"null beside its reason; a store that refused a read (such as a store that lacks the view), or gave no " +
+			"hour of the chart, also names every hour of the chart in hours.missing_hours. A part of the window whose answer passes the store's limit on result rows is " +
 			"read again in halves, down to one hour, with at most 48 store reads in all, the newest hours first; an " +
 			"hour the store does not give is null in each agents list and named in hours.missing_hours, now is null " +
 			"when such an hour touches its span, last_work_at when one comes after it, an issue with no hour row in " +
@@ -75,8 +75,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"view=hours lists each open issue of the scope and each issue with agent data in the window, the most " +
 			"agent hours first. " +
 			"limit 1 to 200 (default 50) and offset page the rows in the page's order; total counts every row of the " +
-			"scope, and is null beside total_unknown when an issue may be missing: with view=hours, while any hour " +
-			"is named in hours.missing_hours, since an issue whose agent data lies only in that hour is not listed.",
+			"scope, and is null beside total_unknown when an issue may be missing: with view=hours, when the scope " +
+			"holds a done issue that is not listed while any hour is named in hours.missing_hours (its agent data may " +
+			"lie only in that hour) or while no agent figure is known (not_configured, private_project or " +
+			"store_refused).",
 		Handler:  (&server{Server: s}).readActivity,
 		Query:    activityQuery{},
 		List:     routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit},
