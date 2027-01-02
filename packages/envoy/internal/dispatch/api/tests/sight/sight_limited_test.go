@@ -18,6 +18,8 @@ import (
 
 type sightWorld int
 
+const sightInsidePerson, sightInsideSession = "guest-of-hidden@example.com", "session-of-guest-of-hidden"
+
 const (
 	sightWhilePrivate sightWorld = iota
 	sightWhilePublic
@@ -29,6 +31,8 @@ const (
 	sightLimitedNoListReader   = "limited-agent-no-list"
 	sightLimitedTokenReader    = "limited-personal-token"
 	sightLimitedUnseeingReader = "limited-agent-for-HIDDEN"
+	sightInsideReader          = "limited-in-HIDDEN"
+	sightInsideAgentReader     = "limited-in-HIDDEN-agent"
 )
 
 // TestALimitedMemberSeesNoUnlistedProjectOnEveryRowPart1 to Part12 walk every row that the
@@ -191,6 +195,11 @@ func (w *sightWalk) admitLimited() {
 		nobodys: w.agentOf("session-of-limited-3", person, "ZNOPE"), refusedElsewhere: true, limited: true}
 	if known := w.send(w.unseeing, sightWrite{step: "who it is", method: http.MethodGet, path: "/api/v1/whoami"}); !taken(known) {
 		w.t.Errorf("seed the limited member's agent whose token names HIDDEN: %d %.300s", known.Code, known.Body.String())
+	}
+	testserver.SeedMember(w.t, w.tour.Database, w.f.Rig.Deps, sightInsidePerson, "restricted", apitest.SightHidden)
+	w.inside = []sightCaller{
+		{who: sightInsideReader, login: sightInsidePerson, limited: true},
+		{who: sightInsideAgentReader, agent: w.agentOf(sightInsideSession, sightInsidePerson, apitest.SightHidden), limited: true},
 	}
 	w.token = sightCaller{who: sightLimitedTokenReader, bearer: testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, person, model.ScopePerson), limited: true}
 }

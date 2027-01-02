@@ -131,6 +131,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 		headers             map[string]string
 		atHidden            bool
 		member, hiddenAgent *httptest.ResponseRecorder
+		inside              []*httptest.ResponseRecorder
 		answers             []*httptest.ResponseRecorder
 		nobodys             []**httptest.ResponseRecorder
 	}
@@ -153,6 +154,12 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 				requests = append(requests, func() { one.member = w.f.ServeReadControl(w.t, route, call, headers) })
 				if !bearer {
 					requests = append(requests, func() { one.hiddenAgent = w.read(w.hiddenAgent, route, call, headers) })
+				}
+				if of == w.f.Hidden {
+					one.inside = make([]*httptest.ResponseRecorder, len(w.inside))
+					for at, reader := range w.inside {
+						requests = append(requests, func() { one.inside[at] = w.read(reader, route, call, headers) })
+					}
 				}
 				for at, reader := range readers {
 					if one.atHidden && reader.login != "" && (answersEveryBrowserItsRule(route) || sightWalkWant(route, reader.login, true)) {
@@ -197,6 +204,12 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 		if one.hiddenAgent != nil {
 			w.judge.witness(route, sightHiddenAgentReader, one.call, one.hiddenAgent)
 			w.judge.gets.gives(route, w.hiddenAgent, one.call, one.member, one.hiddenAgent)
+			w.judge.inside[w.hiddenAgent.who].gives(route, w.hiddenAgent, one.call, one.member, one.hiddenAgent)
+		}
+		for at, response := range one.inside {
+			gets := w.judge.inside[w.inside[at].who]
+			gets.gives(route, w.inside[at], one.call, one.member, response)
+			gets.inside.shows(name, one.call, response)
 		}
 		if rows := w.judge.rowsOfHidden(route, one.call, one.member); len(rows) > 0 {
 			shown = append(shown, sightShown{one.call, one.headers, rows})
