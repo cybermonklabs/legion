@@ -64,6 +64,85 @@ func TestAReviewReachesTheRoleOfItsBranchsLaunchNotTheRoleItsNameSuggests(t *tes
 	}
 }
 
+// TestAReviewReachesTheSessionThatHoldsItsBranchsRoleNow sends one review while the launch's own
+// session holds the branch role and another after the role moved to a second live session. Each
+// reaches the session that holds the branch role when it is sent, through that role, once across a
+// replay: the earlier holder and the tree architect get nothing after the move.
+func TestAReviewReachesTheSessionThatHoldsItsBranchsRoleNow(t *testing.T) {
+	t.Parallel()
+	r := newReviewCaseRig(t)
+	const branch = "moved-holder-branch"
+	worker, session := r.branchLaunch(branch)
+	architect := mustClaimToken(t, custodyTestIssue, claim.RoleArchitect)
+	r.hold(worker, session)
+	r.hold(architect, "ses-tree-architect")
+
+	before := reviewCaseReview(7, 900, 711, branch)
+	r.submit(custodyTestIssue, 4331, before)
+	r.deliver(custodyTestIssue, 4331)
+	toLaunch := reviewCaseSend{target: session, role: string(worker), text: before.Body}
+	r.wantSends("while the launch's session holds the branch role", toLaunch)
+
+	const moved = "ses-new-branch-holder"
+	r.hold(worker, moved)
+	after := reviewCaseReview(7, 900, 712, branch)
+	r.submit(custodyTestIssue, 4332, after)
+	r.deliver(custodyTestIssue, 4332)
+	toHolder := reviewCaseSend{target: moved, role: string(worker), text: after.Body}
+	r.wantSends("after the branch role moved to another live session", toLaunch, toHolder)
+
+	for _, event := range []int64{4331, 4332} {
+		r.deliver(custodyTestIssue, event)
+	}
+	r.wantSends("after each review's replay", toLaunch, toHolder)
+	if pending := r.pending(); pending != 0 {
+		t.Fatalf("%d review notices stay queued after delivery, want none", pending)
+	}
+}
+
+// TestAReviewFirstSentToAnOldBranchHolderReachesTheNewHolderOnce pins a review to the launch's own
+// session, which holds the branch role when the daemon looks, and moves the role to a second live
+// session before Envoy stores the send. Envoy refuses the send: with holder_moved where the role
+// moves while Envoy stores it, and as a send to a session that no longer holds the role where it
+// moved before Envoy read the holder. Either way the daemon resolves the earlier send at the old
+// holder and then sends the review once to the new holder through the branch role under a new key;
+// a replay sends nothing more, and the tree architect gets nothing.
+func TestAReviewFirstSentToAnOldBranchHolderReachesTheNewHolderOnce(t *testing.T) {
+	t.Parallel()
+	for _, whileStored := range []bool{true, false} {
+		t.Run(fmt.Sprintf("while-stored=%t", whileStored), func(t *testing.T) {
+			t.Parallel()
+			r := newReviewCaseRig(t)
+			const branch = "moved-during-send-branch"
+			worker, session := r.branchLaunch(branch)
+			architect := mustClaimToken(t, custodyTestIssue, claim.RoleArchitect)
+			r.hold(worker, session)
+			r.hold(architect, "ses-tree-architect")
+			const moved = "ses-new-branch-holder"
+			r.moveOnSend(session, reviewCaseMove{role: worker, to: moved, whileStored: whileStored})
+
+			review := reviewCaseReview(7, 900, 721, branch)
+			r.submit(custodyTestIssue, 4341, review)
+			r.deliver(custodyTestIssue, 4341)
+			r.deliver(custodyTestIssue, 4341)
+
+			r.wantSends("after the review and its replay", reviewCaseSend{target: moved, role: string(worker), text: review.Body})
+			refused, resolved := r.unstored()
+			if len(refused) != 1 || refused[0].target != session || refused[0].role != string(worker) {
+				t.Fatalf("premise: sends Envoy refused = %+v, want the first send to the old holder %s", refused, session)
+			}
+			if sent := r.sent(); len(resolved) != 1 || resolved[0] != (reviewCaseResolution{target: session, key: refused[0].key}) ||
+				sent[0].key == refused[0].key {
+				t.Fatalf("resolutions = %+v and the new holder's key %q; want the old holder's send resolved once under its key %q and a new key",
+					resolved, sent[0].key, refused[0].key)
+			}
+			if pending := r.pending(); pending != 0 {
+				t.Fatalf("%d review notices stay queued after delivery, want none", pending)
+			}
+		})
+	}
+}
+
 // TestAManagedChildsReviewWithNoBranchHolderFollowsTheCurrentArchitectAssignment gives a managed
 // child a local architect other than the tree's and sends three reviews of the child's pull request
 // with no branch holder. Each reaches the current holder of the role of the architect of the tree the
@@ -216,9 +295,17 @@ const (
 )
 
 type reviewCaseSend struct {
-	target, role, text string
-	fallback           bool
+	target, role, text, key string
+	fallback                bool
 }
+
+type reviewCaseMove struct {
+	role        claim.Token
+	to          string
+	whileStored bool
+}
+
+type reviewCaseResolution struct{ target, key string }
 
 type reviewCaseRig struct {
 	t       *testing.T
@@ -234,7 +321,11 @@ type reviewCaseRig struct {
 	eventIssue map[int64]string
 	holders    map[string]string
 	lookups    map[string]int
+	moves      map[string]reviewCaseMove
+	stored     map[reviewCaseResolution]bool
 	sends      []reviewCaseSend
+	refused    []reviewCaseSend
+	resolved   []reviewCaseResolution
 }
 
 func newReviewCaseRig(t *testing.T) *reviewCaseRig {
@@ -248,7 +339,8 @@ func newReviewCaseRig(t *testing.T) *reviewCaseRig {
 	}
 	r := &reviewCaseRig{t: t, st: st, issues: issues, epoch: life.Epoch, snapshots: map[string]dispatch.WorkflowSnapshot{},
 		reviews: map[int64]wireevents.GitHubReviewSubmitted{}, eventIssue: map[int64]string{},
-		holders: map[string]string{}, lookups: map[string]int{}}
+		holders: map[string]string{}, lookups: map[string]int{}, moves: map[string]reviewCaseMove{},
+		stored: map[reviewCaseResolution]bool{}}
 	server := httptest.NewServer(http.HandlerFunc(r.serve))
 	t.Cleanup(server.Close)
 	client := dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
@@ -312,17 +404,30 @@ func (r *reviewCaseRig) serve(w http.ResponseWriter, req *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"holder": session, "holder_state": "live"})
 		return
 	}
+	if path == listenerwire.ResolveReviewSendPath {
+		var got listenerwire.ResolveReviewSendRequest
+		if err := json.NewDecoder(req.Body).Decode(&got); err != nil {
+			r.t.Errorf("decode the review send resolution: %v", err)
+		}
+		asked := reviewCaseResolution{target: got.TargetSession, key: got.IdempotencyKey}
+		r.mu.Lock()
+		r.resolved = append(r.resolved, asked)
+		accepted := r.stored[asked]
+		r.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(listenerwire.ResolveReviewSendResponse{Accepted: &accepted})
+		return
+	}
 	if path != listenerwire.ReviewSendPath {
 		r.t.Errorf("unexpected request %s %s", req.Method, req.URL)
 		http.NotFound(w, req)
 		return
 	}
 	var got listenerwire.SendRequest
-	if err := json.NewDecoder(req.Body).Decode(&got); err != nil || got.IdempotencyKey == "" || !got.ConnectedOnly ||
+	if err := json.NewDecoder(req.Body).Decode(&got); err != nil || got.IdempotencyKey == "" || got.Role == "" || !got.ConnectedOnly ||
 		got.Handoff == nil || *got.Handoff {
-		r.t.Errorf("review send = %+v, %v; want a connected, live-only send under a key", got, err)
+		r.t.Errorf("review send = %+v, %v; want a connected, live-only send through a role under a key", got, err)
 	}
-	sent := reviewCaseSend{target: got.TargetSession, role: got.Role, text: got.Message}
+	sent := reviewCaseSend{target: got.TargetSession, role: got.Role, text: got.Message, key: got.IdempotencyKey}
 	if got.Payload != nil {
 		var notice record.Notice
 		if err := json.Unmarshal([]byte(*got.Payload), &notice); err != nil {
@@ -331,7 +436,26 @@ func (r *reviewCaseRig) serve(w http.ResponseWriter, req *http.Request) {
 		sent.text, sent.fallback = notice.Reason, true
 	}
 	r.mu.Lock()
+	move, moving := r.moves[got.TargetSession]
+	if moving {
+		delete(r.moves, got.TargetSession)
+		r.holders[string(move.role)] = move.to
+	}
+	if r.holders[got.Role] != got.TargetSession {
+		r.refused = append(r.refused, sent)
+		r.mu.Unlock()
+		w.WriteHeader(http.StatusConflict)
+		if moving && move.whileStored {
+			_ = json.NewEncoder(w).Encode(listenerwire.EdgeRefusal{Error: "the role's holder changed before the review was stored",
+				Reason: listenerwire.ReviewSendHolderMoved})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf(
+			"the session no longer holds role %s, and a send that asks for a running session keeps nothing", got.Role)})
+		return
+	}
 	r.sends = append(r.sends, sent)
+	r.stored[reviewCaseResolution{target: got.TargetSession, key: got.IdempotencyKey}] = true
 	r.mu.Unlock()
 	_ = json.NewEncoder(w).Encode(listenerwire.ReviewSendResponse{Recipient: got.TargetSession, EventID: "evt-" + got.IdempotencyKey,
 		IdempotencyKey: got.IdempotencyKey})
@@ -345,6 +469,12 @@ func (r *reviewCaseRig) hold(role claim.Token, session string) {
 		return
 	}
 	r.holders[string(role)] = session
+}
+
+func (r *reviewCaseRig) moveOnSend(from string, move reviewCaseMove) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.moves[from] = move
 }
 
 func (r *reviewCaseRig) snapshot(snapshot dispatch.WorkflowSnapshot) {
@@ -369,6 +499,12 @@ func (r *reviewCaseRig) sent() []reviewCaseSend {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.sends)
+}
+
+func (r *reviewCaseRig) unstored() ([]reviewCaseSend, []reviewCaseResolution) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.refused), slices.Clone(r.resolved)
 }
 
 func reviewCaseIssue(issue string, number int, pull int64) dispatch.WorkflowSnapshot {

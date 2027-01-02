@@ -232,11 +232,11 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 		architect.awaitHolder(t, architectRole, architect.session, "live")
 		replayComposedReviewNotice(t, childReview, review, "User", event, branch, architect, local)
 	})
-	row("unbound-role-holder-does-not-receive-branch-review", func(t *testing.T) {
+	row("moved-role-holder-receives-branch-review", func(t *testing.T) {
 		branch.claim(t, role)
 		branch.awaitHolder(t, role, session, "live")
 		review := composedPersonReview(r.pull.head, "COMMENTED", 816)
-		review.Body = composedReviewMarker + "role held by a session with no branch custody"
+		review.Body = composedReviewMarker + "branch role moved to another session before the send"
 		review.User.Login = reviewAppLogin
 		gate := &composedReviewSendGate{body: review.Body, reached: make(chan struct{}), release: make(chan struct{})}
 		r.reviewTransport.gate.Store(gate)
@@ -252,7 +252,7 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 		architect.awaitHolder(t, role, architect.session, "live")
 		composedReviewPhase(t, "role-moved-before-send", 0)
 		release()
-		architect.receive(t, r, review, architectRole, false, branch)
+		architect.receive(t, r, review, "", false, branch)
 		replayComposedReviewNotice(t, r, review, "Bot", event, branch, architect)
 	})
 	row("signed-ci-app-review-recipient", func(t *testing.T) {
@@ -304,7 +304,7 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 		defer r.reviewTransport.drop.Store(nil)
 		event := postComposedReviewNotice(t, original, review, "User")
 		awaitComposedReviewOwed(t, original, event, "503")
-		composedReviewPhase(t, "undelivered-architect-review-pinned", 0)
+		composedReviewPhase(t, "undelivered-branch-role-review-pinned", 0)
 		r.pull = advanceComposedReviewPull(t, f, r.listener, r.pull)
 		composedReviewPhase(t, "pull-head-advanced", 0)
 		f.home.restart()
@@ -312,7 +312,7 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 		architect.claim(t, role)
 		architect.claim(t, architectRole)
 		r.reviewTransport.drop.Store(nil)
-		architect.receive(t, r, review, architectRole, true, branch)
+		architect.receive(t, r, review, "", true, branch)
 		replayComposedReviewNotice(t, original, review, "User", event, branch, architect)
 	})
 	row("holder-lookup-outage-does-not-reroute-the-review", func(t *testing.T) {
@@ -604,6 +604,8 @@ func (m composedReviewMailbox) receive(t *testing.T, r composedFailedReview, rev
 			t.Fatalf("the architect's notification lost the review's issue, identity or recorded branch: %v", err)
 		}
 		text = notice.Reason
+	} else if json.Valid([]byte(text)) {
+		t.Fatalf("review %d reached %s as the architect's notification, not as the branch role's review", review.ID, m.session)
 	}
 	if !composedReviewTextMatches(text, r.pull, review, stale) {
 		t.Fatalf("review %d lost its text, author, state, reviewed commit, head or superseded indication", review.ID)
