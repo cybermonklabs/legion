@@ -198,7 +198,7 @@ func (r Replacement) queueDropped(b *store.WriteBatch) {
 	for index, target := range r.dropped {
 		kinds[index], ids[index] = target.Kind, target.ID
 	}
-	b.Queue("clear references", `
+	b.QueueList(len(ids), "clear references", `
 		with p as materialized (
 			select $1::text as from_kind, $2::text as from_id, named.*
 			from unnest($3::text[], $4::text[]) as named (to_kind, to_id)

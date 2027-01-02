@@ -1362,7 +1362,7 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 	kind, tables, itemID, pairs := i.kind, i.tables, i.itemID, i.pairs
 	if len(i.dropped) > 0 {
 		blockIDs, kinds, toKinds, toIDs := pairColumns(i.dropped)
-		b.Queue(fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
+		b.QueueList(len(i.dropped), fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
 			`+namedLinks("", "")+`
 			delete from `+tables.refs+` r using p where r.`+tables.item+` = p.owner_id and `+isLinkOfItsBlock+`
 		`, itemID, blockIDs, kinds, toKinds, toIDs)
@@ -1371,7 +1371,7 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 		return
 	}
 	blockIDs, kinds, toKinds, toIDs := pairColumns(pairs)
-	b.Queue(fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
+	b.QueueList(len(pairs), fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
 		`+namedLinks("", "")+`
 		insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
 		select $1::uuid, p.block_id, $6::text || '/' || $1::uuid::text || '#' || p.block_id, p.to_kind, p.to_id, p.kind,
