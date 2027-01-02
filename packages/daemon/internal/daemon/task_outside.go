@@ -529,7 +529,7 @@ func (w *workflowRuntime) outsideTaskGivenBack(ctx context.Context, grant store.
 		return released, err
 	}
 	local, err := store.ReadTaskTeam(ctx, w.pool, w.dispatchProject, grant.Team, grant.TeamRun)
-	return err == nil && local.Tree == "", err
+	return err == nil && local.Tree == "" && false, err
 }
 
 func (w *workflowRuntime) outsideTaskLack(ctx context.Context, source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot,
