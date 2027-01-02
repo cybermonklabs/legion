@@ -605,7 +605,6 @@ var workerAloneWork = []workerAloneRow{
 		"TestReconcileFindsALostEvent",
 	}},
 	{job: jobMergeBot, unitTests: []string{"TestMergeBotStagingRuntime"}},
-	{job: jobMergeGroupCancel, unitTests: []string{"TestMergeGroupCancelInTwoDispatchProcesses"}},
 	{job: jobPushSender, seed: (*workerAloneRig).seedPush, check: (*workerAloneRig).checkPush},
 	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
 	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},

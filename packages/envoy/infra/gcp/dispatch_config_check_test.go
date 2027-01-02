@@ -101,7 +101,6 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.ProjectOwnerFallback = "owner@example.com"
 			a.PprofPort = pulumi.IntRef(6060)
 			a.MergeWindowImage = dispatchMergeWindowImage
-			setMergeGroupCancel(a)
 			a.SignInWorkspaceDomains = dispatchWorkspaceDomains
 		}), nil},
 		{"adopted network", dispatchArgsWith(func(a *gcp.DispatchArgs) {
