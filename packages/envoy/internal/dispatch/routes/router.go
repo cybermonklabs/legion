@@ -124,14 +124,14 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 	r.pageLogin = background.PageLogin
 	r.askAtCommit = background.AskAtCommit
 	r.sourceMap = background.SourceMap
-	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
-	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
+	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(signInRefusalPages(signInToAskedPage).answering(r.authStart)), shares))
+	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(signInRefusalPages(r.signInToPendingPage).answering(r.authCallback)), shares))
 	write := func(pattern, remedy string, handler http.HandlerFunc) http.HandlerFunc {
 		return background.TimeAuth(accesslog.HandlerFunc(pattern, background.WrapWriteMount(http.MethodPost, pattern, remedy, handler), shares))
 	}
 	authLogoutPath.HandleFunc(mux, usecases.NameCaller(write(authLogoutPath.Pattern(), api.SendAgain, r.authLogout)))
-	githubLinkStartRoute.HandleFunc(mux, usecases.NameCaller(write(githubLinkStartRoute.Pattern(), api.SendAgain, r.authGitHubStart)))
-	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
+	githubLinkStartRoute.HandleFunc(mux, usecases.NameCaller(write(githubLinkStartRoute.Pattern(), api.SendAgain, githubLinkRefusalPages().answering(r.authGitHubStart))))
+	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), githubLinkRefusalPages().answering(r.authGitHubCallback), shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
 	githubLinkCompleteRoute.HandleFunc(mux, usecases.NameCaller(r.endingGitHubLinkFlow(write(githubLinkCompleteRoute.Pattern(), "start again in Settings", r.authGitHubComplete))))
 	authWhoamiPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
