@@ -1203,8 +1203,7 @@ type Config struct {
 	// Each broker account needs its own broker-wake/-/* entry. Without one, no broker wake user
 	// is admitted;
 	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and
-	// infos, and of messages only a stored controller feed receipt (natsgrant.JSRead): its entry
-	// takes no machine id and refuses -, and a
+	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
 	// deployment lists one for each account its Legion pods run under. On a server with the tag
 	// envoy-layout-native it signs in as jsread-<account word>, once for each account with stores
 	// (natscred.ReaderUserPrefix), and elsewhere as service; proof-frontier reads only

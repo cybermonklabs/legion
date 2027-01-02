@@ -4,8 +4,8 @@
 # must fail: TestLoginLevelRecordNewest
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -133,7 +133,6 @@
- 		family(bus.ControllerProjectionOperatorPrefix+"*", "ControllerCutoverOperator"),
+@@ -155,7 +155,6 @@
+ 		family(bus.HistoricalMailFloorReplyPrefix+"*", "Listener", "WebhookListener", "static:gke", "static:envoy-hub"),
  		listenerWritten(bus.LegionWakeTopic, writerFanout, writerRoleStorage),
  		listenerWritten(contracts.LegionWakeSubject("*"), writerFanout, writerRoleStorage),
 -		listenerWritten(levelOnePrivateWakes, writerFanout, writerRoleStorage),
