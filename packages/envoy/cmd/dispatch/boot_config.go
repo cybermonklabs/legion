@@ -120,9 +120,6 @@ type bootConfig struct {
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {
-	if strings.TrimSpace(env.get("DISPATCH_IDENTITY")) == "iap" {
-		return bootConfig{}, identityModeRefusal("iap")
-	}
 	if err := refuseRemovedSettings(env); err != nil {
 		return bootConfig{}, err
 	}
