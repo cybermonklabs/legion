@@ -7,6 +7,7 @@ import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { createComment, createIssue, createProject, editArtifact, getArtifactText } from "./api";
 import { documentEditor, documentTransport, marginCard, placeCaret, setSheet } from "./editor";
+import { nextFrames } from "./frames";
 import { gotoIssue, issuePage } from "./issue-page";
 import { nodeRow } from "./issue-page-g";
 import { rowFacts } from "./issue-page-m";
@@ -276,17 +277,24 @@ test("at 390 px the sheet opens where its list ends just below the text's own pl
   await page.goto(buildIssuePath({ key, kind: "spec" }));
   const list = page.getByRole("region", { name: "Anchored comments" });
   const card = marginCard(page, suggestion.id);
-  const topOf = (one: Locator) => one.evaluate((element) => element.getBoundingClientRect().top);
+  const belowListTop = async (one: Locator) => {
+    await nextFrames(page);
+    return list.evaluate(
+      (top, element) =>
+        (element?.getBoundingClientRect().top ?? NaN) - top.getBoundingClientRect().top,
+      await one.elementHandle()
+    );
+  };
   await setSheet(page, "iphone", true);
   await expect(card).toBeVisible();
   const text = documentEditor(page, { behindDialog: true }).getByText("early", { exact: true });
-  const meeting = Math.floor((await topOf(text)) + tall - (await topOf(list)));
+  const meeting = Math.floor(tall + (await belowListTop(text)));
   for (const above of [1, 3, 5]) {
     await setSheet(page, "iphone", false);
     await page.setViewportSize({ height: meeting - above, width });
     await setSheet(page, "iphone", true);
     await expect(card.getByRole("button", ACCEPT)).toBeVisible();
-    expect((await topOf(card)) - (await topOf(list))).toBe(0);
+    expect(await belowListTop(card)).toBe(0);
   }
 });
 
