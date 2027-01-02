@@ -7,10 +7,12 @@ import {
   expectStored,
   freshDocument,
   holdSelectionReads,
+  INPUTS_WITHOUT_A_KEY,
   keepDocumentView,
   labelAt,
   openAs,
   paragraph,
+  putInAfterAnUnreadClick,
   readCarets,
 } from "./unread-caret";
 
@@ -125,6 +127,51 @@ for (const run of cases) {
     }
   });
 }
+
+for (const [how, put] of Object.entries(INPUTS_WITHOUT_A_KEY)) {
+  // SLOW(>=2s): a document opened in a signed-in editor, and the stored text read back.
+  test(`text that ${how} right after a click stands at the click, and the whole document that was selected before it stays`, async ({
+    browser,
+  }) => {
+    const { artifactId, key } = await freshDocument();
+    const alice = await openAs(browser, "alice", key);
+    try {
+      await placeCaret(alice.page, "after", "abcdef", paragraph(alice.page, 1));
+      await alice.page.keyboard.press("ControlOrMeta+a");
+      await putInAfterAnUnreadClick(alice.page, paragraph(alice.page, 2), () =>
+        put(alice.page, "かな")
+      );
+      await expectStored(alice.page, artifactId, ["abcdef", "abcdefかな", "abcdef"]);
+    } finally {
+      await alice.context.close();
+    }
+  });
+}
+
+// SLOW(>=2s): a document opened in a signed-in editor, and the stored text read back.
+test("Enter from an input method right after a click splits the clicked paragraph, and the paragraphs that were selected before it stay", async ({
+  browser,
+}) => {
+  const { artifactId, key } = await freshDocument();
+  const alice = await openAs(browser, "alice", key);
+  try {
+    await placeCaret(alice.page, "after", "abcdef", paragraph(alice.page, 3));
+    await alice.page.keyboard.press("Shift+ArrowUp");
+    await putInAfterAnUnreadClick(alice.page, paragraph(alice.page, 1), async () => {
+      const cdp = await alice.page.context().newCDPSession(alice.page);
+      await cdp.send("Input.dispatchKeyEvent", {
+        commands: ["insertNewline"],
+        key: "Enter",
+        type: "rawKeyDown",
+        windowsVirtualKeyCode: 229,
+      });
+      await cdp.detach();
+    });
+    await expectStored(alice.page, artifactId, ["abcdef", "", "abcdef", "abcdef"]);
+  } finally {
+    await alice.context.close();
+  }
+});
 
 for (const phone of phones) {
   // SLOW(>=2s): a document opened in a signed-in editor, and the stored text read back once the
