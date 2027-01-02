@@ -21,11 +21,12 @@ import (
 )
 
 // Settings are the message servers, a connection that may do everything on them, and the file with the token of each
-// service's account.
+// service's account. BeforeReading, if set, runs once fan-out is ready and before the read service starts.
 type Settings struct {
 	Servers                []string
 	Admin                  *nats.Conn
 	FanOutToken, ReadToken string
+	BeforeReading          func()
 }
 
 // Start makes the stores and starts both services on them, until the test ends, and the read service until stopReading is
@@ -62,6 +63,9 @@ func Start(t testing.TB, s Settings, private string) (stopReading func()) {
 	}
 
 	ownmail.CompareLists(t, s.Admin)
+	if s.BeforeReading != nil {
+		s.BeforeReading()
+	}
 	return Read(t, s.Servers, s.ReadToken, clock.Real())
 }
 

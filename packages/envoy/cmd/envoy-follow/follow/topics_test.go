@@ -179,6 +179,13 @@ func TestTopicList_AChangeBeforeTheWholeListIsWaitedForNoMore(t *testing.T) {
 	}
 }
 
+func TestTopicList_AWholeListIsNoReasonForAnyOtherChange(t *testing.T) {
+	l := newTopicList([]string{pushes})
+	l.takes(nativeclient.SessionNews{List: listOf(pushes, dropped)})
+	wantsChanges(t, "as the whole list", l.whole(), "follow again "+pushes)
+	wantsChanges(t, "until Envoy has answered it", l.changes())
+}
+
 func TestTopicList_ATopicThatAnotherCopyChangedBeforeTheAnswerIsChangedAgain(t *testing.T) {
 	t.Parallel()
 	elsewhere := func(topic string) []nativeclient.TopicNotice {

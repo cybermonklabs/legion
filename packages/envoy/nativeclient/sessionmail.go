@@ -132,6 +132,10 @@ type SavedList struct {
 // topic out of the saved list, with all that stands there of it, and keeps the list's At. Without a saved list it
 // writes none. Waiting changes stay.
 //
+// SignedInElsewhere comes with List, and says that another process of this session has signed in since this one took in
+// the list before. A topic that stands in both can have been off the list in between, and then its messages of that time
+// did not come. The first list of a process never says it.
+//
 // Gap is a gap that came with the answer to a list. The host tells of it for each Save that has one, also if it has
 // heard of the same gap before.
 //
@@ -147,21 +151,22 @@ type SavedList struct {
 // connected. It tells nothing of a session that never connected. LeftOut takes the place of the one before, and the
 // agent hears of it.
 type SessionNews struct {
-	Answered        []string
-	List            *SavedList
-	Changes         []TopicChange
-	Refused         []TopicRefusal
-	TakenOff        []TopicNotice
-	TakenOn         []TopicNotice
-	FollowsGone     bool
-	Gap             *SessionGap
-	ListWasAsked    bool
-	ListAskIsOver   bool
-	PathChangeSaved string
-	ProjectRecord   string
-	Missing         []MissingMail
-	Replaced        []ReplacedSession
-	LeftOut         *LeftOutSessions
+	Answered          []string
+	List              *SavedList
+	SignedInElsewhere bool
+	Changes           []TopicChange
+	Refused           []TopicRefusal
+	TakenOff          []TopicNotice
+	TakenOn           []TopicNotice
+	FollowsGone       bool
+	Gap               *SessionGap
+	ListWasAsked      bool
+	ListAskIsOver     bool
+	PathChangeSaved   string
+	ProjectRecord     string
+	Missing           []MissingMail
+	Replaced          []ReplacedSession
+	LeftOut           *LeftOutSessions
 }
 
 // TopicRefusal is a follow that the service refuses, with its reason and the topic to follow instead, if it names one.

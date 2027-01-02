@@ -3,6 +3,7 @@ package follow
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -14,7 +15,7 @@ const (
 	beatsWithin   = 2 * time.Minute
 	askedEvery    = 5 * time.Second
 	standsBackFor = 10 * time.Minute
-	lackSaidAfter = 2 * time.Minute
+	goesOnAfter   = 30 * time.Second
 )
 
 var errNewerCopy = fmt.Errorf("a newer copy of this program has run for %v, and only one may run, so this one ends", standsBackFor)
@@ -29,6 +30,7 @@ type newerCopy struct {
 	since     time.Time
 	unheardAt time.Time
 	lackAt    time.Time
+	isWithout atomic.Bool
 }
 
 func newNewerCopy(c clock.Clock, say func(string), fails func(error), ask func(context.Context, time.Duration) (bool, bool)) *newerCopy {
@@ -91,12 +93,14 @@ func (n *newerCopy) hears(isNewer, isFresh, isNeeded bool) {
 	switch {
 	case isFresh || isNewer:
 		n.lackAt = time.Time{}
+		n.isWithout.Store(false)
 	case !isNeeded:
 	case n.lackAt.IsZero():
-		n.lackAt = now.Add(lackSaidAfter)
+		n.lackAt = now.Add(goesOnAfter)
 	case !now.Before(n.lackAt):
 		n.lackAt = now.Add(saidAgainAt)
-		n.say("Envoy does not say whether a newer copy of this program runs. Until it does, the command leaves its list of topics as it is, " +
-			"and hands on no gap and no message of another topic than its own")
+		n.isWithout.Store(true)
+		n.say("Envoy does not say whether a newer copy of this program runs. Until it does, messages can be missing without a gap: the command leaves " +
+			"its list of topics as it is, and hands on no gap that Envoy brings and no message of another topic than its own")
 	}
 }

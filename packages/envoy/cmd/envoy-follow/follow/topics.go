@@ -91,11 +91,11 @@ func (l *topicList) names(subject string) bool {
 	})
 }
 
-func (l *topicList) holds(mail native.SessionMailCopy) (why string) {
+func (l *topicList) holds(mail native.SessionMailCopy, goesWithoutWord bool) (why string) {
 	switch {
 	case !l.isKnown:
 		return "Envoy has not said yet which topics this program follows"
-	case slices.ContainsFunc(l.followed, l.isOfAnotherCopy):
+	case !goesWithoutWord && slices.ContainsFunc(l.followed, l.isOfAnotherCopy):
 		others := slices.DeleteFunc(slices.Clone(l.followed), func(topic string) bool { return !l.isOfAnotherCopy(topic) })
 		return "the list of topics still holds " + strings.Join(others, ", ") + ", which this command does not follow"
 	case mail.LogID == l.at.LogID && mail.ListSeq > l.at.ListSeq:
@@ -191,6 +191,9 @@ func (l *topicList) takes(n nativeclient.SessionNews) (bringsAGap bool) {
 			l.not[c.Topic] = "Envoy does not say why"
 		}
 	}
+	if wasKnown && n.SignedInElsewhere {
+		l.isJudged, l.owesGap = true, true
+	}
 	hasBegun := wasKnown && slices.ContainsFunc(l.followed, func(topic string) bool {
 		return slices.Contains(l.wants, topic) && !slices.Contains(before, topic)
 	})
@@ -202,7 +205,7 @@ func (l *topicList) takes(n nativeclient.SessionNews) (bringsAGap bool) {
 }
 
 func (l *topicList) lacks() (follows, ends []string) {
-	if !l.isKnown {
+	if !l.isKnown || l.isWhole {
 		return nil, nil
 	}
 	isOpen := map[string]bool{}
