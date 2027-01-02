@@ -1,4 +1,12 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  ArtifactBlock,
+  DocumentRead,
+  GraphReferences,
+  IssueDecisions,
+  Version,
+} from "@legion/contracts";
 import { act, cleanup, waitFor, within } from "@testing-library/react";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -10,14 +18,6 @@ import {
 } from "../../__tests__/proof-document";
 import { answerRoute } from "../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../api/client";
-import type {
-  Artifact,
-  ArtifactBlock,
-  DocumentRead,
-  GraphReferences,
-  IssueDecisions,
-  Version,
-} from "../../api/types";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { STALE_BLOCK_TITLE } from "./spec-marks";

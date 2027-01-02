@@ -28,10 +28,10 @@ import { NO_CONNECTION } from "../src/native-stream"
 import {
   askedRoleFile,
   leftRolesFile,
-  leftSessionFile,
+  noteLeftSession,
   readLeftRoles,
+  readLeftSession,
   readPersistedRole,
-  readSessionHandoff,
   roleStateFile,
   SessionIdentity,
   sessionHandoffFile,
@@ -977,7 +977,7 @@ const OLDER_THREAD = ["ses_new", "ses_old"]
 async function besideOlderServer(
   way: "starts in" | "moves to",
   path: readonly string[],
-  { hasRole = true, holder = INSTANCE, waitsForLeftRole = true, isOwnRoleTaken = false } = {},
+  { hasRole = true, holder = INSTANCE, isNoted = true, isOwnRoleTaken = false } = {},
 ) {
   const stateDirectory = scratchState()
   const handoff = sessionHandoffFile(stateDirectory, process.pid)
@@ -1002,7 +1002,7 @@ async function besideOlderServer(
   }
   await writeSessionHandoff(handoff, person)
   const goTo = async (next: string): Promise<void> => {
-    await writeFile(leftSessionFile(handoff, next), `${person}\n`)
+    if (isNoted) await noteLeftSession(stateDirectory, next, person)
     await writeSessionHandoff(handoff, next)
     person = next
   }
@@ -1010,7 +1010,6 @@ async function besideOlderServer(
     listener.start(stateDirectory, SUCCESSOR, {
       heartbeatMs: 25,
       handoffPid: process.pid,
-      waitsForLeftRole,
       adopted: (_, next) => {
         served = next
       },
@@ -1036,7 +1035,7 @@ async function besideOlderServer(
     ...started,
     last,
     lastRecord: roleStateFile(stateDirectory, last),
-    lastNote: () => readSessionHandoff(leftSessionFile(handoff, last)),
+    lastNote: () => readLeftSession(stateDirectory, last),
     listener,
     moveTo,
     older,
@@ -1213,7 +1212,7 @@ async function besideOlderServerOnNative(
     await writePersistedRole(older, NATIVE_RECORD)
   }
   const goTo = async (next: string): Promise<void> => {
-    await writeFile(leftSessionFile(handoff, next), `${person}\n`)
+    await noteLeftSession(stateDirectory, next, person)
     await writeSessionHandoff(handoff, next)
     person = next
   }
@@ -1227,7 +1226,6 @@ async function besideOlderServerOnNative(
           native: envoy.options(showingLines),
           heartbeatMs: 25,
           handoffPid: process.pid,
-          waitsForLeftRole: true,
           adopted: (_, next) => {
             served = next
           },
@@ -1273,7 +1271,7 @@ async function besideOlderServerOnNative(
     claimsTwice,
     clock,
     last,
-    lastNote: () => readSessionHandoff(leftSessionFile(handoff, last)),
+    lastNote: () => readLeftSession(stateDirectory, last),
     lastRecord: roleStateFile(stateDirectory, last),
     notices,
     older,
@@ -1519,8 +1517,8 @@ test("a Codex server that stops while it waits for a role leaves no claim, and t
   }
 })
 
-test("a Claude Code session asks once for the role of an older session that another terminal has", async () => {
-  const beside = await besideOlderServer("moves to", NEXT_THREAD, { waitsForLeftRole: false })
+test("a Claude Code session that a /resume opened asks once for the role of an older session that another terminal has", async () => {
+  const beside = await besideOlderServer("moves to", NEXT_THREAD, { isNoted: false })
   const { listener, session, notices, older, endOlder } = beside
   try {
     const asked = listener.calls.length

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  When an agent has declared a newer wait and its older one reaches Dispatch only then, the newer wait stands and the older one is stored as interrupted.
+  Before, the older one took its place, and the agent was not woken at the time that it had asked for.
+time: 2027-01-02T04:18:03Z
+custom:
+  Issue: INFRA-8609

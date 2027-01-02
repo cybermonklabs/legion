@@ -1,4 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { BlockTypeSchema } from "@legion/contracts";
 import {
   askBlockEditingPlugin,
   editingAskBlockPos,
@@ -13,7 +14,6 @@ import {
   TextSelection,
 } from "@legion/proof-editor/testing";
 
-import type { BlockTypeSchema } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { askBlockFacts, recordsAnswerState, renderTypedBlock } from "./typed-block-drawing";
 

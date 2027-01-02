@@ -5,7 +5,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import type { Agent, InboxRow, IssueDetails, UserAgentState, UserAgentStates } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
 import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
@@ -24,6 +23,13 @@ import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
+import type {
+  Agent,
+  InboxRow,
+  IssueDetails,
+  UserAgentState,
+  UserAgentStates,
+} from "@legion/contracts";
 import {
   conversationPage,
   IDS,
@@ -981,7 +987,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     await screen.findByText("Loading issue…");
     await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
     expect(screen.queryByTestId("issue-column")).toBeNull();
-    const drawer = screen.getByTestId("desktop-margin-shell");
+    const drawer = await screen.findByTestId("desktop-margin-shell");
     expect(drawer).toHaveAttribute("hidden");
     await user.keyboard("{Shift>}M{/Shift}");
     expect(drawer, "Shift+M did not open Details before the read answered").not.toHaveAttribute(

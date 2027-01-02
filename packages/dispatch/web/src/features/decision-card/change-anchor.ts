@@ -1,14 +1,13 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
-
-import { api, createCommentRequest } from "../../api/client";
-import { replaceQueryData } from "../../api/query-client";
 import type {
   CreateCommentInput,
   DecisionEntry,
   DecisionKeep,
   DisplayTree,
   IssueDecisions,
-} from "../../api/types";
+} from "@legion/contracts";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { api, createCommentRequest } from "../../api/client";
+import { replaceQueryData } from "../../api/query-client";
 import { decisionBlockOf, ownTree } from "../issue/decision-text";
 import { ownWords } from "../issue/decision-words";
 import { wordsOf } from "../refs/tree-fragment";

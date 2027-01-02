@@ -1922,7 +1922,7 @@ test("a chip naming a deleted document draws the deleted line, not the word for 
   }
 });
 
-test("a deleted post's chip cut right after Deleted by keeps the deleted line's italic and its page-chrome mark", async () => {
+test("a deleted post's chip cut inside the name after Deleted by keeps the deleted line's italic and its page-chrome mark", async () => {
   await warmMarkdownRenderer();
   const title = "legion-infra-1523-implementer";
   const by: Actor = {
@@ -1930,7 +1930,7 @@ test("a deleted post's chip cut right after Deleted by keeps the deleted line's 
     kind: "session",
     origin: { session_title: title },
   };
-  expect(nodeRowChip.chipWords(`Deleted by ${title}`)).toBe("Deleted by…");
+  expect(nodeRowChip.chipWords(`Deleted by ${title}`)).toBe("Deleted by legion-infra-1523-im…");
   const chips: NodeChip[] = [
     {
       answered: true,
@@ -1960,9 +1960,9 @@ test("a deleted post's chip cut right after Deleted by keeps the deleted line's 
       words: wordsByMark(name),
     }).toEqual({
       italic: true,
-      line: "CORE-1 · comment by alice · Deleted by…",
+      line: "CORE-1 · comment by alice · Deleted by legion-infra-1523-im…",
       words: {
-        author: ["core", "1", "comment", "by", "alice"],
+        author: ["core", "1", "comment", "by", "alice", "legion", "infra", "1523", "im"],
         chrome: ["deleted", "by"],
         unmarked: [],
       },

@@ -29,17 +29,7 @@ export {
   OPEN_BLOCK_WAIVED,
   refuseOpenDecisionBlocks,
 } from "./dispatch-commands/decision-blocks";
-export type {
-  DocumentBlock,
-  DocumentBlocks,
-  DocumentTarget,
-  DocumentTargetContext,
-} from "./dispatch-commands/document-targets";
-export {
-  readDocumentBlocks,
-  resolveIssueDocument,
-  resolveIssueDocumentId,
-} from "./dispatch-commands/document-targets";
+export { resolveIssueDocument, resolveIssueDocumentId } from "./dispatch-commands/document-targets";
 export { dispatchRefFromUrl, linkBaseOf } from "./dispatch-commands/links";
 export { formatOpenAsksSummary, positionText } from "./dispatch-commands/render-item";
 export { parseDispatchRef } from "./dispatch-owner";

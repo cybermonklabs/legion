@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/askstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -121,7 +122,13 @@ func TestHeldVersionBlocksMatchesEveryBlockOfAVersionBehindOnlyInAskStates(t *te
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("CORE-1")); err != nil {
 			return fmt.Errorf("lock the issue: %w", err)
 		}
-		return service.WriteIssueAskStates(ctx, "CORE-1", []asks.Ask{withdrawnAsk(region, closer)}, closer, &LateStates{}, CopiesNow)
+		withdrawn := withdrawnAsk(region, closer)
+		change := asks.Resolved(*withdrawn.Resolution)
+		change.Who, change.At = closer, withdrawn.Resolution.At
+		if _, err := askstest.SettleAtOnce(ctx, tx, region.ID, change); err != nil {
+			return err
+		}
+		return service.WriteIssueAskStates(ctx, "CORE-1", []asks.Ask{withdrawn}, closer, &LateStates{}, CopiesNow)
 	}); err != nil {
 		t.Fatalf("write the closed issue's ask states: %v", err)
 	}

@@ -1,8 +1,8 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { Artifact, Ask, AskRead, IssueAskRow } from "@legion/contracts";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import type { FakeEditor } from "../../__tests__/document-runtime";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -17,7 +17,6 @@ import {
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type { Artifact, Ask, AskRead, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 
 beforeAll(async () => {
