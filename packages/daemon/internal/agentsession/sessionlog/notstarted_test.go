@@ -359,3 +359,60 @@ func TestALeaseWithNoExpiryIsNotLive(t *testing.T) {
 		t.Fatalf("the refused write left %d results", n)
 	}
 }
+
+// A right never consumed gives no exception to the lease: the live holder may still take it and
+// run the call. Under a lease that moved, or one with no expiry, the reserved attempt's not_started
+// writes nothing and leaves the right reserved. Control: the live holder's write of the same
+// attempt lands and closes the right as no_fork.
+func TestAReservedAttemptEndsNotStartedOnlyUnderTheLiveLease(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid, start := registeredToolWorkspace(t, l, "not-started-reserved-lease")
+	reporter := reporterOf(t, start)
+	reserve := func(epoch int64, call string) LaunchRequest {
+		req := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: call,
+			Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
+		if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req); err != nil {
+			t.Fatalf("reserve %s: %v", call, err)
+		}
+		return req
+	}
+	refused := func(epoch int64, req LaunchRequest, want string) {
+		t.Helper()
+		if _, _, err := l.EndNotStarted(ctx, sid, reporter, epoch, start.WorkspaceDir, provenAttempt(req), notStarted(t, req.CallID)); !errors.Is(err, ErrFenced) {
+			t.Fatalf("a reserved attempt's not_started under %s: %v, want ErrFenced", want, err)
+		}
+		if n := callResults(t, l, sid, req.CallID); n != 0 {
+			t.Fatalf("the refused write under %s left %d results", want, n)
+		}
+		if state, reason := ticketState(t, l, req.AttemptID); state != "reserved" || reason != "" {
+			t.Fatalf("the right is %s/%s after the refusal under %s; want reserved", state, reason, want)
+		}
+	}
+
+	old := acquire(t, l, sid, "driver")
+	planCall(t, l, sid, old, 1, "call-1")
+	moved := reserve(old, "call-1")
+	if err := l.Release(ctx, sid, old); err != nil {
+		t.Fatal(err)
+	}
+	successor := acquire(t, l, sid, "successor")
+	refused(old, moved, "a lease that moved")
+	if _, inserted, err := l.EndNotStarted(ctx, sid, reporter, successor, start.WorkspaceDir, provenAttempt(moved), notStarted(t, "call-1")); err != nil || !inserted {
+		t.Fatalf("the live holder's not_started of the reserved attempt: %v, %v", inserted, err)
+	}
+	if state, reason := ticketState(t, l, moved.AttemptID); state != "closed" || reason != "no_fork" {
+		t.Fatalf("the reserved right is %s/%s after the live holder's result; want closed/no_fork", state, reason)
+	}
+
+	planCall(t, l, sid, successor, 2, "call-2")
+	unexpiring := reserve(successor, "call-2")
+	if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`update sessions set lease_expires_at = null where id = $1`, sid))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refused(successor, unexpiring, "a lease with no expiry")
+}

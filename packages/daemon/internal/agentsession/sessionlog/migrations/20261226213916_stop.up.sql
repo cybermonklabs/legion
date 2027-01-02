@@ -1624,8 +1624,10 @@ begin
         return;
     end if;
     if not started then
-        if live is not true and not (p_attempt is not null
-            and (held.state = 'consumed' or held.closed_reason = 'handoff')) then
+        -- Every term is two-valued: a reserved right's closed_reason is NULL, and a NULL here would
+        -- let a stale lease through.
+        if live is not true and not coalesce(p_attempt is not null
+            and (held.state = 'consumed' or held.closed_reason is not distinct from 'handoff'), false) then
             raise sqlstate 'P1007' using message = 'the lease epoch is not the session''s live lease';
         end if;
         if exists (select 1 from public.launch_tickets t where t.session_id = p_sid
