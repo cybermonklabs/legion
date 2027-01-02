@@ -129,7 +129,7 @@ export function sendTarget(world: BoxWorld, box: Box) {
   }
   if (box === "broadcast" || box === "message" || box === "agent live composer") {
     return {
-      endpoint: box === "broadcast" ? "/broadcasts" : "/messages",
+      endpoint: box === "broadcast" ? "/broadcasts" : "/comments",
       readSent: async (): Promise<unknown[]> =>
         (await getSentMessages()).map((sent) => sent.message),
     };

@@ -5,6 +5,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"golang.org/x/sys/unix"
 )
 
 type row struct {
@@ -67,11 +72,12 @@ type work struct {
 	compacted  bool
 }
 
-// since reads the model's work that it has not read before, and looks into the sessions database for no
-// longer than bound. It knows each row by its ID and not by its place, because Oh My Pi 18 writes the whole
-// conversation again, and shorter, when it takes pictures out of it. Of a row from before missed, which belongs to
-// an earlier turn, it counts only the cost. It counts the cost of each model call once: when Oh My Pi puts a turn
-// back after a recovery, it copies its rows under new IDs, and each copy names the row of the call (copyOf).
+// since reads the model's work that it has not read before, and looks into the sessions database, where that has
+// the conversation, for no longer than bound. It knows each row by its ID and not by its place, because Oh My Pi 18
+// writes the whole conversation again, and shorter, when it takes pictures out of it. Of a row from before missed,
+// which belongs to an earlier turn, it counts only the cost. It counts the cost of each model call once: when Oh My
+// Pi puts a turn back after a recovery, it copies its rows under new IDs, and each copy names the row of the call
+// (copyOf).
 func (o *OhMyPi) since(bound time.Duration) (work, error) {
 	var done work
 	last := ""
@@ -130,10 +136,21 @@ func (o *OhMyPi) Shows(id string, sent []string) (agentrun.Shown, error) {
 		}
 		return true
 	})
+	if err == nil && shown.ID != "" && o.sessionsDir != "" {
+		err = o.keep(id, shown.ID)
+	}
 	if err != nil {
 		return agentrun.Shown{}, err
 	}
 	return shown, nil
+}
+
+func (o *OhMyPi) keep(id, message string) error {
+	path, err := o.file(id)
+	if err != nil {
+		return err
+	}
+	return o.disk.Keep(path, message, slices.Values([]string{message}))
 }
 
 func (*OhMyPi) Size(blocks []acp.ContentBlock) int { return len(blocks) }
@@ -167,9 +184,48 @@ const (
 	atTheEnd = 5 * time.Second
 )
 
-// scan is rows.Read of the conversation in the sessions database. A conversation that Oh My Pi has not kept yet
-// has no rows.
+// scan is rows.Read of the conversation, in its file or in the sessions database. A conversation that Oh My Pi has
+// not kept yet has no rows.
 func (o *OhMyPi) scan(id string, marks []string, bound time.Duration, visit func(row) bool) error {
+	if o.sessionsDir == "" {
+		return o.scanDatabase(id, marks, bound, visit)
+	}
+	path, err := o.file(id)
+	if err != nil || path == "" {
+		return err
+	}
+	_, err = rows.Read(path, 0, marks, visit)
+	return err
+}
+
+func (o *OhMyPi) file(id string) (string, error) {
+	folders, err := os.ReadDir(o.sessionsDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var unread error
+	for _, folder := range folders {
+		path := filepath.Join(o.sessionsDir, folder.Name())
+		files, err := os.ReadDir(path)
+		if err != nil {
+			if unread == nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, unix.ENOTDIR) {
+				unread = err
+			}
+			continue
+		}
+		for _, file := range files {
+			if strings.HasSuffix(file.Name(), "_"+id+".jsonl") {
+				return filepath.EvalSymlinks(filepath.Join(path, file.Name()))
+			}
+		}
+	}
+	return "", unread
+}
+
+func (o *OhMyPi) scanDatabase(id string, marks []string, bound time.Duration, visit func(row) bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), bound)
 	defer cancel()
 	var conn *ompsessions.Conn

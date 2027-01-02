@@ -5,6 +5,7 @@ package rest_test
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -88,5 +90,26 @@ func TestAModuleDefaultSetsNoOwnerRules(t *testing.T) {
 	const want = "module v1legacy: its default policy sets OwnerRules, which only a route's own declaration states"
 	if refusal := testserver.RegisterRefusalOf(t, registries); !strings.Contains(refusal, want) {
 		t.Errorf("Register refused a default that sets OwnerRules with %q, want %q", refusal, want)
+	}
+}
+
+// A close can ask GitHub for the pull requests of a result's commit, attribute them and store them. Without the two rules
+// it answers 503 wherever it needs that read, which the tests of the route itself may never reach.
+func TestEveryRouteThatClosesIssuesMayAttributeAndStoreTheirPullRequests(t *testing.T) {
+	t.Parallel()
+	closing := 0
+	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+		if !slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Condition == apicode.IssueChecksUnread }) {
+			continue
+		}
+		closing++
+		for _, rule := range []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads} {
+			if !slices.Contains(route.OwnerRules, rule) {
+				t.Errorf("%s %s reads the checks of the issues it closes, and its OwnerRules leave out %q", route.Method, route.Pattern, rule)
+			}
+		}
+	}
+	if closing == 0 {
+		t.Error("no route declares that the checks of a close could not be read, so the test looked at none")
 	}
 }

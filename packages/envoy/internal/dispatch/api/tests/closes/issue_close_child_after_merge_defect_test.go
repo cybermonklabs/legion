@@ -92,8 +92,9 @@ func TestAnAfterMergeFailureAtTheParentMergeThatDeliversAChildIsTheChildsDefectA
 	notices := func(t *testing.T, result string) []string {
 		t.Helper()
 		var targets []string
-		if err := child.Database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(target order by created_at), '{}') from messages
-			where issue_key = $1 and strpos(body, $2) > 0`, child.Issue, result).Scan(&targets); err != nil {
+		if err := child.Database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(m.target order by c.created_at), '{}')
+			from comments c join comment_mentions m on m.comment_id = c.id
+			where c.issue_key = $1 and strpos(c.body, $2) > 0`, child.Issue, result).Scan(&targets); err != nil {
 			t.Fatalf("read the messages naming result %s: %v", result, err)
 		}
 		return targets
@@ -151,4 +152,36 @@ func TestAnAfterMergeFailureAtTheParentMergeThatDeliversAChildIsTheChildsDefectA
 	childTasks = append(childTasks, apitest.CloseTask("fix", map[string]any{"merges": false, "fixes_defect": failed}))
 	apitest.WantStatus(t, "plan the fix of the failure at the merge", child.PutPlan(t, uuid.NewString(), map[string]any{"tasks": childTasks}), http.StatusOK)
 	told(t, "after the plan of its fix")
+}
+
+// The first of an issue's two merges into main has no stored time, so only GitHub says which merge a failed check compares
+// with. The route of a plan asks GitHub under its rule to attribute pull requests: without the rule the failure at the last
+// merge is no defect that a task may fix.
+func TestAPlanFixesACheckFailureWhoseMergesOnlyGitHubOrders(t *testing.T) {
+	t.Parallel()
+	for version, project := range map[string]string{"v1": "VCLOA", "v2": "VCLOB"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig, github := testserver.NewAfterMergeCloseRig(t, project)
+			rig.ApproveVerification(t, ":::check{#d1 when=\"after_merge\"}\nThe merge carries the work.\n:::\n")
+			tasks := []any{apitest.CloseTask("work", nil)}
+			apitest.WantStatus(t, "plan the work", rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": tasks}), http.StatusOK)
+			github.Carry("main", apitest.BaseMergeCommit, apitest.MergeCommit)
+			rig.ProtectedMergeAt(t, 70, apitest.NewHeadCommit, apitest.BaseMergeCommit)
+			rig.ProtectedMergeAt(t, 71, apitest.HeadCommit, apitest.MergeCommit)
+			github.SetPull(70, apitest.AfterMergePull(rig.Issue, 70, apitest.NewHeadCommit, "legion/"+rig.Issue, "main", apitest.BaseMergeCommit, "2026-11-20T11:00:00Z"), 0)
+			apitest.SeedExec(t, rig.Database, "keep no time for the first merge",
+				`update pull_request_heads set merged_at = null, attribution_rule = 0 where repo = $1 and number = 70`, apitest.CloseRepo)
+			failed := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "d1", "tester", "fail", apitest.MergeCommit)
+
+			route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut,
+				Pattern: "/api/" + version + "/issues/" + rig.Issue + "/plans/" + uuid.NewString()}})
+			stored := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "plan the fix of the failed check",
+				rig.Serve(rig.Request(t, route, testserver.TourRequest{As: rig.Daemon, Body: map[string]any{"source": "default", "generation": 1,
+					"tasks": append(tasks, apitest.CloseTask("fix", map[string]any{"fixes_defect": failed}))}}, "")), http.StatusOK))
+			if len(stored.Tasks) != 2 || stored.Tasks[1].FixesDefect != failed {
+				t.Fatalf("the stored plan holds the tasks %+v, want the second to fix %s", stored.Tasks, failed)
+			}
+		})
+	}
 }

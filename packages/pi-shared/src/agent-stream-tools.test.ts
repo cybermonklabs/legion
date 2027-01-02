@@ -23,6 +23,7 @@ import {
   type AgentStreamWorkEnd,
   agentStreamPlanUpdate,
   TOOL_STARTS_KEPT,
+  WAITING_RESULTS_KEPT,
 } from "./agent-stream-tools";
 
 const SUBJECT = "agentstream.s1.frames";
@@ -972,8 +973,18 @@ describe("a call whose work runs on in the background", () => {
     expect(wrong.slice(0, 2)).toEqual([]);
   });
 
-  test("when more calls wait than the ring holds, a call that ended leaves them before one that runs, which still ends live", () => {
-    const more = AGENT_STREAM_LIMITS.historyMessages - 1;
+  test("while more calls run than the ring holds, the oldest of them still ends live", () => {
+    const steps = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 1 }, (_, index) =>
+      started(`c${index}`)
+    );
+    expect(run([...steps, end("job-c0", 300)]).live.c0).toEqual([
+      "in_progress@60",
+      "completed@300",
+    ]);
+  });
+
+  test("when more calls wait than the publisher keeps, a call that ended leaves them before one that runs, which still ends live", () => {
+    const more = WAITING_RESULTS_KEPT - 1;
     const steps = [
       started("c0"),
       started("c1"),
