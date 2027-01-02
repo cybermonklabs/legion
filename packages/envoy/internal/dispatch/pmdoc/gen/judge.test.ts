@@ -588,6 +588,36 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
     found: ["HELD reading"],
   },
   {
+    change: "a text that the base could not write and the head writes wrong",
+    base: side(read, { text: null, textRefusal: "no", textStored: null, textEditor: null }),
+    head: side(read, { textStored: other }),
+    found: ["HELD server's text, which was: no text from the server"],
+  },
+  {
+    change: "a text that the base wrote right and the head cannot write",
+    base: side(),
+    head: side(read, { text: null, textRefusal: "no", textStored: null, textEditor: null }),
+    found: ["NEW no text from the server"],
+  },
+  {
+    change: "another reader is wrong at the head than at the base",
+    base: side(read, { version: other }),
+    head: side(read, { stored: other }),
+    found: ["NEW reading"],
+  },
+  {
+    change: "an editor's text that the base refuses and the head reads otherwise",
+    base: side(read, { written: wrote(read, { refusal: "no", stored: null }) }),
+    head: side(read, { written: wrote(read, { stored: other }) }),
+    found: ["HELD editor's text, which was: refused for the editor's text"],
+  },
+  {
+    change: "an editor's text that the base reads right and the head refuses",
+    base: side(),
+    head: side(read, { written: wrote(read, { refusal: "no", stored: null }) }),
+    found: ["NEW refused for the editor's text"],
+  },
+  {
     change: "the editor alone changed: each side is judged with its own editor",
     base: side(),
     head: side(read, { editor: { pm: other } }),
@@ -615,7 +645,10 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
 
 describe("a change against its base", () => {
   test.each(against)("$change", ({ base, head, found }) => {
-    expect(verdicts(head, base).map(({ state, kind }) => `${state} ${kind}`)).toEqual(found);
+    const said = verdicts(head, base).map(
+      ({ state, kind, before }) => `${state} ${kind}${before ? `, which was: ${before}` : ""}`
+    );
+    expect(said).toEqual(found);
   });
 
   test("with no base each fault is found, and none is new or held", () => {
