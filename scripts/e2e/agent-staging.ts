@@ -866,7 +866,8 @@ async function copySaved(issue: string, who: string, role: string) {
   const pod = await needPod(issue);
   const [report] = savedIn(await filesOf(pod, findSaved)).reports;
   if (!report) throw new Error("no report is saved");
-  const url = `${await addressOf(issue, "dispatch")}/api/v2/issues/${issue}/runs/${report.attempt}/reports`;
+  const dispatch = (await inPod(pod, "printenv", "DISPATCH_URL")).trim().replace(/\/$/, "");
+  const url = `${dispatch}/api/v2/issues/${issue}/runs/${report.attempt}/reports`;
   const copy = (pem: string) => copyBy(url, report.key, report.launch, pem);
   if (who === "daemon") return kubectl("exec", daemonName(), "--", "bun", "-e", copy(""));
   if (who !== "agent") throw new Error(`nobody is called ${who}`);
