@@ -30,11 +30,7 @@ type kind struct {
 	literal    string
 	assertion  string
 	zoned      bool
-	// holds is the assertion as an SQL condition over cell, the cell's column of the row named
-	// row, where versions are those of the files whose statements write the column, and end is the
-	// SQL of the time at which the run of the last file had ended. A null cell fails it: the
-	// condition is false or null there, and checkKind reads null as false.
-	holds func(row, cell string, versions []int, end string) string
+	holds      func(row, cell string, versions []int, end string) string
 	// covers names the kinds whose values also meet this kind's assertion: a column whose sources
 	// call the functions of this kind and of a kind it covers takes this kind.
 	covers []*kind
