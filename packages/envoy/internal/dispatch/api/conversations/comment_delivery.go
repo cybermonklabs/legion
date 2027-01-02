@@ -2,17 +2,17 @@ package conversations
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,33 +34,9 @@ import (
 //carry:part resolved_delivery.go
 
 type claimedCommentDelivery struct {
-	comment      model.Comment
-	mentionMode  string
-	AttemptClaim `dispatch:"private"`
-}
-
-// openCommentDeliveryAttempt writes the next attempt of the comment's mention of target. The attempt
-// waits for a session the listener does not know where an earlier attempt of the mention does, and
-// at the comment's AnswerTarget: an answer is stored with no attempt, so its first Retry has none to
-// take that from.
-func openCommentDeliveryAttempt(
-	ctx context.Context, tx pgx.Tx, comment model.Comment, target ResolvedMention, requester []byte,
-) (AttemptClaim, error) {
-	var claim AttemptClaim
-	if err := tx.QueryRow(ctx, `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, requested_by,
-		                                queues_unknown_session, connected_only)
-		select $1::uuid, $2::text, coalesce(max(attempt), 0) + 1, $3::text, 'pending', now(), $4::jsonb,
-		       coalesce(bool_or(queues_unknown_session), false) or $5::boolean,
-		       (select earliest.connected_only from comment_deliveries earliest
-		        where earliest.comment_id = $1::uuid and earliest.target = $2::text order by earliest.attempt limit 1)
-		from comment_deliveries where comment_id = $1::uuid and target = $2::text
-		returning attempt, claimed_at
-	`, comment.ID, target.Target, target.Delivery, requester,
-		comment.AnswerTarget != nil && *comment.AnswerTarget == target.Target).Scan(&claim.attempt, &claim.claimedAt); err != nil {
-		return AttemptClaim{}, err
-	}
-	return claim, nil
+	comment     model.Comment
+	mentionMode string
+	attempt     int
 }
 
 func lockCommentMention(ctx context.Context, tx pgx.Tx, commentID, target string) error {
@@ -71,10 +47,6 @@ func (s *Server) claimCommentDeliveryAttempt(
 	ctx context.Context, comment model.Comment, target ResolvedMention, actor model.Actor,
 	retry func(context.Context, pgx.Tx, claimedCommentDelivery) error,
 ) (claimedCommentDelivery, error) {
-	requester, err := json.Marshal(actor)
-	if err != nil {
-		return claimedCommentDelivery{}, err
-	}
 	tx, stored, _, err := s.beginStoredCommentWrite(ctx, comment.ID, nil)
 	if err != nil {
 		return claimedCommentDelivery{}, err
@@ -101,7 +73,10 @@ func (s *Server) claimCommentDeliveryAttempt(
 	`, stored.ID, target.Target).Scan(&claimed.mentionMode); err != nil {
 		return claimedCommentDelivery{}, err
 	}
-	if claimed.AttemptClaim, err = openCommentDeliveryAttempt(ctx, tx, comment, target, requester); err != nil {
+	if claimed.attempt, _, err = attempts.OpenNext(ctx, tx, attempts.Next{
+		PostID: stored.ID, Target: target.Target, Delivery: target.Delivery, RequestedBy: actor,
+		QueuesUnknownSession: comment.AnswerTarget != nil && *comment.AnswerTarget == target.Target,
+	}); err != nil {
 		return claimedCommentDelivery{}, err
 	}
 	if err := retry(ctx, tx, claimed); err != nil {
@@ -136,29 +111,15 @@ func mentionSupersededText(comment model.Comment, untried bool) string {
 	return core.SupersededText(what, untried)
 }
 
-func attemptUntriedSQL(row string) string {
-	return `coalesce((select bool_and(tried.first_tried_at is null and tried.attempt_count = 0)
-		from delivery_intents tried where ` + model.IntentAttemptSQL("tried", row) + `), false)`
-}
-
 func (s *Server) supersedeCommentDelivery(
-	ctx context.Context, comment model.Comment, bound model.CommentDelivery, actor model.Actor, claim AttemptClaim,
+	ctx context.Context, comment model.Comment, bound model.CommentDelivery, actor model.Actor,
 ) (model.CommentDelivery, error) {
 	var attempt model.CommentDelivery
 	var receipt *model.Event
 	err := s.runDeliverySettlement(ctx, comment.ID, commentDeliveryReceipt(comment, actor, bound), func(ctx context.Context, tx pgx.Tx) (err error) {
-		attempt, err = conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
-			update comment_deliveries set state = 'failed', claimed_at = null,
-			       session_id = `+failedSessionSQL("comment_deliveries", "comment_deliveries.session_id")+`,
-			       error = case when `+attemptUntriedSQL("comment_deliveries")+` then $5 else $6 end
-			where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
-			  and (`+model.DeliveryClaimFreeSQL+` or `+model.DeliveryClaimSinceSQL("$4")+`)
-			  and `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+`
-			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, bound.Target, claim.attempt, claim.claimedAt,
-			mentionSupersededText(comment, true), mentionSupersededText(comment, false)))
+		attempt, err = attempts.Supersede(ctx, tx, attemptKey(bound), time.Time{}, mentionSupersededText(comment, true), mentionSupersededText(comment, false))
 		if errors.Is(err, pgx.ErrNoRows) {
-			attempt, err = conversationkit.LoadCommentDelivery(ctx, tx, comment.ID, bound.Target, claim.attempt)
+			attempt, err = conversationkit.LoadCommentDelivery(ctx, tx, comment.ID, bound.Target, bound.Attempt)
 			return err
 		}
 		if err != nil {
@@ -265,7 +226,7 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	}
 	mention := ResolvedMention{Target: target, Delivery: input.Delivery}
 	var attempt model.CommentDelivery
-	var committed retriedIntent
+	var committed core.DeliveryWrite
 	if _, err := s.claimCommentDeliveryAttempt(r.Context(), comment, mention, actor,
 		func(ctx context.Context, tx pgx.Tx, claimed claimedCommentDelivery) error {
 			var err error
@@ -276,7 +237,7 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	awaited := intentsOfRetry(committed)
+	awaited := committed.IntentIDs
 	if withheld {
 		core.WithholdWriteRecipients(r.Context())
 		awaited = nil
@@ -285,7 +246,7 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 			return
 		}
 	}
-	conversationkit.Of(s.Server).AwaitRelayOutcome(r.Context(), committed.write, awaited, func(ctx context.Context) (bool, error) {
+	conversationkit.Of(s.Server).AwaitRelayOutcome(r.Context(), committed, awaited, func(ctx context.Context) (bool, error) {
 		settled, err := conversationkit.LoadReadersAttempt(ctx, s.Deps.Store.Pool, comment.ID, target, attempt.Attempt)
 		if err != nil {
 			return false, err
@@ -316,35 +277,23 @@ func retryTargetOf(r *http.Request, comment model.Comment, target *string) (stri
 	return *target, nil
 }
 
-func intentsOfRetry(committed retriedIntent) []string {
-	if committed.intentID == "" {
-		return nil
-	}
-	return []string{committed.intentID}
-}
-
 func (s *Server) commitMentionRetryIntent(
 	ctx context.Context, tx pgx.Tx, origin retryOrigin, target string, claimed claimedCommentDelivery,
-) (model.CommentDelivery, retriedIntent, error) {
+) (model.CommentDelivery, core.DeliveryWrite, error) {
 	attempt, err := conversationkit.LoadCommentDelivery(ctx, tx, claimed.comment.ID, target, claimed.attempt)
 	if err != nil {
-		return model.CommentDelivery{}, retriedIntent{}, err
+		return model.CommentDelivery{}, core.DeliveryWrite{}, err
 	}
-	committed, err := s.commitRetryIntent(ctx, tx, conversationkit.DeliveryIntentInsert{
-		PostKind:   model.IntentPostComment,
-		PostID:     claimed.comment.ID,
-		Target:     target,
-		Attempt:    attempt.Attempt,
+	send := attempts.Send{
+		Key:        attemptKey(attempt),
 		EventOwner: conversationkit.CommentEventOwnerKey(claimed.comment),
-		Addressee:  conversationkit.IntentAddressee(target),
-		Reason:     model.IntentReasonMention,
-		Delivery:   attempt.Delivery,
 		DedupeID:   model.CommentMentionIdempotencyKey(claimed.comment.ID, target, claimed.mentionMode, attempt.Attempt),
-	}, origin.eventID, origin.eventSeq, claimed.claimedAt)
-	if err != nil {
-		return model.CommentDelivery{}, retriedIntent{}, err
 	}
-	return attempt, committed, nil
+	if err := attempts.OpenSend(ctx, tx, send, origin.eventID, origin.eventSeq); err != nil {
+		return model.CommentDelivery{}, core.DeliveryWrite{}, err
+	}
+	committed := core.DeliveryWrite{PostKind: model.IntentPostComment, PostID: claimed.comment.ID, IntentIDs: []string{send.Wait()}}
+	return attempt, committed, s.Hooks.RunBeforeDeliveryCommit(ctx, tx, committed)
 }
 
 //carry:part comment_delivery_reply.go

@@ -18,14 +18,6 @@ var (
 
 	// writersOutside are the files outside this package that write an attempt or one of the old tables.
 	writersOutside = []string{
-		"internal/dispatch/api/conversations/agent_interrupts.go",
-		"internal/dispatch/api/conversations/comment_delivery.go",
-		"internal/dispatch/api/conversations/comment_delivery_reply.go",
-		"internal/dispatch/api/conversations/delivery_sweep.go",
-		"internal/dispatch/api/conversations/direct_post_take.go",
-		"internal/dispatch/api/conversations/relay_comment_intent.go",
-		"internal/dispatch/api/conversations/relay_intent.go",
-		"internal/dispatch/api/core/conversationkit/delivery_intents.go",
 		"internal/dispatch/store/kept_delivery_expiries.go",
 		// The triggers of the old messages name the attempts that they write.
 		"internal/dispatch/store/moved_post_writers.go",
@@ -34,19 +26,7 @@ var (
 	// namersOfTheOldTables are the program's files that still name one of the tables that the attempt's row replaced.
 	namersOfTheOldTables = []string{
 		"cmd/dispatch-side-by-side/db.go",
-		"internal/dispatch/api/conversations/comment_delivery.go",
-		"internal/dispatch/api/conversations/delivery_intents.go",
-		"internal/dispatch/api/conversations/relay_comment_intent.go",
-		"internal/dispatch/api/conversations/relay_intent.go",
 		"internal/dispatch/api/conversations/route_api_v1_agents_{session_id}_answers+get.go",
-		"internal/dispatch/api/conversations/undelivered_post.go",
-		"internal/dispatch/api/core/checkkit/task_dependent_notices.go",
-		"internal/dispatch/api/core/conversationkit/delivery_attempt_times.go",
-		"internal/dispatch/api/core/conversationkit/delivery_intent_wait.go",
-		"internal/dispatch/api/core/conversationkit/delivery_intents.go",
-		"internal/dispatch/api/core/legionkit/task_dependent_notices.go",
-		"internal/dispatch/api/issues/task_launch_binding.go",
-		"internal/dispatch/api/task_tester_wait_notices.go",
 		"internal/dispatch/graphcensus/owed_copies.go",
 		"internal/dispatch/model/delivery_intent.go",
 		"internal/dispatch/model/posts_model.go",
