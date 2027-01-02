@@ -1,0 +1,192 @@
+//go:build testhooks
+
+package store
+
+import (
+	"maps"
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	waitingPost, waitingMessage = "7c000000-0000-4000-8000-0000000000e1", "7c000000-0000-4000-8000-0000000000e2"
+
+	oldQueueLeavesVersion = 20270102060417
+)
+
+var oldQueueTables = []string{"delivery_intents", "kept_delivery_expiries"}
+
+func TestTheOldQueueTablesLeaveTheKeyFill(t *testing.T) {
+	t.Parallel()
+	passedOn := func(parent string) (tables []string) {
+		for _, step := range RowSecurityClasses.propagationSteps(parent, activePropagationTables(RowSecurityClasses)) {
+			tables = append(tables, step.table)
+		}
+		return tables
+	}
+	var filled []string
+	for _, fill := range rowSecurityKeyFills() {
+		filled = append(filled, fill.table)
+	}
+	for _, walk := range []struct {
+		by     string
+		tables []string
+		stays  string
+	}{
+		{"the key fill", filled, "comment_deliveries"},
+		{"a change of a comment", passedOn("comments"), "comment_mentions"},
+		{"a change of a message", passedOn("messages"), "message_blocks"},
+	} {
+		for _, table := range oldQueueTables {
+			if slices.Contains(walk.tables, table) {
+				t.Errorf("%s still walks %s", walk.by, table)
+			}
+		}
+		if !slices.Contains(walk.tables, walk.stays) {
+			t.Errorf("control: %s does not walk %s, which stays", walk.by, walk.stays)
+		}
+	}
+}
+
+// seedWaitingPosts writes a comment and a message on KEYCASE-1. The comment waits in the queue, and the kept copy of each
+// has ended.
+func seedWaitingPosts(t *testing.T, db *Store) {
+	t.Helper()
+	seedContentProjects(t, db)
+	changeRow(t, db, `insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', $2, 'For one role.')`, waitingPost, carolWrites)
+	changeRow(t, db, `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', $2, 'For one role.')`, waitingMessage, carolWrites)
+	changeRow(t, db, `insert into comment_mentions (comment_id, target, delivery) values ($1, 'role:reviewer', 'btw')`, waitingPost)
+	changeRow(t, db, `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1, 'role:reviewer', 1, 'btw', 'pending')`, waitingPost)
+	changeRow(t, db, `insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
+		values ('comment', $1, 'role:reviewer', 1, 'reviewer', 'mention', 'btw', 'waits')`, waitingPost)
+	changeRow(t, db, `insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('of-comment', 'reviewer', 'comment', $1)`, waitingPost)
+	changeRow(t, db, `insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('of-message', 'reviewer', 'message', $1)`, waitingMessage)
+}
+
+// TestTheOldQueueTablesLeaveTheKeyFillAndThePosts gives both tables another name, so whatever still walks one of them fails.
+func TestTheOldQueueTablesLeaveTheKeyFillAndThePosts(t *testing.T) {
+	t.Parallel()
+	db := openTestStore(t)
+	seedWaitingPosts(t, db)
+	projects := func(tables ...string) map[string]string {
+		held := map[string]string{}
+		for _, table := range tables {
+			held[table] = readText(t, db, `select coalesce(string_agg(distinct coalesce(project_key, 'none'), ' '), 'no row') from `+table)
+		}
+		return held
+	}
+	for _, table := range oldQueueTables {
+		changeRow(t, db, `alter table `+table+` rename to `+table+`_gone`)
+	}
+	for what, statement := range map[string]string{
+		"their issue moves":    `update issues set project_key = 'SEEDB', number = 3 where key = 'KEYCASE-1'`,
+		"the comment is saved": `update comments set body = 'Said anew.'`,
+		"the message is saved": `update messages set body = 'Said anew.'`,
+	} {
+		if _, err := db.Pool.Exec(t.Context(), statement); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if err := pgx.BeginFunc(t.Context(), db.Pool, func(tx pgx.Tx) error {
+		return inReplicaRole(t.Context(), tx, `update comments set project_key = null, target_project_keys = null`, `update comment_mentions set project_key = null`,
+			`update messages set project_key = null, target_project_keys = null`, `update comment_deliveries set project_key = null, target_project_keys = null`)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fillRowSecurityKeys(t, db)
+	for _, table := range oldQueueTables {
+		changeRow(t, db, `alter table `+table+`_gone rename to `+table)
+	}
+	want := map[string]string{"comments": "SEEDB", "messages": "SEEDB", "comment_mentions": "SEEDB", "comment_deliveries": "SEEDB",
+		"delivery_intents": "SEEDA", "kept_delivery_expiries": "SEEDA"}
+	if held := projects(slices.Collect(maps.Keys(want))...); !maps.Equal(held, want) {
+		t.Errorf("after the move and the key fill the rows hold the projects %v, want %v", held, want)
+	}
+}
+
+func TestTheOldQueueTablesLeaveTheKeyFillWhereverItStood(t *testing.T) {
+	t.Parallel()
+	requireStepsDoneWhereverTheFillStood(t, oldQueueLeavesVersion, oldQueueTables...)
+}
+
+func TestTheOldQueueTablesLeaveTheKeyFillOfTheReleaseBefore(t *testing.T) {
+	t.Parallel()
+	for _, table := range oldQueueTables {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			db := openMigratedTestStore(t, migrationBefore(t, oldQueueLeavesVersion))
+			seedWaitingPosts(t, db)
+			requireEarlierKeyFillEndsWithItsStepDone(t, db, table, oldQueueLeavesVersion)
+		})
+	}
+}
+
+// TestTheOldQueueTablesLeaveTheKeyFillFunctions: a function that passed the keys of a post on to a table which the next
+// release drops would fail each write of these keys.
+func TestTheOldQueueTablesLeaveTheKeyFillFunctions(t *testing.T) {
+	t.Parallel()
+	db := openTestStore(t)
+	rows, err := db.Pool.Query(t.Context(), `select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+		where n.nspname = 'public' and p.prosrc ~ '\m(delivery_intents|kept_delivery_expiries)\M' order by p.proname collate "C"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"attempt_to_delivery_intents", "attempt_to_kept_delivery_expiries", "delivery_intents_row_security_stamp", "kept_delivery_expiries_row_security_stamp"}
+	if !slices.Equal(named, want) {
+		t.Errorf("the functions that name one of %v are %q, want %q", oldQueueTables, named, want)
+	}
+}
+
+// TestAPostThatWaitsWhileItsIssueMoves queues one post as the build before does and one as this build does.
+func TestAPostThatWaitsWhileItsIssueMoves(t *testing.T) {
+	t.Parallel()
+	db, request := openDirectPostStore(t)
+	const before, after, target = directPrivate, "DIRNEW", "session:" + agentOfPrivate
+	changeRow(t, db, `insert into projects (key, name, default_assignee, visibility, owner) values ($1, 'direct new', 'alice', 'private', 'alice')`, after)
+	changeRow(t, db, `insert into issues (key, project_key, number, title, rank, created_by) values ('ROW-1', $1, 1, 'It moves', '00000000000000000001', $2)`, before, carolWrites)
+	older, newer := attemptWithoutKey(t, db.Pool, target), attemptWithoutKey(t, db.Pool, target)
+	olderQueues(t, db.Pool, "comment", older, target, "older")
+	newerQueues(t, db.Pool, newer, target, "newer")
+
+	type rows struct{ Comment, Attempt, Queued string }
+	require := func(when string, want rows) {
+		t.Helper()
+		for by, post := range map[string]string{"the build before": older, "this build": newer} {
+			var held rows
+			if err := db.Pool.QueryRow(t.Context(), `select c.project_key, d.project_key, i.project_key from comments c
+				join comment_deliveries d on d.comment_id = c.id join delivery_intents i on i.post_id = c.id where c.id = $1`, post).Scan(&held.Comment, &held.Attempt, &held.Queued); err != nil {
+				t.Fatal(err)
+			}
+			if held != want {
+				t.Errorf("%s, a post that %s queued has the projects %+v, want %+v", when, by, held, want)
+			}
+			for _, project := range []string{before, after} {
+				reader := Viewer{Person: "erin", Sees: []string{project}}
+				for _, row := range []struct{ table, where, project string }{
+					{"comments", "id = $1::uuid", want.Comment}, {"comment_deliveries", "comment_id = $1::uuid", want.Attempt}, {"delivery_intents", "post_id = $1::uuid", want.Queued},
+				} {
+					if reads := readsRow(t, request, reader, row.table, row.where, post); reads != (row.project == project) {
+						t.Errorf("%s, a reader of %s alone reads the row of %s that %s queued: %t, want %t", when, project, row.table, by, reads, !reads)
+					}
+				}
+			}
+		}
+	}
+	require("as written", rows{before, before, before})
+	changeRow(t, db, `update issues set project_key = $1 where key = 'ROW-1'`, after)
+	moved := rows{Comment: after, Attempt: after, Queued: before}
+	require("after the move", moved)
+	oneRowExec(t, db.Pool, "claim as the build before", olderClaimsBoth, older, target)
+	oneRowExec(t, db.Pool, "claim as this build", `update comment_deliveries set claimed_at = now() where `+oneRowAttempt, newer, target)
+	require("after a claim", moved)
+	oneRowExec(t, db.Pool, "end as the build before", olderEndsSending, older, target, "sent", nil)
+	oneRowExec(t, db.Pool, "end as this build", newerEndsSending, newer, target, "sent", nil)
+	changeRow(t, db, `update comment_deliveries set state = 'sent'`)
+	require("after the send", moved)
+}
