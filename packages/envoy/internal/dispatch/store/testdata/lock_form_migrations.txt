@@ -101,3 +101,7 @@
 20270102083510_link_facts_closed.up.sql
 20270102083511_text_links_back_gone.up.sql
 20270102083512_versions_owe_no_excerpts.up.sql
+20270102083950_block_refs_point_at_no_node.up.sql
+20270102084002_block_refs_gone.up.sql
+20270102084003_comment_block_refs_gone.up.sql
+20270102084004_ask_block_refs_gone.up.sql
