@@ -1685,6 +1685,12 @@ drive_missing_capability() {
 
 said_by_a_person() { read_of implementer && of implementer -e --arg word "$1" 'any(.lines[]; .kind == "user" and (.who // "" | startswith("person:")) and (.text | contains($word)))' >/dev/null; }
 turn_runs() { read_of implementer && of implementer -e --argjson sent "$sent" "$since_sent"'since($sent) | any(.[]; .kind == "tool")' >/dev/null; }
+sent_unless_busy() {
+  local error
+  sent=$(talk "$1" say "$2" 2>"$at/say-error") && return 0
+  error=$(<"$at/say-error") && printf '%s\n' "$error" >&2
+  sent='' && [[ $error != *'"reason":"session_busy"'* ]]
+}
 drive_fourth_program() {
   local file session word=word-$RANDOM$RANDOM rows
   program_file || return 0
@@ -1701,7 +1707,8 @@ drive_fourth_program() {
   rows=$(view rows "$session") && keep .view.rows "$rows" || lack "nobody can watch the live view" || return 0
   view say "$session" "The word is $word. Answer with OK." || lack "nobody can write in the live view" || return 0
   if within 900 "the message of the person is in the conversation" said_by_a_person "$word"; then keep .view.said true; else keep .view.said false; fi
-  write_to implementer "Run the command \`sleep 600\`, and then answer with OK." || return 0
+  within 900 "the implementer takes a message between turns" sent_unless_busy implementer "Run the command \`sleep 600\`, and then answer with OK." || true
+  [ -n "$sent" ] || lack "nobody can write to the implementer" || return 0
   within 900 "a turn runs" turn_runs || lack "no long turn ran that a person could stop" || return 0
   view stop "$session" || lack "nobody can stop a turn in the live view" || return 0
   within 900 "the turn ended" replied implementer || lack "the turn did not end" || return 0
