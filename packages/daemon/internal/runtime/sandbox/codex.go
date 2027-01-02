@@ -20,16 +20,22 @@ var codexInstall = runtime.CodexInstall{
 
 type codexInputs struct {
 	home, work, base, legion string
+	commandFile              string
 	model                    runtime.CodexModel
 	writableRoots            []string
 }
 
 func (l launch) runsCodex() bool { return runtime.Of(l.spec.Backend) == runtime.BackendCodex }
 
+func (l launch) runsCodexBridge() bool { return l.runsCodex() && l.spec.AgentProgram == "" }
+
+var errCodexMessages = errors.New("only Envoy's own program brings Codex its messages, and it cannot run here: it needs " +
+	"/opt/legion/bin/envoy-agent in the worker image, the role's own login at Envoy (NATS_AUTH=broker) and no ENVOY_NATIVE_NATS_URL")
+
 var errCodexVolume = errors.New("Codex requires a kept issue volume on a non-virtual microVM")
 
 func (r *Runtime) codexInputs(l launch) (codexInputs, error) {
-	if !keptVolume(l.kind, l.microVM, false) {
+	if l.runsCodexBridge() && !keptVolume(l.kind, l.microVM, false) {
 		return codexInputs{}, errCodexVolume
 	}
 	if !l.brokersDispatch(r) {
@@ -40,8 +46,16 @@ func (r *Runtime) codexInputs(l launch) (codexInputs, error) {
 	if err != nil {
 		return codexInputs{}, err
 	}
+	inputs := codexInputs{base: base, model: model, legion: r.tools.Legion}
+	if _, set := l.spec.Secrets[runtime.ClaudeModelKeyCommandSecret]; set && !l.runsCodexBridge() {
+		inputs.commandFile = generationDir(l.spec.Generation) + "/" + runtime.ClaudeModelKeyCommandSecret
+		return inputs, nil
+	}
 	if _, token := codexProjectionAt(r.pod.VolumeMounts, r.pod.Volumes, runtime.CodexPodTokenFile); token == nil {
 		return codexInputs{}, fmt.Errorf("Codex requires a projected model gateway token at %s", runtime.CodexPodTokenFile)
+	}
+	if !l.runsCodexBridge() {
+		return inputs, nil
 	}
 	root := filepath.Join(launcher.RoleStateHome(string(l.slot())), "codex", string(l.spec.Claim))
 	home, err := runtime.CodexHome(root, l.spec)
@@ -52,9 +66,9 @@ func (r *Runtime) codexInputs(l launch) (codexInputs, error) {
 	if err != nil {
 		return codexInputs{}, err
 	}
-	work := filepath.Join(root, "work")
-	writableRoots := codexCheckoutRoots(located, work)
-	return codexInputs{home: home, work: work, base: base, model: model, legion: r.tools.Legion, writableRoots: writableRoots}, nil
+	inputs.home, inputs.work = home, filepath.Join(root, "work")
+	inputs.writableRoots = codexCheckoutRoots(located, inputs.work)
+	return inputs, nil
 }
 
 func codexCheckoutRoots(located workspace.Workspace, work string) []string {
@@ -75,7 +89,7 @@ func (r *Runtime) checkCodexPodIdentity(l launch, pod *corev1.Pod) error {
 		reason = "uses a different ServiceAccount for the Codex role's projected identity"
 	case !r.podCarriesCodexBroker(l, pod.Spec, mounts):
 		reason = "lacks the configured projected Codex broker identity"
-	case wantGateway == nil || gateway == nil || gateway.Audience != wantGateway.Audience:
+	case l.codex.commandFile == "" && (wantGateway == nil || gateway == nil || gateway.Audience != wantGateway.Audience):
 		reason = "lacks the configured projected Codex model gateway token"
 	default:
 		return nil

@@ -97,7 +97,7 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 		}
 	}
 
-	refused := testserver.RefuseEdit(t, handler, kept, []map[string]any{{"op": "replace", "find": "This line stays.", "with": aroundALine}})
+	refused := testserver.RefuseEdit(t, handler, kept, map[string]any{"ops": []map[string]any{{"op": "replace", "find": "This line stays.", "with": aroundALine}}})
 	if !strings.Contains(refused.Error, "line 2 ") {
 		t.Errorf("the edit that would lose a line answers %q, want it refused naming line 2", refused.Error)
 	}
