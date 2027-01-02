@@ -117,7 +117,7 @@ func TestBlockEditsWriteTheBlocksAndAnswerTheBodyThatPutsThemBack(t *testing.T) 
 	d.require(t, "after the block edit", blockEditsAfter, 2)
 	apitest.RequireCommandStatus(t, "the answer's undo", d.Edit(t, answer.Undo), http.StatusOK)
 	d.require(t, "after the undo", blockEditsBefore, 3)
-	requireRefusalCode(t, "the undo sent again", d.Edit(t, answer.Undo), http.StatusConflict, "DOCUMENT_VERSION_MOVED", "stands at version 3")
+	requireRefusalCode(t, "the undo sent again", d.Edit(t, answer.Undo), http.StatusConflict, "PRECONDITION_FAILED", "stands at version 3")
 	d.require(t, "after the refused undo", blockEditsBefore, 3)
 }
 
@@ -249,23 +249,71 @@ func TestBlockEditsRefuseWhatTheyCannotWrite(t *testing.T) {
 		status            int
 		body              map[string]any
 	}{
-		{"a version the document moved past", "DOCUMENT_VERSION_MOVED", "stands at version 1, and the edit was read at version 4", http.StatusConflict,
+		{"a version the document moved past", "PRECONDITION_FAILED", "stands at version 1, and the edit was read at version 4", http.StatusConflict,
 			map[string]any{"version": 4, "edits": []map[string]string{{"block": d.blocks[1].ID, "markdown": "North gate opens at nine."}}}},
 		{"a block the document does not hold", "TARGET_NOT_FOUND", `block "missing-block" is not in the document`, http.StatusNotFound,
 			map[string]any{"version": 1, "edits": []map[string]string{{"block": "missing-block", "markdown": "Words."}}}},
-		{"an edit that takes every block out", "INVALID_OP", "would have no text, because the edit takes all its text out", http.StatusBadRequest,
+		{"an edit that takes every block out", "INVALID_INPUT", "would have no text, because the edit takes all its text out", http.StatusBadRequest,
 			map[string]any{"version": 1, "edits": []map[string]string{
 				{"block": d.blocks[0].ID, "markdown": ""}, {"block": d.blocks[1].ID, "markdown": ""},
 				{"block": d.blocks[2].ID, "markdown": ""}, {"block": d.blocks[3].ID, "markdown": ""},
 			}}},
-		{"an ask block in the markdown", "INVALID_ASK_BLOCK", "an ask block there opens an ask to people", http.StatusBadRequest,
+		{"an ask block in the markdown", "INVALID_INPUT", "an ask block there opens an ask to people", http.StatusBadRequest,
 			map[string]any{"version": 1, "edits": []map[string]string{{"block": d.blocks[1].ID, "markdown": ask}}}},
-		{"an edit that changes nothing", "INVALID_OP", "the edits change no block", http.StatusBadRequest,
+		{"an edit that changes nothing", "INVALID_INPUT", "the edits change no block", http.StatusBadRequest,
 			map[string]any{"version": 1, "edits": []map[string]string{{"block": d.blocks[1].ID, "markdown": "North gate opens at eight."}}}},
+		{"a block named twice", "INVALID_INPUT", "is named twice: give each block one edit", http.StatusBadRequest,
+			map[string]any{"version": 1, "edits": []map[string]string{
+				{"block": d.blocks[1].ID, "markdown": "North gate opens at nine."}, {"block": d.blocks[1].ID, "markdown": "North gate opens at ten."},
+			}}},
 	} {
 		requireRefusalCode(t, tc.name, d.Edit(t, tc.body), tc.status, tc.code, tc.words)
 	}
 	d.require(t, "after every refusal", blockEditsBefore, 1)
+}
+
+// TestABlockEditRefusesAFileAndAnEditMadeBeforeADeleteAndARestore sends a block edit to an artifact
+// that stores a file, refused 400 NOT_DOCUMENT, and edits of a document that a delete and a restore
+// (the safe delete's hook) raised to one delete, each storing nothing: one made at 0 is refused 409
+// PRECONDITION_FAILED with the words that say the document was deleted since the read, and 409
+// EARLIER_PAGE_REFUSED from an earlier page; one naming a count above the document's, which no read
+// printed, is refused 400 INVALID_INPUT naming both counts. The same edit made at 1 is stored.
+func TestABlockEditRefusesAFileAndAnEditMadeBeforeADeleteAndARestore(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _ := newBrokenTestHookServer(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Block edits of a file and of a restored document", "Context\n")
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "log.txt"},
+		"log.txt", "text/plain", []byte("A log line.\n"), "alice")
+	if uploaded.Code != http.StatusCreated {
+		t.Fatalf("upload a file: status=%d body=%s", uploaded.Code, uploaded.Body.String())
+	}
+	file := apitest.DecodeBody[apiMoveDocuments.ArtifactUploadResponseForTest](t, uploaded).Artifact.ID
+	edit := func(artifact, block string, deletes int64, build string) *httptest.ResponseRecorder {
+		return pageRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact+"/block-edits", map[string]any{
+			"version": 1, "delete_count": deletes, "edits": []map[string]string{{"block": block, "markdown": "Context, edited."}},
+		}, build, false)
+	}
+	requireRefusalCode(t, "a block edit of a file", edit(file, "b1", 0, ""), http.StatusBadRequest, "NOT_DOCUMENT", "artifact is not a document")
+
+	spec := issue.PrimaryArtifactID
+	block := apitest.ReadDocumentPreconditionBlocks(t, handler, spec)[0].ID
+	markDeletedAndRestored(t, handler, database, spec, 1)
+	before := apitest.ReadPageWriteState(t, database, spec)
+	for _, refused := range []struct {
+		name, build, code, words string
+		deletes                  int64
+		status                   int
+	}{
+		{"a block edit made before the delete and the restore", "", "PRECONDITION_FAILED", docs.DocumentDeletedSinceReadMessage, 0, http.StatusConflict},
+		{"an earlier page's block edit made before the delete and the restore", apitest.EarlierPageBuild, "EARLIER_PAGE_REFUSED", docs.EarlierPageRefusedMessage, 0, http.StatusConflict},
+		{"a block edit naming a count of deletes no read printed", "", "INVALID_INPUT", "names delete_count 5, but the document's count of deletes is 1", 5, http.StatusBadRequest},
+	} {
+		requireRefusalCode(t, refused.name, edit(spec, block, refused.deletes, refused.build), refused.status, refused.code, refused.words)
+		if after := apitest.ReadPageWriteState(t, database, spec); after != before {
+			t.Fatalf("%s left the document's history at %+v, want %+v as it stood", refused.name, after, before)
+		}
+	}
+	apitest.RequireCommandStatus(t, "a block edit made at the count the restore left", edit(spec, block, 1, ""), http.StatusOK)
 }
 
 func startBlockEditsCall(t *testing.T) (blockEditsDocument, testserver.CommandCallRun) {

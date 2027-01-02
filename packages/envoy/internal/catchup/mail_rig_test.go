@@ -126,6 +126,7 @@ var lossStores = map[string]string{native.FanoutLossStoreLog: bus.Stream, native
 
 var servedVerbs = []string{
 	native.HeartbeatVerb, native.SessionCallVerbList, native.SessionCallVerbMail, native.SessionCallVerbReceipt, native.SessionCallVerbRefuse,
+	native.SessionCallVerbRead,
 }
 
 func mailGrant(session string) natsgrant.Permissions {
@@ -156,16 +157,17 @@ func (h *mailHub) compared() {
 }
 
 type runsAs struct {
-	url       string
-	logURL    string
-	mayFollow []string
-	duties    bool
-	noOldMail bool
-	prepare   func(*catchup.Service)
-	old       chains.Old
-	ahead     time.Duration
-	unready   bool
-	oneClock  bool
+	url         string
+	logURL      string
+	mayFollow   []string
+	sourceCheck bool
+	duties      bool
+	noOldMail   bool
+	prepare     func(*catchup.Service)
+	old         chains.Old
+	ahead       time.Duration
+	unready     bool
+	oneClock    bool
 }
 
 func (h *mailHub) run(with runsAs) *replica {
@@ -182,7 +184,7 @@ func (h *mailHub) run(with runsAs) *replica {
 	if with.mayFollow == nil {
 		with.mayFollow = []string{topics.EveryTopic}
 	}
-	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token, OldMailBytes: benchOldMailBytes}
+	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token, SourceCheck: with.sourceCheck, OldMailBytes: benchOldMailBytes}
 	if h.log != h.hub {
 		settings.NATSURLs, settings.NativeNATSURLs = strings.Split(cmp.Or(with.logURL, h.log.url), ","), settings.NATSURLs
 	}

@@ -80,11 +80,18 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 			echo.At = echo.At.UTC().Truncate(time.Microsecond)
 			receipt.ScopeEnd = &echo
 		}
+		// The issue's readers need a wake. A private executing daemon's identity is not part of it.
+		actor := model.Actor{Kind: "system", ID: "legion-launch-execution"}
+		if input.EndedAt != nil || input.ScopeEnd != nil {
+			released, err := s.settleEndedMergerCI(ctx, write.tx, write.Issue, write.Run, write.writer.CallerProject, actor)
+			if err != nil {
+				return nil, err
+			}
+			write.events = append(write.events, released...)
+		}
 		if !changed {
 			return receipt, nil
 		}
-		// The issue's readers need a wake. A private executing daemon's identity is not part of it.
-		actor := model.Actor{Kind: "system", ID: "legion-launch-execution"}
 		event, err := s.AppendEvent(ctx, write.tx, model.WorkflowTaskChanged.New(
 			core.IssueOwner(write.Issue).Event(actor), actor, report.TaskChanged{Task: task}))
 		if err != nil {

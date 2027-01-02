@@ -35,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"when a close would leave open issues below, 409 ISSUE_CHANGED when expected_sequence is " +
 			"stale, 404 ISSUE_NOT_FOUND.",
 		Going:    goingapi.Declared{Row: "Set the state of", Words: map[string]string{"expected_sequence": "sequence", "include_children": "with its sub-issues", "include_parent": "with its parent", "unlink_children": "unlinking its sub-issues"}, Arms: []goingapi.Arm{{Value: "backlog", Example: "put this and its sub-issues back in the backlog"}, {Value: "done", Example: "close DEMO-12 and everything under it"}, {Value: "icebox", Example: "move this and everything under it to the icebox"}, {Value: "in_progress", Example: "start this along with its sub-issues"}, {Value: "needs_review", Example: "send this and its sub-issues for review"}, {Value: "retro", Example: "move this to retro with its parent"}, {Value: "testing", Example: "mark this and its sub-issues ready for testing"}, {Value: "todo", Example: "move this to todo and unlink its sub-issues"}, {Value: "triage", Example: "send this and everything under it back to triage"}}, Same: "PATCH /issues/{key}", Beyond: []string{"include_children", "include_parent", "unlink_children"}, Evented: true},
-		Handler:  (&Server{Server: s}).putIssueStateV2,
+		Recovery: core.RecoverableWrite[core.IssueStateRecovery]{Write: (&Server{Server: s}).putIssueStateV2, Replay: (&Server{Server: s}).replayIssueState}.On(s),
 		Resource: "state", Kind: routing.KindState,
 		Body: routing.RequestBody{Kind: routing.BodyStateUnion, Arms: requestkit.IssueStateArms()},
 		Shape: core.RouteShape{
@@ -43,7 +43,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}}},
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		Replay: core.ReplayRecovered(s, (&Server{Server: s}).replayIssueState),
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal, ParentLoopRefusal,
 			core.IssueStatusInvalidRefusal, ParentStatusConflictRefusal, GraphMovedRefusal,
 			conversationkit.MessageInvalidRefusal, conversationkit.MessageInputRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal,

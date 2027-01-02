@@ -158,7 +158,13 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		filterHolds(t, "storedFilterStep", sesA, teamT, newerX)
 
 		reads = 0
+		relays.eventsMu.Lock()
+		relays.term = endlessTerm()
+		relays.eventsMu.Unlock()
 		_, pull, outcome := relays.restart(ctx, &relayRun{sessionID: sesA})
+		relays.eventsMu.Lock()
+		relays.term = nil
+		relays.eventsMu.Unlock()
 		if pull == nil || reads == 0 {
 			t.Errorf("the relay restart read the row %d times and pulled %v (outcome %v), want a read through storedFilter and a pull", reads, pull, outcome)
 		} else {

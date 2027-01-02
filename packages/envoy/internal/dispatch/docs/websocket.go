@@ -138,18 +138,23 @@ func (a *servicePersistenceAdapter) LoadDocContext(ctx context.Context, room str
 		return nil, err
 	}
 	defer accesslog.EditOf(ctx).Load()()
-	return a.LoadDoc(room)
+	return a.load(ctx, room)
 }
 
-func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
+func (a *servicePersistenceAdapter) LoadDoc(room string) ([]byte, error) {
+	return a.load(context.Background(), room)
+}
+
+func (a *servicePersistenceAdapter) load(ctx context.Context, room string) (_ []byte, err error) {
 	defer a.service.logLoadFailure(room, "load_doc", &err)
-	load := a.service.beginRoomLoad(room)
+	attempt := store.RoomAttemptFrom(ctx)
+	load := a.service.beginRoomLoad(attempt, room)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("%w: %v", errLoadPanic, recovered)
 		}
 		if err != nil {
-			a.service.failRoomLoad(room, load, err)
+			a.service.failRoomLoad(attempt, room, load, err)
 		}
 	}()
 	if loaded, rendered, ok := a.service.takePreload(room); ok {
@@ -285,7 +290,10 @@ func (s *Service) appendFailed(room string, instance *roomInstance, started time
 }
 
 func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) error {
-	failed := a.service.roomFailed(room)
+	failed, leaveRows := a.service.readForCompaction(room)
+	if leaveRows {
+		return nil
+	}
 	if failed {
 		a.service.hooks.countLockWaitingCompaction(room)
 	}
@@ -293,10 +301,22 @@ func (a *servicePersistenceAdapter) Compact(ctx context.Context, room string) er
 	return err
 }
 
-func (s *Service) failRoomLoad(room string, load *roomLoad, cause error) {
+func (s *Service) readForCompaction(room string) (failed, leaveRows bool) {
+	state := s.lockExistingState(room)
+	if state == nil {
+		return false, false
+	}
+	defer s.unlockState(room, state)
+	if state.retiring != nil {
+		return state.failed != nil, state.retiring.leaveRows
+	}
+	return state.failed != nil, s.shuttingDown(room) && state.everKeptLocked()
+}
+
+func (s *Service) failRoomLoad(attempt *store.Attempt, room string, load *roomLoad, cause error) {
 	s.roomLoads.CompareAndDelete(room, load)
 	if !errors.Is(cause, errLoadTimedOut) {
-		s.failRoom(room, cause)
+		s.failRoomOf(attempt, room, cause)
 	}
 }
 
@@ -427,10 +447,11 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		}
 	}()
 	if err := s.bootstrapLoadedState(room, doc, stored); err != nil {
+		attempt := store.RoomAttemptFrom(ctx)
 		if held {
-			s.failRoomLoad(room, load.(*roomLoad), err)
+			s.failRoomLoad(attempt, room, load.(*roomLoad), err)
 		} else {
-			s.failRoom(room, err)
+			s.failRoomOf(attempt, room, err)
 		}
 		return err
 	}

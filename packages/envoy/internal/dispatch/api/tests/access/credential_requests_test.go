@@ -16,9 +16,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -163,7 +163,7 @@ func TestListCredentialPendingWithAndWithoutABroker(t *testing.T) {
 		rig.BodyByRoute["GET /v1/pending"] = `{"pending":[]}`
 		handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-requests", nil, "alice")
-		page := apitest.DecodeBody[core.PageForTest[wire.PendingEntry]](t, response)
+		page := apitest.DecodeBody[core.PageForTest[cipherwire.PendingEntry]](t, response)
 		if response.Code != http.StatusOK || page.Items == nil || len(page.Items) != 0 || page.Total != 0 {
 			t.Fatalf("request list = %d %s, want 200 with no item", response.Code, response.Body.String())
 		}
@@ -192,11 +192,11 @@ func TestCredentialRouteForwardsBrokerSuccessBodyAndAuth(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
 			}
-			var sent wire.PendingResponse
+			var sent cipherwire.PendingResponse
 			if err := json.Unmarshal([]byte(tc.body), &sent); err != nil {
 				t.Fatalf("read the broker's body: %v", err)
 			}
-			if page := apitest.DecodeBody[core.PageForTest[wire.PendingEntry]](t, response); page.Total != len(sent.Pending) || !reflect.DeepEqual(page.Items, sent.Pending) {
+			if page := apitest.DecodeBody[core.PageForTest[cipherwire.PendingEntry]](t, response); page.Total != len(sent.Pending) || !reflect.DeepEqual(page.Items, sent.Pending) {
 				t.Fatalf("body = %s, want the broker's requests as items", response.Body.String())
 			}
 			if rig.LastAuth != "Bearer "+apitest.CredentialTestAccountToken {
@@ -249,7 +249,7 @@ func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
 		{"the broker's 503 asking 90 s", "90"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(row.retryAfter)
+			outage := ciphertest.ReadUnreadableKeySet(t).JSONRoute.Asking(row.retryAfter)
 			rig := apitest.NewFakeBrokerRig(t)
 			const route = "GET /v1/pending"
 			rig.StatusByRoute[route] = outage.Status
@@ -310,7 +310,7 @@ func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowser
 						request = apitest.WithPerson(apitest.BrokerRequest(t, row.Method, row.Path, row.Body, "", ""), apitest.BrokerTestPerson)
 					}
 					if strings.Contains(kind, "client header") {
-						request.Header.Set(strings.ToLower(wire.HeaderApproverBrowser), "true")
+						request.Header.Set(strings.ToLower(cipherwire.HeaderApproverBrowser), "true")
 					}
 					before := broker.Calls
 					response := rig.Serve(request)
@@ -322,7 +322,7 @@ func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowser
 						t.Fatalf("broker saw %d relays, want %v", len(relays), row.Relays)
 					}
 					for i, relay := range relays {
-						values := relay.Headers.Values(wire.HeaderApproverBrowser)
+						values := relay.Headers.Values(cipherwire.HeaderApproverBrowser)
 						if relay.Route != row.Relays[i] {
 							t.Errorf("relay %d reached %s, want %s", i, relay.Route, row.Relays[i])
 						}
@@ -358,7 +358,7 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 				var input any = &oldDecision{}
 				code := invalidDecision
 				if lookup {
-					input, code = &wire.MachineLookupRequest{}, invalidLookup
+					input, code = &cipherwire.MachineLookupRequest{}, invalidLookup
 				}
 				decoder := json.NewDecoder(r.Body)
 				decoder.DisallowUnknownFields()
@@ -366,7 +366,7 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 					core.WriteJSON(w, http.StatusBadRequest, map[string]string{"code": code})
 					return
 				}
-				if r.Header.Get(wire.HeaderApproverBrowser) != "true" {
+				if r.Header.Get(cipherwire.HeaderApproverBrowser) != "true" {
 					t.Error("the legacy broker saw no browser header")
 				}
 				answer := map[string]any{"record_id": id, "kind": "launcher_credential", "state": "pending"}

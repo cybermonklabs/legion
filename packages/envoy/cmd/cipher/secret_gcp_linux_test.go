@@ -143,7 +143,7 @@ func TestGcloudSignInSignalHelper(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv of PATH and CLOUDSDK_CORE_ACCOUNT); it signals the test process or changes its signal handling (main.runSecretIn, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (onChildStep).
 	pidFile := os.Getenv("AGENT_SECRETS_GCLOUD_SIGNAL_HELPER")
 	if pidFile == "" {
-		t.Skip("subprocess helper")
+		t.Fatal("AGENT_SECRETS_GCLOUD_SIGNAL_HELPER is unset: the parent sets it when it starts this child")
 	}
 	testBinary, err := strconv.Atoi(os.Getenv(gcloudTestBinaryPid))
 	if err != nil || testBinary <= 0 {

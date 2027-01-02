@@ -25,6 +25,7 @@ go_library(
         "going_carry.go",
         "going_carry_calls.go",
         "going_catalogue.go",
+        "going_catalogue_testhooks.go",
         "going_conversations.go",
         "going_decider.go",
         "going_frozen_search_nohooks.go",

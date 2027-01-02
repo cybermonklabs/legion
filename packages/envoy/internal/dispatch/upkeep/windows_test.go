@@ -83,12 +83,10 @@ func TestTwoWritersOfOneWindowCountItOnce(t *testing.T) {
 						where source = any($1) and source = 'window' and kind = 'document_block'`, upkeep.OwnSources); got != want {
 						t.Fatalf("before the worker ran the marks counted %d windows; want %d", got, want)
 					}
-					for _, path := range coveragePaths {
-						var report model.SearchCoverage
-						must(t, json.Unmarshal(f.request(t, http.MethodGet, path, nil, http.StatusOK), &report))
-						if n := report.Kinds.DocumentBlock.Items; n != int64(want) {
-							t.Errorf("%s counted %d windows before the worker ran; want %d", path, n, want)
-						}
+					var report model.SearchCoverage
+					must(t, json.Unmarshal(f.request(t, http.MethodGet, coveragePath, nil, http.StatusOK), &report))
+					if n := report.Kinds.DocumentBlock.Items; n != int64(want) {
+						t.Errorf("%s counted %d windows before the worker ran; want %d", coveragePath, n, want)
 					}
 					drain(t, w, f)
 					if got := number(t, f, `select coalesce(sum(items), 0)::bigint from search_upkeep_counts where kind = 'document_block'`); got != want {
@@ -108,14 +106,12 @@ func TestTheActivationAndAWindowWriteDoNotDeadlock(t *testing.T) {
 	f.api(t)
 	issue := f.create(t, "Windowed issue", "A long paragraph in the document.")
 	artifact := issue.PrimaryArtifactID
-	older := registerOlder(t, f)
-	exec(t, f.Pool, `select embeddings_enqueue_window('document_block', $1, 'Text from the older release', array['b1'])`, artifact+"#b1")
-	olderGone(t, f, older)
+	window := queueRemovedWindow(t, f, artifact)
 	w, _ := f.worker(t)
 	entered, proceed := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(proceed) })
 	t.Cleanup(release)
-	w.BeforeReconcileWrite(func(ctx context.Context) error {
+	w.BeforeWindowsDrop(func(ctx context.Context) error {
 		select {
 		case <-entered:
 		default:
@@ -129,7 +125,7 @@ func TestTheActivationAndAWindowWriteDoNotDeadlock(t *testing.T) {
 		}
 	})
 	activation := async(func() error { return w.Activate(t.Context()) })
-	testwait.Receive(t, "activation to lock the old window", entered)
+	testwait.Receive(t, "activation to lock the removed window", entered)
 	tx := begin(t, f, pgx.ReadCommitted)
 	pid := txPID(t, tx)
 	const md = "The next window text."
@@ -149,11 +145,10 @@ func TestTheActivationAndAWindowWriteDoNotDeadlock(t *testing.T) {
 	must(t, testwait.Receive(t, "activation to finish", activation))
 	must(t, testwait.Receive(t, "the concurrent window write to finish", result))
 	drain(t, w, f)
-	queued := textAt(t, f, `select text_snapshot from embedding_queue where kind = 'document_block' and id = $1`, artifact+"#b1")
-	old := textAt(t, f, `select text_snapshot from embeddings where kind = 'document_block' and id = $1`, artifact+"#b1")
-	if old != queued || !strings.Contains(queued, md) {
-		t.Fatalf("queue %q, kept shape %q, both should contain %q", queued, old, md)
+	if queued := textAt(t, f, `select text_snapshot from embedding_queue where kind = 'document_block' and id = $1`, window); !strings.Contains(queued, md) {
+		t.Fatalf("the queue holds %q for the window written beside the activation, want it to contain %q", queued, md)
 	}
+	requireHeadCounts(t, f)
 }
 
 const releaseBeforeEmbeddingScan = `

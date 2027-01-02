@@ -40,7 +40,7 @@ import {
 } from "./referenced-by-pages";
 
 const CHECKED: Readonly<Record<string, readonly string[]>> = {
-  drawing: ["empty", "footer", "loading", "rows", "unavailable"],
+  drawing: ["empty", "filling", "footer", "loading", "rows", "unavailable"],
   more: ["disabled", "kind", "left"],
   retry: ["busy", "kind"],
   unavailable: ["retrying"],
@@ -145,6 +145,7 @@ class OwnerDriver implements Driver {
       empty: drawn.empty,
       failedAt:
         unavailable !== undefined ? "line" : footer?.kind === "retry" ? "footer" : undefined,
+      filling: drawn.filling,
       listed,
       loading: drawn.loading,
       more: footer?.kind === "more" ? { disabled: footer.disabled, left: footer.left } : undefined,

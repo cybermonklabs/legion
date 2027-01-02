@@ -38,6 +38,11 @@ if ! ci_tools_fetch bazel "$bazel" || ! chmod 755 "$bazel"; then
   exit 1
 fi
 
+bazel_startup=(--host_jvm_args=-Xmx16g)
+selector_bazel=$work/selector-bazel
+printf '#!/usr/bin/env bash\nexec %q%s "$@"\n' "$bazel" "$(printf ' %q' "${bazel_startup[@]}")" > "$selector_bazel"
+chmod 755 "$selector_bazel"
+
 /work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts
 snapshots=$work/snapshots
 python3 bazel/stage-change-base.py --fetch-missing-blobs "$base" "$snapshots"
@@ -54,8 +59,8 @@ if [[ $mode == --replay ]]; then
   printf '%s\n' "${@:4}" > "$work/labels"
 else
   code=0
-  BAZEL="$bazel" python3 -I "$work/selector/.github/scripts/ci-required.py" "$base" "$head" medium \
-    > "$work/labels" 2> "$work/selector.log" || code=$?
+  LEGION_TESTED_BUILD_SERVICE=false BAZEL="$selector_bazel" python3 -I "$work/selector/.github/scripts/ci-required.py" \
+    "$base" "$head" medium > "$work/labels" 2> "$work/selector.log" || code=$?
   cat "$work/selector.log" >&2
   sed -n 's/^Not run in train pod: //p' "$work/selector.log" > "$work/skipped"
   if ((code)); then
@@ -71,18 +76,18 @@ mapfile -t labels <<< "$selected"
 printf 'Train medium target: %s\n' "${labels[@]}"
 if [[ $mode == --record ]]; then
   selected_query=$(python3 -I -c 'import json, sys; print("set(" + " ".join(map(json.dumps, sys.argv[1:])) + ")")' "${labels[@]}")
-  "$bazel" query --lockfile_mode=error --output=label "attr(tags, \"go-case-cap\", $selected_query)" \
-    > "$work/go-labels"
+  "$bazel" "${bazel_startup[@]}" query --lockfile_mode=error --output=label \
+    "attr(tags, \"go-case-cap\", $selected_query)" > "$work/go-labels"
 fi
 if [[ -n $mode ]]; then
-  "$bazel" info --config=ci bazel-testlogs > "$work/testlogs-path"
+  "$bazel" "${bazel_startup[@]}" info --config=ci bazel-testlogs > "$work/testlogs-path"
 fi
 
 source bazel/full-suite.sh
 resources=$(full_suite_resource_args /sys/fs/cgroup)
 previous=$(bash .github/actions/setup-bazel/day-old-release.sh "$head")
 mapfile -t resource_args <<< "$resources"
-exec "$bazel" test --config=ci --nocache_test_results "${resource_args[@]}" "${extra_args[@]}" \
+exec "$bazel" "${bazel_startup[@]}" test --config=ci --nocache_test_results "${resource_args[@]}" "${extra_args[@]}" \
   "--repo_env=LEGION_BASE_SHA=$base" --repo_env=LEGION_BASE_KIND=merged-range \
   "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots" "--repo_env=TWO_BUILDS_PREVIOUS=$previous" "--build_metadata=COMMIT_SHA=$head" \
   "--build_event_json_file=$work/bep.json" "${labels[@]}"

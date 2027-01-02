@@ -209,6 +209,7 @@ type TestServerOptions struct {
 	LiveSocketPingClock    clock.Clock
 	SocketAccessClock      clock.Clock
 	GoingStreamPollClock   clock.Clock
+	GoingClaimClock        clock.Clock
 	BodyDrainClock         clock.Clock
 	HorizonClock           clock.Clock
 	CheckInClock           checkins.Clock
@@ -431,6 +432,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.LiveSocketPingClock
 	deps.SocketAccessClock = options.SocketAccessClock
 	deps.GoingStreamPollClock = options.GoingStreamPollClock
+	deps.GoingClaimClock = options.GoingClaimClock
 	deps.BodyDrainClock = options.BodyDrainClock
 	deps.HorizonClock = options.HorizonClock
 	if options.CheckInClock != nil {
@@ -458,6 +460,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
 	installGoingWrites(served, atEnd)
+	failOnConflict(t, served)
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
 	graphTestServed(options.GraphTestOptions, served)
@@ -514,6 +517,7 @@ func RegisterJoined(t testing.TB, mux api.RouteMux, deps core.Deps) {
 }
 
 func DirectServer(deps core.Deps) *api.ServerForTest {
+	deps.Requests = cmp.Or(deps.Requests, deps.Store)
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: context.Background(), Telemetry: deps.Telemetry})
 	(*api.ServerBrokerTokenCheckForTest(served)) = api.ServerBrokerTokenStillLiveFuncForTest(served)
 	(*api.ServerEmbedBudgetForTest(served)), (*api.ServerWriteSearchBudgetForTest(served)) = apitest.PastTheRun, apitest.PastTheRun

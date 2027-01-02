@@ -12,10 +12,9 @@ The issue texts are in `scripts/e2e/agent-report-texts/`: `refused.md` and `repl
 The fault starts when the implementer has its task, because it reads the task from Dispatch.
 
 **Two controls come first.**
-The pass-through remembers which of them have passed since it started.
-Until both have, every other case exits 2:
+Run them before every other case of a slot, and run no other case when one of them does not hold.
 
-- `through` has no fault: the report arrives, and the pass-through has seen requests of the pod and of the daemon, and a report.
+- `through` has no fault: the report arrives, and the pass-through has met requests of the pod and of the daemon, and a report.
 
 - `other` has the fault of `killed` for an issue that does not exist: the report of this issue arrives all the same.
   It shows that the fault goes by the issue that a request names.
@@ -51,25 +50,14 @@ The receipt in Dispatch is compared with the answer on the disk, and with what t
 
 ## The fault
 
-`AGENT_REPORT_FAULT` is the absolute path of [`agent-report-fault.ts`](../agent-report-fault.ts) on staging.
-Its head says which request it matches how, and what it does not cut.
-`agent-report-fault.ts serve` is a pass-through that runs in the namespace `legion` for the time of the slot, with `AGENT_REPORT_DISPATCH` as Dispatch's own address, `http://HOST:PORT` without a path.
-It listens on the port of that address, or on 80.
-Its pod has the label `app=agent-report-fault` and an image with `bun` and `kubectl`, and no second pod has that label.
-For that time `dispatch_url` of the daemon, the Deployment `legion-infra-daemon`, names the Service of the pass-through, whose name ends in `.svc.cluster.local`.
-It goes back at the end of the same operation, also when a case broke off.
-The launcher sends a report to the address that the start of its run got from the daemon, so only an agent that started in the slot goes through the pass-through.
-`DISPATCH_PROOF_ORIGINS` of Dispatch must name that address too, since the daemon signs the address that it calls.
+`AGENT_STAGING` is the absolute path of [`agent-staging.ts`](../agent-staging.ts).
+[Its guide](agent-staging.md) says what its pass-through needs, which requests it meets and what it cannot cut.
+The script uses the door `dispatch` alone.
+The launcher sends a report to the address that the start of its run got from the daemon, so only an agent that started behind the pass-through goes through it.
 
 Each run prints how many requests each rule of its case met, and how often a report came with the same key.
 A case in which one of them met none exits 2.
-When the pass-through cannot list the pods while a case runs, it refuses each request from the pod of a case or from an address that it does not know, such as the daemon's; the sender tries again.
 The run ends its fault also when it breaks off.
-When nobody could end it, the pass-through does after three hours.
-
-It needs `STAGING_RUN_DISPATCH_BIN`, `STAGING_RUN_DISPATCH_URL` (past the pass-through) and `STAGING_RUN_BROKER_URL`, and from outside the cluster `AGENT_REPORT_CONTEXT`.
-Its account needs, in the namespace `legion` only: get and list pods, `pods/exec` and `pods/log`, and get the daemon's Deployment.
-The pass-through itself needs to list pods.
 
 ## Results
 

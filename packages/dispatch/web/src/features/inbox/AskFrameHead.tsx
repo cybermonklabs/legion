@@ -1,10 +1,10 @@
+import type { Ask, InboxRow, InboxThreadType, MyReplyRow } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext } from "react";
-
 import { issueQuery } from "../../api/queries";
-import type { Ask, InboxRow, InboxThreadType, MyReplyRow } from "../../api/types";
 import { issuePriority } from "../../components/list/issue-priority";
 import { askUrgency } from "../../components/list/urgency-words";
+import { approvalDocuments } from "../doc/approval-documents";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
 import { askResolutionBadge } from "../refs/actor";
 import {
@@ -71,7 +71,10 @@ export function askSettledState(
 ): { version: number | undefined; word: string | undefined } {
   const answer = approvalAnswer(ask);
   return {
-    version: answer === "approved" ? ask.approval?.version : undefined,
+    version:
+      answer === "approved" && approvalDocuments(ask.approval).length <= 1
+        ? ask.approval?.version
+        : undefined,
     word:
       answer === "approved"
         ? "Approved"

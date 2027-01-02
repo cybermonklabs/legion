@@ -9,7 +9,7 @@ import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloade
 import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { type HeldSend, type HeldSends, heldSends, useHeldSendsTo } from "./held-sends";
 import { agentKey, agentSend, heldOf, request, verdict } from "./held-sends-fixture";
 import { requestFor, SendMovedError, type SentRequest } from "./send-request";

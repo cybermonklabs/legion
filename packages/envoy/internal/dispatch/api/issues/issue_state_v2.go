@@ -32,7 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 )
 
-func (s *Server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
+func (s *Server) putIssueStateV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.IssueStateRecovery]) {
 	input, ok := core.V2BodyArm(r).(issues.StateInput)
 	if !ok {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.StateInvalid, "state must be one of %s", strings.Join(model.IssueStatuses, ", ")))
@@ -56,6 +56,7 @@ func (s *Server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
 		callerName:  StatusChangeCallerName(writer.Actor),
 		outliving:   core.OutlivingTheClient(r),
 		adviceRoute: core.RouteName(r.Context()),
+		recovery:    recovery,
 		facts:       checkkit.IssueGitHubFacts{},
 	}
 	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
@@ -97,6 +98,7 @@ type issueStateRun struct {
 	callerName  string
 	outliving   context.Context
 	adviceRoute string
+	recovery    core.RecoveryHandle[core.IssueStateRecovery]
 	facts       checkkit.IssueGitHubFacts
 }
 
@@ -132,7 +134,6 @@ func (run *issueStateRun) planContended() error {
 }
 
 func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, error) {
-	issuekit.MarkDependencyWrite(ctx)
 	preparation := &issueStatePreparation{
 		reading:  run.change.Status == "done",
 		failures: make(map[string]int), deadline: make(map[string]time.Time), checks: make(map[string]requestkit.IssueStateCheck),
@@ -350,7 +351,7 @@ func (run *issueStateRun) plan(
 	}
 	discovery := &requestkit.IssueStateDiscovery{Projections: make(map[string]*checkkit.IssueStateVerification)}
 	for _, step := range steps {
-		if !step.ChangesStatus() || *step.StatusAfter != "done" {
+		if !step.Closes() {
 			continue
 		}
 		var projection *checkkit.IssueStateVerification
@@ -542,7 +543,7 @@ func (run *issueStateRun) apply(
 	}
 	if body := adapter.NamedComment(); body != "" {
 		var err error
-		planned.summary, err = conversationkit.Of(s).PrepareIssueComment(documentCtx, tx, core.IssueOwner(run.key), core.ParentStatusRuleActor, body)
+		planned.summary, err = conversationkit.Of(s).PrepareIssueComment(documentCtx, tx, core.IssueOwner(run.key), core.ParentStatusRuleActor.After(run.writer.Actor), body)
 		if err != nil {
 			return core.StatusChangeAnswer{}, err
 		}
@@ -561,7 +562,7 @@ func (run *issueStateRun) apply(
 			planned.displays[key] = append(planned.displays[key], body)
 		}
 	}
-	eligibility, err := events.IssueEligibilityNotices(ctx, tx, planned.joined.Unblocked, issuekit.IssueEligibilityActor)
+	eligibility, err := events.IssueEligibilityNotices(ctx, tx, planned.joined.Unblocked, issuekit.IssueEligibilityActor.After(run.writer.Actor))
 	if err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
@@ -605,7 +606,7 @@ func (run *issueStateRun) apply(
 		return core.StatusChangeAnswer{}, err
 	}
 	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
-		return core.QueueRequestKeyRecovery(ctx, b, core.IssueStateRecovery{
+		return run.recovery.Queue(ctx, b, core.IssueStateRecovery{
 			Finished: true, Answer: planned.answer,
 		})
 	}); err != nil {

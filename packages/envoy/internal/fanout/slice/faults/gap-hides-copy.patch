@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -338,7 +338,8 @@
+ 		return entry, err
+ 	}
+ 	below := c.sourceUnderPresent(*floor)
+-	entry.below, entry.named = &below, append(entry.named, namedBy(*floor, nil, c.logID)...)
++	_ = below
++	entry.named = append(entry.named, namedBy(*floor, nil, c.logID)...)
+ 	return entry, nil
+ }
+ 

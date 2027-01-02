@@ -22,7 +22,6 @@
 ["TestAListedParentCannotCloseOverAnOpenUnlistedChild"]	300
 ["TestAMarkedStatusWriteAtAStaleSequenceAnswersAsPatchAndWritesNoEvent"]	300
 ["TestAMarkedStatusWriteRefusesWhomPatchRefuses"]	300
-["TestAMarkedStatusWriteReusingAUUIDIsRefusedStillAfterTheWayBackOfItsTableRefuses"]	300
 ["TestAMarkedStatusWriteStoresItsUUIDOnItsEventAndPublishesIt"]	300
 ["TestAMarkedStatusWriteWhoseUUIDAnEventCarriesIsRefusedAndWritesNoEvent"]	300
 ["TestAMarkedStatusWriteWithNoUUIDIsRefusedAndWritesNothing"]	300

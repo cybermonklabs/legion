@@ -41,7 +41,7 @@ func (s *Server) putGoingApprovalMode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !goingrun.KnownMode(input.Mode) {
-		core.WriteError(w, r, apicode.RunModeUnknown, "mode must be ask or auto_review")
+		core.WriteError(w, r, apicode.InvalidInput, "mode must be ask or auto_review")
 		return
 	}
 	ctx := r.Context()

@@ -46,7 +46,7 @@ func (s *Server) CommitArtifactVersionEvent(
 	diff *string,
 ) (*model.Event, error) {
 	event, err := s.QueueStampedEvent(ledger, model.ArtifactVersion.New(
-		eventOwner.Event(actor), actor,
+		eventOwner.Event(actor), actor.After(written.Version.Authors...),
 		docs.ArtifactVersionEventPayload(artifactID, name, written.Version, diff, written.Changes),
 	), "artifact", artifactID)
 	if err != nil {
@@ -69,11 +69,11 @@ type EditArtifactInput struct {
 	DeleteCount  *int64                  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the batch was made at; absent is 0. A batch made at another count is refused 409 and stores nothing."`
 }
 
-type JsonMember struct {
+type jsonMember struct {
 	Null bool `json:"-" dispatch:"private"`
 }
 
-func (m *JsonMember) UnmarshalJSON(data []byte) error {
+func (m *jsonMember) UnmarshalJSON(data []byte) error {
 	m.Null = string(data) == "null"
 	return nil
 }
@@ -91,7 +91,7 @@ func ReplaceFieldsRefusal(ops []model.EditOp, body []byte) error {
 		return nil
 	}
 	var named struct {
-		Ops []map[string]JsonMember `json:"ops"`
+		Ops []map[string]jsonMember `json:"ops"`
 	}
 	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&named); err != nil {
 		return fmt.Errorf("read the edit's members: %w", err)

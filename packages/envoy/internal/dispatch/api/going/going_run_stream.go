@@ -55,6 +55,16 @@ const (
 	goingContextSelectionMax = 4000
 )
 
+// errContextPastBound is the cause of a refusal of a context that is longer, or holds more items,
+// than its bound: a route that answers the case of a value past its bound reads it.
+var errContextPastBound = errors.New("context past its bound")
+
+func contextPastBound(format string, args ...any) error {
+	refused := core.Errorf(apicode.GoingInput, format, args...)
+	refused.Cause = errContextPastBound
+	return refused
+}
+
 type goingContextInput struct {
 	Path      string   `json:"path"`
 	Project   string   `json:"project"`
@@ -81,13 +91,13 @@ func goingContextFrom(input *goingContextInput) (*goingrun.Context, error) {
 		return nil, nil
 	}
 	if len(input.Issues) > goingplan.MaxRows {
-		return nil, core.Errorf(apicode.GoingInput, "context.issues holds %d issues, and one plan changes at most %d; select fewer", len(input.Issues), goingplan.MaxRows)
+		return nil, contextPastBound("context.issues holds %d issues, and one plan changes at most %d; select fewer", len(input.Issues), goingplan.MaxRows)
 	}
 	if len(input.Blocks) > goingContextBlocksMax {
-		return nil, core.Errorf(apicode.GoingInput, "context.blocks holds %d blocks, and a selection touches at most %d; select less text", len(input.Blocks), goingContextBlocksMax)
+		return nil, contextPastBound("context.blocks holds %d blocks, and a selection touches at most %d; select less text", len(input.Blocks), goingContextBlocksMax)
 	}
 	if text.Units16(input.Selection) > goingContextSelectionMax {
-		return nil, core.Errorf(apicode.GoingInput, "context.selection is longer than %d characters; select less text", goingContextSelectionMax)
+		return nil, contextPastBound("context.selection is longer than %d characters; select less text", goingContextSelectionMax)
 	}
 	chip := goingrun.Context{Path: strings.TrimSpace(input.Path), Project: strings.TrimSpace(input.Project),
 		Issue: strings.TrimSpace(input.Issue), Block: strings.TrimSpace(input.Block), Selection: strings.TrimSpace(input.Selection),
@@ -122,9 +132,9 @@ func goingContextFrom(input *goingContextInput) (*goingrun.Context, error) {
 	case chip.Session != "" && !text.IsSessionID(chip.Session):
 		return nil, core.Errorf(apicode.GoingInput, "context.session must be an agent session id or empty")
 	case text.Units16(chip.Path) > 2000:
-		return nil, core.Errorf(apicode.GoingInput, "context.path is longer than 2000 characters")
+		return nil, contextPastBound("context.path is longer than 2000 characters")
 	case slices.ContainsFunc(chip.Blocks, func(ref string) bool { return text.Units16(ref) > 2000 }):
-		return nil, core.Errorf(apicode.GoingInput, "context.block and context.blocks hold references of at most 2000 characters")
+		return nil, contextPastBound("context.block and context.blocks hold references of at most 2000 characters")
 	case slices.ContainsFunc(chip.Blocks, func(ref string) bool { return !documentBlockRef(ref) }):
 		return nil, core.Errorf(apicode.GoingInput, "context.block and context.blocks must hold references of blocks of documents, such as dispatch://KEY/spec#b-<block id>")
 	case chip.Selection != "" && len(chip.Blocks) == 0:
@@ -328,7 +338,7 @@ func (s *Server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[stopGoingRunStateInput](r)
 	reason, known := goingStopReasons[input.Reason]
 	if !known {
-		core.WriteError(w, r, apicode.InvalidBody, fmt.Sprintf("reason %q is no reason of a stop: %s (the person stopped the run, the reason of a stop that names none) or %s (the person's next message replaced the run)",
+		core.WriteError(w, r, apicode.InvalidInput, fmt.Sprintf("reason %q is no reason of a stop: %s (the person stopped the run, the reason of a stop that names none) or %s (the person's next message replaced the run)",
 			input.Reason, goingCancelStopped, goingCancelSuperseded))
 		return
 	}

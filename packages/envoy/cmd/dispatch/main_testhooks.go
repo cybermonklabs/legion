@@ -75,18 +75,10 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 }
 
 func applyRoomSettings(boot bootConfig, documents *docs.Service) error {
-	if testHooksOff {
+	if testHooksOff || boot.RoomOutageRenewalPeriod == 0 {
 		return nil
 	}
-	if boot.RoomOutageRenewalPeriod > 0 {
-		if err := documents.SetAwarenessOutageRenewalForTest(boot.RoomOutageRenewalPeriod); err != nil {
-			return err
-		}
-	}
-	if !boot.RoomOutageRenewalOff {
-		return nil
-	}
-	return documents.DisableAwarenessOutageRenewalForTest()
+	return documents.SetAwarenessOutageRenewalForTest(boot.RoomOutageRenewalPeriod)
 }
 
 func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
@@ -204,11 +196,11 @@ func applyMigrateRetryBudget(database *store.Store, boot bootConfig) {
 }
 
 func testHookIntakeOptions(boot bootConfig, holds testHolds) []delivery.IntakeOption {
-	return []delivery.IntakeOption{
+	return append(boot.takeOptions(),
 		delivery.WithShortTestHolds(boot.DeliveryShortHolds),
 		delivery.WithIntakeLimits(holds.limits),
 		delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
-	}
+	)
 }
 
 func reserveExtraLeaseCaller(boot bootConfig, leaseCallers *store.LeaseCallers) {

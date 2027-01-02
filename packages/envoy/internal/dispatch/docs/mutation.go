@@ -178,6 +178,13 @@ func withoutPrevious(mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, tra
 	}
 }
 
+func startTree(current pmdoc.ValidDocument, doc *crdt.Doc) (pmdoc.ValidDocument, error) {
+	if current.Node() != nil {
+		return current, nil
+	}
+	return treeOfUnshared(doc)
+}
+
 type liveWriteOptions struct {
 	rendered       *renderedTree
 	stamp          *RenderStamp
@@ -423,7 +430,7 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 		judge.reading = pmdoc.TextReading{}
 	}
 	if judged {
-		judge.reading = readChanges(before, written)
+		judge.reading = judge.readChanges(before, written)
 		g.measured = func() pmdoc.DocumentSize { return judge.measure(written) }
 	}
 	if err := refuseGrowth(g); err != nil {

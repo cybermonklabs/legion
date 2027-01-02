@@ -98,7 +98,7 @@ func TestACallRowShowsWhatItsRouteDeclaresAndRunsAsItWasShown(t *testing.T) {
 		t.Fatalf("the row sends %+v (%v), want the call it showed", calls, err)
 	}
 	plan := Plan{Number: 1, Rows: []Row{row}}
-	if !SameSinceShown(row, shown, plan, nil) {
+	if !SameSinceShown(nil, row, shown, plan, nil) {
 		t.Error("a record that held still reads as moved")
 	}
 	world.records["/api/v2/comments/c1"] = `{"id":"c1","body":"Someone else's words."}`
@@ -106,7 +106,7 @@ func TestACallRowShowsWhatItsRouteDeclaresAndRunsAsItWasShown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("observe the moved record: %v", err)
 	}
-	if SameSinceShown(row, moved, plan, nil) {
+	if SameSinceShown(nil, row, moved, plan, nil) {
 		t.Error("a record another writer changed after it was shown reads as unchanged")
 	}
 	effect, err := CallEffect(world.lookups(), row, http.StatusOK, json.RawMessage(`{"id":"c1"}`))

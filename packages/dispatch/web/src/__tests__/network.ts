@@ -83,7 +83,7 @@ const shellHandlers: RequestHandler[] = [
     return Response.json(standInLine(typeof words === "string" ? words : ""));
   }),
   http.get(
-    "/api/v2/asks/:id/rewrites/stream",
+    "/api/v2/asks/:id/rewrite",
     () =>
       new Response("event: end\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream" } })
   ),

@@ -134,6 +134,7 @@ go_test(
     deadline = E2E_DEADLINE,  # keep
     env = E2E_ENV,  # keep
     services = ["postgres"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     visibility = [
@@ -178,6 +179,7 @@ go_test(
     env = TOOLUSER_ENV,
     images = CREDENTIAL_IMAGES,
     services = ["postgres"],
+    shards = 1,  # keep
     shared_inner = True,
     tags = [
         "requires-docker",
@@ -466,7 +468,7 @@ go_control_run_test(
         "nightly-harness-control",
         "x86_64",
     ],
-    test = ":e2e_test",
+    test = ":e2e_test_shard_1",
 )
 
 # keep
@@ -552,7 +554,7 @@ _RUN_CONTROLS = [
         "log_permits_every_actor",
         "log-permits-every-actor",
         "access",
-        "e2e_test",
+        "e2e_test_shard_1",
         "TestActorsAcceptance",
         "^TestActorsAcceptance$",
         ["the peer must not read the owner's session"],
@@ -650,7 +652,7 @@ go_control_run_test(
     message = "the metering-gap request went to \"small\", want big",
     patch = "controls/measure-tail-by-index.patch",
     services = ["postgres"],
-    test = "//packages/daemon/internal/agentsession/driver:driver_test",
+    test = "//packages/daemon/internal/agentsession/driver:driver_test_shard_1",
 )
 
 # keep

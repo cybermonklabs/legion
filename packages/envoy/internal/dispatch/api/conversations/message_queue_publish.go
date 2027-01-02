@@ -31,19 +31,20 @@ func (s *Server) QueueForUnknownSession(
 	ctx context.Context, message model.Message, pending PendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string, limit time.Time,
 ) (SendOutcome, error) {
-	frame, err := s.agentFrame(ctx, pending.frame, "", pending.project, pending.anyPrivate, pending.protected)
+	session := pending.resolved.attemptSessionID
+	frame, err := s.agentFrame(ctx, pending.frame, "", pending.project, pending.anyPrivate, pending.protected.For(session))
 	if err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}
 	envelope := queuedEnvelope(listenerSendInput(
-		pending.resolved.attemptSessionID, pending.resolved.Delivery, message.Body, key,
+		session, pending.resolved.Delivery, message.Body, key,
 		pending.urgency, wanted, frame, false,
 	))
 	if err := envelope.Validate(); err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}
 	msgID := bus.StoredMsgID(envelope)
-	placed, err := s.Deps.SessionCopyForm.Place(pending.project, pending.resolved.attemptSessionID)
+	placed, err := s.Deps.SessionCopyForm.Place(pending.project, session)
 	if err != nil {
 		slog.Warn("dispatch: a queued message stays on the session's agent subject, since Dispatch's form cannot name it",
 			"event_id", envelope.EventID, "subject", placed.Subject, "error", err)

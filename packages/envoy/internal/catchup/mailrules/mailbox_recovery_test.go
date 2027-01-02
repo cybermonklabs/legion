@@ -120,7 +120,7 @@ func TestAMailboxRecoveryNotesTheCopiesThatOthersMayHaveHandled(t *testing.T) {
 		{got.Record, 5, true, "maybe"}, {got.Record, 11, true, "maybe"}, {got.Record, 12, true, "no"},
 		{neverReplaced, 7, true, "no"}, {record, 7, true, "yes"}, {record, 7, false, "no"},
 	} {
-		if word := HandledElsewhere(tc.record, tc.seq, tc.own, false); word != tc.want {
+		if word := HandledElsewhere(tc.record, Position{Seq: tc.seq}, tc.own, false, func() bool { return false }); word != tc.want {
 			t.Fatalf("copy %d, own %v, others at %d: %q, want %q", tc.seq, tc.own, tc.record.OthersPlace.Seq, word, tc.want)
 		}
 	}
@@ -145,7 +145,7 @@ func TestRestoredRecordsNoteTheCopiesThatOthersMayHaveHandled(t *testing.T) {
 	if !got.Write || !reflect.DeepEqual(got.Record, want) {
 		t.Fatalf("got %+v, want only the gap and the uncertain number beside %+v", got, record)
 	}
-	if word := HandledElsewhere(got.Record, 11, false, false); word != "maybe" {
+	if word := HandledElsewhere(got.Record, Position{Seq: 11}, false, false, func() bool { return false }); word != "maybe" {
 		t.Fatalf("a copy that others may have handled after the backup is %q", word)
 	}
 	facts.RecordsRestored, facts.Newest = false, 40

@@ -2000,16 +2000,6 @@ func openLastSeenBucket(t *testing.T) (bus.KeyValue, nats.KeyValue) {
 	return seen, sessionRows
 }
 
-type hangingSeenKV struct {
-	nats.KeyValue
-	release <-chan struct{}
-}
-
-func (h hangingSeenKV) Get(string) (nats.KeyValueEntry, error) {
-	<-h.release
-	return nil, nats.ErrTimeout
-}
-
 // A last-seen bucket that does not answer costs a registration the record's own bound, not the
 // request's budget: the route keeps budget for its read of the interest row after the entry's
 // write (rowKeeps), answers 200 and leaves the entry written.
@@ -2020,7 +2010,7 @@ func TestARegistrationBesideAHangingLastSeenBucketAnswersWithinItsBudget(t *test
 	seen, _ := openLastSeenBucket(t)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	sessions.SetLastSeenBucket(bus.NewKeyValue(hangingSeenKV{KeyValue: seen.Legacy(), release: release}, seen.WatchHandle(), seen.Streams()))
+	sessions.SetLastSeenBucket(bus.NewKeyValue(hangingSeenKV{KeyValue: seen.Legacy(), released: release}, seen.WatchHandle(), seen.Streams()))
 	state := &listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil), registrationBudget: budget}
 	recorder := httptest.NewRecorder()
 	started := time.Now()
@@ -3883,7 +3873,7 @@ func TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne(t *testing.T)
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	handler := subscribeHandler(onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now())), "test-machine", logging.New("test"))
 	private := func(topic, sessionID string) string {
-		return fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
+		return fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, the record of a refused message, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
 			topic, contracts.LegacyAgentSubject(sessionID))
 	}
 	for index, topic := range []string{
@@ -4003,6 +3993,9 @@ func TestInterestSubscribeLeavesOutEveryPrivateStreamSubject(t *testing.T) {
 		native.SessionListPrefix + interestSession,
 		native.SessionListPrefix + "*",
 		native.SessionListPrefix + ">",
+		native.DeadLetterPrefix + interestSession + ".context",
+		native.DeadLetterPrefix + "*.*",
+		native.RoleDeadLetterPrefix + "ACME.reviewer",
 	}
 	answer := subscribeInterest(t, rig.mux, append([]string{githubTopic, teamTopic, own}, refused...))
 

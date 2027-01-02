@@ -105,7 +105,7 @@ func TestWindowTextChoosesTheTextAndTheBlocksOfADocumentsWindows(t *testing.T) {
 		{name: "a stored text of a newer build", unreadable: undecodable, newer: true, stored: both, version: latest, fails: ErrDocNewerContent},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			source := windowSource{readErr: test.unreadable, settling: test.settling, stored: test.stored, number: latest, known: true, indexed: &test.version}
+			source := windowSource{schema: pmdoc.ServedSchema(), readErr: test.unreadable, settling: test.settling, stored: test.stored, number: latest, known: true, indexed: &test.version}
 			if test.newer {
 				source.declared = pmdoc.SchemaVersion() + 1
 			}
@@ -115,7 +115,7 @@ func TestWindowTextChoosesTheTextAndTheBlocksOfADocumentsWindows(t *testing.T) {
 			if test.live != nil {
 				source.live, source.liveBlocks = namedBlocks(t, test.live.markdown, test.live.ids...)
 				source.readable = true
-				source.judged = judgeLive(source.live, source.stored, source.renderer, source.declared, source.settling)
+				source.judged = judgeLive(source.latest().holds(source.schema, source.live), source.settling)
 			}
 			if test.rows.markdown != "" {
 				text, blocks := namedBlocks(t, test.rows.markdown, test.rows.ids...)

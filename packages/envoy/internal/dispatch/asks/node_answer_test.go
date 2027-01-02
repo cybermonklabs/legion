@@ -72,7 +72,7 @@ func TestANewAsksAnswerPlanNeedsNoStoredRowAndKeepsItsMark(t *testing.T) {
 		answer := model.AskAnswer{User: "alice", Text: new("Ship it."), Selected: []string{}, At: at}
 		change := Answered(answer)
 		change.Who, change.At = actor, at
-		settled, err := planSettle("queued-ask", change, heldAnswer{marked: marked, state: StateOpen})
+		settled, err := planSettle("queued-ask", change, heldAnswer{marked: marked})
 		if err != nil {
 			t.Fatalf("plan a new ask's answer (marked %t): %v", marked, err)
 		}
@@ -98,10 +98,10 @@ func TestANewAsksAnswerPlanNeedsNoStoredRowAndKeepsItsMark(t *testing.T) {
 		}
 		var clearedAnswer, clearedResolution bool
 		for _, tuple := range reopened.Held.Tuples {
-			if !tuple.Asserted && tuple.Kind == graphstore.TupleAnswer && tuple.ToID == "Ship it." {
+			if !tuple.Asserted && tuple.Name() == graphstore.TupleAnswer && tuple.ToID == "Ship it." {
 				clearedAnswer = true
 			}
-			if !tuple.Asserted && tuple.Kind == graphstore.TupleResolution {
+			if !tuple.Asserted && tuple.Name() == graphstore.TupleResolution {
 				clearedResolution = true
 			}
 		}

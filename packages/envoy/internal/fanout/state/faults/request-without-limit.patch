@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/fanout/state/state.go b/packages/envoy/internal/fanout/state/state.go
 --- a/packages/envoy/internal/fanout/state/state.go
 +++ b/packages/envoy/internal/fanout/state/state.go
-@@ -240,7 +240,7 @@
+@@ -244,7 +244,7 @@
  	return true
  }
  
 -func (s *State) limit() time.Duration { return s.js.Options().DefaultTimeout }
 +func (s *State) limit() time.Duration { return 24 * time.Hour }
  
- func readKey[T any](ctx context.Context, s *State, key string, keyErr error, decode func([]byte) (T, error)) (value T, revision uint64, err error) {
- 	if keyErr != nil {
+ func (s *State) entry(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+ 	return unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (nats.KeyValueEntry, error) { return s.kv.GetFromLeader(ctx, key) })

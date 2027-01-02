@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 // Carry is the proposal that carries on plan, the plan of an ended run: the rows its person
@@ -115,7 +116,7 @@ type CarriedCall struct {
 // that plan's own earlier rows wrote (landings). A row that names a record an earlier row makes is
 // never changed: that record did not exist when its person approved it. A row that sends the call
 // its row sent there takes that call's key. Built takes its version again.
-func MarkCarried(built *Plan, plan Plan, from []int, landings []Landing, calls map[int]CarriedCall) error {
+func MarkCarried(catalogue *goingapi.Catalogue, built *Plan, plan Plan, from []int, landings []Landing, calls map[int]CarriedCall) error {
 	if len(from) != len(built.Rows) {
 		return errors.New("the carried plan and its proposal hold different rows")
 	}
@@ -134,7 +135,7 @@ func MarkCarried(built *Plan, plan Plan, from []int, landings []Landing, calls m
 		}
 		row, sent := &built.Rows[at], calls[from[at]]
 		row.OutcomeUnknown = approved.State == "unknown" || approved.OutcomeUnknown || sent.Unsure
-		row.ChangedSinceApproval = len(callRefs(call, approved.Needs)) == 0 && !SameSinceShown(approved, row.Observation, plan, landings)
+		row.ChangedSinceApproval = len(callRefs(call, approved.Needs)) == 0 && !SameSinceShown(catalogue, approved, row.Observation, plan, landings)
 		if sent.Key != "" && SameValue(row.Arguments, sent.Arguments) {
 			row.CallKey = sent.Key
 		}

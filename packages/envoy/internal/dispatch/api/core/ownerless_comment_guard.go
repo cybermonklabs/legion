@@ -10,9 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -97,28 +95,4 @@ func CheckCommentAfterBody(r *http.Request) error {
 	}
 	check.checked = true
 	return nil
-}
-
-type HeldRefusal struct {
-	refusal    string
-	code       apicode.Code
-	callStatus int
-}
-
-// HoldRefusal keeps the refusal's name until the buffered answer is sent to the request's log.
-func (a *HeldRefusal) HoldRefusal(name string) { a.refusal = name }
-
-// RecordRefusalCode keeps the refusal's code and call status beside its name until the buffered
-// answer is sent, so the writer the answer is sent to records them as it would an unbuffered one.
-func (a *HeldRefusal) RecordRefusalCode(code apicode.Code, callStatus int) {
-	a.code, a.callStatus = code, callStatus
-}
-
-func (a *HeldRefusal) NoteRefusal(w http.ResponseWriter) {
-	if a.refusal != "" {
-		accesslog.NoteRefusal(w, a.refusal)
-	}
-	if !a.code.IsZero() {
-		apirefusal.RecordCode(w, a.code, a.callStatus)
-	}
 }

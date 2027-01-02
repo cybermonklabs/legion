@@ -249,7 +249,8 @@ func changedRecord(ctx context.Context, lookups Lookups, operation goingapi.Oper
 // shownMembers is what a call row shows of the record it changes, as the record holds them: each
 // member its call writes, other than one the write copies from the record, and where the record
 // holds no member of that name and Same names another write that makes the change, the member of
-// that write whose values hold the one written; each member its list names as the record's own
+// that write whose values hold the one written, shown by the name the call writes, so a landing of
+// an earlier row of the plan that wrote it moves it; each member its list names as the record's own
 // words (Content); the label the record is called by, where a call that is no PUT or PATCH names
 // the record by its own path; and for a DELETE of a record that no label calls, each member the PUT
 // or PATCH of its path sets. An approval and the write compare it with the record again.
@@ -259,38 +260,14 @@ func shownMembers(lookups Lookups, operation goingapi.Operation, pattern string,
 	if json.Unmarshal(record, &members) != nil || json.Unmarshal(record, &item) != nil {
 		return json.RawMessage("null"), nil
 	}
-	properties := func(name string) map[string]any {
-		var schema map[string]any
-		if write, held := lookups.Catalogue.Named(name); held && json.Unmarshal(write.Body, &schema) == nil {
-			held, _ := lookups.Catalogue.Schema(schema)["properties"].(map[string]any)
-			return held
-		}
-		return nil
-	}
-	names := make([]string, 0, len(call.Body)+1)
+	names, reads := make([]string, 0, len(call.Body)+1), map[string]string{}
 	for name, value := range call.Body {
 		if _, copied := operation.Copied.Members[name]; copied {
 			continue
 		}
-		if _, held := members[name]; !held && operation.Same != "" {
-			var takes []string
-			for other, inner := range properties(operation.Same) {
-				schema, _ := inner.(map[string]any)
-				options := []any{schema}
-				for _, key := range []string{"anyOf", "oneOf"} {
-					listed, _ := lookups.Catalogue.Schema(schema)[key].([]any)
-					options = append(options, listed...)
-				}
-				if slices.ContainsFunc(options, func(option any) bool {
-					schema, _ := option.(map[string]any)
-					values, _ := lookups.Catalogue.Schema(schema)["enum"].([]any)
-					return slices.Contains(values, value)
-				}) {
-					takes = append(takes, other)
-				}
-			}
-			if len(takes) == 1 {
-				name = takes[0]
+		if _, held := members[name]; !held {
+			if same := sameMember(lookups.Catalogue, operation, value); same != "" {
+				reads[name] = same
 			}
 		}
 		names = append(names, name)
@@ -305,12 +282,12 @@ func shownMembers(lookups Lookups, operation goingapi.Operation, pattern string,
 	}
 	if own && operation.Method == http.MethodDelete && label == "" {
 		for _, method := range []string{http.MethodPut, http.MethodPatch} {
-			names = append(names, slices.Collect(maps.Keys(properties(method+" "+operation.Pattern)))...)
+			names = append(names, slices.Collect(maps.Keys(writeProperties(lookups.Catalogue, method+" "+operation.Pattern)))...)
 		}
 	}
 	shown := make(map[string]json.RawMessage, len(names))
 	for _, name := range names {
-		if value, held := members[name]; held {
+		if value, held := members[cmp.Or(reads[name], name)]; held {
 			shown[name] = value
 		}
 	}
@@ -318,6 +295,44 @@ func shownMembers(lookups Lookups, operation goingapi.Operation, pattern string,
 		return json.RawMessage("null"), nil
 	}
 	return json.Marshal(shown)
+}
+
+func writeProperties(catalogue *goingapi.Catalogue, name string) map[string]any {
+	var schema map[string]any
+	if write, held := catalogue.Named(name); held && json.Unmarshal(write.Body, &schema) == nil {
+		held, _ := catalogue.Schema(schema)["properties"].(map[string]any)
+		return held
+	}
+	return nil
+}
+
+// sameMember is the member of the write that operation's Same names whose values hold value, where
+// one alone does: the name by which a record holds what operation writes under another name (an
+// issue's status, which its state write sets); "" where there is none.
+func sameMember(catalogue *goingapi.Catalogue, operation goingapi.Operation, value any) string {
+	if operation.Same == "" || catalogue == nil {
+		return ""
+	}
+	var takes []string
+	for other, inner := range writeProperties(catalogue, operation.Same) {
+		schema, _ := inner.(map[string]any)
+		options := []any{schema}
+		for _, key := range []string{"anyOf", "oneOf"} {
+			listed, _ := catalogue.Schema(schema)[key].([]any)
+			options = append(options, listed...)
+		}
+		if slices.ContainsFunc(options, func(option any) bool {
+			schema, _ := option.(map[string]any)
+			values, _ := catalogue.Schema(schema)["enum"].([]any)
+			return slices.Contains(values, value)
+		}) {
+			takes = append(takes, other)
+		}
+	}
+	if len(takes) != 1 {
+		return ""
+	}
+	return takes[0]
 }
 
 func nameValues(shown *Observation, lookups Lookups, operation goingapi.Operation, pattern string, record json.RawMessage) {
@@ -808,21 +823,19 @@ func editQuery(query map[string]goingapi.QueryValues, member string, value any) 
 	return edited, nil
 }
 
-func sameCallSinceShown(row Row, now Observation, plan Plan, landings []Landing) bool {
+func sameCallSinceShown(catalogue *goingapi.Catalogue, row Row, now Observation, plan Plan, landings []Landing) bool {
 	if SameBefore(row.Observation, now) {
 		return true
 	}
 	var expected, live map[string]json.RawMessage
-	if json.Unmarshal(row.Before, &expected) != nil || json.Unmarshal(now.Before, &live) != nil || expected == nil {
+	call, err := parseCall(row.Arguments)
+	if err != nil || json.Unmarshal(row.Before, &expected) != nil || json.Unmarshal(now.Before, &live) != nil || expected == nil {
 		return false
 	}
-	for _, landing := range landings {
-		effect := landing.Effect
-		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil || !segmentPrefix(row.Item, effect.Item) {
-			continue
-		}
-		for member, value := range effect.After {
-			if _, shown := expected[member]; shown {
+	wrote := wroteBefore(catalogue, row, plan, landings)
+	for member := range expected {
+		for _, name := range calledAs(catalogue, call, member) {
+			if value, written := wrote[name]; written {
 				expected[member] = value
 			}
 		}
@@ -833,6 +846,78 @@ func sameCallSinceShown(row Row, now Observation, plan Plan, landings []Landing)
 		}
 	}
 	return row.Item == now.Item && !now.Deleted
+}
+
+// wroteBefore is what the rows of plan before row wrote, where their write landed, to the record
+// row changes, by its own path or by another (changedPath): each member an earlier row's call sent,
+// the one an arm of its route fixes too, under each name the record holds it by (calledAs), and the
+// later row's value where two wrote it.
+func wroteBefore(catalogue *goingapi.Catalogue, row Row, plan Plan, landings []Landing) map[string]json.RawMessage {
+	wrote := map[string]json.RawMessage{}
+	record := changedPath(catalogue, row)
+	for _, landing := range landings {
+		effect := landing.Effect
+		if landing.Plan != plan.Number || landing.Row >= row.Number || landing.Row >= len(plan.Rows) || effect == nil || effect.Kind == "made" {
+			continue
+		}
+		earlier := plan.Rows[landing.Row]
+		call, err := parseCall(earlier.Arguments)
+		if err != nil || !segmentPrefix(row.Item, effect.Item) && (record == "" || changedPath(catalogue, earlier) != record) {
+			continue
+		}
+		for member, value := range call.Body {
+			raw, err := json.Marshal(value)
+			if err != nil {
+				continue
+			}
+			for _, name := range calledAs(catalogue, call, member) {
+				wrote[name] = raw
+			}
+		}
+	}
+	return wrote
+}
+
+// changedPath is the path of the record whose members the row of a call shows, as callTarget finds
+// it: the path of its call where a list names such records and no read of that path holds one,
+// else the nearest read at or above it; "" for a row that calls no route of catalogue.
+func changedPath(catalogue *goingapi.Catalogue, row Row) string {
+	call, err := parseCall(row.Arguments)
+	if err != nil || catalogue == nil {
+		return ""
+	}
+	operation, values, err := catalogue.Resolve(call)
+	if err != nil {
+		return ""
+	}
+	read, found := nearestRead(catalogue, operation.Pattern)
+	if lists := catalogue.Lists(operation.Pattern); len(lists) != 0 && (!found || read.Pattern != operation.Pattern) || !found {
+		read.Pattern = operation.Pattern
+	}
+	path, err := goingapi.Path(read.Pattern, values)
+	if err != nil {
+		return ""
+	}
+	return path
+}
+
+// calledAs is each name by which the record that call changes holds its member name: that name, the
+// issue field that a kept word names (IssueField), and the member of the write that its route's Same
+// names whose values hold what call gives it (sameMember).
+func calledAs(catalogue *goingapi.Catalogue, call goingapi.Call, name string) []string {
+	names := []string{name}
+	if field := IssueField(name); field != name {
+		names = append(names, field)
+	}
+	if catalogue == nil {
+		return names
+	}
+	if operation, _, err := catalogue.Resolve(call); err == nil {
+		if same := sameMember(catalogue, operation, call.Body[name]); same != "" && same != name {
+			names = append(names, same)
+		}
+	}
+	return names
 }
 
 // CallChangedNothing says whether a call row's 2xx answer shows that its write changed nothing:

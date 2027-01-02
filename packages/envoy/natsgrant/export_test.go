@@ -41,7 +41,3 @@ func FamilyDenies() []string {
 	}
 	return denies
 }
-
-// DeclaredConsumerCalls is declaredConsumerCalls, so a test can give the topology step a row that no
-// release declares yet.
-var DeclaredConsumerCalls = declaredConsumerCalls

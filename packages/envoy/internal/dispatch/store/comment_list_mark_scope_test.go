@@ -405,18 +405,6 @@ func settledScopeBuffers(t testing.TB, what string, measure func() (calls []floa
 	return measured
 }
 
-// measureScopeMarkBuffers counts the shared buffers one call of the production scope function
-// reads once its connection's caches hold what the call needs: the committed call of a
-// measurement whose three calls agree (settledScopeBuffers), after a warm-up. The three calls run
-// the same statement with the same seeds on one connection over the same rows, as the first two
-// roll back, so a function whose reads grow with unrelated comments reads them in each call. The
-// last call commits, so its marks are published and read back (requireScopePublished), and it is
-// the call this test reads its number from, as it was before a measurement took three.
-func measureScopeMarkBuffers(t *testing.T, database *Store) float64 {
-	t.Helper()
-	return settledScopeBuffers(t, "production scope function", scopeMarkMeasurement(t, database))
-}
-
 func scopeMarkMeasurement(t *testing.T, database *Store) func() ([]float64, float64) {
 	t.Helper()
 	ctx := context.Background()

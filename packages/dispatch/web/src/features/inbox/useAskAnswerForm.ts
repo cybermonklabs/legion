@@ -1,3 +1,12 @@
+import type {
+  AnswerAskInput,
+  Ask,
+  AskAnswer,
+  AskAnswerWithTrees,
+  AskEditWithTrees,
+  AskRead,
+  AskWithTrees,
+} from "@legion/contracts";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type Dispatch,
@@ -12,20 +21,10 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-
 import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
 import { inboxThreadsKey, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { holdReadThrough, readWithinBound } from "../../api/read-bound";
-import type {
-  AnswerAskInput,
-  Ask,
-  AskAnswer,
-  AskAnswerWithTrees,
-  AskEditWithTrees,
-  AskRead,
-  AskWithTrees,
-} from "../../api/types";
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import {
@@ -72,8 +71,14 @@ import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "../writes/draft-store";
 import type { WriteFailure } from "../writes/keyed-write";
 import { useReadWait } from "../writes/read-hold";
+import {
+  type AskSubmitGuard,
+  readAfterRefusal,
+  useAskSubmitGuard,
+  useRefusedVersion,
+} from "../writes/second-press";
 import { takeAwayRefused } from "../writes/useKeyedWrite";
-import { useWrites } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
 import {
   answerAskInput,
   answersThisQuestion,
@@ -122,12 +127,6 @@ import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
-import {
-  type AskSubmitGuard,
-  readAfterRefusal,
-  useAskSubmitGuard,
-  useRefusedVersion,
-} from "./second-press";
 import { useAskThreadRead } from "./useAskThreadRead";
 import { editedAfter, heldForVersion, type VersionsRead } from "./version-hold";
 

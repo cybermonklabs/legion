@@ -1,8 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { AskRead } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { waitFor } from "@testing-library/react";
-
-import type { AskRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";

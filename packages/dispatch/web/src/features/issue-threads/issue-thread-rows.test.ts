@@ -4,9 +4,9 @@ import type {
   AskThreadRow,
   CommentThreadPage,
   MessageThreadPage,
+  MyReplyRow,
 } from "@legion/contracts";
 
-import type { MyReplyRow } from "../../api/types";
 import { issuePriority } from "../../components/list/issue-priority";
 import { compareTimestamps } from "../../lib/timestamps";
 import asksThreadBody from "../issue-page/threads/fixtures/asks-thread.json";

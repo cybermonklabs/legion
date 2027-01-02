@@ -198,7 +198,7 @@ func TestAKilledMoveGoesOn(t *testing.T) {
 			m.killedAtRequest(t, 1, true)
 			m.hasTheListenerAsk(t)
 			m.mail(t, m.Follows, "while the move was open")
-			m.followsToo(t, "notifications.github.example.app.ci.>")
+			m.FollowsToo(t, m.consumer(t), "notifications.github.example.app.ci.>")
 			result, code := m.start(t).end(t)
 			if !strings.HasPrefix(result, "went back: legacy serves "+m.ID+", change 2\n  reason: only_old_path: ") || code != sessionmove.ExitRefused {
 				t.Fatalf("the move ended with %d and\n%s", code, result)

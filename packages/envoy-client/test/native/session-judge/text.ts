@@ -21,7 +21,11 @@ const rowText = (row: Row): unknown => ({
   least: Math.min(row.least, 5),
 });
 
-const inRowText = ({ answers, rests, since = Infinity }: ListsInRow, now: number): unknown => ({
+const inRowText = (
+  { asked, answers, rests, since = Infinity }: ListsInRow,
+  now: number
+): unknown => ({
+  asked: [...asked].sort(),
   answers: Math.min(answers, 3),
   rests: Math.min(rests, 3),
   since: since + LONGEST_PAUSE_MS * 1.25 <= now ? 0 : since,

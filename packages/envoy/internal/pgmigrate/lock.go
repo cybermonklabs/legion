@@ -32,7 +32,7 @@ const FirstLockTimeout = 2 * time.Second
 // virtualxid, for every transaction in its database whose snapshot is older than its own, and a
 // DROP INDEX CONCURRENTLY waits the same way for every transaction holding any lock on its table.
 // Serving pods run search statements of up to 15 s all the time (SearchStatementBound in
-// internal/dispatch/api/search/searchkit/search.go), and production records statements of up to 165.2 s
+// internal/dispatch/api/search/searchkit/search_bounds.go), and production records statements of up to 165.2 s
 // (max_exec_time in pg_stat_statements), so the bound is five minutes, above both. It does not
 // bound a transaction: one that runs several statements, or one of the serving process's loops
 // whose transactions no statement_timeout bounds, can outlast it, and the build then gives up. It

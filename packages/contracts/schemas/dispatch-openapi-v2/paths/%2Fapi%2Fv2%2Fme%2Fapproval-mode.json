@@ -127,7 +127,7 @@
     }
   },
   "put": {
-    "description": "Set the caller's approval mode for new command-bar conversations, ask or auto_review, and answer it. A run already started, and a later run of its conversation, keep the mode their conversation started with. Another mode is 400 RUN_MODE_UNKNOWN.",
+    "description": "Set the caller's approval mode for new command-bar conversations, ask or auto_review, and answer it. A run already started, and a later run of its conversation, keep the mode their conversation started with. Another mode is 400 INVALID_INPUT.",
     "operationId": "putApiV2MeApprovalMode",
     "parameters": [
       {
@@ -267,6 +267,7 @@
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
+      "INVALID_INPUT": 400,
       "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
@@ -289,7 +290,6 @@
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
-      "RUN_MODE_UNKNOWN": 400,
       "RUN_NEEDS_PERSON_CREDENTIAL": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
@@ -297,7 +297,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "deployment"
   }

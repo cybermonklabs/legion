@@ -2,7 +2,10 @@
 
 package roombus
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Faults is empty: the production build has no faults to hold (Options.Faults).
 type Faults struct{}
@@ -13,7 +16,15 @@ func (*Faults) AroundLegacy(_ string, heard func(payload string)) func(payload s
 }
 
 // AroundReread gives back reread, which reads the stored state of the rooms again.
-func (*Faults) AroundReread(reread func(context.Context)) func(context.Context) { return reread }
+func (*Faults) AroundReread(reread func(context.Context) error) func(context.Context) error {
+	return reread
+}
+
+// AroundRereadTick gives back reread, which runs at each interval.
+func (*Faults) AroundRereadTick(reread func()) func() { return reread }
+
+// OutageRenewal gives back every, the time between two outage marks of a process that is cut off.
+func (*Faults) OutageRenewal(every time.Duration) time.Duration { return every }
 
 func (*Faults) holds(Kind) bool { return false }
 

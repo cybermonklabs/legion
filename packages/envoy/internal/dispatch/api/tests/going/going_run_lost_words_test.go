@@ -11,16 +11,19 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -162,6 +165,77 @@ func TestAStoredReviewIsGivenAgainOnlyWhileItsPersonSeesItsSources(t *testing.T)
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 	if status, again := reject(); strings.Contains(again, "Change the lock") || status != http.StatusNotFound {
 		t.Errorf("after bob lost VAULT, the same request answers %d %s, want 404 and no title", status, again)
+	}
+}
+
+func TestARepeatedRejectionGivesALimitedMemberWhoLostASourceTheFirstAnswer(t *testing.T) {
+	t.Parallel()
+	const refusal = "the ferry work changed before this write"
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+	quay := w.NewChild(t, "Quay timetable", issue)
+	commented := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The harbour code is " + apitest.HarbourCode}, "")
+	apitest.RequireCommandStatus(t, "comment the harbour code", commented, http.StatusCreated)
+	comment := apitest.DecodeBody[struct {
+		ID string `json:"id"`
+	}](t, commented).ID
+	path, client := w.ProposeFrom(t, "Rename the ferry work and the quay work", []string{"/api/v2/comments/" + comment},
+		apitest.E4Rename(t, issue, "Winter ferry work"), apitest.E4Rename(t, quay, "Summer quay timetable"))
+	apitest.RequireCommandStatus(t, "approve both changes", w.Review(t, path, w.ReadPlan(t, path),
+		apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	w.AnswerWritesTo(issue, apicode.AdvancesRevision, refusal)
+	apitest.RequireCommandStatus(t, "Bob renames the quay work", apitest.DispatchRequest(t, w.Bob, http.MethodPatch,
+		"/api/v2/issues/"+quay, map[string]string{"title": "Bob's quay timetable"}, ""), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, w.ReadPlan(t, path).Run, []int{0, 1})
+	call := func(index int) (agentwire.CallAnswer, error) {
+		return client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: index + 1,
+			Kind: agentwire.KindRoute, Row: &run.Rows[index].PlanRow, Tool: run.Rows[index].Tool, Arguments: run.Rows[index].Arguments})
+	}
+	if answer, err := call(0); err != nil || answer.Status != http.StatusConflict {
+		t.Fatalf("the rename of the ferry work gets HTTP %d %s, %v, want it refused", answer.Status, answer.Body, err)
+	}
+	_, err := call(1)
+	apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
+	alice := model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: core.PersonCredentialForTest, Proven: true}
+	hides := func() bool {
+		t.Helper()
+		hidden, err := api.ServerHidesRunWordsForTest(w.Server, t.Context(), alice, apitest.RunIDOf(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hidden
+	}
+	if hides() {
+		t.Fatal("control: the plan's words are hidden from alice before the comment is deleted")
+	}
+	seedAliceOnEveryProject(t, w, "restricted")
+	if res := apitest.DispatchRequest(t, w.Alice, http.MethodDelete, "/api/v1/comments/"+comment, nil, ""); res.Code/100 != 2 {
+		t.Fatalf("delete the comment: HTTP %d %s", res.Code, res.Body)
+	}
+	if !hides() {
+		t.Fatal("control: the plan's words are still shown to alice after the comment they were made from was deleted")
+	}
+	shown := w.ReadPlan(t, path)
+	reject := func(stage string, kept bool) (string, goingplan.Plan) {
+		t.Helper()
+		req := apitest.NewDispatchRequest(t, http.MethodPut, path+"/plan-review",
+			apiMoveGoing.GoingReviewInputForTest{Decision: "reject", Plan: shown.Number, Version: shown.Version}, "")
+		req.Header.Set(contracts.IdempotencyKeyHeader, "reject-after-the-loss")
+		res := httptest.NewRecorder()
+		w.Alice.ServeHTTP(res, req)
+		apitest.RequireCommandStatus(t, stage, res, http.StatusOK)
+		if apitest.Replayed(res) != kept {
+			t.Fatalf("%s is answered from the kept answer: %t, want %t", stage, !kept, kept)
+		}
+		body := res.Body.String()
+		return body, apitest.DecodeBody[goingplan.Plan](t, res)
+	}
+	first, rejected := reject("the rejection after alice lost the comment", false)
+	if reason := rejected.Rows[0].Reason; reason != apiMoveGoing.GoingWordsHiddenForTest {
+		t.Fatalf("control: the first rejection tells the refused rename's reason as %q, want it withheld as %q", reason, apiMoveGoing.GoingWordsHiddenForTest)
+	}
+	if again, _ := reject("the same rejection again", true); again != first {
+		t.Errorf("the same rejection answers %s, want the first answer %s", again, first)
 	}
 }
 
@@ -351,7 +425,7 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 			return read(t, w, "/api/v2/issues/"+ferry.key)
 		}},
 	} {
-		for _, loss := range []string{"", "before the call", "inside the write"} {
+		for _, loss := range []string{"", "before the call", "inside the write", "between two attempts of the write"} {
 			loses := loss != ""
 			t.Run(fmt.Sprintf("%s, VAULT lost %s", tc.name, cmp.Or(loss, "never")), func(t *testing.T) {
 				t.Parallel()
@@ -367,7 +441,7 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 				}
 				work.propose(t, &agentwire.PlanProposal{Summary: "Tell the ferry", Changes: []agentwire.PlanChange{tc.call(t, w, ferry)}})
 				endPlanned(t, planner, run, agentwire.StateWaiting)
-				if before := tc.holds(t, w, ferry); strings.Contains(before, apitest.HarbourCode) {
+				if before := tc.holds(t, w, ferry); strings.Contains(before, secret) {
 					t.Fatalf("control: the target holds the secret before any write: %s", before)
 				}
 				plan := w.ReadPlan(t, path)
@@ -394,6 +468,25 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 					})
 					writes.Put(leaving)
 				}
+				armed := make(chan func() []core.WriteAttemptTraceForTest, 1)
+				if loss == "between two attempts of the write" {
+					apitest.ExpectConflict(t)
+					(*api.ServerConflictHookForTest(w.Server)) = &core.WriteConflictHookForTest{}
+					api.SetServerWriteAttemptWaitForTest(w.Server, func() time.Duration {
+						api.SetServerWriteAttemptWaitForTest(w.Server, nil)
+						w.LeaveVault(t, source)
+						return 0
+					})
+					writes := testserver.GoingWritesOf(w.Server)
+					canonical, first, conflicting := writes.Handler(), new(atomic.Bool), http.NewServeMux()
+					conflicting.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+						if first.CompareAndSwap(false, true) {
+							armed <- testserver.RefuseCommits(w.Server, r.Method+" "+r.URL.Path, 1)
+						}
+						canonical.ServeHTTP(rw, r)
+					})
+					writes.Put(conflicting)
+				}
 				apitest.SeedExec(t, w.Db, "make this call the row's third try", `update going_plan_rows set tries = 2 where run_id = $1::uuid`, claimed.ID)
 				step := 1
 				for _, saved := range claimed.History {
@@ -401,7 +494,7 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 				}
 				_, refusal = apiMoveGoing.AgentListenerCallForTest(planner, ctx, agentwire.CallRequest{Run: claimed.ID, LeaseToken: claimed.LeaseToken, Step: step + row.Row, Call: 1,
 					Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
-				if written := strings.Contains(tc.holds(t, w, ferry), apitest.HarbourCode); written == loses {
+				if written := strings.Contains(tc.holds(t, w, ferry), secret); written == loses {
 					t.Errorf("the target holds the secret: %t (the call answered %v), want %t", written, refusal, !loses)
 				}
 				if loses {
@@ -411,10 +504,20 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 				} else if got := w.ReadPlan(t, path).Rows[0]; got.State != "done" {
 					t.Errorf("the row is %s with the reason %q (the call answered %v), want done", got.State, got.Reason, refusal)
 				}
-				if loss == "inside the write" {
-					requireNoHandlerFailure(t, "after alice lost VAULT inside the write", logged)
+				if loss == "inside the write" || loss == "between two attempts of the write" {
+					requireNoHandlerFailure(t, "after alice lost VAULT "+loss, logged)
 					if !slices.Equal(written(), []string{planChanged}) {
-						t.Errorf("after alice lost VAULT inside the write, the write answered %v, want %s", written(), planChanged)
+						t.Errorf("after alice lost VAULT %s, the write answered %v, want %s", loss, written(), planChanged)
+					}
+				}
+				if loss == "between two attempts of the write" {
+					select {
+					case attempts := <-armed:
+						if ran := attempts(); len(ran) != 2 || ran[0].CaseID == "" || ran[1].CaseID != "" {
+							t.Errorf("the write ran %+v, want a first attempt that met the armed conflict and a second that did not", ran)
+						}
+					default:
+						t.Error("the write never reached its route")
 					}
 				}
 				if loses {

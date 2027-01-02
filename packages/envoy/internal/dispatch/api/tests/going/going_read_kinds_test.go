@@ -32,7 +32,7 @@ func TestEveryReadOfTheCommandBarRecordsEachRecordItAnswersAsASourceOfItsKind(t 
 	message := recordKind{going.SourceMessageForTest, "id", answered, answered}
 	issue := recordKind{going.SourceProjectForTest, "key", "VAULT-7", "VAULT"}
 	kinds := map[string]recordKind{
-		"AgentResponse": session, "agentStateRow": session, "KnownSession": session, "agentPodRow": session,
+		"agentRow": session, "agentStateRow": session, "KnownSession": session, "agentPodRow": session,
 		"ArtifactV2": document, "AskV2": ask,
 		"ShapedComment": comment, "commentReadV2": comment,
 		"agentMessageV2": message, "messageThreadV2": message, "messageReadV2": message,

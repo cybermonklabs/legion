@@ -121,7 +121,7 @@ const LIMITS: readonly {
         "position",
         full ? "static" : "absolute"
       );
-      const mark = chip.locator('[data-kind-glyph="agent"]');
+      const mark = chip.locator('[data-sign="agent"]');
       await (full ? expect(mark).toBeHidden() : expect(mark).toBeVisible());
     },
   },
@@ -549,7 +549,7 @@ test("the kind uses the port's glyph and word, including a card without an issue
 }) => {
   const card = await open(page, 1440, "no-issue");
   const kind = place(card, "kind");
-  await expect(kind.locator('[data-kind-mark] [data-kind-glyph="question"]')).toBeVisible();
+  await expect(kind.locator('[data-kind-mark] [data-sign="question"]')).toBeVisible();
   const glyph = await box(kind.locator("[data-kind-mark]"));
   const word = await box(kind.getByText("Question"));
   expect(word.x - glyph.right).toBe(8);

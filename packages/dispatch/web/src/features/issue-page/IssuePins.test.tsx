@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
-import { accessSensitiveReads } from "../../api/event-refresh";
+import { lostConnectionReads } from "../../api/event-refresh";
 import { issueAsksQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -151,7 +151,7 @@ test("after the connection is lost, an event pin says that its words load until 
 
     let history: Promise<unknown> = Promise.resolve();
     act(() => {
-      refreshQueries(client, accessSensitiveReads);
+      refreshQueries(client, lostConnectionReads);
       history = client.fetchInfiniteQuery({
         initialPageParam: null,
         queryFn: async () => {
@@ -233,7 +233,7 @@ test("after the connection is lost, one refused batch of event pins leaves the o
 
     act(() => {
       gap.lost = true;
-      refreshQueries(client, accessSensitiveReads);
+      refreshQueries(client, lostConnectionReads);
       client.setQueryData(historyLogKey(KEY), log);
     });
     expect(worded(), "the gap left the words read before").toBe(0);

@@ -40,19 +40,23 @@ func decideRig(t *testing.T) (plan, *supervisor, *workflowRuntime, *store.Store,
 	return plan{agentRuns: runs}, rig.sup, w, st, token
 }
 
-func TestDecideAgentRunsTurnsTheUnwiredAnswerIntoTheChecks(t *testing.T) {
+func (t *taskwayRuns) decides() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.launches != nil
+}
+
+func TestDecideAgentRunsGivesTheRunsWhatTheyDecideWith(t *testing.T) {
 	t.Parallel()
-	p, sup, w, st, token := decideRig(t)
-	unwired := p.agentRuns.StartTask(t.Context(), token, "pod-1", shimwire.LauncherStartTask{ID: "ask-0", Generation: 1, Session: "ses-1"})
-	if unwired.State != shimwire.StartTaskWait || !strings.Contains(unwired.Reason, "does not decide") {
-		t.Fatalf("control: before the boot wires them the answer = %+v, want wait with the unwired reason", unwired)
+	p, sup, w, st, _ := decideRig(t)
+	if p.agentRuns.decides() {
+		t.Fatal("control: the runs hold their launches before the boot gives them")
 	}
 	if err := decideAgentRuns(t.Context(), p, sup, w, st); err != nil {
 		t.Fatalf("wire the agent runs at the boot: %v", err)
 	}
-	wired := p.agentRuns.StartTask(t.Context(), token, "pod-1", shimwire.LauncherStartTask{ID: "ask-1", Generation: 1, Session: "ses-1"})
-	if wired.State == shimwire.StartTaskWait && strings.Contains(wired.Reason, "does not decide") {
-		t.Fatalf("after the boot the answer = %+v, want the checks to run, not the unwired reason", wired)
+	if !p.agentRuns.decides() {
+		t.Fatal("after the boot the runs cannot read the launches of their agents")
 	}
 }
 
@@ -89,9 +93,9 @@ func TestADaemonThatRunsAgentProgramsRefusesToStartWithoutItsDecisions(t *testin
 	}
 }
 
-// TestABootedDaemonAnswersMayIStartWithItsChecks is the one test that fails when nobody calls
-// decideAgentRuns in the daemon's boot: it asks the runs of a daemon that booted for real.
-func TestABootedDaemonAnswersMayIStartWithItsChecks(t *testing.T) {
+// TestABootedDaemonDecidesItsAgentRuns is the one test that fails when nobody calls decideAgentRuns in the
+// daemon's boot: it reads the runs of a daemon that booted for real.
+func TestABootedDaemonDecidesItsAgentRuns(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.ACPRoles = []claim.Role{claim.RoleImplementer}
@@ -109,13 +113,8 @@ func TestABootedDaemonAnswersMayIStartWithItsChecks(t *testing.T) {
 	if runs == nil {
 		t.Fatal("the booted daemon holds no agent runs, and acp_roles names the implementer")
 	}
-	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer := runs.StartTask(t.Context(), token, "pod-1", shimwire.LauncherStartTask{ID: "ask-boot", Generation: 1, Session: "ses-boot"})
-	if answer.Reason == startTaskUnwired {
-		t.Fatalf("the booted daemon answers %+v, want its checks: nobody gave the runs what they decide with", answer)
+	if !runs.decides() {
+		t.Fatal("nobody gave the runs of the booted daemon what they decide with")
 	}
 }
 
@@ -163,7 +162,7 @@ func (d *readTextDispatch) TaskLaunchText(ctx context.Context, launch claim.Task
 	return d.authority.TaskLaunchText(ctx, launch, session, proof)
 }
 
-func TestTheBootGivesTheNoticesWhatEachLauncherSays(t *testing.T) {
+func TestTheBootWiresTheNoticesOfAWaitingTask(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
@@ -199,10 +198,10 @@ func TestTheBootGivesTheNoticesWhatEachLauncherSays(t *testing.T) {
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), registry, rig.sup.post, st, time.Now, quietLogger())
 	runs.AgentStateTold(worker, "pod-1", 1, shimwire.LauncherChild{Generation: c.Generation, PID: 42,
-		Agent: &shimwire.LauncherAgent{Session: c.Session, Conversation: c.Session, WantsTask: true}})
+		Agent: &shimwire.LauncherAgent{Session: c.Session, Conversation: c.Session}})
 	sent := make(chan notify.Message, 10)
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: "LEGION", projectID: rig.project, releaseMark: &projectRelease{},
-		log: quietLogger(), dispatch: &readTextDispatch{authority: startTaskAuthority{eligible: true, textRead: true, current: rows}},
+		log: quietLogger(), dispatch: &readTextDispatch{authority: startTaskAuthority{eligible: true, current: rows}},
 		outbox: &outbox{supervisor: rig.sup, reportSender: func(_ context.Context, msg notify.Message) error {
 			sent <- msg
 			return nil
@@ -216,7 +215,7 @@ func TestTheBootGivesTheNoticesWhatEachLauncherSays(t *testing.T) {
 			t.Fatalf("the message went to %s, want %s", msg.Target, c.Session)
 		}
 	case <-time.After(time.Minute):
-		t.Fatal("the launcher says that its agent waits for a task it read, and after a minute no message went out")
+		t.Fatal("a task waits for its agent, and after a minute no message went out")
 	}
 }
 

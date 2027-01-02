@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -456,16 +457,21 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name            string
+		fault           string
 		refused, writes int
 	}{
-		{"on its second try", 1, 2},
-		{"on its third try", 2, 3},
+		{"on its second try", pgerrcode.RaiseException, 1, 2},
+		{"on its third try", pgerrcode.RaiseException, 2, 3},
+		{"after its write met another at each attempt", pgerrcode.SerializationFailure, 3, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.fault == pgerrcode.SerializationFailure {
+				apitest.ExpectConflict(t)
+			}
 			w := testserver.NewCommandWitness(t)
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
-			refuseFirst(t, w, "insert on going_plan_landings", tc.refused)
+			refuseFirst(t, w, "insert on going_plan_landings", tc.fault, tc.refused)
 			logs := &logtest.Buffer{}
 			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:status"}, Picks: map[string]string{"status:" + issue: "done"}}, "",
 				func(agent *goingagent.Agent, _ *going.AgentListener) {
@@ -496,7 +502,7 @@ func TestCommandBarWaitsFiveSecondsThenTwentyBeforeTheTriesOfAWrite(t *testing.T
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 	path := w.ApproveClose(t, issue)
 	pauses := []time.Duration{5 * time.Second, 20 * time.Second}
-	refuseFirst(t, w, "insert on going_plan_landings", len(pauses))
+	refuseFirst(t, w, "insert on going_plan_landings", pgerrcode.RaiseException, len(pauses))
 	written := w.PlannerCarriesOutAside(t, time.Hour)
 	for i, pause := range pauses {
 		served.AwaitArmedAt(t, fmt.Sprintf("the pause of %v after refused write %d", pause, i+1), served.Now().Add(pause))
@@ -524,7 +530,7 @@ func TestCommandBarFailsAChangeOnItsThirdTryAndGoesOn(t *testing.T) {
 			path := w.ApproveAll(t, "close both", keys...)
 			run := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
 			apitest.SeedExec(t, w.Db, "count the tries of an earlier claim", `update going_plan_rows set tries = $2 where run_id = $1::uuid and row = 0`, run, tc.stored)
-			refuseFirst(t, w, "insert on going_plan_landings", tc.refuse)
+			refuseFirst(t, w, "insert on going_plan_landings", pgerrcode.RaiseException, tc.refuse)
 			w.PlannerCarriesOut(t, 0)
 			plan := w.ReadPlan(t, path)
 			if row := plan.Rows[0]; row.State != "failed" || row.Reason != going.GoingRowUnwrittenWordsForTest {
@@ -564,7 +570,7 @@ func TestThePlannerPausesOnTheServersClockBeforeItTriesAgain(t *testing.T) {
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 			path := w.Ask(t, going.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
 			if tc.refused != "" {
-				refuseFirst(t, w, tc.refused, 1)
+				refuseFirst(t, w, tc.refused, pgerrcode.RaiseException, 1)
 			}
 			faults := make(chan struct{}, 1)
 			for range tc.faults {
@@ -578,14 +584,14 @@ func TestThePlannerPausesOnTheServersClockBeforeItTriesAgain(t *testing.T) {
 	}
 }
 
-func refuseFirst(t *testing.T, w testserver.CommandWitness, write string, count int) {
+func refuseFirst(t *testing.T, w testserver.CommandWitness, write, fault string, count int) {
 	t.Helper()
 	apitest.SeedExec(t, w.Db, "count refused writes", `create sequence refused_writes`)
 	apitest.SeedExec(t, w.Db, "make the refusal", fmt.Sprintf(`create function refuse_write() returns trigger language plpgsql as $$
 		begin
-			if nextval('refused_writes') <= %d then raise exception 'planted fault'; end if;
+			if nextval('refused_writes') <= %d then raise exception 'planted fault' using errcode = '%s'; end if;
 			return new;
-		end $$`, count))
+		end $$`, count, fault))
 	apitest.SeedExec(t, w.Db, "refuse the first writes", `create trigger refuse_write before `+write+`
 		for each row execute function refuse_write()`)
 }

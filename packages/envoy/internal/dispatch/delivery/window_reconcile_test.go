@@ -99,6 +99,7 @@ type windowTestGitHub struct {
 	spelling             string
 	base                 string
 	comparison           string
+	comparisonOf         map[string]string // by base...head, over comparison
 	comparisons          []string
 	lostCommits          bool
 	failListOf           string
@@ -456,7 +457,11 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		state.comparisons = append(state.comparisons, req.PathValue("basehead"))
-		answerWindowComparison(t, w, state.comparison)
+		status, named := state.comparisonOf[req.PathValue("basehead")]
+		if !named {
+			status = state.comparison
+		}
+		answerWindowComparison(t, w, status)
 	})
 	fake.handle("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()

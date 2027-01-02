@@ -44,16 +44,15 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 	switch {
 	case declaration.HandlerKey != "":
 		row.Handler = s.Deps.BoundHandlers[declaration.HandlerKey]
+	case declaration.Recovery != nil:
+		row.Recovery = declaration.Recovery(s)
+		row.Handler = row.Recovery.Handler
 	case declaration.Handler != nil:
 		row.Handler = Of(s).bound(declaration.Handler)
 	}
 	if strings.Contains(row.Pattern, "{session_id}") {
 		row.SessionPath = "session_id"
 	}
-	if declaration.Replay != nil {
-		row.Replay = declaration.Replay(s)
-	}
-	row.RefuseKey = declaration.RefuseKey
 	if authorize := declaration.AuthorizeStoredSuccess; authorize != nil {
 		row.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 			return authorize(s, w, r, stored)
@@ -77,6 +76,9 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 func MountRow(row core.RouteRow) []core.ApiRoute {
 	if !row.HasCases() {
 		row.ProjectOf = core.ProjectPathOf(row.ProjectOf, row.Pattern)
+	}
+	if row.Handler == nil {
+		row.Handler = row.Recovery.Handler
 	}
 	routes := make([]core.ApiRoute, 0, 3)
 	mount := func(version core.ApiVersion, method, pattern string) {

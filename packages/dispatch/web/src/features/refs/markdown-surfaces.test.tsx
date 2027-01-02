@@ -14,14 +14,8 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type {
-  BroadcastSummary,
-  Comment,
-  CommentRead,
-  DisplayTree,
-  IssueReferenceSummary,
-} from "@legion/contracts";
-import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
+import type { Comment, CommentRead, DisplayTree, IssueReferenceSummary } from "@legion/contracts";
+import type { BroadcastSummary, SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover sites below arm the reference card's hover-intent timer under a held clock and name the pointer type, which user-event's `hover` cannot send.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";

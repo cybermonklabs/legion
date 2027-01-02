@@ -51,6 +51,7 @@ func TestEndsAndHandoversKeepTheirOwnMeaning(t *testing.T) {
 	}{
 		"own end":  {strings.Replace(body, `"topics":["notifications.github.>"]`, `"topics":[],"ended":"session"`, 1), listentry.OwnEnd},
 		"move end": {strings.Replace(body, `"future":`, `"ended":"move","left_by":9,"future":`, 1), listentry.MoveEnd},
+		"move end of a session that began on the new path": {strings.Replace(body, `"came_by":7`, `"ended":"move","left_by":9`, 1), listentry.MoveEnd},
 		"handover": {strings.Replace(body, `"topics":["notifications.github.>"]`, `"handover":{"to":"ses_b","since":1798525300000,"of_list":8,"own_end":false}`, 1), listentry.Handover},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -87,6 +88,8 @@ func TestAListEntryRefusesRepeatedHeadersAndMalformedNumbers(t *testing.T) {
 		require.Error(t, err, value)
 	}
 	_, err := listentry.Decode(headers(), []byte(strings.Replace(body, `"came_by":7`, `"came_by":7,"came_by":8`, 1)))
+	require.Error(t, err)
+	_, err = listentry.Decode(headers(), []byte(strings.Replace(body, `"came_by":7`, `"came_by":7,"ended":"move","left_by":7`, 1)))
 	require.Error(t, err)
 }
 

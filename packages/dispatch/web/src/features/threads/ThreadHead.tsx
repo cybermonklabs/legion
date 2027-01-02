@@ -1,8 +1,7 @@
+import type { InboxThreadType, MyReplyRow, OpenAskOwner } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext } from "react";
-
 import { issueQuery } from "../../api/queries";
-import type { InboxThreadType, MyReplyRow, OpenAskOwner } from "../../api/types";
 import { issuePriority, type PriorityView } from "../../components/list/issue-priority";
 import { usePaintMark } from "../../components/list/paint-mark";
 import { askUrgency } from "../../components/list/urgency-words";

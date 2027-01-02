@@ -143,4 +143,10 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 			t.Fatalf("the drop lines naming %s's own envelope = %v, want none", stored, lines)
 		}
 	})
+
+	t.Run("a missing event alongside a failed close read", requireMissingEventKeepsCloseReadFailure)
+	t.Run("a missing stop notification retries after another failure", func(t *testing.T) {
+		proof := newLiveProofThrough(t, workflowConfig(t, r.cfg.NatsURLs[0]), r.js, true)
+		requireMissingStopWarning(t, newBusRigOn(proof))
+	})
 }

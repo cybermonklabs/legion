@@ -7,7 +7,7 @@ import type {
   IssueCoverage,
   IssueDecisions,
   IssueDetails,
-} from "../../../api/types";
+} from "@legion/contracts";
 import { KEY } from "../../decision-card/decision-fixture";
 import {
   askRef,

@@ -25,16 +25,22 @@ const (
 	// StoresHashAnnotation is the annotation of the pod template of the Job that makes stores which holds
 	// StoresJob.Hash. A pod template cannot change in place, so a Job that shows a hash has run with it.
 	StoresHashAnnotation = "envoy-infra.sjawhar.dev/stores-hash"
+	// ChartValuesAnnotation is the annotation of the hub's StatefulSet, and not of its pod template, which
+	// holds Request.ChartValues of the deploy that last wrote it. So it changes with all that the component
+	// tells the chart, and restarts no server.
+	ChartValuesAnnotation = "envoy-infra.sjawhar.dev/chart-values"
 )
 
 // Request is what a deploy says of its hub. Accounts is natslayout.DeclaredGraphDigestOf of the file that
 // this deploy gives the hub, or NoAccounts, and FileConfigMap the name of the ConfigMap that holds it.
+// ChartValues is the hash of all that this deploy gives the hub's chart, empty only beside NoAccounts.
 // RollPartition is the partition at which the stack's setting
 // holds the roll of the StatefulSet, 0 where it holds none. Stores is nil where no Job makes stores.
 type Request struct {
 	Hub
 	Accounts      string
 	FileConfigMap string
+	ChartValues   string
 	RollPartition int
 	Job           Job
 	Stores        *StoresJob
@@ -60,8 +66,8 @@ func (p Passed) sees(hub *appsv1.StatefulSet) bool {
 }
 
 var (
-	accountsForm = regexp.MustCompile(`^(?:[0-9a-f]{64}|` + NoAccounts + `)$`)
-	imageForm    = regexp.MustCompile(`^[^\s@]+@sha256:[0-9a-f]{64}$`)
+	digestForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	imageForm  = regexp.MustCompile(`^[^\s@]+@sha256:[0-9a-f]{64}$`)
 )
 
 // AccountsOf is Request.Accounts for a hub whose file is authConf. A file with a login level alone declares
@@ -87,8 +93,9 @@ func (r Request) Refusals() (refusals []Refusal) {
 		wrong bool
 		Refusal
 	}{
-		{!accountsForm.MatchString(r.Accounts), Refusal{"accounts", "", "it is the digest that declaredGraphDigest gives of the hub's file, or " + NoAccounts + " for a hub without accounts"}},
+		{!digestForm.MatchString(r.Accounts) && r.Accounts != NoAccounts, Refusal{"accounts", "", "it is the digest that declaredGraphDigest gives of the hub's file, or " + NoAccounts + " for a hub without accounts"}},
 		{r.FileConfigMap == "", Refusal{"fileConfigMapName", "", "it is the output fileConfigMapName of the hub, and is not empty"}},
+		{!digestForm.MatchString(r.ChartValues) && (r.ChartValues != "" || digestForm.MatchString(r.Accounts)), Refusal{"chartValuesHash", "", "it is the output chartValuesHash of the hub, 64 lowercase hex digits, and is empty only for a hub without accounts"}},
 		{r.RollPartition < 0, Refusal{"rollPartition", "", "it is 0 or more"}},
 		{!imageForm.MatchString(r.Job.Image), Refusal{"compareJob", "image", "its image is pinned by digest, as <name>@sha256:<64 lowercase hex digits>"}},
 		{r.Stores != nil && r.Stores.Hash == "", Refusal{"storesJob", "hash", "its hash is empty, and it changes with all that the Job is told to make"}},
@@ -113,7 +120,8 @@ type gate struct {
 // beside an error. say gets each line that is for the person who deploys.
 //
 // It fails, and takes the proof away, where the StatefulSet's pod template names another file than
-// r.FileConfigMap: a deploy that did not end can have written it, and Pulumi's record does not show that.
+// r.FileConfigMap, or its annotation shows other values than r.ChartValues: a deploy that did not end can
+// have written it, and Pulumi's record does not show that.
 //
 // It compares, by a Job, where natsproof.LayoutKey is missing or is not r.Accounts, where the StatefulSet
 // is not the one of last, where the proof is not the one of last, and where the Job that makes stores is
@@ -144,7 +152,7 @@ func Gate(ctx context.Context, kubeconfig string, r Request, last Passed, now cl
 	}
 	g := gate{request: r, client: client, proofs: proofs{client.CoreV1().ConfigMaps(r.Namespace)}, clock: now, say: say}
 	passed, err := g.ask(ctx, last)
-	if errors.Is(err, errAnotherFile) {
+	if errors.Is(err, errNotAsGiven) {
 		return Passed{}, errors.Join(err, withdraw(ctx, g.proofs))
 	}
 	return passed, err

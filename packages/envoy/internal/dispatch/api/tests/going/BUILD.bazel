@@ -8,7 +8,6 @@ go_test(
     size = "medium",  # keep
     # keep
     srcs = [
-        "export_test.go",
         "going_agent_socket_proof_test.go",
         "going_agent_test.go",
         "going_answer_test.go",
@@ -33,7 +32,6 @@ go_test(
         "going_command_undo_deploys_test.go",
         "going_credentials_test.go",
         "going_definitions_test.go",
-        "going_field_registry_test.go",
         "going_grant_owner_rules_test.go",
         "going_grant_projects_test.go",
         "going_grant_test.go",
@@ -109,6 +107,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/going",
@@ -116,7 +115,6 @@ go_test(
         "//packages/envoy/going/goingtest",
         "//packages/envoy/going/question",
         "//packages/envoy/httpoutage",
-        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -155,8 +153,10 @@ go_test(
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+        "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/searchorigin",
+        "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",

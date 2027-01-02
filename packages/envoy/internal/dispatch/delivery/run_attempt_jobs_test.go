@@ -45,6 +45,17 @@ func attemptJobs(attempt int) []DeliveryRunJob {
 	}
 }
 
+// listedAfterEndNaming is a whole listing of a run's jobs read after the run ended whose every job
+// names attempt, as GitHub lists them, so it proves and verifies that attempt's final jobs. A nil
+// attempt is a listing whose jobs name none.
+func listedAfterEndNaming(attempt *int) JobsListing {
+	named := 0
+	if attempt != nil {
+		named = *attempt
+	}
+	return listedAfterEnd(attempt, true).withJobAttempts([]FetchedJob{{RunAttempt: named}})
+}
+
 type attemptGitHub struct {
 	*fakeGitHub
 	attempt  atomic.Int32
@@ -158,7 +169,7 @@ func TestARerunAfterACompletedAttemptIsReadAgain(t *testing.T) {
 	if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
 		t.Fatalf("store attempt 1: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1))); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), listedAfterEndNaming(new(1))); err != nil {
 		t.Fatalf("store attempt 1's jobs: %v", err)
 	}
 	requireJobsProof(t, ctx, pool, new(1), "after attempt 1's complete listing")
@@ -178,6 +189,42 @@ func TestARerunAfterACompletedAttemptIsReadAgain(t *testing.T) {
 	requireJobsProof(t, ctx, pool, new(2), "after the pass")
 }
 
+func TestAFinalListingWhoseJobAttemptsWereNotReadDoesNotVerifyTheAttempt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		listing  JobsListing
+		verified bool
+	}{
+		{name: "attempts not read", listing: ListedAfterEnd(new(1)), verified: false},
+		{name: "jobs name the attempt", listing: listedAfterEndNaming(new(1)), verified: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedDeliverySettings(t, ctx, pool)
+			if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
+				t.Fatalf("store attempt 1: %v", err)
+			}
+			if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), tc.listing); err != nil {
+				t.Fatalf("store attempt 1's jobs: %v", err)
+			}
+			var final *int
+			var verified *bool
+			if err := pool.QueryRow(ctx, `select jobs_final_attempt, jobs_final_attempt_verified from delivery_runs where repo = 'acme/widgets' and run_id = $1`,
+				attemptRunID).Scan(&final, &verified); err != nil {
+				t.Fatalf("read the final jobs proof of run %d: %v", attemptRunID, err)
+			}
+			if final == nil || *final != 1 {
+				t.Fatalf("jobs_final_attempt %s; want 1", describeAttempt(final))
+			}
+			if got := verified != nil && *verified; got != tc.verified {
+				t.Fatalf("jobs_final_attempt_verified %t; want %t", got, tc.verified)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *testing.T) {
 	t.Parallel()
@@ -189,7 +236,7 @@ func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *tes
 	if err := UpsertRun(ctx, pool, attemptRun(2, false)); err != nil {
 		t.Fatalf("store attempt 2's start: %v", err)
 	}
-	err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1)))
+	err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), listedAfterEndNaming(new(1)))
 	if !errors.Is(err, ErrRunAttemptMoved) {
 		t.Fatalf("attempt 1's late jobs write answered %v; want ErrRunAttemptMoved", err)
 	}
@@ -263,7 +310,7 @@ func TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain(t *testing.T) {
 	if err := UpsertRun(ctx, pool, attemptRun(2, true)); err != nil {
 		t.Fatalf("store attempt 2: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(2), attemptJobs(2), ListedAfterEnd(new(2))); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(2), attemptJobs(2), listedAfterEndNaming(new(2))); err != nil {
 		t.Fatalf("store attempt 2's jobs: %v", err)
 	}
 	requireJobsProof(t, ctx, pool, new(2), "after attempt 2's complete listing")
@@ -418,4 +465,239 @@ func TestJobsListedWhileARerunRunsAreOfTheStoredAttempt(t *testing.T) {
 	if !complete || attempt == nil || *attempt != 2 {
 		t.Fatalf("run 500's jobs_complete %t, jobs_complete_attempt %s; want true and 2", complete, describeAttempt(attempt))
 	}
+}
+
+// A pull-request-checks delivery that found its run completed and could not list the run's jobs
+// still owes them. A repeat of it that GitHub answers with the run unfinished (a lagging answer)
+// records nothing that excuses that debt, so the repeat after GitHub answers again reads and
+// stores the jobs. Once they are stored, a further repeat reads nothing.
+func TestADeliveryThatOwesJobsStillOwesThemAfterARepeatFoundTheRunUnfinished(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	const runID = 952
+	var ended, listable atomic.Bool
+	var runReads, jobsReads atomic.Int32
+	ended.Store(true)
+	fake := newFakeGitHub(t)
+	fake.handle(fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d", runID), func(w http.ResponseWriter, _ *http.Request) {
+		runReads.Add(1)
+		run := map[string]any{
+			"id": runID, "run_attempt": 1, "path": ".github/workflows/pr-checks.yml", "event": "push", "head_branch": "topic",
+			"head_sha": fmt.Sprintf("%040x", runID), "status": "in_progress",
+			"html_url":   fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", runID),
+			"created_at": "2026-12-01T01:00:00Z", "run_started_at": "2026-12-01T01:00:00Z", "updated_at": "2026-12-01T01:10:00Z",
+		}
+		if ended.Load() {
+			run["status"], run["conclusion"] = "completed", "success"
+		}
+		mustEncode(t, w, run)
+	})
+	fake.handle(fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d/jobs", runID), func(w http.ResponseWriter, _ *http.Request) {
+		jobsReads.Add(1)
+		if !listable.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []map[string]any{{
+			"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success", "run_attempt": 1,
+			"started_at": "2026-12-01T01:01:00Z", "completed_at": "2026-12-01T01:10:00Z",
+		}}})
+	})
+	client := fake.newTestClient()
+	delivery := withDeliveryID(ctx, "late-in-progress")
+	payload := map[string]string{"kind": "workflow", "action": "in_progress", "run_id": fmt.Sprint(runID), "run_attempt": "1"}
+	handle := func() error {
+		_, err := storeWorkflowDelivery(delivery, fakeIntakeClock(), pool, client, settings, DeliveryRunKindPRChecks, payload)
+		return err
+	}
+
+	if err := handle(); err == nil || jobsReads.Load() == 0 {
+		t.Fatalf("the first handling answered %v after %d jobs reads; want the failed jobs read's error", err, jobsReads.Load())
+	}
+	ended.Store(false)
+	if err := handle(); err != nil {
+		t.Fatalf("the repeat that GitHub answered with the run unfinished: %v", err)
+	}
+	if effects := appliedEffects(t, ctx, pool, "late-in-progress"); effects[effectRunJobs] != 0 {
+		t.Fatalf("after the repeat that found the run unfinished the delivery holds %v; want no %s, since it still owes the jobs", effects, effectRunJobs)
+	}
+	ended.Store(true)
+	listable.Store(true)
+	before := jobsReads.Load()
+	if err := handle(); err != nil {
+		t.Fatalf("the repeat after GitHub recovered: %v", err)
+	}
+	if got := jobsReads.Load() - before; got != 1 {
+		t.Fatalf("the repeat after GitHub recovered read the jobs %d times; want 1", got)
+	}
+	if jobs, err := ListRunJobs(ctx, pool, "acme/widgets", runID); err != nil || len(jobs) != 1 {
+		t.Fatalf("run %d's stored jobs = %+v, %v; want the one listed", runID, jobs, err)
+	}
+	runs, listings := runReads.Load(), jobsReads.Load()
+	if err := handle(); err != nil {
+		t.Fatalf("the repeat after the jobs were stored: %v", err)
+	}
+	if runReads.Load() != runs || jobsReads.Load() != listings {
+		t.Fatalf("the repeat after the jobs were stored read the run %d and the jobs %d more times; want none",
+			runReads.Load()-runs, jobsReads.Load()-listings)
+	}
+}
+
+// A replay reads and stores jobs whose completion event was lost. Once the requested attempt has
+// terminal jobs, its in-progress and completed deliveries can replay without requesting GitHub.
+func TestARepeatedDeployDeliveryWritesTheJobsALostCompletionNeverWrote(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	ids := [2]int{953, 954}
+	const lost, final = 0, 1
+	var ended atomic.Bool
+	var runReads, jobsReads [2]atomic.Int32
+	which := func(r *http.Request) int {
+		if r.PathValue("run_id") == fmt.Sprint(ids[final]) {
+			return final
+		}
+		return lost
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
+		i := which(r)
+		runReads[i].Add(1)
+		run := map[string]any{
+			"id": ids[i], "run_attempt": 1, "path": ".github/workflows/deploy.yml", "event": "push", "head_branch": "main",
+			"head_sha": fmt.Sprintf("%040x", ids[i]), "status": "in_progress",
+			"html_url":   fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", ids[i]),
+			"created_at": "2026-12-01T01:00:00Z", "run_started_at": "2026-12-01T01:00:00Z", "updated_at": "2026-12-01T01:10:00Z",
+		}
+		if ended.Load() {
+			run["status"], run["conclusion"] = "completed", "success"
+		}
+		mustEncode(t, w, run)
+	})
+	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}/jobs", func(w http.ResponseWriter, r *http.Request) {
+		jobsReads[which(r)].Add(1)
+		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []map[string]any{{
+			"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success", "run_attempt": 1,
+			"started_at": "2026-12-01T01:01:00Z", "completed_at": "2026-12-01T01:10:00Z",
+		}}})
+	})
+	client := fake.newTestClient()
+	handle := func(guid string, i int, action string) {
+		t.Helper()
+		payload := map[string]string{"kind": "workflow", "action": action, "run_id": fmt.Sprint(ids[i]), "run_attempt": "1"}
+		if _, err := storeWorkflowDelivery(withDeliveryID(ctx, guid), fakeIntakeClock(), pool, client, settings, DeliveryRunKindDeploy, payload); err != nil {
+			t.Fatalf("handle %s of run %d: %v", guid, ids[i], err)
+		}
+	}
+	requests := func() [4]int32 {
+		return [4]int32{runReads[lost].Load(), jobsReads[lost].Load(), runReads[final].Load(), jobsReads[final].Load()}
+	}
+
+	handle("lost-in-progress", lost, "in_progress")
+	handle("final-in-progress", final, "in_progress")
+	ended.Store(true)
+	handle("final-completed", final, "completed")
+	if jobs, err := ListRunJobs(ctx, pool, "acme/widgets", int64(ids[final])); err != nil || len(jobs) != 1 {
+		t.Fatalf("control: run %d's completed delivery stored jobs %+v, %v; want the one listed", ids[final], jobs, err)
+	}
+	if jobs, err := ListRunJobs(ctx, pool, "acme/widgets", int64(ids[lost])); err != nil || len(jobs) != 0 {
+		t.Fatalf("control: run %d, whose completed delivery was lost, holds jobs %+v, %v; want none before the repeat", ids[lost], jobs, err)
+	}
+
+	before := requests()
+	handle("final-in-progress", final, "in_progress")
+	if got := requests(); got != before {
+		t.Fatalf("the in-progress replay of final run %d made run and jobs reads %v, want no reads beyond %v",
+			ids[final], got, before)
+	}
+	handle("final-completed", final, "completed")
+	if after := requests(); after != before {
+		t.Fatalf("the completed replay of final run %d made run and jobs reads %v, want no reads beyond %v",
+			ids[final], after, before)
+	}
+
+	handle("lost-in-progress", lost, "in_progress")
+	if got := requests(); got[0]-before[0] != 1 || got[1]-before[1] != 1 {
+		t.Fatalf("the repeat of run %d's in-progress delivery read the run %d and the jobs %d times; want each once",
+			ids[lost], got[0]-before[0], got[1]-before[1])
+	}
+	if jobs, err := ListRunJobs(ctx, pool, "acme/widgets", int64(ids[lost])); err != nil || len(jobs) != 1 {
+		t.Fatalf("after the repeat, run %d holds jobs %+v, %v; want the one listed", ids[lost], jobs, err)
+	}
+	if completedWithConclusion(t, ctx, pool, int64(ids[lost])) {
+		t.Fatalf("control: the replay completed run %d despite its existing in-progress run receipt", ids[lost])
+	}
+	before = requests()
+	handle("lost-in-progress", lost, "in_progress")
+	if after := requests(); after[0]-before[0] != 1 || after[1]-before[1] != 1 {
+		t.Fatalf("the repeat with run %d still stored unfinished made requests %v after %v, want one more run read and one more jobs listing",
+			ids[lost], after, before)
+	}
+	handle("lost-completed", lost, "completed")
+	if !completedWithConclusion(t, ctx, pool, int64(ids[lost])) {
+		t.Fatalf("control: the late completion did not complete run %d", ids[lost])
+	}
+	before = requests()
+	handle("lost-in-progress", lost, "in_progress")
+	if after := requests(); after != before {
+		t.Fatalf("the repeat after completion of run %d made requests %v after %v, want no more reads", ids[lost], after, before)
+	}
+}
+
+// A repeat of a delivery whose jobs receipt stands writes no job, as main's repeat writes none,
+// and records the final jobs proof only where the stored jobs are the repeat's listing, job for
+// job (proveListedJobs). A later writer changed a stored job, so a repeat that lists the
+// delivery's own jobs proves nothing, and one that lists the stored jobs proves them.
+func TestARepeatProvesTheStoredJobsOnlyWhereTheyAreItsListing(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
+		t.Fatalf("store attempt 1: %v", err)
+	}
+	const guid = "repeat-proof"
+	delivered := withDeliveryID(ctx, guid)
+	requireStored := func(when string, final bool, release DeliveryJobConclusion) {
+		t.Helper()
+		proof, err := storedRunJobs(ctx, pool, "acme/widgets", attemptRunID)
+		if err != nil || proof.attempt != 1 || proof.final != final {
+			t.Fatalf("%s: the stored proof is %+v (%v), want attempt 1 with final jobs %t", when, proof, err, final)
+		}
+		stored, err := ListRunJobs(ctx, pool, "acme/widgets", attemptRunID)
+		if err != nil {
+			t.Fatalf("%s: list the stored jobs: %v", when, err)
+		}
+		got := ""
+		for _, job := range stored {
+			if job.Name == "widgets-release / widgets-release" && job.Conclusion != nil {
+				got = string(*job.Conclusion)
+			}
+		}
+		if len(stored) != 2 || got != string(release) {
+			t.Fatalf("%s: %d stored jobs, the release job concluded %q, want 2 and %q", when, len(stored), got, release)
+		}
+	}
+	if err := UpsertRunJobs(delivered, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), listedAfterEndNaming(new(1))); err != nil {
+		t.Fatalf("store the delivery's final listing: %v", err)
+	}
+	if effects := appliedEffects(t, ctx, pool, guid); effects[effectRunJobs] != 1 {
+		t.Fatalf("control: after its final listing the delivery holds %v, want its jobs receipt", effects)
+	}
+	requireStored("control: after the delivery's final listing", true, DeliveryJobConclusionFailure)
+
+	changed := attemptJobs(1)
+	changed[1].Conclusion = new(DeliveryJobConclusionSuccess)
+	writeRunJobsAsTheOlderRelease(t, ctx, pool, changed, true)
+	requireStored("control: after a later writer changed the release job", false, DeliveryJobConclusionSuccess)
+
+	if err := UpsertRunJobs(delivered, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), listedAfterEndNaming(new(1))); err != nil {
+		t.Fatalf("repeat with the delivery's own listing: %v", err)
+	}
+	requireStored("after a repeat whose listing is not the stored jobs", false, DeliveryJobConclusionSuccess)
+
+	if err := UpsertRunJobs(delivered, pool, "acme/widgets", attemptRunID, new(1), changed, listedAfterEndNaming(new(1))); err != nil {
+		t.Fatalf("repeat with the stored jobs' listing: %v", err)
+	}
+	requireStored("control: after a repeat whose listing is the stored jobs", true, DeliveryJobConclusionSuccess)
 }

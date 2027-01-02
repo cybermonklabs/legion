@@ -67,8 +67,7 @@ func (c *SettingsCache) reload(ctx context.Context) bool {
 	settings, err := GetSettings(ctx, c.pool)
 	switch {
 	case errors.Is(err, ErrNoSettings):
-		// No row (never saved, deleted, or a test restore to a snapshot without one): hold none,
-		// not the settings read before.
+		// No row: hold none, not the settings read before.
 		c.current.Store(nil)
 		c.readOnce.Do(func() { close(c.read) })
 		return true

@@ -26,7 +26,20 @@ func TestTaskTextBindingKeepsTheReviewInputs(t *testing.T) {
 	t.Parallel()
 	c := taskTextOf("reviewer")
 	c.snapshot.Plan = &dispatch.WorkflowPlan{ID: "selected-review-plan", Version: new(4)}
-	c.launch.Issue, c.launch.Attempt, c.launch.Launch = custodyTestIssue, custodyTestAttempt, 1
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, c.launch.Task, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	c.launch, err = st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: c.launch.Task, Attempt: custodyTestAttempt, Launch: 1},
+		take.TeamRun, mustClaimToken(t, custodyTestIssue, claim.RoleReviewer))
+	if err != nil {
+		t.Fatal(err)
+	}
 	c.confirmed.ReviewComparison = &report.ReviewComparison{Repository: "acme/widgets", RepositoryID: 100,
 		PullRequest: 17, Base: c.confirmed.ReviewBase, Head: c.confirmed.Placement.Revision,
 		State: report.ReviewComparisonProved, MergeBase: c.confirmed.ReviewBase}
@@ -39,8 +52,8 @@ func TestTaskTextBindingKeepsTheReviewInputs(t *testing.T) {
 	}
 	binding := report.Binding{TeamRun: c.launch.TeamRun, BindingID: c.launch.BindingID, ReadinessRevision: 6,
 		Repository: c.confirmed.Placement.Repository, Revision: c.confirmed.Placement.Revision, PullRequest: 17}
-	w := &workflowRuntime{}
-	if _, err := w.bindTaskText(t.Context(), client, c.launch, binding, c.snapshot, c.confirmed, text); err != nil {
+	w := &workflowRuntime{bootStore: st}
+	if _, err := w.bindTaskText(ctx, client, c.launch, binding, c.snapshot, c.confirmed, text); err != nil {
 		t.Fatalf("bind the reviewer's text: %v", err)
 	}
 	if len(client.saved) != 1 || !strings.Contains(client.saved[0].Text, c.confirmed.ReviewBase) {
@@ -194,39 +207,26 @@ func TestARefusedLaunchOfARoleByCommandSavesItsTextAtAPacedRead(t *testing.T) {
 
 func TestTaskCustodyRefusalsNameTheLaunchAndDispatchMessageOnce(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"start task", "waiting notice"} {
-		t.Run(path, func(t *testing.T) {
-			logged := &syncBuffer{}
-			log := slog.New(slog.NewJSONHandler(logged, nil))
-			refused := &dispatch.Error{Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN", Message: "the launch belongs to another session"}
-			authority := &startTaskAuthority{err: refused}
-			row := startTaskLaunchRow(mustClaimToken(t, startTaskIssue, claim.RoleImplementer), startTaskSession, startTaskGeneration)
-			var run func()
-			if path == "start task" {
-				rig := newStartTaskRig(t, workingClaim(), true, startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, authority)
-				rig.runs.log = log
-				run = func() { rig.ask(t, startTaskGeneration, startTaskSession) }
-			} else {
-				rig := newTaskNoticeRig(t, givesWork, []store.SavedTaskLaunch{row})
-				rig.authority.err = refused
-				rig.notices.log = log
-				run = func() {
-					rig.at = rig.at.Add(taskNoticeLongest)
-					rig.pass()
-				}
-			}
-			run()
-			run()
-			text := logged.String()
-			if strings.Count(text, refused.Message) != 1 || !strings.Contains(text, startTaskIssue) ||
-				!strings.Contains(text, startTaskAttempt) || !strings.Contains(text, `"launch":1`) {
-				t.Fatalf("the refusal was not logged once with its launch and message: %s", text)
-			}
-			refused.Message = "the selected plan has changed"
-			run()
-			if strings.Count(logged.String(), refused.Message) != 1 {
-				t.Fatalf("a different refusal was suppressed: %s", logged.String())
-			}
-		})
+	logged := &syncBuffer{}
+	refused := &dispatch.Error{Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN", Message: "the launch belongs to another session"}
+	row := startTaskLaunchRow(mustClaimToken(t, startTaskIssue, claim.RoleImplementer), startTaskSession, startTaskGeneration)
+	rig := newTaskNoticeRig(t, givesWork, []store.SavedTaskLaunch{row})
+	rig.authority.err = refused
+	rig.notices.log = slog.New(slog.NewJSONHandler(logged, nil))
+	run := func() {
+		rig.at = rig.at.Add(taskNoticeRetry)
+		rig.pass()
+	}
+	run()
+	run()
+	text := logged.String()
+	if strings.Count(text, refused.Message) != 1 || !strings.Contains(text, startTaskIssue) ||
+		!strings.Contains(text, startTaskAttempt) || !strings.Contains(text, `"launch":1`) {
+		t.Fatalf("the refusal was not logged once with its launch and message: %s", text)
+	}
+	refused.Message = "the selected plan has changed"
+	run()
+	if strings.Count(logged.String(), refused.Message) != 1 {
+		t.Fatalf("a different refusal was suppressed: %s", logged.String())
 	}
 }

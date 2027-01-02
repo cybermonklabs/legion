@@ -502,6 +502,16 @@ func rowSecurityRows(t *testing.T, database *Store, tables []string, shown func(
 
 func rowSecurityStoredProtection(t *testing.T, database *Store, table string) (all, added []string) {
 	t.Helper()
+	all, added, want := protectionStoredNow(t, database, table)
+	if len(all) != len(want) {
+		t.Fatalf("%s holds the protection columns %v, want %v", table, all, want)
+	}
+	return all, added
+}
+
+// protectionStoredNow also answers for a schema that a later migration gives more of the wanted columns.
+func protectionStoredNow(t *testing.T, database *Store, table string) (all, added, want []string) {
+	t.Helper()
 	metadata := rowSecurityMetadataOf(t, table)
 	entry := RowSecurityClasses[table]
 	names := slices.Clone(metadata.CopyColumns)
@@ -530,8 +540,5 @@ func rowSecurityStoredProtection(t *testing.T, database *Store, table string) (a
 	}); err != nil {
 		t.Fatalf("read the protection columns of %s: %v", table, err)
 	}
-	if len(all) != len(names) {
-		t.Fatalf("%s holds the protection columns %v, want %v", table, all, names)
-	}
-	return all, added
+	return all, added, names
 }

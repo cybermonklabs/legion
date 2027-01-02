@@ -64,6 +64,7 @@ type KnownSession struct {
 	ProofHash              string                   `json:"proof_hash,omitempty"`
 	PendingMove            *pendingRegistrationMove `json:"pending_registration_move,omitempty"`
 	Expiry                 *KnownExpiry             `json:"expiry,omitempty"`
+	Returned               *KnownReturn             `json:"returned,omitempty"`
 }
 
 type KnownScope struct {
@@ -600,8 +601,9 @@ func (s *KnownSessions) Lookup(sessionID string) (KnownSession, bool, error) {
 // KnownLook is one look at whether the store's copy can be served. A request that reads several sessions
 // takes one, so that each of them gets the same answer also where the copy turns under the request.
 type KnownLook struct {
-	store *KnownSessions
-	err   error
+	store  *KnownSessions
+	err    error
+	unread []string
 }
 
 // Look looks at the copy. A missing bucket holds no record, which can be served.
@@ -613,6 +615,8 @@ func (s *KnownSessions) Look() KnownLook {
 		}
 	} else if err := watcher.Servable(); err != nil {
 		look.err = fmt.Errorf("%w: %w", ErrKnownSessionsUnavailable, err)
+	} else {
+		look.unread = watcher.Unread()
 	}
 	return look
 }
@@ -630,6 +634,10 @@ func (l KnownLook) Lookup(sessionID string) (KnownSession, bool, error) {
 	row, held := l.store.cached(sessionID)
 	return row.session(), held, nil
 }
+
+// Unread says that the stream's leader lists the session's record and cannot read it, so a row that the copy
+// holds for the session may be older than that record.
+func (l KnownLook) Unread(sessionID string) bool { return slices.Contains(l.unread, sessionID) }
 
 func (s *KnownSessions) cached(sessionID string) (knownRow, bool) {
 	row, _, _, ok := s.cachedAt(sessionID, 0)
@@ -730,7 +738,7 @@ func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admiss
 		if written.Stored {
 			return nil
 		}
-		if attempt == knownKeepAttempts {
+		if attempt == knownRegistrationAttempts {
 			return admission.writtenSince(record.SessionID)
 		}
 	}
@@ -890,7 +898,10 @@ func (s *KnownSessions) writeRecord(ctx context.Context, watcher *kvwatch.Watche
 	return written, nil
 }
 
-const knownKeepAttempts = 3
+const (
+	knownKeepAttempts         = 3
+	knownRegistrationAttempts = 8
+)
 
 func knownBucketGone(ctx context.Context, kv bus.KeyValue) bool {
 	_, err := kv.ReadStreamState(ctx)

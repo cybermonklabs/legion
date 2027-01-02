@@ -4,7 +4,7 @@ package checkins
 
 import (
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/checkins"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func ClockOf(clock.Clock) checkins.Clock { return nil }
+func ClockOf(clock.Clock) core.CheckInClockHook { return core.CheckInClockHook{} }

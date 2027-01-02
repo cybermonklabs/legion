@@ -24,7 +24,7 @@ func lossOf(t *testing.T, project string, before time.Duration, openStart bool) 
 
 func (s *stocked) moveThatLost(change uint64, lost ...native.TransferLoss) native.Transfer {
 	s.t.Helper()
-	move := movedHere(change, s.lastNumber())
+	move := sinceTheDraw(movedHere(change, s.lastNumber()))
 	move.Change.Start.Lost = lost
 	return move
 }

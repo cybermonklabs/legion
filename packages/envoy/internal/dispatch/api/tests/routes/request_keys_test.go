@@ -17,7 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -277,7 +277,7 @@ func TestAKeyBelongsToItsLogin(t *testing.T) {
 	}
 
 	owner, service := "Carol@example.com", "system:serviceaccount:legion:worker"
-	run := &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 97}
+	run := &cipheroauth.Run{Repository: "example-org/example-repo", CheckRun: 97}
 	for name, test := range map[string]struct {
 		actor model.Actor
 		human bool
@@ -665,8 +665,8 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 	if err := testwait.Receive(t, "the old holder's commit result", slow); !errors.Is(err, core.ErrRequestKeyTakenOverForTest) {
 		t.Fatalf("the slow holder's commit = %v, want %v", err, core.ErrRequestKeyTakenOverForTest)
 	}
-	if first := apitest.AwaitResponse(t, answered); first.Code != http.StatusConflict {
-		t.Fatalf("the slow holder's answer: status=%d body=%s, want 409", first.Code, first.Body.String())
+	if first := apitest.AwaitResponse(t, answered); first.Code != http.StatusConflict || first.Header().Get("Retry-After") != "1" {
+		t.Fatalf("the slow holder's answer: status=%d retry-after=%q body=%s, want 409 with Retry-After: 1", first.Code, first.Header().Get("Retry-After"), first.Body.String())
 	}
 	if writes := rig.Writes(t); len(writes) != 1 || writes[0] != 2 {
 		t.Fatalf("the rig's writes = %v, want the takeover's alone", writes)
@@ -1255,7 +1255,7 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			ctx := t.Context()
 			switch route {
 			case "results":
-				_, _, err := api.ServerReadIssueChecksForTest(served, ctx, issue, checkkit.NoCommitNamedForTest, false, nil, nil)
+				_, _, err := api.ServerReadIssueChecksForTest(served, ctx, issue, checkkit.NoCommitNamedForTest, nil)
 				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read recorded text of block") {
 					t.Fatalf("results read returned %v, want the original block-text query error", err)
 				}

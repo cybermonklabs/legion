@@ -359,7 +359,6 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := core.V2Query[artifactCommentsV2Query](r).PageQuery
-	generation := s.ListAnswerGeneration()
 	basis, err := conversationkit.Of(s.Server).ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -367,7 +366,7 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	trees := texttrees.Wanted(r)
 	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
-	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, generation, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
+	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
 		listed, err := conversationkit.Of(s.Server).CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
 		if err != nil {
 			return nil, err
@@ -379,12 +378,12 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.CommentRecovery]) {
 	owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.RefusesDeleted)
 	if !ok {
 		return
 	}
-	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, owner, core.V2Body[core.CommentInput](r))
+	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, owner, core.V2Body[core.CommentInput](r), recovery)
 }
 
 func (s *Server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
@@ -533,7 +532,7 @@ type artifactSubscribersV2Query struct {
 }
 
 func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	position, err := core.V2Query[artifactSubscribersV2Query](r).Position()
+	position, err := core.V2Query[artifactSubscribersV2Query](r).Position(apicode.InvalidQuery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -669,27 +668,27 @@ func (s *Server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
 	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo)
 }
 
-func (s *Server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request) {
+func (s *Server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {
 	key := r.PathValue("key")
-	s.UploadArtifactV2(w, r, core.ArtifactTarget{IssueKey: &key})
+	s.UploadArtifactV2(w, r, core.ArtifactTarget{IssueKey: &key}, recovery)
 }
 
-func (s *Server) uploadProjectArtifactV2(w http.ResponseWriter, r *http.Request) {
+func (s *Server) uploadProjectArtifactV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {
 	key := r.PathValue("key")
 	if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.UploadArtifactV2(w, r, core.ArtifactTarget{Project: key})
+	s.UploadArtifactV2(w, r, core.ArtifactTarget{Project: key}, recovery)
 }
 
-func (s *Server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
+func (s *Server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {
 	session, err := core.RequestSessionID(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.UploadArtifactV2(w, r, core.ArtifactTarget{Session: session})
+	s.UploadArtifactV2(w, r, core.ArtifactTarget{Session: session}, recovery)
 }
 
 var (
@@ -868,7 +867,7 @@ func (s *Server) AnswerArtifactList(w http.ResponseWriter, r *http.Request, list
 	routing.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
 }
 
-func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget) {
+func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget, recovery core.RecoveryHandle[core.UploadRecovery]) {
 	var body documentkit.JsonArtifactUpload
 	if agent, ok := core.V2BodyArm(r).(JsonAgentArtifactUpload); ok {
 		body = agent.upload()
@@ -887,7 +886,7 @@ func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.storeUpload(w, r, input, target, s.answerUploadV2(r))
+	s.storeUpload(w, r, input, target, s.answerUploadV2(r), recovery)
 }
 
 func (s *Server) answerUploadV2(r *http.Request) uploadAnswer {

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type RouteRoster struct {
@@ -60,6 +61,11 @@ func (r RouteRoster) SessionsOf(ids []string) []envoy.Session {
 		}
 	}
 	return sessions
+}
+
+func (r RouteRoster) Lists(sessionID string) bool {
+	_, held := r.entries[sessionID]
+	return held
 }
 
 func (r RouteRoster) state(sessionID string) string {
@@ -258,7 +264,7 @@ func (s *Server) startRouteRosterFetch(now, ahead time.Time) *rosterFetch {
 		ahead:         ahead,
 		answered:      make(chan struct{}),
 	}
-	if s.GoReadWorker(func() { s.fetchRouteRoster(s.Lifetime, fetch, now) }) {
+	if s.GoReadWorker(s.Lifetime, func() { s.fetchRouteRoster(store.WithSystemWork(s.Lifetime), fetch, now) }) {
 		s.Rosters.fetch = fetch
 		return fetch
 	}
@@ -323,9 +329,10 @@ func (s *Server) QueueRouteRoster(b *pgx.Batch) *QueuedRouteRoster {
 	if s.Deps.Envoy == nil {
 		return nil
 	}
-	if s.Deps.TestHooks.skipsStoredRoster() {
-		return &QueuedRouteRoster{}
-	}
+	return s.Deps.TestHooks.aroundRosterQueue(s.queueStoredRoster)(b)
+}
+
+func (s *Server) queueStoredRoster(b *pgx.Batch) *QueuedRouteRoster {
 	built, known := s.Rosters.storedBasis()
 	read := &QueuedRouteRoster{known: built.sent, asked: s.Clock().Now()}
 	b.Queue(RouteRosterQuery, known).QueryRow(func(row pgx.Row) error {
@@ -376,9 +383,10 @@ func (read *QueuedRouteRoster) whole(ctx context.Context, s *Server, awaitStorag
 	}
 	started := time.Now()
 	defer func() { wait += time.Since(started) }()
-	if s.Deps.TestHooks.skipsStoredRoster() {
-		return s.ListRouteRoster(ctx), nil
-	}
+	return s.Deps.TestHooks.aroundStoredRoster(read.stored)(ctx, s, awaitStorage)
+}
+
+func (read *QueuedRouteRoster) stored(ctx context.Context, s *Server, awaitStorage bool) (RouteRoster, error) {
 	if awaitStorage || read.left > 0 {
 		return s.finishRouteRoster(ctx, s.storedRouteRoster, read.roster, read.left, read.now, read.sent)
 	}

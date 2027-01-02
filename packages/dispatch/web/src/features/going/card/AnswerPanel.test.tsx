@@ -399,10 +399,10 @@ test("a supplied table shows a row for each result, with its issues as chips", a
   summaries.mockRestore();
 });
 
-test("an answer that ended citing nothing and drawing no block says it rests on no source", () => {
+test("an answer that ended citing nothing and drawing no block says it names no source", () => {
   draw(answerOf([text("Nothing cites this"), end(0)]));
   expect(screen.getByTestId("going-answer-no-source").textContent).toBe(
-    "This answer rests on no source."
+    "This answer names no source."
   );
 });
 
@@ -424,22 +424,29 @@ test("an answer that says it answers from general knowledge keeps that one line 
   }
 });
 
-test("an ended short answer says in its foot how many items it read and how long it took", () => {
+test("an ended short answer says in its foot how many items it was given, whatever it linked, and how long it took", () => {
+  const given = (count: number | undefined, items: number): ShortGoingEvent => ({
+    data: count === undefined ? { items, words: 4 } : { given: count, items, words: 4 },
+    event: GOING_EVENT_END,
+  });
+  const foot = () => screen.queryByTestId("going-answer-foot")?.textContent;
   draw(
-    { ...answerOf([text("Two are open."), end(6)]), tookMs: 4_200 },
-    {
-      onOpenInPanel: () => undefined,
-    }
+    { ...answerOf([text("Two are open."), given(12, 2)]), tookMs: 4_200 },
+    { onOpenInPanel: () => undefined }
   );
-  expect(screen.getByTestId("going-answer-foot").textContent).toBe(
-    "Short answer · read 6 items · in 4 s"
-  );
+  expect(foot()).toBe("Short answer · read 12 items · in 4 s");
   cleanup();
-  draw(answerOf([text("One is open."), end(1)]));
-  expect(screen.getByTestId("going-answer-foot").textContent).toBe("Short answer · read 1 item");
+  draw(answerOf([text("One is open."), given(1, 0)]));
+  expect(foot()).toBe("Short answer · read 1 item");
+  cleanup();
+  draw({ ...answerOf([text("None is open."), given(0, 0)]), tookMs: 2_000 });
+  expect(foot()).toBe("Short answer · in 2 s");
+  cleanup();
+  draw(answerOf([text("Three are open."), given(undefined, 3)]));
+  expect(foot()).toBe("Short answer");
   cleanup();
   draw(answerOf([text("Two are open.")]), { onStop: () => undefined });
-  expect(screen.queryByTestId("going-answer-foot")).toBeNull();
+  expect(foot()).toBeUndefined();
 });
 
 test("an answer waiting on the model service says until when, and its next text ends the wait", () => {

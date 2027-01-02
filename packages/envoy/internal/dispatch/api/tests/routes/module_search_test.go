@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
-var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
-	"POST /api/v1/search-records/{id}/opened-hits": noObject,
-})
-
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/search-records/{id}/opened-hits": {postCall: noObject},
 	"POST /api/v2/projects/{key}/related-searches": {postCall: noObject},

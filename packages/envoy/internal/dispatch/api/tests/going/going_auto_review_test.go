@@ -392,7 +392,7 @@ func TestAutoReviewNeverChangesAClaimAnotherPersonHolds(t *testing.T) {
 						colleagueTakes(t, w, issue)
 					}
 				}
-				w.Server.AfterGoingObserve.Store(&observe)
+				w.Server.Hooks.SetAfterGoingObserve(observe)
 			} else {
 				colleagueTakes(t, w, issue)
 				took.Store(true)

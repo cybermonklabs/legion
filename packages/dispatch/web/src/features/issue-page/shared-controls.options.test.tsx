@@ -201,7 +201,7 @@ beforeEach(() => {
       entries: [],
       open_questions: [],
     }),
-    getIssueSubscribers: spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    getIssueSubscribers: spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     getReferences: spyOn(api, "getReferences").mockResolvedValue({
       edges: [],
       node: graphNode({ id: "ask-1", kind: "ask" }),

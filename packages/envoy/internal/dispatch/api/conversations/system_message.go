@@ -32,7 +32,7 @@ func (s *Server) PostSystemMessage(ctx context.Context, actor model.Actor, messa
 		if err != nil {
 			return model.Message{}, err
 		}
-		stored, _, err := conversationkit.Of(s.Server).CreateStoredMessage(ctx, message.ID, &issueKey, input, delivery, false, actor)
+		stored, _, err := conversationkit.Of(s.Server).CreateStoredMessage(ctx, message.ID, &issueKey, input, delivery, false, actor, nil)
 		return stored, err
 	})
 	if issuekit.IsUniqueViolation(err) {
