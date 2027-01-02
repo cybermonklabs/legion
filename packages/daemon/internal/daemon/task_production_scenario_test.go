@@ -402,17 +402,14 @@ func (s *productionStory) takeMerger(id, head string, pull int) attestationTask 
 func (s *productionStory) pull(branch, head, base string) int {
 	r := s.r
 	r.t.Helper()
-	var pull struct {
-		Number int   `json:"number"`
-		ID     int64 `json:"id"`
-	}
+	var pull attestationPullObservation
 	title := r.key + " change"
 	r.hub("join", http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"head": branch, "base": "main", "title": title}, http.StatusCreated, &pull)
 	if pull.Number == 0 || pull.ID <= 0 {
 		r.t.Fatalf("the pull of %s has no provider identity: %+v", branch, pull)
 	}
 	attestationProvider(r)
-	recordAttestationPull(r, s.provider, pull.Number, pull.ID, title, branch, head, base)
+	recordAttestationPull(r, s.provider, pull.Number, pull.ID, title, branch, head, base, pull.UpdatedAt)
 	return pull.Number
 }
 
