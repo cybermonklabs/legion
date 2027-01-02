@@ -265,7 +265,7 @@ func TestThePrivateRecordVerdictByListingState(t *testing.T) {
 		{"readable_empty", listedCopy()},
 		{"initially_absent", absent},
 		{"static_empty", static},
-		{"unknown", newPrivateProjects(nil, nil)},
+		{"unknown", unlistedCopy()},
 		{"stale", stale},
 		{"no_listing_object", nil},
 	} {
@@ -647,7 +647,7 @@ func TestAPrivateRecordHidesWhatItsPublicFormHides(t *testing.T) {
 					{"an edge listener", edge.edgeWithholds(payloadSession, message), framePass, true},
 					{"another project private", relayed(listedCopy("PRIV", "PUB")), framePass, true},
 					{"nothing private", relayed(listedCopy()), framePass, false},
-					{"no list read", relayed(newPrivateProjects(nil, logging.New("test"))), row.whileUnread, false},
+					{"no list read", relayed(unlistedCopy()), row.whileUnread, false},
 				} {
 					if reader.verdict.action != reader.want {
 						t.Errorf("%s, on %s: action %d (%q), want %d", reader.name, message.Subject, reader.verdict.action, reader.verdict.reason, reader.want)

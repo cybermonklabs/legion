@@ -277,7 +277,7 @@ func TestOneReadingWithholdsARoleMessageAndGivesItBack(t *testing.T) {
 		change func(*testing.T, *privateProjects)
 	}{
 		{"the registration names PRIV", func(t *testing.T, _ *privateProjects) { put(t, widened) }},
-		{"the list cannot be read", func(_ *testing.T, private *privateProjects) { private.view.Store(nil) }},
+		{"the list cannot be read", func(_ *testing.T, private *privateProjects) { private.unlist() }},
 	} {
 		for changedAt := 1; changedAt <= 4; changedAt++ {
 			t.Run(fmt.Sprintf("%s from read %d on", row.name, changedAt), func(t *testing.T) {

@@ -1223,7 +1223,7 @@ func TestThePrivateTopicRuleOfATokenNamingINFRA(t *testing.T) {
 	if got, err := public.topicRefused(privIntruder, "notifications.dispatch.issue.>"); got || err != nil {
 		t.Errorf("with no private project, topicRefused of a wildcard = %v, %v, want false", got, err)
 	}
-	blind := &privateHold{allowed: []string{"INFRA"}, source: newPrivateProjects(nil, nil)}
+	blind := &privateHold{allowed: []string{"INFRA"}, source: unlistedCopy()}
 	for topic, want := range map[string]error{
 		"notifications.dispatch.issue.INFRA.>": nil,
 		"notifications.team.example-team":      nil,

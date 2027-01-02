@@ -181,7 +181,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 	t.Parallel()
 	known := newPrivateProjects(nil, nil)
 	known.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: known.now(), known: true})
-	blind := newPrivateProjects(nil, nil)
+	blind := unlistedCopy()
 	public := newPrivateProjects(nil, nil)
 	public.view.Store(&privateProjectsView{readAt: public.now(), known: true})
 	rig := newPrivateRig(t)
@@ -455,7 +455,7 @@ func TestRecordedPrivateVisibilityUsesTheStoredProjectionError(t *testing.T) {
 			if row.outer {
 				data = []byte(strings.TrimSuffix(string(data), "}") + `,"x":1,"X":2}`)
 			}
-			relays := &sessionRelays{sessions: rules.sessions, private: newPrivateProjects(nil, nil)}
+			relays := &sessionRelays{sessions: rules.sessions, private: unlistedCopy()}
 			relays.private.now = func() time.Time { return checkedAt }
 			if row.list == visible.ListWhole {
 				relays.private.view.Store(&privateProjectsView{known: true, readAt: relays.private.now()})
@@ -527,7 +527,7 @@ func TestThePrivateRuleCutsWhatItsReaderMayNotSee(t *testing.T) {
 	if verdict := relays.privateWithholds("ses_unrecorded", reply); verdict != frameGivesBack() {
 		t.Errorf("without the session's rights, a reply in a public project: action %d, reason %q, want it given back", verdict.action, verdict.reason)
 	}
-	relays.private = newPrivateProjects(nil, nil)
+	relays.private = unlistedCopy()
 	if verdict := relays.privateWithholds("ses_without", reply); verdict != frameGivesBack() {
 		t.Errorf("without the list, a reply in the session's own project: action %d, reason %q, want it given back", verdict.action, verdict.reason)
 	}

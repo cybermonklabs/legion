@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -90,7 +89,7 @@ func (r rulesBothWays) message(t *testing.T, repositories *edgeRepositories, pro
 	requireRecordedVerdict(t, "the edge rule", &sessionRelays{delivery: delivery, repositories: read}, r.sessionID, msg,
 		edgeFrameVerdict(read, projects, messageScope(r.sessionID, msg)))
 	for name, list := range map[string]*privateProjects{
-		"PUB private": listedCopy("PUB"), "PRIV private": listedCopy("PRIV"), "no project private": listedCopy(), "no list read": newPrivateProjects(nil, logging.New("test")),
+		"PUB private": listedCopy("PUB"), "PRIV private": listedCopy("PRIV"), "no project private": listedCopy(), "no list read": unlistedCopy(),
 	} {
 		relays := &sessionRelays{sessions: r.sessions, private: list}
 		requireRecordedVerdict(t, "the private rule with "+name, relays, r.sessionID, msg, relays.privateWithholds(r.sessionID, msg))
@@ -124,7 +123,7 @@ func TestARecordWaitsForAnAnswerWhereItsDeliveryDoes(t *testing.T) {
 	t.Parallel()
 	const reader, other, unrecorded = "ses_asks", "ses_asks_other", "ses_asks_unrecorded"
 	rules := newRulesBothWays(t, reader)
-	unread, listed := newPrivateProjects(nil, logging.New("test")), listedCopy("PUB")
+	unread, listed := unlistedCopy(), listedCopy("PUB")
 	passes, waits, drops := framePasses(), frameGivesBack(), frameDrops(withheldDispatchProjectUnread)
 	requireBoth := func(t *testing.T, name string, private *privateProjects, sessionID string, msg bus.SessionMessage, want frameVerdict) {
 		t.Helper()
@@ -249,7 +248,7 @@ func TestFactsWithoutTheMessagesAsksWaitOnlyWhileAnAnswerIsMissing(t *testing.T)
 	t.Parallel()
 	const reader, unrecorded = "ses_facts_before", "ses_facts_before_unrecorded"
 	rules := newRulesBothWays(t, reader)
-	unread, listed, public := newPrivateProjects(nil, logging.New("test")), listedCopy("PUB"), listedCopy()
+	unread, listed, public := unlistedCopy(), listedCopy("PUB"), listedCopy()
 	type factsBefore struct {
 		Projects         []string                   `json:"projects,omitempty"`
 		Unread           string                     `json:"unread,omitempty"`
@@ -392,7 +391,7 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 	}{
 		{"unread project facts with a private project outside the rights", listedCopy("PUB"), session,
 			[]byte(`{"topic":"` + own + `","Topic":"` + otherIssue + `"}`), frameDrops(withheldAmbiguousKey)},
-		{"unread project facts without a private list", newPrivateProjects(nil, logging.New("test")), session,
+		{"unread project facts without a private list", unlistedCopy(), session,
 			[]byte(`{"topic":"` + own + `","Topic":"` + otherIssue + `"}`), frameGivesBack()},
 		{"unread project facts without the reader's rights", listedCopy("PUB"), "ses_unknown",
 			[]byte(`{"topic":"` + own + `","Topic":"` + otherIssue + `"}`), frameGivesBack()},
@@ -400,25 +399,25 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 			[]byte(`{"topic":"` + own + `","Topic":"` + otherIssue + `"}`), framePasses()},
 		{"a protecting project in the rights", listedCopy("PRIV"), session, protectedBy(t, direct, `["PRIV"]`), framePasses()},
 		{"a protecting project outside the rights", listedCopy("PUB"), session, protectedBy(t, direct, `["PRIV","PUB"]`), frameDrops(withheldPrivateProject)},
-		{"a protecting project without a private list", newPrivateProjects(nil, logging.New("test")), session, protectedBy(t, direct, `["PUB"]`), frameGivesBack()},
+		{"a protecting project without a private list", unlistedCopy(), session, protectedBy(t, direct, `["PUB"]`), frameGivesBack()},
 		{"an unreadable list of protecting projects with a private project outside the rights", listedCopy("PUB"), session, protectedBy(t, direct, `"PRIV"`), frameDrops(withheldFrameUnread)},
 		{"an unreadable list of protecting projects when every private project is named", listedCopy("PRIV"), session, protectedBy(t, direct, `"PRIV"`), frameDrops(withheldFrameUnread)},
 		{"an unreadable list of protecting projects while no project is private", listedCopy(), session, protectedBy(t, direct, `"PRIV"`), frameDrops(withheldFrameUnread)},
-		{"an unreadable list of protecting projects without a private list", newPrivateProjects(nil, logging.New("test")), session, protectedBy(t, direct, `"PRIV"`), frameDrops(withheldFrameUnread)},
+		{"an unreadable list of protecting projects without a private list", unlistedCopy(), session, protectedBy(t, direct, `"PRIV"`), frameDrops(withheldFrameUnread)},
 		{"the login names the project while no project is private", listedCopy(), session, protectedBy(t, direct, `["login:PRIV"]`), framePasses()},
 		{"the login names another project while no project is private", listedCopy(), session, protectedBy(t, direct, `["login:INFRA"]`), frameDrops(withheldPrivateProject)},
 		{"the login names one of two projects", listedCopy(), session, protectedBy(t, direct, `["login:INFRA,PRIV"]`), framePasses()},
 		{"the login names the project on a listener that reads no private list", nil, session, protectedBy(t, direct, `["login:PRIV"]`), framePasses()},
 		{"the login names another project on a listener that reads no private list", nil, session, protectedBy(t, direct, `["login:INFRA"]`), frameDrops(withheldPrivateProject)},
 		{"a message for no login on a listener that reads no private list", nil, session, protectedBy(t, direct, `["login:"]`), frameDrops(withheldPrivateProject)},
-		{"the login names the project without a private list", newPrivateProjects(nil, logging.New("test")), session, protectedBy(t, direct, `["login:PRIV"]`), framePasses()},
-		{"the login names another project without a private list", newPrivateProjects(nil, logging.New("test")), session, protectedBy(t, direct, `["login:INFRA"]`), frameDrops(withheldPrivateProject)},
+		{"the login names the project without a private list", unlistedCopy(), session, protectedBy(t, direct, `["login:PRIV"]`), framePasses()},
+		{"the login names another project without a private list", unlistedCopy(), session, protectedBy(t, direct, `["login:INFRA"]`), frameDrops(withheldPrivateProject)},
 		{"a message that asks for no login while the login is not known", listedCopy(), "ses_unknown", public, framePasses()},
 		{"a login that is not known", listedCopy(), "ses_unknown", protectedBy(t, public, `["login:PRIV"]`), frameGivesBack()},
 		{"a message for no login while the login is not known", listedCopy(), "ses_unknown", protectedBy(t, public, `["login:"]`), frameDrops(withheldPrivateProject)},
 		{"the login names the project while a project outside the rights protects the message too", listedCopy("PUB"), session, protectedBy(t, direct, `["PUB","login:PRIV"]`), frameDrops(withheldPrivateProject)},
 		{"a login entry in no known form while no project is private", listedCopy(), session, protectedBy(t, direct, `["login:priv"]`), frameDrops(withheldFrameUnread)},
-		{"a reference whose project cannot yet be judged", newPrivateProjects(nil, logging.New("test")), session,
+		{"a reference whose project cannot yet be judged", unlistedCopy(), session,
 			dispatchEventFrame(t, "PRIV", "issue.updated", map[string]any{"blocked_by": []string{"PUB-2"}}, own, ""), frameGivesBack()},
 		{"a reference that can be cut", listedCopy("PUB"), session,
 			dispatchEventFrame(t, "PRIV", "issue.updated", map[string]any{"blocked_by": []string{"PUB-2"}}, own, ""), framePasses()},

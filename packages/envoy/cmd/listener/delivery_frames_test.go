@@ -187,7 +187,7 @@ func TestAnUnreadPrivateListGivesBackOnlyAFrameThatNamesAnotherSession(t *testin
 	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"ALPHA"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
-	relays := &sessionRelays{sessions: rig.deps.sessions, private: newPrivateProjects(nil, nil)}
+	relays := &sessionRelays{sessions: rig.deps.sessions, private: unlistedCopy()}
 	for _, frame := range deliveryFrames() {
 		for holder, want := range map[string]frameAction{payloadSession: framePass, deliveryFrameOther: frameGiveBack} {
 			subject, _, data := frame.frameFor(t, holder)

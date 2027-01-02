@@ -989,7 +989,7 @@ func TestARoleClaimThatWouldDropAPrivateProjectIsRefusedWhileTheKnownSessionBuck
 					{"case: the claim's token leaves out a private project the session holds", listed},
 					{"case: the list of private projects is not known", func() *privateProjects {
 						unread := listed()
-						unread.view.Store(nil)
+						unread.unlist()
 						return unread
 					}},
 				} {

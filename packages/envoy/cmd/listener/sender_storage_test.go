@@ -310,7 +310,7 @@ func TestAnUnknownListOfPrivateProjectsLeavesASenderItsIDAlone(t *testing.T) {
 	ownerToken, _ := mailAuthorizationClaimant(t, rig, "PRIV")
 	rig.makePrivate(t, "PRIV")
 	standIn := followMail(t, rig, tokenCall(t, rig, rig.personToken(reader, "PRIV")), reader)
-	rig.private.view.Store(nil)
+	rig.private.unlist()
 	for path, fields := range map[string]map[string]any{
 		publishRoute: {"topic": mailProjectTopic},
 		sendRoute:    {"target_session": reader},

@@ -10,8 +10,9 @@ body: |-
   Messages of other projects do not wait, unless they quote or mention the project.
   A listener reads the time of the switch from the value of the project's key in the NATS bucket
   `envoy_private_projects`, so one that starts later goes by the same time.
-  After a reconnect to NATS, a listener hands on no project's message before it has read the list of
-  private projects again, and the reconnect starts that read.
+  While a listener's main connection to NATS is down, and from then on until it has read the list of
+  private projects again, it hands on no project's message, and the reconnect starts that read.
+  The same holds from its start until its first read is answered.
 time: 2027-01-02T06:20:00Z
 custom:
   Issue: INFRA-9504

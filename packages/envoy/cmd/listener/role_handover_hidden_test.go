@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -39,7 +38,7 @@ func (rig hiddenHandoverRig) listPrivate() {
 }
 
 func (rig hiddenHandoverRig) loseList() {
-	rig.deps.privateProjects = newPrivateProjects(nil, logging.New("test"))
+	rig.deps.privateProjects = unlistedCopy()
 }
 
 func claimantOf(previous string) string { return previous + "_claimant" }

@@ -677,7 +677,7 @@ The relay judges each outgoing frame against `envoy_private_projects` and the se
 For mail alone, a session registered with a broker token has a known scope only while its project check counts, and `packages/envoy/ARCHITECTURE.md`, "Invariants", says how long that is.
 Without such a check its private messages wait unacknowledged, while messages known to be public continue.
 After a project turns private, its messages also wait for each session whose last check allowed it the project, until a check made at least 10 seconds after the switch (`privateSwitchSettles`).
-After each reconnect of the listener to NATS, its mail waits until the list of private projects is read again.
+The listener's mail waits from its start until its first read of the list of private projects is answered, while its main connection to NATS is down, and after each reconnect until the list is read again.
 A later registration of the session brings that check: where its token still names the project, the messages that waited arrive once, and where it does not, they are dropped.
 A session registered without a broker token has a known empty scope, so its private messages are dropped; one whose scope nothing recorded, such as a session registered without a token while the listener could not read its known-session record, has an unknown one, and they wait.
 Cipher supplies the oldest original Dispatch asking time among all of the token's issued projects, refused ones included; cached answers, heartbeats and role renewals do not advance it.

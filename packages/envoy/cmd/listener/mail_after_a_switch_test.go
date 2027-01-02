@@ -9,6 +9,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -330,6 +332,7 @@ func TestADirectMessageToAnAgentOnTheNewPathGoesByTheTimeOfItsLastList(t *testin
 	if err != nil {
 		t.Fatalf("read the list entry of %s: %v", reader, err)
 	}
+	rig.deps.delivery.recipients.clock = clocktest.New(listed.Time.Add(30 * time.Second))
 	for _, switched := range []struct {
 		when string
 		at   time.Time
@@ -352,8 +355,73 @@ func TestADirectMessageToAnAgentOnTheNewPathGoesByTheTimeOfItsLastList(t *testin
 	}
 }
 
+func TestMailWaitsAfterAStartUntilAReadOfTheListIsAnswered(t *testing.T) {
+	t.Parallel()
+	own := func(r *switchRig) *natsgo.Conn { return r.harness.client.Connection() }
+	for _, row := range []struct {
+		name    string
+		answers func(t *testing.T, r *switchRig) *natsgo.Conn
+		want    frameAction
+	}{
+		{"the list", func(t *testing.T, r *switchRig) *natsgo.Conn {
+			r.switchPrivate(t, "PRIV", r.switched)
+			return own(r)
+		}, frameGiveBack},
+		{"a list without its completion marker", func(t *testing.T, r *switchRig) *natsgo.Conn {
+			if err := r.bucket.Delete(bus.PrivateProjectsSyncedKey); err != nil {
+				t.Fatalf("delete the completion marker: %v", err)
+			}
+			return own(r)
+		}, framePass},
+		{"no bucket", func(t *testing.T, r *switchRig) *natsgo.Conn {
+			if err := r.harness.client.JS().DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+				t.Fatalf("delete %s: %v", bus.PrivateProjectsBucket, err)
+			}
+			return own(r)
+		}, framePass},
+		{"a refused grant", func(t *testing.T, _ *switchRig) *natsgo.Conn {
+			seed, public := testnats.User(t)
+			client, err := bus.Connect([]string{testnats.StartNkeyGranted(t, public, "_INBOX.>").URL}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(client.Close)
+			return client.Connection()
+		}, framePass},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newSwitchRig(t)
+			const id = "ses_mail_start"
+			r.checkedAt(t, id, r.switched.Add(-time.Second), "INFRA", "PRIV")
+			conn := row.answers(t, r)
+			started := newPrivateProjects(func() *natsgo.Conn { return conn }, logging.New("test"))
+			started.now, started.missingIsUnread = r.clock.Now, true
+			r.relays.private = started
+			requireWaits := func(when string) {
+				t.Helper()
+				for _, subject := range []string{privEvent, infraEvent} {
+					r.requireJudged(t, when, id, subject, frameGiveBack)
+				}
+			}
+			requireWaits("before the first read")
+			over, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+			defer cancel()
+			started.refresh(over)
+			if started.lastErr == nil {
+				t.Fatal("control: the read past its deadline was answered")
+			}
+			requireWaits("after a read without an answer")
+			started.refresh(t.Context())
+			r.requireJudged(t, "after an answered read", id, privEvent, row.want)
+			r.requireJudged(t, "after an answered read", id, infraEvent, framePass)
+		})
+	}
+}
+
 // The messages that waited while the listener was cut off come at once when it is connected again. A
 // project can have turned private in the meantime, so the list from before the cut judges none of them.
+// Session mail has a connection of its own, so it can also come while the one that reads the list is down.
 func TestMailWaitsAfterAReconnectUntilTheListOfPrivateProjectsIsReadAgain(t *testing.T) {
 	t.Parallel()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
@@ -387,7 +455,8 @@ func TestMailWaitsAfterAReconnectUntilTheListOfPrivateProjectsIsReadAgain(t *tes
 	if _, err := bucket.Put("PRIV", fmt.Appendf(nil, "%d committed", time.Now().UnixMicro())); err != nil {
 		t.Fatal(err)
 	}
-	everywhere("while the listener is cut off", framePass)
+	testwait.Eventually(t, "the listener to see that it is cut off", func() bool { return !client.Connection().IsConnected() })
+	everywhere("while the listener is cut off", frameGiveBack)
 	proxy.Restore()
 	testwait.Eventually(t, "the listener to be connected again", func() bool {
 		return client.Connection().IsConnected() && client.Connection().Stats().Reconnects > before

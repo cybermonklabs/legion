@@ -116,7 +116,7 @@ func TestTheHandOffHoldOfAStoppedLegionAgent(t *testing.T) {
 		copied.recordRead(projects, "", copied.now())
 		return copied
 	}
-	private, public, blind := listed("PRIV"), listed(), newPrivateProjects(nil, logging.New("test"))
+	private, public, blind := listed("PRIV"), listed(), unlistedCopy()
 	privAgent := legionAgentEntry("ses_priv_agent", "PRIV-7", "architect")
 	byRole := legionagents.Entry{SessionID: "ses_priv_role_agent", RoleToken: privRole}
 	nameless := legionagents.Entry{SessionID: "ses_nameless_agent"}

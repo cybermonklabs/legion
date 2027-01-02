@@ -113,7 +113,7 @@ func TestADeliveryHandOffOnlyRemovesWhatTheDaemonsProjectMayNotSeeOfTheOriginalS
 				handler = jetStreamDeliveryHandler(cfg)
 			}
 			if row.unknownList {
-				private.view.Store(nil)
+				private.unlist()
 			}
 			if row.unknownSender {
 				if err := harness.sessions.Delete(ctx, sender); err != nil {

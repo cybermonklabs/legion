@@ -94,7 +94,7 @@ func TestAPublicRoleClaimCannotRefreshAHiddenClaimant(t *testing.T) {
 				mailAuthorizationClaimant(t, rig, "PRIV")
 				rig.makePrivate(t, "PRIV")
 				if unknown {
-					rig.private.view.Store(nil)
+					rig.private.unlist()
 				}
 				body := fmt.Sprintf(`{"session_id":%q,"role":"authorization-lead"}`, privOwner)
 				for name, call := range rig.services(t) {
@@ -185,7 +185,7 @@ func TestARefusedPrivateRegistrationChecksContinuityBeforeCleanup(t *testing.T) 
 			mailAuthorizationClaimant(t, rig, "PRIV")
 			rig.makePrivate(t, "PRIV")
 			if missing == "private-list" {
-				rig.private.view.Store(nil)
+				rig.private.unlist()
 			} else if missing != "" {
 				bucket := bus.InterestBucket
 				if missing != "interest" {
@@ -405,7 +405,7 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 					topics = []string{privTopic}
 				}
 				if asked.blind {
-					rig.private.view.Store(nil)
+					rig.private.unlist()
 				}
 				rig.deps.registry.RecordRenewalFailures(privOwner, errors.New("a renewal that failed before"), []string{privRole}, nil)
 				recorded, _ := rig.deps.registry.RenewalFailedWithin(privRole, privOwner, time.Hour)
@@ -569,7 +569,7 @@ func TestPublicMailDoesNotReturnAnotherSessionsPrivateSenderMetadata(t *testing.
 					continue
 				}
 				if unknown {
-					rig.private.view.Store(nil)
+					rig.private.unlist()
 				}
 				for name, call := range rig.services(t) {
 					for _, duplicate := range []bool{false, true} {
@@ -630,7 +630,7 @@ func TestAnUnknownReplyQuoteWaitsForTheOriginalProjectCheck(t *testing.T) {
 			}
 			private := listedCopy("PRIV")
 			if row.unknown {
-				private.view.Store(nil)
+				private.unlist()
 			}
 			relays := &sessionRelays{sessions: rig.deps.sessions, private: private}
 			verdict := relays.privateWithholds(privOwner, bus.SessionMessage{Subject: contracts.LegacyAgentSubject(privOwner), Data: data})
@@ -655,7 +655,7 @@ func TestAnOwnPublicRoleClaimOmitsUnjudgedTopicsAfterItLands(t *testing.T) {
 			rig := newPrivateRig(t)
 			mailAuthorizationClaimant(t, rig, "PRIV")
 			rig.makePrivate(t, "PRIV")
-			rig.private.view.Store(nil)
+			rig.private.unlist()
 			claims := sessionAnswer(privOwner, "outside@example.com", rig.caller.JKT())
 			claims.Projects = []string{}
 			rig.broker.Says("authorization-unknown-list-owner", claims)
@@ -1171,7 +1171,7 @@ func TestARegistrationRefusedForAnUnreadEntryOrListCountsThatCause(t *testing.T)
 			register := rig.callShared
 			unread, cause, code := errors.New("the leader of the session entries does not answer"), refusal.RegistryUnavailable, listenerwire.CodeBusUnanswered
 			if row.listGone {
-				rig.private.view.Store(nil)
+				rig.private.unlist()
 				narrower := sessionAnswer(privOwner, "outside@example.com", rig.caller.JKT())
 				narrower.Projects = []string{"PUB"}
 				rig.broker.Says("authorization-narrower", narrower)
@@ -1339,7 +1339,7 @@ func TestACanonicalOwnRoleClaimWithoutAPredecessorPreservesTheKnownStoreOutcome(
 				case "empty":
 					rig.deps.privateProjects = listedCopy()
 				case "unknown":
-					rig.private.view.Store(nil)
+					rig.private.unlist()
 				}
 				mailAuthorizationKnownStore(t, rig, row.store)
 				before := mailAuthorizationState(t, rig, privOwner)
