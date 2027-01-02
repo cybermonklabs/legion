@@ -56,3 +56,6 @@ Push nothing to #22605 before that. 4330ab2c1199 comes to main inside #22164; on
 
 ## Dates of #23335 (architect, 2 January 13:11 UTC)
 Aim: on main by 4 January 02:00 UTC. Last date: 4 January 23:30 UTC (the release is cut at 00:00). INFRA moves to the new daemon on 5 January between 03:00 and 08:00; the pod's disk is lost then.
+
+## #23335 and the merge bot (architect, 2 January 13:33 UTC, plan version 30)
+The merge bot takes over from the train on 3 January at the earliest and does not read the train's holds. Once #23335 is approved and has main as its base, and production does not serve /work, /held-tasks and /admission-block yet: make it a draft. When production serves them: mark it ready (this starts ci again) and send the READY.
