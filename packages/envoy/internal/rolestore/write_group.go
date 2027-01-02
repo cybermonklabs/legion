@@ -65,8 +65,9 @@ type GroupChange struct {
 // has, if that is higher. They write nothing if the clock of the caller and that of the store differ by more than ten seconds, if the
 // first store gives no answer, if a store could lose a record by its settings, if a server lists a record that it
 // does not return, or if a later release wrote one. They need the rights to ask STREAM.INFO and STREAM.MSG.GET of
-// both streams and to publish the key in both. After any other error the record may be written, and the same call
-// can be made again. That the first store still waits for its first records
+// both streams and to publish the key in both. They also answer an error where the first store took the record and
+// another writer was first in the second one with a record that is not the same: theirs does not count then. After
+// that error and any other one the record may be written, and the same call can be made again. That the first store still waits for its first records
 // (topology.RoleGroupKeysMetadataKey) stops none of them.
 func CreateGroup(ctx context.Context, conn *nats.Conn, key string, record roles.Group) (GroupWrite, error) {
 	return groupWriter{conn, time.Now}.create(ctx, key, record)
@@ -289,9 +290,34 @@ func (w groupWriter) write(ctx context.Context, state groupState, record roles.G
 	case second.silent:
 		written.Copy, written.CopyError = CopyBehind, second.why
 	default:
-		if written.CopyError = state.put(ctx, 1, text); written.CopyError != nil {
-			written.Copy = CopyBehind
+		err := state.put(ctx, 1, text)
+		if errors.Is(err, errOtherWriter) {
+			return w.overtaken(ctx, state.key, written, err)
 		}
+		if err != nil {
+			written.Copy, written.CopyError = CopyBehind, err
+		}
+	}
+	return written, nil
+}
+
+// overtaken reads again what counts, after the first store took a record and another writer was first in the second
+// one. A minute pass of a role service brings the same record there. A move brings another one, and then the record
+// that the first store took does not count.
+func (w groupWriter) overtaken(ctx context.Context, key string, written GroupWrite, cause error) (GroupWrite, error) {
+	state, err := w.look(ctx, key)
+	if err != nil {
+		return GroupWrite{}, fmt.Errorf("bucket %s took number %d, %v, and nobody can say which of the two records counts: %w", groupBuckets[0], written.Record.Number, cause, err)
+	}
+	if counts := state.counts.Group; !counts.Equal(written.Record) {
+		now := "no record counts now"
+		if counts.Side != "" {
+			now = fmt.Sprintf("number %d counts now", counts.Number)
+		}
+		return GroupWrite{}, fmt.Errorf("bucket %s took number %d, but %v, and %s", groupBuckets[0], written.Record.Number, cause, now)
+	}
+	if !state.counts.Whole {
+		written.Copy, written.CopyError = CopyBehind, cause
 	}
 	return written, nil
 }
