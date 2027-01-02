@@ -174,9 +174,12 @@ So each case of a role also reads the role service's own count, `envoy_role_serv
 
   nothing in the stream before the claim; after it, one copy for `dintents-a` within 60 seconds, since Dispatch tries an event of the feed again every 30 seconds while the project has no running controller
 
-Dispatch reaches sessions through NATS alone, and a message that it sends to one lies in the mailbox of that session.
-Each of the four cases below fails where a message of Dispatch's to a session lies on `notifications.agent.`, the subject of the listener's send route.
-Only the last sends to a role, so the role service runs for it alone.
+- `role-takes-one-mode` — `dintents-aside`, which takes only the mode `aside`, holds `dintents-aside-role`; the person sends the role a message in the mode `aside`, and one in the mode `steer`
+
+  one copy of the first for `dintents-aside`; the second reads `failed` with the name of the holder, which Dispatch read from the role service, and the stream holds none
+
+Dispatch reaches sessions through NATS alone, and a message that it sends to one lies under `notifications.dispatch.` in the stream.
+Each of the three cases below fails where a message of Dispatch's to a session lies on `notifications.agent.`, the subject of the listener's send route.
 
 - `running-session` — `dintents-running` follows an issue; the person sends it a direct message, mentions it on `DIN-1`, and comments on the issue that it follows
 
@@ -191,10 +194,6 @@ Only the last sends to a role, so the role service runs for it alone.
   one copy for `dintents-member`, none for `dintents-outside`
 
   The driver issues both tokens itself and serves the listener the route that says what a token holds ([`lib/scoped-sessions.ts`](../lib/scoped-sessions.ts)), since the run's broker has no sign-in for a person
-
-- `role-takes-one-mode` — `dintents-aside`, which takes only the mode `aside`, holds `dintents-aside-role`; the person sends the role a message in the mode `aside`, and one in the mode `steer`
-
-  one copy of the first for `dintents-aside`; the second reads `failed` with the name of the holder, which Dispatch read from the role service, and the stream holds none
 
 A case that expects a copy waits up to 30 s for it and 4 s more, in which a second copy of the same write would show;
 one that expects none waits until the restarted server reports that it holds the outbox's publisher hold (`/healthz`'s `outbox_publisher`), whose first intent pass runs at once, and listens 4 s more.

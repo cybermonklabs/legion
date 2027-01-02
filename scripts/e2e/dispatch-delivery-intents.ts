@@ -1700,6 +1700,27 @@ async function onceEachToASession(
   return faults.length > 0 ? faults.join("; ") : aroundFault(from);
 }
 
+await runCase("role-takes-one-mode", async () => {
+  standIn(asideSession);
+  await registerSession(asideSession, [], undefined, ["aside"]);
+  await claimRole(asideSession, asideRole);
+  await startRoleService();
+  const from = await lastStored();
+  const taken = markerFor("role-takes-one-mode-taken");
+  const refused = markerFor("role-takes-one-mode-refused");
+  const sent = await settledState(await roleMessage(taken, asideRole));
+  if (sent !== "sent") return `expected the message to settle sent, read ${sent}`;
+  const { error, state } = await settledAttempt(await roleMessage(refused, asideRole, "steer"));
+  const named = `session ${asideSession} (${asideSession}) does not advertise steer`;
+  note(`the message that the holder does not take settled ${state}: ${error}`);
+  if (state !== "failed" || error !== named) return `expected it failed: ${named}`;
+  return (
+    (await onceEachToASession(from, [taken], { [asideSession]: 1, [sessionB]: 0 })) ??
+    (await onceEachFault([refused], 0, from)) ??
+    (await roleServiceFault(from))
+  );
+});
+
 await runCase("running-session", async () => {
   const from = await lastStored();
   const followed = await newIssue("An issue that a session follows");
@@ -1750,27 +1771,6 @@ await runCase("private-project", async () => {
   } finally {
     broker.stop();
   }
-});
-
-await runCase("role-takes-one-mode", async () => {
-  standIn(asideSession);
-  await registerSession(asideSession, [], undefined, ["aside"]);
-  await claimRole(asideSession, asideRole);
-  await startRoleService();
-  const from = await lastStored();
-  const taken = markerFor("role-takes-one-mode-taken");
-  const refused = markerFor("role-takes-one-mode-refused");
-  const sent = await settledState(await roleMessage(taken, asideRole));
-  if (sent !== "sent") return `expected the message to settle sent, read ${sent}`;
-  const { error, state } = await settledAttempt(await roleMessage(refused, asideRole, "steer"));
-  const named = `session ${asideSession} (${asideSession}) does not advertise steer`;
-  note(`the message that the holder does not take settled ${state}: ${error}`);
-  if (state !== "failed" || error !== named) return `expected it failed: ${named}`;
-  return (
-    (await onceEachToASession(from, [taken], { [asideSession]: 1, [sessionB]: 0 })) ??
-    (await onceEachFault([refused], 0, from)) ??
-    (await roleServiceFault(from))
-  );
 });
 
 const failed = results.filter((result) => !result.ok).map((result) => result.name);

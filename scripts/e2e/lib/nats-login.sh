@@ -21,21 +21,25 @@ nats_login_build() {
 
 _nats_login_account() { printf 'system:serviceaccount:e2e:%s' "$1"; }
 
+nats_login_listener_token() { printf '%s' "$work/nats-login/tokens/$(_nats_login_account "listener-$1")"; }
+
 nats_login_prepare() {
-  local machine=$1 dir=$work/nats-login name
+  local machine=$1 dir=$work/nats-login name listeners=
   (
     umask 077
     mkdir -p "$dir/tokens" "$dir/grants"
-    for name in listener dispatch role-service; do
+    for name in "${@/#/listener-}" dispatch role-service; do
       od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$dir/tokens/$(_nats_login_account "$name")"
     done
-    printf '{"Publish":[">"],"Subscribe":[">"]}\n' >"$dir/grants/listener.json"
+    jq -n '["notifications.>", "envoy.>", "agentstream.>", "$JS.>", "$KV.>", "_INBOX.>", "_INBOX_envoy.>"]
+      | {Publish: ., Subscribe: .}' >"$dir/grants/listener.json"
   ) || fail "could not make the services' sign-ins under $dir"
+  for name in "$@"; do listeners+="listener/$name/*=$(_nats_login_account "listener-$name") "; done
   nats_login_seed=$dir/static.seed
   nats_login_natsd_args=(-callout-keys "$dir/keys" -callout-static-seed "$nats_login_seed")
   _nats_login_calloutd_args=(-keys "$dir/keys" -service-tokens "$dir/tokens" -service-grants "$dir/grants"
-    -services "listener/$machine/*=$(_nats_login_account listener) dispatch/$machine/*=$(_nats_login_account dispatch) role-service/-/*=$(_nats_login_account role-service) role-storage/-/*=$(_nats_login_account role-service)")
-  nats_login_listener_env=(NATS_SERVICE_TOKEN_FILE="$dir/tokens/$(_nats_login_account listener)"
+    -services "${listeners}dispatch/$machine/*=$(_nats_login_account dispatch) role-service/-/*=$(_nats_login_account role-service) role-storage/-/*=$(_nats_login_account role-service)")
+  nats_login_listener_env=(NATS_SERVICE_TOKEN_FILE="$(nats_login_listener_token "$machine")"
     ENVOY_MACHINE_ID="$machine" ENVOY_DISPATCH_ENDPOINTS=on)
   nats_login_dispatch_env=(NATS_SERVICE_TOKEN_FILE="$dir/tokens/$(_nats_login_account dispatch)"
     ENVOY_MACHINE_ID="$machine")

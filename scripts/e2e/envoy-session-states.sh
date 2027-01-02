@@ -112,8 +112,8 @@ begin() { echo "== $1"; }
 . "$root/scripts/e2e/lib/model-endpoint.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
-. "$root/scripts/e2e/lib/dispatch-identity.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-login.sh
+. "$root/scripts/e2e/lib/nats-login.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
@@ -183,6 +183,7 @@ claude_bin=
 claude_version=
 live_window=30s
 gone_horizon=10m
+dispatch_live_window=300
 reap_interval=20s
 role_reap_interval=20s
 heartbeat_ms=5000
@@ -247,6 +248,7 @@ cleanup() {
   stop_pid "$role_forwards_pid"
   stop_pid "$entry_writes_pid"
   stop_pid "$dispatch_pid"
+  stop_pid "$role_service_pid"
   stop_pid "$shortlistener_pid"
   stop_pid "$maxage_pid"
   stop_pid "$listener_a_pid"
@@ -254,7 +256,7 @@ cleanup() {
   stop_pid "$listener_a_keeper_pid"
   stop_pid "$listener_b_keeper_pid"
   stop_pid "$dispatch_keeper_pid"
-  stop_pid "$dispatch_identity_issuer_pid"
+  stop_pid "$calloutd_pid"
   stop_pid "$natsd_pid"
   stop_marked_processes "$work" || {
     echo "the run's sweep of its own processes failed (stop_marked_processes exited $?), so a process of the run may still be running" >&2
@@ -348,6 +350,10 @@ session_state() {
 
 state_is() { session_state "$1" "$2" "$3" && [ "$state" = "$4" ]; }
 
+issue_holder_state_is() {
+  dispatch_api GET "/api/v1/issues/$1" && [ "$(jq -r '.holder_state // "none"' "$answer")" = "$2" ]
+}
+
 listed() {
   local path=/v1/sessions
   [ -z "${3:-}" ] || path="$path?include=$3"
@@ -395,9 +401,13 @@ topics_hold() {
 }
 
 nats_publish() {
-  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_TOPIC=$1 ESS_BODY=$2 bun -e '
-    import { connect } from "@nats-io/transport-node";
-    const nc = await connect({ servers: process.env.ESS_NATS_URL });
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_NATS_SEED=$nats_login_seed ESS_TOPIC=$1 ESS_BODY=$2 bun -e '
+    import { readFileSync } from "node:fs";
+    import { connect, nkeyAuthenticator } from "@nats-io/transport-node";
+    const nc = await connect({
+      servers: process.env.ESS_NATS_URL,
+      authenticator: nkeyAuthenticator(readFileSync(process.env.ESS_NATS_SEED)),
+    });
     nc.publish(process.env.ESS_TOPIC, process.env.ESS_BODY ?? "");
     await nc.flush();
     await nc.close();
@@ -405,10 +415,14 @@ nats_publish() {
 }
 
 role_record() {
-  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_ROLE=$1 bun -e '
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_NATS_SEED=$nats_login_seed ESS_ROLE=$1 bun -e '
+    import { readFileSync } from "node:fs";
     import { Kvm } from "@nats-io/kv";
-    import { connect } from "@nats-io/transport-node";
-    const nc = await connect({ servers: process.env.ESS_NATS_URL });
+    import { connect, nkeyAuthenticator } from "@nats-io/transport-node";
+    const nc = await connect({
+      servers: process.env.ESS_NATS_URL,
+      authenticator: nkeyAuthenticator(readFileSync(process.env.ESS_NATS_SEED)),
+    });
     const kv = await new Kvm(nc).open("envoy_roles");
     const entry = await kv.get(process.env.ESS_ROLE);
     if (entry !== null) process.stdout.write(new TextDecoder().decode(entry.value));
@@ -417,10 +431,14 @@ role_record() {
 }
 
 kv_entry() {
-  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_BUCKET=$1 ESS_KEY=$2 bun -e '
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_NATS_SEED=$nats_login_seed ESS_BUCKET=$1 ESS_KEY=$2 bun -e '
+    import { readFileSync } from "node:fs";
     import { Kvm } from "@nats-io/kv";
-    import { connect } from "@nats-io/transport-node";
-    const nc = await connect({ servers: process.env.ESS_NATS_URL });
+    import { connect, nkeyAuthenticator } from "@nats-io/transport-node";
+    const nc = await connect({
+      servers: process.env.ESS_NATS_URL,
+      authenticator: nkeyAuthenticator(readFileSync(process.env.ESS_NATS_SEED)),
+    });
     const kv = await new Kvm(nc).open(process.env.ESS_BUCKET);
     const entry = await kv.get(process.env.ESS_KEY);
     if (entry !== null && entry.operation === "PUT") process.stdout.write([entry.revision, entry.created.getTime()].join(" "));
@@ -431,10 +449,13 @@ kv_entry() {
 watch_exceptions() {
   : >"$work/exceptions.jsonl"
   # shellcheck disable=SC2016 # the bun program is passed verbatim; ${…} inside it is JavaScript's
-  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_OUT=$work/exceptions.jsonl exec bun -e '
-    import { appendFileSync } from "node:fs";
-    import { connect } from "@nats-io/transport-node";
-    const nc = await connect({ servers: process.env.ESS_NATS_URL });
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_NATS_SEED=$nats_login_seed ESS_OUT=$work/exceptions.jsonl exec bun -e '
+    import { appendFileSync, readFileSync } from "node:fs";
+    import { connect, nkeyAuthenticator } from "@nats-io/transport-node";
+    const nc = await connect({
+      servers: process.env.ESS_NATS_URL,
+      authenticator: nkeyAuthenticator(readFileSync(process.env.ESS_NATS_SEED)),
+    });
     for await (const message of nc.subscribe("notifications.envoy.exceptions.>")) {
       appendFileSync(process.env.ESS_OUT, `${message.subject}\n`);
     }
@@ -521,16 +542,12 @@ echo "ok prerequisites"
 begin build
 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "./cmd/listener did not build"
-go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
-  fail "./internal/testnats/cmd/natsd did not build"
-go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
-  fail "./internal/testnats/cmd/fixturebuckets did not build"
-note "built the listener, natsd and fixturebuckets from this checkout"
+nats_login_build "$work/bin"
+note "built the listener, natsd, fixturebuckets, calloutd and the role service from this checkout"
 if [ -n "$needs_dispatch" ]; then
   go -C "$root/packages/envoy" build -tags testhooks -o "$work/bin/envoy-dispatch" ./cmd/dispatch ||
     fail "./cmd/dispatch did not build"
   note "built envoy-dispatch from this checkout"
-  dispatch_identity_start
 fi
 if [ -n "$needs_omp" ] || [ -n "$needs_claude" ]; then
   (cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$evidence/logs/bun-install.log" 2>&1 ||
@@ -565,8 +582,11 @@ if [ -n "$needs_claude" ]; then
 fi
 echo "ok build"
 
+machine_id=envoy-session-states-$$
+nats_login_prepare "$machine_id-a" "$machine_id-b" "$machine_id-maxage" "$machine_id-short"
+
 start_natsd() {
-  start_process natsd "$work/bin/natsd" -claim-for "$$" -p -1 -store_dir "$work/nats-store"
+  start_process natsd "$work/bin/natsd" -claim-for "$$" -p -1 -store_dir "$work/nats-store" "${nats_login_natsd_args[@]}"
   await_start natsd "$natsd_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$evidence/logs/natsd.log"
   nats_address=$(report_address "$evidence/logs/natsd.log" 'Listening for client connections on ') ||
     fail "natsd logged no client address; see $evidence/logs/natsd.log"
@@ -578,21 +598,27 @@ start_natsd() {
 begin services
 start_natsd
 note "NATS on $nats_url, its JetStream store in $work/nats-store"
-provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
+nats_login_serve "$work/bin"
 
 restart_natsd() {
-  start_process natsd "$work/bin/natsd" -a "$nats_host" -p "$nats_port" -store_dir "$work/nats-store"
+  start_process natsd "$work/bin/natsd" -a "$nats_host" -p "$nats_port" -store_dir "$work/nats-store" "${nats_login_natsd_args[@]}"
   wait_until 120 "natsd to be ready again" \
     log_count_at_least "$evidence/logs/natsd.log" 'Server is ready' 2
 }
 
 start_listener() {
+  local letter=${1#listener_}
   local -a settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
-    ENVOY_API_TOKEN="$(cat "$work/envoy-token")"
-    ENVOY_MACHINE_ID="envoy-session-states-$$-$1" ENVOY_LISTEN_HOST=127.0.0.1 NATS_URLS="$nats_url"
+    ENVOY_API_TOKEN="$(cat "$work/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 NATS_URLS="$nats_url"
     ENVOY_SESSION_LIVE_WINDOW="$live_window" ENVOY_SESSION_GONE_HORIZON="$gone_horizon"
     ENVOY_SESSION_REAP_INTERVAL="$reap_interval"
-    ENVOY_ROLE_CLAIM_REAP_INTERVAL="$role_reap_interval" "${dispatch_identity_listener_env[@]}")
+    ENVOY_ROLE_CLAIM_REAP_INTERVAL="$role_reap_interval")
+  if [ "$letter" = a ]; then
+    settings+=("${nats_login_listener_env[@]}")
+  else
+    settings+=(ENVOY_MACHINE_ID="$machine_id-$letter"
+      NATS_SERVICE_TOKEN_FILE="$(nats_login_listener_token "$machine_id-$letter")")
+  fi
   setting_flags "${settings[@]}"
   start_kept "$1" "$2" ENVOY_LISTEN_FD "${setting_flags[@]}" -- "$work/bin/envoy-listener"
 }
@@ -611,7 +637,8 @@ set_max_age() {
   rm -f "$work/maxage.port"
   local -a settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
     ENVOY_API_TOKEN="$(cat "$work/envoy-token")"
-    ENVOY_MACHINE_ID="envoy-session-states-maxage-$$" ENVOY_LISTEN_HOST=127.0.0.1
+    ENVOY_MACHINE_ID="$machine_id-maxage" ENVOY_LISTEN_HOST=127.0.0.1
+    NATS_SERVICE_TOKEN_FILE="$(nats_login_listener_token "$machine_id-maxage")"
     NATS_URLS="$nats_url" ENVOY_SESSION_MAX_AGE="$1")
   setting_flags "${settings[@]}"
   start_held maxage maxage_port ENVOY_LISTEN_FD "${setting_flags[@]}" -- "$work/bin/envoy-listener"
@@ -628,6 +655,8 @@ note "the session bucket's maximum age is $max_age, the age fixturebuckets creat
 watch_exceptions
 
 if [ -n "$needs_dispatch" ]; then
+  start_role_service "$work/bin" "http://127.0.0.1:$port_a"
+  note "the role service on $role_service_url"
   database=envoy_session_states_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
   psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null ||
     fail "could not create database $database in ENVOY_SESSION_STATES_PG_DSN"
@@ -643,10 +672,7 @@ if [ -n "$needs_dispatch" ]; then
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1
     DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_SERVER_URL="http://127.0.0.1:$dispatch_port"
     DISPATCH_SIGNING_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
-    DISPATCH_WEB_DIST="$work/web-dist" ENVOY_URL="http://127.0.0.1:$port_a"
-    ENVOY_TOKEN="$(cat "$work/envoy-token")" ENVOY_SESSION_LIVE_WINDOW="$live_window"
-    ENVOY_SESSION_GONE_HORIZON="$gone_horizon" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local
-    "${dispatch_identity_dispatch_env[@]}")
+    DISPATCH_WEB_DIST="$work/web-dist" NATS_URLS="$nats_url" "${nats_login_dispatch_env[@]}")
   setting_flags "${dispatch_settings[@]}"
   start_kept dispatch dispatch_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" -- \
     "$work/bin/envoy-dispatch"
@@ -748,7 +774,7 @@ omp_launch() {
     DISPATCH_URL="$dispatch_url" DISPATCH_TOKEN_FILE="$work/dispatch-token" \
     ENVOY_URL="http://127.0.0.1:$port_a" ENVOY_TOKEN_FILE="$work/envoy-token" \
     ENVOY_NATS_URL="$nats_url" ENVOY_HEARTBEAT_MS="$heartbeat_ms" \
-    ENVOY_MACHINE_ID="envoy-session-states-$$" \
+    ENVOY_MACHINE_ID="$machine_id" "${nats_login_session_env[@]}" \
     "$omp_bin" --extension "$work/pi-envoy" --mode rpc \
     <"$in" >"$out" 2>"$evidence/logs/omp-$label.stderr.log" &
   exec {fd}<>"$in"
@@ -845,7 +871,7 @@ claude_start() {
     DISPATCH_URL="$dispatch_url" DISPATCH_TOKEN_FILE="$work/dispatch-token"
     ENVOY_URL="http://127.0.0.1:$port_a" ENVOY_TOKEN_FILE="$work/envoy-token"
     ENVOY_NATS_URL="$nats_url" ENVOY_HEARTBEAT_MS="$heartbeat_ms"
-    ENVOY_MACHINE_ID="envoy-session-states-$$")
+    ENVOY_MACHINE_ID="$machine_id" "${nats_login_session_env[@]}")
   read_exec_env
   (exec_with_env "${claude_settings[@]}" -- \
     setsid --fork sh -c "$record_pid_sh" record-pid "$work/claude.pid" \
@@ -970,12 +996,10 @@ check_bus_outage_keeps_claims() {
     refuse "envoy_roles names $(jq -r '.holder_session_id' <<<"$record") after the outage, not $first" || return 1
   [ "$(jq -r '.claimed_at' <<<"$record")" = "$claimed_at" ] ||
     refuse "the role's claimed_at moved across the outage: $(jq -r '.claimed_at' <<<"$record"), was $claimed_at" || return 1
-  dispatch_api GET "/api/v1/issues/$issue" ||
-    refuse "Dispatch would not read $issue after the outage: $api_status" || return 1
+  wait_until "$((dispatch_live_window + 60))" "Dispatch to read the issue claim's holder unresponsive after the outage" \
+    issue_holder_state_is "$issue" unresponsive || return 1
   jq -e --arg s "$second" '.claim.actor.id == $s' "$answer" >/dev/null ||
     refuse "the issue claim did not survive the outage with its holder: $(jq -c '.claim' "$answer")" || return 1
-  jq -e '.holder_state == "unresponsive"' "$answer" >/dev/null ||
-    refuse "the issue read names holder_state $(jq -r '.holder_state // "none"' "$answer"), not unresponsive" || return 1
   note "after a ${outage}s bus outage both sessions are unresponsive and keep the role claim and the issue claim"
 }
 
@@ -1057,11 +1081,14 @@ check_stored_deliveries_arrive_once() {
 watch_role_forwards() {
   : >"$work/role-forwards.jsonl"
   # shellcheck disable=SC2016 # the bun program is passed verbatim; ${…} inside it is JavaScript's
-  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_SUBJECT="notifications.agent.$1" \
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_NATS_SEED=$nats_login_seed ESS_SUBJECT="notifications.agent.$1" \
     ESS_OUT=$work/role-forwards.jsonl exec bun -e '
-    import { appendFileSync } from "node:fs";
-    import { connect } from "@nats-io/transport-node";
-    const nc = await connect({ servers: process.env.ESS_NATS_URL });
+    import { appendFileSync, readFileSync } from "node:fs";
+    import { connect, nkeyAuthenticator } from "@nats-io/transport-node";
+    const nc = await connect({
+      servers: process.env.ESS_NATS_URL,
+      authenticator: nkeyAuthenticator(readFileSync(process.env.ESS_NATS_SEED)),
+    });
     const subscription = nc.subscribe(process.env.ESS_SUBJECT);
     await nc.flush();
     console.log(`subscribed ${process.env.ESS_SUBJECT}`);
@@ -1244,7 +1271,8 @@ check_issue_claim_refuses_the_stalled_holder() {
     refuse "could not create the proof's issue" || return 1
   dispatch_cli "$holder" claim --issue "$issue" >"$out.claim.txt" 2>&1 ||
     refuse "the holder could not claim $issue: $(head -c 300 "$out.claim.txt")" || return 1
-  wait_until 180 "the holder to read unresponsive" state_is "$port_a" "$holder" unresponsive unresponsive || return 1
+  wait_until "$((dispatch_live_window + 60))" "Dispatch to read the holder unresponsive" \
+    issue_holder_state_is "$issue" unresponsive || return 1
   ! dispatch_cli "$other" claim --issue "$issue" >"$out.take.txt" 2>&1 ||
     refuse "another session took the claim of an unresponsive holder: $(head -c 300 "$out.take.txt")" || return 1
   grep -q 'unresponsive since' "$out.take.txt" ||
@@ -1279,7 +1307,8 @@ check_gone_only_past_the_horizon() {
   rm -f "$work/shortlistener.port"
   local -a short_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
     ENVOY_API_TOKEN="$(cat "$work/envoy-token")"
-    ENVOY_MACHINE_ID="envoy-session-states-short-$$" ENVOY_LISTEN_HOST=127.0.0.1
+    ENVOY_MACHINE_ID="$machine_id-short" ENVOY_LISTEN_HOST=127.0.0.1
+    NATS_SERVICE_TOKEN_FILE="$(nats_login_listener_token "$machine_id-short")"
     NATS_URLS="$nats_url" ENVOY_SESSION_LIVE_WINDOW=30s ENVOY_SESSION_GONE_HORIZON=90s
     ENVOY_SESSION_REAP_INTERVAL=10s ENVOY_ROLE_CLAIM_REAP_INTERVAL=10s)
   setting_flags "${short_settings[@]}"
@@ -1626,14 +1655,17 @@ watch_entry_writes() {
   : >"$out"
   set -m
   # shellcheck disable=SC2016 # the bun program is passed verbatim; ${…} inside it is JavaScript's
-  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_PREFIX=$prefix ESS_SUBJECTS="${subjects[*]}" \
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_NATS_SEED=$nats_login_seed ESS_PREFIX=$prefix ESS_SUBJECTS="${subjects[*]}" \
     ESS_OUT=$out exec bun -e '
-    import { appendFileSync } from "node:fs";
+    import { appendFileSync, readFileSync } from "node:fs";
     import { Kvm, KvWatchInclude } from "@nats-io/kv";
-    import { connect } from "@nats-io/transport-node";
+    import { connect, nkeyAuthenticator } from "@nats-io/transport-node";
     const prefix = process.env.ESS_PREFIX;
     const subjects = process.env.ESS_SUBJECTS.split(" ");
-    const nc = await connect({ servers: process.env.ESS_NATS_URL });
+    const nc = await connect({
+      servers: process.env.ESS_NATS_URL,
+      authenticator: nkeyAuthenticator(readFileSync(process.env.ESS_NATS_SEED)),
+    });
     const kvm = new Kvm(nc);
     const watches = [];
     for (const subject of subjects) {
