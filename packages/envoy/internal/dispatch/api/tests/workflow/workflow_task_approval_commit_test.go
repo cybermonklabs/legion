@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -910,6 +911,355 @@ func TestEachMergeOfMainKeepsThePlannedPassesAndWaitsForEachManualDecision(t *te
 				t.Fatalf("the bot at %s with the repository's required check not passed reads %+v; want it left out for that check", moved, readiness)
 			}
 		})
+	}
+}
+
+func TestManualResultSourcesAcrossDestinationMerges(t *testing.T) {
+	t.Parallel()
+	const repo = mergewindowtest.Repo
+	const pull = apitest.SettlementPull
+	const input = "range-input.txt"
+	const destinationFile = "destination-only.txt"
+
+	for _, row := range []struct {
+		name, branch    string
+		conflict, extra bool
+		wrong, unknown  bool
+	}{
+		{name: "clean_main", branch: "main"},
+		{name: "resolved_conflict", branch: "main", conflict: true},
+		{name: "extra_edit", branch: "main", extra: true},
+		{name: "release_destination", branch: "release"},
+		{name: "wrong_destination", branch: "release", wrong: true},
+		{name: "unknown_destination", branch: "main", unknown: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newApprovalCommitRigOf(t, true, approvalBranch, "proof")
+			r.useRangeWorkerForResultWrites()
+			f, a := r.f, r.reported
+			if row.branch == "release" {
+				r.release = r.base
+			}
+			b := r.h.Origin.Commit(t, r.worktree, a, "Ordinary work after A", map[string]string{input: "ordinary work at B\n"})
+			r.readHead(t, b, "main")
+			if !t.Run("fresh_evidence_at_b", func(t *testing.T) {
+				r.Settle(t)
+				r.requireReturned(t, b)
+				r.requireRerun(t, b, r.requireRejoin(t, b))
+			}) {
+				return
+			}
+			before, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bReceipt := before.TaskResultAttempt(before.Slot(apitest.TaskSlotIn(t, *before, "join").Key)).Report.ID
+
+			destinationFiles := map[string]string{destinationFile: "ordinary destination commit\n"}
+			if row.conflict {
+				destinationFiles[input] = "destination's competing change\n"
+			}
+			destination := r.advanceRangeDestination(t, row.branch, destinationFiles)
+			secondParent := destination
+			if row.wrong {
+				secondParent = r.advanceRangeDestination(t, "main", map[string]string{"main-only.txt": "other branch\n"})
+			}
+			var tree string
+			if row.conflict {
+				tree = r.tree(t, b+"^{tree}", destinationFile, destinationFiles[destinationFile])
+				tree = r.tree(t, tree, input, "the two changes resolved together\n")
+			} else {
+				tree = r.git(t, "merge-tree", "--write-tree", b, secondParent)
+				if row.extra {
+					tree = r.tree(t, tree, input, "extra edit made in the merge\n")
+				}
+			}
+			c := r.pushRangeMerge(t, b, secondParent, tree)
+			r.readHead(t, c, row.branch)
+			fromA, fromB := conflicts.ForwardMergePair{From: a, To: c}, conflicts.ForwardMergePair{From: b, To: c}
+			tester := f.Worker(t, "session-range-tester")
+			r.nameRangeTester(t, tester)
+			if row.unknown {
+				unknown := r.rangeAnswers(t, apitest.StrayCommit, fromA, fromB)
+				for _, answer := range unknown {
+					if answer.Error == "" || answer.BaseMergesOnly || answer.ForwardMergeOnly || answer.ConflictMerges != nil {
+						t.Fatalf("missing destination object for %s..%s gave %+v, want an unanswered range", answer.Pair.From, c, answer)
+					}
+				}
+				got, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, c, repo, apitest.StrayCommit, pull)
+				if err == nil || got.Read || got.AcceptancePassed {
+					t.Fatalf("gate counted acceptance before the destination could be read: %+v, err=%v", got, err)
+				}
+				f.RequireStoredDecision(t, bReceipt, "pass")
+				r.setRangeBase(t, apitest.StrayCommit)
+				t.Run("refuse_unreadable_range", func(t *testing.T) {
+					r.refuseRangeCarry(t, tester, b, c)
+				})
+				r.setRangeBase(t, destination)
+				r.requireRangeResultCount(t, c, 0)
+			}
+
+			answers := r.rangeAnswers(t, destination, fromA, fromB)
+			var changedMerge []string
+			if row.conflict || row.extra {
+				changedMerge = []string{c}
+			}
+			requireRangeAnswer(t, answers[0], false, false, changedMerge)
+			requireRangeAnswer(t, answers[1], !row.wrong, !row.wrong && len(changedMerge) == 0, changedMerge)
+			r.setRangeBase(t, destination)
+			t.Run("refuse_carry_across_ordinary_commit", func(t *testing.T) {
+				r.refuseRangeCarry(t, tester, a, c)
+			})
+			r.requireRangeResultCount(t, c, 0)
+			if row.wrong {
+				t.Run("refuse_carry_from_wrong_destination", func(t *testing.T) {
+					r.refuseRangeCarry(t, tester, b, c)
+				})
+				got, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, c, repo, destination, pull)
+				if err != nil || !got.Read || got.AcceptancePassed ||
+					!slices.Contains(got.Failing, workflowstore.MissingDeliveryHead) {
+					t.Fatalf("gate at %s after merging main into a release pull = %+v, err=%v, want the delivery head refused", c, got, err)
+				}
+				r.Settle(t)
+				f.RequireStoredDecision(t, bReceipt, "stale")
+				r.requireRangeResultCount(t, c, 0)
+				return
+			}
+
+			r.Settle(t)
+			withheld, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, c, repo, destination, pull)
+			if err != nil || !withheld.Read || !withheld.AcceptancePassed ||
+				!slices.Equal(withheld.Failing, []string{"proof"}) || len(withheld.NoBranchNoResult) != 0 {
+				t.Fatalf("gate at %s with the planned evidence from B=%s and results at A and B = %+v, err=%v; want standing acceptance and only proof missing at C",
+					c, b, withheld, err)
+			}
+			if len(changedMerge) == 0 {
+				r.carryRangeProof(t, tester, b, c, "The destination merge left proof's input from B unchanged.")
+			} else {
+				r.recordRangeProof(t, tester, c, "Restored the pre-merge input and proof failed.")
+			}
+			r.Settle(t)
+			after := f.Workflow(t)
+			for _, task := range []string{"join", "review", "test", "accept"} {
+				want := before.TaskResultAttempt(before.Slot(apitest.TaskSlotIn(t, *before, task).Key))
+				if want == nil || want.Report == nil || want.Report.Commit != b {
+					t.Fatalf("%s had no selected report at B=%s before the merge: %+v", task, b, want)
+				}
+				got := apitest.TaskAttemptIn(t, after, want.ID)
+				if !got.PassStands || got.Report == nil || got.Report.ID != want.Report.ID || got.Report.Commit != b ||
+					!slices.Equal(approvalAttempts(after, task), approvalAttempts(*before, task)) {
+					t.Fatalf("%s at %s no longer uses the same report from B=%s: %+v", task, c, b, got)
+				}
+			}
+			decided, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, c, repo, destination, pull)
+			if err != nil || !decided.Read || !decided.AcceptancePassed || len(decided.Failing) != 0 {
+				t.Fatalf("gate at %s after the tester's decision = %+v, err=%v, want acceptance from B and no failures", c, decided, err)
+			}
+			r.requireRangeResultCount(t, c, 1)
+		})
+	}
+
+	t.Run("rewritten_source_omitted", func(t *testing.T) {
+		t.Parallel()
+		r := newApprovalCommitRigOf(t, true, approvalBranch, "proof")
+		r.useRangeWorkerForResultWrites()
+		a, firstParent := r.reported, r.base
+		firstBase := r.advanceRangeDestination(t, "main", map[string]string{"first-destination.txt": "one\n"})
+		first := r.pushRangeMerge(t, firstParent, firstBase, firstBase+"^{tree}")
+		lastBase := r.advanceRangeDestination(t, "main", map[string]string{"second-destination.txt": "two\n"})
+		c := r.pushRangeMerge(t, first, lastBase, lastBase+"^{tree}")
+		if common := r.git(t, "merge-base", a, c); common == a {
+			t.Fatalf("the rewritten head %s still contains A=%s", c, a)
+		}
+		if got := strings.Fields(r.git(t, "rev-list", a+".."+c, "^"+lastBase)); !slices.Equal(got, []string{c, first}) {
+			t.Fatalf("rewritten range outside the destination contains %v, want only the two destination merges", got)
+		}
+		r.readHead(t, c, "main")
+		r.setRangeBase(t, lastBase)
+		tester := r.f.Worker(t, "session-rewritten-range-tester")
+		r.nameRangeTester(t, tester)
+		t.Run("refuse_carry_without_source_ancestry", func(t *testing.T) {
+			r.refuseRangeCarry(t, tester, a, c)
+		})
+		answer := r.rangeAnswers(t, lastBase, conflicts.ForwardMergePair{From: a, To: c})[0]
+		requireRangeAnswer(t, answer, false, false, nil)
+		r.requireGate(t, "replacement omits the old report's source", c, false, workflowstore.MissingDeliveryHead)
+		r.requireRangeResultCount(t, c, 0)
+		r.Settle(t)
+		r.requireReturned(t, c)
+		r.requireRerun(t, c, r.requireRejoin(t, c))
+		r.requireRangeResultCount(t, c, 1)
+	})
+
+	t.Run("two_earlier_sources_with_distinct_reasons", func(t *testing.T) {
+		t.Parallel()
+		r := newApprovalCommitRigOf(t, true, approvalBranch, "proof")
+		r.useRangeWorkerForResultWrites()
+		a := r.reported
+		firstBase := r.advanceRangeDestination(t, "main", map[string]string{"first-destination.txt": "one\n"})
+		b := r.pushRangeMerge(t, a, firstBase, r.git(t, "merge-tree", "--write-tree", a, firstBase))
+		r.readHead(t, b, "main")
+		tester := r.f.Worker(t, "session-two-sources-tester")
+		r.nameRangeTester(t, tester)
+		r.recordRangeProof(t, tester, b, "Changed the work exercised by proof at B and proof failed.")
+		r.Settle(t)
+		r.requireGate(t, "the tester recorded a pass at B", b, true)
+
+		lastBase := r.advanceRangeDestination(t, "main", map[string]string{"second-destination.txt": "two\n"})
+		c := r.pushRangeMerge(t, b, lastBase, r.git(t, "merge-tree", "--write-tree", b, lastBase))
+		r.readHead(t, c, "main")
+		r.setRangeBase(t, lastBase)
+		for _, answer := range r.rangeAnswers(t, lastBase, conflicts.ForwardMergePair{From: a, To: c}, conflicts.ForwardMergePair{From: b, To: c}) {
+			requireRangeAnswer(t, answer, true, true, nil)
+		}
+		r.Settle(t)
+		r.requireDecisions(t, "before the tester records either carry", c, "proof")
+		r.requireRangeResultCount(t, c, 0)
+		fromA := r.carryRangeProof(t, tester, a, c, "Neither destination merge changed the work that passed at A.")
+		fromB := r.carryRangeProof(t, tester, b, c, "The second destination merge left the work checked at B intact.")
+		if fromA == fromB {
+			t.Fatalf("both source decisions returned the same result ID %s", fromA)
+		}
+		r.requireRangeResultCount(t, c, 2)
+		r.Settle(t)
+		r.requireDecisions(t, "after the two carries", c)
+		r.requireStanding(t, c, false)
+	})
+}
+
+func (r *approvalCommitRig) useRangeWorkerForResultWrites() {
+	deps := api.ServerDepsForTest(r.f.Served)
+	deps.GitHub = r.deps.GitHub
+	deps.ConflictWorker = r.deps.ConflictWorker
+}
+
+func (r *approvalCommitRig) setRangeBase(t *testing.T, base string) {
+	t.Helper()
+	r.h.Exec(`update pull_request_heads
+		set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
+		where repo = $1 and number = $2`, mergewindowtest.Repo, apitest.SettlementPull, base)
+}
+
+func (r *approvalCommitRig) advanceRangeDestination(t *testing.T, branch string, files map[string]string) string {
+	t.Helper()
+	parent := r.base
+	if branch == "release" {
+		parent = r.release
+	}
+	next := r.h.Origin.Commit(t, r.worktree, parent, "Advance "+branch, files)
+	if branch == "release" {
+		r.release = next
+	} else {
+		r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, next, mergewindowtest.Repo)
+		r.base = next
+	}
+	return next
+}
+
+func (r *approvalCommitRig) pushRangeMerge(t *testing.T, first, second, tree string) string {
+	t.Helper()
+	merge := r.git(t, "commit-tree", tree, "-p", first, "-p", second, "-m", "Merge the destination")
+	r.h.Origin.Push(t, r.worktree, merge)
+	return merge
+}
+
+func (r *approvalCommitRig) rangeAnswers(t *testing.T, base string, pairs ...conflicts.ForwardMergePair) []conflicts.ForwardMergeAnswer {
+	t.Helper()
+	repo := mergewindowtest.Repo
+	owner, name, _ := strings.Cut(repo, "/")
+	token, _, err := r.deps.GitHub.RepositoryContentsToken(t.Context(), owner, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := r.h.Evaluator.Worker.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
+		Repo: repo, FetchToken: token, Base: base, Pairs: pairs,
+	})
+	if err != nil || len(answer.Answers) != len(pairs) {
+		t.Fatalf("forward merge ranges %v against %s = %+v, err=%v", pairs, base, answer, err)
+	}
+	for i, got := range answer.Answers {
+		if got.Pair != pairs[i] {
+			t.Fatalf("worker answered pair %+v, want %+v", got.Pair, pairs[i])
+		}
+	}
+	return answer.Answers
+}
+
+func requireRangeAnswer(t *testing.T, answer conflicts.ForwardMergeAnswer, baseOnly, clean bool, changed []string) {
+	t.Helper()
+	if answer.Error != "" || !answer.DecidesBaseMergesOnly() || answer.BaseMergesOnly != baseOnly ||
+		answer.ForwardMergeOnly != clean || !slices.Equal(answer.ConflictMerges, changed) {
+		t.Fatalf("range %s..%s = %+v; want base merges only=%t clean=%t changed merges=%v",
+			answer.Pair.From, answer.Pair.To, answer, baseOnly, clean, changed)
+	}
+}
+
+func (r *approvalCommitRig) nameRangeTester(t *testing.T, tester testserver.TourCaller) {
+	t.Helper()
+	apitest.WantStatus(t, "name the architect and the assigned tester", r.f.Call(t, http.MethodPut, "/role-holder-session-set", r.f.Daemon,
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{
+			{Role: "architect", Session: r.owner.Token},
+			{Role: "tester", Session: tester.Token},
+		}}), http.StatusOK)
+}
+
+func (r *approvalCommitRig) recordRangeProof(t *testing.T, tester testserver.TourCaller, head, control string) {
+	t.Helper()
+	response := r.f.Call(t, http.MethodPost, "/results", tester, apitest.ResultBody("proof", "pass", head, map[string]any{
+		"actor":    map[string]string{"kind": "session", "id": tester.Token},
+		"observed": "Proof passed at " + head, "negative_control": control,
+	}))
+	got := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the tester's fresh pass", response, http.StatusCreated)).Result
+	if got.ID == "" || got.CommitSHA != head || got.Verdict != "pass" || got.CarriedFrom != nil ||
+		got.NegativeControl != control || got.Session != tester.Token || got.Role != "tester" {
+		t.Fatalf("fresh result at %s = %+v; want the tester's new pass and its negative control", head, got)
+	}
+}
+
+func (r *approvalCommitRig) carryRangeProof(t *testing.T, tester testserver.TourCaller, from, head, reason string) string {
+	t.Helper()
+	response := r.sendRangeCarry(t, tester, "", from, head, reason)
+	got := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the tester's carry", response, http.StatusCreated)).Result
+	if got.ID == "" || got.CommitSHA != head || got.Verdict != "pass" || got.CarriedFrom == nil || *got.CarriedFrom != from ||
+		got.Session != tester.Token || got.Role != "tester" || got.NegativeControl == "" {
+		t.Fatalf("carry from %s to %s = %+v; want the tester's explicit carry with its source and negative control", from, head, got)
+	}
+	stored := apitest.CountRows(t, r.f.Database, `select count(*) from check_results
+		where id = $1::uuid and issue_key = $2 and check_block_id = 'proof' and commit_sha = $3
+		  and verdict = 'pass' and carried_from = $4 and observed = $5 and session = $6 and role = 'tester'`,
+		got.ID, r.f.Issue.Key, head, from, "carried from "+from+": "+reason, tester.Token)
+	if stored != 1 {
+		t.Fatalf("carry %s from %s to %s did not persist its source and reason %q", got.ID, from, head, reason)
+	}
+	return got.ID
+}
+
+func (r *approvalCommitRig) sendRangeCarry(t *testing.T, tester testserver.TourCaller, suffix, from, head, reason string) *httptest.ResponseRecorder {
+	t.Helper()
+	return r.f.Call(t, http.MethodPost, "/result-carries"+suffix, tester, map[string]any{
+		"actor": map[string]string{"kind": "session", "id": tester.Token},
+		"check": "proof", "commit": head, "carried_from": from, "reason": reason,
+	})
+}
+
+func (r *approvalCommitRig) refuseRangeCarry(t *testing.T, tester testserver.TourCaller, from, head string) {
+	t.Helper()
+	const reason = "The check's inputs at the earlier head still apply."
+	if preview := r.sendRangeCarry(t, tester, "/dry-run", from, head, reason); preview.Code != http.StatusConflict {
+		t.Fatalf("preview of carry from %s to %s = %d, want 409", from, head, preview.Code)
+	}
+	if write := r.sendRangeCarry(t, tester, "", from, head, reason); write.Code != http.StatusConflict {
+		t.Fatalf("carry from %s to %s = %d, want 409", from, head, write.Code)
+	}
+	r.requireRangeResultCount(t, head, 0)
+}
+
+func (r *approvalCommitRig) requireRangeResultCount(t *testing.T, head string, want int64) {
+	t.Helper()
+	if got := apitest.CountRows(t, r.f.Database, `select count(*) from check_results
+		where issue_key = $1 and check_block_id = 'proof' and commit_sha = $2`, r.f.Issue.Key, head); got != want {
+		t.Fatalf("stored proof results at %s = %d, want %d", head, got, want)
 	}
 }
 
