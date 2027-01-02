@@ -458,6 +458,12 @@ func seedConversations(t *testing.T, database *store.Store, count int, issueKey 
 		t.Fatalf("seed %s roots: %v", tag, err)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+		select id, 1, 'btw', 's1', 'sent' from messages where in_reply_to is null and body like $1 || ' question %'
+	`, tag); err != nil {
+		t.Fatalf("seed %s roots' attempts: %v", tag, err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `
 		insert into messages (issue_key, author, body, target, in_reply_to)
 		select issue_key, '{"kind":"session","id":"s1"}'::jsonb, $1 || ' answer', target, id
 		from messages where in_reply_to is null and body like $1 || ' question %'
@@ -606,7 +612,7 @@ func TestAnOldConversationAnsweredNowIsInsideTheWindow(t *testing.T) {
 	handler, database, root, reply, _ := testserver.DirectConversationFrom(t, "alice")
 	seedConversations(t, database, 50, nil, "bob", "quiet")
 	if _, err := database.Pool.Exec(context.Background(), `
-		delete from messages where body like 'quiet answer%'
+		delete from comments where body like 'quiet answer%'
 	`); err != nil {
 		t.Fatalf("drop the quiet answers: %v", err)
 	}
@@ -671,20 +677,17 @@ func TestAConversationMovesOnActivityDeepInItsChain(t *testing.T) {
 	}
 }
 
-// A root the session reaches only through a delivery - targeted at a role rather than at the
-// session - is a conversation the window lists by activity, and never an unread one: it is not a
-// direct message this viewer sent that session. The count and the window agree on that, as they
-// do on everything else.
 func TestADeliveredOnlyConversationIsListedAndCountsNothingUnread(t *testing.T) {
 	t.Parallel()
 	const login = "Alice"
 	handler, database, _, _, _ := testserver.DirectConversationFrom(t, login)
+	issue := apitest.CreateInteractionIssue(t, handler, "ROLE", "A role's question", "A spec")
 	var rootID string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into messages (issue_key, author, body, target, in_reply_to)
-		values (null, $1::jsonb, 'A role question the session answered', 'role:planner', null)
+		values ($2, $1::jsonb, 'A role question the session answered', 'role:planner', null)
 		returning id::text
-	`, `{"kind":"user","id":"`+login+`"}`).Scan(&rootID); err != nil {
+	`, `{"kind":"user","id":"`+login+`"}`, issue.Key).Scan(&rootID); err != nil {
 		t.Fatalf("seed the role-targeted root: %v", err)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -695,8 +698,8 @@ func TestADeliveredOnlyConversationIsListedAndCountsNothingUnread(t *testing.T) 
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into messages (issue_key, author, body, target, in_reply_to)
-		values (null, '{"kind":"session","id":"s1"}'::jsonb, 'The session answered it.', 'role:planner', $1::uuid)
-	`, rootID); err != nil {
+		values ($2, '{"kind":"session","id":"s1"}'::jsonb, 'The session answered it.', 'role:planner', $1::uuid)
+	`, rootID, issue.Key); err != nil {
 		t.Fatalf("seed its reply: %v", err)
 	}
 
@@ -726,7 +729,7 @@ func assertRootCarriesDelivery(t *testing.T, database *store.Store, rootID, sess
 	t.Helper()
 	var deliveries int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from message_deliveries where message_id = $1::uuid and session_id = $2
+		select count(*) from comment_deliveries where comment_id = $1::uuid and session_id = $2
 	`, rootID, sessionID).Scan(&deliveries); err != nil {
 		t.Fatalf("read %s deliveries: %v", rootID, err)
 	}
@@ -1084,8 +1087,8 @@ func TestOverlappingRepliesReadByIDInOppositeOrdersBothLand(t *testing.T) {
 	}
 	for round := range rounds {
 		seeded, err := database.Pool.Query(context.Background(), `
-			insert into messages (issue_key, author, body, target, in_reply_to)
-			select null, '{"kind":"session","id":"s1"}'::jsonb, 'Batch answer ' || n, 'session:s1', $1::uuid
+			insert into comments (direct_session_id, reply_to, answers, author, body)
+			select 's1', $1::uuid, $1::uuid, '{"kind":"session","id":"s1"}'::jsonb, 'Batch answer ' || n
 			from generate_series(1, $2::int) as n
 			returning id::text
 		`, root.ID, size)
@@ -1110,25 +1113,22 @@ func TestOverlappingRepliesReadByIDInOppositeOrdersBothLand(t *testing.T) {
 	}
 }
 
-// The candidate roots are read as two indexed branches unioned, so a root that is in both - one
-// targeted at the session that also carries a delivery to it - must come back once. `union all`
-// would list it twice.
 func TestARootInBothCandidateBranchesIsListedOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := testserver.DirectConversationFrom(t, "alice")
 
-	var targeted, delivered int
+	var direct, mentioned, delivered int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select
-			(select count(*) from messages where id = $1::uuid and in_reply_to is null
-			   and target = 'session:s1'),
-			(select count(*) from message_deliveries where message_id = $1::uuid and session_id = 's1')
-	`, root.ID).Scan(&targeted, &delivered); err != nil {
+			(select count(*) from comments where id = $1::uuid and reply_to is null and direct_session_id = 's1'),
+			(select count(*) from comment_mentions where comment_id = $1::uuid and target = 'session:s1'),
+			(select count(*) from comment_deliveries where comment_id = $1::uuid and session_id = 's1')
+	`, root.ID).Scan(&direct, &mentioned, &delivered); err != nil {
 		t.Fatalf("read the root's branches: %v", err)
 	}
-	if targeted != 1 || delivered < 1 {
-		t.Fatalf("root %s is targeted=%d delivered=%d, want it in both candidate branches",
-			root.ID, targeted, delivered)
+	if direct != 1 || mentioned != 1 || delivered < 1 {
+		t.Fatalf("root %s is direct=%d mentioned=%d delivered=%d, want it in every candidate branch",
+			root.ID, direct, mentioned, delivered)
 	}
 
 	window := testserver.AgentConversations(t, handler, "s1", "alice")

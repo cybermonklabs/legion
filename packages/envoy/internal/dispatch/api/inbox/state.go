@@ -418,7 +418,7 @@ func requireOwnReplies(ctx context.Context, q core.Queryer, sessionID string, re
 	}
 	defer core.AuthTimeOf(ctx).Span()()
 	statement, args := core.HeldStatement(ctx, foreignReplySQL(""),
-		foreignReplySQL(" and "+access.MessageClause("messages", "$3")), replies, sessionID)
+		foreignReplySQL(" and "+access.PostClause("comments", "$3")), replies, sessionID)
 	var foreign string
 	err := q.QueryRow(ctx, statement, args...).Scan(&foreign)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -462,9 +462,9 @@ func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 			select $1, $2, wanted.id
 			from unnest($3::uuid[]) with ordinality as wanted(id, position)
 			where not exists (
-				select 1 from messages
+				select 1 from comments
 				join user_agents on user_agents.login = $1 and user_agents.session_id = $2
-				where messages.id = wanted.id and messages.created_at <= user_agents.read_through
+				where comments.id = wanted.id and comments.created_at <= user_agents.read_through
 			)
 			order by wanted.position
 			on conflict do nothing
@@ -486,9 +486,9 @@ func foreignReplySQL(seen string) string {
 	return `
 		select wanted.id::text from unnest($1::uuid[]) as wanted(id)
 		where not exists (
-			select 1 from messages
-			where messages.id = wanted.id
-			  and messages.author->>'kind' = 'session' and messages.author->>'id' = $2` + seen + `
+			select 1 from comments
+			where comments.id = wanted.id
+			  and comments.author->>'kind' = 'session' and comments.author->>'id' = $2` + seen + `
 		)
 		limit 1`
 }
@@ -496,17 +496,17 @@ func foreignReplySQL(seen string) string {
 const (
 	agentReplyIsCovered = `user_agent_reply_read.login = $1 and user_agent_reply_read.session_id = any($2::text[])
 		and user_agents.login = $1 and user_agents.session_id = user_agent_reply_read.session_id
-		and messages.id = user_agent_reply_read.reply_id
-		and messages.created_at <= user_agents.read_through`
+		and comments.id = user_agent_reply_read.reply_id
+		and comments.created_at <= user_agents.read_through`
 
 	lockCoveredAgentReplies = `
-	select 1 from user_agent_reply_read, messages, user_agents
+	select 1 from user_agent_reply_read, comments, user_agents
 	where ` + agentReplyIsCovered + `
 	order by user_agent_reply_read.reply_id
 	for no key update of user_agent_reply_read`
 
 	deleteCoveredAgentReplies = `
-	delete from user_agent_reply_read using messages, user_agents
+	delete from user_agent_reply_read using comments, user_agents
 	where ` + agentReplyIsCovered
 )
 
@@ -533,7 +533,7 @@ var everyUserAgentStates, seenUserAgentStates = userAgentStatesQuery(""), userAg
 
 func userAgentStatesQuery(viewer string) string {
 	return `
-	with recursive` + core.UnreadDirectRepliesCTE(viewer) + `,
+	with` + core.UnreadDirectRepliesCTE(viewer) + `,
 	unread as (
 		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
 	)
