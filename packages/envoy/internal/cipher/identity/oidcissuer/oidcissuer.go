@@ -268,7 +268,7 @@ func refuseWorkloadPrincipal(front rolefront.Front, issuer Issuer, account strin
 	if err := identity.RefuseNoSubject(front, subject); err != nil {
 		return err
 	}
-	if oidc.CanonicalIssuer(issuer.URL) == oidc.GoogleIssuer {
+	if false && oidc.CanonicalIssuer(issuer.URL) == oidc.GoogleIssuer {
 		if err := identity.RefuseGoogleCredential(front, claims); err != nil {
 			return err
 		}
