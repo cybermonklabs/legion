@@ -210,7 +210,7 @@ func (w *Writer) drainIssues(ctx context.Context, lease *pgxpool.Conn) (bool, er
 	}
 	rows, err := lease.Query(ctx, `
 		select id, issue_key, failures from verification_owed
-		where due_at <= $1 and (app_id is null or app_id = $2)
+		where due_at <= $1 and ($2::bigint is not null)
 		order by due_at, id limit $3`, w.now(), w.AppID, marksPerRound)
 	if err != nil {
 		return false, fmt.Errorf("read the owed marks: %w", err)
