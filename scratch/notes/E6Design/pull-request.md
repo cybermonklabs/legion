@@ -16,34 +16,44 @@ the blocks that it touched, and the next edit or read takes the others as they s
 The load still copies the document: 27.6 MB at 1 MiB. That goes with the edit's write inside the open document, which
 takes the same kept list.
 
+It stands on the part after which an edit no longer reads the whole text back for each change. Both keep what they know of an open document in one
+place, `roomRendering` (`docs/replica.go`), and only its commit note changes it, under the document's lock: a typed letter
+takes away that part's mark that the text reads back, and the node of that block here. They meet in `copyOpen`: the edit's
+tree comes from the kept nodes, and where the mark is missing, the text is compared with that tree.
+
+Charged memory: an edit drops the kept answer of the blocks as before, but the tree stays charged to the room until five
+minutes after its last use.
+
 ## Evidence
 
-One document of prose, measured on one build machine (median of six; MB allocated):
+One document of prose, measured on one build machine (medians; MB allocated):
 
 | | 1 MiB, before | 1 MiB, now | 100 KiB, before | 100 KiB, now |
 | --- | --- | --- | --- | --- |
-| load of an agent's next edit | 41.1 MB, 53 ms (*) | 27.8 MB, 30 ms | 4.0 MB, 4 ms (*) | 2.7 MB, 3 ms |
-| load of the first edit in five minutes | the same | 40.0 MB, 52 ms | the same | 3.9 MB, 4 ms |
-| read of the blocks after a typed letter | 47.4 MB, 55 ms | 24.3 MB, 27 ms | 3.8 MB, 4 ms | 1.8 MB, 2 ms |
-| the same read again | 0.8 MB, 0.4 ms | 0.8 MB, 0.4 ms | 0.08 MB, 0.2 ms | 0.08 MB, 0.2 ms |
-| path of a block, after a read of the blocks | PATH | PATH | PATH | PATH |
+| load of an agent's next edit | 40.9 MB, 61 ms (*) | 27.8 MB, 32 ms | 4.0 MB, 4 ms (*) | 2.7 MB, 3 ms |
+| load of the first edit in five minutes | the same | 40.0 MB, 54 ms | the same | 3.9 MB, 4 ms |
+| read of the blocks after a typed letter | 47.4 MB, 55 ms (**) | 25.5 MB, 31 ms | 3.8 MB, 4 ms (**) | 1.9 MB, 2 ms |
+| the same read again | 0.8 MB, 0.4 ms (**) | 0.8 MB, 0.4 ms | 0.08 MB, 0.2 ms (**) | 0.08 MB, 0.2 ms |
+| path of the last block, after a read of the blocks | not measured (***) | 0.001 MB, 0.3 ms | not measured (***) | 0.001 MB, 0.1 ms |
 
-(*) The copy and the whole reading of it, measured apart and added.
+(*) The copy and the whole reading of it, measured apart and added. (**) Measured in another run. (***) A lookup among
+the kept paths of all blocks.
 
-The first edit reads the tree while it holds the document's lock: 23 ms at 1 MiB, 1.6 ms at 100 KiB. A read of the blocks
-already did that before this change.
+The first edit reads the tree while it holds the document's lock: 24 ms at 1 MiB, 1.4 ms at 100 KiB. A read of the blocks
+already did that before this change. To take the kept nodes costs 0.02 ms at 1 MiB.
 
-Heap of the open 1 MiB document (57,600 elements), against the same document only read, 32.6 MB, which is 1.07 times one
+Heap of the open 1 MiB document (57,600 elements), against the same document only read, 32.7 MB, which is 1.075 times one
 decoded document:
 
 | After | Times |
 | --- | --- |
-| a read of the blocks | 1.204 |
+| a read of the blocks | 1.211 |
 | a page's edit | 1.163 |
-| an agent's edit | 1.162 |
-| an agent's edit and a read of the blocks | 1.216 |
+| an agent's edit | 1.161 |
+| an agent's edit and a read of the blocks | 1.223 |
 
-It is 1.191 at most for 9,200 table cells, and 1.31 for 11,000 paragraphs of 52 bytes (1.25 before). All of it goes five
+It is 1.201 at most for 9,200 table cells. Two documents that R2 does not name come out above 1.25 after an edit and a read
+of the blocks: 11,000 paragraphs of 52 bytes at 1.318 (1.251 before), and 100 KiB of prose at 1.257. All of it goes five
 minutes after the last use.
 
 ## Tests
