@@ -1,5 +1,5 @@
 import { topicForms } from "@legion/contracts";
-import { noLongerFollowed } from "./followed-topics";
+import { type FollowedTopics, noLongerFollowed } from "./followed-topics";
 import type { Binding, RecordView } from "./records";
 import type { TopicChange } from "./records-native";
 import {
@@ -12,10 +12,13 @@ import {
 } from "./removals";
 import { savedFollows } from "./saved-follows";
 
-export type NativeRemovalHost = Pick<
-  RemovalHost,
-  "dispatch" | "followed" | "inTurn" | "isFollowed" | "lastAskAt" | "log" | "takeOut" | "turns"
->;
+export interface NativeRemovalHost
+  extends Pick<
+    RemovalHost,
+    "dispatch" | "inChange" | "inTurn" | "isFollowed" | "lastAskAt" | "log" | "takeOut" | "turns"
+  > {
+  readonly followed: Pick<FollowedTopics, "asked">;
+}
 
 export interface NativeRemovalRecords
   extends Pick<FollowRecords, "appendIf" | "inOrder" | "now">,

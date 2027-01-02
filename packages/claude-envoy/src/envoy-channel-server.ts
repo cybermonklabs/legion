@@ -4204,7 +4204,6 @@ function installRecordRestore(
         sessionID: sessionId,
         signal: AbortSignal.any([recordsEnd.signal, removalsEnd.signal]),
         dispatch: async (ms) => await options.dispatch?.(ms),
-        followed: userTopics,
         ...later.removalFollows,
         async claim(request, isKept) {
           await ledger.followedChanged()
@@ -6006,9 +6005,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         const reading = takeSavedFollows()
         const { requested, followedBefore, fresh } = userTopics.follow(topics, vars.directSubject)
         const askedAt = Date.now()
-        const asked = topicTurns.wait(requested, askedAt)
-        topicTurns.follow(requested, askedAt, asked.turn)
-        asked.end()
+        topicTurns.follow(requested, askedAt, topicTurns.newest())
+        const followedFrom = topicTurns.newest()
         for (const topic of fresh) followedTopics.follow(topic)
         const askedAgain = userTopics.askedAgain(topics)
         const isChanged = userTopics.ask(topics) || fresh.length > 0
@@ -6025,7 +6023,9 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         }
         let isSaved = !isChanged || (await ledger.followedChanged())
         if (vars.relay?.sessionID === sessionID) {
-          const kept = fresh.filter((topic) => userTopics.has(topic) && !asked.isOvertaken(topic))
+          const kept = fresh.filter(
+            (topic) => userTopics.has(topic) && !topicTurns.isLeftSince(topic, followedFrom),
+          )
           vars.relay.delivery.adoptFollows(kept, askedAt)
         }
         const sameSession = (): void => {
