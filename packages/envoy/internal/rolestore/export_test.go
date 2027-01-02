@@ -38,13 +38,13 @@ func Follow(ctx context.Context, leases *Bucket) (all func(context.Context) (map
 }
 
 // FollowAfter is Follow in a process that has seen the lease older of key, and whose copy still has it.
-func FollowAfter(ctx context.Context, leases *Bucket, key string, older []byte, revision uint64) (all func(context.Context) (map[string][]byte, error), end func(), err error) {
+func FollowAfter(ctx context.Context, leases *Bucket, key string, older []byte, revision uint64, options ...kvwatch.Option) (all func(context.Context) (map[string][]byte, error), end func(), err error) {
 	seen := NewSeen(time.Now)
 	if err := seen.ask(key)(revision, older); err != nil {
 		return nil, nil, err
 	}
 	leases.memory = seen
-	held, err := follow(ctx, leases, seen, slog.Default())
+	held, err := follow(ctx, leases, seen, slog.Default(), options...)
 	if err != nil {
 		return nil, nil, err
 	}
