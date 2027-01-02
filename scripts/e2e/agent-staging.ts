@@ -1011,30 +1011,27 @@ function programsIn(processes: Process[]) {
       (each) => each.name !== "envoy-agent" && !own.some(({ pid }) => pid === each.parent)
     );
     const claude = own.some((each) => each.claude);
-    const leadsToOmp = (each: Process): boolean =>
-      each.name === "omp" || below(each.pid).some(leadsToOmp);
-    const omp: Process[] = [];
-    for (let next = claude ? [] : tops.filter(leadsToOmp); next.length > 0; ) {
-      const direct = omp.length > 0 ? next.filter(({ name }) => name === "omp") : [];
+    const name = claude ? "claude" : "omp";
+    const leads = (each: Process): boolean =>
+      each.name === name || (claude && each.word.endsWith(adapter)) || below(each.pid).some(leads);
+    const chain: Process[] = [];
+    for (let next = tops.filter(leads); next.length > 0; ) {
+      const direct = chain.length > 0 ? next.filter((each) => each.name === name) : [];
       const [oldest] = (direct.length > 0 ? direct : next).sort((a, b) => a.pid - b.pid);
-      omp.push(oldest);
-      next = oldest.name === "omp" ? [] : below(oldest.pid).filter(leadsToOmp);
+      chain.push(oldest);
+      next = oldest.name === name ? [] : below(oldest.pid).filter(leads);
     }
-    const program = omp.length > 0 ? omp : [...tops];
-    if (claude && !tops.some(({ name }) => name === "claude"))
-      for (const each of program)
-        if (each.name !== "claude")
-          program.push(...below(each.pid).filter(({ name }) => name === "claude"));
+    const program = chain.length > 0 ? chain : tops;
     const known = own.find((each) => each.role !== "") ?? own[0];
     return {
       role: known.role,
       agent,
       program:
-        claude && program.some(({ name }) => name === "claude")
-          ? "claude-code"
-          : omp.length > 0
-            ? "omp"
-            : [...new Set(tops.map(({ name }) => name))].sort().join(", "),
+        chain.length > 0
+          ? claude
+            ? "claude-code"
+            : "omp"
+          : [...new Set(tops.map((each) => each.name))].sort().join(", "),
       pids: program.map(({ pid }) => pid),
       generation: known.generation,
       processes: own.length,
@@ -2799,6 +2796,17 @@ async function selfTest() {
   });
   const pidsOf = (...processes: Process[]) => programsIn(processes).map((each) => each.pids);
   const plain = { claude: false };
+  const relayed = [
+    tree(5, 1, "legion"),
+    tree(6, 5, "node", { word: `/opt/x${adapter}` }),
+    tree(7, 6, "claude"),
+    tree(8, 7, "bun"),
+    tree(9, 7, "claude"),
+    tree(10, 1, "agent-secrets"),
+    tree(11, 1, "legion"),
+    tree(12, 1, "envoy-agent"),
+  ];
+  const outlived = relayed.filter(({ pid }) => pid > 9);
   const underLegion = [
     tree(8, 1, "legion", plain),
     tree(9, 8, "omp", plain),
@@ -2814,12 +2822,18 @@ async function selfTest() {
       pidsOf(tree(5, 1, "bun"), tree(6, 5, "claude"), tree(7, 6, "bash"), tree(8, 7, "claude")),
       pidsOf(tree(6, 1, "claude"), tree(7, 6, "sleep"), tree(8, 1, "envoy-agent")),
       pidsOf(...underLegion),
+      pidsOf(...relayed),
+      pidsOf(...relayed.filter(({ pid }) => pid !== 7 && pid !== 9)),
+      pidsOf(...outlived),
       programsIn(underLegion)[0].program,
       programsIn([tree(6, 1, "claude")])[0].program,
-      programsIn([tree(5, 1, "node"), tree(6, 5, "claude")])[0].program,
-      programsIn([tree(8, 1, "envoy-agent"), tree(9, 1, "agent-secrets")])[0].program,
+      programsIn(relayed)[0].program,
+      programsIn(outlived)[0].program,
     ],
-    [[[5, 6]], [[6]], [[8, 9]], "omp", "claude-code", "claude-code", "agent-secrets"]
+    [
+      ...[[[5, 6]], [[6]], [[8, 9]], [[5, 6, 7]], [[5, 6]], [[10, 11]]],
+      ...["omp", "claude-code", "claude-code", "agent-secrets, legion"],
+    ]
   );
 
   const launched = (...launches: Workflow["attempts"][number]["launches"]): Workflow => ({
