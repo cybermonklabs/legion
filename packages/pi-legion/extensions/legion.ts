@@ -60,7 +60,7 @@ import {
   sessionActivityRequest,
 } from "@legion/pi-shared/session-activity";
 import { integerSetting, stallLimits } from "@legion/pi-shared/stall-limits";
-import { liveSessionCompacting, subagentSessionCheck } from "@legion/pi-shared/subagent-session";
+import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
@@ -88,12 +88,6 @@ import {
 import { createClaimSession } from "../src/claim-session";
 import { classifySession, requiredEnvironment } from "../src/classify";
 import { controllerProcess } from "../src/controller-process";
-import {
-  REREAD_DEADLINE_MS,
-  type RereadMemory,
-  readOpenRecords,
-  rereadRecords,
-} from "../src/controller-open-records";
 import { createControllerSession } from "../src/controller-session";
 import { firstReflection, hasMemoryArm, reflectionContext } from "../src/first-reflection";
 import { ompHostStop, quitOmpHost } from "../src/host-stop";
@@ -397,8 +391,7 @@ export default function legionExtension(pi: PiApi): void {
   });
 
   const sessionDispatchClient = async (
-    session: string | (() => string) = currentSessionID,
-    options: { readonly deadlineMs?: number; readonly retryNoRoute?: boolean } = {}
+    session: string | (() => string) = currentSessionID
   ): Promise<DispatchClient | undefined> => {
     const config = activeDispatchSettings(
       (
@@ -412,7 +405,6 @@ export default function legionExtension(pi: PiApi): void {
       ? undefined
       : new DispatchClient(config.url, config.credential, fetch, {
           userAgent: PI_LEGION_USER_AGENT,
-          ...options,
         });
   };
 
@@ -842,70 +834,14 @@ export default function legionExtension(pi: PiApi): void {
     claimSession.stop();
     controllerSession.stop();
   });
-  const rereads = new Map<string, RereadMemory>();
-  const rereadMemory = (sessionID: string): RereadMemory => {
-    let memory = rereads.get(sessionID);
-    if (memory === undefined) {
-      memory = { text: undefined, due: true, readAt: undefined };
-      rereads.set(sessionID, memory);
-    }
-    return memory;
-  };
-
-  const hostCompacting = async (sessionID: string): Promise<boolean> => {
-    try {
-      return liveSessionCompacting(sessionID);
-    } catch {
-      return false;
-    }
-  };
-
-  const rereadControllerRecords = async (
-    messages: readonly unknown[],
-    context: SessionContext
-  ): Promise<unknown[] | undefined> => {
-    const sessionID = context.sessionManager.getSessionId();
-    if (subagentEvent(context) || !controllerSession.isClaimedSession(sessionID)) return undefined;
-    const project = process.env.LEGION_PROJECT?.trim().toUpperCase();
-    if (project === undefined || project === "") return undefined;
-    return await rereadRecords(
-      {
-        messages,
-        branch: context.sessionManager.getBranch?.() ?? [],
-        compacting: await hostCompacting(sessionID),
-        read: async (since) => {
-          try {
-            const client = await sessionDispatchClient(sessionID, {
-              deadlineMs: REREAD_DEADLINE_MS,
-              retryNoRoute: false,
-            });
-            if (client === undefined) {
-              return { kind: "failed", reason: "this session has no Dispatch configuration" };
-            }
-            return await readOpenRecords(client, project, since);
-          } catch (error) {
-            return { kind: "failed", reason: messageFor(error) };
-          }
-        },
-        record: (customType, data) => {
-          if (context.sessionManager.getSessionId() === sessionID) pi.appendEntry(customType, data);
-        },
-        project,
-        now: Date.now,
-      },
-      rereadMemory(sessionID)
-    );
-  };
-
-  pi.on("context", async (event, context) => {
+  pi.on("context", async (event) => {
     const reflection = reflectionContext(event.messages, memoryArm);
-    const withoutRepeatedNotice = resentNoticeId === undefined
-      ? undefined
-      : withoutRepeatedWorkspaceRecreatedNotice(reflection?.messages ?? event.messages, resentNoticeId);
-    const messages = withoutRepeatedNotice ?? reflection?.messages;
-    const reread = await rereadControllerRecords(messages ?? event.messages, context);
-    const sent = reread ?? messages;
-    return sent === undefined ? undefined : { messages: sent };
+    if (resentNoticeId === undefined) return reflection;
+    const messages = withoutRepeatedWorkspaceRecreatedNotice(
+      reflection?.messages ?? event.messages,
+      resentNoticeId
+    );
+    return messages === undefined ? reflection : { messages };
   });
 
   pi.on("assistant_message", async (event, context) => {
