@@ -9,10 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
-	"reflect"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -358,7 +355,7 @@ var tellsNoReader = []string{
 	"PUT /api/v2/projects/{key}/privacy-state/acks/{store}",
 }
 
-var sendsARow, sendsNothing = []string{}, []string{}
+var sendsARow = map[string]bool{}
 
 var refusesEveryDaemon = []string{
 	"GET /api/v2/access/projects/{key}/repositories",
@@ -442,7 +439,7 @@ func TestEachStepIsARowOfOneWalkOverHiddenTargets(t *testing.T) {
 			t.Errorf("%s is %d rows of the walks over hidden targets, want %d", step.NameMethod(), got, want)
 		}
 	}
-	for list, names := range map[string][]string{"tellsNoReader": tellsNoReader, "sendsARow": sendsARow, "sendsNothing": sendsNothing} {
+	for list, names := range map[string][]string{"tellsNoReader": tellsNoReader, "sendsARow": slices.Collect(maps.Keys(sendsARow))} {
 		for _, name := range names {
 			if rows[name] == 0 {
 				t.Errorf("%s names %s, which is no row of a walk over hidden targets", list, name)
@@ -458,12 +455,11 @@ func TestEachStepIsARowOfOneWalkOverHiddenTargets(t *testing.T) {
 
 // TestTheWalkOverHiddenTargetsKnowsWhatEachStepSends holds the lists of that walk to the steps without a database. The
 // sight class of most routes says what a step's request names: a row of a project, or none. Where a route's answer is
-// filtered, or its caller's own, or for those who see every project, only the step itself says it, so it is in one of two lists.
+// filtered, or its caller's own, or for those who see every project, only the step itself says it, so it has a row in sendsARow.
 func TestTheWalkOverHiddenTargetsKnowsWhatEachStepSends(t *testing.T) {
 	t.Parallel()
 	sights := map[string]routing.SightClass{}
-	for _, composed := range apptest.New(t, apptest.WithoutTestHooks()).Composed {
-		route := composed.Route.Route
+	for _, route := range apptest.Table(false) {
 		sights[route.Method+" "+route.Pattern] = route.Sight
 	}
 	for _, step := range testserver.TourSteps() {
@@ -472,17 +468,15 @@ func TestTheWalkOverHiddenTargetsKnowsWhatEachStepSends(t *testing.T) {
 			continue
 		}
 		sight, served := sights[step.Route()]
-		sends, nothing := slices.Contains(sendsARow, name), slices.Contains(sendsNothing, name)
+		_, listed := sendsARow[name]
 		switch {
 		case !served:
-			t.Errorf("%s: %s is no route of the server", declaredAt(step), name)
-		case sightSaysWhatIsSent(sight) && (sends || nothing):
-			t.Errorf("%s: %s needs no entry in sendsARow or sendsNothing, since its route is %s: take it out", declaredAt(step), name, sight)
-		case !sightSaysWhatIsSent(sight) && sends && nothing:
-			t.Errorf("%s: %s is in sendsARow and in sendsNothing: take it out of one", declaredAt(step), name)
-		case !sightSaysWhatIsSent(sight) && !sends && !nothing:
-			t.Errorf("%s: the walk over hidden targets doesn't know %s (%s). Put it in sendsARow if its request names a row of a project that the step makes, in its path, its query or its body, and in sendsNothing if it names none. Both lists are in the file of the route's subject, tests/sight/module_<subject>_test.go",
-				declaredAt(step), name, sight)
+			t.Errorf("%s: %s is no route of the server", step.File, name)
+		case sightSaysWhatIsSent(sight) && listed:
+			t.Errorf("%s: %s needs no row in sendsARow, since its route is %s: take it out", step.File, name, sight)
+		case !sightSaysWhatIsSent(sight) && !listed:
+			t.Errorf("%s: the walk over hidden targets doesn't know %s (%s). Put it in sendsARow: with true if its request names a row of a project that the step makes, in its path, its query or its body, and with false if it names none. Its row belongs in the file of the route's subject, tests/sight/module_<subject>_test.go",
+				step.File, name, sight)
 		}
 	}
 }
@@ -495,16 +489,7 @@ func sendsARowOfAProject(step testserver.TourStep, sight routing.SightClass) boo
 	if sightSaysWhatIsSent(sight) {
 		return sight != routing.SightDeployment
 	}
-	return slices.Contains(sendsARow, step.NameMethod())
-}
-
-func declaredAt(step testserver.TourStep) string {
-	setup := reflect.ValueOf(step.Setup)
-	if step.SetupIsolated != nil {
-		setup = reflect.ValueOf(step.SetupIsolated)
-	}
-	file, line := runtime.FuncForPC(setup.Pointer()).FileLine(setup.Pointer())
-	return fmt.Sprintf("%s:%d", filepath.Base(file), line)
+	return sendsARow[step.NameMethod()]
 }
 
 func TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart1(t *testing.T) {
@@ -619,10 +604,16 @@ func compareHiddenTargets(t *testing.T, walk string) {
 			}
 			twin, sent := absentTwin{}, sentWords(t, request)
 			unsent := twin.of(sent) == sent || len(tour.keys) == 0
-			if sends := sendsARowOfAProject(step, route.Sight); sends && unsent {
-				t.Errorf("the walk sends nothing for this step, since its request names no row of a project that it makes: give it one, or move it from sendsARow to sendsNothing, where its route is %s: %s", route.Sight, sent)
-			} else if !sends && !unsent {
-				t.Errorf("the walk sends this step's request, since it names a row of a project: move it from sendsNothing to sendsARow, where its route is %s: %s", route.Sight, sent)
+			sends := sendsARowOfAProject(step, route.Sight)
+			otherwise := fmt.Sprintf("or say %t for it in sendsARow, where its route is %s", !sends, route.Sight)
+			if sightSaysWhatIsSent(route.Sight) {
+				otherwise = fmt.Sprintf("or give its route another sight class than %s", route.Sight)
+			}
+			switch {
+			case sends && unsent:
+				t.Errorf("the walk sends nothing for this step, since its request names no row of a project that it makes: give it one, %s: %s", otherwise, sent)
+			case !sends && !unsent:
+				t.Errorf("the walk sends this step's request, since it names a row of a project: let it name none, %s: %s", otherwise, sent)
 			}
 			if unsent {
 				return

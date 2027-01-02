@@ -15,15 +15,12 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 	"GET /api/v2/projects/{key}/privacy-state":       "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
 })
 
-var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
-	"GET /api/v2/access/projects/{key}/repositories",
-})
-
-var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
-	"GET /api/v2/access/person",
-	"GET /api/v2/members",
-	"GET /api/v2/projects",
-	"GET /api/v2/projects: with their default assignees",
-	"POST /api/v2/projects",
-	"PUT /api/v2/members/{email}",
+var _ = apitest.AddRows(sendsARow, "sendsARow", map[string]bool{
+	"GET /api/v2/access/projects/{key}/repositories":     true,
+	"GET /api/v2/access/person":                          false,
+	"GET /api/v2/members":                                false,
+	"GET /api/v2/projects":                               false,
+	"GET /api/v2/projects: with their default assignees": false,
+	"POST /api/v2/projects":                              false,
+	"PUT /api/v2/members/{email}":                        false,
 })

@@ -4,6 +4,7 @@ package checks_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -75,10 +76,12 @@ func TestTheArchitectureTreeNamesAParentAndAPrioritysSourceWhereItsReaderSeesThe
 			if err := json.Unmarshal(body, &answered); err != nil || len(answered.Components) != 1 || len(answered.Components[0].Issues) != len(want) {
 				t.Fatalf("%s, %s as %s: %s (%v), want one component with %d issues", when, path, login, body, err, len(want))
 			}
+			left := maps.Clone(want)
 			for _, issue := range answered.Components[0].Issues {
-				if issue != want[issue.Key] {
-					t.Errorf("%s, %s as %s answers %+v, want %+v", when, path, login, issue, want[issue.Key])
+				if issue != left[issue.Key] {
+					t.Errorf("%s, %s as %s answers %+v, want %+v", when, path, login, issue, left[issue.Key])
 				}
+				delete(left, issue.Key)
 			}
 		}
 	}

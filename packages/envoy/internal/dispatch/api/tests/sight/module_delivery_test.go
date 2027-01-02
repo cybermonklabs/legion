@@ -23,22 +23,19 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 	"GET /api/v2/merge-bot/target-reports": "the merge bot's test results and staged pull request heads, which the walk's server does not record; TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports holds it",
 })
 
-var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
-	"GET /api/v2/ci-verification",
-})
-
-var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
-	"GET /api/internal/merge-bot/first-readiness",
-	"GET /api/internal/merge-bot/state",
-	"GET /api/v2/covered-repositories",
-	"GET /api/v2/merge-bot/groups",
-	"GET /api/v2/merge-bot/journal",
-	"GET /api/v2/merge-bot/shadow: configured repository",
-	"GET /api/v2/merge-bot/shadow: unserved repository",
-	"GET /api/v2/merge-bot/staging",
-	"GET /api/v2/merge-bot/target-reports",
-	"GET /api/v2/merge-window/decisions",
-	"GET /api/v2/merge-window/labels",
-	"GET /api/v2/merge-window/tail",
-	"GET /api/v2/repositories/{owner}/{repo}/forward-merge",
+var _ = apitest.AddRows(sendsARow, "sendsARow", map[string]bool{
+	"GET /api/v2/ci-verification":                           true,
+	"GET /api/internal/merge-bot/first-readiness":           false,
+	"GET /api/internal/merge-bot/state":                     false,
+	"GET /api/v2/covered-repositories":                      false,
+	"GET /api/v2/merge-bot/groups":                          false,
+	"GET /api/v2/merge-bot/journal":                         false,
+	"GET /api/v2/merge-bot/shadow: configured repository":   false,
+	"GET /api/v2/merge-bot/shadow: unserved repository":     false,
+	"GET /api/v2/merge-bot/staging":                         false,
+	"GET /api/v2/merge-bot/target-reports":                  false,
+	"GET /api/v2/merge-window/decisions":                    false,
+	"GET /api/v2/merge-window/labels":                       false,
+	"GET /api/v2/merge-window/tail":                         false,
+	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": false,
 })

@@ -12,10 +12,10 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 	"GET /api/v2/server-processes":            "the processes that serve Dispatch, no project's row",
 })
 
-var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
-	"DELETE /api/v2/me/push-subscriptions/{id}",
-	"GET /api/v2/events",
-	"GET /api/v2/events: a page above an id, newest first",
-	"GET /api/v2/request-keys/{key}/received",
-	"POST /api/v2/me/push-subscriptions",
+var _ = apitest.AddRows(sendsARow, "sendsARow", map[string]bool{
+	"DELETE /api/v2/me/push-subscriptions/{id}":            false,
+	"GET /api/v2/events":                                   false,
+	"GET /api/v2/events: a page above an id, newest first": false,
+	"GET /api/v2/request-keys/{key}/received":              false,
+	"POST /api/v2/me/push-subscriptions":                   false,
 })
