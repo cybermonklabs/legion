@@ -189,6 +189,7 @@ func loadTreeIssues(ctx context.Context, q core.Queryer, project string) ([]tree
 			return nil, err
 		}
 		issue.ExternalLinks = model.ExternalLinksAt(addresses)
+		issue.Parent, issue.PriorityFrom = core.ShownIssueKey(ctx, issue.Parent), core.ShownIssueKey(ctx, issue.PriorityFrom)
 		issue.Components = components.Resolve(issue.Key)
 		issues = append(issues, issue)
 	}
