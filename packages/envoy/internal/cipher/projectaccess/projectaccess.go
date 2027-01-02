@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -58,7 +59,7 @@ const maxAnswerBytes = 64 << 10
 const maxCached = 4096
 
 const (
-	personPath          = "/api/v2/access/person"
+	personPath          = "/api/internal/access/person"
 	projectNotFoundCode = "PROJECT_NOT_FOUND"
 )
 
@@ -185,23 +186,23 @@ func (e *ProjectNotFoundError) Unwrap() error { return ErrProjectNotFound }
 // Answer is Dispatch's answer for one project and one person.
 type Answer struct {
 	// Project is the project's key.
-	Project string `json:"project"`
+	Project string
 	// Visibility is VisibilityPublic or VisibilityPrivate: *Client answers ErrUnknownVisibility
 	// for any other, and never an Answer.
-	Visibility string `json:"visibility"`
+	Visibility string
 	// Owner is the owner's login.
-	Owner string `json:"owner"`
+	Owner string
 	// Person is the person asked about, empty for a question that named none.
-	Person string `json:"person"`
+	Person string
 	// MemberKind is the person's MemberFull, MemberRestricted or MemberNone.
-	MemberKind string `json:"member_kind"`
+	MemberKind string
 	// Visible is whether the person may see the project, or, for a question naming no person,
 	// whether it is public.
-	Visible              bool      `json:"visible"`
-	SlackChannels        []string  `json:"-"`
-	SlackChannelsPresent bool      `json:"-"`
-	AskedAt              time.Time `json:"-"`
-	Missing              bool      `json:"-"`
+	Visible              bool
+	SlackChannels        []string
+	SlackChannelsPresent bool
+	AskedAt              time.Time
+	Missing              bool
 }
 
 const (
@@ -298,7 +299,7 @@ type membershipSinceKey struct{}
 
 // MembershipPath is the path of the broker's read of a project's membership.
 func MembershipPath(project string) string {
-	return "/api/v2/projects/" + url.PathEscape(project) + "/membership"
+	return "/api/internal/projects/" + url.PathEscape(project) + "/membership"
 }
 
 func (c *Client) Access(ctx context.Context, project, person string) (Answer, error) {
@@ -318,10 +319,7 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 	}
 	counts := c.counts(ctx, key.names()...)
 	asked := c.now()
-	var wire struct {
-		Answer
-		SlackChannels *[]string `json:"slack_channels"`
-	}
+	var wire projectswire.AccessAnswer
 	// arch: sends id=broker-dispatch-check in="Secrets broker" to="Dispatch server" via="HTTP or HTTPS" crosses="Project membership, repository lists, and the issue, specification and ask used to decide access" direction="two-way" when="BROKER_PROJECT_ACCESS_URL or BROKER_JUDGE_DISPATCH_URL"
 	status, err := c.get(ctx, MembershipPath(project), query, &wire)
 	whole, marked := orKeptPublic(ctx)
@@ -337,14 +335,14 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		c.keepAnswer(key, cachedAnswer{projectNotFound: true, at: asked, counts: counts})
 		return Answer{}, &ProjectNotFoundError{Project: project, AskedAt: asked}
 	}
-	answer := wire.Answer
+	answer := Answer{
+		Project: wire.Project, Visibility: wire.Visibility, Owner: wire.Owner, Person: wire.Person,
+		MemberKind: wire.MemberKind, Visible: wire.Visible,
+		SlackChannels: wire.SlackChannels, SlackChannelsPresent: wire.SlackChannels != nil, AskedAt: asked,
+	}
 	if !answer.Public() && !answer.Private() {
 		return Answer{}, fmt.Errorf("%w: %q for %s", ErrUnknownVisibility, answer.Visibility, project)
 	}
-	if wire.SlackChannels != nil {
-		answer.SlackChannels, answer.SlackChannelsPresent = *wire.SlackChannels, true
-	}
-	answer.AskedAt = asked
 	c.keepProject(ctx, key, answer, false, asked, counts)
 	c.keepAnswer(key, cachedAnswer{answer: answer, at: asked, counts: counts})
 	return answer, nil
