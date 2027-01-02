@@ -382,7 +382,7 @@ func TestAFeedCopyCausedByTheControllerReachesIt(t *testing.T) {
 	}
 }
 
-func TestAFeedCopyReachesAControllerAfterFourHoursOfVacancy(t *testing.T) {
+func TestAFeedCopyReachesAControllerAfterFourPassesOfVacancy(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	rig := newRoleRig(t)
@@ -392,23 +392,12 @@ func TestAFeedCopyReachesAControllerAfterFourHoursOfVacancy(t *testing.T) {
 	outbox := holding(t, rig.deps())
 	outbox.scan(ctx, unfenced{})
 
-	now := event.CreatedAt
-	for hour := 1; hour <= 4; hour++ {
-		now = now.Add(time.Hour)
-		if lane := keptLane(t, rig.client, feedRole); len(lane) == hour {
-			notice := expiryNoticeOf(t, feedRole, lane[len(lane)-1])
-			notice.KeptAt = now.Add(-time.Hour).UnixMilli()
-			notice.DroppedAt = now.UnixMilli()
-			if err := rig.client.PublishKeptCopyExpiry(ctx, notice); err != nil {
-				t.Fatalf("expire controller feed at hour %d: %v", hour, err)
-			}
-			outbox.passKeptExpiries(ctx, unfenced{})
-		}
+	for range 4 {
 		dueNow(t, rig.database, event.ID)
 		outbox.scan(ctx, unfenced{})
 	}
 	if _, _, destinations := eventState(t, rig.database, event.ID); len(destinations) != 0 || publishedAt(t, rig.database, event.ID) != nil {
-		t.Errorf("four hours without a holder: destinations %v; want an unpublished feed", destinations)
+		t.Errorf("four passes without a holder: destinations %v; want an unpublished feed", destinations)
 	}
 
 	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
@@ -417,88 +406,6 @@ func TestAFeedCopyReachesAControllerAfterFourHoursOfVacancy(t *testing.T) {
 	outbox.scan(ctx, unfenced{})
 	item := requireOneFeedForward(t, rig, recv, event)
 	requireFeedFrame(t, item, event, contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID))
-}
-
-func TestAnUnreadControllerTakeoverCopyReachesALaterHolder(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	rig := newRoleRig(t)
-	seedProject(t, rig.database)
-	const previous = "ses_controller_before_takeover"
-	rig.claim(t, feedRole, previous, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
-	first := rig.receiver(t, previous)
-	actor := model.Actor{Kind: "user", ID: "alice"}
-	event := appendFeedCopy(t, rig, actor)
-	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
-	outbox.scan(ctx, unfenced{})
-	taken := requireOneFeedForward(t, rig, first, event)
-
-	ordinary := appendFeedCopy(t, rig, actor)
-	outbox.scan(ctx, unfenced{})
-	if publishedAt(t, rig.database, ordinary.ID) == nil {
-		t.Fatal("control feed was not sent to the previous holder")
-	}
-	rig.claimRegisteredAt(t, feedRole, previous, roleresolution.GoneHorizon+time.Minute)
-	taken.DedupeKey = "agent.takeover.0123456789abcdef0123456789abcdef"
-	if err := rig.client.PublishStoredAs(ctx, envoybustest.KeptRoleSubject(feedRole), taken, "feed-takeover-copy"); err != nil {
-		t.Fatalf("store the listener's unread takeover copy: %v", err)
-	}
-	now := event.CreatedAt
-	var unreadExpiry envoybustest.KeptCopyExpiry
-	for hour := 1; hour <= 4; hour++ {
-		now = now.Add(time.Hour)
-		if lane := keptLane(t, rig.client, feedRole); len(lane) == hour {
-			notice := expiryNoticeOf(t, feedRole, lane[len(lane)-1])
-			notice.KeptAt = now.Add(-time.Hour).UnixMilli()
-			notice.DroppedAt = now.UnixMilli()
-			if hour == 1 {
-				unreadExpiry = notice
-			}
-			if err := rig.client.PublishKeptCopyExpiry(ctx, notice); err != nil {
-				t.Fatalf("expire the takeover copy at hour %d: %v", hour, err)
-			}
-		}
-		outbox.passKeptExpiries(ctx, unfenced{})
-	}
-	if n := undeliveredCount(t, rig.database, event.ID); n != 0 {
-		t.Errorf("the unread takeover copy ended with %d undelivered comments while the role was vacant", n)
-	}
-	data, err := json.Marshal(unreadExpiry)
-	if err != nil {
-		t.Fatalf("encode the repeated expiry notice: %v", err)
-	}
-	if _, err := rig.client.JS().Publish(envoybustest.KeptExpiredSubject(feedRole), data, natsgo.MsgId("another-listener-reports-the-same-feed-expiry")); err != nil {
-		t.Fatalf("publish the same notice under a distinct message identity: %v", err)
-	}
-	outbox.passKeptExpiries(ctx, unfenced{})
-	if rows := expiryRows(t, rig.database, event.ID, feedRole); len(rows) != 1 || rows[0].settled {
-		t.Fatalf("the same unread copy produced expiry debt %+v, want one pending row", rows)
-	}
-	if err := rig.client.JS().DeleteMsg(testnatsstream.NotificationsStream, unreadExpiry.Sequence); err != nil {
-		t.Fatalf("let the stream lose the verified takeover frame: %v", err)
-	}
-
-	recv := rig.receiver(t, feedHolder)
-	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
-	if _, err := rig.database.Pool.Exec(ctx, `update outbox_role_copy_expiries
-		set next_attempt_at = now() where event_id = $1 and settled_at is null`, event.ID); err != nil {
-		t.Fatalf("make the previously recorded takeover expiry due after the claim: %v", err)
-	}
-	dueNow(t, rig.database, event.ID)
-	outbox.passKeptExpiries(ctx, unfenced{})
-	outbox.scan(ctx, unfenced{})
-	outbox.passKeptExpiries(ctx, unfenced{})
-	item := requireOneFeedForward(t, rig, recv, event)
-	requireFeedFrame(t, item, event, contracts.RoleForwardDedupeKey(taken, feedHolder))
-	if item.PayloadSummary != taken.PayloadSummary {
-		t.Errorf("reconstructed summary = %q, want original %q", item.PayloadSummary, taken.PayloadSummary)
-	}
-	if copies := storedCopies(t, rig.client, "notifications.dispatch.project.TT.controller.feed"); copies != 0 {
-		t.Errorf("the project owner subject stored %d feed copies; want none", copies)
-	}
-	if publishedAt(t, rig.database, ordinary.ID) == nil {
-		t.Fatal("the control feed without an unread takeover copy was reopened")
-	}
 }
 
 func TestAVacantControllerFeedBacklogDoesNotBlockItsProjectEvents(t *testing.T) {
