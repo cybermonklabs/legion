@@ -13,7 +13,7 @@ func searchStatusCommentVectorSQL(body string) string {
 }
 
 func searchStatusStoredAuthorSQL(id string) string {
-	return `(select c.author from public.comments c where c.id = ` + store.CanonicalUUID(id) + `)`
+	return `(select c.author from ` + store.RowByKey("public.comments", "c", "id", store.CanonicalUUID(id)) + `)`
 }
 
 func searchBM25StatusComment(viewer string) string {
@@ -27,7 +27,7 @@ func searchBM25StatusItem(p searchBM25Params) string {
 func searchBM25NewestCommentVector(viewer string) string {
 	return `(case when ` + searchBM25StatusComment(viewer) + ` then
       (select ` + searchStatusCommentVectorSQL(refs.StatusCommentProjectedSQL("c.body", viewer)) + `
-         from public.comments c where c.id = ` + store.CanonicalUUID("s.id") + `)
+         from ` + store.RowByKey("public.comments", "c", "id", store.CanonicalUUID("s.id")) + `)
       else s.search end)`
 }
 

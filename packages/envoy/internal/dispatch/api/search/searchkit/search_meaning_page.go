@@ -216,8 +216,8 @@ func searchOwnWindowLeg(own searchOwnWindowKind, credential, listed string, extr
 	visibleText := ""
 	if own.kind == SearchCommentKind {
 		visibleText = ` and not case when ` + refs.ViewerHidesProjectsSQL(searchViewer) + ` then exists (
-       select from comments comment_source where comment_source.id = ` + store.CanonicalUUID("l.id") + `
-         and ` + refs.StatusCommentAuthorSQL("comment_source.author") + `
+       select from ` + store.RowByKey("comments", "comment_source", "id", store.CanonicalUUID("l.id")) + `
+        where ` + refs.StatusCommentAuthorSQL("comment_source.author") + `
      ) else false end`
 	}
 	seen := func(alias string) string {
@@ -230,9 +230,8 @@ func searchOwnWindowLeg(own searchOwnWindowKind, credential, listed string, extr
 	count := func(limit string) string {
 		return `cross join lateral (
         select count(*) as windows
-          from (select from embeddings c
-                 where c.kind = '` + windowKind + `' and split_part(c.id, '#', 1) = ` + ownerKey + `
-                   and ` + seen("c") + visibleText + `
+          from (select from ` + searchOwnWindowsOf("c", windowKind, ownerKey) + `
+                 where ` + seen("c") + visibleText + `
                  limit ` + limit + `) c
       ) n`
 	}
@@ -265,9 +264,8 @@ func searchOwnWindowLeg(own searchOwnWindowKind, credential, listed string, extr
     from ` + name + `_fit l` + join + `
     cross join lateral (
       select e.id as window_id, e.covers, 1 - (e.embedding <=> $9::vector) as r
-        from embeddings e
-       where e.kind = '` + windowKind + `' and split_part(e.id, '#', 1) = ` + ownerKey + `
-         and e.model = $11
+        from ` + searchOwnWindowsOf("e", windowKind, ownerKey) + `
+       where e.model = $11
          and ` + seen("e") + visibleText + `
        order by r desc nulls last, window_id
        limit 1
@@ -275,6 +273,11 @@ func searchOwnWindowLeg(own searchOwnWindowKind, credential, listed string, extr
    where w.r >= $10` + unlisted + `
 ),
 `
+}
+
+func searchOwnWindowsOf(alias, windowKind, ownerKey string) string {
+	return `public.dispatch_embedding_window_keys('` + windowKind + `', array[` + ownerKey + `]) ` + alias + `_key
+                 join embeddings ` + alias + ` on ` + alias + `.kind = '` + windowKind + `' and ` + alias + `.id = ` + alias + `_key.id`
 }
 
 func extraLegColumns(alias string, extra []string) string {
@@ -325,7 +328,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
          coalesce(i.updated_at, c.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join lateral (select * from comments c where c.id = ` + windowItemUUID + ` limit 1) c on true
+    join lateral (select c.* from ` + store.RowByKey("comments", "c", "id", windowItemUUID) + ` limit 1) c on true
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
