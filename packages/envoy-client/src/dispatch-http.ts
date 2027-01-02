@@ -83,13 +83,11 @@ import type {
   SpecCheckResultInput,
   SpecCheckResults,
   SpecFormRead,
-  SpecSource,
   StatusChangeAnswer,
   StatusChangeInput,
   Subscriber,
   Suggestions,
   UpdateIssueInput,
-  WhoamiResponse,
   WithWriteRecipients,
   WriteValue,
 } from "@legion/contracts";
@@ -155,6 +153,7 @@ import {
   type MeInbox,
   type MergeBotShadowV2,
   type MergeBotStagingsV2,
+  type MeV2,
   type MilestoneInput,
   type MilestoneRead,
   type MilestoneWritten,
@@ -175,6 +174,7 @@ import {
   type ReferenceSummaryV2,
   type ResolveAskStateInput,
   type SessionCheckInsView,
+  type SpecSource,
   type StepTask,
   type VerifiedCloseRecord,
   type VerifiedCloseRequest,
@@ -2449,8 +2449,8 @@ export class DispatchClient {
     return pages.flatMap((page) => page.items ?? []);
   }
 
-  async whoami(): Promise<WhoamiResponse> {
-    return this.#json("GET", ["api", "v1", "whoami"]);
+  async whoami(): Promise<MeV2> {
+    return this.#json("GET", ["api", "v2", "me"]);
   }
 
   async limits(): Promise<DispatchLimitSet> {
@@ -2501,7 +2501,7 @@ export class DispatchClient {
   }
 
   async listSpecSources(project: string): Promise<SpecSource[]> {
-    return this.#json("GET", ["api", "v1", "projects", project, "spec-sources"]);
+    return this.#wholeList(["api", "v2", "projects", project, "spec-sources"], (row) => row.repo);
   }
 
   async resolveAsk(id: string, input: ResolveAskStateInput): Promise<AskWriteV2> {

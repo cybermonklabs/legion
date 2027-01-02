@@ -458,9 +458,9 @@ for row in "$person_token|$person|$claimed_comment" "$twin_token|$twin|$twin_com
   written="${row##*|}"
   expected="${row#*|}"
   expected="${expected%|*}"
-  request "token:$held_token" GET "/api/v1/whoami"
+  request "token:$held_token" GET "/api/v2/me"
   want_status 200 G7 "read who the server takes $expected's token for"
-  expect G7 "$expected's token resolves to $expected" "\"$expected\"" '.owner'
+  expect G7 "$expected's token resolves to $expected" "\"$expected\"" '.person'
   want_value G7 "the write $expected's token made records $expected as its owner" "$expected|$expected" \
     "select ($tuple_writer->>'owner') || '|' || (c.author->>'owner') from graph_tuples t
      join comments c on c.id::text = t.from_id
@@ -710,10 +710,10 @@ bun "$broker_session" mint "$work/broker.key" "$proved_session" "$person" "$proj
 pass G13 "minted a token of the fake broker naming $proved_session, acting for $person"
 proved_spelling="${proved_identity%%|*}"
 proved_person="${proved_identity##*|}"
-request broker GET "/api/v1/whoami"
+request broker GET "/api/v2/me"
 want_status 200 G13 "read who the server takes the proved session's credential for"
 expect G13 "the credential is the session '$proved_spelling', acting for $proved_person" \
-  "{\"owner\":\"$proved_person\",\"session\":\"$proved_spelling\"}" '{owner, session}'
+  "{\"person\":\"$proved_person\",\"session\":\"$proved_spelling\"}" '{person, session}'
 comment G13 "the proved session writes a comment" broker "A note the session the broker proved wrote."
 readonly proved_comment="$comment"
 want_value G13 "the comment is authored by the proved session, not by its person" "session|$proved_spelling" \
