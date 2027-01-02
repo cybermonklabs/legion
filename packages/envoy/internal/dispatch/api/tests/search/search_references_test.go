@@ -158,6 +158,9 @@ func TestASearchForOnlyAKeyPagesToItsThousandthItem(t *testing.T) {
 
 func TestASearchForOnlyAKeyShowsNothingItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
+	if !testserver.InAProcessWhoseGateKeeps(t, 3*time.Minute, searchkit.SearchRowNodeKinds...) {
+		return
+	}
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	cited := apitest.CreateInteractionIssue(t, handler, "KEYS", "Navigation", "").Key
 	other := apitest.CreateSearchIssue(t, handler, "KEYS", "Calibration", "")
