@@ -856,6 +856,78 @@
     "ndjson": "{\"issueKey\":\"DEMO-1\",\"id\":\"compaction-[\\\"fixture-a\\\",\\\"same-id\\\",6,\\\"2030-03-17 17:48:00.010\\\"]\",\"at\":1900000080010,\"kind\":\"compaction\",\"label\":\"Context compacted\",\"href\":null,\"host\":\"fixture-a\",\"sessionId\":\"same-id\"}\n"
   },
   {
+    "fingerprint": "2a611a4b3819dc397de0e49492d186c9a92b6e669d4e3d46a8491c908ff52ebc",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000140000"
+      ],
+      [
+        "to",
+        "1900000139999"
+      ]
+    ],
+    "ndjson": "{\"sessionId\":\"fixture-run\",\"experimentId\":\"fixture-experiment\",\"startedAt\":1900000079000,\"endedAt\":1900000079500}\n"
+  },
+  {
+    "fingerprint": "2a611a4b3819dc397de0e49492d186c9a92b6e669d4e3d46a8491c908ff52ebc",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000150000"
+      ],
+      [
+        "to",
+        "1900000140000"
+      ]
+    ],
+    "ndjson": "{\"sessionId\":\"fixture-run\",\"experimentId\":\"fixture-experiment\",\"startedAt\":1900000079000,\"endedAt\":1900000079500}\n"
+  },
+  {
+    "fingerprint": "2a611a4b3819dc397de0e49492d186c9a92b6e669d4e3d46a8491c908ff52ebc",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000150001"
+      ],
+      [
+        "to",
+        "1900000140000"
+      ]
+    ],
+    "ndjson": "{\"sessionId\":\"fixture-run\",\"experimentId\":\"fixture-experiment\",\"startedAt\":1900000079000,\"endedAt\":1900000079500}\n"
+  },
+  {
+    "fingerprint": "2a611a4b3819dc397de0e49492d186c9a92b6e669d4e3d46a8491c908ff52ebc",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000160001"
+      ],
+      [
+        "to",
+        "1900000160001"
+      ]
+    ],
+    "ndjson": "{\"sessionId\":\"fixture-run\",\"experimentId\":\"fixture-experiment\",\"startedAt\":1900000079000,\"endedAt\":1900000079500}\n"
+  },
+  {
     "fingerprint": "2c4a16cb9dec5530a4f4323a2a73c5db64b6e50e6f1922d574566ee11171432e",
     "params": [
       [
@@ -1222,132 +1294,6 @@
       ]
     ],
     "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"membership-only\",\"revision\":\"1\",\"certified\":1,\"refused\":0}\n{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"revision\":\"3\",\"certified\":0,\"refused\":0}\n{\"host\":\"fixture-a\",\"sessionId\":\"other-project\",\"revision\":\"1\",\"certified\":0,\"refused\":0}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\",\"revision\":\"2\",\"certified\":1,\"refused\":0}\n{\"host\":\"fixture-b\",\"sessionId\":\"same-id\",\"revision\":\"2\",\"certified\":0,\"refused\":0}\n{\"host\":\"uncovered\",\"sessionId\":\"farm\",\"revision\":\"1\",\"certified\":1,\"refused\":0}\n"
-  },
-  {
-    "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-    "params": [
-      [
-        "child",
-        "child"
-      ],
-      [
-        "from",
-        "1900000820000"
-      ],
-      [
-        "host",
-        "fixture-meta"
-      ],
-      [
-        "issue",
-        ""
-      ],
-      [
-        "limit",
-        "1"
-      ],
-      [
-        "observedAt",
-        "1900000880000"
-      ],
-      [
-        "offset",
-        "0"
-      ],
-      [
-        "session",
-        "root"
-      ],
-      [
-        "to",
-        "1900000870000"
-      ]
-    ],
-    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"absent\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
-  },
-  {
-    "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-    "params": [
-      [
-        "child",
-        "child"
-      ],
-      [
-        "from",
-        "1900000820000"
-      ],
-      [
-        "host",
-        "fixture-meta"
-      ],
-      [
-        "issue",
-        ""
-      ],
-      [
-        "limit",
-        "1"
-      ],
-      [
-        "observedAt",
-        "1900000880001"
-      ],
-      [
-        "offset",
-        "0"
-      ],
-      [
-        "session",
-        "root"
-      ],
-      [
-        "to",
-        "1900000870000"
-      ]
-    ],
-    "ndjson": "{\"sessionId\":\"child\",\"role\":\"worker\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"absent\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
-  },
-  {
-    "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-    "params": [
-      [
-        "child",
-        "child"
-      ],
-      [
-        "from",
-        "1900000820000"
-      ],
-      [
-        "host",
-        "fixture-meta"
-      ],
-      [
-        "issue",
-        ""
-      ],
-      [
-        "limit",
-        "1"
-      ],
-      [
-        "observedAt",
-        "1900000880002"
-      ],
-      [
-        "offset",
-        "0"
-      ],
-      [
-        "session",
-        "root"
-      ],
-      [
-        "to",
-        "1900000870000"
-      ]
-    ],
-    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"absent\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
   },
   {
     "fingerprint": "4cf2c2fe8e3c4b4ad33c4c216fc13210e6467955fb73b880ee21a4f2870b1bec",
@@ -3535,6 +3481,132 @@
       ]
     ],
     "ndjson": "{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\",\"state\":\"exact\"}\n"
+  },
+  {
+    "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+    "params": [
+      [
+        "child",
+        "child"
+      ],
+      [
+        "from",
+        "1900000820000"
+      ],
+      [
+        "host",
+        "fixture-meta"
+      ],
+      [
+        "issue",
+        ""
+      ],
+      [
+        "limit",
+        "1"
+      ],
+      [
+        "observedAt",
+        "1900000880000"
+      ],
+      [
+        "offset",
+        "0"
+      ],
+      [
+        "session",
+        "root"
+      ],
+      [
+        "to",
+        "1900000870000"
+      ]
+    ],
+    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"absent\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+  },
+  {
+    "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+    "params": [
+      [
+        "child",
+        "child"
+      ],
+      [
+        "from",
+        "1900000820000"
+      ],
+      [
+        "host",
+        "fixture-meta"
+      ],
+      [
+        "issue",
+        ""
+      ],
+      [
+        "limit",
+        "1"
+      ],
+      [
+        "observedAt",
+        "1900000880001"
+      ],
+      [
+        "offset",
+        "0"
+      ],
+      [
+        "session",
+        "root"
+      ],
+      [
+        "to",
+        "1900000870000"
+      ]
+    ],
+    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"absent\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"child\",\"role\":\"worker\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+  },
+  {
+    "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+    "params": [
+      [
+        "child",
+        "child"
+      ],
+      [
+        "from",
+        "1900000820000"
+      ],
+      [
+        "host",
+        "fixture-meta"
+      ],
+      [
+        "issue",
+        ""
+      ],
+      [
+        "limit",
+        "1"
+      ],
+      [
+        "observedAt",
+        "1900000880002"
+      ],
+      [
+        "offset",
+        "0"
+      ],
+      [
+        "session",
+        "root"
+      ],
+      [
+        "to",
+        "1900000870000"
+      ]
+    ],
+    "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"absent\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
   },
   {
     "fingerprint": "e904887d6d5b9aa3172a852e606f4518dddbdd47e339f32fc1a391e84ff70831",

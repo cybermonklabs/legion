@@ -2,13 +2,14 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { replicaStatusUnavailable } from "../../../shared/contract";
+import { replicaStatusUnavailable, spanMembershipSource } from "../../../shared/contract";
 import { callerHeader, createHandler } from "../../http";
 import { openModel, surfacePreparation } from "../../model";
 import { withSelection } from "../../selection";
 import { createSources } from "../../sources";
 import { cutHostsSql } from "../../sources/cut-guard";
 import type { ExperimentMembership } from "../../sources/experiments";
+import { defaultSpanView, noCompletenessSource } from "../../sources/spans";
 import { createReader, type Params, type StoreReader } from "../../sources/store";
 import {
   readyReplicaProjection,
@@ -875,7 +876,9 @@ test("the first Experiment response names the host when its member's committed r
 
 test("a first-generation candidate without committed membership gives unknown coverage, tools and cost", async () => {
   const { page, list, members } = await firstGeneration([], {
-    async *experimentStore(_sql, _params, decode) {
+    async *experimentStore(sql, _params, decode) {
+      // The span read names no member here.
+      if (sql.includes(defaultSpanView)) return;
       yield decode({
         host: member.host,
         sessionId: member.sessionId,
@@ -902,13 +905,49 @@ test("a first-generation candidate without committed membership gives unknown co
   expect(page.cost).toBeNull();
 });
 
+// Fails if a member that only the span view names has no observed span: the page's total and the
+// list's count read members through their sessions' observed spans.
+test("the Experiment page and list count a member that only the span view names, and mark the counts partial", async () => {
+  const { page, list, members } = await firstGeneration([member], {
+    async *experimentStore(sql, _params, decode) {
+      if (sql.includes(defaultSpanView)) {
+        yield decode({
+          sessionId: "one-call-run",
+          experimentId: member.experimentId,
+          startedAt: String(cut.from + 60_000),
+          endedAt: String(cut.from + 61_000),
+        });
+        return;
+      }
+      yield decode({ ...member, state: "exact" });
+    },
+  });
+  expect(members).toHaveLength(2);
+  expect(members).toContainEqual({ host: "linux-experiments", sessionId: "one-call-run" });
+  expect(members).toContainEqual({ host: member.host, sessionId: member.sessionId });
+  expect(page.total.sessions).toBe(2);
+  expect(page.receipt.coverage).toContainEqual({
+    source: spanMembershipSource,
+    host: member.host,
+    through: null,
+    state: "partial",
+    detail: `Span membership has ${noCompletenessSource}.`,
+  });
+  expect(list.items).toEqual([
+    { label: "experiment:trial-a", experiment: "trial-a", sessions: 2, sessions_unknown: null },
+  ]);
+  expect(list.total).toBe(1);
+  expect(list.sessions_partial).toBe(`Span membership has ${noCompletenessSource}.`);
+});
+
 test.each([undefined, "before migration", "rolled-back writer"] as const)(
   "the Experiment list warns about an unverified candidate with an issue link (%s)",
   async (catalogState) => {
     const { page, list, members } = await firstGeneration([], {
       catalogState,
       linkedIssueHost: member.host,
-      async *experimentStore(_sql, _params, decode) {
+      async *experimentStore(sql, _params, decode) {
+        if (sql.includes(defaultSpanView)) return;
         yield decode({
           host: member.host,
           sessionId: "linked-session",
