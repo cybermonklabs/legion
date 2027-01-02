@@ -17,7 +17,7 @@ type TaskProgress struct {
 	Total int
 }
 
-var taskBox = regexp.MustCompile(`\[[ \txX]\]`)
+var taskBox = regexp.MustCompile(`\[(?:[ \txX]|\n[ \t>]*)\]`)
 
 func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 	defer recoverPanic(&progress, &err, "counting task items")
@@ -43,7 +43,7 @@ func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 		if checkbox == nil {
 			return ast.WalkContinue, nil
 		}
-		if checkbox.NextSibling() == nil && item.FirstChild().NextSibling() == nil {
+		if holdsNothingAfter(checkbox) {
 			return ast.WalkContinue, nil
 		}
 		progress.Total++
@@ -53,6 +53,15 @@ func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 		return ast.WalkContinue, nil
 	})
 	return progress, err
+}
+
+func holdsNothingAfter(checkbox ast.Node) bool {
+	for node := checkbox.NextSibling(); node != nil; node = node.NextSibling() {
+		if link, ok := node.(*ast.Link); !ok || link.HasChildren() {
+			return false
+		}
+	}
+	return true
 }
 
 func taskCheckbox(item *ast.ListItem) *extensionast.TaskCheckBox {

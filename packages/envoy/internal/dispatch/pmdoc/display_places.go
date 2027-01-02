@@ -46,7 +46,7 @@ func ReadBodyPartyReferences(markdown string, origins text.Origins) []text.Locat
 func bodyPartyRanges(markdown string) []textRange {
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	body := []byte(nulAsReplacement(LineFeeds(unmarked)))
-	root, _, err := displayRoot(body, false, NewWriteBudget())
+	root, _, err := displayRoot(body, false, NewWriteBudget(), displayDefinitions{})
 	if err != nil {
 		return nil
 	}

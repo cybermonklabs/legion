@@ -10,9 +10,71 @@ import (
 var browserSpreadAttr = []byte("pmdoc-browser-spread")
 
 func browserListSpacing(root ast.Node, source []byte) error {
+	return refuseEndedOuterItem(root, spaceLists(root, source))
+}
+
+func spaceLists(root ast.Node, source []byte) sourceLines {
 	lines := newSourceLines(source)
 	lines.held = heldCodeLines(root, lines)
 	spread := readSpreads(root, lines)
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch node := node.(type) {
+		case *ast.Paragraph, *ast.TextBlock, *ast.Heading:
+			return ast.WalkSkipChildren, nil
+		case *ast.List, *ast.ListItem:
+			node.SetAttribute(browserSpreadAttr, spread[node])
+		}
+		return ast.WalkContinue, nil
+	})
+	return lines
+}
+
+var errEndedOuterItem = fmt.Errorf("%w: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not", ErrSchema)
+
+func refuseListEndedByDefinition(root ast.Node, source []byte, spelled map[*ast.LinkReferenceDefinition]bool) error {
+	removed := func(block ast.Node) bool {
+		definition, ok := block.(*ast.LinkReferenceDefinition)
+		return ok && spelled[definition]
+	}
+	lines := newSourceLines(source)
+	lines.held = heldCodeLines(root, lines)
+	for node := root; node != nil; node = nextInTree(root, node) {
+		item, ok := node.(*ast.ListItem)
+		if !ok || item.FirstChild() != nil {
+			continue
+		}
+		next := nextBlock(item)
+		if !removed(next) {
+			continue
+		}
+		outer := itemEndedByEmptyItem(item, lines)
+		if outer == nil {
+			continue
+		}
+		parent := next.Parent()
+		for removed(next) {
+			next = nextBlock(next)
+		}
+		if next == nil || next.Parent() != parent {
+			continue
+		}
+		list, isList := next.(*ast.List)
+		if isList && list.Marker == outer.Parent().(*ast.List).Marker || lines.reachesContent(next, outer) {
+			return errEndedOuterItem
+		}
+	}
+	return nil
+}
+
+func (l sourceLines) reachesContent(block ast.Node, item *ast.ListItem) bool {
+	start := l.starts[l.lineOf(startOf(block))]
+	return l.textColumn(l.pastQuoteMarkers(start, quoteDepth(item))) >= l.itemContentColumn(item)
+}
+
+func refuseEndedOuterItem(root ast.Node, lines sourceLines) error {
 	return ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -21,28 +83,25 @@ func browserListSpacing(root ast.Node, source []byte) error {
 		case *ast.Paragraph, *ast.TextBlock, *ast.Heading:
 			return ast.WalkSkipChildren, nil
 		case *ast.ListItem:
-			node.SetAttribute(browserSpreadAttr, spread[node])
-			if emptyItemEndsOuterItem(node, lines) {
-				return ast.WalkStop, fmt.Errorf("%w: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not", ErrSchema)
+			if itemEndedByEmptyItem(node, lines) != nil {
+				return ast.WalkStop, errEndedOuterItem
 			}
-		case *ast.List:
-			node.SetAttribute(browserSpreadAttr, spread[node])
 		}
 		return ast.WalkContinue, nil
 	})
 }
 
-func emptyItemEndsOuterItem(item *ast.ListItem, lines sourceLines) bool {
+func itemEndedByEmptyItem(item *ast.ListItem, lines sourceLines) *ast.ListItem {
 	if item.FirstChild() != nil {
-		return false
+		return nil
 	}
 	next := nextBlock(item)
 	if next == nil {
-		return false
+		return nil
 	}
 	blanks := lines.blanksBefore(startOf(next), markersOrWhitespace)
 	if blanks == 0 {
-		return false
+		return nil
 	}
 	line := lines.lineOf(startOf(next))
 	for outer, nested := ancestor[*ast.ListItem](item); nested && !isAncestor(outer, next); outer, nested = ancestor[*ast.ListItem](outer) {
@@ -51,11 +110,11 @@ func emptyItemEndsOuterItem(item *ast.ListItem, lines sourceLines) bool {
 		if lines.blanksBefore(startOf(next), func(line []byte) bool { return markersOrWhitespace(line) && carries(line) }) < blanks || !carries(lines.text(line)) {
 			continue
 		}
-		if lines.textColumn(lines.pastQuoteMarkers(lines.starts[line], depth)) >= lines.itemContentColumn(outer) {
-			return true
+		if lines.reachesContent(next, outer) {
+			return outer
 		}
 	}
-	return false
+	return nil
 }
 
 func browserOnlyShape(root ast.Node) string {
@@ -174,4 +233,91 @@ func startOf(block ast.Node) int {
 		return block.Lines().At(0).Start
 	}
 	return block.Pos()
+}
+
+type settledItems struct {
+	held, lost map[ast.Node]bool
+}
+
+func readSettledItems(root ast.Node, lines sourceLines, spelled func(*ast.LinkReferenceDefinition) bool) settledItems {
+	items := settledItems{held: map[ast.Node]bool{}, lost: map[ast.Node]bool{}}
+	for node := root; node != nil; node = nextInTree(root, node) {
+		switch node := node.(type) {
+		case *ast.LinkReferenceDefinition:
+			items.hold(node.Parent(), spelled(node))
+		case *ast.ListItem:
+			if next, ok := nextBlock(node).(*ast.LinkReferenceDefinition); ok && spelled(next) {
+				if outer := itemEndedByEmptyItem(node, lines); outer != nil {
+					items.hold(outer, true)
+				}
+			}
+		}
+	}
+	return items
+}
+
+func (s settledItems) hold(container ast.Node, spelled bool) {
+	if spelled {
+		s.lost[container] = true
+	}
+	for ; container != nil && !s.held[container]; container = container.Parent() {
+		s.held[container] = true
+	}
+}
+
+func (s settledItems) space(node ast.Node, inFootnote, followed bool) {
+	_, list := node.(*ast.List)
+	_, footnote := node.(*extensionast.Footnote)
+	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
+		if child.Type() != ast.TypeBlock {
+			continue
+		}
+		next := child.NextSibling()
+		follows := startsContainer(next)
+		if list {
+			follows = followed || next != nil
+		}
+		s.space(child, inFootnote || footnote, follows)
+	}
+	item, ok := node.(*ast.ListItem)
+	if !ok || !s.held[item] {
+		return
+	}
+	first := item.FirstChild()
+	switch {
+	case holdsBlocksApart(item):
+		item.SetAttribute(browserSpreadAttr, true)
+	case s.lost[item] && first == item.LastChild() && !spacedWithItsItem(first) && !(inFootnote && followed):
+		item.SetAttribute(browserSpreadAttr, false)
+	}
+}
+
+func holdsBlocksApart(container ast.Node) bool {
+	for block := container.FirstChild(); block != nil; block = block.NextSibling() {
+		if standsApart(block) || spacedWithItsItem(block) && holdsBlocksApart(block) {
+			return true
+		}
+	}
+	return false
+}
+
+func standsApart(block ast.Node) bool {
+	if previous := block.PreviousSibling(); previous == nil || !shownAsParagraph(previous) {
+		return false
+	}
+	_, list := block.(*ast.List)
+	return shownAsParagraph(block) || list && !block.FirstChild().HasChildren()
+}
+
+func shownAsParagraph(block ast.Node) bool {
+	_, html := block.(*ast.HTMLBlock)
+	return html || isParagraph(block)
+}
+
+func spacedWithItsItem(block ast.Node) bool {
+	switch block.(type) {
+	case *typedDirective, *extensionast.Footnote:
+		return true
+	}
+	return false
 }

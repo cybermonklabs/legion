@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Dispatch stores an empty task of a document with its checkbox, as `- [ ] []()`. Before, an empty task
+  lost it, and an empty task over a second paragraph was refused.
+  A write stores a document whose code or HTML holds a line break that would open a list, a heading or a
+  callout there. The break becomes a space.
+  A write reads four more forms as the editor does. A line that continues a link definition stays in its
+  list item. A table whose header reads like a link definition is a table. A label followed by brackets
+  that close no label is text. A backslash before a hard break stays.
+  A list that a link definition under an empty nested item would split in two is refused.
+time: 2027-01-02T09:00:00Z
+custom:
+    Issue: INFRA-10563

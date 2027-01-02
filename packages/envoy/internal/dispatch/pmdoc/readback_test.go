@@ -365,7 +365,7 @@ func TestAHeadingsIDIsLeftOutOfTheReadBack(t *testing.T) {
 func TestAHeadingsIDLeavesTheBlocksPairedAsTheyWere(t *testing.T) {
 	t.Parallel()
 	document := func(blocks ...*Node) *Node { return &Node{Type: "doc", Children: blocks} }
-	parsed, err := Parse("Intro.\n\n- [ ] Done\n\n## Plan\n")
+	parsed, err := Parse("Intro.\n\n- foo <div>x</div> bar\n\n## Plan\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,14 +375,14 @@ func TestAHeadingsIDLeavesTheBlocksPairedAsTheyWere(t *testing.T) {
 	core.ID = Some("plan")
 	heading.Attrs.Core = core
 	front := &Node{Type: "frontmatter", Attrs: Attrs{BlockID: Some("front")}, Children: []*Node{{Type: "text", Text: "---\n## Plan\n---"}}}
-	emptied := cloneNode(list)
-	emptied.Children[0].Children[0].Children = nil
+	shortened := cloneNode(list)
+	shortened.Children[0].Children[0].Children = shortened.Children[0].Children[0].Children[1:]
 	for _, test := range []struct {
 		name          string
 		before, after *Node
 		refused       string
 	}{
-		{"a task item that loses its words and with them its checkbox", document(intro, front, list, heading), document(intro, front, emptied, heading), list.ID()},
+		{"a list item that opens with HTML once it loses its first word", document(intro, front, list, heading), document(intro, front, shortened, heading), list.ID()},
 		{"a list that moves before the heading", document(intro, front, heading, list), document(intro, front, list, heading), ""},
 	} {
 		previous, err := Render(test.before)
@@ -403,8 +403,8 @@ func TestAHeadingsIDLeavesTheBlocksPairedAsTheyWere(t *testing.T) {
 func TestARefusedUploadReadsAlikeWithAndWithoutTheIDThatAPageGaveAHeading(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, live, upload string }{
-		{"a heading of the document", "# Plan\n\nText.\n", "# Plan\n\nx <!a\nz>\n===\n"},
-		{"a heading in a quote", "> # Plan\n>\n> Text.\n", "> # Plan\n>\n> x <!a\n> z>\n> ===\n"},
+		{"a heading of the document", "# Plan\n\nText.\n", "# Plan\n\n> [^n]: -\n> -\n"},
+		{"a heading in a quote", "> # Plan\n>\n> Text.\n", "> # Plan\n>\n> [^n]: -\n> -\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

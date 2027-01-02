@@ -84,8 +84,8 @@ func TestTheChangedBlocksAnswerForTheOperationsOfAnEdit(t *testing.T) {
 		}
 	}
 	t.Logf("%d operations taken, %d of them by their changed blocks, and %d refused", taken, byBlocks, refused)
-	if taken < 500 || 3*byBlocks < taken || refused < 10 {
-		t.Errorf("%d operations were taken, %d of them by their changed blocks, and %d refused; want at least 500, a third of them, and 10", taken, byBlocks, refused)
+	if taken < 500 || 3*byBlocks < taken || refused < 5 {
+		t.Errorf("%d operations were taken, %d of them by their changed blocks, and %d refused; want at least 500, a third of them, and 5", taken, byBlocks, refused)
 	}
 }
 

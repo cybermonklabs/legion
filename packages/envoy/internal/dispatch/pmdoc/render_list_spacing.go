@@ -192,10 +192,13 @@ func opensAfterParagraphAlone(block *Node) bool {
 	case "blockquote", "code_block", "hr", "footnote_definition":
 		return true
 	case "heading":
-		return !holdsHardBreak(block.Children)
+		return !spansLines(block.Children)
 	case "bullet_list", "ordered_list":
 		if block.Type == "ordered_list" && IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1 {
 			return false
+		}
+		if item := block.Children[0]; opensWithUnwrittenParagraph(item) && isList(item.Children[1]) {
+			return opensAfterParagraphAlone(item.Children[1])
 		}
 		return !holdsOnlyAnEmptyParagraph(block.Children[0])
 	}
@@ -221,7 +224,7 @@ func continuesTable(block *Node) bool {
 	case "paragraph", "table":
 		return true
 	case "heading":
-		return holdsHardBreak(block.Children) && HeadingLevel(block) <= 2
+		return spansLines(block.Children) && HeadingLevel(block) <= 2
 	case "ordered_list":
 		return IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1
 	}

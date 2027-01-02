@@ -37,7 +37,6 @@ type Grid = {
     readonly markdown: readonly string[];
     readonly editor?: readonly string[];
     readonly engineHTML?: string | readonly string[];
-    readonly asHeld?: true | readonly boolean[];
     readonly fixedPoint?: true;
   }[];
 };
@@ -51,7 +50,6 @@ type GridRow = {
   readonly editor: string;
   readonly editorRead: DocumentJSON;
   readonly fixedPoint: boolean;
-  readonly asHeld: boolean;
 };
 
 const {
@@ -83,8 +81,6 @@ function rowsForValue(value: Grid["values"][number]): GridRow[] {
     const engineHtml = { ...html, attrs: { ...html.attrs, value: engine } };
     const read = withValue(ending.read ?? ending.after, engineHtml);
     const editorRead = withValue(ending.editorRead ?? ending.read ?? ending.after, engineHtml);
-    const held =
-      typeof value.asHeld === "object" ? value.asHeld[index] === true : value.asHeld === true;
     return {
       name: `${JSON.stringify(value.html)} ${ending.name === "" ? "" : `${ending.name} `}${container.name}`,
       bulleted: container.name === "in a bullet list item",
@@ -97,8 +93,7 @@ function rowsForValue(value: Grid["values"][number]): GridRow[] {
         engineHtml,
         ...editorRead,
       ]),
-      fixedPoint: value.fixedPoint === true && !held,
-      asHeld: held,
+      fixedPoint: value.fixedPoint === true,
     };
   });
 }
@@ -181,10 +176,10 @@ export function registerHardBreakGridTests(part: 0 | 1 | 2 | 3 | 4 | 5): void {
                 }
               }
             }
-            const readings: (readonly [markdown: string, want: DocumentJSON])[] = [];
-            if (!row.asHeld) readings.push([row.markdown, row.read]);
-            if (!row.asHeld && row.editor !== row.markdown)
-              readings.push([written, row.editorRead]);
+            const readings: (readonly [markdown: string, want: DocumentJSON])[] = [
+              [row.markdown, row.read],
+            ];
+            if (row.editor !== row.markdown) readings.push([written, row.editorRead]);
             for (const [markdown, want] of readings) {
               const read = withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON);
               const wanted = documentFromJSON(engine.schema, want).toJSON() as DocumentJSON;

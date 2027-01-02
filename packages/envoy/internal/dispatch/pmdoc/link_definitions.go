@@ -21,33 +21,40 @@ var (
 	misplacedLineKey          = parser.NewContextKey()
 )
 
+var titleLineIndent = regexp.MustCompile(`\n[ \t]+`)
+
 var addressBehindLabel = regexp.MustCompile(`(?s)^\[(?:[^\]\\]|\\.)*\]:\s*(?:<(?:[^>\\]|\\.)*>|\S+)`)
 
 type linkReferenceDefinitions struct{ parser.ParagraphTransformer }
 
 func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.Reader, pc parser.Context) {
 	lines := node.Lines()
-	if lines.Len() <= maxReferenceLines {
-		if pc.Get(writtenTextKey) != nil {
-			t.transformWhole(node, reader, pc)
-		} else {
-			t.ParagraphTransformer.Transform(node, reader, pc)
+	start, end := lines.At(0).Start, lines.Len()
+	if source := reader.Source(); source[start] == '[' {
+		if rows, table, _ := findTableRows(paragraphTableLines(node, source, pc), 1); table {
+			end = rows.header
 		}
+	}
+	if end == 0 {
 		return
 	}
-	start := lines.At(0).Start
+	long := end > maxReferenceLines
+	end = min(end, maxReferenceLines)
+	if end == lines.Len() {
+		t.transformWhole(node, reader, pc)
+		return
+	}
 	parent, previous, next := node.Parent(), node.PreviousSibling(), node.NextSibling()
-	rest := lines.Sliced(maxReferenceLines, lines.Len())
+	rest := lines.Sliced(end, lines.Len())
 	head := gmtext.NewSegments()
-	head.AppendAll(lines.Sliced(0, maxReferenceLines))
+	head.AppendAll(lines.Sliced(0, end))
 	node.SetLines(head)
-	t.ParagraphTransformer.Transform(node, reader, pc)
+	t.transformWhole(node, reader, pc)
 	took := node.Parent() == nil || node.PreviousSibling() != previous
-	if took && pc.Get(longReferenceParagraphKey) == nil {
+	if long && took && pc.Get(longReferenceParagraphKey) == nil {
 		pc.Set(longReferenceParagraphKey, start)
 	}
 	if node.Parent() == nil {
-		node = ast.NewParagraph()
 		node.SetLines(gmtext.NewSegments())
 		if next != nil {
 			parent.InsertBefore(parent, next, node)
@@ -62,14 +69,18 @@ func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.R
 
 func (t linkReferenceDefinitions) transformWhole(node *ast.Paragraph, reader gmtext.Reader, pc parser.Context) {
 	parent, previous, next := node.Parent(), node.PreviousSibling(), node.NextSibling()
-	written := lineStarts(nil, node.Lines(), reader.Source())
+	written, whole := lineStarts(nil, node.Lines(), reader.Source()), gmtext.NewSegments()
+	display := pc.Get(displayParseKey) != nil
+	if display {
+		whole.AppendAll(node.Lines().Sliced(0, node.Lines().Len()))
+	}
 	t.ParagraphTransformer.Transform(node, reader, pc)
-	block := parent.FirstChild()
+	first := parent.FirstChild()
 	if previous != nil {
-		block = previous.NextSibling()
+		first = previous.NextSibling()
 	}
 	kept := make([]int, 0, len(written))
-	for ; block != next; block = block.NextSibling() {
+	for block := first; block != next; block = block.NextSibling() {
 		kept = lineStarts(kept, block.Lines(), reader.Source())
 		definition, ok := block.(*ast.LinkReferenceDefinition)
 		if !ok {
@@ -83,11 +94,22 @@ func (t linkReferenceDefinitions) transformWhole(node *ast.Paragraph, reader gmt
 		if address == text {
 			definition.Title = nil
 		}
+		definition.Title = titleLineIndent.ReplaceAll(definition.Title, []byte("\n"))
 	}
 	for index, start := range written {
-		if (index >= len(kept) || kept[index] != start) && pc.Get(misplacedLineKey) == nil {
+		if index < len(kept) && kept[index] == start {
+			continue
+		}
+		if pc.Get(misplacedLineKey) == nil {
 			pc.Set(misplacedLineKey, start)
 		}
+		if display {
+			for first.NextSibling() != next {
+				parent.RemoveChild(parent, first.NextSibling())
+			}
+			first.SetLines(whole)
+		}
+		return
 	}
 }
 
@@ -135,14 +157,7 @@ func readLinkDefinitions(root ast.Node, source []byte, pc parser.Context, budget
 		return read, fmt.Errorf("%w: line %d stands among link reference definitions in one paragraph, and would be lost or moved; put a blank line around the definitions, or write the links inline",
 			ErrSchema, lineOf(start))
 	}
-	var definitions []*ast.LinkReferenceDefinition
-	var empty []referenceUse
-	used := map[string]bool{}
 	for node := root; node != nil; node = nextInTree(root, node) {
-		if definition, ok := node.(*ast.LinkReferenceDefinition); ok {
-			definitions = append(definitions, definition)
-			continue
-		}
 		use, ok := referenceUseOf(node)
 		if !ok {
 			continue
@@ -152,31 +167,20 @@ func readLinkDefinitions(root ast.Node, source []byte, pc parser.Context, budget
 			return read, fmt.Errorf("%w: spelling this write's reference-style links inline adds more than %d bytes, passing that at line %d; shorten the destinations or titles, or split the document",
 				ErrTooManyElements, MaxDocumentBytes, lineOf(nodeOffset(node)))
 		}
-		if insideImage(node) {
-			continue
-		}
-		switch {
-		case use.keepsImage || holdsText(node, source):
-			used[use.label] = true
-		case node.FirstChild() == nil:
-			empty = append(empty, use)
-		}
 	}
-	for _, use := range empty {
-		if !used[use.label] {
+	uses := definitionUsesIn(root, source)
+	for _, use := range uses.empty {
+		if !uses.labels[use.label] {
 			return read, fmt.Errorf("%w: line %d links no text to %q, and a link without text is stored as nothing, so its address would be lost; write the text between its first brackets",
 				ErrSchema, lineOf(nodeOffset(use.node)), use.destination)
 		}
 	}
-	slices.SortFunc(definitions, func(a, b *ast.LinkReferenceDefinition) int { return a.Pos() - b.Pos() })
 	from := 0
-	for _, definition := range definitions {
-		label := util.ToLinkReference(definition.Label)
-		if !used[label] {
-			writeAsText(definition, source)
+	spelled := uses.spelledInline()
+	for _, definition := range uses.definitions {
+		if !spelled[definition] {
 			continue
 		}
-		used[label] = false
 		lines := definition.Lines()
 		read.left = append(read.left, source[from:lineStart(source, lines.At(0).Start)]...)
 		from = lines.At(lines.Len() - 1).Stop
@@ -185,10 +189,83 @@ func readLinkDefinitions(root ast.Node, source []byte, pc parser.Context, budget
 		} else {
 			from = len(source)
 		}
-		definition.Parent().RemoveChild(definition.Parent(), definition)
 	}
 	read.left = append(read.left, source[from:]...)
+	if err := refuseListEndedByDefinition(root, source, spelled); err != nil {
+		return read, err
+	}
+	root.SetAttribute(linesAfterTextAttr, linesAfterText(uses.definitions, source))
+	settleDefinitions(uses.definitions, source, func(definition *ast.LinkReferenceDefinition) bool { return spelled[definition] })
 	return read, nil
+}
+
+var linesAfterTextAttr = []byte("pmdoc-lines-after-text")
+
+func linesAfterText(definitions []*ast.LinkReferenceDefinition, source []byte) []int {
+	var starts []int
+	for _, definition := range definitions {
+		lines := definition.Lines()
+		for index := 1; index < lines.Len(); index++ {
+			starts = append(starts, lines.At(index).Start)
+		}
+		next := definition.NextSibling()
+		if next == nil || !continuesText(next) {
+			continue
+		}
+		start, end := lineStart(source, startOf(next)), lines.At(lines.Len()-1).Start
+		if start > end && bytes.Count(source[end:start], []byte("\n")) == 1 {
+			starts = append(starts, start)
+		}
+	}
+	return starts
+}
+
+type definitionUses struct {
+	definitions []*ast.LinkReferenceDefinition
+	labels      map[string]bool
+	empty       []referenceUse
+}
+
+func definitionUsesIn(root ast.Node, source []byte) definitionUses {
+	uses := definitionUses{labels: map[string]bool{}}
+	for node := root; node != nil; node = nextInTree(root, node) {
+		if definition, ok := node.(*ast.LinkReferenceDefinition); ok {
+			uses.definitions = append(uses.definitions, definition)
+			continue
+		}
+		use, ok := referenceUseOf(node)
+		if !ok || insideImage(node) {
+			continue
+		}
+		switch {
+		case use.keepsImage || holdsText(node, source):
+			uses.labels[use.label] = true
+		case node.FirstChild() == nil:
+			uses.empty = append(uses.empty, use)
+		}
+	}
+	slices.SortFunc(uses.definitions, func(a, b *ast.LinkReferenceDefinition) int { return a.Pos() - b.Pos() })
+	return uses
+}
+
+func (u definitionUses) spelledInline() map[*ast.LinkReferenceDefinition]bool {
+	spelled, taken := map[*ast.LinkReferenceDefinition]bool{}, map[string]bool{}
+	for _, definition := range u.definitions {
+		if label := util.ToLinkReference(definition.Label); u.labels[label] && !taken[label] {
+			spelled[definition], taken[label] = true, true
+		}
+	}
+	return spelled
+}
+
+func settleDefinitions(definitions []*ast.LinkReferenceDefinition, source []byte, spelled func(*ast.LinkReferenceDefinition) bool) {
+	for _, definition := range definitions {
+		if spelled(definition) {
+			definition.Parent().RemoveChild(definition.Parent(), definition)
+		} else {
+			writeAsText(definition, source)
+		}
+	}
 }
 
 func writeAsText(definition *ast.LinkReferenceDefinition, source []byte) {

@@ -481,7 +481,8 @@ func writtenChildren(node *Node) []*Node {
 	fills := node.Type == "list_item" || opensWithAParagraph(node.Type)
 	written := make([]*Node, 0, len(node.Children))
 	for index, child := range node.Children {
-		readFirst := fills && index == 0 && len(node.Children) > 1 && node.Children[1].Type != "paragraph"
+		next := firstWritten(node.Children)
+		readFirst := fills && index == 0 && (isTask(node) || next != nil && next.Type != "paragraph")
 		if only || readFirst || child.Type != "paragraph" || len(child.Children) != 0 {
 			written = append(written, child)
 		}
