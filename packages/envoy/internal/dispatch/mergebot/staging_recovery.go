@@ -10,10 +10,9 @@ import (
 // Recovery names cancelled work that needs a new push of the same staging commit.
 type Recovery struct {
 	Restart bool
-	Works   []string // sorted job names
+	Works   []string
 }
 
-// Only the split layout has an aggregate failure which can be skipped during recovery.
 func aggregateFailureJob(name string) bool { return name == CIOKCheck }
 
 func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
@@ -21,8 +20,6 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	var setupWorks []string
 	for _, job := range jobs {
 		if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
-			// A known job timeout is failed test work even when fail-fast
-			// cancelled its siblings. It cannot be erased by a restart.
 			return Recovery{}
 		}
 		if cievidence.Conclusion(job.Conclusion).IsExactFailure() && job.FailedInGroupsStep {
@@ -53,7 +50,6 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 		setup = setup || knownSetup
 		test = test || !knownSetup
 	}
-	// A setup failure must not turn an unexplained test failure into a rerun.
 	if setup && test {
 		return Recovery{}
 	}
@@ -71,7 +67,6 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	return Recovery{Restart: true, Works: slices.Compact(works)}
 }
 
-// failedInSetupOnly matches setup evidence to one known check run, never a display name.
 func failedInSetupOnly(failures []FailedJob, id int64) bool {
 	return id > 0 && slices.ContainsFunc(failures, func(failure FailedJob) bool { return failure.CheckRunID == id && failure.SetupOnly })
 }
@@ -91,12 +86,7 @@ func noResultRun(conclusion string) bool {
 	return false
 }
 
-// These are step names GitHub lists on a staging push using the split CI workflow.
-// A setup step prepares the runner or its services, reads the run's selection, or uploads
-// evidence. ci-route.test.sh checks each workflow's setup and work inventories against its push.
 var stagingSetupSteps = [...]string{
-	// GitHub's own steps: it starts a job's services in Initialize containers, logging in to their
-	// image registry there, stops them in Stop containers and cleans the runner in Complete job.
 	"Set up job",
 	"Initialize containers",
 	"Stop containers",
@@ -137,13 +127,10 @@ var stagingSetupSteps = [...]string{
 	"Check the test Docker's contract",
 	"Read the service's settings back",
 	"Check the service allows the tests' Dispatch processes",
-	// The queue-hold reads (group-held.sh): a staging push tests no queue group, so each exits 0, and
-	// a failure of one is the runner's or git's, not the members' change.
 	"Stop when the queue no longer holds this run's group",
 	"Start no tests for a group the queue no longer holds",
 	"Withhold the verdict of a group the queue no longer holds",
 	"Keep this leg's evidence",
-	// It only warns when the leg's upload did not succeed, which the members' change does not decide.
 	"Warn that this leg's evidence was not kept",
 }
 
@@ -165,7 +152,6 @@ func OneJobStagingSetupStep(name string) bool {
 	return slices.Contains(oneJobStagingSetupSteps[:], stagingStepName(name))
 }
 
-// GitHub prefixes cleanup steps with "Post " and may append a ref to an unnamed action.
 func stagingStepName(name string) string {
 	name = strings.TrimPrefix(name, "Post ")
 	if strings.HasPrefix(name, "Run ") {

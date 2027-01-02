@@ -36,8 +36,6 @@ func TestRegistersWaitEndsWithItsContextDuringAStatementsWrite(t *testing.T) {
 	database := storetest.Open(t)
 	config := database.Pool.Config()
 	config.MinConns, config.MinIdleConns = 0, 0
-	// The hold reads the statement's text on the socket, so the connection is plaintext whatever
-	// the test database's URL asks for: what this row holds is the driver's error, not TLS.
 	config.ConnConfig.TLSConfig, config.ConnConfig.Fallbacks = nil, nil
 	hold := &writeHold{marker: []byte("pg_advisory_xact_lock"), giveUp: testwait.Context(t), writing: make(chan struct{}), deadline: make(chan struct{})}
 	dial := config.ConnConfig.DialFunc
@@ -78,24 +76,17 @@ func TestRegistersWaitEndsWithItsContextDuringAStatementsWrite(t *testing.T) {
 	}
 }
 
-// writeHold holds the first write whose bytes hold marker until a deadline is set on the
-// connection after the hold began, and then lets it go to the socket. The deadline is a fact that
-// must come - pgx's context watcher sets it once the context ends - so the hold waits for it with
-// no span of its own, only until giveUp, the test binary's own give-up (testwait.Context): a
-// watcher that never sets one then fails the row by name rather than hanging it, and a loaded
-// runner that sets it late fails nothing.
 type writeHold struct {
 	marker      []byte
 	giveUp      context.Context
 	once        sync.Once
 	held        atomic.Bool
 	deadlineSet atomic.Bool
-	writing     chan struct{} // closed as the held write begins
-	deadline    chan struct{} // closed by the first non-zero deadline set once the hold began
+	writing     chan struct{}
+	deadline    chan struct{}
 	closeOnce   sync.Once
 }
 
-// heldConn is a connection whose writes pass through hold.
 type heldConn struct {
 	net.Conn
 	hold *writeHold

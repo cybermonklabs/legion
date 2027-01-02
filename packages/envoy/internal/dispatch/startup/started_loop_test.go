@@ -25,15 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// runLoop runs the announcer's loop build makes as dutytest.RunWoken runs it, until the test ends.
 func runLoop(t *testing.T, build func(ctx context.Context) duty.WokenLoop) *dutytest.Run {
 	t.Helper()
 	return dutytest.RunWoken(t, dutytest.Loop{Name: "the announcer's loop", Build: build, Register: t.Cleanup})
 }
 
-// waitingWhere takes the loop's waits until one at which it waits for a wake or for a due time
-// still ahead on its clock, of which holds is true, and answers it. The loop's clock is a fake
-// nothing moves, so a due time a pass asked for never comes, and only a wake runs a pass.
 func waitingWhere(t *testing.T, run *dutytest.Run, fake *clocktest.Fake, what string, holds func(dutytest.Wait) bool) dutytest.Wait {
 	t.Helper()
 	for {
@@ -44,14 +40,10 @@ func waitingWhere(t *testing.T, run *dutytest.Run, fake *clocktest.Fake, what st
 	}
 }
 
-// fakeLoopClock is the fake an announcer's loop runs on in the tests of its waits.
 func fakeLoopClock() *clocktest.Fake {
 	return clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
 }
 
-// withHubWakes is deps with the announcer's two wakes registered on a listener hub of the test's
-// own on database (hubtest.Wakes), as cmd/dispatch's configureWakes registers them on the
-// process's hub.
 func withHubWakes(t *testing.T, database *store.Store, deps Deps) Deps {
 	t.Helper()
 	wakes := hubtest.Wakes(t, database, processes.MembershipChannel, AnnouncedChannel)
@@ -59,15 +51,11 @@ func withHubWakes(t *testing.T, database *store.Store, deps Deps) Deps {
 	return deps
 }
 
-// statementLog is a tracer (pgx.QueryTracer) of an announcer's pool that keeps every statement the
-// announcer sends, so a test reads what each of its passes sent.
 type statementLog struct {
 	mu   sync.Mutex
 	sent []sentStatement
 }
 
-// sentStatement is one statement an announcer sent: its text, its white space folded, and its
-// arguments.
 type sentStatement struct {
 	sql  string
 	args []any
@@ -82,7 +70,6 @@ func (s *statementLog) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 
 func (s *statementLog) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// take is the statements sent since the last take.
 func (s *statementLog) take() []sentStatement {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -91,7 +78,6 @@ func (s *statementLog) take() []sentStatement {
 	return sent
 }
 
-// texts is the text of each of sent.
 func texts(sent []sentStatement) []string {
 	all := make([]string, 0, len(sent))
 	for _, s := range sent {
@@ -100,15 +86,10 @@ func texts(sent []sentStatement) []string {
 	return all
 }
 
-// foldSpace is sql with each run of white space one space, and none at either end.
 func foldSpace(sql string) string {
 	return strings.Join(strings.Fields(sql), " ")
 }
 
-// relationsRead is every table the plan of sent reads, by name, sorted, once each: the plan
-// `explain (format json)` gives sent's text with its arguments, on database's pool, walked through
-// its child plans and subplans. A statement's text names what the planner reads only as the plan
-// shows it, so a check of what a pass reads reads the plan.
 func relationsRead(t *testing.T, database *store.Store, sent sentStatement) []string {
 	t.Helper()
 	var plan []byte
@@ -181,8 +162,6 @@ func TestTheAnnouncerAnnouncesWhenTheLastOldProcessLeaves(t *testing.T) {
 	requireEnvelopes(t, database, publisher, c2)
 }
 
-// stampHeartbeat sets the registry row of instance to have heartbeated ahead of the database's
-// clock (behind it, where ahead is negative), and answers the heartbeat it wrote.
 func stampHeartbeat(t *testing.T, database *store.Store, instance string, ahead time.Duration) time.Time {
 	t.Helper()
 	var stamped time.Time
@@ -194,7 +173,6 @@ func stampHeartbeat(t *testing.T, database *store.Store, instance string, ahead 
 	return stamped
 }
 
-// databaseNow reads the database's clock.
 func databaseNow(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	var now time.Time
@@ -399,12 +377,9 @@ func (p *lockingPublisher) Connected() bool {
 func TestAPassThatFindsTheAnnounceLockHeldRetries(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// atPublish has the publisher take the lock once the boot pass has announced
-		// (lockingPublisher); otherwise the test takes it before the boot pass.
+		name      string
 		atPublish bool
-		// booted is the commit of each announcement the boot pass leaves, none of them published.
-		booted []string
+		booted    []string
 	}{
 		{name: "through the announce"},
 		{name: "through the publish", atPublish: true, booted: []string{c1}},
@@ -423,7 +398,7 @@ func TestAPassThatFindsTheAnnounceLockHeldRetries(t *testing.T) {
 			} else {
 				holder := holdAnnounceLock(ctx, t, database.Pool)
 				if holder == nil {
-					t.FailNow() // holdAnnounceLock reported why
+					t.FailNow()
 				}
 				held <- holder
 			}
@@ -452,7 +427,7 @@ func TestAPassThatFindsTheAnnounceLockHeldRetries(t *testing.T) {
 
 			holder := testwait.Receive(t, "the transaction that held the build-announce lock through the boot pass", held)
 			if holder == nil {
-				t.FailNow() // holdAnnounceLock reported why
+				t.FailNow()
 			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("give back the build-announce lock: %v", err)
@@ -679,8 +654,6 @@ func TestAnUnpublishedAnnouncementIsRetriedOnlyWhileNATSIsDown(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
 		announced(t, database)
-		// With the registry renamed away the pass's read (passRead) fails, as a read the database
-		// answers with an error does, and the publish, which reads the announcements alone, does not.
 		if _, err := database.Pool.Exec(testwait.Context(t), `alter table server_processes rename to server_processes_away`); err != nil {
 			t.Fatalf("rename the registry away: %v", err)
 		}

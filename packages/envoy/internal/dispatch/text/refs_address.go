@@ -52,8 +52,6 @@ func parseDispatch(value string) (Ref, bool) {
 		if !IsSessionID(session) {
 			return Ref{}, false
 		}
-		// The session alone is the agent itself; anything under it is what its conversation
-		// owns, which is a document and nothing else.
 		if !owns {
 			return Ref{Kind: "session", ID: session}, true
 		}
@@ -96,7 +94,6 @@ func parseDispatch(value string) (Ref, bool) {
 	case len(parts) == 1:
 		return Ref{Kind: "artifact", Project: key, ID: slug}, true
 	case len(parts) == 3 && (parts[1] == "ask" || parts[1] == "comment"):
-		// The document the item is written on is its owner, so the reference carries its slug.
 		if id, ok := itemSegment(parts[2]); ok {
 			return Ref{Kind: parts[1], Project: key, ID: id, Document: slug}, true
 		}
@@ -104,9 +101,6 @@ func parseDispatch(value string) (Ref, bool) {
 	return Ref{}, false
 }
 
-// parseAgentArtifact reads what an agent's session owns, `artifact/<slug>` with an optional
-// `@v` version, the one thing an agent's conversation owns. The session is its caller's, which
-// read it out of the reference and held it to IsSessionID.
 func parseAgentArtifact(session, rest string) (Ref, bool) {
 	artifact, ok := strings.CutPrefix(rest, "artifact/")
 	if !ok {
@@ -119,10 +113,6 @@ func parseAgentArtifact(session, rest string) (Ref, bool) {
 	return Ref{Kind: "artifact", Session: session, ID: slug}, true
 }
 
-// parseStoreAddress reads a reference to a node of a kind addressed by its store id alone
-// (uuidAddressedKinds, lensKindAddressed): key is the kind and tail what follows its `/`, which
-// is the whole id, a uuid as the store writes it or a lens kind's slug. addressed is false where
-// key is no such kind, and the caller reads the reference by the rest of the grammar.
 func parseStoreAddress(key, tail string) (ref Ref, ok, addressed bool) {
 	switch {
 	case slices.Contains(uuidAddressedKinds, key):
@@ -138,7 +128,6 @@ func parseStoreAddress(key, tail string) (ref Ref, ok, addressed bool) {
 	return Ref{Kind: key, ID: tail}, true, true
 }
 
-// parseArtifactSlug reads a slug as a reference writes it, whole, with an optional `@v` version.
 func parseArtifactSlug(value string) (string, bool) {
 	slug, version, versioned := strings.Cut(value, "@")
 	if versioned {
@@ -278,10 +267,6 @@ func blockID(encoded string) (string, bool) {
 	return id, ok && id != ""
 }
 
-// itemSegment is an item id as a reference writes it, decoded, as the dashboard reads one: written
-// without a `/`, `?`, `#` or whitespace (JavaScript's `\s`, which adds U+FEFF to the Unicode space
-// separators; its ASCII whitespace is control characters, which no reference holds), then decoded
-// by `decodeItemID`.
 func itemSegment(raw string) (string, bool) {
 	if raw == "" || strings.ContainsFunc(raw, func(r rune) bool {
 		return r == '/' || r == '?' || r == '#' || r == '\ufeff' || unicode.Is(unicode.Z, r)
@@ -291,10 +276,6 @@ func itemSegment(raw string) (string, bool) {
 	return decodeItemID(raw)
 }
 
-// decodeItemID decodes an item id as JavaScript's decodeURIComponent does, refusing a `%` that two
-// hex digits do not follow and escapes that do not decode to UTF-8, and refuses an id that decodes
-// to a control character, as a reference written with one is refused: no item has such an id, and
-// the index binds ids as `text[]`, where Postgres refuses a NUL and fails the write holding it.
 func decodeItemID(value string) (string, bool) {
 	decoded, err := url.PathUnescape(value)
 	return decoded, err == nil && utf8.ValidString(decoded) && !hasControl(decoded)

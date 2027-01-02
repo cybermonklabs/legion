@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-// Foreground comparisons cannot wait through the broker's policy retry budget.
 const repositoryTokenAcquisitionTimeout = 20 * time.Second
 
 // NewRepositoryReader holds one direct installation token for repository. Building the source

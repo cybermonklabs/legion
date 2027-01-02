@@ -26,8 +26,6 @@ func IsProjectKey(key string) bool { return projectKeyPattern.MatchString(key) }
 
 var artifactSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
-// versionPattern is a document version as a reference writes one: a positive decimal, with no sign
-// and no leading zero.
 var versionPattern = regexp.MustCompile(`^[1-9][0-9]*$`)
 
 // The kinds of node a reference names by the node's own id in the store, with no issue key or
@@ -43,9 +41,6 @@ var uuidAddressedKinds = []string{"interaction", "lens", "risk", "constraint", "
 
 const lensKindAddressed = "lens_kind"
 
-// storeUUIDPattern is a uuid as the store writes one, uuid.UUID.String's spelling: lowercase hex
-// in five hyphenated groups. No other spelling names a node of those kinds, since the store keys
-// each by this one.
 var storeUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // ComponentIDPattern is the component id charset (a lowercase slug), the regexp

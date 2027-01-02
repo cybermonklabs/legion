@@ -67,9 +67,6 @@ func (h *Horizon) SetStallWarning(stallAfter, warnEvery time.Duration) {
 	}
 }
 
-// stalled returns the oldest pending observation when it has waited stallAfter, no warning has
-// been logged within warnEvery and no diagnosis is in flight, and marks the warning logged and
-// the diagnosis started. h.mu is held.
 func (h *Horizon) stalled(now time.Time) *horizonObservation {
 	if len(h.pending) == 0 || now.Sub(h.pending[0].at) < h.stallAfter {
 		return nil
@@ -147,9 +144,6 @@ func appendTime(attrs []any, name string, at *time.Time) []any {
 // pool (the fallback when the horizon pool cannot open) would have the diagnosis's QueryRow refused as
 // a nested acquire. A failed diagnosis is logged in the warning, never returned.
 func (h *Horizon) warnStall(oldest horizonObservation, pendingFor time.Duration, safe int64) {
-	// The clear is deferred so that it happens however this function ends, and under h.mu
-	// because stalled reads the flag: a path that left diagnosing set would have stalled
-	// return nil for ever and silence the stall warning for the rest of the process's life.
 	defer func() {
 		h.mu.Lock()
 		h.diagnosing = false

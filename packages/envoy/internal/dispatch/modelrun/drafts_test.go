@@ -13,14 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// written is one write Drafts made: the draft, whether it was the run's first, and when.
 type written struct {
 	draft string
 	first bool
 	at    time.Duration
 }
 
-// draftWrites is a Drafts on fake that keeps every write it makes, and the writes so far.
 func draftWrites(fake *clocktest.Fake) (*modelrun.Drafts, func() []written) {
 	start := fake.Now()
 	var (

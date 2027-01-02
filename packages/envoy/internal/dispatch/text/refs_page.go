@@ -6,12 +6,6 @@ import (
 	"strings"
 )
 
-// parseServer reads a dashboard URL of one of origins, against that origin with its own base path,
-// as the dashboard's `referenceRouteFromHref` reads it: the key and the path's item id as written,
-// the query as `searchParams` reads it, a version a positive decimal, and a `#b-` fragment on a
-// document page as documentPage reads it and on an issue ask's, comment's or message's page as
-// pageBlock reads it. A URL holding a control character, or of no origin's scheme and host
-// (Origins.base), names nothing; net/url refuses only the ASCII control characters.
 func parseServer(raw string, origins Origins) (Ref, bool) {
 	if len(origins.urls) == 0 || hasControl(raw) {
 		return Ref{}, false
@@ -58,13 +52,8 @@ func parsePage(path string, value *url.URL) (Ref, bool) {
 		switch {
 		case len(parts) == 2 || (len(parts) == 3 && issueTabPages[parts[2]]):
 			return Ref{Kind: "issue", IssueKey: key, ID: key}, true
-		// A document page of the issue, which `dispatch search` links to with the item in its query
-		// for an anchored comment or ask.
 		case len(parts) == 3 && parts[2] == "spec":
 			return documentPage(Ref{Kind: "artifact", IssueKey: key, ID: "spec"}, query, "v", value)
-		// A document of the issue by slug, under each segment the dashboard reads, `artifacts` and
-		// the singular `artifact` it opens as the same page, which the dashboard's pages file names
-		// (issueDocumentSegments).
 		case len(parts) == 4 && issueDocumentSegments[parts[2]]:
 			slug, err := url.PathUnescape(parts[3])
 			if err != nil || !artifactSlugPattern.MatchString(slug) {
@@ -133,10 +122,6 @@ func pageBlock(ref Ref, page *url.URL) Ref {
 	return ref
 }
 
-// agentArtifactPage reads the dashboard page of an artifact an agent's conversation owns,
-// `/agents/<session id>/artifacts/<slug>[?v=N]`: both segments decoded as the browser encoded
-// them, the session id then held to IsSessionID. The conversation owns no comment or ask, so a
-// `?comment=` or `?ask=` there, which Dispatch never emits, names nothing.
 func agentArtifactPage(sessionSegment, slugSegment string, query url.Values) (Ref, bool) {
 	session, err := url.PathUnescape(sessionSegment)
 	if err != nil || !IsSessionID(session) {
@@ -155,12 +140,6 @@ func agentArtifactPage(sessionSegment, slugSegment string, query url.Values) (Re
 	return Ref{Kind: "artifact", Session: session, ID: slug}, true
 }
 
-// documentItem is the one link rule every Dispatch URL parser applies: `?comment=` or `?ask=` on a
-// document path names that item, not the document. A query Dispatch never emits - both parameters
-// at once, or an id that is empty, holds a `/` or does not decode (`decodeItemID`) - names nothing
-// rather than a guess. The same rule is `itemFromSearch` in `@legion/contracts` for the SPA and the
-// agent client, and `testdata/dispatch-href-references.json` is the one table all three are tested
-// against.
 func documentItem(document Ref, query url.Values) (Ref, bool) {
 	hasAsk, hasComment := query.Has("ask"), query.Has("comment")
 	if !hasAsk && !hasComment {

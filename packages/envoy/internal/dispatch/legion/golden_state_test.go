@@ -19,17 +19,10 @@ func daemonAPIFixture(name string) string {
 	return filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "daemon-api", name)
 }
 
-// narrowedStatePath is the state the Legion daemon serves a caller at contract 199, below the P0
-// start's entry: `packages/daemon/internal/api/state_golden_test.go`'s
-// TestStateNarrowedRepositoriesGolden asks the daemon's own route for it and writes it here, so
-// these bytes are what the daemon's shaping leaves out for such a caller rather than a reading of
-// it.
 func narrowedStatePath() string {
 	return daemonAPIFixture("state-narrowed-repositories.json")
 }
 
-// goldenAdmission is the admission block of a state document, key by key as the daemon wrote it,
-// so a test reads what the golden carries without going through the decode it is testing.
 func goldenAdmission(t *testing.T, body []byte) map[string]json.RawMessage {
 	t.Helper()
 	var document struct {
@@ -99,7 +92,6 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 				t.Fatalf("the golden carries no issue, so this test proves nothing")
 			}
 
-			// The daemon block a whole read judges: the project it names and the state sequence it serves.
 			if state.Daemon == nil || state.Daemon.Project == "" {
 				t.Fatalf("daemon = %+v, want the project the daemon serves: a whole read of a state that names none is a failed read", state.Daemon)
 			}
@@ -116,8 +108,6 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 					state.Daemon.StateRun, orNone(read.stateRun))
 			}
 
-			// The observations a read of this document writes: the two project rows the board's header
-			// and its settings are read from, a phase for each issue, and nothing of the pull request.
 			fields := map[string]int{}
 			for _, observation := range state.Observations() {
 				fields[observation.Field]++

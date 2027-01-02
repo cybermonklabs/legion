@@ -38,13 +38,10 @@ type Hub struct {
 	hub *pglisten.Hub
 	// reads is whether a wake of this hub is the LogWaker's to signal.
 	reads bool
-	// pool is the store's pool, which dials the hub's connection and ends it (Drop).
-	pool *store.Pool
+	pool  *store.Pool
 
-	mu sync.Mutex
-	// held is closed by the release of a hold; nil while nothing holds the dial.
-	held chan struct{}
-	// waiting is signalled each time a dial waits on held.
+	mu      sync.Mutex
+	held    chan struct{}
 	waiting chan struct{}
 }
 
@@ -152,8 +149,6 @@ func (h *Hub) HoldDial() (release func()) {
 	return release
 }
 
-// hold holds the hub's next dial, and answers its release and the channel the hub signals once it
-// waits on the hold. caller names the method in a refusal.
 func (h *Hub) hold(caller string) (release func(), waiting <-chan struct{}) {
 	t := h.t
 	t.Helper()
@@ -178,8 +173,6 @@ func (h *Hub) hold(caller string) (release func(), waiting <-chan struct{}) {
 	return release, signal
 }
 
-// pass returns at once while nothing holds the dial, and otherwise once the hold is released or
-// ctx ends, having signalled waiting.
 func (h *Hub) pass(ctx context.Context) error {
 	h.mu.Lock()
 	held, waiting := h.held, h.waiting

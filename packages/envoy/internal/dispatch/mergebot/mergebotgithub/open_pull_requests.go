@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// openPullRequestsQuery lists a repository's open pull requests a page at a time, each by its
-// number and head commit, with the merge-bot check runs of the bot's App at that head: the last
-// commit of the pull request (PullRequest.commits), its check suites of the App
-// (CheckSuiteFilter.appId), each with its own App and commit, and each suite's runs of the check's
-// name (CheckRunFilter.checkName). The runs are all of them (CheckRunType ALL), so the newest by
-// id is the run MergeBotCheck reads at that head alone. The suites are filtered by their App
-// alone, as the window's approval check is (delivery's windowApprovalCheckSelection): a suite's
-// checkName filter is the suite's own name. GitHub's dry run (rateLimit(dryRun:true)) priced a
-// page of 100 of cybermonklabs/legion at 4 points on 2026-12-18, so the 800 open pull requests of
-// a large repository take 8 queries and about 32 points.
 const openPullRequestsQuery = `query MergeBotOpenPullRequests($owner:String!,$name:String!,$cursor:String,$app:Int!,$check:String!){
  repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:100,after:$cursor){
   nodes{number headRefOid commits(last:1){nodes{commit{oid checkSuites(first:2,filterBy:{appId:$app}){pageInfo{hasNextPage}
@@ -38,7 +28,6 @@ type openPullRequestsVariables struct {
 	Owner  string  `json:"owner"`
 }
 
-// openPullRequestPages bounds the list at 10,000 open pull requests.
 const openPullRequestPages = 100
 
 // OpenPullRequests lists every open pull request of repo, by its number and its head now, with the
@@ -115,8 +104,6 @@ func (r Reads) OpenPullRequests(ctx context.Context, repo string) ([]mergebot.He
 	return nil, fmt.Errorf("%s has more than %d open pull requests", repo, openPullRequestPages*100)
 }
 
-// mergeBotCheckAnswer is a pull request's answer to the commits part of openPullRequestsQuery,
-// each level nil where GitHub answered null.
 type mergeBotCheckAnswer struct {
 	Nodes []*struct {
 		Commit *struct {

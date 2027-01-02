@@ -198,7 +198,6 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 
 	var text strings.Builder
 	text.WriteString(pgmigrate.Baseline{From: from, Release: release, Covers: expectedCovers(source, in.cut)}.Header())
-	// LANGUAGE sql bodies are checked at creation, but pg_dump puts functions before tables.
 	text.WriteString("SET LOCAL check_function_bodies = false;\n")
 	for _, statement := range making {
 		text.WriteString(statement + ";\n")
@@ -310,9 +309,6 @@ func varyingUpdates(ctx context.Context, q pgmigrate.Querier, varying map[column
 	return updates, nil
 }
 
-// freezeVarying sets each varying cell of the database databaseURL names to its kind's fixed
-// literal, in one transaction in which no trigger fires: a trigger on such a table writes rows of
-// its own, as graph_nodes' and graph_tuples' write revision rows, which the dump would then carry.
 func freezeVarying(ctx context.Context, databaseURL string, varying map[column][]key, found map[column]varyingKind) error {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
@@ -336,9 +332,6 @@ func freezeVarying(ctx context.Context, databaseURL string, varying map[column][
 	})
 }
 
-// recomputeVarying is the baseline's UPDATE of each varying column, read off the database
-// databaseURL names: it sets each varying cell to its kind's expression, so the load's transaction
-// computes it again. dumpPostData says where the baseline runs them.
 func recomputeVarying(ctx context.Context, databaseURL string, varying map[column][]key, found map[column]varyingKind) ([]string, error) {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
@@ -348,12 +341,6 @@ func recomputeVarying(ctx context.Context, databaseURL string, varying map[colum
 	return varyingUpdates(ctx, conn, varying, found, func(k varyingKind) string { return k.expression })
 }
 
-// clusterInKeyOrder rewrites each table of the database databaseURL names that has a primary key,
-// each partition among them and never a partitioned parent, in its key's order, and clears the
-// mark that leaves on its index, which pg_dump would write as CLUSTER ON and no replay holds:
-// pg_dump writes a table's rows in its heap's order, which a replay's updates leave in no fixed
-// order, and Postgres refuses to clear a mark on a partitioned parent. It refuses a database in
-// which any index is still marked clustered.
 func clusterInKeyOrder(ctx context.Context, databaseURL string) error {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {

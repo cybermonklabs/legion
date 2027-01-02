@@ -31,9 +31,8 @@ import (
 )
 
 const (
-	repairRepo = "octo-org/octo-repo"
-	repairSHA  = "6dcb09b5b57875f334f61aebed695e2e4193db5e"
-	// repairSubject is octo-org/octo-repo's repair subject.
+	repairRepo    = "octo-org/octo-repo"
+	repairSHA     = "6dcb09b5b57875f334f61aebed695e2e4193db5e"
 	repairSubject = "notifications.github.octo-org.octo-repo.ci.repair"
 )
 
@@ -119,7 +118,6 @@ func newRepairRig(t *testing.T, change func(*nats.StreamConfig), mint ...http.Ha
 	return rig
 }
 
-// ciEventsConfig gives the notification stream a test-sized byte limit.
 func ciEventsConfig(t *testing.T) nats.StreamConfig {
 	t.Helper()
 	config := envoybustest.StreamConfig()
@@ -132,7 +130,6 @@ type stored struct {
 	payload                    map[string]json.RawMessage
 }
 
-// messages are the messages the notification stream holds, oldest first, from the sequence from on.
 func (r *repairRig) messages(t *testing.T, from uint64) []stored {
 	t.Helper()
 	info, err := r.js.StreamInfo(testnatsstream.NotificationsStream, testnats.MaxWait(t))
@@ -158,7 +155,6 @@ func (r *repairRig) messages(t *testing.T, from uint64) []stored {
 	return held
 }
 
-// state is the notification stream's last sequence and its epoch (microseconds, bus.StreamEpoch).
 func (r *repairRig) state(t *testing.T) (uint64, int64) {
 	t.Helper()
 	return r.stateOf(t, testnatsstream.NotificationsStream)
@@ -210,7 +206,6 @@ func member[T any](t *testing.T, m stored, name string) T {
 	return v
 }
 
-// checkRunAnswer is GitHub's answer to a read of check run id, with an output text.
 func checkRunAnswer(id int64) string {
 	return fmt.Sprintf(`{"id":%d,"name":"build","head_sha":%q,"status":"completed","conclusion":"success",`+
 		`"output":{"title":"Build passed","summary":"all green","text":"a long text no reader keeps","annotations_count":0},`+
@@ -292,7 +287,6 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 		}
 	}
 
-	// A read GitHub answers 404: one message, status 404, no body.
 	acks, err := rig.publisher.Repair(ctx, Object{Kind: contracts.GithubCheckRun, Repo: repairRepo, HeadSHA: repairSHA, ID: 404}, fields, "ci_repair")
 	if err != nil || len(acks) != 1 {
 		t.Fatalf("Repair of a missing run = %v, %v; want one acknowledgement", acks, err)
@@ -305,7 +299,6 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 		t.Fatalf("the 404 read's payload is %v, want no body and phase object", missing[0].payload)
 	}
 
-	// A reader of three answers: three messages.
 	rig.publisher.Readers[SuiteRuns] = func(_ context.Context, _ *githubapp.Client, _ string, o Object) ([]Answer, error) {
 		var answers []Answer
 		for id := int64(1); id <= 3; id++ {
@@ -443,7 +436,6 @@ func TestPublishReadSetsNeedOnEachAnswerAndTheListingOutcomeOnTheLast(t *testing
 	}
 }
 
-// listing is a read of n check runs, already made, as a caller hands PublishRead one.
 func listing(n int) Read {
 	read := Read{Object: Object{Kind: SuiteRuns, Repo: repairRepo, HeadSHA: repairSHA, ID: 900, Attempt: 1}, Boundary: 1, BoundaryEpoch: 1_796_083_200_000_000,
 		ReadAt: time.Date(2026, 12, 19, 3, 41, 7, 500_000_000, time.UTC)}

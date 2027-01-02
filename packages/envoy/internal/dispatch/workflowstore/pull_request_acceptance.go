@@ -14,7 +14,6 @@ func (s Step) MadeByDaemon() bool {
 	return s.MadeBy.Proven && s.madeByDaemonSession()
 }
 
-// madeByDaemonSession matches a stored daemon session name without checking proof.
 func (s Step) madeByDaemonSession() bool {
 	return s.MadeBy.Kind == "session" && contracts.IsLegionDaemonSession(s.MadeBy.ID)
 }
@@ -77,7 +76,6 @@ func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string
 			continue
 		}
 		if legion {
-			// IssueSteps already orders daemon runs by generation, start and ID.
 			if run.Generation == plan.Generation && run.madeByDaemonSession() {
 				newest = &run.Step
 			}
@@ -85,14 +83,12 @@ func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string
 			newest = &run.Step
 		}
 	}
-	// An unproven newest daemon run must not uncover an older acceptance.
 	if newest == nil || legion && !newest.MadeBy.Proven {
 		return Step{}, false, nil
 	}
 	return *newest, true, nil
 }
 
-// The assignee supplies EndedAt; only Dispatch's write time orders these records.
 func laterAssigneeAcceptance(run, newest *Step) bool {
 	if order := run.MadeAt.Compare(newest.MadeAt); order != 0 {
 		return order > 0

@@ -42,26 +42,12 @@ const FirstTagWithGlobalAccount = "2.15.4-legion.5"
 // over a live one (https://github.com/nats-io/nats-server/issues/9072), and, through its Marks,
 // which other fixes each patched build carries.
 type HubRule struct {
-	// Minimum is the first NATS release that carries the fix, "" for none: a build of that
-	// version or a later one by semver passes, a prerelease counting as before its release.
 	Minimum string
-	// Patched are the builds patched for the hub, each as its INFO names it, version and commit
-	// both, since a patched build's version need not differ from a release's. A listed build passes
-	// every service the rule checks, and the list alone has the rule check no service: General or
-	// Hold says which it checks before Minimum is set.
 	Patched []HubBuild
 	Marks   []HubBuildMark
-	// Refused are the versions of NATS releases whose fault cases show harm, refused whatever
-	// Minimum says. They set no rule of their own.
 	Refused []string
-	// General has Patched check every service, ahead of Minimum: each then passes only a listed
-	// patched build until Minimum is set. It rests on a patched build (Invalid).
 	General bool
-	// Hold has Patched check the services it names, ahead of Minimum: until Minimum is set each
-	// passes only a listed patched build, and a service neither Hold nor General names is not
-	// checked. Once Minimum is set every service is checked and passes a release from Minimum too.
-	// A hold rests on a patched build, and names catch-up and fan-out together (Invalid).
-	Hold []Service
+	Hold    []Service
 }
 
 // A Service is one of the services that serve on the hub only behind its check.
@@ -86,9 +72,6 @@ var (
 	nextMailboxServersBuild         = HubBuild{Version: "2.15.4", GitCommit: "c9a39b0"}
 )
 
-// hubRule is the hub's rule, set from the first patched build or Minimum on. While it does not
-// check a service (SetFor), HubRefusal passes every hub of that service and reads nothing. A test
-// of this package holds it to Invalid.
 var hubRule = HubRule{
 	Patched: []HubBuild{notificationLogServersBuild, nextNotificationLogServersBuild, mailboxServersBuild, nextMailboxServersBuild},
 	Marks: []HubBuildMark{

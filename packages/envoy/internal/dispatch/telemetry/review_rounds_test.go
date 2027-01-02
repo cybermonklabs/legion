@@ -13,15 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// reviewRoundsMigration is the migration that makes events.review_rounds.
 const reviewRoundsMigration = "schema/20261222150032_review_rounds.up.sql"
 
-// reviewBodyCap is the runes of a review's body the GitHub lane keeps (contracts'
-// maxEnvelopeBodyRunes, 48 Ki).
 const reviewBodyCap = 48 << 10
 
-// The heads of the review fixture: the commits GitHub took each review at, and the pull request's
-// head when each was delivered.
 var (
 	headA  = strings.Repeat("a", 40)
 	headB  = strings.Repeat("b", 40)
@@ -29,9 +24,6 @@ var (
 	prHead = strings.Repeat("d", 40)
 )
 
-// reviewOf is GitHub's pull_request_review delivery of acme/widgets#<number> under the delivery id
-// delivery, delivered at when: review id, with action (submitted, edited, dismissed), its state,
-// author, body, the commit GitHub took it at, and its submitted_at.
 func (f *timelineFixture) reviewOf(delivery, when string, number, id int, action, state, author, body, commit, submitted string) {
 	f.t.Helper()
 	f.githubAs("pull_request_review", delivery, when, map[string]any{"action": action,
@@ -41,7 +33,6 @@ func (f *timelineFixture) reviewOf(delivery, when string, number, id int, action
 		"repository":   map[string]any{"full_name": "acme/widgets"}, "sender": map[string]any{"login": author}})
 }
 
-// legionFooter is a Legion reviewer's footer naming its session, phase, head and entry.
 func legionFooter(session, head string, entry int) string {
 	return fmt.Sprintf(`<!-- legion: {"session":%q,"phase":"review","head":%q,"entry":"%d"} -->`, session, head, entry)
 }
@@ -75,10 +66,6 @@ func reviewRoundsFixture(t *testing.T) (f *timelineFixture, bodies map[int]strin
 	return f, bodies
 }
 
-// reviewRoundsStore is store, migrated, holding reviewRoundsFixture, and a second delivery of review
-// 600 (13:31, under another delivery id) sent after it, so the reader inserts it in a block of its
-// own; with no merge of events.pull_request_reviews, the two deliveries stay two rows of the table,
-// and the view alone folds them. Each test starts on a fresh database, so the merges stay stopped.
 func reviewRoundsStore(t *testing.T, store *telemetrytest.Store) (*telemetrytest.Store, map[int]string) {
 	t.Helper()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM STOP MERGES events.pull_request_reviews"); err != nil {
@@ -127,7 +114,6 @@ func TestTheReviewRoundsOfAnIssue(t *testing.T) {
 	if got := timelineRows(t, store, "SELECT count() FROM events.review_rounds WHERE review_id IN (605, 699, 9101)"); got != "0" {
 		t.Errorf("events.review_rounds holds %s rows of the uncredited pull request's review, the dismissal-only review or the comment, want none", got)
 	}
-	// The control of the fold: both deliveries of review 600 reached the table as rows of their own.
 	if got := timelineRows(t, store, "SELECT count() FROM events.pull_request_reviews WHERE review_id = 600"); got != "2" {
 		t.Errorf("events.pull_request_reviews holds %s rows of review 600, want its two deliveries' rows unmerged", got)
 	}
@@ -227,8 +213,6 @@ func TestLegionReaderReadsTheReviewRoundsOfAPublicProjectAlone(t *testing.T) {
 	}
 }
 
-// reviewDeliveriesFill is the agent's one-time fill of events.pull_request_reviews from the stored
-// deliveries (REFERENCE.md, "Each issue's review rounds").
 const reviewDeliveriesFill = "INSERT INTO events.pull_request_reviews (repository, number, review_id, action, fact_key, received_at, payload) " +
 	"SELECT repository, number, toUInt64OrZero(JSONExtractString(payload, 'review_id')) AS review_id, action, fact_key, received_at, payload " +
 	"FROM events.github_deliveries WHERE kind = 'review' AND action IN ('submitted', 'dismissed') AND number != 0 AND review_id != 0"
@@ -290,8 +274,6 @@ func TestAMergeKeepsTheEarliestDeliveryOfAReview(t *testing.T) {
 		t.Errorf("events.review_rounds gives TL-1 %s rounds after the merge, want 3", got)
 	}
 
-	// remade makes the table again with old replaced by new, fills it by the agent's statement with
-	// each condition in its own insert, in order, merges it and answers what it keeps.
 	table := reviewStatement(t, "CREATE TABLE IF NOT EXISTS events.pull_request_reviews (")
 	remade := func(old, new string, conditions ...string) string {
 		t.Helper()
@@ -327,7 +309,6 @@ func TestAMergeKeepsTheEarliestDeliveryOfAReview(t *testing.T) {
 	}
 }
 
-// reviewStatement is the review rounds migration's statement that holds start.
 func reviewStatement(t *testing.T, start string) string {
 	t.Helper()
 	text, err := telemetry.SchemaFiles.ReadFile(reviewRoundsMigration)
@@ -345,9 +326,6 @@ func reviewStatement(t *testing.T, start string) string {
 	return statements[index]
 }
 
-// changedReviewView makes the review rounds migration's view again with each old text replaced by
-// its new one, as the schema login; each replacement must change the text, so a control cannot
-// pass because its rule moved. restore makes the view as the migration writes it.
 func changedReviewView(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) (restore func()) {
 	t.Helper()
 	original := reviewStatement(t, "CREATE OR REPLACE VIEW events."+view+"\n")

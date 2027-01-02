@@ -160,8 +160,6 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		}
 	})
 
-	// seeded holds two rows on one page with room and an index on no column the UPDATE statements
-	// set, so they are HOT where they run before the index is built.
 	t.Run("the UPDATE statements follow the indexes", func(t *testing.T) {
 		t.Parallel()
 		first, last := strings.Index(text, "\nUPDATE "), strings.LastIndex(text, "\nUPDATE ")

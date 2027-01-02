@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
-// errIntentCopyWaits is what a copy of an event whose comment has delivery intents answers while
-// one of those mentions is still pending for the session that copy is bound for
-// (decidePostIntentCopy). Its send makes no call at all: sendChains reads this error as the
-// sendState waiting, which settleEvent settles blocked, counting no attempt, and the copy is
-// decided again on the next try, when the mention has settled. It is an error of the relay's
-// own, never a bus.* sentinel.
 var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is still pending"}
 
 // decidePostIntentCopy evaluates D4's mention rule for a copy of an event whose comment has
@@ -401,11 +395,6 @@ func (a intentCopyAttempt) goesBeforeTheCopy() bool {
 	return a.stands && (a.attempt != 1 || a.ofEvent)
 }
 
-// intentCopyTargets are the targets among targets whose attempts can name sessionID: the
-// session's own target, and every role target, whose attempt the relay pins to the holder it
-// resolves when it sends. An attempt of session:<Y> only ever names Y - the listener answers the
-// session that route names (resolveDeliveryTarget in internal/dispatch/api) - so no other
-// session target can decide this copy, and a copy none of them names reads nothing.
 func intentCopyTargets(sessionID string, targets []string) []string {
 	var named []string
 	for _, target := range targets {

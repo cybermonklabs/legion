@@ -27,9 +27,7 @@ const (
 	// its union of the mentions' attempts and the carried posts', ordered by the created_at the
 	// union selects eleventh.
 	adoptionRead = "order by 11"
-	// passRead is loadDuePassIntents, the pass's read of the intents due now, which no other
-	// statement of this package tests D2's newest rule in.
-	passRead = "from delivery_intents newer"
+	passRead     = "from delivery_intents newer"
 )
 
 // TestAnOrdinaryPassRunsNoAdoptionRead: the adoption is not what an ordinary pass costs. Every
@@ -46,9 +44,6 @@ func TestAnOrdinaryPassRunsNoAdoptionRead(t *testing.T) {
 	rig := newRelayRig(t, listener)
 	tracer := &storetest.StatementArgsRecorder{}
 	deps := rig.deps(t)
-	// The pass's own statements run on this pool (Deps.IntentStore), the API's in cmd/dispatch;
-	// here it is a traced pool of the rig's own database, so the tracer sees the pass's reads and
-	// nothing the request made.
 	deps.IntentStore = tracedStore(t, rig.database, tracer)
 	_, atRest := rig.runRelayOn(t, deps, clocktest.New(time.Time{}))
 	atRest("the holder resting after the pass of its first hold")
@@ -59,11 +54,7 @@ func TestAnOrdinaryPassRunsNoAdoptionRead(t *testing.T) {
 	}
 	passes := len(tracer.Matching(passRead))
 
-	// A write of this build: the comment commits its mention's intent, the batch publishes the
-	// event and the pass is woken by both.
 	comment := rig.mention(t, "A mention of this build, which leaves no attempt to adopt.", nil, "session:"+session)
-	// The outbox runs already, so its relay may have settled the intent before this read: it is
-	// read as it is, not required pending (requireCommittedIntents).
 	intents := intentsOfPost(t, rig.database, comment)
 	if len(intents) != 1 {
 		t.Fatalf("the mention committed %d delivery intents (%+v), want 1", len(intents), intents)

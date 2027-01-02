@@ -76,8 +76,6 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 	endpoint := oldHoldListener(t, listener, js)
 
 	base := storetest.Open(t)
-	// now() in the reopened store follows this clock. Table defaults were bound to Postgres's
-	// built-in now() at migration time, so align this attempt's created_at below with its claim.
 	var start time.Time
 	if err := base.Pool.QueryRow(ctx, `select pg_catalog.now() + interval '5 minutes'`).Scan(&start); err != nil {
 		t.Fatalf("read the test clock's start: %v", err)
@@ -125,8 +123,6 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 
 	comment := rig.mention(t, body, nil, target)
 	intent := requireCommittedIntents(t, database, comment, 1)[0]
-	// This literal is the old sender's <comment>:<target>:<mention mode> key, not a value
-	// obtained from the new intent or the new sender's key builder.
 	oldKey := comment + ":" + target + ":steer"
 	if intent.DedupeID != oldKey {
 		t.Fatalf("new intent key %q, old sender's key %q", intent.DedupeID, oldKey)
@@ -168,8 +164,6 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 		}
 	}
 
-	// The old sender did not settle. It was a separate old server's sweep from the publisher
-	// holding the lease. Its claim lapses while that old publisher continues to renew the hold.
 	advanceOldHoldPastLapse(t, holdClock, moveClock, oldHold)
 	if got := holdingProcess(t, database); got != oldID || newOutbox.Publishing() {
 		t.Fatalf("the old holder changed before release: holder=%s new publishing=%v", got, newOutbox.Publishing())

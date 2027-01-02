@@ -33,7 +33,6 @@ func (opts StatusOptions) active() bool {
 	return opts.IncludeChildren || opts.UnlinkChildren
 }
 
-// The range of output rows an input change became. A create has one row.
 type rowSpan struct{ first, count int }
 
 func expandStatusOptions(ctx context.Context, inputs []proposalInput, backend Backend) ([]agentwire.PlanChange, error) {
@@ -82,8 +81,6 @@ func expandStatusOptions(ctx context.Context, inputs []proposalInput, backend Ba
 	return out, nil
 }
 
-// These rows keep the ordinary planner's order. A parent/child pair also carries
-// an explicit dependency so a failed or unticked neighbour cannot be skipped over.
 func addStatusRows(rows []agentwire.PlanChange, steps []StatusStep, inherited []int) ([]agentwire.PlanChange, error) {
 	first := len(rows)
 	for index, step := range steps {

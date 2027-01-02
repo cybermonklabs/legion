@@ -402,8 +402,6 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	if err != nil {
 		return fail("read the copy boundary", err)
 	}
-	// A cover proves that its read started after an activation on the notification stream.
-	// Component answers instead carry the copy boundary used to compare GitHub evidence.
 	answerStream, err := r.lane.stream(ctx)
 	if err != nil {
 		return fail("read the notification boundary", err)

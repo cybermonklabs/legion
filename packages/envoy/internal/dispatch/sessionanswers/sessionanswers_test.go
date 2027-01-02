@@ -290,7 +290,6 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// The mark is sent as true where it holds, and left out where it does not.
 				if strings.Contains(string(wire), `"targeted"`) != item.Targeted {
 					t.Errorf("%s %s is sent as %s, want targeted present only as true", item.Kind, item.ID, wire)
 				}
@@ -416,7 +415,6 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 	f.issue("AN-1", 1, "Not a direct Send", &target, nil)
 	broadcast := f.message(fixtureMessage{author: alice, body: "/cost", target: &target, at: at, broadcast: f.broadcast(alice, "/cost", "steer")})
 	f.commandDelivery(broadcast, 1, commandAttempt{mode: "steer", state: "sent", receiptAt: at})
-	// These are literal examples of what the hosts store, not output produced by the reader.
 	const hardStop = "The message was not sent: this session closed before the command ran."
 	const waiting = "/cost is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply."
 	const tokenlessRefusal = "This message was not run: the mod could not command.run: claude-envoy: $.command.run takes { command, args? } (the command's name without the slash)"
@@ -566,7 +564,6 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 			f.exec(`update comment_deliveries set requested_by = $2 where comment_id = $1`, m.ID, f.encode(bob))
 		}
 		if tc.retry != "" {
-			// A later delivery exists but does not run the command; its reply is not evidence.
 			retry := f.message(fixtureMessage{author: reader, body: hardStop, target: &target, inReplyTo: m, at: at.Add(3 * time.Second)})
 			f.commandDelivery(m, 2, commandAttempt{mode: tc.retry, state: "sent", reply: retry, receiptAt: retry.CreatedAt})
 		}

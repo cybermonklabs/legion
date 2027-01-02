@@ -68,25 +68,17 @@ func TestTheShippedSchemaCanCreateTaskOwner(t *testing.T) {
 	}
 }
 
-// planTaskWithoutMerges is a plan task that holds no merges, and planTaskWithMerges is the same
-// plan task carrying merges=value.
 const planTaskWithoutMerges = ":::plan_task{#a steps=\"implementer\"}\nDo it.\n:::\n"
 
 func planTaskWithMerges(value string) string {
 	return ":::plan_task{#a merges=\"" + value + "\" steps=\"implementer\"}\nDo it.\n:::\n"
 }
 
-// checkWithoutCIRepo is a check CI proves that names no repository, and checkWithCIRepo is the same
-// check naming the repository acme/widgets in ci_repo.
 const (
 	checkWithoutCIRepo = ":::check{#k ci_check=\"go-checks\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"
 	checkWithCIRepo    = ":::check{#k ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"
 )
 
-// storeManifestAhead is the manifest a store one version ahead of this build holds: the
-// embedded one with its version raised by one and change applied to it. The build installs it
-// through Install, which reads it as asOfVersion leaves it, so each case here is a rollback -
-// the store migrated by a newer release, the pod carrying the one before it.
 func storeManifestAhead(t *testing.T, change func(value *BlockSchema, ahead int)) BlockSchema {
 	t.Helper()
 	var value BlockSchema
@@ -99,8 +91,6 @@ func storeManifestAhead(t *testing.T, change func(value *BlockSchema, ahead int)
 	return value
 }
 
-// changeManifestAttribute applies change to the schema of the attribute named attribute of
-// typed block block, and fails the test where value declares no such attribute.
 func changeManifestAttribute(t *testing.T, value *BlockSchema, block, attribute string, change func(*BlockAttributeSchema)) {
 	t.Helper()
 	for typeIndex := range value.Types {
@@ -117,9 +107,6 @@ func changeManifestAttribute(t *testing.T, value *BlockSchema, block, attribute 
 	t.Fatalf("the manifest declares no attribute %q of typed block %q", attribute, block)
 }
 
-// installStoreManifest installs value as the server installs what it read from the store, and
-// puts this build's own manifest back when the test ends. The manifest is the whole process's
-// (active), so a test that calls this runs alone (runsAlone).
 func installStoreManifest(t *testing.T, value BlockSchema) error {
 	t.Helper()
 	runsAlone(t)
@@ -128,12 +115,6 @@ func installStoreManifest(t *testing.T, value BlockSchema) error {
 	return Install(value)
 }
 
-// runsAlone makes the testing package refuse t as a parallel test, now and later: t.Setenv fails
-// a test that has called t.Parallel, or whose parent has, and t.Parallel fails a test that has
-// called t.Setenv. Every helper that swaps the process-wide manifest or block schema calls it, so
-// a test that swaps either cannot run beside the tests that read it, and cannot restore it out of
-// order with another swapper (pmdoctest.UseBlockSchema keeps the same rule). Nothing reads the
-// variable.
 func runsAlone(t testing.TB) {
 	t.Helper()
 	t.Setenv("PMDOC_TEST_SWAPS_THE_BLOCK_SCHEMA", "1")
@@ -175,8 +156,6 @@ func TestAnEnumDefaultANewerStoreMovedInstallsAsThisBuildsOwn(t *testing.T) {
 	if installed.Default != own {
 		t.Errorf("the installed default of %s is %v, want this build's own %v", attribute, installed.Default, own)
 	}
-	// What the default decides: a block whose markdown writes no value reads it, so a build
-	// that installed a default it cannot name would answer one its own readers refuse.
 	read, err := Parse(":::" + block + "{#b-c1}\nBody.\n:::\n")
 	if err != nil {
 		t.Fatalf("parse a %s that writes no %s: %v", block, attribute, err)
@@ -226,8 +205,6 @@ func TestABlockAttributeWhoseTargetsANewerStoreAllAddsIsNotInstalled(t *testing.
 	if kinds := LinkKinds(); slices.Contains(kinds, attribute) {
 		t.Errorf("the installed link kinds are %v, want %q left out with the attribute that makes it", kinds, attribute)
 	}
-	// The tree a newer release stored, built here rather than parsed: markdown holding an
-	// attribute no installed manifest declares is refused before a tree exists.
 	stored := &Node{Type: "doc", Children: []*Node{{
 		Type:     block,
 		Attrs:    Attrs{BlockID: Some("b-c1"), Block: BlockValues{attribute: "dispatch://CORE-1/spec#b-x"}},
@@ -286,8 +263,6 @@ func TestAnEnumAttributeWhoseChoicesANewerStoreAllAddsIsNotInstalled(t *testing.
 	}
 }
 
-// planTaskSizeCreatableSince is the version from which a build creates plan_task's size: 19, the
-// version that writes it, with check's branches.
 const planTaskSizeCreatableSince = 19
 
 // A plan task's size is a whole number of minutes from 1 to 10,000, written as a base-10 integer
@@ -313,7 +288,6 @@ func TestPlanTaskSizeIsWholeMinutes(t *testing.T) {
 	} {
 		for _, value := range values {
 			if name == "size" {
-				// Character references carry a line ending through the directive reader.
 				value = escapeDirectiveAttribute(value)
 			}
 			markdown := ":::plan_task{#task " + name + "=\"" + value + "\"}\nBody.\n:::\n"
@@ -473,9 +447,6 @@ func TestThisBuildReadsAStoredSizeInBothForms(t *testing.T) {
 	}
 }
 
-// sizeWritesRefused is each size a write of the build that creates plan_task's size refuses: a
-// unit (90m, 1h30m, 2d), a fraction, a sign, zero and more than 10,000. A build before the raise
-// takes 90m, 1h30m and 0 (TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt).
 var sizeWritesRefused = []string{"90m", "1h30m", "2d", "1.5", "+5", "-5", "0", "10001"}
 
 // This build creates plan_task's size, so a write that sets or changes one takes it only as a
@@ -523,8 +494,6 @@ func TestAWriteSetsOrChangesASizeOnlyAsAnIntegerFrom1To10000(t *testing.T) {
 				t.Errorf("%s with size=%q = %v, want ErrSchema ending %q", what, written, err, sizeRefusal)
 			}
 		}
-		// A value that is a JSON number (0, 10001, 1.5, -5) is given as that number, and every other
-		// (90m, 1h30m, 2d, +5) as a JSON string.
 		var value any = written
 		var count float64
 		if json.Unmarshal([]byte(written), &count) == nil {
@@ -581,10 +550,6 @@ func TestAManifestCompiledWithNoneInstalledRefusesAMinutesDefaultNoDocumentHolds
 	}
 }
 
-// releaseBeforeSizes is each size a write of the version-16 build of the release before
-// (legion-envoy-v37.0.0) takes, in its grammar of whole hours and minutes, and the minutes it
-// stores (its minutes-attribute-values.json, "valid"), with the plain count this build's own
-// renderings and the build that creates size write.
 var releaseBeforeSizes = []struct {
 	written string
 	minutes float64
@@ -594,8 +559,6 @@ var releaseBeforeSizes = []struct {
 	{"90", 90}, {"0", 0},
 }
 
-// releaseBeforeRefusedSizes is each size that build's write refuses (its "invalid" rows, but
-// "45", the plain count this build takes), with spellings no build takes.
 var releaseBeforeRefusedSizes = []string{
 	"1d", "1d2h", "", " ", "1.5h", "0.5m", "-1m", "+1h", "1H", "1m2h", "1h 30m", "45m\n", "NaNm",
 	"Infinitym", "1e2m", "9007199254740992m", "150119987579017h", "150119987579016h32m",

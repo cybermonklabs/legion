@@ -26,8 +26,6 @@ type Settings struct {
 	UpdatedAt time.Time   `json:"updated_at"`
 }
 
-// settingsColumns is the legion_settings select list scanSettings reads, in scan order; every
-// query that returns a setting selects exactly this.
 const settingsColumns = `project, state_url, created_by, updated_at`
 
 // ErrNoSettings is "this project names no Legion daemon": the intake reads nothing for it and
@@ -158,7 +156,6 @@ const projectObservations = `
 	where excluded.observed_at > kept.observed_at
 `
 
-// scanSettings decodes one settingsColumns row.
 func scanSettings(row pgx.Row) (Settings, error) {
 	var settings Settings
 	var createdBy []byte
@@ -239,14 +236,6 @@ func PutSettings(ctx context.Context, pool *store.Pool, project, stateURL string
 	return settings, nil
 }
 
-// writeSetting writes project's setting naming stateURL inside tx, and answers the row as it
-// stands and before, the URL the setting named before the write, "" for a new setting. It reads
-// before under the lock of the setting's row (`for update`), and writes the row while it holds that
-// lock. A project with no setting has no row to lock, so the write inserts one and holds the lock
-// of the row it inserted. Where another transaction inserted the row meanwhile, the insert waits
-// for it and does nothing, and writeSetting reads that row again under its lock. So no write takes
-// a setting another write left as new: two first writes of one URL take turns, and the second
-// finds the URL the first wrote.
 func writeSetting(ctx context.Context, tx pgx.Tx, project, stateURL string, createdBy []byte) (Settings, string, error) {
 	for {
 		var before string
@@ -305,12 +294,6 @@ func DeleteSettings(ctx context.Context, pool *store.Pool, project string) (bool
 	return true, nil
 }
 
-// settingWritten is what every write of project's setting, a delete included, does in its own
-// transaction, before being the URL the setting named before the write ("" for a new setting) and
-// stateURL the daemon the setting names from the write on, "" for a delete. It resets the
-// project's cursor or leaves it as it is (resetCursor), by the rule that resetCursor and
-// cursor.reset hold whole (read-rule-cases rows 6.1 to 6.5), and notifies SettingsChannel, which
-// reaches the intake at the write's commit (Intake.SettingsChanged).
 func settingWritten(ctx context.Context, tx pgx.Tx, project, before, stateURL string) error {
 	err := resetCursor(ctx, tx, project, before, stateURL)
 	if err == nil {
@@ -360,16 +343,10 @@ const insertRead = `
 	select pg_notify($9, id::text) from recorded
 `
 
-// readBytes is a whole read's size as its legion_reads row records it. bytes is an integer column
-// (migration 20261103170923_legion_state), so a size past what it holds, the Content-Length of an
-// answer over the cap, is recorded as math.MaxInt32, the most the column holds. The row's error
-// names the size whole (responseTooLarge), and the row is written all the same.
 func readBytes(size int64) int64 {
 	return min(size, math.MaxInt32)
 }
 
-// The kinds of legion_reads row (migration 20261118212431): a whole read of a daemon's state, and
-// one transaction of state events the intake applied, which its last message writes (applyBatch).
 const (
 	readKindRead   = "read"
 	readKindEvents = "events"
@@ -467,8 +444,6 @@ func recordObservations(ctx context.Context, tx pgx.Tx, project string, at time.
 	return written, nil
 }
 
-// observationColumns is observations as the three arrays recordObservations and recordEvents
-// unnest, in the observations' order: the issue keys, the fields and the values' JSON text.
 func observationColumns(observations []Observation) (issueKeys, fields, values []string) {
 	issueKeys = make([]string, len(observations))
 	fields = make([]string, len(observations))
@@ -593,7 +568,6 @@ func ReadCurrent(ctx context.Context, db Queryer, project string) (Current, erro
 			current.Reported[one.IssueKey] = tree
 		}
 		if value == nil {
-			// A `phase` written `null`, which reports its issue and holds no value.
 			continue
 		}
 		one.Value = value

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-// fakeFacts holds the pull requests and heads a test stores, by number and by commit, and records
-// what the proxy asked it.
 type fakeFacts struct {
 	mu    sync.Mutex
 	pulls map[int]PullRequest
@@ -54,8 +52,6 @@ func (f *fakeFacts) wasAsked() []string {
 	return slices.Clone(f.asked)
 }
 
-// factsRequest is cacheRequest with the facts the proxy answers from, as the routes package's mount
-// passes the server's (router.apiGithubRest).
 func factsRequest(client *githubapp.Client, facts Facts, cache *responseCache, path string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)

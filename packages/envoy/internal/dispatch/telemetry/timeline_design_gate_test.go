@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// gate is a designGate change of the state lane, of step, or of no step where step is "", as a
-// daemon from cybermonklabs/legion#11628 on writes it.
 func gate(step string, old, new any) map[string]any {
 	c := change("designGate", old, new)
 	if step != "" {
@@ -33,8 +31,6 @@ func TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan(t *testing.T) {
 	f.issue("TL-21", "issue.created", d("09:00"), d("09:00"), "todo", proof, []string{}, "")
 	f.state("TL-21", d("09:10"), gate("spec", nil, "closed"))
 	f.state("TL-21", d("09:40"), gate("", "closed", "open"))
-	// Close the issue in Dispatch without a daemon phase change. If the gate span stays open,
-	// the wait ends at this close instead of at the current time, which could also print as 09:40.
 	f.issue("TL-21", "issue.closed", d("09:50"), d("09:00"), "done", proof, []string{}, "")
 	f.issue("TL-22", "issue.created", d("10:00"), d("10:00"), "todo", proof, []string{}, "")
 	f.state("TL-22", d("10:10"), gate("", nil, "closed"))
@@ -114,7 +110,6 @@ func TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan(t *testing.T) {
 	check("once restored")
 }
 
-// containsLine says whether one line of rows is line.
 func containsLine(rows, line string) bool {
 	for _, row := range strings.Split(rows, "\n") {
 		if row == line {
@@ -124,7 +119,6 @@ func containsLine(rows, line string) bool {
 	return false
 }
 
-// containsPrefix says whether a line of rows starts with prefix.
 func containsPrefix(rows, prefix string) bool {
 	for _, row := range strings.Split(rows, "\n") {
 		if strings.HasPrefix(row, prefix) {

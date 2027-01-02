@@ -49,11 +49,9 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 		limit = 1 << 20
 	)
 	for _, row := range []struct {
-		name  string
-		serve func(t *testing.T, ctx context.Context, app *githubapp.Client, link *githuboauth.Client)
-		// options are the App client's (githubapp.New).
-		options []githubapp.Option
-		// calls is the line's github_calls, and received the requests the fake answered.
+		name     string
+		serve    func(t *testing.T, ctx context.Context, app *githubapp.Client, link *githuboauth.Client)
+		options  []githubapp.Option
 		calls    int
 		received []string
 	}{
@@ -183,8 +181,6 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 	}
 }
 
-// appHeld is the shared ledger of GitHub's rate limits (githubapp.Limits) with a limit in force on
-// the App's scope for the next hour and on no other scope, and that records nothing.
 type appHeld struct{}
 
 func (appHeld) Wait(_ context.Context, scope string) (time.Duration, time.Time, error) {

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fileTextRow is a file's row of file_text as a test reads it.
 type fileTextRow struct {
 	number  int
 	state   string
@@ -25,7 +24,6 @@ type fileTextRow struct {
 	claimed bool
 }
 
-// readFileTextRow reads artifactID's row of file_text, and whether there is one.
 func readFileTextRow(t *testing.T, store *Store, artifactID string) (fileTextRow, bool) {
 	t.Helper()
 	var row fileTextRow
@@ -41,8 +39,6 @@ func readFileTextRow(t *testing.T, store *Store, artifactID string) (fileTextRow
 	return row, true
 }
 
-// requireFileText fails t unless artifactID's row of file_text is at version number in state,
-// holding text where state is "text" and none otherwise.
 func requireFileText(t *testing.T, store *Store, what, artifactID string, number int, state, text string) {
 	t.Helper()
 	row, ok := readFileTextRow(t, store, artifactID)
@@ -60,7 +56,6 @@ func requireFileText(t *testing.T, store *Store, what, artifactID string, number
 	}
 }
 
-// seedFileTextIssue stores project FT and its issue FT-1, which the tests' artifacts belong to.
 func seedFileTextIssue(t *testing.T, store *Store) {
 	t.Helper()
 	seedSearchItemsExec(t, store, "the project", `insert into projects (key, name, default_assignee) values ('FT', 'File text', 'alice@d.example')`)
@@ -69,7 +64,6 @@ func seedFileTextIssue(t *testing.T, store *Store) {
 		values ('FT-1', 'FT', 1, 'Files', '{"kind":"user","id":"alice@d.example"}', '00000001')`)
 }
 
-// seedFileTextArtifact stores an artifact of kind named name on FT-1 and answers its id.
 func seedFileTextArtifact(t *testing.T, store *Store, kind, name string) string {
 	t.Helper()
 	var id string
@@ -83,8 +77,6 @@ func seedFileTextArtifact(t *testing.T, store *Store, kind, name string) string 
 	return id
 }
 
-// seedFileTextFileWithID stores a file named name on FT-1 under id, so a test sets where the
-// file falls in key order.
 func seedFileTextFileWithID(t *testing.T, store *Store, id, name string) {
 	t.Helper()
 	seedSearchItemsExec(t, store, "the file "+name, `
@@ -92,8 +84,6 @@ func seedFileTextFileWithID(t *testing.T, store *Store, id, name string) {
 		values ($1, 'FT-1', 'FT', $2, $2, 'file', '{"kind":"user","id":"alice@d.example"}')`, id, name)
 }
 
-// seedSessionFile stores a file named name that the agent session session owns, the third owner
-// of an artifact beside an issue and a project (migration 0071), and answers its id.
 func seedSessionFile(t *testing.T, store *Store, session, name string) string {
 	t.Helper()
 	var id string
@@ -107,10 +97,6 @@ func seedSessionFile(t *testing.T, store *Store, session, name string) string {
 	return id
 }
 
-// storeFileVersion inserts version number of artifactID holding body as the upload of a build
-// before file_text stores it (api's queueFileVersion): the bytes in the row where inRow, as with
-// no file store or while a server process has no bucket, and otherwise in objects alone, the row
-// naming them by their hash. It writes no file text.
 func storeFileVersion(t *testing.T, store *Store, objects *filestest.Memory, artifactID string, number int, body []byte, inRow bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -612,8 +598,6 @@ func TestTheBacklogTurnIsOneAtATime(t *testing.T) {
 	take("a lane once the holder ended its turn", true)
 }
 
-// openerOf opens objects' objects for the extractor, as api's fileObjectOpener does; nil where
-// objects is.
 func openerOf(objects files.Store) FileObjectOpener {
 	if objects == nil {
 		return nil
@@ -641,8 +625,6 @@ func TestAFileTextRowTakesOnlyAVersionAtLeastItsOwn(t *testing.T) {
 	extractFileTexts(t, store, objects)
 	requireFileText(t, store, "version 1", file, 1, "text", "version one\n")
 
-	// A stand-in for a row a later version wrote: the trigger is the row's only writer that moves
-	// it to a version, and the versions a server inserts come in order.
 	seedSearchItemsExec(t, store, "the row at version 3", `update file_text set number = 3 where artifact_id = $1`, file)
 	storeFileVersion(t, store, objects, file, 2, []byte("version two\n"), true)
 	requireFileText(t, store, "the row after version 2, below its own", file, 3, "text", "version one\n")
@@ -758,8 +740,6 @@ func TestAFileWhoseBytesCannotBeReadIsReadLessOftenEachTime(t *testing.T) {
 	body := []byte("bytes the bucket lost\n")
 	storeFileVersion(t, store, objects, file, 1, body, false)
 	objects.Delete(files.SHA256(body))
-	// wait reads the row's failures and how long until a batch may claim it again: none where no
-	// claim holds it.
 	wait := func() (failures int, ahead time.Duration) {
 		t.Helper()
 		var seconds float64

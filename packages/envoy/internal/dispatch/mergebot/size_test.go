@@ -116,8 +116,6 @@ func TestMergeBotGroupSizesRequireNForStageAndLand(t *testing.T) {
 		})
 		t.Run(mode+" bound", func(t *testing.T) {
 			modes := mergebot.Modes{"acme/widgets": mode}
-			// A unit takes a group to N plus half of N: 64 at N = 43, the staging worker's most
-			// members, and 66 at N = 44.
 			if _, err := mergebot.ParseGroupSizes("acme/widgets=43", []string{"acme/widgets"}, modes); err != nil {
 				t.Fatalf("N = 43 refused: %v", err)
 			}

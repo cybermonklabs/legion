@@ -25,10 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// installationsGitHub is GitHub's API for the calls an App's installation tokens make: each
-// installation's grant and token mint, a read of /repos/acme/web/issues/1 that GitHub refuses
-// with its primary limit (no request remaining, the budget resetting in an hour), and a GraphQL
-// query it refuses with its secondary limit (its wording, Retry-After 60).
 func installationsGitHub(t *testing.T) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -106,7 +102,6 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 	if err != nil {
 		t.Fatalf("installation 7's token: %v", err)
 	}
-	// Read hands GitHub's answer back as data, a limit's too, which the REST transport records.
 	if _, status, _, err := calls.Read(ctx, seven, "/repos/acme/web/issues/1"); err != nil || status != http.StatusForbidden {
 		t.Fatalf("a read GitHub refused with its primary limit: status %d, %v; want GitHub's 403", status, err)
 	}
@@ -118,8 +113,6 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		t.Fatal("a query GitHub refused with its secondary limit answered no error")
 	}
 
-	// GitHub's answers say the App has 5 calls an hour left: the fifth listing page leaves none,
-	// under the fifth the sweep leaves to the App's other calls, and the sweep stops there.
 	h.webhook.SetRateBudget(5)
 	now := h.clock.Now()
 	h.deliverEvenly(600, "workflow_job", now.Add(-4*time.Minute), now.Add(-time.Second))
@@ -198,8 +191,6 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		}
 	}
 
-	// record writes a limit on installation id and reports its hold as the writer of the ledger
-	// does (ratelimit.HoldOf; githubapp.Client's own report of each limit it records).
 	record := func(id int64, wait time.Duration) {
 		t.Helper()
 		limit, err := limits.Record(ctx, githubapp.InstallationScope(id), wait, githubrate.CausePrimaryLimit)
@@ -210,9 +201,8 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		holds.AddHold(key, ratelimit.HoldOf(limit, ratelimit.Held{Key: key, Kind: githubrate.ScopeInstallation, ID: key, Stops: githubrate.StopsAll}, 0))
 	}
 
-	// A hold of twenty seconds, set and ended between two messages, is in the next one.
 	record(9, 20*time.Second)
-	ratelimittest.PassLimits(t, h.database) // the limits are judged by the database's clock
+	ratelimittest.PassLimits(t, h.database)
 	if _, found, err := limits.InForce(ctx, githubapp.InstallationScope(9)); err != nil || found {
 		t.Fatalf("installation 9's limit is still in force after it passed (%t, %v)", found, err)
 	}
@@ -220,7 +210,6 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		t.Fatalf("the message after installation 9's twenty-second hold ended carries %+v, want that hold", got)
 	}
 
-	// 50 writes of one live hold for one cause, each a little later than the last, are one hold.
 	for range 50 {
 		record(10, time.Minute)
 	}
@@ -269,7 +258,6 @@ func TestTheSweepsOwnBackoffHoldsItsCallsAloneForItsOwnCause(t *testing.T) {
 	h.webhook.Limit(http.MethodGet, http.StatusForbidden, http.Header{"Retry-After": {"60"}})
 	ctx := context.Background()
 	appKey := githubrate.AppKey(strconv.Itoa(appID))
-	// byScope is the holds the App's message carries, by the scope each holds.
 	byScope := func() map[string]githubrate.Hold {
 		_, got := holds.Take(appKey)
 		held := map[string]githubrate.Hold{}
@@ -297,7 +285,7 @@ func TestTheSweepsOwnBackoffHoldsItsCallsAloneForItsOwnCause(t *testing.T) {
 		t.Fatalf("the dry run wrote the sweep's backoff (found %t, %v)", found, err)
 	}
 
-	ratelimittest.PassLimits(t, h.database) // the limits are judged by the database's clock
+	ratelimittest.PassLimits(t, h.database)
 	if report, err := sweeper.Sweep(ctx, redeliver.Options{}); err != nil || report.RateLimitedUntil.IsZero() {
 		t.Fatalf("the sweep GitHub refused was not stopped by the limit: %+v, %v\n%s", report, err, h.logs)
 	}
@@ -332,7 +320,6 @@ func TestTheSweepsOwnBackoffHoldsItsCallsAloneForItsOwnCause(t *testing.T) {
 	}
 }
 
-// nullable is *s, or null for a null column.
 func nullable(s *string) string {
 	if s == nil {
 		return "null"

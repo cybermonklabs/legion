@@ -10,10 +10,8 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// harmNames are the outcomes that count as harm, as an Expectation names them.
 var harmNames = []string{"two_holders", "skipped", "lost"}
 
-// shown is the harms out shows, in harmNames' order.
 func shown(out Outcome) []string {
 	var harms []string
 	for i, ok := range []bool{out.TwoHolders, out.MessageSkipped, out.Lost} {
@@ -24,7 +22,6 @@ func shown(out Outcome) []string {
 	return harms
 }
 
-// sortedHarms is harms in harmNames' order.
 func sortedHarms(harms []string) []string {
 	var sorted []string
 	for _, h := range harmNames {
@@ -42,12 +39,6 @@ func harmText(harms []string) string {
 	return "harm: " + strings.Join(harms, ", ")
 }
 
-// observedOrder is the shape a trial ran, and that order in words, from its hook events: first is
-// the number of the second writer's first read or publish after the harness started it, 0 where it
-// made none, since the hook events count from 1, and subject is that publish's subject; acked is
-// the events' count when the first record's write was acknowledged. One at or before the
-// acknowledgement is the before-landing order, one after it the after-landing order. A read is a
-// publish too: a request to the server.
 func observedOrder(first int, subject string, acked int) (Shape, string) {
 	switch {
 	case first == 0:
@@ -70,9 +61,6 @@ func takenBy(taken, atCheck, atRead, onLeader, bySecond bool) (check, read bool)
 	return atCheck && onLeader, atRead && bySecond
 }
 
-// A standing is what a run's outcome reads of one contender once the fault cleared: its name,
-// whether it was told its write landed or the planted change read it so (landed), whether it has a
-// Gate (gated), and what that Gate answered (ok, why).
 type standing struct {
 	name   string
 	landed bool
@@ -81,11 +69,6 @@ type standing struct {
 	why    string
 }
 
-// acting are the contenders that act as the record's holder once the fault cleared, and what each
-// contender's Gate answered: each contender with a Gate that was told its write landed and, but
-// for the PlantedNoGate control, whose Gate lets it act. A contender told its write failed is asked
-// too, since its record can stand all the same, and its answer is recorded. A contender with no
-// Gate writes a record no writer acts on as its holder, so it neither acts nor has an answer.
 func acting(variant Variant, contenders []standing) ([]string, map[string]string) {
 	var names []string
 	gates := map[string]string{}
@@ -102,12 +85,6 @@ func acting(variant Variant, contenders []standing) ([]string, map[string]string
 	return names, gates
 }
 
-// heldOnAnswers is why two contenders acted as the record's holder in one interval on their writes'
-// answers, "" where fewer than two did: each contender with a Gate that was told its write landed
-// acts as the holder on that answer for as long as the case's bound says (Case.Bound). The two
-// answers decide it, not a delivery the run observed, since a read of the record is answered by
-// whichever copy the read reaches. A contender with no Gate writes a record no writer acts on as
-// its holder, so its write's answer holds nothing.
 func heldOnAnswers(contenders []standing, bound string) string {
 	var held []string
 	for _, who := range contenders {
@@ -122,8 +99,6 @@ func heldOnAnswers(contenders []standing, bound string) string {
 		strings.Join(held, " and "), bound)
 }
 
-// lost is the contenders told their write landed whose name no copy on any member carries, stored
-// being each member's copies as Outcome.Stored records them.
 func lost(stored map[string][]string, contenders []standing) []string {
 	var gone []string
 	for _, who := range contenders {
@@ -146,8 +121,6 @@ func lost(stored map[string][]string, contenders []standing) []string {
 	return gone
 }
 
-// A rule is one refusal of the judge (problems) or of a case's expectations (Case.expectations),
-// which names it, so that a test holds each one by its id.
 type rule int
 
 const (
@@ -197,7 +170,6 @@ const (
 	ruleCount
 )
 
-// ruleNames name each rule, as a test of it does.
 var ruleNames = [ruleCount]string{
 	ruleShape:               "observed-shape",
 	ruleHubRuleInvalid:      "hub-rule-invalid",
@@ -245,8 +217,6 @@ var ruleNames = [ruleCount]string{
 
 func (r rule) String() string { return ruleNames[r] }
 
-// A finding is one rule a run's outcome (problems) or a case (Case.expectations) breaks, and the
-// words that say how.
 type finding struct {
 	rule rule
 	text string

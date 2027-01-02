@@ -115,7 +115,6 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 		t.Fatalf("the message's attempt 1 reads %s (error %v), want sent", attempt.state, attempt.failure)
 	}
 
-	// A later event of the issue wakes the holder for another scan and another intent pass.
 	later := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(relayIssue), Type: "message.created", Actor: alice,
 		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "A later word on the issue."}},
@@ -148,8 +147,6 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const session = "s-held"
-	// What is left of each sender's claim when the seed is written: long enough that the holder's
-	// first pass reads both attempts as another sender's, and all this test waits for them.
 	const claimLeft = 8 * time.Second
 	listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
 	rig := newRelayRig(t, listener)
@@ -165,8 +162,6 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 			Mentions: []model.Mention{{Target: target, Delivery: "steer", SessionID: new(session)}},
 		}},
 	})
-	// The attempt is past the lease it was left to its own process for, as that build's sweep
-	// reads it ("resumed"), and the claim on it is the one its sender wrote just before it died.
 	seedDelivery(t, rig.database, comment, target, session, "resumed")
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set claimed_at = now() - $3::interval where comment_id = $1 and target = $2
@@ -206,9 +201,6 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 	timers := clocktest.New(time.Time{})
 	_, atRest := rig.runRelay(t, timers)
 	atRest("the holder resting with both attempts still claimed")
-	// No attempt is taken out of a sender's hands: the claim and the intent are read in the one
-	// statement, so an attempt whose claim lapsed before this reading answers no rather than a
-	// failure this test's own pace caused.
 	leftAlone := func(what, query string, args ...any) {
 		t.Helper()
 		var taken bool
@@ -241,9 +233,6 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 			  )
 		)`, message)
 
-	// Nothing more is written: the claims lapse on the database's clock, which no fake moves, and
-	// the pass's own timer is what brings it back to them. The lapse is waited out first, so what
-	// follows reads the timer and not the lease.
 	waitFor(t, "both senders' claims to lapse on the database's clock", func() bool {
 		var held bool
 		if err := rig.database.Pool.QueryRow(ctx, `

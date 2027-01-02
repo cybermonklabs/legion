@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// schemaDump is dbcompare.SchemaDump of the database databaseURL names. Where pg_dump is missing
-// from PATH the test skips naming it, and in CI, where store_test's postgresql tool puts
-// PostgreSQL 18's client on PATH, it fails. Any other error of the dump fails the test with its
-// message.
 func schemaDump(t *testing.T, databaseURL string) string {
 	t.Helper()
 	dump, err := dbcompare.SchemaDump(t.Context(), databaseURL)
@@ -53,7 +49,6 @@ func TestTheSchemaDiffNamesWhatOnlyOneSideHolds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		shape string
-		// lines are lines the diff prints, each with the sign of the side that holds it.
 		lines []string
 	}{
 		{"column", []string{"+    b integer"}},
@@ -90,8 +85,6 @@ func TestTheSchemaDiffStopsAfterFortyLinesSayingHowManyMore(t *testing.T) {
 		fmt.Fprintf(&before, "line %d\n", line)
 		fmt.Fprintf(&after, "line %d changed\n", line)
 	}
-	// The whole diff is 203 lines: its two file lines, one hunk line, and each of the 100 lines
-	// removed and added.
 	diff := dbcompare.SchemaDiff(before.String(), after.String())
 	printed := strings.Split(strings.TrimSuffix(diff, "\n"), "\n")
 	if len(printed) != dbcompare.SchemaDiffLines+1 || printed[0] != "--- before" || printed[dbcompare.SchemaDiffLines] != "… and 163 more lines" {

@@ -101,14 +101,10 @@ type MadePlan struct {
 	Made time.Time
 }
 
-// newerThan answers whether candidate is newer than held (nil for none), in compare's order.
 func (candidate MadePlan) newerThan(held *MadePlan) bool {
 	return held == nil || candidate.compare(*held) > 0
 }
 
-// compare orders candidate before other when it is older: of a lower generation, or of the same
-// generation and made earlier, or made at the same moment with the smaller id, so a read picks
-// one plan whatever order the rows came in.
 func (candidate MadePlan) compare(other MadePlan) int {
 	return cmp.Or(cmp.Compare(candidate.Plan.Generation, other.Plan.Generation), candidate.Made.Compare(other.Made),
 		cmp.Compare(candidate.Plan.ID, other.Plan.ID))
@@ -242,15 +238,11 @@ func (node *planNode) selectionAt() time.Time {
 	return selected.UTC()
 }
 
-// tasksTuple is one `tasks` value tuple of a plan node: the tasks one write gave it, and the
-// moment of that write.
 type tasksTuple struct {
 	tasks []PlanTask
 	at    time.Time
 }
 
-// versionTuple is one `version` value tuple of a plan node: the document version one write gave
-// it, and the moment of that write.
 type versionTuple struct {
 	version int
 	at      time.Time

@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 )
 
-// sentSystemPrompt is the system prompt of a request the stand-in model got on the Anthropic
-// Messages protocol: the request's system field, a string or the text of each of its blocks.
 func sentSystemPrompt(t *testing.T, request modeltest.Request) string {
 	t.Helper()
 	var body struct {

@@ -35,9 +35,6 @@ type HubGate struct {
 	links []*gateLink
 }
 
-// gateLink is one connection a gate checks. checked and server are the connection and the server
-// its last check read, and err that check's answer; server is "" when the check read no server,
-// and then the next Serving checks it again.
 type gateLink struct {
 	connection func() *nats.Conn
 	checked    *nats.Conn
@@ -45,7 +42,6 @@ type gateLink struct {
 	err        error
 }
 
-// errNoConnection is what a gate made with no connection answers, since it has no server to pass.
 var errNoConnection = fmt.Errorf("%w: the gate has no connection to the hub to check", natsversion.ErrHubUnread)
 
 // NewHubGate is the gate of service, whose connections to the hub connections answer, each a
@@ -84,8 +80,6 @@ func (g *HubGate) Serving(ctx context.Context) error {
 	return nil
 }
 
-// check is link's answer: its last one while the connection is still on the server that check
-// read, and otherwise a new check of the server it is on.
 func (g *HubGate) check(ctx context.Context, link *gateLink) error {
 	conn := link.connection()
 	server := conn.ConnectedServerId()
@@ -102,12 +96,8 @@ func (g *HubGate) check(ctx context.Context, link *gateLink) error {
 	return link.err
 }
 
-// hubBuildPoll is how often connectedHubBuild looks again at a connection that is not connected.
 const hubBuildPoll = 20 * time.Millisecond
 
-// connectedHubBuild is the build the INFO of the server conn is connected to named, and that
-// server's id, from the latest socket the bus dialled to that server (severableDialer.serverINFO),
-// found by the server id conn reports, so after a reconnect to another server it reads that one.
 func connectedHubBuild(ctx context.Context, conn *nats.Conn) (natsversion.HubBuild, string, error) {
 	dialer, ok := conn.Opts.CustomDialer.(*severableDialer)
 	if !ok {
@@ -134,16 +124,12 @@ func connectedHubBuild(ctx context.Context, conn *nats.Conn) (natsversion.HubBui
 	}
 }
 
-// serverINFO is what a HubGate reads of the INFO a server sends first: its id, which
-// nats.go reports for the connection, and its build.
 type serverINFO struct {
 	ID        string `json:"server_id"`
 	Version   string `json:"version"`
 	GitCommit string `json:"git_commit"`
 }
 
-// serverINFO is the INFO of the server whose id is id from the latest socket the dialer holds of
-// that server, or nil for none.
 func (d *severableDialer) serverINFO(id string) *serverINFO {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -157,22 +143,15 @@ func (d *severableDialer) serverINFO(id string) *serverINFO {
 	return nil
 }
 
-// infoLineMax bounds the first line a socket keeps: far past a hub's INFO, whose longest part is
-// the client URLs of its three servers.
 const infoLineMax = 64 << 10
 
-// infoPrefix is how the INFO a server sends first begins.
 var infoPrefix = []byte("INFO ")
 
-// firstLine gathers the first line a server sends on a socket, until it is whole or is no INFO.
 type firstLine struct {
 	line []byte
 	done bool
 }
 
-// add gathers read, and answers the INFO once the line is whole and is one. It is done, and gathers
-// nothing more, once the line is whole, does not begin as an INFO does (a TLS record, when TLS
-// comes before the INFO), or passes infoLineMax.
 func (f *firstLine) add(read []byte) *serverINFO {
 	end := bytes.IndexByte(read, '\n')
 	if end >= 0 {

@@ -42,8 +42,6 @@ func readTogether(t *testing.T, client *githubapp.Client, cache *responseCache, 
 	t.Helper()
 	var once sync.Once
 	free := func() { once.Do(func() { close(release) }) }
-	// Registered after the rig's server, so a failed wait below frees the held reads before the
-	// server's close waits for them.
 	t.Cleanup(free)
 	if _, err := client.RepositoryToken(context.Background(), "acme", "web"); err != nil {
 		t.Fatal(err)
@@ -131,10 +129,6 @@ func TestProxyCacheDoesNotKeepRefusals(t *testing.T) {
 	}
 }
 
-// This driver exercises the same handler as ProxyREST, with a private cache whose clock can
-// cross the production window without sleeping or affecting another test's cache. It tags the
-// request as the routes package's mount tags every proxy request (api.TagGitHubCalls), so its
-// calls to GitHub count under the proxy's kind.
 func cacheRequest(client *githubapp.Client, cache *responseCache, path string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
@@ -143,7 +137,6 @@ func cacheRequest(client *githubapp.Client, cache *responseCache, path string) *
 	return response
 }
 
-// clockedCache is an empty cache whose clock reads *now, which the test moves.
 func clockedCache(now *time.Time) *responseCache {
 	cache := newResponseCache()
 	cache.clock = func() time.Time { return *now }
@@ -160,7 +153,6 @@ func TestProxyCacheRevalidatesAndDoesNotCountA304(t *testing.T) {
 		validators = append(validators, r.Header.Get("If-None-Match"))
 		w.Header().Set("X-RateLimit-Resource", "core")
 		if r.Header.Get("If-None-Match") == `W/"pull-1"` {
-			// Deliberately no ETag or Content-Type specific to the representation on 304.
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
@@ -254,7 +246,6 @@ func TestProxyCacheEvictsTheLeastRecentlyUsedEntry(t *testing.T) {
 			t.Fatalf("populate entry %d: %d %s", i, got.Code, got.Body.String())
 		}
 	}
-	// Touch the oldest, then overflow the bound: entry 1, not entry 0, must leave.
 	cacheRequest(client, cache, "repos/acme/web/pulls/0")
 	cacheRequest(client, cache, "repos/acme/web/pulls/999")
 	cacheRequest(client, cache, "repos/acme/web/pulls/0")
@@ -283,8 +274,6 @@ func TestProxyCachePassesThroughBodiesLargerThanItsBound(t *testing.T) {
 
 func TestProxyCacheStillChecksTheInstallation(t *testing.T) {
 	client, fake := newProxyRig(t)
-	// The fake's token is already near expiry, so the next RepositoryToken must mint again.
-	// A refused mint forgets the cached installation, and the next lookup now sees it gone.
 	fake.expiresIn = time.Second
 	cache := newResponseCache()
 	path := "repos/acme/web/pulls/706"
@@ -384,7 +373,6 @@ func TestProxyCacheKeepsATrimmedPageOfManyCheckRuns(t *testing.T) {
 		if got.Code != 200 || got.Header().Get("Content-Type") != "application/json" || json.Unmarshal(got.Body.Bytes(), &page) != nil || json.Unmarshal(page["check_runs"], &runs) != nil {
 			t.Fatalf("read %d: status %d type %q body %.200s, want 200 and a JSON page", read, got.Code, got.Header().Get("Content-Type"), got.Body.String())
 		}
-		// Nothing reads total_count, so the trim drops it with every other member it does not read.
 		if keys := slices.Sorted(maps.Keys(page)); len(keys) != 1 || len(runs) != 150 {
 			t.Fatalf("read %d: members %v, %d runs; want only check_runs, and 150", read, keys, len(runs))
 		}
@@ -420,7 +408,6 @@ func TestProxyCacheBoundsTheBytesItKeeps(t *testing.T) {
 			t.Fatalf("populate entry %d: %d %s", i, got.Code, got.Body.String())
 		}
 	}
-	// Touch the oldest, then pass the byte bound: entry 1, not entry 0, must leave.
 	cacheRequest(client, cache, "repos/acme/web/pulls/0")
 	cacheRequest(client, cache, fmt.Sprintf("repos/acme/web/pulls/%d", fill))
 	cacheRequest(client, cache, "repos/acme/web/pulls/0")
@@ -479,7 +466,6 @@ func TestProxyCacheStalesTheWorkflowRunsOfChangedCheckRuns(t *testing.T) {
 			now = now.Add(10 * time.Second)
 			read(runs)
 			read(otherRuns)
-			// The check runs are past their window; the workflow runs read since are not.
 			now = now.Add(5 * time.Second)
 			if changed {
 				version = 2
@@ -512,8 +498,6 @@ func TestProxyCacheStalesAWorkflowRunsReadInFlight(t *testing.T) {
 	var runsValidators []string
 	runsAsked, releaseRuns := make(chan struct{}, 1), make(chan struct{})
 	var release sync.Once
-	// Registered after the rig's server, so a failed wait frees the held read before the server's
-	// close waits for it.
 	t.Cleanup(func() { release.Do(func() { close(releaseRuns) }) })
 	fake.read = func(w http.ResponseWriter, r *http.Request) {
 		checkRuns := strings.HasSuffix(r.URL.Path, "/check-runs")
@@ -648,9 +632,6 @@ func TestProxyCacheDoesNotShareCallerCancellation(t *testing.T) {
 	}
 }
 
-// stallingLimits answers the shared rate-limit read at once until stall is set, then holds it
-// until its caller's context ends, as a database connection that stopped answering does.
-// Closing released lets every held read go.
 type stallingLimits struct {
 	stall    atomic.Bool
 	released chan struct{}
@@ -689,7 +670,6 @@ func (*stallingLimits) Strike(context.Context, string, time.Duration, ratelimit.
 func TestProxyCacheBoundsASharedReadNoCallerEnds(t *testing.T) {
 	limits := &stallingLimits{released: make(chan struct{})}
 	client, fake := newProxyRig(t, githubapp.WithLimits(limits))
-	// Registered after the rig's server, so it runs first and no held read outlives the test.
 	t.Cleanup(func() { close(limits.released) })
 	if _, err := client.RepositoryToken(context.Background(), "acme", "web"); err != nil {
 		t.Fatal(err)

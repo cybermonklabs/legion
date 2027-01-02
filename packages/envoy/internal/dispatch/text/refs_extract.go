@@ -212,22 +212,15 @@ func extractSpans(body string, origins Origins, spans [][]int, bounded bool, dra
 	if firstPicker < 0 {
 		code = codeRanges(body)
 	} else {
-		// Ask the code reader for bracket pairs only when there is a candidate. It already
-		// handles escaping, paragraph boundaries, code and inline HTML. Do not consume
-		// any link tails: this must still return exactly the reference reader's code ranges.
 		next, tailStart, tailEnd := firstPicker, 0, 0
 		var firstPending [1]int
 		pending := firstPending[:0]
 		var referenceImages []pickerReferenceImage
 		code = CodeRangesBesideLinks(body, func(opener, closer, end int) int {
-			// Ignore brackets opened in a destination or title, not an enclosing
-			// image label whose opener precedes that tail.
 			if opener >= tailStart && opener < tailEnd || closer+1 >= end {
 				return closer + 1
 			}
 			if body[closer+1] != '(' {
-				// A label with an inline link needs an explicit reference label; its
-				// nested brackets cannot themselves be the reference definition's label.
 				if drawnImages != nil && body[closer+1] == '[' && len(pending) > 0 &&
 					refs[pending[len(pending)-1]].Offset > opener && personPickerImage(body, opener) {
 					referenceImages = append(referenceImages, pickerReferenceImage{opener: opener - 1, closer: closer})
@@ -251,7 +244,6 @@ func extractSpans(body string, origins Origins, spans [][]int, bounded bool, dra
 			}
 			if stop := enclosingLinkTail(body[:end], start); stop != 0 {
 				tailStart, tailEnd = closer+1, stop
-				// A link in an image label is rendered as alt text, not as a link.
 				if personPickerImage(body, opener) {
 					for len(pending) > 0 && refs[pending[len(pending)-1]].Offset > opener {
 						refs[pending[len(pending)-1]].PersonMention = false
@@ -286,15 +278,11 @@ func extractSpans(body string, origins Origins, spans [][]int, bounded bool, dra
 	return refs, code
 }
 
-// hasPersonPickerTail checks the destination exactly as written, before reference trimming can
-// turn a malformed destination into a valid citation.
 func hasPersonPickerTail(body string, start int, raw string) bool {
 	stop := start + len(raw)
 	return start >= 2 && body[start-2:start] == "](" && stop < len(body) && body[stop] == ')'
 }
 
-// A picker writes its login literally. The general span stops at an apostrophe so that quoted
-// prose still ends at the quote. Try the complete destination for picker classification only.
 func personPickerApostropheAddress(body string, start, end int) string {
 	if end == len(body) || body[end] != '\'' || start < 2 || body[start-2:start] != "](" ||
 		!strings.HasPrefix(body[start:end], "dispatch://person/") {
@@ -307,8 +295,6 @@ func personPickerApostropheAddress(body string, start, end int) string {
 	return body[start : end+width]
 }
 
-// personPickerWords accepts the picker's literal @ label, including the backslash escapes that
-// partyLink in the web composer writes for Markdown punctuation in a person's name.
 func personPickerWords(body string, opener, closer int) bool {
 	if opener+1 == closer || body[opener+1] != '@' {
 		return false
@@ -338,8 +324,6 @@ func personPickerImage(body string, opener int) bool {
 	return (opener-1-at)%2 == 0
 }
 
-// enclosingLinkTail reads the end of a Markdown destination and optional title. The
-// code reader still walks them as before; only mention classification ignores them.
 func enclosingLinkTail(body string, start int) int {
 	at := pickerLinkSpace(body, start)
 	if at < len(body) && body[at] == '<' {
@@ -433,9 +417,6 @@ func LocateSpan(raw string, origins Origins, bounded bool) (Ref, bool) {
 	return Ref{Kind: "url", ID: raw}, true
 }
 
-// pageInBound is what a dashboard page cites in text: what the page names while it is in bound
-// (InBound), else the document or item of a block that is not, while that one's target id fits -
-// the page still opens it - else nothing.
 func pageInBound(ref Ref) (Ref, bool) {
 	if InBound(ref) {
 		return ref, true

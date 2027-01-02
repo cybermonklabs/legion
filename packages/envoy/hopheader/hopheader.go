@@ -12,8 +12,6 @@ import (
 	"strings"
 )
 
-// connectionHeaders belong to one connection, not to the forwarded or stored representation.
-// ReverseProxy removes them from requests and responses before forwarding.
 var connectionHeaders = []string{
 	"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection",
 	"Te", "Trailer", "Transfer-Encoding", "Upgrade",

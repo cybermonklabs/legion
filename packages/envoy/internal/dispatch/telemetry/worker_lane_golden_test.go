@@ -15,21 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// workerEventsCase is the event store's case of the Legion daemon's worker lane: one message
-// holding a worker event of every kind.
 var workerEventsCase = filepath.Join("testdata", "one-record", "worker-events")
 
-// contractsFixture is the path of name in packages/contracts/fixtures. The daemon's own tests
-// write or read each file this test reads there: worker-events.json is the payload
-// packages/daemon's TestWorkerEventsGolden builds as the daemon's outbox row of a worker event and
-// writes, and dedupe-keys.json's outbox_keys rows are the keys packages/daemon's
-// TestOutboxKeyAgreesWithTheSharedFixture checks against the daemon's key builders.
 func contractsFixture(name string) string {
 	return filepath.Join("..", "..", "..", "..", "contracts", "fixtures", name)
 }
 
-// workerKinds are the kinds of worker event the lane carries (REFERENCE.md,
-// events.legion_worker_events): a case of every kind holds each of them.
 var workerKinds = []string{"launch", "prompt", "prompt_result", "prompt_confirmed", "prompt_refused", "release", "end", "notice", "send_back", "tick"}
 
 // The worker-events case publishes the message the daemon's outbox publishes for a worker row:
@@ -95,9 +86,6 @@ func TestTheWorkerEventsCaseIsTheMessageTheDaemonPublishes(t *testing.T) {
 	}
 }
 
-// workerMessageDrift is each way publish is not the message the daemon's outbox publishes for a
-// worker row whose payload is golden, with keyPrefix the daemon's outbox key before its row id;
-// none for that message.
 func workerMessageDrift(publish telemetrytest.Publish, golden []byte, keyPrefix string) []string {
 	var drift []string
 	if publish.Route != "listener-publish" {
@@ -143,14 +131,11 @@ func workerMessageDrift(publish telemetrytest.Publish, golden []byte, keyPrefix 
 	return drift
 }
 
-// positiveDecimal reports whether text is the canonical decimal form of a positive int64.
 func positiveDecimal(text string) bool {
 	value, err := strconv.ParseInt(text, 10, 64)
 	return err == nil && value > 0 && strconv.FormatInt(value, 10) == text
 }
 
-// daemonOutboxKeyPrefix reads the shared prefix from both forms in the fixture: the current
-// publish key (row id and stored creation time) and the legacy key (row id alone).
 func daemonOutboxKeyPrefix(t *testing.T) string {
 	t.Helper()
 	raw, err := os.ReadFile(contractsFixture("dedupe-keys.json"))

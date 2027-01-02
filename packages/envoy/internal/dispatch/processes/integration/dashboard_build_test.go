@@ -30,9 +30,6 @@ func TestTwoServerBuildsWithOneIndexPageEachRecordTheirOwnCommitAndProtocol(t *t
 		}
 		builds[i] = build
 		if i == 0 {
-			// An older build at the same owner lock protocol publishes and registers under its own
-			// commit. Both builds share one dashboard_builds row, so their commits differ only in
-			// server_processes.
 			if _, err := db.Pool.Exec(ctx, `insert into dashboard_builds (build, entry, commit, owner_lock_protocol)
 				values ($1, '/assets/index-shared.js', 'older-server', $2)`, build, store.OwnerLockProtocol); err != nil {
 				t.Fatal(err)

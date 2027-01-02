@@ -18,13 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The tests of an after read (Changes) hold it to the full read (List): each item an after read
-// names as changed is the item a full read of the session renders for it at the same moment, and
-// an item it names as removed is one the session reached that a full read no longer renders. Each
-// test reads the answers fixture's reader from a cursor taken once the fixture is written, writes
-// what it holds to, and reads again from that cursor.
-
-// settlement is the actor of what a document's settlement writes on its own (docs.SettlementActor).
 var settlement = model.Actor{Kind: "system", ID: "document-settlement"}
 
 // afterReadFixture is the answers fixture with every event settled as the outbox and the catch-up
@@ -41,8 +34,6 @@ func afterReadFixture(t *testing.T) *answersFixture {
 	return f
 }
 
-// newest is the id of the newest event the fixture's database holds: the horizon of a read, since
-// nothing else writes the database while a test runs.
 func (f *answersFixture) newest(t *testing.T) int64 {
 	t.Helper()
 	var newest int64
@@ -62,8 +53,6 @@ func (f *answersFixture) position(t *testing.T) Position {
 	return position
 }
 
-// changesSince is session's after read from after up to the newest event, over the week an after
-// read renders.
 func (f *answersFixture) changesSince(t *testing.T, session string, after Position) Change {
 	t.Helper()
 	change, err := Changes(context.Background(), f.database.Pool, *model.ServerViewer, session, false, after, f.newest(t), time.Now().Add(-7*24*time.Hour), false, false)
@@ -88,8 +77,6 @@ func (f *answersFixture) rendered(t *testing.T, session string) map[model.Sessio
 	return byRef
 }
 
-// requireChanged fails unless changed holds exactly the items wanted, each as session's full read
-// renders it now.
 func (f *answersFixture) requireChanged(t *testing.T, session string, changed []model.SessionAnswer, wanted ...model.SessionAnswerRef) {
 	t.Helper()
 	full := f.rendered(t, session)
@@ -108,7 +95,6 @@ func (f *answersFixture) requireChanged(t *testing.T, session string, changed []
 	}
 }
 
-// askNamed is the fixture's ask whose question is question.
 func (f *answersFixture) askNamed(t *testing.T, question string) *fixtureAsk {
 	t.Helper()
 	ask := &fixtureAsk{}
@@ -122,10 +108,6 @@ func (f *answersFixture) askNamed(t *testing.T, question string) *fixtureAsk {
 	return ask
 }
 
-// retract writes a retraction of ask's answer as a document's settlement left one before it
-// retracted only an open ask: the row resolved with no answer, as the asks table holds a resolved
-// row (asks_answer_state_check), and an ask.resolved event in settlement's name delivered to
-// topics, the ask's followers as the follower route reaches them.
 func (f *answersFixture) retract(ask *fixtureAsk, at time.Time, topics ...string) {
 	ask.State, ask.Answer = "resolved", nil
 	ask.Resolution = &model.AskResolution{Kind: "retracted", Reason: "removed from the document in version 3", Actor: settlement, At: at}
@@ -410,7 +392,6 @@ func TestAnAfterReadReReadsLatePublicationsOnlyWithinTheWindow(t *testing.T) {
 	f.exec(`update event_delivery_state set published_at = null where id in (select id from events where type = 'comment.created' and payload->>'id' = $1)`, stuck.ID)
 	older := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Shard 2 is back.", at: time.Now().Add(-Window - 4*time.Hour)})
 	f.commentCreated(older, agentTopic(answersReader))
-	// The newest event, so the cursor's event is of now.
 	f.exec(`
 		with written as (
 			insert into events (seq, type, actor, payload, notify)
@@ -588,7 +569,6 @@ var touchedItemIndexes = []string{
 func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	for _, node := range explaintest.Nodes(t, plan) {
-		// A Bitmap Index Scan names its index and no relation; each index of events is named events_.
 		onEvents := node.Relation == "events" || strings.HasPrefix(node.Index, "events_")
 		if node.Index == "" || !onEvents {
 			continue
@@ -1517,8 +1497,6 @@ func TestAnAfterReadRefusesACursorTooFarBehindTheHorizon(t *testing.T) {
 	ctx := context.Background()
 	cursor := f.position(t)
 	since := time.Now().Add(-7 * 24 * time.Hour)
-	// The events after the cursor, each a hundred ids past the one before, of a type no arm of
-	// touchedQuery reads, owned by nothing.
 	sparse := func(first, count int64) {
 		f.exec(`
 			with written as (

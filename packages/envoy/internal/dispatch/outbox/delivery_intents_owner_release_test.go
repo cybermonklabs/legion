@@ -39,9 +39,6 @@ func TestAnOwnerWaitsForTheRelaysLaunchedAheadBeforeItsLaneGoesBack(t *testing.T
 	}
 
 	deps := rig.deps(t)
-	// The lanes of a scan of one batch, whose wake is the scan's own: an owner given back while
-	// its batch is still sending gives it (lanes.releaseEarly), and one given back at the batch's
-	// end does not (lanes.release).
 	var wakes atomic.Int64
 	deps.lanes = newLanes(func() { wakes.Add(1) })
 	laneHeld := func() bool {
@@ -59,8 +56,6 @@ func TestAnOwnerWaitsForTheRelaysLaunchedAheadBeforeItsLaneGoesBack(t *testing.T
 		ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
 	) (model.IntentOutcome, error) {
 		if intent.ID == intents[0].ID {
-			// The first comment's relay starts once the two behind it are launched ahead of it,
-			// so its answer finds them still running.
 			for range len(intents) - 1 {
 				select {
 				case <-launched:

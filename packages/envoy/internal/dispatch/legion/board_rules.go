@@ -1,13 +1,5 @@
 package legion
 
-// board_rules.go holds the column table a Legion card stands in, and the two rules a Legion card
-// carries beside the facts the daemon reports — what the slot an issue holds is used for, and why
-// the issue waits — which read that table.
-//
-// Every rule here takes plain values — a phase, a column, the roles in a turn, a slot — so a
-// reader that builds no card can call it. The labels the view draws are not here: they belong to
-// the view, and the route holds them beside the column each one names.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -103,9 +95,6 @@ func phaseColumns(columns []Column) map[string]string {
 // waits for a slot to come back.
 var WorkingColumns = columnSpan(Columns, ColumnPlanning, ColumnMerging)
 
-// columnSpan is the ids of the columns from first to last in the table's order, both included. It
-// panics where the table holds either nowhere, or last before first, naming both, since a span
-// read off another table than the one the board draws is a working phase the Queue holds.
 func columnSpan(columns []Column, first, last string) map[string]bool {
 	span := map[string]bool{}
 	in := false
@@ -174,10 +163,6 @@ func ColumnOf(phase string, slot *int, queued Queued) string {
 	return column
 }
 
-// waitingForASlot is whether the issue is waiting for an admission slot: the daemon reports it
-// `admitted` and it holds no slot of its own. Such an issue has not started its work, which both
-// the Queue's fallback above and the waiting line's count of an unstarted child read
-// (WaitingLine's unstarted), so the two cannot answer one issue differently.
 func waitingForASlot(phase string, slot *int) bool {
 	return phase == PhaseAdmitted && slot == nil
 }
@@ -193,8 +178,6 @@ const (
 	SlotUseHeldIdle     = "held_idle"
 )
 
-// heldForChildren are the phases in which a slot holder holds its slot for its children alone:
-// its own work is done until they answer.
 var heldForChildren = map[string]bool{
 	PhaseAccepting:     true,
 	PhaseAwaitingMerge: true,
@@ -324,9 +307,6 @@ func CardWaiting(in WaitingInput) *Waiting {
 	if !placed && in.Column != ColumnAwaiting {
 		return nil
 	}
-	// An issue out of the line that is on the awaiting-a-person column waits for the person
-	// whatever the daemon recorded of the wait; an issue in the line waits for one while its own
-	// wait stands unanswered.
 	onPerson := !placed || (in.WaitingOn != nil && in.WaitingOn.AnsweredAt == nil)
 	waiting := Waiting{Reason: WaitingReady, BlockedBy: in.BlockedBy}
 	switch {

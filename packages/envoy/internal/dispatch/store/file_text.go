@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 )
 
-// file_text (migrations 20261224024523 and 20261224024627) holds the file text of the latest
-// version of each file an issue or a project owns: owed (pending) from the version's insert, by
-// the trigger on artifact_versions, until an upload of this build or the extractor writes it, in
-// state text or not_text. Every write of a result goes through WriteFileText, so a result is
-// written only for the version the row still owes.
-
 // FileSearch says which files have their file text in the search table. It decides nothing about
 // file_text, which holds every file's text at each value.
 type FileSearch int
@@ -169,8 +163,6 @@ func (s *Store) FileTextLaneStart(ctx context.Context) (time.Time, error) {
 	return now, nil
 }
 
-// fileVersionBytesQuery reads what serving a version reads of its bytes (api's serveFileVersion):
-// the bytes the row holds, or the hash a file store holds them under and their size.
 const fileVersionBytesQuery = `select content, sha256, size from artifact_versions where artifact_id = $1 and number = $2`
 
 const fileTextFailedQuery = `
@@ -182,7 +174,6 @@ const fileTextFailedQuery = `
 
 const fileReadTimeout = 50 * time.Second
 
-// fileTextClaim is one row a batch claimed: a file and the version it owes.
 type fileTextClaim struct {
 	artifactID string
 	number     int
@@ -230,7 +221,6 @@ func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener, 
 			var failures int
 			switch err := s.Pool.QueryRow(ctx, fileTextFailedQuery, claim.artifactID, claim.number).Scan(&failures); {
 			case errors.Is(err, pgx.ErrNoRows):
-				// The row owes a newer version since the claim: this read's failure is moot.
 				continue
 			case err != nil:
 				return result, fmt.Errorf("record the failed read of version %d of %s: %w", claim.number, claim.artifactID, err)
@@ -432,7 +422,6 @@ func (s *Store) claimFileTexts(ctx context.Context, lane FileTextLane) ([]fileTe
 // is configured, or the row names no hash to read the object by (api's BytelessVersionRefusal).
 var errNoFileBytes = errors.New("the version's row holds no bytes and names no object a file store holds")
 
-// readFileText reads claim's version's bytes and answers WriteFileText's state and text for them.
 func (s *Store) readFileText(ctx context.Context, objects FileObjectOpener, claim fileTextClaim) (string, *string, error) {
 	var content []byte
 	var sha *string
@@ -454,7 +443,6 @@ func (s *Store) readFileText(ctx context.Context, objects FileObjectOpener, clai
 		return "", nil, fmt.Errorf("open the object %s: %w", *sha, err)
 	}
 	defer body.Close()
-	// An object of another length than the row records is not the file, as serving it refuses it.
 	if size != nil && objectSize != *size {
 		return "", nil, fmt.Errorf("the object %s is %d bytes and the row records %d", *sha, objectSize, *size)
 	}

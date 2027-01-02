@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// stepKeyForm is the key of a plan's step after its role (`acceptance:owner`): a lowercase letter,
-// then lowercase letters, digits and hyphens. The role before it is a step record's role
-// (roleForm), since every run of the step is a record of that role.
 var stepKeyForm = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 // StepJoin is what a plan's step word writes between the words of two steps of one task that run
@@ -207,7 +204,6 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	if err != nil {
 		return Plan{}, nil, err
 	}
-	// A default plan states no document, so its version reads 0 (PlanWrite.Document).
 	version := write.Document.Version
 	written, set, err := putNode(ctx, tx, nodeWrite{
 		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
@@ -249,7 +245,6 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 				return nil, err
 			}
 			stated[slices.IndexFunc(stated, func(a attribute) bool { return a.name == AttributeTasks })] = tasks
-			// IssuesPlans pairs the tasks and version tuples from the same write.
 			return []string{AttributeVersion, AttributeTasks}, nil
 		},
 	})
@@ -267,8 +262,6 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	return plan, set, nil
 }
 
-// attributes checks every field the plan write states against its form and answers the write's
-// id in its canonical spelling with the fields it states, in one order.
 func (write PlanWrite) attributes() (string, []attribute, error) {
 	parsed, err := uuid.Parse(write.ID)
 	if err != nil {
@@ -465,7 +458,6 @@ func restorePlanTasks(stored []storedPlanTask) []PlanTask {
 	return tasks
 }
 
-// sameDocument reports whether held records the source and document that stated names.
 func sameDocument(id string, held map[string]json.RawMessage, stated []attribute) (bool, error) {
 	for _, name := range []string{AttributeSource, AttributeArtifactID} {
 		text, err := heldString(held, name)
@@ -536,9 +528,6 @@ type planAttributes struct {
 	Tasks           []storedPlanTask     `json:"tasks"`
 }
 
-// planFrom reads one node row's attributes as the plan they hold. An artifact id of "" is a plan
-// that holds no document, the source default's, since a write sets the document and its version
-// together or neither.
 func planFrom(id string, attributes []byte) (Plan, error) {
 	var held planAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {

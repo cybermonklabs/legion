@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// heldRuleJSON is a rule a release may carry, as ENVOY_TEST_HUB_RULE gives it: catch-up and fan-out
-// held on one patched build.
 const heldRuleJSON = `{"Hold":["catch-up","fan-out"],"Patched":[{"Version":"2.15.4-envoy.1","GitCommit":"abc1234"}]}`
 
 // A build with the tag hubruletest runs under the hub rule ENVOY_TEST_HUB_RULE names, and says so

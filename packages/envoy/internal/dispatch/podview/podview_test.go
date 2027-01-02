@@ -26,8 +26,6 @@ const (
 	podB = "agent-session-b"
 )
 
-// fakePrometheus answers each instant query by the first of its metric names that the query
-// names, with the samples given for it.
 func fakePrometheus(t *testing.T, answers map[string][]map[string]any, calls *atomic.Int32) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +54,6 @@ func answerTo(answers map[string][]map[string]any, query string) []map[string]an
 	return []map[string]any{}
 }
 
-// orderedKeys tell the queries apart, most particular first.
 var orderedKeys = []string{
 	"kube_customresource_sandbox_info", "kube_pod_labels", "example_guest_used", "example_guest_total",
 	"example_oom_kills", "waiting_reason", "kube_pod_status_phase", "increase(", "restart_count",
@@ -68,19 +65,16 @@ func sample(labels map[string]string, value string) map[string]any {
 	return map[string]any{"metric": labels, "value": []any{1797960000.0, value}}
 }
 
-// exampleLocations is the one cluster and namespace the tests' readers read pods in.
 var exampleLocations = []Location{{Cluster: "example-cluster", Namespace: "example-sessions"}}
 
 func boundSession(id, pod string) Session {
 	return Session{ID: id, Binding: Binding{Pod: pod, Location: exampleLocations[0]}}
 }
 
-// located is a system metric's labels of pod in exampleLocations.
 func located(pod string) map[string]string {
 	return map[string]string{"project_id": "example-project", "cluster_name": "example-cluster", "namespace_name": "example-sessions", "pod_name": pod}
 }
 
-// stated is a kube-state-metrics series' labels of pod in exampleLocations, with extra beside them.
 func stated(pod string, extra map[string]string) map[string]string {
 	labels := map[string]string{"project_id": "example-project", "cluster": "example-cluster", "namespace": "example-sessions", "pod": pod}
 	for key, value := range extra {
@@ -89,9 +83,6 @@ func stated(pod string, extra map[string]string) map[string]string {
 	return labels
 }
 
-// fakeBigQuery answers a query of the calls table and of the spend table, each first as an
-// unfinished job that one poll finishes; without schema, the finished answer has none, as an
-// answer that is no result.
 func fakeBigQuery(t *testing.T, queries *atomic.Int32, schema bool) *httptest.Server {
 	t.Helper()
 	var mu sync.Mutex
@@ -625,7 +616,6 @@ func TestBindingsUseOnlyTheProtectedExporterAndWholeLocation(t *testing.T) {
 		query := form.Get("query")
 		for _, at := range []Location{here, other} {
 			selector := `,cluster="` + at.Cluster + `",exported_namespace="` + at.Namespace + `"`
-			// A timestamp of a vector expression is its evaluation time, not its scrape time.
 			rawTimestamp := `timestamp\([a-z_]+\{[^}]+` + regexp.QuoteMeta(selector) + `[^}]*\}\) == on `
 			if !regexp.MustCompile(rawTimestamp).MatchString(query) {
 				t.Errorf("location %v has no freshness check against a bare metric selector: %s", at, query)

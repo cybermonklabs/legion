@@ -11,9 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// settleOneSourceAsTheReleaseBeforeDoes runs the release before's two settlement statements: it
-// deletes the whole grammar's and the forms row, then clears the Decisions, store forms and result
-// forms rows that delete relays. It knows nothing of the one source queue.
 func settleOneSourceAsTheReleaseBeforeDoes(t *testing.T, tx pgx.Tx, kind, id string) {
 	t.Helper()
 	execAll(t, tx, []any{kind, id}, `
@@ -141,8 +138,6 @@ func TestAnOlderBuildsSettleLeavesTheTextOwedInTheOneSourceQueue(t *testing.T) {
 	}
 }
 
-// edgeTo reports whether a block edge, "<block> <kind> <id>" (blockEdgesOf), points at target,
-// "<kind> <id>", whatever its block.
 func edgeTo(edge, target string) bool {
 	_, to, found := strings.Cut(edge, " ")
 	return found && to == target

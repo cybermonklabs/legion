@@ -109,24 +109,12 @@ func (w *wanted) intentsOfEvent(eventID int64) []eventIntent {
 	return nil
 }
 
-// unansweredRecipients is a recipient read - the sessions a reply under a comment reaches, the
-// sessions an issue's primary document credits, the sessions a document credits - that an event's
-// destinations needed and whose read of its id failed (loadRecipients). The event's list ends
-// there (eventDestinations), so it names none of the sessions the read would have added, and
-// planChains holds its owner's later events back from every session key the list neither names nor
-// the event already reached or refused (batchEvent.incomplete).
 type unansweredRecipients struct{ err error }
 
 func (e *unansweredRecipients) Error() string { return e.err.Error() }
 
 func (e *unansweredRecipients) Unwrap() error { return e.err }
 
-// lookups is what a batch read for the ids its events asked for (loadLookups). Each map of a uuid
-// kind is keyed by the id's canonical form (canonicalID), as every read keys its rows, and
-// primaries by the issue's key. failed holds each id no read answers - an id that is no uuid,
-// which the column it is read from refuses (validIDs; a thread's is not failed but has no entry),
-// or an id whose recipient read failed (loadRecipients) - keyed by its kind and that same key,
-// with the error the event's destinations then report.
 type lookups struct {
 	asks         map[string][]string
 	roots        map[string]json.RawMessage
@@ -310,9 +298,6 @@ func validIDs(set map[string]struct{}, kind, format string, failed map[string]er
 	return slices.Sorted(maps.Keys(canonical))
 }
 
-// canonicalID is the key a lookup of a uuid kind answers id under: the canonical text of a uuid,
-// which is what uuid::text writes and so what every read keys its rows by, or id itself when it is
-// no uuid, which validIDs records failed under, or, for a thread, leaves with no entry.
 func canonicalID(id string) string {
 	if parsed, err := uuid.Parse(id); err == nil {
 		return parsed.String()
@@ -322,19 +307,6 @@ func canonicalID(id string) string {
 
 type recipientRead[T any] func(ctx context.Context, db store.Queryer, ids []string) (map[string][]T, error)
 
-// loadRecipients runs read over ids in one statement and adds each id's sessions to into. A
-// statement Postgres refuses (refusedStatement) - over a row of one id no read can take, a credit
-// list jsonb_array_elements refuses - names no id, so its ids are run again in halves, each half
-// the same way, recursing only into a half Postgres refuses, until each refused row is run alone:
-// an id in a run that answers gets its sessions, and one whose own run Postgres refuses is recorded
-// failed (failRecipients) with that run's error. So one id's row fails only the events that asked
-// that id, whichever owners asked the statement's other ids, and costs about 2*log2(len(ids)) more
-// statements. A run that fails otherwise - ctx ended, or the connection was lost, refused or never
-// made - would fail every later run alike, so it records its ids failed with its error, runs
-// nothing more, and returns the error, on which each run it was a half of records its own ids not
-// yet run failed too and returns it in turn: every id not yet run is recorded failed, which
-// releases the events when the error is the stop (batchEvent.resolveLost). The error the outermost
-// run returns leaves nothing to record, and loadLookups drops it.
 func loadRecipients[T any](ctx context.Context, db store.Queryer, read recipientRead[T], ids []string, kind string, into map[string][]T, failed map[string]error) error {
 	recipients, err := read(ctx, db, ids)
 	switch {

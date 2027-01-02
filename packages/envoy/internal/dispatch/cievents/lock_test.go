@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// rawOf is msg as the stream holds it, as ApplyBatch takes it.
 func rawOf(t *testing.T, msg Message) Raw {
 	t.Helper()
 	data, err := json.Marshal(msg.Envelope)

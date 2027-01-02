@@ -27,8 +27,6 @@ type GCS struct {
 
 var _ Store = (*GCS)(nil)
 
-// healthProbeSHA names the key Healthy reads: an object no upload writes, since no body's
-// SHA-256 is 64 zeros. Its absence is the answer a healthy bucket gives.
 var healthProbeSHA = strings.Repeat("0", 64)
 
 // NewGCS stores files in bucket with Application Default Credentials: on GKE, the pod's Workload
@@ -39,8 +37,6 @@ func NewGCS(ctx context.Context, bucket string, opts ...option.ClientOption) (*G
 	if err := CheckGCSBucket(bucket); err != nil {
 		return nil, err
 	}
-	// Set up the authenticated transport with the JSON API's endpoints and Dispatch's scope.
-	// The storage client must use that transport and endpoint, even when an emulator is set.
 	transportOptions := make([]option.ClientOption, 0, len(opts)+5)
 	transportOptions = append(transportOptions, option.WithScopes(storage.ScopeReadWrite))
 	transportOptions = append(transportOptions, opts...)
@@ -54,7 +50,6 @@ func NewGCS(ctx context.Context, bucket string, opts ...option.ClientOption) (*G
 	if err != nil {
 		return nil, fmt.Errorf("open the Google Cloud Storage client for the file store: %w", err)
 	}
-	// JSON reads preserve the 404 body that distinguishes a missing bucket from a missing object.
 	client, err := storage.NewClient(ctx, option.WithHTTPClient(hc), option.WithEndpoint(endpoint),
 		option.WithoutAuthentication(), storage.WithJSONReads(), storage.WithDisabledClientMetrics())
 	if err != nil {
@@ -87,13 +82,11 @@ func (s *GCS) Put(ctx context.Context, sha, mime string, body []byte) error {
 	}
 	md5Sum := md5.Sum(body)
 	writer := object.If(storage.Conditions{DoesNotExist: true}).NewWriter(ctx)
-	// Zero sends the body and its metadata in one multipart request, rather than a resumable upload.
 	writer.ChunkSize = 0
 	writer.ContentType = mediaType(mime)
 	writer.SendCRC32C = true
 	writer.CRC32C = crc32.Checksum(body, crc32.MakeTable(crc32.Castagnoli))
 	writer.MD5 = md5Sum[:]
-	// Writes are asynchronous; Close reports the result of the upload.
 	_, _ = writer.Write(body)
 	err := writer.Close()
 	if err == nil || gcsStatus(err) == http.StatusPreconditionFailed {
@@ -108,7 +101,6 @@ func (s *GCS) Put(ctx context.Context, sha, mime string, body []byte) error {
 func (s *GCS) Get(ctx context.Context, sha string) (*Object, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	timer := time.AfterFunc(OpenTimeout, cancel)
-	// VerifyingReader checks the SHA-256 from the key; the SDK need not also check CRC32C.
 	reader, err := s.bucket.Object(Key(sha)).NewReader(ctx, storage.WithDisableReaderChecksum())
 	timer.Stop()
 	if err != nil {
@@ -150,7 +142,6 @@ func (s *GCS) Healthy(ctx context.Context) error {
 	return fmt.Errorf("read an object's metadata in bucket %s: %w", s.bucket.BucketName(), gcsObjectError(err))
 }
 
-// gcsStatus is the HTTP status of a GCS error, or 0 for an error that carries none.
 func gcsStatus(err error) int {
 	var apiErr *googleapi.Error
 	if errors.As(err, &apiErr) {
@@ -159,8 +150,6 @@ func gcsStatus(err error) int {
 	return 0
 }
 
-// The JSON client wraps all 404s in ErrObjectNotExist. Keep the original error and text when
-// passing a 404 through as a store failure.
 func gcsObjectError(err error) error {
 	var apiErr *googleapi.Error
 	if errors.Is(err, storage.ErrObjectNotExist) && errors.As(err, &apiErr) && apiErr.Code == http.StatusNotFound {
@@ -169,11 +158,6 @@ func gcsObjectError(err error) error {
 	return err
 }
 
-// isGCSNotFound reports whether err is GCS saying the object is absent. GCS answers a missing
-// object and a missing bucket alike, 404 with the reason notFound, and tells them apart only in
-// the message ("No such object: …" against "The specified bucket does not exist."), which a media
-// download carries as its plain-text body; a missing bucket is a store failure, never an absent
-// file, so it is not read as one. A caller without storage.objects.get gets 403 for both.
 func isGCSNotFound(err error) bool {
 	var apiErr *googleapi.Error
 	if !errors.As(err, &apiErr) || apiErr.Code != http.StatusNotFound {

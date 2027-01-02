@@ -36,7 +36,6 @@ const (
 	backupPrefix = "events/"
 )
 
-// This test restores the backup, not Keeper's log after a crash.
 const backupTestKeeperSettings = "<coordination_settings><force_sync>false</force_sync></coordination_settings>"
 
 func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
@@ -154,7 +153,6 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 
 	started := time.Now()
 
-	// A joining replica loads the final schema from Keeper rather than running every migration's DDL in lockstep.
 	restorer := startReplica(0)
 	restorer.exec(t, "default", "", "SYSTEM SYNC DATABASE REPLICA events")
 	t.Logf("loading the schema on the second replica took %s", time.Since(started))

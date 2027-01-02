@@ -18,31 +18,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// oneSourceOwedRows is every row of the one source rule's live queue as "kind id", with its
-// enqueued_at.
 func oneSourceOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()
 	return owedRowsOf(t, database, "refs_one_source_owed")
 }
 
-// oneSourceSeedOwedRows is oneSourceOwedRows of the rule's bootstrap queue.
 func oneSourceSeedOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()
 	return owedRowsOf(t, database, "refs_one_source_seed_owed")
 }
 
-// oneSourceStored is text stored before the one source rule, holding the edges the rule before
-// wrote for it: the document of oneSourceMarkdown, the ask its block holds, a comment that writes
-// CORE-3 bare in a code span and the address of CORE-4 in a fenced block, and a comment that writes
-// CORE-4 bare in prose and no code at all.
 type oneSourceStored struct {
 	database                   *store.Store
 	service                    *Service
 	notes, ask, comment, plain string
 }
 
-// texts is the stored texts' ids, with message, a message the release before writes during the
-// roll.
 func (stored oneSourceStored) texts(message string) oneSourceTexts {
 	return oneSourceTexts{notes: stored.notes, ask: stored.ask, comment: stored.comment, plain: stored.plain, message: message}
 }
@@ -144,8 +135,6 @@ func requireFormsQueuesEmpty(t *testing.T, database *store.Store, when string) {
 	}
 }
 
-// issueBacklinks is how many backlinks a reader counts on each of keys (refs.BacklinkCounts), as
-// the issue read counts them.
 func issueBacklinks(t *testing.T, database *store.Store, keys ...string) map[string]int {
 	t.Helper()
 	counts, err := refs.BacklinkCounts(context.Background(), database.Pool, model.Actor{Kind: "user", ID: "alice"}, "issue", keys, nil)
@@ -271,7 +260,6 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 				t.Fatalf("after the drain the keys are cited by\n%v\nwant\n%v", got, wantEdges)
 			}
 			counts := issueBacklinks(t, database, "CORE-2", "CORE-3", "CORE-4")
-			// The document's block alone once the ask converged; the ask's part beside it before.
 			wantCORE2 := 2
 			if row.seed && row.drain {
 				wantCORE2 = 1

@@ -181,10 +181,8 @@ func (r *Reader) TypeSummaries(ctx context.Context, scope Scope, since, until ti
 			"\nORDER BY issue_type")
 }
 
-// projectKey is a whole project key, the rule Dispatch creates keys by.
 var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
-// checkScope refuses a scope whose project, or one of whose visible projects, is not a project key.
 func checkScope(scope Scope) error {
 	if !projectKey.MatchString(scope.Project) {
 		return fmt.Errorf("read the event store: %q is not a project key: %s", scope.Project, contracts.ProjectKeyRule)
@@ -197,8 +195,6 @@ func checkScope(scope Scope) error {
 	return nil
 }
 
-// scopeClause is every statement's filter: the scope's project, and only where the viewer sees it
-// (viewerClause).
 func scopeClause(scope Scope) string {
 	return "project = " + quote(scope.Project) + " AND " + viewerClause(scope.Visible)
 }
@@ -231,8 +227,6 @@ func scopeIssuesClause(scope Scope, issues []string) (string, error) {
 	return scopeClause(scope) + " AND issue_key IN (" + strings.Join(quoted, ", ") + ")", nil
 }
 
-// issuesWindowView is a read of one of the timeline's window views, which take a LIKE pattern of
-// issue keys: the scope's project's every issue, '<project>-%', and the window.
 func issuesWindowView(view string, scope Scope, since, until time.Time) (string, error) {
 	if err := checkScope(scope); err != nil {
 		return "", err
@@ -240,23 +234,16 @@ func issuesWindowView(view string, scope Scope, since, until time.Time) (string,
 	return view + "(issues = " + quote(scope.Project+"-%") + ", since = " + quote(storeTime(since)) + ", until = " + quote(storeTime(until)) + ")", nil
 }
 
-// literalEscapes escapes a ClickHouse string literal's backslash and single quote.
 var literalEscapes = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
 
-// quote is text as a ClickHouse string literal; every value a statement of the reader holds is one.
 func quote(text string) string {
 	return "'" + literalEscapes.Replace(text) + "'"
 }
 
-// storedTimeLayout is a DateTime64(3, 'UTC') as ClickHouse writes it in a JSON format and reads it
-// as a parameter: UTC, to the millisecond.
 const storedTimeLayout = "2006-01-02 15:04:05.000"
 
-// storeTime is at as a DateTime64(3, 'UTC') parameter.
 func storeTime(at time.Time) string { return at.UTC().Format(storedTimeLayout) }
 
-// storedTime decodes a DateTime64(3, 'UTC') column as ClickHouse's JSON formats write it, NULL as
-// nil.
 type storedTime struct{ at *time.Time }
 
 func (s *storedTime) UnmarshalJSON(data []byte) error {
@@ -276,7 +263,6 @@ func (s *storedTime) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// query runs statement as the reader's login in JSONEachRow and decodes each row as T.
 func query[T any](ctx context.Context, r *Reader, view, statement string) ([]T, error) {
 	// arch: sends id=dispatch-ch-board in="Dispatch server" to="ClickHouse" via="ClickHouse SQL over HTTP or HTTPS" crosses="Dashboard metrics and event summaries" direction="two-way" when="DISPATCH_CLICKHOUSE_URL"
 	answer, err := r.client.Query(ctx, statement+"\nFORMAT JSONEachRow")

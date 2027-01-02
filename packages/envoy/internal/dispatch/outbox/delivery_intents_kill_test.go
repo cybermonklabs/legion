@@ -22,20 +22,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// relayKillCopyEnv marks the copy of this test binary one of the three kill tests starts, and
-// carries what the copy relays on (relayKillMarker, as JSON). Only those tests read it, each in the
-// copy that -test.run names it alone.
 const relayKillCopyEnv = "DISPATCH_TEST_RELAY_KILL_COPY"
 
-// relayKillMarker is what the copy relays on: the parent's database, the front of its stand-in
-// listener, and the point its relay kills itself at.
 type relayKillMarker struct {
 	Database string `json:"database"`
 	Listener string `json:"listener"`
 	Point    string `json:"point"`
 }
 
-// The points a copy's relay kills itself at.
 const (
 	// killAtFirstRelay: the copy holds the publisher hold and its first pass has reached the
 	// intent, and the relay is killed as the outbox calls it, before it does anything: after the
@@ -49,17 +43,11 @@ const (
 	killAfterSettle = "afterIntentSettle"
 )
 
-// The lines the copy writes on its standard output, the one channel a process killed at once
-// leaves its parent: the kill point and the intent it held, written just before the copy sends
-// itself SIGKILL, and the copy's word that it had no relay to run.
 const (
 	relayKillAt      = "relay kill copy: killed at "
 	relayKillNoRelay = "relay kill copy: the API server's Background has no RelayIntent"
 )
 
-// relayKillGuard is the copy's -test.timeout, a hang guard only: the copy builds one server and
-// runs one outbox until its relay reaches its kill point, which takes seconds, and ends in its own
-// SIGKILL before any bound of its own.
 const relayKillGuard = 3 * time.Minute
 
 // TestAKillAfterTheCommitDeliversTheMentionOnce: a process killed after a comment's write
@@ -171,11 +159,6 @@ func killTheRelay(t *testing.T, test, point string, wantSends []string) {
 	}
 }
 
-// relayUntilKilled is the copy's run: on the parent's database, through the parent's stand-in
-// listener, it runs an API server and an outbox whose relay is that server's, and has the relay
-// write the kill point and the intent on its standard output and send the copy SIGKILL at the
-// marker's point. A copy whose relay never reaches its point fails at its hang guard, as a test
-// does.
 func relayUntilKilled(t *testing.T, encoded string) {
 	var marker relayKillMarker
 	if err := json.Unmarshal([]byte(encoded), &marker); err != nil {

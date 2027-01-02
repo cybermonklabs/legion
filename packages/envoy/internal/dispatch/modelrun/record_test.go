@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 )
 
-// logfmt is the key=value pairs of one line slog's text handler wrote, each value unquoted.
 func logfmt(t *testing.T, line string) map[string]string {
 	t.Helper()
 	pairs := map[string]string{}
@@ -47,8 +46,6 @@ func logfmt(t *testing.T, line string) map[string]string {
 // to a value no other field holds, so a field written under another's key, or left out, shows.
 func TestARecordIsOneLineOfItsFieldsAlone(t *testing.T) {
 	t.Parallel()
-	// Fill every optional field to check the complete log schema in one line, even fields
-	// that no single aid populates together.
 	thinking := 15
 	record := modelrun.Record{
 		Aid: "bar-card", Run: "0b8c6f70-3f0e-4c1a-9a43-5d1e7a2b9c10", Outcome: "answered", Build: "3482759d",
@@ -174,8 +171,6 @@ func TestACountTheProviderNeverReportedIsLeftOut(t *testing.T) {
 	}
 }
 
-// loggedFields returns the key=value pairs of the one line Log writes, after it checks the
-// handler's level and message and removes those fields and the handler's time.
 func loggedFields(t *testing.T, record modelrun.Record) map[string]string {
 	t.Helper()
 	var written bytes.Buffer

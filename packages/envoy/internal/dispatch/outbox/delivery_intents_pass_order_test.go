@@ -35,9 +35,6 @@ func TestADirectMessageBehindABackedOffOneWaitsForItsRetry(t *testing.T) {
 		intents[index] = requireCommittedIntents(t, rig.database, messages[index], 1)[0]
 	}
 	timers := clocktest.New(time.Time{})
-	// Each pass that ends with an intent backed off arms its timer to that back-off
-	// (nextIntentPass), which is how the test reads that a pass has ended. The outbox is built
-	// here rather than through the rig, so the seam is set before Run starts.
 	var arms atomic.Int64
 	outbox := New(rig.deps(t))
 	outbox.clock = timers
@@ -52,16 +49,11 @@ func TestADirectMessageBehindABackedOffOneWaitsForItsRetry(t *testing.T) {
 	`, intents[0].ID); err != nil {
 		t.Fatalf("lengthen the back-off of the first message's intent: %v", err)
 	}
-	// The second message's event is published, so its intent is the intent pass's to relay
-	// (intentPassEligibleSQL) when the pass below reads.
 	second := eventOfPost(t, rig.database, "comment.created", messages[1])
 	waitFor(t, fmt.Sprintf("the second message's event %d published", second), func() bool {
 		return publishedAt(t, rig.database, second) != nil
 	})
 
-	// The pass that relayed the first intent has ended, and with it every relay it started. One
-	// pass more is woken then, and read as ended once it armed its timer: the passes of one outbox
-	// run one at a time, so it began after the first intent was backed off.
 	waitFor(t, "the pass that backed the first message's intent off to end", func() bool { return arms.Load() > 0 })
 	passes := arms.Load()
 	outbox.signalIntents()

@@ -283,9 +283,6 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 			t.Fatalf("seed the historical versions: %v\n%s", err, statement.sql)
 		}
 	}
-	// A1's version 1 is stored as a delta of version 2, whose text it equals. A read of version 1
-	// reconstructs that text (versions.TextOf), so it reads as the whole row did; a read of its null
-	// markdown would take it for a version with no text.
 	turnIntoDelta(t, database, historyA1, 1)
 	before := historyTableDigests(t, database.Pool)
 

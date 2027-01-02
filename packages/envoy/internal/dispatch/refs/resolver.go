@@ -108,8 +108,6 @@ func DocumentIndexed(markdown string, located []text.Located) []text.Located {
 	return kept
 }
 
-// inAnswerSpan reports whether offset falls in one of spans, which AnswerAttributeSpans wrote in
-// byte order: the mention starting there was written inside an ask opener's answer attribute.
 func inAnswerSpan(spans []pmdoc.AnswerSpan, offset int) bool {
 	_, found := slices.BinarySearchFunc(spans, offset, func(span pmdoc.AnswerSpan, offset int) int {
 		switch {

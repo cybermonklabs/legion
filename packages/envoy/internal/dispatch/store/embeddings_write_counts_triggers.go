@@ -37,11 +37,6 @@ const EmbeddingsWriteCountsTriggersLockTimeout = 500 * time.Millisecond
 // another session's lock on embeddings.
 var ErrEmbeddingsWriteCountsTriggersHeld = errors.New("another session holds a lock on embeddings that the write counts' triggers wait for (an autovacuum, a manual VACUUM or an index build), so this attempt installs none")
 
-// writeCountsTrigger is one of the three triggers and the statement that creates it: a
-// statement-level AFTER trigger of one event, since Postgres takes transition tables only on a
-// trigger of one event, calling embeddings_write_counts_append with its transition tables. An
-// INSERT ... ON CONFLICT DO UPDATE fires the INSERT trigger with the rows it inserted and the
-// UPDATE trigger with the rows it updated.
 type writeCountsTrigger struct{ name, create string }
 
 var writeCountsTriggerSet = []writeCountsTrigger{
@@ -56,7 +51,6 @@ var writeCountsTriggerSet = []writeCountsTrigger{
   for each statement execute function public.embeddings_write_counts_append()`},
 }
 
-// writeCountsTriggerNames are the names of writeCountsTriggerSet.
 func writeCountsTriggerNames() []string {
 	names := make([]string, 0, len(writeCountsTriggerSet))
 	for _, trigger := range writeCountsTriggerSet {
@@ -65,23 +59,15 @@ func writeCountsTriggerNames() []string {
 	return names
 }
 
-// readWriteCountsTriggers reads which of the three triggers embeddings carries, by name, and each
-// one's comment, "" for none. The install records the coverage start as each trigger's comment, an
-// RFC 3339 timestamp in UTC, so it outlives the process and any reader of the catalog reads it as
-// obj_description(oid, 'pg_trigger').
 const readWriteCountsTriggers = `select coalesce(array_agg(t.tgname::text order by t.tgname), '{}'),
 	       coalesce(array_agg(coalesce(pg_catalog.obj_description(t.oid, 'pg_trigger'), '') order by t.tgname), '{}')
 	from pg_catalog.pg_trigger t
 	where t.tgrelid = 'public.embeddings'::regclass and t.tgname = any($1::text[])`
 
-// queryer is a pool or a transaction, for a read that runs on either.
 type queryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// writeCountsTriggers reads, on q, the names of the three triggers embeddings carries, and their
-// coverage start: the time their comments record where all three carry the same RFC 3339 time, and
-// the zero time otherwise, a trigger missing, a comment missing or unreadable, or two that differ.
 func writeCountsTriggers(ctx context.Context, q queryer) ([]string, time.Time, error) {
 	var present, comments []string
 	if err := q.QueryRow(ctx, readWriteCountsTriggers, writeCountsTriggerNames()).Scan(&present, &comments); err != nil {
@@ -97,8 +83,6 @@ func writeCountsTriggers(ctx context.Context, q queryer) ([]string, time.Time, e
 	return present, start.UTC(), nil
 }
 
-// complete reports whether present holds all three triggers and their comments record one coverage
-// start.
 func complete(present []string, start time.Time) bool {
 	return len(present) == len(writeCountsTriggerSet) && !start.IsZero()
 }
@@ -157,7 +141,6 @@ func InstallEmbeddingsWriteCountsTriggers(ctx context.Context, pool *Pool) (cove
 		}
 	}
 	for _, trigger := range writeCountsTriggerSet {
-		// COMMENT takes a literal alone; the time is RFC 3339, digits and punctuation, no quote.
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`comment on trigger %s on public.embeddings is '%s'`, trigger.name, at.Format(time.RFC3339Nano))); err != nil {
 			return time.Time{}, false, fmt.Errorf("record the coverage start on %s: %w", trigger.name, err)
 		}

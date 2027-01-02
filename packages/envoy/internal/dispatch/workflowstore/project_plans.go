@@ -48,7 +48,6 @@ import (
 // joining them another way: where the links of every kind share one table, it counts those from
 // all steps and plans into their issues far too low, and then reads all of them first.
 func ProjectPlans(ctx context.Context, q store.Queryer, project string, window Window, filter PlansFilter) (PlansRead, error) {
-	// A null limit, which a Limit of 0 sends, keeps every issue.
 	var limit *int
 	if filter.Limit > 0 {
 		limit = &filter.Limit
@@ -278,8 +277,6 @@ func readPlans(ctx context.Context, q store.Queryer, statement string, arguments
 		}
 		var ratings []ratedRun
 		slices.SortFunc(gathered.runs, compareRuns)
-		// The runs come in the order of their generation, so a run of a newer generation than the
-		// one read so far drops the variant an older generation named.
 		var newest int64
 		for _, step := range gathered.runs {
 			if step.Generation > newest {
@@ -298,8 +295,6 @@ func readPlans(ctx context.Context, q store.Queryer, statement string, arguments
 			} else {
 				issue.addRun(run)
 			}
-			// A run that names an agent falls in one count (SetModelSteps). A node that holds no
-			// answers does not know them, so its run is unknown, never on.
 			switch {
 			case step.Agent == "":
 			case step.SetModel == "" || step.Answers == nil:

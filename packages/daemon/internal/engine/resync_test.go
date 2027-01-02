@@ -100,8 +100,6 @@ func TestALostEventIsDecidedAtTheNextResync(t *testing.T) {
 	want := rows(t, treatment, "wanted")
 	testwait.WithinPolling(t, time.Second, 20*time.Millisecond, "resync copies all wanted values", func() bool { return maps.Equal(rows(t, treatment, "done"), want) })
 	testwait.WithinPolling(t, time.Second, 20*time.Millisecond, "the control copies its two live keys", func() bool { return len(rows(t, control, "done")) == 2 })
-	// Rounds run one at a time and each begins with Live: once Live has begun two more, a whole
-	// round began and ended after the control held its two keys.
 	seen := controlRounds.Load()
 	testwait.Eventually(t, "the control's resync runs a whole round more", func() bool { return controlRounds.Load() >= seen+2 })
 	if got := rows(t, control, "done"); len(got) != 2 || got["A"] != "a1" || got["B"] != "b1" || got["C/x"] != "" {

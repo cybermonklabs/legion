@@ -10,21 +10,15 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// psqlRun is one way psql runs a file given with -f once a statement of the file fails.
 type psqlRun struct {
-	// name is the command an operator types for it.
-	name string
-	// stops is whether psql stops at the failed statement, as -v ON_ERROR_STOP=1 makes it, rather
-	// than go on to the next statement, as it does by default.
+	name  string
 	stops bool
 }
 
 var (
 	psqlGoesOn = psqlRun{name: "psql -f", stops: false}
 	psqlStops  = psqlRun{name: "psql -v ON_ERROR_STOP=1 -f", stops: true}
-	// psqlRuns are both: a rollback script must leave the same database whichever one an operator
-	// types.
-	psqlRuns = []psqlRun{psqlGoesOn, psqlStops}
+	psqlRuns   = []psqlRun{psqlGoesOn, psqlStops}
 )
 
 // runDownScript runs migrations/<name>.down.sql on store's database as run runs it, on a session of
@@ -61,10 +55,6 @@ func runDownScript(t *testing.T, store *Store, name string, run psqlRun) error {
 	return ran
 }
 
-// runStatements runs text on conn as psql runs a file: each statement alone, split at each
-// semicolon outside quotes and comments (pgmigrate.Statements), in a simple query of its own, and
-// past a statement that fails it goes on to the next or stops there, as run says. It answers the
-// error of the first statement that failed, naming the statement.
 func runStatements(ctx context.Context, conn *pgx.Conn, text string, run psqlRun) error {
 	var first error
 	for _, statement := range pgmigrate.Statements(text) {

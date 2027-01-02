@@ -35,49 +35,24 @@ import (
 // that cannot count its one ask within the bounds leaves it marked and goes on with the marked asks
 // after it (recountAfter), so an ask that cannot be counted within the bounds holds back no other.
 type KeptCounts struct {
-	Pool *store.Pool
-	// Clock is the clock its waits run on; nil is clock.Real().
+	Pool  *store.Pool
 	Clock clock.Clock
 	keptCountHooks
 
-	// manifest is the manifest the worker trusts the triggers under; empty is this build's
-	// (keptCountManifest), and only a test sets another.
-	manifest  string
-	fill      []string
-	fillAfter time.Time
-	warned    bool
-	// unstored is the last unit's: it stored nothing, since the storage was not trusted.
-	unstored bool
-	// singleCount is set once a count ended at a bound: a unit's asks roll back together, so from
-	// then on each unit counts one ask, and an ask that cannot be counted rolls back no other.
-	singleCount bool
-	// recountAfter is the marked ask whose one-ask recount last ended at a bound; recounts take the
-	// marked asks after it until none is left, then start from the first again.
+	manifest     string
+	fill         []string
+	fillAfter    time.Time
+	warned       bool
+	unstored     bool
+	singleCount  bool
 	recountAfter string
 }
 
 const (
-	// keptCountBatch is the most asks one unit counts.
-	keptCountBatch = 10
-	// keptCountFillList is the most asks one read of what is left to fill names.
-	keptCountFillList = 1000
-	// keptCountRoll is how long a count stored under another definition stands before this
-	// build counts the ask again: the builds of a roll run at once, and each would otherwise
-	// count again every ask the other had just counted.
-	keptCountRoll = 10 * time.Minute
-	// keptCountRetry is the least wait after a unit that failed for any reason but another
-	// transaction's commit, which waits as long as it took where that is longer, and the wait after
-	// one that stored nothing because the storage was not trusted.
-	keptCountRetry = 5 * time.Second
-	// keptCountStatementBound is the statement_timeout of each statement of the worker's
-	// transactions, and keptCountTransactionBound their transaction_timeout. A migration's
-	// concurrent index build waits for every snapshot older than it, up to its 5-minute
-	// lock_timeout, so a unit must end far sooner whatever holds it. A healthy unit takes far less
-	// than the bounds: in production each of the worker's two statements of one ask, the reader
-	// keys and the count, took at most 34.8 ms, and all 46 of 23 asks 183.8 ms. The statement bound
-	// is the lower, so a statement held on a lock in the unit's first second ends with an error of
-	// its own, which keeps the connection; past that, the transaction bound ends the unit and
-	// closes its connection.
+	keptCountBatch            = 10
+	keptCountFillList         = 1000
+	keptCountRoll             = 10 * time.Minute
+	keptCountRetry            = 5 * time.Second
 	keptCountStatementBound   = 3500 * time.Millisecond
 	keptCountTransactionBound = 4500 * time.Millisecond
 )
@@ -94,13 +69,8 @@ var keptCountSettings = `set local transaction_timeout = 0; ` +
 	`set local statement_timeout = ` + strconv.FormatInt(keptCountStatementBound.Milliseconds(), 10) + `; ` +
 	`set local dispatch.backlink_counts_worker = on`
 
-// errUnstored is a unit that found the storage identity empty, a marking trigger or a guard
-// missing or not in mode A, or the triggers and functions not this build's (keptCountManifest):
-// no count it stored could be relied on, and it stores none.
 var errUnstored = errors.New("the kept backlink counts' storage identity is empty or its triggers are not this build's")
 
-// trustedStorage is the storage identity q's snapshot reads, or errUnstored where it is empty or
-// the triggers and functions are not the ones the worker trusts (keptCountManifest).
 func (w *KeptCounts) trustedStorage(ctx context.Context, q store.Queryer) (string, error) {
 	var storage, manifest string
 	if err := q.QueryRow(ctx, `select `+keptCountStorage+`, (`+keptCountManifestSQL+`)`).Scan(&storage, &manifest); err != nil {
@@ -147,10 +117,6 @@ func (w *KeptCounts) Run(ctx context.Context, wake <-chan struct{}) {
 	}
 }
 
-// wait holds the worker until a wake, the end of ctx, or its timer: keptCountRetry after a unit
-// that stored nothing because the storage was not trusted, which reaches no read of what is left
-// to fill and so would otherwise find that read due at once and run unit after unit; else the
-// next read of what is left to fill.
 func (w *KeptCounts) wait(ctx context.Context, clk clock.Clock, wake <-chan struct{}) {
 	after, timed := keptCountRetry, w.unstored
 	if !timed && !w.fillAfter.IsZero() {
@@ -197,7 +163,6 @@ func (w *KeptCounts) Pass(ctx context.Context) (worked bool, err error) {
 	return false, nil
 }
 
-// clock is Clock, or clock.Real() where that is nil.
 func (w *KeptCounts) clock() clock.Clock {
 	if w.Clock == nil {
 		return clock.Real()
@@ -211,9 +176,6 @@ func (w *KeptCounts) begin(ctx context.Context) (pgx.Tx, error) {
 	return w.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, keptCountSettings)
 }
 
-// expand turns up to keptCountFillList pending rows into marks of the asks each reaches in the
-// unit's snapshot (keptCountExpandSQL), raises the epoch where one is everything, and deletes
-// them. One process expands at a time.
 func (w *KeptCounts) expand(ctx context.Context) (bool, error) {
 	tx, err := w.begin(ctx)
 	if err != nil {
@@ -267,8 +229,6 @@ func (w *KeptCounts) expand(ctx context.Context) (bool, error) {
 	return true, tx.Commit(ctx)
 }
 
-// recount counts again up to countBatchSize marked asks after recountAfter that no other process
-// is counting.
 func (w *KeptCounts) recount(ctx context.Context) (bool, error) {
 	tx, err := w.begin(ctx)
 	if err != nil {
@@ -301,9 +261,6 @@ func (w *KeptCounts) recount(ctx context.Context) (bool, error) {
 	return err == nil, err
 }
 
-// fillNext counts up to countBatchSize asks that have no count under this build's definition and
-// the current storage, from the list one read of them gave (readFill), the newest first. With none
-// left it reads that list again after keptCountRoll.
 func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 	now := w.clock().Now()
 	if len(w.fill) == 0 {
@@ -327,7 +284,6 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// Another process can have filled an ask of the batch since the list was read.
 	lock := advisorystore.TryBacklinkCountsAsksToFill()
 	try, _ := lock.Fragment()
 	rows, err := lock.Embed(`
@@ -355,8 +311,6 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 	return err == nil, err
 }
 
-// countBatchSize is the most asks one unit counts: keptCountBatch, or one once a count ended at a
-// bound (singleCount).
 func (w *KeptCounts) countBatchSize() int {
 	if w.singleCount {
 		return 1
@@ -364,7 +318,6 @@ func (w *KeptCounts) countBatchSize() int {
 	return keptCountBatch
 }
 
-// finishCount counts asks in tx and commits it, and sets singleCount where a bound ended either.
 func (w *KeptCounts) finishCount(ctx context.Context, tx pgx.Tx, asks []string) (err error) {
 	if len(asks) != 0 {
 		err = w.count(ctx, tx, asks)
@@ -387,9 +340,6 @@ func keptCountTimedOut(err error) bool {
 		state.Is(pgerrcode.QueryCanceled) && strings.Contains(state.PgError().Message, "statement timeout")
 }
 
-// readFill reads, in one transaction of the worker's, up to keptCountFillList asks that have no
-// count under this build's definition and the storage identity its snapshot reads, the newest
-// first.
 func (w *KeptCounts) readFill(ctx context.Context) ([]string, error) {
 	tx, err := w.begin(ctx)
 	if err != nil {
@@ -418,8 +368,6 @@ func (w *KeptCounts) readFill(ctx context.Context) ([]string, error) {
 	return fill, nil
 }
 
-// count counts each of asks in tx's snapshot under the storage identity that snapshot reads,
-// writes each ask's row, and deletes the marks of those asks the snapshot holds.
 func (w *KeptCounts) count(ctx context.Context, tx pgx.Tx, asks []string) error {
 	storage, err := w.trustedStorage(ctx, tx)
 	if err != nil {
@@ -448,9 +396,6 @@ func (w *KeptCounts) count(ctx context.Context, tx pgx.Tx, asks []string) error 
 	return nil
 }
 
-// keptAskParts is ask's parts in q's snapshot, each by the read's own statement: the count for a
-// reader bound as null, and for each reader key keptCountKeysSQL names, that reader's count less
-// it where it differs, keys sorted.
 func keptAskParts(ctx context.Context, q store.Queryer, statement, ask string) (count int64, keys []string, deltas []int64, err error) {
 	rows, err := q.Query(ctx, keptCountKeysSQL, ask, credentialComparedKinds)
 	if err != nil {
@@ -476,10 +421,6 @@ func keptAskParts(ctx context.Context, q store.Queryer, statement, ask string) (
 	return count, keys, deltas, nil
 }
 
-// keptKeyCredential is the credential a reader key is counted as: an author key ('a' and the
-// author) as a credential that proved that author and names no credential an interaction's
-// comparison matches, and a credential key ('c' and the four fields) as that credential, which
-// proves no author.
 func keptKeyCredential(key string) []byte {
 	if rest, ok := strings.CutPrefix(key, "a"); ok {
 		return []byte(`{"author":` + rest + `}`)
@@ -487,7 +428,6 @@ func keptKeyCredential(key string) []byte {
 	return []byte(strings.TrimPrefix(key, "c"))
 }
 
-// keptAskCountAs is ask's count by statement for a reader bound as credential.
 func keptAskCountAs(ctx context.Context, q store.Queryer, statement, ask string, credential []byte) (int64, error) {
 	var bound any
 	if credential != nil {
@@ -610,8 +550,6 @@ func keptPendingReach(taken string) string {
 		)`
 }
 
-// keptCountExpandSQL marks each ask the pending rows ($1 kinds, $2 keys) reach in the snapshot it
-// runs in, after their writes committed (keptPendingReach).
 var keptCountExpandSQL = `
 		with ` + keptPendingReach(`select * from unnest($1::text[], $2::text[])`) + `
 		insert into backlink_marks (target_kind, target_id)

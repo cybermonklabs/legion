@@ -42,7 +42,6 @@ func TestDropHoldsTheListenerHubsRedialUntilItsRelease(t *testing.T) {
 	}
 }
 
-// hubBackends is the backend pid of each connection of the test's listener hub.
 func hubBackends(t *testing.T, database *store.Store) []int32 {
 	t.Helper()
 	var pids []int32

@@ -45,8 +45,6 @@ func TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt(t *testin
 		return nil
 	})
 
-	// The earlier event's first batch, which fails its copy to s-order and backs it off, and then
-	// the outbox run resting on a timer clock nothing moves until the test does.
 	outbox := New(rig.deps(t))
 	check := recordAttemptMoment(t, rig.database)
 	holdRow(t, rig.database, outbox.instance)

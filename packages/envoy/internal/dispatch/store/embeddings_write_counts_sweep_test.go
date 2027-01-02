@@ -10,25 +10,18 @@ import (
 	"time"
 )
 
-// The sweep of the write counts (SweepEmbeddingsWriteCounts): the rows of each UTC hour and class
-// older than two hours fold into one row stamped at the hour's start, and the rows of the hours
-// that ended more than 35 days ago are deleted. A pass consumes at most its limit of rows for each.
-
-// writeCountRow is a row as a test reads it, its time in UTC.
 type writeCountRow struct {
 	at    time.Time
 	class string
 	n     int64
 }
 
-// stageWriteCount inserts one row of embeddings_write_counts as a pass of the sweep finds it.
 func stageWriteCount(t *testing.T, database *Store, class string, n int64, at time.Time) {
 	t.Helper()
 	execFixture(t, context.Background(), database, "stage a write count",
 		`insert into embeddings_write_counts (class, n, at) values ($1, $2, $3)`, class, n, at)
 }
 
-// writeCountRows is every row of embeddings_write_counts, by time, then class, then count.
 func writeCountRows(t *testing.T, database *Store) []writeCountRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select at, class, n from embeddings_write_counts order by at, class, n`)
@@ -50,8 +43,6 @@ func writeCountRows(t *testing.T, database *Store) []writeCountRow {
 	return counts
 }
 
-// requireWriteCountRows fails unless embeddings_write_counts holds exactly want, as
-// writeCountRows orders them.
 func requireWriteCountRows(t *testing.T, database *Store, when string, want []writeCountRow) {
 	t.Helper()
 	if got := writeCountRows(t, database); !slices.EqualFunc(got, want, func(a, b writeCountRow) bool {
@@ -61,8 +52,6 @@ func requireWriteCountRows(t *testing.T, database *Store, when string, want []wr
 	}
 }
 
-// sweepWriteCounts runs one pass of the sweep with limit and fails unless it consumed and deleted
-// the rows it was expected to.
 func sweepWriteCounts(t *testing.T, database *Store, limit int, wantRolled, wantExpired int64) {
 	t.Helper()
 	rolled, expired, err := SweepEmbeddingsWriteCounts(context.Background(), database.Pool, limit)
@@ -94,14 +83,14 @@ func TestTheSweepFoldsTheCountsPastTwoHoursAndDeletesTheHoursPastThirtyFiveDays(
 	stageWriteCount(t, database, "delete", 1, fiveHours.Add(59*time.Minute))
 	stageWriteCount(t, database, "update_embed", 3, fiveHours.Add(40*time.Minute))
 	stageWriteCount(t, database, "update_embed", 4, fiveHours.Add(45*time.Minute))
-	stageWriteCount(t, database, "insert", 10, threeHours) // folded by an earlier pass
+	stageWriteCount(t, database, "insert", 10, threeHours)
 	stageWriteCount(t, database, "insert", 5, threeHours.Add(5*time.Minute))
 	stageWriteCount(t, database, "update_vector", 7, threeHours.Add(7*time.Minute))
 	stageWriteCount(t, database, "update_vector", 2, recent)
 	stageWriteCount(t, database, "update_vector", 3, lessRecent)
 	stageWriteCount(t, database, "insert", 6, thirtyFourDays)
 	stageWriteCount(t, database, "insert", 9, now.Add(-36*24*time.Hour))
-	stageWriteCount(t, database, "delete", 8, hourOf(now.Add(-40*24*time.Hour))) // folded by an earlier pass
+	stageWriteCount(t, database, "delete", 8, hourOf(now.Add(-40*24*time.Hour)))
 	before := hourlyWriteCounts(t, database)
 
 	sweepWriteCounts(t, database, EmbeddingsWriteCountsSweepLimit, 8, 2)
@@ -178,10 +167,6 @@ func TestTheSweepFoldsRowsJustPastTwoHoursAndLeavesThoseJustInside(t *testing.T)
 	}
 }
 
-// rowsAFoldReads runs one fold of limit as the sweep runs it (foldWriteCounts) in a transaction it
-// rolls back, and answers how many rows of embeddings_write_counts the statement read by a scan of
-// the table or fetched through an index (pg_stat_xact_user_tables, which counts the transaction's
-// own reads before any flush), and how many it folded.
 func rowsAFoldReads(t *testing.T, database *Store, limit int) (read, folded int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -218,7 +203,6 @@ func TestAFoldReadsABoundedPrefixOfABacklog(t *testing.T) {
 	t.Logf("the fold read %d rows", read)
 }
 
-// checkedClasses reads the classes the table's check constraint admits, from its definition.
 func checkedClasses(t *testing.T, database *Store) []string {
 	t.Helper()
 	var definition string

@@ -30,7 +30,6 @@ type publicationJournal struct {
 
 func (j publicationJournal) named() bool { return j.tables == CheckRunTables }
 
-// Scope markers keep the legacy SQL unchanged without allowing a check name to become SQL.
 func (j publicationJournal) bind(query string, args []any) (string, []any) {
 	if !j.named() {
 		return legacyJournalSQL.Replace(query), args

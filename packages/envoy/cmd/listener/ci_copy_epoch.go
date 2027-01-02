@@ -79,8 +79,6 @@ func (c *ciCopyEpoch) bind(ctx context.Context, conn *nats.Conn) error {
 		c.subs = [2]*nats.Subscription{created, deleted}
 		c.conn.Store(conn)
 	}
-	// Send both subscriptions before STREAM.INFO so a change after the read
-	// cannot fall between the startup read and the subscriptions.
 	return c.read(ctx)
 }
 

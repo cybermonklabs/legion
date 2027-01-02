@@ -75,7 +75,6 @@ func OneSourceCodeOwed(column string) string {
 	return "(" + column + " ~ " + OneSourceCodeMarker + " and " + column + " ~ " + OneSourceBareToken + ")"
 }
 
-// oneSourceAskJSON is an ask's options and answer as the JSON text of their columns.
 const oneSourceAskJSON = "(coalesce(options::text, '') || coalesce(answer::text, ''))"
 
 // OneSourceAskOwed is the seed's test of an ask: held by a document block, or holding a code
@@ -91,14 +90,6 @@ type oneSourceSeedKind struct {
 	owes         string
 }
 
-// oneSourceSeedRead builds a kind's two batch statements around read, which selects the kind's
-// next rows in primary key order with the columns its predicate reads (filtered past $2, a key,
-// in the statement past a key, and limited by $1). Each answers one row for every source the
-// batch read, in key order: its id, whether the kind's predicate holds for it (a candidate), and,
-// for a candidate alone, the text columns the seed parses (columns, over the candidate flag c):
-// a text, an ask's options and answer as JSON, and whether a document block holds the ask. The
-// predicate is a cheap pre-filter, a superset of the texts whose edges move; the seed parses each
-// candidate's text in Go and owes only the ones whose edges do (oneSourceMoves).
 func oneSourceSeedRead(read, predicate, columns string) oneSourceSeedKind {
 	statement := func(past string) string {
 		return `
@@ -115,8 +106,6 @@ func oneSourceSeedOwedAs(owes string, kind oneSourceSeedKind) oneSourceSeedKind 
 	return kind
 }
 
-// oneSourceTextColumns is a comment's or an issue message's candidate columns: its text, and no
-// options, answer or block.
 const oneSourceTextColumns = `case when c.candidate then b.%s end, null::jsonb, null::jsonb, false`
 
 func oneSourceSeedKinds() map[string]oneSourceSeedKind {
@@ -148,15 +137,11 @@ func oneSourceSeedKinds() map[string]oneSourceSeedKind {
 	}
 }
 
-// oweOneSourceQuery inserts into RefsOneSourceSeedOwed the sources of kind $1 whose ids $2 holds.
 const oweOneSourceQuery = `
 	insert into refs_one_source_seed_owed (kind, id)
 	select $1, unnest($2::uuid[])
 	on conflict (kind, id) do nothing`
 
-// oneSourceCandidate is a source a batch's pre-filter holds for, with the columns its text is
-// parsed from (oneSourceSeedRead). unparsed is that the source is owed whatever its text: an ask
-// whose block its document still holds, and a document that can hold an old ask opener's answer.
 type oneSourceCandidate struct {
 	id              string
 	text            string
@@ -164,13 +149,6 @@ type oneSourceCandidate struct {
 	unparsed        bool
 }
 
-// oneSourceEveryCandidate is the mention resolver the seed parses a text with: it resolves every
-// bare key the text writes to an issue and every `#id` to a question block, whether or not one
-// stands under it now, since the rule before indexed the keys that named an issue when the text
-// was written, and an issue or a block made or gone since moves nothing the seed can see. So the
-// parse answers every reference any resolution could give the text, and the seed owes the text
-// where any of them is one the code rule drops. A short id stays as the text writes it: it stands
-// in an address, and an address is a reference wherever it is written.
 type oneSourceEveryCandidate struct{ body string }
 
 func (r oneSourceEveryCandidate) Issues(keys []string) (map[string]bool, error) {
@@ -216,14 +194,6 @@ func OneSourceCodeRuleMoves(body string, origins text.Origins) (bool, error) {
 	return len(text.Indexed(located)) != len(located), nil
 }
 
-// oneSourceMoves reports whether this build's rule moves an edge of the candidate, a source of
-// kind. An ask whose block its document still holds and a document that can hold an old ask
-// opener's answer are owed unparsed (oneSourceCandidate.unparsed): the rule before indexed the
-// first's question and options as its own edges, which this one leaves to the document
-// (AskIndexedText), and every reference in the second's answer moves, an address included
-// (DocumentIndexed). Any other text is owed where the code rule moves an edge of it
-// (OneSourceCodeRuleMoves), an ask whose block left its document among them; an ask is read part
-// by part, as its index reads it (AskParts).
 func oneSourceMoves(origins text.Origins, kind string, candidate oneSourceCandidate) (bool, error) {
 	if candidate.unparsed {
 		return true, nil
@@ -250,36 +220,24 @@ func oneSourceMoves(origins text.Origins, kind string, candidate oneSourceCandid
 	return false, nil
 }
 
-// oneSourceSeedCursorQuery takes the cursor row of the first kind the seed has not finished, in
-// the order the seed reads the kinds, locked to the batch's commit.
 const oneSourceSeedCursorQuery = `
 	select kind, after_id::text from refs_one_source_seed_cursor
 	where done_at is null order by position limit 1 for update`
 
-// moveOneSourceSeedCursorQuery moves the kind $1's cursor to the last key the batch read ($2, the
-// key it stood at where the batch read none), and marks the kind finished where $3 says so.
 const moveOneSourceSeedCursorQuery = `
 	update refs_one_source_seed_cursor
 	   set after_id = coalesce($2::uuid, after_id), done_at = case when $3 then now() end
 	 where kind = $1`
 
-// oneSourceSeedLeftQuery answers whether any kind is left to seed after this batch's move.
 const oneSourceSeedLeftQuery = `select exists (select 1 from refs_one_source_seed_cursor where done_at is null)`
 
 // OneSourceSeedBatch is what one batch of the one source seed did (SeedOneSourceBatch).
 type OneSourceSeedBatch struct {
-	// Kind is the kind the batch read, empty where every kind was seeded before it began.
-	Kind string
-	// Read is how many sources it read, Candidates how many of them its pre-filter held for and it
-	// parsed, and Owed how many rows it inserted into RefsOneSourceSeedOwed.
+	Kind             string
 	Read, Candidates int
 	Owed             int64
-	// NewKind is that the batch read its kind to its end, so the next batch reads another kind,
-	// from its start; Done that no kind is left to seed.
-	NewKind, Done bool
-	// Held is how long the batch's transaction ran on the caller's clock, from its begin to its
-	// commit.
-	Held time.Duration
+	NewKind, Done    bool
+	Held             time.Duration
 }
 
 // SeedOneSourceBatch runs one batch of the one source seed in a transaction that begin opens and commits
@@ -385,8 +343,6 @@ func SeedOneSourceBatch(ctx context.Context, begin func(context.Context) (pgx.Tx
 	return batch, nil
 }
 
-// readOneSourceBatch runs a kind's batch statement and answers its candidates and the last key
-// it read, nil where it read none, counting the rows read and the candidates in batch.
 func readOneSourceBatch(ctx context.Context, tx pgx.Tx, statement string, args []any, batch *OneSourceSeedBatch) ([]oneSourceCandidate, *string, error) {
 	rows, err := tx.Query(ctx, statement, args...)
 	if err != nil {

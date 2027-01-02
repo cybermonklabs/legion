@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// owedAttempt is one pending attempt a build before the delivery intents left with no intent of
-// its own, as readOwedAttempts reads it: everything the intent it owes is written from. mode is
-// the mention's own mode, which keys every send of a mention (empty for a message), and
-// eventOwner is the ordering owner key of the post's event, "" where that event names no owner
-// or was not found (an ownerless event's intents are ordered under agent:<addressee>, as the
-// writers order them).
 type owedAttempt struct {
 	postKind      string
 	postID        string
@@ -107,8 +101,6 @@ func (o *Outbox) adoptOldBuildAttempts(ctx context.Context, hold fence) (took in
 		}
 		intent, err := attempt.intent()
 		if err != nil {
-			// A target no route parses is no attempt the relay could send either; it is left to
-			// the settle passes rather than failing the pass for every other attempt.
 			slog.Error("dispatch outbox: adopt an old build's delivery attempt",
 				"instance", o.instance, "post", attempt.postID, "attempt", attempt.attempt, "error", err)
 			continue
@@ -218,12 +210,6 @@ func owedCarriedAttemptOf(row, windowSeconds string) string {
 			      where l.comment_id = ` + row + `.comment_id and l.target = ` + row + `.target))`
 }
 
-// adoptAttempt writes one adopted intent and the claim it is held under, in one statement fenced
-// by the publisher hold: the attempt row's claim is moved to this process's now() and the intent
-// is inserted carrying that same claim, so the attempt and its intent never differ (Decision 1)
-// and every sender of an older build reads the attempt as held. It writes nothing when the
-// attempt is no longer owed, when another pass adopted it first, or when the hold is no longer
-// this process's, which mine = false reports; took says whether this call wrote the intent.
 func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) (mine, took bool, err error) {
 	var adopted bool
 	err = o.deps.intentStore().Pool.QueryRow(ctx, `

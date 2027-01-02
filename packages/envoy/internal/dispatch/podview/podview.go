@@ -44,34 +44,23 @@ const (
 	// SeriesTimeout bounds one request's read of the pods' series, and one refresh of their bindings.
 	SeriesTimeout = 30 * time.Second
 
-	// restartWindow is how recently a container must have restarted for its pod to read as
-	// restarting.
 	restartWindow = "15m"
-	// endWindow is how recently a pod must have been evicted, or a container of it killed for
-	// memory and restarted, for the pod to read so.
-	endWindow = "1h"
-	// rateWindow is the window of the CPU rate: five samples of the system metric.
-	rateWindow  = "5m"
-	guestWindow = "4m59s"
-	guestMinute = "59s"
+	endWindow     = "1h"
+	rateWindow    = "5m"
+	guestWindow   = "4m59s"
+	guestMinute   = "59s"
 
 	bigQueryTimeout       = 15 * time.Minute
 	optionalSeriesTimeout = 10 * time.Second
-	// askedFor is how long a session one request named stays in the background reads.
-	askedFor = 24 * time.Hour
+	askedFor              = 24 * time.Hour
 )
 
-// tableName is a BigQuery table's full name as a setting writes it, project.dataset.table, which
-// the queries quote whole between backticks.
 var tableName = regexp.MustCompile(`^[a-z][a-z0-9-]{4,61}[a-z0-9]\.[A-Za-z0-9_]+\.[A-Za-z0-9_$-]+$`)
 
-// projectID is a Google Cloud project id.
 var projectID = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
 
-// seriesName is a Prometheus metric name.
 var seriesName = regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]*$`)
 
-// volumeName is a Kubernetes volume's name, a DNS label.
 var volumeName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 // Location is a cluster and a namespace whose pods the view reads.
@@ -84,32 +73,16 @@ var ErrNoLocations = errors.New("the pod view names no cluster and namespace to 
 
 // Config is what the server reads pods with. A zero Project reads none.
 type Config struct {
-	// Project is the Google Cloud project whose Managed Service for Prometheus holds the pods'
-	// series. Each BigQuery read runs as a job of its table's own project (tableProject).
-	Project string
-	// Locations restrict the full cluster/namespace pair in the recorded Sandbox and pod series.
-	Locations []Location
-	// PersonDomain is the sign-in domain in which a protected owner handle names a person.
-	// Without one, a Kubernetes label cannot stand in for the person's email.
-	PersonDomain string
-	// Evictions accepts counters with pod/namespace or pod_name/namespace_name labels.
-	// Empty reads no pod as evicted.
-	Evictions []string
-	// OOMKills is the counter of containers the kernel killed for memory, labelled with each
-	// container's runtime id `container_id`; empty reads no pod as killed for memory.
-	OOMKills string
-	// DiskVolume is the pod volume whose claim the view shows as its disk; empty sums every claim
-	// of the pod.
+	Project                       string
+	Locations                     []Location
+	PersonDomain                  string
+	Evictions                     []string
+	OOMKills                      string
 	DiskVolume                    string
 	GuestDiskUsed, GuestDiskTotal string
-	// SpendTable is the table or view of model spend, with a root_session_id and a usd column,
-	// project.dataset.table; empty reads no spend.
-	SpendTable string
-	// CallsTable is the table of the model gateway's calls, with a session_id and an event_time
-	// column, partitioned by event_time, project.dataset.table; empty reads no last turn.
-	CallsTable string
+	SpendTable                    string
+	CallsTable                    string
 
-	// MonitoringAPI and BigQueryAPI replace Google's endpoints, for a test's fakes.
 	MonitoringAPI string
 	BigQueryAPI   string
 }
@@ -207,27 +180,20 @@ type Session struct {
 // Reading is what the view shows of one session's pod. A nil figure is one its source did not
 // give; a zero read time is a source not read yet, or not configured.
 type Reading struct {
-	SessionID string
-	Pod       string
-	// Project, Cluster and Namespace locate the pod in Cloud Monitoring.
+	SessionID                   string
+	Pod                         string
 	Project, Cluster, Namespace string
 	State                       State
 	Restarts                    *int64
 	CPUCores, CPULimitCores     *float64
 	MemoryBytes, MemoryLimit    *float64
 	DiskBytes, DiskLimit        *float64
-	// MeasuredAt is when the series were read.
-	MeasuredAt time.Time
-	// LastTurnAt is the session's newest model call within TurnsLookback, nil for none;
-	// TurnsReadAt is when that was read.
-	LastTurnAt  *time.Time
-	TurnsReadAt time.Time
-	// SpendUSD is the session's model spend in the spend table, 0 for no row; SpendReadAt is when
-	// it was read.
-	SpendUSD    *float64
-	SpendReadAt time.Time
-	// LogsURL opens the bound pod's container logs in Cloud Logging.
-	LogsURL string
+	MeasuredAt                  time.Time
+	LastTurnAt                  *time.Time
+	TurnsReadAt                 time.Time
+	SpendUSD                    *float64
+	SpendReadAt                 time.Time
+	LogsURL                     string
 }
 
 // Reader reads pods for the view. Its zero value is not usable; New makes one.

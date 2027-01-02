@@ -13,25 +13,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The authors the seeded rows carry.
 const (
 	writerActor = `{"kind":"session","id":"s-writer"}`
 	otherActor  = `{"kind":"session","id":"s-other"}`
 	samiActor   = `{"kind":"user","id":"sami"}`
 )
 
-// recordAt is the time of the text the seeded records are read for.
 var recordAt = time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 
-// seeded are the ids of the rows seedRecords writes.
 type seeded struct {
 	ask, blockAsk, notes, handbook string
 }
 
-// seedRecords writes an issue with its primary document at two versions, its decisions document,
-// a document with a decision block, a project document, an ask with replies, the writer's and
-// another session's comments and messages, a comment thread anchored in the document, a direct
-// message thread, and the reader's word records before and after recordAt.
 func seedRecords(t *testing.T, database *store.Store) seeded {
 	t.Helper()
 	ctx := context.Background()
@@ -106,7 +99,6 @@ func seedRecords(t *testing.T, database *store.Store) seeded {
 	return s
 }
 
-// entriesOf is each entry as "kind, author: text", in order.
 func entriesOf(entries []Entry) []string {
 	var out []string
 	for _, entry := range entries {
@@ -152,11 +144,9 @@ func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 	}; !reflect.DeepEqual(entriesOf(record.WriterTexts), want) {
 		t.Errorf("writer's texts = %q, want %q", entriesOf(record.WriterTexts), want)
 	}
-	// Only the words recorded before the text, never one recorded after it.
 	if want := []string{"store"}; !reflect.DeepEqual(record.ReaderWords, want) {
 		t.Errorf("reader words = %q, want %q", record.ReaderWords, want)
 	}
-	// A record read at no time reads the word recorded later too.
 	later, err := BuildRecord(t.Context(), database, Subject{Text: held, IssueKey: "PRJ-1", Reader: "sami"})
 	if err != nil {
 		t.Fatal(err)
