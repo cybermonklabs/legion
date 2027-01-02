@@ -4,6 +4,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -17,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // TestHooks is the switch of the server's test hooks (Deps.TestHooks). Enabled mounts each hook
@@ -49,6 +52,24 @@ type TestHooks struct {
 	// other hooks do (cmd/dispatch: processIDTestHook).
 	ProcessID              func() string
 	ListenerRosterUncached bool
+	// SearchItemsWorkerRuns says that a process of the same database runs the search items worker
+	// (dispatchd-test's main). Where it is false, as in a test's server, a search of the present
+	// drains search_items_queue before it reads, so that it reads each write committed before it.
+	SearchItemsWorkerRuns bool
+}
+
+func (h TestHooks) BeforeSearchForAPI(ctx context.Context, database *store.Store) error {
+	if h.SearchItemsWorkerRuns {
+		return nil
+	}
+	worker, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
+	defer cancel()
+	defer context.AfterFunc(ctx, cancel)()
+	_, err := database.DrainSearchItemsQueue(worker, versions.HeadForm)
+	if ended := ctx.Err(); err != nil && ended != nil {
+		return fmt.Errorf("%w: %v", ended, err)
+	}
+	return err
 }
 
 // On is Enabled, for a file of both builds: the production build's TestHooks has no field.

@@ -398,7 +398,7 @@ func takeCommitPullPermit(
 		return time.Time{}, false, fmt.Errorf("begin a take from the commit-pulls budget of installation %d: %w", installation, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := githubsend.Lock(ctx, tx, share.Key); err != nil {
+	if err := githubsend.Lock(ctx, tx, share); err != nil {
 		return time.Time{}, false, err
 	}
 	if started {
@@ -425,7 +425,7 @@ func chargeCommitPull(ctx context.Context, tx pgx.Tx, share githubsend.Share, mi
 		if err := githubsend.Count(ctx, tx, minute, share); err != nil {
 			return false, err
 		}
-	} else if refused, err := githubsend.Take(ctx, tx, minute, share); err != nil || len(refused) > 0 {
+	} else if taken, err := githubsend.Take(ctx, tx, minute, share); err != nil || !taken {
 		return false, err
 	}
 	if !from.IsZero() {

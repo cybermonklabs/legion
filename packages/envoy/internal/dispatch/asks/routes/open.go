@@ -195,7 +195,7 @@ func (h *Routes) newAsk(r *http.Request, owner Owner, input CreateAskInput) (ask
 	if err := h.Kit.ChargeWriter(r, session, input.Actor); err != nil {
 		return asking.NewAsk{}, model.Actor{}, err
 	}
-	ask, err := NewAskOf(input, true)
+	ask, err := NewAskOf(input)
 	if err != nil {
 		return asking.NewAsk{}, model.Actor{}, err
 	}
@@ -252,9 +252,8 @@ func refuseUnderBeside(owner asking.Owner, input CreateAskInput) error {
 	return nil
 }
 
-// NewAskOf is the ask that a request opens, or why its form is refused. questionSent is false for a
-// check of a request that is still to say its question: an empty one is not refused then.
-func NewAskOf(input CreateAskInput, questionSent bool) (asking.NewAsk, error) {
+// NewAskOf is the ask that a request opens, or why its form is refused.
+func NewAskOf(input CreateAskInput) (asking.NewAsk, error) {
 	ask := asking.NewAsk{
 		Question: lineending.ToLF(input.Question), Options: linedOptions(input.Options), Multiple: input.Multiple != nil && *input.Multiple,
 	}
@@ -265,10 +264,8 @@ func NewAskOf(input CreateAskInput, questionSent bool) (asking.NewAsk, error) {
 	if err := asking.RefuseOverlong(input.Question, "question"); err != nil {
 		return asking.NewAsk{}, err
 	}
-	if questionSent {
-		if err := asking.RefuseEmptyQuestion(ask.Question); err != nil {
-			return asking.NewAsk{}, err
-		}
+	if err := asking.RefuseEmptyQuestion(ask.Question); err != nil {
+		return asking.NewAsk{}, err
 	}
 	if err := refuseOptions(ask.Options); err != nil {
 		return asking.NewAsk{}, err

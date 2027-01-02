@@ -25,7 +25,7 @@ import (
 )
 
 func ReportsWriteRecipients(route ApiRoute) bool {
-	return route.Method != http.MethodGet && !route.StoresNothing && !route.NoWriteRecipients && !strings.Contains(route.Pattern, "/_test")
+	return route.Method != http.MethodGet && !route.StoresNothing && !route.NoWriteRecipients && !route.TestHook.Marked()
 }
 
 func (s *Server) NameWriteRecipients(next http.HandlerFunc, previous ...*model.WriteRecipients) http.HandlerFunc {

@@ -60,7 +60,6 @@ go_library(
         "request_roles.go",
         "request_rows.go",
         "request_statements.go",
-        "request_testhooks.go",
         "restore.go",
         "rollback.go",
         "row_security_on.go",
