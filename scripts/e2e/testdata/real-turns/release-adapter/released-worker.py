@@ -1,5 +1,6 @@
 import contextlib
 import datetime
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -92,9 +93,10 @@ def unix_client(path):
 
 def inside(argv):
     servers = []
-    for port in os.listdir(PORTS):
-        server = TCPRelay(('127.0.0.1', int(port)), Relay)
-        server.upstream = lambda port=port: unix_client(f'{PORTS}/{port}')
+    for name in os.listdir(PORTS):
+        host, port = name.rsplit(':', 1)
+        server = TCPRelay((host, int(port)), Relay)
+        server.upstream = lambda name=name: unix_client(f'{PORTS}/{name}')
         servers.append(server)
     if servers and os.fork() == 0:
         for server in servers:
@@ -110,9 +112,13 @@ def ports(urls):
     result = set()
     for url in filter(None, urls):
         endpoint = urlsplit(url)
-        if endpoint.hostname != '127.0.0.1' or not endpoint.port:
+        try:
+            address = ipaddress.IPv4Address(endpoint.hostname)
+        except ipaddress.AddressValueError:
+            raise ValueError(f'worker endpoint is not an explicit IPv4 loopback address: {endpoint.hostname}') from None
+        if not address.is_loopback or not endpoint.port:
             raise ValueError(f'worker endpoint is not an explicit IPv4 loopback address: {endpoint.hostname}')
-        result.add(endpoint.port)
+        result.add((str(address), endpoint.port))
     return sorted(result)
 
 
@@ -197,10 +203,10 @@ def launch(run_dir, plan_path):
     with contextlib.ExitStack() as stack:
         directory = os.open(relay_dir, os.O_DIRECTORY)
         stack.callback(os.close, directory)
-        for port in ports(plan['urls']):
-            path = f'/proc/self/fd/{directory}/{port}'
+        for host, port in ports(plan['urls']):
+            path = f'/proc/self/fd/{directory}/{host}:{port}'
             server = stack.enter_context(UnixRelay(path, Relay))
-            server.upstream = lambda port=port: socket.create_connection(('127.0.0.1', port))
+            server.upstream = lambda host=host, port=port: socket.create_connection((host, port))
             serve(server)
         try:
             container = docker(config, 'create', *args, image, '/run/wake-worker.py', 'inside', *argv)
