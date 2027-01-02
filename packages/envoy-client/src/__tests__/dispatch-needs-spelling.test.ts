@@ -21,14 +21,6 @@ const base = {
   due_date: null,
   external_links: [],
 };
-let older = false;
-
-function serverAnswer(answer: Record<string, unknown>) {
-  if (!older) return answer;
-  const legacy = { ...answer };
-  delete legacy["needs"];
-  return legacy;
-}
 
 const server = Bun.serve({
   port: 0,
@@ -40,13 +32,12 @@ const server = Bun.serve({
     requests.push({ method: request.method, path: pathname, body });
     const answer: Record<string, unknown> = {
       ...base,
-      needs: body["blocked_by"] ?? base.blocked_by,
+      needs: body["needs"] ?? [],
       ...(body["project"] === undefined ? {} : { project: body["project"] }),
       ...(body["title"] === undefined ? {} : { title: body["title"] }),
-      ...(body["blocked_by"] === undefined ? {} : { blocked_by: body["blocked_by"] }),
     };
     if (request.method === "POST" && pathname === "/api/v2/issues") {
-      return Response.json(serverAnswer(routeAnswer("POST /api/v2/issues", answer, 201)), {
+      return Response.json(routeAnswer("POST /api/v2/issues", answer, 201), {
         status: 201,
       });
     }
@@ -61,7 +52,6 @@ let stateDirectory = "";
 beforeEach(() => {
   stateDirectory = makeDirectory();
   requests.length = 0;
-  older = false;
   resetAdviceMemory();
 });
 
@@ -95,23 +85,11 @@ async function run(argv: readonly string[]) {
 const CREATE = ["issue", "--project", "DSP", "--title", "A waiting issue", "--force"];
 const LINKS = ["--blocked-by", "DSP-2", "--blocked-by", "OTHER-3"];
 
-function requireEqualLists() {
+test("issue sends what the new issue waits on as needs alone", async () => {
+  const result = await run([...CREATE, ...LINKS]);
+  expect(result.code, result.stderr + result.stdout).toBe(0);
   const writes = requests.filter(({ method }) => method === "POST" || method === "PATCH");
   expect(writes).toHaveLength(1);
   expect(writes[0]?.body["needs"]).toEqual(["DSP-2", "OTHER-3"]);
-  expect(writes[0]?.body["blocked_by"]).toEqual(writes[0]?.body["needs"]);
-}
-
-test("issue sends equal needs and blocked_by lists", async () => {
-  const result = await run([...CREATE, ...LINKS]);
-  expect(result.code, result.stderr + result.stdout).toBe(0);
-  requireEqualLists();
-});
-
-test("issue sends equal lists to an earlier server and takes its answer, which has no needs", async () => {
-  older = true;
-  const result = await run([...CREATE, ...LINKS]);
-  expect(result.code, result.stderr + result.stdout).toBe(0);
-  expect(result.stdout).toStartWith("Created DSP-1: A waiting issue");
-  requireEqualLists();
+  expect(writes[0]?.body).not.toHaveProperty("blocked_by");
 });
