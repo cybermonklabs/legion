@@ -17,6 +17,13 @@
 -- the artifact row, so a writer whose policy hides either would mark nothing, and no error would say
 -- so.
 --
+-- The retirement function takes the artifact row for share before it reads the row's role, in a
+-- statement of its own. A role write of the row that has not committed makes it wait, and the read
+-- that follows sees the role that write left; a role write that comes later waits for the
+-- retirement's commit. So a retirement and a role write of one row, each in flight, cannot both
+-- read the row as it was before the other and leave no mark of the document they together change.
+-- The role function needs no lock: it maps the row before and after its own write.
+--
 -- Locks. This file makes functions alone and locks no table. The triggers that call them come in the
 -- migrations after this one, one for each table, since each takes that table's SHARE ROW EXCLUSIVE
 -- lock.
@@ -44,6 +51,7 @@ revoke all on function check_scope_owe_document_role() from public;
 create function check_scope_owe_document_retirement() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
+  perform 1 from artifacts a where a.id = coalesce(new.artifact_id, old.artifact_id) for share;
   perform check_scope_owe_issue(a.issue_key)
   from artifacts a
   where a.id = coalesce(new.artifact_id, old.artifact_id)
