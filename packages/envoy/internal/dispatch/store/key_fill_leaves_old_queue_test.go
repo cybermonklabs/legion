@@ -18,7 +18,7 @@ const (
 	oldQueueLeavesVersion = 20270102081300
 )
 
-var oldQueueTables = []string{"delivery_intents", "kept_delivery_expiries"}
+var oldQueueTables = []string{"delivery_intents", "kept_delivery_expiries", "kept_delivery_forwards"}
 
 func TestTheOldQueueTablesLeaveTheKeyFill(t *testing.T) {
 	t.Parallel()
@@ -53,7 +53,7 @@ func TestTheOldQueueTablesLeaveTheKeyFill(t *testing.T) {
 }
 
 // seedWaitingPosts writes a comment on a document of SEEDA and a message on KEYCASE-1. The comment waits in the queue, and
-// the kept copy of each has ended.
+// the kept copy of each has ended and reached a session.
 func seedWaitingPosts(t *testing.T, db *Store) {
 	t.Helper()
 	seedContentProjects(t, db)
@@ -66,9 +66,11 @@ func seedWaitingPosts(t *testing.T, db *Store) {
 		values ('comment', $1, 'role:reviewer', 1, 'reviewer', 'mention', 'btw', 'waits')`, waitingPost)
 	changeRow(t, db, `insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('of-comment', 'reviewer', 'comment', $1)`, waitingPost)
 	changeRow(t, db, `insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('of-message', 'reviewer', 'message', $1)`, waitingMessage)
+	changeRow(t, db, `insert into kept_delivery_forwards (envelope_id, role, post_kind, post_id, session_id) values ('of-comment', 'reviewer', 'comment', $1, 'ses_reviewer')`, waitingPost)
+	changeRow(t, db, `insert into kept_delivery_forwards (envelope_id, role, post_kind, post_id, session_id) values ('of-message', 'reviewer', 'message', $1, 'ses_reviewer')`, waitingMessage)
 }
 
-// TestTheOldQueueTablesLeaveTheKeyFillAndThePosts gives both tables another name, so whatever still walks one of them fails.
+// TestTheOldQueueTablesLeaveTheKeyFillAndThePosts gives each table another name, so whatever still walks one of them fails.
 func TestTheOldQueueTablesLeaveTheKeyFillAndThePosts(t *testing.T) {
 	t.Parallel()
 	db := openTestStore(t)
@@ -103,7 +105,7 @@ func TestTheOldQueueTablesLeaveTheKeyFillAndThePosts(t *testing.T) {
 		changeRow(t, db, `alter table `+table+`_gone rename to `+table)
 	}
 	want := map[string]string{"comments where id = '" + waitingPost + "'": "SEEDB", "messages": "SEEDA", "comment_mentions": "SEEDB",
-		"comment_deliveries": "SEEDB", "delivery_intents": "SEEDA", "kept_delivery_expiries": "SEEDA"}
+		"comment_deliveries": "SEEDB", "delivery_intents": "SEEDA", "kept_delivery_expiries": "SEEDA", "kept_delivery_forwards": "SEEDA"}
 	if held := projects(slices.Collect(maps.Keys(want))...); !maps.Equal(held, want) {
 		t.Errorf("after the move and the key fill the rows hold the projects %v, want %v", held, want)
 	}
@@ -132,7 +134,7 @@ func TestTheOldQueueTablesLeaveTheKeyFillFunctions(t *testing.T) {
 	t.Parallel()
 	db := openTestStore(t)
 	rows, err := db.Pool.Query(t.Context(), `select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-		where n.nspname = 'public' and p.prosrc ~ '\m(delivery_intents|kept_delivery_expiries)\M' order by p.proname collate "C"`)
+		where n.nspname = 'public' and p.prosrc ~ '\m(delivery_intents|kept_delivery_expiries|kept_delivery_forwards)\M' order by p.proname collate "C"`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +142,8 @@ func TestTheOldQueueTablesLeaveTheKeyFillFunctions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"attempt_to_delivery_intents", "attempt_to_kept_delivery_expiries", "delivery_intents_row_security_stamp", "kept_delivery_expiries_row_security_stamp"}
+	want := []string{"attempt_to_delivery_intents", "attempt_to_kept_delivery_expiries", "attempt_to_kept_delivery_forwards",
+		"delivery_intents_row_security_stamp", "kept_delivery_expiries_row_security_stamp", "kept_delivery_forwards_row_security_stamp"}
 	if !slices.Equal(named, want) {
 		t.Errorf("the functions that name one of %v are %q, want %q", oldQueueTables, named, want)
 	}
@@ -180,8 +183,8 @@ func TestTheOldQueueAloneLeavesThePropagations(t *testing.T) {
 		gone := slices.DeleteFunc(slices.Clone(earlier[function]), func(table string) bool { return slices.Contains(later, table) })
 		added := slices.DeleteFunc(slices.Clone(later), func(table string) bool { return slices.Contains(earlier[function], table) })
 		t.Logf("%s names %q, and no more %q", function, later, gone)
-		if !slices.Equal(gone, []string{"kept_delivery_expiries"}) || len(added) != 0 {
-			t.Errorf("the migration takes %q from %s and adds %q, want the old queue's table taken alone", gone, function, added)
+		if !slices.Equal(gone, []string{"kept_delivery_expiries", "kept_delivery_forwards"}) || len(added) != 0 {
+			t.Errorf("the migration takes %q from %s and adds %q, want the old queue's two tables of kept copies taken alone", gone, function, added)
 		}
 		for _, table := range tables {
 			if !slices.Contains(later, table) {

@@ -99,12 +99,12 @@ func keptForwardsPasses(classes RowSecurityList) (string, error) {
 // RowSecurityKeptForwardsPassesSQL renders the functions by which a comment and a message pass their keys on, with the
 // rows of kept_delivery_forwards among those they reach.
 func RowSecurityKeptForwardsPassesSQL() (string, error) {
-	sql, err := keptForwardsPasses(contentNewestRegistry())
+	sql, err := keptForwardsPasses(contentLeftThrough(keptForwardsPassesMigration))
 	return keptForwardsPassesHead + sql, err
 }
 
 // RowSecurityKeptForwardsPassesDownSQL renders the same functions without kept_delivery_forwards.
 func RowSecurityKeptForwardsPassesDownSQL() (string, error) {
-	sql, err := keptForwardsPasses(beforeKeptForwards(contentNewestRegistry()))
+	sql, err := keptForwardsPasses(beforeKeptForwards(contentLeftThrough(keptForwardsPassesMigration)))
 	return keptForwardsPassesDownHead + sql, err
 }

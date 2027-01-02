@@ -1,4 +1,4 @@
--- 20270102081300_delivery_queue_leaves_the_key_fill.up.sql: the key fill walks no more, and no other table passes its keys on to: delivery_intents, kept_delivery_expiries.
+-- 20270102081300_delivery_queue_leaves_the_key_fill.up.sql: the key fill walks no more, and no other table passes its keys on to: delivery_intents, kept_delivery_expiries, kept_delivery_forwards.
 -- A later release drops each of them. This file locks no table.
 --
 -- Their own triggers stay: a row that a server of the release before writes gets its keys with the write.
@@ -9,6 +9,9 @@ insert into public.key_fills as fill (table_name, started_at, done_at, unsourced
 		on conflict (table_name) do update set started_at = coalesce(fill.started_at, now()), done_at = coalesce(fill.done_at, now()),
 			next_block = 0, stale = 0, unsourced = 0;
 insert into public.key_fills as fill (table_name, started_at, done_at, unsourced) values ('kept_delivery_expiries', now(), now(), 0)
+		on conflict (table_name) do update set started_at = coalesce(fill.started_at, now()), done_at = coalesce(fill.done_at, now()),
+			next_block = 0, stale = 0, unsourced = 0;
+insert into public.key_fills as fill (table_name, started_at, done_at, unsourced) values ('kept_delivery_forwards', now(), now(), 0)
 		on conflict (table_name) do update set started_at = coalesce(fill.started_at, now()), done_at = coalesce(fill.done_at, now()),
 			next_block = 0, stale = 0, unsourced = 0;
 create or replace function public.comments_row_security_propagate() returns trigger
