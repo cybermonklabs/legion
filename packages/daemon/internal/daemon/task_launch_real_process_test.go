@@ -107,8 +107,6 @@ func newRealTaskPanesRunning(t *testing.T, project, agentScript, roleText string
 	return p
 }
 
-// runtime builds the tmux runtime as a boot builds it: one built after another stands for a daemon
-// that crashed and booted again, since it keeps nothing of the first in memory.
 func (p *realTaskPanes) runtime(t *testing.T) *tmux.Runtime {
 	t.Helper()
 	rt, err := tmux.New(p.opts)
@@ -146,9 +144,6 @@ func (p *realTaskPanes) taken(issue string) string {
 	return filepath.Join(workspace, "taken")
 }
 
-// workTaken answers why the locator names no live process that took the work of its issue's launch,
-// or "" when it does: the process at the locator's pid started at the locator's ticks, is the
-// agent that wrote its own pid, and read the system prompt this launch wrote for it.
 func (p *realTaskPanes) workTaken(issue string, loc *runtime.Locator) string {
 	if loc == nil {
 		return "no locator"

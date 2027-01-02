@@ -38,8 +38,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// backlogWriterAgent stands in for the implementer's agent: it starts a job of its own that starts
-// a write every backlogWritePeriod, each write one line that holds the time the write started.
 const backlogWriterAgent = `#!/bin/sh
 prompt=
 while [ "$#" -gt 0 ]; do
@@ -63,31 +61,19 @@ sleep 3600
 
 const backlogWriterRole = "You are the stand-in implementer whose job writes every few seconds."
 
-// backlogWritePeriod is the time between two write starts of the writer, the sleep of its loop.
 const backlogWritePeriod = 3 * time.Second
 
-// backlogWriterSweep is the outbox's sweep in these runs: past the end of the test, so that only
-// the stop's own commit can carry it to the launcher in time.
 const backlogWriterSweep = 10 * time.Minute
 
-// backlogEndGrace is how long the original processes may outlive the daemon's record that their
-// launch ended.
 const backlogEndGrace = time.Second
 
-// backlogPastDeadline is how long the test watches the writer past its deadline: longer than one
-// turn of its loop.
 const backlogPastDeadline = backlogWritePeriod + 1500*time.Millisecond
 
-// backlogRest is how long the daemon's Dispatch reads must pause, and backlogRestBound how soon
-// after the stop they must do so, for the test to call the daemon at rest and not polling.
 const (
 	backlogRest      = 2 * time.Second
 	backlogRestBound = 10 * time.Second
 )
 
-// localAgentLauncher is the daemon's runtime in these runs: the fake runtime, which records each
-// call, except that the implementer of the issue starts as a real process on the local tmux
-// launcher, which also ends it.
 type localAgentLauncher struct {
 	*fake.Runtime
 	local      *tmux.Runtime
@@ -144,8 +130,6 @@ func (l *localAgentLauncher) Release(ctx context.Context, k runtime.Known) error
 	return l.Runtime.Release(ctx, k)
 }
 
-// dispatchReadTrace stands between the daemon and Dispatch: it passes each request on and records
-// when Dispatch's answer reached the daemon. While held, it keeps each request until released.
 type dispatchReadTrace struct {
 	url     string
 	forward atomic.Pointer[httputil.ReverseProxy]
@@ -251,8 +235,6 @@ func (d *dispatchReadTrace) all() []dispatchRead {
 	return slices.Clone(d.reads)
 }
 
-// firstShowing is the first successful read whose answer shows the issue at backlog or holds the
-// event of its move there.
 func (d *dispatchReadTrace) firstShowing(key string, event int64) (dispatchRead, bool) {
 	for _, read := range d.all() {
 		if read.method == http.MethodGet && read.status/100 == 2 && showsBacklogMove(read.body, key, event) {
@@ -292,8 +274,6 @@ func showsBacklogMove(body []byte, key string, event int64) bool {
 	return walk(doc)
 }
 
-// localProcess is a process by its pid and the clock ticks at which it started, which tell it
-// from a later process that reuses the pid.
 type localProcess struct {
 	pid    int
 	parent int
@@ -333,9 +313,6 @@ type backlogWriterRig struct {
 	writer  localProcess
 }
 
-// newBacklogWriterRig runs a daemon on the production intake over JetStream, reached through a
-// connection the test can cut, against a Dispatch built from this checkout that publishes to that
-// JetStream itself. The root's plan starts its implementer as a real local process, whose job
 func newBacklogWriterRig(t *testing.T) *backlogWriterRig {
 	t.Helper()
 	natsURL := workflowNATS(t)
@@ -376,7 +353,6 @@ func newBacklogWriterRig(t *testing.T) *backlogWriterRig {
 	return b
 }
 
-// identify reads the original launch the daemon recorded, and the real agent and writer behind it.
 func (b *backlogWriterRig) identify(t *testing.T) {
 	t.Helper()
 	b.launch = testwait.Until(t, "the implementer's launch to record its live agent (the last read is why it has not)", func() (store.SavedTaskLaunch, bool) {
@@ -424,8 +400,6 @@ func (b *backlogWriterRig) writeStarts(t *testing.T) []time.Time {
 	return starts
 }
 
-// writerActive waits for the original writer to start a write after the call, with the agent and
-// the writer still running.
 func (b *backlogWriterRig) writerActive(t *testing.T, when string) time.Time {
 	t.Helper()
 	from := time.Now()
@@ -444,7 +418,6 @@ func (b *backlogWriterRig) writerActive(t *testing.T, when string) time.Time {
 	return start
 }
 
-// backlogEvent reads the event Dispatch committed for the person's move to backlog.
 func (b *backlogWriterRig) backlogEvent(t *testing.T, seq int64) (int64, time.Time) {
 	t.Helper()
 	var feed []struct {
@@ -464,10 +437,6 @@ func (b *backlogWriterRig) backlogEvent(t *testing.T, seq int64) (int64, time.Ti
 	return 0, time.Time{}
 }
 
-// settle waits until every consumer of the notifications stream but Dispatch's own event store has
-// taken and acknowledged each of its messages and the daemon's record of the root holds still, so that the move is the one event
-// the daemon has yet to hear of. It returns Dispatch's revision of the root, through which the
-// daemon has heard every event.
 func (b *backlogWriterRig) settle(t *testing.T) int64 {
 	t.Helper()
 	ctx := t.Context()
@@ -520,10 +489,6 @@ func (b *backlogWriterRig) launchEnded(t *testing.T) bool {
 	return err == nil && found && (held.Locator == nil || held.State != supervise.StateWorking)
 }
 
-// requireEndedBy watches the original agent and writer until both exit, until the daemon has
-// recorded their launch ended for backlogEndGrace, or until backlogPastDeadline after the deadline.
-// It then requires that the launcher ended both, once, at the original launch, and that the
-// writer started no write past the deadline.
 func (b *backlogWriterRig) requireEndedBy(t *testing.T, deadline func() (time.Time, string, bool)) {
 	t.Helper()
 	giveUp := time.Now().Add(30 * time.Second)
@@ -603,8 +568,6 @@ func (b *backlogWriterRig) requireEndedBy(t *testing.T, deadline func() (time.Ti
 	t.Logf("the daemon committed the stop of %s at %v; its claim %s after the stop: state %s, session %s, process %+v", b.root, leaves, b.token, held.State, held.Session, held.Locator)
 }
 
-// withhold waits for Dispatch to publish what it publishes on the move, then deletes every message
-// published to the stream since before, so that the daemon hears nothing of the move.
 func (b *backlogWriterRig) withhold(t *testing.T, notifications jetstream.Stream, before uint64) []string {
 	t.Helper()
 	ctx := t.Context()
