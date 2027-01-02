@@ -93,12 +93,15 @@ func aWriteOnABlockTheOwedVersionDroppedIsRefusedOn(t *testing.T, routes apitest
 
 func TestANewBlockOfASpecThatShrankAnswersOnceThePassRan(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewOwedSpecRig(t)
+	const (
+		blockBound            = 100
+		mostDeletesOfAnUpload = 2 * blockBound
+	)
+	rig := testserver.NewOwedSpecRigOn(t, testserver.TestServerOptions{Settle: time.Hour, DeferBlockIndexBlocks: blockBound})
 	upload := func(spec string) apitest.UploadedArtifact {
 		return apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "spec.md", spec)
 	}
-	// An upload may delete as many as 4,000 blocks itself.
-	rig.Owed = upload(strings.Repeat("- x\n", 2*apitest.ItemsOverTheBlockBound)).Version.Number
+	rig.Owed = upload(strings.Repeat("- x\n", mostDeletesOfAnUpload)).Version.Number
 	rig.Reconcile()
 	shrunk := upload(":::requirement{#r1}\nEvery write is idempotent.\n:::\n")
 	apitest.WantStatus(t, "an edit of the spec that shrank",

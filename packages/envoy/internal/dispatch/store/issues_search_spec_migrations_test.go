@@ -67,38 +67,6 @@ func writeSpecVersion(t *testing.T, ctx context.Context, db interface {
 	}
 }
 
-func TestANewSpecVersionDoesNotBuildItsIssuesSearchWords(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, latestVersion)
-	seedCoreWithADefaultAssignee(t, store)
-	key := seedIssueWithSpec(t, ctx, store, 1, "Tide tables for the equinox", "Nothing of note.\n")
-	words := func() (vector string, queued int) {
-		t.Helper()
-		if err := store.Pool.QueryRow(ctx, `
-			select search::text, (select count(*) from search_term_queue where kind = 'issue' and issue_key = $1)
-			from issues where key = $1`, key).Scan(&vector, &queued); err != nil {
-			t.Fatalf("read the issue's words: %v", err)
-		}
-		return vector, queued
-	}
-
-	vector, queued := words()
-	writeSpecVersion(t, ctx, store.Pool, key, 2, "The rhumb lines of the Tyrrhenian portolan cross at Capo Testa.", nil)
-	if after, afterQueued := words(); after != vector || afterQueued != queued {
-		t.Errorf("the version changed the issue's words from %s to %s and queued them %d times, want neither", vector, after, afterQueued-queued)
-	}
-
-	if _, err := store.Pool.Exec(ctx, `update issues set title = 'Tide tables for the solstice' where key = $1`, key); err != nil {
-		t.Fatalf("retitle the issue: %v", err)
-	}
-	for _, word := range []string{"solstice", "Tyrrhenian"} {
-		if !matchesIssue(t, ctx, store, key, word) {
-			t.Errorf("a new title did not build the issue's words from the title and its newest version: %q is not there", word)
-		}
-	}
-}
-
 func versionTriggersFunction(t *testing.T, ctx context.Context, store *Store) (definition string) {
 	t.Helper()
 	if err := store.Pool.QueryRow(ctx, `select pg_get_functiondef('artifact_versions_issues_search()'::regprocedure)`).Scan(&definition); err != nil {
@@ -636,7 +604,7 @@ func TestTheSpecTriggersDownFileFailsForAnIssueThatGoesStaleBehindIt(t *testing.
 func TestTheSpecTriggersDownFileResumesAfterARepairCommit(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	store := openMigratedTestStore(t, latestVersion)
+	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
 	seedCoreWithADefaultAssignee(t, store)
 	first := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
 	second := seedIssueWithSpec(t, ctx, store, 2, "List of lights", "The Dalmatian coast.")

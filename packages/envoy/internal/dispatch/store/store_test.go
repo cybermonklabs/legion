@@ -253,8 +253,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_one_source_owed",
 		"refs_one_source_seed_owed",
 		"refs_one_source_seed_cursor",
-		"embedding_window_membership_repair",
-		"embedding_window_membership_owed",
 		"refs_decisions_forms_owed",
 		"refs_decisions_forms_seed_owed",
 		"comment_blocks",
@@ -324,10 +322,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"event_delivery_queue_oldest",
 		"event_delivery_publications_time",
 		"event_delivery_publications_created",
-		"issues_search",
-		"comments_search",
-		"asks_search",
-		"messages_search",
 		"messages_in_reply_to",
 		"issues_parent_key",
 		"artifacts_issue_key",
@@ -441,18 +435,24 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		where schemaname = current_schema()
 	`, []string{"graph_edges", "event_delivery", "event_delivery_outstanding", "event_delivery_published"})
 
-	// Every search column is filled by its table's BEFORE trigger (0057-0061), never by application code.
+	// The one search column left is filled by its table's trigger, never by application code. issues keeps the trigger for
+	// title_lexemes.
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select event_object_table
 		from information_schema.triggers
 		where trigger_schema = current_schema() and trigger_name = event_object_table || '_search'
 		  and event_manipulation = 'INSERT'
-	`, []string{"issues", "artifact_versions", "comments", "asks", "messages"})
+	`, []string{"issues", "artifact_versions"})
 	assertDatabaseObjectsAbsent(t, ctx, store.Pool, `
 		select table_name
 		from information_schema.columns
 		where table_schema = current_schema() and column_name = 'search' and is_generated = 'ALWAYS'
-	`, []string{"issues", "artifact_versions", "comments", "asks", "messages"})
+	`, []string{"artifact_versions"})
+	assertDatabaseObjectsAbsent(t, ctx, store.Pool, `
+		select table_name
+		from information_schema.columns
+		where table_schema = current_schema() and column_name = 'search'
+	`, []string{"issues", "comments", "asks", "messages"})
 
 	// No trigger embeds a whole text: the block indexer writes the windows of a document, a comment, a
 	// message and an ask, and search upkeep queues an issue from its mark.

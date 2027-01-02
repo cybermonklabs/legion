@@ -105,8 +105,8 @@ func TestATakeoverWhileABatchIsOutstandingStoresEachResultOnce(t *testing.T) {
 func takeoverStoresEachResultOnce(t *testing.T, successorFirst bool) {
 	db := storetest.Open(t)
 	queueTestWindow(t, db, "takeover#1", "late success")
-	queueTestWindow(t, db, "takeover#2", "late failure")
-	queueTestWindow(t, db, "takeover#3", "not yet taken")
+	queueTestWindow(t, db, "takeover#2", "not yet taken")
+	queueTestWindow(t, db, "takeover#3", "late failure")
 	storetest.WitnessVectorWrites(t, db)
 	started := make(chan string, 3)
 	finish := make(chan struct{})

@@ -357,12 +357,11 @@ const (
 // (cmd/dispatch/multiprocess_test.go).
 const LockCursorStatement = lockCursorQuery
 
-// AskBodySQL is the body of the ask event e, as the ask's own search column makes it of the
-// ask's row (asks_search, migrations 0019 and 0087): the question, a space and ask_search_suffix
-// of the options and the answer, over the event's payload; null where the payload holds no
-// question. It reads any JSON value without failing. readEventsQuery reads it of each ask event
-// into event.AskBody, so the body askVersion compares and the insert writes is made in SQL alone,
-// by the function the ask's column reads.
+// AskBodySQL is the body of the ask event e, as the search items worker makes it of the ask's row:
+// the question, a space and ask_search_suffix of the options and the answer, over the event's
+// payload; null where the payload holds no question. It reads any JSON value without failing.
+// readEventsQuery reads it of each ask event into event.AskBody, so the body askVersion compares and
+// the insert writes is made in SQL alone, by the function that the worker reads.
 const AskBodySQL = `(e.payload->>'question') || ' ' || ask_search_suffix(e.payload->'options', e.payload->'answer')`
 
 const ItemVectorSQL = `search_vector('', search_text(r.body))`

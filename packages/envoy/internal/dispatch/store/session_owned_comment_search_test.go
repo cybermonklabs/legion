@@ -8,9 +8,8 @@ import (
 )
 
 // A comment with no issue and no document, a post of a direct conversation, is in no search source
-// of either build. Its insert or edit by SQL,
-// as each build's writer and the bridge write it, stores no vector and queues no search item,
-// while an issue's comment stores its vector and queues its item as before. No drain of a queue row
+// of either build. Its insert or edit by SQL, as each build's writer and the bridge write it, queues
+// no search item, while an issue's comment queues its item. No drain of a queue row
 // that names it writes its row of search_items, and a direct upsert of that row, as a base build's
 // fill sends, is dropped, so the keyword arm that reads search_items never answers it and its words
 // never enter the index's statistics.
@@ -19,7 +18,7 @@ import (
 // the direct post, whose comment source reads every comment, then stores its row, so it is the
 // trigger that keeps that build's row out. This build's own drain leaves the post out by its comment
 // source's filter (searchItemSources) as well, so it cannot show the trigger.
-func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testing.T) {
+func TestASessionOwnedCommentQueuesNoSearchItem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
@@ -47,13 +46,6 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 			`update comments set body = 'A comment on the issue about tables, edited.', edited_at = now() where id = $1`, []any{onIssue}, true},
 	} {
 		seedSearchItemsExec(t, store, row.name, row.statement, row.args...)
-		var vector bool
-		if err := store.Pool.QueryRow(ctx, `select search is not null from comments where id = $1`, row.id).Scan(&vector); err != nil {
-			t.Fatalf("%s: read the comment's vector: %v", row.name, err)
-		}
-		if vector != row.searched {
-			t.Errorf("after %s the comment holds a search vector: %v, want %v", row.name, vector, row.searched)
-		}
 		var queued int
 		if err := store.Pool.QueryRow(ctx,
 			`select count(*) from search_items_queue where kind = 'comment' and item_id = $1`, row.id).Scan(&queued); err != nil {

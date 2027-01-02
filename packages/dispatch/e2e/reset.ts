@@ -140,7 +140,6 @@ const tables = [
   "search_records",
   "embeddings",
   "embedding_window_states",
-  "embedding_window_membership_owed",
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "meaning_vectors_repeat_queue",
@@ -452,11 +451,6 @@ const kept: Readonly<Record<string, Kept>> = {
     class: "restored",
     reason:
       "the permanent record that search upkeep was activated here (search_upkeep_has_switched), which stays true after a reset: a trigger writes it once, with search_upkeep_state's activation",
-  },
-  embedding_window_membership_repair: {
-    class: "server",
-    reason:
-      "the one progress row that its migration inserts, which a server of the release before reads in each round: emptied, that server would find no row to read",
   },
   server_process_mergeable_barriers: {
     class: "server",

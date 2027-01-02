@@ -363,6 +363,13 @@ func (r *workerAloneRig) checkSearchIndexReport() {
 	})
 }
 
+func (r *workerAloneRig) checkTermStatisticsRefresh() {
+	r.waitFor("the worker's refresh of the term statistics to name the inputs that are gone", func() bool {
+		return r.p.loggedLine(logLine("dispatch: the search term statistics refresh reads and writes nothing, since an input it reads is gone",
+			"gone", "asks.search, comments.search, issues.search, messages.search"))
+	})
+}
+
 func (r *workerAloneRig) seedDisplayTrees() {
 	doc := r.seedDocument("display-tree", "Display tree document.")
 	for _, stmt := range []string{

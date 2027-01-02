@@ -36,7 +36,7 @@ func TestAnEditedMessageStartsAVersionOfItsNewBody(t *testing.T) {
 		t.Fatalf("the message.edited version is %s %s holding %q from %q, want comment %s holding %q from %q",
 			v.Kind, v.ID, v.Body, v.BodyFrom, message.id, edited, bodyFromEvent)
 	}
-	requireRowIsPostsColumn(t, database, message.id, edit)
+	requireRowHoldsPostsWords(t, database, message.id, edit)
 }
 
 func TestAnEditedThenDeletedPostEndsWithAnEmptyVersion(t *testing.T) {
@@ -63,7 +63,7 @@ func TestAnEditedThenDeletedPostEndsWithAnEmptyVersion(t *testing.T) {
 				t.Fatalf("the %s's last version is event %d's, %s %s holding %q from %q (cut %v); want the delete's (event %d), its comment's, holding the empty body from %q",
 					kind, last.EventID, last.Kind, last.ID, last.Body, last.BodyFrom, last.BodyTruncated, deleted, bodyFromEvent)
 			}
-			requireRowIsPostsColumn(t, database, post.id, deleted)
+			requireRowHoldsPostsWords(t, database, post.id, deleted)
 		})
 	}
 }
@@ -160,17 +160,17 @@ func requireWholeFromHistory(t *testing.T, database *store.Store, got decided, l
 	}
 }
 
-func requireRowIsPostsColumn(t *testing.T, database *store.Store, id string, event int64) {
+func requireRowHoldsPostsWords(t *testing.T, database *store.Store, id string, event int64) {
 	t.Helper()
 	var equal bool
 	if err := database.Pool.QueryRow(t.Context(), `
-		select v.search = c.search from search_text_versions v, public.comments c
+		select v.search = to_tsvector('english', c.body) from search_text_versions v, public.comments c
 		 where v.kind = 'comment' and v.id = $1 and v.event_id = $2 and c.id = $1::uuid
 	`, id, event).Scan(&equal); err != nil {
 		t.Fatalf("read the comment row of event %d: %v", event, err)
 	}
 	if !equal {
-		t.Fatalf("the row of event %d holds a vector other than the comment's search column", event)
+		t.Fatalf("the row of event %d holds other words than the comment's text", event)
 	}
 }
 

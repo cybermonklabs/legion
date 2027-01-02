@@ -92,3 +92,10 @@
 20270101230813_drop_event_delivery_rollout.up.sql
 20270102002800_comment_act_tables.up.sql
 20270102040756_search_write_tables_closed.up.sql
+20270102060001_issues_search_leaves_document_versions.up.sql
+20270102060002_drop_issues_search.up.sql
+20270102060003_drop_comments_search.up.sql
+20270102060004_drop_asks_search.up.sql
+20270102060005_drop_messages_search.up.sql
+20270102060006_window_repair_tables_gone.up.sql
+20270102060007_drop_search_upkeep_older_seen_at.up.sql

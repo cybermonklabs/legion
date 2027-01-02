@@ -49,14 +49,15 @@ func commentBlockRows(t *testing.T, database *store.Store, commentID string) []c
 	return blocks
 }
 
-func commentSearchVector(t *testing.T, database *store.Store, commentID string) string {
+func searchableTextOfComment(t *testing.T, database *store.Store, commentID string) string {
 	t.Helper()
-	var vector string
-	if err := database.Pool.QueryRow(context.Background(),
-		`select search::text from comments where id = $1`, commentID).Scan(&vector); err != nil {
-		t.Fatalf("read the search vector of %s: %v", commentID, err)
+	apitest.DrainSearchItems(t, t.Context(), database)
+	var text string
+	if err := database.Pool.QueryRow(t.Context(),
+		`select text || search::text from search_items where kind = 'comment' and id = $1`, commentID).Scan(&text); err != nil {
+		t.Fatalf("read the search item of %s: %v", commentID, err)
 	}
-	return vector
+	return text
 }
 
 func TestDeleteCommentClearsEveryCopyOfItsBody(t *testing.T) {
@@ -70,8 +71,8 @@ func TestDeleteCommentClearsEveryCopyOfItsBody(t *testing.T) {
 	if blocks := commentBlockRows(t, database, comment.ID); len(blocks) != 2 {
 		t.Fatalf("the comment indexed %d blocks, want the body's two", len(blocks))
 	}
-	if vector := commentSearchVector(t, database, comment.ID); vector == "" {
-		t.Fatalf("the comment's search vector is empty before the delete")
+	if text := searchableTextOfComment(t, database, comment.ID); text == "" {
+		t.Fatalf("the comment's search item is empty before the delete")
 	}
 	apitest.WindowOwedItems(t, database)
 	if windows := apitest.PostEmbeddingWindows(t, database, "comment/"+comment.ID); windows == 0 {
@@ -87,8 +88,8 @@ func TestDeleteCommentClearsEveryCopyOfItsBody(t *testing.T) {
 	if stored.Body != "" || stored.DeletedAt == nil || stored.DeletedBy == nil {
 		t.Fatalf("the comment reads back as %#v, want an empty body with the mark", stored)
 	}
-	if vector := commentSearchVector(t, database, comment.ID); vector != "" {
-		t.Fatalf("the search vector after the delete = %q, want the empty vector the cleared body makes", vector)
+	if text := searchableTextOfComment(t, database, comment.ID); text != "" {
+		t.Fatalf("the search item after the delete holds %q, want no text and no words", text)
 	}
 	for index, block := range commentBlockRows(t, database, comment.ID) {
 		if block.current {

@@ -35,7 +35,7 @@ func openStatusCommentStore(t *testing.T) *Store {
 func TestTheStatusCommentFunctionGivesTheRowsItsPolicyAdmits(t *testing.T) {
 	t.Parallel()
 	database := openStatusCommentStore(t)
-	comments := textSearchTables[1]
+	comments := protectedComments
 	for _, reader := range []struct {
 		name   string
 		viewer Viewer
@@ -100,7 +100,7 @@ func TestTheStatusCommentFunctionReadsItsPartialIndexAlone(t *testing.T) {
 	t.Parallel()
 	database := openStatusCommentStore(t)
 	const others, few, index = 2000, 10, "comments_generated_status"
-	comments := textSearchTables[1]
+	comments := protectedComments
 	comments.write(t, database, "other", "routine survey notes", "project_key = 'SEEDA'", []string{}, others)
 	changeRow(t, database, "analyze public.comments")
 	const statement = "select * from " + statusCommentRows

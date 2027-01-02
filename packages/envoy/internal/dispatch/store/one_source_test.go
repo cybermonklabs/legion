@@ -35,12 +35,12 @@ type columnsOfTable struct {
 func statedColumns() map[string]columnsOfTable {
 	return map[string]columnsOfTable{
 		"asks": {columns: map[string]string{
-			columnOnlyHere:  "id issue_key question options multiple urgency edited_at kind approval block_id search handed_back_reply_id written_version asked_of asked_of_by asked_of_at turn node_kind node_address",
+			columnOnlyHere:  "id issue_key question options multiple urgency edited_at kind approval block_id handed_back_reply_id written_version asked_of asked_of_by asked_of_at turn node_kind node_address",
 			columnLater:     "author created_at artifact_id block_artifact_id anchor state answer resolution",
 			columnRowAccess: "project_key",
 		}},
 		"comments": {columns: map[string]string{
-			columnOnlyHere: "id issue_key body reply_to resolved suggestion ask_id search resolved_by resolved_at edited_at turn written_version replies_to_block answers node_kind node_address deleted_at deleted_by replies_to_quote replies_to_occurrence " +
+			columnOnlyHere: "id issue_key body reply_to resolved suggestion ask_id resolved_by resolved_at edited_at turn written_version replies_to_block answers node_kind node_address deleted_at deleted_by replies_to_quote replies_to_occurrence " +
 				"direct_session_id broadcast_id broadcast_position moved answer_target note",
 			columnLater: "author created_at artifact_id anchor",
 			columnRowAccess: "project_key owner parties target_project_keys target_owner_required target_parties copied_project_keys copied_owner_required copied_parties " +

@@ -527,7 +527,7 @@ drop function write_comment_of_message(), write_comment_history_of_message(), wr
   name_question_comment_of_message(), name_recipient_of_older_reply(), comment_message_delete(uuid, timestamptz, jsonb),
   message_comment_delete(uuid, timestamptz, jsonb), message_comments_make(uuid[]), message_thread_session(uuid),
   message_thread_head(uuid), message_bridge_enter();
-drop function dispatch_direct_message_keys(text), dispatch_message_search_keys(tsquery, text, integer);
+drop function dispatch_direct_message_keys(text);
 drop function if exists backlink_mark_message_block_refs();
 drop function if exists backlink_mark_message_blocks();
 drop function if exists refs_decisions_forms_owe_inserted_message_block_refs();

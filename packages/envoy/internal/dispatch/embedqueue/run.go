@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -204,14 +206,17 @@ func scanPass(ctx context.Context, deps Deps) time.Time {
 func scan(ctx context.Context, deps Deps) error {
 	type outcome struct {
 		rows               []pendingRow
+		failed             int
 		blocked, throttled bool
 		err                error
 	}
 	results := make(chan outcome, 2)
+	deps.writing = new(sync.Mutex)
 	inFlight := make(map[pendingKey]struct{})
+	unstored := make(map[pendingKey]time.Time)
 	running, consecutiveThrottles := 0, 0
 	var next time.Time
-	var stop, exhausted bool
+	var stop, exhausted, forOthers bool
 	var firstErr error
 	c := deps.clock()
 	throttledBackoff := batchBackoff(rand.Int64N)
@@ -219,10 +224,25 @@ func scan(ctx context.Context, deps Deps) error {
 	after := scanStart
 	for !stop || running != 0 {
 		if !stop && !exhausted && running < cap(results) && !c.Now().Before(next) {
-			batch, err := nextBatch(ctx, deps, inFlight, after)
-			if batch.scanned == limit {
-				after = batch.last
+			for key, until := range unstored {
+				if !c.Now().Before(until) {
+					delete(unstored, key)
+					delete(inFlight, key)
+				}
 			}
+			var batch dueBatch
+			var err error
+			if forOthers {
+				batch, err = nextForOthers(ctx, deps, slices.Collect(maps.Keys(inFlight)))
+			}
+			inOrder := err == nil && len(batch.rows) == 0 && batch.settled == 0
+			if inOrder {
+				batch, err = nextBatch(ctx, deps, inFlight, after)
+				if batch.scanned == limit {
+					after = batch.last
+				}
+			}
+			forOthers = !forOthers
 			if rows := batch.rows; err != nil {
 				firstErr, stop = err, true
 			} else if len(rows) != 0 {
@@ -236,10 +256,10 @@ func scan(ctx context.Context, deps Deps) error {
 				}
 				running++
 				next = c.Now().Add(batchPause)
-				exhausted = batch.scanned < limit
+				exhausted = inOrder && batch.scanned < limit
 				go func() {
-					_, _, blocked, throttled, err := processRows(batchCtx, deps, rows)
-					results <- outcome{rows, blocked, throttled, err}
+					_, failed, blocked, throttled, err := processRows(batchCtx, deps, rows)
+					results <- outcome{rows, failed, blocked, throttled, err}
 				}()
 				continue
 			} else if batch.settled == 0 && batch.scanned < limit {
@@ -266,7 +286,11 @@ func scan(ctx context.Context, deps Deps) error {
 		case result := <-results:
 			running--
 			for _, row := range result.rows {
-				delete(inFlight, row.key())
+				if result.failed == 0 {
+					delete(inFlight, row.key())
+				} else {
+					unstored[row.key()] = c.Now().Add(retryInterval)
+				}
 			}
 			if result.err != nil || result.blocked {
 				if firstErr == nil {

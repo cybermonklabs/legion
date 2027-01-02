@@ -156,7 +156,6 @@ func asksShadow(cut string) string {
 		` + jsonValue(`s.payload->'approval'`) + ` as approval,
 		s.payload->>'block_id' as block_id,
 		coalesce((s.payload->'block_artifact'->>'id')::uuid, a.block_artifact_id) as block_artifact_id,
-		public.search_vector('', public.search_text(` + question + ` || ' ' || public.ask_search_suffix(` + options + `, ` + answer + `))) as search,
 		case when a.kind = 'approval' then (
 			select (r.payload->>'id')::uuid
 			from (

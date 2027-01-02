@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/clock"
@@ -46,6 +47,7 @@ type Deps struct {
 	unrecorded     *unrecordedFailures
 	enqueued       chan struct{}
 	pace           *embed.RateLimitedEmbedder
+	writing        *sync.Mutex
 	depsHooks
 }
 
@@ -112,6 +114,14 @@ func (d Deps) embedderProven() bool {
 	}
 }
 
+func (d Deps) writeAlone() (done func()) {
+	if d.writing == nil {
+		return func() {}
+	}
+	d.writing.Lock()
+	return d.writing.Unlock
+}
+
 func (d Deps) signalEnqueued() {
 	if d.enqueued == nil {
 		return
@@ -164,8 +174,33 @@ func nextBatch(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{},
 		return batch, err
 	}
 	batch.scanned = len(batch.rows)
+	defer deps.writeAlone()()
 	if batch.rows, err = withoutHeldOwners(ctx, deps, batch.rows); err != nil {
 		return batch, err
+	}
+	batch.rows, batch.settled, err = settleStored(ctx, deps, recordKeptFailures(ctx, deps, batch.rows))
+	return batch, err
+}
+
+func nextForOthers(ctx context.Context, deps Deps, passed []pendingKey) (batch dueBatch, err error) {
+	defer deps.writeAlone()()
+	limit := deps.Embedder.Limits().MaxBatchTexts
+	for _, read := range []string{longestWaiting, newestDocuments} {
+		for looked, more := 0, true; more && looked < othersReach && len(batch.rows) < limit; {
+			rows, err := readForOthers(ctx, deps, read, limit, passed)
+			if err != nil {
+				return batch, err
+			}
+			free, err := withoutHeldOwners(ctx, deps, rows)
+			if err != nil {
+				return batch, err
+			}
+			batch.rows = append(batch.rows, free[:min(len(free), limit-len(batch.rows))]...)
+			for _, row := range rows {
+				passed = append(passed, row.key())
+			}
+			looked, more = looked+len(rows), len(rows) == limit
+		}
 	}
 	batch.rows, batch.settled, err = settleStored(ctx, deps, recordKeptFailures(ctx, deps, batch.rows))
 	return batch, err
@@ -183,13 +218,16 @@ func processRows(ctx context.Context, deps Deps, rows []pendingRow) (succeeded, 
 				texts = append(texts, row)
 			}
 		}
+		done := deps.writeAlone()
 		settled, _, err = storeQueued(ctx, deps, blanks, nil, false)
+		done()
 		if err != nil {
 			return 0, 0, false, false, err
 		}
 		rows = texts
 	}
 	result := embedRows(ctx, deps, rows)
+	defer deps.writeAlone()()
 	if len(result.permanent) > 0 {
 		_, blocked = retryRows(ctx, deps, result.permanent, true)
 	}
@@ -345,14 +383,25 @@ type scanCursor struct {
 
 var scanStart = scanCursor{due: pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}}
 
+func pendingRows(from, rest string) string {
+	return `select q.next_attempt_at, q.kind, q.id, case when s.stored then '' else left(q.text_snapshot, ` + strconv.Itoa(embed.MaxInputRunes) + `) end,
+		q.content_hash, q.attempt_count, q.confirmed_failures, q.pending_since, ` + nothingToEmbed("q.text_snapshot") + `, s.stored
+		from ` + from + ` q left join embeddings e on e.kind = q.kind and e.id = q.id
+			cross join lateral (select coalesce(` + vectorHoldsQueuedText("$2") + `, false) as stored) s
+		` + rest
+}
+
+func scanPendingRow(rows pgx.CollectableRow) (row pendingRow, due pgtype.Timestamptz, err error) {
+	err = rows.Scan(&due, &row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &row.pendingSince, &row.nothing, &row.stored)
+	return row, due, err
+}
+
+var longestDue = pendingRows("embedding_queue", `where not q.dead and q.next_attempt_at <= now() and (q.next_attempt_at, q.kind, q.id) > ($3, $4, $5)
+		order by q.next_attempt_at, q.kind, q.id limit $1`)
+
 func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{}, after scanCursor) ([]pendingRow, scanCursor, error) {
 	limit := deps.Embedder.Limits().MaxBatchTexts
-	rows, err := deps.Store.Pool.Query(ctx, `select q.next_attempt_at, q.kind, q.id, case when s.stored then '' else left(q.text_snapshot, `+strconv.Itoa(embed.MaxInputRunes)+`) end,
-		q.content_hash, q.attempt_count, q.confirmed_failures, q.pending_since, `+nothingToEmbed("q.text_snapshot")+`, s.stored
-		from embedding_queue q left join embeddings e on e.kind = q.kind and e.id = q.id
-			cross join lateral (select coalesce(`+vectorHoldsQueuedText("$2")+`, false) as stored) s
-		where not q.dead and q.next_attempt_at <= now() and (q.next_attempt_at, q.kind, q.id) > ($3, $4, $5)
-		order by q.next_attempt_at, q.kind, q.id limit $1`, limit+len(inFlight), deps.Embedder.Identity(), after.due, after.kind, after.id)
+	rows, err := deps.Store.Pool.Query(ctx, longestDue, limit+len(inFlight), deps.Embedder.Identity(), after.due, after.kind, after.id)
 	if err != nil {
 		return nil, after, fmt.Errorf("read due embeddings: %w", err)
 	}
@@ -360,16 +409,49 @@ func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{
 	var pending []pendingRow
 	last := after
 	for len(pending) < limit && rows.Next() {
-		var row pendingRow
-		if err := rows.Scan(&last.due, &row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &row.pendingSince, &row.nothing, &row.stored); err != nil {
+		row, due, err := scanPendingRow(rows)
+		if err != nil {
 			return nil, after, err
 		}
-		last.kind, last.id = row.kind, row.id
+		last = scanCursor{due: due, kind: row.kind, id: row.id}
 		if _, busy := inFlight[row.key()]; !busy {
 			pending = append(pending, row)
 		}
 	}
 	return pending, last, rows.Err()
+}
+
+const othersReach = 1000
+
+const notPassed = `(q.kind, q.id, q.content_hash) not in (select * from unnest($3::text[], $4::text[], $5::text[]))`
+
+var longestWaiting = pendingRows(`(
+			select q.* from unnest(array['comment_block', 'ask_part', 'message_block', '`+issueKind+`']) k(kind) cross join lateral (
+				select * from embedding_queue where kind = k.kind and not dead and `+somethingToEmbed("text_snapshot")+`
+				order by pending_since limit `+strconv.Itoa(othersReach)+`) q
+			where q.next_attempt_at <= now() and `+notPassed+`
+			order by q.pending_since limit $1)`, `order by q.pending_since`)
+
+var newestDocuments = pendingRows(`(
+			select q.* from (
+				select * from embedding_queue where not dead and next_attempt_at <= now()
+				order by next_attempt_at desc, kind desc, id desc limit $1 + cardinality($3::text[])) q
+			where q.kind = 'document_block' and `+notPassed+`
+			order by q.next_attempt_at desc, q.kind desc, q.id desc limit $1)`, `order by q.next_attempt_at desc, q.kind desc, q.id desc`)
+
+func readForOthers(ctx context.Context, deps Deps, read string, limit int, passed []pendingKey) ([]pendingRow, error) {
+	kinds, ids, hashes := make([]string, len(passed)), make([]string, len(passed)), make([]string, len(passed))
+	for i, key := range passed {
+		kinds[i], ids[i], hashes[i] = key.kind, key.id, key.hash
+	}
+	rows, err := deps.Store.Pool.Query(ctx, read, limit, deps.Embedder.Identity(), kinds, ids, hashes)
+	if err != nil {
+		return nil, fmt.Errorf("read due embeddings for the others' turn: %w", err)
+	}
+	return pgx.CollectRows(rows, func(rows pgx.CollectableRow) (pendingRow, error) {
+		row, _, err := scanPendingRow(rows)
+		return row, err
+	})
 }
 
 func withoutHeldOwners(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingRow, error) {
@@ -428,7 +510,9 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 	}
 	for start := 0; start < len(valid); start += commitChunkRows {
 		end := min(start+commitChunkRows, len(valid))
+		done := deps.writeAlone()
 		n, _, err := storeQueued(ctx, deps, valid[start:end], literals[start:end], false)
+		done()
 		succeeded += n
 		if err != nil {
 			return succeeded, permanent, err

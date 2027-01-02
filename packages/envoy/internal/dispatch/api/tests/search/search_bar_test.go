@@ -99,7 +99,7 @@ func TestSearchListsAnIssueItsKeyAndItsWordsBothMatchOnce(t *testing.T) {
 
 	var matchesItsOwnKey bool
 	if err := database.Pool.QueryRow(ctx,
-		`select search @@ websearch_to_tsquery('english', $2) from issues where key = $1`,
+		`select `+apitest.IssueSearchVector+` @@ websearch_to_tsquery('english', $2) from issues i where i.key = $1`,
 		named, named).Scan(&matchesItsOwnKey); err != nil {
 		t.Fatalf("read whether %s's vector matches its own key: %v", named, err)
 	}
@@ -148,7 +148,7 @@ func TestSearchAnswersTheIssueAKeyNamesWhenItsWordsMatchNothing(t *testing.T) {
 	const spaced = "SRCH 1042"
 	var matchesTheWords bool
 	if err := database.Pool.QueryRow(ctx,
-		`select search @@ websearch_to_tsquery('english', $2) from issues where key = $1`,
+		`select `+apitest.IssueSearchVector+` @@ websearch_to_tsquery('english', $2) from issues i where i.key = $1`,
 		named, spaced).Scan(&matchesTheWords); err != nil {
 		t.Fatalf("read whether %s's vector matches %q: %v", named, spaced, err)
 	}
