@@ -8,7 +8,6 @@ import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret } from "./paste";
 import {
   before,
-  beforeBravo,
   blocks,
   charactersOf,
   insertText,
@@ -42,7 +41,7 @@ const PLACES: Place[] = [
   {
     caret: (doc) => before(doc, "Bravo"),
     name: "at the start of a list item",
-    saved: (words) => `* ${beforeBravo(words)}\n`,
+    saved: (words) => `* ${words}Bravo\n`,
     seed: "- Bravo",
   },
   insideAParagraph,

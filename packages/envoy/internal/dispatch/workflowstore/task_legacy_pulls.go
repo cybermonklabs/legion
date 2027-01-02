@@ -149,7 +149,7 @@ func (w *TaskWorkflow) ReadLegacyMergedPulls(ctx context.Context, q store.Querye
 		}
 		var pull TaskPullHead
 		if identity.RepositoryID > 0 && identity.PullID > 0 {
-			pull, err = readIdentifiedTaskPullHead(ctx, q, identity, false)
+			pull, err = readIdentifiedTaskPullHead(ctx, q, identity)
 		} else {
 			pull, err = ReadTaskPullHead(ctx, q, p.Repository, p.PullRequest)
 		}

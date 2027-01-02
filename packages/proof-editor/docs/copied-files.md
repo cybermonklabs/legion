@@ -105,9 +105,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 31. `src/lib.ts` imports `linkSchema` from `@milkdown/preset-commonmark` and uses it right before `commonmark`, with a comment saying why, and `src/lib-headless.ts` gets the same `link`-first mark order through `createProofSchema` (`./proof-schema.ts`), so `link` is the schemas' first mark and a link whose words hold a mark is drawn as one anchor that holds them.
 
-32. `src/lib.ts` and `src/lib-headless.ts` take their markdown writer's settings whole from `markdownWriterSettings` of `./markdown-writer`, legion's own, in place of handlers of their own: `src/lib.ts` in `remarkStringifyOptionsCtx`, where it replaces Milkdown's, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
-    Its `root` handler leaves out the empty texts Milkdown's serializer makes (`./without-empty-texts`), so a link that opens a marked run is written back as the same words.
-    Its `paragraph` and `heading` handlers write their words as Milkdown's `text`, `strong` and `emphasis` handlers write them, and with the escapes of mdast-util-to-markdown's own where the engines read that first spelling otherwise (`./engine-reader`).
+32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
 
 33. The order of each file's `import` and `export … from` declarations, of the names each one lists, and the blank lines between them, as Biome's assist (`organizeImports`) sets it.
 
@@ -239,7 +237,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     It also writes a spread first sub-item that stands right after a paragraph of words and holds an empty paragraph and then a block other than a paragraph or a list, and that is not a task, without that paragraph, so the block's first line goes on the sub-item's marker line, as the Go renderer writes it.
     Otherwise remark would write the empty paragraph as nothing, which leaves the marker alone on its line, and put a blank line after it.
     CommonMark lets an item begin with at most one blank line, and the bare marker's line is that one, so the blank line after it ends the item at its marker and the block reads back outside it.
-    The markdown writer that both files share (32) takes that module's `nonInterruptingSublistJoin` as a `join` rule beside its `handlers`.
+    Both files also give their markdown writer that module's `nonInterruptingSublistJoin` as a `join` rule beside its `handlers`: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
     It writes one blank line after a list item's paragraph that holds text, when the block right after that paragraph is a list that cannot interrupt it: an ordered list starting at a number other than 1, or a list whose first item still opens with an empty paragraph followed by nothing, by a list, or, in an item that is not a task, by any block but a paragraph (an item that `sublistOnMarkerLineSchema` writes on its marker's line reaches remark without that paragraph).
     The block before the list must be that paragraph itself, not a list or a quote that ends in one, which the Go renderer's `blockEndsInParagraph` also takes.
     The blank line makes the sublist read back as a list and not as more of the paragraph.
@@ -260,7 +258,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 73. `src/dispatch-action-bar.ts` offers Define beside Comment, Suggest and Ask where the host passes `onDefine`, on every access and only for a selection that holds text: it writes no mark, calls `onDefine` through `ActionBarController.act` and keeps the bar hidden over that selection until it changes, while on a view only read its `mousedown` listener on the editable takes a press inside that selection as a press on words (`pressOnDefinedWords` from `./define-press`); `positionBar` keeps the bar inside the editor's own column where it fits there; and its exported `defineSelection`, which `src/lib.ts` exposes on the handle beside its `onDefine` option, reads the page's selection first (`selectionToDefine` from `./define-press`) and takes the same path, with `tests/define-selection.test.ts` holding both.
 
-74. The markdown writer that `src/lib.ts` and `src/lib-headless.ts` share (32) takes `hardBreakHandlers` from `./hard-break-before-html`, legion's own, as its `break` and `html` handlers and behind its `root` handler.
+74. `src/lib.ts` and `src/lib-headless.ts` import `hardBreakHandlers` from `./hard-break-before-html` and spread it in their markdown writer's `handlers`, as its `root`, `break` and `html` handlers, beside `proofMark` and `dispatchMark`, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
     In a paragraph outside a table cell, and in a heading of level 1 or 2, which remark writes setext, its lines as a paragraph's, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
     In a heading of level 3 to 6 and in a table cell, where the default writes a hard break as a space, both handlers write a break before inline HTML, and the HTML, as the defaults do.
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it.
@@ -298,7 +296,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     Right after `liveTableCellSchemas` it installs that module's `noneInHeaderCells`, with a comment saying why: a header cell over a body cell a change makes or replaces stores `"none"` too, so an editor of an earlier release, which reads a cell with no alignment as `"left"`, reads the column as this one does.
 
 81. Text under a mark span takes the Markdown writer's own escapes, through legion's own `./proof-mark-writer`.
-    The markdown writer that `src/lib.ts` and `src/lib-headless.ts` share (32) takes `proofMarkHandler` from `./proof-mark-writer` in place of the fork's `proof-sdk-upstream/src/formats/remark-proof-marks`.
+    `src/lib.ts` and `src/lib-headless.ts` import `proofMarkHandler` from `./proof-mark-writer` in place of the fork's `proof-sdk-upstream/src/formats/remark-proof-marks`, with a comment naming `./proof-mark-writer.ts` above each writer's `proofMark` and `dispatchMark` handlers.
     `src/dispatch-marks.ts` imports `writeSpanMark` and `spanMarkPeek` from `./proof-mark-writer` and the `State` and `Info` types from `mdast-util-to-markdown`; its `dispatchMarkHandler`'s doc comment names `./proof-mark-writer` as the module of the `proofMarkHandler` registered beside it, and the handler names its `state` and `info` parameters with those types, writes an ask through `writeSpanMark` when the writer passes them, with a comment naming `./proof-mark-writer.ts`, and takes `spanMarkPeek` as its `peek`.
     Called without the writer's state, it answers `renderDispatchMarkNode` as before, so the inline renderer's call of the fork's `proofMarkHandler`, which passes no state, still works.
     `src/dispatch-marks.ts` drops the fork's comment above that call, the inline renderer's `proofMark` case, which said a Proof mark inside an ask is written through the fork's `proofMarkHandler`, and that an ask inside a Proof mark loses its span for want of an edit of the fork's own renderer.
@@ -321,10 +319,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 83. `src/lib.ts` takes `scrollerLabels` (`ScrollerLabels`, re-exported from `./scroller-names`), passes it to `mermaidCodeBlockPlugin`, and installs `scrollerNamesPlugin(opts.scrollerLabels)` so overflowing Mermaid previews, code blocks and tables carry the host's accessible names.
 
-84. The markdown writer that `src/lib.ts` and `src/lib-headless.ts` share (32) takes `autolinkHandlers` from `./autolink-address`, legion's own, as its `link` handler.
+84. `src/lib.ts` and `src/lib-headless.ts` import `autolinkHandlers` from `./autolink-address`, legion's own, and spread it in their markdown writer's `handlers` right after `hardBreakHandlers` (74), as its `link` handler, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
     A link that mdast-util-to-markdown's own handler writes as an autolink is written `<`, its address and `>`, with no backslash escape, since neither reader reads one inside `<…>`.
     In a table cell, one whose address holds `|` is written in upstream's bracketed form, where the pipe is escaped, as the Go renderer writes it.
-    Upstream's handler writes every link and decides which are autolinks; the writer's own `text` handler writes the text of every other link.
+    Upstream's handler writes every link and decides which are autolinks; each writer's own `text` handler writes the text of every other link.
 
 85. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
 

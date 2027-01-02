@@ -20,20 +20,10 @@ export interface Place {
   seed: string;
 }
 
-const SAVED_BEFORE_BRAVO: Readonly<Record<string, string>> = {
-  "**Zed**": "**Zed**&#x42;ravo",
-  "*Zed*": "*Zed*&#x42;ravo",
-  _Zed_: "*Zed*&#x42;ravo",
-};
-
-export function beforeBravo(words: string): string {
-  return SAVED_BEFORE_BRAVO[words] ?? `${words}Bravo`;
-}
-
 export const insideAParagraph: Place = {
   caret: (doc) => before(doc, "Bravo"),
   name: "inside a paragraph",
-  saved: (words) => `Alpha ${beforeBravo(words)}\n`,
+  saved: (words) => `Alpha ${words}Bravo\n`,
   seed: "Alpha Bravo",
 };
 

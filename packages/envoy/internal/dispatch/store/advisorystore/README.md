@@ -105,7 +105,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `agent-artifacts`
 - `repository-default-branch`
 - `pull-request-link-read`
-- `pull-request-head-identity`
 - `owner-lock/artifact`
 - `owner-lock/issue`
 - `owner-lock/project`

@@ -320,22 +320,6 @@ func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
 	return t
 }
 
-// LockPullRequestHeadIdentities locks each immutable repository and pull ID pair in key order.
-func LockPullRequestHeadIdentities(repositoryIDs, pullIDs []int64) Take {
-	args := PullRequestHeadIdentityArgs(repositoryIDs, pullIDs)
-	t := take(&PullRequestHeadIdentity, Exclusive, Transaction, "", args)
-	t.keys = args
-	return t
-}
-
-func PullRequestHeadIdentityArgs(repositoryIDs, pullIDs []int64) []string {
-	args := make([]string, 0, len(repositoryIDs))
-	for i, repositoryID := range repositoryIDs {
-		args = append(args, strconv.FormatInt(repositoryID, 10)+":"+strconv.FormatInt(pullIDs[i], 10))
-	}
-	return distinctKeys(args)
-}
-
 // LockMergeWindowPostBudget takes the lock of installation's rolling post budget.
 func LockMergeWindowPostBudget(installation string) Take {
 	return take(&MergeWindowPostBudget, Exclusive, Transaction, installation, MergeWindowPostBudgetNamespace, installation)

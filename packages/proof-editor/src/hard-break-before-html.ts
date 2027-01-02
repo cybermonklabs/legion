@@ -1,7 +1,9 @@
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
-import { engineReader } from "./engine-reader.js";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 import { TYPED_OPENING } from "./paragraph-lines.js";
+import { applyParseRemarkPlugins } from "./remark-plugins.js";
 
 type Parent = NonNullable<Parameters<Handle>[1]>;
 type Phrasing = Parent["children"][number];
@@ -9,7 +11,7 @@ type Break = Parameters<typeof defaultHandlers.break>[0];
 type Html = Parameters<typeof defaultHandlers.html>[0];
 type Root = Parameters<typeof defaultHandlers.root>[0];
 
-const PAST_ANY_BLOCK = "    ";
+export const PAST_ANY_BLOCK = "    ";
 
 const UNNAMED_BLOCK_START = /^<(?:!--|\?|![A-Za-z]|!\[CDATA\[)/;
 const RAW_BLOCK_START = new RegExp(`^<(?:${htmlRawNames.join("|")})(?:[\\t\\n\\r >]|$)`, "i");
@@ -39,7 +41,11 @@ function interruptsParagraph(html: string, alone: boolean): boolean {
   );
 }
 
-function indexIn(parent: Parent, node: Break | Html, state: State): number {
+export function opensHtmlBlock(html: string): boolean {
+  return interruptsParagraph(html, true);
+}
+
+export function indexIn(parent: Parent, node: unknown, state: State): number {
   const index = state.indexStack[state.indexStack.length - 1] ?? -1;
   return parent.children[index] === node
     ? index
@@ -105,6 +111,10 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
 
 const breakLineHtml = new WeakMap<State, ReadonlySet<TreeNode>>();
 
+export function startsOnBreakLine(html: Html, state: State): boolean {
+  return breakLineHtml.get(state)?.has(html) === true;
+}
+
 function rootHandler(node: Root, parent: Parent | undefined, state: State, info: Info): string {
   breakLineHtml.set(state, htmlOnBreakLines(node));
   return defaultHandlers.root(node, parent, state, info);
@@ -154,11 +164,17 @@ function lineBefore(
   return undefined;
 }
 
-function goReadsAsDirective(line: string): boolean {
+export function goReadsAsDirective(line: string): boolean {
   const read = line.trimStart();
   if (read.startsWith(":::")) return read !== ":::" && !TYPED_OPENING.test(read);
   return /^::[A-Za-z0-9_-]/.test(read) || (/^:[A-Za-z0-9_-]/.test(read) && read.includes("{"));
 }
+
+export const engineReader = applyParseRemarkPlugins(unified().use(remarkParse), {
+  rawHtml: "refuse",
+  softBreaks: "space",
+  typedBlocks: { mode: "none" },
+});
 
 function engineKeepsLine(above: string, line: string): boolean {
   const [paragraph, ...rest] = engineReader.parse(`|\n${above}\n${line}`).children;

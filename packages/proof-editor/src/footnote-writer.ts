@@ -1,4 +1,6 @@
 import type { Handle, Info, State } from "mdast-util-to-markdown";
+import { indexIn } from "./hard-break-before-html.js";
+import { noteCheckbox, startsLine } from "./written-lines.js";
 
 type Parent = NonNullable<Parameters<Handle>[1]>;
 type Definition = Extract<Parent["children"][number], { type: "footnoteDefinition" }>;
@@ -27,11 +29,18 @@ export function noteFootnoteReferences(root: Parent, state: State): void {
       const key = referringKey(state.associationId(node));
       referred.set(key, inCell || referred.get(key) === true);
     } else if ("children" in node) {
+      noteCheckbox(node);
       for (const child of node.children) visit(child, inCell || node.type === "tableCell");
     }
   };
   visit(root, false);
   referredInCell.set(state, referred);
+}
+
+function opensEscape(text: string, at: number): boolean {
+  let slashes = 0;
+  while (text[at - 1 - slashes] === "\\") slashes++;
+  return slashes % 2 === 1;
 }
 
 function writtenName(node: Definition | Reference, state: State): string {
@@ -47,18 +56,13 @@ function writtenName(node: Definition | Reference, state: State): string {
       state.associationId({ identifier: code }) === code ? code : `\\${code}`
     );
   }
-  if (inCell) written = written.replaceAll("|", "\\|");
+  if (inCell) {
+    written = written.replace(/\|/g, (bar, at: number) => (opensEscape(written, at) ? bar : "\\|"));
+  }
   return written.replace(
-    /(\\*)([\t\n\r ])/g,
-    (_, slashes: string, blank: string) =>
-      `${slashes}${slashes.length % 2 === 1 ? "\\" : ""}&#${blank.charCodeAt(0)};`
+    /[\t\n\r ]/g,
+    (blank, at: number) => `${opensEscape(written, at) ? "\\" : ""}&#${blank.charCodeAt(0)};`
   );
-}
-
-function endsInOpenParagraph(block: Written | undefined): boolean {
-  if (block === undefined || !("children" in block)) return false;
-  if (block.type === "paragraph") return block.children.length > 0;
-  return CONTAINERS.has(block.type) && endsInOpenParagraph(block.children.at(-1));
 }
 
 function withFirstItemOpened<Block extends Written>(block: Block): Block {
@@ -79,16 +83,29 @@ function withFirstItemOpened<Block extends Written>(block: Block): Block {
   return { ...block, children };
 }
 
-function interruptsParagraph(node: Definition, parent: Parent | undefined): boolean {
+function interruptsParagraph(node: Definition, parent: Parent | undefined, state: State): boolean {
   if (parent?.type !== "listItem" || parent.spread) return false;
-  return endsInOpenParagraph(parent.children[parent.children.indexOf(node) - 1]);
+  const before = parent.children[indexIn(parent, node, state) - 1];
+  return before?.type === "paragraph" && Boolean(before.children?.length);
+}
+
+function writesBlankLine({ children }: Definition): boolean {
+  return Boolean(
+    children?.some((child, index) =>
+      child.type === "footnoteDefinition"
+        ? writesBlankLine(child)
+        : child.type !== "list" && index < children.length - 1
+    )
+  );
 }
 
 function spacesItemByItself(node: Definition, parent: Parent | undefined): boolean {
-  if (parent?.type !== "listItem" || !parent.spread || parent.children.length > 1) return false;
-  return node.children
-    .slice(0, -1)
-    .every(({ type }) => type === "list" || type === "footnoteDefinition");
+  return (
+    parent?.type === "listItem" &&
+    parent.spread === true &&
+    parent.children.length === 1 &&
+    !writesBlankLine(node)
+  );
 }
 
 function definitionHandler(
@@ -104,7 +121,7 @@ function definitionHandler(
     written += tracker.move(spacesItemByItself(node, parent) ? `\n${INDENT}` : " ");
     tracker.shift(INDENT.length);
     const body = state.containerFlow(
-      interruptsParagraph(node, parent) ? withFirstItemOpened(node) : node,
+      interruptsParagraph(node, parent, state) ? withFirstItemOpened(node) : node,
       tracker.current()
     );
     written += tracker.move(
@@ -117,8 +134,14 @@ function definitionHandler(
   return written;
 }
 
-function referenceHandler(node: Reference, _parent: Parent | undefined, state: State): string {
-  return `${OPENING}${writtenName(node, state)}]`;
+function referenceHandler(
+  node: Reference,
+  _parent: Parent | undefined,
+  state: State,
+  info: Info
+): string {
+  const readsAsDefinition = startsLine(node, info) && info.after === ":";
+  return `${OPENING}${writtenName(node, state)}]${readsAsDefinition ? "\\" : ""}`;
 }
 referenceHandler.peek = () => "[";
 

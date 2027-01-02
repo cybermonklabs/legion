@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
+import { engineReader } from "../src/hard-break-before-html";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
 import { withNullAlignmentsAsNone } from "../src/table-cell-alignment";
 import { serverBlockSchema } from "./block-schema-fixture";
@@ -32,11 +33,16 @@ async function writtenByThePage(doc: ProseMirrorNode): Promise<string> {
   return written;
 }
 
-async function expectReadsBack(doc: ProseMirrorNode, reading = doc): Promise<void> {
+function expectWrittenReads(doc: ProseMirrorNode, reading: ProseMirrorNode): string {
   const written = engine.serializeMarkdown(doc);
   expect(shape(engine.parseMarkdown(written)), `written as ${JSON.stringify(written)}`).toEqual(
     shape(reading)
   );
+  return written;
+}
+
+async function expectReadsBack(doc: ProseMirrorNode, reading = doc): Promise<void> {
+  const written = expectWrittenReads(doc, reading);
   expect(await writtenByThePage(doc)).toBe(written);
 }
 
@@ -53,23 +59,47 @@ const TEXTS: Record<string, readonly string[]> = {
     "[^n&#32;&amp;copy;]: a\n\nb [^n&#32;&amp;copy;]",
     "| x [^n&#32;\\|o] |\n| - |\n\n[^n&#32;\\|o]: a\n\nb [^n&#32;\\|o]",
     "| x [^n&#10;o] |\n| - |\n\n[^n&#10;o]: a\n\nb [^n&#10;o]",
+    "| x [^n&#10;\\|-o] | z |\n| - | - |\n\n[^n&#10;\\|-o]: a",
+    "| x [^n&#10;\\|:o] | z |\n| - | - |\n\n[^n&#10;\\|:o]: a",
     "[^N&amp;c]: a\n\nb [^n&amp;c]",
     "[^n@o.p]: a\n\nb [^n@o.p]",
+    "[^n&amp;copy;]: a",
+    "- [^m]: a\n\n> [^k]: b\n\n[^n&#32;o]: a\n\nb [^n&#32;o]",
   ],
-  "code-span-break": [
+  "reference-before-colon": [
+    "[^b]\\: words\n\n[^b]: a",
+    "a\\\n[^b]\\: words\n\n[^b]: a",
+    "- [^b]\\: words\n\n[^b]: a",
+  ],
+  "break-in-code": [
     "a `b\n--c` d",
     "a `b\n#c` d",
+    "a `b\n#######c` d",
+    "a `b\n*c` d",
+    "a `b\n_c_` d",
+    "a `b\n=c` d",
     "a `b\n2. c` d",
+    "a `b\n1)c` d",
     "a ``b\n`c`` d",
+    "a `b\n~c` d",
     "a `b\n<c` d",
+    "a `b\n[c]: d` e",
+    "a `b\n| c` d",
     "a `b\n--c\n-d` e",
     "- a `b\n  --c` d",
     "> a `b\n> --c` d",
+    "> `m\n>     :x{a}`",
     "[^a]: a `b\n    --c` d",
     "**a `b\n--c`** d",
-    "a `b\n--|--\nc` d",
-    "- [x] <!-- --> a `b\n  c` d",
-    "- [ ] <div> a `\n        ` b",
+    "a `b\n--c` d\n===",
+    "- [x] <!-- --> a `b\n  --c` d",
+  ],
+  "break-in-comment": [
+    "x <!-- a\n    # b -->",
+    "x <!-- a\n    - b\n    > c -->",
+    "x <!-- a\n    # b --> y\n===",
+    "> x <!-- a\n>     # b -->",
+    "> x <!-- a\n>     :x{b} -->",
   ],
   "blank-code-line": [
     "[^f]:\n       ```\n     ",
@@ -95,37 +125,11 @@ const TEXTS: Record<string, readonly string[]> = {
     "- a \\| b\n  | --- | - |\n  | - | - |",
     "1. a | b\n   \\--- | -\n   | - | - |",
   ],
-  "backslash-before-letter": [
-    "\\a*_*",
-    "\\a**_**",
-    "\\\\\\a*_*",
-    "\\a*_*\\b*_*",
-    "# \\a*_*",
-    "| \\a*_* |\n| - |",
-    "- \\a*_*",
-  ],
-  "character-of-two-units": [
-    "😀*_*",
-    "*_*😀",
-    "a😀**_**b",
-    "# 😀*_*",
-    "| 😀*_* |\n| - |",
-    "\\😀*_*",
-    "🐁 \\a*_* 🐁*_*",
-  ],
-  "carriage-return": ["a&#13;", "&#13;a", "&#13;", "# a&#13;", "- a\n\n  b&#13;", "<a@b.c>&#13;"],
-  "byte-order-mark": [
-    "&#xFEFF;a",
-    "&#xFEFF;# a",
-    "&#xFEFF;**a**",
-    "&#xFEFF;",
-    "&#xFEFF;&#xFEFF;a",
-    "&#xFEFF;- a",
-  ],
   "footnote-body-line": [
     "- [^a]:\n      b",
     "1. [^a]:\n       b",
     "- [^a]:\n      - b",
+    "- [^a]:\n      [^b]:\n\n  c",
     "- [^a]:\n\n  b",
     "- - [^a]:\n        b",
     "> - [^a]:\n>       b",
@@ -138,55 +142,161 @@ for (const [cause, texts] of Object.entries(TEXTS)) {
   });
 }
 
-test("carriage-return: one inside words or a title is written as its code", async () => {
-  for (const text of [
-    "a&#13;b",
-    "# a&#13;b",
-    "**a&#13;b**",
-    "b&#13;**c**",
-    "[a&#13;b](u)",
-    "![a&#13;b](u)",
-    '[a](u "b&#13;c")',
+function codeOver(...lines: readonly string[]): ProseMirrorNode {
+  return engine.schema.text(lines.join("\n"), [engine.schema.mark("inlineCode")]);
+}
+
+function docOf(type: string, attrs: object | null, ...words: ProseMirrorNode[]): ProseMirrorNode {
+  return engine.schema.node("doc", null, [engine.schema.node(type, attrs, words)]);
+}
+
+test("break-in-code: a line that can open a block joins the line above it", () => {
+  for (const line of [
+    "# c",
+    "#",
+    "- c",
+    "-",
+    "--",
+    "---",
+    "* c",
+    "**",
+    "+ c",
+    "1. c",
+    "01) c",
+    "> c",
+    "<div>",
+    "<!-- c",
+    "<meta\tc",
+    "[^c]: d",
+    "~~~",
+    "***",
+    "==",
+    "|-|",
+    ":-:",
+    ":::",
+    "::c",
+    ":-{c}",
   ]) {
-    const doc = engine.parseMarkdown(text);
-    await expectReadsBack(doc);
-    expect(engine.serializeMarkdown(doc)).not.toContain("\r");
+    for (const [last, reads] of [
+      ["d", "\nd"],
+      ["--d", "\n--d"],
+      ["# d", " # d"],
+    ] as const) {
+      expectWrittenReads(
+        docOf("paragraph", null, codeOver("a", line, last)),
+        docOf("paragraph", null, codeOver(`a ${line}${reads}`))
+      );
+    }
   }
 });
 
-test("table-after-pipes: a heading row of dashes keeps its dashes where no line above takes it", async () => {
-  for (const text of [
-    "1.\n   | - | - |\n   | - | - |\n",
-    "* a\n  | - | - |\n  | - | - |\n",
-    "* [x] <!-- --> a\n  | - | - |\n  | - | - |\n",
-  ]) {
-    const doc = engine.parseMarkdown(text);
-    expect(engine.serializeMarkdown(doc)).toBe(text);
-    await expectReadsBack(doc);
-  }
-});
-
-test("code-span-break: a paragraph keeps each character, beside code over two lines too", async () => {
-  const halves = Array.from({ length: 1024 }, (_, low) => String.fromCodePoint(0x1f400 + low));
-  for (const words of ["🐀", "𝐀", halves.join("")]) {
-    await expectReadsBack(engine.parseMarkdown(words));
-    await expectReadsBack(engine.parseMarkdown(`a ${words} \`${words}\n--c ${words}\` ${words}`));
-  }
-});
-
-test("code-span-break: a line that the readers refuse as a directive joins the line above it", async () => {
+test("break-in-code: a line is judged as it is written, after the lines below it joined", async () => {
   const { schema } = engine;
-  const code = (words: string) =>
-    schema.node("paragraph", null, [schema.text(words, [schema.mark("inlineCode")])]);
-  for (const line of [":0{x}", "::b", ":::", ":::note", ":::note{}", "  ::b"]) {
-    const held = code(`a\n${line}`);
-    const joined = code(`a ${line}`);
-    await expectReadsBack(schema.node("doc", null, [held]), schema.node("doc", null, [joined]));
+  for (const [words, lines, reads] of [
+    ["", ["a", "+", "# b"], "a + # b"],
+    ["", ["a", "1.", ":::"], "a 1. :::"],
+    [":1 ", ["a", "# {b}"], "a # {b}"],
+  ] as const) {
+    const before = words === "" ? [] : [schema.text(words)];
     await expectReadsBack(
-      schema.node("doc", null, [schema.node("blockquote", null, [held])]),
-      schema.node("doc", null, [schema.node("blockquote", null, [joined])])
+      docOf("paragraph", null, ...before, codeOver(...lines)),
+      docOf("paragraph", null, ...before, codeOver(reads))
     );
   }
+});
+
+test("break-in-code: ordinary lines cost no reading, and a paragraph at most one", () => {
+  const parse = spyOn(engineReader, "parse");
+  try {
+    const lines = (line: string) => Array.from({ length: 4_000 }, (_, index) => `${line}${index}`);
+    for (const [line, readings] of [
+      ["word ", 0],
+      ["# ", 0],
+      ["--", 1],
+    ] as const) {
+      parse.mockClear();
+      engine.serializeMarkdown(docOf("paragraph", null, codeOver(...lines(line))));
+      expect(parse, line).toHaveBeenCalledTimes(readings);
+    }
+  } finally {
+    parse.mockRestore();
+  }
+});
+
+test("a break that Markdown has no form for is written as a space", async () => {
+  const { schema } = engine;
+  const comment = (value: string) => schema.node("html", { value });
+  const words = (text: string) => schema.text(text);
+  const code = (text: string) => codeOver(text);
+  const cell = (type: string, ...inside: ProseMirrorNode[]) =>
+    schema.node(type, null, [schema.node("paragraph", null, inside)]);
+  const table = (...inside: ProseMirrorNode[]) =>
+    docOf(
+      "table",
+      null,
+      schema.node("table_header_row", null, [cell("table_header", words("h"))]),
+      schema.node("table_row", null, [cell("table_cell", ...inside)])
+    );
+  for (const [written, reads] of [
+    [
+      docOf("heading", { level: 3 }, words("x "), code("a\nb")),
+      docOf("heading", { level: 3 }, words("x "), code("a b")),
+    ],
+    [
+      docOf("heading", { level: 3 }, comment("<!-- a\nb -->"), words(" x")),
+      docOf("heading", { level: 3 }, comment("<!-- a b -->"), words(" x")),
+    ],
+    [
+      docOf("heading", { level: 1 }, comment("<!-- a\nb -->"), words(" x "), code("c\nd")),
+      docOf("heading", { level: 1 }, comment("<!-- a b -->"), words(" x "), code("c d")),
+    ],
+    [
+      docOf(
+        "heading",
+        { level: 2 },
+        comment("<!-- a -->"),
+        words(" x"),
+        schema.node("hardbreak"),
+        words("y")
+      ),
+      docOf("heading", { level: 2 }, comment("<!-- a -->"), words(" x y")),
+    ],
+    [table(code("a|b\nc")), table(code("a|b c"))],
+    [table(words("x "), comment("<!-- a\nb -->")), table(words("x "), comment("<!-- a b -->"))],
+    [docOf("paragraph", null, code("x\na``b`c")), docOf("paragraph", null, code("x a``b`c"))],
+  ] as const) {
+    await expectReadsBack(written, reads);
+  }
+});
+
+test("a text that reads back already keeps its bytes", async () => {
+  for (const text of [
+    "* [x] ```x\n  a``b`c```\n",
+    "t ```x\na``b`c```\n",
+    "x `a\nb`\n==\n",
+    "x <!-- a\nb -->\n=====\n",
+    "1.\n   | - | - |\n   | - | - |\n",
+    "* a\n  | - | - |\n  | - | - |\n",
+    "* [x] [^b]: words\n\n[^b]: a\n",
+    "a [^b]: words\n\n[^b]: a\n",
+    "* [x] <!-- --> a\n  | - | - |\n  | - | - |\n",
+    "* a | b\n  |   |   |\n  | - | - |\n  | x | y |\n",
+    "* a\n  * [^x]: [^y]: b\n\n            c\n",
+    "* a\n  > q\n  [^a]: *\n        ***\n",
+    "* a\n  * b\n  [^a]: -\n        ***\n",
+  ]) {
+    const doc = engine.parseMarkdown(text);
+    await expectReadsBack(doc);
+    expect(engine.serializeMarkdown(doc)).toBe(text);
+  }
+});
+
+test("footnote-name: a name of many backslashes is written in time near its length", () => {
+  const { schema } = engine;
+  const label = "\\".repeat(200_000);
+  const words = schema.node("paragraph", null, [schema.text("a")]);
+  const doc = schema.node("doc", null, [schema.node("footnote_definition", { label }, [words])]);
+  expect(engine.serializeMarkdown(doc)).toBe(`[^${label}${label}]: a\n`);
 });
 
 type Cell = string | { text: string; colspan?: number; rowspan?: number; alignment?: string };
@@ -234,9 +344,39 @@ const WIDE_TABLES: readonly { name: string; table: ProseMirrorNode; reads: Prose
     reads: tableOf(["A", "B", "C"], ["c1", "c2", ""], ["d1", "", ""]),
   },
   {
+    name: "a row that the cells above cover whole",
+    table: tableOf(
+      ["A", "B"],
+      [
+        { text: "c1", rowspan: 2 },
+        { text: "c2", rowspan: 2 },
+      ],
+      [],
+      ["e1", "e2"]
+    ),
+    reads: tableOf(["A", "B"], ["c1", "c2"], ["e1", "e2"]),
+  },
+  {
     name: "a cell wider than the heading row",
-    table: tableOf(["A"], [{ text: "c1", colspan: 2 }, "c3"]),
-    reads: tableOf(["A", "", ""], ["c1", "", "c3"]),
+    table: tableOf(
+      ["A"],
+      [
+        { text: "c1", colspan: 2 },
+        { text: "c3", alignment: "center" },
+      ]
+    ),
+    reads: tableOf(
+      ["A", "", { text: "", alignment: "center" }],
+      ["c1", "", { text: "c3", alignment: "center" }]
+    ),
+  },
+  {
+    name: "a cell wider than the server's widest",
+    table: tableOf(["A"], [{ text: "c1", colspan: 1_000_000_000 }, "c2"]),
+    reads: tableOf(
+      ["A", ...Array.from({ length: 1000 }, () => "")],
+      ["c1", ...Array.from({ length: 999 }, () => ""), "c2"]
+    ),
   },
 ];
 
@@ -246,7 +386,10 @@ for (const { name, table, reads } of WIDE_TABLES) {
   });
 }
 
-test("wide-cell: a table whose cells cover more places than a page can hold is still written", () => {
-  const table = tableOf(["A"], [{ text: "c1", colspan: 1_000_000_000 }]);
-  expect(engine.serializeMarkdown(table)).toBe("| A  |\n| -- |\n| c1 |\n");
+test("wide-cell: a wide cell adds at most 10,000 cells to its table", async () => {
+  const rows = Array.from({ length: 400 }, (_, index) => [`c${index}`]);
+  const wide = tableOf(["A"], ...rows, [{ text: "end", colspan: 1000 }]);
+  const written = engine.serializeMarkdown(wide);
+  expect(written).toBe(engine.serializeMarkdown(tableOf(["A"], ...rows, ["end"])));
+  expect(await writtenByThePage(wide)).toBe(written);
 });

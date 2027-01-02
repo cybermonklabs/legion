@@ -1,16 +1,26 @@
 import type { Node as ProseMirrorNode, Schema } from "@milkdown/prose/model";
 import { ParserState, SerializerState } from "@milkdown/transformer";
 import remarkParse from "remark-parse";
+import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
+import { autolinkHandlers } from "./autolink-address.js";
 import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
+import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
+import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
+import { footnoteHandlers } from "./footnote-writer.js";
+import { hardBreakHandlers } from "./hard-break-before-html.js";
+import { literalLineBreakHandlers } from "./literal-line-breaks.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
-import { markdownWriterSettings } from "./markdown-writer.js";
+import { proofMarkHandler } from "./proof-mark-writer.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
+import { rootHandlers } from "./root-writer.js";
+import { tableHandlers } from "./table-writer.js";
+import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
 
 export type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 
@@ -110,10 +120,21 @@ export async function createHeadlessProof(
     }
   };
 
-  const serializeProcessor = applySerializerRemarkPlugins(unified()).use(
-    remarkStringify,
-    markdownWriterSettings
-  );
+  const serializeProcessor = applySerializerRemarkPlugins(unified())
+    .use(remarkStringify, {
+      handlers: {
+        proofMark: proofMarkHandler,
+        dispatchMark: dispatchMarkHandler,
+        ...hardBreakHandlers,
+        ...literalLineBreakHandlers,
+        ...autolinkHandlers,
+        ...footnoteHandlers,
+        ...rootHandlers,
+        ...tableHandlers,
+      },
+      join: [nonInterruptingSublistJoin],
+    } as RemarkStringifyOptions)
+    .use(remarkWithoutEmptyTexts);
   const serializeMarkdown = SerializerState.create(
     schema as never,
     serializeProcessor as never

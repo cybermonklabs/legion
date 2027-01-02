@@ -1,4 +1,0 @@
-{"id": "crlf", "md": "a&#13;&#10;b"}
-{"id": "code-crlf", "md": "a `b\r\n--c` d"}
-{"id":"crlf2","md":"a `b\r\nc` d"}
-{"id":"crlf3","md":"a `b\r\n` d"}

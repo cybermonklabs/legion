@@ -1641,27 +1641,27 @@
       "rows": [
         {
           "mark": "proofAuthored",
-          "markdown": "Alpha <span data-proof=\"authored\" data-by=\"human:alice\">Zed\t</span>\n"
+          "markdown": "Alpha <span data-proof=\"authored\" data-by=\"human:alice\">Zed&#x9;</span>\n"
         },
         {
           "mark": "proofFlagged",
-          "markdown": "Alpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">Zed\t</span>\n"
+          "markdown": "Alpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">Zed&#x9;</span>\n"
         },
         {
           "mark": "proofApproved",
-          "markdown": "Alpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">Zed\t</span>\n"
+          "markdown": "Alpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">Zed&#x9;</span>\n"
         },
         {
           "mark": "proofComment",
-          "markdown": "Alpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">Zed\t</span>\n"
+          "markdown": "Alpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">Zed&#x9;</span>\n"
         },
         {
           "mark": "proofSuggestion",
-          "markdown": "Alpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">Zed\t</span>\n"
+          "markdown": "Alpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">Zed&#x9;</span>\n"
         },
         {
           "mark": "dispatchAsk",
-          "markdown": "Alpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">Zed\t</span>\n"
+          "markdown": "Alpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">Zed&#x9;</span>\n"
         }
       ]
     },
@@ -8431,7 +8431,7 @@
           }
         ]
       },
-      "rendered_by_milkdown": "Alpha Zed&#x9;\n\nAlpha <span data-proof=\"authored\" data-by=\"human:alice\">Zed\t</span>\n\nAlpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">Zed\t</span>\n\nAlpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">Zed\t</span>\n\nAlpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">Zed\t</span>\n\nAlpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">Zed\t</span>\n\nAlpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">Zed\t</span>\n"
+      "rendered_by_milkdown": "Alpha Zed&#x9;\n\nAlpha <span data-proof=\"authored\" data-by=\"human:alice\">Zed&#x9;</span>\n\nAlpha <span data-proof=\"flagged\" data-id=\"f1\" data-by=\"human:alice\">Zed&#x9;</span>\n\nAlpha <span data-proof=\"approved\" data-id=\"p1\" data-by=\"human:alice\">Zed&#x9;</span>\n\nAlpha <span data-proof=\"comment\" data-id=\"c1\" data-by=\"human:alice\">Zed&#x9;</span>\n\nAlpha <span data-proof=\"suggestion\" data-id=\"s1\" data-by=\"human:alice\" data-kind=\"replace\">Zed&#x9;</span>\n\nAlpha <span data-dispatch=\"ask\" data-id=\"a1\" data-by=\"human:alice\">Zed&#x9;</span>\n"
     },
     {
       "name": "span-escape-space-start",

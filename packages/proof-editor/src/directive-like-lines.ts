@@ -1,4 +1,5 @@
-import { defaultHandlers, type Handle, type State } from "mdast-util-to-markdown";
+import { defaultHandlers, type Handle, type Options, type State } from "mdast-util-to-markdown";
+import type { Processor } from "unified";
 import { unsupportedDirectiveReason } from "./block-schema.js";
 
 function readsAsDirective(read: string): boolean {
@@ -9,31 +10,10 @@ function blockParserRead(line: string): string {
   return line.replace(/^ {0,3}/, "");
 }
 
-export function paragraphLineReadsAsDirective(line: string, quoted: boolean): boolean {
-  return readsAsDirective(quoted ? blockParserRead(line) : line.trimStart());
-}
-
 interface BlockParent {
   readonly type: string;
   readonly checked?: boolean | null;
   readonly children: readonly unknown[];
-}
-
-function opensWithCheckbox(paragraph: unknown, parent: BlockParent | undefined): boolean {
-  return (
-    parent?.type === "listItem" &&
-    typeof parent.checked === "boolean" &&
-    parent.children[0] === paragraph
-  );
-}
-
-export function lastLineOf(
-  written: string,
-  paragraph: unknown,
-  parent: BlockParent | undefined
-): string {
-  const line = written.slice(Math.max(written.lastIndexOf("\n"), written.lastIndexOf("\r")) + 1);
-  return line === written && opensWithCheckbox(paragraph, parent) ? `[x] ${line}` : line;
 }
 
 function refusedParagraphLines(
@@ -43,11 +23,14 @@ function refusedParagraphLines(
   parent: BlockParent | undefined
 ): boolean[] {
   const quoted = state.stack.includes("blockquote");
-  const underCheckbox = opensWithCheckbox(paragraph, parent);
+  const opensWithCheckbox =
+    parent?.type === "listItem" &&
+    typeof parent.checked === "boolean" &&
+    parent.children[0] === paragraph;
   return lines.map(
     (line, index) =>
-      !(index === 0 && underCheckbox) &&
-      paragraphLineReadsAsDirective(line, index > 0 && quoted)
+      !(index === 0 && opensWithCheckbox) &&
+      readsAsDirective(index > 0 && quoted ? blockParserRead(line) : line.trimStart())
   );
 }
 
@@ -96,3 +79,11 @@ export const directiveLikeLineHandlers = {
   heading: escapingRefusedLines(defaultHandlers.heading, refusedHeadingLines),
   paragraph: escapingRefusedLines(defaultHandlers.paragraph, refusedParagraphLines),
 };
+
+const toMarkdownExtension: Options = { handlers: directiveLikeLineHandlers };
+
+export function remarkEscapeDirectiveLikeLines(this: Processor): void {
+  const data = this.data();
+  if (!data.toMarkdownExtensions) data.toMarkdownExtensions = [];
+  data.toMarkdownExtensions.push(toMarkdownExtension);
+}
