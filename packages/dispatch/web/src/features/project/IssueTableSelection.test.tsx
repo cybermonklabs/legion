@@ -1,10 +1,9 @@
 import { expect, mock, test } from "bun:test";
+import type { IssueSummary } from "@legion/contracts";
 import { type ColumnDef, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
-import type { IssueSummary } from "../../api/types";
 import { AllInContext } from "./issues-table-columns";
 import type { Item } from "./issues-table-model";
 import { IssueTableSelection } from "./issues-table-page";

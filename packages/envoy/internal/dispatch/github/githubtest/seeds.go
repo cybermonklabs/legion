@@ -38,9 +38,9 @@ func HideGenerations(t testing.TB, pool *store.Pool) (restore func()) {
 func EnsurePublic(t testing.TB, pool *store.Pool, repository string, id, generation int64) {
 	t.Helper()
 	exec(t, pool, `
-		insert into github_repository_generations as g (repository, repository_id, visibility, visibility_generation, visibility_checked_at)
+		insert into github_repository_generations as g (repository, visibility_repository_id, visibility, visibility_generation, visibility_checked_at)
 		values ($1, $2, $3, $4, now()) on conflict (repository) do update
-		set repository_id = excluded.repository_id, visibility = excluded.visibility,
+		set visibility_repository_id = excluded.visibility_repository_id, visibility = excluded.visibility,
 			visibility_generation = excluded.visibility_generation, visibility_checked_at = excluded.visibility_checked_at
 		where g.visibility is null`, repository, id, string(github.Public), generation)
 }

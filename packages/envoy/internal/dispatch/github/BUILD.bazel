@@ -45,6 +45,7 @@ go_test(
         "lock_waits_test.go",
         "one_decision_test.go",
         "snippets_owner_test.go",
+        "snippets_private_answer_test.go",
         "snippets_test.go",
         "token_seal_test.go",
     ],

@@ -40,8 +40,8 @@ type snippetRows struct{ claims, decisions, proofs, files, refs int }
 func countSnippetRows(t *testing.T, ctx context.Context, q store.Queryer) snippetRows {
 	t.Helper()
 	var rows snippetRows
-	if err := q.QueryRow(ctx, `select (select count(*) from duty_holds where name like 'github-read:%'), (select count(*) from github_repository_generations where visibility is not null),
-		(select count(*) from github_reader_proofs), (select count(*) from github_snippet_files), (select count(*) from github_snippet_refs)`).
+	if err := q.QueryRow(ctx, `select (select count(*) from duty_holds where name like $1), (select count(*) from github_repository_generations where visibility is not null),
+		(select count(*) from github_reader_proofs), (select count(*) from github_snippet_files), (select count(*) from github_snippet_refs)`, SnippetClaimPrefix+"%").
 		Scan(&rows.claims, &rows.decisions, &rows.proofs, &rows.files, &rows.refs); err != nil {
 		t.Fatal(err)
 	}
@@ -59,9 +59,9 @@ func TestARequestKeepsGitHubFilesInTablesItCannotRead(t *testing.T) {
 	if _, won, err := Claim(ctx, requests, repository, "file"); err != nil || won {
 		t.Fatalf("a second claim of a held read: %t %v", won, err)
 	}
-	stored := File{Commit: strings.Repeat("a", 40), Path: "main.go", Content: "private source\n"}
+	stored := File{RepositoryID: 3130, Commit: strings.Repeat("a", 40), Path: "main.go", Content: "private source\n"}
 	published, err := Publish(ctx, requests, claim, Publication{
-		RepositoryID: 3130,
+		RepositoryID: stored.RepositoryID,
 		Decision:     &Decision{Visibility: Private, DecidedAt: claim.StartedAt},
 		Reader:       &reader.Key, Proof: &Proof{Granted: true, MadeAt: claim.StartedAt},
 		Files: []File{stored}, Blob: blob, ResolvedAt: claim.StartedAt,
