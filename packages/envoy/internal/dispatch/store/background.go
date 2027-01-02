@@ -110,7 +110,19 @@ const stepWithoutNumber = math.MaxUint64
 
 type backgroundPassKey struct{}
 
-type backgroundPass struct{ gaveWay atomic.Int64 }
+type backgroundPass struct {
+	gaveWay atomic.Int64
+	last    atomic.Value
+}
+
+// next says that step is the one that begins now. Another step for the same item starts the pass's
+// time again: the writes that waited while the step before it kept the item's locks go first.
+func (p *backgroundPass) next(step BackgroundStep) {
+	key := [2]string{step.Name, step.Subject}
+	if last := p.last.Swap(key); last == key && step.Subject != "" {
+		p.gaveWay.Store(0)
+	}
+}
 
 // WithBackgroundPass makes the steps that run with the context it returns one pass: together they let
 // the writes go first for no longer than one step may (BackgroundStep.GiveWay), and once that time is
@@ -161,6 +173,9 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 	turnRepeatOf(ctx).leavePlace()
 	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), options: BeginOptions{TxOptions: step.Options, Settings: step.Settings}, step: &stepWait{step: step, pass: backgroundPassOf(ctx)}}
 	w.opening = func(ctx context.Context, tx pgx.Tx) error { return step.Opening(ctx, tx, w.step.most) }
+	if pass := w.step.pass; pass != nil {
+		pass.next(step)
+	}
 	waiting := ctx
 	if step.Wait > 0 {
 		var stop context.CancelFunc
