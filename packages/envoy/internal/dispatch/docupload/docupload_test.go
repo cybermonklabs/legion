@@ -158,6 +158,78 @@ func TestAnUploadStoresTheDocumentOfItsWholeText(t *testing.T) {
 	}
 }
 
+type leftOpen struct{ stored, words, sent string }
+
+// uploadsThatLeaveOpen puts a value that may stay open, such as code without its last fence, in each kind
+// of block and before each kind of neighbour.
+func uploadsThatLeaveOpen() []leftOpen {
+	lines := func(first, rest string) func(string) string {
+		return func(value string) string { return first + strings.ReplaceAll(value, "\n", "\n"+rest) }
+	}
+	var out []leftOpen
+	for _, in := range []func(string) string{
+		lines("", ""), lines("- ", "  "), lines("1. ", "   "), lines("- a\n  - ", "    "), lines("> ", "> "), lines("[^two]: ", "    "),
+		func(value string) string {
+			return ":::callout{#c1 kind=\"note\" title=\"T\"}\n" + value + "\n:::"
+		},
+	} {
+		for _, neighbour := range []string{
+			"Last.", "* z\n* y", "2) z", "> z", "[^one]: z", "```\ncode\n```", "| a |\n| --- |\n| b |", "***", "## Z",
+			":::callout{#c3 kind=\"note\" title=\"T\"}\nz\n:::", "<div>z</div>",
+		} {
+			stored := "First[^one][^two].\n\n" + in("words") + "\n\n" + neighbour + "\n\nText.\n"
+			for _, label := range []string{"[^one]: ", "[^two]: "} {
+				if !strings.Contains(stored, label) {
+					stored += "\n" + label + "note\n"
+				}
+			}
+			for _, value := range []string{
+				"```\none", "~~~\none", "```\none\n\n", "```\none\n```", "```\none\n\n```", "$$\none", "| a |\n| --- |\n| b",
+				"<!-- one", "<!-- one -->", "<pre>\none", "<pre>\none\n\n", "<script>\none", "<style>\none", "<textarea>\none",
+				"<?one", "<!ONE", "<![CDATA[one", "<div>\none", ":::callout{#c2 kind=\"note\" title=\"T\"}\none",
+			} {
+				out = append(out, leftOpen{stored, in("words"), in(value)})
+			}
+		}
+	}
+	return out
+}
+
+func TestAValueThatAnUploadLeavesOpenStoresTheDocumentOfItsWholeText(t *testing.T) {
+	t.Parallel()
+	inParts := 0
+	for _, one := range uploadsThatLeaveOpen() {
+		tree, err := pmdoc.Parse(one.stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored := laidOut(t, tree)
+		text := strings.Replace(stored.Markdown, one.words, one.sent, 1)
+		if text == stored.Markdown {
+			continue
+		}
+		reading, err := docupload.Read(t.Context(), doctext.Go(), stored, text, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reading.Whole != nil {
+			continue
+		}
+		inParts++
+		want, _, _, err := pmdoc.ParseWritten(text, stored.Tree)
+		if err != nil {
+			t.Errorf("%q over %q is read in parts, and its whole text is refused: %v", one.sent, one.stored, err)
+			continue
+		}
+		if got, err := made(t, doctext.Go(), stored, reading); err != nil || !want.Equal(got.Tree) {
+			t.Errorf("%q over %q stores other blocks than its whole text: %v", one.sent, one.stored, err)
+		}
+	}
+	if inParts < 200 {
+		t.Errorf("%d of the uploads are read in parts, want 200 or more", inParts)
+	}
+}
+
 func TestAnUploadReadsItsWholeTextWhereTheStoredOneIsUnsure(t *testing.T) {
 	t.Parallel()
 	const before, after = "red Q\n\nblue Q\n\nLast.\n", "red Q\n\nblue Q\n\nLast, changed.\n"
