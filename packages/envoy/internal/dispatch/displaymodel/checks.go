@@ -50,7 +50,7 @@ type CheckPassStands struct {
 // of CheckIssueKey, the issue whose Verification document holds the check. CheckVersion and
 // CheckSHA256 are the block's changed_version and text_sha256 when the result was recorded.
 // A block respelled by another renderer can have a new digest and keep its changed version
-// (refs.BlockIndexing.KeepRespelled). CommitStands, CheckWordsMoved and Retracted are
+// (refs.BlockIndexing.KeepRespelledWith). CommitStands, CheckWordsMoved and Retracted are
 // absent from the record's own answer. Role is the role that the recording session held on IssueKey when the
 // result was recorded, as the Legion daemon published it (issue_role_session_holders). It is ""
 // for a person or a session with no role. When proven sessions are on, it is also "" if the

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -57,7 +58,7 @@ func IndexBlocks(
 	if err != nil {
 		return nil, false, graphstore.Uncaused{}, err
 	}
-	if err := indexing.KeepRespelled(ctx, tx); err != nil {
+	if err := indexing.KeepRespelledWith(ctx, tx, doctext.Go()); err != nil {
 		return nil, false, graphstore.Uncaused{}, err
 	}
 	cited, err := indexing.Cited(ctx, tx)

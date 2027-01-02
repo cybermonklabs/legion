@@ -2664,7 +2664,7 @@ func TestARetractedPassDoesNotStand(t *testing.T) {
 // A pass recorded against a check whose version another renderer version stored keeps its
 // words when the next version, which rewords another check, writes the check in this build's
 // spelling: the check's digest moves, but its words did not, and the block index keeps its
-// changed version (refs.BlockIndexing.KeepRespelled), so the pass reads check_words_moved false
+// changed version (refs.BlockIndexing.KeepRespelledWith), so the pass reads check_words_moved false
 // and stands. A version that rewords the check itself moves its words, and the pass no longer
 // stands.
 func TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling(t *testing.T) {

@@ -117,20 +117,20 @@ func versionReadsBack(ctx context.Context, codec doctext.Codec, stored versions.
 
 var versionTextRead = `
 		select case when $3 then ` + versions.TextOf("v") + ` else '' end,
-		       v.renderer_version, coalesce(` + versions.SchemaVersionOf("v") + `, 0), ` + versions.SchemaDigestOf("v") + `
+		       v.renderer_version, coalesce(` + versions.SchemaVersionOf("v") + `, 0)
 		from artifact_versions v
 		where v.artifact_id = $1 and v.number = $2 and ` + versions.IsDocument("v")
 
-func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendering *string) (stored *string, stamp *int, declared int, digest string, err error) {
+func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendering *string) (stored *string, stamp *int, declared int, err error) {
 	err = tx.QueryRow(ctx, versionTextRead, artifactID, number, rendering != nil).
-		Scan(&stored, &stamp, &declared, &digest)
+		Scan(&stored, &stamp, &declared)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, 0, "", nil
+		return nil, nil, 0, nil
 	}
 	if err != nil {
-		return nil, nil, 0, "", fmt.Errorf("read document version %d: %w", number, err)
+		return nil, nil, 0, fmt.Errorf("read document version %d: %w", number, err)
 	}
-	return stored, stamp, declared, digest, nil
+	return stored, stamp, declared, nil
 }
 
 type latestVersionRow struct {
