@@ -252,6 +252,21 @@ static bool base_hashes(int fd, uint64_t size, unsigned char first[32], unsigned
     return true;
 }
 
+static bool base_sealed(int fd, const char *path) {
+    unsigned char versions[2];
+    if (pread_all(fd, versions, sizeof(versions), 18) != sizeof(versions) ||
+        versions[0] != 1 || versions[1] != 1) return false;
+    const char *const suffixes[] = { "-wal", "-journal" };
+    for (size_t i = 0; i < sizeof(suffixes) / sizeof(*suffixes); i++) {
+        char sidecar[PATH_MAX];
+        struct stat st;
+        int n = snprintf(sidecar, sizeof(sidecar), "%s%s", path, suffixes[i]);
+        if (n < 0 || (size_t)n >= sizeof(sidecar) || lstat(sidecar, &st) == 0 || errno != ENOENT)
+            return false;
+    }
+    return true;
+}
+
 #ifdef CGCOW_TEST_HOOKS
 static bool hit_hook(const char *kind) {
     static _Atomic unsigned seen;
@@ -1317,6 +1332,11 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     header.base_mtime_nsec = st.st_mtim.tv_nsec;
     errno = 0;
     if (!base_hashes(base_fd, header.base_size, header.first_hash, header.last_hash)) goto failed;
+    phase = "unsealed SQLite base";
+    if (!base_sealed(base_fd, base)) {
+        errno = 0;
+        goto failed;
+    }
     random_id(header.id);
 
     phase = "allocate container paths";

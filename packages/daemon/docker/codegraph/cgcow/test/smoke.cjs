@@ -57,6 +57,31 @@ function changedBase(attach, pointer, store, mode) {
   rejectOpen(pointer);
 }
 
+function unsealedBase(attach, dir) {
+  const store = join(dir, 'unsealed.db');
+  const pointer = join(dir, 'unsealed-pointer.db');
+  const base = new DatabaseSync(store);
+  base.exec('CREATE TABLE t(x); INSERT INTO t VALUES (0)');
+  base.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; UPDATE t SET x=1');
+  assert(fs.statSync(`${store}-wal`).size > 32);
+  assert.equal(row(base), 1);
+  assert.throws(() => attach.get(pointer, store), /unsealed SQLite base/);
+  base.close();
+  assert.equal(fs.existsSync(`${store}-wal`), false);
+  assert.throws(() => attach.get(pointer, store), /unsealed SQLite base/);
+  const rollback = new DatabaseSync(store);
+  rollback.exec('PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE; UPDATE t SET x=2');
+  assert(fs.statSync(`${store}-journal`).size > 0);
+  assert.throws(() => attach.get(pointer, store), /unsealed SQLite base/);
+  assert.equal(fs.existsSync(pointer), false);
+  rollback.exec('ROLLBACK');
+  rollback.close();
+  attach.get(pointer, store);
+  const cow = new DatabaseSync(pointer);
+  assert.equal(row(cow), 1);
+  cow.close();
+}
+
 function crossDevice(dir, extension) {
   const other = fs.mkdtempSync('/dev/shm/cgcow-smoke-');
   try {
@@ -128,6 +153,7 @@ async function main(dir, extension) {
   loader.loadExtension(extension);
   const attach = loader.prepare('SELECT cgcow_attach(?, ?) AS receipt');
   changedBase(attach, join(dir, 'identity-link.db'), join(dir, 'identity.db'), 'link');
+  unsealedBase(attach, dir);
   assert.throws(() => attach.get(pointer, extension), /SQLite/);
   const alias = join(dir, 'symlink.db');
   fs.symlinkSync(basePath, alias);

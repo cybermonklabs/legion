@@ -95,6 +95,9 @@ def main():
     assert old.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
     old.close()
     shutil.copyfile(source, base)
+    sealed = unix_db(base)
+    assert sealed.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+    sealed.close()
     checksum = file_digest(base)
 
     tree = work / "checkout"
