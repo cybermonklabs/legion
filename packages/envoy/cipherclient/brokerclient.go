@@ -52,6 +52,8 @@ const (
 	IdentityMetadata              = internal.IdentityMetadata
 	IdentityPool                  = internal.IdentityPool
 	IdentityGitHubActions         = internal.IdentityGitHubActions
+	IdentityPane                  = internal.IdentityPane
+	PaneRegistrarVar              = internal.PaneRegistrarVar
 )
 
 const (

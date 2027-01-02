@@ -102,3 +102,17 @@ func audienceText(audience string) string {
 	}
 	return "the audience " + MachineAudienceVar + " names"
 }
+
+// PaneIdentity is a tmux pane's own session (IdentityPane). It holds no secret: the broker admits its
+// trade only for a session that Registrar registered with the key that signs the trade's proof.
+type PaneIdentity struct {
+	Registrar string
+}
+
+func (p PaneIdentity) Token(context.Context) (string, string, error) {
+	return p.Registrar, oauthwire.SubjectTokenTypePaneSession, nil
+}
+
+func (p PaneIdentity) Describe() string {
+	return "this tmux pane's own session (registered for this pane by the Legion daemon of the machine that " + PaneRegistrarVar + " names)"
+}

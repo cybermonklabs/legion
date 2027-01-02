@@ -47,6 +47,11 @@ const (
 	IdentityMetadata      = "metadata"
 	IdentityPool          = "pool"
 	IdentityGitHubActions = "github-actions"
+	// IdentityPane is a tmux pane's own session, which the Legion daemon of the machine that
+	// PaneRegistrarVar names registered at the broker with the pane's key. It trades with that
+	// principal as its subject token, and the broker admits it only under that registration.
+	IdentityPane     = "pane"
+	PaneRegistrarVar = "AGENT_SECRETS_PANE_REGISTRAR"
 
 	identityDeviceLogin = "device-login"
 )
@@ -163,12 +168,18 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 		return &GitHubActionsIdentity{RequestURL: requestURL, RequestToken: requestToken, Audience: audience, HTTP: HTTPClient()}, nil
 	case IdentityTokenFile:
 		return nil, errTokenFileTrade
+	case IdentityPane:
+		registrar, err := required(getenv, PaneRegistrarVar, kind)
+		if err != nil {
+			return nil, err
+		}
+		return PaneIdentity{Registrar: registrar}, nil
 	case identityDeviceLogin:
-		return nil, fmt.Errorf("%s=%s is a device login, which only the TypeScript client of the Dispatch and Envoy plugins trades and no Go tool does; unset it for this command, or name %s, %s, %s, %s or %s",
-			IdentityVar, identityDeviceLogin, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+		return nil, fmt.Errorf("%s=%s is a device login, which only the TypeScript client of the Dispatch and Envoy plugins trades and no Go tool does; unset it for this command, or name %s, %s, %s, %s, %s or %s",
+			IdentityVar, identityDeviceLogin, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions, IdentityPane)
 	default:
-		return nil, fmt.Errorf("%s names no identity this machine can prove; it takes %s, %s, %s, %s or %s",
-			IdentityVar, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+		return nil, fmt.Errorf("%s names no identity this machine can prove; it takes %s, %s, %s, %s, %s or %s",
+			IdentityVar, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions, IdentityPane)
 	}
 }
 
