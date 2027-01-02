@@ -309,29 +309,47 @@ async function sqlJson(statement: string): Promise<any> {
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const schema: { deferredBy: any; forwards: any; expiries: any } = { deferredBy: UNKNOWN, forwards: UNKNOWN, expiries: UNKNOWN };
+const schema: { deferredBy: any; forwards: any; expiries: any; messageTable: any; commentTable: any } = {
+  deferredBy: UNKNOWN,
+  forwards: UNKNOWN,
+  expiries: UNKNOWN,
+  messageTable: UNKNOWN,
+  commentTable: UNKNOWN,
+};
 
+// A message's attempts are in message_deliveries on builds before #11493 and in comment_deliveries
+// (comment_id = the message's id) on builds after it, which store a message as a comment. The
+// drive reads both, so it runs unchanged on either build.
 async function readSchema(): Promise<void> {
+  schema.messageTable = await sqlJson("select to_json(to_regclass('message_deliveries') is not null)");
+  schema.commentTable = await sqlJson("select to_json(to_regclass('comment_deliveries') is not null)");
   schema.deferredBy = await sqlJson(
-    "select to_json(count(*) > 0) from information_schema.columns where table_name = 'message_deliveries' and column_name = 'deferred_by'"
+    "select to_json(count(*) > 0) from information_schema.columns where table_name in ('message_deliveries', 'comment_deliveries') and column_name = 'deferred_by'"
   );
   schema.forwards = await sqlJson("select to_json(to_regclass('kept_delivery_forwards') is not null)");
   schema.expiries = await sqlJson("select to_json(to_regclass('kept_delivery_expiries') is not null)");
   summary.schema = {
     at: utc(),
-    message_deliveries_deferred_by: schema.deferredBy,
+    message_deliveries_table: schema.messageTable,
+    comment_deliveries_table: schema.commentTable,
+    deliveries_deferred_by: schema.deferredBy,
     kept_delivery_forwards: schema.forwards,
     kept_delivery_expiries: schema.expiries,
   };
   saveSummary();
-  log(`schema: deferred_by column ${show(schema.deferredBy)}, kept_delivery_forwards ${show(schema.forwards)}, kept_delivery_expiries ${show(schema.expiries)}`);
+  log(`schema: message_deliveries ${show(schema.messageTable)}, comment_deliveries ${show(schema.commentTable)}, deferred_by column ${show(schema.deferredBy)}, kept_delivery_forwards ${show(schema.forwards)}, kept_delivery_expiries ${show(schema.expiries)}`);
 }
 
 async function attemptRows(id: string): Promise<any> {
-  const columns = `attempt, state, session_id, error, envelope_id${schema.deferredBy === true ? ", deferred_by" : ""}, created_at`;
-  return sqlJson(
-    `select coalesce(json_agg(row_to_json(t) order by t.attempt), '[]'::json) from (select ${columns} from message_deliveries where message_id = '${id}') t`
-  );
+  const parts: string[] = [];
+  if (schema.messageTable === true) {
+    parts.push(`select to_jsonb(d) || jsonb_build_object('stored_in', 'message_deliveries') as r from message_deliveries d where d.message_id::text = '${id}'`);
+  }
+  if (schema.commentTable === true) {
+    parts.push(`select to_jsonb(d) || jsonb_build_object('stored_in', 'comment_deliveries') as r from comment_deliveries d where d.comment_id::text = '${id}'`);
+  }
+  if (parts.length === 0) return UNKNOWN;
+  return sqlJson(`select coalesce(json_agg(r order by (r->>'attempt')::int), '[]'::json) from (${parts.join(" union all ")}) t`);
 }
 
 async function forwardRows(id: string): Promise<any> {
@@ -348,15 +366,10 @@ async function expiryRows(id: string): Promise<any> {
 async function reading(id: string): Promise<any> {
   const at = utc();
   const rows = await attemptRows(id);
-  const full = await sqlJson(
-    `select coalesce(json_agg(row_to_json(d) order by d.attempt), '[]'::json) from message_deliveries d where d.message_id = '${id}'`
-  );
-  const events = await sqlJson(
-    `select to_json(count(*)) from events where type = 'message.delivery' and payload->>'message_id' = '${id}'`
-  );
-  const eventRows = await sqlJson(
-    `select coalesce(json_agg(row_to_json(e)), '[]'::json) from events e where e.type = 'message.delivery' and e.payload->>'message_id' = '${id}'`
-  );
+  const full = rows;
+  const receipt = `type in ('message.delivery', 'comment.delivery') and (payload->>'message_id' = '${id}' or payload->>'comment_id' = '${id}')`;
+  const events = await sqlJson(`select to_json(count(*)) from events where ${receipt}`);
+  const eventRows = await sqlJson(`select coalesce(json_agg(row_to_json(e)), '[]'::json) from events e where ${receipt}`);
   const forwards = await forwardRows(id);
   const expiries = await expiryRows(id);
   const api = answerOf(await asPerson("GET", `/api/v1/messages/${id}`));
@@ -1244,7 +1257,7 @@ function keptLines(c: Case, step: string, read: any, page: any): void {
   expectLine(c.name, step, "attempt session_id", '"" (no session)', field(row, "session_id"), read.at);
   expectLine(c.name, step, "attempt error", "null or empty", field(row, "error"), read.at);
   expectLine(c.name, step, "attempt deferred_by", '"listener" (control: column absent)', field(row, "deferred_by"), read.at);
-  observedLine(c.name, step, "message.delivery events", read.delivery_events, read.at);
+  observedLine(c.name, step, "delivery receipt events (message.delivery or comment.delivery)", read.delivery_events, read.at);
   expectLine(c.name, step, "card holds the treatment's queued text", `true: ${JSON.stringify(queuedText(c.role))}`, contains(page, queuedText(c.role)), page.at);
   expectLine(c.name, step, "card holds the control's kept text", `false (control: true: ${JSON.stringify(controlKeptText(c.role))})`, contains(page, controlKeptText(c.role)), page.at);
   expectLine(c.name, step, "Retry buttons in the card", "0", page.card_retry, page.at);
@@ -1374,7 +1387,7 @@ async function delivered(): Promise<void> {
   expectLine(
     "delivered",
     "forwarded",
-    "message.delivery events",
+    "delivery receipt events (message.delivery or comment.delivery)",
     typeof eventsBefore === "number" ? `${eventsBefore + 1} (one more than the kept step's ${eventsBefore}; control: ${eventsBefore})` : "one more than the kept step",
     after.read.delivery_events,
     at
@@ -1455,7 +1468,7 @@ async function failedFinish(c: Case): Promise<void> {
   expectLine("failed", "ended", "attempt state", '"failed" (control: observed only)', field(row, "state"), at);
   expectLine("failed", "ended", "attempt error", `${JSON.stringify(failedError(c.role))} (control: observed only)`, field(row, "error"), at);
   expectLine("failed", "ended", "attempt session_id", '""', field(row, "session_id"), at);
-  observedLine("failed", "ended", "message.delivery events", after.read.delivery_events, at);
+  observedLine("failed", "ended", "delivery receipt events (message.delivery or comment.delivery)", after.read.delivery_events, at);
   const expiries = after.read.kept_delivery_expiries;
   expectLine(
     "failed",
