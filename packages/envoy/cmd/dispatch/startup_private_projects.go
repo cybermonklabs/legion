@@ -7,7 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
 )
 
@@ -42,19 +42,14 @@ func (state *startupState) cannotListPrivateProjects() bool {
 	return state.natsClient != nil && state.boot.NATSCredential.StaticUser()
 }
 
-func (state *startupState) awaitPrivateListed(ctx context.Context, project string, until time.Time) (visibility string, revision int64, err error) {
-	if state.natsClient == nil {
-		return model.ProjectPrivate, 0, nil
-	}
-	return state.privateProjects.AwaitListed(ctx, project, until)
-}
-
-func (state *startupState) awaitPrivateHeld() func(ctx context.Context, project string, until time.Time) (visibility string, revision int64, err error) {
-	if !state.boot.SwitchWaitsForSessionDatabases {
+func (state *startupState) awaitPrivate() core.AwaitPrivate {
+	if state.natsClient == nil && !state.boot.SwitchWaitsForSessionDatabases {
 		return nil
 	}
-	return func(ctx context.Context, project string, until time.Time) (string, int64, error) {
-		return privateprojects.AwaitHeld(ctx, state.database.Pool, project, until)
+	return func(ctx context.Context, project string, until time.Time) (visibility string, unlisted, unheld error) {
+		return privateprojects.Confirmations{
+			DB: state.database.Pool, List: state.privateProjects, SessionDatabases: state.boot.SwitchWaitsForSessionDatabases,
+		}.Await(ctx, project, until)
 	}
 }
 

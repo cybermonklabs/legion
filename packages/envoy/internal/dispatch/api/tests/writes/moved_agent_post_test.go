@@ -155,8 +155,9 @@ func TestAPostThatTheAgentsPresentLoginDoesNotGetFails(t *testing.T) {
 	rig.requirePost(t, apitest.SightRestricted, issue, agents["ses_stayed"], "A limited member to the agent that stayed", "")
 	rig.requirePost(t, rigHuman, issue, agents["ses_left"], "A full member to the agent that left, while MOVED is public", "")
 	testserver.MakeProjectPrivateFor(t, rig.database, rig.deps, "MOVED", rigHuman)
-	if listed, _, err := rig.private.AwaitListed(testwait.Context(t), "MOVED", time.Now().Add(time.Minute)); err != nil {
-		t.Fatalf("the listener's list of private projects holds MOVED as %s: %v", listed, err)
+	listed := privateprojects.Confirmations{DB: rig.database.Pool, List: rig.private}
+	if visibility, unlisted, _ := listed.Await(testwait.Context(t), "MOVED", time.Now().Add(time.Minute)); unlisted != nil {
+		t.Fatalf("the listener's list of private projects holds MOVED as %s: %v", visibility, unlisted)
 	}
 	full := rig.requirePost(t, rigHuman, issue, agents["ses_left"], fromFull, listenerwire.NoLoginForPost)
 	rig.requirePost(t, rigHuman, issue, agents["ses_stayed"], "A full member to the agent that stayed, once MOVED is private", "")

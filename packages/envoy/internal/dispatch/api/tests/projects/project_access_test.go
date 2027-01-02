@@ -302,10 +302,10 @@ func TestTheSwitchToPrivateAnswersOnceEnvoysListHoldsTheProject(t *testing.T) {
 	var asked []string
 	behind := errors.New("no key")
 	f = testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET"},
-		AwaitPrivateListed: func(ctx context.Context, project string, _ time.Time) (string, int64, error) {
+		AwaitPrivate: func(ctx context.Context, project string, _ time.Time) (visibility string, unlisted, unheld error) {
 			record, err := access.ReadProject(ctx, f.Database.Pool, project, access.VisibilityArgument(*model.ServerViewer))
 			asked = append(asked, project+" "+record.Visibility)
-			return record.Visibility, 0, errors.Join(err, behind)
+			return record.Visibility, errors.Join(err, behind), nil
 		}})
 	f.Project(t, "SECRET")
 	switchTo := func(what, visibility, key string, status int, code apicode.Code, wantAsked ...string) {
@@ -345,52 +345,37 @@ func TestTheSwitchToPrivateAnswersOnceEnvoysListHoldsTheProject(t *testing.T) {
 	}
 }
 
-// A switch to private waits for Envoy's list and for the project's session database beside each other, for both until
-// 20 seconds after the request at most. The answer says which of the two is missing, or both, and the project is
-// private all the same. A wait that finds the project public ends the switch as that.
-func TestTheSwitchToPrivateWaitsForTheSessionDatabaseBesideEnvoy(t *testing.T) {
+// A switch to private waits until 20 seconds after the request at most. The answer says which confirmation is missing,
+// Envoy's or the session database's, or both, and the project is private all the same. A wait that finds the project
+// public ends the switch as that.
+func TestTheSwitchToPrivateSaysWhichConfirmationIsMissing(t *testing.T) {
 	t.Parallel()
 	const private, public = model.ProjectPrivate, model.ProjectPublic
 	type ended struct {
-		visibility string
-		err        error
+		visibility       string
+		unlisted, unheld error
 	}
-	var listed, held ended
-	var listedUntil, heldUntil time.Time
-	meet := make(chan struct{})
-	beside := func(with *ended) (string, int64, error) {
-		select {
-		case meet <- struct{}{}:
-		case <-meet:
-		case <-time.After(10 * time.Second):
-			t.Error("one of the two waits ran 10 s without the other")
-		}
-		return with.visibility, 0, with.err
-	}
+	var ends ended
+	var waitedUntil time.Time
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET"},
-		AwaitPrivateListed: func(_ context.Context, _ string, until time.Time) (string, int64, error) {
-			listedUntil = until
-			return beside(&listed)
-		},
-		AwaitPrivateHeld: func(_ context.Context, _ string, until time.Time) (string, int64, error) {
-			heldUntil = until
-			return beside(&held)
+		AwaitPrivate: func(_ context.Context, _ string, until time.Time) (visibility string, unlisted, unheld error) {
+			waitedUntil = until
+			return ends.visibility, ends.unlisted, ends.unheld
 		}})
 	f.Project(t, "SECRET")
 	behind := errors.New("behind")
 	for _, test := range []struct {
-		what         string
-		listed, held ended
-		code         apicode.Code
-		visibility   string
+		what string
+		ends ended
+		code apicode.Code
 	}{
-		{"whose session database has not confirmed", ended{private, nil}, ended{private, behind}, apicode.PrivateStoreBehind, private},
-		{"that neither has confirmed", ended{private, behind}, ended{private, behind}, apicode.PrivateListAndStoreBehind, private},
-		{"that Envoy has not confirmed", ended{private, behind}, ended{private, nil}, apicode.PrivateListBehind, private},
-		{"that both have confirmed", ended{private, nil}, ended{private, nil}, apicode.Code{}, private},
-		{"that the second wait finds public", ended{private, behind}, ended{public, nil}, apicode.Code{}, public},
+		{"whose session database has not confirmed", ended{private, nil, behind}, apicode.PrivateStoreBehind},
+		{"that neither has confirmed", ended{private, behind, behind}, apicode.PrivateListAndStoreBehind},
+		{"that Envoy has not confirmed", ended{private, behind, nil}, apicode.PrivateListBehind},
+		{"that both have confirmed", ended{private, nil, nil}, apicode.Code{}},
+		{"that the wait finds public", ended{public, nil, nil}, apicode.Code{}},
 	} {
-		listed, held = test.listed, test.held
+		ends = test.ends
 		before := time.Now()
 		answer := f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access", map[string]any{"visibility": private}, apitest.AccessOwner)
 		status := http.StatusOK
@@ -398,84 +383,14 @@ func TestTheSwitchToPrivateWaitsForTheSessionDatabaseBesideEnvoy(t *testing.T) {
 			status = http.StatusConflict
 		}
 		apitest.WantAccess(t, "the switch of a project "+test.what, answer, status, test.code)
-		if body := apitest.DecodeBody[struct{ Visibility string }](t, answer); status == http.StatusOK && body.Visibility != test.visibility {
-			t.Errorf("the switch of a project %s answers %s, want %s", test.what, answer.Body.String(), test.visibility)
+		if body := apitest.DecodeBody[struct{ Visibility string }](t, answer); status == http.StatusOK && body.Visibility != test.ends.visibility {
+			t.Errorf("the switch of a project %s answers %s, want %s", test.what, answer.Body.String(), test.ends.visibility)
 		}
 		if record, _ := projectLeftBy(t, f, "SECRET"); record.Visibility != private {
 			t.Errorf("the switch of a project %s left it %s, want private", test.what, record.Visibility)
 		}
-		if earliest, latest := before.Add(20*time.Second), time.Now().Add(20*time.Second); heldUntil.Before(earliest) || heldUntil.After(latest) || !listedUntil.Equal(heldUntil) {
-			t.Errorf("the switch of a project %s waits for its session database until %s and for Envoy's list until %s, want one time 20 s after the request, from %s to %s",
-				test.what, heldUntil, listedUntil, earliest, latest)
-		}
-	}
-}
-
-// A switch to private is answered by two waits that read the same newest switch. Where somebody made the project public
-// and private again between the ends of the two, the wait that read the older switch runs again, whether it ended
-// confirmed, public or out of time, until the same 20 seconds after the request, and its answer counts.
-func TestTheSwitchToPrivateIsAnsweredOnlyByTwoWaitsThatReadTheSameSwitch(t *testing.T) {
-	t.Parallel()
-	const private, public = model.ProjectPrivate, model.ProjectPublic
-	type ended struct {
-		visibility string
-		revision   int64
-		err        error
-	}
-	var listed, held []ended
-	var listedUntil, heldUntil []time.Time
-	next := func(ends *[]ended) (string, int64, error) {
-		if len(*ends) == 0 {
-			t.Error("a wait ran once more than it should")
-			return public, 0, nil
-		}
-		end := (*ends)[0]
-		*ends = (*ends)[1:]
-		return end.visibility, end.revision, end.err
-	}
-	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET"},
-		AwaitPrivateListed: func(_ context.Context, _ string, until time.Time) (string, int64, error) {
-			listedUntil = append(listedUntil, until)
-			return next(&listed)
-		},
-		AwaitPrivateHeld: func(_ context.Context, _ string, until time.Time) (string, int64, error) {
-			heldUntil = append(heldUntil, until)
-			return next(&held)
-		}})
-	f.Project(t, "SECRET")
-	behind := errors.New("behind")
-	for _, test := range []struct {
-		what         string
-		listed, held []ended
-		code         apicode.Code
-		visibility   string
-	}{
-		{"whose session database confirmed the switch before, and then this one", []ended{{private, 2, nil}}, []ended{{private, 1, nil}, {private, 2, nil}}, apicode.Code{}, private},
-		{"whose session database confirmed the switch before alone", []ended{{private, 2, nil}}, []ended{{private, 1, nil}, {private, 2, behind}}, apicode.PrivateStoreBehind, private},
-		{"that Envoy's list held as the switch before, and then as this one", []ended{{private, 1, nil}, {private, 2, nil}}, []ended{{private, 2, nil}}, apicode.Code{}, private},
-		{"that Envoy's list held as the switch before alone", []ended{{private, 1, nil}, {private, 2, behind}}, []ended{{private, 2, nil}}, apicode.PrivateListBehind, private},
-		{"that is switched again during the second wait too", []ended{{private, 2, nil}, {private, 3, nil}}, []ended{{private, 1, nil}, {private, 3, nil}}, apicode.Code{}, private},
-		{"whose session database confirmed the switch before, where nobody confirms this one", []ended{{private, 2, behind}}, []ended{{private, 1, nil}, {private, 2, behind}}, apicode.PrivateListAndStoreBehind, private},
-		{"that the first wait found public, where nobody confirms the switch after that", []ended{{public, 2, nil}, {private, 3, behind}}, []ended{{private, 3, behind}}, apicode.PrivateListAndStoreBehind, private},
-		{"that the first wait found public, where both confirm the switch after that", []ended{{public, 2, nil}, {private, 3, nil}}, []ended{{private, 3, nil}}, apicode.Code{}, private},
-		{"that the second wait finds public", []ended{{private, 2, nil}, {public, 3, nil}}, []ended{{private, 1, nil}, {public, 3, nil}}, apicode.Code{}, public},
-		{"that the first wait finds public, where the second can read nothing", []ended{{public, 2, nil}}, []ended{{private, 0, behind}}, apicode.Code{}, public},
-	} {
-		listed, held, listedUntil, heldUntil = test.listed, test.held, nil, nil
-		answer := f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access", map[string]any{"visibility": private}, apitest.AccessOwner)
-		status := http.StatusOK
-		if test.code != (apicode.Code{}) {
-			status = http.StatusConflict
-		}
-		apitest.WantAccess(t, "the switch of a project "+test.what, answer, status, test.code)
-		if body := apitest.DecodeBody[struct{ Visibility string }](t, answer); status == http.StatusOK && body.Visibility != test.visibility {
-			t.Errorf("the switch of a project %s answers %s, want %s", test.what, answer.Body.String(), test.visibility)
-		}
-		if len(listed) != 0 || len(held) != 0 {
-			t.Errorf("the switch of a project %s was answered before %d waits for the list and %d for the session database", test.what, len(listed), len(held))
-		}
-		if len(slices.Compact(slices.Concat(listedUntil, heldUntil))) != 1 {
-			t.Errorf("the switch of a project %s waits for Envoy's list until %v and for its session database until %v, want one time", test.what, listedUntil, heldUntil)
+		if earliest, latest := before.Add(20*time.Second), time.Now().Add(20*time.Second); waitedUntil.Before(earliest) || waitedUntil.After(latest) {
+			t.Errorf("the switch of a project %s waits until %s, want 20 s after the request, from %s to %s", test.what, waitedUntil, earliest, latest)
 		}
 	}
 }
@@ -489,7 +404,9 @@ func TestTheSwitchToPrivateAnswersWithTheRightsAndTheRecordAfterTheWait(t *testi
 	var f testserver.AccessFixture
 	var meanwhile func() (visibility string)
 	f = testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET"},
-		AwaitPrivateListed: func(context.Context, string, time.Time) (string, int64, error) { return meanwhile(), 0, nil }})
+		AwaitPrivate: func(context.Context, string, time.Time) (visibility string, unlisted, unheld error) {
+			return meanwhile(), nil, nil
+		}})
 	f.Project(t, "SECRET")
 	administers := func(method, path string, body any) {
 		t.Helper()

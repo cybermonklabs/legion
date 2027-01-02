@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -150,7 +149,11 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if private {
-		visibility, unlisted, unheld := s.awaitPrivate(r.Context(), answer.Project, until)
+		visibility := model.ProjectPrivate
+		var unlisted, unheld error
+		if s.Deps.AwaitPrivate != nil {
+			visibility, unlisted, unheld = s.Deps.AwaitPrivate(r.Context(), answer.Project, until)
+		}
 		if unlisted != nil || unheld != nil {
 			slog.WarnContext(r.Context(), "dispatch: a person made a project private, and Envoy's list or its session database does not hold it yet",
 				"project", answer.Project, "envoy", unlisted, "session_database", unheld)
@@ -161,32 +164,6 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		answer.Visibility = visibility
 	}
 	routing.WriteJSON(w, http.StatusOK, answer)
-}
-
-func (s *Server) awaitPrivate(ctx context.Context, project string, until time.Time) (visibility string, unlisted, unheld error) {
-	listed, held := model.ProjectPrivate, model.ProjectPrivate
-	var listedSwitch, heldSwitch int64
-	awaitListed := func() { listed, listedSwitch, unlisted = s.Deps.AwaitPrivateListed(ctx, project, until) }
-	awaitHeld := func() { held, heldSwitch, unheld = s.Deps.AwaitPrivateHeld(ctx, project, until) }
-	var waits sync.WaitGroup
-	if s.Deps.AwaitPrivateListed != nil {
-		waits.Go(awaitListed)
-	}
-	if s.Deps.AwaitPrivateHeld != nil {
-		waits.Go(awaitHeld)
-	}
-	waits.Wait()
-	for listedSwitch != 0 && heldSwitch != 0 && listedSwitch != heldSwitch {
-		if listedSwitch < heldSwitch {
-			awaitListed()
-		} else {
-			awaitHeld()
-		}
-	}
-	if listed == model.ProjectPublic || held == model.ProjectPublic {
-		return model.ProjectPublic, nil, nil
-	}
-	return model.ProjectPrivate, unlisted, unheld
 }
 
 func writePrivateBehind(w http.ResponseWriter, r *http.Request, unlisted, unheld bool) {
