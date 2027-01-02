@@ -115,6 +115,7 @@ function editSend(edit: FrozenEdit, line: Line, state: KeptState): KeptSend {
 }
 
 export function keptSend(asked: FrozenWrite, state: KeptState): KeptSend {
+  if (asked.key !== "") return { go: asked };
   const { line } = state;
   if (line === undefined) return { held: "gone" };
   if (line.stored === undefined) {
