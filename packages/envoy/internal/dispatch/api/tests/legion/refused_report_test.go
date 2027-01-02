@@ -38,7 +38,7 @@ func TestARunReportRefusedAfterItsClaimAnswersBeforeItsKeyIsFreed(t *testing.T) 
 	const decisionRead, readAfterTheClaim = "from workflow_run_report_refusals where key_owner", 2
 	var decisionReads atomic.Int32
 	held := make(chan func(), 1)
-	source, shared := storetest.Open(t), 10+store.IndexBuildConnections
+	source, shared := storetest.Open(t), 10+store.LivePoolSize+store.IndexBuildConnections
 	var bounded *store.Store
 	bounded, err := store.Open(testwait.Context(t), source.Pool.Config().ConnString(),
 		store.WithConnectionWaits(connwait.Bounds{First: 200 * time.Millisecond, Later: 400 * time.Millisecond}),
