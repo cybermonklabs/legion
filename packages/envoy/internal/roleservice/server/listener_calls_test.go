@@ -796,7 +796,7 @@ func TestTwoCallersWhomNobodyVerifiedAreNotOnePerson(t *testing.T) {
 func TestAMessageNamesMoreOfItsSenderThanItsSessionOnlyOnTheWordOfItsListener(t *testing.T) {
 	t.Parallel()
 	s := startGranted(t, served(), served())
-	role, holder := acme("reviewer"), s.session(t, "ses_a", named("ACME"))
+	role, holder := acme("reviewer"), s.session(t, "ses_a", full(named("ACME")))
 	s.seen(t, "ses_a", "p1")
 	held := native.HeldRole{Role: role.Name, Project: role.Project, HolderEpoch: holder.takes(t, role)}
 	stamp := func(session, title string) map[string]any {
