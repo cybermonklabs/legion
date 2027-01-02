@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 const (
@@ -36,7 +37,7 @@ const (
 
 var (
 	keptAt    = time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-	droppedAt = keptAt.Add(time.Hour)
+	droppedAt = keptAt.Add(72 * time.Hour)
 	ones      = fill("a", mebibyte)
 )
 
@@ -518,7 +519,7 @@ func TestALetterShowsTheReasonItWasGiven(t *testing.T) {
 			if err := letter.Validate(); err != nil {
 				t.Errorf("%s of %s is no valid envelope: %v", name, reason, err)
 			}
-			for _, named := range []string{in.eventID, in.role, "The first line of the message is: " + in.summary, "Envoy dropped the message at 2026-12-20T10:00:00Z."} {
+			for _, named := range []string{in.eventID, in.role, "The first line of the message is: " + in.summary, "Envoy dropped the message at 2026-12-23T09:00:00Z."} {
 				if !strings.Contains(letter.Payload, named) {
 					t.Errorf("%s of %s does not name %q:\n%s", name, reason, named, letter.Payload)
 				}
@@ -548,6 +549,40 @@ func TestALetterShowsTheReasonItWasGiven(t *testing.T) {
 					t.Errorf("the %s of %s of an expiry does not say that no read was recorded:\n%s", part, name, said)
 				}
 			}
+		}
+	}
+}
+
+func TestTheRoleServicesLetterNames72HoursOnlyIfTheMessageWasKeptThatLong(t *testing.T) {
+	t.Parallel()
+	in := inputs{sender: "ses_sender", role: "ACME.reviewer", eventID: "01a26a0e-7c41-7d2f-9b8e-000000004901", summary: "a text", key: "a key"}
+	const summary, text = "Envoy dropped your message to role ACME.reviewer: no read was recorded", "No read was recorded. " + rolenotice.ReadRole
+	for _, row := range []struct {
+		kept   time.Duration
+		reason rolenotice.Reason
+		long   bool
+	}{
+		{rolelease.CopyAge, rolenotice.Expired, true},
+		{96 * time.Hour, rolenotice.Expired, true},
+		{rolelease.CopyAge - 1, rolenotice.Expired, false},
+		{time.Minute, rolenotice.Expired, false},
+		{96 * time.Hour, rolenotice.RecipientRefused, false},
+	} {
+		n := in.notice(rolenotice.Drop{Reason: row.reason})
+		n.DroppedAt = n.KeptAt.Add(row.kept)
+		letter := rolenotice.ServiceDeadLetter(n, "an event id", "a dedupe key")
+		if said := strings.Contains(letter.PayloadSummary+letter.Payload, "72 hours"); said != row.long {
+			t.Errorf("the letter of %s after %s speaks of 72 hours: %t, want %t:\n%s\n%s", row.reason, row.kept, said, row.long, letter.PayloadSummary, letter.Payload)
+		}
+		if row.reason != rolenotice.Expired {
+			continue
+		}
+		wantSummary, wantText := summary+".", "\n"+text+"\n"
+		if row.long {
+			wantSummary, wantText = summary+" in 72 hours.", "\nEnvoy kept the message for 72 hours. "+text+"\n"
+		}
+		if letter.PayloadSummary != wantSummary || !strings.Contains(letter.Payload, wantText) {
+			t.Errorf("the letter after %s says\n%s\n%s\nwant the summary %q and the line %q", row.kept, letter.PayloadSummary, letter.Payload, wantSummary, wantText)
 		}
 	}
 }

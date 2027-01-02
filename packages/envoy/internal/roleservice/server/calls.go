@@ -259,7 +259,8 @@ func (e *Endpoint) takeCall(c call, engine func() *roleservice.Engine, message m
 		go func() {
 			defer func() { <-e.places }()
 			ctx, changed := context.Background(), neverChanged
-			if caller.Kind == native.RoleCallerListener {
+			// A listener asks for the holders in its own name, and the page says itself who serves each group.
+			if caller.Kind == native.RoleCallerListener && c.verb != native.RoleHoldersVerb {
 				ctx, changed = roleservice.PassedOn(ctx)
 			}
 			if answer := e.answerCall(ctx, c, engine(), caller, header, data); answer != nil {

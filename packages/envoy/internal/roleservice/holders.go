@@ -22,6 +22,9 @@ var (
 // away from it, as far as their holder has a presence record. It reads a copy of the leases, so no act may
 // rest on it. Each page names every role of these whose lease cannot be decoded. While listeners serve both groups
 // it reads no lease, so that it answers without the servers that hold them.
+//
+// While a group moves, it waits for the end of the stop as every call does. If the stop outlasts the wait, the list
+// names the holders of the side that the group leaves, since no other session can hold a role in a stop.
 func (e *Engine) Holders(ctx context.Context, by rolelease.Caller, ask native.RoleHoldersRequest) native.RoleHoldersAnswer {
 	answer, err := e.holders(ctx, by, ask.After)
 	if err != nil {
@@ -50,8 +53,10 @@ func (e *Engine) holders(ctx context.Context, by rolelease.Caller, after string)
 			return native.RoleHoldersAnswer{}, err
 		}
 	}
+	waits, end := context.WithTimeout(ctx, e.stopWait)
+	defer end()
 	for range writeTries {
-		page, regrouped, err := e.holdersOnce(ctx, by, after, last)
+		page, regrouped, err := e.holdersOnce(ctx, waits, by, after, last)
 		if !regrouped {
 			return page, err
 		}
@@ -59,13 +64,18 @@ func (e *Engine) holders(ctx context.Context, by rolelease.Caller, after string)
 	return native.RoleHoldersAnswer{}, errContended
 }
 
-func (e *Engine) holdersOnce(ctx context.Context, by rolelease.Caller, after string, last rolelease.Role) (page native.RoleHoldersAnswer, regrouped bool, err error) {
+func (e *Engine) holdersOnce(ctx, waits context.Context, by rolelease.Caller, after string, last rolelease.Role) (page native.RoleHoldersAnswer, regrouped bool, err error) {
 	groups, _, _, err := e.groups.read(ctx)
 	if err != nil {
 		return native.RoleHoldersAnswer{}, false, err
 	}
 	if groups.Small.Side == SideMissing || groups.Rest.Side == SideMissing {
 		return native.RoleHoldersAnswer{}, false, errNoGroupRecord
+	}
+	for _, name := range [...]contracts.CutoffGroup{contracts.CutoffSmall, contracts.CutoffRest} {
+		if groups.named(name).Side == SideMoving && e.stopEnds(waits, name) {
+			return native.RoleHoldersAnswer{}, true, nil
+		}
 	}
 	listenerServesAll := groups.Small.Side == SideListener && groups.Rest.Side == SideListener
 	var leases []rolelease.Lease
