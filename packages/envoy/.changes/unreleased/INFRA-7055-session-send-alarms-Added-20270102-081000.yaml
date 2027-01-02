@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `gcp:ClusteredNatsHub` can count the messages that agents kept and never stored. The new optional input
+  `sessionSendAlarms` takes the `project`, `clusterName`, `clusterLocation`, `namespace` and `containers` that
+  the agents run in. The hub then makes two log metrics, one for the line `Envoy send kept: <id>` and one for
+  `Envoy send stored: <id>`, and an alert that fires when more messages were kept than stored in the last hour,
+  for 15 minutes. It needs the explicit Google provider, and `notificationChannels` names who hears of it.
+  A hub without the input stays as it is.
+time: 2027-01-02T08:10:00Z
+custom:
+  Issue: INFRA-7055

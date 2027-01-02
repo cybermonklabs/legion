@@ -4889,8 +4889,8 @@ The listener says the same in its own log, the ERROR `listener KV bucket is miss
 bucket every 30 seconds until a read confirms it is back (for `envoy_known_sessions`, which a
 listener serves without, one WARN instead), and in its `envoy_kv_buckets_missing`
 gauge; the AWS listener's `bucket-missing` alarm pages on that line
-([the module README](../README.md#the-aws-components)). This module renders no alerting policy for
-Google Cloud: the deployment repository's companion change installs this query for its hubs.
+([the module README](../README.md#the-aws-components)). This module renders no alerting policy with
+this query: the deployment repository's companion change installs it for its hubs.
 
 The deployment that scrapes the session listener's `/metrics` (9020, no credential; this module
 renders no scrape of it) reads there the mail the listener held rather than drop, the lines the
@@ -4941,3 +4941,14 @@ A pod that is down, a hub pod (`<n>-0` to `<n>-2`, container `nats`), a tailnet 
 `container_name`: for example `kubernetes.io/container/uptime` absent, or
 `kubernetes.io/container/restart_count` rising. GKE reports them itself, so they hold for a pod
 whose exporter is gone with it.
+
+An agent that [stores its own messages](#a-sessions-own-messages) keeps a message that gets no answer and tries again.
+Its program then writes `Envoy send kept: <id>` to its log, and `Envoy send stored: <id>` once that message is stored.
+Set `sessionSendAlarms` on `gcp:ClusteredNatsHub` to count both lines and to get an alert when messages stay kept.
+It takes the `project`, `clusterName`, `clusterLocation`, `namespace` and `containers` that the agents run in, and it needs the explicit Google provider; set `notificationChannels` to receive incidents.
+The lines count as plain text and as the `msg` or `message` of a JSON line, in the named containers alone.
+The alert fires when more messages were kept than stored in the last hour, for 15 minutes without a break: a program that closes tries for at most 11 minutes.
+It then means that messages still wait, were refused at a later try, or are lost, and its text has the filter that finds them.
+While messages are kept all the time, the alert can fire although each of them is stored a little later.
+The incident also closes an hour after the last such message was kept, whether it was stored or not.
+Without `sessionSendAlarms` the hub makes no metric and no alert for these lines.

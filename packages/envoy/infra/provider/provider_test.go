@@ -357,6 +357,24 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		hub.Required)
 }
 
+// TestSchemaServesTheSessionSendAlarms shows that a clustered hub can leave the alarms out, and that a hub with
+// them names a project, a cluster, a namespace and containers.
+func TestSchemaServesTheSessionSendAlarms(t *testing.T) {
+	s := servedSchema(t)
+	hub := s.Resources["envoy-infra:gcp:ClusteredNatsHub"]
+	const input, alarmsType = "sessionSendAlarms", "envoy-infra:gcp:SessionSendAlarms"
+	require.Equal(t, "#/types/"+alarmsType, hub.InputProperties[input].Ref)
+	require.NotContains(t, hub.RequiredInputs, input)
+	alarms := s.Types[alarmsType]
+	required := []string{"project", "clusterName", "clusterLocation", "namespace", "containers"}
+	require.ElementsMatch(t, required, alarms.Required)
+	require.ElementsMatch(t, append(required, "notificationChannels"), slices.Collect(maps.Keys(alarms.Properties)))
+	for _, list := range []string{"containers", "notificationChannels"} {
+		require.Equal(t, "array", alarms.Properties[list].Type, list)
+		require.Equal(t, "string", alarms.Properties[list].Items.Type, list)
+	}
+}
+
 func TestSchemaServesTheEventStoreComponent(t *testing.T) {
 	store, ok := servedSchema(t).Resources["envoy-infra:gcp:EventStore"]
 	require.True(t, ok, "the schema lists envoy-infra:gcp:EventStore")

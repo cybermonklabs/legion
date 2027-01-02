@@ -69,6 +69,7 @@ go_library(
         "natshub.go",
         "natshub_protected.go",
         "networkpolicy.go",
+        "session_send_alarms.go",
         "tailnet_identity.go",
         "tailnet_service.go",
         "url_extras.go",
@@ -99,6 +100,7 @@ go_library(
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/weborigin",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natsurl",
@@ -260,6 +262,7 @@ go_test(
         "secret_key_test.go",
         "seed_mount_test.go",
         "sender_limit_test.go",
+        "session_send_alarms_test.go",
         "shell_test.go",
         "source_check_test.go",
         "tailnet_joined_test.go",
@@ -276,6 +279,7 @@ go_test(
     ],  # keep
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:fixtures/envoy-native/session-send.json",  # keep
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
         "//packages/envoy/infra:docs/gcp-dispatch-inputs.md",  # keep
@@ -321,6 +325,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslevel",
