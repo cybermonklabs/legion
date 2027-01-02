@@ -10,7 +10,7 @@ import (
 
 const unlistedRecipientsBatch = 1000
 
-const roleCopyKept = contracts.DeliveryDuplicateWindow
+const roleCopyKept = contracts.DeliveryDuplicateWindow / 3
 
 // newestEventBeforeSQL is the newest event created before $1, through events_created_at, at which
 // each statement of DeleteUnlistedRecipients stops, so a pass with nothing to delete reads no row
