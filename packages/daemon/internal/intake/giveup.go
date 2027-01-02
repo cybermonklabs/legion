@@ -310,6 +310,9 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 			return err
 		}
 		if unowned && outcome.dropUnowned {
+			if delivered == 1 {
+				return nil // E control c-routed-actions unowned-retry: a retry of the unowned event is injected.
+			}
 			dropping = true
 			return r.dropFailedEvent(ctx, tx, message, metadata, failing, lastError)
 		}
