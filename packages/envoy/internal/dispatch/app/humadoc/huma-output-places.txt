@@ -1,2 +1,10 @@
+AttemptInput/additionalProperties the take of a task, a row, sends this type and the read of a workflow, an operation, answers it: the document states the answer
+AttemptInput/required the take of a task, a row, sends this type and the read of a workflow, an operation, answers it: the document states the answer
 ParentApprovalInput/properties/spec_version/format its type is a defined int, to which Huma gives int64 and the route table no format
 ParentApprovalInput/properties/verification_version/format its type is a defined int, to which Huma gives int64 and the route table no format
+TaskCIResult/additionalProperties the take of a task, a row, sends this type and the read of a workflow, an operation, answers it: the document states the answer
+TaskCIResult/required the take of a task, a row, sends this type and the read of a workflow, an operation, answers it: the document states the answer
+TaskDependencyResult/additionalProperties the take of a task, a row, sends this type and the read of a workflow, an operation, answers it: the document states the answer
+TaskDependencyResult/required the take of a task, a row, sends this type and the read of a workflow, an operation, answers it: the document states the answer
+TaskFailureRound/additionalProperties the take of a task, a row, sends this type and the read of a workflow, an operation, answers it: the document states the answer
+TaskFailureRound/required the take of a task, a row, sends this type and the read of a workflow, an operation, answers it: the document states the answer
