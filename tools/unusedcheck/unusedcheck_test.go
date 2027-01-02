@@ -26,11 +26,15 @@ func write(t *testing.T, dir string, files map[string]string) []string {
 func analyze(t *testing.T, root string, srcs []string) (string, error) {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "report.txt")
-	args := []string{"-importpath", "example.com/p", "-stdlib", t.TempDir(), "-base", root, "-out", out}
+	args := []string{"package", "-importpath", "example.com/p", "-stdlib", t.TempDir(), "-base", root, "-out", out}
 	for _, src := range srcs {
 		args = append(args, "-src", src)
 	}
-	if err := analyzePackage(args); err != nil {
+	params := filepath.Join(t.TempDir(), "params")
+	if err := os.WriteFile(params, []byte(strings.Join(args, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"@" + params}); err != nil {
 		return "", err
 	}
 	data, err := os.ReadFile(out)

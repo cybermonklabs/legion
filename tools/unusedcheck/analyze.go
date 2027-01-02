@@ -85,10 +85,6 @@ func goVersion(gomod string) (string, error) {
 }
 
 func analyzePackage(args []string) error {
-	args, err := expandParams(args)
-	if err != nil {
-		return err
-	}
 	fs := flag.NewFlagSet("unusedcheck package", flag.ContinueOnError)
 	importPath := fs.String("importpath", "", "the package's import path")
 	gomod := fs.String("gomod", "", "the go.mod of the package's module, for its Go version")

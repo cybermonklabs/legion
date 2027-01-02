@@ -27,6 +27,10 @@ func main() {
 }
 
 func run(args []string) error {
+	args, err := expandParams(args)
+	if err != nil {
+		return err
+	}
 	if len(args) == 0 {
 		return errors.New("usage: unusedcheck package|join [flags]")
 	}

@@ -11,18 +11,13 @@ import (
 )
 
 func join(args []string) error {
-	args, err := expandParams(args)
-	if err != nil {
-		return err
-	}
 	fs := flag.NewFlagSet("unusedcheck join", flag.ContinueOnError)
 	goos := fs.String("goos", "linux", "GOOS of the build constraints")
 	goarch := fs.String("goarch", "amd64", "GOARCH of the build constraints")
 	out := fs.String("out", "", "the joined report")
-	var trees, files, claimed, reports listFlag
+	var trees, files, reports listFlag
 	fs.Var(&trees, "tree", "a directory whose packages `go list <directory>/...` names; repeated")
-	fs.Var(&files, "file", "a file below a tree; repeated")
-	fs.Var(&claimed, "claimed", "a source file of an analyzed package; repeated")
+	fs.Var(&files, "file", "a file below a tree that no analyzed package holds; repeated")
 	fs.Var(&reports, "report", "the report of one analyzed package; repeated")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -32,13 +27,9 @@ func join(args []string) error {
 	}
 
 	ctxt := buildContext(*goos, *goarch)
-	analyzed := map[string]bool{}
-	for _, file := range claimed {
-		analyzed[file] = true
-	}
 	var unread []string
 	for _, file := range files {
-		if analyzed[file] || !listed(trees, file) {
+		if !listed(trees, file) {
 			continue
 		}
 		ok, err := builds(&ctxt, file)

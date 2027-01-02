@@ -21,7 +21,7 @@ analyzed package, so that every package that `go list <tree>/...` names is read.
 """
 
 load("@rules_go//go:def.bzl", "GoArchive")
-load("@rules_go//go/private:providers.bzl", "GoStdLib")
+load("@rules_go//go/private:providers.bzl", "GoConfigInfo", "GoStdLib")
 load("//bazel/go:module_seed.bzl", "GO_ENVIRONMENT")
 
 _BASE = "packages/envoy"
@@ -153,15 +153,16 @@ def _unused_aspect_impl(target, ctx):
         return [_UnusedPackagesInfo(packages = depset(transitive = below))]
     archive = target[GoArchive]
     stdlib = ctx.attr._go_context_data[GoStdLib]
-    suffix = archive.mode.goos + "_" + archive.mode.goarch + ("_race" if archive.mode.race else "")
+    config = ctx.attr._go_context_data[GoConfigInfo]
+    suffix = config.goos + "_" + config.goarch + ("_race" if config.race else "")
     report = ctx.actions.declare_file(target.label.name + ".unused.txt")
     args = ctx.actions.args()
     args.add("package")
     args.add("-importpath", archive.data.importpath)
     args.add("-gomod", module)
     args.add_all("-stdlib", [stdlib.root_file], format_each = "%s/" + suffix, expand_directories = False)
-    args.add("-goos", archive.mode.goos)
-    args.add("-goarch", archive.mode.goarch)
+    args.add("-goos", config.goos)
+    args.add("-goarch", config.goarch)
     args.add("-base", _BASE)
     args.add("-out", report)
     args.add_all(archive.direct, before_each = "-arc", map_each = _archive_flag)
