@@ -493,7 +493,7 @@ func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged, filters string
     join projects p on p.key = changed.project_key
     cross join lateral (select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
                          where n.artifact_id = changed.id and ` + searchAsOfByNumberAndTime("n") + ` and ` + versions.IsDocument("n") + `
-                         order by n.number desc limit 1) v
+                         order by n.created_at desc, n.number desc limit 1) v
     cross join lateral (select x.* from artifacts x where x.id = changed.id and v.search @@ q.tsq offset 0) a` + issueOfChanged + `
    where changed.kind = 'doc' and ` + asof.DocumentMayStand("changed", cut) + `
      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = changed.id and ad.deleted_at is not null)
