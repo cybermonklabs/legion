@@ -16,7 +16,7 @@ Checked at: <date -u output>
 
 ### Holds
 
-- <hold>; Evidence: <dispatch:// reference or URL>; Since: <start time, RFC 3339 to the second, or unknown>; Who can act: <person or role>.
+- <hold>; Evidence: <dispatch:// reference or URL (for a hold where one issue blocks another, the record of the blocking issue)>; Since: <start time, RFC 3339 to the second, or unknown>; Who can act: <person or role>.
 
 ## Critical-path skeptic
 

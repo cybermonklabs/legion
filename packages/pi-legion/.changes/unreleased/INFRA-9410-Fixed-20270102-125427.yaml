@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The skill `legion-goal-check` tells the architect to link a hold where one issue blocks another to the record of the blocking issue, not to the record of the blocked issue.
+  Its `goal-check.md` form says this in the evidence field of a hold.
+time: 2027-01-02T12:54:27Z
+custom:
+  Issue: INFRA-9410
