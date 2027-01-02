@@ -704,12 +704,10 @@ func TestAProcessStartRefusedAfterTheTriesGoOnIsTriedAgain(t *testing.T) {
 		t.Fatal("the process start check was never asked")
 	}
 	holding = false
-	for range 20 {
-		if h.starts(h.token) > starts {
-			break
-		}
-		h.advance(testProbe)
+	if !h.m.RetryWaitingLaunch() {
+		t.Fatal("no launch waits after the refused process start, want the relaunch kept for the admission that lets it go")
 	}
+	h.settle(h.m)
 
 	h.wantStarts(h.token, starts+1)
 	h.advance(testProbe)
