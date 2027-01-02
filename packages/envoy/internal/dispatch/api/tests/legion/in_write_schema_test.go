@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package core
+package legion_test
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -22,9 +23,9 @@ import (
 //
 //nolint:paralleltest // it installs a process-wide block schema.
 func TestInWriteSchemaRunsAnOvertakenStepAgain(t *testing.T) {
-	missing := Errorf(apicode.NotFound, "no such thing")
+	missing := core.Errorf(apicode.NotFound, "no such thing")
 	stale := &legion.StaleEpochError{Project: "TEST", Epoch: 1, Fence: 2}
-	named := Errorf(apicode.StaleEpoch, "the fence stands at epoch 2")
+	named := core.Errorf(apicode.StaleEpoch, "the fence stands at epoch 2")
 	for _, test := range []struct {
 		name      string
 		overtaken bool
@@ -48,8 +49,8 @@ func TestInWriteSchemaRunsAnOvertakenStepAgain(t *testing.T) {
 				Route: "PUT /things",
 				Hooks: apirefusal.PolicyHooks{Report: func(violation apirefusal.Violation) { reported = append(reported, violation.Code) }},
 			}))
-			ctx = context.WithValue(ctx, FencedWriteKey{}, &FencedWrite{Project: "TEST", Epoch: 1})
-			s, stepped := &Server{}, 0
+			ctx = context.WithValue(ctx, core.FencedWriteKey{}, &core.FencedWrite{Project: "TEST", Epoch: 1})
+			s, stepped := &core.Server{}, 0
 			s.Hooks.DecodedWriteStepped = func() {
 				if stepped++; stepped == 1 && test.overtaken {
 					if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
@@ -58,18 +59,18 @@ func TestInWriteSchemaRunsAnOvertakenStepAgain(t *testing.T) {
 				}
 			}
 			runs := 0
-			answer, err := InWriteSchema(ctx, s, func(ctx context.Context) (int, error) {
+			answer, err := core.InWriteSchema(ctx, s, func(ctx context.Context) (int, error) {
 				runs++
 				r := httptest.NewRequestWithContext(ctx, http.MethodPut, "/things", http.NoBody)
-				if !DecodedWriteSchema(r) {
+				if !core.DecodedWriteSchema(r) {
 					t.Error("the step does not run under the write's schema")
 				}
-				WriteError(httptest.NewRecorder(), r, apicode.NotFound, "an undeclared code")
+				core.WriteError(httptest.NewRecorder(), r, apicode.NotFound, "an undeclared code")
 				if runs > 1 {
 					return runs, nil
 				}
 				if test.held != nil {
-					KeepFenceRefusal(ctx, test.held)
+					core.KeepFenceRefusal(ctx, test.held)
 				}
 				return runs, test.first
 			})
@@ -91,7 +92,7 @@ func TestInWriteSchemaRunsAnOvertakenStepAgain(t *testing.T) {
 func TestInWriteSchemaAnswersARequestThatEndedWithItsEnd(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	ctx, end := context.WithCancel(t.Context())
-	answer, err := InWriteSchema(ctx, &Server{}, func(context.Context) (int, error) {
+	answer, err := core.InWriteSchema(ctx, &core.Server{}, func(context.Context) (int, error) {
 		end()
 		return 1, pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1))
 	})
