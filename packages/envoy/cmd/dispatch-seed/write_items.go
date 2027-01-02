@@ -381,8 +381,8 @@ func (r *seedRun) drawComment(comment commentPlan) (body, beforeEdit string, anc
 
 func (r *seedRun) writeComments(ctx context.Context) error {
 	const insert = `insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, resolved, created_at, ask_id,
-			replies_to_block, answers, node_kind, node_address)
-		values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14)`
+			replies_to_block, edited_at, answers, node_kind, node_address)
+		values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15)`
 	author, err := json.Marshal(seedAuthor)
 	if err != nil {
 		return fmt.Errorf("encode the comments' author: %w", err)
@@ -415,6 +415,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			comment := r.plan.comments[index]
 			body, beforeEdit, anchor := r.drawComment(comment)
 			var issueKey, artifactID, repliesTo, askID *string
+			var editedAt *time.Time
 			if comment.Issue >= 0 {
 				issueKey = &r.plan.issues[comment.Issue].Key
 			}
@@ -442,10 +443,10 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			}
 			posted := body
 			if comment.Edited {
-				posted = beforeEdit
+				posted, editedAt = beforeEdit, new(comment.CreatedAt.Add(time.Hour))
 			}
 			batch.Queue("comment "+comment.ID, insert, comment.ID, issueKey, artifactID, author, posted, anchor, replyTo, index%5 == 0,
-				comment.CreatedAt, askID, repliesTo, answers, graphstore.KindComment, comment.ID)
+				comment.CreatedAt, askID, repliesTo, editedAt, answers, graphstore.KindComment, comment.ID)
 			located := text.ExtractAt(body, seedOrigins)
 			if comment.Edited {
 				if err := flush(index); err != nil {
@@ -455,7 +456,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 					comment.CreatedAt, text.ExtractAt(beforeEdit, seedOrigins), nil); err != nil {
 					return fmt.Errorf("index comment %s before its edit: %w", comment.ID, err)
 				}
-				if err := editComment(ctx, tx, comment.ID, beforeEdit, body, comment.CreatedAt.Add(time.Hour), located); err != nil {
+				if err := editComment(ctx, tx, comment.ID, beforeEdit, body, *editedAt, located); err != nil {
 					return fmt.Errorf("edit comment %s: %w", comment.ID, err)
 				}
 				if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, comment.ID); err != nil {
@@ -467,7 +468,7 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				if err != nil {
 					return fmt.Errorf("index comment %s: %w", comment.ID, err)
 				}
-				planned.For(comment.ID, comment.CreatedAt).Queue(&batch)
+				planned.For(comment.ID, comment.CreatedAt).SettlingForms().Queue(&batch)
 			}
 			mentions.add(comment.ID, text.Refs(located), comment.CreatedAt)
 		}
@@ -483,7 +484,7 @@ func editComment(ctx context.Context, tx pgx.Tx, id, from, to string, at time.Ti
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `update comments set body = $2, edited_at = $3 where id = $1::uuid`, id, to, at); err != nil {
+	if _, err := tx.Exec(ctx, `update comments set body = $2 where id = $1::uuid`, id, to); err != nil {
 		return err
 	}
 	indexing, err := refs.PlanItemIndex(index, refs.ItemComment, id, to, seedOrigins, at, located, nil)
@@ -494,7 +495,7 @@ func editComment(ctx context.Context, tx pgx.Tx, id, from, to string, at time.Ti
 		return err
 	}
 	batch := store.NewWriteBatch(ctx)
-	indexing.Queue(&batch)
+	indexing.SettlingForms().Queue(&batch)
 	return batch.Send(ctx, tx)
 }
 
