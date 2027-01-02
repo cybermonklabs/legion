@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/slice/loss.go
++++ b/packages/envoy/internal/fanout/slice/loss.go
+@@ -165,7 +165,7 @@
+ 
+ func (s *lossOf) readInfo(ctx context.Context) error {
+ 	var err error
+-	if s.info, err = s.leader.AwaitInfo(ctx); err != nil {
++	if s.info, err = s.leader.Info(ctx); err != nil {
+ 		return err
+ 	}
+ 	s.before = s.info.Config.Metadata[recoveryBefore]
