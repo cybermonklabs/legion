@@ -474,6 +474,16 @@ func TestAChangeBesideALaterRowWaitsAgainWhereTheEarlierRowWritesAnotherItem(t *
 		"after_a_comment_on_another_issue":  closing(another(http.MethodPost, "/comments", map[string]any{"body": "The ferry work is finished."})),
 		"after_a_question_on_another_issue": closing(another(http.MethodPost, "/asks", map[string]any{"question": "Is the gate locked?", "options": options})),
 		"after_the_claim_of_another_issue":  closing(another(http.MethodPut, "/claim", map[string]any{})),
+		"review_after_a_label_on_the_same_issue": closing(func(t *testing.T, w testserver.CommandWitness, issue string) agentwire.PlanChange {
+			return apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"labels_add": []string{"pier"}})
+		}),
+		"review_after_the_claim_of_the_same_issue": func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+			rows := closing(func(t *testing.T, w testserver.CommandWitness, issue string) agentwire.PlanChange {
+				return apitest.CommandCall(t, http.MethodPut, "/api/v2/issues/"+issue+"/claim", map[string]any{})
+			})(t, w)
+			rows.now = "Also withdraws 2 open questions and releases the claim."
+			return rows
+		},
 		"after_the_close_of_an_issue_under_it": closing(func(t *testing.T, w testserver.CommandWitness, issue string) agentwire.PlanChange {
 			return apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+w.NewChild(t, "Paint the pier", issue), map[string]any{"status": "done"})
 		}),
