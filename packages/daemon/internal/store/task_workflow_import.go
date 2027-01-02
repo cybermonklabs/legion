@@ -1574,7 +1574,9 @@ func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, st
 			return nil
 		case CapturedProcessHeld:
 			held, locator := *p, row.locator
-			if row.generation != p.Generation {
+			// As the first import, bind the claim's process only where it runs the captured session at the captured
+			// generation: a claim that gave the captured session up runs another one, which is not the captured launch's.
+			if row.generation != p.Generation || row.session != p.Session {
 				held.Generation, locator = 0, nil
 			}
 			err = bindImportedTaskProcess(ctx, tx, held, locator, nil)
@@ -1600,8 +1602,10 @@ const (
 	// CapturedProcessHeld: the claim may still hold the captured process, or runs or launches its session again, so the
 	// import binds the captured launch to the claim's process of the captured generation, or holds it for the claim. It is
 	// also the custody of a process whose session the claim gave up (its abandoned session): the import holds the launch
-	// with no process, as main's import holds every captured launch, and the task roster ends it as a lost session
-	// (Store.EndLostTaskSession) at the time the claim gave the session up.
+	// with no process, as main's import holds every captured launch. The task roster ends such a launch as a lost session
+	// (Store.EndLostTaskSession), at the time the claim gave the session up, only while the claim runs another session and
+	// still records this one as given up. It follows the launch where the claim runs the session again, and leaves it
+	// open where the claim is over or has since given up another session.
 	CapturedProcessHeld CapturedProcessCustody = iota
 	// CapturedProcessEnded: a release ended the captured process, at ReleaseEnd.At.
 	CapturedProcessEnded
@@ -1728,6 +1732,7 @@ func (c CapturedClaim) Custody(p ImportedTaskProcess, end ReleaseEnd) CapturedPr
 
 type capturedClaimRow struct {
 	generation uint64
+	session    string
 	locator    []byte
 }
 
@@ -1757,7 +1762,7 @@ func capturedProcessCustody(ctx context.Context, tx pgx.Tx, p ImportedTaskProces
 			return 0, nil, err
 		}
 	}
-	return c.Custody(p, p.ReleaseEnd), &capturedClaimRow{generation: held.Generation, locator: locator}, nil
+	return c.Custody(p, p.ReleaseEnd), &capturedClaimRow{generation: held.Generation, session: held.Session, locator: locator}, nil
 }
 
 func owedReleaseRestart(ctx context.Context, tx pgx.Tx, issue, token string) (bool, error) {
