@@ -40,6 +40,9 @@ function taskCountStatements(done: number, total: number): string[] {
   ];
 }
 
+const takeUpkeepSlotBeforeTheQueueRow = `select public.search_upkeep_touch_slots(
+  array[public.search_upkeep_slot('issue', '${pairsIssue}')])`;
+
 const issueCountAndStamp = `select i.tasks_done || '/' || i.tasks_total || ' at ' || i.tasks_version || ', stamped '
     || coalesce(r.counted_version || ' ' || r.rule, 'nothing')
   from issues i left join issue_task_progress_rules r on r.issue_key = i.key where i.key = '${pairsIssue}'`;
@@ -299,11 +302,14 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
         "the browser stack starts without the older search upkeep's tables"
       ).toBe("0");
       await sql(
+        "begin",
+        takeUpkeepSlotBeforeTheQueueRow,
         `insert into embedding_queue (kind, id, text_snapshot, content_hash, next_attempt_at)
           values ('issue', '${pairsIssue}', 'Text the reset removes with its source',
             'reset-queued-text', 'infinity')
           on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot,
-            content_hash = excluded.content_hash, next_attempt_at = excluded.next_attempt_at`
+            content_hash = excluded.content_hash, next_attempt_at = excluded.next_attempt_at`,
+        "commit"
       );
       expect(
         await sql(`select exists(select from embedding_queue where kind = 'issue' and id = '${pairsIssue}')
