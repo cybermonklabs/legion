@@ -430,9 +430,11 @@ go_test(
         "@org_uber_go_goleak//:goleak",
     ] + select({
         "@rules_go//go/platform:android": [
+            "@com_github_nats_io_nats_server_v2//server",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux": [
+            "@com_github_nats_io_nats_server_v2//server",
             "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],

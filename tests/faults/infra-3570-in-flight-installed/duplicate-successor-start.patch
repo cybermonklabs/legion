@@ -1,0 +1,11 @@
+Fault: Send a second RPC prompt with a different frame ID for the same successor assignment.
+Expect: report_before_retirement_dispatch_first fails with joined checker received a duplicate start.
+
+--- a/packages/daemon/internal/supervise/delivery.go
++++ b/packages/daemon/internal/supervise/delivery.go
+@@ -1538,0 +1539,5 @@
++			if err == nil && d.TaskLaunch != nil && d.TaskLaunch.Launch == 2 {
++				duplicate := runtime.NewSend(d.ID)
++				duplicate.TaskLaunch = d.TaskLaunch
++				_ = conn.Prompt(sending, duplicate, prompt)
++			}

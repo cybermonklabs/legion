@@ -230,6 +230,10 @@ _plugins = rule(
     },
 )
 
+def release_writer_plugins(name, release):
+    """Pack both plugins from the pinned release's source and lockfile."""
+    _plugins(name = name, release = release, testonly = True)
+
 def _fields(value):
     return {field: getattr(value, field) for field in dir(value) if field not in ("to_json", "to_proto")}
 

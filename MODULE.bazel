@@ -701,6 +701,10 @@ dispatch_release_sources.release(
     commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
 )
 dispatch_release_sources.release(
+    name = "dispatch_joined_checker_writer_source",
+    commit = "ceeda70da5f8dcc88578b69a9d0ae689110b6314",
+)
+dispatch_release_sources.release(
     name = "dispatch_owner_source",
     commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
     include_pi_shared = True,
@@ -718,6 +722,7 @@ use_repo(
     "dispatch_composed_source",
     "dispatch_covered_migrations_source",
     "dispatch_earlier_page_release_source",
+    "dispatch_joined_checker_writer_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
     "dispatch_release_recipes",
@@ -739,6 +744,10 @@ vet_tags_repository(name = "legion_vet_tags")
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 
 owner_order(name = "owner_order")
+
+joined_checker_checkout = use_repo_rule("//packages/daemon/internal/daemon:joined_checker_checkout.bzl", "joined_checker_checkout")
+
+joined_checker_checkout(name = "joined_checker_checkout")
 
 pmdoc_comparison_proxy = use_repo_rule("//packages/envoy/internal/dispatch/pmdoc/gen:differential.bzl", "pmdoc_comparison_proxy")
 

@@ -135,6 +135,7 @@ type rigConfig struct {
 	exchangeAccounts    string
 	exchangeJobAccounts string
 	podRegistrars       api.PodRegistrars
+	podServices         map[string]string
 	projectAccess       *projectaccess.Client
 
 	projectAccessNow func() time.Time
@@ -161,6 +162,15 @@ type rigConfig struct {
 	observe              func(*http.Request)
 	renewalAnswer        time.Duration
 	directory            record.Directory
+}
+
+func WithPodService(account, service string) Option {
+	return func(c *rigConfig) {
+		if c.podServices == nil {
+			c.podServices = make(map[string]string)
+		}
+		c.podServices[account] = service
+	}
 }
 
 const (
@@ -462,6 +472,9 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// service DaemonAccount logs in as, which is what lets that login enrol those pods
 	// (enroll.Service.podUnderTokenLogin).
 	servicesByAccount := map[string]string{WorkerAccount: "legion-daemon"}
+	for account, service := range config.podServices {
+		servicesByAccount[account] = service
+	}
 	// BROKER_POD_REGISTRARS: DaemonAccount, the one registrar, listed for WorkerAccount and both
 	// accounts BROKER_EXCHANGE_ACCOUNTS lists, so a registration a test makes as that daemon reaches
 	// the step it is about rather than 403 POD_REGISTRAR_NOT_LISTED: the exchange policy's refusal

@@ -1,0 +1,11 @@
+Fault: Leave the component assignment open when the idle checker needs its joined checkout.
+Expect: report_before_retirement_dispatch_first fails because the joined checker did not retire its original assignment.
+
+--- a/packages/daemon/internal/daemon/task_start_left.go
++++ b/packages/daemon/internal/daemon/task_start_left.go
+@@ -491,5 +490,0 @@
+-		retirement, err := w.endTaskLaunch(ctx, s.launch)
+-		if err != nil {
+-			return err
+-		}
+-		reread = retirement.Receipt == nil

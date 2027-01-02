@@ -4,6 +4,7 @@ load("//bazel/bun:defs.bzl", "bun_output")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_test_part")
 load("//bazel/go:test_pipeline.bzl", "part_of")
 load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//scripts/e2e/lib:joined-checker-upgrade.bzl", "joined_checker_upgrade_writers")
 load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
 load(":merged_directories.bzl", _merged_directories = "merged_directories_rule")
 
@@ -187,6 +188,45 @@ PART_TESTS = (
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
+    installed = joined_checker_upgrade_writers("joined_checker_upgrade")
+    go_test_part(
+        name = "joined_checker_upgrade_live_test",
+        size = "large",
+        of = "step_records_writer_live_test",
+        args = [
+            "-test.run",
+            anchored(["TestInstalledJoinedCheckerUpgrade"]),
+            "-test.v",
+        ],
+        data = installed.data + ["//packages/envoy/cmd/cipher:cipher"],
+        deadline = 900,
+        env = dict(
+            daemon_test_env,
+            LEGION_TEST_JOINED_AGENT_SECRETS = "$(rlocationpath //packages/envoy/cmd/cipher:cipher)",
+            **installed.env
+        ),
+        images = [],
+        services = [
+            "nats_jetstream",
+            "postgres",
+        ],
+        shared = True,
+        tags = [
+            "manual",
+            "requires-userns",
+            "x86_64",
+        ],
+        tools = [
+            "bun",
+            "git",
+            "jj",
+            "jq",
+            "omp",
+            "tar",
+            "tmux",
+        ],
+    )
+
     for case in [
         "child-wait-defaults",
         "unplanned-takeover",

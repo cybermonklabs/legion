@@ -46,6 +46,10 @@ func WithDelegationAccounts() Option {
 	return internal.WithDelegationAccounts()
 }
 
+func WithPodService(account, service string) Option {
+	return internal.WithPodService(account, service)
+}
+
 func NewRig(t *testing.T, opts ...Option) *Rig {
 	return internal.NewRig(t, opts...)
 }

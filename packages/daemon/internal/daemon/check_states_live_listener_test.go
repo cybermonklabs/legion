@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,7 @@ type statesListener struct {
 	base       string
 	log        io.Writer
 	command    *exec.Cmd
+	env        []string
 	exited     chan error
 	deliveries atomic.Int64
 }
@@ -62,15 +64,20 @@ func startStatesListener(t *testing.T, natsURL, evidence string) *statesListener
 func (l *statesListener) start() {
 	t := l.t
 	t.Helper()
+	address, err := url.Parse(l.base)
+	if err != nil || address.Hostname() == "" {
+		t.Fatalf("the listener needs the inherited socket's host: %q (%v)", l.base, err)
+	}
 	command := exec.Command(l.binary)
 	command.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + l.home, "TMPDIR=" + l.home,
-		"ENVOY_LISTEN_FD=3", "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=check-states-proof",
+		"ENVOY_LISTEN_FD=3", "ENVOY_LISTEN_HOST=" + address.Hostname(), "ENVOY_MACHINE_ID=check-states-proof",
 		"NATS_URLS=" + l.natsURL,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + statesWebhookSecret, "ENVOY_REVIEWER_APP_ID=1",
 		"ENVOY_GITHUB_CI_COPIES=on",
 		"ENVOY_MERGE_WINDOW_APP_ID=" + strconv.Itoa(statesWindowAppID),
 	}
+	command.Env = append(command.Env, l.env...)
 	command.ExtraFiles = []*os.File{l.socket}
 	command.Stdout, command.Stderr = l.log, l.log
 	if err := command.Start(); err != nil {

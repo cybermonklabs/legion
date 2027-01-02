@@ -1,0 +1,7 @@
+Fault: Begin starting the replacement daemon while the earlier process can still serve the project.
+Expect: report_before_retirement_dispatch_first fails the process assertion A and B overlap.
+
+--- a/packages/daemon/internal/daemon/joined_checker_upgrade_process_live_test.go
++++ b/packages/daemon/internal/daemon/joined_checker_upgrade_process_live_test.go
+@@ -309 +308,0 @@
+-	d.stop()

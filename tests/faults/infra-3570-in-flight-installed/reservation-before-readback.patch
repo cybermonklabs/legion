@@ -1,0 +1,9 @@
+Fault: Reserve the idle checker successor before sending the ordinary retirement and reading it back.
+Expect: report_before_retirement_dispatch_first fails with successor started before exact retired readback.
+
+--- a/packages/daemon/internal/daemon/task_start_left.go
++++ b/packages/daemon/internal/daemon/task_start_left.go
+@@ -490,0 +491,3 @@
++		if err := w.bootStore.ReserveJoinedTaskSuccessor(ctx, s.launch); err != nil {
++			return err
++		}
