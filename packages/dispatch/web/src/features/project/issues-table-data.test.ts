@@ -309,6 +309,7 @@ test("the open rows follow their events while the closed issues load, and are no
     await onRealTurns(() => asked().whole.length === 2, "the read of every issue");
     open[6] = { ...row(7), last_seq: 2, title: "Renamed" };
     const event = {
+      actor: { id: "bob", kind: "user" },
       issue_key: "CORE-7",
       payload: { ancestors: [], changed: ["title"], key: "CORE-7" },
       project: "CORE",

@@ -138,17 +138,6 @@ const test = fixtured(
     getEndpoint("/api/v1/me/state", () => ({})),
     getEndpoint("/api/v1/projects/{key}/asks/waiting-count", () => ({ count: 0 })),
     getEndpoint("/api/v1/projects/{key}/architecture-sources", () => []),
-    getEndpoint(
-      "/api/v2/projects/{key}/issues",
-      (_world, ask) => ({
-        items: [],
-        limit: Number(ask.query.get("limit")),
-        next: null,
-        offset: 0,
-        total: CLOSED_COLUMNS[ask.query.get("status") ?? ""] ?? 0,
-      }),
-      ["limit", "offset", "status"]
-    ),
   ],
   {
     agentSessions: [
@@ -377,6 +366,10 @@ test("Open goes down to the foot of the page until a row is ticked, and the row 
 test("a closed column of the Board shows its whole count, of three digits and of four @webkit", async ({
   page,
 }) => {
+  await page.route("**/api/v2/issues?*limit=0*", (route) => {
+    const status = new URL(route.request().url()).searchParams.get("status") ?? "";
+    return route.fulfill({ json: { ...pageOf([]), total: CLOSED_COLUMNS[status] ?? 0 } });
+  });
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/projects/WAREHOUSES/issues");
   await page.getByRole("button", { name: "Board" }).click();
