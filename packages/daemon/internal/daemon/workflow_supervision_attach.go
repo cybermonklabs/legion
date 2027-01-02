@@ -26,6 +26,14 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 	}
 }
 
+func (w *workflowRuntime) architectTakesNotice(ctx context.Context, issue string) (bool, error) {
+	r := w.outboxWake.Load()
+	if r == nil {
+		return false, nil
+	}
+	return r.architectTakesNotice(ctx, issue, record.Notice{Kind: record.MessageRefusedNotice, Role: claim.RoleArchitect})
+}
+
 func (w *workflowRuntime) overMoved(issue string, left bool) {
 	if sup := w.overSupervisor.Load(); sup != nil {
 		sup.overMoved(issue, left)

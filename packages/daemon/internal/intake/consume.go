@@ -78,6 +78,8 @@ type ConsumerSpec struct {
 
 	DispatchGivenUp func(issue string)
 
+	ArchitectTakesNotice func(ctx context.Context, issue string) (bool, error)
+
 	DispatchGap  func()
 	HandoffIssue func(context.Context, IssueHint, func(error)) bool
 	ReplayIssue  func(context.Context, IssueHint, func() error, func(error)) bool
