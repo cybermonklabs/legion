@@ -43,15 +43,22 @@ func TestAPauseAndAResumeReachNoControllerLive(t *testing.T) {
 		t.Fatalf("pause: state = %+v, want the operator's open pause %d for %q", opened, began.Pause.ID, reason)
 	}
 	t.Logf("project %s: state shows open operator pause %d", r.cfg.Project, opened.ID)
-	r.await("the operator's pause to stop the controller", paneReady, func() bool {
-		var stopped bool
-		if err := r.st.Pool().QueryRow(t.Context(), `select exists (
-			select 1 from project_pause_stops where pause_id = $1 and claim = $2 and ended_as = 'stopped'
-		)`, opened.ID, controller).Scan(&stopped); err != nil {
-			t.Fatalf("read the controller's pause stop: %v", err)
-		}
-		return stopped
-	})
+	// An operator pause holds new launches and asks no running role to stop: pause.Service.Pause
+	// passes no StopRow, and outbox.pauseStop cancels a queued stop because "project pause holds new
+	// work while running roles continue". So the controller keeps its session and its claim.
+	var stops int
+	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from project_pause_stops where pause_id = $1`,
+		opened.ID).Scan(&stops); err != nil {
+		t.Fatalf("read the pause's stops: %v", err)
+	}
+	if stops != 0 || len(opened.WaitsOn) != 0 {
+		t.Fatalf("pause %d: %d stops recorded, state waits on %+v; want the running controller left running", opened.ID, stops, opened.WaitsOn)
+	}
+	if held, ok := r.heldClaim(controller); !ok || held.Session != session || held.ProcessGone {
+		t.Fatalf("pause %d: controller claim %+v, want session %s still running", opened.ID, held, session)
+	}
+	r.boardQuietBarrier(controller, session, marker+"-during-pause")
+	t.Logf("project %s: operator pause %d left controller session %s running", r.cfg.Project, opened.ID, session)
 
 	var resumed api.ProjectResumeResponse
 	r.boardQuietAction("resume", nil, &resumed)
