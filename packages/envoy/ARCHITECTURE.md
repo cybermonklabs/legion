@@ -599,7 +599,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A message of such an event stays open, not confirmed, until the request is on the disk.
   The program ends only topics of Dispatch's issues, documents and projects and of pull requests, and only a topic that the request names as it is saved: a request for `….pr.<n>` keeps a saved `….pr.<n>.>` or `….pr.<n>.checks`, which keeps `….pr.<n>` registered.
   It keeps a topic that the session followed after the request, by the time of each follow that it saves.
-  A request ends a saved follow that has no time, as the previous release saved each one: that release carried out no request of `subscription.remove_requested`.
+  A request ends a saved follow that has no time, as the previous release saved each one: that release ended the topics of a request that reached it in the mail but never reported the request, and it carried out no request at its start.
   It reports each request (`PUT …/unsubscribe-requests/{event_id}/report`) only after the listener has left the topics, and keeps the report on disk until Dispatch answers 2xx, or 404 with the code `UNSUBSCRIBE_REQUEST_NOT_FOUND`, so a restart sends it again.
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views, and from GitHub where the store lacks them, and writes counts from a replay of the default branch, not its patches.
