@@ -71,6 +71,8 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7"}},
 		{"a token request of one run", `{"type":"agent-secrets-token","id":"tok-1","generation":9}`, AgentSecretsToken{ID: "tok-1", Generation: 9}},
 		{"a token request of a shim", `{"type":"agent-secrets-token","id":"tok-1"}`, AgentSecretsToken{ID: "tok-1"}},
+		{"a state of a pane's agent with its key", `{"type":"launcher_state","child":{"generation":9,"pid":42,"processKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}`,
+			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, ProcessKey: strings.Repeat("A", 43)}}},
 		{"a state with an open turn", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-1"}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-1"}}}},
 		{"a state whose agent is compacted", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-2","compacting":true}}}`,
@@ -80,6 +82,8 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 				Reason: launcherwire.EndReasonCompleted, At: at, Compaction: true}}},
 		{"a state whose turn has asked the model nothing yet", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-5","unasked":true}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-5", Unasked: true}}}},
+		{"a state that names the last turn told as one without a request", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-6","lastUnasked":"turn-5"}}}`,
+			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-6", LastUnasked: "turn-5"}}}},
 		{"the end of a turn that asked the model nothing", `{"type":"launcher_turn_ended","id":"end-5","generation":9,"session":"ses_1","end":{"turn":"turn-5","number":5,"reason":"completed","at":"2026-12-29T07:00:00Z","unasked":true}}`,
 			LauncherTurnEnded{ID: "end-5", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-5", Number: 5,
 				Reason: launcherwire.EndReasonCompleted, At: at, Unasked: true}}},
@@ -182,6 +186,12 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 	for name, err := range map[string]error{
 		"an order":                 order(func(*LauncherStart) {}),
 		"an order without a model": order(func(f *LauncherStart) { f.Agent.Model = "" }),
+		"an order with a gateway and the file of its key": order(func(f *LauncherStart) {
+			f.Agent.ModelGateway = &LauncherModelGateway{URL: "https://models.example/v1", TokenFile: "/run/token"}
+		}),
+		"an order with a gateway and the command of its key": order(func(f *LauncherStart) {
+			f.Agent.ModelGateway = &LauncherModelGateway{URL: "https://models.example/v1", CommandFile: "/run/7/key-command"}
+		}),
 		"an order of a new conversation of the controller": order(func(f *LauncherStart) { f.Agent.Conversation, f.Agent.Issue = "", "" }),
 		"an end": end(func(*LauncherTurnEnded) {}),
 		"a failed end with a next try": end(func(f *LauncherTurnEnded) {
@@ -222,6 +232,10 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		{"an order with a negative limit", "newTries", order(func(f *LauncherStart) { f.Agent.NewTries = -1 })},
 		{"an order with a negative limit of a call", "callLimits", order(func(f *LauncherStart) { f.Agent.CallLimits.WaitSeconds = -1 })},
 		{"an order whose providers directory is relative", "providerEnvDir", order(func(f *LauncherStart) { f.Agent.ProviderEnvDir = "providers" })},
+		{"an order with a gateway without a key", "modelGateway", order(func(f *LauncherStart) { f.Agent.ModelGateway = &LauncherModelGateway{URL: "https://models.example/v1"} })},
+		{"an order with a gateway with two keys", "modelGateway", order(func(f *LauncherStart) {
+			f.Agent.ModelGateway = &LauncherModelGateway{URL: "https://models.example/v1", TokenFile: "/run/token", CommandFile: "/run/7/key-command"}
+		})},
 		{"an order with an empty command beside the agent", "beside", order(func(f *LauncherStart) { f.Agent.Beside = [][]string{{"/opt/envoy"}, nil} })},
 		{"an end without an id", "id", end(func(f *LauncherTurnEnded) { f.ID = "" })},
 		{"an end without a generation", "generation", end(func(f *LauncherTurnEnded) { f.Generation = 0 })},

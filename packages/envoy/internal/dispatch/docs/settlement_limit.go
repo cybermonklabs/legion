@@ -298,6 +298,13 @@ func (st *settlement) setNext(next time.Time) {
 	st.service.unlockState(st.room, st.state)
 }
 
+func (st *settlement) noteIfStopped(outcome settleOutcome) settleOutcome {
+	if st.wasStopped(outcome) {
+		st.noteStop(outcome.err)
+	}
+	return outcome
+}
+
 func (st *settlement) noteStop(cause error) {
 	s := st.service
 	next := s.clock.Now().Add(s.settlementLimits.nextTry)
