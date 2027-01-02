@@ -55,9 +55,6 @@ func waitExited(pid int) (bool, error) {
 }
 
 func forkerGone(proc string, f sessionlog.Forker) (bool, error) {
-	if f.PID <= 0 || f.StartTicks <= 0 || f.PIDNamespace == 0 {
-		return false, fmt.Errorf("the log recorded no whole identity of the reaper: %+v", f)
-	}
 	recorded, err := uuid.Parse(f.BootID)
 	if err != nil {
 		return false, fmt.Errorf("the log recorded no valid boot of the reaper, %q: %w", f.BootID, err)
