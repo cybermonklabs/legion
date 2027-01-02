@@ -1,4 +1,4 @@
-package core
+package goingkit
 
 import (
 	"errors"
@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func widerThanParentWords(err error) (words string, ok bool) {
+func WiderThanParentWords(err error) (words string, ok bool) {
 	var wider *graphstore.VisibilityWiderThanParentError
 	if !errors.As(err, &wider) {
 		return "", false
