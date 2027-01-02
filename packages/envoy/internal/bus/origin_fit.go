@@ -68,13 +68,6 @@ func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPaylo
 		header.Del(KeptKeyedHeader)
 		tooLarge = copyPayloadTooLarge(data, header, maxPayload)
 	}
-	// A copy that fits only without its pointer to a takeover's copy goes without it: its reader then links it to
-	// the takeover's copy alone, not to the key that the message first went out under.
-	if tooLarge != nil && header.Get(KeptFromHeader) != "" {
-		header = maps.Clone(header)
-		header.Del(KeptFromHeader)
-		tooLarge = copyPayloadTooLarge(data, header, maxPayload)
-	}
 	origin := header.Get(native.HeaderOriginSubject)
 	if tooLarge == nil || origin == "" {
 		return header, false, tooLarge

@@ -10,14 +10,12 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -75,30 +73,16 @@ func forwardRefused(err error) bool {
 	return errors.Is(err, bus.ErrRefused) || errors.Is(err, bus.ErrPublishDenied)
 }
 
-// confirm records the forward of item to sessionID, stored as held at sequence. ask is the send's own ask of the
-// delivery ledger for the pair before it forwarded, or nil: its attempt, which the send held through the forward, or
-// which comes after the send stopped waiting for it, takes the record in place of a new ask.
-func (d *listenerDeps) confirm(item, held contracts.Envelope, sessionID string, sequence uint64, ask *ledgerAsk) {
+func (d *listenerDeps) confirm(item, held contracts.Envelope, sessionID string, sequence uint64) {
 	key := bus.MsgIDKey(item)
 	d.confirmed.RecordStored(key, sessionID, sequence)
 	d.confirmed.RecordForward(forwardRequestOf(item, key), sessionID, sequence)
-	cfg, forwards := *d.delivery, forwardRecord(sessionID, item, held, sequence)
-	if ask != nil {
-		ask.settle(func(attempt dedupe.Attempt, err error) {
-			if err != nil {
-				cfg.logger.Warn(ledgerUnavailableLine, slog.String("operation", "attempt"), slog.String("session_id", sessionID), slog.String("dedupe_key", item.DedupeKey), slog.String("error", err.Error()))
-				return
-			}
-			recordForwarded(cfg, sessionID, item, attempt, forwards)
-		})
-		return
-	}
 	attempt, err := d.delivery.ledger.Attempt(key.String(), sessionID)
 	if err != nil {
 		d.delivery.logger.Warn(ledgerUnavailableLine, slog.String("operation", "attempt"), slog.String("session_id", sessionID), slog.String("dedupe_key", item.DedupeKey), slog.String("error", err.Error()))
 		return
 	}
-	recordForwarded(cfg, sessionID, item, attempt, forwards)
+	recordForwarded(*d.delivery, sessionID, item, attempt, forwardRecord(sessionID, item, held, sequence))
 }
 
 func forwardRequest(item contracts.Envelope) string {
@@ -144,9 +128,6 @@ type roleSend struct {
 	searched      bus.KeptSearch
 	handingOver   bool
 	warnedUnread  bool
-	// ask is the send's ask of the delivery ledger for the pair of its key and a holder, which it holds through its
-	// forward to that holder, or whose answer it stopped waiting for.
-	ask *ledgerAsk
 }
 
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
@@ -656,205 +637,6 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 	return true
 }
 
-// forwardInFlightElsewhere marks, among a send's unsettled forwards, a holder whose pair another lane is forwarding now.
-const forwardInFlightElsewhere = "ledger-in-flight:"
-
-var errForwardInFlightElsewhere = errors.New("another delivery lane of this machine is forwarding this message to the holder now, and its forward may land")
-
-// roleSendLedgerWait is the longest that a role send waits for the delivery ledger's answer before it forwards. A
-// ledger that answers later changes nothing for the send, and its answer is settled when it comes.
-const roleSendLedgerWait = 500 * time.Millisecond
-
-// ledgerAsk is a role send's ask of the delivery ledger for one pair. The send waits for the answer for a short while
-// only, so the answer can come after the send stopped waiting, and settle gives it what to do with the answer then.
-type ledgerAsk struct {
-	holder  string
-	mu      sync.Mutex
-	arrived bool
-	attempt dedupe.Attempt
-	err     error
-	late    func(dedupe.Attempt, error)
-	done    chan struct{}
-}
-
-func startLedgerAsk(ledger dedupe.Ledger, key, holder string) *ledgerAsk {
-	ask := &ledgerAsk{holder: holder, done: make(chan struct{})}
-	go func() {
-		attempt, err := ledger.Attempt(key, holder)
-		ask.mu.Lock()
-		ask.arrived, ask.attempt, ask.err = true, attempt, err
-		late := ask.late
-		ask.mu.Unlock()
-		close(ask.done)
-		if late != nil {
-			late(attempt, err)
-		}
-	}()
-	return ask
-}
-
-// wait waits for the answer until ctx ends, and reports whether it came.
-func (a *ledgerAsk) wait(ctx context.Context) (dedupe.Attempt, bool, error) {
-	select {
-	case <-a.done:
-	case <-ctx.Done():
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.attempt, a.arrived, a.err
-}
-
-// settle runs settled on the answer: now if it came, else when it comes. It is called once for an ask.
-func (a *ledgerAsk) settle(settled func(dedupe.Attempt, error)) {
-	a.mu.Lock()
-	if !a.arrived {
-		a.late = settled
-		a.mu.Unlock()
-		return
-	}
-	attempt, err := a.attempt, a.err
-	a.mu.Unlock()
-	settled(attempt, err)
-}
-
-// giveUp settles an ask whose pair the send did not confirm: an attempt it took is given up, now or when it comes.
-func (a *ledgerAsk) giveUp(cfg listenerDeliveryHandlerConfig, item contracts.Envelope) {
-	a.settle(func(attempt dedupe.Attempt, err error) {
-		if err == nil {
-			clearLedgerAttempt(cfg, item, attempt)
-		}
-	})
-}
-
-// releaseAsk gives up the send's ask, if it still holds one.
-func (s *roleSend) releaseAsk() {
-	if s.ask != nil {
-		s.ask.giveUp(*s.d.delivery, s.item)
-		s.ask = nil
-	}
-}
-
-// askFor hands confirm the send's ask for holder, or nil where the send holds none for holder.
-func (s *roleSend) askFor(holder string) *ledgerAsk {
-	ask := s.ask
-	if ask == nil || ask.holder != holder {
-		return nil
-	}
-	s.ask = nil
-	return ask
-}
-
-// deliveredBefore asks the delivery ledger whether another lane already delivered this message to the holder under
-// its key, as the kept lane's hand-over asks before it forwards, and answers the send as a repeat of the copy the
-// holder still holds. An attempt another lane holds at the pair is a forward that may still land: this pass forwards
-// nothing, and the send tries again within its window. An attempt this check takes is held through the forward, so a
-// hand-over of the message to the holder waits for it, and confirm records the forward with it; the send gives it up
-// where it confirms nothing. A ledger it cannot read, or that does not answer within roleSendLedgerWait, changes
-// nothing.
-func (s *roleSend) deliveredBefore(ctx context.Context) (answered, busy bool) {
-	cfg := *s.d.delivery
-	inFlight := forwardInFlightElsewhere + s.holder
-	if s.ask != nil {
-		if s.ask.holder == s.holder {
-			return false, false
-		}
-		s.releaseAsk()
-	}
-	unavailable := func(err error) {
-		cfg.logger.Warn(ledgerUnavailableLine,
-			slog.String("operation", "attempt"),
-			slog.String("role", s.role),
-			slog.String("session_id", s.holder),
-			slog.String("event_id", s.item.EventID),
-			slog.String("dedupe_key", s.item.DedupeKey),
-			slog.String("error", err.Error()))
-	}
-	ask := startLedgerAsk(cfg.ledger, bus.MsgIDKey(s.item).String(), s.holder)
-	waitCtx, cancel := clock.Real().WithTimeout(ctx, min(roleSendLedgerWait, max(forwardWindow(ctx, s.d.client)/2, 0)))
-	attempt, arrived, err := ask.wait(waitCtx)
-	cancel()
-	switch {
-	case !arrived:
-		unavailable(fmt.Errorf("the ledger did not answer within %s", roleSendLedgerWait))
-		s.ask = ask
-		return false, false
-	case err != nil:
-		unavailable(err)
-		return false, false
-	}
-	switch attempt.Verdict {
-	case dedupe.Proceed:
-		s.ask = ask
-	case dedupe.InFlight, dedupe.Deferred:
-		s.leaveForwardUnsettled(inFlight, fmt.Errorf("%w: role %s: event %s may be stored: %w", bus.ErrUnacknowledged, s.role, s.item.EventID, errForwardInFlightElsewhere))
-		return false, true
-	case dedupe.Delivered:
-		held, seq, found, read := s.heldDelivery(ctx, attempt.Forwards)
-		if !read {
-			return true, false
-		}
-		if found {
-			s.settleForward(inFlight)
-			key := bus.MsgIDKey(s.item)
-			// The in-process record of a stored copy is read back as a copy under the send's own key, so only such a
-			// copy goes into it; a hand-over's forward of a takeover's copy is found again through the ledger.
-			if held.DedupeKey == s.forwardedTo(s.holder).DedupeKey {
-				s.d.confirmed.RecordStored(key, s.holder, seq)
-			}
-			s.d.confirmed.RecordForward(forwardRequestOf(s.item, key), s.holder, seq)
-			s.deliveredCopy(held, s.holder, sendDedupe)
-			return true, false
-		}
-	}
-	s.settleForward(inFlight)
-	return false, false
-}
-
-// heldDelivery finds the copy of this message that the ledger's forwards record for the holder and that still stands
-// on the holder's subject, by the checks of the hand-over's holderTook. read is false where a read it could not make
-// has answered the send.
-func (s *roleSend) heldDelivery(ctx context.Context, forwards []dedupe.Forward) (held contracts.Envelope, seq uint64, found, read bool) {
-	cfg := *s.d.delivery
-	senders := []string{s.item.SourceSession}
-	if provenDaemons(s.item, s.retention) {
-		senders = append(senders, "")
-	}
-	for _, sender := range senders {
-		holder, recorded, ok := recordedForward(forwards, forwardDigest(s.holder, sender, s.item.DedupeKey, s.item))
-		if !ok || holder != s.holder || recorded == 0 {
-			continue
-		}
-		copied, stored, err := readHoldersCopy(ctx, cfg, s.holder, recorded)
-		if err != nil {
-			if errors.Is(err, errStoredCopyRefused) || sequenceGone(ctx, cfg.client, recorded) {
-				continue
-			}
-			s.refused(err)
-			return contracts.Envelope{}, 0, false, false
-		}
-		under, err := heldUnderKey(ctx, cfg, s.role, s.holder, s.item, copied, stored)
-		if err != nil {
-			s.maybeStored(err)
-			return contracts.Envelope{}, 0, false, false
-		}
-		if !under || !sameKeptMessage(s.item, s.retention, copied) {
-			continue
-		}
-		if s.vouched != nil && dispatchWrote(copied, stored) {
-			return copied, recorded, true, true
-		}
-		withdrawn, err := lateFrameWithdrawn(ctx, cfg, copied, stored, roleframe.RoleOf(copied))
-		if err != nil {
-			s.maybeStored(err)
-			return contracts.Envelope{}, 0, false, false
-		}
-		if !withdrawn {
-			return copied, recorded, true, true
-		}
-	}
-	return contracts.Envelope{}, 0, false, true
-}
-
 func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, receiptProject string, vouched *vouchedSend) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, private: private, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
@@ -865,7 +647,6 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 		return
 	}
 	record.writeRoleSend()
-	defer send.releaseAsk()
 	send.countTooLarge(r)
 	if vouched == nil {
 		named := item.SourceSession
@@ -936,13 +717,6 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 				}
 			}
 			if send.behindKept(ctx) {
-				break
-			}
-			answered, busy := send.deliveredBefore(ctx)
-			if answered {
-				return
-			}
-			if busy {
 				break
 			}
 			window := forwardWindow(ctx, d.client)
@@ -1023,7 +797,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 						continue
 					}
 				}
-				d.confirm(item, held, send.holder, ack.Sequence, send.askFor(send.holder))
+				d.confirm(item, held, send.holder, ack.Sequence)
 				if ack.Duplicate || past.msgID != "" {
 					send.deliveredCopy(held, send.holder, sendDelivered)
 					return

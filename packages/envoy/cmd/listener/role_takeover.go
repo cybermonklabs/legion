@@ -121,33 +121,6 @@ func takenFrameOriginal(item contracts.Envelope, stored bus.StoredMessage, role 
 	return original
 }
 
-// takenRootKey is the key that a message first went out under, where frame is the hand-over's forward of a takeover's
-// copy of it and keep, read from frame's subject, points at that copy on the role's kept lane: the copy's identity
-// names the key. A session's own subject takes a header from more writers than the listener, so the pointer is
-// believed only where the kept lane, which only the listener writes, holds a takeover's copy at it whose key is the
-// forward's own. It is "" where frame is no such forward or the copy is not there; the error is a read that failed,
-// which is not an answer, since two takeovers of one frame must build one copy.
-func takenRootKey(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, frame contracts.Envelope, keep bus.Keep) (string, error) {
-	if keep.From == 0 || frame.KeptAt == nil || !strings.HasPrefix(frame.DedupeKey, contracts.RoleForwardDedupePrefix) {
-		return "", nil
-	}
-	kept, err := cfg.client.KeptCopyAt(ctx, role, keep.From)
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the takeover's copy at %d that role %s's forward %s names: %w", keep.From, role, frame.EventID, err)
-	}
-	if kept.Refused != nil || kept.Item.DedupeKey != strings.TrimPrefix(frame.DedupeKey, contracts.RoleForwardDedupePrefix) {
-		return "", nil
-	}
-	root, _, taken := bus.KeptFrameOriginal(kept.Stored, kept.Item, role)
-	if !taken {
-		return "", nil
-	}
-	return root, nil
-}
-
 type takeoverFaultSet struct {
 	beforeClaimTry      func(role, previous string) error
 	skipClaimHandover   func(role string) bool
@@ -808,17 +781,9 @@ func takenCopyIdentity(role, key string, seq uint64) *bus.KeptCopyIdentity {
 }
 
 func buildTakenRoleCopy(role string, item contracts.Envelope, seq uint64, keep bus.Keep) takenRolePublication {
-	return buildTakenRoleCopyUnder(role, item, seq, keep, "")
-}
-
-// buildTakenRoleCopyUnder builds the takeover's copy of the frame at seq. root, where it is not "", is the key that the
-// message first went out under (takenRootKey), which the copy names in place of the frame's own, so that each
-// hand-over after the first links the message to that key too. The copy carries no pointer of its own.
-func buildTakenRoleCopyUnder(role string, item contracts.Envelope, seq uint64, keep bus.Keep, root string) takenRolePublication {
-	key := cmp.Or(root, strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix))
+	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
 	kept := item
 	kept.DedupeKey = takenFrameDedupeKey(key, item.Source, seq)
-	keep.From = 0
 	kept.HolderEpoch = nil
 	keep.WriterCopy = takenCopyIdentity(role, key, seq)
 	if keep.Since.IsZero() && item.KeptAt != nil {
@@ -870,11 +835,7 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 }
 
 func keepTakenRoleFrameUnless(ctx context.Context, cfg listenerDeliveryHandlerConfig, path, role string, item contracts.Envelope, seq uint64, keep bus.Keep, stands func(kept uint64) (bool, error)) (bus.StoredAck, error) {
-	root, err := takenRootKey(ctx, cfg, role, item, keep)
-	if err != nil {
-		return bus.StoredAck{}, fmt.Errorf("copy role %s's message %s to its kept lane: %w", role, item.EventID, err)
-	}
-	copy := buildTakenRoleCopyUnder(role, item, seq, keep, root)
+	copy := buildTakenRoleCopy(role, item, seq, keep)
 	copy.keep.OriginDropped = originDropReport(cfg, path, copy.keep.Origin)
 	ack, err := bus.StoreKeptCopy(*copy.keep.WriterCopy, func(identity bus.KeptCopyIdentity) (bus.StoredAck, error) {
 		copy.keep.WriterCopy = &identity

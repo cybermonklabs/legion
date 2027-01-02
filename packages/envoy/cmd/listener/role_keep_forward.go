@@ -139,18 +139,12 @@ func holderTook(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, ho
 	if err != nil {
 		return false, err
 	}
-	return holderTookUnder(ctx, cfg, role, holder, frame.Envelope(), kept.Keep, forwards)
-}
-
-// holderTookUnder reports whether the holder still holds a copy of forward, the message under its key, at a sequence
-// that the delivery ledger's forwards record for the pair: a copy that went out under that key, that is the same
-// message, and that was not withdrawn.
-func holderTookUnder(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forward contracts.Envelope, keep bus.Keep, forwards []dedupe.Forward) (bool, error) {
+	forward := frame.Envelope()
 	if publisherNamesMessage(forward) {
 		return true, nil
 	}
 	senders := []string{forward.SourceSession}
-	if provenDaemons(forward, keep) {
+	if provenDaemons(forward, kept.Keep) {
 		senders = append(senders, "")
 	}
 	for _, sender := range senders {
@@ -165,11 +159,7 @@ func holderTookUnder(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 			}
 			return false, err
 		}
-		under, err := heldUnderKey(ctx, cfg, role, holder, forward, held, stored)
-		if err != nil {
-			return false, err
-		}
-		if !under || !sameKeptMessage(forward, keep, held) {
+		if (held.DedupeKey != callersForwardKey(forward) && held.DedupeKey != contracts.RoleForwardDedupeKey(forward, holder)) || !sameKeptMessage(forward, kept.Keep, held) {
 			continue
 		}
 		if withdrawn, err := lateFrameWithdrawn(ctx, cfg, held, stored, roleframe.RoleOf(held)); err != nil || !withdrawn {
@@ -177,80 +167,6 @@ func holderTookUnder(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 		}
 	}
 	return false, nil
-}
-
-// heldUnderKey reports whether held, a copy stored on the holder's subject, went out under item's key: a forward under
-// the caller's key or the role's, or the hand-over's forward of a takeover's copy of the message that first went out
-// under it (takenRootKey).
-func heldUnderKey(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, item, held contracts.Envelope, stored bus.StoredMessage) (bool, error) {
-	if held.DedupeKey == callersForwardKey(item) || held.DedupeKey == contracts.RoleForwardDedupeKey(item, holder) {
-		return true, nil
-	}
-	root, err := takenRootKey(ctx, cfg, role, held, stored.Keep)
-	return err == nil && root != "" && root == item.DedupeKey, err
-}
-
-// keptOriginal is the delivery ledger's attempt at the pair of the holder and the key that the message of a takeover's
-// kept copy first went out under. A send under that key can reach the holder before the hand-over forwards the copy,
-// or after it, and either way the holder must hold one copy of the message. The drain holds a Proceed attempt until
-// its forward settles, so a send under the key waits for it.
-type keptOriginal struct {
-	item    contracts.Envelope
-	attempt dedupe.Attempt
-	asked   bool
-	busy    bool
-}
-
-// took asks the ledger for the pair of the holder and the key that the message of the takeover's copy stored first
-// went out under, and reports whether the holder holds a copy of it under that key. It asks nothing for any other copy.
-func (o *keptOriginal) took(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, stored bus.StoredMessage) (bool, error) {
-	taken, err := bus.ReadKeptCopy(stored, role)
-	if err != nil {
-		return false, nil
-	}
-	original := takenFrameOriginal(taken, stored, role)
-	if original.DedupeKey == taken.DedupeKey {
-		return false, nil
-	}
-	attempt, err := cfg.ledger.Attempt(bus.MsgIDKey(original).String(), holder)
-	if err != nil {
-		cfg.logger.Warn(ledgerUnavailableLine,
-			slog.String("operation", "attempt"),
-			slog.String("role", role),
-			slog.String("session_id", holder),
-			slog.String("event_id", original.EventID),
-			slog.String("dedupe_key", original.DedupeKey),
-			slog.String("error", err.Error()))
-		return false, nil
-	}
-	o.item, o.attempt, o.asked = original, attempt, true
-	switch attempt.Verdict {
-	case dedupe.InFlight, dedupe.Deferred:
-		o.busy = true
-	case dedupe.Delivered:
-		return holderTookUnder(ctx, cfg, role, holder, original, stored.Keep, attempt.Forwards)
-	}
-	return false, nil
-}
-
-// clear gives up an attempt that took proceeds with, where the drain forwards nothing.
-func (o *keptOriginal) clear(cfg listenerDeliveryHandlerConfig) {
-	if o.asked {
-		clearLedgerAttempt(cfg, o.item, o.attempt)
-	}
-}
-
-// record writes the drain's forward of the takeover's copy into the pair's delivered record, with the copy's sequence
-// on the holder's subject, so that a later send under the key finds the copy the holder holds.
-func (o *keptOriginal) record(cfg listenerDeliveryHandlerConfig, holder string, held contracts.Envelope, sequence uint64) {
-	if !o.asked {
-		return
-	}
-	var forwards []dedupe.Forward
-	if sequence != 0 {
-		forwards = []dedupe.Forward{{Digest: forwardDigest(holder, held.SourceSession, o.item.DedupeKey, held), Holder: holder, Sequence: sequence}}
-	}
-	recordForwarded(cfg, holder, o.item, o.attempt, forwards)
 }
 
 func readHoldersCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, holder string, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
@@ -316,11 +232,6 @@ func forwardKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 	kept := stored.Keep
 	kept.Keyed, kept.Since = false, bus.KeptCopyStart(stored)
 	kept.OriginDropped = originDropReport(cfg, originCopyDrain, kept.Origin)
-	// The forward of a takeover's copy points at the copy, so that a takeover of the forward can name the key that the
-	// message first went out under (takenRootKey).
-	if _, _, taken := bus.KeptFrameOriginal(stored, handed.item, role); taken {
-		kept.From = stored.Sequence
-	}
 	named := publisherNamesMessage(handed.item)
 	byCallersKey := keptUnderCallersKey(stored, handed.item)
 	first := keptFirstMsgID(stored, handed, forward)
