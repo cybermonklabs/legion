@@ -95,6 +95,16 @@ func deployRun(token map[string]any, key workflowKey, entry DeployEntry, jobRef,
 				exchange.ErrNoEntry, key.address(), strings.Join(entry.Environments, " or "), environment)
 		}
 	}
+	if len(entry.Events) > 0 {
+		event, err := exchange.ClaimString(token, "event_name")
+		if err != nil {
+			return exchange.Claims{}, err
+		}
+		if !slices.Contains(entry.Events, event) {
+			return exchange.Claims{}, fmt.Errorf("%w: the deploy entry of %s takes a run started by %s, not %q",
+				exchange.ErrNoEntry, key.address(), strings.Join(entry.Events, " or "), event)
+		}
+	}
 	name, err := exchange.ResolveSession(entry.Session, session, key.repository+"/"+key.workflow)
 	if err != nil {
 		return exchange.Claims{}, err

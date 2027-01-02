@@ -191,6 +191,7 @@ var (
 	repositoryIDPattern       = regexp.MustCompile(`^[1-9][0-9]*$`)
 	deployWorkflowPathPattern = regexp.MustCompile(`^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$`)
 	deployEnvironmentPattern  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,255}$`)
+	deployEventPattern        = regexp.MustCompile(`^[a-z][a-z_]{0,63}$`)
 )
 
 // LoadConfig and New validate deploy entries with the same rules.
@@ -212,7 +213,7 @@ func checkDeployEntry(entry DeployEntry) error {
 		return fmt.Errorf("the recorder path %q must name a literal .yml or .yaml file in .github/workflows/, or be %s for a job written in the caller itself", entry.Recorder, TopLevelRecorder)
 	}
 	if topLevel && len(entry.Environments) == 0 {
-		return fmt.Errorf("the recorder %[1]s, a job written in the caller itself, must list the environments it runs in, as %[1]s:<environment>[,<environment>]...: a workflow runs many jobs, and only the environment tells its deploying job from the others, so list only environments that no other job of the caller runs in", TopLevelRecorder)
+		return fmt.Errorf("the recorder %[1]s, a job written in the caller itself, must list the environments reserved for it, as %[1]s:<environment>[,<environment>]...: a workflow runs many jobs, and only the environment tells its deploying job from the others, so each listed environment must be reserved for that job", TopLevelRecorder)
 	}
 	for i, environment := range entry.Environments {
 		if !deployEnvironmentPattern.MatchString(environment) {
@@ -220,6 +221,14 @@ func checkDeployEntry(entry DeployEntry) error {
 		}
 		if slices.Contains(entry.Environments[:i], environment) {
 			return fmt.Errorf("the environment %q is listed twice", environment)
+		}
+	}
+	for i, event := range entry.Events {
+		if !deployEventPattern.MatchString(event) {
+			return fmt.Errorf("the event %q must be a GitHub event name, 1 to 64 lowercase letters and '_'", event)
+		}
+		if slices.Contains(entry.Events[:i], event) {
+			return fmt.Errorf("the event %q is listed twice", event)
 		}
 	}
 	if entry.Session == "" {

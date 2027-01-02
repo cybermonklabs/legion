@@ -229,6 +229,76 @@ func TestTwoTopLevelEntriesOfOneRepositoryStaySeparate(t *testing.T) {
 	}
 }
 
+func TestLoadReadsDeployEvents(t *testing.T) {
+	e := withGitHub()
+	e[deploySetting] = topLevelEntry(passWorkflow, "deploy@schedule,workflow_dispatch", passSession) + " " + deployWorkflowEntry + "@push=" + deploySession
+	c, err := github.LoadConfig(getenv(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushOnly := deployEntry()
+	pushOnly.Events = []string{"push"}
+	want := []github.DeployEntry{
+		{Repository: repository, RepositoryID: deployRepositoryID, Workflow: passWorkflow, Ref: ref, Recorder: github.TopLevelRecorder, Session: passSession,
+			Environments: []string{"deploy"}, Events: []string{"schedule", "workflow_dispatch"}},
+		pushOnly,
+	}
+	if !reflect.DeepEqual(c.Deploys, want) {
+		t.Fatalf("Deploys = %+v, want %+v", c.Deploys, want)
+	}
+	for _, bad := range []string{
+		topLevelEntry(passWorkflow, "deploy@", passSession),
+		topLevelEntry(passWorkflow, "deploy@schedule,", passSession),
+		topLevelEntry(passWorkflow, "deploy@schedule,schedule", passSession),
+		topLevelEntry(passWorkflow, "deploy@Schedule", passSession),
+		topLevelEntry(passWorkflow, "deploy@work-flow", passSession),
+		topLevelEntry(passWorkflow, "deploy@schedule@push", passSession),
+		repository + "=" + deployRepositoryID + "=" + passWorkflow + "=" + ref + "=-@schedule=" + passSession,
+		deployWorkflowEntry + "@push:deploy=" + deploySession,
+	} {
+		e := withGitHub()
+		e[deploySetting] = bad
+		if _, err := github.LoadConfig(getenv(e)); err == nil || !strings.Contains(err.Error(), strconv.Quote(bad)) {
+			t.Errorf("%s = %q: err = %v, want a refusal naming the entry", deploySetting, bad, err)
+		}
+	}
+}
+
+func TestADeployEntryWithEventsAnswersOnlyThoseEvents(t *testing.T) {
+	p := topLevelProvider(t, topLevelEntry(passWorkflow, "deploy@schedule,workflow_dispatch", passSession))
+	startedBy := func(event string) map[string]any {
+		token := jobToken(passWorkflow, passWorkflow, "deploy")
+		if event != "" {
+			token["event_name"] = event
+		}
+		return token
+	}
+	for _, event := range []string{"schedule", "workflow_dispatch"} {
+		claims, err := decide(p, startedBy(event), "", nil)
+		if want := deployClaims(passWorkflow, passSession); err != nil || !reflect.DeepEqual(claims, want) {
+			t.Errorf("a run started by %s: decide = %+v, %v; want %+v", event, claims, err, want)
+		}
+	}
+	for _, c := range []struct {
+		event string
+		want  error
+	}{
+		{"push", exchange.ErrNoEntry},
+		{"pull_request_target", exchange.ErrNoEntry},
+		{"Schedule", exchange.ErrNoEntry},
+		{"", exchange.ErrClaimMissing},
+	} {
+		claims, err := decide(p, startedBy(c.event), "", nil)
+		if !errors.Is(err, c.want) || !reflect.DeepEqual(claims, exchange.Claims{}) {
+			t.Errorf("a run started by %q: decide = %+v, %v; want %v", c.event, claims, err, c.want)
+		}
+	}
+	unlisted := topLevelProvider(t, topLevelEntry(passWorkflow, "deploy", passSession))
+	if _, err := decide(unlisted, startedBy("push"), "", nil); err != nil {
+		t.Errorf("an entry with no event list and a push run: err = %v, want the run answered as before", err)
+	}
+}
+
 func TestATopLevelCallerIsNoRecorderAndIsListedOnce(t *testing.T) {
 	calledBy := func(caller, recorder string) string {
 		return repository + "=" + deployRepositoryID + "=" + caller + "=" + ref + "=" + recorder + "=called-deploys"

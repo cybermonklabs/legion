@@ -79,16 +79,18 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// names a literal workflow file in `.github/workflows/`, and the ref names one branch. The
 	// recorder is the path of the reusable workflow that the caller calls, a literal file in
 	// `.github/workflows/` too, or `-` for a job written in the caller itself, whose
-	// job_workflow_ref is its workflow_ref. Either may end in `:` and a comma-separated list of
-	// the GitHub environments the job must run in, each of letters, digits, `.`, `_` and `-`,
-	// such as `-:production` or `.github/workflows/record.yaml:production,staging`; the run's
-	// environment claim must then be present and equal one of them exactly, case included. A
-	// `-` recorder must list at least one environment: a workflow runs many jobs, and the
-	// environment is what tells its deploying job from the others. Every job of the caller
-	// that runs in a listed environment gets the token, so list only environments that no
-	// other job of the caller runs in. With no list, a run in any environment, or none,
-	// matches. The run's signed repository name and ID, caller and recorder paths, and ref
-	// must match exactly.
+	// job_workflow_ref is its workflow_ref. Either may be followed by `:` and a comma-separated
+	// list of GitHub environments, each of letters, digits, `.`, `_` and `-`, and then by `@`
+	// and a comma-separated list of GitHub events, each of lowercase letters and `_`, such as
+	// `-:production@schedule,workflow_dispatch` or `.github/workflows/record.yaml@push`. With
+	// environments, the run's environment claim must be present and equal one of them exactly,
+	// case included; with events, so must its event_name claim. Each listed environment must be
+	// reserved for the entry's recorder job, because every job of the caller that runs in a
+	// listed environment gets the token. A `-` recorder must list at least one environment: a
+	// workflow runs many jobs, and the environment is what tells its deploying job from the
+	// others. Without a list, a run in any environment or of any event, or with none, matches.
+	// The run's signed repository name and ID, caller and recorder paths, and ref must match
+	// exactly.
 	// The token names the caller as its service, carries the entry's fixed session, and holds
 	// only the `deploys` OAuth and project scopes. Multiple callers may share a recorder. Each
 	// caller path can appear once, and neither path may be used for another type of exchange
@@ -172,7 +174,7 @@ func parseJobWorkflows(setting, value string) ([]WorkflowEntry, error) {
 }
 
 // deployWorkflowsForm is the form of each entry BROKER_EXCHANGE_DEPLOY_WORKFLOWS lists.
-const deployWorkflowsForm = "<repository>=<repository ID>=<caller path>=<ref>=<recorder path or ->[:<environment>[,<environment>]...]=<session>"
+const deployWorkflowsForm = "<repository>=<repository ID>=<caller path>=<ref>=<recorder path or ->[:<environment>[,<environment>]...][@<event>[,<event>]...]=<session>"
 
 // parseDeployWorkflows validates and reserves each caller and recorder path as it loads entries.
 func parseDeployWorkflows(setting, value string, occupied map[resultKey]string) ([]DeployEntry, error) {
@@ -183,13 +185,17 @@ func parseDeployWorkflows(setting, value string, occupied map[resultKey]string) 
 		if len(fields) != 6 || slices.Contains(fields, "") {
 			return nil, fmt.Errorf("%s must be %s entries, the session everything after the fifth =, got %q", setting, deployWorkflowsForm, text)
 		}
-		recorder, environments, listed := strings.Cut(fields[4], ":")
+		recorderField, events, eventsListed := strings.Cut(fields[4], "@")
+		recorder, environments, listed := strings.Cut(recorderField, ":")
 		entry := DeployEntry{
 			Repository: fields[0], RepositoryID: fields[1], Workflow: fields[2],
 			Ref: fields[3], Recorder: recorder, Session: fields[5],
 		}
 		if listed {
 			entry.Environments = strings.Split(environments, ",")
+		}
+		if eventsListed {
+			entry.Events = strings.Split(events, ",")
 		}
 		if err := checkDeployEntry(entry); err != nil {
 			return nil, fmt.Errorf("%s entry %q: %w", setting, text, err)
