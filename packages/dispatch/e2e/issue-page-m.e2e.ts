@@ -5729,7 +5729,7 @@ test("the note of a copy from a question's asker covers no words, with a mouse, 
           const part = button.locator("..");
           await button.click();
           const note = part.getByRole("status");
-          await expect(note).toHaveText(says);
+          await expect(note).toHaveText(says === "Copied" ? says : /^Copy failed - /);
           const said = `at ${width} px ${hasTouch ? "by touch" : "with a mouse"} with a font of ${font} px, "${says}" of "${copy.trim()}"`;
           expect.soft(await wordsUnder(note), said).toEqual([]);
           if (says === "Copied") continue;

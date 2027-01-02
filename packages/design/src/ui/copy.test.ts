@@ -109,8 +109,30 @@ test("of two copies that are out together, the newest press says its result", as
   act(() => result.current.copy("CORE-1"));
   act(() => result.current.copy("CORE-2"));
   await act(async () => first.resolve());
-  expect(result.current.status).toBe("pending");
+  expect(result.current).toMatchObject({ pending: true, status: "idle" });
   await act(async () => second.resolve());
-  expect(result.current.status).toBe("copied");
+  expect(result.current).toMatchObject({ pending: false, status: "copied" });
+  unmount();
+});
+
+test("the words of a failed copy stay until the next press has its result, and a finished copy's go at the press", async () => {
+  legacyCopy.mockImplementationOnce(() => false);
+  const second = Promise.withResolvers<void>();
+  const third = Promise.withResolvers<void>();
+  const answers = [refuse(), second.promise, third.promise];
+  restores.push(installClipboard(() => answers.shift() ?? Promise.resolve()));
+  const { result, unmount } = renderHook(() => useCopy());
+  await act(async () => result.current.copy("CORE-1"));
+  const failed = { failedText: "CORE-1", status: "failed" };
+  expect(result.current).toMatchObject({ ...failed, pending: false });
+  act(() => result.current.copy("CORE-2"));
+  expect(result.current).toMatchObject({ ...failed, pending: true });
+  await act(async () => second.resolve());
+  const finished = { failedText: "", status: "copied" };
+  expect(result.current).toMatchObject({ ...finished, pending: false });
+  act(() => result.current.copy("CORE-3"));
+  expect(result.current).toMatchObject({ failedText: "", pending: true, status: "idle" });
+  await act(async () => third.resolve());
+  expect(result.current).toMatchObject({ ...finished, pending: false });
   unmount();
 });

@@ -102,7 +102,7 @@ export function AskMoreMenu({
       label: words,
       name,
       onPress: () => {
-        reset();
+        if (copied !== name) reset();
         setCopied(name);
         copy(text);
       },
@@ -110,10 +110,10 @@ export function AskMoreMenu({
     };
   };
   const failed = status === "failed";
-  const said = (className?: string) =>
+  const said = (look: { readonly className?: string; readonly inStatus?: boolean }) =>
     failed || status === "copied" ? (
       <PagePalette>
-        <CopyResult className={className} failedText={failedText} status={status} />
+        <CopyResult {...look} failedText={failedText} status={status} />
       </PagePalette>
     ) : null;
   const copyReference =
@@ -196,11 +196,11 @@ export function AskMoreMenu({
         data-ask-copy-status=""
         role="status"
       >
-        {open || (failed && refusalIn !== null) ? null : said()}
+        {open || (failed && refusalIn !== null) ? null : said({ inStatus: true })}
       </span>
       {open || !failed || refusalIn === null
         ? null
-        : createPortal(said("wrap-anywhere"), refusalIn)}
+        : createPortal(said({ className: "wrap-anywhere" }), refusalIn)}
       {reviews === undefined || !reviewsOpen ? null : (
         <ReviewsDialog
           artifactId={reviews.artifactId}

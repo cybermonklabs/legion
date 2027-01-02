@@ -2,11 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { usePaletteMark } from "./PaletteScope";
 import { useTooltipsOn } from "./TooltipsOff";
 
-export type CopyStatus = "idle" | "pending" | "copied" | "failed";
-
 export interface CopyState {
   readonly failedText: string;
-  readonly status: CopyStatus;
+  readonly status: "idle" | "copied" | "failed";
 }
 
 export const COPY_FALLBACK_ATTRIBUTE = "data-copy-fallback";
@@ -74,63 +72,48 @@ export async function copyText(text: string, pressed?: HTMLElement): Promise<boo
   }
 }
 
-const NO_PRESS: { readonly status: CopyStatus; readonly text: string } = {
-  status: "idle",
-  text: "",
-};
+const NOTHING_SAID: CopyState = { failedText: "", status: "idle" };
 
 export function useCopy() {
-  const [press, setPress] = useState(NO_PRESS);
-  const { status } = press;
+  const [said, setSaid] = useState(NOTHING_SAID);
+  const [pending, setPending] = useState(false);
+  const { status } = said;
   const newest = useRef(0);
 
   useEffect(() => {
     if (status !== "copied") return;
-    const timeout = window.setTimeout(() => setPress(NO_PRESS), 1500);
+    const timeout = window.setTimeout(() => setSaid(NOTHING_SAID), 1500);
     return () => window.clearTimeout(timeout);
   }, [status]);
 
   const copy = (text: string, pressed?: HTMLElement) => {
     newest.current += 1;
     const mine = newest.current;
-    setPress({ status: "pending", text });
+    setPending(true);
+    setSaid((now) => (now.status === "failed" ? now : NOTHING_SAID));
     void copyText(text, pressed).then((copied) => {
-      if (mine === newest.current) setPress({ status: copied ? "copied" : "failed", text });
+      if (mine !== newest.current) return;
+      setPending(false);
+      setSaid(
+        copied ? { failedText: "", status: "copied" } : { failedText: text, status: "failed" }
+      );
     });
   };
 
-  return {
-    copy,
-    failedText: status === "failed" ? press.text : "",
-    reset: () => setPress(NO_PRESS),
-    status,
-  };
-}
-
-export function CopyNote({
-  className,
-  status,
-}: {
-  readonly className: string;
-  readonly status: CopyStatus;
-}) {
-  return (
-    <span
-      {...usePaletteMark()}
-      className={`text-xs whitespace-nowrap ${status === "failed" ? "text-danger" : "text-success"} ${className}`}
-      role="status"
-    >
-      {status === "copied" ? "Copied" : status === "failed" ? "Copy failed" : null}
-    </span>
-  );
+  return { ...said, copy, pending, reset: () => setSaid(NOTHING_SAID) };
 }
 
 export function CopyResult({
   className = "",
   failedText,
+  inStatus = false,
   marked = false,
   status,
-}: CopyState & { readonly className?: string; readonly marked?: boolean }) {
+}: CopyState & {
+  readonly className?: string;
+  readonly inStatus?: boolean;
+  readonly marked?: boolean;
+}) {
   const palette = usePaletteMark();
   const wrap = useTooltipsOn() ? "" : "max-w-full wrap-anywhere";
   const failed = status === "failed";
@@ -141,7 +124,7 @@ export function CopyResult({
       {...palette}
       className={marked && !failed ? "sr-only" : look}
       data-copy-status={status}
-      role="status"
+      role={inStatus ? undefined : "status"}
     >
       {failed ? (
         <>

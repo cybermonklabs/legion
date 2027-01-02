@@ -3217,12 +3217,48 @@ for (const { outcome, tone, words, works } of [
       const note = status.querySelector("[data-copy-status]");
       expect(note).toHaveClass("text-xs", "font-medium", tone);
       expect(note).not.toHaveClass("max-w-64");
+      expect(note).not.toHaveAttribute("role");
     } finally {
       write.mockRestore();
       view.unmount();
     }
   });
 }
+
+test("the text of a failed copy in the head's More stays while its row copies again, and goes at the press of another row", async () => {
+  const user = userEvent.setup();
+  const { promise: unanswered } = Promise.withResolvers<void>();
+  const write = spyOn(navigator.clipboard, "writeText").mockImplementationOnce(async () => {
+    throw new Error("Clipboard denied");
+  });
+  write.mockImplementation(() => unanswered);
+  const { view } = renderCard(
+    <AskMoreMenu
+      label="Ship it?"
+      namesQuestion={false}
+      openPage={undefined}
+      reference={undefined}
+      sessionAuthor={{ id: "planner", title: "Plans" }}
+    />
+  );
+  const page = within(document.body);
+  const note = () => page.getByRole("menu").querySelector("[data-copy-status]");
+  try {
+    await user.click(view.getByRole("button", { name: "More" }));
+    const row = page.getByRole("menuitem", { name: "Copy session ID planner" });
+    await user.click(row);
+    await waitFor(() => expect(note()).toHaveTextContent("Copy failed - planner"));
+    await user.click(row);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(note()).toHaveTextContent("Copy failed - planner");
+    await user.click(page.getByRole("menuitem", { name: "Copy session title Plans" }));
+    expect(write).toHaveBeenCalledTimes(3);
+    expect(note()).toBeNull();
+  } finally {
+    write.mockRestore();
+    view.unmount();
+  }
+});
 
 test("a mark that leaves the head with the focus in it takes no focus when it is drawn again later", async () => {
   const user = userEvent.setup();

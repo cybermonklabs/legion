@@ -18,7 +18,7 @@ export function CopyButton({
   label,
   text,
 }: CopyButtonProps) {
-  const { copy, failedText, status } = useCopy();
+  const { copy, failedText, pending, status } = useCopy();
   const marked = copiedMark && status === "copied";
   const host = status === "failed" ? (failureIn ?? null) : null;
   const note = (
@@ -41,7 +41,7 @@ export function CopyButton({
           onClick={(event) =>
             copy(typeof text === "string" ? text : text(event), event.currentTarget)
           }
-          pending={status === "pending"}
+          pending={pending}
           title={label}
         />
       </span>

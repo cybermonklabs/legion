@@ -494,7 +494,7 @@ test("AskCard shows an inline failure when neither clipboard path can copy", asy
   try {
     await user.click(view.getByRole("button", { expanded: false, name: /session/ }));
     await user.click(view.getByRole("button", { name: "Copy tmux target dev:4.7" }));
-    expect(await view.findByText("Copy failed", { exact: true })).toBeTruthy();
+    expect(await view.findByText(/^Copy failed/)).toBeTruthy();
     expect(view.getByText("dev:4.7", { exact: true, selector: "code" })).toBeTruthy();
   } finally {
     Object.defineProperty(document, "execCommand", {

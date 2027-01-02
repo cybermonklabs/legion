@@ -555,7 +555,7 @@ test("the note of a copy in an agent row covers no words, on a phone, on a wide 
             const part = button.locator("..");
             await button.tap();
             const note = part.getByRole("status");
-            await expect(note).toHaveText(says);
+            await expect(note).toHaveText(says === "Copied" ? says : /^Copy failed - /);
             const said = `at ${width} px with a font of ${font} px, "${says}" of "${copy}"`;
             expect.soft(await wordsUnder(note), said).toEqual([]);
             if (says === "Copied") continue;
@@ -597,7 +597,7 @@ test("on a phone a refused copy leaves both copy buttons of an agent row whole a
       const before = await places();
       if (refused.includes("ID")) await id.tap();
       if (refused.includes("title")) await name.tap();
-      await expect(row.getByText("Copy failed", { exact: true })).toHaveCount(refused.length);
+      await expect(row.getByText(/^Copy failed - /)).toHaveCount(refused.length);
       const after = await places();
       const said = `with ${refused.join(" and ")} refused`;
       expect.soft(after.id.width, `${said}, the ID button is narrower`).toBe(before.id.width);

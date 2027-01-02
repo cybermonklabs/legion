@@ -55,7 +55,7 @@ test("a copy that fails leaves the text of a button with words on the page to se
       />
     );
     fireEvent.click(screen.getByRole("button", { name: "Copy session ID planner-0001" }));
-    expect((await screen.findByText("Copy failed")).getAttribute("role")).toBe("status");
+    expect((await screen.findByRole("status")).textContent).toBe("Copy failed - planner-0001");
     expect(screen.getByText("planner-0001").tagName).toBe("CODE");
   } finally {
     restoreCommand();
@@ -84,7 +84,7 @@ test("a copy the browser refuses after a newer copy does not copy over it", asyn
     fireEvent.pointerDown(title);
     fireEvent.click(title);
     held.reject(new Error("Clipboard permission denied"));
-    expect(await screen.findByText("Copy failed")).toBeDefined();
+    expect(await screen.findByText(/^Copy failed/)).toBeDefined();
     expect(execCopy).not.toHaveBeenCalled();
     expect(written).toEqual(["planner-0001", "Planner"]);
   } finally {
@@ -174,7 +174,7 @@ test("the text to select after a failure is the text of the press, not the text 
       <CopyWordsButton label="Copy session title" text="Planner, second day" words="title" />
     );
     held.reject(new Error("Clipboard permission denied"));
-    expect(await screen.findByText("Copy failed")).toBeDefined();
+    expect(await screen.findByText(/^Copy failed/)).toBeDefined();
     expect(screen.getByText("Planner").tagName).toBe("CODE");
     expect(screen.queryByText("Planner, second day")).toBeNull();
   } finally {
