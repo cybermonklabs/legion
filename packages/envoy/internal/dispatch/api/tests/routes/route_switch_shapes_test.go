@@ -58,6 +58,30 @@ func (shape switchedShape) inTheLists() bool {
 	return shape.method == http.MethodGet && going.GoingAgentReadRoute(pattern) || going.GoingWriteRoute(shape.method, pattern)
 }
 
+func (shape switchedShape) servedByAnOperation(operations []string) bool {
+	return slices.Contains(operations, shape.method+" /api/v2"+shape.address)
+}
+
+func (shape switchedShape) entriesWithNoRow(operations []string) []string {
+	var entries []string
+	for _, stated := range shape.cases {
+		if method, pattern, _ := strings.Cut(stated.entry, " "); slices.Contains(operations, method+" /api/v2"+pattern) {
+			entries = append(entries, stated.entry)
+		}
+	}
+	return entries
+}
+
+func operationsServed(served *api.ServerForTest) []string {
+	var operations []string
+	for _, route := range testserver.ServedRoutes(served) {
+		if route.Ref.NamesOperation() {
+			operations = append(operations, route.Method+" "+route.Pattern)
+		}
+	}
+	return operations
+}
+
 func (shape switchedShape) row(s *core.Server) core.RouteRow {
 	row := core.RouteRowForTest{
 		Method: shape.method, Pattern: shape.address, Versions: core.OnlyV2ForAPI,
@@ -200,16 +224,28 @@ func (rig *switchRig) answerOfShape(handler http.Handler, method string, sent sh
 
 // The server starts with cases at each of these shapes of address that the design has, mounted as the
 // command mounts its own table, and answers there as at the old address. An address that the lists
-// of the command bar name stops the server by that fault alone. GET /api/v2/reference-reads answers
-// a read of such an address as the address does.
+// of the command bar name stops the server by that fault alone. An address that an operation serves
+// gets no row: the operation answers there as the old address does. GET /api/v2/reference-reads
+// answers a read of such an address as the address does.
 func TestTheServerStartsWithCasesAtEveryShapeOfAddress(t *testing.T) {
 	t.Parallel()
 	rig := newSwitchRigOn(t, apptest.RegisterModules)
 	plain := rig.Handler
-	shapes := switchedShapes(t, rig, plain)
+	operations := operationsServed(rig.Served)
+	shapes := slices.DeleteFunc(switchedShapes(t, rig, plain), func(shape switchedShape) bool {
+		entries := shape.entriesWithNoRow(operations)
+		if shape.servedByAnOperation(operations) || len(entries) == 0 {
+			return false
+		}
+		t.Errorf("%s: %q are operations, and the entry of a case is a row: give this shape the entry of another row", shape.name(), entries)
+		return true
+	})
 	var table []func(*core.Server) core.RouteRow
 	var beside []core.RouteRowForTest
 	for _, shape := range shapes {
+		if shape.servedByAnOperation(operations) {
+			continue
+		}
 		if !shape.inTheLists() {
 			table = append(table, shape.row)
 			continue
