@@ -30,6 +30,7 @@ workspace_sources(
 # gazelle:build_tags odatrace
 # gazelle:build_tags recipientorder
 # gazelle:build_tags repackcheck
+# gazelle:build_tags retainedmergerrollback
 # gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
 # gazelle:build_tags twobuild_release_one
@@ -1297,6 +1298,7 @@ go_test(
         "//packages/envoy/dispatchlog/dispatchlogtest",
         "//packages/envoy/dispatchsettings/settingstest",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
@@ -1321,6 +1323,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/callerheadertest",
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/conversations",
@@ -2032,20 +2035,36 @@ test_suite(
 )
 
 # keep
+_TWOBUILD_DATA = [
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
+    "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+    "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+]
+
+# keep
 dispatch_build_inner(
     name = "dispatch_twobuild_inner",
     of = "dispatch_test",
-    data = [
-        "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
-        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
-        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
-        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
-        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
-        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
-    ],
+    data = _TWOBUILD_DATA,
     gotags = [SERVER_TAG],
     local_test_tags = [
+        "twobuild",
+        "upkeepbuild",
+    ],
+)
+
+# keep
+dispatch_build_inner(
+    name = "dispatch_retained_merger_rollback_inner",
+    of = "dispatch_test",
+    data = _TWOBUILD_DATA,
+    gotags = [SERVER_TAG],
+    local_test_tags = [
+        "retainedmergerrollback",
         "twobuild",
         "upkeepbuild",
     ],
@@ -2570,6 +2589,31 @@ dispatch_build_test(
     ],
     test = "TestThePreviousReleaseServesTheSchemaOfThisTree",
     tools = ["jq"],
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_retained_merger_rollback_test",
+    size = "medium",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_release_one_base_release"},
+    data = _CURRENT_DATA,
+    deadline = 180,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_retained_merger_rollback_inner",
+    services = ["postgres_dispatch"],
+    tags = [
+        "release-comparison",
+        "resources:memory:4000",
+        "x86_64",
+    ],
+    test = "TestThePreviousDispatchReadsARetainedMergerAfterRollback",
+    tools = [
+        "jq",
+        "postgresql",
+    ],
 )
 
 # keep

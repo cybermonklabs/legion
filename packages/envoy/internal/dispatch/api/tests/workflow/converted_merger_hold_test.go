@@ -199,7 +199,14 @@ func TestAConvertedMergersNextAttemptIsAConvertedMergerToo(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			m, task := heldConvertedMerger(t, nil)
+			base := testserver.NewTaskSettlementFixture(t)
+			m := checkedSettlement(t, base)
+			m.work, m.merger, m.binding = uuid.NewString(), uuid.NewString(), uuid.NewString()
+			m.mergerWorker = base.Worker(t, "session-held-merger")
+			tasks, attempts := convertedSettlement(base, m.work, m.merger, m.binding, base.Worker(t, "session-held-implementer"), m.mergerWorker)
+			task := tasks[1]["id"].(string)
+			tasks = append(tasks, map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+			importConvertedPlan(t, base.TaskWorkflowRig, base.Team, tasks, attempts)
 			apitest.SeedExec(t, m.Database, "the protected default branch", `insert into merge_window_repositories
 				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
 				apitest.SettlementRepo, strings.Repeat("b", 40))
@@ -217,12 +224,14 @@ func TestAConvertedMergersNextAttemptIsAConvertedMergerToo(t *testing.T) {
 				m.returnHeldWork(t, []string{receipt.ID}, "startup")
 				fix = m.requireOneReturn(t, receipt.ID)
 				head, merged = apitest.LifecycleNextHead, fix.ID
-				m.observeHead(t, head)
-				fixBinding = m.ConfirmAt(t, fix.ID, implementer, head)
 			} else {
 				m.closeAndOpenTask(t)
 			}
 			second := m.Take(t, task, m.Team)
+			if returned {
+				m.observeHead(t, head)
+				fixBinding = m.ConfirmAt(t, fix.ID, implementer, head)
+			}
 			if row := apitest.TaskAttemptIn(t, m.Workflow(t), second); row.Previous != m.merger {
 				t.Fatalf("the merger's second attempt %+v does not follow its imported attempt %s", row, m.merger)
 			}
@@ -233,6 +242,8 @@ func TestAConvertedMergersNextAttemptIsAConvertedMergerToo(t *testing.T) {
 				m.RequireLaunchReady(t, second, false)
 				m.ReportFor(t, fix.ID, fixBinding, implementer, report.Facts{Summary: "Repaired the startup banner", Commit: head, Body: "{}"})
 				m.publishHead(head, "yes", "", "success")
+				review, reviewer := m.Take(t, "review", m.Team), m.Worker(t, "session-converted-fix-reviewer")
+				m.ReportReview(t, review, m.ConfirmAt(t, review, reviewer, head), reviewer, "pass")
 			}
 			m.RequireLaunchReady(t, second, true)
 			binding := m.ConfirmAt(t, second, worker, head)
@@ -471,6 +482,8 @@ func TestSignedRetainedMergerSettlesOnlyAfterItsOriginalLaunchEnds(t *testing.T)
 	t.Parallel()
 	for _, tc := range []struct{ name, fault string }{
 		{name: "the original pull"},
+		{name: "the original pull independently proved without a recorded launch pull", fault: "no-placement-pull"},
+		{name: "the original plan pull but a different recorded launch pull", fault: "placement"},
 		{name: "the original pull with an unanchored imported producer", fault: "producer"},
 		{name: "another pull of the same repository", fault: "number"},
 		{name: "another immutable pull at the same name and number", fault: "pull"},
@@ -506,6 +519,12 @@ func TestSignedRetainedMergerSettlesOnlyAfterItsOriginalLaunchEnds(t *testing.T)
 				p := attempts[0]["launches"].([]map[string]any)[0]["placement"].(map[string]any)
 				delete(p, "repository_id")
 				delete(p, "pull_id")
+			} else if tc.fault == "placement" {
+				p := attempts[1]["launches"].([]map[string]any)[0]["placement"].(map[string]any)
+				p["pull_request"] = number + 1
+			} else if tc.fault == "no-placement-pull" {
+				p := attempts[1]["launches"].([]map[string]any)[0]["placement"].(map[string]any)
+				delete(p, "pull_request")
 			}
 			attempts[1]["started_at"] = time.Now().UTC()
 			importConvertedPlan(t, f.TaskWorkflowRig, f.Team, tasks, attempts)
@@ -565,7 +584,7 @@ func TestSignedRetainedMergerSettlesOnlyAfterItsOriginalLaunchEnds(t *testing.T)
 			w := f.Workflow(t)
 			a := apitest.TaskAttemptIn(t, w, m.merger)
 			slot := apitest.TaskSlotIn(t, w, legacy)
-			matching := tc.fault == "" || tc.fault == "producer"
+			matching := tc.fault == "" || tc.fault == "producer" || tc.fault == "no-placement-pull"
 			if slot.CompletedWithoutCommit != matching || a.Delivered != matching ||
 				a.Report != nil || a.PassStands || len(a.Launches) != 1 || a.Launches[0].Number != 1 ||
 				a.Launches[0].Session != m.mergerWorker.Token || a.Launches[0].EndedAt == nil ||
