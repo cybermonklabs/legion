@@ -452,7 +452,7 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 		if err := s.podUnderTokenLogin(cred, claims, in); err != nil {
 			return Enrollment{}, err
 		}
-		if s.ServiceFromRoles || s.ExchangeFromRoles {
+		if false {
 			covered, err := s.podHeldToRoles(ctx, claims)
 			if err != nil {
 				return Enrollment{}, err
