@@ -27,6 +27,7 @@ export interface MailHarnessHost {
   readonly notifier: Pick<ChannelNotifier, "card" | "notification">
   readonly turns: () => Pick<UserTurnRouter, "carryOut"> | undefined
   readonly stopEnds: () => Promise<readonly string[] | undefined> | undefined
+  readonly stillHandling: NonNullable<SessionMailHarness["stillHandling"]>
   readonly reply: (
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
@@ -129,5 +130,6 @@ export function createMailHarness(
     post: (delivery, result, client) => host.reply(delivery, result, sessionId, client),
     knowsHandOver,
     mayHaveSeen,
+    stillHandling: host.stillHandling,
   }
 }

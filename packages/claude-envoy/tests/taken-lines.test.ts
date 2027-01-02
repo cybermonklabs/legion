@@ -94,6 +94,7 @@ async function mayBeARepeat(
     notifier: { notification: async () => undefined },
     turns: () => undefined,
     stopEnds: () => undefined,
+    stillHandling: () => undefined,
     reply: async () => undefined,
     listed: () => undefined,
     warn: () => undefined,

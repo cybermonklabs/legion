@@ -63,11 +63,12 @@ async function retryReachesOnce(
   machine: Machine,
   process: ClaudeProcess,
   post = false,
+  lines = 0,
 ): Promise<void> {
   const retry = personMail({ attempt: 2, post })
   machine.dispatch.stores(retry)
   expect(await process.settled(process.give(retry, 20))).toBe("handled")
-  expect(await machine.shown()).toBe(1)
+  expect(await machine.shown()).toBe(lines + 1)
 }
 
 async function told(process: ClaudeProcess, error: string, post = false): Promise<void> {
@@ -322,11 +323,11 @@ describe("a message whose person was told of a Stop does not come back", () => {
   )
 
   test.each([
-    ["a person's direct message", true],
-    ["a comment on an issue", false],
+    ["a person's direct message", "that its outcome is not known", true],
+    ["a comment on an issue", "nothing", false],
   ] as const)(
-    "a Stop while the card of %s stands tells the person nothing, and the card shows",
-    async (_card, isDirect) => {
+    "a Stop while the card of %s stands tells the person %s, and the card shows",
+    async (_card, _told, isDirect) => {
       const issue = { direct_session_id: null, issue_key: "CORE-1", artifact_id: null }
       const raw = isDirect
         ? personMail()
@@ -349,8 +350,10 @@ describe("a message whose person was told of a Stop does not come back", () => {
       process.startTurn()
       expect(await process.settled(reply)).toBe("handled")
       expect(await machine.shown()).toBe(1)
-      expect(await machine.outcome()).toBe("conversation")
-      expect(process.dispatch.replies).toEqual([])
+      expect(await machine.outcome()).toBe(isDirect ? "stop-not-known" : "conversation")
+      const told = isDirect ? [notice(CLAUDE_STOP_NOT_KNOWN)] : []
+      await until("the person to hear of it", () => process.dispatch.replies.length >= told.length)
+      expect(process.dispatch.replies).toEqual(told)
     },
   )
 
@@ -617,14 +620,14 @@ describe("a Stop of a message that an earlier process took, and whose row is mis
     return await claudeProcess(machine)
   }
 
-  test.each(
-    (["asks Dispatch about it", "has handed it to Claude Code"] as const).flatMap((moment) => [
-      ["gave it to Claude Code", moment, "stop-not-known"] as const,
-      ["did not give it to Claude Code", moment, "withdrawn"] as const,
-    ]),
-  )(
+  test.each([
+    ["gave it to Claude Code", "asks Dispatch about it", "stop-not-known", 0],
+    ["did not give it to Claude Code", "asks Dispatch about it", "withdrawn", 0],
+    ["gave it to Claude Code", "has handed it to Claude Code", "stop-not-known", 1],
+    ["did not give it to Claude Code", "has handed it to Claude Code", "stop-not-known", 1],
+  ] as const)(
     "where that process %s and this one %s, ends as %s, and a Retry shows once",
-    async (before, moment, outcome) => {
+    async (before, moment, outcome, lines) => {
       const raw = personMail()
       const machine = await new Machine().create()
       const earlier = before === "gave it to Claude Code" ? givenAndKilled : onlyTaken
@@ -643,12 +646,13 @@ describe("a Stop of a message that an earlier process took, and whose row is mis
       expect(named).toEqual(outcome === "withdrawn" ? [MESSAGE] : [])
       machine.dispatch.takesStop(named)
       const notices = outcome === "withdrawn" ? [] : [notice(CLAUDE_STOP_NOT_KNOWN)]
+      await until("the person to be told", () => back.dispatch.replies.length >= notices.length)
       expect(back.dispatch.replies).toEqual(notices)
 
       back.startTurn()
       back.harness("writes its row")
-      await staysAway(machine, back, raw, outcome)
-      await retryReachesOnce(machine, back)
+      await staysAway(machine, back, raw, outcome, lines)
+      await retryReachesOnce(machine, back, false, lines)
       expect(back.dispatch.replies).toEqual(notices)
     },
   )
@@ -671,7 +675,7 @@ describe("a withdrawal that was saved and never told is told at the next start",
     await staysAway(machine, back, raw, "stop-not-known")
 
     const third = await restart(machine, back)
-    expect(await third.settled(third.give(raw))).toBe("handled")
+    expect(await third.settled(third.give(raw))).toBe("handled-before")
     expect(third.dispatch.reads).toEqual([])
     expect(third.dispatch.replies).toEqual([])
   })
@@ -719,7 +723,7 @@ describe("a withdrawal that was saved and never told is told at the next start",
     machine.dispatch.takesStop([MESSAGE])
     const process = await claudeProcess(machine, { heartbeatMs: 25 })
     await until("Dispatch to be asked", () => process.dispatch.reads.length > 0)
-    expect(await process.settled(process.give(raw))).toBe("handled")
+    expect(await process.settled(process.give(raw))).toBe("handled-before")
     expect(process.dispatch.reads).toHaveLength(1)
     expect(process.dispatch.replies).toEqual([])
     expect(await machine.outcome()).toBe("withdrawn")

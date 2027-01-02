@@ -208,7 +208,7 @@ test("a /new goes on with the pod's session, and each message that waits or come
     toTopic: "done",
   })
   expect(run.queuedRuns()).toBe(1 + Object.keys(frames).length)
-  expect((await run.changes()).filter((change) => change.startsWith("unfollow"))).toEqual([])
+  expect((await run.changes()).filter(({ kind }) => kind === "unfollow")).toEqual([])
 })
 
 test("where a /new stops a hand-over during the save of its record, the new thread gets the message at once and as a new one", async () => {

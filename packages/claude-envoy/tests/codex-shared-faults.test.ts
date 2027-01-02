@@ -1,22 +1,11 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import type { ChildProcess } from "node:child_process"
 import { once } from "node:events"
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { createServer, type Socket } from "node:net"
 import { dirname, join, resolve } from "node:path"
-import * as sessionSettings from "@legion/envoy-client/session-settings"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
-import * as envoyTransport from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import {
@@ -58,7 +47,6 @@ import { waitFor } from "./channel-session-harness"
 import { runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
 import { FakeNatsServer } from "./fake-nats-server"
 import { pastTheDeadline } from "./mcp-connect"
-import { isolatePaneEnvironment } from "./pane-environment"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const root = temporaryDirectory("codex-shared-faults")
@@ -1162,7 +1150,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       transcript_path: "/rollout.jsonl",
     })
     const instance = "d".repeat(32)
-    await recordSharedCodexRegistration(threadFile, generation, instance)
+    await recordSharedCodexRegistration(threadFile, instance)
     const registration = `${threadFile}.${instance}.registration`
     const serversDirectory = codexServersDirectory(stateDirectory, app.pid)
     const owner = await registerServer(
@@ -1426,213 +1414,44 @@ describe("a thread whose runtime ended in failure", () => {
   })
 })
 
-describe("cleanup of ended shared registrations", () => {
-  isolatePaneEnvironment()
-  restoreEnvironment(["ENVOY_URL", "ENVOY_NATS_URL", "ENVOY_INBOUND"])
-  const stops: Stop[] = []
-  afterEach(() => runStops(stops), 150_000)
-
-  async function cleanupFixture(name: string) {
-    const directory = join(root, name)
-    const stateDirectory = join(directory, "state")
-    const pid = 424242
-    const started = "cleanup-start"
-    const thread = "01a1-cleanup"
-    const threadFile = sharedCodexRecordFile(stateDirectory, pid, thread)
-    mkdirSync(dirname(threadFile), { recursive: true })
-    const record = {
-      codex_executable: null,
-      codex_home: directory,
-      codex_started: started,
-      cwd: directory,
-      generation: "g1",
-      session_id: thread,
-      source: "startup",
-      transcript_path: "/rollout.jsonl",
-    }
-    await writeSharedCodexRecord(threadFile, record)
-    await markSharedCodexThreadEnded(threadFile, record.generation)
-    let now = 0
-    const clock = spyOn(performance, "now").mockImplementation(() => now)
-    stops.push(() => clock.mockRestore())
-    const realSettings = sessionSettings.sessionSettings
-    const settingsReads = spyOn(sessionSettings, "sessionSettings").mockImplementation(realSettings)
-    stops.push(() => settingsReads.mockRestore())
-    const realCreateClient = envoyTransport.createEnvoyClient
-    const clients = spyOn(envoyTransport, "createEnvoyClient").mockImplementation(realCreateClient)
-    stops.push(() => clients.mockRestore())
-    let failing = true
-    const attempts: { time: number; instance: string | null }[] = []
-    const warnings: string[] = []
-    const listener = Bun.serve({
-      port: 0,
-      hostname: loopbackHost(),
-      fetch: async (request) => {
-        const url = new URL(request.url)
-        if (request.method !== "DELETE" || !url.pathname.startsWith("/v1/sessions/"))
-          return new Response(null, { status: 404 })
-        const instance = url.searchParams.get("client_instance_id")
-        attempts.push({
-          instance,
-          time: now,
-        })
-        if (failing) return Response.json({ error: "listener unavailable" }, { status: 503 })
-        return new Response(null, { status: 200 })
-      },
+test("an ended thread's record goes once the files of its server processes are removed", async () => {
+  const directory = join(root, "cleanup")
+  const stateDirectory = join(directory, "state")
+  const pid = 424242
+  const started = "cleanup-start"
+  const thread = "01a1-cleanup"
+  const threadFile = sharedCodexRecordFile(stateDirectory, pid, thread)
+  mkdirSync(dirname(threadFile), { recursive: true })
+  await writeSharedCodexRecord(threadFile, {
+    codex_executable: null,
+    codex_home: directory,
+    codex_started: started,
+    cwd: directory,
+    generation: "g1",
+    session_id: thread,
+    source: "startup",
+    transcript_path: "/rollout.jsonl",
+  })
+  await markSharedCodexThreadEnded(threadFile, "g1")
+  const registrations = ["b", "c"].map((digit) => digit.repeat(32))
+  for (const instance of registrations) await recordSharedCodexRegistration(threadFile, instance)
+  const collect = async (): Promise<void> => {
+    const state = await readSharedCodexState(stateDirectory, pid, started)
+    await reclaimEndedSharedCodexRecords(stateDirectory, pid, started, state, {
+      owns: async () => true,
+      hasRuntime: () => false,
     })
-    stops.push(() => listener.stop(true))
-    process.env["ENVOY_URL"] = listener.url.toString()
-    process.env["ENVOY_NATS_URL"] = ""
-    process.env["ENVOY_INBOUND"] = "nats"
-    const config = join(directory, "envoy.json")
-    writeFileSync(
-      config,
-      JSON.stringify({
-        dispatch: { enabled: false },
-        envoy: {
-          enabled: true,
-          token: fixtureSecret("cleanup"),
-          url: listener.url.toString(),
-        },
-      }),
-    )
-    const options = {
-      configFile: { error: null, path: config },
-      warn: (text: string) => warnings.push(text),
-    }
-    const backoff = new ThreadStartBackoff()
-    return {
-      threadFile,
-      collect: async () => {
-        const state = await readSharedCodexState(stateDirectory, pid, started)
-        await reclaimEndedSharedCodexRecords(stateDirectory, pid, started, state, {
-          owns: async () => true,
-          hasRuntime: () => false,
-        })
-      },
-      attempts,
-      clients: () => clients.mock.calls.length,
-      leave: async (instance: string) => {
-        await recordSharedCodexRegistration(threadFile, record.generation, instance)
-        return `${threadFile}.${instance}.registration`
-      },
-      recover: () => {
-        failing = false
-      },
-      scan: async () => {
-        const state = await readSharedCodexState(stateDirectory, pid, started)
-        await cleanEndedSharedRegistrations(state.endedRegistrations, options, backoff)
-      },
-      settingsReads: () => settingsReads.mock.calls.length,
-      time: (time: number) => {
-        now = time
-      },
-      warnings,
-    }
   }
+  await collect()
+  expect(existsSync(threadFile)).toBe(true)
 
-  test("a failed DELETE retains cleanup evidence and the ended record until a successful retry", async () => {
-    const run = await cleanupFixture("cleanup-before-collection")
-    const registration = await run.leave("f".repeat(32))
-    await run.scan()
-    await run.collect()
-    expect(existsSync(registration)).toBe(true)
-    expect(existsSync(run.threadFile)).toBe(true)
-    run.recover()
-    run.time(60_000)
-    await run.scan()
-    await run.collect()
-    expect(existsSync(registration)).toBe(false)
-    expect(existsSync(run.threadFile)).toBe(false)
-  })
-
-  test("a thread that took its mail from the native path keeps its session at Envoy after its end", async () => {
-    const run = await cleanupFixture("cleanup-native")
-    const instance = "f".repeat(32)
-    const registration = await run.leave(instance)
-    await noteSharedCodexNative(run.threadFile, instance)
-    run.recover()
-    await run.scan()
-    await run.collect()
-    expect(run.attempts).toEqual([])
-    expect(existsSync(registration)).toBe(false)
-    expect(existsSync(run.threadFile)).toBe(false)
-  })
-
-  test("backs off failed DELETEs through repeated scans, caps the delay, and recovers when the listener returns", async () => {
-    const run = await cleanupFixture("cleanup-pressure")
-    const instance = "a".repeat(32)
-    const file = await run.leave(instance)
-    for (let now = 0; now <= 250_000; now += 250) {
-      run.time(now)
-      await run.scan()
-    }
-    expect(run.attempts.length).toBeGreaterThan(3)
-    expect(run.attempts[0]?.time).toBe(0)
-    expect(run.attempts[1]?.time).toBeLessThan(60_000)
-    let previousWait = 0
-    for (let index = 1; index < run.attempts.length; index += 1) {
-      const wait = (run.attempts[index]?.time ?? 0) - (run.attempts[index - 1]?.time ?? 0)
-      expect(wait).toBeGreaterThanOrEqual(1_000)
-      expect(wait).toBeLessThanOrEqual(60_000)
-      if (previousWait < 60_000) expect(wait).toBeGreaterThan(previousWait)
-      else expect(wait).toBe(previousWait)
-      previousWait = wait
-    }
-    expect(previousWait).toBe(60_000)
-    expect(run.attempts.every((attempt) => attempt.instance === instance)).toBe(true)
-    expect(run.settingsReads()).toBe(run.attempts.length)
-    expect(run.clients()).toBe(run.attempts.length)
-    expect(run.warnings.length).toBe(run.attempts.length)
-    expect(existsSync(file)).toBe(true)
-
-    const failures = run.attempts.length
-    run.recover()
-    for (let now = 250_250; now <= 310_000 && existsSync(file); now += 250) {
-      run.time(now)
-      await run.scan()
-    }
-    expect(existsSync(file)).toBe(false)
-    expect(run.attempts.length).toBe(failures + 1)
-    expect(run.settingsReads()).toBe(run.attempts.length)
-    expect(run.clients()).toBe(run.attempts.length)
-    expect(run.warnings.length).toBe(failures)
-    await run.scan()
-    expect(run.attempts.length).toBe(failures + 1)
-  })
-
-  test("tries a new client instance immediately and forgets successful or missing registrations", async () => {
-    const run = await cleanupFixture("cleanup-instances")
-    const oldInstance = "b".repeat(32)
-    const newInstance = "c".repeat(32)
-    const oldFile = await run.leave(oldInstance)
-    await run.scan()
-    await run.scan()
-    expect(run.attempts.map(({ instance }) => instance)).toEqual([oldInstance])
-
-    await run.leave(newInstance)
-    await run.scan()
-    expect(run.attempts.map(({ instance }) => instance)).toEqual([oldInstance, newInstance])
-    rmSync(oldFile)
-    await run.scan()
-    await run.leave(oldInstance)
-    await run.scan()
-    expect(run.attempts.map(({ instance }) => instance)).toEqual([
-      oldInstance,
-      newInstance,
-      oldInstance,
-    ])
-
-    run.recover()
-    run.time(60_000)
-    await run.scan()
-    const recovered = run.attempts.length
-    expect(recovered).toBe(5)
-    await run.leave(newInstance)
-    await run.scan()
-    expect(run.attempts.length).toBe(recovered + 1)
-    expect(run.attempts.at(-1)?.instance).toBe(newInstance)
-    expect(run.settingsReads()).toBe(run.attempts.length)
-    expect(run.warnings.length).toBe(3)
-  })
+  const warnings: string[] = []
+  const { endedRegistrations } = await readSharedCodexState(stateDirectory, pid, started)
+  await cleanEndedSharedRegistrations(endedRegistrations, (text) => warnings.push(text))
+  for (const instance of registrations) {
+    expect(existsSync(`${threadFile}.${instance}.registration`)).toBe(false)
+  }
+  await collect()
+  expect(existsSync(threadFile)).toBe(false)
+  expect(warnings).toEqual([])
 })

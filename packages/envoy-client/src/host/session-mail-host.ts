@@ -284,6 +284,8 @@ export interface OpenSessionMail {
 export interface Unfinished {
   readonly ended: Promise<void>;
   stop(): Promise<readonly StoppedMessage[]>;
+  answering(identity: HandledIdentity): Promise<ConfirmedOutcome> | undefined;
+  keepAnswers(): void;
   close(): Promise<void>;
 }
 
@@ -330,6 +332,7 @@ interface OpenMail {
   isSaved: boolean;
   isOwed: boolean;
   isQuiet: boolean;
+  isAnswering: boolean;
   owing?: Promise<void>;
   ended: Promise<unknown>;
   owed?: OwedAnswer | undefined;
@@ -1064,6 +1067,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   ): Placed<ConfirmedOutcome> => {
     const carried = handTo(() => harness.carryOut({ ...messageOf(entry), delivery }, begin));
     entry.placed = carried;
+    entry.isAnswering = delivery.mode === "btw" || harness.isCommand(delivery.body);
     return shownAs(carried, (end) => {
       if (end.kind === "conversation") return inConversation(end.effect);
       if (end.kind === "stopped") return endGivenUp(entry, delivery, end.end);
@@ -1174,6 +1178,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     if (entry.running !== undefined) {
       const placed = atOnce(entry.running);
       entry.placed = placed;
+      entry.isAnswering = true;
       return placed;
     }
     const { envelope, storedAt } = entry.mail;
@@ -1265,6 +1270,20 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       unended.delete(entry);
     };
     unended.set(entry, end.then(forget, forget));
+  };
+  const answering: Unfinished["answering"] = (identity) => {
+    const entry = [...unended.keys()].find(
+      (other) => other.isAnswering && isSameAttempt(other.identity, identity)
+    );
+    return entry?.work?.effect.then((outcome) => {
+      if (outcome.kind === "legacy-unknown")
+        throw new Error("the record does not say how this message ended");
+      return outcome;
+    });
+  };
+  const keepAnswers = (): void => {
+    for (const { gone, isAnswering } of unended.keys())
+      if (!isAnswering) gone.abort(new Error("the session was left"));
   };
   const follow = (entry: OpenMail, work: SettledWork, admit: () => void): void => {
     entry.work = work;
@@ -1502,12 +1521,16 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const prepare = async (entry: OpenMail): Promise<HostWord | undefined> => {
     const { identity, mail, person, rendered } = entry;
     const isFirstCopy = !openBefore(entry).some((other) => isSameMessage(other.identity, identity));
+    const running =
+      person !== undefined && mail.givenAt === undefined
+        ? harness.stillHandling?.(identity)
+        : undefined;
+    running?.catch(() => undefined);
     const { by, current, fate, owed, isUnfinished, mayHaveBeenSeen } = await standingOf(entry);
     if (by === "name") return "handled-before";
     if (by === "earlier") return fate === "refused" ? "never" : known(entry);
-    if (person !== undefined && mail.givenAt === undefined)
-      entry.running = harness.stillHandling?.(identity);
-    if (entry.running !== undefined) {
+    if (running !== undefined) {
+      entry.running = running;
       entry.mayHaveBeenSeen = true;
       return undefined;
     }
@@ -1606,6 +1629,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       isSaved: false,
       isOwed: saved !== undefined,
       isQuiet: false,
+      isAnswering: false,
       ended: Promise.resolve(),
     };
     open.add(entry);
@@ -2418,7 +2442,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       const begun = [...unended].filter(([{ gone }]) => !gone.signal.aborted);
       const ended = Promise.all(begun.map(([, done]) => done)).then(finish);
       if (begun.length > 0) {
-        return { ended, stop, close: finish };
+        return { ended, stop, answering, keepAnswers, close: finish };
       }
       await ended;
       return undefined;

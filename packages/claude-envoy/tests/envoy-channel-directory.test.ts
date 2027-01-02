@@ -21,7 +21,9 @@ const session: ChannelSession = {
   capabilitiesChanged: () => undefined,
   observe: () => undefined,
   messageOf: () => undefined,
-  registry: () => undefined,
+  registry: () => {
+    throw new Error("these tools ask the session's registry for nothing")
+  },
   shutdown: async () => undefined,
 }
 

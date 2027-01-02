@@ -285,9 +285,6 @@ test("a session dials each wss server of its setting", async () => {
   envoy.servers = await serversOf(native.setting)
   envoy.dial = nativeDial({
     name: "claude-native",
-    listenerUrl: "http://127.0.0.1:9",
-    signal: new AbortController().signal,
-    stopping: () => false,
     warn: () => undefined,
     useStream: () => undefined,
   })
@@ -1375,7 +1372,7 @@ test("a saved card that another session handled shows after a restart, once, and
   const killed = await startNative({ machine })
   killed.process.holdLine("quiet-")
   const given = Array.from({ length: 5 }, (_, index) => `quiet-${index}`).map((name) =>
-    void killed.envoy.library.give(name, agentMail(name), { mail: { handled_elsewhere: "yes" } }),
+    killed.envoy.library.give(name, agentMail(name), { mail: { handled_elsewhere: "yes" } }),
   )
   expect(await given[4]).toBe("handled")
   await killed.process.kill()
@@ -1451,8 +1448,8 @@ test("two events that come together are two cards, and Envoy hears of each", asy
     commit: "abc1234",
   } as const
   const words = [
-    void envoy.library.give("m-1", event("the-build")),
-    void envoy.library.give("m-2", event("the-reference"), { ciWithoutText }),
+    envoy.library.give("m-1", event("the-build")),
+    envoy.library.give("m-2", event("the-reference"), { ciWithoutText }),
   ]
   expect(await Promise.all(words)).toEqual(["handled", "handled"])
   expect(await machine.shown(wordsOf("the-build"))).toBe(1)

@@ -1094,10 +1094,10 @@ async function mentionCard(configDir: string, postId: string): Promise<() => Pro
   const identity = { sessionId: SESSION, source: "dispatch", eventId: `evt-${postId}`, person }
   await runtime.append([
     runtime.record("initialization", { firstUpgradedAt: 1, checkpoint: { sources: [] } }),
-    runtime.record("hand-over", identity),
+    runtime.record("hand-over", { identity }),
   ])
   return async () => {
-    await runtime.complete(identity, { kind: "passed-over", shown: true, reason: "shown" })
+    await runtime.complete(identity, { kind: "passed-over", shown: false, reason: "shown" })
   }
 }
 

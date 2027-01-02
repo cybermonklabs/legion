@@ -846,6 +846,7 @@ export class Process {
           effect: free.promise.then(async () => {
             await begin(delivery.body);
             world.commands.push(delivery.body);
+            await world.slow.get(delivery.body);
             return {
               kind: "answered-command" as const,
               result: { body: `ran ${delivery.body}`, command_outcome: "ran" as const },

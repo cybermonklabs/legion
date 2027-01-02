@@ -100,7 +100,7 @@ const childRow = (
   uuid,
 })
 
-type Options = Parameters<typeof running>[2]
+type Options = Parameters<typeof running>[1]
 
 async function record(
   childText: string,

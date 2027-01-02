@@ -71,6 +71,7 @@ export interface NativeChannelHost {
   readonly harness: (
     runtime: ClaudeRecordRuntime,
     stopEnds: MailHarnessHost["stopEnds"],
+    stillHandling: MailHarnessHost["stillHandling"],
   ) => SessionMailHarness
   readonly removals: () => NativeRemovalHost
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>
@@ -172,6 +173,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
   const toldIn = createToldSilences()
   const unnamedStops = new Set<string>()
   const closing = new Map<string, Promise<void>>()
+  const leftWays = new Set<ClaudeSessionWay>()
   const unsent = new Map<string, FollowChange>()
   const unsaved = new Map<string, FollowChange>()
   const savedHere = new WeakSet<FollowChange>()
@@ -224,13 +226,20 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
   }
 
   const stopEnds = () => stop?.named.promise
+  const stillHandling: MailHarnessHost["stillHandling"] = (identity) => {
+    for (const { sessionId, transport } of leftWays) {
+      const answer = sessionId === identity.sessionId ? transport.answering(identity) : undefined
+      if (answer !== undefined) return answer
+    }
+    return undefined
+  }
 
-  const closeWay = ({ way: ended, left }: Pick<LeftWay, "way" | "left">): Promise<void> => {
-    const { sessionId } = ended
-    const run = ended.transport
-      .close()
+  const retireWay = ({ way: ended, left }: Pick<LeftWay, "way" | "left">): Promise<void> => {
+    const { sessionId, transport } = ended
+    const run = transport
+      .retire()
       .catch(failed(`the way of session ${sessionId} to Envoy was not closed`))
-      .then(left)
+    void transport.answersEnded.then(left)
     closing.set(sessionId, run)
     void run.then(() => {
       if (closing.get(sessionId) === run) closing.delete(sessionId)
@@ -310,7 +319,8 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         },
         servers: native.servers,
         deliveryModes: native.deliveryModes(),
-        harness: host.harness(runtime, stopEnds),
+        harness: host.harness(runtime, stopEnds, stillHandling),
+        keepsAnswers: true,
         removals: host.removals(),
         told: toldIn(sessionId),
         clock,
@@ -331,7 +341,10 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       way = current
       void current.transport.named.then(namingOf(sessionId).resolve)
       current.started.catch(failed(`session ${sessionId} has no path to Envoy`))
-      if (before !== undefined) void current.transport.takenOver.then(before.left)
+      if (before !== undefined)
+        void current.transport.takenOver
+          .then(() => before.way.transport.answersEnded)
+          .then(before.left)
     },
     stands: () => standing() !== undefined,
     wasUnnamed: ({ id, attempt }) => unnamedStops.has(handledAttemptKey(id, attempt)),
@@ -400,16 +413,21 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
     namesLeft: (session) => namingOf(session).promise,
     leave(cleared, left) {
       const leaving = way
-      void leaving?.transport.leave().catch(failed("the session's mail was not put off"))
+      if (leaving !== undefined) {
+        const { transport } = leaving
+        void transport.leave().catch(failed("the session's mail was not put off"))
+        leftWays.add(leaving)
+        void transport.answersEnded.then(() => leftWays.delete(leaving))
+      }
       way = undefined
       mail = undefined
       unsent.clear()
       unsaved.clear()
       if (cleared === undefined) {
-        if (replaced !== undefined) void closeWay(replaced)
+        if (replaced !== undefined) void retireWay(replaced)
         replaced = undefined
         if (leaving === undefined) left()
-        else void closeWay({ way: leaving, left })
+        else void retireWay({ way: leaving, left })
         return
       }
       if (leaving === undefined) {
@@ -474,14 +492,18 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       return named
     },
     async close() {
-      const ways = [
-        ...(replaced === undefined ? [] : [replaced]),
-        ...(way === undefined ? [] : [{ way, left: () => undefined }]),
-      ]
+      const ways = [...leftWays, ...(way === undefined ? [] : [way])]
+      if (replaced !== undefined) void replaced.way.transport.answersEnded.then(replaced.left)
       way = undefined
       mail = undefined
       replaced = undefined
-      await Promise.all([...ways.map(closeWay), ...closing.values()])
+      await Promise.all(
+        ways.map(({ sessionId, transport }) =>
+          transport
+            .close()
+            .catch(failed(`the way of session ${sessionId} to Envoy was not closed`)),
+        ),
+      )
     },
   }
 }

@@ -6910,6 +6910,51 @@ test("a move back to the relay lets a Stop that is under way end, and the record
   expect(completions.map(({ outcome }) => outcome.kind)).toEqual(["withdrawn"]);
 });
 
+describe.each([
+  ["a command", personsMessage("m-1", "!deploy"), "ran !deploy"],
+  ["a side question", personsMessage("m-1", "why?", {}, { mode: "btw" }), "answer to why?"],
+] as const)("%s that runs on from an earlier opening of its session", (_, item, answer) => {
+  const left = async (world: World) => {
+    const process = await world.start();
+    const over = Promise.withResolvers<void>();
+    for (const words of ["!deploy", "why?"]) world.slow.set(words, over.promise);
+    process.give(item);
+    await world.settle();
+    return { process, over };
+  };
+
+  test("is waited for by a copy, which ends as it ends", async () => {
+    const world = new World();
+    const { process, over } = await left(world);
+    const unfinished = await process.mail.handBack();
+    world.stillHandling = (identity) => unfinished?.answering(identity);
+    const again = await world.openBeside();
+    const copy = again.give(item);
+    await world.settle();
+    expect(again.answerTo(copy)).toBeUndefined();
+    over.resolve();
+    await world.settle();
+    expect(again.answerTo(copy)).toBe("handled");
+    expect(world.posts.map(({ result }) => result.body)).toEqual([answer]);
+    expect([...world.commands, ...world.asked]).toHaveLength(1);
+  });
+
+  test("is waited for alone, where a message without an answer is open too", async () => {
+    const world = new World();
+    const { process, over } = await left(world);
+    world.isBusy = true;
+    world.takesBack = "seen";
+    process.give(personsMessage("m-2", "look", {}, { post: OTHER_POST }));
+    await world.settle();
+    const unfinished = await process.mail.handBack();
+    unfinished?.keepAnswers();
+    over.resolve();
+    await unfinished?.ended;
+    await world.settle();
+    expect(world.posts.map(({ result }) => result.body)).toEqual([answer]);
+  });
+});
+
 describe("a card that waits and is saved as a debt", () => {
   const saved = async () => {
     const world = new World();

@@ -1184,22 +1184,67 @@ test("a saved card shows although the record of another card is damaged", async 
   await desk.transport.close();
 });
 
-test("a side question that still runs at the session's end is given up", async () => {
-  const world = new World();
-  const desk = new Desk(world);
-  await desk.start();
-  const asked = Promise.withResolvers<void>();
-  world.slow.set("why?", asked.promise);
-  void desk.library.options.host.give({
-    ...personsMessage("m-1", "why?", {}, { mode: "btw" }),
-    answer: () => undefined,
-  } as SessionGiven);
-  await world.settle();
-  expect(world.asked).toEqual(["why?"]);
-  await desk.transport.close();
-  asked.resolve();
-  await world.settle();
-  expect(world.posts).toEqual([]);
+describe.each([
+  ["a command", personsMessage("m-1", "!deploy"), "ran !deploy"],
+  ["a side question", personsMessage("m-1", "why?", {}, { mode: "btw" }), "answer to why?"],
+] as const)("%s that still runs", (_, item, answer) => {
+  const running = async (setup: Partial<SessionTransportSetup> = {}) => {
+    const world = new World();
+    const desk = new Desk(world, setup);
+    await desk.start();
+    const over = Promise.withResolvers<void>();
+    for (const words of ["!deploy", "why?"]) world.slow.set(words, over.promise);
+    void desk.library.options.host.give({ ...item, answer: () => undefined } as SessionGiven);
+    await world.settle();
+    expect([...world.commands, ...world.asked]).toHaveLength(1);
+    return { world, desk, over };
+  };
+  const posted = ({ posts }: World) => posts.map(({ result }) => result.body);
+
+  test("as the program closes the session is given up", async () => {
+    const { world, desk, over } = await running();
+    await desk.transport.close();
+    over.resolve();
+    await world.settle();
+    expect(posted(world)).toEqual([]);
+  });
+
+  test.each([
+    ["leaves", {}, (transport: SessionTransport) => transport.retire()],
+    [
+      "replaces",
+      { keepsAnswers: true },
+      (transport: SessionTransport) => transport.end().then(() => undefined),
+    ],
+  ] as const)("as the program %s the session is sent once it ends", async (_, setup, leave) => {
+    const { world, desk, over } = await running(setup);
+    await leave(desk.transport);
+    expect(desk.transport.native()).toBeUndefined();
+    let haveAnswersEnded = false;
+    void desk.transport.answersEnded.then(() => {
+      haveAnswersEnded = true;
+    });
+    await world.settle();
+    expect({ haveAnswersEnded, posted: posted(world) }).toEqual({
+      haveAnswersEnded: false,
+      posted: [],
+    });
+    over.resolve();
+    await world.settle();
+    expect({ haveAnswersEnded, posted: posted(world) }).toEqual({
+      haveAnswersEnded: true,
+      posted: [answer],
+    });
+  });
+
+  test("in a session that was left is given up once the program closes", async () => {
+    const { world, desk, over } = await running();
+    await desk.transport.retire();
+    await desk.transport.close();
+    over.resolve();
+    await world.settle();
+    expect(posted(world)).toEqual([]);
+  });
 });
 
 describe("one list of topics over a stop and a start", () => {

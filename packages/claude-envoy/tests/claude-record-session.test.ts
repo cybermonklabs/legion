@@ -1,6 +1,6 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test"
-import { appendFile, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { appendFile, mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises"
+import { basename, dirname, join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { projectRecords } from "@legion/envoy-client/host/records"
@@ -72,6 +72,23 @@ test("a handoff gives each session its own remembered topics and none of the oth
   expect(teams()).toEqual([second])
 })
 
+test("the files of a session's records are private to their user", async () => {
+  const directory = scratch()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(FIRST, "/tmp"), directory),
+  )
+  try {
+    const records = basename(claudeHostRecordsFile(directory, FIRST))
+    const files = (await readdir(directory)).filter((name) => name.startsWith(records))
+    expect(files).toContain(records)
+    for (const name of files) {
+      expect([name, (await stat(join(directory, name))).mode & 0o777]).toEqual([name, 0o600])
+    }
+  } finally {
+    await session.shutdown()
+  }
+})
+
 test("an abort ends a startup whose takeover waits on a store that never answers", async () => {
   const asked = Promise.withResolvers<void>()
   const keeper: ClaudeKeeper = {
@@ -107,16 +124,16 @@ test("a store that stays closed is reported once for each reason, not at each re
   const reported = (): readonly string[] => written.filter((line) => line.startsWith(prefix))
   let reason = "the store is closed"
   let tries = 0
+  const directory = scratch()
   try {
     const session = await startChannelSession(
       sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
         heartbeatMs: 25,
         hostRecords: {
-          configDir: scratch(),
-          requiresKeeper: false,
-          ready: async () => {
+          file: (sessionId) => join(directory, sessionId),
+          open: async () => {
             tries += 1
-            throw new Error(reason)
+            return { kind: "unavailable", reason }
           },
         },
       }),
@@ -355,6 +372,13 @@ test.each(["capability", "save", "acknowledgeTakeover"] as const)(
       },
       [operation]: async () => REPLACED,
     }
+    const counted: ClaudeKeeper = {
+      ...keeper,
+      capability() {
+        openings += 1
+        return keeper.capability()
+      },
+    }
     const stateDirectory = scratch()
     await writePersistedRole(roleStateFile(stateDirectory, FIRST), {
       session_id: FIRST,
@@ -363,19 +387,12 @@ test.each(["capability", "save", "acknowledgeTakeover"] as const)(
     })
     const log = linesOnStderr("another process has it now")
     jest.useFakeTimers()
-    const { envoy, starting } = startsOn(pod, keeper, {
+    const { envoy, starting } = startsOn(pod, counted, {
       stateDirectory,
       heartbeatMs: HEARTBEAT_MS,
-      hostRecords: {
-        configDir: pod.configDir,
-        requiresKeeper: true,
-        keeper,
-        ready: async () => {
-          openings += 1
-        },
-      },
     })
     const session = await settledInRealTime("the session to start", starting)
+    const openingsAtStart = openings
     try {
       await outlive()
       expect({
@@ -387,7 +404,7 @@ test.each(["capability", "save", "acknowledgeTakeover"] as const)(
       }).toEqual({
         libraries: 0,
         tokens: 0,
-        openings: 1,
+        openings: openingsAtStart,
         shown: [],
         log: [expect.stringContaining(REPLACED.reason)],
       })

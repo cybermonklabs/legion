@@ -298,7 +298,7 @@ test("the inbox lists two messages that share an event id, and a repeat of one o
       await f.row(`row-${rows}`, content)
     },
   })
-  const words: string[] = []
+  const words: (string | undefined)[] = []
   for (const source_session of ["sender", "another", "sender"]) {
     words.push(await give(mail("shared", { source_session })))
   }
@@ -468,7 +468,7 @@ test("a closed conversation ends its waits at once, and is closed once its runni
     },
   })
   const saving = runtime
-    .append([runtime.record("hand-over", { sessionId, source: "github", eventId: "evt" })])
+    .append([runtime.record("hand-over", { identity: { sessionId, source: "github", eventId: "evt" } })])
     .then(
       () => "saved",
       () => "ended",

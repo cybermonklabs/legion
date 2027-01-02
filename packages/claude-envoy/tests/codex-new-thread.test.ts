@@ -316,7 +316,7 @@ test("a person's removal of a wide form alone leaves a topic that the session as
   })
   run.send({ subject: own, payload: removal })
   await run.until("the unfollow of the wide form", async () =>
-    (await run.changes()).includes(`unfollow ${wide}`),
+    (await run.changes()).some(({ kind, topic: of }) => kind === "unfollow" && of === wide),
   )
   expect(await run.listed()).toEqual([topic])
   expect(toolJson(await run.callTool("envoy_unsubscribe", {}))).toMatchObject({

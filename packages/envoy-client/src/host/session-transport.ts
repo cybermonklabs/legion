@@ -101,6 +101,7 @@ export interface SessionTransportSetup extends NativePath {
   readonly removals: NativeRemovalHost;
   readonly turnAdmission?: SessionMailHostSetup["turnAdmission"];
   readonly replaces?: Replacement | undefined;
+  readonly keepsAnswers?: true;
   readonly replacedBefore?: (() => Promise<readonly string[]>) | undefined;
   readonly signIn: (tokens: NatsTokenFunctions, servers: NatsServers) => SignIn;
   readonly presence: (takes: readonly DeliveryCapability[]) => EnvoyPresence;
@@ -130,11 +131,14 @@ export interface SessionTransport
   readonly named: Promise<void>;
   readonly takenOver: Promise<void>;
   readonly ended: Promise<void>;
+  readonly answersEnded: Promise<void>;
   start(): Promise<void>;
   status(): TransportPathStatus;
   native(): NativeSession | undefined;
   stopUnfinished(): Promise<readonly StoppedMessage[]> | undefined;
+  answering: Unfinished["answering"];
   leave(): Promise<void>;
+  retire(): Promise<void>;
   passOn(): SessionTransport;
   chain(): Promise<readonly ReplacedSession[]>;
   end(): Promise<HandledBefore>;
@@ -219,6 +223,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
   let hasOpened = false;
   let hasLeft = false;
   let isClosed = false;
+  let isRetiring = false;
   const earlier =
     replaces === undefined ? [] : [replaces.session.sessionId, ...replaces.session.earlier];
   let holder: SessionTransport | undefined;
@@ -230,6 +235,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
   const named = Promise.withResolvers<void>();
   const takenOver = Promise.withResolvers<void>();
   const hasEnded = Promise.withResolvers<void>();
+  const answersEnded = Promise.withResolvers<void>();
   const closing = Promise.withResolvers<false>();
   const roleAnswered = (role: RoleName, isHeld: boolean): void => {
     unanswered.delete(roleKey(role));
@@ -447,7 +453,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
         try {
           await (ending ?? opened.session.close());
         } finally {
-          if (isClosed) await mail.close();
+          if (isClosed && !isRetiring) await mail.close();
           else unfinished = await mail.handBack();
         }
       },
@@ -465,6 +471,20 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       await handledBefore;
     } finally {
       hasEnded.resolve();
+      answersEnded.resolve();
+    }
+  };
+  const retire = async (): Promise<void> => {
+    isRetiring = true;
+    isClosed = true;
+    closing.resolve(false);
+    try {
+      await controller?.close();
+      unfinished?.keepAnswers();
+      await handledBefore;
+    } finally {
+      hasEnded.resolve();
+      void Promise.resolve(unfinished?.ended).then(answersEnded.resolve, answersEnded.resolve);
     }
   };
 
@@ -474,6 +494,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     named: named.promise,
     takenOver: takenOver.promise,
     ended: hasEnded.promise,
+    answersEnded: answersEnded.promise,
     async start() {
       if (replaces === undefined) takenOver.resolve();
       else await takeOver(replaces);
@@ -508,6 +529,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     status: () => controller?.status() ?? { kind: isClosed ? "closed" : "disconnected" },
     native: () => open?.native,
     stopUnfinished: () => unfinished?.stop(),
+    answering: (identity) => unfinished?.answering(identity),
     async setDeliveryModes(modes) {
       deliveryModes = modes;
       await controller?.setDeliveryModes(modes);
@@ -546,9 +568,10 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
           return undefined;
         });
       const ended = await ending;
-      await close();
+      await (setup.keepsAnswers === true ? retire() : close());
       return ended?.handled ?? "not-known";
     },
+    retire,
     close,
   };
   return transport;

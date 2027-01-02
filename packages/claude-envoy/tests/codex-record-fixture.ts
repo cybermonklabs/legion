@@ -597,6 +597,7 @@ exit "$(cat "$call/exit")"
       }
       return [...followed]
     }
+    const changes = async () => (await libraryOf())?.changes ?? []
     const timesLogged = (text: string): number => (stderr?.text().split(text).length ?? 1) - 1
     const logs = (text: string): boolean => timesLogged(text) > 0
     const takesNoMail = (): boolean => logs("durable delivery is disconnected")
@@ -1079,6 +1080,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       end,
       subscribed,
       libraryOf,
+      changes,
       listed,
       logs,
       timesLogged,

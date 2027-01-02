@@ -446,21 +446,18 @@ describe("createCodexDelivery", () => {
       },
       warn: () => undefined,
     })
-    const cards = codexCardNotifier((item, key) => delivery.deliver(item, key))
+    const cards = codexCardNotifier((item, about) => delivery.deliver(item, undefined, about))
     try {
       for (const [attempt, content] of [
         [1, "the copy"],
         [2, "the Retry"],
       ] as const) {
-        await cards.notification(
-          {
-            content,
-            eventId: "evt-2",
-            dispatchMessageId: "owned",
-            identity: send(attempt, "evt-2"),
-          },
-          `relay-${attempt}`,
-        )
+        await cards.notification({
+          content,
+          eventId: "evt-2",
+          dispatchMessageId: "owned",
+          identity: send(attempt, "evt-2"),
+        })
       }
       expect(queued).toEqual(["the Retry"])
     } finally {
@@ -479,7 +476,7 @@ describe("createCodexDelivery", () => {
     await takeInbox(directory, "hook")
     const watching = Promise.withResolvers<void>()
     const consumed = Promise.withResolvers<void>()
-    const queued: { content: string; key: string | undefined }[] = []
+    const queued: string[] = []
     const delivery = codexDelivery({
       inboxDirectory: () => directory,
       sessionId: () => "session/1",
@@ -495,27 +492,24 @@ describe("createCodexDelivery", () => {
           return true
         },
       }),
-      async queue(item, key) {
-        queued.push({ content: item.content, key })
+      async queue({ content }) {
+        queued.push(content)
       },
       warn: () => undefined,
     })
-    const cards = codexCardNotifier((item, key) => delivery.deliver(item, key))
-    const show = async (content: string, identity: HandledIdentity, key: string): Promise<void> => {
-      await cards.notification({ content, identity }, key)
+    const cards = codexCardNotifier((item, about) => delivery.deliver(item, undefined, about))
+    const show = async (content: string, identity: HandledIdentity): Promise<void> => {
+      await cards.notification({ content, identity })
     }
     try {
-      const replay = show("fallback rendering", send(1, "evt-first"), "replay")
+      const replay = show("fallback rendering", send(1, "evt-first"))
       await settledBeforeDeadline("the replay to wait on its original handoff", watching.promise)
       expect(queued).toEqual([])
       consumed.resolve()
       await settledBeforeDeadline("the replay to settle after the original consumption", replay)
-      await show("another session's card", { ...send(1, "evt-first"), sessionId: "other" }, "other")
-      await show("a Retry's card", send(2, "evt-retry"), "retry")
-      expect(queued).toEqual([
-        { content: "another session's card", key: "other" },
-        { content: "a Retry's card", key: "retry" },
-      ])
+      await show("another session's card", { ...send(1, "evt-first"), sessionId: "other" })
+      await show("a Retry's card", send(2, "evt-retry"))
+      expect(queued).toEqual(["another session's card", "a Retry's card"])
     } finally {
       consumed.resolve()
       await delivery.stop()
@@ -810,7 +804,7 @@ describe("createCodexDelivery", () => {
   test("an unread GitHub warning survives leaving and restarting its thread without waking it", async () => {
     const directory = inbox()
     const { delivery, queued } = harness(directory)
-    const cards = codexCardNotifier((item, key, session) => delivery.deliver(item, key, session))
+    const cards = codexCardNotifier((item, about) => delivery.deliver(item, undefined, about))
     const content = "Check GitHub for events this session may have missed"
     await cards.notification({ content, session: "session/1", status: true, githubWithheld: true })
     await delivery.deliver({ content: "transient status", status: true })

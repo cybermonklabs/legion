@@ -2413,12 +2413,13 @@ function nativeChannelHost(
         capabilities: takes,
       }
     },
-    harness: (runtime, stopEnds) =>
+    harness: (runtime, stopEnds, stillHandling) =>
       native.harness({
         runtime,
         notifier: options.notifier,
         turns: () => (vars.recorded === runtime ? vars.turns : undefined),
         stopEnds,
+        stillHandling,
         reply: deliveryReply,
         dispatch: async (ms) => await options.dispatch?.(ms),
         listed(rendered, handled) {
