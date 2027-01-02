@@ -168,7 +168,7 @@ func readTokenAnswer(r *recordReader) TokenAnswer {
 }
 
 func readProjects(r *recordReader, key string, max int) []string {
-	return readSorted(r, key, max, projectKeyPattern.MatchString)
+	return readSorted(r, key, max, projectKeyPattern().MatchString)
 }
 
 func readSorted(r *recordReader, key string, max int, valid func(string) bool) []string {

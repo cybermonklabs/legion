@@ -6,7 +6,7 @@ import (
 )
 
 func addSessionList(program *clikit.Program, parent *cobra.Command) {
-	cmd := &cobra.Command{Use: "list", Short: "List live Envoy sessions.", RunE: runSessionList}
+	cmd := &cobra.Command{Use: "list", Short: "List live or unresponsive Envoy sessions.", RunE: runSessionList}
 	clikit.AddOutputFlags(cmd)
 	listFilterFlags(cmd)
 	cmd.Flags().Int("limit", 100, "Sessions in the one bounded answer, from 1 to 1000")

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,7 +27,7 @@ const LegionDaemonSessionPrefix = "legion-daemon:"
 // IsLegionDaemonSession recognizes a Legion daemon's session for any Dispatch project.
 func IsLegionDaemonSession(id string) bool {
 	project, found := strings.CutPrefix(id, LegionDaemonSessionPrefix)
-	return found && projectKey.MatchString(project)
+	return found && projectKey().MatchString(project)
 }
 
 // GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
@@ -1204,9 +1203,9 @@ func githubCIEvent(event string) bool {
 	return false
 }
 
-var githubActionsJobURL = regexp.MustCompile(`^https://github\.com/[^/]+/[^/]+/actions/runs/(\d+)/job/(\d+)$`)
+var githubActionsJobURL = lazyRegexp(`^https://github\.com/[^/]+/[^/]+/actions/runs/(\d+)/job/(\d+)$`)
 
-var githubPullHeadRef = regexp.MustCompile(`^refs/pull/([1-9][0-9]*)/head$`)
+var githubPullHeadRef = lazyRegexp(`^refs/pull/([1-9][0-9]*)/head$`)
 
 func githubActionsJob(event string, body map[string]any) (runID, jobID string, ok bool) {
 	if event != "check_run" || stringValue(body["action"]) != "completed" {
@@ -1219,7 +1218,7 @@ func githubActionsJob(event string, body map[string]any) (runID, jobID string, o
 	if defaultBranch == "" || nestedString(body, "check_run", "check_suite", "head_branch") != defaultBranch {
 		return "", "", false
 	}
-	match := githubActionsJobURL.FindStringSubmatch(nestedString(body, "check_run", "details_url"))
+	match := githubActionsJobURL().FindStringSubmatch(nestedString(body, "check_run", "details_url"))
 	if match == nil {
 		return "", "", false
 	}
@@ -1258,7 +1257,7 @@ func githubCIHeadBranchPullRequest(event string, body map[string]any) string {
 	default:
 		return ""
 	}
-	match := githubPullHeadRef.FindStringSubmatch(branch)
+	match := githubPullHeadRef().FindStringSubmatch(branch)
 	if match == nil {
 		return ""
 	}
@@ -1664,14 +1663,14 @@ func addCappedBody(data map[string]string, body string, maxRunes int) {
 	}
 }
 
-var commentRelayKeyMarker = regexp.MustCompile(`\n\n<!-- legion-key: [0-9A-Za-z_-]{1,64} -->\z`)
+var commentRelayKeyMarker = lazyRegexp(`\n\n<!-- legion-key: [0-9A-Za-z_-]{1,64} -->\z`)
 
 func addCappedCommentBody(data map[string]string, body string) {
 	addCappedBody(data, body, maxEnvelopeBodyRunes)
 	if data["body_truncated"] != "true" {
 		return
 	}
-	if marker := commentRelayKeyMarker.FindString(body); marker != "" {
+	if marker := commentRelayKeyMarker().FindString(body); marker != "" {
 		data["body"] = string([]rune(body)[:maxEnvelopeBodyRunes-utf8.RuneCountInString(marker)]) + marker
 	}
 }

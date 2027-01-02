@@ -28,7 +28,8 @@ envoy-exit 1 role claim other
 ! stdout .
 stderr 'not now'
 
-# Spec 310: the command reads GET /session before each write, so each call starts with it.
+# Spec 310: the command reads GET /session before each write, so each call starts with it: the
+# pin, and the write's own read (role-claim.txtar, topic-follow.txtar).
 fake-expect socket socket-expect.json
 
 # The whole send line, with the message on stdin. The body names the socket's session as
@@ -65,7 +66,7 @@ envoy-exit 1 role view nobody
 stderr '(?i)not now'
 
 # session list with --title and --limit: the query holds title, limit and subagents=false
-# (spec 1246, 1248, 1251), and no include key.
+# (spec 1246, 1248, 1251), and include=unresponsive (spec 1105).
 fake-mark listener
 envoy-exit 0 session list --title INFRA-13 --limit 5
 fake-fed listener stdout
@@ -233,9 +234,9 @@ Is main green?
 [{"status":307,"headers":{"Location":["${ELSEWHERE_URL}/v1/roles/lead"]}}]
 -- socket-expect.json --
 [
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["team.infra.all"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["team.infra.all"]}},
-  {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"other"}}
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["team.infra.all"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["team.infra.all"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"other"}}
 ]
 -- listener-expect.json --
 [
@@ -244,7 +245,7 @@ Is main green?
   {"method":"POST","path":"/v1/messages/publish","authorization":true,"body":{"source":"agent","source_session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","message":"Is main green?\n","idempotency_key":"k1","topic":"notifications.role.infra-tester","keep":false}},
   {"method":"POST","path":"/v1/messages/send","authorization":true,"body":{"source":"agent","source_session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","message":"Is main green?\n","idempotency_key":"k2","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
   {"method":"GET","path":"/v1/roles/nobody","authorization":true},
-  {"method":"GET","path":"/v1/sessions","authorization":true,"query":{"limit":["5"],"subagents":["false"],"title":["INFRA-13"]}}
+  {"method":"GET","path":"/v1/sessions","authorization":true,"query":{"include":["unresponsive"],"limit":["5"],"subagents":["false"],"title":["INFRA-13"]}}
 ]
 -- here-expect.json --
 [

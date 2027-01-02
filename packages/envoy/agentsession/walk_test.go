@@ -16,23 +16,29 @@ func TestTheWalkEndsAtTheProcessWithNoParent(t *testing.T) {
 	}
 }
 
-func TestTheWalkStopsAfterMaxHops(t *testing.T) {
+func TestTheWalkGoesToProcessOneAndStopsAtALoop(t *testing.T) {
 	t.Parallel()
 	reads := 0
 	got, err := walk(1000, func(pid int) (Process, int, error) {
 		reads++
+		if pid == 6000 {
+			return Process{PID: pid, Comm: "init"}, 0, nil
+		}
 		return Process{PID: pid, Comm: "p"}, pid + 1, nil
 	})
-	if err == nil || len(got) != MaxHops || reads != MaxHops {
-		t.Fatalf("walk of an endless chain = %d processes after %d reads, %v; want %d and an error", len(got), reads, err, MaxHops)
+	if err != nil || len(got) != 5001 || reads != 5001 {
+		t.Fatalf("walk of 5001 processes = %d processes after %d reads, %v; want every one up to the process with no parent", len(got), reads, err)
 	}
-	loop := 0
-	got, err = walk(7, func(pid int) (Process, int, error) {
-		loop++
-		return Process{PID: pid, Comm: "p"}, 7, nil
-	})
-	if err == nil || len(got) != MaxHops || loop != MaxHops {
-		t.Fatalf("walk of a process that is its own parent = %d processes, %v; want %d and an error", len(got), err, MaxHops)
+	for _, loop := range []struct {
+		first   int
+		parents map[int]int
+	}{{7, map[int]int{7: 7}}, {40, map[int]int{40: 30, 30: 20, 20: 40}}} {
+		got, err = walk(loop.first, func(pid int) (Process, int, error) {
+			return Process{PID: pid, Comm: "p"}, loop.parents[pid], nil
+		})
+		if err == nil || len(got) != len(loop.parents) {
+			t.Fatalf("walk of the loop %v = %d processes, %v; want each process once and an error", loop.parents, len(got), err)
+		}
 	}
 }
 
