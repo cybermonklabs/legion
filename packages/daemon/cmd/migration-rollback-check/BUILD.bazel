@@ -48,6 +48,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testwait",
