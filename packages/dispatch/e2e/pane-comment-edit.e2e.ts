@@ -64,7 +64,7 @@ function editor(page: Page): Locator {
 
 async function actLine(
   acts: Locator
-): Promise<{ inside: boolean; lines: number; names: string[] }> {
+): Promise<{ apart: number; inside: boolean; lines: number; names: string[] }> {
   return acts.evaluate((line) => {
     const buttons = [...line.querySelectorAll("button")].filter(
       (button) => button.getBoundingClientRect().width > 0
@@ -75,7 +75,9 @@ async function actLine(
         return Math.round(box.top + box.height / 2);
       })
     );
+    const [resolve, edit] = buttons.slice(-2).map((button) => button.getBoundingClientRect());
     return {
+      apart: Math.round((edit?.left ?? 0) - (resolve?.right ?? 0)),
       inside: buttons.every((button) => {
         const box = button.getBoundingClientRect();
         const seen = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
@@ -105,6 +107,7 @@ for (const [width, height] of [
       await expect(acts.getByRole("button", { exact: true, name: "Edit" })).toBeVisible();
       if (place === "Threads tab") {
         expect(await actLine(acts), "Pin, Resolve and Edit stand on one line").toEqual({
+          apart: 12,
           inside: true,
           lines: 1,
           names: ["Pin", "Resolve", "Edit"],

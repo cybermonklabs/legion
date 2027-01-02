@@ -374,7 +374,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
         data-inbox-turn-actions=""
       >
         {actions}
-        {edit.act}
+        {edit.act === null ? null : <span className="ml-2 flex first:ml-0">{edit.act}</span>}
       </span>
     );
   if (framed) {
