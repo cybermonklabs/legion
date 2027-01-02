@@ -1,4 +1,4 @@
-import type { CheckBlock } from "@legion/contracts";
+import type { CheckV2 } from "@legion/contracts/dispatch-api-v2";
 import { isCheck, isStatement, type TreeNode } from "../issue-tree";
 import type { CheckState, StatementState } from "../page-words";
 import {
@@ -41,7 +41,7 @@ export function verificationReading({
   checks,
   view,
 }: {
-  readonly checks: readonly CheckBlock[];
+  readonly checks: readonly CheckV2[];
   readonly view: TreeNode;
 }): VerificationReading {
   const commit = namedCommit(checks);
@@ -71,7 +71,7 @@ export interface StatementStanding {
 
 export function statementStandings(
   root: TreeNode,
-  checks: readonly CheckBlock[]
+  checks: readonly CheckV2[]
 ): ReadonlyMap<string, StatementStanding> {
   const read = checkReader(checks, namedCommit(checks));
   const standings = new Map<string, StatementStanding>();
@@ -98,7 +98,7 @@ export function statementCounts(
 }
 
 function checkReader(
-  checks: readonly CheckBlock[],
+  checks: readonly CheckV2[],
   commit: string | undefined
 ): (node: TreeNode) => CheckReading {
   const blocks = new Map(
@@ -109,7 +109,7 @@ function checkReader(
 
 function checkReading(
   node: TreeNode,
-  block: CheckBlock | undefined,
+  block: CheckV2 | undefined,
   commit: string | undefined
 ): CheckReading {
   if (block === undefined) return { atBasis: false, earlier: [], node };

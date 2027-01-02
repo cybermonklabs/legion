@@ -2,7 +2,6 @@ import type {
   AuthenticatedUser,
   DeliveryLiveView,
   InboxRow,
-  IssueCheckResults,
   IssueDetails,
   LegionIssueResponse,
   MyAgreementRow,
@@ -56,7 +55,7 @@ import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
 import { type ReadContext, readContext, readingAs, sameRead, sharedRead } from "./read-purpose";
-import type { ShownArtifact } from "./read-shapes";
+import type { IssueChecks, ShownArtifact } from "./read-shapes";
 import { WALKS, wholeList } from "./whole-list";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
@@ -331,10 +330,7 @@ const unreadCIWaits = new WeakMap<object, UnreadCIWait>();
 
 function rereadWhileCIUnread(query: {
   readonly observers: readonly object[];
-  readonly state: Pick<
-    QueryState<IssueCheckResults>,
-    "data" | "dataUpdateCount" | "errorUpdateCount"
-  >;
+  readonly state: Pick<QueryState<IssueChecks>, "data" | "dataUpdateCount" | "errorUpdateCount">;
 }): number | false {
   const { data, dataUpdateCount, errorUpdateCount } = query.state;
   const firstView = query.observers[0];

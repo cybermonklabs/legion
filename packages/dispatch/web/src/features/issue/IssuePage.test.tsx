@@ -5,7 +5,6 @@ import type {
   ArtifactReview,
   Ask,
   IssueAskRow,
-  IssueCheckResults,
   IssueCoverage,
   IssueDetails,
   RequirementCoverage,
@@ -17,6 +16,7 @@ import {
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
 } from "@legion/contracts/dispatch-api-constants";
+import type { IssueChecksV2 } from "@legion/contracts/dispatch-api-v2";
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -1808,10 +1808,10 @@ test.each([
     let available = true;
     let requests = 0;
     answerRequests(
-      http.get(`/api/v1/issues/${issue.key}/results`, () => {
+      http.get(`/api/v2/issues/${issue.key}/checks`, () => {
         requests++;
         return Response.json({
-          checks: [
+          items: [
             available
               ? {
                   ...block,
@@ -1839,8 +1839,11 @@ test.each([
                 },
           ],
           issue: issue.key,
+          limit: 200,
+          offset: 0,
+          total: 1,
           verification_artifact_id: verification.id,
-        } satisfies IssueCheckResults);
+        } satisfies IssueChecksV2);
       }),
       http.get("/api/v1/reference-targets", () => Response.json({ targets: [] }))
     );
@@ -1964,12 +1967,15 @@ const EVERY_TAB = [
 
 function stubEveryPanel(): () => void {
   answerRequests(
-    http.get("/api/v1/issues/:key/results", () =>
+    http.get("/api/v2/issues/:key/checks", () =>
       Response.json({
-        checks: [],
         issue: "CORE-1",
+        items: [],
+        limit: 200,
+        offset: 0,
+        total: 0,
         verification_artifact_id: "",
-      } satisfies IssueCheckResults)
+      } satisfies IssueChecksV2)
     )
   );
   const spies = [

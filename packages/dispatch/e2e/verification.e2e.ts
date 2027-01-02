@@ -184,7 +184,7 @@ The history of this check.
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const path = `/api/v1/issues/${issue.key}/results`;
+    const path = `/api/v2/issues/${issue.key}/checks`;
     const received = page.waitForResponse((response) => new URL(response.url()).pathname === path);
     await page.goto(`/issues/${issue.key}/verification`);
     const response = await received;
