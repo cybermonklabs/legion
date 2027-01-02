@@ -11,11 +11,10 @@
  	"github.com/jackc/pgx/v5/pgxpool"
  
  	"github.com/sjawhar/envoy/internal/cipher/store"
-@@ -124,6 +125,19 @@
- 	config.MaxConnLifetimeJitter = max(config.MaxConnLifetimeJitter, config.MaxConnLifetime)
+@@ -128,6 +129,19 @@
  	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
  		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
-+	}
+ 	}
 +	config.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
 +		database := conn.PgConn()
 +		database.Frontend().SendQuery(&pgproto3.Query{String: "select 1"})
@@ -28,6 +27,7 @@
 +				return true, err
 +			}
 +		}
- 	}
++	}
  	leaveDeadConnections(config)
  	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+ 		readying, cancel := context.WithTimeout(ctx, readyingLimit)

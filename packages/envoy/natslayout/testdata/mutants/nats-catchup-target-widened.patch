@@ -3,8 +3,8 @@
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/no-catchup-store
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
-@@ -84,7 +84,7 @@
- 		native.MailboxStream, bus.Stream,
+@@ -83,7 +83,7 @@
+ 		native.MailboxStream, bus.Stream, cievidence.CopiesStream,
  		kvStream + native.TransfersBucket, kvStream + topology.SessionRecordsBucket,
  		kvStream + native.FanoutBucket,
 -		kvStream + bus.PrivateProjectsBucket, kvStream + native.PresenceBucket,
