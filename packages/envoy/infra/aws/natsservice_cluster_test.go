@@ -461,12 +461,12 @@ func TestTheTopologyJobOfAHubWithOneServerMakesOneCopy(t *testing.T) {
 	store, size := boundedTopologyStore(t)
 	seed := envoyaws.NatsTopologyArgs{SeedSecretArn: pulumi.String(topologySeedArn)}
 	three := topologyNatsArgs(store, (2*size)>>30+1, seed)
-	require.NotContains(t, topologyJobOf(t, three)["command"].([]any)[0], "--copies")
+	require.NotContains(t, topologyJobOf(t, three)["command"].([]any)[0], "--replicas")
 
 	one := topologyNatsArgs(store, (2*size)>>30+1, seed)
 	one.NatsReplicas, one.RoutePasswordSecretArn, one.SyncAlways = pulumi.IntRef(1), nil, true
 	require.NoError(t, one.Validate())
-	require.Contains(t, topologyJobOf(t, one)["command"].([]any)[0], " --copies 1 ")
+	require.Contains(t, topologyJobOf(t, one)["command"].([]any)[0], " --replicas 1 ")
 	one.MaxFileStoreGb = nil
 	requireInputError(t, one.Validate(), "topology.stores")
 }

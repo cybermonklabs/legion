@@ -193,7 +193,7 @@ func natsTopologyDefinitions(a *NatsTopologyArgs, urls []string, seed, logGroup,
 	}
 	args := " topology apply --set one --servers " + core.ShellQuote(strings.Join(urls, ",")) + " --stores " + core.ShellQuote(strings.Join(a.Stores, ",")) + " --admit-wait 5m --placement-wait 10m"
 	if len(urls) == 1 {
-		args += " --copies 1"
+		args += " --replicas 1"
 	}
 	main := core.Object{
 		{Key: "name", Value: natsTopologyContainer}, {Key: "image", Value: a.Image}, {Key: "essential", Value: true},
