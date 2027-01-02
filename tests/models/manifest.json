@@ -254,7 +254,8 @@
         {
           "name": "reconcile-starting-as-missing",
           "patch": "tests/models/agentsession/faults/reconcile-starting-as-missing.patch",
-          "violates": "MayHaveRunOnlyWithoutRecord"
+          "violates": "MayHaveRunOnlyWithoutRecord",
+          "tests": ["heldToolwrapNeverStartsTest"]
         },
         {
           "name": "end-after-first-result",
@@ -333,12 +334,14 @@
         {
           "name": "hook-rerun-on-recovery",
           "patch": "tests/models/agentsession/faults/hook-rerun-on-recovery.patch",
-          "violates": "OneHookFact"
+          "violates": "OneHookFact",
+          "tests": ["hookNotRepeatedTest"]
         },
         {
           "name": "mcp-resend-on-recovery",
           "patch": "tests/models/agentsession/faults/mcp-resend-on-recovery.patch",
-          "violates": "NoMCPResend"
+          "violates": "NoMCPResend",
+          "tests": ["mcpNotResentTest"]
         },
         {
           "name": "executor-may-have-run-without-start",
@@ -498,14 +501,9 @@
               ]
             },
             {
-              "name": "fault-starting",
-              "part": "faults",
-              "members": ["reconcile-starting-as-missing"]
-            },
-            {
               "name": "fault-extensions",
               "part": "faults",
-              "members": ["start-before-allow", "hook-rerun-on-recovery", "mcp-resend-on-recovery"]
+              "members": ["start-before-allow"]
             },
             {
               "name": "fault-executor-mcp",

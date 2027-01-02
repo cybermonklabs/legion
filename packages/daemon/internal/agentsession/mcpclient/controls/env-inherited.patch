@@ -1,7 +1,7 @@
 --- a/packages/daemon/internal/agentsession/mcpclient/manager.go
 +++ b/packages/daemon/internal/agentsession/mcpclient/manager.go
 @@ -575,7 +575,7 @@
- 	cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL
+ 	killWithParent(cmd.SysProcAttr)
  	cmd.SysProcAttr.Credential = m.o.ToolCred
  	cmd.Dir = k.Workspace
 -	cmd.Env = []string{}

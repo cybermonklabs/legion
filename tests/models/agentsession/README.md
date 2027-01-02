@@ -240,13 +240,13 @@ The patches in [`faults/`](faults/) change `protocol.qnt` or `agentsession.qnt`.
 | `start-after-cancel` | The fenced `tool_started` write no longer refuses a call of a cancelled turn. | `NoStartAfterCancel` |
 | `checkpoint-splits-pair` | A compaction covers the whole log. | `CheckpointKeepsPairs` |
 | `mark-may-have-run-with-record` | A new driver marks every started call may-have-run without asking the executor. | `MayHaveRunOnlyWithoutRecord` |
-| `reconcile-starting-as-missing` | `Reconcile` reports a call missing while its record says starting and its `toolwrap` lives. | `MayHaveRunOnlyWithoutRecord` |
+| `reconcile-starting-as-missing` | `Reconcile` reports a call missing while its record says starting and its `toolwrap` lives. | `MayHaveRunOnlyWithoutRecord`, in `heldToolwrapNeverStartsTest` (a test-stage fault) |
 | `kill-running-as-not-started` | `Kill` records a call whose tool was released as not started. | `NotStartedOnlyWithoutStart` |
 | `mark-may-have-run-after-result` | A driver marks may-have-run every call its `Reconcile` answered missing, also one whose result is in the log and whose record the executor deleted. | `OneResultPerCall` |
 | `summary-drifts` | A model reply leaves the summary's `unseen` as it was. | `Agrees` |
 | `start-before-allow` | The driver queues a process run without checking for the committed allow fact. | `NoStartWithoutAllow` |
-| `hook-rerun-on-recovery` | A replacement driver reruns a hook with a committed allow fact and can append another fact without fencing it. | `OneHookFact`; also `FencedWrites` if the replacement pauses before the write |
-| `mcp-resend-on-recovery` | A replacement driver treats the previous driver's `tool_started` as its own permit to send. | `NoMCPResend` after a previous send, `NoSendWithoutStarted` even without one |
+| `hook-rerun-on-recovery` | A replacement driver reruns a hook with a committed allow fact and can append another fact without fencing it. | `OneHookFact`, in `hookNotRepeatedTest` (a test-stage fault); also `FencedWrites` if the replacement pauses before the write |
+| `mcp-resend-on-recovery` | A replacement driver treats the previous driver's `tool_started` as its own permit to send. | `NoMCPResend` after a previous send, in `mcpNotResentTest` (a test-stage fault); `NoSendWithoutStarted` even without one |
 | `executor-may-have-run-without-start` | The executor treats an unreleased call as a lost MCP response. | Search finds a violation of `ExecutorMayHaveRunOnlyAfterStart`; `executorRefusesInDoubtBeforeStartTest` checks the refusal on the unmodified model. |
 | `end-after-first-result` | The driver ends the turn as soon as the turn-ending call returns. | `endsTurnTwoResults` before the last result |
 | `extra-model-call` | The driver calls the model again after emitting `turn_ended`. | `endsTurnTwoResults` after the last result |
@@ -255,6 +255,7 @@ Each `//tests/models:control_agentsession_inductive_*` target applies one patch 
 
 Every fault on an inductive property must also break `IndInv`.
 The runner applies each test-stage patch and reruns its named scripted run, which must fail.
+`reconcile-starting-as-missing`, `hook-rerun-on-recovery` and `mcp-resend-on-recovery` are test-stage faults because a sampled search needs a takeover after a particular crash, and with the extension actions it found none of them within the 59-second limit of its part.
 `summary-drifts` changes no property; only `Agrees` sees it after an input commits while a turn runs. `//tests/models:control_agentsession_summary_drifts` checks that the fixed-seed Quint run refutes only `Agrees` with the patch and completes without a violation on the clean model. The deeper sampling check remains separate.
 
 `start-despite-refused-write` is the `c-model` check's two-runs control ("Let the executor start a tool without checking the token: Quint must report a trace with two runs of one call"). On the patched model this trace runs one call twice: acquire d1, `clientSend` u1, `gwCommit` u1, `startTurn` d1, `replyWith(d1, {c1})`, `sendRun(d1, c1)`, `pause` d1, acquire d2, d1's `exRun` of c1 at epoch 1 (its write refused, the tool released), `exStart`, `machineLost`, `sendRun(d2, c1)`, d2's `exRun` at epoch 2, `exStart`: two starts of c1, and `NoSecondStart` false. A committed scripted run cannot reach the second start, because on the correct model the refused `Run` starts nothing; the check CI runs is `staleRunStartsNothingTest` failing on the patched model. Random simulation missed it (10,000 samples of 40 steps at seed 0x51a7): the record check holds d2's `Run` back until a machine loss takes it.

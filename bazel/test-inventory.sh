@@ -44,7 +44,6 @@ packages/envoy/internal/dispatch/mdengine/host_lifetime_test.go the external edi
 packages/envoy/internal/catchup/loadrun/*_test.go no CI job runs it: the catch-up load workloads behind //go:build catchupload run with go test -tags catchupload in builds Jobs as a before-merge check
 packages/envoy/internal/storeaudit/release_test.go no CI job runs it: the release check of the store audit behind //go:build storerelease, whose runs watch each program for longer than the case cap of Bazel, runs with go test -tags storerelease,testhooks in builds Jobs (docs/testing/the-store-audit.md)
 packages/envoy/internal/cipher/jws/recordproofs_test.go no job runs it today: the program behind //go:build recordproofs that writes synthetic proof serialization fixtures into the directory its -out flag names, which a developer runs by hand with go test -tags recordproofs,testhooks -args -out <dir> (testdata/provenance.json)
-packages/daemon/internal/agentsession/e2e/devbox_guards_test.go no job runs it: packages/daemon/internal/agentsession/e2e/prove-devbox-guards.sh runs this live proof behind //go:build devboxguards by hand on a dev box, against the live guard checkout, Bun and a disposable PostgreSQL server
 EXCLUDED
 
 excluded() {

@@ -2,9 +2,8 @@ load("//bazel:controls.bzl", "data_control_test", "go_control_run_test", "go_con
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
 
-# Run this live proof only through prove-devbox-guards.sh. Its tag is declared so the module's vets
-# build it.
-# gazelle:exclude devbox_guards_test.go
+# devbox_guards_test.go is a live proof that only prove-devbox-guards.sh runs. It is built only with
+# its devboxguards tag, which is declared so the module's vets build it.
 # gazelle:build_tags devboxguards
 # gazelle:build_tags harnesslive
 
@@ -183,17 +182,67 @@ EXTENSION_PARTS = [
         ["TestFreshChildKeepsBundleHooks"],
         "",
     ),
-    ("bundle_admission", ["TestABundleSkillAppearsInTheFirstProviderRequest", "TestBundleSkillAdmissionKeepsTheActorAndSizeChecks"], ""),
-    ("definition_reload", ["TestDefinitionReloadPublishesItsOwnAuthority"], ""),
-    ("definition_reload_recovery", ["TestDefinitionReloadRecoveryKeepsHookHistory"], ""),
-    ("definition_trust", ["TestBusyLegacyWindowDoesNotRecordDefinition", "TestEmbeddedDefinitionDoesNotReloadDeploymentAuthority"], ""),
-    ("definition_discovery_failure", ["TestFailedDefinitionReloadStopsDiscovery"], ""),
-    ("definition_setup_recovery", ["TestDefinitionRecordedAfterSetupRecovers"], ""),
-    ("definition_compaction", ["TestDefinitionRecoveryPreservesRequestedCompaction"], ""),
-    ("definition_pinned", ["TestPinnedDefinitionKeepsMCPToolsAfterSetupRecovers"], ""),
-    ("definition_unreadable", ["TestUnreadableDefinitionDoesNotOfferBundleMCP"], ""),
-    ("compaction_skip_replay", ["TestReplayAnswersSkippedInitialCompaction"], ""),
-    ("compaction_retry_recovery", ["TestRecoveryRetriesCompactionWithUnansweredInput"], ""),
+    (
+        "bundle_admission",
+        [
+            "TestABundleSkillAppearsInTheFirstProviderRequest",
+            "TestBundleSkillAdmissionKeepsTheActorAndSizeChecks",
+        ],
+        "",
+    ),
+    (
+        "definition_reload",
+        ["TestDefinitionReloadPublishesItsOwnAuthority"],
+        "",
+    ),
+    (
+        "definition_reload_recovery",
+        ["TestDefinitionReloadRecoveryKeepsHookHistory"],
+        "",
+    ),
+    (
+        "definition_trust",
+        [
+            "TestBusyLegacyWindowDoesNotRecordDefinition",
+            "TestEmbeddedDefinitionDoesNotReloadDeploymentAuthority",
+        ],
+        "",
+    ),
+    (
+        "definition_discovery_failure",
+        ["TestFailedDefinitionReloadStopsDiscovery"],
+        "",
+    ),
+    (
+        "definition_setup_recovery",
+        ["TestDefinitionRecordedAfterSetupRecovers"],
+        "",
+    ),
+    (
+        "definition_compaction",
+        ["TestDefinitionRecoveryPreservesRequestedCompaction"],
+        "",
+    ),
+    (
+        "definition_pinned",
+        ["TestPinnedDefinitionKeepsMCPToolsAfterSetupRecovers"],
+        "",
+    ),
+    (
+        "definition_unreadable",
+        ["TestUnreadableDefinitionDoesNotOfferBundleMCP"],
+        "",
+    ),
+    (
+        "compaction_skip_replay",
+        ["TestReplayAnswersSkippedInitialCompaction"],
+        "",
+    ),
+    (
+        "compaction_retry_recovery",
+        ["TestRecoveryRetriesCompactionWithUnansweredInput"],
+        "",
+    ),
 ]
 
 # The whole tests the extension parts run, and the subtests of each test that parts split. The
@@ -526,6 +575,7 @@ go_test(
         "acp_test.go",
         "actors_test.go",
         "bundle_admission_test.go",
+        "devbox_guards_test.go",
         "footprint_test.go",
         "hooks_test.go",
         "interceptor_test.go",
@@ -1510,6 +1560,9 @@ filegroup(
 # keep
 filegroup(
     name = "control_patches",
-    srcs = glob(["controls/*.patch"], exclude = _PAIRED_CONTROL_PATCHES),
+    srcs = glob(
+        ["controls/*.patch"],
+        exclude = _PAIRED_CONTROL_PATCHES,
+    ),
     visibility = ["//scripts:__pkg__"],
 )

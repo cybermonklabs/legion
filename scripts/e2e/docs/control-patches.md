@@ -21,18 +21,25 @@ The test runs in the `ci` job of `ci.yaml`, which selects it from the graph like
   The rule applies the patch once to the libraries' sources and embedded files with `patch --batch --forward --fuzz=0 --no-backup-if-mismatch -p1`.
   `--fuzz=0` requires the patch context to match; `--forward` refuses a patch the sources already hold rather than reversing it.
   A patch that names a file outside those libraries, or that adds or removes a file, fails.
-  Each copy compiles against its existing dependency archives. This check does not link the binary the driver runs.
+  Each copy compiles against its existing dependency archives.
+  This check does not link the binary the driver runs.
 
 A failure names the control: `control <driver>-<control>: ... does not apply`, or the compiler's error in the build of `control_<driver>_<control>`.
 
 ## Run tests
 
-A `go_control_run_test` of [`bazel/controls.bzl`](../../../bazel/controls.bzl) links patched sources into a test and its data binaries. It passes only if the named test runs, fails, and prints every expected diagnostic. The target must mirror the clean test's services, environment, and placement.
+A `go_control_run_test` of [`bazel/controls.bzl`](../../../bazel/controls.bzl) links patched sources into a test and its data binaries.
+It passes only if the named test runs, fails, and prints every expected diagnostic.
+The target must mirror the clean test's services, environment, and placement.
 
-`//scripts:e2e_control_runs` requires a runtime target for each single-library harness patch under `packages/daemon/internal/agentsession/e2e/controls/`. Its planted control verifies that an unregistered patch is refused.
-`//scripts:e2e_paired_control_patches` covers the two executor-resend patches at compile time. Run them together with `bash packages/daemon/internal/agentsession/e2e/controls.sh driver-resends-mcp-executor`: the driver must attempt the resend and the executor must accept it before the real server can receive two requests.
-`//scripts:e2e_control_patches` checks the sendable-input controls; `//scripts:simulation_control_patches` checks the simulator controls. These inventories count patches actually applied by the named targets, not patches merely included as data.
-`//scripts:simulation_control_runs` requires a run target for each single-library simulator patch under `packages/daemon/internal/agentsession/sim/controls/`. `resend-mcp-call-executor` mutates both the driver and the executor, so `sim:paired_control_patches` holds it outside that inventory: its compile test covers both libraries, and `sim/controls/run.sh resend-mcp-call-executor` runs it.
+`//scripts:e2e_control_runs` requires a runtime target for each single-library harness patch under `packages/daemon/internal/agentsession/e2e/controls/`.
+Its planted control verifies that an unregistered patch is refused.
+`//scripts:e2e_paired_control_patches` covers the two executor-resend patches at compile time.
+Run them together with `bash packages/daemon/internal/agentsession/e2e/controls.sh driver-resends-mcp-executor`: the driver must attempt the resend and the executor must accept it before the real server can receive two requests.
+`//scripts:e2e_control_patches` checks the sendable-input controls; `//scripts:simulation_control_patches` checks the simulator controls.
+These inventories count patches actually applied by the named targets, not patches merely included as data.
+`//scripts:simulation_control_runs` requires a run target for each single-library simulator patch under `packages/daemon/internal/agentsession/sim/controls/`.
+`resend-mcp-call-executor` mutates both the driver and the executor, so `sim:paired_control_patches` holds it outside that inventory: its compile test covers both libraries, and `sim/controls/run.sh resend-mcp-call-executor` runs it.
 
 A control of a data file compiles nothing again.
 Any other control compiles and links again its test, and each Go command that the test's `data` holds, also a command that the patch does not touch.

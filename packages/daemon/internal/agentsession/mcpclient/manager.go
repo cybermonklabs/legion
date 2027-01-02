@@ -620,7 +620,7 @@ func (m *Manager) start(k ConnKey, s ServerSpec) (*process, error) {
 	procCtx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(procCtx, path, s.Args...)
 	procgroup.Configure(cmd)
-	cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL
+	killWithParent(cmd.SysProcAttr)
 	cmd.SysProcAttr.Credential = m.o.ToolCred
 	cmd.Dir = k.Workspace
 	cmd.Env = []string{}

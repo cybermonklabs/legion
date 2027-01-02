@@ -3,7 +3,7 @@
 @@ -621,7 +621,7 @@
  	cmd := exec.CommandContext(procCtx, path, s.Args...)
  	procgroup.Configure(cmd)
- 	cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL
+ 	killWithParent(cmd.SysProcAttr)
 -	cmd.SysProcAttr.Credential = m.o.ToolCred
 +	cmd.SysProcAttr.Credential = nil
  	cmd.Dir = k.Workspace

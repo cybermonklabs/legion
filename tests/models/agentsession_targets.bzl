@@ -25,8 +25,7 @@ _AGENTSESSION_PARTS = {
     "fault-fence": ["cpu:3"],
     "fault-log": ["cpu:3"],
     "fault-cancel": ["cpu:3"],
-    "fault-starting": ["cpu:2"],
-    "fault-extensions": ["cpu:3"],
+    "fault-extensions": ["cpu:2"],
     "fault-executor-mcp": ["cpu:2"],
 }
 

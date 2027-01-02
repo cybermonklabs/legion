@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"os/exec"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -83,7 +82,7 @@ func (e *Executor) withHeldScripts(ctx context.Context, input []byte) ([]byte, e
 		cmd := exec.CommandContext(ctx, e.cfg.Toolwrap, toolwrap.ModeInspectScripts)
 		cmd.Env = []string{}
 		cmd.Stdin = bytes.NewReader(identity)
-		cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+		cmd.SysProcAttr = killedWithParent()
 		cmd.WaitDelay = procgroup.WaitDelay
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
