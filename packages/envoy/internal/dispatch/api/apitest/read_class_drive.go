@@ -70,6 +70,7 @@ var AskRewriteDraftRead = StatementOf(`\bfrom\s+ask_rewrites\s+r,\s*lateral\b`)
 
 const (
 	TaskLaunchReadRow        = "GET /api/v2/issues/{key}/runs/{run}/launches/{number}"
+	InternalLaunchReadRow    = "GET /api/internal/issues/{key}/runs/{run}/launches/{number}"
 	AgentTaskReadRow         = "GET /api/internal/agents/{session_id}/task"
 	RunReportReadRow         = LatestReportReadRow
 	ReceiptReadRow           = ReceiptReportReadRow

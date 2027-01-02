@@ -68,41 +68,44 @@ func (s *Server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 	}) {
 		return
 	}
-	writer, err := s.RequestWriter(r, nil)
+	answer, err := s.writeRunReport(r, daemonOnly, prepare, run)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
+	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) writeRunReport(r *http.Request, daemonOnly bool, prepare func(*runReportWrite) error, run func(*runReportWrite) (any, error)) (any, error) {
+	writer, err := s.RequestWriter(r, nil)
+	if err != nil {
+		return nil, err
+	}
 	target, err := core.RunReportTargetOf(r)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	ctx := r.Context()
 	if access.HidesIssue(ctx, target.Issue) {
-		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
-		return
+		return nil, core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
 	prepared := runReportWrite{RunReportTarget: target, request: r, writer: writer}
 	if prepare != nil {
 		if err := prepare(&prepared); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return nil, err
 		}
 	}
 	answer, events, err := s.commitRunReport(prepared, daemonOnly, run)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	if len(events) != 0 {
 		s.Publish(ctx, events...)
 	}
 	if refused, ok := answer.(runReportRefusal); ok {
-		core.WriteError(w, r, refused.code, refused.message)
-		return
+		return nil, core.Errorf(refused.code, "%s", refused.message)
 	}
-	routing.WriteJSON(w, http.StatusOK, answer)
+	return answer, nil
 }
 
 func (s *Server) commitRunReport(write runReportWrite, daemonOnly bool, run func(*runReportWrite) (any, error)) (any, []model.Event, error) {
@@ -783,19 +786,25 @@ func checkReportHandoffText(body string) error {
 //carry:part workflow_report_answers.go
 
 func (s *Server) putRunReportReturn(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReport(w, r, true, func(write *runReportWrite) (any, error) {
-		reason := pmdoc.LineFeeds(core.V2Body[runReportReturnInput](r).Reason)
+	s.mutateRunReport(w, r, true, returnReport(core.V2Body[runReportReturnInput](r).Reason))
+}
+
+func returnReport(given string) func(*runReportWrite) (any, error) {
+	return func(write *runReportWrite) (any, error) {
+		reason := pmdoc.LineFeeds(given)
 		if strings.TrimSpace(reason) == "" {
-			return nil, core.Errorf(apicode.RunReportInput, "reason is required")
+			return nil, apicode.RefuseInput("reason", apicode.RunReportInput, "reason is required")
 		}
 		return write.disposition(report.Returned, reason)
-	})
+	}
 }
 
 func (s *Server) putRunReportApplication(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReport(w, r, true, func(write *runReportWrite) (any, error) {
-		return write.disposition(report.Applied, "")
-	})
+	s.mutateRunReport(w, r, true, applyReport)
+}
+
+func applyReport(write *runReportWrite) (any, error) {
+	return write.disposition(report.Applied, "")
 }
 
 func (write *runReportWrite) disposition(state, reason string) (report.Receipt, error) {

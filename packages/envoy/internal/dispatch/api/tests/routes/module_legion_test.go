@@ -105,8 +105,10 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 	"GET /api/internal/agents/{session_id}/task",
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
 	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
+	"GET /api/internal/issues/{key}/runs/{run}/launches/{number}",
 	"PUT /api/v2/issues/{key}/runs/{run}/reports",
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement",
+	"POST /api/internal/issues/{key}/waits/{id}/end",
 })
 
 var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]func(project string) []settingsWrite{
