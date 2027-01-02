@@ -248,7 +248,7 @@ export function useNodeActs({
     },
     onError: (error, press: Press) => {
       hold(press.rows, false);
-      if (refusedOutright(error)) onTakeAwayRefused?.(press.rows);
+      if (refusedOutright(error) && !endedWithoutVerdict(error)) onTakeAwayRefused?.(press.rows);
       const acted = press.rows.slice(0, 1);
       const code = refusalCode(error);
       if (nodeChangedOf(error) !== undefined) {

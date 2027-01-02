@@ -66,6 +66,7 @@ interface Store {
   askedAt?: Record<string, unknown>[];
   holdDelete?: Promise<void>;
   refuseDelete?: Error;
+  lostDelete?: { readonly keys: string[]; readonly refused: Promise<void> };
   refuseWrite?: ApiError;
   refuseReword?: Error;
   refuseRead?: Error;
@@ -227,12 +228,26 @@ async function withTree(
   }) as never);
   const send = spyOn(api, "send").mockImplementation((async (
     request: { method: string; path: string; body: unknown },
-    { key }: { readonly key: string }
+    { key, sent: wentOut }: { readonly key: string; readonly sent?: (request: unknown) => void }
   ) => {
     const deleting = /^\/api\/v2\/comments\/([^/]+)$/u.exec(request.path);
     if (request.method === "DELETE" && deleting !== null) {
       const id = decodeURIComponent(deleting[1] ?? "");
       store.deleted = [...(store.deleted ?? []), id];
+      if (store.lostDelete !== undefined) {
+        wentOut?.(request);
+        const tries = store.lostDelete.keys.push(key);
+        store.nodes = store.nodes.filter((node) => node.id !== id);
+        if (tries === 1) throw new NetworkError(request.path, new Error("lost"));
+        await store.lostDelete.refused;
+        throw new ApiError(
+          403,
+          { code: "FORBIDDEN", error: "Your access changed." },
+          undefined,
+          undefined,
+          true
+        );
+      }
       await store.holdDelete;
       if (store.refuseDelete !== undefined) throw store.refuseDelete;
       store.nodes = store.nodes.map((node) =>
@@ -570,6 +585,32 @@ for (const [answer, error] of [
     });
   });
 }
+
+test("a Delete whose answer is lost and whose retry is refused before its key is read gives the focus to the row beside it once the tree no longer holds the post", async () => {
+  const refused = Promise.withResolvers<void>();
+  const keys: string[] = [];
+  const store: Store = {
+    held: undefined,
+    lostDelete: { keys, refused: refused.promise },
+    nodes: sampleNodes(),
+    sent: [],
+  };
+  await withTree(store, async ({ row, user }) => {
+    const made = await writeOnePost(row, user, store);
+    await pressMenu(made, "delete", user);
+    await waitFor(() => expect(keys).toHaveLength(1), { timeout: 5000 });
+    act(() => row("comment/c-new-0").focus());
+    await waitFor(() => expect(keys).toHaveLength(2), { timeout: 5000 });
+    expect(new Set(keys).size, "the retry went out under another key").toBe(1);
+    expect(document.activeElement?.getAttribute("data-tree-row")).toBe("comment/c-new-0");
+    await act(async () => refused.resolve());
+    await waitFor(() => expect(drawnRows()).not.toContain("comment/c-new-0"), { timeout: 5000 });
+    expect(
+      document.activeElement?.getAttribute("data-tree-row"),
+      "the refused retry left the focus out of the tree"
+    ).toBeString();
+  });
+});
 
 test("Enter after a row the writer tagged opens a plain row, not another of that kind", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
