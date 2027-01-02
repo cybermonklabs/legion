@@ -351,6 +351,19 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_delivery_record",
+    size = "small",
+    srcs = ["delivery-record.test.ts"],
+    bun_args = ["scripts/e2e/lib/delivery-record.test.ts"],
+    data = [
+        "delivery-record.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_report_port",
     size = "small",
     srcs = ["report-port.test.ts"],

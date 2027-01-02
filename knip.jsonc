@@ -51,6 +51,7 @@
         // scripts/e2e/dispatch-live-stop.sh runs it.
         "e2e/lib/dispatch-live-stop.ts",
         "e2e/lib/nats-stream.ts",
+        "e2e/lib/delivery-record.ts",
         "e2e/lib/dispatch-keyed-comment.ts",
         "e2e/lib/dispatch-thread-pages.ts",
         "e2e/lib/h2-settings.ts",
