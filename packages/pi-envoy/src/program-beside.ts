@@ -160,10 +160,12 @@ export async function roleHeldBeside(
 ): Promise<void> {
   const until = Date.now() + ROLE_HELD_WAIT_MS;
   for (;;) {
-    const { role: held } = await program.session();
-    if (held === role) return;
+    // While the program cannot ask Envoy, as before its first registration, it names the role that
+    // Legion gave it whether or not it holds it, and says so in `registration_error`.
+    const { role: held, registration_error: trouble } = await program.session();
+    if (held === role && trouble === undefined) return;
     if (Date.now() >= until) {
-      const heard = held === undefined ? "it holds no role" : `it holds ${held}`;
+      const heard = trouble ?? (held === undefined ? "it holds no role" : `it holds ${held}`);
       throw new LoggableError(
         `Envoy's program beside the agent does not hold role ${role} after ${ROLE_HELD_WAIT_MS / 1000} s (${heard}), and only the role's holder may follow its notice lane`
       );
