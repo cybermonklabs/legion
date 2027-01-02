@@ -115,6 +115,7 @@ type step3Search struct {
 	words  string
 	place  int
 	found  *int
+	embed  float64
 }
 
 type step3Run struct {
@@ -648,6 +649,7 @@ func (b *step3Bench) five(searches []step3Search, round int, cold bool) {
 }
 
 // within says within which time 95 and 99 of 100 searches at five at a time have their answer. A search without one is later than any.
+// It is the time of the word half: this server has no embedder, and production's asks for the embedding beside the word half.
 func (b *step3Bench) within() {
 	b.t.Helper()
 	for _, cold := range []bool{true, false} {
@@ -680,7 +682,7 @@ func (b *step3Bench) within() {
 					slowest = max(slowest, ms)
 				}
 			}
-			b.t.Logf("five at a time, cold=%t, %s, %s searches: 95 of 100 within %.0f ms (by round %s), 99 of 100 within %.0f ms, half within %.0f ms, slowest answer %.0f ms; %d of %d within 1 s; without an answer %d; the limits of 1 s for 95 and 2.5 s for 99 hold: %t",
+			b.t.Logf("five at a time, the word half, cold=%t, %s, %s searches: 95 of 100 within %.0f ms (by round %s), 99 of 100 within %.0f ms, half within %.0f ms, slowest answer %.0f ms; %d of %d within 1 s; without an answer %d; the limits of 1 s for 95 and 2.5 s for 99 hold: %t",
 				cold, form.name, group.name, step3Nearest(all, 95), strings.Join(each, ", "), step3Nearest(all, 99), step3Nearest(all, 50), slowest, second, len(all), none, step3Nearest(all, 95) <= 1000 && step3Nearest(all, 99) <= 2500)
 		}
 	}
@@ -786,7 +788,8 @@ func (b *step3Bench) opened(searches []step3Search, checked int, strict bool) {
 			b.t.Fatalf("count what search %d opens: %v", search.n, step3Told(err))
 		}
 		every[search.n] = one
-		line := fmt.Sprintf("%d,%s,%t,%d,%d,%d,%d", search.n, search.row, search.failed, one.Opened, one.Folded, one.Hold, one.Match)
+		// the last column is how long production waited for this search's embedding, beside the word half and not before it
+		line := fmt.Sprintf("%d,%s,%t,%d,%d,%d,%d,%.0f", search.n, search.row, search.failed, one.Opened, one.Folded, one.Hold, one.Match, search.embed)
 		fmt.Fprintln(out, line)
 		b.t.Log("OPENED," + line)
 		if at < checked {
@@ -1224,7 +1227,7 @@ func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
 }
 
 // step3Past is every recorded search at a past time that can be asked again, with its row by how far back it asked.
-const step3Past = `with past as (select id, words, filters, keywords_only, page_limit, page_offset, searched_at - (filters->>'as_of')::timestamptz as back, status <> 'ok' as failed, total, total_us from search_records
+const step3Past = `with past as (select id, words, filters, keywords_only, page_limit, page_offset, searched_at - (filters->>'as_of')::timestamptz as back, status <> 'ok' as failed, total, total_us, (coalesce(embed_us, 0) / 1000.0)::float8 as embed_ms from search_records
 		 where caller_id is distinct from $1 and filters ? 'as_of' and not words_cut and source <> 'answerer' and (not filters ? 'kinds' or filters->'kinds' ? 'document') and coalesce((filters->>'project_count')::int, 0) <= 10),
 		told as (select *, case when back < interval '1 hour' then '1 under 1 hour' when back < interval '1 day' then '2 to 1 day' when back < interval '7 days' then '3 to 7 days' when back < interval '30 days' then '4 to 30 days' else '5 over 30 days' end as how from past)`
 
@@ -1233,7 +1236,7 @@ func step3Recorded(b *step3Bench, finished, failed int) []step3Search {
 	b.t.Helper()
 	return step3Drawn(b, step3Past+`,
 		turns as (select *, row_number() over (partition by how, failed order by md5(id::text)) as turn from told)
-		select row_number() over (order by turn, how, failed)::int, how, failed, words, filters, keywords_only, page_limit, page_offset, total from turns where turn <= case when failed then $3::int else $2::int end order by 1`, finished, failed)
+		select row_number() over (order by turn, how, failed)::int, how, failed, words, filters, keywords_only, page_limit, page_offset, total, embed_ms from turns where turn <= case when failed then $3::int else $2::int end order by 1`, finished, failed)
 }
 
 // step3Named are searches that somebody else chose: their number there, the ms they took in production, and how many seconds back
@@ -1271,7 +1274,7 @@ func step3Older(b *step3Bench, each int, named step3Named) []step3Search {
 	}
 	return step3Drawn(b, step3OlderNamed+`,
 		turns as (select *, row_number() over (partition by n, case when n is null then how end order by md5(id::text || ' five at once')) as turn from found)
-		select case when n is null then $6::int + (row_number() over (partition by n is null order by turn, how))::int else 2 * $6::int + n end, how, failed, words, filters, keywords_only, page_limit, page_offset, total from turns
+		select case when n is null then $6::int + (row_number() over (partition by n is null order by turn, how))::int else 2 * $6::int + n end, how, failed, words, filters, keywords_only, page_limit, page_offset, total, embed_ms from turns
 		where turn <= case when n is null then $5::int else 1 end order by 1`, named.n, named.ms, named.age, each, step3OlderFrom)
 }
 
@@ -1296,7 +1299,7 @@ func step3Drawn(b *step3Bench, sql string, args ...any) []step3Search {
 		var keywords bool
 		var limit int
 		var offset int64
-		if err = row.Scan(&search.n, &search.row, &search.failed, &search.words, &filters, &keywords, &limit, &offset, &search.found); err != nil {
+		if err = row.Scan(&search.n, &search.row, &search.failed, &search.words, &filters, &keywords, &limit, &offset, &search.found, &search.embed); err != nil {
 			return search, err
 		}
 		values := url.Values{"q": {search.words}, "limit": {strconv.Itoa(limit)}, "offset": {strconv.FormatInt(offset, 10)}, "as_of": {filters.AsOf}}
