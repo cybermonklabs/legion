@@ -10,7 +10,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/scripts/e2e/lib/live-rig.sh"
 
 usage() {
-  echo 'usage: bash scripts/e2e/controller-inbound-rig.sh [--case messages|pause-resume | --control pause|resume [--fixture]]' >&2
+  echo 'usage: bash scripts/e2e/controller-inbound-rig.sh [--case messages|pause-resume|delivery-gate | --control pause|resume [--fixture]]' >&2
   exit 2
 }
 
@@ -19,14 +19,14 @@ say() { printf '%s\n' "$*"; }
 pause_test=TestAPauseAndAResumeReachNoControllerLive
 run_case() (
   local scenario=$1 test_name=$2 evidence_dir=$3
-  local dispatch_mode=''
-  if [ "$scenario" = messages ]; then
-    dispatch_mode=checkout
-  fi
   controller_rig_unset_session
   controller_rig_prebuilt "${LIVE_RIG_PREBUILT:-}" "$root"
   export LEGION_E2E_CHECKOUT_ROOT="$root" LEGION_E2E_REPO_ROOT="$root"
-  LIVE_RIG_LISTENER=checkout LIVE_RIG_DISPATCH="$dispatch_mode" \
+  # Each case runs on startControllerInboundRig, which starts the checkout's own Dispatch, so the controller's
+  # claim comes from edge authority as in production, with the controller delivery gate on. That Dispatch reads
+  # ENVOY_CONTROLLER_FEED_RECEIPTS, a right no released envoy-infra grants yet: render the checkout's own grants.
+  export LIVE_RIG_GRANTS=${LIVE_RIG_GRANTS:-checkout}
+  LIVE_RIG_LISTENER=checkout LIVE_RIG_DISPATCH=checkout \
     live_rig_proof "controller inbound $scenario" "controller-inbound-$scenario" "^$test_name\$" \
       "$evidence_dir" pass standin
 )
@@ -56,10 +56,10 @@ run_control() (
 
 fixture=''
 case $# in
-  0) selection=both ;;
+  0) selection=all ;;
   2 | 3)
     case "$1:$2:${3:-}" in
-      --case:messages: | --case:pause-resume:) selection=$2 ;;
+      --case:messages: | --case:pause-resume: | --case:delivery-gate:) selection=$2 ;;
       --control:pause: | --control:resume:) selection=control ;;
       --control:pause:--fixture | --control:resume:--fixture) selection=control fixture=1 ;;
       *) usage ;;
@@ -73,12 +73,13 @@ evidence_dir=${CONTROLLER_INBOUND_EVIDENCE_DIR:-}
 case "$selection" in
   messages) run_case messages TestControllerInboundLive "$evidence_dir" ;;
   pause-resume) run_case pause-resume "$pause_test" "$evidence_dir" ;;
+  delivery-gate) run_case delivery-gate TestControllerRigDeliveryGateOnLive "$evidence_dir" ;;
   control) run_control "$2" "$evidence_dir" ;;
-  both)
+  all)
     evidence_dir=${evidence_dir:-$(mktemp -d "${TMPDIR:-/tmp}/controller-inbound-evidence.XXXXXXXX")}
     # Keep each case's verdict: a failure (1, or any status but 0 and 2) outranks a refusal (2), which outranks a pass.
     worst=0
-    for scenario in messages pause-resume; do
+    for scenario in delivery-gate messages pause-resume; do
       status=0
       CONTROLLER_INBOUND_EVIDENCE_DIR="$evidence_dir/$scenario" bash "$0" --case "$scenario" || status=$?
       case $status in

@@ -42,7 +42,7 @@ The driver gets that binary as `LEGION_E2E_RIG_DISPATCH_BINARY`, starts it as th
 In a checkout that holds `.git`, and for a prebuilt binary, each of the two checks fails when the binary's `vcs.revision` is not the checkout's revision.
 `LIVE_RIG_GRANTS` is `pinned`, the default, or `checkout`; the listener's check refuses any other value with exit 2.
 With `LIVE_RIG_GRANTS=checkout`, for a checkout whose Dispatch needs a right no released grants hold, that check renders the grants from the checkout's own revision instead of the pinned grants commit, and refuses with exit 2 when neither `LIVE_RIG_LISTENER` nor `LIVE_RIG_DISPATCH` is `checkout`, so no checkout revision was read.
-The driver gets that revision as `LEGION_E2E_RIG_GRANTS_REVISION` and holds `grants.json` to it (`rigGrantsWant` in [`rig_grants_test.go`](../../../../packages/daemon/internal/daemon/rig_grants_test.go)); `controller-feeds.sh` sets it.
+The driver gets that revision as `LEGION_E2E_RIG_GRANTS_REVISION` and holds `grants.json` to it (`rigGrantsWant` in [`rig_grants_test.go`](../../../../packages/daemon/internal/daemon/rig_grants_test.go)); `controller-inbound-rig.sh` and `controller-feeds.sh` set it unless the caller does.
 `LIVE_RIG_CHECKOUT_GIT` names the checkout whose git the pinned commits are fetched from, for a source copy with no git of its own, as the controls of `controller-inbound-rig.sh` and `controller-feeds.sh` run.
 
 Once its transcript runs, the run exports `LEGION_E2E_RUN`, its work directory, so every program it execs after carries the run's mark ([`lib/process-tree.sh`](./process-tree.md#libprocess-treesh)'s `run_marks`): the driver and, through it, the listener, the nats-server and every pane.

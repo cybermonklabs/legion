@@ -1,9 +1,11 @@
 # controller-inbound-rig.sh
 
 The rig starts a scratch Legion stack with a real daemon, the checkout's Envoy listener, and a controller running the checkout's Oh My Pi plugins.
-The messages case also starts the checkout's Dispatch server.
-The pause/resume case uses the rig's Dispatch stand-in.
-The model is the rig's scripted stand-in in both cases.
+Every case also starts the checkout's Dispatch server (`startControllerInboundRig`), so the controller's claim comes from edge authority, as in production.
+The rig runs Dispatch and the listener with the controller delivery gate on (`DISPATCH_CONTROLLER_DELIVERY_GATE=on`), creates the `ENVOY_CONTROLLER_FEED_RECEIPTS` stream from the topology's declaration, and reads a probe receipt back before any step, as production runs them.
+That Dispatch reads the receipt stream, a right no released grants hold, so the script sets `LIVE_RIG_GRANTS=checkout` unless the caller sets it, and the rig renders the checkout's own grants.
+The branch needs legion #16278 (Task A), which adds the gate and the stream; it does not build on a main without it.
+The model is the rig's scripted stand-in in every case.
 
 Install dependencies with `bun install --frozen-lockfile`.
 Set `LEGION_TEST_PG_DSN` to a scratch PostgreSQL server on loopback and `LEGION_OMP_PATH` to the native Oh My Pi executable.
@@ -12,14 +14,21 @@ Leave `LEGION_E2E_MODEL_KEY_FILE` and `LEGION_E2E_MODEL_KEY_COMMAND` unset.
 
 ```sh
 bash scripts/e2e/controller-inbound-rig.sh
+bash scripts/e2e/controller-inbound-rig.sh --case delivery-gate
 bash scripts/e2e/controller-inbound-rig.sh --case messages
 bash scripts/e2e/controller-inbound-rig.sh --case pause-resume
 ```
 
-With no arguments the script runs both cases and keeps their verdicts: it exits 1 if either case failed, else 2 if either case refused to run (a missing input, for example), else 0.
+With no arguments the script runs every case and keeps their verdicts: it exits 1 if any case failed, else 2 if any case refused to run (a missing input, for example), else 0.
 Set `CONTROLLER_INBOUND_EVIDENCE_DIR` to keep evidence in a chosen directory.
-A run of both cases uses `messages` and `pause-resume` subdirectories.
+A run of every case uses `delivery-gate`, `messages` and `pause-resume` subdirectories.
 The selected test must start and print its own Go pass line.
+
+## Delivery gate
+
+`TestControllerRigDeliveryGateOnLive` starts the rig and nothing else, so it proves the rig itself comes up with the gate on and the receipt stream readable.
+Its control is the same run with `CONTROLLER_INBOUND_FEED_RECEIPTS=off`, which leaves the stream out: the rig must fail at its start-up receipt read (`receipt read: ENVOY_CONTROLLER_FEED_RECEIPTS is not readable at rig start`).
+`CONTROLLER_INBOUND_DELIVERY_GATE=off` starts Dispatch and the listener without the gate, for diagnosis only; no proof runs with it.
 
 ## Messages
 
@@ -33,8 +42,8 @@ The Search intake case uses the Dispatch API, with a separate addressed send to 
 
 ## Pause and resume
 
-The rig waits for the operator pause to stop the controller and verifies that the same controller session returns after resume.
-An addressed marker before the pause and another after resume each reach the listener's stream and the controller transcript once.
+An operator pause holds new launches and leaves the running controller alone: the rig checks that the pause records no stop and waits on nothing, that the same controller session holds its claim during the pause, and that it registers the same session again after resume.
+An addressed marker before the pause, one during it and one after resume each reach the listener's stream and the controller transcript once.
 Neither audience contains a pause or resume notice.
 
 ```sh
