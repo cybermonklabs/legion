@@ -14,6 +14,12 @@ within() {
   printf '   %s %s\n' "$(date -u +%FT%TZ)" "$what"
 }
 
+# rests SECONDS: sleeps in short pieces, because a trap runs only after the command that it interrupts.
+rests() {
+  local end=$((SECONDS + $1))
+  while [ "$SECONDS" -lt "$end" ]; do sleep $((end - SECONDS < 5 ? end - SECONDS : 5)); done
+}
+
 agents_in() {
   jq -r '[.attempts[] | select(.definition.role == "implementer") | .launches[].agent_key // empty] | unique | join(" ")' "$1"
 }
@@ -64,7 +70,7 @@ got_task() { task_starts | jq -e 'any(.[]; .text != null and .refused == null)' 
 
 begin_run() {
   [ ! -e "$dir" ] || unknown "$dir is there already"
-  issue='' faulty='' stopped='' paused=''
+  issue='' faulty='' stopped='' paused='' watch=''
   trap 'end_run $?' EXIT
   trap 'end_run 129' HUP
   trap 'end_run 130' INT
@@ -79,6 +85,7 @@ end_run() {
   trap '' INT TERM HUP
   trap - EXIT
   local status=$1
+  [ -z "$watch" ] || kill "$watch" 2>/dev/null || true
   if [ -n "$stopped" ] && ! staging "do" "$issue" daemon start; then printf 'the daemon is still stopped\n' >&2; fi
   if [ -n "$paused" ] && ! staging "do" "$issue" daemon resume; then printf 'the pause of the project did not end\n' >&2; fi
   if [ -n "$faulty" ] && ! staging off "$issue"; then printf 'the fault is still on for %s\n' "$issue" >&2; fi

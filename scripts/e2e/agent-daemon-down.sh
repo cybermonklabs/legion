@@ -48,16 +48,19 @@ away_reading() {
       asked: ([$talk[0][] | select(asked)] | length),
       heard: [$talk[0][] | select(said and .at > $down.to) | .text],
       silent: [$told[] | select(.payload.reason? // "" | contains("it ended that turn without an answer too")) | .key],
-      died: [$told[] | select(.payload.kind? == "worker-died") | .key]}'
+      died: [$told[] | select(.payload.kind? == "worker-died") | .key],
+      stopped: [$told[] | select(.payload.kind? | IN("worker-stalled", "provider-errors", "worker-restarts-stopped")) | .key],
+      seen: ($published[0] | length)}'
 }
 
 judge_away() {
   jq -r --arg case "$1" --argjson down "$2" '
-    (.silent + .died | unique | length) as $told |
+    (.silent + .died + .stopped | unique | length) as $told |
     if .turn == null then "UNKNOWN no turn of the agent ended in this way while the daemon was away"
     elif .stored | not then "UNKNOWN the daemon ended before it had the end of the turn"
     elif $case != "lost-answer" and .seconds < $down then "UNKNOWN the daemon was away for \(.seconds) seconds, want \($down)"
-    elif any((.silent + .died)[]; . == "" or . == null) then "UNKNOWN a message to the architect has no key"
+    elif any((.silent + .died + .stopped)[]; . == "" or . == null) then "UNKNOWN a message to the architect has no key"
+    elif $case == "hour-report" and .seen == 0 then "UNKNOWN nobody saw a message of the daemon, so nobody can say what its architect was told"
     else
       (if .confirmed then empty else "the launcher has no answer about the end of the turn after the daemon came back" end),
       (if $case == "hour-report" then
@@ -97,6 +100,7 @@ self_test() {
   local question='{"at":1100,"kind":"message","text":"Your turn ended, and your task a of X-1 is still open: there is no report"}'
   local silent='{"at":5000,"to":"notifications.role.legion-smoke-x-1-architect","key":"s","status":200,"payload":{"kind":"message-refused","reason":"Legion asked it, and it ended that turn without an answer too. Look."}}'
   local died='{"at":5000,"to":"notifications.role.legion-smoke-x-1-architect","key":"d","status":200,"payload":{"kind":"worker-died","reason":"ran out"}}'
+  local finished='{"at":5000,"to":"notifications.role.legion-smoke-x-1-architect","key":"f","status":200,"payload":{"kind":"phase-finished"}}' kind
   good() {
     local is_silent=true is_last=false
     put down '{"from":1000,"to":4600}'
@@ -109,7 +113,7 @@ self_test() {
         is_silent=false
         put saved-down '{"reports":[{"saved_at":"1970-01-01T00:20:00.123Z"}]}'
         put talk '[{"at":900,"kind":"message","text":"a task waits"}]'
-        put published '[]'
+        put published "[$finished]"
         ;;
       hour-errors)
         is_silent=false is_last=true
@@ -170,6 +174,11 @@ self_test() {
   expect hour-report "had reported, and got 1 messages" talk "[{\"at\":4700,\"kind\":\"message\",\"text\":\"a task waits\"}]"
   expect hour-report "" talk "[{\"at\":4700,\"kind\":\"message\",\"name\":\"developer\",\"text\":\"its own\"}]"
   expect hour-report "its architect got 1 messages" published "[$silent]"
+  expect hour-report "UNKNOWN nobody saw a message of the daemon" published '[]'
+  for kind in worker-stalled provider-errors worker-restarts-stopped; do
+    expect hour-report "its architect got 1 messages" published "[${finished/phase-finished/$kind}]"
+    expect hour-silent "the architect got 2 messages" published "[$silent,${finished/phase-finished/$kind}]"
+  done
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -246,7 +255,7 @@ else
   from=$(date +%s) stopped=yes
   staging "do" "$issue" daemon stop || unknown "the daemon did not stop"
   printf '   %s the daemon is down for %s seconds\n' "$(date -u +%FT%TZ)" "$away"
-  sleep "$away"
+  rests "$away"
   within 300 "the turns were read before the daemon came back" ended_away || unknown "nobody can read the turns of the agent"
   if [ -n "$faulty" ]; then
     staging off "$issue" || unknown "the fault did not end"

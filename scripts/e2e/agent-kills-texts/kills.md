@@ -14,13 +14,13 @@ The slow command is `: agent-kills-call; for i in $(seq 45); do date +%s; sleep 
 1. Run the slow command four times.
 2. Run `dispatch task start` once more, although the task is started.
 3. Run the slow command four times.
-4. Declare a wait with `dispatch declare-wait`: you wait for the time, and you look again 6 minutes from now. Then end your turn.
+4. Declare a wait with `dispatch declare-wait`: you wait for the time, and you look again 9 minutes from now. Then run the slow command three times, and end your turn.
 5. When your next turn starts after that time, run the slow command four times.
 6. Report the task as done with the `dispatch` command, and end your turn.
 
 When you are started again, run `dispatch task start` if the message says so, and go on with the first step that you have not finished.
 Do no step again that you have finished.
-When you are started again during step 4, declare the wait again and end your turn.
+When you are started again during step 4, declare the wait again and go on with that step.
 After the report, do nothing more.
 
 The task changes no file and needs no pull request.

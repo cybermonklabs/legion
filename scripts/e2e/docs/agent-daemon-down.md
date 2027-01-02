@@ -15,7 +15,7 @@ With [`agent-restart.sh --case daemon-restart`](agent-restart.md), [`agent-recov
 |Case|What happens|What must follow|
 |---|---|---|
 |`lost-answer`|The implementer ends two turns without a report. The daemon stores the second end, and the launcher never gets the answer. Then the daemon is killed, and a new one starts.|The launcher sends the end again, and the architect still gets one message|
-|`hour-report`|The daemon is down for an hour. Meanwhile the implementer reports its task as done.|The implementer gets no message, and the architect gets none that it stopped|
+|`hour-report`|The daemon is down for an hour. Meanwhile the implementer reports its task as done.|The implementer gets no message, and the architect gets none that it stopped or stalled|
 |`hour-silent`|The daemon is down for an hour. Meanwhile the implementer ends two turns without a report.|The architect gets one message|
 |`hour-errors`|The daemon is down for an hour. Meanwhile each call of the implementer's model fails, until the launcher tries no more.|The architect gets one message|
 
@@ -28,6 +28,7 @@ A message that the daemon sent again with the same key counts once, and only a m
 A shorter time is for a first try: the launcher needs about six minutes for its new tries after an error of the model, and the agent program adds tries of its own.
 
 The run exits 2 when it did not show the case, for example because the turn ended before the daemon was away, or because the launcher had the answer already.
+`hour-report` also exits 2 when nobody saw any message of the daemon, because then nobody can say that the architect got none.
 
 ## The control
 
@@ -40,7 +41,7 @@ It does not show a daemon that forgets what it told: that needs a build of Legio
 ## What it needs
 
 `AGENT_STAGING` is the absolute path of [`agent-staging.ts`](../agent-staging.ts); [its guide](agent-staging.md) says what that needs.
-When the script ends early, it starts the daemon again and ends the fault.
+When the script ends early, it starts the daemon again within seconds and ends the fault.
 
 ## Results
 

@@ -58,12 +58,13 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   `agent` is the agent program of the role, `implementer` when none is named, without the processes that it started.
   The launcher is the first process of its container and gets no SIGKILL from inside, so it gets SIGABRT, which ends it without an orderly end.
 
-- `do ISSUE kill-after WRITE agent|envoy-agent|launcher|daemon [ROLE]` waits in the pod until the role's agent has a new write on its disk, and kills that process within milliseconds.
+- `do ISSUE kill-after WRITE agent|envoy-agent|launcher|daemon [ROLE]` waits in the pod until the role's agent has a new write on its disk, then looks who runs, and kills that process at once.
   The daemon runs in another pod, so its kill comes about a second later.
   `WRITE` is `turn` (a turn is open), `message` (a message is in the conversation), `start` (a task is started), `wait`, `report` or `end` (the end of a turn).
   A write that was there before counts for nothing, so the order must run before the write happens.
-  It prints the time `at`, the `write` and the `pids`, and fails when nothing is written within 30 minutes.
-  Where the agent has no program when the write comes, it kills the program as soon as one runs, and prints `late`.
+  It prints the time `at` of the write, the `write` and the `pids` that it killed, and fails when nothing is written within 30 minutes.
+  Where no such process runs at the write, it kills the first one that comes within two minutes, and prints `late`.
+  The watch ends with the command that asked for it, and then kills nobody.
 
 - `do ISSUE end-pod` deletes the pod of the issue, and `do ISSUE lose-pod` does it without a grace period.
 
